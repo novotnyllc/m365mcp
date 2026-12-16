@@ -108,7 +108,11 @@ async function exercise(browser, tls, scenario, javaScriptEnabled) {
       assert(await radio("advanced", "none").isChecked());
       if (scenario === "read") {
         await page.locator("#review summary").press("Enter");
-        const details = await page.locator("#review ul").innerText();
+        const details = await page.locator("#selected").innerText();
+        assert(details.includes("Read-only tools that require Microsoft write permissions"));
+        assert(details.includes("Read-only tools (29)") && details.includes("Mail and drafts"));
+        assert((await page.locator("#review").innerText()).includes("90-day expiry"));
+        assert(!details.includes("Send mail") && !details.includes("Across all areas"));
         assert(details.includes("Files.ReadWrite") && details.includes("Tasks.ReadWrite"));
         assert(!details.includes("Files.Read.All"));
       }
@@ -143,6 +147,7 @@ async function exercise(browser, tls, scenario, javaScriptEnabled) {
         assert(await radio("advanced", "none").isChecked());
       }
     } else if (scenario === "manual") {
+      assert.equal(await page.locator("#review summary").innerText(), "Review connection details");
       await radio("mail", "read").click();
       await radio("send", "write").click();
     }

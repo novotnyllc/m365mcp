@@ -118,7 +118,7 @@ test("only the identified write-capable scopes are called out for read-only tool
     id: "files", label: "Files", read: "View files.",
     readScopes: ["Files.Read.All", "Files.ReadWrite"], readRequiresWrite: ["Files.ReadWrite"],
   }]);
-  const warning = /class="scope-alert">([^<]*)/.exec(html)![1]!;
+  const warning = /class="scope-alert">.*?<span>([^<]*)/.exec(html)![1]!;
   expect(warning).toContain("Files.ReadWrite");
   expect(warning).not.toContain("Files.Read.All");
 });

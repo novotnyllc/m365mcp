@@ -4,7 +4,7 @@ const rows = Array.from(document.querySelectorAll(".area"), row => ({
   section: row.closest(".section"),
   label: row.querySelector("h3").textContent,
   effect: row.querySelector(".effect")?.textContent,
-  warning: row.querySelector(".scope-alert")?.textContent,
+  warning: row.querySelector(".scope-alert span")?.textContent,
   action: row.hasAttribute("data-action"),
   none: row.querySelector('input[value="none"]'),
   read: row.querySelector('input[value="read"]'),
@@ -23,6 +23,22 @@ const shortcuts = Array.from(document.querySelectorAll("[data-set]"), button => 
   const section = button.closest(".section");
   return { button, members: section ? rows.filter(row => row.section === section) : rows };
 });
+
+function reviewList(title, pairs, warning = false) {
+  if (!pairs.length) return [];
+  const heading = document.createElement("h3");
+  heading.textContent = title;
+  const list = document.createElement("ul");
+  if (warning) heading.className = list.className = "scope-alert";
+  for (const [name, value] of pairs) {
+    const entry = document.createElement("li");
+    const label = document.createElement("strong");
+    label.textContent = name;
+    entry.append(label, " · ", value);
+    list.append(entry);
+  }
+  return [heading, list];
+}
 
 function choice(row, level) {
   if (row.advanced) return row.none;
@@ -68,18 +84,24 @@ function update() {
   document.querySelector("#summary").textContent = summary;
   document.querySelector("#full").hidden = !advanced?.write?.checked;
   document.querySelector('button[value="approve"]').disabled = count === 0;
-  const warnings = rows.filter(row => row.read?.checked && row.warning);
+  const reads = rows.filter(row => row.read?.checked);
+  const warnings = reads.filter(row => row.warning);
+  const selectedReads = new Map();
+  for (const row of reads) {
+    const name = row.section?.querySelector("summary strong").textContent ?? "Other";
+    if (!selectedReads.has(name)) selectedReads.set(name, []);
+    selectedReads.get(name).push(row.label);
+  }
   review.querySelector("summary").textContent = writes.length
     ? "Review connection and write access (" + writes.length + ")"
     : "Review connection and access";
-  review.querySelector("ul").replaceChildren(...[...warnings, ...writes].map(row => {
-    const entry = document.createElement("li");
-    const label = document.createElement("strong");
-    label.textContent = row.label;
-    if (row.read?.checked) entry.className = "scope-alert";
-    entry.append(label, " · ", row.read?.checked ? row.warning : row.effect);
-    return entry;
-  }));
+  review.querySelector("#selected").replaceChildren(
+    ...reviewList("Read-only tools that require Microsoft write permissions",
+      warnings.map(row => [row.label, row.warning]), true),
+    ...reviewList("Write access (" + writes.length + ")", writes.map(row => [row.label, row.effect])),
+    ...reviewList("Read-only tools (" + reads.length + ")",
+      Array.from(selectedReads, ([section, items]) => [section, items.join(", ")])),
+  );
 }
 
 for (const { button, members } of shortcuts) {

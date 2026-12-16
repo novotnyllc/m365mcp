@@ -80,7 +80,7 @@ function area(group: ConsentGroup, i: number) {
         ${read ? `<p>${escape(read)}</p>` : ""}
         ${write ? `<p>${read ? "<strong>Write</strong> · " : ""}<span class="effect">${escape(write)}</span></p>` : ""}
         ${requirements ? `<p>${requirements}</p>` : ""}
-        ${read && group.readRequiresWrite?.length ? `<p class="scope-alert">Read-only tools here require write-capable scopes · ${escape(group.readRequiresWrite.join(", "))}</p>` : ""}
+        ${read && group.readRequiresWrite?.length ? `<p class="scope-alert">Read-only tools here require write-capable scopes · <span>${escape(group.readRequiresWrite.join(", "))}</span></p>` : ""}
       </div>
       ${scopeDetails(group)}
     </div>
@@ -169,8 +169,9 @@ export function consentPage(
   const destination = loopback || redirect.origin === "null" ? data.redirect_uri : redirect.origin;
   const limits = `<p class="limits">The proxy and MCP server limit tool access.${groups ? " Even read-only tools can require write permissions." : ""} Microsoft Entra tokens may include broader permissions already granted.</p>`;
   const broad = groups?.find(group => group.requiresAll);
-  const durationLimit = data.absoluteGrantTtlS ? ` (up to ${duration(data.absoluteGrantTtlS)})` : "";
-  const renewal = `Access can renew until it expires${durationLimit} or is revoked. A server operator can disconnect this client.`;
+  const renewal = data.absoluteGrantTtlS
+    ? `This client can renew access for up to ${duration(data.absoluteGrantTtlS)}.`
+    : "Access can continue indefinitely. Each renewal restarts the 90-day expiry period.";
   const error = data.selectionError ? `<div role="alert" tabindex="-1" autofocus>
     <strong>Check your selection</strong>
     <p>${groups ? "Choose at least one permission and check the requirements for any access across services." : "Select an access level before approving."} Your choices have been reset.</p>
@@ -208,15 +209,15 @@ export function consentPage(
               <p id="full" hidden>${icon("warning")}${escape(broad?.write ?? "")}</p>
             </div>` : ""}
             <details id="review">
-              <summary>Review connection and access</summary>
+              <summary>Review connection details</summary>
               <div class="review-body" role="region" aria-label="Connection review">
                 <p><strong>Signed in as</strong> <bdi>${escape(data.label)}</bdi></p>
                 ${data.tid ? `<p><strong>Tenant ID</strong> <code>${escape(data.tid)}</code></p>` : ""}
                 <p><strong>MCP client ID</strong> ${client ? clientID : `Unverified registration · ${clientID}`}</p>
                 <p><strong>Return destination</strong> <code dir="ltr">${escape(redirect.host || destination)}</code></p>
                 ${warning}
-                <p>${renewal}</p>
-                ${groups ? '<ul aria-label="Selected permission details"></ul>' : ""}
+                <p>${renewal} A server operator can disconnect this client.</p>
+                ${groups ? '<div id="selected"></div>' : ""}
               </div>
             </details>
           </div>

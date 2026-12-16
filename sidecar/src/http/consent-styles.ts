@@ -223,8 +223,8 @@ footer:has(#review.inline[open]) { position: static }
 .area:not(:has([value=read]:checked)) .scope-alert { display: none }
 .review-body aside { margin-block: .5rem; color: var(--warning); background: var(--well); padding: .6rem }
 .review-body p { margin-block: .35rem }
-.review-body ul { margin: 1rem 0 0; padding-left: 1.25rem }
-.review-body ul:empty { display: none }
+.review-body h3 { margin-top: 1rem; font-size: .9375rem }
+.review-body ul { margin: .5rem 0 0; padding-left: 1.25rem }
 .review-body li { margin-block: .5rem }
 footer:has(#review[open]) .impact { flex-basis: 100% }
 [role=alert] { padding: .875rem 1rem; margin-bottom: 1rem; color: var(--warning); background: var(--well); border-radius: .5rem }
