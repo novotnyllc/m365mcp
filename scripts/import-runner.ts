@@ -30,7 +30,8 @@ function command(program: string, args: string[]) {
   return execFileSync(program, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 90000 });
 }
 function open(c: Release): Disk {
-  const credential = new AzureCliCredential({ tenantId: c.HOME_TID, subscription: c.SUBSCRIPTION });
+  // Azure CLI rejects --tenant with --subscription. The account check already verified both.
+  const credential = new AzureCliCredential({ subscription: c.SUBSCRIPTION });
   const client = new SandboxGroupClient(
     credential,
     endpointForRegion("eastus2"),

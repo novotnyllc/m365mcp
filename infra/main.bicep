@@ -45,8 +45,8 @@ param analysisSigningKey string
 @maxLength(44)
 param analysisReconcileKey string
 
-@description('Disable admission on this revision. Use the private controller pause command for an immediate durable stop across revisions.')
-param analysisEnabled bool = true
+@description('Enable admission on this revision. Use the private controller pause command for an immediate durable stop across revisions.')
+param analysisEnabled bool = false
 @minValue(1)
 @maxValue(1000)
 param analysisMonthlyLimit int = 1000
@@ -197,6 +197,7 @@ module aca './modules/aca.bicep' = {
     location: location
     environmentName: environment.name
     controllerUrl: sandboxes.outputs.controllerUrl
+    analysisEnabled: analysisEnabled
     analysisSigningKey: analysisSigningKey
     identityId: identity.id
     uamiClientId: identity.properties.clientId

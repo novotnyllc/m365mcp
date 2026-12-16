@@ -51,3 +51,45 @@ test("only controller credentials can pause or resume admission, with no public 
     output.mockRestore();
   }
 });
+
+test("cold cleanup waits for readiness before signing once, even while admission is paused", async () => {
+  const f = fixture();
+  await f.ledger.pause(f.signals);
+  const clock = vi.spyOn(Date, "now");
+  const transport = vi.spyOn(globalThis, "fetch");
+  try {
+    const started = Date.now();
+    transport.mockResolvedValueOnce(new Response(null, { status: 503 }));
+    transport.mockImplementationOnce(async (url, options) => {
+      expect(url).toBe(config.origin + "/healthz");
+      expect(options?.redirect).toBe("error");
+      expect(options?.headers).toBeUndefined();
+      clock.mockReturnValue(started + 45_000);
+      return new Response(null);
+    }).mockImplementationOnce(f.send);
+    await start(["cleanup"], { ...env, ANALYSIS_RECONCILE_KEY: config.cleanupKey.toString("base64") });
+    expect(f.requests).toHaveLength(1);
+    expect(f.requests[0]!.purpose).toBe("reconcile");
+    expect(JSON.parse(f.requests[0]!.body).deadline).toBe(started + 45_000 + 35_000);
+    expect(f.sandbox.inventory).toHaveBeenCalledOnce();
+    expect((await f.reserve(reservation())).status).toBe("unavailable");
+  } finally {
+    transport.mockRestore();
+    clock.mockRestore();
+  }
+});
+
+test("cleanup fails without replay on denied readiness or a lost signed response", async () => {
+  const transport = vi.spyOn(globalThis, "fetch");
+  const run = () => start(["cleanup"], { ...env, ANALYSIS_RECONCILE_KEY: config.cleanupKey.toString("base64") });
+  try {
+    transport.mockResolvedValueOnce(new Response(null, { status: 403 }));
+    await expect(run()).rejects.toThrow();
+    expect(transport).toHaveBeenCalledOnce();
+    transport.mockResolvedValueOnce(new Response(null)).mockRejectedValueOnce(Error("lost response"));
+    await expect(run()).rejects.toThrow("lost response");
+    expect(transport).toHaveBeenCalledTimes(3);
+  } finally {
+    transport.mockRestore();
+  }
+});
