@@ -188,6 +188,33 @@ function verify({ diagnostics, predictedResources: resources, outputs }, mode, s
   assert.equal(vars.COSMOS_ENDPOINT, outputs.cosmosEndpoint)
   assert.equal(vars.COSMOS_DATABASE, outputs.cosmosDatabase)
   assert.equal(vars.ALLOWED_SCOPES, scopes.join(','))
+  assert.equal(typeof vars.PERMISSION_GROUPS, 'string')
+  const policy = JSON.parse(vars.PERMISSION_GROUPS)
+  assert.equal(vars.PERMISSION_GROUPS, JSON.stringify(policy))
+  assert.deepEqual(policy, JSON.parse(readFileSync(join(infra, 'm365-permissions.json'), 'utf8')))
+  assert.equal(policy.readPreset, 'Read-Only')
+  assert.equal(policy.writePreset, 'Full Access')
+  assert.deepEqual(policy.groups.filter(g => g.requiresAll).map(g => g.id), ['advanced'])
+  const advanced = policy.groups.at(-1)
+  assert.equal(advanced.id, 'advanced')
+  assert.deepEqual(advanced.read.tools.toSorted(), [
+    'copilot-retrieve', 'download-bytes', 'get-download-url', 'get-subscription', 'list-subscriptions', 'search-query',
+  ])
+  assert.deepEqual(advanced.write.tools.toSorted(), [
+    'create-subscription', 'delete-subscription', 'get-upload-url', 'graph-batch', 'reauthorize-subscription', 'update-subscription',
+  ])
+  const byId = Object.fromEntries(policy.groups.map(group => [group.id, group]))
+  assert.equal(byId.send.read, undefined)
+  assert.deepEqual(byId.send.write.scopes.toSorted(), ['Mail.Send', 'Mail.Send.Shared'])
+  assert.deepEqual(byId.mail.write.scopes.toSorted(), ['Mail.ReadWrite', 'Mail.ReadWrite.Shared'])
+  assert.deepEqual(byId.settings.write.scopes, ['MailboxSettings.ReadWrite'])
+  for (const [wider, narrower] of Object.entries(policy.supersedes)) {
+    assert.equal(wider, narrower + 'Write')
+  }
+  const levels = policy.groups.flatMap(g => [g.read, g.write].filter(Boolean))
+  assert.deepEqual([...new Set(levels.flatMap(level => level.scopes))].sort(), scopes.toSorted())
+  assert.equal(new Set(levels.flatMap(level => level.tools)).size, 379)
+  assert.equal(policy.groups.flatMap(g => g.read?.tools ?? []).length, 191)
   assert.equal(vars.ENTRA_SCOPES, undefined)
   assert.equal(vars.ENTRA_CLIENT_SECRET, undefined)
   assert.deepEqual(JSON.parse(vars.PRESETS), [

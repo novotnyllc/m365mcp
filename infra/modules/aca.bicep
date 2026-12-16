@@ -86,6 +86,7 @@ var attachments = [
   { path: '/attachment', origins: ['http://127.0.0.1:3100', 'http://127.0.0.1:3101'] }
 ]
 var scopes = loadJsonContent('../m365-scopes.lock.json')
+var permissionGroups = loadJsonContent('../m365-permissions.json')
 var sidecarEnv = [
   { name: 'PUBLIC_BASE_URL', value: origin }
   { name: 'ALLOWED_HOSTS', value: host }
@@ -95,6 +96,7 @@ var sidecarEnv = [
   { name: 'COSMOS_DATABASE', value: database }
   { name: 'MASTER_KEYS', secretRef: 'master-keys' }
   { name: 'PRESETS', value: string(presets) }
+  { name: 'PERMISSION_GROUPS', value: string(permissionGroups) }
   { name: 'PASSTHROUGH', value: string(attachments) }
   { name: 'ALLOWED_SCOPES', value: join(scopes, ',') }
   { name: 'TRUSTED_PROXY_MODE', value: proxy ? 'cloudflare' : 'aca' }
