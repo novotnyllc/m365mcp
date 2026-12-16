@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { z } from "zod";
 import { revision, search, searchSchema } from "../catalog.ts";
+import type { Context } from "../dispatch.ts";
 import type { Config } from "../config.ts";
 import type { Session } from "../store/session-cache.ts";
 import { HttpError, json } from "./request.ts";
@@ -16,8 +17,8 @@ const identifier = z.string().regex(/^[a-z0-9-]{1,100}$/);
 const requestId = z.string().regex(/^[A-Za-z0-9_-]{16,80}$/);
 const args = z.record(z.string(), z.unknown());
 const snapshot = z.strictObject({
-  operation: z.enum(["list-mail-messages", "get-calendar-view"]),
-  arguments: args,
+  operation: identifier,
+  arguments: z.strictObject({}),
 });
 export const executeSchema = z.discriminatedUnion("kind", [
   z.strictObject({
@@ -73,7 +74,7 @@ export async function compact(
   session: Session,
   names: string[],
   rpc: Record<string, unknown>,
-  execute: (input: Execute) => Promise<object>,
+  execute: (input: Execute, progress: Context["progress"]) => Promise<object>,
 ) {
   const { method, id } = rpc;
   const p = rpc.params ?? {};
@@ -84,14 +85,27 @@ export async function compact(
     (typeof id === "string" && Buffer.byteLength(id) > 96)
   )
     throw new HttpError(400);
+  let streamed = 0;
+  const event = (data: object) => "event: message\ndata: " + JSON.stringify(data) + "\n\n";
+  function respond(status: number, data: object) {
+    if (streamed) res.end(event(data));
+    else json(res, status, data);
+  }
   const error = (status: number, code: number, message: string, data?: object) =>
-    json(res, status, { jsonrpc: "2.0", id: id ?? null, error: { code, message, data } });
+    respond(status, { jsonrpc: "2.0", id: id ?? null, error: { code, message, data } });
   const head = req.headers;
   if (head.origin !== undefined && head.origin !== c.PUBLIC_BASE_URL) throw new HttpError(403);
   const version = head["mcp-protocol-version"];
   const meta = p._meta;
   if (meta !== undefined && !object(meta)) throw new HttpError(400);
   const requested = meta?.[metadata + "protocolVersion"];
+  if (
+    head["mcp-session-id"] !== undefined ||
+    (requested === undefined &&
+      (meta?.[metadata + "clientInfo"] !== undefined ||
+        meta?.[metadata + "clientCapabilities"] !== undefined))
+  )
+    return error(400, -32020, "Header mismatch");
   const current = version === modern || requested !== undefined || method === "server/discover";
   if (
     ["origin", "mcp-method", "mcp-name", "mcp-protocol-version"].some(
@@ -121,8 +135,9 @@ export async function compact(
   const cache = current ? { cacheScope: "private", ttlMs: 0 } : {};
   function send(result: object, limit = 32768) {
     const reply = { jsonrpc: "2.0", id, result: { ...complete, ...result } };
-    if (Buffer.byteLength(JSON.stringify(reply)) > limit) return error(200, -32603, "Response too large");
-    json(res, 200, reply);
+    if (streamed + Buffer.byteLength(streamed ? event(reply) : JSON.stringify(reply)) > limit)
+      return error(200, -32603, "Response too large");
+    respond(200, reply);
   }
   if (method === "initialize" && !current) {
     if (!clientInfo(p.clientInfo) || !object(p.capabilities) || typeof p.protocolVersion !== "string")
@@ -157,9 +172,31 @@ export async function compact(
     if (p.name !== "execute") return error(200, -32602, "Unknown tool");
     const envelope = executeSchema.safeParse(p.arguments);
     if (!envelope.success) throw new HttpError(400);
-    return reply(await execute(envelope.data), 32768);
+    const token = meta?.progressToken;
+    let sequence = 0;
+    const progress: Context["progress"] = (stage) => {
+      if (
+        envelope.data.kind !== "analysis" ||
+        sequence >= 3 ||
+        !["fetching", "analyzing", "cleaning up"].includes(stage) ||
+        !head.accept?.split(",").some((s) => s.trim() === "text/event-stream") ||
+        res.destroyed ||
+        !(Number.isSafeInteger(token) || (typeof token === "string" && Buffer.byteLength(token) <= 96))
+      )
+        return;
+      const frame = event({
+        jsonrpc: "2.0",
+        method: "notifications/progress",
+        params: { progressToken: token, progress: ++sequence, message: stage },
+      });
+      if (!streamed) res.writeHead(200, { "content-type": "text/event-stream" });
+      streamed += Buffer.byteLength(frame);
+      res.write(frame);
+    };
+    return reply(await execute(envelope.data, progress), 32768);
   } catch (e) {
     if (e instanceof HttpError && e.status === 400) return error(200, -32602, "Invalid arguments");
+    if (streamed) return error(200, -32603, "Analysis unavailable");
     throw e;
   }
 }

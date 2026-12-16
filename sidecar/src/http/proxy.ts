@@ -4,6 +4,7 @@ import { pipeline } from "node:stream/promises";
 import type { Config } from "../config.ts";
 import { resolveSelection } from "../permissions.ts";
 import { mark } from "../logger.ts";
+import { dispatch } from "../dispatch.ts";
 import { compact } from "./compact.ts";
 import { checkKeys, HttpError, json, parse, read } from "./request.ts";
 import type { Runtime } from "./server.ts";
@@ -48,7 +49,11 @@ async function relay(response: IncomingMessage, res: ServerResponse, download = 
     throw new HttpError(502);
   }
   const mime = response.headers["content-type"]?.split(";")[0]?.trim().toLowerCase();
-  const allowed = download ? "application/octet-stream" : mime === "text/event-stream" ? mime : "application/json";
+  const allowed = download
+    ? "application/octet-stream"
+    : mime === "text/event-stream"
+      ? mime
+      : "application/json";
   res.writeHead(status, { "Content-Type": allowed });
   await pipeline(response, res);
 }
@@ -103,7 +108,7 @@ export async function proxy(req: IncomingMessage, res: ServerResponse, rt: Runti
   const budget = Math.max(limit, 16 * 1024 * 1024);
   let admitted: string | undefined;
   try {
-    await rt.grants.session(raw, (pk) => {
+    const admission = await rt.grants.session(raw, (pk) => {
       if (bytes > limit) throw new HttpError(413);
       const count = rt.pending.get(pk) ?? 0;
       if (count >= 4 || rt.bufferedBytes + bytes > budget || !rt.sessions.take(pk, 60, 6000))
@@ -113,16 +118,22 @@ export async function proxy(req: IncomingMessage, res: ServerResponse, rt: Runti
       admitted = pk;
     });
     if (res.destroyed) return;
-    const body = await read(req, limit, "application/json");
+    const body = await read(
+      req,
+      admission.preset.startsWith("p2.") ? Math.min(limit, 65536) : limit,
+      "application/json",
+    );
     // A chunked request initially reserves its limit. Release the unused part
     // before reserving space for a filtered tools/list response.
     const used = Math.min(bytes, Buffer.byteLength(body));
     rt.bufferedBytes -= bytes - used;
     bytes = used;
     const rpc = parse(body);
-    if (!rpc || typeof rpc !== "object" || Array.isArray(rpc) || rpc.jsonrpc !== "2.0") throw new HttpError(400);
+    if (!rpc || typeof rpc !== "object" || Array.isArray(rpc) || rpc.jsonrpc !== "2.0")
+      throw new HttpError(400);
     // Reading the body can outlive revocation, rotation or access token expiry.
-    const session = await rt.grants.session(raw);
+    const candidate = await rt.grants.session(raw);
+    const session = candidate.preset.startsWith("p2.") ? await rt.grants.authoritative(raw) : candidate;
     mark(res, "mcp_request", session);
     const selection = resolveSelection(rt.c, rt.scopes, session.preset);
     if (!selection) throw new HttpError(403);
@@ -131,10 +142,25 @@ export async function proxy(req: IncomingMessage, res: ServerResponse, rt: Runti
       if (!rt.c.M365_LISTENER_DIGEST || !tools) throw new HttpError(403);
       if (Buffer.byteLength(body) > 65536) throw new HttpError(413);
       checkKeys(body);
-      if ((rpc.method === "notifications/initialized"
+      if (
+        rpc.method === "notifications/initialized"
           ? rpc.id !== undefined
-          : typeof rpc.id !== "string" && !Number.isSafeInteger(rpc.id))) throw new HttpError(400);
-      return await compact(req, res, rt.c, session, tools, rpc, async () => { throw new HttpError(503); });
+          : typeof rpc.id !== "string" && !Number.isSafeInteger(rpc.id)
+      )
+        throw new HttpError(400);
+      const controller = new AbortController();
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]);
+      const close = () => controller.abort();
+      res.once("close", close);
+      try {
+        if (res.destroyed) return;
+        return await compact(req, res, rt.c, session, tools, rpc, (input, progress) =>
+          dispatch(rt, raw, session, input, signal, progress),
+        );
+      } finally {
+        res.off("close", close);
+        controller.abort();
+      }
     }
     if (rt.c.PERMISSION_GROUPS) {
       if (!tools || !groupedMethods.has(rpc.method)) throw new HttpError(403);

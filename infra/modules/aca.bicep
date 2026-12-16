@@ -154,6 +154,8 @@ var upstream = {
     { name: 'MS365_MCP_DISABLE_DCR', value: 'true' }
     { name: 'MS365_MCP_TRUST_PROXY_HOPS', value: '0' }
     { name: 'MS365_MCP_ATTACHMENT_URL_BASE', value: origin }
+    { name: 'MS365_MCP_GRAPH_MAX_RETRIES', value: '0' }
+    { name: 'MS365_MCP_AUDIT_LOG', value: 'false' }
     { name: 'MS365_MCP_REDACT_PII', value: 'true' }
     { name: 'LOG_LEVEL', value: 'error' }
   ]

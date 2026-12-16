@@ -139,6 +139,7 @@ const aliases = new Map([
 ]);
 const analysis = {
   version: "daily-v1",
+  reads: "Set arguments to {}. from is the first UTC day. days is 1–31. The broker supplies the time range.",
   signature: "function analyze(inputs) { return {rows: []} }",
   limits: "1–4 reads as input1..input4, 100 rows each, 16 KiB JS, 8 KiB result, 15s total",
   privacy: "Azure receives your full program and projected fields. Never embed data or secrets.",
@@ -207,10 +208,18 @@ export function search(c: Config, pk: string, preset: string, tools: readonly st
     .flatMap((name) => {
       const rule = registry.get(name);
       if (!rule || (area && rule.area !== area)) return [];
-      const intent = rule.projection === "mail" ? "unread inbox" : rule.projection === "calendar" ? "upcoming meetings" : "";
+      const intent =
+        rule.projection === "mail"
+          ? "unread inbox"
+          : rule.projection === "calendar"
+            ? "upcoming meetings"
+            : "";
       const words = (rule.area + " " + name + " " + intent + " " + (rule.description ?? "")).toLowerCase();
-      if (!terms.every((options) => options.some(t => words.includes(t)))) return [];
-      const score = name === query ? 100 : terms.filter((options) => options.some(t => name.includes(t) || intent.includes(t))).length;
+      if (!terms.every((options) => options.some((t) => words.includes(t)))) return [];
+      const score =
+        name === query
+          ? 100
+          : terms.filter((options) => options.some((t) => name.includes(t) || intent.includes(t))).length;
       return [{ name, rule, score }];
     })
     .sort((a, b) => b.score - a.score || (a.name < b.name ? -1 : 1));

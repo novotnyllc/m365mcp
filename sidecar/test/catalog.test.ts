@@ -91,8 +91,13 @@ test("path and Graph page constraints match the supported operations", () => {
   expect(valid("list-mail-messages", { select: "attachments" })).toBe(false);
   expect(operationFor(full, "list-online-meetings")).toBeUndefined();
 });
-test("intent search keeps literal matches and ranks authorized projections",()=>{
-  for (const [query,name] of [["unread mail","list-mail-messages"],["upcoming meetings","get-calendar-view"]] as const) {
-    expect(search(c,"pk","p",full,{query})).toMatchObject({items:expect.arrayContaining([expect.objectContaining({operation:name})])});
+test("intent search keeps literal matches and ranks authorized projections", () => {
+  for (const [query, name] of [
+    ["unread mail", "list-mail-messages"],
+    ["upcoming meetings", "get-calendar-view"],
+  ] as const) {
+    expect(search(c, "pk", "p", full, { query })).toMatchObject({
+      items: expect.arrayContaining([expect.objectContaining({ operation: name })]),
+    });
   }
 });

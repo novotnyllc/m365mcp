@@ -1,0 +1,234 @@
+import http from "node:http";
+import { expect, test, vi } from "vitest";
+import { compactFixture } from "./compact-fixture.ts";
+import { listen } from "./web.ts";
+import { revision } from "../src/catalog.ts";
+import { dispatchApproved, type Direct } from "../src/dispatch.ts";
+import { directResult, type Row } from "../src/listener.ts";
+
+async function fixture() {
+  const calls: { headers: http.IncomingHttpHeaders; id: string; name: string; args: Row; route: string }[] =
+    [];
+  const state = {
+    code: 200,
+    data: { value: [{ subject: "test", sender: { name: "user" } }] } as Row,
+    mode: "normal",
+    beforeReply: async () => {},
+  };
+  const listener = (route: string) =>
+    listen(
+      http.createServer(async (req, res) => {
+        let text = "";
+        for await (const part of req) text += part;
+        const { id, params } = JSON.parse(text);
+        calls.push({ id, headers: req.headers, name: params.name, args: params.arguments, route });
+        await state.beforeReply();
+        const result = {
+          content: [{ type: "text", text: JSON.stringify(state.data) }],
+          _meta: { http_status: state.code, secret: "canary" },
+          isError: state.code >= 400,
+        };
+        const packet = JSON.stringify({
+          jsonrpc: "2.0",
+          id: state.mode === "mismatch" ? "other" : id,
+          result,
+        });
+        const stream = state.mode.startsWith("sse");
+        res.writeHead(200, { "content-type": stream ? "text/event-stream" : "application/json" });
+        res.end(
+          stream ? ("event: message\ndata: " + packet + "\n\n").repeat(state.mode === "sse" ? 1 : 2) : packet,
+        );
+      }),
+    );
+  const app = await compactFixture({
+    PRESETS: JSON.stringify([
+      { name: "Read-Only", origin: await listener("read") },
+      { name: "Full Access", origin: await listener("write") },
+    ]),
+  });
+  const execute = (token: string, input: Row, headers: Record<string, string> = {}, meta: Row = {}) =>
+    app.rpc(token, "tools/call", { name: "execute", arguments: input, _meta: meta }, headers);
+  return { ...app, calls, state, execute };
+}
+const read = { kind: "direct", operation: "list-mail-messages", revision, arguments: {} };
+const program = {
+  kind: "analysis",
+  revision,
+  requestId: "0123456789abcdef",
+  from: "2026-01-01",
+  days: 7,
+  shape: "daily-v1",
+  program: "function analyze(inputs){return {rows:[]}}",
+  reads: [
+    { operation: "list-mail-messages", arguments: {} },
+    { operation: "get-calendar-view", arguments: {} },
+  ],
+};
+const send: Direct = {
+  kind: "direct",
+  operation: "send-mail",
+  revision,
+  requestId: "0123456789abcdef",
+  arguments: { to: "x@example.invalid", subject: "test", text: "body" },
+};
+
+test("mixed grant direct reads bind inner RPC and never launch or mutate", async () => {
+  const { rt, execute, connect, calls } = await fixture();
+  const { access_token } = await connect();
+  rt.services.analysis = vi.fn();
+  const response = await execute(access_token, read, { "mcp-name": "execute", cookie: "not-for-listener" });
+  expect(JSON.parse(response.body)).toMatchObject({
+    id: 42,
+    result: { structuredContent: { data: { value: [{ subject: "test" }] } } },
+  });
+  expect(response.body).not.toContain("canary");
+  expect(calls[0]).toMatchObject({
+    name: "list-mail-messages",
+    args: { top: 10 },
+    route: "write",
+    headers: { authorization: "Bearer delegated" },
+  });
+  expect(calls[0]?.id).not.toBe(42);
+  expect(calls[0]?.headers.cookie).toBeUndefined();
+  expect(calls[0]?.headers["mcp-name"]).toBeUndefined();
+  expect(rt.services.analysis).not.toHaveBeenCalled();
+  for (const denied of [
+    send,
+    { ...read, revision: "old" },
+    { ...read, arguments: { expand: "attachments" } },
+    { ...read, arguments: { fetchAllPages: true } },
+    { ...read, operation: "execute" },
+    { ...read, operation: "graph-batch" },
+    { ...read, operation: "get-download-url" },
+    { ...read, arguments: { skiptoken: "https://graph.microsoft.com/me/messages" } },
+    { ...read, confirm: true },
+  ])
+    expect(JSON.parse((await execute(access_token, denied)).body).error).toBeTruthy();
+  expect(calls).toHaveLength(1);
+});
+test("safe local continuations never forward URLs or expose capabilities", async () => {
+  const { state, connect, calls, execute } = await fixture();
+  const { access_token } = await connect();
+  state.data = {
+    value: [{ id: "message", "@microsoft.graph.downloadUrl": "secret", body: { content: "https://secret" } }],
+    "@odata.nextLink": "https://graph.microsoft.com/v1.0/me/messages?$skiptoken=AA00",
+  };
+  const first = await execute(access_token, read);
+  expect(first.body).not.toContain("secret");
+  const cursor = JSON.parse(first.body).result.structuredContent.nextCursor;
+  expect(cursor).toBeTruthy();
+  await execute(access_token, { ...read, arguments: { top: 20 }, cursor });
+  await execute(access_token, { ...read, cursor });
+  expect(calls).toHaveLength(2);
+  expect(calls[1]?.args.skiptoken).toBe("AA00");
+  expect(
+    directResult("list-subscriptions", {
+      value: [{ id: "s", clientState: "x", notificationUrl: "y", subject: "z" }],
+    }),
+  ).toEqual({ value: [{ id: "s" }] });
+  expect(
+    directResult("get-online-meeting", { id: "m", joinMeetingIdSettings: { passcode: "x" }, body: "secret" }),
+  ).toEqual({ id: "m" });
+});
+test("bounded listener responses, explicit errors and revocation suppress release", async () => {
+  const { state, execute, connect, db } = await fixture();
+  const { access_token } = await connect();
+  state.mode = "sse";
+  expect((await execute(access_token, read)).status).toBe(200);
+  for (const mode of ["mismatch", "sse-multiple"]) {
+    state.mode = mode;
+    expect((await execute(access_token, read)).status).toBe(502);
+  }
+  state.mode = "normal";
+  state.data = { subject: "x".repeat(1024 * 1024) };
+  expect((await execute(access_token, read)).status).toBe(502);
+  state.data = { subject: "canary" };
+  state.code = 429;
+  expect((await execute(access_token, read)).status).toBe(429);
+  state.code = 200;
+  state.beforeReply = async () => {
+    for (const row of db.rows.values()) if (row.type === "grant") row.status = "revoked";
+  };
+  const denied = await execute(access_token, read);
+  expect(denied.status).toBe(401);
+  expect(denied.body).not.toContain("canary");
+});
+test("analysis validates every read first, projects UTC dates and flags, reports only trusted stages", async () => {
+  const { state, rt, execute, connect, calls } = await fixture();
+  const { access_token } = await connect({ mail: "read" });
+  const service = (rt.services.analysis = vi.fn(async (ctx) => {
+    expect(ctx.session.access).toBeUndefined();
+    ctx.progress("fetching");
+    state.data = { value: [{ receivedDateTime: "2026-01-01T01:00:00Z", isRead: true, subject: "canary" }] };
+    expect(await ctx.snapshot(0)).toEqual({ rows: [{ day: "2026-01-01", isRead: true }], more: false });
+    state.data = {
+      value: [
+        {
+          start: { dateTime: "2026-01-02T00:00:00.0000000", timeZone: "UTC" },
+          isCancelled: false,
+          id: "canary",
+        },
+      ],
+    };
+    expect(await ctx.snapshot(1)).toEqual({ rows: [{ day: "2026-01-02", isCancelled: false }], more: false });
+    ctx.progress("analyzing");
+    return { rows: [] };
+  }));
+  expect(JSON.parse((await execute(access_token, program)).body).error).toBeTruthy();
+  expect(service).not.toHaveBeenCalled();
+  expect(calls).toHaveLength(0);
+  const both = await connect();
+  const response = await execute(
+    both.access_token,
+    program,
+    { accept: "application/json, text/event-stream" },
+    { progressToken: "step" },
+  );
+  expect(response.body).toContain("notifications/progress");
+  expect(response.body).toContain("structuredContent");
+  expect(response.body).not.toContain("canary");
+  expect(calls).toHaveLength(2);
+});
+test("approved execution stays unavailable without a human decision and requires a positive acknowledgment", async () => {
+  const { state, rt, connect, execute, calls } = await fixture();
+  const { access_token } = await connect({ send: "write" });
+  const grant = await rt.grants.session(access_token);
+  expect((await execute(access_token, send)).status).toBe(503);
+  expect(calls).toHaveLength(0);
+  state.code = 202;
+  state.data = { message: "OK!" };
+  const invoke = () => dispatchApproved(rt, grant, "fresh", send, AbortSignal.timeout(2000));
+  await invoke();
+  expect(calls[0]?.headers.authorization).toBe("Bearer fresh");
+  expect(calls[0]?.args).toMatchObject({ confirm: true, body: { Message: { subject: "test" } } });
+  state.code = 429;
+  await expect(invoke()).rejects.toMatchObject({ status: 429 });
+  expect(calls).toHaveLength(2);
+});
+test("an upstream 429 blocks remaining analysis reads and no launch receives data", async () => {
+  const { rt, execute, connect, calls, state } = await fixture();
+  const { access_token } = await connect();
+  state.code = 429;
+  rt.services.analysis = async (ctx) => {
+    await expect(ctx.snapshot(0)).rejects.toMatchObject({ status: 429 });
+    await expect(ctx.snapshot(1)).rejects.toMatchObject({ status: 400 });
+    return { status: "failed" };
+  };
+  await execute(access_token, program);
+  expect(calls).toHaveLength(1);
+});
+test("a stale replica cannot establish freshness using prior positive reads", async () => {
+  const { execute, connect, calls, db, rt } = await fixture();
+  const { access_token } = await connect();
+  await rt.grants.session(access_token);
+  const readStale = db.read.bind(db);
+  const stale = structuredClone([...db.rows.values()].find((d) => d.type === "grant")!);
+  vi.spyOn(db, "read").mockImplementation(async (pk, id) => (id === "grant" ? stale : readStale(pk, id)));
+  for (const row of db.rows.values())
+    if (row.type === "grant") {
+      row.status = "revoked";
+      row._etag = "new";
+    }
+  expect((await execute(access_token, read)).status).toBe(503);
+  expect(calls).toHaveLength(0);
+});

@@ -14,7 +14,30 @@ const entry = process.argv[2] ?? "/usr/local/lib/node_modules/@softeria/ms-365-m
 // No outbound connection is needed for discovery, listing, or rejecting unavailable tools.
 // Block outbound sockets even when testing the extracted package outside Docker.
 const guard = "data:text/javascript," + encodeURIComponent(
-  "import { Socket } from 'node:net'; Socket.prototype.connect = globalThis.fetch = () => process.exit(93);",
+  `import { Socket } from "node:net";
+   Socket.prototype.connect = () => process.exit(93);
+   const seen = new Set();
+   globalThis.fetch = async (input, init) => {
+     const url = new URL(input);
+     const fail = () => process.exit(93);
+     if (url.origin !== "https://graph.microsoft.com") fail();
+     const key = url.pathname + (url.pathname.endsWith("/sendMail") ? JSON.parse(init.body).Message.subject : "");
+     if (seen.has(key)) fail();
+     seen.add(key);
+     if (url.pathname === "/v1.0/me/messages" && init.method === "GET")
+       return Response.json({value:[{id:"synthetic",isRead:true}]});
+     if (url.pathname === "/v1.0/me/calendarView" && init.method === "GET")
+       return Response.json({value:[{isCancelled:false}]});
+     if (url.pathname === "/v1.0/me/sendMail" && init.method === "POST") {
+       const body = JSON.parse(init.body);
+       if (body.Message?.subject==="acceptedCanary") return new Response(null,{status:202});
+       if (body.Message?.subject !== "subjectCanary") fail();
+       return Response.json({error:{code:"TooManyRequests",message:"Slow down"}},{status:429});
+     }
+     if (["/v1.0/me/calendars","/v1.0/me/todo/lists"].includes(url.pathname) && init.method === "POST")
+       return Response.json({id:"synthetic"},{status:201});
+     fail();
+   };`,
 );
 const query = "?code=codeCanary&state=stateCanary&t=ticketCanary";
 const checkLogs = text => {
@@ -86,6 +109,7 @@ async function test(readOnly) {
   const root = mkdtempSync(join(tmpdir(), "listener-"));
   const env = {
     HOME: root, MS365_MCP_LOG_DIR: join(root, "logs"), NODE_ENV: "production",
+    MS365_MCP_GRAPH_MAX_RETRIES: "0", MS365_MCP_AUDIT_LOG: "false",
     LOG_LEVEL: "error", MS365_MCP_REDACT_PII: "true", MS365_MCP_DISABLE_CIMD: "true",
     MS365_MCP_DISABLE_DCR: "true", MS365_MCP_TRUST_PROXY_HOPS: "0",
     MS365_MCP_ATTACHMENT_URL_BASE: "https://mcp.example.invalid",
@@ -189,6 +213,25 @@ async function test(readOnly) {
     assert.equal(hello.jsonrpc, "2.0");
     assert(names.includes("list-mail-messages"));
     assert.equal(names.includes("send-mail"), !readOnly);
+    const auth = "Bearer e30." + Buffer.from(JSON.stringify({upn:"testCanary@example.invalid"})).toString("base64url") + ".synthetic";
+    const operations = [
+      ["list-mail-messages",{top:1},200],
+      ["get-calendar-view",{startDateTime:"2026-01-01T00:00:00Z",endDateTime:"2026-01-02T00:00:00Z"},200],
+      ...readOnly ? [] : [
+        ["create-calendar",{body:{name:"Synthetic"},confirm:true},201],
+        ["create-todo-task-list",{body:{displayName:"Synthetic"},confirm:true},201],
+        ["send-mail",{body:{Message:{subject:"acceptedCanary",body:{contentType:"text",content:"synthetic"},toRecipients:[{emailAddress:{address:"testCanary@example.invalid"}}]}},confirm:true},202],
+        ["send-mail",{body:{Message:{subject:"subjectCanary",body:{contentType:"text",content:"synthetic"},toRecipients:[{emailAddress:{address:"testCanary@example.invalid"}}]}},confirm:true},429],
+      ],
+    ];
+    for(const [name,args,status] of operations) {
+      const response=await rpc("tools/call",{name,arguments:args},auth);
+      const message=await response.json();
+      assert.equal(message.result?._meta?.http_status,status,name);
+      assert.equal(!!message.result.isError,status===429);
+      if(status===202) assert.deepEqual(JSON.parse(message.result.content[0].text),{message:"OK!"});
+      if(status===200) assert.equal(JSON.parse(message.result.content[0].text).value.length,1);
+    }
     assert.equal((await rpc("tools/list", {}, "Invalid deniedCanary")).status, 401);
     const missing = readOnly ? "send-mail" : "nonexistent-tool";
     const reply = await rpc("tools/call", { name: missing, arguments: { recipient: "testCanary@example.invalid" } });

@@ -237,6 +237,7 @@ function verify({ diagnostics, predictedResources: resources, outputs }, mode, s
     const vars = Object.fromEntries(container.env.map(e => [e.name, e.value]))
     assert.deepEqual(vars, {
       MS365_MCP_DISABLE_CIMD: 'true', MS365_MCP_DISABLE_DCR: 'true', MS365_MCP_TRUST_PROXY_HOPS: '0',
+      MS365_MCP_GRAPH_MAX_RETRIES: '0', MS365_MCP_AUDIT_LOG: 'false',
       MS365_MCP_ATTACHMENT_URL_BASE: origin, MS365_MCP_REDACT_PII: 'true', LOG_LEVEL: 'error',
     })
   }

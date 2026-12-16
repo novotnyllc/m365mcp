@@ -1,3 +1,4 @@
+import type { DispatchServices } from "../dispatch.ts";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import { isIP } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
@@ -110,6 +111,7 @@ export async function initialize(c: Config, db: Store, allowed: (user: Identity)
     reserved: new RateLimit(),
     sessions: new RateLimit(),
     pending: new Map<string, number>(),
+    services: {} as DispatchServices,
     bufferedBytes: 0,
   };
 }

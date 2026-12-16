@@ -32,9 +32,16 @@ export async function read(req: IncomingMessage, limit: number, type: string) {
     if (length > limit) throw new HttpError(413);
     chunks.push(chunk);
   }
-  if (req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== type || req.headers["content-encoding"])
+  if (
+    req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== type ||
+    req.headers["content-encoding"]
+  )
     throw new HttpError(400);
-  return Buffer.concat(chunks).toString("utf8");
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks));
+  } catch {
+    throw new HttpError(400);
+  }
 }
 export function parse(text: string) {
   try {
@@ -64,7 +71,8 @@ export function checkKeys(text: string) {
       if (text[at] !== ":") continue;
       const key: string = JSON.parse(token);
       const keys = stack.at(-1);
-      if (!keys || keys.has(key) || ["__proto__", "constructor", "prototype"].includes(key)) throw new HttpError(400);
+      if (!keys || keys.has(key) || ["__proto__", "constructor", "prototype"].includes(key))
+        throw new HttpError(400);
       keys.add(key);
     }
   }

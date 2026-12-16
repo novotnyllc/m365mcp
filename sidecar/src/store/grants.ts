@@ -314,7 +314,25 @@ export class Grants {
     if (cached) return this.allowed(cached) ? cached : this.invalidate(cached.pk);
     return this.cache.hydrate(raw, pk, (state) => this.hydrate(token, state));
   }
-  private async hydrate(token: Token, state: SessionLoad) {
+  // A point read under session consistency can be stale on another replica.
+  // The conditional write serializes this decision against revocation at the
+  // partition owner. Never use a cached or coalesced load for a broker check.
+  async authoritative(raw: string): Promise<Session> {
+    const token = verify(this.config, "access", raw);
+    if (!token) throw new Denied();
+    return this.hydrate(token, { rotated:false, revoked:false }, true);
+  }
+  async confirmGrant(expected: Metadata) {
+    const grant = await this.db.read(expected.pk, "grant");
+    if (!grant?.box || !active(grant) || !this.allowed(grant) || grant.tid !== expected.tid ||
+        grant.oid !== expected.oid || grant.client_id !== expected.client_id || grant.preset !== expected.preset ||
+        grant.created_at !== expected.created_at) throw new Denied();
+    if (!(await this.db.batch(grant.pk, [replace(grant, {...grant, _etag:undefined, ttl:ttl(grant)})])))
+      throw new Denied();
+    if (!active(grant)) throw new Denied();
+    return grant;
+  }
+  private async hydrate(token: Token, state: SessionLoad, authoritative = false) {
     const stale = () => {
       if (state.revoked) throw new Denied();
       return state.rotated;
@@ -329,15 +347,15 @@ export class Grants {
       const { grant, item, key, creds } = loaded;
       const fresh = creds.expires <= now() + 60 ? await this.renew(grant, creds) : creds;
       const updated = { ...grant, last_used_at: now() };
-      if (
-        (fresh !== creds || grant.last_used_at <= now() - 60) &&
-        !(await this.db.batch(grant.pk, [replace(grant, this.encrypt(updated, key, fresh))]))
-      )
-        continue;
+      if (authoritative || fresh !== creds || grant.last_used_at <= now() - 60) {
+        const checks = [replace(grant, this.encrypt(updated, key, fresh))];
+        if (authoritative) checks.push(replace(item, {...item, _etag:undefined, ttl:ttl(item)}));
+        if (!(await this.db.batch(grant.pk, checks))) continue;
+      }
       if (stale()) continue;
       if (!active(item) || !active(grant) || fresh.expires <= now()) throw new Denied();
       const session = { ...updated, access: fresh.access };
-      this.cache.put(token.raw, session, Math.min(item.idle_expiry, fresh.expires - 60));
+      if (!authoritative) this.cache.put(token.raw, session, Math.min(item.idle_expiry, fresh.expires - 60));
       return session;
     }
     throw new Unavailable();
