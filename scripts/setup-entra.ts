@@ -124,6 +124,7 @@ function drift(app: Application, callback?: string) {
   if (app.spa.redirectUris.length || !equal(app.web.redirectUris, callback ? [callback] : [])) issues.push("redirect URIs");
   return issues;
 }
+const ficName = "m365mcp-uami";
 function checkCredential({ app, credential }: Registration, o: Settings) {
   const password = app.passwordCredentials[0];
   if (password) {
@@ -134,7 +135,7 @@ function checkCredential({ app, credential }: Registration, o: Settings) {
     requireCondition(saved === password.keyId, "Unexpected client secret key ID. Check for replacement or partial issuance");
   }
   if (credential) {
-    requireCondition(o.mode === "fic" && credential.issuer === issuer(o.tid) &&
+    requireCondition(o.mode === "fic" && credential.name === ficName && credential.issuer === issuer(o.tid) &&
       credential.audiences[0] === "api://AzureADTokenExchange" &&
       guid.safeParse(credential.subject).success && (!o.uami || credential.subject === o.uami),
     "Unexpected federated credential");
@@ -220,7 +221,7 @@ export async function run(args: string[]) {
     if (!bootstrap && !active) {
       if (o.mode === "secret") await issuePassword(o, reg.path);
       else api.rest(reg.path + "/federatedIdentityCredentials", "POST", {
-        name: "m365mcp-uami", issuer: issuer(o.tid), subject: o.uami, audiences: ["api://AzureADTokenExchange"],
+        name: ficName, issuer: issuer(o.tid), subject: o.uami, audiences: ["api://AzureADTokenExchange"],
       });
     }
     const clientId = reg.app.appId;

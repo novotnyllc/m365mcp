@@ -1,4 +1,6 @@
-FROM node:26-alpine AS build
+FROM node:26-alpine@sha256:df75aada7d777a1df91caffb68473c444bd6c9704280d878e6d66b4f638a58d3 AS base
+
+FROM base AS build
 WORKDIR /app
 COPY package.json package-lock.json tsconfig.base.json ./
 COPY scripts/package.json scripts/
@@ -8,7 +10,7 @@ COPY sidecar/tsconfig.json sidecar/
 COPY sidecar/src sidecar/src
 RUN npm run build && npm ci --omit=dev --ignore-scripts --workspace sidecar --no-audit --no-fund
 
-FROM node:26-alpine
+FROM base
 WORKDIR /app
 COPY LICENSE ./
 COPY --from=build /app/node_modules ./node_modules
