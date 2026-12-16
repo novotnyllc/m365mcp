@@ -31,8 +31,16 @@ az group create --name "$RG" --location "$LOCATION"
 **Before upgrading an existing dedicated registration**, stay signed into its
 original home tenant. Verify the subscription and use the current client ID,
 sole HTTPS callback and managed identity **principal ID** from the existing
-deployment. Set `BASE` to the current public origin. Skip bootstrap. With
-tracing disabled, run the following before rolling out the new broker.
+deployment. Set `BASE` to the current public origin. Skip bootstrap.
+
+Before using the general finalize command, inspect the existing application
+in Entra. Require exactly one Web redirect URI, `$BASE/callback`. For federation
+require exactly one credential named `m365mcp-uami`, with the home-tenant
+issuer `https://login.microsoftonline.com/$HOME_TID/v2.0`, subject `$UAMI_OID`
+and sole audience `api://AzureADTokenExchange`. Verify that subject against
+the deployed identity's principal ID. For secret mode require the original
+active secret ID and no federated credentials. Stop on drift before making
+changes. With tracing disabled, run the following before rolling out the broker.
 
 ```sh
 registration=(--tenant-id "$HOME_TID" --client-id "$ENTRA_CLIENT_ID"
@@ -263,6 +271,22 @@ fi
 node infra/test/check-sandbox-access.mjs "${access[@]}" &&
   node scripts/smoke-live.ts --url "$BASE" --aca-fqdn "$FQDN"
 ```
+
+Compare the **serving revisions** and scheduled job against the approved
+deployment inputs in a restricted operator session. Inspect only these
+settings. Never export the full environment.
+
+- Check the broker's `ALLOWED_TENANTS`, `ALLOWED_SUBJECTS` and
+  `ALLOWED_CIMD_CLIENTS` for missing or extra entries. Tenant and subject
+  lists are additive. An omitted client list means open discovery.
+- Check the controller's `ANALYSIS_ENABLED`, `ANALYSIS_MONTHLY_LIMIT` and
+  `ANALYSIS_HEADROOM_CENTS`. Confirm the effective cap matches the approved
+  budget after the fixed cleanup reserve. Verify the durable pause state
+  separately from the enabled setting.
+- Verify the reconciliation job uses the same controller digest, cleanup
+  argument, 15-minute schedule, one replica, 45-second timeout and zero
+  retries. Check the last execution and alert destination. Leave this
+  job active even when analysis is paused.
 
 Fail closed on a missing inventory page, unexpected role, active revision,
 identity attachment, image, origin, group, disk or ingress port. Review any

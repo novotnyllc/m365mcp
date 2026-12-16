@@ -327,7 +327,7 @@ test("inventory pages are confined to the dedicated group and include unmatched 
   let page = 0;
   const nextLink = base + "sandboxes?skipToken=abc&api-version=" + version;
   f.routes["GET sandboxes"] = () => ({ status: 200, body: ++page === 1
-    ? { value: [guest], nextLink }
+    ? { value: [{ ...guest, sandboxGroupId: config.group.toUpperCase(), region: "EastUS2" }], nextLink }
     : { value: [{ ...guest, id: "guest-2", labels: {} }] },
   });
   expect(await f.api.inventory(active())).toEqual([{ id, run }, { id: "guest-2", run: "" }]);
@@ -437,7 +437,7 @@ async function integrated(f: ReturnType<typeof fixture>) {
   const handle = controller(signing, state.ledger, f.api, () => {});
   const body = JSON.stringify({ ...b, plan, inputs: { input1: [] } });
   const reply = await handle("launch", mac(signing.key, "launch", signing.origin, body), body, active());
-  return { reply: JSON.parse(reply.body), admission: state.db.rows.get("admission")?.value };
+  return { state, reply: JSON.parse(reply.body), admission: state.db.rows.get("admission")?.value };
 }
 
 for (const route of ["POST sandboxes", "GET sandboxes/guest-1"]) {
@@ -494,4 +494,30 @@ test("a later poll contradicting an earlier verified owner is quarantined", asyn
   expect(count).toBe(2);
   expect(f.calls.some((c) => c.route.startsWith("DELETE"))).toBe(false);
   expect(f.startExecSession).not.toHaveBeenCalled();
+});
+
+test.each([
+  { sandboxGroupId: config.group + "-other" },
+  { region: "westus" },
+  { sandboxGroupId: 123 },
+  { region: ["eastus2"] },
+])("reconciliation retains a disputed guest when inventory contradicts its location %#", async patch => {
+  const f = fixture();
+  f.routes["GET sandboxes/guest-1"] = { status: 200, body: { ...guest, region: "westus" } };
+  const { state, admission } = await integrated(f);
+  const lease = { run, guest: id, stage: "uncertain" };
+  expect(admission).toMatchObject({ active: [lease] });
+  const nextLink = base + "sandboxes?skipToken=abc&api-version=" + version;
+  let page = 0;
+  f.routes["GET sandboxes"] = () => ({
+    status: 200, body: ++page === 1 ? { value: [], nextLink } : { value: [{ ...guest, ...patch }] },
+  });
+  const handle = controller(signing, state.ledger, f.api, () => {});
+  const body = JSON.stringify({ nonce: "f".repeat(32), deadline: Date.now() + 30000 });
+  const reply = await handle("reconcile", mac(signing.cleanupKey, "reconcile", signing.origin, body), body, active());
+  expect(JSON.parse(reply.body)).toEqual({ status: "unavailable" });
+  expect(f.calls.map(c => c.route)).not.toContain("DELETE sandboxes/guest-1");
+  expect(page).toBe(2);
+  expect(state.db.rows.get("admission")?.value).toMatchObject({ active: [lease], incident: true, scanning: false });
+  expect(await state.reserve(reservation(2, 2, 2))).toEqual({ status: "unavailable" });
 });

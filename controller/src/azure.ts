@@ -61,8 +61,6 @@ function approved(guest: Guest, config: Config) {
     source.diskImage.name == null && source.snapshot == null && source.pod == null && source.artifactVersion == null &&
     guest.snapshotId == null && !guest.coldStorageSizeInMb &&
     guest.resources.cpu === size.cpu && guest.resources.memory === size.memory && guest.resources.disk === size.disk &&
-    (guest.sandboxGroupId == null || guest.sandboxGroupId.toLowerCase() === config.group.toLowerCase()) &&
-    (guest.region == null || guest.region.toLowerCase() === "eastus2") &&
     idle(guest.entrypoint, guest.cmd) &&
     guest.agentIdentity == null && guest.customerVnetConnectionName == null && guest.appUrl == null &&
     policy?.defaultAction === "Deny" && policy.trafficInspection === "Full" && policy.enforcementMode === "Enforced" &&
@@ -75,16 +73,23 @@ function approved(guest: Guest, config: Config) {
     deletion.deleteIntervalSeconds === deleteAfterSeconds && deletion.deleteIntervalInDays == null;
 }
 
+// The scoped endpoint allows omitted location fields, never conflicting
+// ones. Validate every inventory page before reducing entries to ID and run.
+function checkLocation(guest: Partial<Guest>, config: Config) {
+  if ((guest.sandboxGroupId != null && (typeof guest.sandboxGroupId !== "string" ||
+        guest.sandboxGroupId.toLowerCase() !== config.group.toLowerCase())) ||
+      (guest.region != null && (typeof guest.region !== "string" || guest.region.toLowerCase() !== "eastus2")))
+    throw new OwnershipError();
+}
+
 // Inspect ownership before deserialization: a malformed policy can throw
 // during conversion and must never hide a conflicting run or sandbox ID.
 function ownedId(raw: unknown, config: Config, run: string, expected?: string) {
   const guest = raw as Partial<Guest> | undefined;
   if (!validId(guest?.id) || (expected !== undefined && expected !== guest.id) ||
-      guest.labels?.run !== run ||
-      (guest.sandboxGroupId != null && (typeof guest.sandboxGroupId !== "string" ||
-        guest.sandboxGroupId.toLowerCase() !== config.group.toLowerCase())) ||
-      (guest.region != null && (typeof guest.region !== "string" || guest.region.toLowerCase() !== "eastus2")))
+      guest.labels?.run !== run)
     throw new OwnershipError();
+  checkLocation(guest, config);
   return guest.id;
 }
 
@@ -117,13 +122,14 @@ function checkPage(link: string, collection: string, seen: Set<string>) {
   seen.add(token);
 }
 
-async function list(client: SandboxGroupClient, collection: string, signal: AbortSignal) {
+async function list(client: SandboxGroupClient, config: Config, collection: string, signal: AbortSignal) {
   const seen = new Set<string>();
   const guests = new Map<string, string>();
   const options = { abortSignal: signal };
   for await (const page of client.sandboxes.list(options).byPage()) {
     if (page.continuationToken != null) checkPage(page.continuationToken, collection, seen);
     for (const guest of page) {
+      checkLocation(guest, config);
       if (!validId(guest.id) || guests.has(guest.id) || guests.size >= 1_000) throw new Error();
       const run = guest.labels?.run;
       guests.set(guest.id, typeof run === "string" && runId.test(run) ? run : "");
@@ -166,7 +172,7 @@ export function azure(config: Config, transport?: Transport): Sandbox {
   async function inventory(signal: AbortSignal) {
     try {
       signal.throwIfAborted();
-      return await bounded(signal, list(client, collection, signal));
+      return await bounded(signal, list(client, config, collection, signal));
     } catch {
       throw new Error("sandbox inventory unavailable");
     }
