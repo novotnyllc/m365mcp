@@ -38,6 +38,11 @@ interface Index {
   tickets: Record<string, Binding>;
   guards: Record<string, string>;
 }
+interface LoadedIndex {
+  index: Index;
+  save(...changes: Change[]): Promise<boolean>;
+}
+type Revalidate = () => Promise<unknown>;
 interface Payload {
   version: string;
   grant: Metadata;
@@ -91,6 +96,37 @@ function lookup(index: Index, ref: Reference) {
   return ticket;
 }
 
+type Decision = "approve" | "decline" | "reconcile";
+function applyDecision(index: Index, ticket: Binding, id: string, decision: Decision): Change[] {
+  if (decision === "decline") {
+    ticket.status = "declined";
+    return [];
+  }
+  const guard = index.guards[ticket.effect];
+  if (decision === "reconcile") {
+    const owner = guard && index.tickets[guard];
+    if (!owner || ticket.reconcile !== guard || owner.status !== "unknown" ||
+        !owner.returned || owner.returned + day > now()) throw new Denied();
+    // Retain the original key binding throughout the new retry window.
+    owner.returned = now();
+    delete index.guards[ticket.effect];
+  } else {
+    if (ticket.reconcile || guard) throw new Denied();
+    index.guards[ticket.effect] = id;
+  }
+  // Crash-safe default, including a lost Cosmos or listener reply.
+  ticket.status = "unknown";
+  const changes: Change[] = [];
+  for (const [otherId, other] of Object.entries(index.tickets)) {
+    if (other.effect === ticket.effect && outcome(other) === "pending") {
+      other.status = "unknown";
+      other.duplicate = true;
+      changes.push({ kind: "delete", id: otherId });
+    }
+  }
+  return changes;
+}
+
 // One bounded, encrypted index implements the key-to-effect bindings and
 // effect-to-claim map. One ETag guards both, including first-use key creation.
 // The random HMAC key survives a change of active envelope key. Actual payloads
@@ -120,6 +156,21 @@ export class Actions {
       ...changes,
     ]);
     return { index, save };
+  }
+  // Only retry an explicitly rejected condition. A thrown write could have
+  // committed. Never repeat it or include a listener call in this loop.
+  private async transition(
+    ref: Reference, state: LoadedIndex, revalidate: Revalidate, apply: (index: Index, ticket: Binding) => Change[],
+  ) {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      if (attempt) {
+        state = await this.load(ref.pk);
+        await revalidate();
+      }
+      const changes = apply(state.index, lookup(state.index, ref));
+      if (await state.save(...changes)) return;
+    }
+    throw new Unavailable();
   }
   private result(pk: string, id: string, binding: Binding) {
     const { version, expires } = binding;
@@ -200,7 +251,8 @@ export class Actions {
   }
   async review(ref: Reference) {
     const { pk, id, expires } = ref;
-    const { index, save } = await this.load(pk);
+    const reviewed = await this.load(pk);
+    const { index } = reviewed;
     const ticket = lookup(index, ref);
     const status = outcome(ticket);
     if (status !== "pending") return { status, reconcile: !!ticket.reconcile, duplicate: ticket.duplicate };
@@ -218,39 +270,22 @@ export class Actions {
       if (!(await this.db.batch(pk, [this.pack(document(pk, id, expires - now()), body, doc)])))
         throw new Denied();
     };
-    const decide = async (decision: "approve" | "decline" | "reconcile") => {
-      if (expires <= now()) throw new Denied();
-      const guard = index.guards[ticket.effect];
-      const changes: Change[] = [];
-      if (decision === "decline") ticket.status = "declined";
-      else {
-        if (decision === "reconcile") {
-          const owner = guard && index.tickets[guard];
-          if (!owner || ticket.reconcile !== guard || owner.status !== "unknown" ||
-              !owner.returned || owner.returned + day > now()) throw new Denied();
-          // Retain the original key binding throughout the new retry window.
-          owner.returned = now();
-          delete index.guards[ticket.effect];
-          ticket.status = "unknown";
-        } else {
-          if (ticket.reconcile || guard) throw new Denied();
-          index.guards[ticket.effect] = id;
-          // Crash-safe default, including a lost Cosmos or listener reply.
-          ticket.status = "unknown";
-        }
-        for (const [otherId, other] of Object.entries(index.tickets)) {
-          if (other.effect === ticket.effect && outcome(other) === "pending") {
-            other.status = "unknown";
-            other.duplicate = true;
-            changes.push({ kind: "delete", id: otherId });
-          }
-        }
-      }
-      // Conditional replacement also checks the exact browser proof version.
-      // Remove the payload and delegated credential in the same transaction.
-      const tombstone = document(pk, id, Math.min(60, expires - now()));
-      tombstone.status = "consumed";
-      if (!(await save(write(tombstone, doc), ...changes))) throw new Denied();
+    const decide = (decision: Decision, revalidate: Revalidate) => {
+      const retry = async () => {
+        // A different browser proof must never inherit this decision.
+        if ((await this.db.read(pk, id))?._etag !== doc._etag) throw new Denied();
+        await revalidate();
+      };
+      return this.transition(ref, reviewed, retry, (index, current) => {
+        if (outcome(current) !== "pending" || current.effect !== ticket.effect ||
+            current.exact !== ticket.exact || current.reconcile !== ticket.reconcile) throw new Denied();
+        const changes = applyDecision(index, current, id, decision);
+        // Conditional replacement also checks the exact browser proof version.
+        // Remove the payload and delegated credential in the same transaction.
+        const tombstone = document(pk, id, Math.min(60, expires - now()));
+        tombstone.status = "consumed";
+        return [write(tombstone, doc), ...changes];
+      });
     };
     return { status, payload, reconcile: !!ticket.reconcile, update, decide };
   }
@@ -263,14 +298,14 @@ export class Actions {
     if (!(await this.db.batch(pk, [this.pack(document(pk, indexId, indexLifetime), index, doc)])))
       throw new Unavailable();
   }
-  async finish(ref: Reference, status: "failed" | "completed" | "unknown") {
-    const { index, save } = await this.load(ref.pk);
-    const ticket = lookup(index, ref);
-    if (index.guards[ticket.effect] !== ref.id || ticket.status !== "unknown" || ticket.returned)
-      throw new Denied();
-    ticket.status = status;
-    ticket.returned = now();
-    if (!(await save())) throw new Unavailable();
+  async finish(ref: Reference, status: "failed" | "completed" | "unknown", revalidate: Revalidate) {
+    await this.transition(ref, await this.load(ref.pk), revalidate, (index, ticket) => {
+      if (index.guards[ticket.effect] !== ref.id || ticket.status !== "unknown" || ticket.returned)
+        throw new Denied();
+      ticket.status = status;
+      ticket.returned = now();
+      return [];
+    });
   }
 }
 

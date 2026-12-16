@@ -163,8 +163,14 @@ async function action(
   const credential = open<Proof>(c, "action-token", secret, proof);
   if (credential.expires <= now() || !equal(credential.csrf, digest(csrf))) throw new Denied();
   setCookie(res, ref, "");
+  const confirm = () => rt.grants.confirmGrant(grant);
+  const revalidate = async (signal?: AbortSignal) => {
+    await confirm();
+    signal?.throwIfAborted();
+    if (res.destroyed || credential.expires <= now()) throw new Denied();
+  };
   if (decision === "decline") {
-    await pending.decide(decision);
+    await pending.decide(decision, revalidate);
     return outcomePage(res, pending.reconcile ? "blocked" : "declined");
   }
   const count = rt.pending.get(grant.pk) ?? 0;
@@ -177,17 +183,16 @@ async function action(
     if (remaining <= 0 || res.destroyed) throw new Denied();
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(Math.min(remaining, 15000))]);
     if (decision === "reconcile") {
-      await rt.grants.confirmGrant(grant);
-      signal.throwIfAborted();
-      await pending.decide(decision);
+      await revalidate(signal);
+      await pending.decide(decision, () => revalidate(signal));
       return outcomePage(res, "reconciled");
     }
     if (pending.reconcile || !credential.access) throw new Denied();
     try {
-      await pending.decide("approve");
+      await pending.decide("approve", () => revalidate(signal));
     } catch (error) {
-      // The competing confirmation can win between our read and the
-      // conditional batch. Read its outcome only. Never retry the claim.
+      // A competing confirmation won. Display the suppression without
+      // dispatching or adopting the other browser's proof.
       if (error instanceof Denied && (await store.review(ref)).duplicate)
         return outcomePage(res, "duplicate");
       throw error;
@@ -202,8 +207,8 @@ async function action(
         ? "failed" : "unknown";
     }
     try {
-      await store.finish(ref, status);
-      await rt.grants.confirmGrant(grant);
+      await store.finish(ref, status, confirm);
+      await confirm();
     } catch {
       return outcomePage(res, "unknown");
     }

@@ -464,3 +464,96 @@ test("the callback checks signed freshness against the sealed login challenge, i
   }
   expect(calls).toHaveLength(0);
 });
+
+test("concurrent independent listener successes both survive an index ETag conflict", async () => {
+  const { execute, review, db, state, calls, poll, restart } = await fixture();
+  const first = await execute(send);
+  const second = await execute({ ...next, arguments: { ...next.arguments, to: "other@example.org" } });
+  const a = await review(first.approvalUrl);
+  const b = await review(second.approvalUrl);
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const ready = Promise.withResolvers<void>();
+  state.accepted = async () => {
+    if (calls.length === 1) entered.resolve();
+    else release.resolve();
+    await release.promise;
+  };
+  // Both dispatches are already claimed. Force their outcome batches to
+  // compare the same ETag regardless of which HTTP response arrives first.
+  const batch = db.batch.bind(db);
+  let completions = 0;
+  vi.spyOn(db, "batch").mockImplementation(async (pk, changes) => {
+    if (pk.startsWith("actions:") && changes.length === 1 && changes[0]!.id === "index") {
+      if (++completions === 1) await ready.promise;
+      else ready.resolve();
+    }
+    return batch(pk, changes);
+  });
+  const left = a.post();
+  await entered.promise;
+  const results = await Promise.all([left, b.post()]);
+  expect(results.every(r => r.body.includes("Request accepted"))).toBe(true);
+  await restart();
+  expect(await poll(first.ticket)).toEqual({ status: "completed" });
+  expect(await poll(second.ticket)).toEqual({ status: "completed" });
+  expect(calls).toHaveLength(2);
+});
+
+test.each([true, false])("racing conditional claims for independent and identical requests (identical=%s)", async same => {
+  const { execute, review, db, calls, poll } = await fixture();
+  const a = await execute(send);
+  const b = same ? await execute(send) : await execute({ ...next, arguments: { ...send.arguments, subject: "Other" } });
+  const first = await review(a.approvalUrl);
+  const second = same ? first : await review(b.approvalUrl);
+  const gate = Promise.withResolvers<void>();
+  const batch = db.batch.bind(db);
+  let claims = 0;
+  vi.spyOn(db, "batch").mockImplementation(async (pk, changes) => {
+    if (pk.startsWith("actions:") && changes.some(c => c.kind === "replace" && c.doc.status === "consumed")) {
+      if (++claims === 1) await gate.promise;
+      else gate.resolve();
+    }
+    return batch(pk, changes);
+  });
+  await Promise.all([first.post(), second.post()]);
+  expect(calls).toHaveLength(same ? 1 : 2);
+  expect(await poll(a.ticket)).toEqual({ status: "completed" });
+  expect(await poll(b.ticket)).toEqual({ status: "completed" });
+});
+
+test("an approval cannot adopt a new browser proof after a conditional conflict", async () => {
+  const { execute, review, db, calls, poll } = await fixture();
+  const request = await execute(send);
+  const old = await review(request.approvalUrl);
+  const batch = db.batch.bind(db);
+  vi.spyOn(db, "batch").mockImplementationOnce(async (pk, changes) => {
+    await review(request.approvalUrl);
+    return batch(pk, changes);
+  });
+  expect((await old.post()).status).toBe(403);
+  expect(await poll(request.ticket)).toEqual({ status: "pending" });
+  expect(calls).toHaveLength(0);
+});
+
+test("exhausted completion conflicts leave an unknown claim without repeating the listener call", async () => {
+  const { execute, review, db, calls, poll, state } = await fixture();
+  const request = await execute(send);
+  const { post } = await review(request.approvalUrl);
+  const batch = db.batch.bind(db);
+  let attempts = 0;
+  state.accepted = async () => {
+    vi.spyOn(db, "batch").mockImplementation(async (pk, changes) => {
+      if (pk.startsWith("actions:") && changes[0]?.id === "index") {
+        attempts++;
+        return false;
+      }
+      return batch(pk, changes);
+    });
+  };
+  expect((await post()).body).toContain("Outcome unknown");
+  expect(attempts).toBe(5);
+  expect(await poll(request.ticket)).toEqual({ status: "unknown" });
+  expect((await post()).body).toContain("Outcome unknown");
+  expect(calls).toHaveLength(1);
+});

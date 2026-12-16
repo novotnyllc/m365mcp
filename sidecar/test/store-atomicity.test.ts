@@ -321,3 +321,42 @@ test("lost grant-revocation acknowledgements still purge action state in bounded
   expect(db.rows.get(pk + "/grant")?.status).toBe("revoked");
   expect([...db.rows.values()].filter(d => d.type === "action" && d.box)).toHaveLength(0);
 });
+
+test("legitimate concurrent grant confirmations retry a stale ETag after authoritative hydration", async () => {
+  const { grants, db, redeem } = await setup();
+  const { access_token } = await redeem();
+  const grant = await grants.session(access_token);
+  const batch = db.batch.bind(db);
+  vi.spyOn(db, "batch").mockImplementationOnce(async (pk, changes) => {
+    await grants.authoritative(access_token);
+    return batch(pk, changes);
+  });
+  await expect(grants.confirmGrant(grant)).resolves.toMatchObject({ status: "active" });
+  const approvals = await Promise.all(Array.from({ length: 4 }, () => grants.confirmGrant(grant)));
+  expect(approvals.map(row => row.pk)).toEqual(Array(4).fill(grant.pk));
+});
+
+test("a grant conflict rechecks current revocation before allowing any operation", async () => {
+  const { grants, db, redeem } = await setup();
+  const { access_token } = await redeem();
+  const grant = await grants.session(access_token);
+  const batch = db.batch.bind(db);
+  vi.spyOn(db, "batch").mockImplementationOnce(async (pk, changes) => {
+    await grants.revoke(access_token);
+    return batch(pk, changes);
+  });
+  await expect(grants.confirmGrant(grant)).rejects.toThrow(Denied);
+  expect((await db.read(grant.pk, "grant"))?.status).toBe("revoked");
+});
+
+test("grant confirmation distinguishes unavailable storage from definitive revocation", async () => {
+  const { grants, db, redeem } = await setup();
+  const { access_token } = await redeem();
+  const grant = await grants.session(access_token);
+  const batch = vi.spyOn(db, "batch").mockResolvedValue(false);
+  await expect(grants.confirmGrant(grant)).rejects.toThrow(Unavailable);
+  expect(batch).toHaveBeenCalledTimes(5);
+  batch.mockClear().mockRejectedValueOnce(new Unavailable());
+  await expect(grants.confirmGrant(grant)).rejects.toThrow(Unavailable);
+  expect(batch).toHaveBeenCalledTimes(1);
+});
