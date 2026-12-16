@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import type { Config } from "../config.ts";
 import { open, seal } from "../crypto/envelope.ts";
 import { challenge, equal } from "../crypto/pkce.ts";
@@ -9,6 +9,7 @@ import {
   Denied,
   InvalidScope,
   now,
+  ReplayDenied,
   Unavailable,
   type Approval,
   type Change,
@@ -84,13 +85,19 @@ function tombstone(doc: Document, status: "consumed" | "revoked"): Document {
   return { ...doc, status, box: undefined, _etag: undefined, ttl: doc.type === "consent" ? 600 : 60 };
 }
 
-export async function revokeFamily(db: Store, pk: string) {
+export async function revokeFamily(db: Store, pk: string, codeProof?: string) {
   for (let i = 0; i < 5; i++) {
     const grant = await db.read(pk, "grant");
-    if (!grant || grant.status === "revoked") return;
+    // Check the exact grant version being revoked, including after a racing rotation.
+    if (
+      codeProof !== undefined &&
+      (typeof grant?.code_replay_proof !== "string" || !equal(grant.code_replay_proof, codeProof))
+    )
+      throw new Denied();
+    if (!grant || grant.status === "revoked") return false;
     const ids = await db.children(pk);
     const remove = ids.map((id): Change => ({ kind: "delete", id }));
-    if (await db.batch(pk, [replace(grant, tombstone(grant, "revoked")), ...remove])) return;
+    if (await db.batch(pk, [replace(grant, tombstone(grant, "revoked")), ...remove])) return true;
   }
   throw new Unavailable();
 }
@@ -155,7 +162,7 @@ export class Grants {
     const wrap = (token: Token, type: "access" | "refresh", expiry: number) =>
       create(
         this.encrypt(
-          { ...grant, id: digest(token.raw), type, idle_expiry: expiry },
+          { ...grant, code_replay_proof: undefined, id: digest(token.raw), type, idle_expiry: expiry },
           token.secret,
           key.toString("base64url"),
         ),
@@ -171,21 +178,22 @@ export class Grants {
   }
   async redeem(raw: string, client: string, redirect: string, verifier: string, requested?: string[]) {
     const code = verify(this.config, "code", raw);
-    if (!code) throw new Denied();
+    if (!code || !/^[A-Za-z0-9._~-]{43,128}$/.test(verifier)) throw new Denied();
     const pk = "grant:" + code.id;
+    const pkce = challenge(verifier);
+    const proof = createHmac("sha384", code.secret)
+      .update("code-replay:v1:")
+      .update(JSON.stringify([client, redirect, pkce]))
+      .digest("base64url");
     const doc = await this.db.read(pk, "code");
-    if (!doc || doc.status === "consumed") return this.invalidate(pk);
+    if (!doc || doc.status === "consumed") return this.codeReplay(pk, proof);
     if (!doc.box || !active(doc) || !this.allowed(doc) || doc.client_id !== client) throw new Denied();
     const data = open<Code>(this.config, doc, code.secret, doc.box);
-    if (
-      data.redirect_uri !== redirect ||
-      !/^[A-Za-z0-9._~-]{43,128}$/.test(verifier) ||
-      !equal(data.challenge, challenge(verifier))
-    )
-      throw new Denied();
+    if (data.redirect_uri !== redirect || !equal(data.challenge, pkce)) throw new Denied();
     checkScope(doc, requested);
     const grant = {
       ...metadata(doc, pk, "grant", idle),
+      code_replay_proof: proof,
       preset: doc.preset,
       scopes: doc.scopes,
       absolute_expiry: this.config.ABSOLUTE_GRANT_TTL_S && now() + this.config.ABSOLUTE_GRANT_TTL_S,
@@ -199,8 +207,15 @@ export class Grants {
         ...writes,
       ]))
     )
-      return this.invalidate(pk);
+      return this.codeReplay(pk, proof);
     return pair;
+  }
+  private async codeReplay(pk: string, proof: string): Promise<never> {
+    // A code alone cannot authorize even local cache eviction.
+    const revoked = await revokeFamily(this.db, pk, proof);
+    this.cache.evict(pk, "revoked");
+    if (!revoked) throw new Denied();
+    throw new ReplayDenied();
   }
   private async invalidate(pk: string): Promise<never> {
     await this.remove(pk);
@@ -209,7 +224,7 @@ export class Grants {
   private async remove(pk: string) {
     this.cache.evict(pk, "revoked");
     try {
-      await revokeFamily(this.db, pk);
+      return await revokeFamily(this.db, pk);
     } finally {
       this.cache.evict(pk, "revoked");
     }
@@ -228,7 +243,10 @@ export class Grants {
     if (!this.allowed(grant)) return this.invalidate(pk);
     checkScope(grant, requested);
     const item = await this.db.read(pk, digest(token.raw));
-    if (type === "refresh" && (!item || item.idle_expiry <= now())) return this.invalidate(pk);
+    if (type === "refresh" && (!item || item.idle_expiry <= now())) {
+      if (!(await this.remove(pk))) throw new Denied();
+      throw new ReplayDenied();
+    }
     if (!item?.box || item.type !== type || item.client_id !== grant.client_id) throw new Denied();
     if (item.status === "retired" && type === "refresh") {
       const grace = open<{ pair: Pair; expires: number }>(this.config, item, token.secret, item.box);
