@@ -176,6 +176,8 @@ export function choices(c: Config, listeners: Listeners, mask?: string) {
     if (compact) {
       if (read && (group.id === "recordings" || group.id === "transcripts"))
         read = "View metadata only. The recording and transcript contents are excluded.";
+      if (read && group.id === "teams")
+        read = "View teams, members and channels. Channel file locations require additional file, site or group access.";
       if (read && group.id === "meetings")
         read =
           "View meeting metadata by ID and webinar details. No lookup by meeting link or access to passcodes.";
@@ -192,10 +194,10 @@ export function choices(c: Config, listeners: Listeners, mask?: string) {
       if (write)
         write =
           group.id === "send"
-            ? "Send plain text to one recipient from your mailbox after approval."
+            ? "Send plain text to one recipient from your mailbox immediately."
             : group.id === "calendars"
-              ? "Create a personal calendar after approval."
-              : "Create a To Do list after approval.";
+              ? "Create a personal calendar immediately."
+              : "Create a To Do list immediately.";
     }
     offered.push({ read: !!read, write: !!write });
     if (!read && !write) return [];
@@ -253,12 +255,24 @@ export function resolveSelection(c: Config, listeners: Listeners, preset: string
   const name = preset.slice(prefix.length);
   if (c.PERMISSION_GROUPS) {
     const resolved = expand(c, name);
-    if (!resolved || legacy || !c.M365_LISTENER_DIGEST) return resolved;
+    if (!resolved || !c.M365_LISTENER_DIGEST) return resolved;
     for (const [index, group] of c.PERMISSION_GROUPS.groups.entries()) {
-      if (name[index] === "n") continue;
+      if (legacy || name[index] === "n") continue;
       const tools = (name[index] === "w" ? group.write : group.read)?.tools ?? [];
       if (!tools.some((t) => operationFor(tools, t))) return;
     }
+    // The Teams tier alone does not authorize reading a channel's drive item.
+    const { scopes } = resolved;
+    resolved.tools = resolved.tools.filter((name) => {
+      if (name === "get-channel-files-folder")
+        return scopes.some((scope) => [
+          "Files.Read.All", "Files.ReadWrite", "Sites.Read.All", "Sites.ReadWrite.All", "Group.Read.All", "Group.ReadWrite.All",
+        ].includes(scope));
+      if (name === "send-mail") return scopes.includes("Mail.Send");
+      if (name === "create-calendar") return scopes.includes("Calendars.ReadWrite");
+      if (name === "create-todo-task-list") return scopes.includes("Tasks.ReadWrite");
+      return true;
+    });
     return resolved;
   }
   const listener = c.PRESETS.find((p) => p.name === name);

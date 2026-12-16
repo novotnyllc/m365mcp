@@ -1,9 +1,12 @@
 import { readFileSync } from "node:fs";
 import { expect, test, vi } from "vitest";
 import { z } from "zod";
-import { operationFor, search } from "../src/catalog.ts";
+import { operationFor, search, revision } from "../src/catalog.ts";
 import { parseConfig } from "../src/config.ts";
-import { permissionGroups } from "../src/permissions.ts";
+import { choices, permissionGroups, policyVersion, resolveSelection, selection } from "../src/permissions.ts";
+import { digest } from "../src/crypto/tokens.ts";
+import { directResult } from "../src/direct-results.ts";
+import { pinned } from "./compact-fixture.ts";
 import { env } from "./fixtures.ts";
 
 const c = parseConfig(env);
@@ -21,7 +24,7 @@ test("every pinned operation has the reviewed effect, a typed executor or a with
   expect([names(false, false), names(true, false), names(false, true), full].map((n) => n.length)).toEqual([
     185, 191, 367, 379,
   ]);
-  const counts = { read: 0, approval: 0, projection: 0 };
+  const counts = { read: 0, write: 0, projection: 0 };
   for (const name of full) {
     const entry = manifest.operations[name];
     const op = operationFor(full, name);
@@ -32,20 +35,18 @@ test("every pinned operation has the reviewed effect, a typed executor or a with
     expect(names(true, false).includes(name)).toBe(op.effect === "read");
     expect(op.schema.additionalProperties).toBe(false);
     expect(op.args.safeParse({ confirm: true }).success).toBe(false);
-    counts[op.approval ? "approval" : "read"]++;
+    counts[op.effect === "read" ? "read" : "write"]++;
     if (op.projection) counts.projection++;
-    const properties = {};
-    let cursor: string | undefined;
-    do {
-      const page = search(c, "grant", "preset", full, { operation: name, cursor });
-      if (!("schema" in page)) throw Error();
-      expect(Buffer.byteLength(JSON.stringify(page)) * 2.5).toBeLessThan(12000);
-      Object.assign(properties, page.schema.properties);
-      cursor = page.nextCursor;
-    } while (cursor);
-    expect(properties).toEqual(z.toJSONSchema(op.args, { target: "draft-7" }).properties);
+    const page = search(c, "grant", "preset", full, { operation: name });
+    if (!("schema" in page)) throw Error();
+    expect(Buffer.byteLength(JSON.stringify(page)) * 2.5).toBeLessThan(12000);
+    expect(page.schema).toEqual(z.toJSONSchema(op.args, { target: "draft-7" }));
+    expect(page.tool).toBe(op.effect === "read" ? "read" : "write");
+    for (const input of page.inputs) {
+      if (input.operation) expect(operationFor(full, input.operation)?.effect).toBe("read");
+    }
   }
-  expect(counts).toEqual({ read: 167, approval: 3, projection: 2 });
+  expect(counts).toEqual({ read: 167, write: 3, projection: 2 });
 });
 test("filter before ranking, with grant-specific expiring pagination", () => {
   const standard = names(false, false);
@@ -54,23 +55,23 @@ test("filter before ranking, with grant-specific expiring pagination", () => {
   expect(search(c, "pk", "p", standard, { operation: "get-subscription" })).toEqual(
     search(c, "pk", "p", standard, { operation: "unknown" }),
   );
-  expect(search(c, "pk", "p", full, { operation: "graph-batch" })).toEqual(
+  expect(search(c, "pk", "p", standard, { operation: "graph-batch" })).toEqual(
     search(c, "pk", "p", standard, { operation: "unknown" }),
   );
   expect(search(c, "pk", "p", standard, { query: "email" })).toMatchObject({
     items: expect.arrayContaining([expect.objectContaining({ area: "mail" })]),
   });
-  const first = search(c, "pk", "p", standard, {});
-  if (!first.nextCursor) throw Error();
+  const first = search(c, "pk", "p", standard, { area: "mail" });
+  if (!("nextCursor" in first) || !first.nextCursor) throw Error();
   const cursor = first.nextCursor;
-  expect(search(c, "pk", "p", standard, { cursor })).not.toEqual(first);
-  expect(() => search(c, "other", "p", standard, { cursor })).toThrow();
-  expect(() => search(c, "pk", "other", standard, { cursor })).toThrow();
-  expect(() => search(c, "pk", "p", standard, { cursor, area: "mail" })).toThrow();
+  expect(search(c, "pk", "p", standard, { cursor, area: "mail" })).not.toEqual(first);
+  expect(() => search(c, "other", "p", standard, { cursor, area: "mail" })).toThrow();
+  expect(() => search(c, "pk", "other", standard, { cursor, area: "mail" })).toThrow();
+  expect(() => search(c, "pk", "p", standard, { cursor, area: "teams" })).toThrow();
   vi.useFakeTimers();
   try {
     vi.advanceTimersByTime(301000);
-    expect(() => search(c, "pk", "p", standard, { cursor })).toThrow();
+    expect(() => search(c, "pk", "p", standard, { cursor, area: "mail" })).toThrow();
   } finally {
     vi.useRealTimers();
   }
@@ -102,7 +103,7 @@ test("intent search keeps literal matches and ranks authorized projections", () 
   }
 });
 
-test("approval strings have an unambiguous visible representation",()=>{
+test("message strings have an unambiguous visible representation",()=>{
   const schema=operationFor(full,"send-mail")!.args;
   const valid={to:"someone@example.invalid",subject:"مرحبا • São Paulo",text:"מילים\n漢字"};
   expect(schema.parse(valid)).toEqual(valid);
@@ -110,4 +111,126 @@ test("approval strings have an unambiguous visible representation",()=>{
     expect(schema.safeParse({...valid,[key]:value}).success).toBe(false);
   for(const subject of ["line\u2028break","line\u2029break","\n"])
     expect(schema.safeParse({...valid,subject}).success).toBe(false);
+});
+
+test("direct grants reject the previous compact policy and gate channel files by scope", () => {
+  const config = parseConfig({ ...env, ...pinned });
+  const listeners = new Map<string, string[]>();
+  const grant = (...selected: string[]) => {
+    const form = new URLSearchParams({ csrf: "test", decision: "allow" });
+    for (const group of choices(config, listeners).groups!) form.set("access." + group.id, selected.includes(group.id) ? "read" : "none");
+    return selection(config, listeners, form)!;
+  };
+  const prior = policyVersion({ ...config, M365_LISTENER_DIGEST: undefined }, listeners);
+  const old = "p2." + digest(JSON.stringify([prior, "v1.z1hfm0dBX2fAuZgdEf-hjw"]));
+  const current = grant("teams");
+  expect(current.startsWith("p2.")).toBe(true);
+  expect(resolveSelection(config, listeners, old + current.slice(old.length))).toBeUndefined();
+  const tools = (...selected: string[]) => resolveSelection(config, listeners, grant(...selected))!.tools!;
+  const folder = "get-channel-files-folder";
+  const teams = tools("teams");
+  expect(operationFor(teams, folder)).toBeUndefined();
+  expect(search(config, "pk", current, teams, { operation: folder }))
+    .toEqual(search(config, "pk", current, teams, { operation: "unknown" }));
+  for (const area of ["files", "sites", "groups"]) {
+    expect(operationFor(tools("teams", area), folder)?.operation).toBe(folder);
+    expect(operationFor(tools(area), folder)).toBeUndefined();
+  }
+  expect(tools("tasks")).not.toContain("list-planner-tasks");
+  expect(tools("planner")).not.toContain("list-todo-tasks");
+});
+
+test("overview, browse and misses show only the granted workload", () => {
+  const mail = groups.find((g) => g.id === "mail")!.read!.tools;
+  const paused = { ...c, ANALYSIS_PAUSED: true };
+  const find = (input: object) => search(paused, "pk", "p", mail, input);
+  expect(find({})).toMatchObject({ families: [{ family: "mail", reads: 7, writes: 0 }], analysis: "paused" });
+  expect(find({ family: "mail" })).toMatchObject({ areas: [{ area: "mail", count: 7 }] });
+  expect(find({ family: "teams" })).toEqual(find({ query: "unknown" }));
+  expect(find({ operation: "list-mail-messages" })).toMatchObject({ analysis: { status: "paused" } });
+  expect(find({ operation: "list-mail-folder-messages" })).toMatchObject({
+    inputs: [{ argument: "mailFolderId", operation: "list-mail-folders", field: "value[].id" }],
+  });
+  expect(() => find({ family: "mail", operation: "get-mail-message" })).toThrow();
+});
+
+test("browse covers each executable operation once and fits framed results", () => {
+  const browse = (input: object) => {
+    const page = search(c, "pk", "p", full, input);
+    const json = JSON.stringify(page);
+    expect(Buffer.byteLength(json) + Buffer.byteLength(JSON.stringify(json))).toBeLessThanOrEqual(3100);
+    return page;
+  };
+  const overview = browse({});
+  if (!("families" in overview)) throw Error();
+  expect(overview.families).toHaveLength(9);
+  const found: string[] = [];
+  for (const { family } of overview.families) {
+    const group = browse({ family });
+    if (!("areas" in group) || !group.areas) throw Error();
+    for (const { area } of group.areas) {
+      let cursor: string | undefined;
+      do {
+        const page = browse({ area, cursor });
+        if (!("items" in page)) throw Error();
+        found.push(...page.items.map((item) => item.operation));
+        cursor = "nextCursor" in page ? page.nextCursor : undefined;
+      } while (cursor);
+    }
+  }
+  expect(found.sort()).toEqual(full.filter((name) => operationFor(full, name)).sort());
+});
+
+test("natural requests rank the correct resource and unsupported writes do not suggest containers", () => {
+  for (const [query, operation] of [
+    ["show me my unread emails", "list-mail-messages"], ["what's on my calendar tomorrow", "get-calendar-view"],
+    ["files in a Teams channel", "get-channel-files-folder"], ["todo", "list-todo-task-lists"],
+    ["calendar", "get-calendar-view"], ["send a message", "send-mail"],
+  ]) {
+    const page = search(c, "pk", "p", full, { query });
+    if (!("items" in page)) throw Error();
+    expect(page.items[0]?.operation).toBe(operation);
+  }
+  for (const query of ["create meeting", "create task"])
+    expect(search(c, "pk", "p", full, { query })).toMatchObject({ items: [] });
+  expect(search(c, "pk", "p", full, { query: "send-mail" })).toMatchObject({
+    revision, items: [expect.objectContaining({ operation: "send-mail", schema: expect.any(Object) })],
+  });
+});
+
+test("channel folder to workbook chain accepts projected IDs without relaxing other identifiers", () => {
+  expect(search(c, "pk", "p", full, { operation: "get-channel-files-folder" })).toMatchObject({
+    outputs: [
+      { field: "parentReference.driveId", argument: "driveId", operation: "list-folder-files" },
+      { field: "id", argument: "driveItemId", operation: "list-folder-files" },
+    ],
+  });
+  expect(search(c, "pk", "p", ["get-channel-files-folder"], { operation: "get-channel-files-folder" }))
+    .toMatchObject({ outputs: [] });
+  const folder = directResult("get-channel-files-folder", { id: "folder", parentReference: { driveId: "drive" } });
+  const driveId = z.object({ driveId: z.string() }).parse(folder.parentReference).driveId;
+  const args = { driveId, driveItemId: folder.id };
+  expect(operationFor(full, "list-folder-files")!.args.parse(args)).toEqual(args);
+  const children = directResult("list-folder-files", { value: [{ id: "workbook", name: "test.xlsx" }] });
+  const rows = z.array(z.object({ id: z.string() }));
+  const book = { driveId, driveItemId: rows.parse(children.value)[0]!.id };
+  expect(operationFor(full, "list-excel-worksheets")!.args.parse(book)).toEqual(book);
+  const worksheet = "{00000000-0000-0000-0000-000000000000}";
+  const result = directResult("list-excel-worksheets", { value: [{ id: worksheet }] });
+  const range = { ...book, workbookWorksheetId: rows.parse(result.value)[0]!.id, address: "B1:C2" };
+  const schema = operationFor(full, "get-excel-range")!.args;
+  expect(schema.parse(range)).toEqual(range);
+  expect(schema.safeParse({ ...range, driveId: worksheet }).success).toBe(false);
+  expect(schema.safeParse({ ...range, workbookWorksheetId: "{../}" }).success).toBe(false);
+});
+
+test("Graph limits apply to schemas and runtime validation", () => {
+  const channel = operationFor(full, "list-channel-messages")!;
+  const args = { teamId: "team", channelId: "channel" };
+  expect(channel.args.safeParse({ ...args, top: 51 }).success).toBe(false);
+  expect(channel.args.safeParse({ ...args, top: 50 }).success).toBe(true);
+  expect(channel.schema.properties?.top).toMatchObject({ maximum: 50 });
+  const messages = operationFor(full, "list-mail-messages")!;
+  expect(messages.args.safeParse({ search: "budget", skip: 0 }).success).toBe(false);
+  expect(messages.schema).toMatchObject({ not: { required: ["search", "skip"] } });
 });
