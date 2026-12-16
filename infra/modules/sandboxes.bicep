@@ -119,13 +119,13 @@ resource cleanup 'Microsoft.App/jobs@2025-07-01' = {
     workloadProfileName: 'Consumption'
     configuration: {
       triggerType: 'Schedule'
-      replicaTimeout: 45
+      replicaTimeout: 105
       replicaRetryLimit: 0
       scheduleTriggerConfig: {
-        // Up to 2,976 scheduled attempts per 31-day month. Budget 45s each
+        // Up to 1,488 scheduled attempts per 31-day month. Budget 105s each
         // for job and controller plus 30s cooldown at the configured size.
         // Immediate cleanup and overdue admission checks run independently.
-        cronExpression: '*/15 * * * *'
+        cronExpression: '*/30 * * * *'
         parallelism: 1
         replicaCompletionCount: 1
       }

@@ -1,7 +1,9 @@
 using './main.bicep'
 
-// Copy to main.bicepparam. Supply secrets from your secret store at deployment.
-// Do not commit generated parameter JSON, which contains the resolved secrets.
+// ARM resolves service secrets directly from the deployment vault.
+var subscriptionId = readEnvironmentVariable('SUBSCRIPTION')
+var vaultGroup = readEnvironmentVariable('RG')
+var vaultName = readEnvironmentVariable('KEY_VAULT_NAME')
 param baseName = 'm365mcp'
 param entraClientId = readEnvironmentVariable('ENTRA_CLIENT_ID')
 param sidecarDigest = readEnvironmentVariable('SIDECAR_DIGEST_HEX')
@@ -10,17 +12,17 @@ param sidecarDigest = readEnvironmentVariable('SIDECAR_DIGEST_HEX')
 param controllerDigest = readEnvironmentVariable('CONTROLLER_DIGEST_HEX')
 param runnerDigest = readEnvironmentVariable('RUNNER_DIGEST_HEX')
 param sandboxDiskImageId = readEnvironmentVariable('SANDBOX_DISK_IMAGE')
-param analysisSigningKey = readEnvironmentVariable('ANALYSIS_SIGNING_KEY')
-param analysisReconcileKey = readEnvironmentVariable('ANALYSIS_RECONCILE_KEY')
+param analysisSigningKey = az.getSecret(subscriptionId, vaultGroup, vaultName, 'analysis-signing')
+param analysisReconcileKey = az.getSecret(subscriptionId, vaultGroup, vaultName, 'analysis-reconcile')
 // Set expected monthly spend for existing work before allocating analysis capacity.
 // The feature uses at most $5 and never more than the remaining budget target.
 param existingMonthlyCostCents = int(readEnvironmentVariable('EXISTING_MONTHLY_COST_CENTS'))
 // param analysisBudgetCents = 400
 // Use /app/pause inside the controller for a durable stop across revisions.
 // Reconciliation still requires at least 293 cents per month while paused.
-// param analysisEnabled = false
+// param analysisEnabled = true
 // param analysisMonthlyLimit = 500
-param masterKeysJson = readEnvironmentVariable('MASTER_KEYS')
+param masterKeysJson = az.getSecret(subscriptionId, vaultGroup, vaultName, 'master-keys')
 param alertEmail = readEnvironmentVariable('ALERT_EMAIL')
 // Keep the first deployment's YYYY-MM-01 value for the lifetime of this budget.
 param budgetStart = readEnvironmentVariable('BUDGET_START')

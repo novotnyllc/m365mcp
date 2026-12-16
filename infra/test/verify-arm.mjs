@@ -20,7 +20,9 @@ const env = {
   RUNNER_DIGEST_HEX: 'c'.repeat(64),
   SANDBOX_DISK_IMAGE: 'disk_test-42',
   ANALYSIS_SIGNING_KEY: Buffer.alloc(32, 2).toString('base64'),
-  ANALYSIS_RECONCILE_KEY: Buffer.alloc(32, 3).toString('base64'),
+  SUBSCRIPTION: '00000000-0000-0000-0000-000000000999',
+  RG: 'test-rg',
+  KEY_VAULT_NAME: 'test-vault',
   MASTER_KEYS: JSON.stringify({ current: Buffer.alloc(32, 1).toString('base64') }),
   ALERT_EMAIL: 'operator@example.org',
   BUDGET_START: '2025-01-01',
@@ -45,7 +47,7 @@ for (const digest of ['sidecarDigest', 'controllerDigest', 'runnerDigest']) {
 }
 assert.equal(arm.parameters.sandboxDiskImageId.defaultValue, undefined)
 assert.equal(arm.parameters.sandboxDiskImageId.minLength, 1)
-assert.equal(arm.parameters.analysisEnabled.defaultValue, true)
+assert.equal(arm.parameters.analysisEnabled.defaultValue, false)
 assert.equal(arm.parameters.existingMonthlyCostCents.defaultValue, undefined)
 assert.equal(arm.parameters.existingMonthlyCostCents.minValue, 0)
 assert.equal(arm.parameters.analysisBudgetCents.minValue, 293)
@@ -291,8 +293,8 @@ function verify({ diagnostics, predictedResources: resources, outputs }, mode, s
   }])
   assert.equal(job.identity, undefined)
   assert.deepEqual(job.properties.configuration, {
-    triggerType: 'Schedule', replicaTimeout: 45, replicaRetryLimit: 0, secrets: [reconcile],
-    scheduleTriggerConfig: { cronExpression: '*/15 * * * *', parallelism: 1, replicaCompletionCount: 1 },
+    triggerType: 'Schedule', replicaTimeout: 105, replicaRetryLimit: 0, secrets: [reconcile],
+    scheduleTriggerConfig: { cronExpression: '*/30 * * * *', parallelism: 1, replicaCompletionCount: 1 },
   })
   assert.deepEqual(job.properties.template.containers, [{
     name: 'cleanup', image, args: ['cleanup'], resources: limits, env: [audience, cleanupEnv],
@@ -368,7 +370,7 @@ function verify({ diagnostics, predictedResources: resources, outputs }, mode, s
   }
   assert.equal(sidecar.image, 'ghcr.io/novotnyllc/entra-mcp-auth-proxy@sha256:' + env.SIDECAR_DIGEST_HEX)
   assert.deepEqual(sidecar.env.filter(v => v.secretRef), [{ name: 'MASTER_KEYS', secretRef: 'master-keys' }, signEnv])
-  assert.deepEqual(sidecar.env.filter(v => v.name.startsWith('ANALYSIS_')), [audience, signEnv])
+  assert.deepEqual(sidecar.env.filter(v => v.name.startsWith('ANALYSIS_')), [audience, { name: 'ANALYSIS_PAUSED', value: small ? 'true' : 'false' }, signEnv])
   const vars = Object.fromEntries(sidecar.env.map(e => [e.name, e.value]))
   assert.equal(vars.ALLOWED_HOSTS, host)
   assert.equal(vars.PUBLIC_BASE_URL, origin)
@@ -451,19 +453,25 @@ try {
       .replace("param allowedTenants = ['example.org']", small ? [
         "param allowedSubjects = ['" + subject + "']",
         "param absoluteGrantTtlS = 2592000",
-        "param analysisEnabled = false",
         "param analysisMonthlyLimit = 37",
         "param analysisBudgetCents = 293",
         "param monthlyBudget = 4",
         "param operatorPrincipalId = '" + operator + "'",
-      ].join('\n') : "param allowedTenants = ['example.org']")
+      ].join('\n') : "param allowedTenants = ['example.org']\nparam analysisEnabled = true")
       + (!small && proxy ? "\nparam monthlyBudget = 8\n" : "")
       + (proxy && stage === 'bind' ? "\nparam originCertPfxBase64 = 'ZmFrZQ=='\nparam originCertPassword = 'test'\n" : '')
       + Object.entries(regions).map(([key, value]) => "\nparam " + key + " = '" + value + "'\n").join('')
     const input = join(dir, 'example.bicepparam')
     writeFileSync(input, params)
     bicep('lint', input)
-    bicep('build-params', input, '--stdout')
+    const compiled = JSON.parse(bicep('build-params', input, '--stdout'))
+    const parameters = JSON.parse(compiled.parametersJson).parameters
+    for (const [key, secretName] of Object.entries({
+      masterKeysJson: 'master-keys', analysisSigningKey: 'analysis-signing', analysisReconcileKey: 'analysis-reconcile',
+    })) {
+      const id = '/subscriptions/' + env.SUBSCRIPTION + '/resourceGroups/test-rg/providers/Microsoft.KeyVault/vaults/test-vault'
+      assert.deepEqual(parameters[key], { reference: { keyVault: { id }, secretName } })
+    }
     bicep('snapshot', input, '--mode', 'overwrite', '--location', 'eastus', '--resource-group', 'test-rg',
       '--subscription-id', '00000000-0000-0000-0000-000000000999')
     verify(JSON.parse(readFileSync(join(dir, 'example.snapshot.json'), 'utf8')), mode, stage, proxy, small, regions)
