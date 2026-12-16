@@ -45,7 +45,9 @@ test("isolated attachment fallback, replay, active-content protection, raw path 
         .end("html");
     }),
   );
-  const { call } = await setup({ PASSTHROUGH: JSON.stringify([{ path: "/attachment", origins: [miss, hit] }]) });
+  const { call, db, incoming } = await setup({
+    PASSTHROUGH: JSON.stringify([{ path: "/attachment", origins: [miss, hit] }]),
+  });
   const path = "/attachment?t=" + random();
   for (const bad of [
     "/attachment/../mcp",
@@ -56,8 +58,22 @@ test("isolated attachment fallback, replay, active-content protection, raw path 
   ]) {
     expect([400, 404]).toContain((await call(bad)).status);
   }
+  const graphBearer = [
+    Buffer.from(JSON.stringify({ alg: "RS256", typ: "JWT" })).toString("base64url"),
+    Buffer.from(JSON.stringify({ aud: "https://graph.microsoft.com", scp: "User.Read" })).toString("base64url"),
+    random(),
+  ].join(".");
+  for (const target of ["/attachment/../mcp", "/attachment%2f..%2ftoken"]) {
+    for (const headers of [undefined, { Authorization: "Bearer " + graphBearer }]) {
+      const response = await call(target, undefined, headers, "POST");
+      expect([400, 404]).toContain(response.status);
+      expect(response.headers["www-authenticate"]).toBeUndefined();
+    }
+  }
   expect((await call(path, "bad", { "Content-Length": "3" }, "GET")).status).toBe(400);
   expect(calls).toBe(0);
+  expect(incoming).toHaveLength(0);
+  expect(db.calls).toBe(0);
   const result = await call(path);
   expect(result.status).toBe(200);
   expect(result.headers).toMatchObject({
