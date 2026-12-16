@@ -1,0 +1,14 @@
+node_modules/
+dist/
+coverage/
+.env
+.env.*
+*.local.*
+*.pem
+*.pfx
+*.key
+*.bicepparam
+infra/main.json
+.context/
+.compound-engineering/config.local.yaml
+docs/plans/
