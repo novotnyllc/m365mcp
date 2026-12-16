@@ -2,10 +2,20 @@ import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import https from "node:https";
 import { pipeline } from "node:stream/promises";
 import type { Config } from "../config.ts";
+import { resolveSelection } from "../permissions.ts";
 import { HttpError, json, parse, read } from "./request.ts";
 import type { Runtime } from "./server.ts";
 
 const forwarded = ["content-type", "accept", "mcp-protocol-version", "mcp-method", "mcp-name"];
+const groupedMethods = new Set([
+  "initialize",
+  "notifications/initialized",
+  "server/discover",
+  "ping",
+  "tools/list",
+  "tools/call",
+]);
+const maxListBytes = 4 * 1024 * 1024;
 function upstream(
   origin: string,
   path: string,
@@ -52,38 +62,89 @@ export async function attachment(route: Config["PASSTHROUGH"][number], query: st
   }
   throw new HttpError(404);
 }
+async function filteredList(
+  response: IncomingMessage,
+  res: ServerResponse,
+  id: string | number,
+  allowed: string[],
+) {
+  // The reviewed listeners return a single JSON reply. Never relay an unfiltered stream or error body.
+  try {
+    if (response.statusCode !== 200) throw new Error();
+    const message = parse(await read(response, maxListBytes, "application/json"));
+    const result = message?.result;
+    if (
+      message?.jsonrpc !== "2.0" ||
+      message.id !== id ||
+      message.error ||
+      !Array.isArray(result?.tools) ||
+      (result.nextCursor !== undefined && typeof result.nextCursor !== "string")
+    )
+      throw new Error();
+    const names = new Set(allowed);
+    const tools = result.tools.filter((tool: unknown) => {
+      if (!tool || typeof tool !== "object" || !("name" in tool) || typeof tool.name !== "string")
+        throw new Error();
+      return names.has(tool.name);
+    });
+    json(res, 200, { jsonrpc: "2.0", id, result: { tools, nextCursor: result.nextCursor } });
+  } catch {
+    response.destroy();
+    throw new HttpError(response.statusCode === 429 ? 429 : 502);
+  }
+}
 export async function proxy(req: IncomingMessage, res: ServerResponse, rt: Runtime) {
   const raw = /^Bearer ([\w-]{86})$/i.exec(req.headers.authorization ?? "")?.[1];
   if (!raw) throw new HttpError(401);
   const limit = rt.c.MCP_BODY_LIMIT_BYTES;
-  const bytes = Number(req.headers["content-length"] ?? limit);
+  let bytes = Number(req.headers["content-length"] ?? limit);
+  const budget = Math.max(limit, 16 * 1024 * 1024);
   let admitted: string | undefined;
   try {
-    const session = await rt.grants.session(raw, (pk) => {
+    await rt.grants.session(raw, (pk) => {
       if (bytes > limit) throw new HttpError(413);
       const count = rt.pending.get(pk) ?? 0;
-      if (
-        count >= 4 ||
-        rt.bufferedBytes + bytes > Math.max(limit, 16 * 1024 * 1024) ||
-        !rt.sessions.take(pk, 120, 6000)
-      )
+      if (count >= 4 || rt.bufferedBytes + bytes > budget || !rt.sessions.take(pk, 120, 6000))
         throw new HttpError(429);
       rt.pending.set(pk, count + 1);
       rt.bufferedBytes += bytes;
       admitted = pk;
     });
     if (res.destroyed) return;
-    const preset = rt.c.PRESETS.find((p) => p.name === session.preset);
-    if (!preset) throw new HttpError(403);
     const rpc = parse(await read(req, limit, "application/json"));
     if (!rpc || typeof rpc !== "object" || Array.isArray(rpc) || rpc.jsonrpc !== "2.0") throw new HttpError(400);
+    // Reading the body can outlive revocation, rotation or access token expiry.
+    const session = await rt.grants.session(raw);
+    const selection = resolveSelection(rt.c, rt.scopes, session.preset);
+    if (!selection) throw new HttpError(403);
+    const { listener, tools } = selection;
+    if (rt.c.PERMISSION_GROUPS) {
+      if (!tools || !groupedMethods.has(rpc.method)) throw new HttpError(403);
+      if (
+        (rpc.method === "notifications/initialized"
+          ? rpc.id !== undefined
+          : typeof rpc.id !== "string" && !Number.isSafeInteger(rpc.id)) ||
+        "result" in rpc ||
+        "error" in rpc ||
+        (rpc.params !== undefined &&
+          (!rpc.params || typeof rpc.params !== "object" || Array.isArray(rpc.params))) ||
+        (rpc.method !== "tools/call" && req.headers["mcp-name"] !== undefined) ||
+        forwarded.some((key) => (req.headersDistinct[key]?.length ?? 0) > 1)
+      )
+        throw new HttpError(400);
+      if (rpc.method === "tools/list") {
+        if (rt.bufferedBytes + maxListBytes > budget) throw new HttpError(429);
+        rt.bufferedBytes += maxListBytes;
+        bytes += maxListBytes;
+      }
+    }
     if (
-      preset.tools &&
-      ((req.headers["mcp-method"] && req.headers["mcp-method"] !== rpc.method) ||
-        (req.headers["mcp-name"] && req.headers["mcp-name"] !== rpc.params?.name))
+      tools &&
+      ((req.headers["mcp-method"] !== undefined && req.headers["mcp-method"] !== rpc.method) ||
+        (req.headers["mcp-name"] !== undefined && req.headers["mcp-name"] !== rpc.params?.name))
     )
       throw new HttpError(400);
-    if (preset.tools && rpc.method === "tools/call" && !preset.tools.includes(rpc.params?.name)) {
+    if (tools && rpc.method === "tools/call" && !tools.includes(rpc.params?.name)) {
       return json(res, 403, {
         jsonrpc: "2.0",
         id: rpc.id ?? null,
@@ -95,7 +156,9 @@ export async function proxy(req: IncomingMessage, res: ServerResponse, rt: Runti
       const value = req.headers[key];
       if (typeof value === "string") headers[key] = value;
     }
-    const result = await upstream(preset.origin, "/mcp", res, headers, JSON.stringify(rpc));
+    const result = await upstream(listener.origin, "/mcp", res, headers, JSON.stringify(rpc));
+    if (rt.c.PERMISSION_GROUPS && tools && rpc.method === "tools/list")
+      return await filteredList(result, res, rpc.id, tools);
     await relay(result, res);
   } finally {
     if (admitted) {

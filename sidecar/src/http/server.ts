@@ -5,11 +5,13 @@ import type { Config } from "../config.ts";
 import type { Entra } from "../entra/oauth-client.ts";
 import { allowedClient, RateLimit, Resolver } from "../cimd/resolver.ts";
 import { Grants } from "../store/grants.ts";
-import { Denied, type Identity, type Store, now, Unavailable } from "../store/types.ts";
+import { Denied, InvalidScope, type Identity, type Store, now, Unavailable } from "../store/types.ts";
 import { log } from "../logger.ts";
 import { HttpError, json, unique } from "./request.ts";
 import { oauth } from "./oauth-routes.ts";
 import { attachment, proxy } from "./proxy.ts";
+import { policyVersion, resolveSelection, verifyListeners } from "../permissions.ts";
+import { page } from "./consent-page.ts";
 
 export async function discover(c: Config) {
   const scopes = new Map<string, string[]>();
@@ -27,7 +29,12 @@ export async function discover(c: Config) {
         }).catch(() => undefined);
         if (response?.ok) {
           const { scopes_supported: list } = (await response.json()) as { scopes_supported: unknown };
-          if (!Array.isArray(list) || !list.length || list.some((s) => !c.ALLOWED_SCOPES.includes(s)))
+          if (
+            !Array.isArray(list) ||
+            !list.length ||
+            new Set(list).size !== list.length ||
+            list.some((s) => !c.ALLOWED_SCOPES.includes(s))
+          )
             throw new Denied();
           scopes.set(preset.name, list);
           return;
@@ -39,6 +46,7 @@ export async function discover(c: Config) {
       throw new Unavailable();
     }),
   );
+  verifyListeners(c, scopes);
   return scopes;
 }
 export async function initialize(c: Config, db: Store, allowed: (user: Identity) => boolean, entra: Entra) {
@@ -79,9 +87,10 @@ export async function initialize(c: Config, db: Store, allowed: (user: Identity)
     store,
     (user) => {
       if (!allowed(user) || !clientAllowed(user.client_id)) return false;
-      if (!("preset" in user) || ("type" in user && user.type === "consent")) return true;
-      const current = scopes.get(user.preset);
-      return !!current && user.scopes.length === current.length && user.scopes.every((s) => current.includes(s));
+      if (!("preset" in user)) return user.policy === policyVersion(c, scopes);
+      if ("type" in user && user.type === "consent") return true;
+      const current = resolveSelection(c, scopes, user.preset)?.scopes;
+      return !!current && user.scopes.length === current.length && current.every((s) => user.scopes.includes(s));
     },
     (grant, refresh) => entra.refresh(grant, refresh, grant.scopes),
   );
@@ -174,18 +183,32 @@ export function createApp(c: Config, ready: Promise<Runtime>, write?: (line: str
         const status =
           error instanceof HttpError
             ? error.status
-            : error instanceof Denied
-              ? path === "/mcp"
-                ? 401
-                : path === "/callback"
-                  ? 403
-                  : 400
-              : error instanceof Unavailable
-                ? 503
-                : 502;
+            : error instanceof InvalidScope
+              ? 400
+              : error instanceof Denied
+                ? path === "/mcp"
+                  ? 401
+                  : path === "/callback"
+                    ? 403
+                    : 400
+                : error instanceof Unavailable
+                  ? 503
+                  : 502;
         if (!req.complete || !req.readableEnded || status === 413) {
           res.setHeader("Connection", "close");
           res.once("finish", () => req.socket.destroy());
+        }
+        if (
+          (status === 400 || status === 403) &&
+          (path === "/authorize" || path === "/callback" || path.startsWith("/consent/")) &&
+          req.headers.accept?.split(",").some((type) => type.split(";")[0]?.trim() === "text/html")
+        ) {
+          return page(
+            res,
+            "<h1>Start a new connection</h1><p>This request could not be completed. Close this window and start again from the app you trust. Choose at least one permission before approving.</p>",
+            false,
+            status,
+          );
         }
         if (status === 401)
           res.setHeader(
@@ -193,13 +216,15 @@ export function createApp(c: Config, ready: Promise<Runtime>, write?: (line: str
             'Bearer resource_metadata="' + c.PUBLIC_BASE_URL + '/.well-known/oauth-protected-resource"',
           );
         const code =
-          status === 400 && path === "/token" && error instanceof Denied
-            ? "invalid_grant"
-            : status === 401
-              ? "invalid_token"
-              : status >= 500
-                ? "temporarily_unavailable"
-                : "invalid_request";
+          error instanceof InvalidScope
+            ? "invalid_scope"
+            : status === 400 && path === "/token" && error instanceof Denied
+              ? "invalid_grant"
+              : status === 401
+                ? "invalid_token"
+                : status >= 500
+                  ? "temporarily_unavailable"
+                  : "invalid_request";
         json(res, status, { error: code });
       });
     },

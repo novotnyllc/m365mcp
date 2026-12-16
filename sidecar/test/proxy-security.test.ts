@@ -255,3 +255,39 @@ test("aggregate body budget spans grants, rejects excess early, and recovers aft
   await vi.waitFor(() => expect(rt.pending.size).toBe(0));
   expect((await second()).status).toBe(200);
 });
+
+test("a grant revoked while its body is arriving cannot reach the listener", async () => {
+  const { vi } = await import("vitest");
+  const { base, call, login, rt, incoming } = await setup();
+  const pair = await login();
+  await rt.grants.session(pair.access_token);
+  const result = Promise.withResolvers<number>();
+  const request = http.request(
+    base,
+    {
+      path: "/mcp",
+      method: "POST",
+      headers: {
+        Host: "mcp.example.com",
+        Authorization: "Bearer " + pair.access_token,
+        "Content-Type": "application/json",
+      },
+    },
+    (res) => {
+      res.resume();
+      result.resolve(res.statusCode!);
+    },
+  );
+  request.on("error", result.reject);
+  request.write('{"jsonrpc":"2.0","id":1,');
+  try {
+    await vi.waitFor(() => expect(rt.pending.size).toBe(1));
+    expect((await call("/revoke", new URLSearchParams({ token: pair.refresh_token }))).status).toBe(200);
+    request.end('"method":"tools/list"}');
+    expect(await result.promise).toBe(401);
+    expect(incoming).toHaveLength(0);
+    expect(rt.bufferedBytes).toBe(0);
+  } finally {
+    request.destroy();
+  }
+});

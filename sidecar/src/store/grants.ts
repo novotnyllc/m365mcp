@@ -7,6 +7,7 @@ import { SessionCache, type Session, type SessionLoad } from "./session-cache.ts
 import {
   active,
   Denied,
+  InvalidScope,
   now,
   Unavailable,
   type Approval,
@@ -27,6 +28,7 @@ interface Pair {
   expires_in: number;
 }
 interface Consent extends RequestBinding, Identity {
+  policy?: string;
   csrf: string;
   label: string;
   refresh: string;
@@ -39,6 +41,11 @@ interface Code {
 type Policy = (user: Consent | Approval | Metadata) => boolean;
 type Refresh = (grant: Metadata, refresh: string) => Promise<Credentials>;
 const idle = 90 * 86400;
+
+function checkScope(grant: Metadata, requested?: string[]) {
+  if (requested && (requested.length !== grant.scopes.length || !grant.scopes.every((s) => requested.includes(s))))
+    throw new InvalidScope();
+}
 
 function metadata(
   user: Identity & { client_id: string },
@@ -112,6 +119,7 @@ export class Grants {
     const doc = await this.db.read("consent:" + cookie.id, "consent");
     if (!doc?.box || !active(doc) || !this.allowed(doc)) throw new Denied();
     const data = open<Consent>(this.config, doc, cookie.secret, doc.box);
+    if (!this.allowed(data)) throw new Denied();
     if (
       csrf !== undefined &&
       (!equal(csrf, data.csrf) || !(await this.db.batch(doc.pk, [replace(doc, tombstone(doc, "consumed"))])))
@@ -158,7 +166,7 @@ export class Grants {
     };
     return { pair, writes: [wrap(access, "access", expires), wrap(refresh, "refresh", grant.idle_expiry)] };
   }
-  async redeem(raw: string, client: string, redirect: string, verifier: string) {
+  async redeem(raw: string, client: string, redirect: string, verifier: string, requested?: string[]) {
     const code = verify(this.config, "code", raw);
     if (!code) throw new Denied();
     const pk = "grant:" + code.id;
@@ -172,6 +180,7 @@ export class Grants {
       !equal(data.challenge, challenge(verifier))
     )
       throw new Denied();
+    checkScope(doc, requested);
     const grant = {
       ...metadata(doc, pk, "grant", idle),
       preset: doc.preset,
@@ -209,11 +218,12 @@ export class Grants {
     if (client && (await this.db.read(pk, "grant"))?.client_id !== client) return;
     await this.remove(pk);
   }
-  private async load(token: Token, type: "access" | "refresh", client?: string) {
+  private async load(token: Token, type: "access" | "refresh", client?: string, requested?: string[]) {
     const pk = "grant:" + token.id;
     const grant = await this.db.read(pk, "grant");
     if (!grant?.box || !active(grant) || (client !== undefined && grant.client_id !== client)) throw new Denied();
     if (!this.allowed(grant)) return this.invalidate(pk);
+    checkScope(grant, requested);
     const item = await this.db.read(pk, digest(token.raw));
     if (type === "refresh" && (!item || item.idle_expiry <= now())) return this.invalidate(pk);
     if (!item?.box || item.type !== type || item.client_id !== grant.client_id) throw new Denied();
@@ -235,11 +245,11 @@ export class Grants {
       throw error;
     }
   }
-  async rotate(raw: string, client: string): Promise<Pair> {
+  async rotate(raw: string, client: string, requested?: string[]): Promise<Pair> {
     const token = verify(this.config, "refresh", raw);
     if (!token) throw new Denied();
     for (let attempt = 0; attempt < 5; attempt++) {
-      const loaded = await this.load(token, "refresh", client);
+      const loaded = await this.load(token, "refresh", client, requested);
       if (loaded.grace) return loaded.grace;
       const { grant, item, key, creds } = loaded;
       // A grant and its live children must fit in one 100-operation revocation batch.

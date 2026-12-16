@@ -128,16 +128,18 @@ export async function setup(extra: Record<string, string> = {}) {
       req.end(body?.toString());
     });
   }
-  const authorize = async () => {
-    const auth = await call("/authorize?" + new URLSearchParams(params));
+  const authorize = async (scope?: string) => {
+    const q = new URLSearchParams(params);
+    if (scope !== undefined) q.set("scope", scope);
+    const auth = await call("/authorize?" + q);
     return {
       cookie: auth.headers["set-cookie"]![0]!.split(";")[0]!,
       state: new URL(auth.headers.location!).searchParams.get("state")!,
       auth,
     };
   };
-  const begin = async () => {
-    const { cookie: initial, state } = await authorize();
+  const begin = async (scope?: string) => {
+    const { cookie: initial, state } = await authorize(scope);
     const cb = await call("/callback?code=canary&state=" + state, undefined, { cookie: initial });
     const cookie = cb.headers["set-cookie"]![0]!.split(";")[0]!;
     const path = cb.headers.location!;

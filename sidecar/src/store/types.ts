@@ -3,6 +3,7 @@ export interface Identity {
   oid: string;
 }
 export interface RequestBinding {
+  requested?: string;
   client_id: string;
   redirect_uri: string;
   challenge: string;
@@ -58,4 +59,5 @@ export function active(d: Metadata | undefined): d is Metadata {
   return !!d && d.status === "active" && d.idle_expiry > now() && (d.absolute_expiry ?? Infinity) > now();
 }
 export class Denied extends Error {}
+export class InvalidScope extends Error {}
 export class Unavailable extends Error {}

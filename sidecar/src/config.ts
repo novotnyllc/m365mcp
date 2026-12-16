@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { permissionGroups, validCatalog } from "./permissions.ts";
 
 export const guid = z.guid().toLowerCase();
 export const tenantId = guid.refine(
@@ -126,6 +127,7 @@ const settings = cosmosConfig.extend({
   ALLOWED_SCOPES: scopes,
   ENTRA_SCOPES: scopes.optional(),
   PRESETS: json(presets),
+  PERMISSION_GROUPS: json(permissionGroups).optional(),
   PASSTHROUGH: json(z.array(route)).default([]),
   MASTER_KEYS: json(keyring),
   ACTIVE_KID: kid.optional(),
@@ -154,6 +156,9 @@ export function parseConfig(env: NodeJS.ProcessEnv) {
   if (!c.ALLOWED_TENANTS.length && !c.ALLOWED_SUBJECTS.length) throw new Error("Missing tenant policy");
   if (!c.ALLOWED_HOSTS.includes(new URL(c.PUBLIC_BASE_URL).host)) throw new Error("Missing public host");
   if (c.ENTRA_SCOPES?.some((s) => !c.ALLOWED_SCOPES.includes(s))) throw new Error("Disallowed scope");
+  if (c.ENTRA_SCOPES && new Set(c.ENTRA_SCOPES).size !== c.ENTRA_SCOPES.length) throw new Error("Duplicate scope");
+  if (c.PERMISSION_GROUPS && !validCatalog(c.PERMISSION_GROUPS, c.PRESETS, c.ENTRA_SCOPES ?? c.ALLOWED_SCOPES))
+    throw new Error("Invalid PERMISSION_GROUPS");
   if (c.PASSTHROUGH.some((r) => r.origins.some((o) => c.PRESETS.some((p) => p.origin === o)))) {
     throw new Error("Download routes require isolated origins");
   }
