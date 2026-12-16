@@ -1,0 +1,29 @@
+using './main.bicep'
+
+// Copy to main.bicepparam. Supply secrets from your secret store at deployment.
+// Do not commit generated parameter JSON, which contains the resolved secrets.
+param baseName = 'm365mcp'
+param entraClientId = readEnvironmentVariable('ENTRA_CLIENT_ID')
+param sidecarDigest = readEnvironmentVariable('SIDECAR_DIGEST_HEX')
+param masterKeysJson = readEnvironmentVariable('MASTER_KEYS')
+param alertEmail = readEnvironmentVariable('ALERT_EMAIL')
+// Keep the first deployment's YYYY-MM-01 value for the lifetime of this budget.
+param budgetStart = readEnvironmentVariable('BUDGET_START')
+param allowedTenants = ['example.org']
+// For individual access only, remove allowedTenants and set allowedSubjects.
+// param allowedSubjects = ['example.org/00000000-0000-0000-0000-000000000001']
+// param allowedCimdClients = ['https://client.example.org/metadata.json']
+// param absoluteGrantTtlS = 2592000
+
+// Choose 'serverless' for a new account if the subscription free tier is unavailable.
+param cosmosMode = 'free-tier'
+param podProfile = 'standard-075'
+
+// Leave as-is for the default hostname, or set the domain and change 'prepare'
+// to 'bind' once the CNAME and asuid TXT records resolve.
+param customDomain = ''
+param customDomainStage = 'none'
+param cloudflareProxyEnabled = false
+// For Cloudflare proxying, enable it above and provide a password-protected PFX on bind.
+// param originCertPfxBase64 = readEnvironmentVariable('ORIGIN_CERT_PFX_BASE64')
+// param originCertPassword = readEnvironmentVariable('ORIGIN_CERT_PASSWORD')

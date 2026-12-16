@@ -1,0 +1,236 @@
+# Deploy and operate m365mcp
+
+This guide targets Azure public cloud and work or school accounts. Use a dedicated resource group and registration. The sequence resolves a dependency between Entra and Azure. Bootstrap creates the application ID that Azure needs. Azure supplies the managed identity and hostname that Entra needs for finalization.
+
+## Preflight
+
+Use a trusted operator workstation with Node.js 26, npm, Azure CLI, Bicep and GitHub CLI. Run the shell examples from the repository root in one Bash session. Set `HOME_TID` and `SUBSCRIPTION` to the approved tenant and subscription GUIDs, `RG` to a dedicated group name, `LOCATION` to a supported region and `ALERT_EMAIL` to a monitored address. Export `ALERT_EMAIL`.
+
+The signed-in user needs permission to manage app registrations, enterprise applications and delegated admin consent, inspect directory memberships and role assignments, read managed identities and inventory Azure roles across home subscriptions. Deployment also needs provider registration, resource creation, Cosmos SQL role management, budgets and alerts. Check the selected tenant and subscription before making changes.
+
+```sh
+az login --tenant "$HOME_TID"
+az account set --subscription "$SUBSCRIPTION"
+az account show --query '{tenant:tenantId,subscription:id}' -o table
+npm ci --ignore-scripts
+az bicep install --version v0.49.2
+az bicep build --file infra/main.bicep
+az bicep lint --file infra/main.bicep
+node infra/test/verify-arm.mjs
+```
+
+After confirming the destination, register `Microsoft.App` and check that `Microsoft.DocumentDB`, `Microsoft.ManagedIdentity`, `Microsoft.Insights` and `Microsoft.Consumption` are available.
+
+```sh
+az provider register --namespace Microsoft.App --wait
+az group create --name "$RG" --location "$LOCATION"
+```
+
+## 1. Obtain the sidecar digest
+
+Use a successful [Publish sidecar](../.github/workflows/publish-sidecar.yml) run on `main` in `novotnyllc/m365mcp`. The workflow runs CI, publishes linux/amd64 and attests the image. For an initial release, wait for the push workflow or dispatch it on main. Copy its summary reference into `IMAGE` and verify the provenance against the reviewed commit.
+
+```sh
+gh attestation verify "oci://$IMAGE" --repo novotnyllc/m365mcp
+export SIDECAR_DIGEST_HEX="${IMAGE##*@sha256:}"
+```
+
+Confirm the reference starts with `ghcr.io/novotnyllc/entra-mcp-auth-proxy@sha256:` and the suffix is 64 lowercase hex characters. Check anonymous pull access for both images. The template supplies no registry credentials. A fork that publishes elsewhere must change the workflow owner guard, publication path, attestation verification and Bicep image path together.
+
+## 2. Bootstrap Entra
+
+Review the [scope lock](../infra/m365-scopes.lock.json) before running this command. It is the approved union of 69 delegated Microsoft Graph permissions across **both** organization-mode permission reports. The command can grant tenant-wide admin consent. It requires a real interactive terminal for changes.
+
+```sh
+node scripts/setup-entra.ts --phase bootstrap --tenant-id "$HOME_TID" \
+  --display-name m365mcp --approve-scope-additions
+```
+
+Read the required-permission and home-consent diffs, including privileged additions. Type `APPROVE` only for the intended set. Save the printed `ENTRA_CLIENT_ID` in the deployment environment and export it. For an existing dedicated registration use `--client-id "$ENTRA_CLIENT_ID"` in place of `--display-name`. If replication delays readback, verify what was created and retry against that ID.
+
+Bootstrap sets `AzureADMultipleOrgs`, disables public and implicit flows, removes SPA/native redirects, enables the app-instance property lock and requests `acct` in `optionalClaims.idToken`. A new registration temporarily has no credential or callback. Keep application and enterprise app owners empty or limited to the signed-in operator. Remove unexpected access only after investigating it. The setup checks reject unexpected credentials, app permissions, roles and group memberships. Independently audit subscriptions the operator cannot see.
+
+To resolve named members, add `--subject-domains "$DOMAINS" --upns "$UPNS"` with comma-separated approved domains and UPNs. The operator needs Graph user lookup in each relevant tenant. Copy the printed `ALLOWED_SUBJECTS` pairs into the parameter file as individual strings. `--allowed-tenants` resolves a comma-separated list of whole domains and prints `ALLOWED_TENANTS`. These flags report policy values. Only the deployment parameters enforce access.
+
+## 3. Provision Azure
+
+### Key custody and rotation
+
+On a private machine with tracing disabled, generate a keyring once. Save the entire JSON value in 1Password or another approved secret store before deploying. Use a secure import or pipe to the vault. Avoid command-line literals, shell history, generated parameter JSON, debug output and CI logs.
+
+```sh
+set +x
+MASTER_KEYS=$(node -e 'console.log(JSON.stringify({k1:require("node:crypto").randomBytes(32).toString("base64")}))')
+export MASTER_KEYS
+```
+
+Retrieve the saved value for every subsequent deployment. For planned rotation, add a new ID and independent random key, set `activeKid` to the new ID and roll every replica. Keep prior keys while old grants must remain usable. Retiring a key can force reauthorization. Changing an ACA secret alone may leave running processes with old values. Verify a fresh revision or restart before testing.
+
+The proxy uses token-bound AES-256-GCM envelopes and HKDF-SHA384 for stored credentials. Any quantum-resistance claim here concerns symmetric protection at rest. It gives no end-to-end post-quantum transport guarantee. Grant metadata remains queryable.
+
+### Set deployment parameters
+
+Copy [main.bicepparam.example](../infra/main.bicepparam.example) once to `infra/main.bicepparam`. Edit that ignored file before deployment. Replace the sample domain and remove any unused example values.
+
+| Parameter | Operator choice |
+| --- | --- |
+| `baseName`, `location` | Use a lowercase prefix beginning with a letter, 3–20 characters. Location defaults to the group's region. Keep both stable. |
+| `entraClientId`, `sidecarDigest`, `masterKeysJson`, `alertEmail` | The example reads `ENTRA_CLIENT_ID`, `SIDECAR_DIGEST_HEX`, `MASTER_KEYS` and `ALERT_EMAIL`. |
+| `upstreamDigest` | Use the reviewed default from [main.bicep](../infra/main.bicep). Overrides also take bare SHA-256 hex. |
+| `allowedTenants`, `allowedSubjects` | Supply at least one nonempty array. Domains or tenant GUIDs admit all eligible members. For named users only, set `allowedTenants = []` and use `domain/oid` or `tid/oid` strings. The two lists are additive. |
+| `allowedCimdClients` | Defaults to open metadata discovery with mandatory user consent. Prefer exact approved HTTPS document URLs. A trailing slash allows a prefix. Dynamic registration is disabled. |
+| `absoluteGrantTtlS` | Zero omits the absolute ceiling. Consider 2592000 seconds for new multi-organization grants. |
+| `cosmosMode` | Choose `free-tier` at account creation if the subscription has an unused allocation, otherwise `serverless`. The first uses 400 RU/s with a 1,000 RU/s account cap. Plan a migration for mode changes. |
+| `podProfile` | `standard-075` totals 0.75 vCPU and 1.5 GiB. Load-test `small-050` at 0.5 vCPU and 1 GiB before adopting it. |
+| `operatorPrincipalId` | Optional object ID for grant administration. Omit for runtime-only access. |
+| `monthlyBudget` | Defaults to 5 in billing currency. The actual-cost alert at 100% is advisory. Test its destination and the managed identity activity alerts. |
+| `budgetStart` | Before creating the budget, export `BUDGET_START=$(date -u +%Y-%m-01)` once. Save the resulting date in deployment settings and reuse it on every redeployment. For an existing budget, use the original UTC start date in returned `YYYY-MM-01` form. |
+| `customDomainStage`, `customDomain`, `cloudflareProxyEnabled` | For the generated hostname keep `none`, empty domain and `false`. For a custom subdomain start with `prepare` and set the hostname without a scheme. |
+
+Run validation and provisioning. Use the same deployment name and parameter file for each stage. Stop on any error before reading outputs from a previous run.
+
+```sh
+deploy_stack() {
+  az deployment group validate --resource-group "$RG" \
+    --parameters infra/main.bicepparam --output none &&
+  az deployment group create --resource-group "$RG" --name m365mcp \
+    --parameters infra/main.bicepparam --query properties.outputs
+}
+stack_output() {
+  az deployment group show --resource-group "$RG" --name m365mcp \
+    --query "properties.outputs.$1.value" --output tsv
+}
+deploy_stack
+```
+
+Record `appName`, `defaultFqdn`, `customDomainVerificationId`, `publicBaseUrl`, `uamiPrincipalId`, `uamiClientId`, `cosmosEndpoint` and `cosmosDatabase`. Only the sidecar receives the master key. All three containers share the pod identity, so a compromised upstream could use the identity's SQL permissions or obtain a federation assertion. Keep the UAMI free of ARM roles, restrict resource group contributors and investigate identity assignment alerts. For stronger isolation, move the upstream to private identity-less compute.
+
+### Bind a custom hostname
+
+Skip this section for `none`. During `prepare` the public origin still uses `defaultFqdn`. For a host like `mcp.example.org` add a CNAME at `mcp` pointing directly to `defaultFqdn` and a TXT record at `asuid.mcp` containing `customDomainVerificationId`. Confirm DNS propagation. Choose one path before setting `customDomainStage = 'bind'` and running `deploy_stack` again.
+
+- **DNS only.** Leave proxying disabled. The template requests an [ACA managed certificate](https://learn.microsoft.com/en-us/azure/container-apps/custom-domains-managed-certificates). Preserve the direct CNAME for issuance and renewal.
+- **Cloudflare proxy.** Enable `cloudflareProxyEnabled`. Obtain a [Cloudflare Origin CA certificate](https://developers.cloudflare.com/ssl/origin-configuration/origin-ca/) for the hostname, protect its private key, and export a password-protected PFX. Set the secure `originCertPfxBase64` and `originCertPassword` parameters via `ORIGIN_CERT_PFX_BASE64` and `ORIGIN_CERT_PASSWORD` as shown in the example. Track expiry even for a long-lived certificate. Use proxied DNS and Full (strict) TLS once bound. The template restricts ACA ingress to Cloudflare IPv4 ranges when the flag is enabled, including during preparation. Compare the ranges with [Cloudflare's list](https://www.cloudflare.com/ips-v4/). Binding enables `TRUSTED_PROXY_MODE=cloudflare`. Verify direct origin access is blocked. Cloudflare terminates TLS and can read credentials and traffic. Disable caching and sensitive request logging. Hybrid TLS at the edge would protect only that leg.
+
+Confirm certificate issuance, hostname binding and HTTPS reachability at the final `publicBaseUrl` before continuing.
+
+## 4. Finalize and verify Entra
+
+Use the UAMI **principal ID** for the federated identity credential (FIC). The template separately passes its client ID to the runtime.
+
+```sh
+BASE=$(stack_output publicBaseUrl)
+FQDN=$(stack_output defaultFqdn)
+UAMI_OID=$(stack_output uamiPrincipalId)
+registration=(--tenant-id "$HOME_TID" --client-id "$ENTRA_CLIENT_ID"
+  --uami-principal-id "$UAMI_OID" --callback-url "$BASE/callback")
+node scripts/setup-entra.ts --phase finalize "${registration[@]}"
+node scripts/setup-entra.ts --verify "${registration[@]}"
+```
+
+Finalization installs the sole Web callback and `m365mcp-uami` credential with audience `api://AzureADTokenExchange`. Verify checks directory state without changing it. Inspect the UAMI's own permissions separately against [the Cosmos module](../infra/modules/cosmos.bicep).
+
+### Off-Azure secret issuance
+
+For a Graph deployment outside Azure, replace the UAMI argument with `--auth-mode secret`. On the initial finalize, add `--secret-file "$SECRET_PATH"` with an absolute, nonexistent path in a private directory. The script creates two mode-0600 files. The first contains the secret. Its sibling `$SECRET_PATH.key-id` records the nonsecret Graph credential ID after the secret has been saved.
+
+Import the secret into your vault, confirm it was saved, and remove the temporary secret file. Retain the ID file under operator control. Replace `--secret-file` with `--secret-key-id-file "$SECRET_PATH.key-id"` on subsequent finalize and verify runs. Verification checks the pinned ID and validity period. Use a live sign-in to check the runtime credential. See [standalone credentials](standalone-sidecar.md#register-the-proxy-and-provision-storage).
+
+If issuance fails, stop and inspect the application's password credentials before retrying. If the vault copy or ID cannot be verified, revoke the orphaned credential in Entra, confirm that no credential remains, and repeat issuance with a fresh path. Investigate an unexpected replacement before making changes. Never copy an unknown ID into the pin file to pass verification, or add a second credential as a workaround for failed federation.
+
+## Verify the deployment
+
+```sh
+node scripts/smoke-live.ts --url "$BASE" --aca-fqdn "$FQDN"
+```
+
+The script checks TLS, health and readiness, OAuth metadata, anonymous challenge, route rejection, sandbox headers on an invalid download and lack of TCP connectivity to ACA ports 3000 and 3001. It cannot prove sign-in, token renewal or real attachment handling.
+
+1. Connect a CIMD-capable client to `$BASE/mcp` with a test member. Check the client and redirect on the consent page, cancel once, then approve Read-Only. Confirm an unlisted account and a guest are denied.
+2. List tools, perform a harmless read and confirm a known write tool is unavailable and its invocation fails. Repeat in a disposable test context with Full Access and verify its broader tool set. Use separate grants.
+3. Exercise code exchange and refresh against `/organizations/oauth2/v2.0/token` through the client. Stop rollout if either fails with managed identity federation. Investigate issuer, subject, audience, tenant policy and replication before retrying.
+4. Fetch a real test attachment from each preset over HTTPS on the public host. Check `Content-Disposition: attachment`, `X-Content-Type-Options: nosniff` and sandbox CSP. Verify only port 8080 is targeted by ingress and loopback ports 3100 and 3101 remain private. Inspect logs for leaks without copying live tokens or ticket URLs.
+5. Revoke the test grant, allow for cache expiry and confirm requests fail. Repeat after a cold start and each upgrade.
+
+### Shared listener limits
+
+Each pinned upstream counts `/mcp` requests by source IP. All grants routed to the same listener share its loopback address and **120 requests per 60 seconds**, including denied requests. Full and Read-Only have separate counters. Each dedicated attachment listener also limits downloads to 60 requests per minute per address. These limits apply in addition to the sidecar quotas. If a listener returns HTTP 429, pause requests to that preset until its window resets. Changing accounts or renewing a grant does not reset the counter.
+
+[CI](../.github/workflows/ci.yml) runs the [listener check](../scripts/test/pinned-upstream.mjs) inside the pinned image with networking disabled, a read-only root and bounded writable log storage. It compares discovery against each permission report, checks the tool catalogs and Read-Only write rejection, inspects logs with synthetic canaries, and verifies the shared MCP and attachment limits. Keep the live checks above for real authentication, Graph access and attachment handling.
+
+## Onboard an external tenant
+
+Give the approved administrator the consent URL printed by finalize or verify through a trusted channel. Confirm the application ID, publisher and permission list independently. Microsoft may warn about an unverified publisher or block a high-risk consent request. Follow tenant review procedures. The callback displays a message only. Verify consent directly in the partner directory.
+
+Have the administrator enable **Assignment required** on the enterprise application and assign named users. Then add the approved tenant or individual pairs to Bicep and redeploy. Prefer pinned pairs and an absolute grant ceiling. Recheck existing grants separately when tightening policy.
+
+Read-Only and Full Access discover scopes independently from their own listeners. The lock bounds discovery. Read-Only still requests `Files.ReadWrite` and `Tasks.ReadWrite`, and a delegated token may contain broader consented permissions. The `--read-only` upstream limits tools. For Graph-level enforcement use a separate app registration, deployment, consent set and compatible upstream that requires only read permissions. The bundled setup script and template share the full union.
+
+## Inspect and revoke grants
+
+Cosmos local authentication is disabled. Use `operatorPrincipalId` and redeploy, or have an authorized administrator temporarily assign both existing SQL roles to your operator object ID with `az cosmosdb sql role assignment create`. Assign `SDK account metadata` at account root and `Auth state items` only at `/dbs/sessions/colls/auth_state`. For temporary access, set `ACCOUNT` to the deployed Cosmos account name and `OPERATOR_OID` to the operator object ID. Record both returned assignment IDs.
+
+```sh
+sql_target=(--resource-group "$RG" --account-name "$ACCOUNT" --principal-id "$OPERATOR_OID")
+az cosmosdb sql role assignment create "${sql_target[@]}" --scope / \
+  --role-definition-name "SDK account metadata" --query name -o tsv
+az cosmosdb sql role assignment create "${sql_target[@]}" --scope /dbs/sessions/colls/auth_state \
+  --role-definition-name "Auth state items" --query name -o tsv
+```
+
+Wait for propagation and sign in to Azure CLI as that operator. Set `TID` and `OID` to the affected user's tenant and object GUIDs.
+
+```sh
+export COSMOS_ENDPOINT=$(stack_output cosmosEndpoint)
+export COSMOS_DATABASE=$(stack_output cosmosDatabase)
+node sidecar/src/cli.ts list-grants --tid "$TID" --oid "$OID"
+```
+
+Listing returns active grant metadata. To revoke **all** active grants for that pair, run the following and verify the list is empty.
+
+```sh
+node sidecar/src/cli.ts revoke-grants --tid "$TID" --oid "$OID"
+node sidecar/src/cli.ts list-grants --tid "$TID" --oid "$OID"
+```
+
+Remove temporary SQL role assignments explicitly and remove `operatorPrincipalId` from future deployments. Omitting the parameter alone leaves existing assignments intact.
+
+Clients can submit their own tokens to `/revoke`. Refresh rotates opaque tokens and extends the 90-day inactivity window. Without an absolute ceiling a stolen refresh token could stay active through repeated use. Entra policy may require sign-in earlier. An Entra `invalid_grant` during renewal invalidates the family. An independently revoked session can remain cached for up to 60 seconds. For suspected compromise, also revoke Entra sessions.
+
+## Upgrade or roll back
+
+[Review upstream digest](../.github/workflows/upstream-bump.yml) proposes a digest change. Review the image, release changes, routes, tools and both reports even if the union matches. On an isolated Docker host use the [CI report commands](../.github/workflows/ci.yml) with the candidate digest to capture `--org-mode --list-permissions` with and without `--read-only`. Set `FULL_REPORT` and `READ_REPORT` to those JSON paths.
+
+```sh
+node scripts/setup-entra.ts --check-scopes \
+  --full-permissions "$FULL_REPORT" --read-permissions "$READ_REPORT"
+```
+
+This comparison is offline. Investigate drift before proceeding. For an approved change use the following in a controlled deployment window. **It changes the live registration, home admin consent and local lock file.** Review removals as well as additions, especially directory and role-management permissions.
+
+```sh
+node scripts/setup-entra.ts --phase finalize "${registration[@]}" \
+  --full-permissions "$FULL_REPORT" --read-permissions "$READ_REPORT" \
+  --approve-scope-additions
+```
+
+If a workflow pushed the digest branch but could not open the PR, rerun it. The updater reuses the branch only when it has one matching digest-only commit based on main. A conflict leaves the branch untouched for inspection.
+
+Review and commit the resulting lock alongside the digest change. Reconcile partner consent, rerun CI, verify the attested sidecar digest, redeploy and repeat verification. For rollback restore the prior reviewed template, lock and digest pair while retaining the current secret store. Reconcile actual consent and revoke stale grants separately. Reverting an image cannot withdraw directory permissions.
+
+## Federation break-glass runbook
+
+Treat suspected pod, identity or operator compromise as a potential loss of all grants. Use a clean administrator session. Confirm the affected application, group and Cosmos account. Preserve audit evidence and affected user IDs without exporting credentials. Block access, stop all revisions and remove unauthorized operator access before rebuilding.
+
+1. **Delete the FIC** from the Web application's federated credentials. Confirm `m365mcp-uami` is gone. Check for other credentials, changed owners, consent or role drift and unauthorized identity attachments.
+2. **Replace the UAMI.** Record its old principal ID. Detach it from all compute, remove both old SQL assignments, delete the compromised identity and recreate it under the template's `<baseName>-identity` name in the same group and region. Confirm both IDs changed.
+3. **Restore only the reviewed permissions.** With access still blocked, assign the new principal the two scoped Cosmos roles above. Rerun finalize with the new principal ID and original callback to recreate the sole FIC. Verify the subject, issuer and audience. Ensure no stale roles remain. Avoid duplicate assignments when reconciling Bicep by using the module's deterministic role assignment IDs or letting the clean redeployment provision the roles.
+4. **Rotate the master key.** Generate and escrow an entirely new keyring. Remove compromised keys, update `activeKid` as needed and retire all old revisions. Rotate other exposed credentials and certificates too.
+5. **Purge authorization state.** With writers stopped, delete and recreate only the dedicated `sessions/auth_state` container from the Cosmos module, or purge all its items. Confirm the partition key, TTL, roles and empty state. This invalidates every local grant. Protect retained backups from reintroducing compromised data.
+6. **Explicitly revoke Entra sign-in sessions.** Coordinate immediately with each affected user's home tenant administrator. In that tenant, with appropriate Graph privileges, call [revokeSignInSessions](https://learn.microsoft.com/en-us/graph/api/user-revokesigninsessions?view=graph-rest-1.0) for each verified user object ID. This disrupts other sessions for that user and can take minutes to propagate. [Password resets can leave confidential-client refresh tokens valid](https://learn.microsoft.com/en-us/entra/identity-platform/refresh-tokens). Already issued access tokens may remain usable until expiry.
+
+```sh
+az rest --method post --url "https://graph.microsoft.com/v1.0/users/$OID/revokeSignInSessions"
+```
+
+Confirm a successful response for each affected user. Redeploy trusted images with the new keyring and identity, refresh the deployment outputs and rebuild the `registration` arguments. Verify the directory, SQL roles, alerts and revision state. Test that old grants fail and fresh sign-in and refresh succeed before reopening access. Require clients to reconnect.

@@ -1,0 +1,198 @@
+import { afterEach, expect, test, vi } from "vitest";
+import { parseConfig } from "../src/config.ts";
+import { Grants } from "../src/store/grants.ts";
+import { Denied, Unavailable } from "../src/store/types.ts";
+import { challenge } from "../src/crypto/pkce.ts";
+import { env, tid, oid } from "./fixtures.ts";
+import { Memory } from "./memory.ts";
+
+const config = parseConfig(env);
+const verifier = "x".repeat(43);
+const auth = {
+  tid,
+  oid,
+  client_id: "https://example.org/app",
+  redirect_uri: "https://example.org/cb",
+  challenge: challenge(verifier),
+  preset: "Read-Only",
+  scopes: ["test"],
+};
+const tokens = {
+  access: "privateBearer",
+  refresh: "privateRefresh",
+  expires: () => Math.floor(Date.now() / 1000) + 3600,
+};
+async function setup() {
+  vi.useFakeTimers();
+  const db = new Memory();
+  const refresh = vi.fn(async () => ({ access: "changed", refresh: tokens.refresh, expires: tokens.expires() }));
+  const grants = new Grants(config, db, () => true, refresh);
+  const code = await grants.code(auth, { ...tokens, expires: tokens.expires() });
+  const redeem = () => grants.redeem(code, auth.client_id, auth.redirect_uri, verifier);
+  return { db, grants, refresh, redeem };
+}
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+test("50 racing code exchanges yield one winner and revoke the family", async () => {
+  const { db, grants, redeem } = await setup();
+  const results = await Promise.allSettled(Array.from({ length: 50 }, redeem));
+  const winners = results.filter((r) => r.status === "fulfilled");
+  expect(winners).toHaveLength(1);
+  expect([...db.rows.values()].map((d) => d.status)).toEqual(["revoked"]);
+  await expect(grants.session(winners[0]!.value.access_token)).rejects.toThrow();
+});
+
+test("application rejects expired code even before asynchronous deletion", async () => {
+  const { redeem } = await setup();
+  vi.advanceTimersByTime(60000);
+  await expect(redeem()).rejects.toThrow();
+});
+
+test("rotating refresh, cross-instance survival, 412, grace and family eviction", async () => {
+  const { db, grants, refresh, redeem } = await setup();
+  const pair = await redeem();
+  expect(JSON.stringify([...db.rows.values()])).not.toMatch(/privateBearer|privateRefresh/);
+  const cold = new Grants(config, db, () => true, refresh);
+  expect((await cold.session(pair.access_token)).access).toBe(tokens.access);
+  db.conflict = true;
+  const rotate = () => grants.rotate(pair.refresh_token, auth.client_id);
+  const [a, b] = await Promise.all([rotate(), rotate()]);
+  expect(a).toEqual(b);
+  expect(a.refresh_token).not.toBe(pair.refresh_token);
+  expect((await grants.session(a.access_token)).access).toBe("changed");
+  vi.advanceTimersByTime(31000);
+  await expect(rotate()).rejects.toThrow();
+  await expect(grants.session(a.access_token)).rejects.toThrow();
+  expect([...db.rows.values()].map((d) => d.status)).toEqual(["revoked"]);
+  vi.advanceTimersByTime(30000);
+  await expect(cold.session(pair.access_token)).rejects.toThrow();
+});
+
+test("warm cache checks policy each time, idle expiry enforced", async () => {
+  const { db, refresh, redeem, grants } = await setup();
+  const pair = await redeem();
+  const allowed = vi.fn(() => true);
+  const cache = new Grants(config, db, allowed, refresh);
+  await cache.session(pair.access_token);
+  const calls = db.calls;
+  await cache.session(pair.access_token);
+  expect(db.calls).toBe(calls);
+  allowed.mockReturnValue(false);
+  await expect(cache.session(pair.access_token)).rejects.toThrow();
+  expect([...db.rows.values()].map((d) => d.status)).toEqual(["revoked"]);
+  const next = await setup();
+  const other = await next.redeem();
+  vi.advanceTimersByTime(90 * 86400 * 1000);
+  await expect(next.grants.rotate(other.refresh_token, auth.client_id)).rejects.toThrow();
+  await expect(grants.session(pair.access_token)).rejects.toThrow();
+});
+
+test("consent binds cookie and CSRF, expires in storage and consumes once", async () => {
+  const { grants } = await setup();
+  const { issue } = await import("../src/crypto/tokens.ts");
+  const txn = issue(config, "txn_cookie");
+  const data = { ...auth, csrf: "antiforgery", label: "account", refresh: "opaque" };
+  await grants.saveConsent(txn, data);
+  await expect(grants.consent(issue(config, "txn_cookie", txn.id))).rejects.toThrow();
+  await expect(grants.consent(txn, "wrong")).rejects.toThrow();
+  const approvals = await Promise.allSettled([grants.consent(txn, data.csrf), grants.consent(txn, data.csrf)]);
+  expect(approvals.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+  const other = issue(config, "txn_cookie");
+  await grants.saveConsent(other, data);
+  vi.advanceTimersByTime(600000);
+  await expect(grants.consent(other)).rejects.toThrow();
+});
+test("access refresh is single flight and revocation is immediate", async () => {
+  const { grants, refresh, redeem } = await setup();
+  const pair = await redeem();
+  vi.advanceTimersByTime(3550000);
+  const sessions = await Promise.all([grants.session(pair.access_token), grants.session(pair.access_token)]);
+  expect(sessions.map((s) => s.access)).toEqual(["changed", "changed"]);
+  expect(refresh).toHaveBeenCalledTimes(1);
+  await grants.revoke(pair.refresh_token);
+  await expect(grants.session(pair.access_token)).rejects.toThrow();
+});
+
+test("rotation preserves transient failures and revokes permanent identity failures", async () => {
+  const { grants, refresh, db, redeem } = await setup();
+  const pair = await redeem();
+  const rotate = () => grants.rotate(pair.refresh_token, auth.client_id);
+  refresh.mockRejectedValueOnce(new Unavailable());
+  await expect(rotate()).rejects.toThrow(Unavailable);
+  expect((await grants.session(pair.access_token)).access).toBe("privateBearer");
+  refresh.mockRejectedValueOnce(new Denied());
+  await expect(rotate()).rejects.toThrow(Denied);
+  expect([...db.rows.values()].map((d) => d.status)).toEqual(["revoked"]);
+  await expect(grants.session(pair.access_token)).rejects.toThrow(Denied);
+});
+test("absolute ceiling precedes grant and access token expiry", async () => {
+  const { db, refresh } = await setup();
+  const grants = new Grants({ ...config, ABSOLUTE_GRANT_TTL_S: 2 }, db, () => true, refresh);
+  const code = await grants.code(auth, { ...tokens, expires: tokens.expires() });
+  const pair = await grants.redeem(code, auth.client_id, auth.redirect_uri, verifier);
+  expect(pair.expires_in).toBe(2);
+  await grants.session(pair.access_token);
+  vi.advanceTimersByTime(2000);
+  await expect(grants.session(pair.access_token)).rejects.toThrow();
+  await expect(grants.rotate(pair.refresh_token, auth.client_id)).rejects.toThrow();
+});
+
+test("cold loads coalesce and unrelated grant rotation does not restart them", async () => {
+  const { db, grants, redeem } = await setup();
+  const pair = await redeem();
+  const code = await grants.code(auth, { ...tokens, expires: tokens.expires() });
+  const other = await grants.redeem(code, auth.client_id, auth.redirect_uri, verifier);
+  const gate = Promise.withResolvers<void>();
+  const read = db.read.bind(db);
+  let firstPk: string | undefined,
+    reads = 0;
+  vi.spyOn(db, "read").mockImplementation(async (pk, id) => {
+    firstPk ??= pk;
+    if (pk === firstPk) {
+      reads++;
+      await gate.promise;
+    }
+    return read(pk, id);
+  });
+  const pending = Array.from({ length: 4 }, () => grants.session(pair.access_token));
+  await grants.rotate(other.refresh_token, auth.client_id);
+  gate.resolve();
+  expect(await Promise.all(pending)).toHaveLength(4);
+  expect(reads).toBe(2);
+});
+test.each(["rotate", "revoke", "rotate then revoke"])("delayed same-family access during %s", async (action) => {
+  const { db, grants, redeem, refresh } = await setup();
+  const pair = await redeem();
+  const gate = Promise.withResolvers<void>();
+  const blocked = Promise.withResolvers<void>();
+  const read = db.read.bind(db);
+  let accessReads = 0;
+  vi.spyOn(db, "read").mockImplementation(async (pk, id) => {
+    const value = await read(pk, id);
+    if (value?.type === "access") {
+      accessReads++;
+      blocked.resolve();
+      await gate.promise;
+    }
+    return value;
+  });
+  const pending = Promise.allSettled(Array.from({ length: 4 }, () => grants.session(pair.access_token)));
+  await blocked.promise;
+  const current = action === "revoke" ? pair : await grants.rotate(pair.refresh_token, auth.client_id);
+  if (action !== "rotate") await grants.revoke(current.refresh_token);
+  gate.resolve();
+  const results = await pending;
+  if (action === "rotate") {
+    for (const result of results)
+      expect(result).toMatchObject({ status: "fulfilled", value: { access: "changed" } });
+    expect((await grants.session(pair.access_token)).access).toBe("changed");
+    expect(accessReads).toBe(2);
+    expect(refresh).toHaveBeenCalledTimes(1);
+  } else {
+    for (const result of results) expect(result).toMatchObject({ status: "rejected", reason: expect.any(Denied) });
+    await expect(grants.session(pair.access_token)).rejects.toThrow(Denied);
+    expect(accessReads).toBe(1);
+  }
+});

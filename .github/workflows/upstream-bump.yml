@@ -1,0 +1,59 @@
+name: Review upstream digest
+on:
+  schedule:
+    - cron: '23 9 * * 2'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: upstream-bump
+
+jobs:
+  resolve:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      digest: ${{ steps.resolve.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: resolve
+        shell: bash
+        run: |
+          current=$(sed -nE "s/^param upstreamDigest string = '([a-f0-9]{64})'$/\1/p" infra/main.bicep)
+          [[ "$current" =~ ^[a-f0-9]{64}$ ]]
+          manifest=$(docker buildx imagetools inspect ghcr.io/softeria/ms-365-mcp-server:latest)
+          next=$(awk '$1 == "Digest:" {print $2}' <<< "$manifest")
+          [[ "$next" =~ ^sha256:[a-f0-9]{64}$ ]]
+          if [[ "${next#sha256:}" != "$current" ]]; then
+            echo "digest=${next#sha256:}" >> "$GITHUB_OUTPUT"
+          fi
+
+  inspect:
+    needs: resolve
+    if: needs.resolve.outputs.digest != ''
+    uses: ./.github/workflows/ci.yml
+    with:
+      candidate: ${{ needs.resolve.outputs.digest }}
+
+  propose:
+    needs: [resolve, inspect]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Open a digest-only review
+        shell: bash
+        env:
+          DIGEST: ${{ needs.resolve.outputs.digest }}
+          SCOPES: ${{ needs.inspect.outputs.scopes }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/propose-upstream.sh
