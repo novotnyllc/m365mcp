@@ -96,7 +96,7 @@ var sidecarEnv = [
   { name: 'PRESETS', value: string(presets) }
   { name: 'PASSTHROUGH', value: string(attachments) }
   { name: 'ALLOWED_SCOPES', value: join(scopes, ',') }
-  { name: 'TRUSTED_PROXY_MODE', value: proxy ? 'cloudflare' : 'none' }
+  { name: 'TRUSTED_PROXY_MODE', value: proxy ? 'cloudflare' : 'aca' }
   { name: 'ALLOW_DCR', value: 'false' }
   ...(empty(activeKid) ? [] : [{ name: 'ACTIVE_KID', value: activeKid }])
   ...(empty(allowedTenants) ? [] : [{ name: 'ALLOWED_TENANTS', value: join(allowedTenants, ',') }])

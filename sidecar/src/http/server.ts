@@ -3,7 +3,7 @@ import { isIP } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Config } from "../config.ts";
 import type { Entra } from "../entra/oauth-client.ts";
-import { RateLimit, Resolver } from "../cimd/resolver.ts";
+import { allowedClient, RateLimit, Resolver } from "../cimd/resolver.ts";
 import { Grants } from "../store/grants.ts";
 import { Denied, type Identity, type Store, now, Unavailable } from "../store/types.ts";
 import { log } from "../logger.ts";
@@ -72,23 +72,40 @@ export async function initialize(c: Config, db: Store, allowed: (user: Identity)
       return db.list(tid, oid);
     },
   };
-  const grants = new Grants(c, store, allowed, (grant, refresh) => entra.refresh(grant, refresh, grant.scopes));
+  const clientAllowed = (id: string) =>
+    id.startsWith("https:") ? allowedClient(c.ALLOWED_CIMD_CLIENTS, id) : c.ALLOW_DCR;
+  const grants = new Grants(
+    c,
+    store,
+    (user) => {
+      if (!allowed(user) || !clientAllowed(user.client_id)) return false;
+      if (!("preset" in user) || ("type" in user && user.type === "consent")) return true;
+      const current = scopes.get(user.preset);
+      return !!current && user.scopes.length === current.length && user.scopes.every((s) => current.includes(s));
+    },
+    (grant, refresh) => entra.refresh(grant, refresh, grant.scopes),
+  );
   return {
     c,
     scopes,
     grants,
+    clientAllowed,
     entra,
     budget,
     resolver: new Resolver(c.ALLOWED_CIMD_CLIENTS),
     sessions: new RateLimit(),
     pending: new Map<string, number>(),
+    bufferedBytes: 0,
   };
 }
 export type Runtime = Awaited<ReturnType<typeof initialize>>;
 
 function source(req: IncomingMessage, c: Config) {
-  if (c.TRUSTED_PROXY_MODE === "cloudflare") {
-    const ip = req.headers["cf-connecting-ip"];
+  if (c.TRUSTED_PROXY_MODE !== "none") {
+    const ip =
+      c.TRUSTED_PROXY_MODE === "aca"
+        ? req.headersDistinct["x-forwarded-for"]?.at(-1)?.split(",").at(-1)?.trim()
+        : req.headers["cf-connecting-ip"];
     if (typeof ip !== "string" || !isIP(ip)) throw new HttpError(400);
     return ip;
   }

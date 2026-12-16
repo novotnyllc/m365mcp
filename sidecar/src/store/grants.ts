@@ -36,7 +36,7 @@ interface Code {
   redirect_uri: string;
   credentials: Credentials;
 }
-type Policy = (user: Identity) => boolean;
+type Policy = (user: Consent | Approval | Metadata) => boolean;
 type Refresh = (grant: Metadata, refresh: string) => Promise<Credentials>;
 const idle = 90 * 86400;
 
@@ -265,14 +265,20 @@ export class Grants {
     }
     throw new Unavailable();
   }
-  async session(raw: string): Promise<Session> {
+  async session(raw: string, admit?: (pk: string) => void): Promise<Session> {
     const token = verify(this.config, "access", raw);
     if (!token) throw new Denied();
+    const pk = "grant:" + token.id;
+    admit?.(pk);
     const cached = this.cache.get(raw);
     if (cached) return this.allowed(cached) ? cached : this.invalidate(cached.pk);
+    return this.cache.hydrate(raw, pk, (signal) => this.hydrate(token, signal));
+  }
+  private async hydrate(token: Token, signal: AbortSignal) {
     for (let attempt = 0; attempt < 5; attempt++) {
-      const generation = this.cache.generation;
+      signal.throwIfAborted();
       const loaded = await this.load(token, "access");
+      signal.throwIfAborted();
       if (loaded.grace) throw new Denied();
       const { grant, item, key, creds } = loaded;
       const fresh = creds.expires <= now() + 60 ? await this.renew(grant, creds) : creds;
@@ -282,10 +288,10 @@ export class Grants {
         !(await this.db.batch(grant.pk, [replace(grant, this.encrypt(updated, key, fresh))]))
       )
         continue;
-      if (generation !== this.cache.generation) continue;
+      signal.throwIfAborted();
       if (!active(item) || !active(grant) || fresh.expires <= now()) throw new Denied();
       const session = { ...updated, access: fresh.access };
-      this.cache.put(raw, session, Math.min(item.idle_expiry, fresh.expires - 60));
+      this.cache.put(token.raw, session, Math.min(item.idle_expiry, fresh.expires - 60));
       return session;
     }
     throw new Unavailable();

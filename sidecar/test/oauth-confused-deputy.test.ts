@@ -55,7 +55,7 @@ test("incremental consent is bound to original identity and cookie", async () =>
   refresh.mockRejectedValueOnce(new Interaction("claims-challenge"));
   const next = new URL((await approve()).headers.location!);
   expect(next.searchParams.get("claims")).toBe("claims-challenge");
-  expect(next.searchParams.get("scope")).toBe("read openid offline_access");
+  expect(next.searchParams.get("scope")).toBe("read openid profile offline_access");
   exchange.mockResolvedValueOnce({ ...identity, oid: identity.tid });
   const denied = await call("/callback?code=again&state=" + next.searchParams.get("state"), undefined, { cookie });
   expect(denied.status).toBe(403);
@@ -74,7 +74,9 @@ test("optional stateless registration needs valid redirects and displays an unve
   const cookie = auth.headers["set-cookie"]![0]!.split(";")[0]!;
   const state = new URL(auth.headers.location!).searchParams.get("state");
   const cb = await call("/callback?code=code&state=" + state, undefined, { cookie });
-  const page = await call(cb.headers.location!, undefined, { cookie });
+  const page = await call(cb.headers.location!, undefined, {
+    cookie: cb.headers["set-cookie"]![0]!.split(";")[0]!,
+  });
   expect(page.body).toContain("Unverified registration");
 });
 test("PKCE binds code to verifier, client and redirect, rotating tokens bind client", async () => {
@@ -115,4 +117,78 @@ test("incremental return cannot issue twice from one approved transaction", asyn
   const callback = (code: string) => call("/callback?code=" + code + "&state=" + state, undefined, { cookie });
   expect((await callback("one")).status).toBe(302);
   expect((await callback("two")).status).toBe(400);
+});
+
+test("a valid pre-login cookie cannot spend storage on either consent method", async () => {
+  const { authorize, call, db } = await setup();
+  const { cookie } = await authorize();
+  const txn = cookie.slice("__Host-txn-".length, cookie.indexOf("="));
+  for (const body of [undefined, new URLSearchParams({ csrf: "forged", decision: "approve" })]) {
+    expect((await call("/consent/" + txn, body, { cookie })).status).toBe(400);
+  }
+  expect(db.calls).toBe(0);
+});
+
+test("removed client fails during pending approval and at code redemption", async () => {
+  const { begin, c, refresh, call } = await setup();
+  const pending = await begin();
+  const issued = await (await begin()).approve();
+  const code = new URL(issued.headers.location!).searchParams.get("code")!;
+  c.ALLOWED_CIMD_CLIENTS.push("https://other.example.org/");
+  refresh.mockClear();
+  expect((await pending.approve()).status).toBe(400);
+  expect(refresh).not.toHaveBeenCalled();
+  const { verifier } = await import("./web.ts");
+  const answer = await call(
+    "/token",
+    new URLSearchParams({
+      grant_type: "authorization_code",
+      code,
+      client_id: params.client_id,
+      redirect_uri: params.redirect_uri,
+      code_verifier: verifier,
+    }),
+  );
+  expect(answer.status).toBe(400);
+  expect(JSON.parse(answer.body).error).toBe("invalid_grant");
+});
+
+test.each(["warm", "client", "preset", "scope", "grace"])(
+  "invalidate obsolete %s grant before any refresh",
+  async (mode) => {
+    const { login, c, rt, db, refresh } = await setup();
+    const { initialize } = await import("../src/http/server.ts");
+    const pair = await login();
+    if (mode === "warm") await rt.grants.session(pair.access_token);
+    if (mode === "grace") await rt.grants.rotate(pair.refresh_token, params.client_id);
+    refresh.mockClear();
+    if (mode === "client" || mode === "warm") c.ALLOWED_CIMD_CLIENTS.push("https://other.example.org/");
+    if (mode === "preset") c.PRESETS.shift();
+    if (mode === "scope" || mode === "grace") c.ENTRA_SCOPES = ["write"];
+    const current = mode === "warm" ? rt : await initialize(c, db, () => true, rt.entra);
+    if (mode === "warm") await expect(current.grants.session(pair.access_token)).rejects.toThrow();
+    else await expect(current.grants.rotate(pair.refresh_token, params.client_id)).rejects.toThrow();
+    expect(refresh).not.toHaveBeenCalled();
+    expect([...db.rows.values()].filter((row) => row.pk.startsWith("grant:")).map((row) => row.status)).toEqual([
+      "revoked",
+    ]);
+  },
+);
+
+test("a removed client cannot complete an outstanding Entra round trip", async () => {
+  const { authorize, call, c, exchange, db } = await setup();
+  const { cookie, state } = await authorize();
+  c.ALLOWED_CIMD_CLIENTS.push("https://other.example.org/");
+  expect((await call("/callback?code=code&state=" + state, undefined, { cookie })).status).toBe(403);
+  expect(exchange).not.toHaveBeenCalled();
+  expect(db.calls).toBe(0);
+});
+test("expired consent proof is rejected before reading the transaction", async () => {
+  const { vi } = await import("vitest");
+  const { begin, db, call } = await setup();
+  const { cookie, cb } = await begin();
+  const initial = db.calls;
+  vi.spyOn(Date, "now").mockReturnValue(Date.now() + 600000);
+  expect((await call(cb.headers.location!, undefined, { cookie })).status).toBe(400);
+  expect(db.calls).toBe(initial);
 });

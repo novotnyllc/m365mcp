@@ -138,3 +138,48 @@ test("absolute ceiling precedes grant and access token expiry", async () => {
   await expect(grants.session(pair.access_token)).rejects.toThrow();
   await expect(grants.rotate(pair.refresh_token, auth.client_id)).rejects.toThrow();
 });
+
+test("cold loads coalesce and unrelated grant rotation does not restart them", async () => {
+  const { db, grants, redeem } = await setup();
+  const pair = await redeem();
+  const code = await grants.code(auth, { ...tokens, expires: tokens.expires() });
+  const other = await grants.redeem(code, auth.client_id, auth.redirect_uri, verifier);
+  const gate = Promise.withResolvers<void>();
+  const read = db.read.bind(db);
+  let firstPk: string | undefined,
+    reads = 0;
+  vi.spyOn(db, "read").mockImplementation(async (pk, id) => {
+    firstPk ??= pk;
+    if (pk === firstPk) {
+      reads++;
+      await gate.promise;
+    }
+    return read(pk, id);
+  });
+  const pending = Array.from({ length: 4 }, () => grants.session(pair.access_token));
+  await grants.rotate(other.refresh_token, auth.client_id);
+  gate.resolve();
+  expect(await Promise.all(pending)).toHaveLength(4);
+  expect(reads).toBe(2);
+});
+test("eviction cancels a delayed read of the same revoked family", async () => {
+  const { db, grants, redeem } = await setup();
+  const pair = await redeem();
+  const gate = Promise.withResolvers<void>();
+  const blocked = Promise.withResolvers<void>();
+  const read = db.read.bind(db);
+  vi.spyOn(db, "read").mockImplementation(async (pk, id) => {
+    const value = await read(pk, id);
+    if (value?.type === "access") {
+      blocked.resolve();
+      await gate.promise;
+    }
+    return value;
+  });
+  const pending = grants.session(pair.access_token);
+  await blocked.promise;
+  await grants.revoke(pair.refresh_token);
+  gate.resolve();
+  await expect(pending).rejects.toThrow();
+  await expect(grants.session(pair.access_token)).rejects.toThrow();
+});

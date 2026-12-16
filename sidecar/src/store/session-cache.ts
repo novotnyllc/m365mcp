@@ -1,5 +1,5 @@
 import { digest } from "../crypto/tokens.ts";
-import { active, now, type Credentials, type Metadata } from "./types.ts";
+import { active, Denied, now, type Credentials, type Metadata } from "./types.ts";
 
 export interface Session extends Metadata {
   access: string;
@@ -7,7 +7,17 @@ export interface Session extends Metadata {
 export class SessionCache {
   private entries = new Map<string, { session: Session; until: number }>();
   private flights = new Map<string, Promise<Credentials>>();
-  generation = 0;
+  private loads = new Map<string, { pk: string; pending: Promise<Session>; controller: AbortController }>();
+
+  hydrate(raw: string, pk: string, load: (signal: AbortSignal) => Promise<Session>) {
+    const key = digest(raw);
+    const existing = this.loads.get(key);
+    if (existing) return existing.pending;
+    const controller = new AbortController();
+    const pending = load(controller.signal).finally(() => this.loads.delete(key));
+    this.loads.set(key, { pk, pending, controller });
+    return pending;
+  }
 
   get(raw: string) {
     const key = digest(raw);
@@ -24,7 +34,7 @@ export class SessionCache {
     if (this.entries.size > 512) this.entries.delete(this.entries.keys().next().value!);
   }
   evict(pk: string) {
-    this.generation++;
+    for (const load of this.loads.values()) if (load.pk === pk) load.controller.abort(new Denied());
     for (const [key, entry] of this.entries) if (entry.session.pk === pk) this.entries.delete(key);
   }
   refresh(pk: string, fn: () => Promise<Credentials>) {

@@ -2,7 +2,8 @@ import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from "node:cr
 import type { Config } from "../config.ts";
 import type { Envelope, Metadata } from "../store/types.ts";
 
-type Binding = Metadata | "state" | "registration";
+export type PurposeBlob = "state" | "registration" | "consent";
+type Binding = Metadata | PurposeBlob;
 function derive(c: Config, binding: Binding, secret: Buffer, kid: string, salt: Buffer) {
   const master = c.MASTER_KEYS.get(kid);
   if (!master || salt.length !== 32 || (typeof binding !== "string" && secret.length !== 32)) throw Error();

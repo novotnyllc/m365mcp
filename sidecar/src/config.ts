@@ -109,7 +109,10 @@ const seconds = z
   .pipe(z.int().positive().max(2147483647));
 
 export const cosmosConfig = z.object({
-  COSMOS_ENDPOINT: secureOrigin,
+  COSMOS_ENDPOINT: z
+    .string()
+    .transform((value) => value.replace(/^(https:\/\/[^/:?#]+):443\/?$/, "$1"))
+    .pipe(secureOrigin),
   COSMOS_DATABASE: z.string().regex(/^[a-zA-Z0-9_-]+$/),
 });
 const settings = cosmosConfig.extend({
@@ -137,7 +140,7 @@ const settings = cosmosConfig.extend({
   ).default([]),
   ABSOLUTE_GRANT_TTL_S: seconds.optional(),
   MCP_BODY_LIMIT_BYTES: seconds.default(10 * 1024 * 1024),
-  TRUSTED_PROXY_MODE: z.enum(["none", "cloudflare"]).default("none"),
+  TRUSTED_PROXY_MODE: z.enum(["none", "aca", "cloudflare"]).default("none"),
 });
 
 export function parseConfig(env: NodeJS.ProcessEnv) {

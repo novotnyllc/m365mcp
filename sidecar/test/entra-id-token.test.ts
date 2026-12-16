@@ -80,13 +80,18 @@ test("validate issuer when provided or supported, accept only validated ID token
 test("refresh uses resource first, verifies fresh identity without nonce", async () => {
   let id_token: string | undefined = await sign({ nonce: undefined });
   const request = vi.fn(async (_url: string, _init: RequestInit) =>
-    Response.json({ id_token, access_token: "a", expires_in: 600, refresh_token: "r2" }),
+    Response.json({
+      id_token: String(_init.body).includes("+profile+") ? id_token : await sign({ oid: undefined }),
+      access_token: "a",
+      expires_in: 600,
+      refresh_token: "r2",
+    }),
   );
   vi.stubGlobal("fetch", request);
   const refresh = () => client.refresh({ tid, oid }, "r", ["api://custom/test"]);
   expect((await refresh()).refresh).toBe("r2");
   expect(String(request.mock.calls[0]![1].body)).toContain(
-    "scope=api%3A%2F%2Fcustom%2Ftest+openid+offline_access",
+    "scope=api%3A%2F%2Fcustom%2Ftest+openid+profile+offline_access",
   );
   id_token = await sign({ oid: tid });
   await expect(refresh()).rejects.toThrow(Denied);
@@ -106,3 +111,12 @@ test.each(["invalid_grant", "interaction_required", "consent_required", "tempora
       await expect(client.refresh({ tid, oid }, "r", ["s"], true)).rejects.toThrow(Interaction);
   },
 );
+test("incremental consent requests the profile claim needed to establish the same oid", async () => {
+  const { url, nonce } = client.authorize(["read"]);
+  const scope = url.searchParams.get("scope")!;
+  const id_token = await sign({ nonce, oid: scope.split(" ").includes("profile") ? oid : undefined });
+  vi.stubGlobal("fetch", async () =>
+    Response.json({ id_token, access_token: "a", refresh_token: "r", expires_in: 600 }),
+  );
+  expect((await client.exchange("code", "verifier", nonce, null)).oid).toBe(oid);
+});

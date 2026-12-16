@@ -109,6 +109,10 @@ export class RateLimit {
   }
 }
 
+export function allowedClient(allowed: string[], id: string) {
+  return !allowed.length || allowed.some((entry) => entry === id || (entry.endsWith("/") && id.startsWith(entry)));
+}
+
 export class Resolver {
   private allowed: string[];
   private cache = new Map<string, { doc?: Registration; until: number }>();
@@ -128,7 +132,7 @@ export class Resolver {
       url.href !== id ||
       url.pathname === "/" ||
       id.length > 2048 ||
-      (this.allowed.length && !this.allowed.some((a) => a === id || (a.endsWith("/") && id.startsWith(a))))
+      !allowedClient(this.allowed, id)
     )
       throw new Denied();
     const hit = this.cache.get(id);

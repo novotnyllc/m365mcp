@@ -55,14 +55,27 @@ export async function attachment(route: Config["PASSTHROUGH"][number], query: st
 export async function proxy(req: IncomingMessage, res: ServerResponse, rt: Runtime) {
   const raw = /^Bearer ([\w-]{86})$/i.exec(req.headers.authorization ?? "")?.[1];
   if (!raw) throw new HttpError(401);
-  const session = await rt.grants.session(raw);
-  const preset = rt.c.PRESETS.find((p) => p.name === session.preset);
-  if (!preset || session.scopes.some((s) => !rt.scopes.get(preset.name)?.includes(s))) throw new HttpError(403);
-  const count = rt.pending.get(session.pk) ?? 0;
-  if (count >= 4 || !rt.sessions.take(session.pk, 120, 6000)) throw new HttpError(429);
-  rt.pending.set(session.pk, count + 1);
+  const limit = rt.c.MCP_BODY_LIMIT_BYTES;
+  const bytes = Number(req.headers["content-length"] ?? limit);
+  let admitted: string | undefined;
   try {
-    const rpc = parse(await read(req, rt.c.MCP_BODY_LIMIT_BYTES, "application/json"));
+    const session = await rt.grants.session(raw, (pk) => {
+      if (bytes > limit) throw new HttpError(413);
+      const count = rt.pending.get(pk) ?? 0;
+      if (
+        count >= 4 ||
+        rt.bufferedBytes + bytes > Math.max(limit, 16 * 1024 * 1024) ||
+        !rt.sessions.take(pk, 120, 6000)
+      )
+        throw new HttpError(429);
+      rt.pending.set(pk, count + 1);
+      rt.bufferedBytes += bytes;
+      admitted = pk;
+    });
+    if (res.destroyed) return;
+    const preset = rt.c.PRESETS.find((p) => p.name === session.preset);
+    if (!preset) throw new HttpError(403);
+    const rpc = parse(await read(req, limit, "application/json"));
     if (!rpc || typeof rpc !== "object" || Array.isArray(rpc) || rpc.jsonrpc !== "2.0") throw new HttpError(400);
     if (
       preset.tools &&
@@ -85,8 +98,11 @@ export async function proxy(req: IncomingMessage, res: ServerResponse, rt: Runti
     const result = await upstream(preset.origin, "/mcp", res, headers, JSON.stringify(rpc));
     await relay(result, res);
   } finally {
-    const remaining = rt.pending.get(session.pk)! - 1;
-    if (remaining) rt.pending.set(session.pk, remaining);
-    else rt.pending.delete(session.pk);
+    if (admitted) {
+      rt.bufferedBytes -= bytes;
+      const remaining = rt.pending.get(admitted)! - 1;
+      if (remaining) rt.pending.set(admitted, remaining);
+      else rt.pending.delete(admitted);
+    }
   }
 }

@@ -23,10 +23,12 @@ function redirect(res: ServerResponse, location: string, status = 302) {
 function cookieName(id: string) {
   return "__Host-txn-" + id;
 }
-function transaction(req: IncomingMessage, c: Config, id: string) {
+function transaction(req: IncomingMessage, c: Config, id: string, signedIn: boolean) {
   const prefix = cookieName(id) + "=";
   const found = req.headers.cookie?.split(/;\s*/).filter((c) => c.startsWith(prefix));
-  const cookie = found?.length === 1 && verify(c, "txn_cookie", found[0]!.slice(prefix.length));
+  if (found?.length !== 1) throw new HttpError(400);
+  const value = found[0]!.slice(prefix.length);
+  const cookie = verify(c, "txn_cookie", signedIn ? decode<string>(c, "consent", value) : value);
   if (!cookie || cookie.id !== id) throw new HttpError(400);
   return cookie;
 }
@@ -58,10 +60,11 @@ function start(
   const { url, verifier, nonce } = rt.entra.authorize(approved?.scopes, claims);
   const state: State = { binding, txn: cookie.id, cookieHash: digest(cookie.raw), verifier, nonce, approved };
   url.searchParams.set("state", encode(rt.c, "state", state, 600));
-  res.setHeader(
-    "Set-Cookie",
-    cookieName(cookie.id) + "=" + cookie.raw + "; Path=/; Max-Age=1200; Secure; HttpOnly; SameSite=Lax",
-  );
+  if (!approved)
+    res.setHeader(
+      "Set-Cookie",
+      cookieName(cookie.id) + "=" + cookie.raw + "; Path=/; Max-Age=1200; Secure; HttpOnly; SameSite=Lax",
+    );
   redirect(res, url.href);
 }
 async function finish(
@@ -169,8 +172,10 @@ export async function oauth(
         "<h1>Admin consent returned</h1><p>Close this window and verify the permissions in Microsoft Entra.</p>",
       );
     const state = decode<State>(c, "state", get(q, "state"));
-    const cookie = transaction(req, c, state.txn);
+    const cookie = transaction(req, c, state.txn, !!state.approved);
     if (!equal(state.cookieHash, digest(cookie.raw))) throw new HttpError(400);
+    if (!rt.clientAllowed(state.binding.client_id) || (state.approved && !grants.allowed(state.approved)))
+      throw new Denied();
     const data = await entra.exchange(get(q, "code"), state.verifier, state.nonce, q.get("iss"));
     const { tid, oid, label, refresh } = data;
     if (state.approved) {
@@ -179,11 +184,17 @@ export async function oauth(
       return finish(res, rt, cookie.id, state.approved, { access: data.access, refresh, expires: data.expires });
     }
     await grants.saveConsent(cookie, { ...state.binding, tid, oid, label, refresh, csrf: random() });
+    // Only the signed-in browser may access the consent partition.
+    const proof = encode(c, "consent", cookie.raw, 600);
+    res.setHeader(
+      "Set-Cookie",
+      cookieName(cookie.id) + "=" + proof + "; Path=/; Max-Age=600; Secure; HttpOnly; SameSite=Lax",
+    );
     return redirect(res, "/consent/" + cookie.id, 303);
   }
   const txn = /^\/consent\/([\w-]{22})$/.exec(path)?.[1];
   if (txn && (req.method === "GET" || req.method === "POST")) {
-    const cookie = transaction(req, c, txn);
+    const cookie = transaction(req, c, txn, true);
     if (req.method === "GET") return consentPage(res, await grants.consent(cookie), c.PRESETS);
     if (req.headers.origin && req.headers.origin !== base) throw new HttpError(400);
     const body = await form(req);

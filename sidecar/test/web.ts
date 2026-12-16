@@ -137,8 +137,9 @@ export async function setup(extra: Record<string, string> = {}) {
     };
   };
   const begin = async () => {
-    const { cookie, state } = await authorize();
-    const cb = await call("/callback?code=canary&state=" + state, undefined, { cookie });
+    const { cookie: initial, state } = await authorize();
+    const cb = await call("/callback?code=canary&state=" + state, undefined, { cookie: initial });
+    const cookie = cb.headers["set-cookie"]![0]!.split(";")[0]!;
     const path = cb.headers.location!;
     const page = await call(path, undefined, { cookie });
     const csrf = /name="csrf" value="([^"]+)"/.exec(page.body)![1]!;

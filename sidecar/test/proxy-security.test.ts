@@ -164,3 +164,78 @@ test("50 racing HTTP redemptions revoke the winning grant despite budget pressur
     "revoked",
   ]);
 });
+
+test("ACA trusts only the validated last address appended by ingress", async () => {
+  const { vi } = await import("vitest");
+  const { call } = await setup({ TRUSTED_PROXY_MODE: "aca" });
+  vi.spyOn(Date, "now").mockReturnValue(Date.now());
+  const attempt = (forwarded: string) => call("/authorize", undefined, { "X-Forwarded-For": forwarded });
+  expect((await call("/.well-known/oauth-authorization-server")).status).toBe(400);
+  expect(
+    (await call("/.well-known/oauth-authorization-server", undefined, { "X-Forwarded-For": "192.0.2.1, bad" }))
+      .status,
+  ).toBe(400);
+  for (let i = 0; i < 60; i++) expect((await attempt("192.0.2." + i + ", 198.51.100.1")).status).toBe(400);
+  expect((await attempt("192.0.2.91, 198.51.100.1")).status).toBe(429);
+  expect((await attempt("192.0.2.91, 2001:db8::1")).status).toBe(400);
+});
+test("admit four per grant before the first storage read and coalesce the work", async () => {
+  const { vi } = await import("vitest");
+  const { call, login, db } = await setup();
+  const pair = await login();
+  const block = Promise.withResolvers<void>();
+  const original = db.read.bind(db);
+  const reads = vi.spyOn(db, "read").mockImplementation(async (pk, id) => {
+    await block.promise;
+    return original(pk, id);
+  });
+  let shed = 0;
+  const requests = Array.from({ length: 8 }, async () => {
+    const reply = await call("/mcp", '{"jsonrpc":"2.0","method":"tools/list"}', {
+      Authorization: "Bearer " + pair.access_token,
+    });
+    if (reply.status === 429) shed++;
+    return reply;
+  });
+  const completed = Promise.all(requests);
+  try {
+    await vi.waitFor(() => expect(shed).toBe(4));
+    expect(reads).toHaveBeenCalledTimes(1);
+  } finally {
+    block.resolve();
+    await completed;
+  }
+  expect((await completed).filter((x) => x.status === 200)).toHaveLength(4);
+  expect(reads).toHaveBeenCalledTimes(2);
+});
+test("aggregate body budget spans grants, rejects excess early, and recovers after abort", async () => {
+  const { base, call, login, rt } = await setup();
+  const a = await login(),
+    b = await login();
+  const first = http.request(base, {
+    path: "/mcp",
+    method: "POST",
+    headers: {
+      Host: "mcp.example.com",
+      Authorization: "Bearer " + a.access_token,
+      "Content-Type": "application/json",
+      "Content-Length": 10485760,
+    },
+  });
+  first.on("error", () => {});
+  first.write("{");
+  const { vi } = await import("vitest");
+  await vi.waitFor(() => expect(rt.pending.size).toBe(1));
+  const second = () =>
+    call("/mcp", '{"jsonrpc":"2.0","method":"tools/list"}', {
+      Authorization: "Bearer " + b.access_token,
+      "Transfer-Encoding": "chunked",
+    });
+  try {
+    expect((await second()).status).toBe(429);
+  } finally {
+    first.destroy();
+  }
+  await vi.waitFor(() => expect(rt.pending.size).toBe(0));
+  expect((await second()).status).toBe(200);
+});

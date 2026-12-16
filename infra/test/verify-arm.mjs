@@ -173,7 +173,7 @@ function verify({ diagnostics, predictedResources: resources, outputs }, mode, s
   const vars = Object.fromEntries(sidecar.env.map(e => [e.name, e.value]))
   assert.equal(vars.ALLOWED_HOSTS, host)
   assert.equal(vars.PUBLIC_BASE_URL, origin)
-  assert.equal(vars.TRUSTED_PROXY_MODE, proxy && bound ? 'cloudflare' : 'none')
+  assert.equal(vars.TRUSTED_PROXY_MODE, proxy && bound ? 'cloudflare' : 'aca')
   assert.equal(vars.UAMI_CLIENT_ID, outputs.uamiClientId)
   assert.equal(vars.COSMOS_ENDPOINT, outputs.cosmosEndpoint)
   assert.equal(vars.COSMOS_DATABASE, outputs.cosmosDatabase)
@@ -191,8 +191,9 @@ function verify({ diagnostics, predictedResources: resources, outputs }, mode, s
   assert.equal(vars.ABSOLUTE_GRANT_TTL_S, small ? '2592000' : undefined)
   assert.equal(vars.ALLOWED_CIMD_CLIENTS, small ? 'https://client.example.org/metadata.json' : undefined)
   const synthetic = bound ? host : 'app.test.azurecontainerapps.io'
-  parseConfig({ ...vars, MASTER_KEYS: env.MASTER_KEYS, UAMI_CLIENT_ID: operator,
-    PUBLIC_BASE_URL: 'https://' + synthetic, ALLOWED_HOSTS: synthetic, COSMOS_ENDPOINT: 'https://db.documents.azure.com/' })
+  const parsed = parseConfig({ ...vars, MASTER_KEYS: env.MASTER_KEYS, UAMI_CLIENT_ID: operator,
+    PUBLIC_BASE_URL: 'https://' + synthetic, ALLOWED_HOSTS: synthetic, COSMOS_ENDPOINT: 'https://db.documents.azure.com:443/' })
+  assert.equal(parsed.COSMOS_ENDPOINT, 'https://db.documents.azure.com')
   for (const type of ['Startup', 'Readiness', 'Liveness']) {
     const probe = sidecar.probes.find(p => p.type === type)
     assert.deepEqual(probe.httpGet, { path: type === 'Liveness' ? '/healthz' : '/readyz',

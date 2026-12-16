@@ -1,7 +1,7 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type { Config } from "../config.ts";
 import { Denied, now } from "../store/types.ts";
-import { open, seal } from "./envelope.ts";
+import { open, seal, type PurposeBlob } from "./envelope.ts";
 import { random } from "./pkce.ts";
 
 type Purpose = "access" | "refresh" | "code" | "txn_cookie";
@@ -30,7 +30,6 @@ export function verify(c: Config, purpose: Purpose, raw: string): Token | null {
   }
   return valid ? { raw, id: bytes.subarray(0, 16).toString("base64url"), secret: bytes.subarray(16, 48) } : null;
 }
-type PurposeBlob = "state" | "registration";
 export function encode(c: Config, purpose: PurposeBlob, value: unknown, ttl: number) {
   const box = seal(c, purpose, Buffer.alloc(0), { value, expires: now() + ttl });
   return Buffer.from(JSON.stringify(box)).toString("base64url");

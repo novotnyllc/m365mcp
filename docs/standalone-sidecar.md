@@ -9,7 +9,7 @@ Only the proxy should have public ingress. Trust every configured origin with th
 1. Create a dedicated confidential Web application for accounts in any organizational directory. Use the public-cloud `organizations` authority. Register only the canonical HTTPS origin plus `/callback`. Disable public flows and implicit grants, remove SPA/native redirects, lock app instance properties and keep owners minimal. Add the delegated API scope you intend to request and arrange consent. Give the application no app permissions, app roles, directory roles or Azure roles. The repository's setup script provisions Microsoft Graph permissions specifically. Configure a custom API registration independently.
 2. Set `optionalClaims.idToken` to include `{"name":"acct","essential":false}`. By default the proxy requires numeric `acct=0` even on refresh. Missing claims and guests fail closed. Leave `ALLOW_GUESTS=false` unless you accept guests **and** identities missing the claim.
 3. Set `ENTRA_CLIENT_ID` to the Web application ID. Choose exactly one authentication method below.
-4. Create an Azure Cosmos DB for NoSQL database and an `auth_state` container with hash partition key `/pk`, version 2, and `defaultTtl=-1` for item expiry. Disable local auth. Set `COSMOS_ENDPOINT` to the HTTPS account origin and `COSMOS_DATABASE` to the database name. Use a dedicated database and keyring per deployment.
+4. Create an Azure Cosmos DB for NoSQL database and an `auth_state` container with hash partition key `/pk`, version 2, and `defaultTtl=-1` for item expiry. Disable local auth. Set `COSMOS_ENDPOINT` to the HTTPS account origin and `COSMOS_DATABASE` to the database name. Both the proxy and grant CLI accept [Azure's endpoint format](https://learn.microsoft.com/en-us/rest/api/cosmos-db-resource-provider/database-accounts/get?view=rest-cosmos-db-resource-provider-2024-11-15) with the explicit default port, such as `https://db.documents.azure.com:443/`. Use a dedicated database and keyring per deployment.
 5. Grant the storage identity two Cosmos SQL data roles. At account root grant only `Microsoft.DocumentDB/databaseAccounts/readMetadata`. On `/dbs/<database>/colls/auth_state` grant item create, read, replace, upsert and delete, plus `executeQuery` and `readChangeFeed`. Copy the exact actions and scopes from [cosmos.bicep](../infra/modules/cosmos.bicep). ARM Contributor is unnecessary for the runtime.
 
 | Host | Entra client authentication | Cosmos credential |
@@ -21,16 +21,18 @@ Only the proxy should have public ingress. Trust every configured origin with th
 
 Use comma-separated strings for lists. Omit unused optional variables instead of supplying empty values. See [config.ts](../sidecar/src/config.ts) for validation.
 
-- `PUBLIC_BASE_URL` is the canonical HTTPS origin. Include its exact host in `ALLOWED_HOSTS`. Preserve Host through the TLS terminator and send it on probes. `TRUSTED_PROXY_MODE` defaults to `none`. Use `cloudflare` only behind restricted Cloudflare ingress that supplies a trustworthy `CF-Connecting-IP`.
+- `PUBLIC_BASE_URL` is the canonical HTTPS origin. Include its exact host in `ALLOWED_HOSTS`. Preserve Host through the TLS terminator and send it on probes. `TRUSTED_PROXY_MODE` defaults to `none` for direct connections and limits by socket address. Use `aca` only behind [Azure Container Apps HTTP ingress](https://learn.microsoft.com/en-us/azure/container-apps/ingress-overview). It validates the rightmost address in `X-Forwarded-For`, which ACA appends, and ignores earlier values. Use `cloudflare` only behind restricted Cloudflare ingress that supplies a trustworthy `CF-Connecting-IP`. Both proxy modes reject missing or invalid source addresses on application routes.
 - Supply `ALLOWED_TENANTS`, `ALLOWED_SUBJECTS` or both. **They are additive.** `ALLOWED_TENANTS=example.org,partner.example` trusts every eligible member of both directories. For named users only, omit it and set `ALLOWED_SUBJECTS` to comma-separated `domain/oid` or `tid/oid` pairs.
 - At startup, the proxy resolves each domain through Entra OIDC discovery and checks the issuer for a tenant GUID. The runtime checks the signed ID token's audience, issuer and immutable tenant and object IDs. Mutable email and UPN claims cannot grant access through an nOAuth-style email match. Domain ownership can change between starts. Pin tenant GUIDs to avoid following such changes.
 - `MASTER_KEYS` is a secret JSON object mapping key IDs to base64-encoded random 32-byte keys. Set `ACTIVE_KID` when multiple keys exist. See [key custody and rotation](deploying-m365mcp.md#key-custody-and-rotation).
 - `ABSOLUTE_GRANT_TTL_S` is an optional positive lifetime in seconds for new grants. Consider `2592000` for external organizations. Omission leaves a sliding 90-day refresh window subject to Entra policy.
-- `MCP_BODY_LIMIT_BYTES` defaults to 10485760. Align ingress limits with this value.
+- `MCP_BODY_LIMIT_BYTES` defaults to 10485760. Align ingress limits with this value. The proxy admits four concurrent MCP requests per grant before storage access. Each replica reserves up to 16 MiB of request bodies across grants, or one maximum-sized request if you raise the limit above 16 MiB. A chunked request reserves its full configured maximum. Exceeding concurrent capacity returns 429. An oversized body returns 413. Leave memory for parsing, serialization and runtime overhead.
 
 ### Scopes and presets
 
 `ALLOWED_SCOPES` is mandatory. Use space- or comma-separated delegated scope names. By default each preset reads `scopes_supported` from its origin's `/.well-known/oauth-authorization-server` during startup. Discovery must return a nonempty subset of the allowlist. The client sees the union. To skip discovery, set `ENTRA_SCOPES` to a permitted list that applies to **every** preset. Use scopes for a single resource per request.
+
+The proxy appends `openid profile offline_access` after the API scopes for incremental consent and renewal. Entra requires [the profile scope for the immutable object ID](https://learn.microsoft.com/en-us/entra/identity-platform/id-token-claims-reference). Keep those OpenID scopes separate from the API scope allowlist.
 
 `PRESETS` is a JSON array of unique display names and origins. Use HTTPS or HTTP on literal loopback. With one backend, put restricted presets first and give each an explicit `tools` list. For example, an inventory service could offer these choices.
 
@@ -48,6 +50,10 @@ The list checks `tools/call` by exact name. Other methods, including `tools/list
 ### Client registration
 
 By default an HTTPS Client ID Metadata Document (CIMD) can identify a client. Open discovery lets unfamiliar clients initiate sign-in. The user must check the actual client ID and redirect and approve a preset after sign-in. Restrict `ALLOWED_CIMD_CLIENTS` to canonical HTTPS document URLs where possible. An entry ending in `/` matches a prefix.
+
+After an allowed sign-in, the proxy replaces the initial transaction cookie with a sealed ten-minute proof. Both viewing and submitting the consent form require this proof before any storage read. Restart sign-in if the proof expires.
+
+Roll out policy changes to every replica. On next use, the proxy rejects pending approvals and codes for removed clients. It revokes an existing grant family if the client loses access, its preset disappears, or that preset's discovered scope set changes. This includes cached sessions and refresh retries during the grace period. Users must sign in again after the policy permits access.
 
 `ALLOW_DCR=false` keeps dynamic registration off. Enabling it adds `POST /register` for public clients with a sealed one-day registration. This is a separate path outside the CIMD allowlist. Redirects must match registered URIs exactly. HTTPS and local HTTP redirects are supported. Only add trusted dotted private schemes to `PRIVATE_REDIRECT_SCHEMES` when needed.
 

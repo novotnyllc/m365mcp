@@ -50,7 +50,9 @@ export class Entra {
       nonce,
       code_challenge: challenge(verifier),
       code_challenge_method: "S256",
-      scope: scopes ? [...scopes, "openid", "offline_access"].join(" ") : "openid profile email offline_access",
+      scope: scopes
+        ? [...scopes, "openid", "profile", "offline_access"].join(" ")
+        : "openid profile email offline_access",
     }).toString();
     if (claims) url.searchParams.set("claims", claims);
     return { url, verifier, nonce };
@@ -117,7 +119,7 @@ export class Entra {
       {
         grant_type: "refresh_token",
         refresh_token: refresh,
-        scope: [...scopes, "openid", "offline_access"].join(" "),
+        scope: [...scopes, "openid", "profile", "offline_access"].join(" "),
       },
       consent,
     );

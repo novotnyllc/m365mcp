@@ -76,3 +76,22 @@ test("master rotation, generic tool policy, CIMD restrictions and ceiling", () =
   expect(config.ALLOWED_CIMD_CLIENTS).toHaveLength(2);
   expect(config.ABSOLUTE_GRANT_TTL_S).toBe(300);
 });
+test("only Cosmos accepts Azure's explicit default port, normalizing the SDK origin", async () => {
+  const { cosmosConfig } = await import("../src/config.ts");
+  const origin = "https://db.documents.azure.com";
+  for (const suffix of [":443", ":443/", "/"]) {
+    const settings = { ...env, COSMOS_ENDPOINT: origin + suffix };
+    expect(cosmosConfig.parse(settings).COSMOS_ENDPOINT).toBe(origin);
+    expect(parseConfig(settings).COSMOS_ENDPOINT).toBe(origin);
+  }
+  for (const invalid of [
+    origin + "/:443",
+    origin + ":443/path",
+    origin + ":443?a=1",
+    origin + ":443/#",
+    "https://user@db.documents.azure.com:443/",
+  ]) {
+    expect(() => parseConfig({ ...env, COSMOS_ENDPOINT: invalid })).toThrow();
+  }
+  expect(() => parseConfig({ ...env, PUBLIC_BASE_URL: env.PUBLIC_BASE_URL + ":443" })).toThrow();
+});
