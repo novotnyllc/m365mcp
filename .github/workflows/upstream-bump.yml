@@ -55,5 +55,6 @@ jobs:
         env:
           DIGEST: ${{ needs.resolve.outputs.digest }}
           SCOPES: ${{ needs.inspect.outputs.scopes }}
+          CATALOG: ${{ needs.inspect.outputs.catalog }}
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/propose-upstream.sh

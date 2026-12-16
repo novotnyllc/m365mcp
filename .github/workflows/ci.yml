@@ -10,6 +10,8 @@ on:
     outputs:
       scopes:
         value: ${{ jobs.scopes.outputs.status }}
+      catalog:
+        value: ${{ jobs.scopes.outputs.catalog }}
 
 permissions:
   contents: read
@@ -54,6 +56,7 @@ jobs:
     timeout-minutes: 10
     outputs:
       status: ${{ steps.compare.outputs.status }}
+      catalog: ${{ steps.catalog.outputs.status }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -64,6 +67,7 @@ jobs:
           package-manager-cache: false
       - run: npm ci --ignore-scripts --omit=dev
       - name: Inspect immutable upstream without network, credentials or host mounts
+        id: catalog
         shell: bash
         env:
           CANDIDATE: ${{ inputs.candidate }}
@@ -94,9 +98,12 @@ jobs:
           timeout 120s docker run "${isolated[@]}" -i --env "PERMISSION_GROUPS=$groups" \
             --entrypoint node "$image" --input-type=module - \
             < scripts/test/pinned-upstream.mjs >/dev/null 2>&1 || status=$?
-          if [[ "$status" == 78 && -n "$CANDIDATE" ]]; then
+          if [[ "$status" == 0 ]]; then
+            echo "status=matched" >> "$GITHUB_OUTPUT"
+          elif [[ "$status" == 78 && -n "$CANDIDATE" ]]; then
+            echo "status=drift" >> "$GITHUB_OUTPUT"
             echo "::warning::The proposed digest changes the tool catalog. Review infra/m365-permissions.json."
-          elif [[ "$status" != 0 ]]; then
+          else
             echo "::error::Isolated listener, permission catalog, log or rate-limit check failed. Reproduce in an isolated container."
             exit 1
           fi

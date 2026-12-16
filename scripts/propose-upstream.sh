@@ -4,8 +4,14 @@ set -euo pipefail
 [[ "$DIGEST" =~ ^[a-f0-9]{64}$ ]]
 branch="codex/upstream-$DIGEST"
 case "$SCOPES" in
-  matched) note='Both reports match the reviewed scope union.' ;;
-  drift) note='Scope drift detected. CI will block this change until the scope diff is explicitly reviewed and reconciled.' ;;
+  matched) scope_note='Together, the two permission reports match the reviewed scope union.' ;;
+  drift) scope_note='Scope drift detected. CI will block this change until the scope diff is explicitly reviewed and reconciled.' ;;
+  *) exit 1 ;;
+esac
+
+case "$CATALOG" in
+  matched) catalog_note='The tool catalog matches the reviewed policy.' ;;
+  drift) catalog_note='Tool catalog drift detected. CI will block this change until the differences are reviewed and reconciled in infra/m365-permissions.json.' ;;
   *) exit 1 ;;
 esac
 
@@ -45,4 +51,8 @@ else
 fi
 run="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
 gh pr create --base main --head "$branch" --title "chore(deps): update upstream container digest" \
-  --body "$note Review [the permission comparison]($run) and the pinned image before merging. The scope lock is unchanged."
+  --body "$scope_note
+
+$catalog_note
+
+Review [the checks]($run) and the pinned image before merging. This proposal changes only the image digest."
