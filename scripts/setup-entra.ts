@@ -104,9 +104,10 @@ function options(args: string[]) {
 type Settings = NonNullable<ReturnType<typeof options>>;
 type Registration = NonNullable<ReturnType<ReturnType<typeof directory>["findApp"]>>;
 
+const idClaims = ["acct", "auth_time"];
 const hardening = {
   signInAudience: "AzureADMultipleOrgs", isFallbackPublicClient: false,
-  optionalClaims: { idToken: [{ name: "acct", essential: false }] },
+  optionalClaims: { idToken: idClaims.map(name => ({ name, essential: false })) },
   servicePrincipalLockConfiguration: { isEnabled: true, allProperties: true },
   publicClient: { redirectUris: [] }, spa: { redirectUris: [] },
 };
@@ -120,7 +121,10 @@ function drift(app: Application, callback?: string) {
   if (implicit.enableAccessTokenIssuance || implicit.enableIdTokenIssuance) issues.push("implicit grant");
   const config = app.servicePrincipalLockConfiguration;
   if (!config?.isEnabled || !config.allProperties) issues.push("property lock");
-  if (!app.optionalClaims?.idToken.some(c => c.name === "acct" && !c.essential && !c.source)) issues.push("acct claim");
+  for (const name of idClaims) {
+    const matches = app.optionalClaims?.idToken.filter(c => c.name === name) ?? [];
+    if (matches.length !== 1 || matches[0]!.essential || matches[0]!.source) issues.push(name + " claim");
+  }
   if (app.spa.redirectUris.length || !equal(app.web.redirectUris, callback ? [callback] : [])) issues.push("redirect URIs");
   return issues;
 }

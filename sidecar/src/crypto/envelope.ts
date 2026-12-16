@@ -3,7 +3,7 @@ import type { Config } from "../config.ts";
 import type { Envelope, Metadata } from "../store/types.ts";
 
 export type PurposeBlob = "state" | "registration" | "consent" | "search" | "page"
-  | "action-link" | "action-state" | "action-review" | "action-start" | "action-token";
+  | "action-link" | "action-state" | "action-review-v2" | "action-start" | "action-token";
 type Binding = Metadata | PurposeBlob;
 function derive(c: Config, binding: Binding, secret: Buffer, kid: string, salt: Buffer) {
   const master = c.MASTER_KEYS.get(kid);

@@ -167,3 +167,39 @@ test("tenant discovery resolves independent domains with bounded concurrency", a
   expect(allowed({ tid, oid })).toBe(true);
   expect(peak).toBe(4);
 });
+
+test.each(["Mail.Send", null])("action challenge and signed authentication time are required for %s", async scope => {
+  const started = now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(started * 1000);
+  try {
+    const { url, nonce, verifier } = client.authorizeAction(scope);
+    let id_token = "";
+    vi.stubGlobal("fetch", async () => Response.json({
+      id_token, scope: scope ?? "openid profile", access_token: "a", expires_in: 600,
+    }));
+    const exchange = (start = started) =>
+      client.exchangeAction("code", verifier, nonce, issuer, scope, start);
+    const token = (auth_time: unknown) => sign({ nonce, auth_time, exp: started + 900 });
+    for (const time of [undefined, null, true, String(started), [started], 0, -1, started + 0.25,
+      started - 1, started + 1, Number.MAX_SAFE_INTEGER, started - 301]) {
+      id_token = await token(time);
+      await expect(exchange()).rejects.toThrow(Denied);
+    }
+    id_token = await token(started);
+    await expect(exchange()).resolves.toMatchObject({ tid, oid });
+    await expect(exchange(Number.NaN)).rejects.toThrow(Denied);
+    await expect(exchange(started + 1)).rejects.toThrow(Denied);
+    clock.mockReturnValue((started + 299) * 1000);
+    await expect(exchange()).resolves.toMatchObject({ tid, oid });
+    id_token = await token(started + 20);
+    await expect(exchange()).resolves.toMatchObject({ tid, oid });
+    clock.mockReturnValue((started + 300) * 1000);
+    await expect(exchange()).rejects.toThrow(Denied);
+    expect(url.searchParams.getAll("prompt")).toEqual(["login"]);
+    expect(url.searchParams.getAll("max_age")).toEqual(["0"]);
+    expect(client.authorize().url.searchParams.has("max_age")).toBe(false);
+    expect(client.authorize(["Mail.Send"]).url.searchParams.has("prompt")).toBe(false);
+  } finally {
+    clock.mockRestore();
+  }
+});

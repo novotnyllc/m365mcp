@@ -79,7 +79,9 @@ async function fixture(modern=false) {
     expect(signIn.status).toBe(303);
     const params = new URL(signIn.headers.location!).searchParams;
     const callback = (value = headers.cookie) =>
-      app.call("/callback?code=action-code&state=" + params.get("state"), undefined, { cookie: value });
+      app.call("/callback?" + new URLSearchParams({
+        code: "action-code", state: params.get("state")!, iss: identity.issuer,
+      }), undefined, { cookie: value });
     return { params, callback };
   };
   const review = async (url: string) => {
@@ -124,6 +126,7 @@ test.each([false,true])("cold approval sends exactly the reviewed plain text, mo
   const { params, page, post, callback } = await review(pending.approvalUrl);
   expect(params.get("scope")).toBe("Mail.Send openid profile");
   expect(params.get("prompt")).toBe("login");
+  expect(params.get("max_age")).toBe("0");
   expect(params.get("redirect_uri")).toBe(origin + "/callback");
   expect(params.get("code_challenge_method")).toBe("S256");
   expect(page.headers["content-security-policy"]).toContain("frame-ancestors 'none'");
@@ -300,6 +303,7 @@ test("an ambiguous response requires separate verification, a new key and a fres
   const create = (requestId: string) => execute({ ...send, requestId }, fresh.access_token);
   const hold = await review((await create("keep_the_blocked_send")).approvalUrl);
   expect(hold.params.get("scope")).toBe("openid profile");
+  expect(hold.params.get("max_age")).toBe("0");
   expect(hold.page.body).toContain("Review a matching request");
   expect((await hold.post("decline")).body).toContain("Block kept");
   expect(await poll(a.ticket, fresh.access_token)).toEqual({ status: "unknown" });
@@ -369,14 +373,15 @@ test("action sign-in verifies the exact resource scope and signed nonce without 
   const keys = await generateKeyPair("RS256");
   const jwks = createLocalJWKSet({ keys: [await exportJWK(keys.publicKey)] });
   const entra = new Entra(c, jwks, () => true, true, async () => ({ client_secret: "synthetic" }));
+  const started = now();
   const { nonce, verifier } = entra.authorizeAction("Mail.Send");
   const id_token = await new SignJWT({
-    tid: identity.tid, oid: identity.oid, iss: identity.issuer, aud: c.ENTRA_CLIENT_ID, nonce, acct: 0, exp: now() + 120,
+    tid: identity.tid, oid: identity.oid, iss: identity.issuer, aud: c.ENTRA_CLIENT_ID, nonce, acct: 0, auth_time: started, exp: now() + 120,
   }).setProtectedHeader({ alg: "RS256" }).sign(keys.privateKey);
   let scope: string | undefined;
   let refresh_token: string | undefined;
   const exchange = (challenge = nonce) =>
-    entra.exchangeAction("code", verifier, challenge, identity.issuer, "Mail.Send");
+    entra.exchangeAction("code", verifier, challenge, identity.issuer, "Mail.Send", started);
   vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
     const params = new URLSearchParams(String(init!.body));
     expect(params.get("scope")).toBe("Mail.Send openid profile");
@@ -397,7 +402,7 @@ test("action sign-in verifies the exact resource scope and signed nonce without 
     expect(new URLSearchParams(String(init!.body)).get("scope")).toBe("openid profile");
     return Response.json({ id_token, scope: "openid profile", access_token: "discard", refresh_token });
   });
-  const result = await entra.exchangeAction("code", verifier, nonce, identity.issuer, null);
+  const result = await entra.exchangeAction("code", verifier, nonce, identity.issuer, null, started);
   expect(result).toEqual({ tid: identity.tid, oid: identity.oid, label: identity.oid });
 });
 
@@ -435,3 +440,27 @@ test.each([identity.oid, "guest_external.example#EXT#@example.onmicrosoft.com"])
     expect(calls).toHaveLength(0);
   },
 );
+
+test("the callback checks signed freshness against the sealed login challenge, independent of ticket creation", async () => {
+  const { execute, c, rt, advance, calls, beginReview } = await fixture();
+  const keys = await generateKeyPair("RS256");
+  const jwks = createLocalJWKSet({ keys: [await exportJWK(keys.publicKey)] });
+  rt.entra = new Entra(c, jwks, () => true, true, async () => ({ client_secret: "synthetic" }));
+  const { approvalUrl } = await execute(send);
+  let id_token: string;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+    Response.json({ id_token, scope: "Mail.Send", access_token: "synthetic", expires_in: 600 }));
+  for (const skew of [-1, 0]) {
+    advance(30);
+    const { params, callback } = await beginReview(approvalUrl);
+    id_token = await new SignJWT({
+      tid: identity.tid, oid: identity.oid, iss: identity.issuer, aud: c.ENTRA_CLIENT_ID,
+      nonce: params.get("nonce"), acct: 0, auth_time: now() + skew, exp: now() + 120,
+    }).setProtectedHeader({ alg: "RS256" }).sign(keys.privateKey);
+    advance(10);
+    const result = await callback();
+    expect(result.status).toBe(skew < 0 ? 403 : 200);
+    expect(result.body.includes(send.arguments.to)).toBe(skew === 0);
+  }
+  expect(calls).toHaveLength(0);
+});

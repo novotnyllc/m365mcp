@@ -79,9 +79,12 @@ export class Entra {
     const auth = this.authorize();
     auth.url.searchParams.set("scope", actionScopes(scope));
     auth.url.searchParams.set("prompt", "login");
+    auth.url.searchParams.set("max_age", "0");
     return auth;
   }
-  private async request(params: Record<string, string>, consent: boolean, nonce?: string) {
+  private async request(
+    params: Record<string, string>, consent: boolean, nonce?: string, action?: { started: number },
+  ) {
     const body = new URLSearchParams({
       ...params,
       client_id: this.config.ENTRA_CLIENT_ID,
@@ -111,15 +114,17 @@ export class Entra {
       throw new Unavailable();
     }
     if (typeof data.id_token !== "string" || !data.id_token) throw new Unavailable();
-    const identity = await validate(this.config, this.jwks, this.allowed, data.id_token, nonce);
+    const identity = await validate(this.config, this.jwks, this.allowed, data.id_token, nonce, action);
     return { identity, data };
   }
   async exchange(code: string, verifier: string, nonce: string, iss: string | null) {
     const { identity, data } = await this.redeem(code, verifier, nonce, iss);
     return { ...identity, ...credentials(data) };
   }
-  async exchangeAction(code: string, verifier: string, nonce: string, iss: string | null, scope: string | null) {
-    const { identity, data } = await this.redeem(code, verifier, nonce, iss, actionScopes(scope));
+  async exchangeAction(
+    code: string, verifier: string, nonce: string, iss: string | null, scope: string | null, started: number,
+  ) {
+    const { identity, data } = await this.redeem(code, verifier, nonce, iss, { scope: actionScopes(scope), started });
     const { tid, oid, label } = identity;
     // A reconciliation verifies identity only. It cannot dispatch and never
     // receives access or refresh material from the exchange.
@@ -133,7 +138,9 @@ export class Entra {
       throw new Denied();
     return { tid, oid, label, ...accessToken(data) };
   }
-  private async redeem(code: string, verifier: string, nonce: string, iss: string | null, scope?: string) {
+  private async redeem(
+    code: string, verifier: string, nonce: string, iss: string | null, action?: { scope: string; started: number },
+  ) {
     if (
       (!iss && this.requireIssuer) ||
       (iss !== null && !/^https:\/\/login\.microsoftonline\.com\/[0-9a-f-]{36}\/v2\.0$/.test(iss))
@@ -144,11 +151,12 @@ export class Entra {
         grant_type: "authorization_code",
         code,
         code_verifier: verifier,
-        ...(scope && { scope }),
+        ...(action && { scope: action.scope }),
         redirect_uri: this.config.PUBLIC_BASE_URL + "/callback",
       },
       false,
       nonce,
+      action,
     );
     if (iss !== null && data.identity.issuer !== iss) throw new Denied();
     return data;
