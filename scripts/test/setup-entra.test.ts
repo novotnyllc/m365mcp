@@ -233,6 +233,31 @@ test("finalize upgrades an acct-only registration without changing Graph consent
   });
 });
 
+test("claim-only upgrades preserve unrelated claims and application settings", async () => {
+  const state = setup();
+  await run([...bootstrap, flag]);
+  await run(finalize);
+  const groups = { name: "groups", essential: false, source: null, additionalProperties: ["sam_account_name"] };
+  const existing = {
+    idToken: [groups, { name: "acct", essential: false }],
+    saml2Token: [groups], accessToken: [{ name: "email", essential: true, source: null }],
+    kerberosTicket: [{ ...groups, additionalProperties: ["cloud_only_group_sids"] }],
+  };
+  state.app.optionalClaims = existing;
+  Object.assign(state.app.web as object, { logoutUrl: "https://mcp.example.org/signout" });
+  state.patches.length = 0;
+  await run(finalize);
+  await run(verify);
+  await run(finalize);
+  expect(state.patches).toEqual([{ optionalClaims: {
+    ...existing, idToken: [...existing.idToken, { name: "auth_time", essential: false }],
+  } }]);
+  expect(state.app.web).toHaveProperty("logoutUrl", "https://mcp.example.org/signout");
+  state.app.optionalClaims = { ...existing, futureToken: [] };
+  await expect(run(finalize)).rejects.toThrow();
+  expect(state.patches).toHaveLength(1);
+});
+
 test("approved report update converges in the registration, admin consent and lock", async () => {
   const state = setup();
   await run([...bootstrap, flag]);
@@ -338,6 +363,11 @@ test("secret mode issues once to private, exclusive files with an explicit expir
   expect(readFileSync(pin, "utf8").trim()).toBe(oid);
   await expect(run(reuse)).rejects.toThrow(/key ID/);
   await run([...reuse, "--secret-key-id-file", pin]);
+  state.app.optionalClaims = { idToken: [{ name: "acct", essential: false }] };
+  state.writes.length = 0;
+  await run([...target, "--phase", "finalize", "--auth-mode", "secret", "--secret-key-id-file", pin]);
+  await run([...reuse, "--secret-key-id-file", pin]);
+  expect(state.writes).toEqual(["PATCH /applications/" + client]);
   state.app.passwordCredentials = [{ keyId: oid, startDateTime: "2000", endDateTime: "2001" }];
   await expect(run([...reuse, "--secret-key-id-file", pin])).rejects.toThrow(/inactive/);
   state.app.passwordCredentials = [{ keyId: partner, startDateTime: "2000", endDateTime: "2100" }];

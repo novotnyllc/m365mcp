@@ -26,6 +26,36 @@ az provider register --namespace Microsoft.App --wait
 az group create --name "$RG" --location "$LOCATION"
 ```
 
+## Existing registrations first
+
+**Before upgrading an existing dedicated registration**, stay signed into its
+original home tenant. Verify the subscription and use the current client ID,
+sole HTTPS callback and managed identity **principal ID** from the existing
+deployment. Set `BASE` to the current public origin. Skip bootstrap. With
+tracing disabled, run the following before rolling out the new broker.
+
+```sh
+registration=(--tenant-id "$HOME_TID" --client-id "$ENTRA_CLIENT_ID"
+  --callback-url "$BASE/callback" --uami-principal-id "$UAMI_OID")
+node scripts/setup-entra.ts --phase finalize "${registration[@]}" &&
+  node scripts/setup-entra.ts --verify "${registration[@]}"
+```
+
+For an existing secret-backed registration replace only the UAMI option with
+`--auth-mode secret --secret-key-id-file "$SECRET_PATH.key-id"` on both calls.
+Use the original nonsecret ID file. Do not supply a secret value or request a
+new secret. Never pass `--approve-scope-additions` for this migration. Stop on
+any unexpected permission, credential, callback or owner change. No additional
+Graph scopes or admin consent are required.
+
+The update adds the built-in ID-token [auth_time claim](https://learn.microsoft.com/en-us/entra/identity-platform/optional-claims-reference).
+A claim-only migration preserves unrelated [optional claims](https://learn.microsoft.com/en-us/graph/api/resources/optionalclaims?view=graph-rest-1.0)
+and other registration settings. Avoid concurrent registration edits.
+The broker requires fresh Entra authentication for each approval or
+reconciliation. Absent, older or future authentication timestamps fail closed.
+A successful sign-in identifies the exact sending account by tenant and object
+ID. Its displayed sign-in name does not verify the outgoing SMTP address.
+
 ## 1. Verify images and prepare the runner
 
 Require independent Daybreak Blue and Mythos approval of the final production
@@ -69,7 +99,7 @@ command. After an interrupted import inspect group inventory before retrying.
 Read back any recovered ID. Remove only the temporary assignment made for this
 release, including on failure. Verify removal before opening traffic.
 
-## 2. Bootstrap Entra
+## 2. Bootstrap Entra for a new registration
 
 Review the [scope lock](../infra/m365-scopes.lock.json) before running this command. It is the approved union of 69 delegated Microsoft Graph permissions across **both** organization-mode permission reports. The command can grant tenant-wide admin consent. It requires a real interactive terminal for changes.
 
@@ -80,7 +110,7 @@ node scripts/setup-entra.ts --phase bootstrap --tenant-id "$HOME_TID" \
 
 Read the required-permission and home-consent diffs, including privileged additions. Type `APPROVE` only for the intended set. Save the printed `ENTRA_CLIENT_ID` in the deployment environment and export it. For an existing dedicated registration use `--client-id "$ENTRA_CLIENT_ID"` in place of `--display-name`. If replication delays readback, verify what was created and retry against that ID.
 
-Bootstrap sets `AzureADMultipleOrgs`, disables public and implicit flows, removes SPA/native redirects, enables the app-instance property lock and requests `acct` in `optionalClaims.idToken`. A new registration temporarily has no credential or callback. Keep application and enterprise app owners empty or limited to the signed-in operator. Remove unexpected access only after investigating it. The setup checks reject unexpected credentials, app permissions, roles and group memberships. Independently audit subscriptions the operator cannot see.
+Bootstrap sets `AzureADMultipleOrgs`, disables public and implicit flows, removes SPA/native redirects, enables the app-instance property lock and requests `acct` and `auth_time` in `optionalClaims.idToken`. A new registration temporarily has no credential or callback. Keep application and enterprise app owners empty or limited to the signed-in operator. Remove unexpected access only after investigating it. The setup checks reject unexpected credentials, app permissions, roles and group memberships. Independently audit subscriptions the operator cannot see.
 
 To resolve named members, add `--subject-domains "$DOMAINS" --upns "$UPNS"` with comma-separated approved domains and UPNs. The operator needs Graph user lookup in each relevant tenant. Copy the printed `ALLOWED_SUBJECTS` pairs into the parameter file as individual strings. `--allowed-tenants` resolves a comma-separated list of whole domains and prints `ALLOWED_TENANTS`. These flags report policy values. Only the deployment parameters enforce access.
 

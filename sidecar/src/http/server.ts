@@ -198,6 +198,18 @@ export function createApp(c: Config, ready: Promise<Runtime>, write?: (line: str
         if (!bearer || !verify(c, "access", bearer) || !rt.reserved.take(ip, 120, 3000)) throw new HttpError(429);
       }
     }
+    // A legacy client may probe for server-initiated SSE after initialization.
+    // This resource only supports POST. Never consume credentials on a probe.
+    if (c.M365_LISTENER_DIGEST && path === "/mcp" && (req.method === "GET" || req.method === "DELETE")) {
+      if ((req.headersDistinct.origin?.length ?? 0) > 1 ||
+          (req.headers.origin !== undefined && req.headers.origin !== c.PUBLIC_BASE_URL))
+        throw new HttpError(403);
+      if (req.headers["transfer-encoding"] || Number(req.headers["content-length"]) > 0)
+        throw new HttpError(400);
+      res.writeHead(405, { Allow: "POST" });
+      res.end();
+      return;
+    }
     const used = rt.budget();
     if (used >= 60 && path !== "/revoke") throw new HttpError(429);
     if (req.method === "POST" && path === "/mcp") return proxy(req, res, rt);

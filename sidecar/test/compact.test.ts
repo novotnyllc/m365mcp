@@ -2,7 +2,7 @@ import { expect, test, vi } from "vitest";
 import { compactFixture, pinned } from "./compact-fixture.ts";
 import { parseConfig } from "../src/config.ts";
 import { env } from "./fixtures.ts";
-import { client } from "./web.ts";
+import { client, setup } from "./web.ts";
 import { listenerDigest } from "../src/catalog.ts";
 import { legacyUntil, resolveSelection } from "../src/permissions.ts";
 import { tools } from "../src/http/compact.ts";
@@ -137,4 +137,24 @@ test("production startup requires a working service configuration and limits dis
   const generic = await compactFixture({}, true);
   installServices(generic.rt, {});
   expect(generic.rt.services).toEqual({});
+});
+
+test.each(["GET", "DELETE"])("unsupported M365 stream method %s advertises POST without touching grants", async method => {
+  const { connect, call, db, incoming } = await compactFixture();
+  const { access_token } = await connect();
+  const before = db.calls;
+  for (const authorization of ["Bearer " + access_token, "Bearer invalid", ""]) {
+    const response = await call("/mcp", undefined, { authorization, accept: "text/event-stream" }, method);
+    expect(response.status).toBe(405);
+    expect(response.headers).toMatchObject({ allow: "POST", "cache-control": "no-store" });
+    expect(response.headers["www-authenticate"]).toBeUndefined();
+    expect(response.headers["mcp-session-id"]).toBeUndefined();
+    expect(response.body).toBe("");
+  }
+  expect((await call("/mcp", undefined, { origin: "https://other.invalid" }, method)).status).toBe(403);
+  expect((await call("/mcp", "{}")).status).toBe(401);
+  expect(db.calls).toBe(before);
+  expect(incoming).toHaveLength(0);
+  const generic = await setup();
+  expect((await generic.call("/mcp", undefined, {}, method)).status).toBe(404);
 });

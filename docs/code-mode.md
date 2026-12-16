@@ -5,6 +5,9 @@
 Connect to the existing `/mcp` resource. The July 2026 protocol uses
 `server/discover` and per-request metadata. Older clients initialize first.
 Both receive one private list with two tools and no mode selector.
+Only POST supports calls and streamed progress. The [legacy SSE probe](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
+and [session deletion](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http)
+receive HTTP 405 with `Allow: POST`. No separate server stream or transport session is created.
 The following JSON objects are tool arguments.
 
 1. Call **search** with `{"query":"unread mail"}`. Try `{"query":"upcoming meetings"}` or narrow by `area`. Only authorized names appear.
@@ -65,7 +68,7 @@ lookup within the same grant.
 Use the exact schema and `kind:"direct"` with a fresh `requestId`. Present the returned
 `approvalUrl` only on the expected HTTPS origin. Check client, signed-in account, target
 and complete contents. A GET cannot approve. Confirm within five minutes after fresh
-Entra sign-in. Sending uses the verified account's mailbox. The outgoing SMTP address
+Entra sign-in. Sending uses the mailbox of the exact authenticated tenant and account. The outgoing SMTP address
 can differ from the sign-in name and is unverified. Microsoft accepting a message does
 not prove delivery. Cancel if any detail is wrong.
 
