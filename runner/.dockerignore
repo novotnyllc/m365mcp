@@ -1,0 +1,10 @@
+**
+!LICENSE
+!Cargo.toml
+!Cargo.lock
+!src/main.rs
+!src/guest.rs
+!src/protocol.rs
+!src/aggregate.js
+!src/bin/idle.rs
+!tests/runner.rs
