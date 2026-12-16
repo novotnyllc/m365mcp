@@ -1,3 +1,4 @@
+import { Actions, purgeActions } from "./actions.ts";
 import { legacyUntil } from "../permissions.ts";
 import { createHmac, randomBytes } from "node:crypto";
 import type { Config } from "../config.ts";
@@ -97,11 +98,24 @@ export async function revokeFamily(db: Store, pk: string, replay?: { proof: stri
       throw new Denied();
     // Only a proven replay can evict. Cover in-flight loads and lost batch acknowledgements.
     replay?.evict();
-    if (!grant || grant.status === "revoked") return false;
+    if (!grant) return false;
+    if (grant.status === "revoked") {
+      await purgeActions(db, grant);
+      return false;
+    }
     try {
       const ids = await db.children(pk);
       const remove = ids.map((id): Change => ({ kind: "delete", id }));
-      if (await db.batch(pk, [replace(grant, tombstone(grant, "revoked")), ...remove])) return true;
+      if (await db.batch(pk, [replace(grant, tombstone(grant, "revoked")), ...remove])) {
+        await purgeActions(db, grant);
+        return true;
+      }
+    } catch (error) {
+      // The grant batch may have committed before its reply was lost.
+      // Recheck before clearing the separately partitioned action state.
+      if (grant.preset.startsWith("p2.") && (await db.read(pk, "grant"))?.status === "revoked")
+        await purgeActions(db, grant);
+      throw error;
     } finally {
       replay?.evict();
     }
@@ -280,6 +294,7 @@ export class Grants {
       const { grant, item, key, creds } = loaded;
       // A grant and its live children must fit in one 100-operation revocation batch.
       if ((await this.db.children(grant.pk)).length > 97) throw new Unavailable();
+      if (grant.preset.startsWith("p2.")) await new Actions(this.config, this.db).renew(grant);
       const fresh = await this.renew(grant, creds);
       if (!active(grant) || !active(item)) throw new Denied();
       const updated = { ...grant, last_used_at: now(), idle_expiry: now() + idle };

@@ -21,7 +21,7 @@ export interface Credentials {
 export interface Metadata extends Identity {
   pk: string;
   id: string;
-  type: "grant" | "access" | "refresh" | "code" | "consent";
+  type: "grant" | "access" | "refresh" | "code" | "consent" | "action";
   status: "active" | "consumed" | "revoked" | "retired";
   client_id: string;
   preset: string;

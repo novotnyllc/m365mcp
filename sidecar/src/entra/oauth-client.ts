@@ -6,6 +6,23 @@ import { clientAuth } from "./client-auth.ts";
 import { validate } from "./id-token.ts";
 import { authority, discovery } from "./tenant-resolver.ts";
 
+function actionScopes(scope: string | null) {
+  return scope === null ? "openid profile" : scope + " openid profile";
+}
+
+function accessToken(data: Record<string, unknown>) {
+  if (typeof data.access_token !== "string" || !data.access_token ||
+      typeof data.expires_in !== "number" || !Number.isSafeInteger(data.expires_in) || data.expires_in <= 0)
+    throw new Unavailable();
+  return { access: data.access_token, expires: now() + data.expires_in };
+}
+
+function credentials(data: Record<string, unknown>, prior?: string) {
+  const refresh = data.refresh_token === undefined ? prior : data.refresh_token;
+  if (typeof refresh !== "string" || !refresh) throw new Unavailable();
+  return { ...accessToken(data), refresh };
+}
+
 export class Interaction extends Error {
   claims?: string;
   constructor(claims?: string) {
@@ -57,6 +74,13 @@ export class Entra {
     if (claims) url.searchParams.set("claims", claims);
     return { url, verifier, nonce };
   }
+  // Action authentication cannot bootstrap a renewable delegation.
+  authorizeAction(scope: string | null) {
+    const auth = this.authorize();
+    auth.url.searchParams.set("scope", actionScopes(scope));
+    auth.url.searchParams.set("prompt", "login");
+    return auth;
+  }
   private async request(params: Record<string, string>, consent: boolean, nonce?: string) {
     const body = new URLSearchParams({
       ...params,
@@ -86,22 +110,30 @@ export class Entra {
       if (data.error === "invalid_grant") throw new Denied();
       throw new Unavailable();
     }
-    if (
-      typeof data.id_token !== "string" ||
-      !data.id_token ||
-      typeof data.access_token !== "string" ||
-      !data.access_token ||
-      typeof data.expires_in !== "number" ||
-      !Number.isSafeInteger(data.expires_in) ||
-      data.expires_in <= 0
-    )
-      throw new Unavailable();
+    if (typeof data.id_token !== "string" || !data.id_token) throw new Unavailable();
     const identity = await validate(this.config, this.jwks, this.allowed, data.id_token, nonce);
-    const refresh = data.refresh_token === undefined ? params.refresh_token : data.refresh_token;
-    if (typeof refresh !== "string" || !refresh) throw new Unavailable();
-    return { ...identity, access: data.access_token, refresh, expires: now() + data.expires_in };
+    return { identity, data };
   }
   async exchange(code: string, verifier: string, nonce: string, iss: string | null) {
+    const { identity, data } = await this.redeem(code, verifier, nonce, iss);
+    return { ...identity, ...credentials(data) };
+  }
+  async exchangeAction(code: string, verifier: string, nonce: string, iss: string | null, scope: string | null) {
+    const { identity, data } = await this.redeem(code, verifier, nonce, iss, actionScopes(scope));
+    const { tid, oid, label } = identity;
+    // A reconciliation verifies identity only. It cannot dispatch and never
+    // receives access or refresh material from the exchange.
+    if (scope === null) return { tid, oid, label };
+    // Access tokens are opaque. Check Entra's authenticated scope response
+    // and discard any unsolicited refresh material at the exchange boundary.
+    const granted = typeof data.scope === "string"
+      ? data.scope.split(/ +/).map(s => s.replace(/^https:\/\/graph\.microsoft\.com\//, ""))
+      : [];
+    if (!granted.includes(scope) || granted.some(s => ![scope, "openid", "profile"].includes(s)))
+      throw new Denied();
+    return { tid, oid, label, ...accessToken(data) };
+  }
+  private async redeem(code: string, verifier: string, nonce: string, iss: string | null, scope?: string) {
     if (
       (!iss && this.requireIssuer) ||
       (iss !== null && !/^https:\/\/login\.microsoftonline\.com\/[0-9a-f-]{36}\/v2\.0$/.test(iss))
@@ -112,16 +144,17 @@ export class Entra {
         grant_type: "authorization_code",
         code,
         code_verifier: verifier,
+        ...(scope && { scope }),
         redirect_uri: this.config.PUBLIC_BASE_URL + "/callback",
       },
       false,
       nonce,
     );
-    if (iss !== null && data.issuer !== iss) throw new Denied();
+    if (iss !== null && data.identity.issuer !== iss) throw new Denied();
     return data;
   }
   async refresh(user: Identity, refresh: string, scopes: string[], consent = false) {
-    const data = await this.request(
+    const { identity, data } = await this.request(
       {
         grant_type: "refresh_token",
         refresh_token: refresh,
@@ -129,7 +162,7 @@ export class Entra {
       },
       consent,
     );
-    if (data.tid !== user.tid || data.oid !== user.oid) throw new Denied();
-    return { access: data.access, refresh: data.refresh, expires: data.expires };
+    if (identity.tid !== user.tid || identity.oid !== user.oid) throw new Denied();
+    return credentials(data, refresh);
   }
 }
