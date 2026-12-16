@@ -1,0 +1,95 @@
+name: CI
+on:
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      candidate:
+        type: string
+        default: ''
+    outputs:
+      scopes:
+        value: ${{ jobs.scopes.outputs.status }}
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    if: ${{ !inputs.candidate }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts
+      - run: npm run check
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
+      - name: Build, lint and check both Cosmos configurations
+        env:
+          AZURE_BICEP_USE_BINARY_FROM_PATH: 'false'
+        run: |
+          az bicep install --version v0.49.2
+          az bicep build --file infra/main.bicep
+          az bicep lint --file infra/main.bicep
+          node infra/test/verify-arm.mjs
+      - name: Check the runtime image
+        run: docker build --platform linux/amd64 -f sidecar/Dockerfile .
+
+  scopes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      status: ${{ steps.compare.outputs.status }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts --omit=dev
+      - name: Inspect immutable upstream without network, credentials or mounts
+        shell: bash
+        env:
+          CANDIDATE: ${{ inputs.candidate }}
+        run: |
+          digest=$CANDIDATE
+          if [[ -z "$digest" ]]; then
+            digest=$(sed -nE "s/^param upstreamDigest string = '([a-f0-9]{64})'$/\1/p" infra/main.bicep)
+          fi
+          [[ "$digest" =~ ^[a-f0-9]{64}$ ]]
+          image="ghcr.io/softeria/ms-365-mcp-server@sha256:$digest"
+          docker pull --platform linux/amd64 "$image"
+          report() {
+            timeout 90s docker run --rm --pull never --platform linux/amd64 --network none --read-only \
+              --user 1000:1000 --cap-drop ALL --security-opt no-new-privileges --pids-limit 128 \
+              --memory 768m --cpus 1 --log-driver none "$image" --org-mode --list-permissions "$@" \
+              2>/dev/null | head -c 524288
+          }
+          report > "$RUNNER_TEMP/full.json"
+          report --read-only > "$RUNNER_TEMP/read.json"
+      - name: Compare full and read-only permissions with the reviewed union
+        id: compare
+        shell: bash
+        env:
+          CANDIDATE: ${{ inputs.candidate }}
+        run: |
+          if node scripts/setup-entra.ts --check-scopes --full-permissions "$RUNNER_TEMP/full.json" \
+            --read-permissions "$RUNNER_TEMP/read.json" 2>"$RUNNER_TEMP/check-error"; then
+            echo "status=matched" >> "$GITHUB_OUTPUT"
+          elif [[ -n "$CANDIDATE" ]] && grep -Fxq 'Upstream scope drift' "$RUNNER_TEMP/check-error"; then
+            echo "::warning::Upstream scope drift. Review the diff above."
+            echo "status=drift" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Upstream permission reports are invalid or differ from the lock."
+            exit 1
+          fi
