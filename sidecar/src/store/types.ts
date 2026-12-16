@@ -3,6 +3,7 @@ export interface Identity {
   oid: string;
 }
 export interface RequestBinding {
+  requested?: string;
   client_id: string;
   redirect_uri: string;
   challenge: string;
@@ -29,6 +30,7 @@ export interface Metadata extends Identity {
   last_used_at: number;
   idle_expiry: number;
   absolute_expiry?: number;
+  code_replay_proof?: string;
 }
 export interface Envelope {
   kid: string;
@@ -58,4 +60,6 @@ export function active(d: Metadata | undefined): d is Metadata {
   return !!d && d.status === "active" && d.idle_expiry > now() && (d.absolute_expiry ?? Infinity) > now();
 }
 export class Denied extends Error {}
+export class ReplayDenied extends Denied {}
+export class InvalidScope extends Error {}
 export class Unavailable extends Error {}

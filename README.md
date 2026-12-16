@@ -7,14 +7,15 @@ Connect a remote MCP client to Microsoft 365 with a work or school account. The 
 
 ## What gets access
 
-Azure Container Apps exposes only the OAuth sidecar. After sign-in the user reviews the client, redirect and access preset. The client receives opaque tokens. The sidecar keeps delegated credentials encrypted in Cosmos DB and forwards an Entra access token to the selected upstream on each authorized request.
+Azure Container Apps exposes only the OAuth sidecar. After sign-in, check the account, client ID and return destination. Expand any of the eight sections to review the 32 permission choices. Everything starts off.
 
-| Preset | MCP listener | Download listener | Tool policy |
-| --- | --- | --- | --- |
-| Read-Only | 127.0.0.1:3001 | 127.0.0.1:3101 | Upstream runs with `--read-only` |
-| Full Access | 127.0.0.1:3000 | 127.0.0.1:3100 | Full organization tool set |
+For example, to draft replies and check availability, set **Mail and drafts** to **Read & write** and **Calendars** to **Read**. Leave everything else at **None**, including both sending options. Mail editing also allows moving and permanently deleting messages.
 
-**Read-Only limits tools.** Both listeners use the same app registration. Its [69 delegated permissions](infra/m365-scopes.lock.json) combine both upstream reports. Read-Only itself requests `Files.ReadWrite` and `Tasks.ReadWrite`. Use a separate registration and deployment with a narrower backend for Graph-enforced isolation.
+The global **Read only** and **Read & write** shortcuts set the standard choices and clear cross-service access. **All off** clears everything. To use cross-service search or downloads, open **Search, downloads and batch requests** and opt in separately. Its write level also enables Graph batches that can use every permission in the Microsoft token.
+
+The client receives opaque tokens. The sidecar keeps the delegated credentials encrypted in Cosmos DB, filters the tool list and checks each invocation against the [approved tools](infra/m365-permissions.json) for that connection. Read-only selections also use a separate read-only listener. Entra can include previously consented permissions in the underlying token. See [what the limits cover](docs/deploying-m365mcp.md#how-permission-groups-work).
+
+**Upgrading an existing deployment?** Deploy the updated template with the matching sidecar image. The image alone leaves the previous preset configuration in place. [Plan for users to reconnect](docs/deploying-m365mcp.md#upgrade-or-roll-back).
 
 ## Cost and capacity
 
@@ -37,6 +38,8 @@ npm run lint
 npm test
 npm run build
 ```
+
+To test the browser redirect and the real consent form, use OpenSSL and a Chromium headless shell. Set `M365_CHROMIUM_PATH` to an existing shell or install the version for the locked Playwright dependency with `node_modules/.bin/playwright-core install --only-shell chromium`. Run `node scripts/test/browser-consent.mjs`. The test starts temporary HTTPS servers on loopback and uses synthetic accounts.
 
 These checks run without a live tenant. Complete the [deployment checks](docs/deploying-m365mcp.md#verify-the-deployment) before admitting users.
 

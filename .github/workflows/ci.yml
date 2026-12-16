@@ -10,6 +10,8 @@ on:
     outputs:
       scopes:
         value: ${{ jobs.scopes.outputs.status }}
+      catalog:
+        value: ${{ jobs.scopes.outputs.catalog }}
 
 permissions:
   contents: read
@@ -31,6 +33,10 @@ jobs:
       - run: npm run check
       - run: npm run lint
       - run: npm test
+      - name: Verify the consent form in an isolated HTTPS browser
+        run: |
+          node_modules/.bin/playwright-core install --only-shell chromium
+          node scripts/test/browser-consent.mjs
       - run: npm run build
       - name: Build, lint and check both Cosmos configurations
         env:
@@ -40,14 +46,17 @@ jobs:
           az bicep build --file infra/main.bicep
           az bicep lint --file infra/main.bicep
           node infra/test/verify-arm.mjs
-      - name: Check the runtime image
-        run: docker build --platform linux/amd64 -f sidecar/Dockerfile .
+      - name: Build and smoke-test the runtime image offline
+        run: |
+          docker build --platform linux/amd64 -f sidecar/Dockerfile -t sidecar:ci .
+          bash scripts/test/sidecar-image.sh sidecar:ci
 
   scopes:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
       status: ${{ steps.compare.outputs.status }}
+      catalog: ${{ steps.catalog.outputs.status }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -58,6 +67,7 @@ jobs:
           package-manager-cache: false
       - run: npm ci --ignore-scripts --omit=dev
       - name: Inspect immutable upstream without network, credentials or host mounts
+        id: catalog
         shell: bash
         env:
           CANDIDATE: ${{ inputs.candidate }}
@@ -83,9 +93,18 @@ jobs:
           report > "$RUNNER_TEMP/full.json"
           report --read-only > "$RUNNER_TEMP/read.json"
           # Feed the offline harness through stdin. Never relay candidate-controlled logs to Actions.
-          if ! timeout 120s docker run "${isolated[@]}" -i --entrypoint node "$image" --input-type=module - \
-            < scripts/test/pinned-upstream.mjs >/dev/null 2>&1; then
-            echo "::error::Isolated listener, tool, log or rate-limit check failed. Reproduce in an isolated container."
+          groups=$(node -p 'JSON.stringify(require("./infra/m365-permissions.json"))')
+          status=0
+          timeout 120s docker run "${isolated[@]}" -i --env "PERMISSION_GROUPS=$groups" \
+            --entrypoint node "$image" --input-type=module - \
+            < scripts/test/pinned-upstream.mjs >/dev/null 2>&1 || status=$?
+          if [[ "$status" == 0 ]]; then
+            echo "status=matched" >> "$GITHUB_OUTPUT"
+          elif [[ "$status" == 78 && -n "$CANDIDATE" ]]; then
+            echo "status=drift" >> "$GITHUB_OUTPUT"
+            echo "::warning::The proposed digest changes the tool catalog. Review infra/m365-permissions.json."
+          else
+            echo "::error::Isolated listener, permission catalog, log or rate-limit check failed. Reproduce in an isolated container."
             exit 1
           fi
       - name: Compare full and read-only permissions with the reviewed union

@@ -5,7 +5,7 @@ import { spawn, execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 const entry = process.argv[2] ?? "/usr/local/lib/node_modules/@softeria/ms-365-mcp-server/dist/index.js";
@@ -18,6 +18,66 @@ const query = "?code=codeCanary&state=stateCanary&t=ticketCanary";
 const checkLogs = text => {
   if (/Canary|[?&](code|state|t)=|@example\.invalid/i.test(text)) throw Error("Upstream log disclosure");
 };
+
+// Check the reviewed inventory against both real HTTP surfaces. The permission reports
+// alone miss new tools that reuse an existing permission and tools with no static scope.
+function checkCatalog(policy, listeners) {
+  const { groups, supersedes } = policy;
+  const reads = groups.flatMap(group => group.read?.tools ?? []).sort();
+  for (const { readOnly, tools, scopes } of listeners) {
+    const levels = groups.flatMap(group => [group.read, !readOnly && group.write].filter(Boolean));
+    assert.deepEqual(tools.map(tool => tool.name).sort(), levels.flatMap(level => level.tools).sort());
+    assert.deepEqual(tools.filter(tool => tool.annotations?.readOnlyHint).map(tool => tool.name).sort(), reads);
+    const requested = new Set(levels.flatMap(level => level.scopes));
+    for (const [wider, narrower] of Object.entries(supersedes)) {
+      if (requested.has(wider)) requested.delete(narrower);
+    }
+    assert.deepEqual([...requested].sort(), scopes.toSorted());
+  }
+
+  // Upstream requests the first alternative for each endpoint and folds narrower
+  // scopes away. These three names have no separate entry in the reviewed lock.
+  const replacements = new Map([
+    ["Files.Read", "Files.Read.All"], ["Tasks.Read", "Tasks.ReadWrite"], ["Chat.ReadBasic", "Chat.Read"],
+  ]);
+  const endpoints = JSON.parse(readFileSync(join(dirname(entry), "endpoints.json"), "utf8"));
+  const byTool = new Map(endpoints.map(endpoint => {
+    const scopes = endpoint.scopes ?? endpoint.workScopes;
+    // The fixed driveItem search accepts either scope. Use the Files alternative
+    // already needed by the drive tools so file search adds no Sites permission.
+    if (endpoint.toolName === "search-files") {
+      assert.deepEqual(scopes, [["Sites.Read.All"], ["Files.Read.All"]]);
+      return [endpoint.toolName, ["Files.Read.All"]];
+    }
+    const primary = Array.isArray(scopes[0]) ? scopes[0] : scopes;
+    return [endpoint.toolName, primary.map(scope => replacements.get(scope) ?? scope)];
+  }));
+  // HTTP utilities are implemented in code, outside endpoints.json.
+  byTool.set("read-mail-text", ["Mail.Read"]);
+  byTool.set("parse-teams-url", []);
+  for (const group of groups) {
+    if (group.requiresAll) continue;
+    const covered = new Set();
+    for (const level of [group.read, group.write].filter(Boolean)) {
+      const needed = new Set();
+      for (const name of level.tools) {
+        const required = byTool.get(name);
+        assert(required?.length || name === "parse-teams-url", `Unscoped tool in ${group.id}: ${name}`);
+        for (const scope of required) if (!covered.has(scope)) needed.add(scope);
+      }
+      assert.deepEqual(level.scopes.toSorted(), [...needed].sort(), group.id);
+      for (const scope of needed) covered.add(scope);
+    }
+  }
+  // Only the fixed, drive-item variant of Microsoft Search belongs in Files.
+  const search = endpoints.find(endpoint => endpoint.toolName === "search-files");
+  assert.deepEqual(search.fixedBody?.requests.map(request => request.entityTypes), [["driveItem"]]);
+  const targets = Object.entries(search.bodyParams).map(([key, field]) => [key, field.target]);
+  assert.deepEqual(Object.fromEntries(targets), {
+    queryString: ["requests", 0, "query", "queryString"],
+    size: ["requests", 0, "size"], from: ["requests", 0, "from"], fields: ["requests", 0, "fields"],
+  });
+}
 
 async function test(readOnly) {
   const n = Number(readOnly);
@@ -44,6 +104,7 @@ async function test(readOnly) {
   }
   const request = (url, options) => fetch(url, { ...options, redirect: "error", signal: AbortSignal.timeout(5000) });
   let calls = 0;
+  let scopes;
   async function rpc(method, params, auth = "Bearer tokenCanary") {
     calls++;
     return request(origin + "/mcp" + query, {
@@ -62,6 +123,7 @@ async function test(readOnly) {
         const report = JSON.parse(execFileSync(process.execPath, [...base, "--list-permissions"], {
           cwd: root, env, encoding: "utf8", timeout: 20_000, stdio: "pipe",
         }));
+        scopes = metadata.scopes_supported;
         assert.deepEqual(metadata.scopes_supported.toSorted(), report.permissions.toSorted());
         break;
       }
@@ -76,9 +138,49 @@ async function test(readOnly) {
     });
     assert.equal(invalid.status, 400);
     await invalid.text();
+    const version = "2026-07-28";
+    const discover = await request(origin + "/mcp", {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer tokenCanary", "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream", "Mcp-Protocol-Version": version, "Mcp-Method": "server/discover",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0", id: ++calls, method: "server/discover",
+        params: { _meta: {
+          "io.modelcontextprotocol/protocolVersion": version,
+          "io.modelcontextprotocol/clientInfo": { name: "check", version: "1" },
+          "io.modelcontextprotocol/clientCapabilities": {},
+        } },
+      }),
+    });
+    assert.equal(discover.status, 200);
+    const discovery = await discover.json();
+    assert.equal(discovery.id, calls);
+    const info = discovery.result;
+    assert.deepEqual(Object.keys(info).sort(), [
+      "_meta", "cacheScope", "capabilities", "instructions", "resultType", "supportedVersions", "ttlMs",
+    ]);
+    assert.deepEqual(info.supportedVersions, [version]);
+    assert.deepEqual(info.capabilities, { tools: { listChanged: false } });
+    assert.deepEqual(Object.keys(info._meta), ["io.modelcontextprotocol/serverInfo"]);
+    assert.equal(info.resultType, "complete");
+    assert.equal(info.cacheScope, "private");
+    assert.equal(info.ttlMs, 0);
+    const initialized = await rpc("initialize", {
+      protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "check", version: "1" },
+    });
+    assert.equal(initialized.status, 200);
+    const hello = await initialized.json();
+    assert.deepEqual(hello.result.capabilities, { tools: { listChanged: false } });
+    assert.deepEqual(info._meta["io.modelcontextprotocol/serverInfo"], hello.result.serverInfo);
+    assert.equal(info.instructions, hello.result.instructions);
     const listed = await rpc("tools/list", {});
     assert.equal(listed.status, 200);
-    const { result } = await listed.json();
+    const payload = await listed.bytes();
+    assert(payload.length <= 4 * 1024 * 1024, "Tool list exceeds the sidecar response budget");
+    const { result } = JSON.parse(Buffer.from(payload).toString("utf8"));
+    assert.equal(result.nextCursor, undefined);
     const names = result.tools.map(tool => tool.name);
     assert(names.includes("list-mail-messages"));
     assert.equal(names.includes("send-mail"), !readOnly);
@@ -111,6 +213,7 @@ async function test(readOnly) {
     assert.equal(child.exitCode, null);
     assert(readFileSync(join(env.MS365_MCP_LOG_DIR, "error.log")).length > 0, "Expected a logged validation error");
     console.log(readOnly ? "Read-Only" : "Full", names.length, "tools");
+    return { readOnly, tools: result.tools, scopes };
   } finally {
     child.kill();
     const timer = setTimeout(() => child.kill("SIGKILL"), 5000);
@@ -129,5 +232,14 @@ async function test(readOnly) {
   }
 }
 
-await test(false);
-await test(true);
+const listeners = [await test(false), await test(true)];
+const policy = JSON.parse(process.env.PERMISSION_GROUPS ??
+  readFileSync(new URL("../../infra/m365-permissions.json", import.meta.url), "utf8"));
+try {
+  checkCatalog(policy, listeners);
+} catch (error) {
+  if (!(error instanceof assert.AssertionError)) throw error;
+  // Allow the scheduled digest proposal to flag catalog drift. PR checks still fail.
+  console.error(error);
+  process.exitCode = 78;
+}

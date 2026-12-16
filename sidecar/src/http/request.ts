@@ -7,6 +7,9 @@ export class HttpError extends Error {
     this.status = status;
   }
 }
+export function acceptsHtml(req: IncomingMessage) {
+  return req.headers.accept?.split(",").some((type) => type.split(";")[0]?.trim() === "text/html");
+}
 export function json(res: ServerResponse, status: number, value: unknown) {
   res.writeHead(status, { "Content-Type": "application/json" });
   res.end(JSON.stringify(value));

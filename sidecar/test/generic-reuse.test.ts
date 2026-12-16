@@ -36,6 +36,8 @@ test("operator can inspect grant metadata and revoke without unwrapping credenti
   expect(rows).toMatchObject([
     {
       client_id: "https://client.example.org/app",
+      preset: "Read-Only",
+      scopes: ["read"],
       created_at: expect.any(Number),
       last_used_at: expect.any(Number),
     },

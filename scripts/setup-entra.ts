@@ -1,11 +1,11 @@
 import { randomBytes } from "node:crypto";
-import { closeSync, fsyncSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { closeSync, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
 import { z } from "zod";
 import { guid, tenantId } from "../sidecar/src/config.ts";
-import { addPassword, authority, directory, graphId, issuer, requireCondition, resolvePolicy, SetupError,
+import { addPassword, authority, directory, graphId, issuer, RequestRejected, requireCondition, resolvePolicy, SetupError,
   type Application } from "./entra-graph.ts";
 
 const lock = new URL("../infra/m365-scopes.lock.json", import.meta.url);
@@ -124,6 +124,7 @@ function drift(app: Application, callback?: string) {
   if (app.spa.redirectUris.length || !equal(app.web.redirectUris, callback ? [callback] : [])) issues.push("redirect URIs");
   return issues;
 }
+const ficName = "m365mcp-uami";
 function checkCredential({ app, credential }: Registration, o: Settings) {
   const password = app.passwordCredentials[0];
   if (password) {
@@ -134,7 +135,7 @@ function checkCredential({ app, credential }: Registration, o: Settings) {
     requireCondition(saved === password.keyId, "Unexpected client secret key ID. Check for replacement or partial issuance");
   }
   if (credential) {
-    requireCondition(o.mode === "fic" && credential.issuer === issuer(o.tid) &&
+    requireCondition(o.mode === "fic" && credential.name === ficName && credential.issuer === issuer(o.tid) &&
       credential.audiences[0] === "api://AzureADTokenExchange" &&
       guid.safeParse(credential.subject).success && (!o.uami || credential.subject === o.uami),
     "Unexpected federated credential");
@@ -142,23 +143,44 @@ function checkCredential({ app, credential }: Registration, o: Settings) {
   return !!(password || credential);
 }
 
+function closeOutput(fd: number, path: string, discard: boolean) {
+  try {
+    if (!discard) return;
+    // Check the name against the still-open descriptor in the operator's private directory.
+    const opened = fstatSync(fd, { bigint: true });
+    const entry = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+    if (entry?.isFile() && entry.size === 0n && entry.nlink === 1n && opened.ino !== 0n &&
+        entry.dev === opened.dev && entry.ino === opened.ino) unlinkSync(path);
+  } finally {
+    closeSync(fd);
+  }
+}
+
 async function issuePassword(o: Settings, path: string) {
   requireCondition(o.file && o.keyIdFile, "Supply --secret-file for initial secret issuance");
   const fd = openSync(o.file, "wx", 0o600);
+  let mayHaveIssued = false;
   try {
     const pin = openSync(o.keyIdFile, "wx", 0o600);
     try {
+      mayHaveIssued = true;
       const { secretText, keyId } = await addPassword(o.tid, path);
       writeFileSync(fd, secretText);
       fsyncSync(fd);
       // Only persist the expected credential ID after the secret has been saved.
       writeFileSync(pin, keyId + "\n");
       fsyncSync(pin);
+    } catch (error) {
+      if (error instanceof RequestRejected) {
+        mayHaveIssued = false;
+        throw error;
+      }
+      throw new SetupError("A client secret may have been created. Inspect the application's credentials before retrying.");
     } finally {
-      closeSync(pin);
+      closeOutput(pin, o.keyIdFile, !mayHaveIssued);
     }
   } finally {
-    closeSync(fd);
+    closeOutput(fd, o.file, !mayHaveIssued);
   }
 }
 
@@ -220,7 +242,7 @@ export async function run(args: string[]) {
     if (!bootstrap && !active) {
       if (o.mode === "secret") await issuePassword(o, reg.path);
       else api.rest(reg.path + "/federatedIdentityCredentials", "POST", {
-        name: "m365mcp-uami", issuer: issuer(o.tid), subject: o.uami, audiences: ["api://AzureADTokenExchange"],
+        name: ficName, issuer: issuer(o.tid), subject: o.uami, audiences: ["api://AzureADTokenExchange"],
       });
     }
     const clientId = reg.app.appId;

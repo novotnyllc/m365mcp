@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, statSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, statSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -95,7 +95,7 @@ function setup() {
     principal: {} as Record<string, unknown>,
     grants: [] as Record<string, unknown>[],
     credentials: [] as Record<string, unknown>[],
-    writes: [] as string[], patches: [] as object[], badPath: "", rbac: false, available: permissions,
+    writes: [] as string[], patches: [] as object[], badPath: "", rbac: false, available: permissions, tokenFailure: false,
   };
   const account = { id: oid, tenantId: tenant, environmentName: "AzureCloud" };
   function respond(args: string[]) {
@@ -103,7 +103,10 @@ function setup() {
     if (args[0] === "account") {
       if (args[1] === "show") return account;
       if (args[1] === "list") return [account];
-      if (args[1] === "get-access-token") return { tenant: arg("--tenant"), accessToken: "token-canary" };
+      if (args[1] === "get-access-token") {
+        if (state.tokenFailure) throw Error("token-canary");
+        return { tenant: arg("--tenant"), accessToken: "token-canary" };
+      }
     }
     if (args[0] === "identity") return [{ principalId: uami, tenantId: tenant }];
     if (args[0] === "role") return state.rbac ? [{}] : [];
@@ -243,7 +246,8 @@ const drift: [string, (s: State) => void][] = [
   ["lock", s => s.app.servicePrincipalLockConfiguration = null],
   ["extra redirect", s => s.app.spa = { redirectUris: ["https://bad.test"] }],
   ["second FIC", s => s.credentials.push(s.credentials[0]!)],
-  ["wrong FIC", s => s.credentials[0]!.subject = partner],
+  ["wrong FIC subject", s => s.credentials[0]!.subject = partner],
+  ["wrong FIC name", s => s.credentials[0]!.name = "other-uami"],
   ["second password", s => s.app.passwordCredentials = [{ keyId: oid, startDateTime: "2001", endDateTime: "2035" }]],
   ["certificate", s => s.app.keyCredentials = [{}]],
   ["app role", s => s.app.appRoles = [{}]],
@@ -268,32 +272,96 @@ test.each(drift)("verify refuses %s without mutating", async (_, change) => {
   expect(state.writes).toEqual([]);
 });
 
-test("secret mode issues once to a private, exclusive file and does not log it", async () => {
+const issue = (file: string) => [...target, "--phase", "finalize", "--auth-mode", "secret", "--secret-file", file];
+
+test("secret mode issues once to private, exclusive files with an explicit expiry and does not log it", async () => {
   const state = setup();
   await run([...bootstrap, flag]);
   const file = join(temp, "secret");
-  const args = [...target, "--phase", "finalize", "--auth-mode", "secret", "--secret-file", file];
-  vi.stubGlobal("fetch", vi.fn(() => {
-    state.app.passwordCredentials = [{ keyId: oid, startDateTime: "2000", endDateTime: "2100" }];
+  const args = issue(file);
+  const pin = file + ".key-id";
+  const start = Date.now();
+  const lifetime = 180 * 24 * 60 * 60 * 1000;
+  vi.stubGlobal("fetch", vi.fn((url: string, init: RequestInit) => {
+    expect(url).toBe("https://graph.microsoft.com/v1.0/applications/" + client + "/addPassword");
+    expect(init.method).toBe("POST");
+    for (const path of [file, pin]) {
+      expect(statSync(path).mode & 0o777).toBe(0o600);
+      expect(statSync(path).size).toBe(0);
+    }
+    const { endDateTime } = JSON.parse(String(init.body)).passwordCredential;
+    expect(Date.parse(endDateTime)).toBeGreaterThanOrEqual(start + lifetime);
+    expect(Date.parse(endDateTime)).toBeLessThanOrEqual(Date.now() + lifetime);
+    state.app.passwordCredentials = [{ keyId: oid, startDateTime: "2000", endDateTime }];
     return Response.json({ keyId: oid, secretText: "secret-canary" });
   }));
   writeFileSync(file, "existing");
   await expect(run(args)).rejects.toThrow();
   expect(readFileSync(file, "utf8")).toBe("existing");
   rmSync(file);
+  writeFileSync(pin, "existing pin");
+  await expect(run(args)).rejects.toThrow();
+  expect(readFileSync(pin, "utf8")).toBe("existing pin");
+  expect(existsSync(file)).toBe(false);
+  rmSync(pin);
+  state.tokenFailure = true;
+  await expect(run(args)).rejects.toThrow(/token/i);
+  expect(existsSync(file)).toBe(false);
+  expect(existsSync(pin)).toBe(false);
+  expect(fetch).not.toHaveBeenCalled();
+  state.tokenFailure = false;
   await run(args);
   await run(args);
   const reuse = [...target, "--verify", "--auth-mode", "secret"];
-  const pin = file + ".key-id";
   expect(readFileSync(pin, "utf8").trim()).toBe(oid);
   await expect(run(reuse)).rejects.toThrow(/key ID/);
   await run([...reuse, "--secret-key-id-file", pin]);
+  state.app.passwordCredentials = [{ keyId: oid, startDateTime: "2000", endDateTime: "2001" }];
+  await expect(run([...reuse, "--secret-key-id-file", pin])).rejects.toThrow(/inactive/);
   state.app.passwordCredentials = [{ keyId: partner, startDateTime: "2000", endDateTime: "2100" }];
   await expect(run([...reuse, "--secret-key-id-file", pin])).rejects.toThrow(/key ID/);
   await expect(run(args)).rejects.toThrow(/key ID/);
   expect(fetch).toHaveBeenCalledTimes(1);
-  expect(statSync(file).mode & 0o777).toBe(0o600);
   expect(readFileSync(file, "utf8")).toBe("secret-canary");
+  expect(output()).not.toContain("canary");
+});
+
+test("a rejected password request releases only unchanged empty files created for this attempt", async () => {
+  setup();
+  await run([...bootstrap, flag]);
+  const file = join(temp, "rejected");
+  const pin = file + ".key-id";
+  vi.stubGlobal("fetch", vi.fn(() => new Response("sensitive-canary", { status: 403 })));
+  await expect(run(issue(file))).rejects.toThrow(/HTTP 403/);
+  expect(existsSync(file)).toBe(false);
+  expect(existsSync(pin)).toBe(false);
+  vi.stubGlobal("fetch", vi.fn(() => {
+    rmSync(file);
+    writeFileSync(file, "");
+    writeFileSync(pin, "changed");
+    return new Response("sensitive-canary", { status: 400 });
+  }));
+  await expect(run(issue(file))).rejects.toThrow(/HTTP 400/);
+  expect(readFileSync(file, "utf8")).toBe("");
+  expect(readFileSync(pin, "utf8")).toBe("changed");
+  expect(output()).not.toContain("canary");
+});
+
+test.each(["timeout", "server error", "malformed success"])("a %s keeps both files to block duplicate issuance", async failure => {
+  setup();
+  await run([...bootstrap, flag]);
+  const file = join(temp, failure);
+  vi.stubGlobal("fetch", vi.fn(() => {
+    if (failure === "timeout") throw new Error("timeout-canary");
+    if (failure === "server error") return new Response("error-canary", { status: 503 });
+    return Response.json({ secretText: "secret-canary" });
+  }));
+  await expect(run(issue(file))).rejects.toThrow(/inspect/i);
+  expect(statSync(file).size).toBe(0);
+  expect(statSync(file + ".key-id").size).toBe(0);
+  // Even if Graph still shows no password, the same paths must block another POST.
+  await expect(run(issue(file))).rejects.toThrow();
+  expect(fetch).toHaveBeenCalledTimes(1);
   expect(output()).not.toContain("canary");
 });
 
@@ -301,18 +369,20 @@ test("a failed secret write leaves no usable key ID, and a retry does not trust 
   const state = setup();
   await run([...bootstrap, flag]);
   const file = join(temp, "failed-secret");
-  const args = [...target, "--phase", "finalize", "--auth-mode", "secret", "--secret-file", file];
+  const args = issue(file);
   vi.stubGlobal("fetch", vi.fn(() => {
     state.app.passwordCredentials = [{ keyId: oid, startDateTime: "2000", endDateTime: "2100" }];
     return Response.json({ keyId: oid, secretText: "secret-canary" });
   }));
   files.failWrite = true;
   try {
-    await expect(run(args)).rejects.toThrow();
+    await expect(run(args)).rejects.toThrow(/inspect/i);
   } finally {
     files.failWrite = false;
   }
-  await expect(run(args)).rejects.toThrow();
+  expect(statSync(file).size).toBe(0);
+  expect(statSync(file + ".key-id").size).toBe(0);
+  await expect(run(args)).rejects.toThrow(/key ID/);
   expect(fetch).toHaveBeenCalledTimes(1);
   expect(output()).not.toContain("canary");
 });

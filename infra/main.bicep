@@ -31,7 +31,8 @@ param activeKid string = ''
 param allowedTenants string[] = []
 @description('Individual domain/oid or tid/oid pairs.')
 param allowedSubjects string[] = []
-param allowedCimdClients string[] = []
+@description('Approved CIMD document URLs. Supply [] explicitly to allow open discovery with mandatory user consent.')
+param allowedCimdClients string[]
 @minValue(0)
 @maxValue(2147483647)
 param absoluteGrantTtlS int = 0

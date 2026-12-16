@@ -4,9 +4,11 @@ import { equal, random } from "../crypto/pkce.ts";
 import { digest, issue, verify, encode, decode, type Token } from "../crypto/tokens.ts";
 import { Denied, type Approval, type Credentials, type RequestBinding } from "../store/types.ts";
 import { Interaction } from "../entra/oauth-client.ts";
+import { choices, parseScope, policyVersion, resolveSelection, scopeMask, selection } from "../permissions.ts";
 import { consentPage, page } from "./consent-page.ts";
-import { form, get, HttpError, json, parse, read } from "./request.ts";
+import { acceptsHtml, form, get, HttpError, json, parse, read } from "./request.ts";
 import type { Runtime } from "./server.ts";
+import { mark } from "../logger.ts";
 
 interface State {
   binding: RequestBinding;
@@ -14,7 +16,8 @@ interface State {
   cookieHash: string;
   verifier: string;
   nonce: string;
-  approved?: Approval;
+  policy: string;
+  approved?: Pick<Approval, "tid" | "oid" | "preset">;
 }
 function redirect(res: ServerResponse, location: string, status = 302) {
   res.writeHead(status, { Location: location });
@@ -22,6 +25,14 @@ function redirect(res: ServerResponse, location: string, status = 302) {
 }
 function cookieName(id: string) {
   return "__Host-txn-" + id;
+}
+function limitTransactions(req: IncomingMessage, res: ServerResponse) {
+  const names = (req.headers.cookie ?? "").split(/;\s*/)
+    .map(pair => /^(__Host-txn-[\w-]{22})=/.exec(pair)?.[1])
+    .filter((name): name is string => !!name);
+  for (const name of names.slice(0, -7)) {
+    res.appendHeader("Set-Cookie", name + "=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax");
+  }
 }
 function transaction(req: IncomingMessage, c: Config, id: string, signedIn: boolean) {
   const prefix = cookieName(id) + "=";
@@ -68,14 +79,40 @@ function start(
   claims?: string,
 ) {
   const { url, verifier, nonce } = rt.entra.authorize(approved?.scopes, claims);
-  const state: State = { binding, txn: cookie.id, cookieHash: digest(cookie.raw), verifier, nonce, approved };
+  const state: State = {
+    binding,
+    txn: cookie.id,
+    cookieHash: digest(cookie.raw),
+    verifier,
+    nonce,
+    policy: policyVersion(rt.c, rt.scopes),
+  };
+  // The versioned preset commits to the scope set. Don't duplicate it or the client binding in state.
+  if (approved) {
+    const { tid, oid, preset } = approved;
+    state.approved = { tid, oid, preset };
+  }
   url.searchParams.set("state", encode(rt.c, "state", state, 600));
   if (!approved)
-    res.setHeader(
+    res.appendHeader(
       "Set-Cookie",
-      cookieName(cookie.id) + "=" + cookie.raw + "; Path=/; Max-Age=1200; Secure; HttpOnly; SameSite=Lax",
+      cookieName(cookie.id) + "=" + cookie.raw + "; Path=/; Max-Age=600; Secure; HttpOnly; SameSite=Lax",
     );
   redirect(res, url.href);
+}
+function respond(
+  res: ServerResponse,
+  rt: Runtime,
+  txn: string,
+  binding: RequestBinding,
+  response: URLSearchParams,
+) {
+  // Serialize only the new parameters so the approved query keeps its exact spelling.
+  if (binding.state !== undefined) response.append("state", binding.state);
+  response.append("iss", rt.c.PUBLIC_BASE_URL);
+  const separator = binding.redirect_uri.includes("?") ? "&" : "?";
+  res.setHeader("Set-Cookie", cookieName(txn) + "=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax");
+  redirect(res, binding.redirect_uri + separator + response);
 }
 async function finish(
   res: ServerResponse,
@@ -84,13 +121,8 @@ async function finish(
   approval: Approval,
   credentials: Credentials,
 ) {
-  // Serialize only the new parameters so the approved query keeps its exact spelling.
-  const response = new URLSearchParams({ code: await rt.grants.code(approval, credentials) });
-  if (approval.state !== undefined) response.append("state", approval.state);
-  response.append("iss", rt.c.PUBLIC_BASE_URL);
-  const separator = approval.redirect_uri.includes("?") ? "&" : "?";
-  res.setHeader("Set-Cookie", cookieName(txn) + "=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax");
-  redirect(res, approval.redirect_uri + separator + response);
+  const code = await rt.grants.code(approval, credentials);
+  respond(res, rt, txn, approval, new URLSearchParams({ code }));
 }
 function checkResource(params: URLSearchParams, resource: string) {
   if (params.has("resource") && params.get("resource") !== resource) throw new HttpError(400);
@@ -102,6 +134,7 @@ export async function oauth(
   q: URLSearchParams,
   rt: Runtime,
   source: string,
+  overflow: boolean,
 ) {
   const { c, grants, entra, scopes } = rt;
   const base = c.PUBLIC_BASE_URL,
@@ -129,6 +162,7 @@ export async function oauth(
       response_types_supported: ["code"],
       grant_types_supported: ["authorization_code", "refresh_token"],
       token_endpoint_auth_methods_supported: ["none"],
+      revocation_endpoint_auth_methods_supported: ["none"],
       code_challenge_methods_supported: ["S256"],
       scopes_supported: supported,
       client_id_metadata_document_supported: true,
@@ -164,20 +198,24 @@ export async function oauth(
       !validRedirect(c, redirect_uri)
     )
       throw new HttpError(400);
+    const requested = scopeMask(parseScope(q.get("scope"), supported), supported);
+    if (requested) choices(c, scopes, requested);
     const matches =
       c.ALLOW_DCR && !client_id.startsWith("https:")
         ? decode<string[]>(c, "registration", client_id).includes(redirect_uri)
         : matchesCimdRedirect((await rt.resolver.resolve(client_id, source)).redirect_uris, redirect_uri);
     if (!matches) throw new HttpError(400);
+    limitTransactions(req, res);
     return start(res, rt, issue(c, "txn_cookie"), {
       client_id,
       redirect_uri,
       challenge,
+      requested,
       state: q.get("state") ?? undefined,
     });
   }
   if (route === "GET /callback") {
-    if (q.get("admin_consent") === "True")
+    if (!overflow && q.get("admin_consent") === "True")
       return page(
         res,
         "<h1>Admin consent returned</h1><p>Close this window and verify the permissions in Microsoft Entra.</p>",
@@ -185,16 +223,39 @@ export async function oauth(
     const state = decode<State>(c, "state", get(q, "state"));
     const cookie = transaction(req, c, state.txn, !!state.approved);
     if (!equal(state.cookieHash, digest(cookie.raw))) throw new HttpError(400);
-    if (!rt.clientAllowed(state.binding.client_id) || (state.approved && !grants.allowed(state.approved)))
+    if (!rt.clientAllowed(state.binding.client_id) || state.policy !== policyVersion(c, scopes))
       throw new Denied();
+    // Reserve capacity for an in-progress sign-in. Unbound callbacks never
+    // consume this allowance and remain subject to the ingress request limit.
+    if (rt.budget() >= 40 || !rt.callbacks.take(source, 60, 600)) throw new HttpError(429);
+    if (q.has("error")) {
+      if (q.has("code") || q.get("error") !== "access_denied") throw new HttpError(400);
+      return respond(res, rt, cookie.id, state.binding, new URLSearchParams({ error: "access_denied" }));
+    }
+    let approved: Approval | undefined;
+    if (state.approved) {
+      const { tid, oid, preset } = state.approved;
+      const selected = resolveSelection(c, scopes, preset)?.scopes;
+      if (!selected) throw new Denied();
+      approved = { ...state.binding, tid, oid, preset, scopes: selected };
+      if (!grants.allowed(approved)) throw new Denied();
+    }
     const data = await entra.exchange(get(q, "code"), state.verifier, state.nonce, q.get("iss"));
     const { tid, oid, label, refresh } = data;
-    if (state.approved) {
-      if (tid !== state.approved.tid || oid !== state.approved.oid) throw new Denied();
-      if (!(await grants.completeInteraction(cookie, state.approved))) throw new HttpError(400);
-      return finish(res, rt, cookie.id, state.approved, { access: data.access, refresh, expires: data.expires });
+    if (approved) {
+      if (tid !== approved.tid || oid !== approved.oid) throw new Denied();
+      if (!(await grants.completeInteraction(cookie, approved))) throw new HttpError(400);
+      return finish(res, rt, cookie.id, approved, { access: data.access, refresh, expires: data.expires });
     }
-    await grants.saveConsent(cookie, { ...state.binding, tid, oid, label, refresh, csrf: random() });
+    await grants.saveConsent(cookie, {
+      ...state.binding,
+      policy: state.policy,
+      tid,
+      oid,
+      label,
+      refresh,
+      csrf: random(),
+    });
     // Only the signed-in browser may access the consent partition.
     const proof = encode(c, "consent", cookie.raw, 600);
     res.setHeader(
@@ -206,19 +267,36 @@ export async function oauth(
   const txn = /^\/consent\/([\w-]{22})$/.exec(path)?.[1];
   if (txn && (req.method === "GET" || req.method === "POST")) {
     const cookie = transaction(req, c, txn, true);
-    if (req.method === "GET") return consentPage(res, await grants.consent(cookie), c.PRESETS);
-    if (req.headers.origin && req.headers.origin !== base) throw new HttpError(400);
-    const body = await form(req);
-    const { tid, oid, client_id, redirect_uri, challenge, state, refresh } = await grants.consent(
-      cookie,
-      get(body, "csrf"),
-    );
-    if (body.get("decision") === "cancel")
-      return page(res, "<h1>Connection canceled</h1><p>You can close this window.</p>");
-    const preset = get(body, "preset");
-    const selected = scopes.get(preset);
-    if (!selected || body.get("decision") !== "approve") throw new HttpError(400);
+    if (overflow && !rt.reserved.take(source, 120, 3000)) throw new HttpError(429);
+    if (req.method === "POST" && req.headers.origin && req.headers.origin !== base) throw new HttpError(400);
+    const body = req.method === "POST" ? await form(req) : undefined;
+    const { data, consume } = await grants.consent(cookie, body && get(body, "csrf"));
+    const { tid, oid, client_id, redirect_uri, challenge, state, refresh, requested } = data;
+    function show(selectionError: boolean) {
+      const { presets, groups } = choices(c, scopes, requested);
+      const display = {
+        tid, client_id, redirect_uri, label: data.label, csrf: data.csrf, selectionError,
+        absoluteGrantTtlS: c.ABSOLUTE_GRANT_TTL_S,
+      };
+      return consentPage(res, display, presets, groups);
+    }
+    if (!body) return show(false);
     const binding = { client_id, redirect_uri, challenge, state };
+    if (body.get("decision") === "cancel") {
+      await consume();
+      mark(res, "consent_cancelled", data);
+      return respond(res, rt, txn, binding, new URLSearchParams({ error: "access_denied" }));
+    }
+    if (body.get("decision") !== "approve") throw new HttpError(400);
+    const preset = selection(c, scopes, body, requested);
+    if (!preset) {
+      if (acceptsHtml(req)) return show(true);
+      throw new HttpError(400);
+    }
+    const selected = resolveSelection(c, scopes, preset)?.scopes;
+    if (!selected) throw new HttpError(400);
+    await consume();
+    mark(res, "consent_approved", data);
     const approval = { ...binding, tid, oid, preset, scopes: selected };
     try {
       return await finish(res, rt, txn, approval, await entra.refresh(approval, refresh, selected, true));
@@ -229,21 +307,40 @@ export async function oauth(
   }
   if (route === "POST /token") {
     const body = await form(req);
+    if (overflow) {
+      const proof = body.get("grant_type") === "authorization_code"
+        ? verify(c, "code", body.get("code") ?? "")
+        : verify(c, "refresh", body.get("refresh_token") ?? "");
+      if (!proof || !rt.reserved.take(source, 120, 3000)) throw new HttpError(429);
+    }
     checkResource(body, resource);
     const client = get(body, "client_id");
-    if (body.get("grant_type") === "authorization_code")
-      return json(
-        res,
-        200,
-        await grants.redeem(get(body, "code"), client, get(body, "redirect_uri"), get(body, "code_verifier")),
+    const requested = parseScope(body.get("scope"), supported);
+    if (body.get("grant_type") === "authorization_code") {
+      const pair = await grants.redeem(
+        get(body, "code"),
+        client,
+        get(body, "redirect_uri"),
+        get(body, "code_verifier"),
+        requested,
       );
-    if (body.get("grant_type") === "refresh_token")
-      return json(res, 200, await grants.rotate(get(body, "refresh_token"), client));
+      mark(res, "grant_issued");
+      return json(res, 200, pair);
+    }
+    if (body.get("grant_type") === "refresh_token") {
+      const pair = await grants.rotate(get(body, "refresh_token"), client, requested);
+      mark(res, "grant_refreshed");
+      return json(res, 200, pair);
+    }
     return json(res, 400, { error: "unsupported_grant_type" });
   }
   if (route === "POST /revoke") {
     const body = await form(req);
-    await grants.revoke(get(body, "token"), body.get("client_id") ?? undefined);
+    const token = get(body, "token");
+    if (overflow && (!(verify(c, "refresh", token) || verify(c, "access", token)) ||
+        !rt.reserved.take(source, 120, 3000))) throw new HttpError(429);
+    await grants.revoke(token, body.get("client_id") ?? undefined);
+    mark(res, "revocation_requested");
     res.end();
     return;
   }

@@ -4,22 +4,32 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, onTestFinished, test } from "vitest";
 
-test("the updater reuses a stranded digest change and refuses a conflicting branch", () => {
+function setup() {
   const cwd = mkdtempSync(join(tmpdir(), "test-updater-"));
   onTestFinished(() => rmSync(cwd, { recursive: true }));
   const digest = "b".repeat(64);
   const branch = "codex/upstream-" + digest;
   const env = {
     PATH: cwd + ":" + process.env.PATH, HOME: cwd, GIT_CONFIG_NOSYSTEM: "1",
-    GIT_ALLOW_PROTOCOL: "file", DIGEST: digest, SCOPES: "matched", GITHUB_RUN_ID: "1",
+    GIT_ALLOW_PROTOCOL: "file", DIGEST: digest, SCOPES: "matched", CATALOG: "matched", GITHUB_RUN_ID: "1",
     GITHUB_SERVER_URL: "https://example.invalid", GITHUB_REPOSITORY: "test/example",
   };
   const git = (...args: string[]) => execFileSync("git", args, {
     cwd, env, encoding: "utf8", stdio: "pipe",
   }).trim();
-  const propose = (fail = false) => spawnSync("bash", [join(import.meta.dirname, "../propose-upstream.sh")],
-    { cwd, env: { ...env, FAIL_CREATE: fail ? "1" : "0" }, encoding: "utf8" });
-  writeFileSync(join(cwd, "gh"), '#!/bin/sh\ncase "$*" in\n"pr list "*) echo 0;;\n"pr create "*) exit "$FAIL_CREATE";;\n*) exit 2;;\nesac\n', { mode: 0o700 });
+  const propose = (overrides: Record<string, string> = {}) => spawnSync("bash", [join(import.meta.dirname, "../propose-upstream.sh")],
+    { cwd, env: { ...env, FAIL_CREATE: "0", ...overrides }, encoding: "utf8" });
+  writeFileSync(join(cwd, "gh"), `#!/bin/sh
+set -eu
+case "$*" in
+  "pr list "*) echo 0;;
+  "pr create "*)
+    while [ "$1" != --body ]; do shift; done
+    echo "$2"
+    exit "$FAIL_CREATE";;
+  *) exit 2;;
+esac
+`, { mode: 0o700 });
   git("init", "-b", "main");
   git("config", "user.name", "Fixture");
   git("config", "user.email", "test@example.invalid");
@@ -30,7 +40,27 @@ test("the updater reuses a stranded digest change and refuses a conflicting bran
   git("add", "infra/main.bicep");
   git("commit", "-m", "fixture");
   git("push", "origin", "main");
-  expect(propose(true).status).toBe(1);
+  return { cwd, branch, digest, git, propose };
+}
+
+test("the proposal reports tool catalog drift even when the scope union matches", () => {
+  const { propose } = setup();
+  const result = propose({ CATALOG: "drift" });
+  expect(result.status).toBe(0);
+  expect(result.stdout).toContain("match the reviewed scope union");
+  expect(result.stdout).toContain("Tool catalog drift");
+  expect(result.stdout).toContain("infra/m365-permissions.json");
+});
+
+test("the proposal rejects missing catalog results before pushing", () => {
+  const { propose, git } = setup();
+  expect(propose({ CATALOG: "" }).status).not.toBe(0);
+  expect(git("branch", "--show-current")).toBe("main");
+});
+
+test("the updater reuses a stranded digest change and refuses a conflicting branch", () => {
+  const { cwd, branch, digest, git, propose } = setup();
+  expect(propose({ FAIL_CREATE: "1" }).status).toBe(1);
   const stranded = git("rev-parse", "origin/" + branch);
   expect(git("show", stranded + ":infra/main.bicep")).toBe("param upstreamDigest string = '" + digest + "'");
   git("switch", "main");

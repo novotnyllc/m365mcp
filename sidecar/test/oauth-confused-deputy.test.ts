@@ -30,6 +30,37 @@ test("concurrent transactions never clobber one another, cookie is mandatory bef
   expect(exchange).not.toHaveBeenCalled();
   expect(db.calls).toBe(0);
 });
+test("bound Entra denial returns only the client's state and an access_denied error", async () => {
+  const { call, authorize, exchange, db } = await setup();
+  const { state, cookie } = await authorize();
+  const path = "/callback?state=" + state + "&error=access_denied&error_description=private";
+  expect((await call(path)).status).toBe(400);
+  expect((await call(path + "&code=conflicting", undefined, { cookie })).status).toBe(400);
+  const denied = await call(path, undefined, { cookie });
+  const target = new URL(denied.headers.location!);
+  expect(target.origin + target.pathname).toBe(params.redirect_uri);
+  expect(Object.fromEntries(target.searchParams)).toEqual({
+    error: "access_denied", state: params.state, iss: "https://mcp.example.com",
+  });
+  expect(denied.headers["set-cookie"]![0]).toContain("Max-Age=0");
+  expect(exchange).not.toHaveBeenCalled();
+  expect(db.calls).toBe(0);
+  const meta = JSON.parse((await call("/.well-known/oauth-authorization-server")).body);
+  expect(meta.revocation_endpoint_auth_methods_supported).toEqual(["none"]);
+});
+test("transaction cookies expire with state and excess parallel starts are trimmed", async () => {
+  const { call } = await setup();
+  const cookies = Array.from({ length: 9 }, (_, i) => "__Host-txn-" + String(i).padStart(22, "0") + "=fixture");
+  const auth = await call("/authorize?" + new URLSearchParams(params), undefined, {
+    cookie: ["unrelated=keep", ...cookies].join("; "),
+  });
+  const headers = auth.headers["set-cookie"]!;
+  expect(headers).toHaveLength(3);
+  expect(headers[0]).toContain(cookies[0]!.split("=")[0] + "=; Path=/; Max-Age=0");
+  expect(headers[1]).toContain(cookies[1]!.split("=")[0] + "=; Path=/; Max-Age=0");
+  expect(headers[2]).toContain("Max-Age=600;");
+  expect(headers.join()).not.toContain("unrelated");
+});
 test("clean, escaped, non-framable, one-use consent, fresh credentials and frozen redirect", async () => {
   const { begin, logs, db } = await setup();
   const { cb, page, approve } = await begin();
@@ -39,7 +70,8 @@ test("clean, escaped, non-framable, one-use consent, fresh credentials and froze
   expect(page.headers["cache-control"]).toBe("no-store");
   expect(page.body).toContain("&lt;test@example.org&gt;");
   expect(page.body).toContain(params.client_id);
-  expect(page.body).toMatch(/value="Read-Only" checked/);
+  expect(page.body).toContain('name="preset" value="Read-Only" required');
+  expect(page.body).not.toMatch(/name="preset"[^>]* checked/);
   expect(page.body).not.toMatch(/initial-refresh|pre-consent/);
   expect(JSON.stringify([...db.rows.values()])).not.toMatch(/initial-refresh|pre-consent/);
   expect((await approve("Full Access", "bad")).status).toBe(400);
@@ -48,6 +80,31 @@ test("clean, escaped, non-framable, one-use consent, fresh credentials and froze
   expect(success.headers.location).toContain("state=clientState");
   expect((await approve()).status).toBe(400);
   expect(logs.join()).not.toMatch(/canary|@|initial-refresh|pre-consent/);
+});
+test("the browser can send its origin without exposing the consent path", async () => {
+  const { begin, call, c, db, refresh } = await setup();
+  const { cb, page, cookie } = await begin();
+  expect(cb.headers["referrer-policy"]).toBe("no-referrer");
+  expect(page.headers["referrer-policy"]).toBe("strict-origin");
+  const csrf = /name="csrf" value="([^"]+)"/.exec(page.body)![1]!;
+  const submit = (origin: string, token = csrf) =>
+    call(cb.headers.location!, new URLSearchParams({ csrf: token, decision: "approve", preset: "Read-Only" }), {
+      cookie,
+      origin,
+      referer: c.PUBLIC_BASE_URL + "/",
+    });
+  const calls = db.calls;
+  for (const origin of ["null", "https://other.example.org"]) {
+    expect((await submit(origin)).status).toBe(400);
+  }
+  expect(db.calls).toBe(calls);
+  expect((await submit(c.PUBLIC_BASE_URL, "wrong")).status).toBe(400);
+  expect(refresh).not.toHaveBeenCalled();
+  const approved = await submit(c.PUBLIC_BASE_URL);
+  expect(approved.status).toBe(302);
+  expect(approved.headers.location).toContain(params.redirect_uri + "?code=");
+  expect(approved.headers["referrer-policy"]).toBe("no-referrer");
+  expect(refresh).toHaveBeenCalledTimes(1);
 });
 test("incremental consent is bound to original identity and cookie", async () => {
   const { begin, call, exchange, refresh } = await setup();

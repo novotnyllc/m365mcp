@@ -25,6 +25,8 @@ function derive(c: Config, binding: Binding, secret: Buffer, kid: string, salt: 
           binding.last_used_at,
           binding.idle_expiry,
           binding.absolute_expiry,
+          // Preserve the original AAD for records issued without a replay proof.
+          ...(binding.code_replay_proof === undefined ? [] : [binding.code_replay_proof]),
         ];
   return { key, aad: Buffer.from(JSON.stringify([1, kid, ...fields])) };
 }

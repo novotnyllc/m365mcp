@@ -1,0 +1,1023 @@
+{
+  "readPreset": "Read-Only",
+  "writePreset": "Full Access",
+  "writeCapableReadScopes": ["Files.ReadWrite", "Tasks.ReadWrite"],
+  "groups": [
+    {
+      "id": "mail",
+      "section": "Mail",
+      "label": "Mail and drafts",
+      "read": {
+        "description": "Read your messages, folders and attachments.",
+        "tools": [
+          "get-mail-attachment-content",
+          "get-mail-message",
+          "get-mail-message-mime",
+          "get-mail-tips",
+          "list-focused-inbox-overrides",
+          "list-mail-attachments",
+          "list-mail-child-folders",
+          "list-mail-folder-messages",
+          "list-mail-folder-messages-delta",
+          "list-mail-folders",
+          "list-mail-messages",
+          "read-mail-text"
+        ],
+        "scopes": [
+          "Mail.Read"
+        ]
+      },
+      "write": {
+        "description": "Draft replies, manage folders, move or permanently delete mail.",
+        "tools": [
+          "add-mail-attachment",
+          "copy-mail-message",
+          "create-draft-email",
+          "create-focused-inbox-override",
+          "create-forward-draft",
+          "create-mail-attachment-upload-session",
+          "create-mail-child-folder",
+          "create-mail-folder",
+          "create-reply-all-draft",
+          "create-reply-draft",
+          "delete-focused-inbox-override",
+          "delete-mail-attachment",
+          "delete-mail-folder",
+          "delete-mail-message",
+          "delete-mail-message-skip-deleted-items",
+          "move-mail-message",
+          "update-focused-inbox-override",
+          "update-mail-folder",
+          "update-mail-message"
+        ],
+        "scopes": [
+          "Mail.ReadWrite"
+        ]
+      }
+    },
+    {
+      "id": "send",
+      "section": "Mail",
+      "label": "Send mail",
+      "write": {
+        "description": "Send messages and drafts, reply or forward from your mailbox.",
+        "tools": [
+          "forward-mail-message",
+          "reply-all-mail-message",
+          "reply-mail-message",
+          "send-draft-message",
+          "send-mail"
+        ],
+        "scopes": [
+          "Mail.Send"
+        ]
+      }
+    },
+    {
+      "id": "shared-mail",
+      "section": "Mail",
+      "label": "Shared mail and drafts",
+      "read": {
+        "description": "Read messages, folders and attachments in your own mailbox and any other mailbox you can access.",
+        "tools": [
+          "get-shared-mailbox-attachment-content",
+          "get-shared-mailbox-message",
+          "get-shared-mailbox-message-mime",
+          "list-shared-mailbox-attachments",
+          "list-shared-mailbox-child-folders",
+          "list-shared-mailbox-folder-messages",
+          "list-shared-mailbox-folders",
+          "list-shared-mailbox-messages"
+        ],
+        "scopes": [
+          "Mail.Read.Shared"
+        ]
+      },
+      "write": {
+        "description": "Create drafts and folders, edit or move mail and manage attachments in your own mailbox and any other mailbox you can edit.",
+        "tools": [
+          "add-shared-mailbox-attachment",
+          "create-shared-mailbox-child-folder",
+          "create-shared-mailbox-draft",
+          "create-shared-mailbox-folder",
+          "create-shared-mailbox-forward-draft",
+          "create-shared-mailbox-reply-all-draft",
+          "create-shared-mailbox-reply-draft",
+          "delete-shared-mailbox-attachment",
+          "move-shared-mailbox-message",
+          "update-shared-mailbox-message"
+        ],
+        "scopes": [
+          "Mail.ReadWrite.Shared"
+        ]
+      }
+    },
+    {
+      "id": "shared-send",
+      "section": "Mail",
+      "label": "Send from shared mailboxes",
+      "write": {
+        "description": "Send, reply or forward from your own mailbox or any other mailbox you can send from, even when “Send mail” is off.",
+        "tools": [
+          "forward-shared-mailbox-mail",
+          "reply-all-shared-mailbox-mail",
+          "reply-shared-mailbox-mail",
+          "send-shared-mailbox-draft",
+          "send-shared-mailbox-mail"
+        ],
+        "scopes": [
+          "Mail.Send.Shared"
+        ]
+      }
+    },
+    {
+      "id": "settings",
+      "section": "Mail",
+      "label": "Mailbox rules and settings",
+      "read": {
+        "description": "View inbox rules, mailbox settings and categories.",
+        "tools": [
+          "get-mailbox-settings",
+          "list-mail-rules",
+          "list-outlook-categories"
+        ],
+        "scopes": [
+          "MailboxSettings.Read"
+        ]
+      },
+      "write": {
+        "description": "Change settings and rules. Rules can delete or automatically forward mail even when Send mail is off.",
+        "tools": [
+          "create-mail-rule",
+          "create-outlook-category",
+          "delete-mail-rule",
+          "update-mail-rule",
+          "update-mailbox-settings"
+        ],
+        "scopes": [
+          "MailboxSettings.ReadWrite"
+        ]
+      }
+    },
+    {
+      "id": "calendars",
+      "section": "Calendars and contacts",
+      "label": "Calendars",
+      "read": {
+        "description": "Read your events, availability and sharing permissions.",
+        "tools": [
+          "get-calendar-event",
+          "get-calendar-view",
+          "get-schedule",
+          "get-specific-calendar-event",
+          "get-specific-calendar-view",
+          "list-calendar-event-instances",
+          "list-calendar-events",
+          "list-calendar-events-delta",
+          "list-calendar-view-delta",
+          "list-calendars",
+          "list-my-calendar-permissions",
+          "list-specific-calendar-events"
+        ],
+        "scopes": [
+          "Calendars.Read"
+        ]
+      },
+      "write": {
+        "description": "Manage events and sharing, send invitations or respond to meetings.",
+        "tools": [
+          "accept-calendar-event",
+          "add-calendar-event-attachment",
+          "cancel-calendar-event",
+          "create-calendar",
+          "create-calendar-event",
+          "create-calendar-event-attachment-upload-session",
+          "create-my-calendar-permission",
+          "create-specific-calendar-event",
+          "decline-calendar-event",
+          "delete-calendar",
+          "delete-calendar-event",
+          "delete-my-calendar-permission",
+          "delete-specific-calendar-event",
+          "dismiss-calendar-event-reminder",
+          "forward-calendar-event",
+          "snooze-calendar-event-reminder",
+          "tentatively-accept-calendar-event",
+          "update-calendar",
+          "update-calendar-event",
+          "update-my-calendar-permission",
+          "update-specific-calendar-event"
+        ],
+        "scopes": [
+          "Calendars.ReadWrite"
+        ]
+      }
+    },
+    {
+      "id": "shared-calendars",
+      "section": "Calendars and contacts",
+      "label": "Shared calendars",
+      "read": {
+        "description": "Read events in your own calendars and any other calendars you can access. Find meeting times.",
+        "tools": [
+          "find-meeting-times",
+          "get-shared-calendar-view",
+          "get-shared-specific-calendar-view",
+          "list-shared-calendar-events",
+          "list-shared-calendars"
+        ],
+        "scopes": [
+          "Calendars.Read.Shared"
+        ]
+      },
+      "write": {
+        "description": "Create, edit or delete events in your own calendars and any others you can edit. This can notify attendees.",
+        "tools": [
+          "create-shared-calendar-event",
+          "delete-shared-calendar-event",
+          "update-shared-calendar-event"
+        ],
+        "scopes": [
+          "Calendars.ReadWrite.Shared"
+        ]
+      }
+    },
+    {
+      "id": "contacts",
+      "section": "Calendars and contacts",
+      "label": "Contacts",
+      "read": {
+        "description": "Read Outlook contacts and contact folders.",
+        "tools": [
+          "get-outlook-contact",
+          "list-contact-folder-child-folders",
+          "list-contact-folder-contacts",
+          "list-contact-folders",
+          "list-outlook-contacts"
+        ],
+        "scopes": [
+          "Contacts.Read"
+        ]
+      },
+      "write": {
+        "description": "Create, edit or delete contacts and folders.",
+        "tools": [
+          "create-contact-child-folder",
+          "create-contact-folder",
+          "create-contact-in-folder",
+          "create-outlook-contact",
+          "delete-contact-folder",
+          "delete-outlook-contact",
+          "update-contact-folder",
+          "update-outlook-contact"
+        ],
+        "scopes": [
+          "Contacts.ReadWrite"
+        ]
+      }
+    },
+    {
+      "id": "rooms",
+      "section": "Calendars and contacts",
+      "label": "Rooms and places",
+      "read": {
+        "description": "View rooms and room lists.",
+        "tools": [
+          "get-room",
+          "get-room-list",
+          "get-room-list-room",
+          "list-room-list-rooms",
+          "list-rooms"
+        ],
+        "scopes": [
+          "Place.Read.All"
+        ]
+      },
+      "write": {
+        "description": "Change place details.",
+        "tools": [
+          "update-place"
+        ],
+        "scopes": [
+          "Place.ReadWrite.All"
+        ]
+      }
+    },
+    {
+      "id": "files",
+      "section": "Files and sites",
+      "label": "Drive files and folders",
+      "read": {
+        "description": "Search and read files, versions and labels in OneDrive and SharePoint document libraries.",
+        "tools": [
+          "get-drive-delta",
+          "get-drive-item",
+          "get-drive-root-item",
+          "get-sensitivity-label",
+          "list-drive-item-thumbnails",
+          "list-drive-item-versions",
+          "list-drives",
+          "list-folder-files",
+          "list-sensitivity-labels",
+          "search-files",
+          "search-onedrive-files"
+        ],
+        "scopes": [
+          "Files.Read.All",
+          "SensitivityLabel.Read"
+        ]
+      },
+      "write": {
+        "description": "Upload, move, copy or delete files, preview content and extract labels. This can include files in SharePoint libraries where permitted.",
+        "tools": [
+          "copy-drive-item",
+          "create-drive-item-preview",
+          "create-onedrive-folder",
+          "create-upload-session",
+          "delete-onedrive-file",
+          "extract-drive-item-sensitivity-labels",
+          "move-rename-onedrive-item",
+          "upload-file-content"
+        ],
+        "scopes": [
+          "Files.ReadWrite"
+        ]
+      }
+    },
+    {
+      "id": "sharing",
+      "section": "Files and sites",
+      "label": "File sharing",
+      "read": {
+        "description": "Check who can access files and folders in OneDrive and SharePoint libraries.",
+        "tools": [
+          "list-drive-item-permissions"
+        ],
+        "scopes": [
+          "Files.Read.All"
+        ]
+      },
+      "write": {
+        "description": "Share items, create links or remove permissions, including in SharePoint libraries where permitted.",
+        "tools": [
+          "create-drive-item-share-link",
+          "delete-drive-item-permission",
+          "share-drive-item"
+        ],
+        "scopes": [
+          "Files.ReadWrite"
+        ]
+      }
+    },
+    {
+      "id": "excel",
+      "section": "Files and sites",
+      "label": "Excel",
+      "read": {
+        "description": "Read worksheets, ranges and tables. This read level requires Files.ReadWrite, which also allows writes.",
+        "tools": [
+          "get-excel-range",
+          "get-excel-range-format",
+          "get-excel-table",
+          "get-excel-used-range",
+          "list-excel-table-rows",
+          "list-excel-tables",
+          "list-excel-worksheets"
+        ],
+        "scopes": [
+          "Files.Read.All",
+          "Files.ReadWrite"
+        ]
+      },
+      "write": {
+        "description": "Change cells, tables and formatting, or create charts.",
+        "tools": [
+          "add-excel-table-rows",
+          "clear-excel-range",
+          "create-excel-chart",
+          "create-excel-table",
+          "delete-excel-range",
+          "delete-excel-table-row",
+          "format-excel-range",
+          "format-excel-range-border",
+          "format-excel-range-fill",
+          "format-excel-range-font",
+          "insert-excel-range",
+          "merge-excel-range",
+          "sort-excel-range",
+          "unmerge-excel-range",
+          "update-excel-range",
+          "update-excel-table-row"
+        ],
+        "scopes": []
+      }
+    },
+    {
+      "id": "sites",
+      "section": "Files and sites",
+      "label": "SharePoint sites",
+      "read": {
+        "description": "Find sites, pages, drives, items and trending documents.",
+        "tools": [
+          "get-sharepoint-site",
+          "get-sharepoint-site-by-path",
+          "get-sharepoint-site-drive-by-id",
+          "get-sharepoint-site-item",
+          "get-sharepoint-site-page",
+          "get-sharepoint-sites-delta",
+          "list-sharepoint-site-drives",
+          "list-sharepoint-site-items",
+          "list-sharepoint-site-pages",
+          "list-trending-insights",
+          "search-sharepoint-sites"
+        ],
+        "scopes": [
+          "Sites.Read.All"
+        ]
+      }
+    },
+    {
+      "id": "lists",
+      "section": "Files and sites",
+      "label": "SharePoint lists",
+      "read": {
+        "description": "View lists, items, versions, columns and content types.",
+        "tools": [
+          "get-drive-item-list-item",
+          "get-drive-list",
+          "get-sharepoint-list-column",
+          "get-sharepoint-site-list",
+          "get-sharepoint-site-list-item",
+          "get-sharepoint-site-list-item-version",
+          "list-drive-list-columns",
+          "list-drive-list-items",
+          "list-sharepoint-list-columns",
+          "list-sharepoint-list-content-types",
+          "list-sharepoint-site-columns",
+          "list-sharepoint-site-content-types",
+          "list-sharepoint-site-list-item-versions",
+          "list-sharepoint-site-list-items",
+          "list-sharepoint-site-list-items-delta",
+          "list-sharepoint-site-lists"
+        ],
+        "scopes": [
+          "Sites.Read.All"
+        ]
+      },
+      "write": {
+        "description": "Create lists and add, edit or delete items and columns. This can change or delete SharePoint document library items even when “Drive files and folders” is off.",
+        "tools": [
+          "create-sharepoint-list",
+          "create-sharepoint-list-column",
+          "create-sharepoint-list-item",
+          "delete-sharepoint-list-column",
+          "delete-sharepoint-list-item",
+          "update-sharepoint-list-column",
+          "update-sharepoint-list-item"
+        ],
+        "scopes": [
+          "Sites.Manage.All",
+          "Sites.ReadWrite.All"
+        ]
+      }
+    },
+    {
+      "id": "notes",
+      "section": "Notes and tasks",
+      "label": "My OneNote notebooks",
+      "read": {
+        "description": "Read your notebooks, sections and pages.",
+        "tools": [
+          "get-onenote-notebook-from-web-url",
+          "get-onenote-page-content",
+          "list-all-onenote-sections",
+          "list-onenote-notebook-sections",
+          "list-onenote-notebooks",
+          "list-onenote-pages",
+          "list-onenote-section-groups",
+          "list-onenote-section-pages"
+        ],
+        "scopes": [
+          "Notes.Read"
+        ]
+      },
+      "write": {
+        "description": "Create notebooks and sections, and add, edit or delete pages.",
+        "tools": [
+          "create-onenote-notebook",
+          "create-onenote-page",
+          "create-onenote-section",
+          "create-onenote-section-page",
+          "delete-onenote-page",
+          "update-onenote-page-content"
+        ],
+        "scopes": [
+          "Notes.Create",
+          "Notes.ReadWrite"
+        ]
+      }
+    },
+    {
+      "id": "site-notes",
+      "section": "Notes and tasks",
+      "label": "SharePoint notebooks",
+      "read": {
+        "description": "Read OneNote notebooks, sections and pages on sites.",
+        "tools": [
+          "get-sharepoint-site-onenote-page-content",
+          "list-sharepoint-site-onenote-child-section-groups",
+          "list-sharepoint-site-onenote-notebook-section-groups",
+          "list-sharepoint-site-onenote-notebook-sections",
+          "list-sharepoint-site-onenote-notebooks",
+          "list-sharepoint-site-onenote-section-group-sections",
+          "list-sharepoint-site-onenote-section-pages"
+        ],
+        "scopes": [
+          "Notes.Read.All"
+        ]
+      },
+      "write": {
+        "description": "Create site notebooks and sections, and add, edit or delete pages.",
+        "tools": [
+          "create-sharepoint-site-onenote-notebook",
+          "create-sharepoint-site-onenote-section",
+          "create-sharepoint-site-onenote-section-group-section",
+          "create-sharepoint-site-onenote-section-page",
+          "delete-sharepoint-site-onenote-page",
+          "update-sharepoint-site-onenote-page-content"
+        ],
+        "scopes": [
+          "Notes.ReadWrite.All"
+        ]
+      }
+    },
+    {
+      "id": "tasks",
+      "section": "Notes and tasks",
+      "label": "To Do",
+      "read": {
+        "description": "Read lists, tasks, links and checklists. This read level requires Tasks.ReadWrite, which also allows writes.",
+        "tools": [
+          "get-todo-task",
+          "list-todo-checklist-items",
+          "list-todo-linked-resources",
+          "list-todo-task-lists",
+          "list-todo-task-lists-delta",
+          "list-todo-tasks"
+        ],
+        "scopes": [
+          "Tasks.ReadWrite"
+        ]
+      },
+      "write": {
+        "description": "Create, edit or delete lists, tasks, links and checklists.",
+        "tools": [
+          "create-todo-checklist-item",
+          "create-todo-linked-resource",
+          "create-todo-task",
+          "create-todo-task-list",
+          "delete-todo-checklist-item",
+          "delete-todo-linked-resource",
+          "delete-todo-task",
+          "delete-todo-task-list",
+          "update-todo-checklist-item",
+          "update-todo-task",
+          "update-todo-task-list"
+        ],
+        "scopes": []
+      }
+    },
+    {
+      "id": "planner",
+      "section": "Notes and tasks",
+      "label": "Planner",
+      "read": {
+        "description": "View plans, buckets, tasks and messages. This read level requires Tasks.ReadWrite, which also allows writes.",
+        "tools": [
+          "get-planner-bucket",
+          "get-planner-plan",
+          "get-planner-task",
+          "get-planner-task-details",
+          "list-group-planner-plans",
+          "list-plan-buckets",
+          "list-plan-tasks",
+          "list-planner-task-messages",
+          "list-planner-tasks"
+        ],
+        "scopes": [
+          "Tasks.ReadWrite"
+        ]
+      },
+      "write": {
+        "description": "Manage plans, buckets and tasks, and post or delete task messages.",
+        "tools": [
+          "create-planner-bucket",
+          "create-planner-plan",
+          "create-planner-task",
+          "create-planner-task-message",
+          "delete-planner-bucket",
+          "delete-planner-task-message",
+          "update-planner-bucket",
+          "update-planner-plan",
+          "update-planner-task",
+          "update-planner-task-details"
+        ],
+        "scopes": []
+      }
+    },
+    {
+      "id": "chats",
+      "section": "Teams",
+      "label": "Chat messages",
+      "read": {
+        "description": "Read chats, members, messages and pinned messages.",
+        "tools": [
+          "get-chat",
+          "get-chat-message",
+          "list-chat-members",
+          "list-chat-message-hosted-contents",
+          "list-chat-messages",
+          "list-chats",
+          "list-pinned-chat-messages"
+        ],
+        "scopes": [
+          "Chat.Read",
+          "ChatMember.Read"
+        ]
+      },
+      "write": {
+        "description": "Start chats, send or edit messages, react and manage pins.",
+        "tools": [
+          "create-chat",
+          "pin-chat-message",
+          "send-chat-message",
+          "set-chat-message-reaction",
+          "unpin-chat-message",
+          "unset-chat-message-reaction",
+          "update-chat-message"
+        ],
+        "scopes": [
+          "Chat.Create",
+          "Chat.ReadWrite",
+          "ChatMessage.Send"
+        ]
+      }
+    },
+    {
+      "id": "channels",
+      "section": "Teams",
+      "label": "Channel messages",
+      "read": {
+        "description": "Read posts, replies and their embedded content.",
+        "tools": [
+          "get-channel-message",
+          "list-channel-message-hosted-contents",
+          "list-channel-message-replies",
+          "list-channel-messages"
+        ],
+        "scopes": [
+          "ChannelMessage.Read.All"
+        ]
+      },
+      "write": {
+        "description": "Post, reply, edit messages and add or remove reactions.",
+        "tools": [
+          "reply-to-channel-message",
+          "send-channel-message",
+          "set-channel-message-reaction",
+          "unset-channel-message-reaction",
+          "update-channel-message",
+          "update-channel-message-reply"
+        ],
+        "scopes": [
+          "ChannelMessage.ReadWrite",
+          "ChannelMessage.Send"
+        ]
+      }
+    },
+    {
+      "id": "teams",
+      "section": "Teams",
+      "label": "Teams, channels and members",
+      "read": {
+        "description": "View teams, members, channels and channel file locations.",
+        "tools": [
+          "get-channel-files-folder",
+          "get-team",
+          "get-team-channel",
+          "list-joined-teams",
+          "list-my-associated-teams",
+          "list-team-channels",
+          "list-team-members"
+        ],
+        "scopes": [
+          "Channel.ReadBasic.All",
+          "ChannelSettings.Read.All",
+          "Team.ReadBasic.All",
+          "TeamMember.Read.All"
+        ]
+      },
+      "write": {
+        "description": "Add or remove members and create, edit or delete channels.",
+        "tools": [
+          "add-team-member",
+          "create-team-channel",
+          "delete-team-channel",
+          "remove-team-member",
+          "update-team-channel"
+        ],
+        "scopes": [
+          "Channel.Create",
+          "Channel.Delete.All",
+          "ChannelSettings.ReadWrite.All",
+          "TeamMember.ReadWrite.All"
+        ]
+      }
+    },
+    {
+      "id": "presence",
+      "section": "Teams",
+      "label": "Presence",
+      "read": {
+        "description": "See your availability and that of other people.",
+        "tools": [
+          "get-my-presence",
+          "get-presences-by-user-id",
+          "get-user-presence"
+        ],
+        "scopes": [
+          "Presence.Read",
+          "Presence.Read.All"
+        ]
+      },
+      "write": {
+        "description": "Change your availability and status message.",
+        "tools": [
+          "clear-my-presence",
+          "clear-my-user-preferred-presence",
+          "set-my-presence",
+          "set-my-status-message",
+          "set-my-user-preferred-presence"
+        ],
+        "scopes": [
+          "Presence.ReadWrite"
+        ]
+      }
+    },
+    {
+      "id": "apps",
+      "section": "Teams",
+      "label": "Apps, tabs and emoji",
+      "read": {
+        "description": "See installed apps, channel tabs and custom emoji.",
+        "tools": [
+          "list-channel-tabs",
+          "list-custom-emojis",
+          "list-my-installed-teams-apps"
+        ],
+        "scopes": [
+          "TeamsAppInstallation.ReadForUser",
+          "TeamsTab.Read.All",
+          "TeamworkCustomEmoji.Read"
+        ]
+      },
+      "write": {
+        "description": "Create tabs and emoji, and send activity notifications.",
+        "tools": [
+          "create-channel-tab",
+          "create-custom-emoji",
+          "send-my-activity-notification"
+        ],
+        "scopes": [
+          "TeamsActivity.Send",
+          "TeamsTab.Create",
+          "TeamworkCustomEmoji.Create"
+        ]
+      }
+    },
+    {
+      "id": "meetings",
+      "section": "Meetings and calls",
+      "label": "Meetings and webinars",
+      "read": {
+        "description": "View online meetings and webinars, and parse meeting links.",
+        "tools": [
+          "get-online-meeting",
+          "get-virtual-event-webinar",
+          "list-online-meetings",
+          "list-webinar-sessions",
+          "parse-teams-url"
+        ],
+        "scopes": [
+          "OnlineMeetings.Read",
+          "VirtualEvent.Read"
+        ]
+      },
+      "write": {
+        "description": "Create, change or delete online meetings.",
+        "tools": [
+          "create-online-meeting",
+          "delete-online-meeting",
+          "update-online-meeting"
+        ],
+        "scopes": [
+          "OnlineMeetings.ReadWrite"
+        ]
+      }
+    },
+    {
+      "id": "recordings",
+      "section": "Meetings and calls",
+      "label": "Recordings",
+      "read": {
+        "description": "List meeting recordings and retrieve their content.",
+        "tools": [
+          "get-meeting-recording",
+          "get-meeting-recording-content",
+          "list-meeting-recordings"
+        ],
+        "scopes": [
+          "OnlineMeetingRecording.Read.All"
+        ]
+      }
+    },
+    {
+      "id": "transcripts",
+      "section": "Meetings and calls",
+      "label": "Transcripts",
+      "read": {
+        "description": "Read transcripts of meetings and ad hoc calls.",
+        "tools": [
+          "get-adhoc-call-transcript-content",
+          "get-meeting-transcript",
+          "get-meeting-transcript-content",
+          "list-adhoc-call-transcripts",
+          "list-meeting-transcripts"
+        ],
+        "scopes": [
+          "CallTranscripts.Read.All",
+          "OnlineMeetingTranscript.Read.All"
+        ]
+      }
+    },
+    {
+      "id": "attendance",
+      "section": "Meetings and calls",
+      "label": "Attendance",
+      "read": {
+        "description": "View meeting attendance reports and individual records.",
+        "tools": [
+          "get-meeting-attendance-report",
+          "list-meeting-attendance-records",
+          "list-meeting-attendance-reports"
+        ],
+        "scopes": [
+          "OnlineMeetingArtifact.Read.All"
+        ]
+      }
+    },
+    {
+      "id": "profile",
+      "section": "People and groups",
+      "label": "My profile",
+      "read": {
+        "description": "View your account, profile, supported languages and time zones.",
+        "tools": [
+          "get-current-user",
+          "get-my-profile",
+          "list-supported-languages",
+          "list-supported-time-zones"
+        ],
+        "scopes": [
+          "User.Read"
+        ]
+      },
+      "write": {
+        "description": "Change your profile photo.",
+        "tools": [
+          "upload-my-profile-photo"
+        ],
+        "scopes": [
+          "User.ReadWrite"
+        ]
+      }
+    },
+    {
+      "id": "directory",
+      "section": "People and groups",
+      "label": "Directory",
+      "read": {
+        "description": "Find people, managers, direct reports and your memberships.",
+        "tools": [
+          "get-my-manager",
+          "get-user-manager",
+          "list-my-direct-reports",
+          "list-my-memberships",
+          "list-relevant-people",
+          "list-user-direct-reports",
+          "list-users"
+        ],
+        "scopes": [
+          "Directory.Read.All",
+          "People.Read",
+          "User.Read.All"
+        ]
+      }
+    },
+    {
+      "id": "groups",
+      "section": "People and groups",
+      "label": "Groups and conversations",
+      "read": {
+        "description": "Read groups, calendars, conversations and threads.",
+        "tools": [
+          "get-group",
+          "get-group-calendar-view",
+          "list-group-conversations",
+          "list-group-events",
+          "list-group-threads",
+          "list-groups"
+        ],
+        "scopes": [
+          "Group.Read.All"
+        ]
+      },
+      "write": {
+        "description": "Create, edit or delete groups, and reply to conversations.",
+        "tools": [
+          "create-group",
+          "delete-group",
+          "reply-to-group-thread",
+          "update-group"
+        ],
+        "scopes": [
+          "Group.ReadWrite.All"
+        ]
+      }
+    },
+    {
+      "id": "group-members",
+      "section": "People and groups",
+      "label": "Group membership",
+      "read": {
+        "description": "View group members and owners.",
+        "tools": [
+          "list-group-members",
+          "list-group-owners"
+        ],
+        "scopes": [
+          "GroupMember.Read.All"
+        ]
+      },
+      "write": {
+        "description": "Add or remove members and owners.",
+        "tools": [
+          "add-group-member",
+          "add-group-owner",
+          "remove-group-member",
+          "remove-group-owner"
+        ],
+        "scopes": [
+          "Group.ReadWrite.All",
+          "GroupMember.ReadWrite.All"
+        ]
+      }
+    },
+    {
+      "id": "advanced",
+      "section": "Search, downloads and batch requests",
+      "label": "Across all areas",
+      "requiresAll": true,
+      "read": {
+        "description": "Search and download across services, create download links and view subscriptions.",
+        "tools": [
+          "copilot-retrieve",
+          "download-bytes",
+          "get-download-url",
+          "get-subscription",
+          "list-subscriptions",
+          "search-query"
+        ],
+        "scopes": []
+      },
+      "write": {
+        "description": "Request upload links and manage Microsoft Graph subscriptions. Subscriptions can keep sending updates to other services after this client disconnects. Batches can use any permission in the Microsoft token, even for actions beyond the listed tools.",
+        "tools": [
+          "create-subscription",
+          "delete-subscription",
+          "get-upload-url",
+          "graph-batch",
+          "reauthorize-subscription",
+          "update-subscription"
+        ],
+        "scopes": []
+      }
+    }
+  ],
+  "supersedes": {
+    "Calendars.ReadWrite": "Calendars.Read",
+    "Chat.ReadWrite": "Chat.Read",
+    "Contacts.ReadWrite": "Contacts.Read",
+    "Mail.ReadWrite": "Mail.Read"
+  }
+}

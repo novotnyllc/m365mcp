@@ -31,6 +31,7 @@ const arm = JSON.parse(bicep('build', 'main.bicep', '--stdout'))
 assert.equal(arm.parameters.cosmosMode.defaultValue, 'free-tier')
 assert.deepEqual(arm.parameters.cosmosMode.allowedValues.toSorted(), ['free-tier', 'serverless'])
 assert.equal(arm.parameters.sidecarDigest.defaultValue, undefined)
+assert.equal(arm.parameters.allowedCimdClients.defaultValue, undefined)
 assert.match(arm.parameters.upstreamDigest.defaultValue, /^[a-f0-9]{64}$/)
 const secretNames = ['masterKeysJson', 'originCertPfxBase64', 'originCertPassword']
 for (const template of [arm, ...Object.values(arm.resources).map(r => r.properties?.template).filter(Boolean)]) {
@@ -45,6 +46,67 @@ for (const template of [arm, ...Object.values(arm.resources).map(r => r.properti
     }
     assert(!JSON.stringify(template.outputs ?? {}).includes(key))
   }
+}
+
+function verifyPermissions(raw) {
+  assert.equal(typeof raw, 'string')
+  const policy = JSON.parse(raw)
+  assert.equal(raw, JSON.stringify(policy))
+  assert.deepEqual(policy, JSON.parse(readFileSync(join(infra, 'm365-permissions.json'), 'utf8')))
+  assert.equal(policy.readPreset, 'Read-Only')
+  assert.equal(policy.writePreset, 'Full Access')
+  assert.deepEqual(policy.writeCapableReadScopes, ['Files.ReadWrite', 'Tasks.ReadWrite'])
+  assert.deepEqual(policy.groups.filter(group => group.read?.scopes.some(s =>
+    policy.writeCapableReadScopes.includes(s))).map(group => group.id), ['excel', 'tasks', 'planner'])
+  assert.deepEqual(policy.groups.filter(g => g.requiresAll).map(g => g.id), ['advanced'])
+  const advanced = policy.groups.at(-1)
+  assert.equal(advanced.id, 'advanced')
+  assert.deepEqual(advanced.read.tools.toSorted(), [
+    'copilot-retrieve', 'download-bytes', 'get-download-url', 'get-subscription', 'list-subscriptions', 'search-query',
+  ])
+  assert.deepEqual(advanced.write.tools.toSorted(), [
+    'create-subscription', 'delete-subscription', 'get-upload-url', 'graph-batch', 'reauthorize-subscription', 'update-subscription',
+  ])
+  const byId = Object.fromEntries(policy.groups.map(group => [group.id, group]))
+  const sections = Object.groupBy(policy.groups, group => group.section)
+  assert.deepEqual(Object.fromEntries(Object.entries(sections).map(([name, groups]) => [name, groups.map(g => g.id)])), {
+    'Mail': ['mail', 'send', 'shared-mail', 'shared-send', 'settings'],
+    'Calendars and contacts': ['calendars', 'shared-calendars', 'contacts', 'rooms'],
+    'Files and sites': ['files', 'sharing', 'excel', 'sites', 'lists'],
+    'Notes and tasks': ['notes', 'site-notes', 'tasks', 'planner'],
+    'Teams': ['chats', 'channels', 'teams', 'presence', 'apps'],
+    'Meetings and calls': ['meetings', 'recordings', 'transcripts', 'attendance'],
+    'People and groups': ['profile', 'directory', 'groups', 'group-members'],
+    'Search, downloads and batch requests': ['advanced'],
+  })
+  for (const prefix of ['', 'shared-']) {
+    const suffix = prefix ? '.Shared' : ''
+    assert.equal(byId[prefix + 'send'].read, undefined)
+    assert.deepEqual(byId[prefix + 'send'].write.scopes, ['Mail.Send' + suffix])
+    assert.deepEqual(byId[prefix + 'mail'].write.scopes, ['Mail.ReadWrite' + suffix])
+    assert.deepEqual(byId[prefix + 'calendars'].write.scopes, ['Calendars.ReadWrite' + suffix])
+  }
+  assert.deepEqual(byId.settings.write.scopes, ['MailboxSettings.ReadWrite'])
+  for (const id of ['directory', 'sites', 'recordings', 'transcripts', 'attendance']) {
+    assert.equal(byId[id].write, undefined)
+  }
+  // Identical Graph scope sets must not merge independently granted operations.
+  const owner = new Map(policy.groups.flatMap(group => [group.read, group.write].filter(Boolean)
+    .flatMap(level => level.tools.map(tool => [tool, group.id]))))
+  for (const [tool, group] of [
+    ['create-drive-item-share-link', 'sharing'], ['upload-file-content', 'files'], ['update-excel-range', 'excel'],
+    ['list-sharepoint-site-lists', 'lists'], ['get-sharepoint-site', 'sites'],
+    ['create-planner-task', 'planner'], ['create-todo-task', 'tasks'],
+    ['add-group-owner', 'group-members'], ['reply-to-group-thread', 'groups'],
+  ]) assert.equal(owner.get(tool), group, tool)
+  for (const [wider, narrower] of Object.entries(policy.supersedes)) {
+    assert.equal(wider, narrower + 'Write')
+  }
+  const levels = policy.groups.flatMap(g => [g.read, g.write].filter(Boolean))
+  assert.deepEqual([...new Set(levels.flatMap(level => level.scopes))].sort(), scopes.toSorted())
+  assert.equal(owner.size, 379)
+  assert.equal(levels.flatMap(level => level.tools).length, owner.size)
+  assert.equal(policy.groups.flatMap(g => g.read?.tools ?? []).length, 191)
 }
 
 function verify({ diagnostics, predictedResources: resources, outputs }, mode, stage, proxy, small, regions) {
@@ -188,6 +250,7 @@ function verify({ diagnostics, predictedResources: resources, outputs }, mode, s
   assert.equal(vars.COSMOS_ENDPOINT, outputs.cosmosEndpoint)
   assert.equal(vars.COSMOS_DATABASE, outputs.cosmosDatabase)
   assert.equal(vars.ALLOWED_SCOPES, scopes.join(','))
+  verifyPermissions(vars.PERMISSION_GROUPS)
   assert.equal(vars.ENTRA_SCOPES, undefined)
   assert.equal(vars.ENTRA_CLIENT_SECRET, undefined)
   assert.deepEqual(JSON.parse(vars.PRESETS), [
@@ -254,9 +317,9 @@ try {
       .replace("param cloudflareProxyEnabled = false", "param cloudflareProxyEnabled = " + proxy)
       .replace("param customDomain = ''", stage === 'none' ? '' : "param customDomain = 'mcp.example.org'")
       .replace("param podProfile = 'standard-075'", small ? "param podProfile = 'small-050'" : '')
+      .replace('param allowedCimdClients = []', small ? "param allowedCimdClients = ['https://client.example.org/metadata.json']" : 'param allowedCimdClients = []')
       .replace("param allowedTenants = ['example.org']", small ? [
         "param allowedSubjects = ['" + subject + "']",
-        "param allowedCimdClients = ['https://client.example.org/metadata.json']",
         "param absoluteGrantTtlS = 2592000",
         "param operatorPrincipalId = '" + operator + "'",
       ].join('\n') : "param allowedTenants = ['example.org']")

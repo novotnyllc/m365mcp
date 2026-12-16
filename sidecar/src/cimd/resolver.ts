@@ -37,12 +37,41 @@ export interface Registration {
   client_id: string;
   redirect_uris: string[];
 }
+// Shared metadata may change the destinations authorized for a client.
+// Re-fetch when revalidation is required or freshness is ambiguous.
+function freshUntil(headers: import("node:http").IncomingHttpHeaders, requestedAt: number) {
+  const directives = headers["cache-control"]?.toLowerCase().split(",").map(s => s.trim()) ?? [];
+  if (directives.some(d => /^(no-store|no-cache|private)\b/.test(d))) return 0;
+  const limits = directives.filter(d => /^(s-maxage|max-age)\b/.test(d));
+  let ttl = limits.length ? 3600 : 300;
+  for (const limit of limits) {
+    const seconds = /^(?:s-maxage|max-age)=(\d+)$/.exec(limit)?.[1];
+    if (!seconds) return 0;
+    ttl = Math.min(ttl, Number(seconds));
+  }
+  const receivedAt = Date.now();
+  const date = headers.date === undefined ? receivedAt : Date.parse(headers.date);
+  const age = headers.age ?? "0";
+  if (!Number.isFinite(date) || !/^\d+$/.test(age) || receivedAt < requestedAt) return 0;
+  if (!limits.length && headers.expires !== undefined) {
+    const expires = Date.parse(headers.expires);
+    if (!Number.isFinite(expires)) return 0;
+    ttl = Math.min(ttl, (expires - date) / 1000);
+  }
+  // Date and Age describe overlapping time. Charge request latency to Age and
+  // keep the absolute deadline while the response body is still in flight.
+  const apparentAge = Math.max(0, receivedAt - date);
+  const correctedAge = Number(age) * 1000 + (receivedAt - requestedAt);
+  return receivedAt + ttl * 1000 - Math.max(apparentAge, correctedAge);
+}
+
 async function download(url: URL, signal: AbortSignal) {
   const hostname = url.hostname.replace(/^\[|\]$/g, "");
   const addresses = isIP(hostname) ? [{ address: hostname }] : await dns.lookup(hostname, { all: true });
   if (!addresses.length || addresses.some((a) => !isPublic(a.address))) throw new Denied();
   signal.throwIfAborted();
-  return new Promise<{ doc: Registration; ttl: number }>((resolve, reject) => {
+  const requestedAt = Date.now();
+  return new Promise<{ doc: Registration; until: number }>((resolve, reject) => {
     https
       .get(
         {
@@ -63,6 +92,7 @@ async function download(url: URL, signal: AbortSignal) {
               !/^application\/json(?:;|$)/i.test(response.headers["content-type"] ?? "")
             )
               throw new Denied();
+            const until = freshUntil(response.headers, requestedAt);
             const chunks: Buffer[] = [];
             let size = 0;
             for await (const bytes of response) {
@@ -77,8 +107,7 @@ async function download(url: URL, signal: AbortSignal) {
               !doc.redirect_uris.every((uri) => typeof uri === "string")
             )
               throw new Denied();
-            const maxAge = /\bmax-age=(\d+)/i.exec(response.headers["cache-control"] ?? "");
-            resolve({ doc, ttl: Math.max(60, Math.min(3600, Number(maxAge?.[1] ?? 300))) });
+            resolve({ doc, until });
           } catch (error) {
             response.destroy();
             reject(error);
@@ -115,7 +144,9 @@ export function allowedClient(allowed: string[], id: string) {
 
 export class Resolver {
   private allowed: string[];
-  private cache = new Map<string, { doc?: Registration; until: number }>();
+  private cache = new Map<string, { doc: Registration; until: number }>();
+  private failures = new Map<string, number>();
+  private latest = new Map<string, symbol>();
   private limits = new RateLimit();
   constructor(allowed: string[]) {
     this.allowed = allowed;
@@ -137,12 +168,19 @@ export class Resolver {
       throw new Denied();
     const hit = this.cache.get(id);
     this.cache.delete(id);
-    if (hit && hit.until > now()) {
+    if (hit && hit.until > Date.now()) {
       this.cache.set(id, hit);
-      if (!hit.doc) throw new Denied();
       return hit.doc;
     }
+    const failedUntil = this.failures.get(id);
+    if (failedUntil && failedUntil > Date.now()) throw new Denied();
+    this.failures.delete(id);
     if (!this.limits.take(source, 30, 300)) throw new Denied();
+    // Keep concurrent private/no-store responses separate. Only the newest
+    // lookup may populate either the positive or the negative cache.
+    const generation = Symbol();
+    this.latest.set(id, generation);
+    const current = () => this.latest.get(id) === generation;
     const controller = new AbortController();
     let timer: NodeJS.Timeout | undefined;
     try {
@@ -152,15 +190,17 @@ export class Resolver {
           reject(new Denied());
         }, 5000);
       });
-      const { doc, ttl } = await Promise.race([download(url, controller.signal), timeout]);
-      this.cache.set(id, { doc, until: now() + ttl });
+      const { doc, until } = await Promise.race([download(url, controller.signal), timeout]);
+      if (current() && until > Date.now()) this.cache.set(id, { doc, until });
       return doc;
     } catch {
-      this.cache.set(id, { until: now() + 15 });
+      if (current()) this.failures.set(id, Date.now() + 15_000);
       throw new Denied();
     } finally {
       clearTimeout(timer);
+      if (current()) this.latest.delete(id);
       if (this.cache.size > 512) this.cache.delete(this.cache.keys().next().value!);
+      if (this.failures.size > 128) this.failures.delete(this.failures.keys().next().value!);
     }
   }
 }
