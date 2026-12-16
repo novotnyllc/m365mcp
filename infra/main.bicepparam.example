@@ -5,6 +5,16 @@ using './main.bicep'
 param baseName = 'm365mcp'
 param entraClientId = readEnvironmentVariable('ENTRA_CLIENT_ID')
 param sidecarDigest = readEnvironmentVariable('SIDECAR_DIGEST_HEX')
+// Bootstrap modules/sandbox-group.bicep first. Import the attested runner by
+// digest into that group, then supply its verified private Azure disk ID.
+param controllerDigest = readEnvironmentVariable('CONTROLLER_DIGEST_HEX')
+param runnerDigest = readEnvironmentVariable('RUNNER_DIGEST_HEX')
+param sandboxDiskImageId = readEnvironmentVariable('SANDBOX_DISK_IMAGE')
+param analysisSigningKey = readEnvironmentVariable('ANALYSIS_SIGNING_KEY')
+param analysisReconcileKey = readEnvironmentVariable('ANALYSIS_RECONCILE_KEY')
+// Emergency redeployment with launches suspended still runs reconciliation.
+// param analysisEnabled = false
+// param analysisMonthlyLimit = 500
 param masterKeysJson = readEnvironmentVariable('MASTER_KEYS')
 param alertEmail = readEnvironmentVariable('ALERT_EMAIL')
 // Keep the first deployment's YYYY-MM-01 value for the lifetime of this budget.
