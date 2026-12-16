@@ -1,0 +1,133 @@
+// Runs inside the immutable upstream image with --network none and an empty writable tmpfs.
+// For local verification pass an absolute path to the extracted image's dist/index.js.
+import assert from "node:assert/strict";
+import { spawn, execFileSync } from "node:child_process";
+import { once } from "node:events";
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+
+const entry = process.argv[2] ?? "/usr/local/lib/node_modules/@softeria/ms-365-mcp-server/dist/index.js";
+// No outbound connection is needed for discovery, listing, or rejecting unavailable tools.
+// Block outbound sockets even when testing the extracted package outside Docker.
+const guard = "data:text/javascript," + encodeURIComponent(
+  "import { Socket } from 'node:net'; Socket.prototype.connect = globalThis.fetch = () => process.exit(93);",
+);
+const query = "?code=codeCanary&state=stateCanary&t=ticketCanary";
+const checkLogs = text => {
+  if (/Canary|[?&](code|state|t)=|@example\.invalid/i.test(text)) throw Error("Upstream log disclosure");
+};
+
+async function test(readOnly) {
+  const n = Number(readOnly);
+  const root = mkdtempSync(join(tmpdir(), "listener-"));
+  const env = {
+    HOME: root, MS365_MCP_LOG_DIR: join(root, "logs"), NODE_ENV: "production",
+    LOG_LEVEL: "error", MS365_MCP_REDACT_PII: "true", MS365_MCP_DISABLE_CIMD: "true",
+    MS365_MCP_DISABLE_DCR: "true", MS365_MCP_TRUST_PROXY_HOPS: "0",
+    MS365_MCP_ATTACHMENT_URL_BASE: "https://mcp.example.invalid",
+  };
+  const base = ["--import", guard, entry, "--org-mode", ...(readOnly ? ["--read-only"] : [])];
+  const origin = "http://127.0.0.1:300" + n;
+  const downloads = "http://127.0.0.1:310" + n;
+  const args = [...base, "--http", "127.0.0.1:300" + n,
+    "--attachment-host", "127.0.0.1", "--attachment-port", "310" + n, "--enable-attachment-urls"];
+  const child = spawn(process.execPath, args, { cwd: root, env, stdio: ["ignore", "pipe", "pipe"] });
+  const closed = once(child, "close");
+  let logs = "";
+  for (const stream of [child.stdout, child.stderr]) {
+    stream.on("data", bytes => {
+      logs += bytes;
+      if (logs.length > 1024 * 1024) child.kill("SIGKILL");
+    });
+  }
+  const request = (url, options) => fetch(url, { ...options, redirect: "error", signal: AbortSignal.timeout(5000) });
+  let calls = 0;
+  async function rpc(method, params, auth = "Bearer tokenCanary") {
+    calls++;
+    return request(origin + "/mcp" + query, {
+      method: "POST",
+      headers: { Authorization: auth, "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: calls, method, params }),
+    });
+  }
+  try {
+    for (let attempt = 0; ; attempt++) {
+      assert(child.exitCode === null && attempt < 150, "Upstream failed to start");
+      const response = await request(origin + "/.well-known/oauth-authorization-server").catch(() => null);
+      if (response) {
+        assert.equal(response.status, 200);
+        const metadata = await response.json();
+        const report = JSON.parse(execFileSync(process.execPath, [...base, "--list-permissions"], {
+          cwd: root, env, encoding: "utf8", timeout: 20_000, stdio: "pipe",
+        }));
+        assert.deepEqual(metadata.scopes_supported.toSorted(), report.permissions.toSorted());
+        break;
+      }
+      await sleep(200);
+    }
+
+    // Exercise a local validation error that writes Winston logs without a token exchange.
+    const invalid = await request(origin + "/token" + query, {
+      method: "POST",
+      headers: { Authorization: "Bearer tokenCanary", "Content-Type": "application/json" },
+      body: JSON.stringify({ code: "codeCanary", state: "stateCanary", login_hint: "testCanary@example.invalid" }),
+    });
+    assert.equal(invalid.status, 400);
+    await invalid.text();
+    const listed = await rpc("tools/list", {});
+    assert.equal(listed.status, 200);
+    const { result } = await listed.json();
+    const names = result.tools.map(tool => tool.name);
+    assert(names.includes("list-mail-messages"));
+    assert.equal(names.includes("send-mail"), !readOnly);
+    assert.equal((await rpc("tools/list", {}, "Invalid deniedCanary")).status, 401);
+    const missing = readOnly ? "send-mail" : "nonexistent-tool";
+    const reply = await rpc("tools/call", { name: missing, arguments: { recipient: "testCanary@example.invalid" } });
+    assert.equal(reply.status, 200);
+    const denied = await reply.json();
+    assert(denied.error || denied.result?.isError, "Missing tool must fail");
+    assert.match(JSON.stringify(denied), /not found|unknown tool/i);
+    assert.equal((await request(downloads + "/mcp")).status, 404);
+    for (let i = 1; i <= 61; i++) {
+      const response = await request(downloads + "/attachment?t=ticketCanary" + i);
+      assert.equal(response.status, i <= 60 ? 404 : 429);
+      if (i > 60) assert.match(response.headers.get("ratelimit-policy") ?? "", /^60;w=60/);
+      await response.text();
+    }
+    assert.equal((await request(origin + "/attachment?t=ticketCanary")).status, 404);
+
+    // GET consumes the same per-IP quota without creating a fresh MCP server on every iteration.
+    for (; calls < 120; calls++) {
+      const response = await request(origin + "/mcp" + query);
+      assert.equal(response.status, 405);
+      await response.text();
+    }
+    const capped = await rpc("tools/list", {}, "Bearer differentCanary");
+    assert.equal(capped.status, 429);
+    assert.match(capped.headers.get("ratelimit-policy") ?? "", /^120;w=60/);
+    await capped.text();
+    assert.equal(child.exitCode, null);
+    assert(readFileSync(join(env.MS365_MCP_LOG_DIR, "error.log")).length > 0, "Expected a logged validation error");
+    console.log(readOnly ? "Read-Only" : "Full", names.length, "tools");
+  } finally {
+    child.kill();
+    const timer = setTimeout(() => child.kill("SIGKILL"), 5000);
+    const [code] = await closed;
+    clearTimeout(timer);
+    try {
+      assert.notEqual(code, 93, "Unexpected outbound connection");
+      assert(logs.length <= 1024 * 1024);
+      checkLogs(logs);
+      const files = readdirSync(env.MS365_MCP_LOG_DIR);
+      for (const file of files) checkLogs(readFileSync(join(env.MS365_MCP_LOG_DIR, file), "utf8"));
+      console.log("Checked stdout, stderr and", files.length, "log files");
+    } finally {
+      rmSync(root, { recursive: true });
+    }
+  }
+}
+
+await test(false);
+await test(true);
