@@ -1,7 +1,8 @@
+import { readFileSync } from "node:fs";
 import http from "node:http";
 import { expect, test } from "vitest";
 import { consentPage, type ConsentGroup } from "../src/http/consent-page.ts";
-import { listen } from "./web.ts";
+import { listen, setup } from "./web.ts";
 
 const groups: ConsentGroup[] = [
   { id: "mail", label: "Mail", read: "Read messages.", write: "Delete messages." },
@@ -62,6 +63,13 @@ test("only the grouped form includes script and only with a fresh CSP nonce", as
   expect(generic.html).not.toContain("Microsoft 365");
 });
 
+test("even matching client and return origins show the public client warning before the form", async () => {
+  for (const policy of [groups, undefined]) {
+    const { html } = await render(policy);
+    expect(html.slice(0, html.indexOf("<form"))).toContain("claim a public client ID without proving its identity");
+  }
+});
+
 test("a single visible area needs no duplicate bulk shortcuts", async () => {
   const delivery = await render([{ id: "send", label: "Dispatch", write: "Send the order." }]);
   expect(delivery.html).not.toContain('data-set="read"');
@@ -91,6 +99,42 @@ test("sections disclose the supplied API scopes and keep independent choices in 
   expect(html).toContain("read-only tools");
   expect(html).toContain("No additional scopes");
   expect(html.match(/name="access\.[^"]+" value="none" checked/g)).toHaveLength(4);
+});
+
+test("each shortcut lists only the standalone actions it enables and escapes their labels", async () => {
+  const { html } = await render([
+    { ...groups[0]!, section: "Mail" },
+    { ...groups[1]!, section: "Mail" },
+    { id: "post", label: "Post <message>", section: "Chat", write: "Post in a channel." },
+    { id: "edit", label: "Edit chats", section: "Chat", write: "Read and edit.", writeIncludesRead: true },
+  ]);
+  const disclosures = Array.from(html.matchAll(/<p>Read &amp; write includes (.*?)\.<\/p>/g), m => m[1]);
+  expect(disclosures).toEqual([
+    "“Send mail” and “Post &lt;message&gt;”",
+    "“Send mail”",
+    "“Post &lt;message&gt;”",
+  ]);
+});
+
+test("Microsoft consent discloses access across accounts and SharePoint tools", async () => {
+  const config = (file: string) => readFileSync(new URL("../../infra/" + file, import.meta.url), "utf8");
+  const scopes = JSON.parse(config("m365-scopes.lock.json")).join(" ");
+  const { begin } = await setup({
+    ALLOWED_SCOPES: scopes, ENTRA_SCOPES: scopes, PERMISSION_GROUPS: config("m365-permissions.json"),
+  });
+  const { page } = await begin();
+  expect(page.status).toBe(200);
+  const rows = page.body.split('<div class="area"').slice(1);
+  function area(id: string) {
+    return rows.find(row => row.includes(`name="access.${id}"`));
+  }
+  expect(area("shared-mail")).toContain("your own mailbox and any other mailbox you can access");
+  expect(area("shared-send")).toContain("your own mailbox or any other mailbox you can send from");
+  expect(area("shared-calendars")).toContain("your own calendars and any other calendars you can access");
+  expect(area("files")).toContain("OneDrive and SharePoint document libraries");
+  expect(area("sharing")).toContain("OneDrive and SharePoint libraries");
+  expect(area("lists")).toContain("change or delete SharePoint document library items");
+  expect(area("advanced")).toContain("Subscriptions can keep sending updates to other services after this client disconnects");
 });
 
 test("a combined tier still discloses reads when the narrower choice is unavailable", async () => {

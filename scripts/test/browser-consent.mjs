@@ -83,6 +83,7 @@ async function exercise(browser, tls, scenario, javaScriptEnabled) {
     const quick = value => page.locator('.quick button[data-set="' + value + '"]');
     const radio = (id, level) => page.locator('input[name="access.' + id + '"][value="' + level + '"]');
     const mail = page.locator("details.section").filter({ has: radio("mail", "none") });
+    assert(await page.locator(".identity").getByText(/claim a public client ID without proving its identity/).isVisible());
     if (["manual", "narrow", "section"].includes(scenario)) {
       await mail.locator("summary").first().press("Enter");
       assert(await radio("mail", "read").isVisible());
@@ -95,6 +96,9 @@ async function exercise(browser, tls, scenario, javaScriptEnabled) {
       assert.equal(await page.getByRole("radiogroup").count(), 1);
       await page.getByRole("radio", { name: scenario === "send" ? "Allow" : "Read & write" }).check();
     } else if (scenario === "section") {
+      const disclosure = "Read & write includes “Send mail” and “Send from shared mailboxes”.";
+      assert(await page.locator(".quick").getByText(disclosure, { exact: true }).isVisible());
+      assert(await mail.locator(".local").getByText(disclosure, { exact: true }).isVisible());
       await mail.locator('button[data-set="write"]').press("Enter");
       assert(await radio("send", "write").isChecked() && await radio("shared-send", "write").isChecked());
       assert(await radio("advanced", "none").isChecked() && await radio("files", "none").isChecked());
@@ -132,11 +136,17 @@ async function exercise(browser, tls, scenario, javaScriptEnabled) {
         await page.locator("#review summary").press("Enter");
         const review = await page.locator("#review").innerText();
         assert(review.includes("Mailbox rules") && review.includes("File sharing"));
+        assert(review.includes("your own mailbox and any other mailbox you can edit"));
+        assert(review.includes("even when “Send mail” is off"));
+        assert(review.includes("your own calendars and any others you can edit"));
+        assert(review.includes("files in SharePoint libraries") && review.includes("SharePoint document library items"));
         await page.locator("#review summary").press("Enter");
         const cross = page.locator("details.section").filter({ has: radio("advanced", "none") });
         await cross.locator("summary").first().press("Enter");
         await radio("advanced", "write").click();
         assert(await radio("advanced", "write").isChecked());
+        assert(await page.locator("#full").isVisible());
+        assert((await page.locator("#full").innerText()).includes("after this client disconnects"));
       }
       assert(await radio("send", scenario === "read" ? "none" : "write").isChecked());
       if (scenario === "narrow") {

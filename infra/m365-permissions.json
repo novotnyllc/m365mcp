@@ -78,7 +78,7 @@
       "section": "Mail",
       "label": "Shared mail and drafts",
       "read": {
-        "description": "Read messages, folders and attachments by mailbox user ID.",
+        "description": "Read messages, folders and attachments in your own mailbox and any other mailbox you can access.",
         "tools": [
           "get-shared-mailbox-attachment-content",
           "get-shared-mailbox-message",
@@ -94,7 +94,7 @@
         ]
       },
       "write": {
-        "description": "Create shared drafts and folders, edit or move mail and manage attachments.",
+        "description": "Create drafts and folders, edit or move mail and manage attachments in your own mailbox and any other mailbox you can edit.",
         "tools": [
           "add-shared-mailbox-attachment",
           "create-shared-mailbox-child-folder",
@@ -117,7 +117,7 @@
       "section": "Mail",
       "label": "Send from shared mailboxes",
       "write": {
-        "description": "Send, reply or forward through a mailbox you can access by user ID.",
+        "description": "Send, reply or forward from your own mailbox or any other mailbox you can send from, even when “Send mail” is off.",
         "tools": [
           "forward-shared-mailbox-mail",
           "reply-all-shared-mailbox-mail",
@@ -218,7 +218,7 @@
       "section": "Calendars and contacts",
       "label": "Shared calendars",
       "read": {
-        "description": "Read shared calendars and find meeting times.",
+        "description": "Read events in your own calendars and any other calendars you can access. Find meeting times.",
         "tools": [
           "find-meeting-times",
           "get-shared-calendar-view",
@@ -231,7 +231,7 @@
         ]
       },
       "write": {
-        "description": "Create, edit or delete shared events, which can notify attendees.",
+        "description": "Create, edit or delete events in your own calendars and any others you can edit. This can notify attendees.",
         "tools": [
           "create-shared-calendar-event",
           "delete-shared-calendar-event",
@@ -308,7 +308,7 @@
       "section": "Files and sites",
       "label": "Drive files and folders",
       "read": {
-        "description": "Search and read OneDrive and SharePoint files, versions and labels.",
+        "description": "Search and read files, versions and labels in OneDrive and SharePoint document libraries.",
         "tools": [
           "get-drive-delta",
           "get-drive-item",
@@ -328,7 +328,7 @@
         ]
       },
       "write": {
-        "description": "Upload, move, copy or delete files, preview content and extract labels.",
+        "description": "Upload, move, copy or delete files, preview content and extract labels. This can include files in SharePoint libraries where permitted.",
         "tools": [
           "copy-drive-item",
           "create-drive-item-preview",
@@ -349,7 +349,7 @@
       "section": "Files and sites",
       "label": "File sharing",
       "read": {
-        "description": "Check who can access a drive item.",
+        "description": "Check who can access files and folders in OneDrive and SharePoint libraries.",
         "tools": [
           "list-drive-item-permissions"
         ],
@@ -358,7 +358,7 @@
         ]
       },
       "write": {
-        "description": "Share items, create links or remove permissions.",
+        "description": "Share items, create links or remove permissions, including in SharePoint libraries where permitted.",
         "tools": [
           "create-drive-item-share-link",
           "delete-drive-item-permission",
@@ -465,7 +465,7 @@
         ]
       },
       "write": {
-        "description": "Create lists and add, edit or delete items and columns.",
+        "description": "Create lists and add, edit or delete items and columns. This can change or delete SharePoint document library items even when “Drive files and folders” is off.",
         "tools": [
           "create-sharepoint-list",
           "create-sharepoint-list-column",
@@ -1001,7 +1001,7 @@
         "scopes": []
       },
       "write": {
-        "description": "Request upload links and send updates to other services. Batches can use any permission in the Microsoft token, even for actions beyond the listed tools.",
+        "description": "Request upload links and manage Microsoft Graph subscriptions. Subscriptions can keep sending updates to other services after this client disconnects. Batches can use any permission in the Microsoft token, even for actions beyond the listed tools.",
         "tools": [
           "create-subscription",
           "delete-subscription",
