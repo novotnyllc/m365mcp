@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { z } from "zod";
+import { cost } from "./analysis-cost.ts";
 import type { Config } from "./config.ts";
 import { decode, digest, encode } from "./crypto/tokens.ts";
 import { HttpError } from "./http/request.ts";
@@ -144,8 +145,8 @@ const analysis = {
   limits: "1–4 reads as input1..input4, 100 rows each, 16 KiB JS, 8 KiB result, 15s total",
   privacy: "Azure receives your full program and projected fields. Never embed data or secrets.",
   example: "input1=[{day:'2026-01-01',isRead:false}] => {rows:[{day:'2026-01-01',unread:1,meetings:0}]}",
-  estimate: "One XS launch for all reads, $0.000015 for 2 active seconds at $0.0000075/s, plus hosts.",
-  reservation: "One launch and quota for execution and cleanup, separate from estimated usage.",
+  result: "At most one row per requested UTC day. Include day, unread and meetings only. Both counts must be integers from 0 to 400. Check truncated before using totals.",
+  ...cost,
 };
 export function search(c: Config, pk: string, preset: string, tools: readonly string[], input: unknown) {
   const parsed = searchSchema.safeParse(input);

@@ -8,7 +8,7 @@ COPY sidecar/package.json sidecar/
 RUN npm ci --ignore-scripts --no-audit --no-fund
 COPY sidecar/tsconfig.json sidecar/
 COPY sidecar/src sidecar/src
-RUN npm run build && npm ci --omit=dev --ignore-scripts --workspace sidecar --no-audit --no-fund
+RUN npm run build --workspace sidecar && npm ci --omit=dev --ignore-scripts --workspace sidecar --no-audit --no-fund
 
 FROM base
 WORKDIR /app
