@@ -24,11 +24,15 @@ async function fixture() {
         const { id, params } = JSON.parse(text);
         calls.push({ id, headers: req.headers, name: params.name, args: params.arguments, route });
         await state.beforeReply();
+        const metadata = state.code === 201 || state.code === 202
+          ? { http_status: state.code, response_bytes: state.code === 202 ? 0 : Buffer.byteLength(JSON.stringify(state.data)) }
+          : { http_status: state.code, secret: "canary" };
         const result = {
           content: [{ type: "text", text: JSON.stringify(state.data) }],
           _meta: state.code === 429 && state.mode !== "missingCode"
             ? { http_status: 429, error_code: "TooManyRequests" }
-            : { http_status: state.code, secret: "canary" },
+            : { ...metadata, ...(state.mode === "errorCode" && { error_code: "TooManyRequests" }) },
+          ...(state.mode === "structuredError" && { structuredContent: { error: "failed" } }),
           isError: state.code >= 400 && state.mode !== "success",
         };
         const packet = JSON.stringify({
@@ -346,14 +350,16 @@ test.each([
   expect(calls[0]?.args).toEqual({ confirm: true, body: args });
 });
 
-test("uncertain effects survive refresh and the ordinary duplicate window", async () => {
+test.each(["mismatch", "errorCode", "structuredError"])("uncertain effects survive refresh and the ordinary duplicate window (%s)", async mode => {
   const { state, connect, rpc, rt, calls, refresh } = await fixture();
   const pair = await connect({ send: "write" });
   const write = async (token: string, requestId: string) => {
     const response = await rpc(token, "tools/call", { name: "write", arguments: { ...send, requestId } });
     return JSON.parse(response.body).result.structuredContent.status;
   };
-  state.mode = "mismatch";
+  state.code = 202;
+  state.data = { message: "OK!" };
+  state.mode = mode;
   expect(await write(pair.access_token, "test-request-0000")).toBe("unknown");
   vi.spyOn(Date, "now").mockReturnValue(Date.now() + 2 * 86400000);
   refresh.mockResolvedValue({ refresh: "new", access: "renewed", expires: Date.now() / 1000 + 3600 });

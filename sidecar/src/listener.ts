@@ -16,10 +16,19 @@ export class GraphThrottle extends HttpError {
     super(429);
   }
 }
+const textContent = z.tuple([z.strictObject({ type: z.literal("text"), text: z.string() })]);
+const writeSuccess = z.strictObject({
+  isError: z.literal(false).optional(),
+  _meta: z.union([
+    z.strictObject({ http_status: z.literal(201), response_bytes: z.int().positive() }),
+    z.strictObject({ http_status: z.literal(202), response_bytes: z.literal(0) }),
+  ]),
+  content: textContent,
+});
 const throttle = z.strictObject({
   isError: z.literal(true),
   _meta: z.strictObject({ http_status: z.literal(429), error_code: z.literal("TooManyRequests") }),
-  content: z.tuple([z.strictObject({ type: z.literal("text"), text: z.string() })]),
+  content: textContent,
 });
 function confirmedThrottle(reply: Row) {
   const parsed = throttle.safeParse(reply);
@@ -106,11 +115,13 @@ export async function invoke(
     checkKeys(text);
     if (rpc?.jsonrpc !== "2.0" || rpc.id !== id || "error" in rpc || !record(rpc.result)) throw Error();
     const { content, _meta, isError } = rpc.result;
+    if (status !== 200 && Object.keys(rpc).length !== 3) throw Error();
     if (_meta?.http_status === 429) {
-      if (status !== 200 && Object.keys(rpc).length === 3 && confirmedThrottle(rpc.result))
+      if (status !== 200 && confirmedThrottle(rpc.result))
         throw new GraphThrottle();
       throw new HttpError(429);
     }
+    if (status !== 200 && !writeSuccess.safeParse(rpc.result).success) throw Error();
     if (
       _meta?.http_status !== status ||
       (isError !== undefined && isError !== false) ||

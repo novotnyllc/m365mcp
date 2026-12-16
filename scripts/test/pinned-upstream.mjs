@@ -310,7 +310,13 @@ async function test(readOnly) {
           error: 'Microsoft Graph API error: 429  - {"error":{"code":"TooManyRequests","message":"Slow down"}}',
         }) }],
       });
-      if (status === 202) assert.deepEqual(JSON.parse(message.result.content[0].text), { message: "OK!" });
+      if (status === 201 || status === 202) {
+        const data = status === 201 ? { id: "synthetic" } : { message: "OK!" };
+        assert.deepEqual(message.result, {
+          _meta: { http_status: status, response_bytes: status === 201 ? Buffer.byteLength(JSON.stringify(data)) : 0 },
+          content: [{ type: "text", text: JSON.stringify(data, null, 2) }],
+        });
+      }
       if (status === 200) assert.deepEqual(JSON.parse(message.result.content[0].text), expected, name);
     }
     assert.equal((await rpc("tools/list", {}, "Invalid deniedCanary")).status, 401);
