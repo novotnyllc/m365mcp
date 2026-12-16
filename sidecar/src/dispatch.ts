@@ -4,7 +4,7 @@ import type { Execute } from "./http/compact.ts";
 import { within } from "./http/deadline.ts";
 import { HttpError } from "./http/request.ts";
 import type { Runtime } from "./http/server.ts";
-import { directResult, invoke, record, type Row } from "./listener.ts";
+import { directResult, directSelect, invoke, record, type Row } from "./listener.ts";
 import { resolveSelection } from "./permissions.ts";
 import type { Metadata } from "./store/types.ts";
 
@@ -118,10 +118,24 @@ function continuation(rt: Runtime, grant: Metadata, rule: Operation, input: Dire
     }
   }
   return (data: Row) => {
-    const next = pageFrom(data["@odata.nextLink"], rule);
+    const projected = directResult(rule.operation, data);
+    let next: Row | undefined = pageFrom(data["@odata.nextLink"], rule);
+    let more = "@odata.nextLink" in data || !!data.truncated || !!data.incomplete;
+    if (rule.operation === "search-files" && Array.isArray(projected.value)) {
+      // The pinned driveItem search uses offset pagination inside hitsContainers.
+      // Only generate continuations that still satisfy the reviewed argument limits.
+      const additional = projected.value.some((row) =>
+        row.hitsContainers.some((container: Row) => container.moreResultsAvailable === true),
+      );
+      if (additional) {
+        more = true;
+        const from = Number(args.from ?? 0) + Number(args.size ?? 10);
+        if (rule.args.safeParse({ ...args, from }).success) next = { from };
+      }
+    }
     return {
-      data: directResult(rule.operation, data),
-      more: "@odata.nextLink" in data || !!data.truncated || !!data.incomplete,
+      data: projected,
+      more,
       ...(next && { nextCursor: encode(rt.c, "page", { binding, args: next }, 300) }),
     };
   };
@@ -282,6 +296,8 @@ export async function dispatch(
       output = await actions.create(context, { ...input, arguments: args });
     } else {
       const finish = continuation(rt, grant, operation, input, args);
+      const select = directSelect(operation.operation);
+      if (select) args.select = select;
       if (operation.optional?.includes("top") && args.top === undefined) args.top = 10;
       if (operation.operation === "list-mail-messages" && typeof args.search === "string") {
         if (args.skip !== undefined) throw new HttpError(400);
