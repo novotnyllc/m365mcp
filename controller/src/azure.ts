@@ -208,11 +208,18 @@ export function azure(config: Config, transport?: Transport): Sandbox {
       }
     },
 
-    async remove(id, signal) {
+    async remove(id, signal, evidence) {
       try {
         signal.throwIfAborted();
         if (!validId(id)) throw new Error();
-        await bounded(signal, client.sandboxes.delete(id, { abortSignal: signal }));
+        if (!evidence?.acknowledged) {
+          let acknowledged = false;
+          await bounded(signal, client.sandboxes.delete(id, {
+            abortSignal: signal, onResponse({ status }) { acknowledged = status === 204; },
+          }));
+          if (!acknowledged) throw new Error();
+          await evidence?.record();
+        }
         let missing = false;
         const absent = await bounded(signal, client.sandboxes.get(id, {
           abortSignal: signal, onResponse({ status }) { missing = status === 404; },

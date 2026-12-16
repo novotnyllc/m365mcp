@@ -57,9 +57,10 @@ export function controller(
   function audit(run: string | undefined, stage: string, started: number, outcome: string) {
     log(JSON.stringify({ run, stage, ms: Date.now() - started, outcome }));
   }
-  async function dispose(guest: string | undefined, rejected: boolean) {
-    if (guest) await sandbox.remove(guest, AbortSignal.timeout(deleteTimeout));
-    else if (!rejected) throw Error();
+  async function dispose(b: Binding, id: string, signal: AbortSignal, acknowledged = false) {
+    await sandbox.remove(id, signal, {
+      acknowledged, record: () => ledger.deleted(b, id, signal),
+    });
   }
   async function execute(b: Binding, plan: Plan, input: Buffer, signal: AbortSignal): Promise<Reply> {
     if (!(await ledger.launch(b, signal))) {
@@ -97,7 +98,8 @@ export function controller(
       // Disconnect, timeout and ambiguous exec do not shorten cleanup.
       const deleting = Date.now();
       try {
-        await dispose(guest, rejected);
+        if (guest) await dispose(b, guest, AbortSignal.timeout(deleteTimeout));
+        else if (!rejected) throw Error();
         await ledger.close(b, rejected ? "rejected" : "deleted", AbortSignal.timeout(accountingTimeout));
         audit(b.run, "cleanup", deleting, guest ? "deleted" : "not-created");
       } catch {
@@ -139,7 +141,11 @@ export function controller(
           continue;
         }
         try {
-          await sandbox.remove(id, signal);
+          if (!l.guest) {
+            if (l.deleted) throw Error();
+            await ledger.quarantine(l, id, signal);
+          }
+          await dispose(l, id, signal, l.deleted);
           await ledger.close(l, "deleted", signal);
           audit(l.run, "cleanup", now, "reconciled");
         } catch {

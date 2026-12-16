@@ -9,6 +9,7 @@ const lease = binding.extend({
   started: z.int().nonnegative(),
   stage: z.enum(["reserved", "creating", "running", "uncertain"]),
   guest: z.string().min(1).max(256).optional(),
+  deleted: z.boolean().optional(),
 });
 const admission = z.object({
   paused: z.boolean(),
@@ -151,9 +152,21 @@ export class Ledger {
     await this.edit(signal, (state) => {
       const active = state.active.find((l) => same(l, b));
       if (active) {
+        if (guest && active.guest && active.guest !== guest) throw Error();
         active.stage = "uncertain";
         if (guest) active.guest = guest;
       }
+    });
+  }
+
+  // Record the provider acknowledgment independently from the subsequent
+  // absence check. A verifier retry must never depend on a second DELETE.
+  async deleted(b: Binding, id: string, signal: AbortSignal) {
+    await this.edit(signal, state => {
+      const active = state.active.find(l => same(l, b));
+      if (!active || active.stage === "reserved" || (active.guest && active.guest !== id)) throw Error();
+      active.guest = id;
+      active.deleted = true;
     });
   }
 

@@ -409,3 +409,16 @@ test("abort before create and lost create response have distinct cleanup outcome
   expect(f.calls.filter(c => c.route === "POST sandboxes")).toHaveLength(1);
   expect(f.startExecSession).not.toHaveBeenCalled();
 });
+
+test("a durable DELETE 204 permits retrying only GET 404 and retained-state inventory", async()=>{
+  const f=fixture();
+  const id=await f.api.create(run, active());
+  let acknowledged=false;
+  const record=async()=>{acknowledged=true};
+  f.routes["GET snapshots"]={status:500};
+  await expect(f.api.remove(id,active(),{acknowledged,record})).rejects.toThrow();
+  expect(acknowledged).toBe(true);
+  f.routes["GET snapshots"]={status:200,body:{value:[]}};
+  await f.api.remove(id,active(),{acknowledged,record});
+  expect(f.calls.filter(c=>c.route.startsWith("DELETE"))).toHaveLength(1);
+});

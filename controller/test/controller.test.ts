@@ -154,7 +154,7 @@ test("at the deadline a lost create keeps all headroom until a late guest is fou
   }
   expect(f.sandbox.create).toHaveBeenCalledTimes(1);
   expect(f.sandbox.run).not.toHaveBeenCalled();
-  expect(f.sandbox.remove).toHaveBeenCalledWith("late", expect.any(AbortSignal));
+  expect(f.sandbox.remove).toHaveBeenCalledWith("late", expect.any(AbortSignal), expect.any(Object));
   expect(f.db.rows.get("deployment-2026-01")?.value).toMatchObject({ attempts: 1, seconds: 122 });
   expect(await f.reserve(reservation(3, 3))).toEqual({ status: "quota" });
   expect(f.logs.join()).not.toContain("private error");
@@ -261,7 +261,7 @@ test("after a controller crash the overdue lease blocks new work until an indepe
   vi.setSystemTime(start + 4_500_000);
   f.sandbox.inventory.mockResolvedValue([{ id: "recovered", run: b.run }]);
   expect(await f.cleanup()).toEqual({ status: "reconciled" });
-  expect(f.sandbox.remove).toHaveBeenCalledWith("recovered", expect.any(AbortSignal));
+  expect(f.sandbox.remove).toHaveBeenCalledWith("recovered", expect.any(AbortSignal), expect.any(Object));
   expect(f.db.rows.get("deployment-2026-01")?.value).toMatchObject({ attempts: 1, seconds: 4500 });
   expect(await f.reserve(reservation(2))).toEqual({ status: "quota" });
   expect(await f.reserve(reservation(2, 2))).toEqual({ status: "reserved" });
@@ -300,4 +300,20 @@ test("reject duplicate run labels, malformed job configuration and shared author
   expect(await f.cleanup()).toEqual({ status: "unavailable" });
   expect(f.sandbox.remove).not.toHaveBeenCalled();
   expect(await f.reserve(reservation(2, 2))).toEqual({ status: "unavailable" });
+});
+
+test("reconcile lost verification with durable deletion evidence, retaining the charge",async()=>{
+  const f=fixture();
+  const b=reservation();
+  await f.reserve(b);
+  f.sandbox.remove.mockImplementationOnce(async(_id,_signal,evidence)=>{
+    expect(evidence?.acknowledged).toBe(false);
+    await evidence!.record();
+    throw Error("GET timed out");
+  });
+  expect(await f.launch(b)).toEqual({status:"unavailable"});
+  expect(await f.reserve(reservation(2,2))).toEqual({status:"unavailable"});
+  expect(await f.cleanup()).toEqual({status:"reconciled"});
+  expect(f.sandbox.remove.mock.calls[1]?.[2]?.acknowledged).toBe(true);
+  expect(await f.reserve(reservation(2,2))).toEqual({status:"reserved"});
 });
