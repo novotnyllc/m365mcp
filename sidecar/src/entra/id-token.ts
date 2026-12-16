@@ -2,21 +2,34 @@ import { jwtVerify, type JWTVerifyGetKey, errors } from "jose";
 import { guid, tenantId, type Config } from "../config.ts";
 import { Denied, type Identity, Unavailable } from "../store/types.ts";
 
-export async function validate(c:Config, jwks:JWTVerifyGetKey, allowed:(user:Identity)=>boolean,
-  raw:string, nonce?:string) {
-  const {payload} = await jwtVerify(raw,jwks,{
-    algorithms:["RS256"], audience:c.ENTRA_CLIENT_ID, requiredClaims:["exp","iss","tid","oid"],
-  }).catch(error => {
+export async function validate(
+  c: Config,
+  jwks: JWTVerifyGetKey,
+  allowed: (user: Identity) => boolean,
+  raw: string,
+  nonce?: string,
+) {
+  const { payload } = await jwtVerify(raw, jwks, {
+    algorithms: ["RS256"],
+    audience: c.ENTRA_CLIENT_ID,
+    requiredClaims: ["exp", "iss", "tid", "oid"],
+  }).catch((error) => {
     if (error instanceof errors.JWKSTimeout || !(error instanceof errors.JOSEError)) throw new Unavailable();
     throw new Denied();
   });
   const tid = tenantId.safeParse(payload.tid).data;
   const oid = guid.safeParse(payload.oid).data;
-  if (!tid || !oid || payload.aud !== c.ENTRA_CLIENT_ID ||
-    payload.iss !== "https://login.microsoftonline.com/"+tid+"/v2.0" ||
+  if (
+    !tid ||
+    !oid ||
+    payload.aud !== c.ENTRA_CLIENT_ID ||
+    payload.iss !== "https://login.microsoftonline.com/" + tid + "/v2.0" ||
     (nonce !== undefined && payload.nonce !== nonce) ||
     (payload.acct !== 0 && !(c.ALLOW_GUESTS && (payload.acct === 1 || payload.acct === undefined))) ||
-    (payload.idtyp !== undefined && payload.idtyp !== "user") || !allowed({tid,oid})) throw new Denied();
+    (payload.idtyp !== undefined && payload.idtyp !== "user") ||
+    !allowed({ tid, oid })
+  )
+    throw new Denied();
   const label = typeof payload.preferred_username === "string" ? payload.preferred_username : oid;
-  return {tid,oid,label,issuer:payload.iss};
+  return { tid, oid, label, issuer: payload.iss };
 }

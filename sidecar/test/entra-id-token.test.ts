@@ -9,64 +9,100 @@ import { clientAuth } from "../src/entra/client-auth.ts";
 import { Denied, now, Unavailable } from "../src/store/types.ts";
 
 const keys = await generateKeyPair("RS256");
-const jwks = createLocalJWKSet({keys:[await exportJWK(keys.publicKey)]});
-const issuer = "https://login.microsoftonline.com/"+tid+"/v2.0";
+const jwks = createLocalJWKSet({ keys: [await exportJWK(keys.publicKey)] });
+const issuer = "https://login.microsoftonline.com/" + tid + "/v2.0";
 const config = parseConfig(env);
-const claims = { tid, oid, iss:issuer, aud:config.ENTRA_CLIENT_ID, nonce:"test", acct:0, exp:now()+300 };
+const claims = { tid, oid, iss: issuer, aud: config.ENTRA_CLIENT_ID, nonce: "test", acct: 0, exp: now() + 300 };
 function sign(overrides = {}) {
-  return new SignJWT({...claims,...overrides}).setProtectedHeader({alg:"RS256"}).sign(keys.privateKey);
+  return new SignJWT({ ...claims, ...overrides }).setProtectedHeader({ alg: "RS256" }).sign(keys.privateKey);
 }
-const allowed = (u:{tid:string}) => u.tid === tid;
-afterEach(() => { vi.unstubAllGlobals(); });
-
-test.each([{acct:1},{acct:undefined},{idtyp:"app"},{nonce:"wrong"},{exp:now()-1},{nbf:now()+30},
-  {iss:"https://other.org"},{aud:"wrong"},{oid:"x"},{tid:oid,iss:issuer.replace(tid,oid),email:"admin@example.org"},
-])("signed claim mismatch %#", async override => {
-  await expect(validate(config,jwks,allowed,await sign(override),"test")).rejects.toThrow(Denied);
+const allowed = (u: { tid: string }) => u.tid === tid;
+afterEach(() => {
+  vi.unstubAllGlobals();
 });
-test.each(["organizations","{tenantid}","9188040d-6c67-4c5b-b112-36a304b66dad","f8cdef31-a31e-4b4a-93e4-5f571e91255a"])("bad issuer %s",async id => {
-  vi.stubGlobal("fetch",async () => Response.json({issuer:issuer.replace(tid,id)}));
+
+test.each([
+  { acct: 1 },
+  { acct: undefined },
+  { idtyp: "app" },
+  { nonce: "wrong" },
+  { exp: now() - 1 },
+  { nbf: now() + 30 },
+  { iss: "https://other.org" },
+  { aud: "wrong" },
+  { oid: "x" },
+  { tid: oid, iss: issuer.replace(tid, oid), email: "admin@example.org" },
+])("signed claim mismatch %#", async (override) => {
+  await expect(validate(config, jwks, allowed, await sign(override), "test")).rejects.toThrow(Denied);
+});
+test.each([
+  "organizations",
+  "{tenantid}",
+  "9188040d-6c67-4c5b-b112-36a304b66dad",
+  "f8cdef31-a31e-4b4a-93e4-5f571e91255a",
+])("bad issuer %s", async (id) => {
+  vi.stubGlobal("fetch", async () => Response.json({ issuer: issuer.replace(tid, id) }));
   await expect(resolveTenants(config)).rejects.toThrow();
 });
 test("resolve subject-only domain to a specific immutable pair", async () => {
-  vi.stubGlobal("fetch",async () => Response.json({issuer}));
-  const policy = await resolveTenants({...config,ALLOWED_TENANTS:[],ALLOWED_SUBJECTS:["example.org/"+oid]});
-  expect(policy({tid,oid})).toBe(true);
-  expect(policy({tid,oid:tid})).toBe(false);
+  vi.stubGlobal("fetch", async () => Response.json({ issuer }));
+  const policy = await resolveTenants({
+    ...config,
+    ALLOWED_TENANTS: [],
+    ALLOWED_SUBJECTS: ["example.org/" + oid],
+  });
+  expect(policy({ tid, oid })).toBe(true);
+  expect(policy({ tid, oid: tid })).toBe(false);
 });
-test("managed identity assertion uses exchange audience and is cached",async () => {
-  const getToken = vi.fn(async () => ({token:"assertion",expiresOnTimestamp:Date.now()+600000}));
-  const auth = clientAuth(config,{getToken});
-  expect(await auth()).toEqual({client_assertion:"assertion",client_assertion_type:"urn:ietf:params:oauth:client-assertion-type:jwt-bearer"});
+test("managed identity assertion uses exchange audience and is cached", async () => {
+  const getToken = vi.fn(async () => ({ token: "assertion", expiresOnTimestamp: Date.now() + 600000 }));
+  const auth = clientAuth(config, { getToken });
+  expect(await auth()).toEqual({
+    client_assertion: "assertion",
+    client_assertion_type: "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
+  });
   await auth();
   expect(getToken).toHaveBeenCalledTimes(1);
   expect(getToken.mock.calls[0]).toContain("api://AzureADTokenExchange/.default");
 });
-const client = new Entra(config,jwks,allowed,false,async () => ({client_secret:"secret"}));
+const client = new Entra(config, jwks, allowed, false, async () => ({ client_secret: "secret" }));
 test("validate issuer when provided or supported, accept only validated ID tokens", async () => {
   const id_token = await sign();
-  vi.stubGlobal("fetch",async () => Response.json({id_token,access_token:"a",expires_in:3600,refresh_token:"r"}));
-  expect((await client.exchange("code","pkce","test",null)).tid).toBe(tid);
-  await expect(client.exchange("code","pkce","test","wrong")).rejects.toThrow(Denied);
-  const required = new Entra(config,jwks,allowed,true,async () => ({client_secret:"secret"}));
-  await expect(required.exchange("code","pkce","test",null)).rejects.toThrow(Denied);
-  expect((await required.exchange("code","pkce","test",issuer)).oid).toBe(oid);
+  vi.stubGlobal("fetch", async () =>
+    Response.json({ id_token, access_token: "a", expires_in: 3600, refresh_token: "r" }),
+  );
+  expect((await client.exchange("code", "pkce", "test", null)).tid).toBe(tid);
+  await expect(client.exchange("code", "pkce", "test", "wrong")).rejects.toThrow(Denied);
+  const required = new Entra(config, jwks, allowed, true, async () => ({ client_secret: "secret" }));
+  await expect(required.exchange("code", "pkce", "test", null)).rejects.toThrow(Denied);
+  expect((await required.exchange("code", "pkce", "test", issuer)).oid).toBe(oid);
 });
-test("refresh uses resource first, verifies fresh identity without nonce",async () => {
-  let id_token:string|undefined = await sign({nonce:undefined});
-  const request = vi.fn(async (_url:string, _init:RequestInit) =>
-    Response.json({id_token,access_token:"a",expires_in:600,refresh_token:"r2"}));
-  vi.stubGlobal("fetch",request);
-  const refresh = () => client.refresh({tid,oid},"r",["api://custom/test"]);
+test("refresh uses resource first, verifies fresh identity without nonce", async () => {
+  let id_token: string | undefined = await sign({ nonce: undefined });
+  const request = vi.fn(async (_url: string, _init: RequestInit) =>
+    Response.json({ id_token, access_token: "a", expires_in: 600, refresh_token: "r2" }),
+  );
+  vi.stubGlobal("fetch", request);
+  const refresh = () => client.refresh({ tid, oid }, "r", ["api://custom/test"]);
   expect((await refresh()).refresh).toBe("r2");
-  expect(String(request.mock.calls[0]![1].body)).toContain("scope=api%3A%2F%2Fcustom%2Ftest+openid+offline_access");
-  id_token = await sign({oid:tid});
+  expect(String(request.mock.calls[0]![1].body)).toContain(
+    "scope=api%3A%2F%2Fcustom%2Ftest+openid+offline_access",
+  );
+  id_token = await sign({ oid: tid });
   await expect(refresh()).rejects.toThrow(Denied);
   id_token = undefined;
   await expect(refresh()).rejects.toThrow(Denied);
 });
-test.each(["invalid_grant","interaction_required","consent_required","temporary"])("refresh handling %s",async error => {
-  vi.stubGlobal("fetch",async () => Response.json({error,claims:"test"},{status:error==="temporary"?503:400}));
-  await expect(client.refresh({tid,oid},"r",["s"])).rejects.toThrow(error==="temporary"?Unavailable:Denied);
-  if (error.endsWith("_required")) await expect(client.refresh({tid,oid},"r",["s"],true)).rejects.toThrow(Interaction);
-});
+test.each(["invalid_grant", "interaction_required", "consent_required", "temporary"])(
+  "refresh handling %s",
+  async (error) => {
+    vi.stubGlobal("fetch", async () =>
+      Response.json({ error, claims: "test" }, { status: error === "temporary" ? 503 : 400 }),
+    );
+    await expect(client.refresh({ tid, oid }, "r", ["s"])).rejects.toThrow(
+      error === "temporary" ? Unavailable : Denied,
+    );
+    if (error.endsWith("_required"))
+      await expect(client.refresh({ tid, oid }, "r", ["s"], true)).rejects.toThrow(Interaction);
+  },
+);

@@ -2,11 +2,25 @@ import { expect, test } from "vitest";
 import { parseConfig } from "../src/config.ts";
 import { env, tid, oid } from "./fixtures.ts";
 
-test.each([undefined, "", "  ", "example.org,", "example.org,,a.org", "me", "common",
-  "organizations", "consumers", "*.org", "test.org?a", "test.org/b", "evil..org",
-  "127.0.0.1", "-bad.org", "9188040d-6c67-4c5b-b112-36a304b66dad",
+test.each([
+  undefined,
+  "",
+  "  ",
+  "example.org,",
+  "example.org,,a.org",
+  "me",
+  "common",
+  "organizations",
+  "consumers",
+  "*.org",
+  "test.org?a",
+  "test.org/b",
+  "evil..org",
+  "127.0.0.1",
+  "-bad.org",
+  "9188040d-6c67-4c5b-b112-36a304b66dad",
   "F8CDEF31-A31E-4B4A-93E4-5F571E91255A",
-])("reject invalid tenant list %s", ALLOWED_TENANTS => {
+])("reject invalid tenant list %s", (ALLOWED_TENANTS) => {
   expect(() => parseConfig({ ...env, ALLOWED_TENANTS })).toThrow();
 });
 
@@ -30,7 +44,7 @@ test.each([
   { PASSTHROUGH: '[{"path":"/mcp","origins":["http://127.0.0.1:3000"]}]' },
   { PASSTHROUGH: '[{"path":"/files","origins":["http://127.0.0.1:3000"]}]' },
   { ABSOLUTE_GRANT_TTL_S: "-100" },
-])("reject unsafe settings %#", overrides => {
+])("reject unsafe settings %#", (overrides) => {
   expect(() => parseConfig({ ...env, ...overrides })).toThrow();
 });
 
@@ -43,8 +57,9 @@ test("secure defaults, narrowest preset first and optional subject-only policy",
   expect(config.PASSTHROUGH).toEqual([]);
   expect(config.ABSOLUTE_GRANT_TTL_S).toBeUndefined();
   const subjects = ["example.org/" + oid, tid + "/" + oid];
-  expect(parseConfig({ ...env, ALLOWED_TENANTS: undefined, ALLOWED_SUBJECTS: subjects.join(",") })
-    .ALLOWED_SUBJECTS).toEqual(subjects);
+  expect(
+    parseConfig({ ...env, ALLOWED_TENANTS: undefined, ALLOWED_SUBJECTS: subjects.join(",") }).ALLOWED_SUBJECTS,
+  ).toEqual(subjects);
 });
 
 test("master rotation, generic tool policy, CIMD restrictions and ceiling", () => {
