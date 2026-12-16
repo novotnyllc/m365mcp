@@ -11,7 +11,7 @@ async function fixture() {
     [];
   const state = {
     code: 200,
-    data: { value: [{ subject: "test", sender: { name: "user" } }] } as Row,
+    data: { value: [{ subject: "test", sender: { emailAddress: { name: "user" } } }] } as Row,
     mode: "normal",
     beforeReply: async () => {},
   };
@@ -87,7 +87,7 @@ test.each([false, true])(
     );
     expect(JSON.parse(response.body)).toMatchObject({
       id: 42,
-      result: { structuredContent: { data: { value: [{ subject: "test" }] } } },
+      result: { structuredContent: { data: { value: [{ subject: "test", sender: { emailAddress: { name: "user" } } }] } } },
     });
     expect(response.body).not.toContain("canary");
     expect(calls[0]).toMatchObject({
@@ -139,6 +139,90 @@ test("safe local continuations never forward URLs or expose capabilities", async
     directResult("get-online-meeting", { id: "m", joinMeetingIdSettings: { passcode: "x" }, body: "secret" }),
   ).toEqual({ id: "m" });
 });
+test("mail lists stay bounded even when the listener ignores select and returns large bodies", async () => {
+  const { state, connect, calls, execute } = await fixture();
+  const { access_token } = await connect({ mail: "read" });
+  const message = {
+    id: "m",
+    subject: "Budget",
+    from: { emailAddress: { name: "Test", address: "user@example.invalid" } },
+    receivedDateTime: "2026-01-02T11:30:00Z",
+    isRead: false,
+    hasAttachments: true,
+    bodyPreview: "Preview".repeat(500),
+    body: { contentType: "text", content: "body-canary".repeat(300) },
+  };
+  state.data = { value: Array.from({ length: 5 }, (_, i) => ({ ...message, id: "m" + i })) };
+  const result = await execute(access_token, { ...read, arguments: { top: 5 } });
+  expect(calls[0]?.args).toEqual({ top: 5, select: "id,subject,from,sender,receivedDateTime,isRead,hasAttachments,bodyPreview" });
+  expect(Buffer.byteLength(result.body)).toBeLessThan(32768);
+  expect(result.body).not.toContain("canary");
+  const rows = JSON.parse(result.body).result.structuredContent.data.value;
+  expect(rows).toHaveLength(5);
+  expect(rows[0]).toMatchObject({ id: "m0", subject: message.subject, from: message.from });
+  expect(rows[0].bodyPreview).toEqual(message.bodyPreview.slice(0, 254) + "…");
+  state.data = message;
+  const detail = await execute(access_token, {
+    ...read, operation: "get-mail-message", arguments: { messageId: "m" },
+  });
+  expect(JSON.parse(detail.body).result.structuredContent.data.body).toEqual(message.body);
+  expect(calls[1]?.args).toEqual({ messageId: "m" });
+});
+
+const query = { queryString: "budget" };
+const search = { ...read, operation: "search-files", arguments: query };
+const resource = { id: "file", parentReference: { driveId: "drive" } };
+const container = {
+  hits: [{ resource: { ...resource, "@microsoft.graph.downloadUrl": "canary" } }],
+  total: 45,
+  moreResultsAvailable: true,
+};
+async function fileFixture() {
+  const app = await fixture();
+  const { access_token } = await app.connect({ files: "read" });
+  app.state.data = { value: [{ hitsContainers: [{ hits: [], moreResultsAvailable: false }, container] }] };
+  async function run(input: Row, token = access_token) {
+    const response = await app.execute(token, input);
+    expect(response.status).toBe(200);
+    return JSON.parse(response.body);
+  }
+  return { ...app, access_token, run };
+}
+test("file search advances by the pinned default size while any container has more results", async () => {
+  const { state, run, calls } = await fileFixture();
+  const first = (await run(search)).result.structuredContent;
+  expect(first.more).toBe(true);
+  expect(first.nextCursor).toBeTruthy();
+  expect(first.data.value[0].hitsContainers[1].hits).toEqual([{ resource }]);
+  const second = (await run({ ...search, cursor: first.nextCursor })).result.structuredContent;
+  state.data = { value: [{ hitsContainers: [{ ...container, moreResultsAvailable: false }] }] };
+  const end = (await run({ ...search, cursor: second.nextCursor })).result.structuredContent;
+  expect(calls.map(({ args }) => args.from)).toEqual([undefined, 10, 20]);
+  expect(end.more).toBe(false);
+  expect(end.nextCursor).toBeUndefined();
+});
+test("file search binds the continuation to its original grant, query, offset and page size", async () => {
+  const { connect, calls, run } = await fileFixture();
+  const other = await connect({ files: "read" });
+  const cursor = (await run(search)).result.structuredContent.nextCursor;
+  const next = { ...search, cursor };
+  expect((await run(next, other.access_token)).error).toBeTruthy();
+  for (const args of [{ queryString: "other" }, { ...query, size: 1 }, { ...query, from: 1 }])
+    expect((await run({ ...next, arguments: args })).error).toBeTruthy();
+  expect((await run({ ...next, cursor: cursor + "x" })).error).toBeTruthy();
+  expect(calls).toHaveLength(1);
+});
+test("file search indicates remaining hits at the offset limit and rejects malformed markers", async () => {
+  const { state, run, calls, execute, access_token } = await fileFixture();
+  const last = { ...search, arguments: { ...query, from: 9995, size: 5 } };
+  const cursor = (await run(last)).result.structuredContent.nextCursor;
+  const capped = (await run({ ...last, cursor })).result.structuredContent;
+  expect(calls.at(-1)?.args).toEqual({ ...query, from: 10000, size: 5 });
+  expect(capped.more).toBe(true);
+  expect(capped.nextCursor).toBeUndefined();
+  state.data = { value: [{ hitsContainers: [{ ...container, moreResultsAvailable: "true" }] }] };
+  expect((await execute(access_token, search)).status).toBe(502);
+});
 test("bounded listener responses, explicit errors and revocation suppress release", async () => {
   const { state, execute, connect, db } = await fixture();
   const { access_token } = await connect();
@@ -151,7 +235,7 @@ test("bounded listener responses, explicit errors and revocation suppress releas
   state.mode = "normal";
   state.data = { subject: "x".repeat(1024 * 1024) };
   expect((await execute(access_token, read)).status).toBe(502);
-  state.data = { subject: "canary" };
+  state.data = { value: [{ subject: "canary" }] };
   state.code = 429;
   expect((await execute(access_token, read)).status).toBe(429);
   state.code = 200;
@@ -196,7 +280,20 @@ test("analysis validates every read first, projects UTC dates and flags, reports
   expect(response.body).toContain("notifications/progress");
   expect(response.body).toContain("structuredContent");
   expect(response.body).not.toContain("canary");
-  expect(calls).toHaveLength(2);
+  expect(calls.map((call) => call.args)).toEqual([
+    {
+      top: 100,
+      select: "receivedDateTime,isRead",
+      filter: "receivedDateTime ge 2026-01-01T00:00:00Z and receivedDateTime lt 2026-01-08T00:00:00.000Z",
+    },
+    {
+      top: 100,
+      select: "start,isCancelled",
+      startDateTime: "2026-01-01T00:00:00Z",
+      endDateTime: "2026-01-08T00:00:00.000Z",
+      timezone: "UTC",
+    },
+  ]);
 });
 test("approved execution stays unavailable without a human decision and requires a positive acknowledgment", async () => {
   const { state, rt, connect, execute, calls } = await fixture();

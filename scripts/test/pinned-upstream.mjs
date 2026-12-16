@@ -11,23 +11,98 @@ import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 const entry = process.argv[2] ?? "/usr/local/lib/node_modules/@softeria/ms-365-mcp-server/dist/index.js";
+// Match the daily-v1 snapshot arguments in dispatch.ts and check the actual
+// Graph request as well as the response shape consumed by the broker.
+const startDateTime = "2026-01-01T00:00:00Z";
+const endDateTime = "2026-01-08T00:00:00.000Z";
+const filter = "receivedDateTime ge " + startDateTime + " and receivedDateTime lt " + endDateTime;
+const select = "id,subject,from,sender,receivedDateTime,isRead,hasAttachments,bodyPreview";
+const reads = [
+  ...[
+    ["list-mail-messages", "/me/messages", {}],
+    ["list-mail-folder-messages", "/me/mailFolders/inbox/messages", { mailFolderId: "inbox" }],
+    ["list-mail-folder-messages-delta", "/me/mailFolders/inbox/messages/delta()", { mailFolderId: "inbox" }],
+    ["list-shared-mailbox-messages", "/users/shared/messages", { userId: "shared" }],
+    ["list-shared-mailbox-folder-messages", "/users/shared/mailFolders/inbox/messages", { userId: "shared", mailFolderId: "inbox" }],
+  ].map(([name, path, args]) => ({
+    name,
+    args: { ...args, top: 5, select },
+    path: "/v1.0" + path,
+    query: { $top: "5", $select: select },
+    result: { value: [{ id: "message", subject: "Budget", bodyPreview: "Summary", isRead: false }] },
+  })),
+  ...[0, 10].map(from => ({
+    name: "search-files",
+    path: "/v1.0/search/query",
+    args: { queryString: "budget", ...(from && { from }) },
+    body: { requests: [{ entityTypes: ["driveItem"], query: { queryString: "budget" }, from, size: 10 }] },
+    result: { value: [{ hitsContainers: [{ hits: [{ resource: { id: "file" } }], total: 11, moreResultsAvailable: !from }] }] },
+  })),
+  {
+    name: "list-mail-messages",
+    args: { top: 100, select: "receivedDateTime,isRead", filter },
+    path: "/v1.0/me/messages",
+    query: { $top: "100", $select: "receivedDateTime,isRead", $filter: filter },
+    result: { value: [{ receivedDateTime: "2026-01-02T11:30:00Z", isRead: true }] },
+  },
+  {
+    name: "get-calendar-view",
+    args: { top: 100, select: "start,isCancelled", startDateTime, endDateTime, timezone: "UTC" },
+    path: "/v1.0/me/calendarView",
+    query: { $top: "100", $select: "start,isCancelled", startDateTime, endDateTime },
+    result: { value: [{ start: { dateTime: "2026-01-03T09:30:00.0000000", timeZone: "UTC" }, isCancelled: false }] },
+  },
+  {
+    name: "get-excel-range-format",
+    args: { driveId: "drive", driveItemId: "item", workbookWorksheetId: "sheet", address: "A1:B2" },
+    path: "/v1.0/drives/drive/items/item/workbook/worksheets/sheet/range(address='A1:B2')/format",
+    result: { columnWidth: 12.5, rowHeight: 15, horizontalAlignment: "Left", verticalAlignment: "Top", wrapText: false },
+  },
+  {
+    name: "list-onenote-pages",
+    args: { top: 10 },
+    path: "/v1.0/me/onenote/pages",
+    result: { value: [{ id: "page", title: "Notes", createdDateTime: startDateTime }] },
+  },
+  {
+    name: "get-meeting-transcript",
+    args: { onlineMeetingId: "meeting", callTranscriptId: "transcript" },
+    path: "/v1.0/me/onlineMeetings/meeting/transcripts/transcript",
+    result: { id: "transcript", createdDateTime: startDateTime, meetingId: "meeting" },
+  },
+  {
+    name: "list-meeting-recordings",
+    args: { onlineMeetingId: "meeting", top: 10 },
+    path: "/v1.0/me/onlineMeetings/meeting/recordings",
+    result: { value: [{ id: "recording", createdDateTime: startDateTime, meetingId: "meeting" }] },
+  },
+];
 // No outbound connection is needed for discovery, listing, or rejecting unavailable tools.
 // Block outbound sockets even when testing the extracted package outside Docker.
 const guard = "data:text/javascript," + encodeURIComponent(
   `import { Socket } from "node:net";
+   import { isDeepStrictEqual } from "node:util";
    Socket.prototype.connect = () => process.exit(93);
    const seen = new Set();
+   const reads = ${JSON.stringify(reads)};
    globalThis.fetch = async (input, init) => {
      const url = new URL(input);
      const fail = () => process.exit(93);
      if (url.origin !== "https://graph.microsoft.com") fail();
-     const key = url.pathname + (url.pathname.endsWith("/sendMail") ? JSON.parse(init.body).Message.subject : "");
+     const read = reads.find(r => {
+       if (r.path !== decodeURIComponent(url.pathname)) return false;
+       if (r.body) return init.method === "POST" && isDeepStrictEqual(r.body, JSON.parse(init.body));
+       if (init.method !== "GET") return false;
+       return !r.query || (url.searchParams.size === Object.keys(r.query).length &&
+         Object.entries(r.query).every(([key, value]) => url.searchParams.get(key) === value));
+     });
+     const key = read ?? url.pathname + (url.pathname.endsWith("/sendMail") ? JSON.parse(init.body).Message.subject : "");
      if (seen.has(key)) fail();
      seen.add(key);
-     if (url.pathname === "/v1.0/me/messages" && init.method === "GET")
-       return Response.json({value:[{id:"synthetic",isRead:true}]});
-     if (url.pathname === "/v1.0/me/calendarView" && init.method === "GET")
-       return Response.json({value:[{isCancelled:false}]});
+     if (read) {
+       if (read.args.timezone && !new Headers(init.headers).get("Prefer")?.includes('outlook.timezone="UTC"')) fail();
+       return Response.json(read.result);
+     }
      if (url.pathname === "/v1.0/me/sendMail" && init.method === "POST") {
        const body = JSON.parse(init.body);
        if (body.Message?.subject==="acceptedCanary") return new Response(null,{status:202});
@@ -215,8 +290,7 @@ async function test(readOnly) {
     assert.equal(names.includes("send-mail"), !readOnly);
     const auth = "Bearer e30." + Buffer.from(JSON.stringify({upn:"testCanary@example.invalid"})).toString("base64url") + ".synthetic";
     const operations = [
-      ["list-mail-messages",{top:1},200],
-      ["get-calendar-view",{startDateTime:"2026-01-01T00:00:00Z",endDateTime:"2026-01-02T00:00:00Z"},200],
+      ...reads.map(({ name, args, result }) => [name, args, 200, result]),
       ...readOnly ? [] : [
         ["create-calendar",{body:{name:"Synthetic"},confirm:true},201],
         ["create-todo-task-list",{body:{displayName:"Synthetic"},confirm:true},201],
@@ -224,13 +298,13 @@ async function test(readOnly) {
         ["send-mail",{body:{Message:{subject:"subjectCanary",body:{contentType:"text",content:"synthetic"},toRecipients:[{emailAddress:{address:"testCanary@example.invalid"}}]}},confirm:true},429],
       ],
     ];
-    for(const [name,args,status] of operations) {
-      const response=await rpc("tools/call",{name,arguments:args},auth);
-      const message=await response.json();
-      assert.equal(message.result?._meta?.http_status,status,name);
-      assert.equal(!!message.result.isError,status===429);
-      if(status===202) assert.deepEqual(JSON.parse(message.result.content[0].text),{message:"OK!"});
-      if(status===200) assert.equal(JSON.parse(message.result.content[0].text).value.length,1);
+    for (const [name, args, status, expected] of operations) {
+      const response = await rpc("tools/call", { name, arguments: args }, auth);
+      const message = await response.json();
+      assert.equal(message.result?._meta?.http_status, status, name);
+      assert.equal(!!message.result.isError, status === 429);
+      if (status === 202) assert.deepEqual(JSON.parse(message.result.content[0].text), { message: "OK!" });
+      if (status === 200) assert.deepEqual(JSON.parse(message.result.content[0].text), expected, name);
     }
     assert.equal((await rpc("tools/list", {}, "Invalid deniedCanary")).status, 401);
     const missing = readOnly ? "send-mail" : "nonexistent-tool";
