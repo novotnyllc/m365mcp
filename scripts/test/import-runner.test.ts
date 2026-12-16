@@ -26,6 +26,7 @@ function fixture() {
     if (program === "az")
       return JSON.stringify({ environmentName: "AzureCloud", id: c.SUBSCRIPTION, tenantId: c.HOME_TID });
     expect(program).toBe("gh");
+    expect(args).toContain("--deny-self-hosted-runners");
     expect(args).toContain(c.REVIEWED_SHA);
     return "";
   });
@@ -48,6 +49,17 @@ test("attests three exact images before one private disk import and rechecks a s
   expect(await f.run({ ...c, SANDBOX_DISK_IMAGE: "disk" })).toBe("disk");
   expect(f.client.create).toHaveBeenCalledTimes(1);
   expect(f.client.get).toHaveBeenCalledTimes(2);
+});
+test("a rejected runner attestation prevents any disk access", async () => {
+  const f = fixture();
+  const run = f.command.getMockImplementation()!;
+  f.command.mockImplementation((program, args) => {
+    if (program === "gh" && args.includes("oci://" + f.current.image.base)) throw Error("untrusted runner");
+    return run(program, args);
+  });
+  await expect(f.run()).rejects.toThrow("untrusted runner");
+  expect(f.client.create).not.toHaveBeenCalled();
+  expect(f.client.get).not.toHaveBeenCalled();
 });
 test("ambiguous import, wrong destination, wrong source or stale disk fail closed", async () => {
   const f = fixture();

@@ -10,6 +10,26 @@ function actionScopes(scope: string | null) {
   return scope === null ? "openid profile" : scope + " openid profile";
 }
 
+// Entra can include earlier consent in a dynamic grant. Validate its response
+// against the pinned catalog, never use the response to authorize operations.
+function verifyActionScopes(c: Config, required: string, returned: unknown) {
+  if (!c.M365_LISTENER_DIGEST || !c.PERMISSION_GROUPS || typeof returned !== "string" ||
+      !/^[\x20-\x7e]+$/.test(returned)) throw new Denied();
+  const configured = c.ENTRA_SCOPES ?? c.ALLOWED_SCOPES;
+  const reviewed = new Set(c.PERMISSION_GROUPS.groups.flatMap(group => [
+    ...(group.read?.scopes ?? []), ...(group.write?.scopes ?? []),
+  ]).filter(name => configured.includes(name)).map(name => name.toLowerCase()));
+  const graph = "https://graph.microsoft.com/";
+  let present = false;
+  for (const value of returned.trim().split(/ +/)) {
+    if (["openid", "profile", "email", "offline_access"].includes(value.toLowerCase())) continue;
+    const name = (value.startsWith(graph) ? value.slice(graph.length) : value).toLowerCase();
+    if (!reviewed.has(name)) throw new Denied();
+    if (name === required.toLowerCase()) present = true;
+  }
+  if (!present) throw new Denied();
+}
+
 function accessToken(data: Record<string, unknown>) {
   if (typeof data.access_token !== "string" || !data.access_token ||
       typeof data.expires_in !== "number" || !Number.isSafeInteger(data.expires_in) || data.expires_in <= 0)
@@ -131,11 +151,7 @@ export class Entra {
     if (scope === null) return { tid, oid, label };
     // Access tokens are opaque. Check Entra's authenticated scope response
     // and discard any unsolicited refresh material at the exchange boundary.
-    const granted = typeof data.scope === "string"
-      ? data.scope.split(/ +/).map(s => s.replace(/^https:\/\/graph\.microsoft\.com\//, ""))
-      : [];
-    if (!granted.includes(scope) || granted.some(s => ![scope, "openid", "profile"].includes(s)))
-      throw new Denied();
+    verifyActionScopes(this.config, scope, data.scope);
     return { tid, oid, label, ...accessToken(data) };
   }
   private async redeem(

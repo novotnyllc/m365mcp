@@ -64,6 +64,17 @@ reconciliation. Absent, older or future authentication timestamps fail closed.
 A successful sign-in identifies the exact sending account by tenant and object
 ID. Its displayed sign-in name does not verify the outgoing SMTP address.
 
+Each action requests its one Graph scope and `openid profile` without
+`offline_access`. [Entra may also return previously consented scopes](https://learn.microsoft.com/en-us/entra/identity-platform/reference-breaking-changes#august-2021).
+The broker requires the requested scope in the token response. It accepts
+only the configured, reviewed Graph inventory (case-insensitive names,
+bare or with the exact `https://graph.microsoft.com/` prefix). Bare
+`openid`, `profile`, `email` and `offline_access` in the response are inert
+metadata. The broker discards any refresh token. Extra scopes never expand the MCP grant or
+the approved action. Reconciliation uses identity alone. If scope checks
+fail, compare the registration and grants with the [scope lock](../infra/m365-scopes.lock.json)
+before retrying. Keep tokens and token responses out of logs.
+
 ## 1. Verify images and prepare the runner
 
 Require independent Daybreak Blue and Mythos approval of the final production
@@ -101,7 +112,9 @@ disk=$(node scripts/import-runner.ts) && export SANDBOX_DISK_IMAGE="$disk"
 ```
 
 Stop on error. The script checks the Azure account and all three GitHub workflow
-attestations against the reviewed commit. It imports the runner by digest through
+attestations against the reviewed commit. Use a GitHub CLI that supports
+[`--deny-self-hosted-runners`](https://cli.github.com/manual/gh_attestation_verify).
+The script requires GitHub-hosted builds. It imports the runner by digest through
 the pinned SDK and verifies the private disk ID, Ready state, image and startup
 command. After an interrupted import inspect group inventory before retrying.
 Read back any recovered ID. Remove only the temporary assignment made for this
@@ -305,6 +318,20 @@ the result and cleanup, including cancellation. Never send mail, create data or
 use a production user's inbox as a fixture. Record skipped checks and their
 reason. Review the first ordinary requests for latency and cost variance.
 
+Check the approval path in two stages.
+
+1. Run `npm test -- sidecar/test/actions.test.ts` in isolation. The signed
+   fixture approves synthetic mail against a local recording listener and
+   checks that broader consent still permits only the approved dispatch.
+2. Verify the [registration and signed authentication time](#existing-registrations-first)
+   first. With an approved synthetic member under the intended Conditional
+   Access policy, authorize only sending. Request a plain-text message with
+   synthetic contents to `fixture@example.invalid`. Complete fresh sign-in,
+   check the review page against the expected account IDs, client, recipient,
+   subject and body, then choose **Cancel**. Verify `declined` with the status
+   ticket and revoke the test grant. Stop on any mismatch. Never approve a
+   live dispatch or relax Conditional Access to finish this check.
+
 ## Pause, recover and resume analysis
 
 The emergency stop is a durable conditional update shared by controller
@@ -319,7 +346,9 @@ az containerapp exec "${controller[@]}" --command /app/pause
 ```
 
 Confirm `Analysis paused`. Search and direct operations remain available.
-No new analysis may launch. In-flight guests still need cleanup. Leave the
+Pause blocks new reservations and launch claims across revisions. A launch
+already claimed can still create a guest and running code may finish.
+Pause does not cancel in-flight work. Verify cleanup of every lease. Leave the
 scheduled job running. Also set `analysisEnabled = false` on emergency
 redeployment for defense in depth. Never direct a compact grant to a legacy
 listener. If the controller or ledger is unavailable, preserve the fail-closed
@@ -341,6 +370,12 @@ Require `Analysis resumed`. A failed cleanup or incomplete inventory blocks
 resume. Recheck both client styles after any recovery.
 
 ### Shared listener limits
+
+Watch aggregate HTTP 429 counts and failed or throttled operations during
+rollout. A Graph throttle can arrive as a tool error inside HTTP 200.
+Investigate sustained throttling before raising any limits. Back off affected
+reads and check action status without replaying a write. Keep payloads,
+identities, tokens and approval URLs out of monitoring.
 
 The public budget is 600 requests per source and 12,000 total per minute. When either fills, only MCP calls, token exchange, revocation, sign-in callbacks and consent can continue. Each of these routes has a separate allowance of 240 per source and 6,000 total per minute before parsing, counted separately for consent GET and POST. Verified returning requests then share a reserve of 120 per source and 3,000 total. Bound callbacks use their own limit of 60 per source and 600 total. A busy route can still exhaust its own allowance. Health probes are separate.
 
@@ -394,6 +429,16 @@ Clients can submit their own tokens to `/revoke`. Refresh rotates opaque tokens 
 Deploy the sidecar, controller, runner disk, access policy, schedule and matching infrastructure together. Keep the prior reviewed compact-capable release set, including disk and immutable digests. Roll back only to a reviewed set that understands the same grant and ledger formats or rejects them. A legacy-only build cannot serve p2 clients. For a first rollout without a compatible predecessor, use the pause control while retaining the compact release. Never restore stale approvals, grants or leases.
 
 Announce [the fixed migration cutoff](code-mode.md#connection-migration) and the unavailable operations. Require a new authorization for pending sign-ins and never extend the cutoff. Review coverage and confirm no active legacy grants before removing compatibility code. Record before and after counts without client IDs or identities.
+
+Before rollout and again before the cutoff, inventory active `p1.` grouped
+grants with the authorized grant operator. Use [list-grants](#inspect-and-revoke-grants)
+without `--catalog` or `PERMISSION_GROUPS` to preserve the version prefix
+for each known tenant and account. A per-account list cannot prove global
+absence. Reconcile totals with a restricted count of active legacy grants
+in the grant store. Review continued need for named tools and revoke
+unneeded grants early. Prefer client revocation of individual grants.
+Operator revocation affects every grant for that account, including p2.
+Confirm reconnection at the same URL and repeat the inventory.
 
 When upgrading an older parameter file, set `allowedCimdClients` explicitly. Preserve the current allowlist or use `[]` to retain open discovery. Allow time for clients to reconnect. Grants from before policy versioning cannot be reused. Changes to the catalog, listener configuration, allowed or discovered scopes, public URL, Entra client ID or guest policy can also require fresh authorization. Restart any sign-in that was in progress. Revoke unwanted grants explicitly before a rollback.
 

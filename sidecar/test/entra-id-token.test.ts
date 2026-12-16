@@ -1,6 +1,7 @@
 import { createLocalJWKSet, errors, exportJWK, generateKeyPair, SignJWT } from "jose";
 import { afterEach, expect, test, vi } from "vitest";
 import { env, tid, oid } from "./fixtures.ts";
+import { pinned } from "./compact-fixture.ts";
 import { parseConfig } from "../src/config.ts";
 import { validate } from "../src/entra/id-token.ts";
 import { resolveTenants } from "../src/entra/tenant-resolver.ts";
@@ -169,16 +170,17 @@ test("tenant discovery resolves independent domains with bounded concurrency", a
 });
 
 test.each(["Mail.Send", null])("action challenge and signed authentication time are required for %s", async scope => {
+  const actionClient = new Entra(parseConfig({ ...env, ...pinned }), jwks, allowed, false, async () => ({ client_secret: "secret" }));
   const started = now();
   const clock = vi.spyOn(Date, "now").mockReturnValue(started * 1000);
   try {
-    const { url, nonce, verifier } = client.authorizeAction(scope);
+    const { url, nonce, verifier } = actionClient.authorizeAction(scope);
     let id_token = "";
     vi.stubGlobal("fetch", async () => Response.json({
       id_token, scope: scope ?? "openid profile", access_token: "a", expires_in: 600,
     }));
     const exchange = (start = started) =>
-      client.exchangeAction("code", verifier, nonce, issuer, scope, start);
+      actionClient.exchangeAction("code", verifier, nonce, issuer, scope, start);
     const token = (auth_time: unknown) => sign({ nonce, auth_time, exp: started + 900 });
     for (const time of [undefined, null, true, String(started), [started], 0, -1, started + 0.25,
       started - 1, started + 1, Number.MAX_SAFE_INTEGER, started - 301]) {

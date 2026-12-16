@@ -1,6 +1,7 @@
 import http from "node:http";
 import { expect, test, vi } from "vitest";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
+import type { Config } from "../src/config.ts";
 import { initialize } from "../src/http/server.ts";
 import { now, Denied, Unavailable } from "../src/store/types.ts";
 import { Entra } from "../src/entra/oauth-client.ts";
@@ -368,17 +369,23 @@ test("a revocation immediately after the claim cannot dispatch, even with a warm
   expect(calls).toHaveLength(0);
 });
 
-test("action sign-in verifies the exact resource scope and signed nonce without retaining refresh material", async () => {
-  const { c } = await fixture();
+async function signedExchange(c: Config) {
   const keys = await generateKeyPair("RS256");
   const jwks = createLocalJWKSet({ keys: [await exportJWK(keys.publicKey)] });
   const entra = new Entra(c, jwks, () => true, true, async () => ({ client_secret: "synthetic" }));
+  const sign = (nonce: string, aud = c.ENTRA_CLIENT_ID) => new SignJWT({
+    tid: identity.tid, oid: identity.oid, iss: identity.issuer, aud, nonce, acct: 0, auth_time: now(), exp: now() + 120,
+  }).setProtectedHeader({ alg: "RS256" }).sign(keys.privateKey);
+  return { entra, sign };
+}
+
+test("action sign-in requires its Graph scope and signed identity even with prior consent", async () => {
+  const { c } = await fixture();
+  const { entra, sign } = await signedExchange(c);
   const started = now();
   const { nonce, verifier } = entra.authorizeAction("Mail.Send");
-  const id_token = await new SignJWT({
-    tid: identity.tid, oid: identity.oid, iss: identity.issuer, aud: c.ENTRA_CLIENT_ID, nonce, acct: 0, auth_time: started, exp: now() + 120,
-  }).setProtectedHeader({ alg: "RS256" }).sign(keys.privateKey);
-  let scope: string | undefined;
+  let id_token = await sign(nonce);
+  let scope: unknown;
   let refresh_token: string | undefined;
   const exchange = (challenge = nonce) =>
     entra.exchangeAction("code", verifier, challenge, identity.issuer, "Mail.Send", started);
@@ -388,13 +395,40 @@ test("action sign-in verifies the exact resource scope and signed nonce without 
     expect(params.get("code_verifier")).toBe(verifier);
     return Response.json({ scope, id_token, access_token: "action-token", refresh_token, expires_in: 600 });
   });
-  for (scope of [undefined, "", "Mail.Send.Shared", "Mail.Send User.Read", "Mail.Send https://other.invalid/Mail.Send"])
+  for (scope of [
+    undefined, null, ["Mail.Send"], "", "Mail.Send.Shared", "openid profile email User.Read Calendars.ReadWrite",
+    "Mail.Send https://graph.microsoft.com/offline_access", "Mail.Send .default", "Mail.Send User.Export.All",
+    "Mail.Send\tUser.Read", "Mail.Send\n", "  ", "\tMail.Send", "Mail.Send https://other.invalid/Mail.Send",
+    "Mail.Send https://GRAPH.microsoft.com/User.Read", "Mail.Send TasKs.ReadWrite",
+    "Mail.Send api://other/User.Read", "Mail.Send https://graph.microsoft.com.evil.invalid/User.Read",
+    "Mail.Send https://graph.microsoft.com//User.Read", "Mail.Send https://graph.microsoft.com/User.Read?x",
+    "Mail.Send https://graph.microsoft.com/email", "Mail.Send https://graph.microsoft.com/Unknown.Read",
+  ])
     await expect(exchange()).rejects.toThrow(Denied);
-  scope = "openid profile https://graph.microsoft.com/Mail.Send";
+  scope = "openid profile email https://graph.microsoft.com/Mail.Send https://graph.microsoft.com/User.Read";
   await expect(exchange("wrong-nonce")).rejects.toThrow(Denied);
+  id_token = await sign(nonce, "other-client");
+  await expect(exchange()).rejects.toThrow(Denied);
+  id_token = await sign(nonce);
   expect(await exchange()).toMatchObject({ access: "action-token" });
   refresh_token = "surprise";
-  expect(await exchange()).not.toHaveProperty("refresh");
+  for (scope of [
+    ["openid", "profile", "email", ...c.ALLOWED_SCOPES].join(" "),
+    "  OPENID profile  email   offline_access  https://graph.microsoft.com/mail.SEND  USER.read   ",
+    "mail.send",
+  ])
+    expect(await exchange()).toEqual({
+      tid: identity.tid, oid: identity.oid, label: identity.oid, access: "action-token", expires: started + 600,
+    });
+  c.ALLOWED_SCOPES.push("Unreviewed.Read");
+  c.ENTRA_SCOPES!.push("Unreviewed.Read");
+  scope = "Mail.Send Unreviewed.Read";
+  await expect(exchange()).rejects.toThrow(Denied);
+  c.ENTRA_SCOPES = undefined; // Production discovers listener scopes.
+  scope = "Mail.Send User.Read";
+  expect(await exchange()).toMatchObject({ access: "action-token" });
+  c.ALLOWED_SCOPES = c.ALLOWED_SCOPES.filter(s => s !== "User.Read");
+  await expect(exchange()).rejects.toThrow(Denied);
   const auth = entra.authorizeAction(null);
   expect(auth.url.searchParams.get("scope")).toBe("openid profile");
   expect(auth.url.searchParams.get("prompt")).toBe("login");
@@ -404,6 +438,37 @@ test("action sign-in verifies the exact resource scope and signed nonce without 
   });
   const result = await entra.exchangeAction("code", verifier, nonce, identity.issuer, null, started);
   expect(result).toEqual({ tid: identity.tid, oid: identity.oid, label: identity.oid });
+});
+
+test("prior Graph consent cannot expand a send-only grant or authorize a second effect", async () => {
+  const { c, rt, connect, execute, calls, exchangeAction, beginReview, call } = await fixture();
+  const { entra, sign } = await signedExchange(c);
+  exchangeAction.mockImplementationOnce(entra.exchangeAction.bind(entra));
+  const { access_token } = await connect({ send: "write" });
+  const pending = await execute(send, access_token);
+  const { params, callback } = await beginReview(pending.approvalUrl);
+  expect(params.getAll("scope")).toEqual(["Mail.Send openid profile"]);
+  const id_token = await sign(params.get("nonce")!);
+  const tokenExchange = vi.spyOn(globalThis, "fetch").mockImplementationOnce(async (_input, init) => {
+    expect(new URLSearchParams(String(init!.body)).getAll("scope")).toEqual(["Mail.Send openid profile"]);
+    return Response.json({
+      id_token, scope: "openid profile email Mail.Send User.Read Calendars.ReadWrite Tasks.ReadWrite",
+      access_token: "broad-action", refresh_token: "unexpected", expires_in: 600,
+    });
+  });
+  const page = await callback();
+  tokenExchange.mockRestore();
+  expect(page.status).toBe(200);
+  expect(page.body).not.toMatch(/broad-action|unexpected|Calendars.ReadWrite/);
+  expect(calls).toHaveLength(0);
+  const result = await call("/actions/decision", new URLSearchParams({ csrf: csrf(page.body), decision: "approve" }),
+    { origin, cookie: cookie(page.headers) });
+  expect(result.body).toContain("Request accepted");
+  expect((await rt.grants.session(access_token)).scopes).toEqual(["Mail.Send"]);
+  expect(await execute({
+    ...next, operation: "create-calendar", arguments: { name: "Unapproved" },
+  }, access_token)).toBeUndefined();
+  expect(calls).toMatchObject([{ name: "send-mail", token: "Bearer broad-action" }]);
 });
 
 test("the pending cap never expands a grant family or extends the first ticket's deadline", async () => {

@@ -37,6 +37,15 @@ ledger, backup or restore privileges. These parties can undermine isolation
 or undo a recorded decision. The integrity and freshness of the databases
 depend on their administrators.
 
+An approval requests one Graph scope plus `openid profile`. [Entra can
+return earlier consents](https://learn.microsoft.com/en-us/entra/identity-platform/reference-breaking-changes#august-2021)
+in the same token. Treat that opaque bearer as potentially carrying the
+entire reviewed inventory. The broker checks the returned scopes and
+discards refresh material. Only the stored grant, pinned policy and
+single-use approval of the exact operation and arguments authorize dispatch.
+The trusted listener receives the bearer for that dispatch. Compromise of
+the broker or listener could expose broader permissions until token expiry.
+
 ## Threats, controls and residual risks
 
 | Threat | Required control | Residual risk and response |

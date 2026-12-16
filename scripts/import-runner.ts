@@ -93,6 +93,7 @@ export async function importRunner(env: NodeJS.ProcessEnv, run = command, disks 
       "oci://" + image,
       "--repo",
       "novotnyllc/m365mcp",
+      "--deny-self-hosted-runners",
       "--signer-workflow",
       "novotnyllc/m365mcp/.github/workflows/publish-sidecar.yml",
       "--source-ref",
