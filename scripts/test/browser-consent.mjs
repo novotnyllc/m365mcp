@@ -69,26 +69,59 @@ async function exercise(browser, tls, scenario, javaScriptEnabled) {
       code_challenge: challenge(code_verifier), state: "client-state",
     });
     if (scenario === "send") params.set("scope", policy.groups.find(g => g.id === "send").write.scopes.join(" "));
+    if (scenario === "combined") params.set("scope", "Mail.ReadWrite");
     await page.goto(origin + "/authorize?" + params);
     assert(new URL(page.url()).pathname.startsWith("/consent/"));
 
     step = "checking the permission controls";
     const button = value => page.locator('button[value="' + value + '"]');
-    const quick = value => page.locator('button[data-set="' + value + '"]');
+    const quick = value => page.locator('.quick button[data-set="' + value + '"]');
     const radio = (id, level) => page.locator('input[name="access.' + id + '"][value="' + level + '"]');
+    const mail = page.locator("details.section").filter({ has: radio("mail", "none") });
+    if (["manual", "narrow", "section"].includes(scenario)) {
+      await mail.locator("summary").first().press("Enter");
+      assert(await radio("mail", "read").isVisible());
+    }
     if (scenario === "generic") {
-      assert(await page.locator('input[name="preset"]').first().isChecked());
+      assert.equal(await page.locator('input[name="preset"]:checked').count(), 0);
+      await page.locator('input[name="preset"]').first().check();
+    } else if (scenario === "combined" || scenario === "send") {
+      assert.equal(await page.locator("[data-set]").count(), 0);
+      assert.equal(await page.getByRole("radiogroup").count(), 1);
+      await page.getByRole("radio", { name: scenario === "send" ? "Allow" : "Read & write" }).check();
+    } else if (scenario === "section") {
+      await mail.locator('button[data-set="write"]').press("Enter");
+      assert(await radio("send", "write").isChecked() && await radio("shared-send", "write").isChecked());
+      assert(await radio("advanced", "none").isChecked() && await radio("files", "none").isChecked());
+      await mail.locator('button[data-set="read"]').press("Enter");
+      assert(await radio("send", "none").isChecked() && await radio("shared-send", "none").isChecked());
+      await mail.locator(".scopes summary").first().press("Enter");
+      assert(await mail.getByText("Mail.Read", { exact: true }).first().isVisible());
     } else if (javaScriptEnabled) {
       assert(await button("approve").isDisabled());
-      if (scenario === "send") {
-        assert.equal(await quick("read").count(), 0);
-        assert.equal(await page.getByRole("radiogroup").count(), 1);
-      }
       await quick(scenario === "read" ? "read" : "write").click();
+      assert(await radio("advanced", "none").isChecked());
+      if (scenario === "read") {
+        await page.locator("#review summary").press("Enter");
+        const details = await page.locator("#review ul").innerText();
+        assert(details.includes("Files.ReadWrite") && details.includes("Tasks.ReadWrite"));
+        assert(!details.includes("Files.Read.All"));
+      }
+      if (scenario === "full" || scenario === "narrow") {
+        await page.locator("#review summary").press("Enter");
+        const review = await page.locator("#review").innerText();
+        assert(review.includes("Mailbox rules") && review.includes("File sharing"));
+        await page.locator("#review summary").press("Enter");
+        const cross = page.locator("details.section").filter({ has: radio("advanced", "none") });
+        await cross.locator("summary").first().press("Enter");
+        await radio("advanced", "write").click();
+        assert(await radio("advanced", "write").isChecked());
+      }
       assert(await radio("send", scenario === "read" ? "none" : "write").isChecked());
       if (scenario === "narrow") {
         await radio("send", "none").click();
-        assert(await radio("advanced", "read").isChecked());
+        assert(await radio("advanced", "none").isChecked());
+        await radio("advanced", "read").click();
         await radio("mail", "none").click();
         assert(await radio("advanced", "none").isChecked());
       }
@@ -98,15 +131,17 @@ async function exercise(browser, tls, scenario, javaScriptEnabled) {
     }
 
     step = "posting the browser decision";
-    const [response] = await Promise.all([
+    const submit = () => Promise.all([
       page.waitForResponse(r => r.request().method() === "POST"),
       button(scenario === "cancel" ? "cancel" : "approve").click(),
     ]);
+    let [response] = await submit();
     assert(post.origin === origin && (!post.referer || post.referer === origin + "/"));
     if (scenario === "empty") {
       assert(response.status() === 400 && !returned && !refreshes);
-      assert(await page.getByRole("heading", { name: "Start a new connection" }).isVisible());
-      return;
+      assert(await page.getByRole("alert").isVisible());
+      await radio("mail", "read").click();
+      [response] = await submit();
     }
     assert(response.status() === 302 && !returned.referer);
     const { params: result } = returned;
@@ -142,7 +177,7 @@ try {
     headless: true, executablePath: process.env.M365_CHROMIUM_PATH || undefined,
     args: ["--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"],
   });
-  for (const name of ["empty", "manual", "cancel", "generic", "read", "full", "narrow", "send"]) {
+  for (const name of ["empty", "manual", "cancel", "generic", "read", "full", "narrow", "section", "send", "combined"]) {
     current = name;
     await exercise(browser, { key: bundle, cert: bundle }, name, !["empty", "manual", "cancel"].includes(name));
     console.log("Consent passed", name);

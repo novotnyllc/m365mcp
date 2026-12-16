@@ -39,7 +39,8 @@ test("clean, escaped, non-framable, one-use consent, fresh credentials and froze
   expect(page.headers["cache-control"]).toBe("no-store");
   expect(page.body).toContain("&lt;test@example.org&gt;");
   expect(page.body).toContain(params.client_id);
-  expect(page.body).toMatch(/value="Read-Only" checked/);
+  expect(page.body).toContain('name="preset" value="Read-Only" required');
+  expect(page.body).not.toMatch(/name="preset"[^>]* checked/);
   expect(page.body).not.toMatch(/initial-refresh|pre-consent/);
   expect(JSON.stringify([...db.rows.values()])).not.toMatch(/initial-refresh|pre-consent/);
   expect((await approve("Full Access", "bad")).status).toBe(400);

@@ -7,6 +7,11 @@ import { styles } from "./consent-styles.ts";
 export type ConsentGroup = {
   id: string;
   label: string;
+  section?: string;
+  readScopes?: readonly string[];
+  writeScopes?: readonly string[];
+  writeIncludesRead?: boolean;
+  readRequiresWrite?: readonly string[];
   read?: string;
   write?: string;
   requiresAll?: boolean;
@@ -16,6 +21,7 @@ const escapes: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;"
 const escape = (value: string) => value.replace(/[&<>"']/g, (c) => escapes[c]!);
 
 const icons = {
+  expand: "m9 5 7 7-7 7",
   account: "M20 21v-1a6 6 0 0 0-6-6h-4a6 6 0 0 0-6 6v1 M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0Z",
   client: "M4 3h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM12 17v4m-4 0h8",
   destination: "M3 19v-4a7 7 0 0 1 7-7h11m-6-6 6 6-6 6",
@@ -45,8 +51,20 @@ export function page(res: ServerResponse, content: string, grouped = false, stat
 <main>${content}</main>${grouped ? `<script nonce="${nonce}">${controls}</script>` : ""}</html>`);
 }
 
+function scopeDetails({ label, read, readScopes, writeScopes, writeIncludesRead }: ConsentGroup) {
+  if (!readScopes && !writeScopes) return "";
+  function list(label: string, scopes?: readonly string[]) {
+    if (!scopes) return "";
+    const names = scopes.map(scope => `<code>${escape(scope)}</code>`).join(", ");
+    return `<p><strong>${label}</strong> · ${names || "No additional scopes"}</p>`;
+  }
+  return `<details class="scopes"><summary aria-label="API scopes for ${escape(label)}">API scopes</summary>
+    ${list("Read uses", readScopes)}${list(read || writeIncludesRead ? "Read &amp; write uses" : "Allow uses", writeScopes)}</details>`;
+}
+
 function area(group: ConsentGroup, i: number) {
   const { id, label, read, write, requiresAll } = group;
+  const binary = write && !read && !group.writeIncludesRead;
   function option(value: string, text: string) {
     return `<label><input type="radio" name="access.${escape(id)}" value="${value}"${value === "none" ? " checked" : ""}>
       <span>${text}</span></label>`;
@@ -55,46 +73,93 @@ function area(group: ConsentGroup, i: number) {
     read && "Reading requires read access in every area that supports it.",
     write && "Writing requires full access to every other area.",
   ].filter(Boolean).join(" ") : "";
-  return `<div class="area" role="radiogroup" aria-labelledby="area-${i}" aria-describedby="info-${i}"${requiresAll ? " data-advanced" : ""}>
+  return `<div class="area" role="radiogroup" aria-labelledby="area-${i}" aria-describedby="info-${i}"${requiresAll ? " data-advanced" : ""}${binary ? " data-action" : ""}>
     <div>
       <h3 id="area-${i}">${escape(label)}</h3>
       <div id="info-${i}">
         ${read ? `<p>${escape(read)}</p>` : ""}
-        ${write ? `<p>${read ? "<strong>Write</strong> · " : ""}${escape(write)}</p>` : ""}
+        ${write ? `<p>${read ? "<strong>Write</strong> · " : ""}<span class="effect">${escape(write)}</span></p>` : ""}
         ${requirements ? `<p>${requirements}</p>` : ""}
+        ${read && group.readRequiresWrite?.length ? `<p class="scope-alert">Read-only tools here require write-capable scopes · ${escape(group.readRequiresWrite.join(", "))}</p>` : ""}
       </div>
+      ${scopeDetails(group)}
     </div>
     <div class="choices">
       ${option("none", "None")}
       ${read ? option("read", "Read") : ""}
-      ${write ? option("write", read ? "Read &amp; write" : "Allow") : ""}
+      ${write ? option("write", binary ? "Allow" : "Read &amp; write") : ""}
     </div>
   </div>`;
 }
 
-function permissions(groups: readonly ConsentGroup[]) {
+function shortcuts(groups: readonly ConsentGroup[], section?: string) {
+  if (groups.length < 2) return "";
+  const ordinary = groups.filter(g => !g.requiresAll);
+  const broad = groups.find(g => g.requiresAll);
+  const label = section ? "Set access for " + escape(section) : "Set all permissions shown";
+  const actions = ordinary.filter(g => g.write && !g.read && !g.writeIncludesRead).map(g => "“" + escape(g.label) + "”");
+  const action = (level: "none" | "read" | "write", text: string) =>
+    `<button type="button" data-set="${level}">${section ? "" : icon(level === "none" ? "off" : level)}${text}</button>`;
+  return `<div class="${section ? "local" : "quick"}" role="group" aria-label="${label}" hidden>
+    ${section ? "<span>Apply to this section</span>" : ""}
+    ${action("none", "All off")}
+    ${ordinary.some(g => g.read) ? action("read", "Read only") : ""}
+    ${ordinary.some(g => g.write) ? action("write", "Read &amp; write") : ""}
+    ${section && actions.length ? `<p>Read &amp; write includes ${new Intl.ListFormat("en").format(actions)}.</p>` : ""}
+    ${broad ? `<p>These shortcuts leave “${escape(broad.section ?? broad.label)}” off.
+      ${broad.write ? `<strong>Separate write permission</strong> · ${escape(broad.write)}` : ""}</p>` : ""}
+  </div>`;
+}
+
+function permissions(groups: readonly ConsentGroup[], retry?: boolean) {
+  // A cross-service option must never be enabled by a single section's shortcut.
+  const sections = Map.groupBy(groups, group => group.requiresAll ? group : group.section);
+  let index = 0;
+  const content = Array.from(sections.values(), members => {
+    const rows = members.map(group => area(group, index++)).join("");
+    const name = members[0]!.section;
+    if (!name) return rows;
+    const preview = members.map(group => escape(group.label)).join(" · ");
+    return `<details class="section"${retry || sections.size === 1 ? " open" : ""}>
+      <summary>${icon("expand")}<strong>${escape(name)}</strong>
+        <span class="tally"></span><span class="preview">${preview}</span>
+      </summary>
+      ${members.length > 1 ? shortcuts(members, name) : ""}
+      ${rows}
+    </details>`;
+  }).join("");
   return `<h2>Choose permissions</h2>
-    <p>Give this client only the access it needs.</p>
-    <div class="quick" role="group" aria-label="Set all permissions" hidden>
-      <button type="button" data-set="none">${icon("off")}All off</button>
-      ${groups.some(g => g.read) ? `<button type="button" data-set="read">${icon("read")}Read only</button>` : ""}
-      ${groups.some(g => g.write) ? `<button type="button" data-set="write">${icon("write")}Full access</button>` : ""}
-    </div>
+    <p>Choose only the permissions this client needs.</p>
+    ${shortcuts(groups)}
     <noscript><p>Select at least one area before allowing access.</p></noscript>
-    ${groups.map(area).join("")}`;
+    ${content}`;
 }
 
 function levels(presets: Preset[]) {
   return `<h2>Choose an access level</h2>
     <p>Choose only what this client needs.</p>
     <fieldset><legend>Access level</legend>
-      ${presets.map((p, i) => `<label><input type="radio" name="preset" value="${escape(p.name)}"${i === 0 ? " checked" : ""}> <bdi>${escape(p.name)}</bdi></label>`).join("")}
+      ${presets.map(p => `<label><input type="radio" name="preset" value="${escape(p.name)}" required> <bdi>${escape(p.name)}</bdi></label>`).join("")}
     </fieldset>`;
+}
+
+function duration(seconds: number) {
+  const unit = seconds % 86400 === 0 ? "day" : seconds % 3600 === 0 ? "hour" : seconds % 60 === 0 ? "minute" : "second";
+  const count = seconds / { day: 86400, hour: 3600, minute: 60, second: 1 }[unit];
+  return count + " " + unit + (count === 1 ? "" : "s");
 }
 
 export function consentPage(
   res: ServerResponse,
-  data: { client_id: string; label: string; redirect_uri: string; csrf: string },
+  data: {
+    client_id: string;
+    label: string;
+    redirect_uri: string;
+    csrf: string;
+    tid?: string;
+    selectionError?: boolean;
+    absoluteGrantTtlS?: number;
+  },
   presets: Preset[],
   groups?: readonly ConsentGroup[],
 ) {
@@ -102,8 +167,14 @@ export function consentPage(
   const redirect = new URL(data.redirect_uri);
   const loopback = ["127.0.0.1", "[::1]", "localhost"].includes(redirect.hostname);
   const destination = loopback || redirect.origin === "null" ? data.redirect_uri : redirect.origin;
-  const limits = `<p class="limits">The proxy and MCP server limit tool access. Microsoft Entra tokens may include broader permissions already granted.</p>`;
+  const limits = `<p class="limits">The proxy and MCP server limit tool access.${groups ? " Even read-only tools can require write permissions." : ""} Microsoft Entra tokens may include broader permissions already granted.</p>`;
   const broad = groups?.find(group => group.requiresAll);
+  const durationLimit = data.absoluteGrantTtlS ? ` (up to ${duration(data.absoluteGrantTtlS)})` : "";
+  const renewal = `Access can renew until it expires${durationLimit} or is revoked. A server operator can disconnect this client.`;
+  const error = data.selectionError ? `<div role="alert" tabindex="-1" autofocus>
+    <strong>Check your selection</strong>
+    <p>${groups ? "Choose at least one permission and check the requirements for any access across services." : "Select an access level before approving."} Your choices have been reset.</p>
+  </div>` : "";
   const clientID = `<code dir="ltr">${escape(data.client_id)}</code>`;
   const different = client?.origin !== redirect.origin;
   const warning = different || loopback
@@ -129,17 +200,34 @@ export function consentPage(
       </section>
       <form method="post" autocomplete="off">
         <input type="hidden" name="csrf" value="${escape(data.csrf)}">
-        ${groups ? permissions(groups) : levels(presets) + limits}
+        ${error}
+        ${groups ? permissions(groups, data.selectionError) : levels(presets) + limits}
         <footer>
-          ${groups ? `<div class="impact" role="status"><p id="summary"></p>
-            <p id="full" hidden>${icon("warning")}${escape(broad?.write ?? "")}</p></div>` : ""}
+          <div class="impact">
+            ${groups ? `<div role="status"><p id="summary"></p>
+              <p id="full" hidden>${icon("warning")}${escape(broad?.write ?? "")}</p>
+            </div>` : ""}
+            <details id="review">
+              <summary>Review connection and access</summary>
+              <div class="review-body" role="region" aria-label="Connection review">
+                <p><strong>Signed in as</strong> <bdi>${escape(data.label)}</bdi></p>
+                ${data.tid ? `<p><strong>Tenant ID</strong> <code>${escape(data.tid)}</code></p>` : ""}
+                <p><strong>MCP client ID</strong> ${client ? clientID : `Unverified registration · ${clientID}`}</p>
+                <p><strong>Return destination</strong> <code dir="ltr">${escape(redirect.host || destination)}</code></p>
+                ${warning}
+                <p>${renewal}</p>
+                ${groups ? '<ul aria-label="Selected permission details"></ul>' : ""}
+              </div>
+            </details>
+          </div>
           <div class="actions">
-            <button name="decision" value="cancel">Cancel</button>
+            <button name="decision" value="cancel" formnovalidate>Cancel</button>
             <button name="decision" value="approve">${groups ? "Allow selected access" : "Allow access"}</button>
           </div>
         </footer>
       </form>
     </div>`,
     !!groups,
+    data.selectionError ? 400 : 200,
   );
 }
