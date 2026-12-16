@@ -47,7 +47,8 @@ for (const template of [arm, ...Object.values(arm.resources).map(r => r.properti
   }
 }
 
-function verify({ diagnostics, predictedResources: resources, outputs }, mode, stage, proxy, small) {
+function verify({ diagnostics, predictedResources: resources, outputs }, mode, stage, proxy, small, regions) {
+  const { location = 'eastus', identityLocation = location } = regions
   assert.deepEqual(diagnostics, [])
   const all = suffix => resources.filter(r => r.type.endsWith('/' + suffix))
   function one(suffix) {
@@ -60,6 +61,13 @@ function verify({ diagnostics, predictedResources: resources, outputs }, mode, s
   assert(!JSON.stringify(outputs).includes('secret'))
   const identity = one('userAssignedIdentities')
   const account = one('databaseAccounts')
+  assert.equal(identity.location, identityLocation)
+  assert.equal(identity.name, 'm365mcp-identity')
+  assert.equal(account.location, location)
+  assert.equal(account.properties.locations[0].locationName, location)
+  for (const resource of resources.filter(r => r.type.startsWith('Microsoft.App/'))) {
+    assert.equal(resource.location, location, resource.type)
+  }
   const db = one('sqlDatabases')
   const state = one('sqlDatabases/containers').properties
   const props = account.properties
@@ -231,11 +239,12 @@ function verify({ diagnostics, predictedResources: resources, outputs }, mode, s
 const example = readFileSync(join(infra, 'main.bicepparam.example'), 'utf8')
 const dir = mkdtempSync(join(infra, 'test', '.render-'))
 try {
-  for (const [mode, stage, proxy, small] of [
-    ['free-tier', 'none', false, false],
-    ['serverless', 'prepare', true, false],
-    ['free-tier', 'bind', false, true],
-    ['serverless', 'bind', true, true],
+  const fallback = { location: 'eastus2', identityLocation: 'eastus' }
+  for (const [mode, stage, proxy, small, regions] of [
+    ['free-tier', 'none', false, false, {}],
+    ['serverless', 'prepare', true, false, { location: 'eastus2' }],
+    ['free-tier', 'bind', false, true, fallback],
+    ['serverless', 'bind', true, true, fallback],
   ]) {
     const params = example.replace("'./main.bicep'", "'../../main.bicep'")
       .replace("param cosmosMode = 'free-tier'", "param cosmosMode = '" + mode + "'")
@@ -250,14 +259,15 @@ try {
         "param operatorPrincipalId = '" + operator + "'",
       ].join('\n') : "param allowedTenants = ['example.org']")
       + (proxy && stage === 'bind' ? "\nparam originCertPfxBase64 = 'ZmFrZQ=='\nparam originCertPassword = 'test'\n" : '')
+      + Object.entries(regions).map(([key, value]) => "\nparam " + key + " = '" + value + "'\n").join('')
     const input = join(dir, 'example.bicepparam')
     writeFileSync(input, params)
     bicep('lint', input)
     bicep('build-params', input, '--stdout')
     bicep('snapshot', input, '--mode', 'overwrite', '--location', 'eastus', '--resource-group', 'test-rg',
       '--subscription-id', '00000000-0000-0000-0000-000000000999')
-    verify(JSON.parse(readFileSync(join(dir, 'example.snapshot.json'), 'utf8')), mode, stage, proxy, small)
-    console.log('Verified ARM', { mode, stage, proxy, small })
+    verify(JSON.parse(readFileSync(join(dir, 'example.snapshot.json'), 'utf8')), mode, stage, proxy, small, regions)
+    console.log('Verified ARM', { mode, stage, proxy, small, ...regions })
   }
 } finally {
   rmSync(dir, { recursive: true })

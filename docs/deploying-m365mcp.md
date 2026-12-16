@@ -75,6 +75,7 @@ Copy [main.bicepparam.example](../infra/main.bicepparam.example) once to `infra/
 | Parameter | Operator choice |
 | --- | --- |
 | `baseName`, `location` | Use a lowercase prefix beginning with a letter, 3–20 characters. Location defaults to the group's region. Keep both stable. |
+| `identityLocation` | Defaults to `location`. For an existing UAMI, keep its original region on every deployment. |
 | `entraClientId`, `sidecarDigest`, `masterKeysJson`, `alertEmail` | The example reads `ENTRA_CLIENT_ID`, `SIDECAR_DIGEST_HEX`, `MASTER_KEYS` and `ALERT_EMAIL`. |
 | `upstreamDigest` | Use the reviewed default from [main.bicep](../infra/main.bicep). Overrides also take bare SHA-256 hex. |
 | `allowedTenants`, `allowedSubjects` | Supply at least one nonempty array. Domains or tenant GUIDs admit all eligible members. For named users only, set `allowedTenants = []` and use `domain/oid` or `tid/oid` strings. The two lists are additive. |
@@ -86,6 +87,8 @@ Copy [main.bicepparam.example](../infra/main.bicepparam.example) once to `infra/
 | `monthlyBudget` | Defaults to 5 in billing currency. The actual-cost alert at 100% is advisory. Test its destination and the managed identity activity alerts. |
 | `budgetStart` | Before creating the budget, export `BUDGET_START=$(date -u +%Y-%m-01)` once. Save the resulting date in deployment settings and reuse it on every redeployment. For an existing budget, use the original UTC start date in returned `YYYY-MM-01` form. |
 | `customDomainStage`, `customDomain`, `cloudflareProxyEnabled` | For the generated hostname keep `none`, empty domain and `false`. For a custom subdomain start with `prepare` and set the hostname without a scheme. |
+
+If regional capacity blocks the first deployment after the UAMI was created, check which resources exist. If neither Cosmos nor the Container Apps environment exists, choose a region with capacity for both. For example, set `param location = 'eastus2'` and `param identityLocation = 'eastus'` in the parameter file to retain the East US identity. Keep the resource group and base name unchanged. Check what-if for unexpected replacements and confirm the UAMI principal ID is unchanged after deployment. If an account or environment already exists, stop and plan a migration. Do not delete the account or recreate the identity to retry.
 
 Run validation and provisioning. Use the same deployment name and parameter file for each stage. Stop on any error before reading outputs from a previous run.
 
