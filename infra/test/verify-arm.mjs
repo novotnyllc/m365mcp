@@ -24,11 +24,12 @@ const env = {
   MASTER_KEYS: JSON.stringify({ current: Buffer.alloc(32, 1).toString('base64') }),
   ALERT_EMAIL: 'operator@example.org',
   BUDGET_START: '2025-01-01',
+  EXISTING_MONTHLY_COST_CENTS: '100',
 }
 
 function bicep(...args) {
   return execFileSync(process.env.BICEP || (existsSync(cli) ? cli : 'bicep'), args, {
-    cwd: infra, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'],
+    cwd: infra, env, encoding: 'utf8', stdio: ['ignore', 'pipe', args[1]?.endsWith('insufficient.bicepparam') ? 'pipe' : 'inherit'],
   })
 }
 
@@ -45,6 +46,10 @@ for (const digest of ['sidecarDigest', 'controllerDigest', 'runnerDigest']) {
 assert.equal(arm.parameters.sandboxDiskImageId.defaultValue, undefined)
 assert.equal(arm.parameters.sandboxDiskImageId.minLength, 1)
 assert.equal(arm.parameters.analysisEnabled.defaultValue, true)
+assert.equal(arm.parameters.existingMonthlyCostCents.defaultValue, undefined)
+assert.equal(arm.parameters.existingMonthlyCostCents.minValue, 0)
+assert.equal(arm.parameters.analysisBudgetCents.minValue, 293)
+assert.equal(arm.parameters.analysisBudgetCents.maxValue, 500)
 assert.equal(arm.parameters.analysisMonthlyLimit.minValue, 1)
 assert.equal(arm.parameters.analysisMonthlyLimit.maxValue, 1000)
 assert.equal(arm.parameters.allowedCimdClients.defaultValue, undefined)
@@ -272,6 +277,7 @@ function verify({ diagnostics, predictedResources: resources, outputs }, mode, s
       audience, signEnv, cleanupEnv,
       { name: 'ANALYSIS_ENABLED', value: small ? 'false' : 'true' },
       { name: 'ANALYSIS_MONTHLY_LIMIT', value: small ? '37' : '1000' },
+      { name: 'ANALYSIS_HEADROOM_CENTS', value: small ? '293' : proxy ? '500' : '400' },
       { name: 'AZURE_CLIENT_ID', value: outputs.controllerClientId },
       { name: 'COSMOS_ENDPOINT', value: outputs.cosmosEndpoint },
       { name: 'COSMOS_DATABASE', value: 'analysis' },
@@ -400,7 +406,7 @@ function verify({ diagnostics, predictedResources: resources, outputs }, mode, s
   }
 
   const budget = one('budgets').properties
-  assert.equal(budget.amount, 5)
+  assert.equal(budget.amount, small ? 4 : proxy ? 8 : 5)
   assert.equal(budget.timeGrain, 'Monthly')
   assert.equal(budget.timePeriod.startDate, env.BUDGET_START + 'T00:00:00Z')
   assert.deepEqual(budget.notifications.actualCost.contactEmails, [env.ALERT_EMAIL])
@@ -447,8 +453,11 @@ try {
         "param absoluteGrantTtlS = 2592000",
         "param analysisEnabled = false",
         "param analysisMonthlyLimit = 37",
+        "param analysisBudgetCents = 293",
+        "param monthlyBudget = 4",
         "param operatorPrincipalId = '" + operator + "'",
       ].join('\n') : "param allowedTenants = ['example.org']")
+      + (!small && proxy ? "\nparam monthlyBudget = 8\n" : "")
       + (proxy && stage === 'bind' ? "\nparam originCertPfxBase64 = 'ZmFrZQ=='\nparam originCertPassword = 'test'\n" : '')
       + Object.entries(regions).map(([key, value]) => "\nparam " + key + " = '" + value + "'\n").join('')
     const input = join(dir, 'example.bicepparam')
@@ -459,6 +468,16 @@ try {
       '--subscription-id', '00000000-0000-0000-0000-000000000999')
     verify(JSON.parse(readFileSync(join(dir, 'example.snapshot.json'), 'utf8')), mode, stage, proxy, small, regions)
     console.log('Verified ARM', { mode, stage, proxy, small, ...regions })
+  }
+  for (const [monthlyBudget, analysisEnabled, existing] of [[2, false, 0], [3, true, 7], [5, false, 208]]) {
+    const input = join(dir, 'insufficient.bicepparam')
+    const params = example.replace("'./main.bicep'", "'../../main.bicep'")
+      .replace("int(readEnvironmentVariable('EXISTING_MONTHLY_COST_CENTS'))", String(existing))
+      + "\nparam monthlyBudget = " + monthlyBudget + "\nparam analysisEnabled = " + analysisEnabled + "\n"
+    writeFileSync(input, params)
+    assert.throws(() => bicep('snapshot', input, '--mode', 'overwrite', '--location', 'eastus',
+      '--resource-group', 'test-rg', '--subscription-id', '00000000-0000-0000-0000-000000000999'),
+    error => error.status !== 0 && /Insufficient analysis headroom/.test(error.stderr))
   }
 } finally {
   rmSync(dir, { recursive: true })

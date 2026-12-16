@@ -167,6 +167,7 @@ test("failed deletion withholds a valid result and keeps launch admission closed
   f.sandbox.remove.mockRejectedValueOnce(Error("canary"));
   expect(await f.launch(b)).toEqual({ status: "unavailable" });
   expect(await f.reserve(reservation(2, 2))).toEqual({ status: "unavailable" });
+  f.sandbox.inventory.mockResolvedValue([{ id: "guest", run: b.run }]);
   expect(await f.cleanup()).toEqual({ status: "reconciled" });
   expect(await f.reserve(reservation(2, 2))).toEqual({ status: "reserved" });
   expect(f.logs.join()).not.toContain("canary");
@@ -302,18 +303,37 @@ test("reject duplicate run labels, malformed job configuration and shared author
   expect(await f.reserve(reservation(2, 2))).toEqual({ status: "unavailable" });
 });
 
-test("reconcile lost verification with durable deletion evidence, retaining the charge",async()=>{
-  const f=fixture();
-  const b=reservation();
+test("reconcile lost verification with durable deletion evidence, retaining the charge", async () => {
+  const f = fixture();
+  const b = reservation();
   await f.reserve(b);
-  f.sandbox.remove.mockImplementationOnce(async(_id,_signal,evidence)=>{
+  f.sandbox.remove.mockImplementationOnce(async (_id, _signal, evidence) => {
     expect(evidence?.acknowledged).toBe(false);
     await evidence!.record();
     throw Error("GET timed out");
   });
-  expect(await f.launch(b)).toEqual({status:"unavailable"});
-  expect(await f.reserve(reservation(2,2))).toEqual({status:"unavailable"});
-  expect(await f.cleanup()).toEqual({status:"reconciled"});
+  expect(await f.launch(b)).toEqual({ status: "unavailable" });
+  expect(await f.reserve(reservation(2, 2))).toEqual({ status: "unavailable" });
+  expect(await f.cleanup()).toEqual({ status: "reconciled" });
   expect(f.sandbox.remove.mock.calls[1]?.[2]?.acknowledged).toBe(true);
-  expect(await f.reserve(reservation(2,2))).toEqual({status:"reserved"});
+  expect(await f.reserve(reservation(2, 2))).toEqual({ status: "reserved" });
 });
+
+test.each(["", reservation(2).run])(
+  "never reconcile a stored ID against a missing or conflicting run label '%s'",
+  async (run) => {
+    const f = fixture();
+    const b = reservation();
+    await f.reserve(b);
+    f.sandbox.remove.mockRejectedValueOnce(Error());
+    await f.launch(b);
+    f.sandbox.remove.mockClear();
+    f.sandbox.inventory.mockResolvedValue([{ id: "guest", run }]);
+    expect(await f.cleanup()).toEqual({ status: "unavailable" });
+    expect(f.sandbox.remove).not.toHaveBeenCalled();
+    expect(f.db.rows.get("admission")?.value).toMatchObject({
+      incident: true,
+      active: [{ stage: "uncertain", run: b.run, guest: "guest" }],
+    });
+  },
+);

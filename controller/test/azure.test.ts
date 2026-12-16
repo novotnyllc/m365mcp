@@ -44,6 +44,7 @@ const output = frame('{"rows":[]}');
 const stdout = (data: Uint8Array): SandboxExecEvent => ({ type: "stdout", data });
 const exit = { type: "exitCode", exitCode: 0 } as const;
 const notFound = { status: 404, body: { error: { code: "NotFound" } } };
+const evidence = { run, acknowledged: false, async record() {} };
 const active = () => new AbortController().signal;
 type Reply = { status: number; body?: unknown; headers?: Record<string, string> };
 type Route = Reply | (() => Reply | Promise<Reply>);
@@ -116,7 +117,7 @@ test("serialize exactly one private XS guest, run only the supervisor and delete
   const deadline = Date.now() + 1_000;
   const result = await f.launch(active(), input, deadline);
   expect(Buffer.from(result)).toEqual(output);
-  await f.api.remove(id, active());
+  await f.api.remove(id, active(), evidence);
   expect(f.calls.map(c => c.route)).toEqual([
     "GET diskimages/private-disk-id", "POST sandboxes", "GET sandboxes/guest-1",
     "DELETE sandboxes/guest-1", "GET sandboxes/guest-1", "GET sandboxes", "GET snapshots", "GET volumes",
@@ -171,7 +172,7 @@ test("keep an acknowledged ID available to clean up after an incomplete create r
   const f = fixture();
   f.routes["POST sandboxes"] = { status: 201, body: { id } };
   expect(await f.api.create(run, active())).toBe(id);
-  await f.api.remove(id, active());
+  await f.api.remove(id, active(), evidence);
   expect(f.calls.filter(c => c.route.startsWith("DELETE"))).toHaveLength(1);
 });
 
@@ -215,7 +216,7 @@ test.each(wrongSettings.map((patch, i) => [i, patch] as const))("unsafe readback
   try {
     await expect(f.launch()).rejects.toThrow(ConfigurationError);
   } finally {
-    await f.api.remove(known, active());
+    await f.api.remove(known, active(), evidence);
   }
   expect(f.startExecSession).not.toHaveBeenCalled();
   expect(f.session.sendInput).not.toHaveBeenCalled();
@@ -295,7 +296,7 @@ test("cancellation while provisioning never sends input and leaves cleanup indep
   };
   await expect(f.launch(cancel.signal)).rejects.toThrow();
   expect(f.startExecSession).not.toHaveBeenCalled();
-  await f.api.remove(known, active());
+  await f.api.remove(known, active(), evidence);
 });
 
 test("cancellation during backpressure releases the session and stops later sends even if a write completes late", async () => {
@@ -316,7 +317,7 @@ test("cancellation during backpressure releases the session and stops later send
   expect(f.session.close).toHaveBeenCalledOnce();
   expect(f.session.sendInput).toHaveBeenCalledOnce();
   expect(f.session.closeInput).not.toHaveBeenCalled();
-  await f.api.remove(id, active());
+  await f.api.remove(id, active(), evidence);
 });
 
 test("inventory pages are confined to the dedicated group and include unmatched guests", async () => {
@@ -346,13 +347,15 @@ test("uncertain delete, visible guest or retained volume/snapshot blocks release
     ["DELETE sandboxes/guest-1", { status: 500, body: { error: { message: "private" } } }],
     ["DELETE sandboxes/guest-1", { status: 204 }], // GET still finds the guest
     ["GET sandboxes", { status: 200, body: { value: [guest] } }],
+    ["GET sandboxes", { status: 200, body: { value: [{ ...guest, id: "duplicate-label" }] } }],
+    ["GET sandboxes", { status: 200, body: { value: [{ ...guest, labels: {} }] } }],
     ["GET volumes", { status: 200, body: { value: [{ name: "persistent" }] } }],
     ["GET snapshots", { status: 200, body: { value: [{ id: "memory" }] } }],
     ["GET volumes", { status: 403, body: { error: { message: "private" } } }],
   ] as const) {
     const f = fixture();
     f.routes[route] = reply;
-    await expect(f.api.remove(id, active())).rejects.toThrow(/^sandbox deletion unconfirmed$/);
+    await expect(f.api.remove(id, active(), evidence)).rejects.toThrow(/^sandbox deletion unconfirmed$/);
     expect(f.calls.filter(c => c.route.startsWith("DELETE"))).toHaveLength(1);
   }
 });
@@ -405,7 +408,7 @@ test("abort before create and lost create response have distinct cleanup outcome
   f.routes["GET sandboxes"] = { status: 200, body: { value: [guest] } };
   expect(await f.api.inventory(active())).toEqual([{ id, run }]);
   f.routes["GET sandboxes"] = { status: 200, body: { value: [] } };
-  await f.api.remove(id, active());
+  await f.api.remove(id, active(), evidence);
   expect(f.calls.filter(c => c.route === "POST sandboxes")).toHaveLength(1);
   expect(f.startExecSession).not.toHaveBeenCalled();
 });
@@ -416,9 +419,9 @@ test("a durable DELETE 204 permits retrying only GET 404 and retained-state inve
   let acknowledged=false;
   const record=async()=>{acknowledged=true};
   f.routes["GET snapshots"]={status:500};
-  await expect(f.api.remove(id,active(),{acknowledged,record})).rejects.toThrow();
+  await expect(f.api.remove(id,active(),{run,acknowledged,record})).rejects.toThrow();
   expect(acknowledged).toBe(true);
   f.routes["GET snapshots"]={status:200,body:{value:[]}};
-  await f.api.remove(id,active(),{acknowledged,record});
+  await f.api.remove(id,active(),{run,acknowledged,record});
   expect(f.calls.filter(c=>c.route.startsWith("DELETE"))).toHaveLength(1);
 });

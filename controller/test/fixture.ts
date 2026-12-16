@@ -73,7 +73,7 @@ export function frame(text = '{"rows":[]}') {
   return Buffer.concat([header, data]);
 }
 
-export function fixture(monthly = 1000, db = new Memory(), settings = config) {
+export function fixture(monthly = 1000, db = new Memory(), settings = config, headroomCents = 500) {
   const logs: string[] = [];
   const sandbox = {
     create: vi.fn<Sandbox["create"]>(async () => "guest"),
@@ -81,7 +81,7 @@ export function fixture(monthly = 1000, db = new Memory(), settings = config) {
     remove: vi.fn<Sandbox["remove"]>(async () => {}),
     inventory: vi.fn<Sandbox["inventory"]>(async () => []),
   };
-  const ledger = new Ledger(db, monthly);
+  const ledger = new Ledger(db, monthly, headroomCents);
   const handler = controller(settings, ledger, sandbox, (line) => logs.push(line));
   const requests: { purpose: Purpose; body: string; signature: string }[] = [];
   const send: typeof fetch = async (url, init) => {

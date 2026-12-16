@@ -11,7 +11,15 @@ const controller = (timeout + deleteTimeout + 2 * accountingTimeout) / 1000 + co
 const broker = 3 * (timeout / 1000 + 300);
 const attempt = (allowance + controller + broker) * rate;
 const extras = 0.25;
-export const monthlyCap = Math.floor((5 - cleanup - extras) / attempt);
+// Headroom excludes existing work and is capped at the feature target.
+// A paused deployment still pays for reconciliation and storage.
+export function launchLimit(headroomCents: number) {
+  if (!Number.isInteger(headroomCents) || headroomCents > 500) throw Error();
+  const remaining = headroomCents / 100 - cleanup - extras;
+  if (remaining < 0) throw Error();
+  return Math.floor(remaining / attempt);
+}
+export const monthlyCap = launchLimit(500);
 export const cost = {
   estimate:
     "One XS launch for all reads, $" +

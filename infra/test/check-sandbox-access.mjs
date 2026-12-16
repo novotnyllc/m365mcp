@@ -1,7 +1,8 @@
-// Post-deployment release gate. Requires subscription Reader (including role,
-// UAMI and Cosmos SQL role inventory) and Graph directory read access for the
+// Post-deployment release gate. Requires subscription Reader, managed identity
+// attachment inventory and Graph directory read access for the
 // two managed identities. Never fetch keys, listSecrets, tokens or tenant data.
 import { execFileSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 import { parseArgs } from 'node:util'
 
 class Refused extends Error {}
@@ -24,7 +25,8 @@ function target(args) {
   const option = { type: 'string' }
   const { values: v, tokens } = parseArgs({ args, tokens: true, options: {
     'tenant-id': option, subscription: option, 'sandbox-group-id': option, 'cosmos-account-id': option,
-    'operator-principal-id': option,
+    'operator-principal-id': option, 'sidecar-digest': option, 'controller-digest': option,
+    'runner-digest': option, 'upstream-digest': option, 'sandbox-disk-image': option,
   } })
   const tenant = v['tenant-id'], subscription = v.subscription, operator = v['operator-principal-id']
   const group = v['sandbox-group-id'], account = v['cosmos-account-id']
@@ -36,7 +38,15 @@ function target(args) {
     same(path.exec(account)?.[0], prefix[0]) &&
     /^Microsoft\.DocumentDB\/databaseAccounts\/[a-z0-9-]{3,44}$/i.test(account.slice(prefix[0].length)),
   'Supply --tenant-id, --subscription, --sandbox-group-id and --cosmos-account-id for one deployment')
-  return { tenant, subscription, group, account, operator, provider: prefix[0], name: base[1] }
+  const sidecar = v['sidecar-digest'], controller = v['controller-digest']
+  const runner = v['runner-digest'], disk = v['sandbox-disk-image']
+  const pinned = JSON.parse(readFileSync(new URL('../m365-effects.json', import.meta.url), 'utf8')).image
+  const upstream = v['upstream-digest'] ?? pinned
+  requireCheck([sidecar, controller, runner, upstream].every(digest => /^[0-9a-f]{64}$/.test(digest)) &&
+    upstream === pinned && disk && /^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,127}$/.test(disk),
+  'Supply reviewed sidecar, controller and runner digest hex values, pinned upstream and verified sandbox disk ID')
+  return { tenant, subscription, group, account, operator, provider: prefix[0], name: base[1],
+    pins: { sidecar, controller, runner, disk, upstream }, resourceGroup: prefix[2] }
 }
 
 function azure(args) {
@@ -47,14 +57,23 @@ function azure(args) {
 
 // Only return the fields needed to verify isolation, even if a provider starts
 // including additional configuration in a GET response.
+const links = ['ANALYSIS_CONTROLLER_URL', 'SANDBOX_ENDPOINT', 'SANDBOX_GROUP', 'SANDBOX_DISK_IMAGE',
+  'SANDBOX_RUNNER_IMAGE', 'AZURE_CLIENT_ID', 'UAMI_CLIENT_ID', 'M365_LISTENER_DIGEST', 'COSMOS_ENDPOINT',
+  'COSMOS_DATABASE']
+const templateQuery = 'init:properties.template.initContainers[].name,volumes:properties.template.volumes[].name,' +
+  'containers:properties.template.containers[].{name:name,image:image,command:command,args:args,' +
+  'refs:env[?secretRef].secretRef,links:env[?' + links.map(link => "name=='" + link + "'").join(' || ') +
+  '].{name:name,setting:value}}'
 const workloadQuery = '{id:id,identity:identity,environment:properties.environmentId,' +
-  'ingress:properties.configuration.ingress.{external:external,allowInsecure:allowInsecure,' +
-  'targetPort:targetPort,extra:additionalPortMappings,domains:customDomains[].name},' +
-  'init:properties.template.initContainers[].name,volumes:properties.template.volumes[].name,' +
-  'containers:properties.template.containers[].{name:name,refs:env[?secretRef].secretRef}}'
+  'mode:properties.configuration.activeRevisionsMode,latest:properties.latestRevisionName,' +
+  'ready:properties.latestReadyRevisionName,' +
+  'ingress:properties.configuration.ingress.{external:external,allowInsecure:allowInsecure,transport:transport,' +
+  'targetPort:targetPort,exposedPort:exposedPort,extra:additionalPortMappings,domains:customDomains[].name},' +
+  templateQuery + '}'
+const revisionQuery = '{name:name,active:properties.active,weight:properties.trafficWeight,' + templateQuery + '}'
 
 export function checkSandboxAccess(args, execute = azure) {
-  const { tenant, subscription, group, account, operator, provider, name } = target(args)
+  const { tenant, subscription, group, account, operator, provider, name, pins, resourceGroup } = target(args)
   function read(label, ...command) {
     try {
       return execute([...command, '--subscription', subscription, '--only-show-errors', '--output', 'json'])
@@ -85,8 +104,8 @@ export function checkSandboxAccess(args, execute = azure) {
   const cosmosVersion = '2024-11-15'
   function identity(kind) {
     const id = provider + 'Microsoft.ManagedIdentity/userAssignedIdentities/' + name + kind
-    const uami = get(id, '2023-01-31', '{id:id,tenant:properties.tenantId,principal:properties.principalId}')
-    requireCheck(same(uami.tenant, tenant) && uuid.test(uami.principal), 'Wrong managed identity')
+    const uami = get(id, '2023-01-31', '{id:id,tenant:properties.tenantId,principal:properties.principalId,client:properties.clientId}')
+    requireCheck(same(uami.tenant, tenant) && uuid.test(uami.principal) && uuid.test(uami.client), 'Wrong managed identity')
     const sp = '/servicePrincipals/' + uami.principal
     requireCheck(empty(list(id + '/federatedIdentityCredentials', '2023-01-31')) &&
       empty(list(sp + '/transitiveMemberOf')) && empty(list(sp + '/appRoleAssignments')),
@@ -104,10 +123,16 @@ export function checkSandboxAccess(args, execute = azure) {
   const sandbox = get(group, appVersion, '{id:id,location:location,identity:identity,environment:properties.environmentId}')
   requireCheck(unassigned(sandbox) && !sandbox.environment && same(sandbox.location, 'eastus2') &&
     empty(list(group + '/vnetConnections', appVersion)), 'Unexpected sandbox identity, location or network attachment')
-  const env = get(environment, appVersion, '{id:id,location:location,encrypted:properties.peerTrafficConfiguration.encryption.enabled}')
+  const env = get(environment, appVersion, '{id:id,location:location,domain:properties.defaultDomain,encrypted:properties.peerTrafficConfiguration.encryption.enabled}')
   requireCheck(same(env.location, 'eastus2') && env.encrypted === true, 'Unexpected environment location or disabled peer encryption')
   requireCheck(empty(list(environment + '/httpRouteConfigs', appVersion)), 'Unexpected environment HTTP route in dedicated deployment')
 
+  requireCheck(/^[a-z0-9-]+\.eastus2\.azurecontainerapps\.io$/.test(env.domain), 'Unexpected environment domain')
+  const origin = 'https://' + name + '-analysis.internal.' + env.domain
+  const database = get(account, cosmosVersion, '{id:id,endpoint:properties.documentEndpoint,disabled:properties.disableLocalAuth,consistency:properties.consistencyPolicy.defaultConsistencyLevel}')
+  requireCheck(database.disabled === true && database.consistency === 'Strong' &&
+    /^https:\/\/[a-z0-9-]+\.documents\.azure\.com(?::443)?\/?$/.test(database.endpoint),
+    'Cosmos requires managed identity and strong consistency')
   const broker = get(app + 'containerApps/' + name + '-app', appVersion, workloadQuery)
   const privateApp = get(app + 'containerApps/' + name + '-analysis', appVersion, workloadQuery)
   const job = get(app + 'jobs/' + name + '-reconcile', appVersion, workloadQuery)
@@ -115,20 +140,64 @@ export function checkSandboxAccess(args, execute = azure) {
     const i = workload.identity
     requireCheck(i?.type === 'UserAssigned' && !i.principalId &&
       matches(Object.keys(i.userAssignedIdentities ?? {}), [expected.id]), 'Unexpected Container App identity')
+    const attached = read('managed identity attachments', 'identity', 'list-resources',
+      '--resource-group', resourceGroup, '--name', expected.id.split('/').at(-1), '--query', '[].id')
+    requireCheck(matches(attached, [workload.id]), 'Unexpected managed identity attachment')
   }
   requireCheck(unassigned(job) && !job.ingress, 'Unexpected cleanup identity or ingress')
-  const ingress = privateApp.ingress
-  requireCheck(ingress?.external === false && ingress.allowInsecure === false && ingress.targetPort === 8080 &&
-    !ingress.extra?.length && !ingress.domains?.length, 'Controller ingress is not private HTTPS')
-  function verifyContainers(workload, expected) {
-    requireCheck(!workload.init?.length && !workload.volumes?.length, 'Unexpected init container or volume')
-    requireCheck(same(workload.environment, environment) && Array.isArray(workload.containers) &&
-      matches(workload.containers.map(c => c.name), Object.keys(expected)) &&
-      workload.containers.every(c => matches(c.refs ?? [], expected[c.name])), 'Unexpected environment, container or secret reference')
+  for (const [workload, external, transport] of [[broker, true, 'auto'], [privateApp, false, 'http']]) {
+    const ingress = workload.ingress
+    requireCheck(ingress?.external === external && ingress.allowInsecure === false && ingress.targetPort === 8080 &&
+      same(ingress.transport, transport) && !ingress.exposedPort && !ingress.extra?.length &&
+      (external || !ingress.domains?.length), 'Unexpected broker or controller ingress')
+    requireCheck(workload.mode === 'Single' && workload.latest && workload.ready === workload.latest,
+      'Expected a single ready application revision')
+    const revisions = list(workload.id + '/revisions', appVersion, revisionQuery)
+    requireCheck(revisions.every(r => typeof r.active === 'boolean'), 'Incomplete active revision inventory')
+    const current = revisions.filter(r => r.active)
+    requireCheck(current.length === 1 && current[0].name === workload.latest && current[0].weight === 100,
+      'Unexpected active revision or traffic split')
+    verifyTemplate(current[0], workload)
   }
-  verifyContainers(broker, { sidecar: ['analysis-signing', 'master-keys'], 'upstream-ro': [], 'upstream-full': [] })
-  verifyContainers(privateApp, { controller: ['analysis-signing', 'analysis-reconcile'] })
-  verifyContainers(job, { cleanup: ['analysis-reconcile'] })
+  function verifyTemplate(template, workload) {
+    const isBroker = workload === broker
+    const expected = isBroker ? {
+      sidecar: ['analysis-signing', 'master-keys'], 'upstream-ro': [], 'upstream-full': [],
+    } : workload === privateApp ? { controller: ['analysis-signing', 'analysis-reconcile'] }
+      : { cleanup: ['analysis-reconcile'] }
+    requireCheck(!template.init?.length && !template.volumes?.length, 'Unexpected init container or volume')
+    requireCheck(same(workload.environment, environment) && Array.isArray(template.containers) &&
+      matches(template.containers.map(c => c.name), Object.keys(expected)) &&
+      template.containers.every(c => matches(c.refs ?? [], expected[c.name])), 'Unexpected environment, container or secret reference')
+    for (const container of template.containers) {
+      const key = container.name
+      const listener = key === 'upstream-ro' || key === 'upstream-full'
+      const image = listener ? 'ghcr.io/softeria/ms-365-mcp-server@sha256:' + pins.upstream
+        : key === 'sidecar' ? 'ghcr.io/novotnyllc/entra-mcp-auth-proxy@sha256:' + pins.sidecar
+        : 'ghcr.io/novotnyllc/m365mcp-controller@sha256:' + pins.controller
+      const args = listener ? ['--http', '127.0.0.1:' + (key === 'upstream-ro' ? 3001 : 3000),
+        '--attachment-host', '127.0.0.1', '--attachment-port', key === 'upstream-ro' ? '3101' : '3100',
+        '--org-mode', ...(key === 'upstream-ro' ? ['--read-only'] : []), '--enable-attachment-urls']
+        : key === 'cleanup' ? ['cleanup'] : []
+      requireCheck(container.image === image && !container.command?.length &&
+        JSON.stringify(container.args ?? []) === JSON.stringify(args), 'Unexpected image digest or startup command')
+      const values = listener ? {} : { ANALYSIS_CONTROLLER_URL: origin }
+      if (key === 'sidecar') Object.assign(values, {
+        M365_LISTENER_DIGEST: pins.upstream, UAMI_CLIENT_ID: shared.client,
+        COSMOS_ENDPOINT: database.endpoint, COSMOS_DATABASE: 'sessions',
+      })
+      if (key === 'controller') Object.assign(values, {
+        SANDBOX_ENDPOINT: 'https://management.eastus2.azuredevcompute.io', SANDBOX_GROUP: group,
+        SANDBOX_DISK_IMAGE: pins.disk, SANDBOX_RUNNER_IMAGE: 'ghcr.io/novotnyllc/m365mcp-runner@sha256:' + pins.runner,
+        AZURE_CLIENT_ID: controller.client, COSMOS_ENDPOINT: database.endpoint, COSMOS_DATABASE: 'analysis',
+      })
+      const settings = container.links ?? []
+      requireCheck(matches(settings.map(v => v.name), Object.keys(values)) && settings.every(v =>
+        Object.hasOwn(values, v.name) && (v.name === 'SANDBOX_GROUP' ? same(v.setting, group) : v.setting === values[v.name])),
+      'Unexpected controller, identity, sandbox, image or storage link')
+    }
+  }
+  for (const workload of [broker, privateApp, job]) verifyTemplate(workload, workload)
 
   function roles(...scope) {
     const result = read('Azure role assignments', 'role', 'assignment', 'list', ...scope,
@@ -167,8 +236,6 @@ export function checkSandboxAccess(args, execute = azure) {
       })), 'Unexpected inherited sandbox data access')
   }
 
-  const cosmos = get(account, cosmosVersion, '{id:id,disabled:properties.disableLocalAuth,consistency:properties.consistencyPolicy.defaultConsistencyLevel}')
-  requireCheck(cosmos.disabled === true && cosmos.consistency === 'Strong', 'Cosmos requires managed identity and strong consistency')
   const sqlRoles = list(account + '/sqlRoleDefinitions', cosmosVersion, '{id:id,properties:properties}')
   const assignments = list(account + '/sqlRoleAssignments', cosmosVersion,
     '{scope:properties.scope,principalId:properties.principalId,roleDefinitionId:properties.roleDefinitionId}')

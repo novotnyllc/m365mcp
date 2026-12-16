@@ -144,3 +144,73 @@ test("deployment cap reserves monthly cleanup independently of the configured ce
   expect(await f.cleanup()).toEqual({ status: "reconciled" });
   expect(f.db.rows.get(id)?.value).toMatchObject({ attempts: 245, seconds: 245 * 120 });
 });
+
+test("pause fences a reserved launch in another revision and preserves reconciliation", async () => {
+  const old = fixture();
+  const operator = fixture(1000, old.db);
+  const b = reservation();
+  expect((await old.reserve(b)).status).toBe("reserved");
+  await operator.ledger.pause(signal);
+  await expect(operator.ledger.resume(signal, async () => true)).rejects.toThrow();
+  expect((await old.launch(b)).status).toBe("unavailable");
+  expect(old.sandbox.create).not.toHaveBeenCalled();
+  expect((await old.cleanup()).status).toBe("reconciled");
+  expect((await old.reserve(reservation(2))).status).toBe("unavailable");
+  await operator.ledger.resume(signal, async () => true);
+  expect((await old.reserve(reservation(2))).status).toBe("reserved");
+});
+
+test("resume needs a safe paused state, fresh empty inventory and unchanged admission ETag", async () => {
+  const f = fixture();
+  await expect(f.ledger.resume(signal, async () => true)).rejects.toThrow();
+  await f.ledger.pause(signal);
+  await expect(f.ledger.resume(signal, async () => false)).rejects.toThrow();
+  await expect(
+    f.ledger.resume(signal, async () => {
+      await f.ledger.pause(signal);
+      return true;
+    }),
+  ).rejects.toThrow();
+  await f.ledger.sweep(Date.now() + 35000, signal);
+  await expect(f.ledger.resume(signal, async () => true)).rejects.toThrow();
+  const state = f.db.rows.get("admission")!.value as { sweepUntil: number };
+  await f.ledger.finishSweep(state.sweepUntil, true, signal);
+  await f.ledger.pause(signal);
+  expect(f.db.rows.get("admission")?.value).toMatchObject({ paused: true, incident: true });
+  await expect(f.ledger.resume(signal, async () => true)).rejects.toThrow();
+});
+
+test("denied reservations and replays never write admission state, bursts are limited before storage", async () => {
+  const f = fixture(1);
+  const b = reservation();
+  await f.reserve(b);
+  const commit = vi.spyOn(f.db, "commit");
+  expect((await f.reserve(b)).status).toBe("pending");
+  expect((await f.reserve(reservation(2))).status).toBe("quota");
+  expect((await f.reserve({ ...b, digest: "0".repeat(64) })).status).toBe("conflict");
+  expect((await f.reserve(reservation(3, 3))).status).toBe("quota");
+  expect(commit).not.toHaveBeenCalled();
+  await f.launch(b);
+  commit.mockClear();
+  expect((await f.reserve(b)).status).toBe("closed");
+  expect((await f.launch(b)).status).toBe("unavailable");
+  const read = vi.spyOn(f.db, "read");
+  for (let i = 0; i < 100; i++) await f.reserve(b);
+  expect(read.mock.calls.length).toBeLessThanOrEqual(2 * 54);
+  expect(commit).not.toHaveBeenCalled();
+  expect((await f.cleanup()).status).toBe("reconciled");
+});
+
+test("headroom pays scheduled and miscellaneous costs even while paused", async () => {
+  expect(() => fixture(1000, undefined, undefined, 292)).toThrow();
+  expect(() => fixture(1000, undefined, undefined, 501)).toThrow();
+  const paused = fixture(1000, undefined, undefined, 293);
+  await paused.ledger.pause(signal);
+  await expect(paused.ledger.resume(signal, async () => true)).rejects.toThrow();
+  expect((await paused.cleanup()).status).toBe("reconciled");
+  const one = fixture(1000, undefined, undefined, 294);
+  const b = reservation();
+  await one.reserve(b);
+  await one.launch(b);
+  expect((await one.reserve(reservation(2))).status).toBe("quota");
+});

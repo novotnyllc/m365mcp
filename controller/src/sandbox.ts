@@ -6,9 +6,14 @@ export interface Sandbox {
   create(run: string, signal: AbortSignal): Promise<string>;
   run(id: string, run: string, input: Uint8Array, signal: AbortSignal, deadline: number): Promise<Uint8Array>;
   // Must verify absence, including retained state, or throw.
-  remove(id: string, signal: AbortSignal, evidence?: {
-    acknowledged: boolean;
-    record(): Promise<void>;
-  }): Promise<void>;
+  remove(
+    id: string,
+    signal: AbortSignal,
+    evidence: {
+      run: string;
+      acknowledged: boolean;
+      record(): Promise<void>;
+    },
+  ): Promise<void>;
   inventory(signal: AbortSignal): Promise<{ id: string; run: string }[]>;
 }

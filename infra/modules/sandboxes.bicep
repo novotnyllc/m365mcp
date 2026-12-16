@@ -17,6 +17,9 @@ param analysisSigningKey string
 param analysisReconcileKey string
 param analysisEnabled bool
 param analysisMonthlyLimit int
+@minValue(293)
+@maxValue(500)
+param analysisHeadroomCents int
 param actionGroupId string
 
 resource group 'Microsoft.App/sandboxGroups@2026-07-01' existing = {
@@ -81,6 +84,7 @@ resource controller 'Microsoft.App/containerApps@2025-07-01' = {
             cleanupKey
             { name: 'ANALYSIS_ENABLED', value: analysisEnabled ? 'true' : 'false' }
             { name: 'ANALYSIS_MONTHLY_LIMIT', value: string(analysisMonthlyLimit) }
+            { name: 'ANALYSIS_HEADROOM_CENTS', value: string(analysisHeadroomCents) }
             { name: 'AZURE_CLIENT_ID', value: clientId }
             { name: 'COSMOS_ENDPOINT', value: endpoint }
             { name: 'COSMOS_DATABASE', value: database }

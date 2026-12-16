@@ -16,7 +16,16 @@ const identity = provider + 'Microsoft.ManagedIdentity/userAssignedIdentities/mc
 const role = root + '/providers/Microsoft.Authorization/roleDefinitions/'
 const owner = { principalId: controller, scope: group, roleDefinitionId: role + 'c24cf47c-5077-412d-a19c-45202126392c' }
 const reader = { principalId: administrator, scope: root, roleDefinitionId: role + 'acdd72a7-3385-48ef-bd42-f606fba81ae7' }
-const args = ['--tenant-id', tenant, '--subscription', subscription, '--sandbox-group-id', group, '--cosmos-account-id', cosmos]
+const sidecar = 'a'.repeat(64), runner = 'b'.repeat(64), image = 'c'.repeat(64)
+const upstream = '2016892088786b65182b5d92abc2b92bdd222eb24a0b2657d7cf8b977b04c85f'
+const disk = 'disk-test'
+const args = ['--tenant-id', tenant, '--subscription', subscription, '--sandbox-group-id', group,
+  '--sidecar-digest', sidecar, '--runner-digest', runner, '--controller-digest', image, '--sandbox-disk-image', disk,
+  '--cosmos-account-id', cosmos]
+const domain = 'example.eastus2.azurecontainerapps.io'
+const endpoint = 'https://mcp-auth.documents.azure.com:443/'
+const brokerClient = '60000000-0000-0000-0000-000000000006'
+const privateClient = '70000000-0000-0000-0000-000000000007'
 
 function fixture(operator = false) {
   const workloads = (kind, name, uami, containers) => ({
@@ -29,7 +38,26 @@ function fixture(operator = false) {
   const job = workloads('jobs', 'reconcile', null, [{ name: 'cleanup', refs: ['analysis-reconcile'] }])
   const privateApp = workloads('containerApps', 'analysis', 'controller-identity',
     [{ name: 'controller', refs: ['analysis-reconcile', 'analysis-signing'] }])
-  privateApp.ingress = { external: false, allowInsecure: false, targetPort: 8080 }
+  const audience = { ANALYSIS_CONTROLLER_URL: 'https://mcp-analysis.internal.' + domain }
+  const links = env => Object.entries(env).map(([name, setting]) => ({ name, setting }))
+  Object.assign(broker.containers[0], { image: 'ghcr.io/novotnyllc/entra-mcp-auth-proxy@sha256:' + sidecar,
+    links: links({ ...audience, UAMI_CLIENT_ID: brokerClient, M365_LISTENER_DIGEST: upstream,
+      COSMOS_ENDPOINT: endpoint, COSMOS_DATABASE: 'sessions' }) })
+  for (const [index, suffix] of [[1, '0'], [2, '1']]) {
+    Object.assign(broker.containers[index], { image: 'ghcr.io/softeria/ms-365-mcp-server@sha256:' + upstream,
+      args: ['--http', '127.0.0.1:300' + suffix, '--attachment-host', '127.0.0.1', '--attachment-port',
+        '310' + suffix, '--org-mode', ...(index === 2 ? ['--read-only'] : []), '--enable-attachment-urls'] })
+  }
+  const controllerImage = 'ghcr.io/novotnyllc/m365mcp-controller@sha256:' + image
+  Object.assign(job.containers[0], { image: controllerImage, args: ['cleanup'], links: links(audience) })
+  Object.assign(privateApp.containers[0], { image: controllerImage, links: links({
+    ...audience, SANDBOX_ENDPOINT: 'https://management.eastus2.azuredevcompute.io', SANDBOX_GROUP: group,
+    SANDBOX_DISK_IMAGE: disk, SANDBOX_RUNNER_IMAGE: 'ghcr.io/novotnyllc/m365mcp-runner@sha256:' + runner,
+    AZURE_CLIENT_ID: privateClient, COSMOS_ENDPOINT: endpoint, COSMOS_DATABASE: 'analysis',
+  }) })
+  broker.ingress = { external: true, allowInsecure: false, targetPort: 8080, transport: 'auto' }
+  privateApp.ingress = { external: false, allowInsecure: false, targetPort: 8080, transport: 'http' }
+  const attachments = { 'mcp-identity': [broker.id], 'mcp-controller-identity': [privateApp.id] }
   const sqlRoles = [], sqlAssignments = []
   function grant(scope, ids, actions) {
     const id = cosmos + '/sqlRoleDefinitions/' + sqlRoles.length
@@ -47,16 +75,23 @@ function fixture(operator = false) {
   const inherited = [{ ...owner }, { ...reader }], sharedRoles = []
   const membership = { items: [] }
   const sandbox = { id: group, location: 'eastus2' }
-  const storage = { id: cosmos, disabled: true, consistency: 'Strong' }
+  const storage = { id: cosmos, endpoint, disabled: true, consistency: 'Strong' }
   const admin = { id: reader.roleDefinitionId, permissions: [{ dataActions: [] }] }
   const resources = new Map([
-    [environment, { id: environment, encrypted: true, location: 'eastus2' }],
+    [environment, { id: environment, domain, encrypted: true, location: 'eastus2' }],
     [environment + '/httpRouteConfigs', routes], [group, sandbox], [group + '/vnetConnections', { items: [] }],
     [broker.id, broker], [privateApp.id, privateApp], [job.id, job], [admin.id, admin], [cosmos, storage],
     [cosmos + '/sqlRoleAssignments', { items: sqlAssignments }], [cosmos + '/sqlRoleDefinitions', { items: sqlRoles }],
   ])
+  for (const workload of [broker, privateApp]) {
+    const name = workload.id.split('/').at(-1) + '--latest'
+    Object.assign(workload, { mode: 'Single', ready: name, latest: name })
+    const revisions = [{ name, active: true, weight: 100, containers: structuredClone(workload.containers) }]
+    workload.revisions = revisions
+    resources.set(workload.id + '/revisions', { items: revisions })
+  }
   for (const [id, principal] of [[identity + 'identity', shared], [identity + 'controller-identity', controller]]) {
-    resources.set(id, { id, principal, tenant })
+    resources.set(id, { id, principal, tenant, client: principal === shared ? brokerClient : privateClient })
     resources.set(id + '/federatedIdentityCredentials', { items: [] })
     resources.set('/v1.0/servicePrincipals/' + principal + '/appRoleAssignments', { items: [] })
     resources.set('/v1.0/servicePrincipals/' + principal + '/transitiveMemberOf', membership)
@@ -65,12 +100,22 @@ function fixture(operator = false) {
     const arg = flag => command[command.indexOf(flag) + 1]
     assert.equal(arg('--subscription'), subscription)
     if (command[0] === 'account' && command[1] === 'show') return { tenantId: tenant, id: subscription, environmentName: 'AzureCloud' }
+    if (command[0] === 'identity') {
+      assert.equal(command[1], 'list-resources')
+      assert.equal(arg('--resource-group'), 'test-rg')
+      return attachments[arg('--name')]
+    }
     if (command[0] === 'rest') {
       assert.equal(arg('--method'), 'GET')
       const url = new URL(arg('--url'))
       assert.equal(url.origin, url.pathname.startsWith('/v1.0/') ? 'https://graph.microsoft.com' : 'https://management.azure.com')
       assert(resources.has(url.pathname))
-      assert(!/secrets|\.value\b|listKeys/i.test(arg('--query')))
+      const query = arg('--query')
+      assert(!/secrets|\.value\b|listKeys/i.test(query))
+      if (query.includes('setting:value')) {
+        const filter = /links:env\[\?([^\]]+)\]\.\{name:name,setting:value\}/.exec(query)
+        assert(filter && !/KEY|PASSWORD|TOKEN|SECRET/.test(filter[1]))
+      }
       return resources.get(url.pathname)
     }
     assert.deepEqual(command.slice(0, 3), ['role', 'assignment', 'list'])
@@ -83,7 +128,7 @@ function fixture(operator = false) {
     assert([controller, shared].includes(principal))
     return principal === controller ? [owner] : sharedRoles
   }
-  return { azure, routes, sandbox, broker, job, privateApp, sharedRoles, inherited, admin, membership, sqlAssignments, sqlRoles, storage }
+  return { azure, routes, attachments, sandbox, broker, job, privateApp, sharedRoles, inherited, admin, membership, sqlAssignments, sqlRoles, storage }
 }
 
 test('accepts the two isolated identities, optional grant operator and inherited ARM reader', () => {
@@ -101,6 +146,26 @@ test('rejects wrong or untrusted targets and refuses raw CLI errors', () => {
 })
 
 for (const [description, mutate, reason] of [
+  ['extra identity consumer', f => f.attachments['mcp-controller-identity'].push(f.job.id), /attachment/],
+  ['missing identity consumer', f => { f.attachments['mcp-identity'] = [] }, /attachment/],
+  ['broker extra port', f => { f.broker.ingress.extra = [{targetPort:3000}] }, /ingress/],
+  ['broker insecure ingress', f => { f.broker.ingress.allowInsecure = true }, /ingress/],
+  ['controller custom domain', f => { f.privateApp.ingress.domains = ['public'] }, /ingress/],
+  ['controller extra port', f => { f.privateApp.ingress.exposedPort = 8080 }, /ingress/],
+  ['old active revision', f => f.broker.revisions.push({active:true,weight:0}), /active revision/],
+  ['partial revision rollout', f => { f.privateApp.ready = 'old' }, /single ready/],
+  ['old active image', f => { f.privateApp.revisions[0].containers[0].image += '1' }, /digest/],
+  ['broker digest drift', f => { f.broker.containers[0].image += '1' }, /digest/],
+  ['job digest drift', f => { f.job.containers[0].image += '1' }, /digest/],
+  ['unexpected command', f => { f.job.containers[0].args = ['resume'] }, /command/],
+  ['listener command', f => { f.broker.containers[2].args = [] }, /command/],
+  ['upstream digest', f => { f.broker.containers[2].image += '1' }, /digest/],
+  ['wrong broker link', f => { f.broker.containers[0].links[0].setting += '.example' }, /link/],
+  ['wrong job link', f => { f.job.containers[0].links[0].setting += '.example' }, /link/],
+  ['wrong disk', f => { f.privateApp.containers[0].links[3].setting = 'other' }, /link/],
+  ['wrong group', f => { f.privateApp.containers[0].links[2].setting = group + '2' }, /link/],
+  ['wrong client ID', f => { f.privateApp.containers[0].links[5].setting = brokerClient }, /link/],
+  ['wrong runner digest', f => { f.privateApp.containers[0].links[4].setting += '1' }, /link/],
   ['HTTP route', f => f.routes.items.push({ id: 'route' }), /HTTP route/],
   ['pagination', f => { f.routes.next = 'https://external.invalid' }, /pagination/],
   ['inherited group membership', f => f.membership.items.push({ id: tenant }), /membership/],

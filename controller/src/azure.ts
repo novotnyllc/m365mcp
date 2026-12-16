@@ -211,20 +211,20 @@ export function azure(config: Config, transport?: Transport): Sandbox {
     async remove(id, signal, evidence) {
       try {
         signal.throwIfAborted();
-        if (!validId(id)) throw new Error();
-        if (!evidence?.acknowledged) {
+        if (!validId(id) || !runId.test(evidence.run)) throw new Error();
+        if (!evidence.acknowledged) {
           let acknowledged = false;
           await bounded(signal, client.sandboxes.delete(id, {
             abortSignal: signal, onResponse({ status }) { acknowledged = status === 204; },
           }));
           if (!acknowledged) throw new Error();
-          await evidence?.record();
+          await evidence.record();
         }
         let missing = false;
         const absent = await bounded(signal, client.sandboxes.get(id, {
           abortSignal: signal, onResponse({ status }) { missing = status === 404; },
         })).then(() => false, error => missing && isRestError(error) && error.statusCode === 404);
-        if (!absent || (await inventory(signal)).some(guest => guest.id === id)) throw new Error();
+        if (!absent || (await inventory(signal)).some(guest => guest.id === id || guest.run === evidence.run)) throw new Error();
       } catch {
         throw new Error("sandbox deletion unconfirmed");
       }

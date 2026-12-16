@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { monthlyCap } from "../../sidecar/src/analysis-cost.ts";
+import { launchLimit } from "../../sidecar/src/analysis-cost.ts";
 import { allowance, binding, timeout, type Binding, type Reply } from "../../sidecar/src/analysis-wire.ts";
 import type { Change, Store } from "./store.ts";
 
@@ -44,10 +44,10 @@ export class Ledger {
   private readonly db: Store;
   private readonly monthly: number;
 
-  constructor(db: Store, monthly: number) {
+  constructor(db: Store, monthly: number, headroomCents: number) {
     if (!Number.isInteger(monthly) || monthly < 1 || monthly > 1000) throw Error();
     this.db = db;
-    this.monthly = Math.min(monthly, monthlyCap);
+    this.monthly = Math.min(monthly, launchLimit(headroomCents));
   }
 
   // Each retry recomputes all changes from a new read. No provisioning or
@@ -62,13 +62,60 @@ export class Ledger {
       const state: State = record
         ? admission.parse(record.value)
         : { paused: false, incident: false, active: [], sweepUntil: 0, scanning: false };
+      const before = JSON.stringify(state);
       const changes: Change[] = [];
       const result = await operation(state, changes, Date.now());
       signal.throwIfAborted();
+      // A denial or duplicate needs no write. This optimization cannot grant a
+      // launch since every admission or claim changes the serialized lease.
+      if (changes.length === 0 && before === JSON.stringify(state)) return result;
       changes.push({ id: "admission", etag: record?.etag, value: state });
       if (await this.db.commit(changes, signal)) return result;
     }
     throw Error();
+  }
+
+  // A repeated pause must advance the ETag even during an incident. This
+  // fences an in-flight resume that has already begun inspecting inventory.
+  async pause(signal: AbortSignal) {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const row = await this.db.read("admission", signal);
+      const current = row
+        ? admission.parse(row.value)
+        : { incident: false, active: [], sweepUntil: 0, scanning: false };
+      signal.throwIfAborted();
+      if (
+        await this.db.commit(
+          [{ id: "admission", etag: row?.etag, value: { ...current, paused: true } }],
+          signal,
+        )
+      )
+        return;
+    }
+    throw Error();
+  }
+
+  async resume(signal: AbortSignal, verifyEmpty: () => Promise<boolean>) {
+    const row = await this.db.read("admission", signal);
+    if (!row?.etag || !this.monthly) throw Error();
+    const current = admission.parse(row.value);
+    if (
+      !current.paused ||
+      current.scanning ||
+      current.incident ||
+      current.active.length ||
+      !(await verifyEmpty())
+    )
+      throw Error();
+    signal.throwIfAborted();
+    // Never retry a resume across any intervening admission update.
+    if (
+      !(await this.db.commit(
+        [{ id: "admission", etag: row.etag, value: { ...current, paused: false } }],
+        signal,
+      ))
+    )
+      throw Error();
   }
 
   // Store day/month windows independently so a rollover never drops
@@ -103,16 +150,17 @@ export class Ledger {
   async reserve(b: Binding, signal: AbortSignal): Promise<Reply> {
     return this.edit<Reply>(signal, async (state, changes, now) => {
       if (b.deadline <= now || b.deadline > now + timeout) throw Error();
+      if (state.paused || state.scanning || state.incident) return { status: "unavailable" };
       const id = "run-" + b.run;
-      const existing = await this.db.read(id, signal);
       const live = state.active.find((l) => l.run === b.run);
+      const existing = live ? undefined : await this.db.read(id, signal);
       if (existing || live) {
         const prior = live ?? claim.parse(existing?.value);
         if (prior.digest !== b.digest || prior.grant !== b.grant || prior.tenant !== b.tenant)
           return { status: "conflict" };
         return { status: live ? "pending" : "closed" };
       }
-      if (blocked(state, now) || state.scanning) return { status: "unavailable" };
+      if (blocked(state, now)) return { status: "unavailable" };
       if (
         state.active.length >= 4 ||
         state.active.some((l) => l.grant === b.grant) ||
@@ -162,8 +210,8 @@ export class Ledger {
   // Record the provider acknowledgment independently from the subsequent
   // absence check. A verifier retry must never depend on a second DELETE.
   async deleted(b: Binding, id: string, signal: AbortSignal) {
-    await this.edit(signal, state => {
-      const active = state.active.find(l => same(l, b));
+    await this.edit(signal, (state) => {
+      const active = state.active.find((l) => same(l, b));
       if (!active || active.stage === "reserved" || (active.guest && active.guest !== id)) throw Error();
       active.guest = id;
       active.deleted = true;
