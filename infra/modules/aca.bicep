@@ -33,7 +33,8 @@ resource environment 'Microsoft.App/managedEnvironments@2025-07-01' = {
     peerTrafficConfiguration: {
       encryption: { enabled: true }
     }
-    appLogsConfiguration: { destination: 'none' }
+    // Azure CLI maps --logs-destination none to an unset destination.
+    appLogsConfiguration: {}
   }
 }
 
@@ -116,9 +117,10 @@ var sidecar = {
     {
       type: 'Startup'
       httpGet: ready
-      periodSeconds: 3
+      // Allow 90 seconds between the first and last attempts for cold discovery.
+      periodSeconds: 10
       timeoutSeconds: 2
-      failureThreshold: 30
+      failureThreshold: 10
     }
     {
       type: 'Readiness'

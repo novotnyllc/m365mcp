@@ -58,6 +58,7 @@ function verify({ diagnostics, predictedResources: resources, outputs }, mode, s
   }
   assert.equal(all('roleAssignments').length, 0)
   assert.equal(all('workspaces').length, 0)
+  assert.equal(all('diagnosticSettings').length, 0)
   assert(!JSON.stringify(outputs).includes('secret'))
   const identity = one('userAssignedIdentities')
   const account = one('databaseAccounts')
@@ -120,7 +121,7 @@ function verify({ diagnostics, predictedResources: resources, outputs }, mode, s
   const aca = one('managedEnvironments').properties
   assert.equal(aca.peerTrafficConfiguration.encryption.enabled, true)
   assert.deepEqual(aca.workloadProfiles, [{ name: 'Consumption', workloadProfileType: 'Consumption' }])
-  assert.equal(aca.appLogsConfiguration.destination, 'none')
+  assert.deepEqual(aca.appLogsConfiguration, {})
   const app = one('containerApps')
   const { configuration, template } = app.properties
   assert.deepEqual(app.identity.userAssignedIdentities, { [identity.id]: {} })
@@ -207,7 +208,8 @@ function verify({ diagnostics, predictedResources: resources, outputs }, mode, s
     const probe = sidecar.probes.find(p => p.type === type)
     assert.deepEqual(probe.httpGet, { path: type === 'Liveness' ? '/healthz' : '/readyz',
       port: 8080, httpHeaders: [{ name: 'Host', value: host }] })
-    if (type === 'Startup') assert(probe.periodSeconds * probe.failureThreshold > 30)
+    assert(probe.failureThreshold >= 1 && probe.failureThreshold <= 10, type + ' failureThreshold outside ACA limits')
+    if (type === 'Startup') assert(probe.periodSeconds * (probe.failureThreshold - 1) > 30)
   }
 
   const budget = one('budgets').properties
