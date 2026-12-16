@@ -28,19 +28,33 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Authenticate to GHCR
-        env:
-          TOKEN: ${{ github.token }}
-        run: echo "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-      - name: Publish linux/amd64 image
-        id: build
+      - name: Build and smoke-test linux/amd64 offline
+        id: smoke
         shell: bash
         run: |
           docker buildx build --file sidecar/Dockerfile --platform linux/amd64 \
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
-            --tag "$IMAGE:$GITHUB_SHA" --metadata-file "$RUNNER_TEMP/build.json" --push .
-          digest=$(jq -er '."containerimage.digest"' "$RUNNER_TEMP/build.json")
+            --tag "$IMAGE:$GITHUB_SHA" --load .
+          id=$(docker image inspect --format '{{.Id}}' "$IMAGE:$GITHUB_SHA")
+          [[ "$id" =~ ^sha256:[a-f0-9]{64}$ ]]
+          bash scripts/test/sidecar-image.sh "$id"
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+      - name: Authenticate to GHCR
+        env:
+          TOKEN: ${{ github.token }}
+        run: echo "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      - name: Push the tested image and verify its registry digest
+        id: build
+        shell: bash
+        env:
+          TESTED_ID: ${{ steps.smoke.outputs.id }}
+        run: |
+          [[ "$(docker image inspect --format '{{.Id}}' "$IMAGE:$GITHUB_SHA")" == "$TESTED_ID" ]]
+          # Take the manifest digest from this push, even if another run moves the tag.
+          digest=$(docker push "$IMAGE:$GITHUB_SHA" | awk '$2 == "digest:" {print $3}')
           [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          docker pull --platform linux/amd64 "$IMAGE@$digest"
+          [[ "$(docker image inspect --format '{{.Id}}' "$IMAGE@$digest")" == "$TESTED_ID" ]]
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
           echo "image=$IMAGE@$digest" >> "$GITHUB_OUTPUT"
       - name: Attest image provenance
