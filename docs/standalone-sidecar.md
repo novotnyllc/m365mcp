@@ -34,7 +34,7 @@ Use comma-separated strings for lists. Omit unused optional variables instead of
 
 The proxy appends `openid profile offline_access` after the API scopes for incremental consent and renewal. Entra requires [the profile scope for the immutable object ID](https://learn.microsoft.com/en-us/entra/identity-platform/id-token-claims-reference). Keep those OpenID scopes separate from the API scope allowlist.
 
-`PRESETS` is a JSON array of unique display names and origins. Use HTTPS or HTTP on literal loopback. With one backend, put restricted presets first and give each an explicit `tools` list. For example, an inventory service could offer these choices.
+`PRESETS` is a JSON array of unique display names and origins. Use HTTPS or HTTP on literal loopback. With one backend, put restricted presets first and give each an explicit `tools` list. Without permission groups, the form starts with no preset selected. Choose one to approve, or cancel without selecting a preset. For example, an inventory service could offer these choices.
 
 ```json
 [
@@ -47,7 +47,7 @@ Without `PERMISSION_GROUPS`, a preset's optional `tools` list checks `tools/call
 
 ### Optional permission groups
 
-Set `PERMISSION_GROUPS` to a JSON object to let users combine areas on one grant. Keep `PRESETS` to define the two listeners. For example, use `Lookup` and `Manage` from the inventory example as the read and write routes. Set `ALLOWED_SCOPES` to both API scopes below, and make sure the listeners advertise the expected scopes. For an API without discovery, set `ENTRA_SCOPES` to the same two scopes. Replace the example resource URI with the one registered for your API.
+Set `PERMISSION_GROUPS` to a JSON object to let users combine areas on one grant. Keep `PRESETS` to define the two listeners. For example, use `Lookup` and `Manage` from the inventory example as the read and write routes. For these two presets on the same origin, set both `ALLOWED_SCOPES` and `ENTRA_SCOPES` to the two API scopes below. With separate origins and discovery, the proxy checks at startup that the read and write listeners advertise the exact scope sets needed by the complete read-only and full selections, respectively. Replace the example resource URI with the one registered for your API.
 
 ```json
 {
@@ -56,6 +56,7 @@ Set `PERMISSION_GROUPS` to a JSON object to let users combine areas on one grant
   "groups": [
     {
       "id": "stock",
+      "section": "Warehouse",
       "label": "Inventory",
       "read": {
         "description": "Look up stock levels.",
@@ -75,11 +76,11 @@ Set `PERMISSION_GROUPS` to a JSON object to let users combine areas on one grant
 }
 ```
 
-Each group needs a unique ID, a label and at least one level. Each level lists its description, unique tool names and **additional** scopes. Write includes read where available. A write-only group offers a separate yes/no choice. Never list a tool in multiple levels. Use `supersedes` only when your API treats the higher scope as sufficient for the lower one. Use `{}` if no scopes overlap. The server rejects an empty grant.
+Each group needs a unique ID, a label and at least one level. An optional `section` string puts related groups together in a collapsible section. It does not grant access. Users can expand **API scopes** to see the permissions for each level. Each level lists its description, unique tool names and **additional** scopes. Write includes read where available. A write-only group offers a separate yes/no choice. Never list a tool in multiple levels. Use `supersedes` only when your API treats the higher scope as sufficient for the lower one. Use `{}` if no scopes overlap. The server rejects an empty grant.
 
 The sidecar uses `readPreset` for reads only and `writePreset` whenever any write is selected. The write listener must also serve the read tools. If a preset has its own `tools` list, it must contain every tool that can be authorized on that route.
 
-A final group with `"requiresAll": true` can hold tools that act across areas. Its read level requires read access to every other readable group. Its write level requires the highest available level in every other group. Keep general-purpose batch, search, download and dispatch tools out of individual groups unless the backend independently restricts their targets. Review actual operations and accepted arguments before assigning tools.
+A final group with `"requiresAll": true` can hold tools that act across areas. Users must select it separately. The global shortcuts always clear this choice. Its read level requires read access to every other readable group. Its write level requires the highest available level in every other group. Keep general-purpose batch, search, download and dispatch tools out of individual groups unless the backend independently restricts their targets. Review actual operations and accepted arguments before assigning tools.
 
 Grouped mode filters `tools/list` by exact name and checks `tools/call` against the same grant. The backend must return each list as one JSON response within the [proxy’s list size limit](../sidecar/src/http/proxy.ts). A streamed event list cannot be filtered and is rejected. The only other permitted methods are `initialize`, `notifications/initialized`, `server/discover` and `ping`. Prompts, resources and JSON-RPC batches are unavailable. Entra may include broader previously consented permissions in the backend token. The API remains responsible for enforcing data access and validating tool arguments.
 

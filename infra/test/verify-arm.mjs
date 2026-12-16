@@ -73,7 +73,7 @@ function verifyPermissions(raw) {
     'Teams': ['chats', 'channels', 'teams', 'presence', 'apps'],
     'Meetings and calls': ['meetings', 'recordings', 'transcripts', 'attendance'],
     'People and groups': ['profile', 'directory', 'groups', 'group-members'],
-    'Across services': ['advanced'],
+    'Search, downloads and batch requests': ['advanced'],
   })
   for (const prefix of ['', 'shared-']) {
     const suffix = prefix ? '.Shared' : ''
