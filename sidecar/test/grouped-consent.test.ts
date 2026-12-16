@@ -38,7 +38,7 @@ const mixed = {
   "access.send": "none",
   "access.advanced": "none",
 };
-async function fixture() {
+async function fixture(doc: unknown = catalog) {
   const requests: { listener: string; method: string; name?: string }[] = [];
   const tools = [
     "view-mail",
@@ -77,7 +77,7 @@ async function fixture() {
       { name: catalog.readPreset, origin: read },
       { name: catalog.writePreset, origin: write },
     ]),
-    PERMISSION_GROUPS: JSON.stringify(catalog),
+    PERMISSION_GROUPS: JSON.stringify(doc),
   });
   const begin = async (scope?: string) => {
     const { cb, page, cookie } = await app.begin(scope);
@@ -131,6 +131,30 @@ async function fixture() {
     },
   };
 }
+
+test("scope details describe only visible choices in each section", async () => {
+  const { choices, scopeMask } = await import("../src/permissions.ts");
+  const mail = {
+    ...catalog.groups[0],
+    section: "Communication",
+    read: { ...catalog.groups[0]!.read!, scopes: ["Mail.Read", "Events.Read"] },
+  };
+  const { c, rt } = await fixture({ ...catalog, groups: [mail, ...catalog.groups.slice(1)] });
+  const visible = (requested?: string[]) => choices(c, rt.scopes, scopeMask(requested, locked)).groups!;
+  expect(visible()[0]).toMatchObject({
+    section: "Communication",
+    readScopes: ["Events.Read", "Mail.Read"],
+    writeScopes: ["Mail.ReadWrite"],
+  });
+  const readOnly = visible(["Mail.Read", "Events.Read"])[0]!;
+  expect(readOnly.write).toBeUndefined();
+  expect(readOnly).not.toHaveProperty("writeScopes");
+  const justWrite = visible(["Mail.ReadWrite", "Events.Read"])[0]!;
+  expect(justWrite.read).toBeUndefined();
+  expect(justWrite).not.toHaveProperty("readScopes");
+  expect(justWrite).toMatchObject({ writeScopes: ["Events.Read", "Mail.ReadWrite"] });
+  expect(visible(["Mail.Send"])).toMatchObject([{ id: "send", writeScopes: ["Mail.Send"] }]);
+});
 
 test("a mixed grant uses the full listener but exposes only approved tools and scopes", async () => {
   const { login, rpc, requests, refresh, rotate, call } = await fixture();

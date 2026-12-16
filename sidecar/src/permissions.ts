@@ -17,6 +17,7 @@ export const permissionGroups = z.strictObject({
       z.strictObject({
         id: z.string().regex(/^[a-zA-Z0-9_-]+$/),
         label: z.string().trim().min(1),
+        section: z.string().trim().min(1).optional(),
         read: cell.optional(),
         write: cell.optional(),
         requiresAll: z.literal(true).optional(),
@@ -89,6 +90,11 @@ export function scopeMask(requested: string[] | undefined, supported: string[]) 
     .join("");
 }
 
+function effectiveScopes(catalog: Catalog, selected: Set<string>) {
+  for (const [high, low] of Object.entries(catalog.supersedes)) if (selected.has(high)) selected.delete(low);
+  return [...selected].sort();
+}
+
 export function choices(c: Config, listeners: Listeners, mask?: string) {
   const catalog = c.PERMISSION_GROUPS;
   const supported = [...new Set([...listeners.values()].flat())].sort();
@@ -118,7 +124,23 @@ export function choices(c: Config, listeners: Listeners, mask?: string) {
     let write = group.write && available("w") ? group.write.description : undefined;
     if (!read && !write) return [];
     if (write && !read && group.read) write = group.read.description + " " + write;
-    return [{ id: group.id, label: group.label, read, write, requiresAll: group.requiresAll }];
+    const base = group.read?.scopes ?? [];
+    const readScopes = read ? effectiveScopes(catalog, new Set(base)) : [];
+    const writeScopes = write
+      ? effectiveScopes(catalog, new Set([...base, ...group.write!.scopes])).filter(
+          (scope) => !readScopes.includes(scope),
+        )
+      : [];
+    return [
+      {
+        id: group.id,
+        label: group.label,
+        section: group.section,
+        requiresAll: group.requiresAll,
+        ...(read && { read, readScopes }),
+        ...(write && { write, writeScopes }),
+      },
+    ];
   });
   if (requested && covered.size !== requested.size) throw new InvalidScope();
   return { presets, groups, requested };
@@ -204,8 +226,7 @@ function expand(c: Config, vector: string) {
     }
   }
   if (!tools.length || (listener.tools && tools.some((t) => !listener.tools!.includes(t)))) return;
-  for (const [high, low] of Object.entries(catalog.supersedes)) if (selected.has(high)) selected.delete(low);
-  const scopes = [...selected].sort();
+  const scopes = effectiveScopes(catalog, selected);
   if (!scopes.length || scopes.some((s) => !c.ALLOWED_SCOPES.includes(s))) return;
   return { listener, scopes, tools };
 }
