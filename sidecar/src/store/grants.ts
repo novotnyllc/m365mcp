@@ -3,7 +3,7 @@ import type { Config } from "../config.ts";
 import { open, seal } from "../crypto/envelope.ts";
 import { challenge, equal } from "../crypto/pkce.ts";
 import { digest, issue, verify, type Token } from "../crypto/tokens.ts";
-import { SessionCache, type Session } from "./session-cache.ts";
+import { SessionCache, type Session, type SessionLoad } from "./session-cache.ts";
 import {
   active,
   Denied,
@@ -195,11 +195,11 @@ export class Grants {
     throw new Denied();
   }
   private async remove(pk: string) {
-    this.cache.evict(pk);
+    this.cache.evict(pk, "revoked");
     try {
       await revokeFamily(this.db, pk);
     } finally {
-      this.cache.evict(pk);
+      this.cache.evict(pk, "revoked");
     }
   }
   async revoke(raw: string, client?: string) {
@@ -259,7 +259,7 @@ export class Grants {
           ...writes,
         ])
       ) {
-        this.cache.evict(grant.pk);
+        this.cache.evict(grant.pk, "rotated");
         return pair;
       }
     }
@@ -272,13 +272,19 @@ export class Grants {
     admit?.(pk);
     const cached = this.cache.get(raw);
     if (cached) return this.allowed(cached) ? cached : this.invalidate(cached.pk);
-    return this.cache.hydrate(raw, pk, (signal) => this.hydrate(token, signal));
+    return this.cache.hydrate(raw, pk, (state) => this.hydrate(token, state));
   }
-  private async hydrate(token: Token, signal: AbortSignal) {
+  private async hydrate(token: Token, state: SessionLoad) {
+    const stale = () => {
+      if (state.revoked) throw new Denied();
+      return state.rotated;
+    };
     for (let attempt = 0; attempt < 5; attempt++) {
-      signal.throwIfAborted();
+      // Rotation replaces credentials but leaves prior access tokens valid until expiry.
+      state.rotated = false;
+      if (state.revoked) throw new Denied();
       const loaded = await this.load(token, "access");
-      signal.throwIfAborted();
+      if (stale()) continue;
       if (loaded.grace) throw new Denied();
       const { grant, item, key, creds } = loaded;
       const fresh = creds.expires <= now() + 60 ? await this.renew(grant, creds) : creds;
@@ -288,7 +294,7 @@ export class Grants {
         !(await this.db.batch(grant.pk, [replace(grant, this.encrypt(updated, key, fresh))]))
       )
         continue;
-      signal.throwIfAborted();
+      if (stale()) continue;
       if (!active(item) || !active(grant) || fresh.expires <= now()) throw new Denied();
       const session = { ...updated, access: fresh.access };
       this.cache.put(token.raw, session, Math.min(item.idle_expiry, fresh.expires - 60));

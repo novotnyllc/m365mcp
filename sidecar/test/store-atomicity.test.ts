@@ -1,6 +1,7 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { parseConfig } from "../src/config.ts";
 import { Grants } from "../src/store/grants.ts";
+import { Denied, Unavailable } from "../src/store/types.ts";
 import { challenge } from "../src/crypto/pkce.ts";
 import { env, tid, oid } from "./fixtures.ts";
 import { Memory } from "./memory.ts";
@@ -115,7 +116,6 @@ test("access refresh is single flight and revocation is immediate", async () => 
 });
 
 test("rotation preserves transient failures and revokes permanent identity failures", async () => {
-  const { Denied, Unavailable } = await import("../src/store/types.ts");
   const { grants, refresh, db, redeem } = await setup();
   const pair = await redeem();
   const rotate = () => grants.rotate(pair.refresh_token, auth.client_id);
@@ -162,24 +162,37 @@ test("cold loads coalesce and unrelated grant rotation does not restart them", a
   expect(await Promise.all(pending)).toHaveLength(4);
   expect(reads).toBe(2);
 });
-test("eviction cancels a delayed read of the same revoked family", async () => {
-  const { db, grants, redeem } = await setup();
+test.each(["rotate", "revoke", "rotate then revoke"])("delayed same-family access during %s", async (action) => {
+  const { db, grants, redeem, refresh } = await setup();
   const pair = await redeem();
   const gate = Promise.withResolvers<void>();
   const blocked = Promise.withResolvers<void>();
   const read = db.read.bind(db);
+  let accessReads = 0;
   vi.spyOn(db, "read").mockImplementation(async (pk, id) => {
     const value = await read(pk, id);
     if (value?.type === "access") {
+      accessReads++;
       blocked.resolve();
       await gate.promise;
     }
     return value;
   });
-  const pending = grants.session(pair.access_token);
+  const pending = Promise.allSettled(Array.from({ length: 4 }, () => grants.session(pair.access_token)));
   await blocked.promise;
-  await grants.revoke(pair.refresh_token);
+  const current = action === "revoke" ? pair : await grants.rotate(pair.refresh_token, auth.client_id);
+  if (action !== "rotate") await grants.revoke(current.refresh_token);
   gate.resolve();
-  await expect(pending).rejects.toThrow();
-  await expect(grants.session(pair.access_token)).rejects.toThrow();
+  const results = await pending;
+  if (action === "rotate") {
+    for (const result of results)
+      expect(result).toMatchObject({ status: "fulfilled", value: { access: "changed" } });
+    expect((await grants.session(pair.access_token)).access).toBe("changed");
+    expect(accessReads).toBe(2);
+    expect(refresh).toHaveBeenCalledTimes(1);
+  } else {
+    for (const result of results) expect(result).toMatchObject({ status: "rejected", reason: expect.any(Denied) });
+    await expect(grants.session(pair.access_token)).rejects.toThrow(Denied);
+    expect(accessReads).toBe(1);
+  }
 });

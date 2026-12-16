@@ -1,21 +1,25 @@
 import { digest } from "../crypto/tokens.ts";
-import { active, Denied, now, type Credentials, type Metadata } from "./types.ts";
+import { active, now, type Credentials, type Metadata } from "./types.ts";
 
 export interface Session extends Metadata {
   access: string;
 }
+export interface SessionLoad {
+  rotated: boolean;
+  revoked: boolean;
+}
 export class SessionCache {
   private entries = new Map<string, { session: Session; until: number }>();
   private flights = new Map<string, Promise<Credentials>>();
-  private loads = new Map<string, { pk: string; pending: Promise<Session>; controller: AbortController }>();
+  private loads = new Map<string, { pk: string; pending: Promise<Session>; state: SessionLoad }>();
 
-  hydrate(raw: string, pk: string, load: (signal: AbortSignal) => Promise<Session>) {
+  hydrate(raw: string, pk: string, load: (state: SessionLoad) => Promise<Session>) {
     const key = digest(raw);
     const existing = this.loads.get(key);
     if (existing) return existing.pending;
-    const controller = new AbortController();
-    const pending = load(controller.signal).finally(() => this.loads.delete(key));
-    this.loads.set(key, { pk, pending, controller });
+    const state = { rotated: false, revoked: false };
+    const pending = load(state).finally(() => this.loads.delete(key));
+    this.loads.set(key, { pk, pending, state });
     return pending;
   }
 
@@ -33,8 +37,8 @@ export class SessionCache {
     this.entries.set(key, { session, until: Math.min(now() + 60, until) });
     if (this.entries.size > 512) this.entries.delete(this.entries.keys().next().value!);
   }
-  evict(pk: string) {
-    for (const load of this.loads.values()) if (load.pk === pk) load.controller.abort(new Denied());
+  evict(pk: string, reason: "rotated" | "revoked") {
+    for (const load of this.loads.values()) if (load.pk === pk) load.state[reason] = true;
     for (const [key, entry] of this.entries) if (entry.session.pk === pk) this.entries.delete(key);
   }
   refresh(pk: string, fn: () => Promise<Credentials>) {
