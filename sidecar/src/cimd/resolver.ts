@@ -144,7 +144,8 @@ export function allowedClient(allowed: string[], id: string) {
 
 export class Resolver {
   private allowed: string[];
-  private cache = new Map<string, { doc?: Registration; until: number }>();
+  private cache = new Map<string, { doc: Registration; until: number }>();
+  private failures = new Map<string, number>();
   private latest = new Map<string, symbol>();
   private limits = new RateLimit();
   constructor(allowed: string[]) {
@@ -169,9 +170,11 @@ export class Resolver {
     this.cache.delete(id);
     if (hit && hit.until > Date.now()) {
       this.cache.set(id, hit);
-      if (!hit.doc) throw new Denied();
       return hit.doc;
     }
+    const failedUntil = this.failures.get(id);
+    if (failedUntil && failedUntil > Date.now()) throw new Denied();
+    this.failures.delete(id);
     if (!this.limits.take(source, 30, 300)) throw new Denied();
     // Keep concurrent private/no-store responses separate. Only the newest
     // lookup may populate either the positive or the negative cache.
@@ -191,12 +194,13 @@ export class Resolver {
       if (current() && until > Date.now()) this.cache.set(id, { doc, until });
       return doc;
     } catch {
-      if (current()) this.cache.set(id, { until: Date.now() + 15_000 });
+      if (current()) this.failures.set(id, Date.now() + 15_000);
       throw new Denied();
     } finally {
       clearTimeout(timer);
       if (current()) this.latest.delete(id);
       if (this.cache.size > 512) this.cache.delete(this.cache.keys().next().value!);
+      if (this.failures.size > 128) this.failures.delete(this.failures.keys().next().value!);
     }
   }
 }

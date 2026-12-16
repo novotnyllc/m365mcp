@@ -5,13 +5,14 @@ import type { Config } from "../config.ts";
 import type { Entra } from "../entra/oauth-client.ts";
 import { allowedClient, RateLimit, Resolver } from "../cimd/resolver.ts";
 import { Grants } from "../store/grants.ts";
-import { Denied, InvalidScope, type Identity, type Store, now, Unavailable } from "../store/types.ts";
-import { log } from "../logger.ts";
+import { Denied, InvalidScope, type Identity, type Store, now, ReplayDenied, Unavailable } from "../store/types.ts";
+import { logResponse, mark } from "../logger.ts";
 import { acceptsHtml, HttpError, json, unique } from "./request.ts";
 import { oauth } from "./oauth-routes.ts";
 import { attachment, proxy } from "./proxy.ts";
 import { policyVersion, resolveSelection, verifyListeners } from "../permissions.ts";
 import { page } from "./consent-page.ts";
+import { verify } from "../crypto/tokens.ts";
 
 export async function discover(c: Config) {
   const scopes = new Map<string, string[]>();
@@ -102,6 +103,9 @@ export async function initialize(c: Config, db: Store, allowed: (user: Identity)
     entra,
     budget,
     resolver: new Resolver(c.ALLOWED_CIMD_CLIENTS),
+    callbacks: new RateLimit(),
+    requests: new RateLimit(),
+    reserved: new RateLimit(),
     sessions: new RateLimit(),
     pending: new Map<string, number>(),
     bufferedBytes: 0,
@@ -109,16 +113,30 @@ export async function initialize(c: Config, db: Store, allowed: (user: Identity)
 }
 export type Runtime = Awaited<ReturnType<typeof initialize>>;
 
+// Use the network prefix for IPv6 so privacy addresses share one quota.
+function sourceKey(ip: string) {
+  if (isIP(ip) === 4) return ip;
+  if (isIP(ip) !== 6 || ip.includes("%")) throw new HttpError(400);
+  const host = new URL("http://[" + ip + "]").hostname.slice(1, -1);
+  const [left, right] = host.split("::");
+  const head = left ? left.split(":") : [];
+  const tail = right ? right.split(":") : [];
+  const words = [...head, ...Array<string>(8 - head.length - tail.length).fill("0"), ...tail];
+  if (words.slice(0, 6).join(":") === "0:0:0:0:0:ffff") {
+    return words.slice(6).flatMap(s => [parseInt(s, 16) >> 8, parseInt(s, 16) & 255]).join(".");
+  }
+  return words.slice(0, 4).join(":") + "::/64";
+}
 function source(req: IncomingMessage, c: Config) {
   if (c.TRUSTED_PROXY_MODE !== "none") {
     const ip =
       c.TRUSTED_PROXY_MODE === "aca"
         ? req.headersDistinct["x-forwarded-for"]?.at(-1)?.split(",").at(-1)?.trim()
         : req.headers["cf-connecting-ip"];
-    if (typeof ip !== "string" || !isIP(ip)) throw new HttpError(400);
-    return ip;
+    if (typeof ip !== "string") throw new HttpError(400);
+    return sourceKey(ip);
   }
-  return req.socket.remoteAddress ?? "unknown";
+  return req.socket.remoteAddress ? sourceKey(req.socket.remoteAddress) : "unknown";
 }
 function validate(req: IncomingMessage, c: Config) {
   if (
@@ -146,7 +164,7 @@ export function createApp(c: Config, ready: Promise<Runtime>, write?: (line: str
     },
     () => {},
   );
-  const requests = new RateLimit();
+  const downloads = new RateLimit();
   const flows = new RateLimit();
   async function dispatch(req: IncomingMessage, res: ServerResponse, path: string, query: string) {
     validate(req, c);
@@ -157,15 +175,29 @@ export function createApp(c: Config, ready: Promise<Runtime>, write?: (line: str
     }
     if (!rt) throw new HttpError(503);
     const ip = source(req, c);
-    if (!requests.take(ip, 600, 12000)) throw new HttpError(429);
+    const overflow = !rt.requests.take(ip, 600, 12000);
+    // A full public bucket must not prevent locally verifiable credentials
+    // from reaching the normal authorization and revocation checks.
+    if (overflow) {
+      if (req.method === "POST" && path === "/mcp") {
+        const bearer = /^Bearer ([\w-]{86})$/i.exec(req.headers.authorization ?? "")?.[1];
+        if (!bearer || !verify(c, "access", bearer) || !rt.reserved.take(ip, 120, 3000)) throw new HttpError(429);
+      } else if (!(req.method === "POST" && (path === "/token" || path === "/revoke")) &&
+                 !(req.method === "GET" && path === "/callback") && !path.startsWith("/consent/")) {
+        throw new HttpError(429);
+      }
+    }
     const used = rt.budget();
     if (used >= 60 && path !== "/revoke") throw new HttpError(429);
     if (req.method === "POST" && path === "/mcp") return proxy(req, res, rt);
     const route = c.PASSTHROUGH.find((r) => r.path === path);
-    if (route && req.method === "GET") return attachment(route, query, res);
-    if (["/authorize", "/register", "/callback"].includes(path) && (used >= 40 || !flows.take(ip, 60, 600)))
+    if (route && req.method === "GET") {
+      if (!downloads.take(ip, 15, 60)) throw new HttpError(429);
+      return attachment(route, query, res);
+    }
+    if (["/authorize", "/register"].includes(path) && (used >= 40 || !flows.take(ip, 60, 600)))
       throw new HttpError(429);
-    return oauth(req, res, path, unique(new URLSearchParams(query)), rt, ip);
+    return oauth(req, res, path, unique(new URLSearchParams(query)), rt, ip, overflow);
   }
   const server = http.createServer(
     { headersTimeout: 10000, requestTimeout: 30000, connectionsCheckingInterval: 1000 },
@@ -177,9 +209,10 @@ export function createApp(c: Config, ready: Promise<Runtime>, write?: (line: str
       res.setHeader("Cache-Control", "no-store");
       res.setHeader("Referrer-Policy", "no-referrer");
       res.setHeader("X-Content-Type-Options", "nosniff");
-      res.on("finish", () => log({ status: res.statusCode }, write));
+      res.on("finish", () => logResponse(res, write));
       dispatch(req, res, path, query).catch((error) => {
         if (res.headersSent) return res.destroy();
+        if (error instanceof ReplayDenied) mark(res, "replay_revoked");
         const status =
           error instanceof HttpError
             ? error.status
@@ -215,6 +248,8 @@ export function createApp(c: Config, ready: Promise<Runtime>, write?: (line: str
             "WWW-Authenticate",
             'Bearer resource_metadata="' + c.PUBLIC_BASE_URL + '/.well-known/oauth-protected-resource"',
           );
+        if (status === 403 && path === "/mcp")
+          res.setHeader("WWW-Authenticate", 'Bearer error="insufficient_scope"');
         const code =
           error instanceof InvalidScope
             ? "invalid_scope"
@@ -225,7 +260,7 @@ export function createApp(c: Config, ready: Promise<Runtime>, write?: (line: str
                 : status >= 500
                   ? "temporarily_unavailable"
                   : "invalid_request";
-        json(res, status, { error: code });
+        json(res, status, { error: status === 403 && path === "/mcp" ? "insufficient_scope" : code });
       });
     },
   );

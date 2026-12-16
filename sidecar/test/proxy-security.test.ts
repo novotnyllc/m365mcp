@@ -1,7 +1,8 @@
 import http from "node:http";
 import { expect, test, vi } from "vitest";
-import { listen, setup } from "./web.ts";
+import { client, listen, setup } from "./web.ts";
 import { random } from "../src/crypto/pkce.ts";
+import { tid, oid } from "./fixtures.ts";
 
 test("preset routing and header replacement, log canary, auth challenge and explicit revoke", async () => {
   const { login, incoming, call, logs } = await setup();
@@ -29,6 +30,7 @@ test("preset routing and header replacement, log canary, auth challenge and expl
     expect((await call("/mcp", "{}", headers)).status).toBe(401);
   }
   expect(logs.join()).not.toMatch(/canary|delegated|@/);
+  expect(logs.map(line => JSON.parse(line))).toContainEqual({ event: "mcp_request", status: 200, tid, oid });
 });
 test("isolated attachment fallback, replay, active-content protection, raw path checks", async () => {
   let calls = 0;
@@ -82,6 +84,70 @@ test("isolated attachment fallback, replay, active-content protection, raw path 
     "content-security-policy": "sandbox; default-src 'none'",
   });
   expect((await call(path)).status).toBe(404);
+});
+test("attachment quota preserves listener capacity for another source", async () => {
+  vi.spyOn(Date, "now").mockReturnValue(Date.now());
+  let calls = 0;
+  const origin = await listen(http.createServer((_req, res) => { calls++; res.writeHead(404).end(); }));
+  const { call } = await setup({
+    TRUSTED_PROXY_MODE: "aca",
+    PASSTHROUGH: JSON.stringify([{ path: "/attachment", origins: [origin] }]),
+  });
+  const get = (ip: string) => call("/attachment?t=" + random(), undefined, { "X-Forwarded-For": ip });
+  for (let i = 0; i < 15; i++) expect((await get("198.51.100.1")).status).toBe(404);
+  expect((await get("198.51.100.1")).status).toBe(429);
+  expect((await get("198.51.100.2")).status).toBe(404);
+  expect(calls).toBe(16);
+});
+test("a grant cannot consume the entire upstream listener quota", async () => {
+  vi.spyOn(Date, "now").mockReturnValue(Date.now());
+  const { call, login, incoming } = await setup();
+  const first = await login(), second = await login();
+  const list = (access: string) => call("/mcp", '{"jsonrpc":"2.0","method":"tools/list","id":1}', {
+    authorization: "Bearer " + access,
+  });
+  for (let i = 0; i < 60; i++) expect((await list(first.access_token)).status).toBe(200);
+  expect((await list(first.access_token)).status).toBe(429);
+  expect((await list(second.access_token)).status).toBe(200);
+  expect(incoming).toHaveLength(61);
+});
+test("public traffic cannot spend the reserve for authenticated sessions, renewal or revocation", async () => {
+  const { rt, call, login, db } = await setup();
+  const pair = await login();
+  vi.spyOn(rt.requests, "take").mockReturnValue(false);
+  const before = db.calls;
+  const list = (access: string) => call("/mcp", '{"jsonrpc":"2.0","method":"tools/list","id":1}', {
+    authorization: "Bearer " + access,
+  });
+  const renew = (refresh_token: string) => call("/token", new URLSearchParams({
+    client_id: client, grant_type: "refresh_token", refresh_token,
+  }));
+  const revoke = (token: string) => call("/revoke", new URLSearchParams({ token }));
+  expect((await call("/authorize")).status).toBe(429);
+  expect((await list(random(64))).status).toBe(429);
+  expect((await renew(random(64))).status).toBe(429);
+  expect((await revoke(random(64))).status).toBe(429);
+  expect(db.calls).toBe(before);
+  expect((await list(pair.access_token)).status).toBe(200);
+  const next = await renew(pair.refresh_token);
+  expect(next.status).toBe(200);
+  expect((await revoke(JSON.parse(next.body).refresh_token)).status).toBe(200);
+  expect((await list(pair.access_token)).status).toBe(401);
+});
+test("an upstream authentication failure cannot challenge the MCP client for a new bearer", async () => {
+  const origin = await listen(http.createServer((_req, res) => {
+    res.writeHead(401, { "WWW-Authenticate": "Bearer" }).end("private");
+  }));
+  const { login, call } = await setup({
+    PRESETS: JSON.stringify([{ name: "Read-Only", origin }]), ENTRA_SCOPES: "read",
+  });
+  const pair = await login();
+  const reply = await call("/mcp", '{"jsonrpc":"2.0","method":"ping","id":1}', {
+    authorization: "Bearer " + pair.access_token,
+  });
+  expect(reply.status).toBe(502);
+  expect(reply.headers["www-authenticate"]).toBeUndefined();
+  expect(reply.body).not.toContain("private");
 });
 test("payload caps close connections", async () => {
   const { call, login } = await setup({ MCP_BODY_LIMIT_BYTES: "10" });
@@ -203,6 +269,28 @@ test("ACA trusts only the validated last address appended by ingress", async () 
   expect((await attempt("192.0.2.91, 198.51.100.1")).status).toBe(429);
   expect((await attempt("192.0.2.91, 2001:db8::1")).status).toBe(400);
 });
+test("IPv6 callers share a sign-in budget across equivalent spellings and a /64", async () => {
+  const { call } = await setup({ TRUSTED_PROXY_MODE: "aca" });
+  vi.spyOn(Date, "now").mockReturnValue(Date.now());
+  const attempt = (ip: string) => call("/authorize", undefined, { "X-Forwarded-For": ip });
+  for (let i = 0; i < 60; i++) expect((await attempt("2001:db8::" + i)).status).toBe(400);
+  expect((await attempt("2001:0DB8:0:0:1:2:3:4")).status).toBe(429);
+  expect((await attempt("2001:db8:0:1::1")).status).toBe(400);
+});
+
+test("a returning user can finish after the new sign-in quota is exhausted", async () => {
+  const { call, authorize, exchange } = await setup();
+  vi.spyOn(Date, "now").mockReturnValue(Date.now());
+  const { state, cookie } = await authorize();
+  for (let i = 0; i < 60; i++) await call("/authorize");
+  expect((await call("/authorize")).status).toBe(429);
+  for (let i = 0; i < 61; i++) await call("/callback?state=invalid");
+  expect(exchange).not.toHaveBeenCalled();
+  const callback = await call("/callback?code=mock&state=" + state, undefined, { cookie });
+  expect(callback.status).toBe(303);
+  expect(exchange).toHaveBeenCalledTimes(1);
+});
+
 test("admit four per grant before the first storage read and coalesce the work", async () => {
   const { vi } = await import("vitest");
   const { call, login, db } = await setup();

@@ -138,12 +138,43 @@ async function test(readOnly) {
     });
     assert.equal(invalid.status, 400);
     await invalid.text();
+    const version = "2026-07-28";
+    const discover = await request(origin + "/mcp", {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer tokenCanary", "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream", "Mcp-Protocol-Version": version, "Mcp-Method": "server/discover",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0", id: ++calls, method: "server/discover",
+        params: { _meta: {
+          "io.modelcontextprotocol/protocolVersion": version,
+          "io.modelcontextprotocol/clientInfo": { name: "check", version: "1" },
+          "io.modelcontextprotocol/clientCapabilities": {},
+        } },
+      }),
+    });
+    assert.equal(discover.status, 200);
+    const discovery = await discover.json();
+    assert.equal(discovery.id, calls);
+    const info = discovery.result;
+    assert.deepEqual(Object.keys(info).sort(), [
+      "_meta", "cacheScope", "capabilities", "instructions", "resultType", "supportedVersions", "ttlMs",
+    ]);
+    assert.deepEqual(info.supportedVersions, [version]);
+    assert.deepEqual(info.capabilities, { tools: { listChanged: false } });
+    assert.deepEqual(Object.keys(info._meta), ["io.modelcontextprotocol/serverInfo"]);
+    assert.equal(info.resultType, "complete");
+    assert.equal(info.cacheScope, "private");
+    assert.equal(info.ttlMs, 0);
     const initialized = await rpc("initialize", {
       protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "check", version: "1" },
     });
     assert.equal(initialized.status, 200);
     const hello = await initialized.json();
     assert.deepEqual(hello.result.capabilities, { tools: { listChanged: false } });
+    assert.deepEqual(info._meta["io.modelcontextprotocol/serverInfo"], hello.result.serverInfo);
+    assert.equal(info.instructions, hello.result.instructions);
     const listed = await rpc("tools/list", {});
     assert.equal(listed.status, 200);
     const payload = await listed.bytes();

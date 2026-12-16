@@ -161,6 +161,29 @@ test("scope details describe only visible choices in each section", async () => 
   expect(visible(["Mail.Send"])).toMatchObject([{ id: "send", writeScopes: ["Mail.Send"] }]);
 });
 
+test("audit events report decisions without client, URL, code or token content", async () => {
+  const { begin, login, rotate, call, logs, redeem } = await fixture();
+  await (await begin()).submit({}, "cancel");
+  const pair = await login();
+  const refreshed = JSON.parse((await rotate(pair.refresh_token)).body);
+  await call("/revoke", new URLSearchParams({ token: refreshed.refresh_token }));
+  const issued = await (await begin()).submit();
+  const target = issued.headers.location!;
+  expect((await redeem(target)).status).toBe(200);
+  expect((await redeem(target)).status).toBe(400);
+  const entries = logs.map(line => JSON.parse(line));
+  expect(entries.flatMap(row => row.event ? [row.event] : [])).toEqual([
+    "consent_cancelled", "consent_approved", "grant_issued", "grant_refreshed", "revocation_requested",
+    "consent_approved", "grant_issued", "replay_revoked",
+  ]);
+  for (const row of entries) {
+    expect(Object.keys(row).every(k => ["tid", "oid", "event", "status"].includes(k))).toBe(true);
+  }
+  const output = logs.join();
+  for (const value of [client, redirect, verifier, new URL(target).searchParams.get("code")!, pair.access_token,
+    pair.refresh_token, refreshed.refresh_token, "initial-refresh", "canary", "@"]) expect(output).not.toContain(value);
+});
+
 test("a mixed grant uses the full listener but exposes only approved tools and scopes", async () => {
   const { login, rpc, requests, refresh, rotate, call } = await fixture();
   const pair = await login();
@@ -183,8 +206,12 @@ test("a mixed grant uses the full listener but exposes only approved tools and s
   const count = requests.length;
   for (const name of ["change-mail", "send-mail", "combined", "search-all", "new-unreviewed"])
     expect((await rpc(pair.access_token, "tools/call", name)).status).toBe(403);
-  for (const method of ["tools/execute", "resources/read", "prompts/get", "tasks/get", "TOOLS/CALL"])
-    expect((await rpc(pair.access_token, method, "view-mail")).status).toBe(403);
+  for (const method of ["tools/execute", "resources/read", "prompts/get", "tasks/get", "TOOLS/CALL"]) {
+    const reply = await rpc(pair.access_token, method, "view-mail");
+    expect(reply.status).toBe(403);
+    expect(reply.headers["www-authenticate"]).toBe('Bearer error="insufficient_scope"');
+    expect(JSON.parse(reply.body).error).toBe("insufficient_scope");
+  }
   for (const headers of [{ "mcp-method": "tools/list" }, { "mcp-name": "change-mail" }] as Record<
     string,
     string

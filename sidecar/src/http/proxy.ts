@@ -3,6 +3,7 @@ import https from "node:https";
 import { pipeline } from "node:stream/promises";
 import type { Config } from "../config.ts";
 import { resolveSelection } from "../permissions.ts";
+import { mark } from "../logger.ts";
 import { HttpError, json, parse, read } from "./request.ts";
 import type { Runtime } from "./server.ts";
 
@@ -41,7 +42,7 @@ function upstream(
 }
 async function relay(response: IncomingMessage, res: ServerResponse, download = false) {
   const status = response.statusCode ?? 502;
-  if (status >= 300 && status < 400) {
+  if ((status >= 300 && status < 400) || (!download && status === 401)) {
     response.destroy();
     throw new HttpError(502);
   }
@@ -104,7 +105,7 @@ export async function proxy(req: IncomingMessage, res: ServerResponse, rt: Runti
     await rt.grants.session(raw, (pk) => {
       if (bytes > limit) throw new HttpError(413);
       const count = rt.pending.get(pk) ?? 0;
-      if (count >= 4 || rt.bufferedBytes + bytes > budget || !rt.sessions.take(pk, 120, 6000))
+      if (count >= 4 || rt.bufferedBytes + bytes > budget || !rt.sessions.take(pk, 60, 6000))
         throw new HttpError(429);
       rt.pending.set(pk, count + 1);
       rt.bufferedBytes += bytes;
@@ -121,6 +122,7 @@ export async function proxy(req: IncomingMessage, res: ServerResponse, rt: Runti
     if (!rpc || typeof rpc !== "object" || Array.isArray(rpc) || rpc.jsonrpc !== "2.0") throw new HttpError(400);
     // Reading the body can outlive revocation, rotation or access token expiry.
     const session = await rt.grants.session(raw);
+    mark(res, "mcp_request", session);
     const selection = resolveSelection(rt.c, rt.scopes, session.preset);
     if (!selection) throw new HttpError(403);
     const { listener, tools } = selection;
@@ -151,6 +153,7 @@ export async function proxy(req: IncomingMessage, res: ServerResponse, rt: Runti
     )
       throw new HttpError(400);
     if (tools && rpc.method === "tools/call" && !tools.includes(rpc.params?.name)) {
+      res.setHeader("WWW-Authenticate", 'Bearer error="insufficient_scope"');
       return json(res, 403, {
         jsonrpc: "2.0",
         id: rpc.id ?? null,

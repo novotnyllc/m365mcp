@@ -80,6 +80,19 @@ test.each([
   for (let i = 0; i < 2; i++) await expect(resolver.resolve(url, "src")).rejects.toThrow(Denied);
   expect(get).toHaveBeenCalledTimes(1);
 });
+test("negative cache churn cannot evict an unexpired registration", async () => {
+  vi.useFakeTimers();
+  const get = mock();
+  const resolver = new Resolver([]);
+  await resolver.resolve(url, "src");
+  get.mockImplementation(reply(404, "{}"));
+  for (let i = 0; i < 520; i++) {
+    if (i === 260) vi.advanceTimersByTime(60_000);
+    await expect(resolver.resolve(url + i, "src" + i)).rejects.toThrow(Denied);
+  }
+  expect(await resolver.resolve(url, "src")).toEqual(doc);
+  expect(get).toHaveBeenCalledTimes(521);
+});
 test("deadline includes stalled transport", async () => {
   vi.useFakeTimers();
   mock(0);
