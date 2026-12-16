@@ -39,3 +39,7 @@ npm run build
 ```
 
 These checks run without a live tenant. Complete the [deployment checks](docs/deploying-m365mcp.md#verify-the-deployment) before admitting users.
+
+## License
+
+[MIT](LICENSE)
