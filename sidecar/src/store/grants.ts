@@ -299,7 +299,8 @@ export class Grants {
       if (!active(grant) || !active(item)) throw new Denied();
       const updated = { ...grant, last_used_at: now(), idle_expiry: now() + idle };
       if (this.config.M365_LISTENER_DIGEST && grant.preset.startsWith("p1.")) {
-        updated.absolute_expiry = Math.min(grant.absolute_expiry ?? Infinity, legacyUntil);
+        updated.idle_expiry = grant.idle_expiry;
+        updated.absolute_expiry = Math.min(grant.idle_expiry, grant.absolute_expiry ?? Infinity, legacyUntil);
         if (!active(updated)) throw new Denied();
       }
       const { pair, writes } = this.pair(token.id, updated, key, fresh);

@@ -193,3 +193,19 @@ test("legacy write grants cannot bypass durable request claims through named too
   await expect(app.rt.grants.rotate(old.refresh_token, client)).rejects.toThrow();
   expect(app.incoming).toHaveLength(0);
 });
+
+test("refresh cannot renew a legacy read grant past its earlier idle expiry", async () => {
+  const expiry = legacyUntil - 86400;
+  const clock = vi.spyOn(Date, "now").mockReturnValue((expiry - 90 * 86400) * 1000);
+  const app = await compactFixture({}, true);
+  const old = await app.connect({ mail: "read" });
+  app.c.M365_LISTENER_DIGEST = listenerDigest;
+  clock.mockReturnValue((expiry - 120) * 1000);
+  app.refresh.mockResolvedValue({ access: "delegated", refresh: "rotated", expires: expiry + 3600 });
+  const pair = await app.rt.grants.rotate(old.refresh_token, client);
+  expect(pair.expires_in).toBe(120);
+  expect(await app.rt.grants.session(pair.access_token)).toMatchObject({ idle_expiry: expiry, absolute_expiry: expiry });
+  clock.mockReturnValue(expiry * 1000);
+  await expect(app.rt.grants.rotate(pair.refresh_token, client)).rejects.toThrow();
+  await expect(app.rt.grants.session(pair.access_token)).rejects.toThrow();
+});
