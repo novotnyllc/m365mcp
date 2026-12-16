@@ -1,0 +1,102 @@
+import { afterEach, expect, test, vi } from "vitest";
+import { parseConfig } from "../src/config.ts";
+import { Grants } from "../src/store/grants.ts";
+import { challenge } from "../src/crypto/pkce.ts";
+import { env, tid, oid } from "./fixtures.ts";
+import { Memory } from "./memory.ts";
+
+const config = parseConfig(env);
+const verifier = "x".repeat(43);
+const auth = { tid, oid, client_id:"https://example.org/app", redirect_uri:"https://example.org/cb",
+  challenge:challenge(verifier), preset:"Read-Only", scopes:["test"] };
+const tokens = { access:"privateBearer", refresh:"privateRefresh", expires:()=>Math.floor(Date.now()/1000)+3600 };
+async function setup() {
+  vi.useFakeTimers();
+  const db = new Memory();
+  const refresh = vi.fn(async () => ({ access:"changed", refresh:tokens.refresh, expires:tokens.expires() }));
+  const grants = new Grants(config, db, () => true, refresh);
+  const code = await grants.code(auth, { ...tokens, expires:tokens.expires() });
+  const redeem = () => grants.redeem(code, auth.client_id, auth.redirect_uri, verifier);
+  return { db, grants, refresh, redeem };
+}
+afterEach(() => { vi.useRealTimers(); });
+
+test("50 racing code exchanges yield one winner and revoke the family", async () => {
+  const { db, grants, redeem } = await setup();
+  const results = await Promise.allSettled(Array.from({length:50}, redeem));
+  const winners = results.filter(r => r.status === "fulfilled");
+  expect(winners).toHaveLength(1);
+  expect([...db.rows.values()].map(d=>d.status)).toEqual(["revoked"]);
+  await expect(grants.session(winners[0]!.value.access_token)).rejects.toThrow();
+});
+
+test("application rejects expired code even before asynchronous deletion", async () => {
+  const { redeem } = await setup();
+  vi.advanceTimersByTime(60000);
+  await expect(redeem()).rejects.toThrow();
+});
+
+test("rotating refresh, cross-instance survival, 412, grace and family eviction", async () => {
+  const { db, grants, refresh, redeem } = await setup();
+  const pair = await redeem();
+  expect(JSON.stringify([...db.rows.values()])).not.toMatch(/privateBearer|privateRefresh/);
+  const cold = new Grants(config, db, () => true, refresh);
+  expect((await cold.session(pair.access_token)).access).toBe(tokens.access);
+  db.conflict = true;
+  const rotate = () => grants.rotate(pair.refresh_token, auth.client_id);
+  const [a,b] = await Promise.all([rotate(),rotate()]);
+  expect(a).toEqual(b);
+  expect(a.refresh_token).not.toBe(pair.refresh_token);
+  expect((await grants.session(a.access_token)).access).toBe("changed");
+  vi.advanceTimersByTime(31000);
+  await expect(rotate()).rejects.toThrow();
+  await expect(grants.session(a.access_token)).rejects.toThrow();
+  expect([...db.rows.values()].map(d=>d.status)).toEqual(["revoked"]);
+  vi.advanceTimersByTime(30000);
+  await expect(cold.session(pair.access_token)).rejects.toThrow();
+});
+
+test("warm cache checks policy each time, idle expiry enforced", async () => {
+  const { db, refresh, redeem, grants } = await setup();
+  const pair = await redeem();
+  const allowed = vi.fn(() => true);
+  const cache = new Grants(config, db, allowed, refresh);
+  await cache.session(pair.access_token);
+  const calls = db.calls;
+  await cache.session(pair.access_token);
+  expect(db.calls).toBe(calls);
+  allowed.mockReturnValue(false);
+  await expect(cache.session(pair.access_token)).rejects.toThrow();
+  expect([...db.rows.values()].map(d=>d.status)).toEqual(["revoked"]);
+  const next = await setup();
+  const other = await next.redeem();
+  vi.advanceTimersByTime(90*86400*1000);
+  await expect(next.grants.rotate(other.refresh_token, auth.client_id)).rejects.toThrow();
+  await expect(grants.session(pair.access_token)).rejects.toThrow();
+});
+
+test("consent binds cookie and CSRF, expires in storage and consumes once", async () => {
+  const {grants} = await setup();
+  const {issue} = await import("../src/crypto/tokens.ts");
+  const txn = issue(config,"txn_cookie");
+  const data = {...auth, csrf:"antiforgery", label:"account", refresh:"opaque"};
+  await grants.saveConsent(txn,data);
+  await expect(grants.consent(issue(config,"txn_cookie",txn.id))).rejects.toThrow();
+  await expect(grants.consent(txn,"wrong")).rejects.toThrow();
+  const approvals = await Promise.allSettled([grants.consent(txn,data.csrf),grants.consent(txn,data.csrf)]);
+  expect(approvals.filter(r=>r.status==="fulfilled")).toHaveLength(1);
+  const other = issue(config,"txn_cookie");
+  await grants.saveConsent(other,data);
+  vi.advanceTimersByTime(600000);
+  await expect(grants.consent(other)).rejects.toThrow();
+});
+test("access refresh is single flight and revocation is immediate", async () => {
+  const {grants,refresh,redeem} = await setup();
+  const pair = await redeem();
+  vi.advanceTimersByTime(3550000);
+  const sessions = await Promise.all([grants.session(pair.access_token), grants.session(pair.access_token)]);
+  expect(sessions.map(s=>s.access)).toEqual(["changed","changed"]);
+  expect(refresh).toHaveBeenCalledTimes(1);
+  await grants.revoke(pair.refresh_token);
+  await expect(grants.session(pair.access_token)).rejects.toThrow();
+});
