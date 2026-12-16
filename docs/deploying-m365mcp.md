@@ -157,15 +157,35 @@ The [deployment module](../infra/modules/aca.bicep) supplies `PERMISSION_GROUPS`
 | Reads only | `127.0.0.1:3001` | `127.0.0.1:3101` | Selected read tools on the `--read-only` server. |
 | Any write, including sending | `127.0.0.1:3000` | `127.0.0.1:3100` | Only tools for the approved levels, even though this server supports every tool. |
 
-All areas start at **None**. Use the shortcut buttons to set the available levels together, then adjust individual rows and choose **Allow selected access**. With JavaScript disabled, select each row manually. The server validates the same rules either way.
+All 32 choices start at **None**. Expand a section to review its choices and use **API scopes** to inspect the permissions behind each level. The shortcuts at the top apply to all standard areas. Shortcuts inside a section apply to that section alone. With JavaScript disabled, use the individual controls. Choose **Allow selected access** to approve. The server validates the same rules either way.
+
+| Section | What you can choose separately |
+| --- | --- |
+| Mail | Your mail and drafts, sending mail, shared mail and drafts, sending from shared mailboxes, mailbox rules and settings |
+| Calendars and contacts | Your calendars, shared calendars, contacts, rooms and places |
+| Files and sites | Drive files and folders, file sharing, Excel, SharePoint sites, SharePoint lists |
+| Notes and tasks | Your OneNote notebooks, SharePoint notebooks, To Do, Planner |
+| Teams | Chat messages, channel messages, teams and membership, presence, apps and tabs |
+| Meetings and calls | Meetings and webinars, recordings, transcripts, attendance |
+| People and groups | Your profile, directory, groups and conversations, group membership |
+| Search, downloads and batch requests | Cross-service access, which always requires a separate choice |
 
 Complete the review within ten minutes in the same browser. If you see **Start a new connection**, close that window and reconnect from the client. Do not reuse a callback URL.
 
-With the complete catalog, **Read only** selects 191 tools and requests 38 Graph scopes. **Full access** selects 379 tools and requests 65. Each area's write level includes its reads. **Send mail** separately controls sending, forwarding and replying from your own and shared mailboxes. Mail rules can still forward messages, calendar changes can send invitations, and group replies can reach other people. Review those areas separately.
+### What the shortcuts grant
 
-**Across all areas** includes search across services, generic downloads, download links and subscription lookup. Reading across services requires reading every area that supports it. Writing across services requires maximum access in every other area, including sending mail. It adds subscription changes, upload link requests and `graph-batch`, which can use any permission the Microsoft token carries. Leave this row off when the client only needs individual tools.
+**All off** clears everything. **Read only** and **Read & write** set the standard areas and clear cross-service access. The numbers below assume the client permits the full catalog.
 
-The two listeners share one registration. The [69-scope lock](../infra/m365-scopes.lock.json) is the union of their reports. Some read tools require scopes that also permit writes. Excel uses `Files.ReadWrite` and To Do uses `Tasks.ReadWrite`. Entra can include additional permissions previously consented for the resource. These choices restrict MCP tools. They cannot isolate data that appears in several services or limit every argument to an allowed tool. For Graph-level isolation, use a separate registration and deployment with a compatible backend and narrower consent.
+| Global shortcut | Standard tools | With a separate matching choice under **Across all areas** | Requested Graph scopes in either case |
+| --- | ---: | ---: | ---: |
+| Read only | 185 | 191 | 38 |
+| Read & write | 367 | 379 | 65 |
+
+**Across all areas** offers cross-service search, generic downloads, download links and subscription lookup. Read access requires at least Read in every area that supports it. Write access requires the highest level in every other area, including both sending choices. It also allows subscription changes, upload link requests and `graph-batch`, which can use every permission the Microsoft token carries. Reducing a prerequisite clears the cross-service choice.
+
+Each area's write level includes its reads. **Send mail** and **Send from shared mailboxes** are separate from draft editing. Mail rules can still forward messages, calendar changes can send invitations and group replies can reach other people. Shared mailbox and calendar tools select users by ID, which can include your own account. Drive tools can reach SharePoint libraries. These settings control operations, so the same information can appear in several areas.
+
+The two listeners share one registration. The [69-scope lock](../infra/m365-scopes.lock.json) is the union of their reports. Some read tools need permissions that also allow writes. Excel uses `Files.ReadWrite` and both task groups use `Tasks.ReadWrite`. Granting one group does not enable another group that uses the same scope. Entra can include additional permissions previously consented for the resource. For Graph-level isolation, use a separate registration and deployment with a compatible backend and narrower consent.
 
 ### Attachment links
 
@@ -186,11 +206,12 @@ The script sends a literal, anonymous, bodyless `POST /attachment/../mcp`. It ac
 This result cannot establish whether normalization occurred or whether ingress rejected the raw path. [Direct sidecar tests](../sidecar/test/proxy-security.test.ts) require 400 or 404 before any upstream or storage work. The anonymous smoke check does not verify sign-in, renewal, authenticated path rejection or real attachment handling and ticket replay. Keep those checks separate.
 
 1. Connect a CIMD-capable client to `$BASE/mcp` with a test member. Check the account, client ID and return destination. For a [runtime loopback port](standalone-sidecar.md#client-registration), verify the complete URI. A public client ID cannot identify the app listening on that port. Cancel once and confirm no grant is issued. Confirm an unlisted account and a guest are denied.
-2. Start a new connection. Verify that **All off** is the initial state. Set **Read only** and approve. With the full catalog available, confirm `list-mail-messages` appears and `send-mail` is absent. Try the hidden name with empty arguments and confirm the proxy denies it before forwarding. Perform a harmless read.
-3. Use a separate grant with **Mail and drafts** set to **Read & write**, **Calendars** set to **Read** and everything else off. Check for `create-draft-email` and `get-calendar-view`. Verify `send-mail`, `create-calendar-event`, `search-query` and `graph-batch` remain unavailable. In an isolated test context, use a separate **Full access** grant to check the full list without executing writes.
+2. Start a new connection. Check that all areas start at **None**. Choose **Read only** and approve. With the full catalog available, confirm `list-mail-messages` appears and `send-mail`, `search-query` and `get-download-url` are absent. Try a hidden name with empty arguments and confirm the proxy denies it. Perform a harmless read.
+3. Use a separate grant with **Mail and drafts** set to **Read & write**, **Calendars** set to **Read** and everything else off. Check for `create-draft-email` and `get-calendar-view`. Verify `send-mail`, `create-shared-mailbox-draft`, `create-calendar-event` and `graph-batch` remain unavailable.
 4. Exercise code exchange and refresh through the client. Check the granted scopes and tool list after refresh. If managed identity federation fails, stop rollout and investigate issuer, subject, audience, tenant policy and replication.
-5. Fetch a test attachment from each listener using the **Read only** and **Full access** grants. Check `Content-Disposition: attachment`, `X-Content-Type-Options: nosniff` and sandbox CSP. Verify ticket replay fails. Check that ingress targets only port 8080 and ports 3100 and 3101 remain private. Inspect logs for leaks without copying tokens or ticket URLs.
-6. Revoke the test grants, allow for cache expiry and confirm requests fail. Repeat after a cold start and each upgrade.
+5. In an isolated test context, check both shortcuts and the counts above. Confirm `graph-batch` stays hidden after **Read & write** until you explicitly select write access in **Across all areas**. Check its presence without executing a batch. Verify that using a global shortcut again clears the broad choice.
+6. For each listener, approve a test grant with the matching shortcut and **Across all areas** set to at least **Read**. Fetch a test attachment. Check `Content-Disposition: attachment`, `X-Content-Type-Options: nosniff` and sandbox CSP. Verify ticket replay fails. Check that ingress targets only port 8080 and ports 3100 and 3101 remain private. Inspect logs for leaks without copying tokens or ticket URLs.
+7. Revoke the test grants, allow for cache expiry and confirm requests fail. Repeat after a cold start and each upgrade.
 
 ### Shared listener limits
 

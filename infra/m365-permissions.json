@@ -145,7 +145,7 @@
         ]
       },
       "write": {
-        "description": "Change settings and rules, including automatic forwarding or deletion.",
+        "description": "Change settings and rules. Rules can delete or automatically forward mail even when Send mail is off.",
         "tools": [
           "create-mail-rule",
           "create-outlook-category",
@@ -373,7 +373,7 @@
       "section": "Files and sites",
       "label": "Excel",
       "read": {
-        "description": "Read worksheets, ranges and tables.",
+        "description": "Read worksheets, ranges and tables. This read level requires Files.ReadWrite, which also allows writes.",
         "tools": [
           "get-excel-range",
           "get-excel-range-format",
@@ -555,7 +555,7 @@
       "section": "Notes and tasks",
       "label": "To Do",
       "read": {
-        "description": "Read lists, tasks, links and checklists.",
+        "description": "Read lists, tasks, links and checklists. This read level requires Tasks.ReadWrite, which also allows writes.",
         "tools": [
           "get-todo-task",
           "list-todo-checklist-items",
@@ -591,7 +591,7 @@
       "section": "Notes and tasks",
       "label": "Planner",
       "read": {
-        "description": "View plans, buckets, tasks and task messages.",
+        "description": "View plans, buckets, tasks and messages. This read level requires Tasks.ReadWrite, which also allows writes.",
         "tools": [
           "get-planner-bucket",
           "get-planner-plan",
@@ -984,7 +984,7 @@
     },
     {
       "id": "advanced",
-      "section": "Across services",
+      "section": "Search, downloads and batch requests",
       "label": "Across all areas",
       "requiresAll": true,
       "read": {
@@ -1000,7 +1000,7 @@
         "scopes": []
       },
       "write": {
-        "description": "Run batches with every permission in the Microsoft token, request upload links and send updates to other services.",
+        "description": "Request upload links and send updates to other services. Batches can use any permission in the Microsoft token, even for actions beyond the listed tools.",
         "tools": [
           "create-subscription",
           "delete-subscription",

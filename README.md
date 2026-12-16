@@ -7,11 +7,11 @@ Connect a remote MCP client to Microsoft 365 with a work or school account. The 
 
 ## What gets access
 
-Azure Container Apps exposes only the OAuth sidecar. After sign-in, check the account, client ID and return destination. Each connection starts with all areas off. Choose **Read** or **Read & write** for the areas this client needs. **Send mail** has a separate **None** or **Allow** choice.
+Azure Container Apps exposes only the OAuth sidecar. After sign-in, check the account, client ID and return destination. Expand any of the eight sections to review the 32 permission choices. Everything starts off.
 
-For example, a client that drafts replies and checks availability needs **Mail and drafts** set to **Read & write** and **Calendars** set to **Read**. Leave **Send mail** and the other areas at **None**. Mail editing also allows moving and permanently deleting messages.
+For example, to draft replies and check availability, set **Mail and drafts** to **Read & write** and **Calendars** to **Read**. Leave everything else at **None**, including both sending options. Mail editing also allows moving and permanently deleting messages.
 
-**All off**, **Read only** and **Full access** set the available choices together. Review **Across all areas** before approving. Its read tools include cross-service search and downloads. Its write tools include Graph batches that can use every permission in the Microsoft token.
+The global **Read only** and **Read & write** shortcuts set the standard choices and clear cross-service access. **All off** clears everything. To use cross-service search or downloads, open **Search, downloads and batch requests** and opt in separately. Its write level also enables Graph batches that can use every permission in the Microsoft token.
 
 The client receives opaque tokens. The sidecar keeps the delegated credentials encrypted in Cosmos DB, filters the tool list and checks each invocation against the [approved tools](infra/m365-permissions.json) for that connection. Read-only selections also use a separate read-only listener. Entra can include previously consented permissions in the underlying token. See [what the limits cover](docs/deploying-m365mcp.md#how-permission-groups-work).
 
