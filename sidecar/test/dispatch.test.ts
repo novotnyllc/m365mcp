@@ -26,8 +26,10 @@ async function fixture() {
         await state.beforeReply();
         const result = {
           content: [{ type: "text", text: JSON.stringify(state.data) }],
-          _meta: { http_status: state.code, secret: "canary" },
-          isError: state.code >= 400,
+          _meta: state.code === 429 && state.mode !== "missingCode"
+            ? { http_status: 429, error_code: "TooManyRequests" }
+            : { http_status: state.code, secret: "canary" },
+          isError: state.code >= 400 && state.mode !== "success",
         };
         const packet = JSON.stringify({
           jsonrpc: "2.0",
@@ -35,7 +37,7 @@ async function fixture() {
           result,
         });
         const stream = state.mode.startsWith("sse");
-        res.writeHead(200, { "content-type": stream ? "text/event-stream" : "application/json" });
+        res.writeHead(state.mode === "transport" ? 429 : 200, { "content-type": stream ? "text/event-stream" : "application/json" });
         res.end(
           stream ? ("event: message\ndata: " + packet + "\n\n").repeat(state.mode === "sse" ? 1 : 2) : packet,
         );
@@ -318,7 +320,7 @@ test.each([false, true])("write rechecks grants, isolates effects and never repl
   const racing = await Promise.all([call("write", send), call("write", send)]);
   expect(racing.some(result => result.result?.structuredContent.status === "accepted")).toBe(true);
   expect(await call("write", send)).toMatchObject({ result: { structuredContent: { status: "accepted" } } });
-  expect((await call("write", other)).result.structuredContent.status).toBe("unknown");
+  expect((await call("write", other)).result.structuredContent.status).toBe("suppressed");
   expect((await call("write", { ...send, arguments: { ...send.arguments, subject: "changed" } })).result.isError).toBe(true);
   expect(calls).toHaveLength(1);
   expect(calls[0]?.headers.authorization).toBe("Bearer delegated");
@@ -356,9 +358,53 @@ test("uncertain effects survive refresh and the ordinary duplicate window", asyn
   vi.spyOn(Date, "now").mockReturnValue(Date.now() + 2 * 86400000);
   refresh.mockResolvedValue({ refresh: "new", access: "renewed", expires: Date.now() / 1000 + 3600 });
   const rotated = await rt.grants.rotate(pair.refresh_token, client);
-  expect(await write(rotated.access_token, "test-request-0001")).toBe("unknown");
+  expect(await write(rotated.access_token, "test-request-0001")).toBe("suppressed");
   expect(await write(rotated.access_token, "test-request-0000")).toBe("unknown");
   expect(calls).toHaveLength(1);
+});
+test.each(["normal", "mismatch", "missingCode", "transport", "success", "contradiction", "malformed"])(
+  "only a confirmed Graph throttle releases a write guard (%s)", async mode => {
+    const { state, connect, rpc, calls } = await fixture();
+    const { access_token } = await connect({ send: "write" });
+    const write = async (requestId: string) => {
+      const response = await rpc(access_token, "tools/call", { name: "write", arguments: { ...send, requestId } });
+      expect(response.body).not.toContain("canary");
+      return JSON.parse(response.body).result.structuredContent.status;
+    };
+    state.code = 429;
+    state.mode = mode;
+    state.data = mode === "contradiction" ? { message: "OK!" } : {
+      error: "Microsoft Graph API error: 429 Too Many Requests - " +
+        (mode === "malformed" ? "{" : JSON.stringify({ error: { code: "TooManyRequests", message: "canary" } })),
+    };
+    const expected = mode === "normal" ? "rejected" : "unknown";
+    expect(await write("first-request-001")).toBe(expected);
+    state.mode = "normal";
+    state.code = 202;
+    state.data = { message: "OK!" };
+    expect(await write("first-request-001")).toBe(expected);
+    expect(await write("fresh-request-002")).toBe(mode === "normal" ? "accepted" : "suppressed");
+    expect(calls).toHaveLength(mode === "normal" ? 2 : 1);
+  },
+);
+test("a concurrent suppressed ID never dispatches even after the original fails before send", async () => {
+  const { c, db, rt, connect } = await fixture();
+  const session = await rt.grants.session((await connect({ send: "write" })).access_token);
+  const actions = new Actions(c, db);
+  const context: Context = {
+    session, signal: new AbortController().signal, fresh: async () => {}, progress() {}, snapshot: async () => { throw Error(); },
+  };
+  const sender = vi.fn(async () => {});
+  const second = () => actions.execute(context, { ...send, requestId: "suppressed-request" }, async () => sender);
+  let concurrent;
+  const first = await actions.execute(context, send, async () => {
+    concurrent = (await second()).status;
+    throw Error("failed pre-dispatch check");
+  });
+  expect(concurrent).toBe("suppressed");
+  expect(first.status).toBe("notSent");
+  expect((await second()).status).toBe("suppressed");
+  expect(sender).not.toHaveBeenCalled();
 });
 test.each(["claim", "completion", "revocation"])("lost or revoked %s cannot trigger redispatch", async stage => {
   const { state, connect, rpc, rt, db, calls } = await fixture();

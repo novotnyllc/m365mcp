@@ -96,8 +96,13 @@ returns `accepted` and does not establish delivery.
 
 A request ID binds to the operation and exact arguments for the grant lifetime.
 A repeat returns the recorded outcome. The server suppresses a new ID for an
-identical effect for at least 24 hours after success. If a final check fails
-before dispatch, the server records `notSent` and releases the effect. A
+identical effect for at least 24 hours after success and while the original
+outcome is unknown. A `suppressed` ID never dispatches, even on replay.
+Check the original request for its own outcome. If a final check fails
+before dispatch, the server records `notSent` and releases the effect.
+A verified [Graph throttle](https://learn.microsoft.com/en-us/graph/throttling)
+records `rejected` and releases the effect. A new request can be submitted
+after waiting. No retry is automatic. A bare HTTP 429, malformed response,
 lost acknowledgment, interruption or uncertain response leaves the claim
 guarded for the grant lifetime unless completion was durably recorded. After
 `unknown`, timeout or loss of a reply, check Microsoft 365 directly. Never

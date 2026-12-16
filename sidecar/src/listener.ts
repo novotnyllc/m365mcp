@@ -1,11 +1,42 @@
 import http from "node:http";
 import https from "node:https";
 import { randomUUID } from "node:crypto";
+import { z } from "zod";
 import { checkKeys, HttpError, parse } from "./http/request.ts";
 
 export type Row = Record<string, unknown>;
 export function record(value: unknown): value is Row {
   return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+// Only the pinned listener's complete Graph rejection can release a write guard.
+// A transport 429 or a contradictory success payload leaves dispatch uncertain.
+export class GraphThrottle extends HttpError {
+  constructor() {
+    super(429);
+  }
+}
+const throttle = z.strictObject({
+  isError: z.literal(true),
+  _meta: z.strictObject({ http_status: z.literal(429), error_code: z.literal("TooManyRequests") }),
+  content: z.tuple([z.strictObject({ type: z.literal("text"), text: z.string() })]),
+});
+function confirmedThrottle(reply: Row) {
+  const parsed = throttle.safeParse(reply);
+  if (!parsed.success) return false;
+  const text = parsed.data.content[0].text;
+  checkKeys(text);
+  const payload = z.strictObject({ error: z.string() }).parse(parse(text));
+  const body = /^Microsoft Graph API error: 429 (?:Too Many Requests)? - (.+)$/s.exec(payload.error)?.[1];
+  if (!body) return false;
+  checkKeys(body);
+  return z.strictObject({
+    error: z.strictObject({
+      code: z.literal("TooManyRequests"),
+      message: z.string().min(1),
+      innerError: z.record(z.string(), z.unknown()).optional(),
+    }),
+  }).safeParse(parse(body)).success;
 }
 
 // A single request, independent of client-controlled headers, routing and IDs.
@@ -75,7 +106,11 @@ export async function invoke(
     checkKeys(text);
     if (rpc?.jsonrpc !== "2.0" || rpc.id !== id || "error" in rpc || !record(rpc.result)) throw Error();
     const { content, _meta, isError } = rpc.result;
-    if (_meta?.http_status === 429) throw new HttpError(429);
+    if (_meta?.http_status === 429) {
+      if (status !== 200 && Object.keys(rpc).length === 3 && confirmedThrottle(rpc.result))
+        throw new GraphThrottle();
+      throw new HttpError(429);
+    }
     if (
       _meta?.http_status !== status ||
       (isError !== undefined && isError !== false) ||

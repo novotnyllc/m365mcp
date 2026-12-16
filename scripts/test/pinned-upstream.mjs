@@ -303,6 +303,13 @@ async function test(readOnly) {
       const message = await response.json();
       assert.equal(message.result?._meta?.http_status, status, name);
       assert.equal(!!message.result.isError, status === 429);
+      if (status === 429) assert.deepEqual(message.result, {
+        isError: true,
+        _meta: { http_status: 429, error_code: "TooManyRequests" },
+        content: [{ type: "text", text: JSON.stringify({
+          error: 'Microsoft Graph API error: 429  - {"error":{"code":"TooManyRequests","message":"Slow down"}}',
+        }) }],
+      });
       if (status === 202) assert.deepEqual(JSON.parse(message.result.content[0].text), { message: "OK!" });
       if (status === 200) assert.deepEqual(JSON.parse(message.result.content[0].text), expected, name);
     }

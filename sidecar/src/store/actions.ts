@@ -4,6 +4,7 @@ import { open, seal } from "../crypto/envelope.ts";
 import { random } from "../crypto/pkce.ts";
 import type { Context, Direct } from "../dispatch.ts";
 import { HttpError } from "../http/request.ts";
+import { GraphThrottle } from "../listener.ts";
 import { Denied, now, Unavailable, type Change, type Document, type Metadata, type Store } from "./types.ts";
 
 const day = 86400;
@@ -13,7 +14,7 @@ const indexId = "index";
 const maxEffects = 256;
 const maxReceipts = 128; // Each of 64 HMAC prefixes has a separate encrypted document.
 const receiptLifetime = 120 * day;
-type Outcome = "accepted" | "completed" | "unknown" | "notSent";
+type Outcome = "accepted" | "completed" | "unknown" | "notSent" | "suppressed" | "rejected";
 interface Binding {
   exact: string;
   status: Outcome;
@@ -55,6 +56,14 @@ function effect(index: Index, input: Direct) {
   return mac(index, "effect", [input.operation, args]);
 }
 function report(binding: Binding) {
+  if (binding.status === "suppressed") return {
+    status: "suppressed",
+    message: "This request did not dispatch. Check the original request's outcome. Do not repeat the change.",
+  };
+  if (binding.status === "rejected") return {
+    status: "rejected",
+    message: "Graph rejected this change due to throttling. No automatic retry. Wait before submitting a new request.",
+  };
   if (binding.status === "notSent") return { status: "notSent", message: "Dispatch did not start." };
   if (binding.status === "unknown") return {
     status: "unknown",
@@ -116,7 +125,7 @@ export class Actions {
       const duplicate = Object.hasOwn(index.guards, key);
       if (Object.keys(receipts.requests).length >= maxReceipts ||
           (!duplicate && Object.keys(index.guards).length >= maxEffects)) throw new HttpError(429);
-      const claim: Binding = { exact, status: "unknown" };
+      const claim: Binding = { exact, status: duplicate ? "suppressed" : "unknown" };
       receipts.requests[id] = claim;
       if (!duplicate) index.guards[key] = 0;
       await context.fresh();
@@ -130,8 +139,11 @@ export class Actions {
         status = "unknown";
         await send();
         status = input.operation === "send-mail" ? "accepted" : "completed";
-      } catch {
-        if (status === "unknown") return report(claim);
+      } catch (error) {
+        if (status === "unknown") {
+          if (!(error instanceof GraphThrottle)) return report(claim);
+          status = "rejected";
+        }
       }
       try {
         return await this.complete(pk, id, key, exact, status);
@@ -152,7 +164,7 @@ export class Actions {
       if (!binding || binding.exact !== exact || index.guards[key] !== 0 || binding.status !== "unknown")
         throw new Denied();
       binding.status = status;
-      if (status === "notSent") delete index.guards[key];
+      if (status === "notSent" || status === "rejected") delete index.guards[key];
       else index.guards[key] = now() + day;
       if (await this.save(doc, pk, index, bucket, receipts)) return report(binding);
     }
