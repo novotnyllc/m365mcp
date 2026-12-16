@@ -27,7 +27,8 @@ export function consentPage(
 ) {
   const client = URL.parse(data.client_id);
   const redirect = new URL(data.redirect_uri);
-  const destination = redirect.origin === "null" ? redirect.href : redirect.origin;
+  const loopback = ["127.0.0.1", "[::1]", "localhost"].includes(redirect.hostname);
+  const destination = loopback || redirect.origin === "null" ? data.redirect_uri : redirect.origin;
   const warning =
     client?.origin === redirect.origin
       ? ""
@@ -38,7 +39,7 @@ export function consentPage(
 <dl><dt>Signed in as</dt><dd><bdi>${escape(data.label)}</bdi></dd>
 <dt>Client</dt><dd>${client ? "" : "<strong>Unverified registration</strong><br>"}<code>${escape(data.client_id)}</code></dd>
 <dt>Return destination</dt><dd><code>${escape(destination)}</code></dd></dl>
-<aside>${warning}Approve only connections you started yourself. Never share a loopback URL with anyone.</aside>
+<aside>${warning}Approve only connections you started yourself.${loopback ? " A public client ID cannot prove which app is listening on this port. Never share the loopback URL." : ""}</aside>
 <form method="post"><input type="hidden" name="csrf" value="${escape(data.csrf)}">
 <p>Choose what this client can do. Microsoft Entra may include all permissions previously granted for this resource in its token. The proxy and selected server enforce your choice.</p>
 <fieldset><legend>Access level</legend>${presets.map((p, i) => `<label><input type="radio" name="preset" value="${escape(p.name)}"${i === 0 ? " checked" : ""}> ${escape(p.name)}</label>`).join("")}</fieldset>

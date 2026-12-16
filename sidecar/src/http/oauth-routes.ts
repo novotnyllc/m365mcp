@@ -38,6 +38,7 @@ function validRedirect(c: Config, uri: string) {
     !parsed ||
     parsed.username ||
     parsed.password ||
+    parsed.port === "0" ||
     uri.includes("#") ||
     parsed.href !== uri ||
     ["code", "state", "iss", "error"].some((key) => parsed.searchParams.has(key))
@@ -48,6 +49,15 @@ function validRedirect(c: Config, uri: string) {
     (parsed.protocol === "http:" && ["127.0.0.1", "[::1]", "localhost"].includes(parsed.hostname)) ||
     c.PRIVATE_REDIRECT_SCHEMES.includes(parsed.protocol.slice(0, -1))
   );
+}
+function matchesCimdRedirect(registered: string[], uri: string) {
+  if (registered.includes(uri)) return true;
+  // validRedirect already checked canonical spelling. Only the runtime port may differ.
+  const target = new URL(uri);
+  if (target.protocol !== "http:" || !target.port || !["127.0.0.1", "[::1]"].includes(target.hostname))
+    return false;
+  target.port = "";
+  return registered.includes(target.href);
 }
 function start(
   res: ServerResponse,
@@ -74,12 +84,13 @@ async function finish(
   approval: Approval,
   credentials: Credentials,
 ) {
-  const url = new URL(approval.redirect_uri);
-  url.searchParams.append("code", await rt.grants.code(approval, credentials));
-  if (approval.state !== undefined) url.searchParams.append("state", approval.state);
-  url.searchParams.append("iss", rt.c.PUBLIC_BASE_URL);
+  // Serialize only the new parameters so the approved query keeps its exact spelling.
+  const response = new URLSearchParams({ code: await rt.grants.code(approval, credentials) });
+  if (approval.state !== undefined) response.append("state", approval.state);
+  response.append("iss", rt.c.PUBLIC_BASE_URL);
+  const separator = approval.redirect_uri.includes("?") ? "&" : "?";
   res.setHeader("Set-Cookie", cookieName(txn) + "=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax");
-  redirect(res, url.href);
+  redirect(res, approval.redirect_uri + separator + response);
 }
 function checkResource(params: URLSearchParams, resource: string) {
   if (params.has("resource") && params.get("resource") !== resource) throw new HttpError(400);
@@ -153,11 +164,11 @@ export async function oauth(
       !validRedirect(c, redirect_uri)
     )
       throw new HttpError(400);
-    const uris =
+    const matches =
       c.ALLOW_DCR && !client_id.startsWith("https:")
-        ? decode<string[]>(c, "registration", client_id)
-        : (await rt.resolver.resolve(client_id, source)).redirect_uris;
-    if (!uris.includes(redirect_uri)) throw new HttpError(400);
+        ? decode<string[]>(c, "registration", client_id).includes(redirect_uri)
+        : matchesCimdRedirect((await rt.resolver.resolve(client_id, source)).redirect_uris, redirect_uri);
+    if (!matches) throw new HttpError(400);
     return start(res, rt, issue(c, "txn_cookie"), {
       client_id,
       redirect_uri,
