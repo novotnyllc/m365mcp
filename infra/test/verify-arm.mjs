@@ -207,10 +207,25 @@ function verify({ diagnostics, predictedResources: resources, outputs }, mode, s
   assert.equal(budget.timeGrain, 'Monthly')
   assert.equal(budget.timePeriod.startDate, env.BUDGET_START + 'T00:00:00Z')
   assert.deepEqual(budget.notifications.actualCost.contactEmails, [env.ALERT_EMAIL])
-  const alert = one('activityLogAlerts').properties
-  assert.deepEqual(alert.scopes, [identity.id])
-  assert(alert.condition.allOf.some(c => c.containsAny?.includes('Microsoft.ManagedIdentity/userAssignedIdentities/assign/action')))
-  assert.equal(alert.actions.actionGroups[0].actionGroupId, one('actionGroups').id)
+  const alerts = all('activityLogAlerts')
+  const operations = [
+    'Microsoft.ManagedIdentity/userAssignedIdentities/assign/action',
+    'Microsoft.ManagedIdentity/userAssignedIdentities/write',
+    'Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials/write',
+  ]
+  assert.equal(new Set(alerts.map(a => a.name)).size, operations.length)
+  assert.equal(alerts.length, operations.length)
+  for (const operation of operations) {
+    const alert = alerts.find(a => a.properties.condition.allOf.some(c =>
+      c.field === 'operationName' && c.equals === operation))?.properties
+    assert(alert?.enabled, operation)
+    assert.deepEqual(alert.scopes, [identity.id])
+    assert.deepEqual(alert.condition.allOf, [
+      { field: 'category', equals: 'Administrative' },
+      { field: 'operationName', equals: operation },
+    ])
+    assert.deepEqual(alert.actions.actionGroups, [{ actionGroupId: one('actionGroups').id }])
+  }
 }
 
 const example = readFileSync(join(infra, 'main.bicepparam.example'), 'utf8')
