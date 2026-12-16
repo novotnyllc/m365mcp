@@ -8,13 +8,14 @@
   },
   "workspaces": [
     "sidecar",
-    "scripts"
+    "scripts",
+    "controller"
   ],
   "scripts": {
     "check": "tsc --noEmit -p tsconfig.base.json",
-    "lint": "oxlint --deny-warnings sidecar scripts",
+    "lint": "oxlint --deny-warnings sidecar scripts controller",
     "test": "vitest run --config sidecar/vitest.config.ts",
-    "build": "npm run build --workspace sidecar"
+    "build": "npm run build --workspace sidecar && npm run build --workspace controller"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
