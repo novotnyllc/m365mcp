@@ -73,7 +73,7 @@ test("verifies the local sidecar without OAuth or data access and preserves raw 
 test("accepts the sidecar MCP challenge if the anonymous traversal target is normalized", async () => {
   const { paths, ports, db } = await local({ normalize: true });
   await smoke(args);
-  expect(paths.filter((path) => path === traversal || path === "/mcp")).toEqual(["/mcp", traversal]);
+  expect(paths.filter((path) => path === traversal || path === "/mcp")).toEqual(["/mcp", "/mcp", traversal]);
   expect(ports.sort()).toEqual([3000, 3001]);
   expect(db.calls).toBe(0);
 });
@@ -139,6 +139,15 @@ test("checks the independent MCP challenge before accepting a matching traversal
   });
   await expect(smoke(args)).rejects.toThrow(/MCP challenge/);
   expect(paths).not.toContain(traversal);
+});
+test("rejects a legacy stream probe routed to an unknown path", async () => {
+  await local({
+    override: {
+      path: "/mcp",
+      respond: (req, res) => req.method === "POST" ? challengeReply(401, {})(req, res) : res.writeHead(404).end(),
+    },
+  });
+  await expect(smoke(args)).rejects.toThrow(/MCP stream/);
 });
 test.each(["/smoke-unknown", "/attachment"])(
   "the MCP challenge cannot substitute for a 404 on %s",

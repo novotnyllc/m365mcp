@@ -267,7 +267,7 @@ node infra/test/check-sandbox-access.mjs "${access[@]}" &&
 Fail closed on a missing inventory page, unexpected role, active revision,
 identity attachment, image, origin, group, disk or ingress port. Review any
 inherited or cross-subscription authority outside the operator's inventory.
-The smoke test checks TLS, readiness, metadata, the MCP challenge, listener
+The smoke test checks TLS, readiness, metadata, the MCP challenge, the unsupported GET stream response, listener
 isolation and denial of invalid attachment and approval links. Its anonymous
 traversal probe permits 400/404 or the exact independent MCP challenge when
 an edge normalizes the path. Direct sidecar tests require 400/404.

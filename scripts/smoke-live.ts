@@ -122,6 +122,12 @@ export async function smoke(args: string[]) {
   );
   const challenge = await request(base.hostname, "/mcp", "POST");
   requireCheck(mcpChallenge(challenge, base.origin), "Unexpected MCP challenge");
+  const stream = await request(base.hostname, "/mcp");
+  requireCheck(
+    stream.status === 405 && plainDenial(stream) && !stream.body &&
+      single(stream.headers.allow, "POST") && single(stream.headers["cache-control"], "no-store"),
+    "Unexpected MCP stream response",
+  );
   requireCheck((await request(base.hostname, "/smoke-unknown")).status === 404, "Unknown route was accepted");
   const traversal = await request(base.hostname, "/attachment/../mcp", "POST");
   // An intermediary may collapse the literal target to /mcp before the sidecar sees it.
