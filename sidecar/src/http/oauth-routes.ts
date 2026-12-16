@@ -276,6 +276,7 @@ export async function oauth(
       const { presets, groups } = choices(c, scopes, requested);
       const display = {
         tid, client_id, redirect_uri, label: data.label, csrf: data.csrf, selectionError,
+        m365: !!c.M365_LISTENER_DIGEST, cloudflare: c.TRUSTED_PROXY_MODE === "cloudflare",
         absoluteGrantTtlS: c.ABSOLUTE_GRANT_TTL_S,
       };
       return consentPage(res, display, presets, groups);
@@ -284,7 +285,7 @@ export async function oauth(
     const binding = { client_id, redirect_uri, challenge, state };
     if (body.get("decision") === "cancel") {
       await consume();
-      mark(res, "consent_cancelled", data);
+      mark(res, "consent_cancelled");
       return respond(res, rt, txn, binding, new URLSearchParams({ error: "access_denied" }));
     }
     if (body.get("decision") !== "approve") throw new HttpError(400);
@@ -296,7 +297,7 @@ export async function oauth(
     const selected = resolveSelection(c, scopes, preset)?.scopes;
     if (!selected) throw new HttpError(400);
     await consume();
-    mark(res, "consent_approved", data);
+    mark(res, "consent_approved");
     const approval = { ...binding, tid, oid, preset, scopes: selected };
     try {
       return await finish(res, rt, txn, approval, await entra.refresh(approval, refresh, selected, true));

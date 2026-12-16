@@ -122,6 +122,12 @@ export async function smoke(args: string[]) {
   );
   const challenge = await request(base.hostname, "/mcp", "POST");
   requireCheck(mcpChallenge(challenge, base.origin), "Unexpected MCP challenge");
+  const stream = await request(base.hostname, "/mcp");
+  requireCheck(
+    stream.status === 405 && plainDenial(stream) && !stream.body &&
+      single(stream.headers.allow, "POST") && single(stream.headers["cache-control"], "no-store"),
+    "Unexpected MCP stream response",
+  );
   requireCheck((await request(base.hostname, "/smoke-unknown")).status === 404, "Unknown route was accepted");
   const traversal = await request(base.hostname, "/attachment/../mcp", "POST");
   // An intermediary may collapse the literal target to /mcp before the sidecar sees it.
@@ -137,6 +143,13 @@ export async function smoke(args: string[]) {
       single(download.headers["x-content-type-options"], "nosniff") &&
       single(download.headers["content-security-policy"], "sandbox; default-src 'none'"),
     "Missing attachment isolation",
+  );
+  // Malformed and intentionally unrelated to any user's approval ticket.
+  const invalid = await request(base.hostname, "/actions/" + randomBytes(90).toString("base64url"));
+  requireCheck(
+    invalid.status === 403 && plainDenial(invalid) &&
+      single(invalid.headers["cache-control"], "no-store") && invalid.body.includes("Review unavailable"),
+    "Invalid approval URL did not fail closed",
   );
   const records = await dns.lookup(fqdn, { all: true });
   requireCheck(records.length, "No Container App address");

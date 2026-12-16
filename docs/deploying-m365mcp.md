@@ -4,7 +4,7 @@ This guide targets Azure public cloud and work or school accounts. Use a dedicat
 
 ## Preflight
 
-Use a trusted operator workstation with Node.js 26, npm, Azure CLI, Bicep and GitHub CLI. Run the shell examples from the repository root in one Bash session. Set `HOME_TID` and `SUBSCRIPTION` to the approved tenant and subscription GUIDs, `RG` to a dedicated group name, `LOCATION` to a supported region and `ALERT_EMAIL` to a monitored address. Export `ALERT_EMAIL`.
+Use a trusted operator workstation with Node.js 26, npm, Azure CLI, Bicep and GitHub CLI. Run the shell examples from the repository root in one Bash session. Set `HOME_TID` and `SUBSCRIPTION` to the approved tenant and subscription GUIDs, `RG` to a dedicated group name, `LOCATION` to the resource group region and `ALERT_EMAIL` to a monitored address. Export `ALERT_EMAIL`.
 
 The signed-in user needs permission to manage app registrations, enterprise applications and delegated admin consent, inspect directory memberships and role assignments, read managed identities and inventory Azure roles across home subscriptions. Deployment also needs provider registration, resource creation, Cosmos SQL role management, budgets and alerts. Check the selected tenant and subscription before making changes.
 
@@ -26,21 +26,101 @@ az provider register --namespace Microsoft.App --wait
 az group create --name "$RG" --location "$LOCATION"
 ```
 
-## 1. Obtain the sidecar digest
+## Existing registrations first
 
-Use a successful [Publish sidecar](../.github/workflows/publish-sidecar.yml) run on `main` in `novotnyllc/m365mcp`. The workflow runs CI, builds and smoke-tests the linux/amd64 image, pushes it and attests its digest. For an initial release, wait for the push workflow or dispatch it on main. Copy its summary reference into `IMAGE` and verify the provenance against the reviewed commit.
+**Before upgrading an existing dedicated registration**, stay signed into its
+original home tenant. Verify the subscription and use the current client ID,
+sole HTTPS callback and managed identity **principal ID** from the existing
+deployment. Set `BASE` to the current public origin. Skip bootstrap.
+
+Before using the general finalize command, inspect the existing application
+in Entra. Require exactly one Web redirect URI, `$BASE/callback`. For federation
+require exactly one credential named `m365mcp-uami`, with the home-tenant
+issuer `https://login.microsoftonline.com/$HOME_TID/v2.0`, subject `$UAMI_OID`
+and sole audience `api://AzureADTokenExchange`. Verify that subject against
+the deployed identity's principal ID. For secret mode require the original
+active secret ID and no federated credentials. Stop on drift before making
+changes. With tracing disabled, run the following before rolling out the broker.
 
 ```sh
-unset SIDECAR_DIGEST_HEX
-gh attestation verify "oci://$IMAGE" --repo novotnyllc/m365mcp \
-  --signer-workflow novotnyllc/m365mcp/.github/workflows/publish-sidecar.yml \
-  --source-ref refs/heads/main --source-digest "${REVIEWED_SHA:?Set the reviewed main commit SHA}" &&
-  export SIDECAR_DIGEST_HEX="${IMAGE##*@sha256:}"
+registration=(--tenant-id "$HOME_TID" --client-id "$ENTRA_CLIENT_ID"
+  --callback-url "$BASE/callback" --uami-principal-id "$UAMI_OID")
+node scripts/setup-entra.ts --phase finalize "${registration[@]}" &&
+  node scripts/setup-entra.ts --verify "${registration[@]}"
 ```
 
-Confirm the reference starts with `ghcr.io/novotnyllc/entra-mcp-auth-proxy@sha256:` and the suffix is 64 lowercase hex characters. Check anonymous pull access for both images. The template supplies no registry credentials. A fork that publishes elsewhere must change the workflow owner guard, publication path, attestation verification and Bicep image path together.
+For an existing secret-backed registration replace only the UAMI option with
+`--auth-mode secret --secret-key-id-file "$SECRET_PATH.key-id"` on both calls.
+Use the original nonsecret ID file. Do not supply a secret value or request a
+new secret. Never pass `--approve-scope-additions` for this migration. Stop on
+any unexpected permission, credential, callback or owner change. No additional
+Graph scopes or admin consent are required.
 
-## 2. Bootstrap Entra
+The update adds the built-in ID-token [auth_time claim](https://learn.microsoft.com/en-us/entra/identity-platform/optional-claims-reference).
+A claim-only migration preserves unrelated [optional claims](https://learn.microsoft.com/en-us/graph/api/resources/optionalclaims?view=graph-rest-1.0)
+and other registration settings. Avoid concurrent registration edits.
+The broker requires fresh Entra authentication for each approval or
+reconciliation. Absent, older or future authentication timestamps fail closed.
+A successful sign-in identifies the exact sending account by tenant and object
+ID. Its displayed sign-in name does not verify the outgoing SMTP address.
+
+Each action requests its one Graph scope and `openid profile` without
+`offline_access`. [Entra may also return previously consented scopes](https://learn.microsoft.com/en-us/entra/identity-platform/reference-breaking-changes#august-2021).
+The broker requires the requested scope in the token response. It accepts
+only the configured, reviewed Graph inventory (case-insensitive names,
+bare or with the exact `https://graph.microsoft.com/` prefix). Bare
+`openid`, `profile`, `email` and `offline_access` in the response are inert
+metadata. The broker discards any refresh token. Extra scopes never expand the MCP grant or
+the approved action. Reconciliation uses identity alone. If scope checks
+fail, compare the registration and grants with the [scope lock](../infra/m365-scopes.lock.json)
+before retrying. Keep tokens and token responses out of logs.
+
+## 1. Verify images and prepare the runner
+
+Require independent Daybreak Blue and Mythos approval of the final production
+change, including its [threat model](code-mode-threat-model.md), before live
+rollout. Record the reviewed main SHA and successful [Publish runtime images](../.github/workflows/publish-sidecar.yml)
+run. Export the 40-character commit as `REVIEWED_SHA` and the three bare SHA-256
+digests from that run as `SIDECAR_DIGEST_HEX`, `CONTROLLER_DIGEST_HEX` and
+`RUNNER_DIGEST_HEX`. Verify anonymous pulls of the approved upstream, sidecar,
+controller and runner. No registry credentials enter the deployment.
+
+Use the approved resource group. Keep any existing identity in its original
+region. The dedicated sandbox group in East US 2 has no environment or network
+link. Review the resource and its assignments before reusing an existing group.
+Never use a shared group.
+
+```sh
+export BASE_NAME=m365mcp
+export HOME_TID SUBSCRIPTION RG
+SANDBOX_GROUP_ID=$(az deployment group create --subscription "$SUBSCRIPTION" \
+  --resource-group "$RG" --template-file infra/modules/sandbox-group.bicep \
+  --parameters baseName="$BASE_NAME" --query properties.outputs.groupId.value -o tsv)
+export SANDBOX_GROUP_ID
+```
+
+Use a trusted release principal for the import. Grant temporary Container Apps
+SandboxGroup Data Owner (`c24cf47c-5077-412d-a19c-45202126392c`) only at that
+group if needed. Record the temporary assignment ID. Before an upgrade, pause
+launches using the procedure below, wait for in-flight cleanup and preserve the
+prior approved disk ID for rollback. Never share import credentials with a guest.
+
+```sh
+# For a new image, unset SANDBOX_DISK_IMAGE first. For a known disk, export
+# its ID to recheck the disk without creating another.
+disk=$(node scripts/import-runner.ts) && export SANDBOX_DISK_IMAGE="$disk"
+```
+
+Stop on error. The script checks the Azure account and all three GitHub workflow
+attestations against the reviewed commit. Use a GitHub CLI that supports
+[`--deny-self-hosted-runners`](https://cli.github.com/manual/gh_attestation_verify).
+The script requires GitHub-hosted builds. It imports the runner by digest through
+the pinned SDK and verifies the private disk ID, Ready state, image and startup
+command. After an interrupted import inspect group inventory before retrying.
+Read back any recovered ID. Remove only the temporary assignment made for this
+release, including on failure. Verify removal before opening traffic.
+
+## 2. Bootstrap Entra for a new registration
 
 Review the [scope lock](../infra/m365-scopes.lock.json) before running this command. It is the approved union of 69 delegated Microsoft Graph permissions across **both** organization-mode permission reports. The command can grant tenant-wide admin consent. It requires a real interactive terminal for changes.
 
@@ -51,7 +131,7 @@ node scripts/setup-entra.ts --phase bootstrap --tenant-id "$HOME_TID" \
 
 Read the required-permission and home-consent diffs, including privileged additions. Type `APPROVE` only for the intended set. Save the printed `ENTRA_CLIENT_ID` in the deployment environment and export it. For an existing dedicated registration use `--client-id "$ENTRA_CLIENT_ID"` in place of `--display-name`. If replication delays readback, verify what was created and retry against that ID.
 
-Bootstrap sets `AzureADMultipleOrgs`, disables public and implicit flows, removes SPA/native redirects, enables the app-instance property lock and requests `acct` in `optionalClaims.idToken`. A new registration temporarily has no credential or callback. Keep application and enterprise app owners empty or limited to the signed-in operator. Remove unexpected access only after investigating it. The setup checks reject unexpected credentials, app permissions, roles and group memberships. Independently audit subscriptions the operator cannot see.
+Bootstrap sets `AzureADMultipleOrgs`, disables public and implicit flows, removes SPA/native redirects, enables the app-instance property lock and requests `acct` and `auth_time` in `optionalClaims.idToken`. A new registration temporarily has no credential or callback. Keep application and enterprise app owners empty or limited to the signed-in operator. Remove unexpected access only after investigating it. The setup checks reject unexpected credentials, app permissions, roles and group memberships. Independently audit subscriptions the operator cannot see.
 
 To resolve named members, add `--subject-domains "$DOMAINS" --upns "$UPNS"` with comma-separated approved domains and UPNs. The operator needs Graph user lookup in each relevant tenant. Copy the printed `ALLOWED_SUBJECTS` pairs into the parameter file as individual strings. `--allowed-tenants` resolves a comma-separated list of whole domains and prints `ALLOWED_TENANTS`. These flags report policy values. Only the deployment parameters enforce access.
 
@@ -67,7 +147,9 @@ MASTER_KEYS=$(node -e 'console.log(JSON.stringify({k1:require("node:crypto").ran
 export MASTER_KEYS
 ```
 
-Retrieve the saved value for every subsequent deployment. For planned rotation, add a new ID and independent random key, set `activeKid` to the new ID and roll every replica. Keep prior keys while old grants must remain usable. Retiring a key can force reauthorization. Changing an ACA secret alone may leave running processes with old values. Verify a fresh revision or restart before testing.
+Also generate two independent random 32-byte values encoded in standard base64 for `ANALYSIS_SIGNING_KEY` and `ANALYSIS_RECONCILE_KEY`. Store each separately in the approved vault. Never reuse any master key. Load only into the trusted deployment process. To rotate analysis keys, pause and drain the service, replace the broker, controller and cleanup settings together, restart affected revisions and verify reconciliation before resuming.
+
+Retrieve the saved keyring for every subsequent deployment. For planned rotation, add a new ID and independent random key, set `activeKid` to the new ID and roll every replica. Keep prior keys while old grants must remain usable. Retiring a key can force reauthorization. Changing an ACA secret alone may leave running processes with old values. Verify a fresh revision or restart before testing.
 
 The proxy uses token-bound AES-256-GCM envelopes and HKDF-SHA384 for stored credentials. Any quantum-resistance claim here concerns symmetric protection at rest. It gives no end-to-end post-quantum transport guarantee. Grant metadata remains queryable.
 
@@ -77,21 +159,24 @@ Copy [main.bicepparam.example](../infra/main.bicepparam.example) once to `infra/
 
 | Parameter | Operator choice |
 | --- | --- |
-| `baseName`, `location` | Use a lowercase prefix beginning with a letter, 3–20 characters. Location defaults to the group's region. Keep both stable. |
+| `baseName`, `location` | Use a lowercase prefix beginning with a letter, 3–20 characters. Use East US 2 for the deployment. Keep both stable. |
 | `identityLocation` | Defaults to `location`. For an existing UAMI, keep its original region on every deployment. |
 | `entraClientId`, `sidecarDigest`, `masterKeysJson`, `alertEmail` | The example reads `ENTRA_CLIENT_ID`, `SIDECAR_DIGEST_HEX`, `MASTER_KEYS` and `ALERT_EMAIL`. |
+| `controllerDigest`, `runnerDigest`, `sandboxDiskImageId` | Use the verified release variables from step 1. |
+| `existingMonthlyCostCents` | Export `EXISTING_MONTHLY_COST_CENTS` with a conservative estimate for all other deployment charges. Use a consistent USD basis. |
+| `analysisBudgetCents`, `analysisMonthlyLimit` | At most 500 cents and 1,000 attempts before the [headroom calculation](code-mode.md#capacity-and-cost-assumptions). Reserve at least 293 cents even when paused, 294 when enabled. |
 | `upstreamDigest` | Use the reviewed default from [main.bicep](../infra/main.bicep). Overrides also take bare SHA-256 hex. |
 | `allowedTenants`, `allowedSubjects` | Supply at least one nonempty array. Domains or tenant GUIDs admit all eligible members. For named users only, set `allowedTenants = []` and use `domain/oid` or `tid/oid` strings. The two lists are additive. |
 | `allowedCimdClients` | Required. Prefer exact approved HTTPS document URLs. A trailing slash allows a prefix. The example explicitly sets `[]` for open discovery with mandatory user consent. Any eligible client can then request access. Dynamic registration is disabled. |
 | `absoluteGrantTtlS` | Zero omits the absolute ceiling. Changing it invalidates existing approvals and grants on next use. Consider 2592000 seconds for multi-organization grants. |
-| `cosmosMode` | Choose `free-tier` at account creation if the subscription has an unused allocation, otherwise `serverless`. The first uses 400 RU/s with a 1,000 RU/s account cap. Plan a migration for mode changes. |
+| `cosmosMode` | Choose `free-tier` at account creation if the subscription has an unused allocation, otherwise `serverless`. The first uses 400 RU/s each for `sessions/auth_state` and `analysis/leases` with a 1,000 RU/s account cap. Require Strong consistency and restart all clients after changing the account default. Plan a migration for mode changes. |
 | `podProfile` | `standard-075` totals 0.75 vCPU and 1.5 GiB. Load-test `small-050` at 0.5 vCPU and 1 GiB before adopting it. |
 | `operatorPrincipalId` | Optional object ID for grant administration. Omit for runtime-only access. |
 | `monthlyBudget` | Defaults to 5 in billing currency. The actual-cost alert at 100% is advisory. Test its destination and the managed identity activity alerts. |
 | `budgetStart` | Before creating the budget, export `BUDGET_START=$(date -u +%Y-%m-01)` once. Save the resulting date in deployment settings and reuse it on every redeployment. For an existing budget, use the original UTC start date in returned `YYYY-MM-01` form. |
 | `customDomainStage`, `customDomain`, `cloudflareProxyEnabled` | For the generated hostname keep `none`, empty domain and `false`. For a custom subdomain start with `prepare` and set the hostname without a scheme. |
 
-If regional capacity blocks the first deployment after the UAMI was created, check which resources exist. If neither Cosmos nor the Container Apps environment exists, choose a region with capacity for both. For example, set `param location = 'eastus2'` and `param identityLocation = 'eastus'` in the parameter file to retain the East US identity. Keep the resource group and base name unchanged. Check what-if for unexpected replacements and confirm the UAMI principal ID is unchanged after deployment. If an account or environment already exists, stop and plan a migration. Do not delete the account or recreate the identity to retry.
+For a retained East US identity use `param identityLocation = 'eastus'`. Verify the original principal ID is unchanged. Review what-if for unexpected replacements and role changes. Never delete a database or recreate the identity to retry. If the required East US 2 resources are unavailable, stop the rollout.
 
 Run validation and provisioning. Use the same deployment name and parameter file for each stage. Stop on any error before reading outputs from a previous run.
 
@@ -156,71 +241,141 @@ If issuance fails, stop and inspect the application's password credentials befor
 
 ## How permission groups work
 
-The [deployment module](../infra/modules/aca.bicep) supplies `PERMISSION_GROUPS` from the [reviewed catalog](../infra/m365-permissions.json). For each client grant, the sidecar validates the selected levels, derives the delegated scopes, filters `tools/list` and checks the exact name on every `tools/call`. A direct call to a hidden tool returns HTTP 403. A [narrower client scope request](standalone-sidecar.md#client-scope-requests) can limit the choices shown.
+The dedicated Entra registration retains the reviewed upstream union of 69
+delegated scopes. New approvals use only supported tiers. Start with all off,
+select only necessary areas and review the displayed Graph permissions.
+Read-only tools for some areas require `Files.ReadWrite` or `Tasks.ReadWrite`.
+A client receives opaque service tokens. Entra can include previously consented
+scopes in the underlying token. The broker checks the selected tools on each
+call, including each nested read. An all-read prerequisite applies to optional
+subscription metadata. Only IDs and expiration times are returned.
 
-| Selection | MCP listener | Attachment listener | Access |
-| --- | --- | --- | --- |
-| All off | None | None | Choose at least one area or cancel. |
-| Reads only | `127.0.0.1:3001` | `127.0.0.1:3101` | Selected read tools on the `--read-only` server. |
-| Any write, including sending | `127.0.0.1:3000` | `127.0.0.1:3100` | Only tools for the approved levels, even though this server supports every tool. |
+Review [the per-operation matrix](../infra/m365-effects.json). Of 379 names, 167
+allow constrained direct reads and three changes have dedicated approval.
+The other 209 are withheld. Recordings, transcripts and OneNote pages are
+metadata-only. No meeting passcodes, join-link lookup, meeting suggestions
+for shared calendars, file downloads, attachment handoffs or arbitrary batches.
+The old attachment endpoint remains isolated for existing legacy clients.
 
-All 32 choices start at **None**. Expand a section to review its choices and use **API scopes** to inspect the permissions behind each level. The shortcuts at the top apply to all standard areas. Shortcuts inside a section apply to that section alone. With JavaScript disabled, use the individual controls. Choose **Allow selected access** to approve. The server validates the same rules either way.
-
-| Section | What you can choose separately |
-| --- | --- |
-| Mail | Your mail and drafts, sending mail, shared mail and drafts, sending from shared mailboxes, mailbox rules and settings |
-| Calendars and contacts | Your calendars, shared calendars, contacts, rooms and places |
-| Files and sites | Drive files and folders, file sharing, Excel, SharePoint sites, SharePoint lists |
-| Notes and tasks | Your OneNote notebooks, SharePoint notebooks, To Do, Planner |
-| Teams | Chat messages, channel messages, teams and membership, presence, apps and tabs |
-| Meetings and calls | Meetings and webinars, recordings, transcripts, attendance |
-| People and groups | Your profile, directory, groups and conversations, group membership |
-| Search, downloads and batch requests | Cross-service access, which always requires a separate choice |
-
-Complete the review within ten minutes in the same browser. If you see **Start a new connection**, close that window and reconnect from the client. Do not reuse a callback URL.
-
-### What the shortcuts grant
-
-**All off** clears everything. **Read only** and **Read & write** set the standard areas and clear cross-service access. The numbers below assume the client permits the full catalog.
-
-| Global shortcut | Standard tools | With a separate matching choice under **Across all areas** | Requested Graph scopes in either case |
-| --- | ---: | ---: | ---: |
-| Read only | 185 | 191 | 38 |
-| Read & write | 367 | 379 | 65 |
-
-**Across all areas** offers cross-service search, generic downloads, download links and subscription lookup. Read access requires at least Read in every area that supports it. Write access requires the highest level in every other area, including both sending choices. It also allows subscription changes, upload link requests and `graph-batch`, which can use every permission the Microsoft token carries. Reducing a prerequisite clears the cross-service choice.
-
-Each area's write level includes its reads. **Send mail** and **Send from shared mailboxes** are separate from draft editing. Mail rules can still forward messages, calendar changes can send invitations and group replies can reach other people. Shared mailbox and calendar tools select users by ID, which can include your own account. Drive tools can reach SharePoint libraries. These settings control operations, so the same information can appear in several areas.
-
-The two listeners share one registration. The [69-scope lock](../infra/m365-scopes.lock.json) is the union of their reports. Some read tools need permissions that also allow writes. Excel uses `Files.ReadWrite` and both task groups use `Tasks.ReadWrite`. Granting one group does not enable another group that uses the same scope. Entra can include additional permissions previously consented for the resource. For Graph-level isolation, use a separate registration and deployment with a compatible backend and narrower consent.
-
-### Attachment links
-
-Treat download links as bearer credentials. The public `/attachment` route accepts only GET with a ticket. The issuing listener holds each ticket in memory for one redemption and up to 120 seconds by default. Request another link after expiry, restart or scale-to-zero. Revoking a grant does not recall an issued link. Graph-hosted download URLs have their own lifecycle.
-
-The pinned upstream can return `get-upload-url` links, but this route cannot accept the PUT needed to use them. This limitation applies to proxy-hosted upload links. Other allowed tools can still write files or attachments.
+Each analysis runs in Azure. The broker projects only the selected mail and
+calendar dates and flags. The complete source also reaches the guest. Instruct
+clients never to embed secrets, previous results or private text. If Cloudflare
+proxying is enabled, Cloudflare terminates TLS and can see submitted content.
 
 ## Verify the deployment
 
+Before allowing production use, record the deployment name, reviewed SHA,
+image and disk identifiers, region, policy version, rollout stage, access-check
+outcome and previous rollback set. Never record keys, credentials, account data,
+approval links or request bodies. After the temporary import role is gone, run
+the read-only access check. It requires sufficient ARM, identity association,
+directory and Cosmos role inventory permissions. Supply the operator ID only
+if configured.
+
 ```sh
-node scripts/smoke-live.ts --url "$BASE" --aca-fqdn "$FQDN"
+COSMOS_ACCOUNT_ID=$(stack_output cosmosAccountId)
+access=(--tenant-id "$HOME_TID" --subscription "$SUBSCRIPTION"
+  --sandbox-group-id "$SANDBOX_GROUP_ID" --cosmos-account-id "$COSMOS_ACCOUNT_ID"
+  --sidecar-digest "$SIDECAR_DIGEST_HEX" --controller-digest "$CONTROLLER_DIGEST_HEX"
+  --runner-digest "$RUNNER_DIGEST_HEX" --sandbox-disk-image "$SANDBOX_DISK_IMAGE")
+if [[ -n ${OPERATOR_PRINCIPAL_ID:-} ]]; then
+  access+=(--operator-principal-id "$OPERATOR_PRINCIPAL_ID")
+fi
+node infra/test/check-sandbox-access.mjs "${access[@]}" &&
+  node scripts/smoke-live.ts --url "$BASE" --aca-fqdn "$FQDN"
 ```
 
-The script checks TLS, health and readiness, OAuth metadata, anonymous denials, sandbox headers on an invalid download and lack of TCP connectivity to ACA ports 3000 and 3001.
+Compare the **serving revisions** and scheduled job against the approved
+deployment inputs in a restricted operator session. Inspect only these
+settings. Never export the full environment.
 
-The script sends a literal, anonymous, bodyless `POST /attachment/../mcp`. It accepts a direct 400 or 404. An intermediary may normalize the path to `/mcp`, so this probe also accepts a 401 only when it matches the independently checked `POST /mcp` response. Both must have a single `WWW-Authenticate: Bearer` challenge pointing to `$BASE/.well-known/oauth-protected-resource`, exactly `{"error":"invalid_token"}` as `application/json`, `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`. Redirects, cookies and attachment responses fail the probe.
+- Check the broker's `ALLOWED_TENANTS`, `ALLOWED_SUBJECTS` and
+  `ALLOWED_CIMD_CLIENTS` for missing or extra entries. Tenant and subject
+  lists are additive. An omitted client list means open discovery.
+- Check the controller's `ANALYSIS_ENABLED`, `ANALYSIS_MONTHLY_LIMIT` and
+  `ANALYSIS_HEADROOM_CENTS`. Confirm the effective cap matches the approved
+  budget after the fixed cleanup reserve. Verify the durable pause state
+  separately from the enabled setting.
+- Verify the reconciliation job uses the same controller digest, cleanup
+  argument, 15-minute schedule, one replica, 45-second timeout and zero
+  retries. Check the last execution and alert destination. Leave this
+  job active even when analysis is paused.
 
-This result cannot establish whether normalization occurred or whether ingress rejected the raw path. [Direct sidecar tests](../sidecar/test/proxy-security.test.ts) require 400 or 404 before any upstream or storage work. The anonymous smoke check does not verify sign-in, renewal, authenticated path rejection or real attachment handling and ticket replay. Keep those checks separate.
+Fail closed on a missing inventory page, unexpected role, active revision,
+identity attachment, image, origin, group, disk or ingress port. Review any
+inherited or cross-subscription authority outside the operator's inventory.
+The smoke test checks TLS, readiness, metadata, the MCP challenge, the unsupported GET stream response, listener
+isolation and denial of invalid attachment and approval links. Its anonymous
+traversal probe permits 400/404 or the exact independent MCP challenge when
+an edge normalizes the path. Direct sidecar tests require 400/404.
 
-1. Connect a CIMD-capable client to `$BASE/mcp` with a test member. Check the account, client ID and return destination. For a [runtime loopback port](standalone-sidecar.md#client-registration), verify the complete URI. A public client ID cannot identify the app listening on that port. Cancel once and confirm no grant is issued. Confirm an unlisted account and a guest are denied.
-2. Start a new connection. Check that all areas start at **None**. Choose **Read only** and approve. With the full catalog available, confirm `list-mail-messages` appears and `send-mail`, `search-query` and `get-download-url` are absent. Try a hidden name with empty arguments and confirm the proxy denies it. Perform a harmless read.
-3. Use a separate grant with **Mail and drafts** set to **Read & write**, **Calendars** set to **Read** and everything else off. Check for `create-draft-email` and `get-calendar-view`. Verify `send-mail`, `create-shared-mailbox-draft`, `create-calendar-event` and `graph-batch` remain unavailable.
-4. Exercise code exchange and refresh through the client. Check the granted scopes and tool list after refresh. If managed identity federation fails, stop rollout and investigate issuer, subject, audience, tenant policy and replication.
-5. In an isolated test context, check both shortcuts and the counts above. Confirm `graph-batch` stays hidden after **Read & write** until you explicitly select write access in **Across all areas**. Check its presence without executing a batch. Verify that using a global shortcut again clears the broad choice.
-6. For each listener, approve a test grant with the matching shortcut and **Across all areas** set to at least **Read**. Fetch a test attachment. Check `Content-Disposition: attachment`, `X-Content-Type-Options: nosniff` and sandbox CSP. Verify ticket replay fails. Check that ingress targets only port 8080 and ports 3100 and 3101 remain private. Inspect logs for leaks without copying tokens or ticket URLs.
-7. Revoke the test grants, allow for cache expiry and confirm requests fail. Repeat after a cold start and each upgrade.
+Use a synthetic test member and fixtures only for authenticated checks. Verify
+both supported client styles in CI, then confirm ordinary release wiring at
+the existing URL. Confirm the consent disclosure, cancellation, read-only
+sign-in, exactly two public tools, authorized search, denied named calls and
+revocation. If exercising a bounded analysis use synthetic records only. Confirm
+the result and cleanup, including cancellation. Never send mail, create data or
+use a production user's inbox as a fixture. Record skipped checks and their
+reason. Review the first ordinary requests for latency and cost variance.
+
+Check the approval path in two stages.
+
+1. Run `npm test -- sidecar/test/actions.test.ts` in isolation. The signed
+   fixture approves synthetic mail against a local recording listener and
+   checks that broader consent still permits only the approved dispatch.
+2. Verify the [registration and signed authentication time](#existing-registrations-first)
+   first. With an approved synthetic member under the intended Conditional
+   Access policy, authorize only sending. Request a plain-text message with
+   synthetic contents to `fixture@example.invalid`. Complete fresh sign-in,
+   check the review page against the expected account IDs, client, recipient,
+   subject and body, then choose **Cancel**. Verify `declined` with the status
+   ticket and revoke the test grant. Stop on any mismatch. Never approve a
+   live dispatch or relax Conditional Access to finish this check.
+
+## Pause, recover and resume analysis
+
+The emergency stop is a durable conditional update shared by controller
+revisions. Use authorized exec on the running private controller. For a
+scaled-down app, start the cleanup job to wake it. Wait for successful cleanup
+before resuming.
+
+```sh
+az containerapp job start -n "$BASE_NAME-reconcile" -g "$RG" --subscription "$SUBSCRIPTION"
+controller=(--subscription "$SUBSCRIPTION" -g "$RG" -n "$BASE_NAME-analysis" --container controller)
+az containerapp exec "${controller[@]}" --command /app/pause
+```
+
+Confirm `Analysis paused`. Search and direct operations remain available.
+Pause blocks new reservations and launch claims across revisions. A launch
+already claimed can still create a guest and running code may finish.
+Pause does not cancel in-flight work. Verify cleanup of every lease. Leave the
+scheduled job running. Also set `analysisEnabled = false` on emergency
+redeployment for defense in depth. Never direct a compact grant to a legacy
+listener. If the controller or ledger is unavailable, preserve the fail-closed
+state and restore cleanup service first.
+
+A reconciliation runs every 15 minutes. Inspect cleanup failures and overdue
+leases immediately. Do not reset counters or discard a lease because time has
+passed. Use the [incident procedure](code-mode-threat-model.md#cleanup-incidents)
+for ambiguous or auto-deleted instances. Confirm no active leases, incidents,
+inventory discrepancies or scans, adequate budget, approved images and a
+successful access check. Set `analysisEnabled = true` in the deployed template
+before an authorized resume.
+
+```sh
+az containerapp exec "${controller[@]}" --command /app/resume
+```
+
+Require `Analysis resumed`. A failed cleanup or incomplete inventory blocks
+resume. Recheck both client styles after any recovery.
 
 ### Shared listener limits
+
+Watch aggregate HTTP 429 counts and failed or throttled operations during
+rollout. A Graph throttle can arrive as a tool error inside HTTP 200.
+Investigate sustained throttling before raising any limits. Back off affected
+reads and check action status without replaying a write. Keep payloads,
+identities, tokens and approval URLs out of monitoring.
 
 The public budget is 600 requests per source and 12,000 total per minute. When either fills, only MCP calls, token exchange, revocation, sign-in callbacks and consent can continue. Each of these routes has a separate allowance of 240 per source and 6,000 total per minute before parsing, counted separately for consent GET and POST. Verified returning requests then share a reserve of 120 per source and 3,000 total. Bound callbacks use their own limit of 60 per source and 600 total. A busy route can still exhaust its own allowance. Health probes are separate.
 
@@ -228,7 +383,7 @@ The proxy allows up to 60 MCP requests per grant per minute and 15 download requ
 
 Each pinned upstream counts `/mcp` requests by source IP. Grants using the same listener share its loopback address and **120 requests per 60 seconds**. Only requests reaching that listener count against its limit. Full and Read-Only have separate counters. Each dedicated attachment listener also limits downloads to 60 requests per minute per address. These limits apply in addition to the sidecar quotas. If a listener returns HTTP 429, pause requests to that listener until its window resets. Changing accounts or renewing a grant does not reset the counter.
 
-[CI](../.github/workflows/ci.yml) runs the [listener check](../scripts/test/pinned-upstream.mjs) inside the pinned image with networking disabled, a read-only root and bounded writable log storage. It compares discovery with each permission report, verifies exact tool names, read-only membership and incremental scope assignments, checks Read-Only write rejection, inspects logs with synthetic canaries, and verifies the shared MCP and attachment limits. Keep the live checks above for real authentication, Graph access and attachment handling.
+[CI](../.github/workflows/ci.yml) runs the [listener check](../scripts/test/pinned-upstream.mjs) inside the pinned image with networking disabled, a read-only root and bounded writable log storage. It compares discovery with each permission report, verifies exact tool names, read-only membership and incremental scope assignments, checks Read-Only write rejection, inspects logs with synthetic canaries, and verifies the shared MCP and attachment limits. Listener audit logging and automatic Graph retries must remain disabled on both listeners.
 
 ## Onboard an external tenant
 
@@ -267,11 +422,23 @@ node sidecar/src/cli.ts list-grants --catalog infra/m365-permissions.json --tid 
 
 Remove temporary SQL role assignments explicitly and remove `operatorPrincipalId` from future deployments. Omitting the parameter alone leaves existing assignments intact.
 
-Clients can submit their own tokens to `/revoke`. Refresh rotates opaque tokens and extends the 90-day inactivity window. Changing or removing the absolute ceiling requires fresh sign-in, including for pending approvals. Without an absolute ceiling a stolen refresh token could stay active through repeated use. Entra policy may require sign-in earlier. An Entra `invalid_grant` during renewal invalidates the family. An independently revoked session can remain cached for up to 60 seconds. For suspected compromise, also revoke Entra sessions.
+Clients can submit their own tokens to `/revoke`. Refresh rotates opaque tokens and extends the 90-day inactivity window. Changing or removing the absolute ceiling requires fresh sign-in, including for pending approvals. Without an absolute ceiling a stolen refresh token could stay active through repeated use. Entra policy may require sign-in earlier. An Entra `invalid_grant` during renewal invalidates the family. A legacy session can remain cached for up to 60 seconds. Compact calls use authoritative grant checks before dispatch and result release. For suspected compromise, also revoke Entra sessions.
 
 ## Upgrade or roll back
 
-**Deploy the sidecar and the template together.** An image change alone leaves `PERMISSION_GROUPS` unset on a preset-only deployment. The previous consent choices remain in effect. Use the reviewed Bicep module, confirm the active revision has the expected catalog and perform a new sign-in. Do not print the entire environment or copy credentials into logs.
+Deploy the sidecar, controller, runner disk, access policy, schedule and matching infrastructure together. Keep the prior reviewed compact-capable release set, including disk and immutable digests. Roll back only to a reviewed set that understands the same grant and ledger formats or rejects them. A legacy-only build cannot serve p2 clients. For a first rollout without a compatible predecessor, use the pause control while retaining the compact release. Never restore stale approvals, grants or leases.
+
+Announce [the fixed migration cutoff](code-mode.md#connection-migration) and the unavailable operations. Require a new authorization for pending sign-ins and never extend the cutoff. Review coverage and confirm no active legacy grants before removing compatibility code. Record before and after counts without client IDs or identities.
+
+Before rollout and again before the cutoff, inventory active `p1.` grouped
+grants with the authorized grant operator. Use [list-grants](#inspect-and-revoke-grants)
+without `--catalog` or `PERMISSION_GROUPS` to preserve the version prefix
+for each known tenant and account. A per-account list cannot prove global
+absence. Reconcile totals with a restricted count of active legacy grants
+in the grant store. Review continued need for named tools and revoke
+unneeded grants early. Prefer client revocation of individual grants.
+Operator revocation affects every grant for that account, including p2.
+Confirm reconnection at the same URL and repeat the inventory.
 
 When upgrading an older parameter file, set `allowedCimdClients` explicitly. Preserve the current allowlist or use `[]` to retain open discovery. Allow time for clients to reconnect. Grants from before policy versioning cannot be reused. Changes to the catalog, listener configuration, allowed or discovered scopes, public URL, Entra client ID or guest policy can also require fresh authorization. Restart any sign-in that was in progress. Revoke unwanted grants explicitly before a rollback.
 
@@ -279,7 +446,7 @@ When upgrading an older parameter file, set `allowedCimdClients` explicitly. Pre
 
 The [digest review workflow](../.github/workflows/upstream-bump.yml) proposes an image change. Review its release changes, routes and tools even when the permission union matches. On an isolated Docker host, use the [CI commands](../.github/workflows/ci.yml) to capture `--org-mode --list-permissions` with and without `--read-only`. Set `FULL_REPORT` and `READ_REPORT` to the two JSON paths.
 
-Run the [isolated listener test](../scripts/test/pinned-upstream.mjs) with the same digest and pass the compact catalog as `PERMISSION_GROUPS`, as shown in CI. Compare exact tool names and read-only membership against [m365-permissions.json](../infra/m365-permissions.json). Inspect added, removed and altered tools, especially those that accept arbitrary paths or call other tools. Assign each reviewed tool to exactly one level. Update descriptions and incremental scopes, and check the `supersedes` pairs. If the reviewed catalog changes, update the expected counts and any affected assertions in [verify-arm.mjs](../infra/test/verify-arm.mjs). A scheduled proposal can warn about drift. The pull request must pass the exact checks.
+Regenerate and review the [effect manifest](code-mode.md#operation-coverage) against both pinned tool arrays. Run the [isolated listener test](../scripts/test/pinned-upstream.mjs) with the same digest and pass the compact catalog as `PERMISSION_GROUPS`, as shown in CI. Compare exact tool names and read-only membership against [m365-permissions.json](../infra/m365-permissions.json). Inspect added, removed and altered tools, especially those that accept arbitrary paths or call other tools. Assign each reviewed tool to exactly one level. Update descriptions and incremental scopes, and check the `supersedes` pairs. If the reviewed catalog changes, update the expected counts and any affected assertions in [verify-arm.mjs](../infra/test/verify-arm.mjs). A scheduled proposal can warn about drift. The pull request must pass the exact checks.
 
 Compare the scope union separately.
 
@@ -298,7 +465,7 @@ node scripts/setup-entra.ts --phase finalize "${registration[@]}" \
 
 If a workflow pushed the digest branch but could not open the PR, rerun it. The updater reuses the branch only when it has one matching digest-only commit based on main. A conflict leaves the branch untouched for inspection.
 
-Review and commit the catalog and any resulting lock changes with the digest. Reconcile partner consent, rerun CI, verify the attested sidecar digest, redeploy and repeat [deployment verification](#verify-the-deployment). For rollback, restore the prior reviewed template, catalog, lock and digest pair while retaining the current secret store. Reconcile actual consent and revoke stale grants separately. Reverting an image cannot withdraw directory permissions.
+Review and commit the catalog and any resulting lock changes with the digest. Reconcile partner consent, rerun CI, verify all three attestations and the imported disk, redeploy and repeat [deployment verification](#verify-the-deployment). For rollback, restore the prior reviewed template, catalog, lock and image set and disk while retaining the current secret store. Reconcile actual consent and revoke stale grants separately. Reverting an image cannot withdraw directory permissions.
 
 ## Federation break-glass runbook
 

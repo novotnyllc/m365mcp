@@ -11,6 +11,6 @@
     "rewriteRelativeImportExtensions": true,
     "skipLibCheck": true
   },
-  "include": ["sidecar/**/*.ts", "scripts/**/*.ts"],
+  "include": ["sidecar/**/*.ts", "scripts/**/*.ts", "controller/**/*.ts"],
   "exclude": ["**/node_modules", "**/dist"]
 }

@@ -1,0 +1,13 @@
+**
+!LICENSE
+!package.json
+!package-lock.json
+!tsconfig.base.json
+!scripts/package.json
+!sidecar/package.json
+!sidecar/src/analysis-wire.ts
+!sidecar/src/analysis-cost.ts
+!sidecar/src/http/request.ts
+!controller/package.json
+!controller/tsconfig.json
+!controller/src/**

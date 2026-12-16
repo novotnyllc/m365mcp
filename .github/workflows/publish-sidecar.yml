@@ -1,4 +1,4 @@
-name: Publish sidecar
+name: Publish runtime images
 on:
   push:
     branches: [main]
@@ -20,10 +20,22 @@ jobs:
       packages: write
       id-token: write
       attestations: write
+    strategy:
+      matrix:
+        include:
+          - component: sidecar
+            image: entra-mcp-auth-proxy
+            context: .
+          - component: controller
+            image: m365mcp-controller
+            context: .
+          - component: runner
+            image: m365mcp-runner
+            context: runner
     env:
-      IMAGE: ghcr.io/novotnyllc/entra-mcp-auth-proxy
-    outputs:
-      image: ${{ steps.build.outputs.image }}
+      IMAGE: ghcr.io/novotnyllc/${{ matrix.image }}
+      COMPONENT: ${{ matrix.component }}
+      CONTEXT: ${{ matrix.context }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -32,12 +44,16 @@ jobs:
         id: smoke
         shell: bash
         run: |
-          docker buildx build --file sidecar/Dockerfile --platform linux/amd64 \
+          docker buildx build --file "$COMPONENT/Dockerfile" --platform linux/amd64 \
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
-            --tag "$IMAGE:$GITHUB_SHA" --load .
+            --tag "$IMAGE:$GITHUB_SHA" --load "$CONTEXT"
           id=$(docker image inspect --format '{{.Id}}' "$IMAGE:$GITHUB_SHA")
           [[ "$id" =~ ^sha256:[a-f0-9]{64}$ ]]
-          bash scripts/test/sidecar-image.sh "$id"
+          if [[ "$COMPONENT" == sidecar ]]; then
+            bash scripts/test/sidecar-image.sh "$id"
+          else
+            bash scripts/test/analysis-image.sh "$COMPONENT" "$id"
+          fi
           echo "id=$id" >> "$GITHUB_OUTPUT"
       - name: Authenticate to GHCR
         env:

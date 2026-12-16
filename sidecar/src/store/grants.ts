@@ -1,3 +1,5 @@
+import { Actions, purgeActions } from "./actions.ts";
+import { legacyUntil } from "../permissions.ts";
 import { createHmac, randomBytes } from "node:crypto";
 import type { Config } from "../config.ts";
 import { open, seal } from "../crypto/envelope.ts";
@@ -96,11 +98,24 @@ export async function revokeFamily(db: Store, pk: string, replay?: { proof: stri
       throw new Denied();
     // Only a proven replay can evict. Cover in-flight loads and lost batch acknowledgements.
     replay?.evict();
-    if (!grant || grant.status === "revoked") return false;
+    if (!grant) return false;
+    if (grant.status === "revoked") {
+      await purgeActions(db, grant);
+      return false;
+    }
     try {
       const ids = await db.children(pk);
       const remove = ids.map((id): Change => ({ kind: "delete", id }));
-      if (await db.batch(pk, [replace(grant, tombstone(grant, "revoked")), ...remove])) return true;
+      if (await db.batch(pk, [replace(grant, tombstone(grant, "revoked")), ...remove])) {
+        await purgeActions(db, grant);
+        return true;
+      }
+    } catch (error) {
+      // The grant batch may have committed before its reply was lost.
+      // Recheck before clearing the separately partitioned action state.
+      if (grant.preset.startsWith("p2.") && (await db.read(pk, "grant"))?.status === "revoked")
+        await purgeActions(db, grant);
+      throw error;
     } finally {
       replay?.evict();
     }
@@ -279,9 +294,14 @@ export class Grants {
       const { grant, item, key, creds } = loaded;
       // A grant and its live children must fit in one 100-operation revocation batch.
       if ((await this.db.children(grant.pk)).length > 97) throw new Unavailable();
+      if (grant.preset.startsWith("p2.")) await new Actions(this.config, this.db).renew(grant);
       const fresh = await this.renew(grant, creds);
       if (!active(grant) || !active(item)) throw new Denied();
       const updated = { ...grant, last_used_at: now(), idle_expiry: now() + idle };
+      if (this.config.M365_LISTENER_DIGEST && grant.preset.startsWith("p1.")) {
+        updated.absolute_expiry = Math.min(grant.absolute_expiry ?? Infinity, legacyUntil);
+        if (!active(updated)) throw new Denied();
+      }
       const { pair, writes } = this.pair(token.id, updated, key, fresh);
       const retired = this.encrypt({ ...item, status: "retired", idle_expiry: now() + 30 }, token.secret, {
         pair,
@@ -309,7 +329,30 @@ export class Grants {
     if (cached) return this.allowed(cached) ? cached : this.invalidate(cached.pk);
     return this.cache.hydrate(raw, pk, (state) => this.hydrate(token, state));
   }
-  private async hydrate(token: Token, state: SessionLoad) {
+  // A point read under session consistency can be stale on another replica.
+  // The conditional write serializes this decision against revocation at the
+  // partition owner. Never use a cached or coalesced load for a broker check.
+  async authoritative(raw: string): Promise<Session> {
+    const token = verify(this.config, "access", raw);
+    if (!token) throw new Denied();
+    return this.hydrate(token, { rotated:false, revoked:false }, true);
+  }
+  async confirmGrant(expected: Metadata) {
+    // Hydration, rotation and simultaneous approvals can all replace a
+    // still-active grant. Only a failed condition permits another attempt.
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const grant = await this.db.read(expected.pk, "grant");
+      if (!grant?.box || grant.type !== "grant" || !active(grant) || !this.allowed(grant) ||
+          grant.tid !== expected.tid || grant.oid !== expected.oid || grant.client_id !== expected.client_id ||
+          grant.preset !== expected.preset || grant.created_at !== expected.created_at) throw new Denied();
+      if (!(await this.db.batch(grant.pk, [replace(grant, { ...grant, _etag: undefined, ttl: ttl(grant) })])))
+        continue;
+      if (!active(grant)) throw new Denied();
+      return grant;
+    }
+    throw new Unavailable();
+  }
+  private async hydrate(token: Token, state: SessionLoad, authoritative = false) {
     const stale = () => {
       if (state.revoked) throw new Denied();
       return state.rotated;
@@ -324,15 +367,15 @@ export class Grants {
       const { grant, item, key, creds } = loaded;
       const fresh = creds.expires <= now() + 60 ? await this.renew(grant, creds) : creds;
       const updated = { ...grant, last_used_at: now() };
-      if (
-        (fresh !== creds || grant.last_used_at <= now() - 60) &&
-        !(await this.db.batch(grant.pk, [replace(grant, this.encrypt(updated, key, fresh))]))
-      )
-        continue;
+      if (authoritative || fresh !== creds || grant.last_used_at <= now() - 60) {
+        const checks = [replace(grant, this.encrypt(updated, key, fresh))];
+        if (authoritative) checks.push(replace(item, {...item, _etag:undefined, ttl:ttl(item)}));
+        if (!(await this.db.batch(grant.pk, checks))) continue;
+      }
       if (stale()) continue;
       if (!active(item) || !active(grant) || fresh.expires <= now()) throw new Denied();
       const session = { ...updated, access: fresh.access };
-      this.cache.put(token.raw, session, Math.min(item.idle_expiry, fresh.expires - 60));
+      if (!authoritative) this.cache.put(token.raw, session, Math.min(item.idle_expiry, fresh.expires - 60));
       return session;
     }
     throw new Unavailable();

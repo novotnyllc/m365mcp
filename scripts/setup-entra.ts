@@ -104,14 +104,18 @@ function options(args: string[]) {
 type Settings = NonNullable<ReturnType<typeof options>>;
 type Registration = NonNullable<ReturnType<ReturnType<typeof directory>["findApp"]>>;
 
+const idClaims = ["acct", "auth_time"];
 const hardening = {
   signInAudience: "AzureADMultipleOrgs", isFallbackPublicClient: false,
-  optionalClaims: { idToken: [{ name: "acct", essential: false }] },
   servicePrincipalLockConfiguration: { isEnabled: true, allProperties: true },
   publicClient: { redirectUris: [] }, spa: { redirectUris: [] },
 };
 const platform = (uris: string[]) => ({ redirectUris: uris,
   implicitGrantSettings: { enableAccessTokenIssuance: false, enableIdTokenIssuance: false } });
+function managedClaims(existing?: Application["optionalClaims"]) {
+  const other = existing?.idToken.filter(c => !idClaims.includes(c.name)) ?? [];
+  return { ...existing, idToken: [...other, ...idClaims.map(name => ({ name, essential: false }))] };
+}
 function drift(app: Application, callback?: string) {
   const issues = [];
   if (app.signInAudience !== hardening.signInAudience) issues.push("audience");
@@ -120,7 +124,11 @@ function drift(app: Application, callback?: string) {
   if (implicit.enableAccessTokenIssuance || implicit.enableIdTokenIssuance) issues.push("implicit grant");
   const config = app.servicePrincipalLockConfiguration;
   if (!config?.isEnabled || !config.allProperties) issues.push("property lock");
-  if (!app.optionalClaims?.idToken.some(c => c.name === "acct" && !c.essential && !c.source)) issues.push("acct claim");
+  for (const name of idClaims) {
+    const matches = app.optionalClaims?.idToken.filter(c => c.name === name) ?? [];
+    if (matches.length !== 1 || matches[0]!.essential || matches[0]!.source || matches[0]!.additionalProperties?.length)
+      issues.push(name + " claim");
+  }
   if (app.spa.redirectUris.length || !equal(app.web.redirectUris, callback ? [callback] : [])) issues.push("redirect URIs");
   return issues;
 }
@@ -223,15 +231,21 @@ export async function run(args: string[]) {
   } else {
     requireCondition(!(bootstrap && active && changes), "Use finalize and pin the credential to update live scopes");
     if (changes) await confirm(o.approve);
-    const body = { ...hardening, web: platform(callback ? [callback] : []),
-      ...(requiredChanged ? { requiredResourceAccess } : {}) };
+    const issues = reg && drift(reg.app, callback);
+    const updateClaims = !issues || issues.some(issue => issue.endsWith(" claim"));
+    const updatePlatforms = !issues || issues.some(issue => !issue.endsWith(" claim"));
+    const body = {
+      ...(updatePlatforms ? { ...hardening, web: platform(callback ? [callback] : []) } : {}),
+      ...(updateClaims ? { optionalClaims: managedClaims(reg?.app.optionalClaims) } : {}),
+      ...(requiredChanged ? { requiredResourceAccess } : {}),
+    };
     if (!reg) {
       const created = z.object({ appId: guid }).parse(api.rest("/applications", "POST",
         { ...body, displayName: o.name, tags: [marker] }));
       console.log("Created registration " + created.appId);
       reg = api.findApp("appId eq '" + created.appId + "'");
       requireCondition(reg?.app.appId === created.appId, "Created registration not yet visible. Retry bootstrap");
-    } else if (requiredChanged || drift(reg.app, callback).length) {
+    } else if (requiredChanged || issues?.length) {
       api.rest(reg.path, "PATCH", body);
     }
     if (!principal) {

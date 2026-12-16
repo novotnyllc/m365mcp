@@ -28,6 +28,12 @@ function az(...args: string[]): unknown {
 const ids = z.object({ id: guid });
 const none = z.array(z.unknown()).length(0);
 const redirects = z.object({ redirectUris: z.array(z.string()) });
+// Updates replace the optional-claim collections. Parse all supported
+// token types and reject unfamiliar fields instead of silently dropping them.
+const claims = z.array(z.strictObject({
+  name: z.string(), essential: z.boolean(), source: z.string().nullable().optional(),
+  additionalProperties: z.array(z.string()).nullish(),
+}));
 const application = ids.extend({
   appId: guid, tags: z.array(z.string()), signInAudience: z.string(),
   isFallbackPublicClient: z.boolean().nullable(),
@@ -36,9 +42,9 @@ const application = ids.extend({
   }) }),
   publicClient: redirects, spa: redirects,
   servicePrincipalLockConfiguration: z.object({ isEnabled: z.boolean(), allProperties: z.boolean() }).nullable(),
-  optionalClaims: z.object({ idToken: z.array(z.object({
-    name: z.string(), essential: z.boolean(), source: z.string().nullable().optional(),
-  })) }).nullable(),
+  optionalClaims: z.strictObject({
+    idToken: claims, accessToken: claims.nullish(), saml2Token: claims.nullish(), kerberosTicket: claims.nullish(),
+  }).nullable(),
   keyCredentials: none, appRoles: none,
   passwordCredentials: z.array(z.object({ keyId: guid, endDateTime: z.string(), startDateTime: z.string() })).max(1),
   requiredResourceAccess: z.array(z.object({

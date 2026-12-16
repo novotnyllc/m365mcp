@@ -32,9 +32,16 @@ export async function read(req: IncomingMessage, limit: number, type: string) {
     if (length > limit) throw new HttpError(413);
     chunks.push(chunk);
   }
-  if (req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== type || req.headers["content-encoding"])
+  if (
+    req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== type ||
+    req.headers["content-encoding"]
+  )
     throw new HttpError(400);
-  return Buffer.concat(chunks).toString("utf8");
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks));
+  } catch {
+    throw new HttpError(400);
+  }
 }
 export function parse(text: string) {
   try {
@@ -45,4 +52,28 @@ export function parse(text: string) {
 }
 export async function form(req: IncomingMessage) {
   return unique(new URLSearchParams(await read(req, 16384, "application/x-www-form-urlencoded")));
+}
+
+// JSON.parse keeps the last occurrence. Check decoded keys before using the
+// parsed object, including escaped spellings and nested tool arguments.
+export function checkKeys(text: string) {
+  const stack: Set<string>[] = [];
+  const tokens = /"(?:[^"\\]|\\.)*"|[{}[\]]/g;
+  for (const m of text.matchAll(tokens)) {
+    const token = m[0];
+    if (token === "{" || token === "[") {
+      if (stack.length >= 32) throw new HttpError(400);
+      stack.push(new Set());
+    } else if (token === "}" || token === "]") stack.pop();
+    else {
+      let at = m.index + token.length;
+      while (/\s/.test(text[at] ?? "")) at++;
+      if (text[at] !== ":") continue;
+      const key: string = JSON.parse(token);
+      const keys = stack.at(-1);
+      if (!keys || keys.has(key) || ["__proto__", "constructor", "prototype"].includes(key))
+        throw new HttpError(400);
+      keys.add(key);
+    }
+  }
 }

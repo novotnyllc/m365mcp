@@ -1,3 +1,4 @@
+import { operationFor, revision } from "./catalog.ts";
 import { z } from "zod";
 import type { Config, Preset } from "./config.ts";
 import { InvalidScope } from "./store/types.ts";
@@ -62,8 +63,13 @@ export function validCatalog(catalog: Catalog, presets: Preset[], lock: string[]
 
 // The version and choices fit in the existing authenticated preset field. A change
 // to the catalog, listener configuration or discovered scope sets invalidates it.
-export function policyVersion(c: Config, listeners: Listeners) {
-  const routes = c.PRESETS.map((p) => [p.name, p.origin, p.tools?.toSorted(), listeners.get(p.name)?.toSorted()]);
+function priorPolicy(c: Config, listeners: Listeners) {
+  const routes = c.PRESETS.map((p) => [
+    p.name,
+    p.origin,
+    p.tools?.toSorted(),
+    listeners.get(p.name)?.toSorted(),
+  ]);
   const policy = [
     c.PUBLIC_BASE_URL,
     c.ENTRA_CLIENT_ID,
@@ -76,17 +82,26 @@ export function policyVersion(c: Config, listeners: Listeners) {
   return "p1." + digest(JSON.stringify(policy));
 }
 
+// A fixed sunset cannot slide on restart or redeployment. Expired grants
+// still fail their own earlier idle and absolute expiry checks.
+export const legacyUntil = Date.parse("2027-03-16T00:00:00Z") / 1000;
+
+export function policyVersion(c: Config, listeners: Listeners) {
+  const prior = priorPolicy(c, listeners);
+  return c.M365_LISTENER_DIGEST ? "p2." + digest(JSON.stringify([prior, revision])) : prior;
+}
+
 // A catalog fingerprint lets the operator decode a grant without the runtime
 // configuration. Never interpret indices against a different catalog.
-function selectionPrefix(c: Config, listeners: Listeners) {
+function selectionPrefix(c: Config, listeners: Listeners, legacy = false) {
   const layout = c.PERMISSION_GROUPS ? "g." + digest(JSON.stringify(c.PERMISSION_GROUPS)) : "p";
-  return policyVersion(c, listeners) + "." + layout + ".";
+  return (legacy ? priorPolicy(c, listeners) : policyVersion(c, listeners)) + "." + layout + ".";
 }
 
 export function describeSelection(preset: string, catalog?: Catalog) {
   const named = /^p1\.[\w-]{64}\.p\.([\s\S]+)$/.exec(preset);
   if (named) return { preset: named[1] };
-  const grouped = /^p1\.[\w-]{64}\.g\.([\w-]{64})\.([nrw]+)$/.exec(preset);
+  const grouped = /^p[12]\.[\w-]{64}\.g\.([\w-]{64})\.([nrw]+)$/.exec(preset);
   if (!grouped) return { preset };
   const vector = grouped[2]!;
   if (!catalog || grouped[1] !== digest(JSON.stringify(catalog)) || vector.length !== catalog.groups.length)
@@ -136,7 +151,10 @@ export function choices(c: Config, listeners: Listeners, mask?: string) {
   // from tiers the user can actually select, even when areas share scopes.
   const offered: { read: boolean; write: boolean }[] = [];
   const groups = catalog?.groups.flatMap((group, i, all) => {
+    const compact = !!c.M365_LISTENER_DIGEST;
     function available(level: "r" | "w") {
+      const tools = group[level === "r" ? "read" : "write"]?.tools ?? [];
+      if (compact && !tools.some((name) => operationFor(tools, name))) return false;
       if (!requested) return true;
       const vector = all
         .map((other, j) => {
@@ -153,8 +171,32 @@ export function choices(c: Config, listeners: Listeners, mask?: string) {
       const access = expand(c, vector);
       return !!access && fits(access.scopes);
     }
-    const read = group.read && available("r") ? group.read.description : undefined;
+    let read = group.read && available("r") ? group.read.description : undefined;
     let write = group.write && available("w") ? group.write.description : undefined;
+    if (compact) {
+      if (read && (group.id === "recordings" || group.id === "transcripts"))
+        read = "View metadata only. The recording and transcript contents are excluded.";
+      if (read && group.id === "meetings")
+        read =
+          "View meeting metadata by ID and webinar details. No lookup by meeting link or access to passcodes.";
+      if (read && group.id === "shared-calendars")
+        read =
+          "View calendars and events in your own and shared calendars. Meeting-time suggestions are excluded.";
+      if (read && (group.id === "notes" || group.id === "site-notes"))
+        read = "List OneNote notebooks, sections and page metadata. Page contents are excluded.";
+      if (read && group.id === "advanced") read = "View subscription IDs and expiration times only.";
+      if (read && group.id === "mail")
+        read = "View messages and folders in your mailbox. Attachments are excluded.";
+      if (read && group.id === "shared-mail")
+        read = "View messages and folders in your own and shared mailboxes. Attachments are excluded.";
+      if (write)
+        write =
+          group.id === "send"
+            ? "Send plain text to one recipient from your mailbox after approval."
+            : group.id === "calendars"
+              ? "Create a personal calendar after approval."
+              : "Create a To Do list after approval.";
+    }
     offered.push({ read: !!read, write: !!write });
     if (!read && !write) return [];
     if (write && !read && group.read) write = group.read.description + " " + write;
@@ -166,8 +208,8 @@ export function choices(c: Config, listeners: Listeners, mask?: string) {
     return [
       {
         id: group.id,
-        label: group.label,
-        section: group.section,
+        label: compact && group.requiresAll ? "Subscription IDs and expiration times" : group.label,
+        section: compact && group.requiresAll ? "Subscription metadata" : group.section,
         requiresAll: group.requiresAll,
         ...(write && !read && group.read && { writeIncludesRead: true as const }),
         ...(read && { read, readScopes }),
@@ -176,7 +218,8 @@ export function choices(c: Config, listeners: Listeners, mask?: string) {
       },
     ];
   });
-  if (requested && covered.size !== requested.size) throw new InvalidScope();
+  if (requested && (c.M365_LISTENER_DIGEST ? !covered.size : covered.size !== requested.size))
+    throw new InvalidScope();
   return { presets, groups, requested };
 }
 
@@ -203,10 +246,21 @@ export function selection(c: Config, listeners: Listeners, form: URLSearchParams
 }
 
 export function resolveSelection(c: Config, listeners: Listeners, preset: string) {
-  const prefix = selectionPrefix(c, listeners);
+  const legacy = !!c.M365_LISTENER_DIGEST && preset.startsWith("p1.");
+  if (legacy && Date.now() >= legacyUntil * 1000) return;
+  const prefix = selectionPrefix(c, listeners, legacy);
   if (!preset.startsWith(prefix)) return;
   const name = preset.slice(prefix.length);
-  if (c.PERMISSION_GROUPS) return expand(c, name);
+  if (c.PERMISSION_GROUPS) {
+    const resolved = expand(c, name);
+    if (!resolved || legacy || !c.M365_LISTENER_DIGEST) return resolved;
+    for (const [index, group] of c.PERMISSION_GROUPS.groups.entries()) {
+      if (name[index] === "n") continue;
+      const tools = (name[index] === "w" ? group.write : group.read)?.tools ?? [];
+      if (!tools.some((t) => operationFor(tools, t))) return;
+    }
+    return resolved;
+  }
   const listener = c.PRESETS.find((p) => p.name === name);
   const scopes = listeners.get(name);
   if (listener && scopes) return { listener, scopes, tools: listener.tools };
@@ -215,9 +269,19 @@ export function resolveSelection(c: Config, listeners: Listeners, preset: string
 export function verifyListeners(c: Config, listeners: Listeners) {
   const catalog = c.PERMISSION_GROUPS;
   if (!catalog) return;
+  if (c.M365_LISTENER_DIGEST) {
+    for (const group of catalog.groups)
+      for (const level of ["read", "write"] as const) {
+        for (const name of group[level]?.tools ?? []) {
+          const op = operationFor([name], name);
+          if (op && (op.area !== group.id || (op.effect === "read") !== (level === "read")))
+            throw new Error("Mismatched operation policy");
+        }
+      }
+  }
   for (const writable of [false, true]) {
     // A standalone catalog with fixed scopes may expose only one route.
-    if (c.ENTRA_SCOPES && !catalog.groups.some((g) => writable ? g.write : g.read)) continue;
+    if (c.ENTRA_SCOPES && !catalog.groups.some((g) => (writable ? g.write : g.read))) continue;
     const name = writable ? catalog.writePreset : catalog.readPreset;
     const vector = catalog.groups.map((g) => (writable && g.write ? "w" : g.read ? "r" : "n")).join("");
     const expected = expand(c, vector);

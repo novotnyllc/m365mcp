@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { isDeepStrictEqual } from "node:util";
+import { listenerDigest } from "./catalog.ts";
 import { z } from "zod";
 import { permissionGroups, validCatalog } from "./permissions.ts";
 
@@ -127,6 +130,7 @@ const settings = cosmosConfig.extend({
   ALLOWED_SCOPES: scopes,
   ENTRA_SCOPES: scopes.optional(),
   PRESETS: json(presets),
+  M365_LISTENER_DIGEST: z.literal(listenerDigest).optional(),
   PERMISSION_GROUPS: json(permissionGroups).optional(),
   PASSTHROUGH: json(z.array(route)).default([]),
   MASTER_KEYS: json(keyring),
@@ -145,6 +149,10 @@ const settings = cosmosConfig.extend({
   TRUSTED_PROXY_MODE: z.enum(["none", "aca", "cloudflare"]).default("none"),
 });
 
+const m365 = permissionGroups.parse(
+  JSON.parse(readFileSync(new URL("../../infra/m365-permissions.json", import.meta.url), "utf8")),
+);
+
 export function parseConfig(env: NodeJS.ProcessEnv) {
   const result = settings.safeParse(env);
   if (!result.success)
@@ -159,6 +167,12 @@ export function parseConfig(env: NodeJS.ProcessEnv) {
   if (c.ENTRA_SCOPES && new Set(c.ENTRA_SCOPES).size !== c.ENTRA_SCOPES.length) throw new Error("Duplicate scope");
   if (c.PERMISSION_GROUPS && !validCatalog(c.PERMISSION_GROUPS, c.PRESETS, c.ENTRA_SCOPES ?? c.ALLOWED_SCOPES))
     throw new Error("Invalid PERMISSION_GROUPS");
+  // Transport and deployment profile are independent. Do not permit a
+  // pinned M365 policy to silently revert to named grants on any proxy.
+  const analysisConfigured = env.ANALYSIS_CONTROLLER_URL !== undefined || env.ANALYSIS_SIGNING_KEY !== undefined;
+  if (isDeepStrictEqual(c.PERMISSION_GROUPS, m365) !== !!c.M365_LISTENER_DIGEST ||
+      (analysisConfigured && !c.M365_LISTENER_DIGEST))
+    throw new Error("M365_LISTENER_DIGEST and pinned PERMISSION_GROUPS must match");
   if (c.PASSTHROUGH.some((r) => r.origins.some((o) => c.PRESETS.some((p) => p.origin === o)))) {
     throw new Error("Download routes require isolated origins");
   }

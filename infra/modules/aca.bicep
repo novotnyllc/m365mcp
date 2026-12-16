@@ -1,5 +1,9 @@
 param baseName string
 param location string
+param environmentName string
+param controllerUrl string
+@secure()
+param analysisSigningKey string
 param identityId string
 param uamiClientId string
 param entraClientId string
@@ -23,19 +27,8 @@ param originCertPfxBase64 string
 @secure()
 param originCertPassword string
 
-resource environment 'Microsoft.App/managedEnvironments@2025-07-01' = {
-  name: '${baseName}-environment'
-  location: location
-  properties: {
-    workloadProfiles: [
-      { name: 'Consumption', workloadProfileType: 'Consumption' }
-    ]
-    peerTrafficConfiguration: {
-      encryption: { enabled: true }
-    }
-    // Azure CLI maps --logs-destination none to an unset destination.
-    appLogsConfiguration: {}
-  }
+resource environment 'Microsoft.App/managedEnvironments@2025-07-01' existing = {
+  name: environmentName
 }
 
 var name = '${baseName}-app'
@@ -95,7 +88,10 @@ var sidecarEnv = [
   { name: 'COSMOS_ENDPOINT', value: endpoint }
   { name: 'COSMOS_DATABASE', value: database }
   { name: 'MASTER_KEYS', secretRef: 'master-keys' }
+  { name: 'ANALYSIS_CONTROLLER_URL', value: controllerUrl }
+  { name: 'ANALYSIS_SIGNING_KEY', secretRef: 'analysis-signing' }
   { name: 'PRESETS', value: string(presets) }
+  { name: 'M365_LISTENER_DIGEST', value: upstreamDigest }
   { name: 'PERMISSION_GROUPS', value: string(permissionGroups) }
   { name: 'PASSTHROUGH', value: string(attachments) }
   { name: 'ALLOWED_SCOPES', value: join(scopes, ',') }
@@ -153,6 +149,8 @@ var upstream = {
     { name: 'MS365_MCP_DISABLE_DCR', value: 'true' }
     { name: 'MS365_MCP_TRUST_PROXY_HOPS', value: '0' }
     { name: 'MS365_MCP_ATTACHMENT_URL_BASE', value: origin }
+    { name: 'MS365_MCP_GRAPH_MAX_RETRIES', value: '0' }
+    { name: 'MS365_MCP_AUDIT_LOG', value: 'false' }
     { name: 'MS365_MCP_REDACT_PII', value: 'true' }
     { name: 'LOG_LEVEL', value: 'error' }
   ]
@@ -170,7 +168,10 @@ resource app 'Microsoft.App/containerApps@2025-07-01' = {
     workloadProfileName: 'Consumption'
     configuration: {
       activeRevisionsMode: 'Single'
-      secrets: [{ name: 'master-keys', value: masterKeysJson }]
+      secrets: [
+        { name: 'master-keys', value: masterKeysJson }
+        { name: 'analysis-signing', value: analysisSigningKey }
+      ]
       ingress: {
         external: true
         allowInsecure: false

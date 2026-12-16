@@ -1,5 +1,7 @@
 # Protect a remote MCP server with Entra ID
 
+The standalone profile retains the configured backend’s interface behind direct, ACA or Cloudflare ingress. For Microsoft 365 use the [integrated deployment](deploying-m365mcp.md). The bundled Microsoft 365 permission policy requires its matching listener digest, controller configuration and Code Mode. Leave those settings out for a custom backend.
+
 Use this sidecar when your backend accepts a delegated Entra bearer token on `POST /mcp`. The sidecar accepts one JSON-RPC 2.0 object per request, replaces the client token with the delegated token and streams the response except when filtering tool lists. A stdio server, a server requiring a separate GET stream or a backend expecting its own API key needs an adapter.
 
 Only the proxy should have public ingress. Trust every configured origin with the user's delegated token. Restrict backend access to the proxy, validate token audience and permissions at the API, and keep request bodies, headers, cookies and query strings out of logs.
@@ -114,7 +116,7 @@ Roll out policy changes to every replica. The proxy binds the grant to a policy 
 
 The proxy groups callers by IPv4 address or IPv6 /64. New sign-ins and registrations share one quota. Returning callbacks have a separate quota after validation of the sealed state, browser cookie and policy. When the public request bucket fills, the proxy reserves separate capacity for requests with locally verifiable credentials. It caps each grant at 60 MCP requests per minute and each source at 15 downloads per minute. A reverse proxy in front of `TRUSTED_PROXY_MODE=none` causes all clients behind that proxy to share a source quota. Distributed traffic, shared storage limits and clients sharing an upstream listener can still cause throttling. Use a trusted edge for additional traffic controls if exposure to distributed abuse is a concern.
 
-The proxy writes HTTP status to the console. Fixed event names distinguish consent approval, cancellation, issuance, refresh, revocation requests and replay-triggered revocation. A consent decision includes the verified tenant and object IDs. A decision records the user's choice and a separate issuance event confirms a successful exchange. A revocation request alone does not establish that a token was valid. Treat these records as sensitive. Configure retention, access control and alerting separately if required.
+The proxy writes HTTP status to the console. Fixed event names distinguish consent approval, cancellation, issuance, refresh, revocation requests and replay-triggered revocation. Events omit account, tenant, client and object identifiers. A decision records the user's choice and a separate issuance event confirms a successful exchange. A revocation request alone does not establish that a token was valid. Treat these records as sensitive. Configure retention, access control and alerting separately if required.
 
 ## Docker Compose example
 

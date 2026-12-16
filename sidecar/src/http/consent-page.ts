@@ -158,6 +158,8 @@ export function consentPage(
     csrf: string;
     tid?: string;
     selectionError?: boolean;
+    cloudflare?: boolean;
+    m365?: boolean;
     absoluteGrantTtlS?: number;
   },
   presets: Preset[],
@@ -198,14 +200,25 @@ export function consentPage(
         </dl>
         ${warning}
         ${groups ? limits : ""}
+        ${data.m365 ? `<details class="processing"><summary>How Azure processes your data</summary>
+          <p>The client can read selected data directly. For analysis, Azure runs the entire program the client submits in a temporary sandbox. The program may contain private text or earlier results. Keep secrets out of it.</p>
+          <p>The broker passes up to four lists named input1 through input4. Each contains UTC dates and read status for mail or cancellation status for events. The client receives daily counts of unread mail and meetings. Direct reads can return full records.</p>
+          <p>Every supported change requires a separate approval. Batches, attachments and download links are unavailable.</p>
+        </details>` : ""}
       </section>
       <form method="post" autocomplete="off">
         <input type="hidden" name="csrf" value="${escape(data.csrf)}">
         ${error}
+        ${data.m365 ? `<aside class="processing-note"><div>
+          ${groups?.some(g => g.id === "mail" || g.id === "calendars") ? "<p>With personal mail or calendar access, Azure can run all code the client submits, including any earlier results it embeds. Only the records added by the broker are limited to dates and status flags.</p>" : ""}
+          ${data.cloudflare ? "<p>Cloudflare also processes traffic to this service.</p>" : ""}
+          <p>Each change needs a separate approval.</p>
+        </div></aside>` : ""}
         ${groups ? permissions(groups, data.selectionError) : levels(presets) + limits}
         <footer>
           <div class="impact">
             ${groups ? `<div role="status"><p id="summary"></p>
+              <p id="read-warning" hidden></p>
               <p id="full" hidden>${icon("warning")}${escape(broad?.write ?? "")}</p>
             </div>` : ""}
             <details id="review">

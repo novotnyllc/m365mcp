@@ -30,7 +30,8 @@ test("preset routing and header replacement, log canary, auth challenge and expl
     expect((await call("/mcp", "{}", headers)).status).toBe(401);
   }
   expect(logs.join()).not.toMatch(/canary|delegated|@/);
-  expect(logs.map(line => JSON.parse(line))).toContainEqual({ event: "mcp_request", status: 200, tid, oid });
+  expect(logs.map(line => JSON.parse(line))).toContainEqual({ event: "mcp_request", status: 200 });
+  for (const value of [tid, oid]) expect(logs.join()).not.toContain(value);
 });
 test("isolated attachment fallback, replay, active-content protection, raw path checks", async () => {
   let calls = 0;

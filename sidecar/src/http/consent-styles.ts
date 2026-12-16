@@ -110,6 +110,9 @@ aside { display: flex; gap: .6rem; color: #ffe2b4; background: #38261366; paddin
 aside svg { margin-top: .1rem }
 aside strong { display: block; margin-bottom: .25rem }
 .identity .limits { margin-top: 1.5rem; padding-top: 1.25rem; border-top: 1px solid #ffffff38; font-size: .875rem }
+form .processing-note { margin-bottom: 1rem; padding: .75rem; color: var(--ink); border: 1px solid currentColor; border-radius: .5rem; }
+.processing-note p + p { margin-top: .5rem }
+#read-warning { font-size: .875rem; overflow-wrap: anywhere }
 form .limits { margin-bottom: 1.5rem }
 form {
   display: flex;

@@ -4,7 +4,9 @@ targetScope = 'resourceGroup'
 @maxLength(20)
 @description('Lowercase resource prefix starting with a letter. Use a dedicated resource group.')
 param baseName string = 'm365mcp'
-param location string = resourceGroup().location
+@description('The private controller and sandbox API both require East US 2. Keep the resource group location independent.')
+@allowed(['eastus2'])
+param location string = 'eastus2'
 @description('Keep an existing managed identity in its original region when retrying initial provisioning elsewhere.')
 param identityLocation string = location
 
@@ -15,6 +17,39 @@ param entraClientId string
 @minLength(64)
 @maxLength(64)
 param sidecarDigest string
+
+@description('Reviewed controller and cleanup image SHA-256 digest, without the algorithm prefix.')
+@minLength(64)
+@maxLength(64)
+param controllerDigest string
+
+@description('Attested interpreter image SHA-256 digest imported into the dedicated sandbox group.')
+@minLength(64)
+@maxLength(64)
+param runnerDigest string
+
+@description('Private disk ID returned by the verified import of the runner digest.')
+@minLength(1)
+@maxLength(128)
+param sandboxDiskImageId string
+
+@secure()
+@description('Independent base64-encoded 32-byte key shared only by the broker and controller.')
+@minLength(44)
+@maxLength(44)
+param analysisSigningKey string
+
+@secure()
+@description('Separate base64-encoded 32-byte key for the cleanup job and controller.')
+@minLength(44)
+@maxLength(44)
+param analysisReconcileKey string
+
+@description('Disable admission on this revision. Use the private controller pause command for an immediate durable stop across revisions.')
+param analysisEnabled bool = true
+@minValue(1)
+@maxValue(1000)
+param analysisMonthlyLimit int = 1000
 
 @description('Reviewed upstream manifest index SHA-256 digest, without the algorithm prefix.')
 @minLength(64)
@@ -55,14 +90,51 @@ param originCertPassword string = ''
 param alertEmail string
 @minValue(1)
 param monthlyBudget int = 5
+@description('Expected monthly cost in US cents for existing work in the resource group. Reserve this before allocating analysis capacity.')
+@minValue(0)
+param existingMonthlyCostCents int
+@description('Maximum monthly feature allowance in US cents including cleanup and incidental costs. The resource group budget may reduce this further.')
+@minValue(293)
+@maxValue(500)
+param analysisBudgetCents int = 500
 @description('First day of the original budget month (YYYY-MM-01). Keep this value across redeployments.')
 @minLength(10)
 @maxLength(10)
 param budgetStart string
 
+// Cleanup and incidental costs reserve $2.9284 even with admission disabled.
+// Round up to whole cents and allow at least one $0.008445 attempt if enabled.
+var headroomCents = min(analysisBudgetCents, monthlyBudget * 100 - existingMonthlyCostCents)
+var requiredCents = analysisEnabled ? 294 : 293
+
 resource identity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = {
   name: '${baseName}-identity'
   location: identityLocation
+}
+
+resource environment 'Microsoft.App/managedEnvironments@2025-07-01' = {
+  name: '${baseName}-environment'
+  location: location
+  properties: {
+    workloadProfiles: [
+      { name: 'Consumption', workloadProfileType: 'Consumption' }
+    ]
+    peerTrafficConfiguration: {
+      encryption: { enabled: true }
+    }
+    // Azure CLI maps --logs-destination none to an unset destination.
+    appLogsConfiguration: {}
+  }
+}
+
+resource controllerIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = {
+  name: '${baseName}-controller-identity'
+  location: location
+}
+
+module group './modules/sandbox-group.bicep' = {
+  name: '${baseName}-sandbox-group'
+  params: { baseName: baseName }
 }
 
 module monitoring './modules/monitoring.bicep' = {
@@ -70,6 +142,7 @@ module monitoring './modules/monitoring.bicep' = {
   params: {
     baseName: baseName
     identityId: identity.id
+    controllerIdentityId: controllerIdentity.id
     alertEmail: alertEmail
     monthlyBudget: monthlyBudget
     budgetStart: budgetStart
@@ -83,7 +156,37 @@ module cosmos './modules/cosmos.bicep' = {
     location: location
     mode: cosmosMode
     principalId: identity.properties.principalId
+    controllerPrincipalId: controllerIdentity.properties.principalId
     operatorPrincipalId: operatorPrincipalId
+  }
+}
+
+module sandboxes './modules/sandboxes.bicep' = {
+  name: '${baseName}-sandboxes'
+  params: {
+    baseName: baseName
+    location: location
+    environmentId: environment.id
+    environmentDomain: environment.properties.defaultDomain
+    groupName: group.outputs.groupName
+    identityId: controllerIdentity.id
+    principalId: controllerIdentity.properties.principalId
+    clientId: controllerIdentity.properties.clientId
+    endpoint: cosmos.outputs.endpoint
+    database: cosmos.outputs.leaseDatabase
+    controllerDigest: controllerDigest
+    runnerDigest: runnerDigest
+    sandboxDiskImageId: sandboxDiskImageId
+    analysisSigningKey: analysisSigningKey
+    analysisReconcileKey: analysisReconcileKey == analysisSigningKey
+      ? fail('Use distinct controller and reconciliation keys')
+      : analysisReconcileKey
+    analysisEnabled: analysisEnabled
+    analysisMonthlyLimit: analysisMonthlyLimit
+    analysisHeadroomCents: headroomCents >= requiredCents
+      ? headroomCents
+      : fail('Insufficient analysis headroom after existing costs. Reserve at least 294 cents enabled or 293 cents paused.')
+    actionGroupId: monitoring.outputs.actionGroupId
   }
 }
 
@@ -92,6 +195,9 @@ module aca './modules/aca.bicep' = {
   params: {
     baseName: baseName
     location: location
+    environmentName: environment.name
+    controllerUrl: sandboxes.outputs.controllerUrl
+    analysisSigningKey: analysisSigningKey
     identityId: identity.id
     uamiClientId: identity.properties.clientId
     entraClientId: entraClientId
@@ -114,7 +220,6 @@ module aca './modules/aca.bicep' = {
     originCertPfxBase64: originCertPfxBase64
     originCertPassword: originCertPassword
   }
-  dependsOn: [monitoring]
 }
 
 output uamiPrincipalId string = identity.properties.principalId
@@ -125,3 +230,7 @@ output customDomainVerificationId string = aca.outputs.customDomainVerificationI
 output publicBaseUrl string = aca.outputs.publicBaseUrl
 output cosmosEndpoint string = cosmos.outputs.endpoint
 output cosmosDatabase string = cosmos.outputs.database
+output controllerPrincipalId string = controllerIdentity.properties.principalId
+output controllerClientId string = controllerIdentity.properties.clientId
+output sandboxGroupId string = group.outputs.groupId
+output cosmosAccountId string = cosmos.outputs.accountId

@@ -8,16 +8,18 @@
   },
   "workspaces": [
     "sidecar",
-    "scripts"
+    "scripts",
+    "controller"
   ],
   "scripts": {
     "check": "tsc --noEmit -p tsconfig.base.json",
-    "lint": "oxlint --deny-warnings sidecar scripts",
+    "lint": "oxlint --deny-warnings sidecar scripts controller",
     "test": "vitest run --config sidecar/vitest.config.ts",
-    "build": "npm run build --workspace sidecar"
+    "build": "npm run build --workspace sidecar && npm run build --workspace controller"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
+    "gpt-tokenizer": "4.1.2",
     "oxlint": "^1.98.0",
     "playwright-core": "1.65.1",
     "typescript": "^7.0.2",

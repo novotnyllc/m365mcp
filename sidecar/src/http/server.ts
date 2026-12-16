@@ -1,3 +1,4 @@
+import type { DispatchServices } from "../dispatch.ts";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import { isIP } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
@@ -8,6 +9,7 @@ import { Grants } from "../store/grants.ts";
 import { Denied, InvalidScope, type Identity, type Store, now, ReplayDenied, Unavailable } from "../store/types.ts";
 import { logResponse, mark } from "../logger.ts";
 import { acceptsHtml, HttpError, json, unique } from "./request.ts";
+import { actionRoute } from "./action-routes.ts";
 import { oauth } from "./oauth-routes.ts";
 import { attachment, proxy } from "./proxy.ts";
 import { policyVersion, resolveSelection, verifyListeners } from "../permissions.ts";
@@ -90,6 +92,8 @@ export async function initialize(c: Config, db: Store, allowed: (user: Identity)
       if (!allowed(user) || !clientAllowed(user.client_id)) return false;
       if (!("preset" in user)) return user.policy === policyVersion(c, scopes);
       if ("type" in user && user.type === "consent") return true;
+      if (c.M365_LISTENER_DIGEST && user.preset.startsWith("p1.") &&
+          (!("type" in user) || user.type === "code")) return false;
       const current = resolveSelection(c, scopes, user.preset)?.scopes;
       return !!current && user.scopes.length === current.length && current.every((s) => user.scopes.includes(s));
     },
@@ -108,6 +112,7 @@ export async function initialize(c: Config, db: Store, allowed: (user: Identity)
     reserved: new RateLimit(),
     sessions: new RateLimit(),
     pending: new Map<string, number>(),
+    services: {} as DispatchServices,
     bufferedBytes: 0,
   };
 }
@@ -193,6 +198,18 @@ export function createApp(c: Config, ready: Promise<Runtime>, write?: (line: str
         if (!bearer || !verify(c, "access", bearer) || !rt.reserved.take(ip, 120, 3000)) throw new HttpError(429);
       }
     }
+    // A legacy client may probe for server-initiated SSE after initialization.
+    // This resource only supports POST. Never consume credentials on a probe.
+    if (c.M365_LISTENER_DIGEST && path === "/mcp" && (req.method === "GET" || req.method === "DELETE")) {
+      if ((req.headersDistinct.origin?.length ?? 0) > 1 ||
+          (req.headers.origin !== undefined && req.headers.origin !== c.PUBLIC_BASE_URL))
+        throw new HttpError(403);
+      if (req.headers["transfer-encoding"] || Number(req.headers["content-length"]) > 0)
+        throw new HttpError(400);
+      res.writeHead(405, { Allow: "POST" });
+      res.end();
+      return;
+    }
     const used = rt.budget();
     if (used >= 60 && path !== "/revoke") throw new HttpError(429);
     if (req.method === "POST" && path === "/mcp") return proxy(req, res, rt);
@@ -203,7 +220,13 @@ export function createApp(c: Config, ready: Promise<Runtime>, write?: (line: str
     }
     if (["/authorize", "/register"].includes(path) && (used >= 40 || !flows.take(ip, 60, 600)))
       throw new HttpError(429);
-    return oauth(req, res, path, unique(new URLSearchParams(query)), rt, ip, overflow);
+    const params = unique(new URLSearchParams(query));
+    if (c.M365_LISTENER_DIGEST && (path.startsWith("/actions/") ||
+        (path === "/callback" && params.get("state")?.startsWith("action.")))) {
+      if (used >= 40 || !flows.take(ip, 60, 600)) throw new HttpError(429);
+      return actionRoute(req, res, path, params, rt);
+    }
+    return oauth(req, res, path, params, rt, ip, overflow);
   }
   const server = http.createServer(
     { headersTimeout: 10000, requestTimeout: 30000, connectionsCheckingInterval: 1000 },

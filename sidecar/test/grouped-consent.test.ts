@@ -177,7 +177,7 @@ test("audit events report decisions without client, URL, code or token content",
     "consent_approved", "grant_issued", "replay_revoked",
   ]);
   for (const row of entries) {
-    expect(Object.keys(row).every(k => ["tid", "oid", "event", "status"].includes(k))).toBe(true);
+    expect(Object.keys(row).every(k => ["event", "status"].includes(k))).toBe(true);
   }
   const output = logs.join();
   for (const value of [client, redirect, verifier, new URL(target).searchParams.get("code")!, pair.access_token,
