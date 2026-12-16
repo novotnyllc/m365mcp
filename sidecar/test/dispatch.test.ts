@@ -1,6 +1,6 @@
 import http from "node:http";
 import { expect, test, vi } from "vitest";
-import { compactFixture } from "./compact-fixture.ts";
+import { compactFixture, protocol } from "./compact-fixture.ts";
 import { listen } from "./web.ts";
 import { revision } from "../src/catalog.ts";
 import { dispatchApproved, type Direct } from "../src/dispatch.ts";
@@ -72,40 +72,49 @@ const send: Direct = {
   arguments: { to: "x@example.invalid", subject: "test", text: "body" },
 };
 
-test("mixed grant direct reads bind inner RPC and never launch or mutate", async () => {
-  const { rt, execute, connect, calls } = await fixture();
-  const { access_token } = await connect();
-  rt.services.analysis = vi.fn();
-  const response = await execute(access_token, read, { "mcp-name": "execute", cookie: "not-for-listener" });
-  expect(JSON.parse(response.body)).toMatchObject({
-    id: 42,
-    result: { structuredContent: { data: { value: [{ subject: "test" }] } } },
-  });
-  expect(response.body).not.toContain("canary");
-  expect(calls[0]).toMatchObject({
-    name: "list-mail-messages",
-    args: { top: 10 },
-    route: "write",
-    headers: { authorization: "Bearer delegated" },
-  });
-  expect(calls[0]?.id).not.toBe(42);
-  expect(calls[0]?.headers.cookie).toBeUndefined();
-  expect(calls[0]?.headers["mcp-name"]).toBeUndefined();
-  expect(rt.services.analysis).not.toHaveBeenCalled();
-  for (const denied of [
-    send,
-    { ...read, revision: "old" },
-    { ...read, arguments: { expand: "attachments" } },
-    { ...read, arguments: { fetchAllPages: true } },
-    { ...read, operation: "execute" },
-    { ...read, operation: "graph-batch" },
-    { ...read, operation: "get-download-url" },
-    { ...read, arguments: { skiptoken: "https://graph.microsoft.com/me/messages" } },
-    { ...read, confirm: true },
-  ])
-    expect(JSON.parse((await execute(access_token, denied)).body).error).toBeTruthy();
-  expect(calls).toHaveLength(1);
-});
+test.each([false, true])(
+  "mixed grant reads bind inner RPC and never launch or mutate, modern=%s",
+  async (modern) => {
+    const { rt, execute, connect, calls } = await fixture();
+    const { access_token } = await connect();
+    rt.services.analysis = vi.fn();
+    const { headers, meta } = protocol(modern, "execute");
+    const response = await execute(
+      access_token,
+      read,
+      { ...headers, "mcp-name": "execute", cookie: "not-for-listener" },
+      meta,
+    );
+    expect(JSON.parse(response.body)).toMatchObject({
+      id: 42,
+      result: { structuredContent: { data: { value: [{ subject: "test" }] } } },
+    });
+    expect(response.body).not.toContain("canary");
+    expect(calls[0]).toMatchObject({
+      name: "list-mail-messages",
+      args: { top: 10 },
+      route: "write",
+      headers: { authorization: "Bearer delegated" },
+    });
+    expect(calls[0]?.id).not.toBe(42);
+    expect(calls[0]?.headers.cookie).toBeUndefined();
+    expect(calls[0]?.headers["mcp-name"]).toBeUndefined();
+    expect(rt.services.analysis).not.toHaveBeenCalled();
+    for (const denied of [
+      send,
+      { ...read, revision: "old" },
+      { ...read, arguments: { expand: "attachments" } },
+      { ...read, arguments: { fetchAllPages: true } },
+      { ...read, operation: "execute" },
+      { ...read, operation: "graph-batch" },
+      { ...read, operation: "get-download-url" },
+      { ...read, arguments: { skiptoken: "https://graph.microsoft.com/me/messages" } },
+      { ...read, confirm: true },
+    ])
+      expect(JSON.parse((await execute(access_token, denied, headers, meta)).body).error).toBeTruthy();
+    expect(calls).toHaveLength(1);
+  },
+);
 test("safe local continuations never forward URLs or expose capabilities", async () => {
   const { state, connect, calls, execute } = await fixture();
   const { access_token } = await connect();
@@ -232,3 +241,48 @@ test("a stale replica cannot establish freshness using prior positive reads", as
   expect((await execute(access_token, read)).status).toBe(503);
   expect(calls).toHaveLength(0);
 });
+
+test.each(["admission", "pre-dispatch", "final"])(
+  "one deadline bounds a stalled %s grant check and suppresses late results",
+  async (stage) => {
+    const { rt, state, calls, connect, execute } = await fixture();
+    const { access_token } = await connect();
+    state.data = { value: [{ subject: "private-canary" }] };
+    const stalled = Promise.withResolvers<void>();
+    const entered = Promise.withResolvers<void>();
+    let reads = 0;
+    const original = rt.grants.authoritative.bind(rt.grants);
+    const pause = async () => {
+      entered.resolve();
+      await stalled.promise;
+    };
+    const initial = rt.grants.session.bind(rt.grants);
+    vi.spyOn(rt.grants, "session").mockImplementation(async (...args) => {
+      const value = await initial(...args);
+      if (stage === "admission") await pause();
+      return value;
+    });
+    vi.spyOn(rt.grants, "authoritative").mockImplementation(async (raw) => {
+      const value = await original(raw);
+      if (++reads === (stage === "final" ? 3 : 2)) await pause();
+      return value;
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const pending = execute(access_token, read);
+      await entered.promise;
+      await vi.advanceTimersByTimeAsync(15000);
+      const response = await pending;
+      expect(response.status).toBe(503);
+      expect(response.body).not.toContain("private-canary");
+      stalled.resolve();
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(calls).toHaveLength(stage === "final" ? 1 : 0);
+      expect(rt.pending.size).toBe(0);
+      expect(rt.bufferedBytes).toBe(0);
+    } finally {
+      stalled.resolve();
+      vi.useRealTimers();
+    }
+  },
+);

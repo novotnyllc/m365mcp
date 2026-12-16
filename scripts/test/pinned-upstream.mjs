@@ -260,7 +260,7 @@ async function test(readOnly) {
     await capped.text();
     assert.equal(child.exitCode, null);
     assert(readFileSync(join(env.MS365_MCP_LOG_DIR, "error.log")).length > 0, "Expected a logged validation error");
-    console.log(readOnly ? "Read-Only" : "Full", names.length, "tools");
+    console.error(readOnly ? "Read-Only" : "Full", names.length, "tools");
     return { readOnly, tools: result.tools, scopes };
   } finally {
     child.kill();
@@ -273,7 +273,7 @@ async function test(readOnly) {
       checkLogs(logs);
       const files = readdirSync(env.MS365_MCP_LOG_DIR);
       for (const file of files) checkLogs(readFileSync(join(env.MS365_MCP_LOG_DIR, file), "utf8"));
-      console.log("Checked stdout, stderr and", files.length, "log files");
+      console.error("Checked stdout, stderr and", files.length, "log files");
     } finally {
       rmSync(root, { recursive: true });
     }
@@ -289,8 +289,9 @@ try {
   const data = JSON.stringify(listeners.map(({tools}) => tools));
   const fingerprint = createHash("sha256").update(data).digest("hex");
   if (process.env.DESCRIPTORS_SHA256) assert.equal(fingerprint, process.env.DESCRIPTORS_SHA256);
-  if (process.env.CAPTURE_DESCRIPTORS) writeFileSync(process.env.CAPTURE_DESCRIPTORS, data, { flag: "wx" });
-  console.log("Descriptor SHA256", fingerprint);
+  if (process.env.CAPTURE_DESCRIPTORS === "-") process.stdout.write(data);
+  else if (process.env.CAPTURE_DESCRIPTORS) writeFileSync(process.env.CAPTURE_DESCRIPTORS, data, { flag: "wx" });
+  console.error("Descriptor SHA256", fingerprint);
 } catch (error) {
   if (!(error instanceof assert.AssertionError)) throw error;
   // Allow the scheduled digest proposal to flag catalog drift. PR checks still fail.

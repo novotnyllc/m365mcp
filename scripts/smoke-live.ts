@@ -138,6 +138,13 @@ export async function smoke(args: string[]) {
       single(download.headers["content-security-policy"], "sandbox; default-src 'none'"),
     "Missing attachment isolation",
   );
+  // Malformed and intentionally unrelated to any user's approval ticket.
+  const invalid = await request(base.hostname, "/actions/" + randomBytes(90).toString("base64url"));
+  requireCheck(
+    invalid.status === 403 && plainDenial(invalid) &&
+      single(invalid.headers["cache-control"], "no-store") && invalid.body.includes("Review unavailable"),
+    "Invalid approval URL did not fail closed",
+  );
   const records = await dns.lookup(fqdn, { all: true });
   requireCheck(records.length, "No Container App address");
   await Promise.all(records.flatMap(({ address }) => [3000, 3001].map((port) => checkIsolation(address, port))));

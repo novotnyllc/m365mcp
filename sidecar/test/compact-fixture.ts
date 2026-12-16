@@ -13,11 +13,13 @@ export const pinned = {
   M365_LISTENER_DIGEST: listenerDigest,
 };
 export async function compactFixture(extra: Record<string, string> = {}, legacy = false) {
-  const app = await setup({
-    ...pinned,
-    ...extra,
-    ...(legacy ? { M365_LISTENER_DIGEST: undefined } : {}),
-  } as Record<string, string>);
+  const app = await setup(
+    {
+      ...pinned,
+      ...extra,
+    },
+    legacy,
+  );
   const { call, begin } = app;
   async function start() {
     const { cb, cookie, page } = await begin();
@@ -54,4 +56,19 @@ export async function compactFixture(extra: Record<string, string> = {}, legacy 
     });
   }
   return { ...app, start, connect, rpc };
+}
+
+// Two independent HTTP dialects intentionally negotiate different metadata.
+export function protocol(modern: boolean, name: string) {
+  const version = "2026-07-28";
+  return modern
+    ? {
+        headers: { "mcp-protocol-version": version, "mcp-method": "tools/call", "mcp-name": name },
+        meta: {
+          "io.modelcontextprotocol/protocolVersion": version,
+          "io.modelcontextprotocol/clientInfo": { name: "july-client", version: "1" },
+          "io.modelcontextprotocol/clientCapabilities": {},
+        },
+      }
+    : { headers: {} as Record<string, string>, meta: {} };
 }

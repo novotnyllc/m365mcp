@@ -2,7 +2,7 @@ import { expect, test } from "vitest";
 import { log } from "../src/logger.ts";
 import { tid, oid } from "./fixtures.ts";
 
-test.each([200, 401, 500])("log only HTTP status and immutable caller IDs on %i", (status) => {
+test.each([200, 401, 500])("omit all caller identifiers on %i", (status) => {
   const lines: string[] = [];
   const request = {
     status,
@@ -16,6 +16,6 @@ test.each([200, 401, 500])("log only HTTP status and immutable caller IDs on %i"
     secret: "canary",
   };
   log(request, (line) => lines.push(line));
-  expect(lines.map((line) => JSON.parse(line))).toEqual([{ status, tid, oid }]);
+  expect(lines.map((line) => JSON.parse(line))).toEqual([{ status }]);
   expect(lines.join("")).not.toMatch(/canary|@|\?/);
 });

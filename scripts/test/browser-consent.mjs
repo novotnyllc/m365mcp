@@ -64,9 +64,11 @@ async function exercise(browser, tls, scenario, javaScriptEnabled) {
       PUBLIC_BASE_URL: origin, ALLOWED_HOSTS: new URL(origin).host,
       MASTER_KEYS: JSON.stringify({ current: randomBytes(32).toString("base64") }),
       ALLOWED_SCOPES: scopes.join(" "), ENTRA_SCOPES: scopes.join(" "),
-      M365_LISTENER_DIGEST: scenario === "compact" ? listenerDigest : undefined,
+      M365_LISTENER_DIGEST: scenario === "generic" ? undefined : listenerDigest,
       PERMISSION_GROUPS: scenario === "generic" ? undefined : JSON.stringify(policy),
     });
+    // Exercise historical grants after validating the pinned deployment profile.
+    if (scenario !== "compact") config.M365_LISTENER_DIGEST = undefined;
     const identity = { tid, oid, label: "Test account", refresh: random(), access: random(), expires: Math.floor(Date.now() / 1000) + 3600 };
     const runtime = await initialize(config, new Memory(), () => true, {
       authorize: () => ({ url: new URL("/callback?code=test", origin), nonce: random(), verifier: random() }),
@@ -128,6 +130,10 @@ async function exercise(browser, tls, scenario, javaScriptEnabled) {
       }
       await quick("read").press("Enter");
       assert(await radio("mail","read").isChecked());
+      assert(await page.getByText(/Azure can run all code/).isVisible());
+      assert(await page.locator("#read-warning").isVisible());
+      const warnings = await page.locator("#read-warning").innerText();
+      assert(warnings.includes("Files.ReadWrite") && warnings.includes("Tasks.ReadWrite"));
       assert.equal(await radio("mail","write").count(), 0);
       assert.equal(await radio("shared-send","write").count(), 0);
       await quick("write").press("Enter");
@@ -249,8 +255,8 @@ async function exercise(browser, tls, scenario, javaScriptEnabled) {
         const pending = await rpc({
           kind: "direct", revision, operation: "send-mail", requestId: random(),
           arguments: {
-            to: "guest@example.invalid", subject: "Notes from Tuesday",
-            text: "Thanks for joining us.\n\nThe next meeting is Friday at 10. <Review before sharing>",
+            to: "guest@example.invalid", subject: "Résumé • رسالة يوم الثلاثاء",
+            text: "שלום, धन्यवाद. Thanks for joining us.\n\nThe next meeting is Friday at 10. <Review before sharing>",
           },
         });
         assert.equal(pending.status, "pending");
@@ -262,6 +268,8 @@ async function exercise(browser, tls, scenario, javaScriptEnabled) {
         assert(await page.getByText(/outgoing email address is unverified/).isVisible());
         assert(await page.getByText(/outside your organization/).isVisible());
         assert(await page.getByText(/<Review before sharing>/).isVisible());
+        assert(await page.getByText("Résumé • رسالة يوم الثلاثاء").isVisible());
+        assert.equal(await page.locator("dd.body").textContent(), "שלום, धन्यवाद. Thanks for joining us.\n\nThe next meeting is Friday at 10. <Review before sharing>");
         assert.equal(calls.length, 0);
         for (const [width, height, colorScheme] of [[375, 812, "dark"], [1280, 900, "light"]]) {
           await page.setViewportSize({ width, height });

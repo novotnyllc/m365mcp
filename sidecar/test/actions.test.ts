@@ -6,7 +6,7 @@ import { now, Denied, Unavailable } from "../src/store/types.ts";
 import { Entra } from "../src/entra/oauth-client.ts";
 import { installActions } from "../src/http/action-routes.ts";
 import { revision } from "../src/catalog.ts";
-import { compactFixture } from "./compact-fixture.ts";
+import { compactFixture, protocol } from "./compact-fixture.ts";
 import { client, identity, listen } from "./web.ts";
 
 const send = {
@@ -22,7 +22,7 @@ const next = { ...send, requestId: "a_second_request" };
 const csrf = (body: string) => /name="csrf" value="([^"]+)"/.exec(body)?.[1] ?? "";
 const cookie = (headers: http.IncomingHttpHeaders) => headers["set-cookie"]?.[0]?.split(";")[0] ?? "";
 
-async function fixture() {
+async function fixture(modern=false) {
   // Simulate human pauses between pages without sleeping through the
   // source and storage quotas. Race participants still share one store.
   const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now());
@@ -57,7 +57,8 @@ async function fixture() {
   const pair = await app.connect({ send: "write", calendars: "write", tasks: "write" });
   const execute = async (args: object, token = pair.access_token) => {
     advance();
-    const response = await app.rpc(token, "tools/call", { name: "execute", arguments: args });
+    const {headers,meta}=protocol(modern,"execute");
+    const response = await app.rpc(token, "tools/call", { name: "execute", arguments: args, _meta:meta },headers);
     return JSON.parse(response.body).result?.structuredContent;
   };
   const exchangeAction = vi.spyOn(app.rt.entra, "exchangeAction").mockImplementation(async () => ({
@@ -110,8 +111,8 @@ test("compact writes produce an opaque review link and a distinct status-only ti
   expect(calls).toHaveLength(0);
 });
 
-test("previews reveal no content, Entra signs in once and a cold approval sends exactly the reviewed plain text", async () => {
-  const { execute, calls, db, logs, call, poll, review, restart, exchangeAction, pair } = await fixture();
+test.each([false,true])("cold approval sends exactly the reviewed plain text, modern=%s", async modern => {
+  const { execute, calls, db, logs, call, poll, review, restart, exchangeAction, pair } = await fixture(modern);
   const pending = await execute(send);
   const before = db.calls;
   const preview = await call(new URL(pending.approvalUrl).pathname);

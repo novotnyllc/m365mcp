@@ -33,6 +33,8 @@ jobs:
       - run: npm run check
       - run: npm run lint
       - run: npm test
+      - run: node scripts/test/context-budget.mjs
+      - run: node --test infra/test/check-sandbox-access.test.mjs
       - name: Verify the consent form in an isolated HTTPS browser
         run: |
           node_modules/.bin/playwright-core install --only-shell chromium
@@ -46,10 +48,14 @@ jobs:
           az bicep build --file infra/main.bicep
           az bicep lint --file infra/main.bicep
           node infra/test/verify-arm.mjs
-      - name: Build and smoke-test the runtime image offline
+      - name: Build and smoke-test all images, including frozen Rust tests
         run: |
           docker build --platform linux/amd64 -f sidecar/Dockerfile -t sidecar:ci .
           bash scripts/test/sidecar-image.sh sidecar:ci
+          docker build --platform linux/amd64 -f controller/Dockerfile -t controller:ci .
+          bash scripts/test/analysis-image.sh controller controller:ci
+          docker build --platform linux/amd64 -t runner:ci runner
+          bash scripts/test/analysis-image.sh runner runner:ci
 
   scopes:
     runs-on: ubuntu-latest
@@ -96,10 +102,16 @@ jobs:
           groups=$(node -p 'JSON.stringify(require("./infra/m365-permissions.json"))')
           schemas=$(node -p 'require("./infra/m365-effects.json").descriptors')
           status=0
-          timeout 120s docker run "${isolated[@]}" -i --env "DESCRIPTORS_SHA256=$schemas" --env "PERMISSION_GROUPS=$groups" \
+          set -o pipefail
+          timeout 120s docker run "${isolated[@]}" -i --env CAPTURE_DESCRIPTORS=- --env "DESCRIPTORS_SHA256=$schemas" --env "PERMISSION_GROUPS=$groups" \
             --entrypoint node "$image" --input-type=module - \
-            < scripts/test/pinned-upstream.mjs >/dev/null 2>&1 || status=$?
+            < scripts/test/pinned-upstream.mjs 2>/dev/null | head -c 4194304 > "$RUNNER_TEMP/listeners.json" || status=$?
           if [[ "$status" == 0 ]]; then
+            if [[ -z "$CANDIDATE" ]]; then
+              # Never interpret or print container output before confirming its reviewed digest.
+              [[ "$(sha256sum "$RUNNER_TEMP/listeners.json" | cut -d' ' -f1)" == "$schemas" ]]
+              node scripts/test/registry.mjs "$RUNNER_TEMP/listeners.json" >/dev/null 2>&1
+            fi
             echo "status=matched" >> "$GITHUB_OUTPUT"
           elif [[ "$status" == 78 && -n "$CANDIDATE" ]]; then
             echo "status=drift" >> "$GITHUB_OUTPUT"

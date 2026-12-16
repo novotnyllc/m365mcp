@@ -4,6 +4,7 @@ FROM base AS build
 WORKDIR /app
 COPY package.json package-lock.json tsconfig.base.json ./
 COPY scripts/package.json scripts/
+COPY controller/package.json controller/
 COPY sidecar/package.json sidecar/
 RUN npm ci --ignore-scripts --no-audit --no-fund
 COPY sidecar/tsconfig.json sidecar/
@@ -13,7 +14,7 @@ RUN npm run build --workspace sidecar && npm ci --omit=dev --ignore-scripts --wo
 FROM base
 WORKDIR /app
 COPY LICENSE ./
-COPY infra/m365-effects.json infra/
+COPY infra/m365-effects.json infra/m365-permissions.json infra/
 COPY infra/softeria-LICENSE infra/
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/sidecar/package.json ./sidecar/

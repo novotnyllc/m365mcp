@@ -101,3 +101,13 @@ test("intent search keeps literal matches and ranks authorized projections", () 
     });
   }
 });
+
+test("approval strings have an unambiguous visible representation",()=>{
+  const schema=operationFor(full,"send-mail")!.args;
+  const valid={to:"someone@example.invalid",subject:"مرحبا • São Paulo",text:"מילים\n漢字"};
+  expect(schema.parse(valid)).toEqual(valid);
+  for(const key of ["subject","text"]) for(const value of ["   ","\t","\u0085","abc\udc00","\ud800def","abc\u2066"])
+    expect(schema.safeParse({...valid,[key]:value}).success).toBe(false);
+  for(const subject of ["line\u2028break","line\u2029break","\n"])
+    expect(schema.safeParse({...valid,subject}).success).toBe(false);
+});

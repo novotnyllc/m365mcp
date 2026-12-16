@@ -7,3 +7,7 @@
 !sidecar/package.json
 !sidecar/tsconfig.json
 !sidecar/src/**
+!controller/package.json
+!infra/m365-effects.json
+!infra/softeria-LICENSE
+!infra/m365-permissions.json

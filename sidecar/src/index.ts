@@ -1,3 +1,4 @@
+import { installServices } from "./services.ts";
 import { parseConfig } from "./config.ts";
 import { Entra } from "./entra/oauth-client.ts";
 import { resolveTenants } from "./entra/tenant-resolver.ts";
@@ -8,7 +9,9 @@ async function main() {
   const c = parseConfig(process.env);
   const ready = resolveTenants(c).then(async (allowed) => {
     const entra = await Entra.connect(c, allowed);
-    return initialize(c, cosmosStore(c), allowed, entra);
+    const runtime = await initialize(c, cosmosStore(c), allowed, entra);
+    installServices(runtime, process.env);
+    return runtime;
   });
   const server = createApp(c, ready);
   function close() {

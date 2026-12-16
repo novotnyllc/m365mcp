@@ -86,6 +86,12 @@ function update() {
   document.querySelector('button[value="approve"]').disabled = count === 0;
   const reads = rows.filter(row => row.read?.checked);
   const warnings = reads.filter(row => row.warning);
+  const readWarning = document.querySelector("#read-warning");
+  const scopes = [...new Set(warnings.flatMap(row => row.warning.split(", ")))];
+  readWarning.hidden = !scopes.length;
+  readWarning.textContent = warnings.length
+    ? warnings.length + " read-only choices use write-capable permissions · " + scopes.join(", ")
+    : "";
   const selectedReads = new Map();
   for (const row of reads) {
     const name = row.section?.querySelector("summary strong").textContent ?? "Other";

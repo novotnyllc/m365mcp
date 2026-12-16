@@ -4,6 +4,8 @@ import https from "node:https";
 import dns from "node:dns/promises";
 import net from "node:net";
 import { expect, test, vi } from "vitest";
+import { installActions } from "../../sidecar/src/http/action-routes.ts";
+import { pinned } from "../../sidecar/test/compact-fixture.ts";
 import { setup, listen } from "../../sidecar/test/web.ts";
 import { smoke } from "../smoke-live.ts";
 
@@ -24,7 +26,8 @@ async function local({
 } = {}) {
   const fixture = override && (await listen(http.createServer(override.respond)));
   const origin = await listen(http.createServer((_req, res) => res.writeHead(404).end()));
-  const { base, db } = await setup({ PASSTHROUGH: JSON.stringify([{ path: "/attachment", origins: [origin] }]) });
+  const { base, db, rt } = await setup({ ...pinned, PASSTHROUGH: JSON.stringify([{ path: "/attachment", origins: [origin] }]) });
+  installActions(rt);
   const paths: string[] = [];
   const ports: number[] = [];
   vi.spyOn(https, "request").mockImplementation(((
@@ -63,6 +66,7 @@ test("verifies the local sidecar without OAuth or data access and preserves raw 
   const { paths, ports, db } = await local();
   await smoke(args);
   expect(paths).toContain("/attachment/../mcp");
+  expect(paths.some(p=>p.startsWith("/actions/"))).toBe(true);
   expect(ports.sort()).toEqual([3000, 3001]);
   expect(db.calls).toBe(0);
 });

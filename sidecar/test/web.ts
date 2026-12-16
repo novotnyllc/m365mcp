@@ -45,7 +45,7 @@ export const identity = {
   refresh: "initial-refresh",
   expires: now() + 3600,
 };
-export async function setup(extra: Record<string, string> = {}) {
+export async function setup(extra: Record<string, string> = {}, historical = false) {
   const db = new Memory();
   const incoming: { headers: http.IncomingHttpHeaders; body: string; target: string }[] = [];
   const backend = async (target: string) =>
@@ -78,6 +78,7 @@ export async function setup(extra: Record<string, string> = {}) {
     ]),
     ...extra,
   });
+  if (historical) c.M365_LISTENER_DIGEST = undefined;
   const entra = new Entra(
     c,
     async () => {

@@ -33,7 +33,7 @@ export function createAnalysis(
   const key = secret(env.ANALYSIS_SIGNING_KEY);
   const post = client(origin, key, send);
   return async (context, input) => {
-    const deadline = Date.now() + timeout;
+    const deadline = context.deadline ?? Date.now() + timeout;
     const signal = AbortSignal.any([context.signal, AbortSignal.timeout(timeout)]);
     const { program, revision, shape, from, days } = input;
     const parsed = planSchema.safeParse({

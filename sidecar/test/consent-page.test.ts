@@ -1,3 +1,4 @@
+import { listenerDigest } from "../src/catalog.ts";
 import { readFileSync } from "node:fs";
 import http from "node:http";
 import { expect, test } from "vitest";
@@ -121,7 +122,8 @@ test("Microsoft consent discloses access across accounts and SharePoint tools", 
   const scopes = JSON.parse(config("m365-scopes.lock.json")).join(" ");
   const { begin } = await setup({
     ALLOWED_SCOPES: scopes, ENTRA_SCOPES: scopes, PERMISSION_GROUPS: config("m365-permissions.json"),
-  });
+    M365_LISTENER_DIGEST: listenerDigest,
+  }, true);
   const { page } = await begin();
   expect(page.status).toBe(200);
   const rows = page.body.split('<div class="area"').slice(1);

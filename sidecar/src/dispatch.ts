@@ -1,6 +1,7 @@
 import { operationFor, revision, type Operation } from "./catalog.ts";
 import { decode, digest, encode } from "./crypto/tokens.ts";
 import type { Execute } from "./http/compact.ts";
+import { within } from "./http/deadline.ts";
 import { HttpError } from "./http/request.ts";
 import type { Runtime } from "./http/server.ts";
 import { directResult, invoke, record, type Row } from "./listener.ts";
@@ -12,6 +13,7 @@ export type Analysis = Extract<Execute, { kind: "analysis" }>;
 export type Stage = "fetching" | "analyzing" | "cleaning up";
 export interface Context {
   session: Metadata;
+  deadline?: number;
   signal: AbortSignal;
   fresh(): Promise<void>;
   snapshot(index: number): Promise<{ rows: Row[]; more: boolean }>;
@@ -185,10 +187,11 @@ export async function dispatch(
   input: Execute,
   signal: AbortSignal,
   progress: Context["progress"],
+  deadline?: number,
 ) {
   async function current() {
     signal.throwIfAborted();
-    const session = await rt.grants.authoritative(raw);
+    const session = await within(signal, rt.grants.authoritative(raw));
     if (
       session.pk !== grant.pk ||
       session.preset !== grant.preset ||
@@ -236,7 +239,10 @@ export async function dispatch(
       type,
     },
     signal,
-    progress,
+    deadline,
+    progress(stage) {
+      if (!signal.aborted) progress(stage);
+    },
     async fresh() {
       await current();
     },

@@ -41,14 +41,14 @@ const creates = new Map<string, z.ZodType>([
         .string()
         .min(1)
         .max(200)
-        .regex(/^[^\p{Cc}\p{Cf}]+$/u),
+        .regex(/^(?=.*\S)[^\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]+$/u),
       // Permit line breaks but exclude all other control characters from approval text.
       text: z
         .string()
         .min(1)
         .max(4096)
         // oxlint-disable-next-line no-control-regex
-        .regex(/^[^\x00-\x08\x0b-\x1f\x7f\p{Cf}]+$/u),
+        .regex(/^(?=[\s\S]*\S)[^\x00-\x09\x0b-\x1f\x7f-\x9f\p{Cf}\p{Cs}]+$/u),
     }),
   ],
   ["create-calendar", z.strictObject({ name: safeName })],

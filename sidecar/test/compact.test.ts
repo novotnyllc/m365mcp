@@ -89,6 +89,7 @@ test("no code mode selector or unsupported tier can be submitted", async () => {
   expect((await approve()).status).toBe(302);
 });
 test("rollbacks reject compact tokens and legacy refresh cannot slide the migration deadline", async () => {
+  vi.spyOn(Date, "now").mockReturnValue((legacyUntil - 86400) * 1000);
   const app = await compactFixture({}, true);
   const old = await app.connect();
   app.c.M365_LISTENER_DIGEST = listenerDigest;
@@ -105,9 +106,35 @@ test("rollbacks reject compact tokens and legacy refresh cannot slide the migrat
   expect(resolveSelection(app.c, app.rt.scopes, session.preset)).toBeUndefined();
   time.mockRestore();
 });
-test("ACA requires exact listener pin", () => {
-  for (const pin of ["a".repeat(64), undefined])
-    expect(() =>
-      parseConfig({ ...env, ...pinned, TRUSTED_PROXY_MODE: "aca", M365_LISTENER_DIGEST: pin }),
-    ).toThrow();
+test.each(["none", "aca", "cloudflare"])(
+  "the M365 profile is independent of proxy %s",
+  (TRUSTED_PROXY_MODE) => {
+    const groups = JSON.parse(pinned.PERMISSION_GROUPS);
+    groups.groups[0].label = "Custom policy";
+    const custom = { ...env, ...pinned, TRUSTED_PROXY_MODE, PERMISSION_GROUPS: JSON.stringify(groups) };
+    expect(() => parseConfig(custom)).toThrow();
+    expect(() => parseConfig({ ...env, TRUSTED_PROXY_MODE, ANALYSIS_CONTROLLER_URL: "https://controller" })).toThrow();
+    expect(parseConfig({ ...custom, M365_LISTENER_DIGEST: undefined }).M365_LISTENER_DIGEST).toBeUndefined();
+    expect(parseConfig({ ...env, ...pinned, TRUSTED_PROXY_MODE }).M365_LISTENER_DIGEST).toBe(listenerDigest);
+    for (const pin of ["a".repeat(64), undefined])
+      expect(() =>
+        parseConfig({ ...env, ...pinned, TRUSTED_PROXY_MODE, M365_LISTENER_DIGEST: pin }),
+      ).toThrow();
+  },
+);
+
+test("production startup requires a working service configuration and limits disclosures to pinned grants", async () => {
+  const { installServices } = await import("../src/services.ts");
+  const app = await compactFixture();
+  expect(() => installServices(app.rt, {})).toThrow();
+  expect(app.rt.services).toEqual({});
+  const { page } = await app.start();
+  expect(page.body).toContain("Subscription IDs and expiration times");
+  expect(page.body).not.toContain("Search, downloads and batch requests");
+  expect(page.body).not.toContain("Across all areas");
+  expect(page.body.match(/Page contents are excluded/g)).toHaveLength(2);
+  expect(page.body).toContain("including any earlier results");
+  const generic = await compactFixture({}, true);
+  installServices(generic.rt, {});
+  expect(generic.rt.services).toEqual({});
 });

@@ -1,11 +1,12 @@
-import { createServer } from "node:http";
+import { createServer, request } from "node:http";
 import { expect, test, vi } from "vitest";
 import { config, env, fixture, frame } from "../../controller/test/fixture.ts";
 import { server } from "../../controller/src/http.ts";
 import { createAnalysis } from "../src/analysis.ts";
 import { revision } from "../src/catalog.ts";
 import type { Analysis, Context } from "../src/dispatch.ts";
-import { compactFixture } from "./compact-fixture.ts";
+import { installServices } from "../src/services.ts";
+import { compactFixture, protocol } from "./compact-fixture.ts";
 import { listen } from "./web.ts";
 
 const days = Array.from({ length: 7 }, (_, i) => "2026-01-0" + (i + 1));
@@ -38,107 +39,116 @@ function context(pk = "opaque-pk"): Context {
   };
 }
 
-test("seven-day MCP analysis reserves before both reads and deletes before returning only daily aggregates and coverage", async () => {
-  const f = fixture();
-  const events: string[] = [];
-  const base = await listen(server(f.handler));
-  const send: typeof fetch = async (url, init) => {
-    expect(init?.redirect).toBe("error");
-    const route = String(url).slice(config.origin.length);
-    events.push(route);
-    return fetch(base + route, init);
-  };
-  const listener = () =>
-    listen(
-      createServer(async (req, res) => {
-        let text = "";
-        for await (const chunk of req) text += chunk;
-        const { id, params } = JSON.parse(text);
-        events.push(params.name);
-        const mail = params.name === "list-mail-messages";
-        const data = {
-          ...(mail && { "@odata.nextLink": "https://graph.microsoft.com/capability-canary" }),
-          value: days.map((day, i) =>
-            mail
-              ? { receivedDateTime: day + "T03:04:05Z", isRead: i % 2 === 0, subject: "subject-canary" }
-              : {
-                  start: { dateTime: day + "T07:08:09", timeZone: "UTC" },
-                  isCancelled: i === 3,
-                  id: "calendar-canary",
-                },
-          ),
-        };
-        res.writeHead(200, { "content-type": "application/json" });
-        res.end(
-          JSON.stringify({
-            id,
-            jsonrpc: "2.0",
-            result: { _meta: { http_status: 200 }, content: [{ type: "text", text: JSON.stringify(data) }] },
-          }),
-        );
-      }),
-    );
-  const app = await compactFixture({
-    PRESETS: JSON.stringify([
-      { name: "Read-Only", origin: await listener() },
-      { name: "Full Access", origin: await listener() },
-    ]),
-  });
-  app.rt.services.analysis = createAnalysis(env, send);
-  const { access_token } = await app.connect({ mail: "read", calendars: "read" });
-  const rows = days.map((day, i) => ({ day, unread: i % 2, meetings: Number(i !== 3) }));
-  f.sandbox.run.mockImplementationOnce(async () => {
-    events.push("exec");
-    return frame(JSON.stringify({ rows }));
-  });
-  f.sandbox.remove.mockImplementationOnce(async () => {
-    events.push("delete");
-  });
-  const params = { name: "execute", arguments: analysis, _meta: { progressToken: "step" } };
-  const response = await app.rpc(access_token, "tools/call", params, {
-    accept: "application/json, text/event-stream",
-  });
-  events.push("result");
-  expect(events).toEqual([
-    "/reserve",
-    "list-mail-messages",
-    "get-calendar-view",
-    "/launch",
-    "exec",
-    "delete",
-    "result",
-  ]);
-  const data = response.body
-    .split("\n")
-    .filter((s) => s.startsWith("data: "))
-    .map((s) => JSON.parse(s.slice(6)));
-  expect(data.slice(0, -1).map((d) => d.params.message)).toEqual(["fetching", "analyzing", "cleaning up"]);
-  expect(data.at(-1).result.structuredContent).toMatchObject({
-    rows,
-    truncated: true,
-    coverage: [
-      { alias: "input1", rows: 7, more: true },
-      { alias: "input2", rows: 7, more: false },
-    ],
-  });
-  expect(Buffer.byteLength(response.body)).toBeLessThan(32768);
-  const packet = Buffer.from(f.sandbox.run.mock.calls[0]![2]);
-  expect(packet.readUInt32BE()).toBe(packet.length - 4);
-  expect(JSON.parse(packet.subarray(4).toString())).toEqual({
-    program: analysis.program,
-    inputs: {
-      input1: days.map((day, i) => ({ day, isRead: i % 2 === 0 })),
-      input2: days.map((day, i) => ({ day, isCancelled: i === 3 })),
-    },
-  });
-  expect(
-    response.body + f.logs.join() + JSON.stringify([...f.db.rows.values()]) + app.logs.join(),
-  ).not.toMatch(/canary|isRead|isCancelled|delegated|analyze\(/);
-  expect(
-    JSON.parse((await app.rpc(access_token, "tools/call", params)).body).result.structuredContent,
-  ).toEqual({ status: "closed" });
-  expect(events.slice(7)).toEqual(["/reserve"]);
-});
+test.each([false, true])(
+  "seven-day analysis reserves before reads and deletes before returning daily aggregates, modern=%s",
+  async (modern) => {
+    const f = fixture();
+    const events: string[] = [];
+    const base = await listen(server(f.handler));
+    const send: typeof fetch = async (url, init) => {
+      expect(init?.redirect).toBe("error");
+      const route = String(url).slice(config.origin.length);
+      events.push(route);
+      return fetch(base + route, init);
+    };
+    const listener = () =>
+      listen(
+        createServer(async (req, res) => {
+          let text = "";
+          for await (const chunk of req) text += chunk;
+          const { id, params } = JSON.parse(text);
+          events.push(params.name);
+          const mail = params.name === "list-mail-messages";
+          const data = {
+            ...(mail && { "@odata.nextLink": "https://graph.microsoft.com/capability-canary" }),
+            value: days.map((day, i) =>
+              mail
+                ? { receivedDateTime: day + "T03:04:05Z", isRead: i % 2 === 0, subject: "subject-canary" }
+                : {
+                    start: { dateTime: day + "T07:08:09", timeZone: "UTC" },
+                    isCancelled: i === 3,
+                    id: "calendar-canary",
+                  },
+            ),
+          };
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(
+            JSON.stringify({
+              id,
+              jsonrpc: "2.0",
+              result: {
+                _meta: { http_status: 200 },
+                content: [{ type: "text", text: JSON.stringify(data) }],
+              },
+            }),
+          );
+        }),
+      );
+    const app = await compactFixture({
+      PRESETS: JSON.stringify([
+        { name: "Read-Only", origin: await listener() },
+        { name: "Full Access", origin: await listener() },
+      ]),
+    });
+    installServices(app.rt, env, send);
+    expect(app.rt.services.actions).toBeDefined();
+    const { access_token } = await app.connect({ mail: "read", calendars: "read" });
+    const rows = days.map((day, i) => ({ day, unread: i % 2, meetings: Number(i !== 3) }));
+    f.sandbox.run.mockImplementationOnce(async () => {
+      events.push("exec");
+      return frame(JSON.stringify({ rows }));
+    });
+    f.sandbox.remove.mockImplementationOnce(async () => {
+      events.push("delete");
+    });
+    const { headers, meta } = protocol(modern, "execute");
+    const params = { name: "execute", arguments: analysis, _meta: { ...meta, progressToken: "step" } };
+    const response = await app.rpc(access_token, "tools/call", params, {
+      ...headers,
+      accept: "application/json, text/event-stream",
+    });
+    events.push("result");
+    expect(events).toEqual([
+      "/reserve",
+      "list-mail-messages",
+      "get-calendar-view",
+      "/launch",
+      "exec",
+      "delete",
+      "result",
+    ]);
+    const data = response.body
+      .split("\n")
+      .filter((s) => s.startsWith("data: "))
+      .map((s) => JSON.parse(s.slice(6)));
+    expect(data.slice(0, -1).map((d) => d.params.message)).toEqual(["fetching", "analyzing", "cleaning up"]);
+    expect(data.at(-1).result.structuredContent).toMatchObject({
+      rows,
+      truncated: true,
+      coverage: [
+        { alias: "input1", rows: 7, more: true },
+        { alias: "input2", rows: 7, more: false },
+      ],
+    });
+    expect(Buffer.byteLength(response.body)).toBeLessThan(32768);
+    const packet = Buffer.from(f.sandbox.run.mock.calls[0]![2]);
+    expect(packet.readUInt32BE()).toBe(packet.length - 4);
+    expect(JSON.parse(packet.subarray(4).toString())).toEqual({
+      program: analysis.program,
+      inputs: {
+        input1: days.map((day, i) => ({ day, isRead: i % 2 === 0 })),
+        input2: days.map((day, i) => ({ day, isCancelled: i === 3 })),
+      },
+    });
+    expect(
+      response.body + f.logs.join() + JSON.stringify([...f.db.rows.values()]) + app.logs.join(),
+    ).not.toMatch(/canary|isRead|isCancelled|delegated|analyze\(/);
+    expect(
+      JSON.parse((await app.rpc(access_token, "tools/call", params, headers)).body).result.structuredContent,
+    ).toEqual({ status: "closed" });
+    expect(events.slice(7)).toEqual(["/reserve"]);
+  },
+);
 
 test("valid empty inputs and zero rows are supported; signing rotation cannot change a caller's run ID", async () => {
   const f = fixture(),
@@ -309,3 +319,79 @@ test("exact discovery previews the real output contract, cost estimate and reser
   expect(app.rt.services.analysis).not.toHaveBeenCalled();
   expect(app.incoming).toHaveLength(0);
 });
+
+test.each([false, true])(
+  "suspension preserves search and prevents named fallback, modern=%s",
+  async (modern) => {
+    const f = fixture(1000, undefined, { ...config, enabled: false });
+    const app = await compactFixture();
+    installServices(app.rt, env, f.send);
+    const { access_token } = await app.connect();
+    const invoke = async (name: string, args: object) => {
+      const { headers, meta } = protocol(modern, name);
+      const response = await app.rpc(
+        access_token,
+        "tools/call",
+        { name, arguments: args, _meta: meta },
+        headers,
+      );
+      return { status: response.status, ...JSON.parse(response.body) };
+    };
+    const denied = await invoke("execute", analysis);
+    expect(denied.result.structuredContent.status).toMatch(/unavailable|configuration/);
+    expect((await invoke("list-mail-messages", {})).error).toBeTruthy();
+    expect(
+      (await invoke("search", { query: "unread mail" })).result.structuredContent.items.length,
+    ).toBeGreaterThan(0);
+    for (const record of app.db.rows.values()) if (record.type === "grant") record.status = "revoked";
+    expect((await invoke("execute", analysis)).status).toBe(401);
+    expect(app.incoming).toHaveLength(0);
+    expect(f.sandbox.create).not.toHaveBeenCalled();
+  },
+);
+
+test.each([false, true])(
+  "client disconnect while reading cancels the held reservation, modern=%s",
+  async (modern) => {
+    const f = fixture();
+    const started = Promise.withResolvers<void>();
+    const canceled = Promise.withResolvers<void>();
+    const listener = await listen(createServer(() => started.resolve()));
+    const app = await compactFixture({
+      PRESETS: JSON.stringify([
+        { name: "Read-Only", origin: listener },
+        { name: "Full Access", origin: "http://127.0.0.1:1" },
+      ]),
+    });
+    installServices(app.rt, env, async (url, init) => {
+      const response = await f.send(url, init);
+      if (String(url).endsWith("/cancel")) canceled.resolve();
+      return response;
+    });
+    const { access_token } = await app.connect({ mail: "read", calendars: "read" });
+    const { headers, meta } = protocol(modern, "execute");
+    const req = request(app.base + "/mcp", {
+      method: "POST",
+      headers: {
+        ...headers,
+        host: "mcp.example.com",
+        authorization: "Bearer " + access_token,
+        "content-type": "application/json",
+      },
+    });
+    req.on("error", () => {});
+    req.end(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "execute", arguments: analysis, _meta: meta },
+      }),
+    );
+    await started.promise;
+    req.destroy();
+    await canceled.promise;
+    expect(f.requests.map((r) => r.purpose)).toEqual(["reserve", "cancel"]);
+    expect(f.sandbox.create).not.toHaveBeenCalled();
+  },
+);

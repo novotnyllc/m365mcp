@@ -182,6 +182,8 @@ export function choices(c: Config, listeners: Listeners, mask?: string) {
       if (read && group.id === "shared-calendars")
         read =
           "View calendars and events in your own and shared calendars. Meeting-time suggestions are excluded.";
+      if (read && (group.id === "notes" || group.id === "site-notes"))
+        read = "List OneNote notebooks, sections and page metadata. Page contents are excluded.";
       if (read && group.id === "advanced") read = "View subscription IDs and expiration times only.";
       if (read && group.id === "mail")
         read = "View messages and folders in your mailbox. Attachments are excluded.";
@@ -206,8 +208,8 @@ export function choices(c: Config, listeners: Listeners, mask?: string) {
     return [
       {
         id: group.id,
-        label: group.label,
-        section: group.section,
+        label: compact && group.requiresAll ? "Subscription IDs and expiration times" : group.label,
+        section: compact && group.requiresAll ? "Subscription metadata" : group.section,
         requiresAll: group.requiresAll,
         ...(write && !read && group.read && { writeIncludesRead: true as const }),
         ...(read && { read, readScopes }),
