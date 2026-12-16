@@ -160,25 +160,38 @@ export function directory(tid: string, desired: string[]) {
   return { findApp, findPrincipal, checkUami, rest, scopes, resourceId: resource.id };
 }
 
+// Only definite failures before a write can release the reserved secret files.
+export class RequestRejected extends SetupError {}
+
 async function request(url: string, init?: RequestInit): Promise<unknown> {
   const response = await fetch(url, { ...init, redirect: "error", signal: AbortSignal.timeout(20_000) });
-  requireCondition(response.ok, "Microsoft identity request failed (HTTP " + response.status + ")");
+  if (!response.ok) {
+    const message = "Microsoft identity request failed (HTTP " + response.status + ")";
+    if ([400, 401, 403, 404].includes(response.status)) throw new RequestRejected(message);
+    throw new SetupError(message);
+  }
   return response.json();
 }
 
 // Explicit tenant tokens avoid changing the active subscription to resolve external UPNs.
 // Use HTTPS directly for password issuance to keep the response out of CLI logs.
 async function graphRequest(tid: string, path: string, data?: unknown) {
-  const { accessToken } = z.object({ tenant: z.literal(tid), accessToken: z.string().min(1) })
-    .parse(az("account", "get-access-token", "--tenant", tid, "--resource-type", "ms-graph"));
+  let accessToken: string;
+  try {
+    accessToken = z.object({ tenant: z.literal(tid), accessToken: z.string().min(1) })
+      .parse(az("account", "get-access-token", "--tenant", tid, "--resource-type", "ms-graph")).accessToken;
+  } catch {
+    throw new RequestRejected("Failed to obtain a Graph access token for the requested tenant");
+  }
   return request(graph + path, {
     method: data ? "POST" : "GET", body: JSON.stringify(data),
     headers: { Authorization: "Bearer " + accessToken, "Content-Type": "application/json" },
   });
 }
 export async function addPassword(tid: string, path: string) {
+  const endDateTime = new Date(Date.now() + 180 * 24 * 60 * 60 * 1000).toISOString();
   return z.object({ keyId: guid, secretText: z.string().min(1) }).parse(await graphRequest(tid, path + "/addPassword", {
-    passwordCredential: { displayName: "m365mcp off-Azure" },
+    passwordCredential: { displayName: "m365mcp off-Azure", endDateTime },
   }));
 }
 
