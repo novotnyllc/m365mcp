@@ -144,7 +144,7 @@ test("scope details describe only visible choices in each section", async () => 
   expect(visible()[0]).toMatchObject({
     section: "Communication",
     readScopes: ["Events.Read", "Mail.Read"],
-    writeScopes: ["Mail.ReadWrite"],
+    writeScopes: ["Events.Read", "Mail.ReadWrite"],
   });
   const readOnly = visible(["Mail.Read", "Events.Read"])[0]!;
   expect(readOnly.write).toBeUndefined();
@@ -152,7 +152,8 @@ test("scope details describe only visible choices in each section", async () => 
   const justWrite = visible(["Mail.ReadWrite", "Events.Read"])[0]!;
   expect(justWrite.read).toBeUndefined();
   expect(justWrite).not.toHaveProperty("readScopes");
-  expect(justWrite).toMatchObject({ writeScopes: ["Events.Read", "Mail.ReadWrite"] });
+  expect(justWrite).toMatchObject({ writeIncludesRead: true, writeScopes: ["Events.Read", "Mail.ReadWrite"] });
+  expect(visible(["Mail.Send"])[0]).not.toHaveProperty("writeIncludesRead");
   expect(visible(["Mail.Send"])).toMatchObject([{ id: "send", writeScopes: ["Mail.Send"] }]);
 });
 

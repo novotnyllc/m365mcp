@@ -126,17 +126,15 @@ export function choices(c: Config, listeners: Listeners, mask?: string) {
     if (write && !read && group.read) write = group.read.description + " " + write;
     const base = group.read?.scopes ?? [];
     const readScopes = read ? effectiveScopes(catalog, new Set(base)) : [];
-    const writeScopes = write
-      ? effectiveScopes(catalog, new Set([...base, ...group.write!.scopes])).filter(
-          (scope) => !readScopes.includes(scope),
-        )
-      : [];
+    // A write tier may replace a narrower scope, or retain it alongside others.
+    const writeScopes = write ? effectiveScopes(catalog, new Set([...base, ...group.write!.scopes])) : [];
     return [
       {
         id: group.id,
         label: group.label,
         section: group.section,
         requiresAll: group.requiresAll,
+        ...(write && !read && group.read && { writeIncludesRead: true as const }),
         ...(read && { read, readScopes }),
         ...(write && { write, writeScopes }),
       },
