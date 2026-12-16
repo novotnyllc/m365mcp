@@ -107,10 +107,21 @@ test.each(["invalid_grant", "interaction_required", "consent_required", "tempora
     await expect(client.refresh({ tid, oid }, "r", ["s"])).rejects.toThrow(
       error === "temporary" ? Unavailable : Denied,
     );
-    if (error.endsWith("_required"))
-      await expect(client.refresh({ tid, oid }, "r", ["s"], true)).rejects.toThrow(Interaction);
+    await expect(client.refresh({ tid, oid }, "r", ["s"], true)).rejects.toThrow(
+      error.endsWith("_required") ? Interaction : error === "temporary" ? Unavailable : Denied,
+    );
   },
 );
+test("consent_required suberror only starts an interactive flow during consent", async () => {
+  vi.stubGlobal("fetch", async () =>
+    Response.json(
+      { error: "invalid_grant", suberror: "consent_required", error_codes: [65001], claims: "test" },
+      { status: 400 },
+    ),
+  );
+  await expect(client.refresh({ tid, oid }, "r", ["s"])).rejects.toThrow(Denied);
+  await expect(client.refresh({ tid, oid }, "r", ["s"], true)).rejects.toThrow(Interaction);
+});
 test("incremental consent requests the profile claim needed to establish the same oid", async () => {
   const { url, nonce } = client.authorize(["read"]);
   const scope = url.searchParams.get("scope")!;

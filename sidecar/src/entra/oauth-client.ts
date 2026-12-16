@@ -74,7 +74,11 @@ export class Entra {
     if (response.status >= 500 || response.status === 429) throw new Unavailable();
     const data = (await response.json()) as Record<string, unknown>;
     if (!response.ok) {
-      if (data.error === "interaction_required" || data.error === "consent_required") {
+      if (
+        data.error === "interaction_required" ||
+        data.error === "consent_required" ||
+        (data.error === "invalid_grant" && data.suberror === "consent_required")
+      ) {
         if (consent) throw new Interaction(typeof data.claims === "string" ? data.claims : undefined);
         throw new Denied();
       }
