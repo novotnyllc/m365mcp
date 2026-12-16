@@ -83,7 +83,13 @@ async function exercise(browser, tls, scenario, javaScriptEnabled) {
     const quick = value => page.locator('.quick button[data-set="' + value + '"]');
     const radio = (id, level) => page.locator('input[name="access.' + id + '"][value="' + level + '"]');
     const mail = page.locator("details.section").filter({ has: radio("mail", "none") });
-    assert(await page.locator(".identity").getByText(/claim a public client ID without proving its identity/).isVisible());
+    assert(await page.locator(".identity").getByText(/A public client ID cannot prove which app is listening on this port/).isVisible());
+    if (scenario === "read") {
+      await page.setViewportSize({ width: 375, height: 812 });
+      const shortcuts = await quick("write").boundingBox();
+      const footer = await page.locator("footer").boundingBox();
+      assert(shortcuts && footer && shortcuts.y + shortcuts.height <= footer.y);
+    }
     if (["manual", "narrow", "section"].includes(scenario)) {
       await mail.locator("summary").first().press("Enter");
       assert(await radio("mail", "read").isVisible());

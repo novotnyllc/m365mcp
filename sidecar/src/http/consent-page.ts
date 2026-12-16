@@ -167,7 +167,7 @@ export function consentPage(
   const redirect = new URL(data.redirect_uri);
   const loopback = ["127.0.0.1", "[::1]", "localhost"].includes(redirect.hostname);
   const destination = loopback || redirect.origin === "null" ? data.redirect_uri : redirect.origin;
-  const limits = `<p class="limits">The proxy and MCP server limit tool access.${groups ? " Even read-only tools can require write permissions." : ""} Microsoft Entra tokens may include broader permissions already granted.</p>`;
+  const limits = `<p class="limits">The proxy limits tools.${groups ? " Even read-only tools can require write permissions." : ""} Microsoft tokens may carry broader access already granted.</p>`;
   const broad = groups?.find(group => group.requiresAll);
   const renewal = data.absoluteGrantTtlS
     ? `This client can renew access for up to ${duration(data.absoluteGrantTtlS)}.`
@@ -189,7 +189,7 @@ export function consentPage(
     `<div class="request">
       <section class="identity">
         <h1>Review connection</h1>
-        <p>Approve only connections you started yourself. An app can claim a public client ID without proving its identity.</p>
+        <p>Approve only connections you started yourself.${loopback ? "" : " An app can claim a public client ID without proving its identity."}</p>
         <dl>
           <dt>${icon("account")}Signed in as</dt><dd><bdi>${escape(data.label)}</bdi></dd>
           <dt>${icon("client")}MCP client ID</dt>
