@@ -147,7 +147,11 @@ If issuance fails, stop and inspect the application's password credentials befor
 node scripts/smoke-live.ts --url "$BASE" --aca-fqdn "$FQDN"
 ```
 
-The script checks TLS, health and readiness, OAuth metadata, anonymous challenge, route rejection, sandbox headers on an invalid download and lack of TCP connectivity to ACA ports 3000 and 3001. It cannot prove sign-in, token renewal or real attachment handling.
+The script checks TLS, health and readiness, OAuth metadata, anonymous denials, sandbox headers on an invalid download and lack of TCP connectivity to ACA ports 3000 and 3001.
+
+The script sends a literal, anonymous, bodyless `POST /attachment/../mcp`. It accepts a direct 400 or 404. An intermediary may normalize the path to `/mcp`, so this probe also accepts a 401 only when it matches the independently checked `POST /mcp` response. Both must have a single `WWW-Authenticate: Bearer` challenge pointing to `$BASE/.well-known/oauth-protected-resource`, exactly `{"error":"invalid_token"}` as `application/json`, `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`. Redirects, cookies and attachment responses fail the probe.
+
+This result cannot establish whether normalization occurred or whether ingress rejected the raw path. [Direct sidecar tests](../sidecar/test/proxy-security.test.ts) require 400 or 404 before any upstream or storage work. The anonymous smoke check does not verify sign-in, renewal, authenticated path rejection or real attachment handling and ticket replay (AE6). Keep those checks separate.
 
 1. Connect a CIMD-capable client to `$BASE/mcp` with a test member. Check the client and redirect on the consent page, cancel once, then approve Read-Only. Confirm an unlisted account and a guest are denied.
 2. List tools, perform a harmless read and confirm a known write tool is unavailable and its invocation fails. Repeat in a disposable test context with Full Access and verify its broader tool set. Use separate grants.

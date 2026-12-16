@@ -10,8 +10,19 @@ import { smoke } from "../smoke-live.ts";
 const publicOrigin = "https://mcp.example.com";
 const fqdn = "proxy.env.eastus.azurecontainerapps.io";
 const args = ["--url", publicOrigin, "--aca-fqdn", fqdn];
+const traversal = "/attachment/../mcp";
+const bearer = `Bearer resource_metadata="${publicOrigin}/.well-known/oauth-protected-resource"`;
 
-async function local(deceptive = false, portError: string | null = "ECONNREFUSED") {
+async function local({
+  normalize = false,
+  override,
+  portError = "ECONNREFUSED",
+}: {
+  normalize?: boolean;
+  override?: { path: string; respond: http.RequestListener };
+  portError?: string | null;
+} = {}) {
+  const fixture = override && (await listen(http.createServer(override.respond)));
   const origin = await listen(http.createServer((_req, res) => res.writeHead(404).end()));
   const { base, db } = await setup({ PASSTHROUGH: JSON.stringify([{ path: "/attachment", origins: [origin] }]) });
   const paths: string[] = [];
@@ -23,13 +34,16 @@ async function local(deceptive = false, portError: string | null = "ECONNREFUSED
     expect(options.hostname).toBe("mcp.example.com");
     expect(options.rejectUnauthorized).toBe(true);
     paths.push(options.path!);
+    if (options.path === traversal) {
+      expect(options.method).toBe("POST");
+      expect(options.headers).toBeUndefined();
+      expect(options.auth).toBeUndefined();
+    }
+    const path = normalize && options.path === traversal ? "/mcp" : options.path;
     return http.request(
-      base,
-      { method: options.method, path: options.path, headers: { Host: "mcp.example.com" } },
-      (response) => {
-        if (deceptive) delete response.headers["content-security-policy"];
-        cb(response);
-      },
+      fixture && options.path?.split("?")[0] === override?.path ? fixture : base,
+      { method: options.method, path, headers: { Host: "mcp.example.com" } },
+      cb,
     );
   }) as unknown as typeof https.request);
   vi.spyOn(dns, "lookup").mockImplementation((async (host: string) => {
@@ -52,13 +66,96 @@ test("verifies the local sidecar without OAuth or data access and preserves raw 
   expect(ports.sort()).toEqual([3000, 3001]);
   expect(db.calls).toBe(0);
 });
+test("accepts the sidecar MCP challenge if the anonymous traversal target is normalized", async () => {
+  const { paths, ports, db } = await local({ normalize: true });
+  await smoke(args);
+  expect(paths.filter((path) => path === traversal || path === "/mcp")).toEqual(["/mcp", traversal]);
+  expect(ports.sort()).toEqual([3000, 3001]);
+  expect(db.calls).toBe(0);
+});
+test.each([400, 404])("accepts direct anonymous traversal rejection with %s", async (status) => {
+  let request;
+  await local({
+    override: {
+      path: traversal,
+      respond: async (req, res) => {
+        let body = "";
+        for await (const chunk of req) body += chunk;
+        request = { body, authorization: req.headers.authorization, cookie: req.headers.cookie };
+        res.writeHead(status).end();
+      },
+    },
+  });
+  await smoke(args);
+  expect(request).toStrictEqual({ body: "", authorization: undefined, cookie: undefined });
+});
+
+function challengeReply(status: number, changes: http.OutgoingHttpHeaders, body = '{"error":"invalid_token"}') {
+  return (_req: http.IncomingMessage, res: http.ServerResponse) => {
+    const headers = {
+      "www-authenticate": bearer,
+      "content-type": "application/json",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
+      ...changes,
+    };
+    for (const [key, value] of Object.entries(headers)) if (value !== undefined) res.setHeader(key, value);
+    res.writeHead(status).end(body);
+  };
+}
+test.each<[string, number, http.OutgoingHttpHeaders, string?]>([
+  ["success", 200, {}],
+  ["redirect", 307, { location: "/mcp" }],
+  ["generic denial", 403, {}],
+  ["missing challenge", 401, { "www-authenticate": undefined }],
+  ["foreign origin", 401, { "www-authenticate": bearer.replace(publicOrigin, "https://other.example.com") }],
+  ["multiple challenges", 401, { "www-authenticate": [bearer, bearer] }],
+  ["additional scheme", 401, { "www-authenticate": bearer + ', Basic realm="other"' }],
+  ["non-JSON response", 401, { "content-type": "text/html" }],
+  ["missing no-store", 401, { "cache-control": undefined }],
+  ["missing nosniff", 401, { "x-content-type-options": undefined }],
+  ["cookie", 401, { "set-cookie": "session=example" }],
+  ["location", 401, { location: "/mcp" }],
+  ["refresh", 401, { refresh: "0;url=/mcp" }],
+  ["attachment", 401, { "content-disposition": "attachment" }],
+  ["attachment error", 404, { "content-disposition": "attachment" }],
+  ["empty body", 401, {}, ""],
+  ["incorrect error", 401, {}, '{"error":"invalid_request"}'],
+  ["extended JSON", 401, {}, '{"error":"invalid_token","data":"extra"}'],
+  ["duplicate JSON property", 401, {}, '{"error":"other","error":"invalid_token"}'],
+])("rejects a traversal response with %s", async (_label, status, headers, body) => {
+  const { ports } = await local({ override: { path: traversal, respond: challengeReply(status, headers, body) } });
+  await expect(smoke(args)).rejects.toThrow(/traversal/);
+  expect(ports).toEqual([]);
+});
+test("checks the independent MCP challenge before accepting a matching traversal response", async () => {
+  const { paths } = await local({
+    normalize: true,
+    override: { path: "/mcp", respond: challengeReply(401, {}, '{"error":"other"}') },
+  });
+  await expect(smoke(args)).rejects.toThrow(/MCP challenge/);
+  expect(paths).not.toContain(traversal);
+});
+test.each(["/smoke-unknown", "/attachment"])(
+  "the MCP challenge cannot substitute for a 404 on %s",
+  async (path) => {
+    await local({ override: { path, respond: challengeReply(401, {}) } });
+    await expect(smoke(args)).rejects.toThrow(/Unknown route|attachment isolation/);
+  },
+);
 test.each([null, "ENETUNREACH", "EPERM"])("open or inconclusive TCP probe %s fails", async (error) => {
-  await local(false, error);
+  await local({ portError: error });
   await expect(smoke(args)).rejects.toThrow();
 });
 test("missing isolation headers fail smoke", async () => {
-  await local(true);
-  await expect(smoke(args)).rejects.toThrow();
+  await local({
+    override: {
+      path: "/attachment",
+      respond: (_req, res) =>
+        res.writeHead(404, { "Content-Disposition": "attachment", "X-Content-Type-Options": "nosniff" }).end(),
+    },
+  });
+  await expect(smoke(args)).rejects.toThrow(/attachment isolation/);
 });
 test.each([
   ["--url", "http://mcp.example.com"],

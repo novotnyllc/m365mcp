@@ -1,35 +1,63 @@
 import dns from "node:dns/promises";
 import https from "node:https";
+import type { IncomingMessage } from "node:http";
 import net from "node:net";
 import { parseArgs } from "node:util";
 import { randomBytes } from "node:crypto";
 
 class Failure extends Error {}
 
+interface Reply {
+  status: number;
+  body: string;
+  headers: IncomingMessage["headersDistinct"];
+}
+
+function single(values: string[] | undefined, expected: string) {
+  return values?.length === 1 && values[0] === expected;
+}
+function plainDenial({ headers }: Reply) {
+  return ["location", "refresh", "set-cookie", "content-disposition"].every((name) => !headers[name]);
+}
+function mcpChallenge(reply: Reply, origin: string) {
+  return (
+    reply.status === 401 &&
+    plainDenial(reply) &&
+    single(
+      reply.headers["www-authenticate"],
+      `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource"`,
+    ) &&
+    single(reply.headers["content-type"], "application/json") &&
+    single(reply.headers["cache-control"], "no-store") &&
+    single(reply.headers["x-content-type-options"], "nosniff") &&
+    reply.body === '{"error":"invalid_token"}'
+  );
+}
+
 function requireCheck(ok: unknown, message: string): asserts ok {
   if (!ok) throw new Failure(message);
 }
 function request(hostname: string, path: string, method = "GET") {
   // Keep the request target literal. URL resolution would collapse the traversal probe.
-  return new Promise<{ status: number; body: string; headers: import("node:http").IncomingHttpHeaders }>(
-    (resolve, reject) => {
-      const req = https.request(
-        { hostname, path, method, rejectUnauthorized: true, agent: false, signal: AbortSignal.timeout(90000) },
-        (response) => {
-          response.setEncoding("utf8");
-          let body = "";
-          response.on("data", (chunk) => {
-            body += chunk;
-            if (body.length > 65536) response.destroy(new Failure("Oversized HTTP response"));
-          });
-          response.on("error", reject);
-          response.on("end", () => resolve({ status: response.statusCode!, headers: response.headers, body }));
-        },
-      );
-      req.on("error", reject);
-      req.end();
-    },
-  );
+  return new Promise<Reply>((resolve, reject) => {
+    const req = https.request(
+      { hostname, path, method, rejectUnauthorized: true, agent: false, signal: AbortSignal.timeout(90000) },
+      (response) => {
+        response.setEncoding("utf8");
+        let body = "";
+        response.on("data", (chunk) => {
+          body += chunk;
+          if (body.length > 65536) response.destroy(new Failure("Oversized HTTP response"));
+        });
+        response.on("error", reject);
+        response.on("end", () =>
+          resolve({ status: response.statusCode!, headers: response.headersDistinct, body }),
+        );
+      },
+    );
+    req.on("error", reject);
+    req.end();
+  });
 }
 function checkIsolation(host: string, port: number) {
   return new Promise<void>((resolve, reject) => {
@@ -93,22 +121,21 @@ export async function smoke(args: string[]) {
     "Authorization-server metadata mismatch",
   );
   const challenge = await request(base.hostname, "/mcp", "POST");
-  requireCheck(
-    challenge.status === 401 &&
-      challenge.headers["www-authenticate"] ===
-        'Bearer resource_metadata="' + base.origin + '/.well-known/oauth-protected-resource"',
-    "Missing MCP challenge",
-  );
+  requireCheck(mcpChallenge(challenge, base.origin), "Unexpected MCP challenge");
   requireCheck((await request(base.hostname, "/smoke-unknown")).status === 404, "Unknown route was accepted");
   const traversal = await request(base.hostname, "/attachment/../mcp", "POST");
-  requireCheck([400, 404].includes(traversal.status), "Attachment traversal was accepted");
+  // An intermediary may collapse the literal target to /mcp before the sidecar sees it.
+  requireCheck(
+    ([400, 404].includes(traversal.status) && plainDenial(traversal)) || mcpChallenge(traversal, base.origin),
+    "Unexpected attachment traversal response",
+  );
   const ticket = randomBytes(32).toString("base64url");
   const download = await request(base.hostname, "/attachment?t=" + ticket);
   requireCheck(
     download.status === 404 &&
-      download.headers["content-disposition"] === "attachment" &&
-      download.headers["x-content-type-options"] === "nosniff" &&
-      download.headers["content-security-policy"] === "sandbox; default-src 'none'",
+      single(download.headers["content-disposition"], "attachment") &&
+      single(download.headers["x-content-type-options"], "nosniff") &&
+      single(download.headers["content-security-policy"], "sandbox; default-src 'none'"),
     "Missing attachment isolation",
   );
   const records = await dns.lookup(fqdn, { all: true });
@@ -119,7 +146,7 @@ if (import.meta.main) {
   try {
     await smoke(process.argv.slice(2));
     console.log(
-      "TLS, probes, metadata, anonymous challenge and route defenses passed. No connection to ACA ports 3000 or 3001.",
+      "TLS, probes, metadata, anonymous denials and invalid-ticket headers passed. No connection to ACA ports 3000 or 3001.",
     );
   } catch (error) {
     console.error(
