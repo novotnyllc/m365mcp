@@ -5,6 +5,8 @@ targetScope = 'resourceGroup'
 @description('Lowercase resource prefix starting with a letter. Use a dedicated resource group.')
 param baseName string = 'm365mcp'
 param location string = resourceGroup().location
+@description('Keep an existing managed identity in its original region when retrying initial provisioning elsewhere.')
+param identityLocation string = location
 
 @description('Application ID from the Entra bootstrap.')
 param entraClientId string
@@ -59,7 +61,7 @@ param budgetStart string
 
 resource identity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = {
   name: '${baseName}-identity'
-  location: location
+  location: identityLocation
 }
 
 module monitoring './modules/monitoring.bicep' = {

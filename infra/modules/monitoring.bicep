@@ -20,8 +20,15 @@ resource actionGroup 'Microsoft.Insights/actionGroups@2023-01-01' = {
   }
 }
 
-resource identityActivity 'Microsoft.Insights/activityLogAlerts@2020-10-01' = {
-  name: '${baseName}-identity-activity'
+// Azure Monitor rejects containsAny on operationName. Match one operation per rule.
+var identityOperations = [
+  { suffix: 'activity', operation: 'assign/action' }
+  { suffix: 'write', operation: 'write' }
+  { suffix: 'federation-write', operation: 'federatedIdentityCredentials/write' }
+]
+
+resource identityActivity 'Microsoft.Insights/activityLogAlerts@2020-10-01' = [for item in identityOperations: {
+  name: '${baseName}-identity-${item.suffix}'
   location: 'global'
   properties: {
     enabled: true
@@ -31,11 +38,7 @@ resource identityActivity 'Microsoft.Insights/activityLogAlerts@2020-10-01' = {
         { field: 'category', equals: 'Administrative' }
         {
           field: 'operationName'
-          containsAny: [
-            'Microsoft.ManagedIdentity/userAssignedIdentities/assign/action'
-            'Microsoft.ManagedIdentity/userAssignedIdentities/write'
-            'Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials/write'
-          ]
+          equals: 'Microsoft.ManagedIdentity/userAssignedIdentities/${item.operation}'
         }
       ]
     }
@@ -43,7 +46,7 @@ resource identityActivity 'Microsoft.Insights/activityLogAlerts@2020-10-01' = {
       actionGroups: [{ actionGroupId: actionGroup.id }]
     }
   }
-}
+}]
 
 resource budget 'Microsoft.Consumption/budgets@2023-11-01' = {
   name: '${baseName}-monthly'
