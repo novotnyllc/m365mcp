@@ -33,6 +33,8 @@ export function consentPage(
     client?.origin === redirect.origin
       ? ""
       : "<strong>The client and return destination have different origins.</strong> ";
+  // no-referrer makes browsers send Origin: null on form POST. Keep the transaction path private.
+  res.setHeader("Referrer-Policy", "strict-origin");
   page(
     res,
     `<h1>Allow this client to use your account?</h1>

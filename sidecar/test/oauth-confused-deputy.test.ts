@@ -49,6 +49,31 @@ test("clean, escaped, non-framable, one-use consent, fresh credentials and froze
   expect((await approve()).status).toBe(400);
   expect(logs.join()).not.toMatch(/canary|@|initial-refresh|pre-consent/);
 });
+test("the browser can send its origin without exposing the consent path", async () => {
+  const { begin, call, c, db, refresh } = await setup();
+  const { cb, page, cookie } = await begin();
+  expect(cb.headers["referrer-policy"]).toBe("no-referrer");
+  expect(page.headers["referrer-policy"]).toBe("strict-origin");
+  const csrf = /name="csrf" value="([^"]+)"/.exec(page.body)![1]!;
+  const submit = (origin: string, token = csrf) =>
+    call(cb.headers.location!, new URLSearchParams({ csrf: token, decision: "approve", preset: "Read-Only" }), {
+      cookie,
+      origin,
+      referer: c.PUBLIC_BASE_URL + "/",
+    });
+  const calls = db.calls;
+  for (const origin of ["null", "https://other.example.org"]) {
+    expect((await submit(origin)).status).toBe(400);
+  }
+  expect(db.calls).toBe(calls);
+  expect((await submit(c.PUBLIC_BASE_URL, "wrong")).status).toBe(400);
+  expect(refresh).not.toHaveBeenCalled();
+  const approved = await submit(c.PUBLIC_BASE_URL);
+  expect(approved.status).toBe(302);
+  expect(approved.headers.location).toContain(params.redirect_uri + "?code=");
+  expect(approved.headers["referrer-policy"]).toBe("no-referrer");
+  expect(refresh).toHaveBeenCalledTimes(1);
+});
 test("incremental consent is bound to original identity and cookie", async () => {
   const { begin, call, exchange, refresh } = await setup();
   const { cookie, approve } = await begin();
