@@ -235,6 +235,21 @@ test("incomplete, ambiguous, empty and inconsistent approvals never mint credent
   }
   expect(refresh).not.toHaveBeenCalled();
 });
+test("a correctable empty selection never consumes the approval or permits a replay", async () => {
+  const { begin, call, refresh } = await fixture();
+  const { path, cookie, csrf, submit } = await begin();
+  const body = new URLSearchParams({
+    ...mixed, "access.mail": "none", "access.events": "none", decision: "approve", csrf,
+  });
+  const result = await call(path, body, { cookie, accept: "text/html" });
+  expect(result.status).toBe(400);
+  expect(result.body).toContain('name="csrf"');
+  expect(result.body).not.toContain("initial-refresh");
+  expect(refresh).not.toHaveBeenCalled();
+  expect((await submit()).status).toBe(302);
+  expect((await submit()).status).toBe(400);
+  expect(refresh).toHaveBeenCalledTimes(1);
+});
 test("duplicates fail and cancellation does not require a selection", async () => {
   const { begin, refresh } = await fixture();
   expect((await (await begin()).submit(mixed, "approve", true)).status).toBe(400);

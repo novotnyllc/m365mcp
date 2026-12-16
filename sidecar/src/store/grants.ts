@@ -120,12 +120,15 @@ export class Grants {
     if (!doc?.box || !active(doc) || !this.allowed(doc)) throw new Denied();
     const data = open<Consent>(this.config, doc, cookie.secret, doc.box);
     if (!this.allowed(data)) throw new Denied();
-    if (
-      csrf !== undefined &&
-      (!equal(csrf, data.csrf) || !(await this.db.batch(doc.pk, [replace(doc, tombstone(doc, "consumed"))])))
-    )
-      throw new Denied();
-    return data;
+    if (csrf !== undefined && !equal(csrf, data.csrf)) throw new Denied();
+    // Validate the choice before consuming the exact document that was read.
+    // Corrections cannot extend the deadline or bypass the conditional write.
+    const consume = async () => {
+      if (csrf === undefined || !active(doc) ||
+          !(await this.db.batch(doc.pk, [replace(doc, tombstone(doc, "consumed"))])))
+        throw new Denied();
+    };
+    return { data, consume };
   }
   async completeInteraction(cookie: Token, user: Approval) {
     const meta = metadata(user, "consent:" + cookie.id, "consent", 600);

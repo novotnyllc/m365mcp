@@ -6,7 +6,7 @@ import { Denied, type Approval, type Credentials, type RequestBinding } from "..
 import { Interaction } from "../entra/oauth-client.ts";
 import { choices, parseScope, policyVersion, resolveSelection, scopeMask, selection } from "../permissions.ts";
 import { consentPage, page } from "./consent-page.ts";
-import { form, get, HttpError, json, parse, read } from "./request.ts";
+import { acceptsHtml, form, get, HttpError, json, parse, read } from "./request.ts";
 import type { Runtime } from "./server.ts";
 
 interface State {
@@ -248,24 +248,33 @@ export async function oauth(
   const txn = /^\/consent\/([\w-]{22})$/.exec(path)?.[1];
   if (txn && (req.method === "GET" || req.method === "POST")) {
     const cookie = transaction(req, c, txn, true);
-    if (req.method === "GET") {
-      const data = await grants.consent(cookie);
-      const { presets, groups } = choices(c, scopes, data.requested);
-      return consentPage(res, data, presets, groups);
+    if (req.method === "POST" && req.headers.origin && req.headers.origin !== base) throw new HttpError(400);
+    const body = req.method === "POST" ? await form(req) : undefined;
+    const { data, consume } = await grants.consent(cookie, body && get(body, "csrf"));
+    const { tid, oid, client_id, redirect_uri, challenge, state, refresh, requested } = data;
+    function show(selectionError: boolean) {
+      const { presets, groups } = choices(c, scopes, requested);
+      const display = {
+        tid, client_id, redirect_uri, label: data.label, csrf: data.csrf, selectionError,
+        absoluteGrantTtlS: c.ABSOLUTE_GRANT_TTL_S,
+      };
+      return consentPage(res, display, presets, groups);
     }
-    if (req.headers.origin && req.headers.origin !== base) throw new HttpError(400);
-    const body = await form(req);
-    const { tid, oid, client_id, redirect_uri, challenge, state, refresh, requested } = await grants.consent(
-      cookie,
-      get(body, "csrf"),
-    );
+    if (!body) return show(false);
     const binding = { client_id, redirect_uri, challenge, state };
-    if (body.get("decision") === "cancel")
+    if (body.get("decision") === "cancel") {
+      await consume();
       return respond(res, rt, txn, binding, new URLSearchParams({ error: "access_denied" }));
+    }
+    if (body.get("decision") !== "approve") throw new HttpError(400);
     const preset = selection(c, scopes, body, requested);
-    if (!preset || body.get("decision") !== "approve") throw new HttpError(400);
+    if (!preset) {
+      if (acceptsHtml(req)) return show(true);
+      throw new HttpError(400);
+    }
     const selected = resolveSelection(c, scopes, preset)?.scopes;
     if (!selected) throw new HttpError(400);
+    await consume();
     const approval = { ...binding, tid, oid, preset, scopes: selected };
     try {
       return await finish(res, rt, txn, approval, await entra.refresh(approval, refresh, selected, true));

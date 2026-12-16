@@ -7,7 +7,7 @@ import { allowedClient, RateLimit, Resolver } from "../cimd/resolver.ts";
 import { Grants } from "../store/grants.ts";
 import { Denied, InvalidScope, type Identity, type Store, now, Unavailable } from "../store/types.ts";
 import { log } from "../logger.ts";
-import { HttpError, json, unique } from "./request.ts";
+import { acceptsHtml, HttpError, json, unique } from "./request.ts";
 import { oauth } from "./oauth-routes.ts";
 import { attachment, proxy } from "./proxy.ts";
 import { policyVersion, resolveSelection, verifyListeners } from "../permissions.ts";
@@ -201,11 +201,11 @@ export function createApp(c: Config, ready: Promise<Runtime>, write?: (line: str
         if (
           (status === 400 || status === 403) &&
           (path === "/authorize" || path === "/callback" || path.startsWith("/consent/")) &&
-          req.headers.accept?.split(",").some((type) => type.split(";")[0]?.trim() === "text/html")
+          acceptsHtml(req)
         ) {
           return page(
             res,
-            "<h1>Start a new connection</h1><p>This request could not be completed. Close this window and start again from the app you trust. Choose at least one permission before approving.</p>",
+            "<h1>Start a new connection</h1><p>This request expired or could not be verified. Close this window and start again from the app you trust.</p>",
             false,
             status,
           );

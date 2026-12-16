@@ -97,7 +97,10 @@ test("consent binds cookie and CSRF, expires in storage and consumes once", asyn
   await grants.saveConsent(txn, data);
   await expect(grants.consent(issue(config, "txn_cookie", txn.id))).rejects.toThrow();
   await expect(grants.consent(txn, "wrong")).rejects.toThrow();
-  const approvals = await Promise.allSettled([grants.consent(txn, data.csrf), grants.consent(txn, data.csrf)]);
+  await expect((await grants.consent(txn)).consume()).rejects.toThrow();
+  const first = await grants.consent(txn, data.csrf);
+  const second = await grants.consent(txn, data.csrf);
+  const approvals = await Promise.allSettled([first.consume(), second.consume()]);
   expect(approvals.filter((r) => r.status === "fulfilled")).toHaveLength(1);
   const other = issue(config, "txn_cookie");
   await grants.saveConsent(other, data);
