@@ -37,6 +37,27 @@ export interface Registration {
   client_id: string;
   redirect_uris: string[];
 }
+// Shared metadata may change the destinations authorized for a client.
+// Re-fetch when revalidation is required or freshness is ambiguous.
+function freshness(headers: import("node:http").IncomingHttpHeaders) {
+  const directives = headers["cache-control"]?.toLowerCase().split(",").map(s => s.trim()) ?? [];
+  if (directives.some(d => /^(no-store|no-cache|private)\b/.test(d))) return 0;
+  const limits = directives.filter(d => /^(s-maxage|max-age)\b/.test(d));
+  let ttl = limits.length ? 3600 : 300;
+  for (const limit of limits) {
+    const seconds = /^(?:s-maxage|max-age)=(\d+)$/.exec(limit)?.[1];
+    if (!seconds) return 0;
+    ttl = Math.min(ttl, Number(seconds));
+  }
+  if (!limits.length && headers.expires) {
+    const remaining = (Date.parse(headers.expires) - Date.now()) / 1000;
+    if (!Number.isFinite(remaining)) return 0;
+    ttl = Math.min(ttl, Math.floor(remaining));
+  }
+  const age = headers.age ?? "0";
+  return /^\d+$/.test(age) ? Math.max(0, ttl - Number(age)) : 0;
+}
+
 async function download(url: URL, signal: AbortSignal) {
   const hostname = url.hostname.replace(/^\[|\]$/g, "");
   const addresses = isIP(hostname) ? [{ address: hostname }] : await dns.lookup(hostname, { all: true });
@@ -77,8 +98,7 @@ async function download(url: URL, signal: AbortSignal) {
               !doc.redirect_uris.every((uri) => typeof uri === "string")
             )
               throw new Denied();
-            const maxAge = /\bmax-age=(\d+)/i.exec(response.headers["cache-control"] ?? "");
-            resolve({ doc, ttl: Math.max(60, Math.min(3600, Number(maxAge?.[1] ?? 300))) });
+            resolve({ doc, ttl: freshness(response.headers) });
           } catch (error) {
             response.destroy();
             reject(error);
@@ -153,7 +173,7 @@ export class Resolver {
         }, 5000);
       });
       const { doc, ttl } = await Promise.race([download(url, controller.signal), timeout]);
-      this.cache.set(id, { doc, until: now() + ttl });
+      if (ttl > 0) this.cache.set(id, { doc, until: now() + ttl });
       return doc;
     } catch {
       this.cache.set(id, { until: now() + 15 });

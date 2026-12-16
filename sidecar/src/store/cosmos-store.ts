@@ -1,7 +1,7 @@
 import { CosmosClient, type OperationInput } from "@azure/cosmos";
 import { AzureCliCredential, DefaultAzureCredential, ManagedIdentityCredential } from "@azure/identity";
 import type { Config } from "../config.ts";
-import { active, type Document, type Metadata, type Store, Unavailable } from "./types.ts";
+import { active, type Change, type Document, type Metadata, type Store, Unavailable } from "./types.ts";
 
 export function cosmosStore(
   c: Pick<Config, "COSMOS_ENDPOINT" | "COSMOS_DATABASE" | "UAMI_CLIENT_ID">,
@@ -25,28 +25,38 @@ export function cosmosStore(
       return resource;
     },
     async batch(pk, changes) {
+      if (!changes.length || changes.length > 100) throw new Unavailable();
       const operations: OperationInput[] = changes.map((change) => {
         if (change.kind === "delete") return { operationType: "Delete", id: change.id };
+        if (change.doc.pk !== pk || change.doc.id !== change.id) throw new Unavailable();
         const resourceBody = JSON.parse(JSON.stringify(change.doc));
         if (change.kind === "create") return { operationType: "Create", resourceBody };
         if (!change.etag) throw Error();
         return { operationType: "Replace", id: change.id, resourceBody, ifMatch: change.etag };
       });
-      const conflict = [404, 409, 412];
+      // A missing Create target means missing infrastructure, never a stale item.
+      const conflicts = (code: number | undefined, change?: Change) =>
+        code === 409 || code === 412 || (code === 404 && change !== undefined && change.kind !== "create");
+      const success = (code: number | undefined) => code !== undefined && Number.isInteger(code) && code >= 200 && code < 300;
       try {
         const result = await container.items.batch(operations, pk);
-        if (conflict.includes(result.code ?? 0) || result.result?.some((op) => conflict.includes(op.statusCode)))
+        if (
+          conflicts(result.code) ||
+          result.result?.some((op, i) => conflicts(op.statusCode, changes[i]))
+        )
           return false;
         if (
-          (result.code ?? 500) >= 300 ||
+          !success(result.code) ||
           result.result?.length !== changes.length ||
-          result.result.some((op) => op.statusCode >= 300)
+          result.result.some((op) => !success(op.statusCode))
         )
           throw new Unavailable();
         return true;
       } catch (error) {
         const cause = error instanceof Error ? (error.cause ?? error) : error;
-        if (conflict.includes((cause as { code: number }).code)) return false;
+        const code = (cause as { code?: number } | null)?.code;
+        if (conflicts(code)) return false;
+        if (code === 404) throw new Unavailable();
         throw error;
       }
     },

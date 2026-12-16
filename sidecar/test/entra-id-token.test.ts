@@ -153,3 +153,17 @@ test("incremental consent requests the profile claim needed to establish the sam
   );
   expect((await client.exchange("code", "verifier", nonce, null)).oid).toBe(oid);
 });
+
+test("tenant discovery resolves independent domains with bounded concurrency", async () => {
+  let active = 0, peak = 0;
+  vi.stubGlobal("fetch", async () => {
+    peak = Math.max(++active, peak);
+    await Promise.resolve();
+    active--;
+    return Response.json({ issuer });
+  });
+  const domains = Array.from({ length: 9 }, (_, i) => "example" + i + ".test");
+  const allowed = await resolveTenants({ ...config, ALLOWED_TENANTS: domains });
+  expect(allowed({ tid, oid })).toBe(true);
+  expect(peak).toBe(4);
+});

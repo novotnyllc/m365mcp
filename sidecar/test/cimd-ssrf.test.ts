@@ -31,14 +31,14 @@ test.each([
   await expect(new Resolver([]).resolve(input, "source")).rejects.toThrow(Denied);
   expect(request).not.toHaveBeenCalled();
 });
-function mock(statusCode = 200, body = JSON.stringify(doc), mime = "application/json") {
+function mock(statusCode = 200, body = JSON.stringify(doc), mime = "application/json", headers = {}) {
   vi.spyOn(dns, "lookup").mockResolvedValue([{ address: "8.8.8.8", family: 4 }] as never);
   return vi.spyOn(https, "get").mockImplementation(((options: https.RequestOptions, done: Function) => {
     const request = new EventEmitter();
     queueMicrotask(() => {
       if (statusCode === -1) return request.emit("error", Error("certificate mismatch"));
       if (!statusCode) return;
-      done(Object.assign(Readable.from([Buffer.from(body)]), { statusCode, headers: { "content-type": mime } }));
+      done(Object.assign(Readable.from([Buffer.from(body)]), { statusCode, headers: { ...headers, "content-type": mime } }));
     });
     return request;
   }) as unknown as typeof https.get);
@@ -87,4 +87,28 @@ test("mixed public/private answers fail before connecting, limits apply to disti
   for (let i = 0; i < 32; i++) await expect(resolver.resolve(url + i, "src")).rejects.toThrow(Denied);
   expect(dns.lookup).toHaveBeenCalledTimes(30);
   expect(get).not.toHaveBeenCalled();
+});
+
+test.each([
+  "no-store", "public, NO-CACHE, max-age=600", "private", "max-age=0", "max-age=60, max-age=0",
+  "max-age=invalid", "max-age=300, s-maxage=0",
+])("does not reuse a registration with %s", async (control) => {
+  const get = mock(200, undefined, undefined, { "cache-control": control });
+  const resolver = new Resolver([]);
+  await resolver.resolve(url, "src");
+  await resolver.resolve(url, "src");
+  expect(get).toHaveBeenCalledTimes(2);
+});
+
+test("respects short metadata lifetimes and upstream cache age", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const get = mock(200, undefined, undefined, { "cache-control": "public, max-age=10", age: "7" });
+  const resolver = new Resolver([]);
+  await resolver.resolve(url, "src");
+  vi.advanceTimersByTime(2000);
+  await resolver.resolve(url, "src");
+  expect(get).toHaveBeenCalledTimes(1);
+  vi.advanceTimersByTime(1000);
+  await resolver.resolve(url, "src");
+  expect(get).toHaveBeenCalledTimes(2);
 });
