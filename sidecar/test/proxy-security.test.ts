@@ -1,5 +1,5 @@
 import http from "node:http";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { listen, setup } from "./web.ts";
 import { random } from "../src/crypto/pkce.ts";
 
@@ -107,8 +107,16 @@ test("10,000 anonymous requests spend zero database operations", async () => {
     () => call("/token", new URLSearchParams({ grant_type: "refresh_token", refresh_token: fake })),
     () => call("/revoke", new URLSearchParams({ token: fake })),
   ];
-  for (let i = 0; i < 100; i++)
-    await Promise.all(Array.from({ length: 100 }, (_, n) => calls[n % calls.length]!()));
+  // Exercise every handler beneath both ingress quotas, including the
+  // 60 sign-in steps per source per minute.
+  const start = Date.now();
+  const clock = vi.spyOn(Date, "now");
+  for (let i = 0; i < 50; i++) {
+    clock.mockReturnValue(start + i * 60000);
+    const replies = await Promise.all(Array.from({ length: 200 }, (_, n) => calls[n % calls.length]!()));
+    const expected = [404, 401, 404, 400, 400, 400, 400, 200];
+    expect(replies.map(r => r.status)).toEqual(replies.map((_, n) => expected[n % calls.length]));
+  }
   expect(db.calls).toBe(0);
 }, 30000);
 test("warm authentication overhead under five milliseconds on average", async () => {
