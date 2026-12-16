@@ -12,7 +12,9 @@ param budgetStart = readEnvironmentVariable('BUDGET_START')
 param allowedTenants = ['example.org']
 // For individual access only, remove allowedTenants and set allowedSubjects.
 // param allowedSubjects = ['example.org/00000000-0000-0000-0000-000000000001']
-// param allowedCimdClients = ['https://client.example.org/metadata.json']
+// Open discovery allows any eligible HTTPS client to request consent.
+// For known clients, replace [] with their URLs, e.g. ['https://client.example.org/metadata.json'].
+param allowedCimdClients = []
 // param absoluteGrantTtlS = 2592000
 
 // Choose 'serverless' for a new account if the subscription free tier is unavailable.

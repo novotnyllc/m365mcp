@@ -82,7 +82,7 @@ Copy [main.bicepparam.example](../infra/main.bicepparam.example) once to `infra/
 | `entraClientId`, `sidecarDigest`, `masterKeysJson`, `alertEmail` | The example reads `ENTRA_CLIENT_ID`, `SIDECAR_DIGEST_HEX`, `MASTER_KEYS` and `ALERT_EMAIL`. |
 | `upstreamDigest` | Use the reviewed default from [main.bicep](../infra/main.bicep). Overrides also take bare SHA-256 hex. |
 | `allowedTenants`, `allowedSubjects` | Supply at least one nonempty array. Domains or tenant GUIDs admit all eligible members. For named users only, set `allowedTenants = []` and use `domain/oid` or `tid/oid` strings. The two lists are additive. |
-| `allowedCimdClients` | Defaults to open metadata discovery with mandatory user consent. Prefer exact approved HTTPS document URLs. A trailing slash allows a prefix. Dynamic registration is disabled. |
+| `allowedCimdClients` | Required. Prefer exact approved HTTPS document URLs. A trailing slash allows a prefix. The example explicitly sets `[]` for open discovery with mandatory user consent. Any eligible client can then request access. Dynamic registration is disabled. |
 | `absoluteGrantTtlS` | Zero omits the absolute ceiling. Changing it invalidates existing approvals and grants on next use. Consider 2592000 seconds for multi-organization grants. |
 | `cosmosMode` | Choose `free-tier` at account creation if the subscription has an unused allocation, otherwise `serverless`. The first uses 400 RU/s with a 1,000 RU/s account cap. Plan a migration for mode changes. |
 | `podProfile` | `standard-075` totals 0.75 vCPU and 1.5 GiB. Load-test `small-050` at 0.5 vCPU and 1 GiB before adopting it. |
@@ -136,15 +136,19 @@ node scripts/setup-entra.ts --verify "${registration[@]}"
 
 Finalization installs the sole Web callback and `m365mcp-uami` credential with audience `api://AzureADTokenExchange`. Verify checks directory state without changing it. Inspect the UAMI's own permissions separately against [the Cosmos module](../infra/modules/cosmos.bicep).
 
+When using the optional Cloudflare proxy, the ingress source list identifies Cloudflare networks shared by many customers. It does not establish which zone forwarded a request. During preparation, the source restrictions already apply and the app still uses ACA forwarding headers. Switch to the bound stage before relying on Cloudflare client addresses. If you need to authenticate your own zone at the origin, deploy a compatible authenticated ingress and verify it separately.
+
 ### Monitor both identities
 
 The [Azure activity alerts](../infra/modules/monitoring.bicep) cover assignment and writes on the managed identity resource, including writes to federated credentials on that identity. The `m365mcp-uami` credential used for sign-in lives on the **Web application registration in the home Entra tenant**. The Azure resource alerts do not cover it.
 
 Monitor the application's Entra audit events separately. Route credential additions, changes and removals to a monitored destination. Track owner, callback and consent changes as well. Test this alert path independently of the Azure alerts. Rerun `node scripts/setup-entra.ts --verify "${registration[@]}"` after changes and compare the credential name, home-tenant issuer, UAMI principal ID and audience with the expected values. Verification checks current state and cannot detect a change that was later reversed.
 
+The sidecar emits [security events](standalone-sidecar.md#sign-in-limits-and-security-events) to the console. The default deployment omits a persistent log destination to keep the baseline cost low. For durable auditing, configure an approved destination with restricted access and retention. Keep query strings, client metadata, authorization headers, cookies, request bodies and response bodies out of access logs. Check event delivery before relying on it.
+
 ### Off-Azure secret issuance
 
-For a Graph deployment outside Azure, replace the UAMI argument with `--auth-mode secret`. On the initial finalize, add `--secret-file "$SECRET_PATH"` with an absolute, nonexistent path in a private directory. The script creates two mode-0600 files. The first contains the secret. Its sibling `$SECRET_PATH.key-id` records the nonsecret Graph credential ID after the secret has been saved.
+For a Graph deployment outside Azure, replace the UAMI argument with `--auth-mode secret`. On the initial finalize, add `--secret-file "$SECRET_PATH"` with an absolute, nonexistent path in a private directory. Setup requests a 180-day credential. Check the actual expiry returned by Entra and schedule rotation before that date. The script creates two mode-0600 files. The first contains the secret. Its sibling `$SECRET_PATH.key-id` records the nonsecret Graph credential ID after the secret has been saved.
 
 Import the secret into your vault, confirm it was saved, and remove the temporary secret file. Retain the ID file under operator control. Replace `--secret-file` with `--secret-key-id-file "$SECRET_PATH.key-id"` on subsequent finalize and verify runs. Verification checks the pinned ID and validity period. Use a live sign-in to check the runtime credential. See [standalone credentials](standalone-sidecar.md#register-the-proxy-and-provision-storage).
 
@@ -218,6 +222,8 @@ This result cannot establish whether normalization occurred or whether ingress r
 
 ### Shared listener limits
 
+The proxy allows up to 60 MCP requests per grant per minute and 15 download requests per source per minute. Multiple grants or sources can still exhaust shared capacity. Behind a reverse proxy, callers can share a single source quota if the trusted ingress setting does not match the deployment.
+
 Each pinned upstream counts `/mcp` requests by source IP. Grants using the same listener share its loopback address and **120 requests per 60 seconds**. Only requests reaching that listener count against its limit. Full and Read-Only have separate counters. Each dedicated attachment listener also limits downloads to 60 requests per minute per address. These limits apply in addition to the sidecar quotas. If a listener returns HTTP 429, pause requests to that listener until its window resets. Changing accounts or renewing a grant does not reset the counter.
 
 [CI](../.github/workflows/ci.yml) runs the [listener check](../scripts/test/pinned-upstream.mjs) inside the pinned image with networking disabled, a read-only root and bounded writable log storage. It compares discovery with each permission report, verifies exact tool names, read-only membership and incremental scope assignments, checks Read-Only write rejection, inspects logs with synthetic canaries, and verifies the shared MCP and attachment limits. Keep the live checks above for real authentication, Graph access and attachment handling.
@@ -265,7 +271,7 @@ Clients can submit their own tokens to `/revoke`. Refresh rotates opaque tokens 
 
 **Deploy the sidecar and the template together.** An image change alone leaves `PERMISSION_GROUPS` unset on a preset-only deployment. The previous consent choices remain in effect. Use the reviewed Bicep module, confirm the active revision has the expected catalog and perform a new sign-in. Do not print the entire environment or copy credentials into logs.
 
-Allow time for clients to reconnect. Grants from before policy versioning cannot be reused. Changes to the catalog, listener configuration, allowed or discovered scopes, public URL, Entra client ID or guest policy can also require fresh authorization. Restart any sign-in that was in progress. Revoke unwanted grants explicitly before a rollback.
+When upgrading an older parameter file, set `allowedCimdClients` explicitly. Preserve the current allowlist or use `[]` to retain open discovery. Allow time for clients to reconnect. Grants from before policy versioning cannot be reused. Changes to the catalog, listener configuration, allowed or discovered scopes, public URL, Entra client ID or guest policy can also require fresh authorization. Restart any sign-in that was in progress. Revoke unwanted grants explicitly before a rollback.
 
 ### Review the tool catalog and scope lock
 
@@ -295,6 +301,8 @@ Review and commit the catalog and any resulting lock changes with the digest. Re
 ## Federation break-glass runbook
 
 Treat suspected pod, identity or operator compromise as a potential loss of all grants. Use a clean administrator session. Confirm the affected application, group and Cosmos account. Preserve audit evidence and affected user IDs without exporting credentials. Block access, stop all revisions and remove unauthorized operator access before rebuilding.
+
+Also inventory Microsoft Graph change-notification subscriptions for the affected application and users. Disconnecting the MCP client does not delete subscriptions. Record the affected resources and destinations and [remove unauthorized subscriptions](https://learn.microsoft.com/en-us/graph/api/subscription-delete?view=graph-rest-1.0) through a trusted administrative process. Verify that delivery has stopped. Review durable effects such as mailbox forwarding and file sharing separately.
 
 1. **Delete the FIC** from the Web application's federated credentials. Confirm `m365mcp-uami` is gone. Check for other credentials, changed owners, consent or role drift and unauthorized identity attachments.
 2. **Replace the UAMI.** Record its old principal ID. Detach it from all compute, remove both old SQL assignments, delete the compromised identity and recreate it under the template's `<baseName>-identity` name in the same group and region. Confirm both IDs changed.

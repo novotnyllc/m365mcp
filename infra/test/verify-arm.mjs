@@ -31,6 +31,7 @@ const arm = JSON.parse(bicep('build', 'main.bicep', '--stdout'))
 assert.equal(arm.parameters.cosmosMode.defaultValue, 'free-tier')
 assert.deepEqual(arm.parameters.cosmosMode.allowedValues.toSorted(), ['free-tier', 'serverless'])
 assert.equal(arm.parameters.sidecarDigest.defaultValue, undefined)
+assert.equal(arm.parameters.allowedCimdClients.defaultValue, undefined)
 assert.match(arm.parameters.upstreamDigest.defaultValue, /^[a-f0-9]{64}$/)
 const secretNames = ['masterKeysJson', 'originCertPfxBase64', 'originCertPassword']
 for (const template of [arm, ...Object.values(arm.resources).map(r => r.properties?.template).filter(Boolean)]) {
@@ -316,9 +317,9 @@ try {
       .replace("param cloudflareProxyEnabled = false", "param cloudflareProxyEnabled = " + proxy)
       .replace("param customDomain = ''", stage === 'none' ? '' : "param customDomain = 'mcp.example.org'")
       .replace("param podProfile = 'standard-075'", small ? "param podProfile = 'small-050'" : '')
+      .replace('param allowedCimdClients = []', small ? "param allowedCimdClients = ['https://client.example.org/metadata.json']" : 'param allowedCimdClients = []')
       .replace("param allowedTenants = ['example.org']", small ? [
         "param allowedSubjects = ['" + subject + "']",
-        "param allowedCimdClients = ['https://client.example.org/metadata.json']",
         "param absoluteGrantTtlS = 2592000",
         "param operatorPrincipalId = '" + operator + "'",
       ].join('\n') : "param allowedTenants = ['example.org']")
