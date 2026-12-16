@@ -28,7 +28,7 @@ az group create --name "$RG" --location "$LOCATION"
 
 ## 1. Obtain the sidecar digest
 
-Use a successful [Publish sidecar](../.github/workflows/publish-sidecar.yml) run on `main` in `novotnyllc/m365mcp`. The workflow runs CI, publishes linux/amd64 and attests the image. For an initial release, wait for the push workflow or dispatch it on main. Copy its summary reference into `IMAGE` and verify the provenance against the reviewed commit.
+Use a successful [Publish sidecar](../.github/workflows/publish-sidecar.yml) run on `main` in `novotnyllc/m365mcp`. The workflow runs CI, builds and smoke-tests the linux/amd64 image, pushes it and attests its digest. For an initial release, wait for the push workflow or dispatch it on main. Copy its summary reference into `IMAGE` and verify the provenance against the reviewed commit.
 
 ```sh
 gh attestation verify "oci://$IMAGE" --repo novotnyllc/m365mcp
@@ -133,6 +133,12 @@ node scripts/setup-entra.ts --verify "${registration[@]}"
 
 Finalization installs the sole Web callback and `m365mcp-uami` credential with audience `api://AzureADTokenExchange`. Verify checks directory state without changing it. Inspect the UAMI's own permissions separately against [the Cosmos module](../infra/modules/cosmos.bicep).
 
+### Monitor both identities
+
+The [Azure activity alerts](../infra/modules/monitoring.bicep) cover assignment and writes on the managed identity resource, including writes to federated credentials on that identity. The `m365mcp-uami` credential used for sign-in lives on the **Web application registration in the home Entra tenant**. The Azure resource alerts do not cover it.
+
+Monitor the application's Entra audit events separately. Route credential additions, changes and removals to a monitored destination. Track owner, callback and consent changes as well. Test this alert path independently of the Azure alerts. Rerun `node scripts/setup-entra.ts --verify "${registration[@]}"` after changes and compare the credential name, home-tenant issuer, UAMI principal ID and audience with the expected values. Verification checks current state and cannot detect a change that was later reversed.
+
 ### Off-Azure secret issuance
 
 For a Graph deployment outside Azure, replace the UAMI argument with `--auth-mode secret`. On the initial finalize, add `--secret-file "$SECRET_PATH"` with an absolute, nonexistent path in a private directory. The script creates two mode-0600 files. The first contains the secret. Its sibling `$SECRET_PATH.key-id` records the nonsecret Graph credential ID after the secret has been saved.
@@ -140,6 +146,32 @@ For a Graph deployment outside Azure, replace the UAMI argument with `--auth-mod
 Import the secret into your vault, confirm it was saved, and remove the temporary secret file. Retain the ID file under operator control. Replace `--secret-file` with `--secret-key-id-file "$SECRET_PATH.key-id"` on subsequent finalize and verify runs. Verification checks the pinned ID and validity period. Use a live sign-in to check the runtime credential. See [standalone credentials](standalone-sidecar.md#register-the-proxy-and-provision-storage).
 
 If issuance fails, stop and inspect the application's password credentials before retrying. If the vault copy or ID cannot be verified, revoke the orphaned credential in Entra, confirm that no credential remains, and repeat issuance with a fresh path. Investigate an unexpected replacement before making changes. Never copy an unknown ID into the pin file to pass verification, or add a second credential as a workaround for failed federation.
+
+## How permission groups work
+
+The [deployment module](../infra/modules/aca.bicep) supplies `PERMISSION_GROUPS` from the [reviewed catalog](../infra/m365-permissions.json). For each client grant, the sidecar validates the selected levels, derives the delegated scopes, filters `tools/list` and checks the exact name on every `tools/call`. A direct call to a hidden tool returns HTTP 403. A [narrower client scope request](standalone-sidecar.md#client-scope-requests) can limit the choices shown.
+
+| Selection | MCP listener | Attachment listener | Access |
+| --- | --- | --- | --- |
+| All off | None | None | Choose at least one area or cancel. |
+| Reads only | `127.0.0.1:3001` | `127.0.0.1:3101` | Selected read tools on the `--read-only` server. |
+| Any write, including sending | `127.0.0.1:3000` | `127.0.0.1:3100` | Only tools for the approved levels, even though this server supports every tool. |
+
+All areas start at **None**. Use the shortcut buttons to set the available levels together, then adjust individual rows and choose **Allow selected access**. With JavaScript disabled, select each row manually. The server validates the same rules either way.
+
+Complete the review within ten minutes in the same browser. If you see **Start a new connection**, close that window and reconnect from the client. Do not reuse a callback URL.
+
+With the complete catalog, **Read only** selects 191 tools and requests 38 Graph scopes. **Full access** selects 379 tools and requests 65. Each area's write level includes its reads. **Send mail** separately controls sending, forwarding and replying from your own and shared mailboxes. Mail rules can still forward messages, calendar changes can send invitations, and group replies can reach other people. Review those areas separately.
+
+**Across all areas** includes search across services, generic downloads, download links and subscription lookup. Reading across services requires reading every area that supports it. Writing across services requires maximum access in every other area, including sending mail. It adds subscription changes, upload link requests and `graph-batch`, which can use any permission the Microsoft token carries. Leave this row off when the client only needs individual tools.
+
+The two listeners share one registration. The [69-scope lock](../infra/m365-scopes.lock.json) is the union of their reports. Some read tools require scopes that also permit writes. Excel uses `Files.ReadWrite` and To Do uses `Tasks.ReadWrite`. Entra can include additional permissions previously consented for the resource. These choices restrict MCP tools. They cannot isolate data that appears in several services or limit every argument to an allowed tool. For Graph-level isolation, use a separate registration and deployment with a compatible backend and narrower consent.
+
+### Attachment links
+
+Treat download links as bearer credentials. The public `/attachment` route accepts only GET with a ticket. The issuing listener holds each ticket in memory for one redemption and up to 120 seconds by default. Request another link after expiry, restart or scale-to-zero. Revoking a grant does not recall an issued link. Graph-hosted download URLs have their own lifecycle.
+
+The pinned upstream can return `get-upload-url` links, but this route cannot accept the PUT needed to use them. This limitation applies to proxy-hosted upload links. Other allowed tools can still write files or attachments.
 
 ## Verify the deployment
 
@@ -151,19 +183,20 @@ The script checks TLS, health and readiness, OAuth metadata, anonymous denials, 
 
 The script sends a literal, anonymous, bodyless `POST /attachment/../mcp`. It accepts a direct 400 or 404. An intermediary may normalize the path to `/mcp`, so this probe also accepts a 401 only when it matches the independently checked `POST /mcp` response. Both must have a single `WWW-Authenticate: Bearer` challenge pointing to `$BASE/.well-known/oauth-protected-resource`, exactly `{"error":"invalid_token"}` as `application/json`, `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`. Redirects, cookies and attachment responses fail the probe.
 
-This result cannot establish whether normalization occurred or whether ingress rejected the raw path. [Direct sidecar tests](../sidecar/test/proxy-security.test.ts) require 400 or 404 before any upstream or storage work. The anonymous smoke check does not verify sign-in, renewal, authenticated path rejection or real attachment handling and ticket replay (AE6). Keep those checks separate.
+This result cannot establish whether normalization occurred or whether ingress rejected the raw path. [Direct sidecar tests](../sidecar/test/proxy-security.test.ts) require 400 or 404 before any upstream or storage work. The anonymous smoke check does not verify sign-in, renewal, authenticated path rejection or real attachment handling and ticket replay. Keep those checks separate.
 
-1. Connect a CIMD-capable client to `$BASE/mcp` with a test member. Check the client and redirect on the consent page, cancel once, then approve Read-Only. A native client with a portless HTTP registration for `127.0.0.1` or `[::1]` can [supply its listening port](standalone-sidecar.md#client-registration). Check the complete loopback URI and approve only a connection you started. A public client ID cannot identify the app listening on that port. Confirm an unlisted account and a guest are denied.
-2. List tools, perform a harmless read and confirm a known write tool is unavailable and its invocation fails. Repeat in a disposable test context with Full Access and verify its broader tool set. Use separate grants.
-3. Exercise code exchange and refresh against `/organizations/oauth2/v2.0/token` through the client. Stop rollout if either fails with managed identity federation. Investigate issuer, subject, audience, tenant policy and replication before retrying.
-4. Fetch a real test attachment from each preset over HTTPS on the public host. Check `Content-Disposition: attachment`, `X-Content-Type-Options: nosniff` and sandbox CSP. Verify only port 8080 is targeted by ingress and loopback ports 3100 and 3101 remain private. Inspect logs for leaks without copying live tokens or ticket URLs.
-5. Revoke the test grant, allow for cache expiry and confirm requests fail. Repeat after a cold start and each upgrade.
+1. Connect a CIMD-capable client to `$BASE/mcp` with a test member. Check the account, client ID and return destination. For a [runtime loopback port](standalone-sidecar.md#client-registration), verify the complete URI. A public client ID cannot identify the app listening on that port. Cancel once and confirm no grant is issued. Confirm an unlisted account and a guest are denied.
+2. Start a new connection. Verify that **All off** is the initial state. Set **Read only** and approve. With the full catalog available, confirm `list-mail-messages` appears and `send-mail` is absent. Try the hidden name with empty arguments and confirm the proxy denies it before forwarding. Perform a harmless read.
+3. Use a separate grant with **Mail and drafts** set to **Read & write**, **Calendars** set to **Read** and everything else off. Check for `create-draft-email` and `get-calendar-view`. Verify `send-mail`, `create-calendar-event`, `search-query` and `graph-batch` remain unavailable. In an isolated test context, use a separate **Full access** grant to check the full list without executing writes.
+4. Exercise code exchange and refresh through the client. Check the granted scopes and tool list after refresh. If managed identity federation fails, stop rollout and investigate issuer, subject, audience, tenant policy and replication.
+5. Fetch a test attachment from each listener using the **Read only** and **Full access** grants. Check `Content-Disposition: attachment`, `X-Content-Type-Options: nosniff` and sandbox CSP. Verify ticket replay fails. Check that ingress targets only port 8080 and ports 3100 and 3101 remain private. Inspect logs for leaks without copying tokens or ticket URLs.
+6. Revoke the test grants, allow for cache expiry and confirm requests fail. Repeat after a cold start and each upgrade.
 
 ### Shared listener limits
 
-Each pinned upstream counts `/mcp` requests by source IP. All grants routed to the same listener share its loopback address and **120 requests per 60 seconds**, including denied requests. Full and Read-Only have separate counters. Each dedicated attachment listener also limits downloads to 60 requests per minute per address. These limits apply in addition to the sidecar quotas. If a listener returns HTTP 429, pause requests to that preset until its window resets. Changing accounts or renewing a grant does not reset the counter.
+Each pinned upstream counts `/mcp` requests by source IP. Grants using the same listener share its loopback address and **120 requests per 60 seconds**. Only requests reaching that listener count against its limit. Full and Read-Only have separate counters. Each dedicated attachment listener also limits downloads to 60 requests per minute per address. These limits apply in addition to the sidecar quotas. If a listener returns HTTP 429, pause requests to that listener until its window resets. Changing accounts or renewing a grant does not reset the counter.
 
-[CI](../.github/workflows/ci.yml) runs the [listener check](../scripts/test/pinned-upstream.mjs) inside the pinned image with networking disabled, a read-only root and bounded writable log storage. It compares discovery against each permission report, checks the tool catalogs and Read-Only write rejection, inspects logs with synthetic canaries, and verifies the shared MCP and attachment limits. Keep the live checks above for real authentication, Graph access and attachment handling.
+[CI](../.github/workflows/ci.yml) runs the [listener check](../scripts/test/pinned-upstream.mjs) inside the pinned image with networking disabled, a read-only root and bounded writable log storage. It compares discovery with each permission report, verifies exact tool names, read-only membership and incremental scope assignments, checks Read-Only write rejection, inspects logs with synthetic canaries, and verifies the shared MCP and attachment limits. Keep the live checks above for real authentication, Graph access and attachment handling.
 
 ## Onboard an external tenant
 
@@ -171,7 +204,7 @@ Give the approved administrator the consent URL printed by finalize or verify th
 
 Have the administrator enable **Assignment required** on the enterprise application and assign named users. Then add the approved tenant or individual pairs to Bicep and redeploy. Prefer pinned pairs and an absolute grant ceiling. Recheck existing grants separately when tightening policy.
 
-Read-Only and Full Access discover scopes independently from their own listeners. The lock bounds discovery. Read-Only still requests `Files.ReadWrite` and `Tasks.ReadWrite`, and a delegated token may contain broader consented permissions. The `--read-only` upstream limits tools. For Graph-level enforcement use a separate app registration, deployment, consent set and compatible upstream that requires only read permissions. The bundled setup script and template share the full union.
+Review the [limits of tool-level consent](#how-permission-groups-work) with the administrator, including the effects of broad tenant consent on batch operations.
 
 ## Inspect and revoke grants
 
@@ -206,14 +239,24 @@ Clients can submit their own tokens to `/revoke`. Refresh rotates opaque tokens 
 
 ## Upgrade or roll back
 
-[Review upstream digest](../.github/workflows/upstream-bump.yml) proposes a digest change. Review the image, release changes, routes, tools and both reports even if the union matches. On an isolated Docker host use the [CI report commands](../.github/workflows/ci.yml) with the candidate digest to capture `--org-mode --list-permissions` with and without `--read-only`. Set `FULL_REPORT` and `READ_REPORT` to those JSON paths.
+**Deploy the sidecar and the template together.** An image change alone leaves `PERMISSION_GROUPS` unset on a preset-only deployment. The previous consent choices remain in effect. Use the reviewed Bicep module, confirm the active revision has the expected catalog and perform a new sign-in. Do not print the entire environment or copy credentials into logs.
+
+Allow time for clients to reconnect. Grants from before policy versioning cannot be reused. Changes to the catalog, listener configuration, allowed or discovered scopes, public URL, Entra client ID or guest policy can also require fresh authorization. Restart any sign-in that was in progress. Revoke unwanted grants explicitly before a rollback.
+
+### Review the tool catalog and scope lock
+
+The [digest review workflow](../.github/workflows/upstream-bump.yml) proposes an image change. Review its release changes, routes and tools even when the permission union matches. On an isolated Docker host, use the [CI commands](../.github/workflows/ci.yml) to capture `--org-mode --list-permissions` with and without `--read-only`. Set `FULL_REPORT` and `READ_REPORT` to the two JSON paths.
+
+Run the [isolated listener test](../scripts/test/pinned-upstream.mjs) with the same digest and pass the compact catalog as `PERMISSION_GROUPS`, as shown in CI. Compare exact tool names and read-only membership against [m365-permissions.json](../infra/m365-permissions.json). Inspect added, removed and altered tools, especially those that accept arbitrary paths or call other tools. Assign each reviewed tool to exactly one level. Update descriptions and incremental scopes, and check the `supersedes` pairs. If the reviewed catalog changes, update the expected counts and any affected assertions in [verify-arm.mjs](../infra/test/verify-arm.mjs). A scheduled proposal can warn about drift. The pull request must pass the exact checks.
+
+Compare the scope union separately.
 
 ```sh
 node scripts/setup-entra.ts --check-scopes \
   --full-permissions "$FULL_REPORT" --read-permissions "$READ_REPORT"
 ```
 
-This comparison is offline. Investigate drift before proceeding. For an approved change use the following in a controlled deployment window. **It changes the live registration, home admin consent and local lock file.** Review removals as well as additions, especially directory and role-management permissions.
+This comparison is offline. When the union is unchanged, leave the lock in place and verify existing tenant consent. If the union differs, review the diff first. For an approved scope change, use the following in a controlled deployment window. **It changes the live registration, home admin consent and local lock file.** Review removals as well as additions, especially directory and role-management permissions.
 
 ```sh
 node scripts/setup-entra.ts --phase finalize "${registration[@]}" \
@@ -223,7 +266,7 @@ node scripts/setup-entra.ts --phase finalize "${registration[@]}" \
 
 If a workflow pushed the digest branch but could not open the PR, rerun it. The updater reuses the branch only when it has one matching digest-only commit based on main. A conflict leaves the branch untouched for inspection.
 
-Review and commit the resulting lock alongside the digest change. Reconcile partner consent, rerun CI, verify the attested sidecar digest, redeploy and repeat verification. For rollback restore the prior reviewed template, lock and digest pair while retaining the current secret store. Reconcile actual consent and revoke stale grants separately. Reverting an image cannot withdraw directory permissions.
+Review and commit the catalog and any resulting lock changes with the digest. Reconcile partner consent, rerun CI, verify the attested sidecar digest, redeploy and repeat [deployment verification](#verify-the-deployment). For rollback, restore the prior reviewed template, catalog, lock and digest pair while retaining the current secret store. Reconcile actual consent and revoke stale grants separately. Reverting an image cannot withdraw directory permissions.
 
 ## Federation break-glass runbook
 

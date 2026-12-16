@@ -83,9 +83,15 @@ jobs:
           report > "$RUNNER_TEMP/full.json"
           report --read-only > "$RUNNER_TEMP/read.json"
           # Feed the offline harness through stdin. Never relay candidate-controlled logs to Actions.
-          if ! timeout 120s docker run "${isolated[@]}" -i --entrypoint node "$image" --input-type=module - \
-            < scripts/test/pinned-upstream.mjs >/dev/null 2>&1; then
-            echo "::error::Isolated listener, tool, log or rate-limit check failed. Reproduce in an isolated container."
+          groups=$(node -p 'JSON.stringify(require("./infra/m365-permissions.json"))')
+          status=0
+          timeout 120s docker run "${isolated[@]}" -i --env "PERMISSION_GROUPS=$groups" \
+            --entrypoint node "$image" --input-type=module - \
+            < scripts/test/pinned-upstream.mjs >/dev/null 2>&1 || status=$?
+          if [[ "$status" == 78 && -n "$CANDIDATE" ]]; then
+            echo "::warning::The proposed digest changes the tool catalog. Review infra/m365-permissions.json."
+          elif [[ "$status" != 0 ]]; then
+            echo "::error::Isolated listener, permission catalog, log or rate-limit check failed. Reproduce in an isolated container."
             exit 1
           fi
       - name: Compare full and read-only permissions with the reviewed union
