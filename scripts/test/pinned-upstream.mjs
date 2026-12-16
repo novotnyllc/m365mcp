@@ -43,6 +43,12 @@ function checkCatalog(policy, listeners) {
   const endpoints = JSON.parse(readFileSync(join(dirname(entry), "endpoints.json"), "utf8"));
   const byTool = new Map(endpoints.map(endpoint => {
     const scopes = endpoint.scopes ?? endpoint.workScopes;
+    // The fixed driveItem search accepts either scope. Use the Files alternative
+    // already needed by the drive tools so file search adds no Sites permission.
+    if (endpoint.toolName === "search-files") {
+      assert.deepEqual(scopes, [["Sites.Read.All"], ["Files.Read.All"]]);
+      return [endpoint.toolName, ["Files.Read.All"]];
+    }
     const primary = Array.isArray(scopes[0]) ? scopes[0] : scopes;
     return [endpoint.toolName, primary.map(scope => replacements.get(scope) ?? scope)];
   }));
