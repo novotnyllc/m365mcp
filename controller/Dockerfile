@@ -18,6 +18,9 @@ WORKDIR /app
 COPY LICENSE controller/package.json ./
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/controller/dist ./dist
+RUN for op in pause resume; do \
+      printf '#!/bin/sh\nexec node /app/dist/controller/src/index.js %s\n' "$op" > "/app/$op" && chmod 0555 "/app/$op" || exit 1; \
+    done
 USER node
 EXPOSE 8080
 ENTRYPOINT ["node","dist/controller/src/index.js"]

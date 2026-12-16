@@ -12,7 +12,12 @@ param runnerDigest = readEnvironmentVariable('RUNNER_DIGEST_HEX')
 param sandboxDiskImageId = readEnvironmentVariable('SANDBOX_DISK_IMAGE')
 param analysisSigningKey = readEnvironmentVariable('ANALYSIS_SIGNING_KEY')
 param analysisReconcileKey = readEnvironmentVariable('ANALYSIS_RECONCILE_KEY')
-// Emergency redeployment with launches suspended still runs reconciliation.
+// Set expected monthly spend for existing work before allocating analysis capacity.
+// The feature uses at most $5 and never more than the remaining budget target.
+param existingMonthlyCostCents = int(readEnvironmentVariable('EXISTING_MONTHLY_COST_CENTS'))
+// param analysisBudgetCents = 400
+// Use /app/pause inside the controller for a durable stop across revisions.
+// Reconciliation still requires at least 293 cents per month while paused.
 // param analysisEnabled = false
 // param analysisMonthlyLimit = 500
 param masterKeysJson = readEnvironmentVariable('MASTER_KEYS')

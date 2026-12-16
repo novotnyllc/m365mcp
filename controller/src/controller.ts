@@ -57,9 +57,12 @@ export function controller(
   function audit(run: string | undefined, stage: string, started: number, outcome: string) {
     log(JSON.stringify({ run, stage, ms: Date.now() - started, outcome }));
   }
-  async function dispose(b: Binding, id: string, signal: AbortSignal, acknowledged = false) {
+  async function dispose(b: Binding, id: string | undefined, signal: AbortSignal, acknowledged = false) {
+    if (!id) throw Error();
     await sandbox.remove(id, signal, {
-      acknowledged, record: () => ledger.deleted(b, id, signal),
+      run: b.run,
+      acknowledged,
+      record: () => ledger.deleted(b, id, signal),
     });
   }
   async function execute(b: Binding, plan: Plan, input: Buffer, signal: AbortSignal): Promise<Reply> {
@@ -98,8 +101,7 @@ export function controller(
       // Disconnect, timeout and ambiguous exec do not shorten cleanup.
       const deleting = Date.now();
       try {
-        if (guest) await dispose(b, guest, AbortSignal.timeout(deleteTimeout));
-        else if (!rejected) throw Error();
+        if (!rejected) await dispose(b, guest, AbortSignal.timeout(deleteTimeout));
         await ledger.close(b, rejected ? "rejected" : "deleted", AbortSignal.timeout(accountingTimeout));
         audit(b.run, "cleanup", deleting, guest ? "deleted" : "not-created");
       } catch {
@@ -132,11 +134,18 @@ export function controller(
         }
         if (l.stage !== "uncertain" && now - l.started < allowance * 1000) continue;
         audit(l.run, "lease", l.started, "overdue");
-        const guests = inventory.filter((g) => g.run === l.run);
+        // Reject an ID that now belongs to a different or unlabeled run.
+        // A prior durable 204 permits verification while the guest is absent.
+        const guests = inventory.filter((g) => g.run === l.run || g.id === l.guest);
         // Only the original, acknowledged ID or a unique, recovered label
         // can establish which resource belongs to this run.
         const id = l.guest ?? guests[0]?.id;
-        if (!id || guests.length > 1 || guests.some((g) => g.id !== id)) {
+        if (
+          !id ||
+          (!l.deleted && guests.length !== 1) ||
+          guests.length > 1 ||
+          guests.some((g) => g.id !== id || g.run !== l.run)
+        ) {
           clean = false;
           continue;
         }
@@ -183,12 +192,27 @@ export function controller(
     return execute(b, plan, frame(plan.program, projections(plan, inputs)), signal);
   }
 
+  // Limit repeated signed requests before touching storage. An admitted
+  // launch, a cancellation and a cleanup pass have independent capacity.
+  const quotas = {
+    reserve: { window: 0, used: 0 },
+    launch: { window: 0, used: 0 },
+    cancel: { window: 0, used: 0 },
+  };
   return async (purpose: Purpose, signature: string, body: string, abort: AbortSignal) => {
     const key = purpose === "reconcile" ? config.cleanupKey : config.key;
     verify(mac(key, purpose, config.origin, body), signature);
     const started = Date.now();
     let response: Reply;
     try {
+      if (purpose !== "reconcile") {
+        const quota = quotas[purpose];
+        if (started >= quota.window) {
+          quota.window = started + 60_000;
+          quota.used = 0;
+        }
+        if (++quota.used > 60) throw Error();
+      }
       response = await processRequest(purpose, parseJson(body), abort);
     } catch {
       response = { status: "unavailable" };

@@ -45,7 +45,7 @@ param analysisSigningKey string
 @maxLength(44)
 param analysisReconcileKey string
 
-@description('Operational launch stop. Keep reconciliation running even when launches are disabled.')
+@description('Disable admission on this revision. Use the private controller pause command for an immediate durable stop across revisions.')
 param analysisEnabled bool = true
 @minValue(1)
 @maxValue(1000)
@@ -90,10 +90,22 @@ param originCertPassword string = ''
 param alertEmail string
 @minValue(1)
 param monthlyBudget int = 5
+@description('Expected monthly cost in US cents for existing work in the resource group. Reserve this before allocating analysis capacity.')
+@minValue(0)
+param existingMonthlyCostCents int
+@description('Maximum monthly feature allowance in US cents including cleanup and incidental costs. The resource group budget may reduce this further.')
+@minValue(293)
+@maxValue(500)
+param analysisBudgetCents int = 500
 @description('First day of the original budget month (YYYY-MM-01). Keep this value across redeployments.')
 @minLength(10)
 @maxLength(10)
 param budgetStart string
+
+// Cleanup and incidental costs reserve $2.9284 even with admission disabled.
+// Round up to whole cents and allow at least one $0.008445 attempt if enabled.
+var headroomCents = min(analysisBudgetCents, monthlyBudget * 100 - existingMonthlyCostCents)
+var requiredCents = analysisEnabled ? 294 : 293
 
 resource identity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = {
   name: '${baseName}-identity'
@@ -171,6 +183,9 @@ module sandboxes './modules/sandboxes.bicep' = {
       : analysisReconcileKey
     analysisEnabled: analysisEnabled
     analysisMonthlyLimit: analysisMonthlyLimit
+    analysisHeadroomCents: headroomCents >= requiredCents
+      ? headroomCents
+      : fail('Insufficient analysis headroom after existing costs. Reserve at least 294 cents enabled or 293 cents paused.')
     actionGroupId: monitoring.outputs.actionGroupId
   }
 }
