@@ -31,7 +31,9 @@ az group create --name "$RG" --location "$LOCATION"
 Use a successful [Publish sidecar](../.github/workflows/publish-sidecar.yml) run on `main` in `novotnyllc/m365mcp`. The workflow runs CI, builds and smoke-tests the linux/amd64 image, pushes it and attests its digest. For an initial release, wait for the push workflow or dispatch it on main. Copy its summary reference into `IMAGE` and verify the provenance against the reviewed commit.
 
 ```sh
-gh attestation verify "oci://$IMAGE" --repo novotnyllc/m365mcp
+gh attestation verify "oci://$IMAGE" --repo novotnyllc/m365mcp \
+  --signer-workflow novotnyllc/m365mcp/.github/workflows/publish-sidecar.yml \
+  --source-ref refs/heads/main --source-digest "${REVIEWED_SHA:?Set the reviewed main commit SHA}"
 export SIDECAR_DIGEST_HEX="${IMAGE##*@sha256:}"
 ```
 

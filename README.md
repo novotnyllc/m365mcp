@@ -39,6 +39,8 @@ npm test
 npm run build
 ```
 
+To test the browser redirect and the real consent form, use OpenSSL and a Chromium headless shell. Set `M365_CHROMIUM_PATH` to an existing shell or install the version for the locked Playwright dependency with `node_modules/.bin/playwright-core install --only-shell chromium`. Run `node scripts/test/browser-consent.mjs`. The test starts temporary HTTPS servers on loopback and uses synthetic accounts.
+
 These checks run without a live tenant. Complete the [deployment checks](docs/deploying-m365mcp.md#verify-the-deployment) before admitting users.
 
 ## License

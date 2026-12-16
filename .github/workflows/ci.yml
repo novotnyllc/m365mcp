@@ -31,6 +31,10 @@ jobs:
       - run: npm run check
       - run: npm run lint
       - run: npm test
+      - name: Verify the consent form in an isolated HTTPS browser
+        run: |
+          node_modules/.bin/playwright-core install --only-shell chromium
+          node scripts/test/browser-consent.mjs
       - run: npm run build
       - name: Build, lint and check both Cosmos configurations
         env:
