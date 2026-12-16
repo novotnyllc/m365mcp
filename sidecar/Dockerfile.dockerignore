@@ -1,0 +1,8 @@
+**
+!package.json
+!package-lock.json
+!tsconfig.base.json
+!scripts/package.json
+!sidecar/package.json
+!sidecar/tsconfig.json
+!sidecar/src/**

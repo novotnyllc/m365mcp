@@ -14,7 +14,12 @@ export async function validate(
     audience: c.ENTRA_CLIENT_ID,
     requiredClaims: ["exp", "iss", "tid", "oid"],
   }).catch((error) => {
-    if (error instanceof errors.JWKSTimeout || !(error instanceof errors.JOSEError)) throw new Unavailable();
+    if (
+      error instanceof errors.JWKSTimeout ||
+      !(error instanceof errors.JOSEError) ||
+      error.code === "ERR_JOSE_GENERIC"
+    )
+      throw new Unavailable();
     throw new Denied();
   });
   const tid = tenantId.safeParse(payload.tid).data;

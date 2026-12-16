@@ -12,7 +12,11 @@ export function cosmosStore(
     : c.UAMI_CLIENT_ID
       ? new ManagedIdentityCredential({ clientId: c.UAMI_CLIENT_ID })
       : new DefaultAzureCredential();
-  const client = new CosmosClient({ endpoint: c.COSMOS_ENDPOINT, aadCredentials });
+  const client = new CosmosClient({
+    endpoint: c.COSMOS_ENDPOINT,
+    aadCredentials,
+    connectionPolicy: { enableBackgroundEndpointRefreshing: false },
+  });
   const container = client.database(c.COSMOS_DATABASE).container("auth_state");
   return {
     async read(pk, id) {

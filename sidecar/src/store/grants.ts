@@ -4,191 +4,288 @@ import { open, seal } from "../crypto/envelope.ts";
 import { challenge, equal } from "../crypto/pkce.ts";
 import { digest, issue, verify, type Token } from "../crypto/tokens.ts";
 import { SessionCache, type Session } from "./session-cache.ts";
-import { active, Denied, now, Unavailable, type Approval, type Change, type Credentials,
-  type Document, type Identity, type Metadata, type RequestBinding, type Store } from "./types.ts";
+import {
+  active,
+  Denied,
+  now,
+  Unavailable,
+  type Approval,
+  type Change,
+  type Credentials,
+  type Document,
+  type Identity,
+  type Metadata,
+  type RequestBinding,
+  type Store,
+} from "./types.ts";
 
-interface Pair { access_token:string; refresh_token:string; token_type:string; scope:string; expires_in:number }
-interface Consent extends RequestBinding, Identity { csrf:string; label:string; refresh:string }
-interface Code { challenge:string; redirect_uri:string; credentials:Credentials }
-type Policy = (user:Identity) => boolean;
-type Refresh = (grant:Metadata, refresh:string) => Promise<Credentials>;
-const idle = 90*86400;
-
-function metadata(user:Identity & {client_id:string}, pk:string, type:Metadata["type"], ttl:number):Metadata {
-  return { pk, id:type, type, tid:user.tid, oid:user.oid, client_id:user.client_id,
-    preset:"", scopes:[], status:"active", created_at:now(), last_used_at:now(), idle_expiry:now()+ttl };
+interface Pair {
+  access_token: string;
+  refresh_token: string;
+  token_type: string;
+  scope: string;
+  expires_in: number;
 }
-function ttl(meta:Metadata) {
-  const seconds = Math.min(meta.idle_expiry, meta.absolute_expiry ?? Infinity)-now();
+interface Consent extends RequestBinding, Identity {
+  csrf: string;
+  label: string;
+  refresh: string;
+}
+interface Code {
+  challenge: string;
+  redirect_uri: string;
+  credentials: Credentials;
+}
+type Policy = (user: Identity) => boolean;
+type Refresh = (grant: Metadata, refresh: string) => Promise<Credentials>;
+const idle = 90 * 86400;
+
+function metadata(
+  user: Identity & { client_id: string },
+  pk: string,
+  type: Metadata["type"],
+  ttl: number,
+): Metadata {
+  return {
+    pk,
+    id: type,
+    type,
+    tid: user.tid,
+    oid: user.oid,
+    client_id: user.client_id,
+    preset: "",
+    scopes: [],
+    status: "active",
+    created_at: now(),
+    last_used_at: now(),
+    idle_expiry: now() + ttl,
+  };
+}
+function ttl(meta: Metadata) {
+  const seconds = Math.min(meta.idle_expiry, meta.absolute_expiry ?? Infinity) - now();
   if (seconds <= 0) throw new Denied();
   return seconds;
 }
-function create(doc:Document):Change { return {kind:"create", id:doc.id, doc}; }
-function replace(previous:Document, doc:Document):Change {
-  if (!previous._etag) throw Error();
-  return {kind:"replace", id:doc.id, doc, etag:previous._etag};
+function create(doc: Document): Change {
+  return { kind: "create", id: doc.id, doc };
 }
-function tombstone(doc:Document,status:"consumed"|"revoked"):Document {
-  return {...doc, status, box:undefined, _etag:undefined, ttl:60};
+function replace(previous: Document, doc: Document): Change {
+  if (!previous._etag) throw Error();
+  return { kind: "replace", id: doc.id, doc, etag: previous._etag };
+}
+function tombstone(doc: Document, status: "consumed" | "revoked"): Document {
+  return { ...doc, status, box: undefined, _etag: undefined, ttl: doc.type === "consent" ? 600 : 60 };
 }
 
-export async function revokeFamily(db:Store, pk:string) {
-  for (let i=0;i<5;i++) {
-    const grant = await db.read(pk,"grant");
+export async function revokeFamily(db: Store, pk: string) {
+  for (let i = 0; i < 5; i++) {
+    const grant = await db.read(pk, "grant");
     if (!grant || grant.status === "revoked") return;
     const ids = await db.children(pk);
-    const remove = ids.map((id):Change => ({kind:"delete",id}));
-    if (await db.batch(pk,[replace(grant,tombstone(grant,"revoked")), ...remove])) return;
+    const remove = ids.map((id): Change => ({ kind: "delete", id }));
+    if (await db.batch(pk, [replace(grant, tombstone(grant, "revoked")), ...remove])) return;
   }
   throw new Unavailable();
 }
 
 export class Grants {
-  readonly config:Config;
-  readonly db:Store;
-  readonly allowed:Policy;
-  readonly refresh:Refresh;
+  readonly config: Config;
+  readonly db: Store;
+  readonly allowed: Policy;
+  readonly refresh: Refresh;
   private cache = new SessionCache();
-  constructor(config:Config, db:Store, allowed:Policy, refresh:Refresh) {
+  constructor(config: Config, db: Store, allowed: Policy, refresh: Refresh) {
     this.config = config;
     this.db = db;
     this.allowed = allowed;
     this.refresh = refresh;
   }
-  private encrypt(meta:Metadata, secret:Buffer, data:unknown):Document {
-    return {...meta, _etag:undefined, ttl:ttl(meta), box:seal(this.config,meta,secret,data)};
+  private encrypt(meta: Metadata, secret: Buffer, data: unknown): Document {
+    return { ...meta, _etag: undefined, ttl: ttl(meta), box: seal(this.config, meta, secret, data) };
   }
-  async saveConsent(cookie:Token, data:Consent) {
+  async saveConsent(cookie: Token, data: Consent) {
     if (!this.allowed(data)) throw new Denied();
-    const meta = metadata(data,"consent:"+cookie.id,"consent",600);
-    if (!await this.db.batch(meta.pk,[create(this.encrypt(meta,cookie.secret,data))])) throw new Denied();
+    const meta = metadata(data, "consent:" + cookie.id, "consent", 600);
+    if (!(await this.db.batch(meta.pk, [create(this.encrypt(meta, cookie.secret, data))]))) throw new Denied();
   }
-  async consent(cookie:Token, csrf?:string) {
-    const doc = await this.db.read("consent:"+cookie.id,"consent");
+  async consent(cookie: Token, csrf?: string) {
+    const doc = await this.db.read("consent:" + cookie.id, "consent");
     if (!doc?.box || !active(doc) || !this.allowed(doc)) throw new Denied();
-    const data = open<Consent>(this.config,doc,cookie.secret,doc.box);
-    if (csrf !== undefined && (!equal(csrf,data.csrf) ||
-      !await this.db.batch(doc.pk,[replace(doc,tombstone(doc,"consumed"))]))) throw new Denied();
+    const data = open<Consent>(this.config, doc, cookie.secret, doc.box);
+    if (
+      csrf !== undefined &&
+      (!equal(csrf, data.csrf) || !(await this.db.batch(doc.pk, [replace(doc, tombstone(doc, "consumed"))])))
+    )
+      throw new Denied();
     return data;
   }
-  async code(auth:Approval, credentials:Credentials) {
+  async completeInteraction(cookie: Token, user: Approval) {
+    const meta = metadata(user, "consent:" + cookie.id, "consent", 600);
+    const marker: Document = { ...meta, id: "interaction", status: "consumed", ttl: 600 };
+    return this.db.batch(meta.pk, [create(marker)]);
+  }
+  async code(auth: Approval, credentials: Credentials) {
     if (!this.allowed(auth)) throw new Denied();
-    const token = issue(this.config,"code");
-    const meta = {...metadata(auth,"grant:"+token.id,"code",60), preset:auth.preset, scopes:auth.scopes};
-    const data:Code = { challenge:auth.challenge, redirect_uri:auth.redirect_uri, credentials };
-    if (!await this.db.batch(meta.pk,[create(this.encrypt(meta,token.secret,data))])) throw new Denied();
+    const token = issue(this.config, "code");
+    const meta = { ...metadata(auth, "grant:" + token.id, "code", 60), preset: auth.preset, scopes: auth.scopes };
+    const data: Code = { challenge: auth.challenge, redirect_uri: auth.redirect_uri, credentials };
+    if (!(await this.db.batch(meta.pk, [create(this.encrypt(meta, token.secret, data))]))) throw new Denied();
     return token.raw;
   }
-  private pair(id:string, grant:Metadata, key:Buffer, credentials:Credentials) {
-    const access = issue(this.config,"access",id);
-    const refresh = issue(this.config,"refresh",id);
-    const expires = Math.min(now()+3600, credentials.expires, grant.idle_expiry, grant.absolute_expiry ?? Infinity);
-    const wrap = (token:Token, type:"access"|"refresh", expiry:number) =>
-      create(this.encrypt({...grant, id:digest(token.raw), type, idle_expiry:expiry}, token.secret, key.toString("base64url")));
-    const pair:Pair = {access_token:access.raw, refresh_token:refresh.raw, token_type:"Bearer",
-      scope:grant.scopes.join(" "), expires_in:expires-now()};
-    return {pair, writes:[wrap(access,"access",expires),wrap(refresh,"refresh",grant.idle_expiry)]};
+  private pair(id: string, grant: Metadata, key: Buffer, credentials: Credentials) {
+    const access = issue(this.config, "access", id);
+    const refresh = issue(this.config, "refresh", id);
+    const expires = Math.min(
+      now() + 3600,
+      credentials.expires,
+      grant.idle_expiry,
+      grant.absolute_expiry ?? Infinity,
+    );
+    const wrap = (token: Token, type: "access" | "refresh", expiry: number) =>
+      create(
+        this.encrypt(
+          { ...grant, id: digest(token.raw), type, idle_expiry: expiry },
+          token.secret,
+          key.toString("base64url"),
+        ),
+      );
+    const pair: Pair = {
+      access_token: access.raw,
+      refresh_token: refresh.raw,
+      token_type: "Bearer",
+      scope: grant.scopes.join(" "),
+      expires_in: expires - now(),
+    };
+    return { pair, writes: [wrap(access, "access", expires), wrap(refresh, "refresh", grant.idle_expiry)] };
   }
-  async redeem(raw:string, client:string, redirect:string, verifier:string) {
-    const code = verify(this.config,"code",raw);
+  async redeem(raw: string, client: string, redirect: string, verifier: string) {
+    const code = verify(this.config, "code", raw);
     if (!code) throw new Denied();
-    const pk = "grant:"+code.id;
-    const doc = await this.db.read(pk,"code");
+    const pk = "grant:" + code.id;
+    const doc = await this.db.read(pk, "code");
     if (!doc || doc.status === "consumed") return this.invalidate(pk);
     if (!doc.box || !active(doc) || !this.allowed(doc) || doc.client_id !== client) throw new Denied();
-    const data = open<Code>(this.config,doc,code.secret,doc.box);
-    if (data.redirect_uri !== redirect || !/^[A-Za-z0-9._~-]{43,128}$/.test(verifier) ||
-      !equal(data.challenge, challenge(verifier))) throw new Denied();
-    const grant = {...metadata(doc,pk,"grant",idle), preset:doc.preset, scopes:doc.scopes,
-      absolute_expiry:this.config.ABSOLUTE_GRANT_TTL_S && now()+this.config.ABSOLUTE_GRANT_TTL_S};
+    const data = open<Code>(this.config, doc, code.secret, doc.box);
+    if (
+      data.redirect_uri !== redirect ||
+      !/^[A-Za-z0-9._~-]{43,128}$/.test(verifier) ||
+      !equal(data.challenge, challenge(verifier))
+    )
+      throw new Denied();
+    const grant = {
+      ...metadata(doc, pk, "grant", idle),
+      preset: doc.preset,
+      scopes: doc.scopes,
+      absolute_expiry: this.config.ABSOLUTE_GRANT_TTL_S && now() + this.config.ABSOLUTE_GRANT_TTL_S,
+    };
     const key = randomBytes(32);
-    const {pair,writes} = this.pair(code.id,grant,key,data.credentials);
-    if (!await this.db.batch(pk,[replace(doc,tombstone(doc,"consumed")),
-      create(this.encrypt(grant,key,data.credentials)), ...writes])) return this.invalidate(pk);
+    const { pair, writes } = this.pair(code.id, grant, key, data.credentials);
+    if (
+      !(await this.db.batch(pk, [
+        replace(doc, tombstone(doc, "consumed")),
+        create(this.encrypt(grant, key, data.credentials)),
+        ...writes,
+      ]))
+    )
+      return this.invalidate(pk);
     return pair;
   }
-  private async invalidate(pk:string):Promise<never> {
+  private async invalidate(pk: string): Promise<never> {
     await this.remove(pk);
     throw new Denied();
   }
-  private async remove(pk:string) {
+  private async remove(pk: string) {
     this.cache.evict(pk);
-    try { await revokeFamily(this.db,pk); }
-    finally { this.cache.evict(pk); }
+    try {
+      await revokeFamily(this.db, pk);
+    } finally {
+      this.cache.evict(pk);
+    }
   }
-  async revoke(raw:string, client?:string) {
-    const token = verify(this.config,"access",raw) ?? verify(this.config,"refresh",raw);
+  async revoke(raw: string, client?: string) {
+    const token = verify(this.config, "access", raw) ?? verify(this.config, "refresh", raw);
     if (!token) return;
-    const pk = "grant:"+token.id;
-    if (client && (await this.db.read(pk,"grant"))?.client_id !== client) return;
+    const pk = "grant:" + token.id;
+    if (client && (await this.db.read(pk, "grant"))?.client_id !== client) return;
     await this.remove(pk);
   }
-  private async load(token:Token, type:"access"|"refresh", client?:string) {
-    const pk = "grant:"+token.id;
-    const grant = await this.db.read(pk,"grant");
+  private async load(token: Token, type: "access" | "refresh", client?: string) {
+    const pk = "grant:" + token.id;
+    const grant = await this.db.read(pk, "grant");
     if (!grant?.box || !active(grant) || (client !== undefined && grant.client_id !== client)) throw new Denied();
     if (!this.allowed(grant)) return this.invalidate(pk);
-    const item = await this.db.read(pk,digest(token.raw));
+    const item = await this.db.read(pk, digest(token.raw));
     if (type === "refresh" && (!item || item.idle_expiry <= now())) return this.invalidate(pk);
     if (!item?.box || item.type !== type || item.client_id !== grant.client_id) throw new Denied();
     if (item.status === "retired" && type === "refresh") {
-      const grace = open<{pair:Pair; expires:number}>(this.config,item,token.secret,item.box);
+      const grace = open<{ pair: Pair; expires: number }>(this.config, item, token.secret, item.box);
       if (grace.expires <= now()) throw new Denied();
-      return {grace:{...grace.pair,expires_in:grace.expires-now()}} as const;
+      return { grace: { ...grace.pair, expires_in: grace.expires - now() } } as const;
     }
     if (!active(item)) throw new Denied();
-    const key = Buffer.from(open<string>(this.config,item,token.secret,item.box),"base64url");
-    const creds = open<Credentials>(this.config,grant,key,grant.box);
-    return {grant, item, key, creds} as const;
+    const key = Buffer.from(open<string>(this.config, item, token.secret, item.box), "base64url");
+    const creds = open<Credentials>(this.config, grant, key, grant.box);
+    return { grant, item, key, creds } as const;
   }
-  private async renew(grant:Metadata, creds:Credentials) {
-    try { return await this.cache.refresh(grant.pk, () => this.refresh(grant,creds.refresh)); }
-    catch (error) {
+  private async renew(grant: Metadata, creds: Credentials) {
+    try {
+      return await this.cache.refresh(grant.pk, () => this.refresh(grant, creds.refresh));
+    } catch (error) {
       if (error instanceof Denied) return this.invalidate(grant.pk);
       throw error;
     }
   }
-  async rotate(raw:string, client:string):Promise<Pair> {
-    const token = verify(this.config,"refresh",raw);
+  async rotate(raw: string, client: string): Promise<Pair> {
+    const token = verify(this.config, "refresh", raw);
     if (!token) throw new Denied();
-    for (let attempt=0;attempt<5;attempt++) {
-      const loaded = await this.load(token,"refresh",client);
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const loaded = await this.load(token, "refresh", client);
       if (loaded.grace) return loaded.grace;
-      const {grant,item,key,creds} = loaded;
+      const { grant, item, key, creds } = loaded;
       // A grant and its live children must fit in one 100-operation revocation batch.
       if ((await this.db.children(grant.pk)).length > 97) throw new Unavailable();
-      const fresh = await this.renew(grant,creds);
+      const fresh = await this.renew(grant, creds);
       if (!active(grant) || !active(item)) throw new Denied();
-      const updated = {...grant, last_used_at:now(), idle_expiry:now()+idle};
-      const {pair,writes} = this.pair(token.id,updated,key,fresh);
-      const retired = this.encrypt({...item,status:"retired",idle_expiry:now()+30},token.secret,
-        {pair,expires:now()+pair.expires_in});
-      if (await this.db.batch(grant.pk,[replace(item,retired),
-        replace(grant,this.encrypt(updated,key,fresh)), ...writes])) {
+      const updated = { ...grant, last_used_at: now(), idle_expiry: now() + idle };
+      const { pair, writes } = this.pair(token.id, updated, key, fresh);
+      const retired = this.encrypt({ ...item, status: "retired", idle_expiry: now() + 30 }, token.secret, {
+        pair,
+        expires: now() + pair.expires_in,
+      });
+      if (
+        await this.db.batch(grant.pk, [
+          replace(item, retired),
+          replace(grant, this.encrypt(updated, key, fresh)),
+          ...writes,
+        ])
+      ) {
         this.cache.evict(grant.pk);
         return pair;
       }
     }
     throw new Unavailable();
   }
-  async session(raw:string):Promise<Session> {
-    const token = verify(this.config,"access",raw);
+  async session(raw: string): Promise<Session> {
+    const token = verify(this.config, "access", raw);
     if (!token) throw new Denied();
     const cached = this.cache.get(raw);
     if (cached) return this.allowed(cached) ? cached : this.invalidate(cached.pk);
-    for (let attempt=0;attempt<5;attempt++) {
+    for (let attempt = 0; attempt < 5; attempt++) {
       const generation = this.cache.generation;
-      const loaded = await this.load(token,"access");
+      const loaded = await this.load(token, "access");
       if (loaded.grace) throw new Denied();
-      const {grant,item,key,creds} = loaded;
-      const fresh = creds.expires <= now()+60 ? await this.renew(grant,creds) : creds;
-      const updated = {...grant, last_used_at:now()};
-      if ((fresh !== creds || grant.last_used_at <= now()-60) &&
-        !await this.db.batch(grant.pk,[replace(grant,this.encrypt(updated,key,fresh))])) continue;
+      const { grant, item, key, creds } = loaded;
+      const fresh = creds.expires <= now() + 60 ? await this.renew(grant, creds) : creds;
+      const updated = { ...grant, last_used_at: now() };
+      if (
+        (fresh !== creds || grant.last_used_at <= now() - 60) &&
+        !(await this.db.batch(grant.pk, [replace(grant, this.encrypt(updated, key, fresh))]))
+      )
+        continue;
       if (generation !== this.cache.generation) continue;
       if (!active(item) || !active(grant) || fresh.expires <= now()) throw new Denied();
-      const session = {...updated,access:fresh.access};
-      this.cache.put(raw,session,Math.min(item.idle_expiry,fresh.expires-60));
+      const session = { ...updated, access: fresh.access };
+      this.cache.put(raw, session, Math.min(item.idle_expiry, fresh.expires - 60));
       return session;
     }
     throw new Unavailable();
