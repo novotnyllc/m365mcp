@@ -94,8 +94,9 @@ jobs:
           report --read-only > "$RUNNER_TEMP/read.json"
           # Feed the offline harness through stdin. Never relay candidate-controlled logs to Actions.
           groups=$(node -p 'JSON.stringify(require("./infra/m365-permissions.json"))')
+          schemas=$(node -p 'require("./infra/m365-effects.json").descriptors')
           status=0
-          timeout 120s docker run "${isolated[@]}" -i --env "PERMISSION_GROUPS=$groups" \
+          timeout 120s docker run "${isolated[@]}" -i --env "DESCRIPTORS_SHA256=$schemas" --env "PERMISSION_GROUPS=$groups" \
             --entrypoint node "$image" --input-type=module - \
             < scripts/test/pinned-upstream.mjs >/dev/null 2>&1 || status=$?
           if [[ "$status" == 0 ]]; then

@@ -1,0 +1,77 @@
+import { readFileSync } from "node:fs";
+import { expect, test, vi } from "vitest";
+import { z } from "zod";
+import { operationFor, search } from "../src/catalog.ts";
+import { parseConfig } from "../src/config.ts";
+import { permissionGroups } from "../src/permissions.ts";
+import { env } from "./fixtures.ts";
+
+const c = parseConfig(env);
+const infra = (name: string) => readFileSync(new URL("../../infra/" + name, import.meta.url), "utf8");
+const groups = permissionGroups.parse(JSON.parse(infra("m365-permissions.json"))).groups;
+const manifest = JSON.parse(infra("m365-effects.json"));
+const names = (all: boolean, write: boolean) =>
+  groups
+    .filter((g) => all || !g.requiresAll)
+    .flatMap((g) => [...(g.read?.tools ?? []), ...(write && g.write ? g.write.tools : [])]);
+const full = names(true, true);
+test("every pinned operation has the reviewed effect, a typed executor or a withholding reason", () => {
+  expect(infra("main.bicep")).toContain("param upstreamDigest string = '" + manifest.image + "'");
+  expect(Object.keys(manifest.operations).sort()).toEqual(full.toSorted());
+  expect([names(false, false), names(true, false), names(false, true), full].map((n) => n.length)).toEqual([
+    185, 191, 367, 379,
+  ]);
+  const counts = { read: 0, approval: 0, projection: 0 };
+  for (const name of full) {
+    const entry = manifest.operations[name];
+    const op = operationFor(full, name);
+    if (!op) {
+      expect(manifest.reasons[entry.withheld]).toBeTruthy();
+      continue;
+    }
+    expect(names(true, false).includes(name)).toBe(op.effect === "read");
+    expect(op.schema.additionalProperties).toBe(false);
+    expect(op.args.safeParse({ confirm: true }).success).toBe(false);
+    counts[op.approval ? "approval" : "read"]++;
+    if (op.projection) counts.projection++;
+    const properties = {};
+    let cursor: string | undefined;
+    do {
+      const page = search(c, "grant", "preset", full, { operation: name, cursor });
+      if (!("schema" in page)) throw Error();
+      expect(Buffer.byteLength(JSON.stringify(page)) * 2.5).toBeLessThan(12000);
+      Object.assign(properties, page.schema.properties);
+      cursor = page.nextCursor;
+    } while (cursor);
+    expect(properties).toEqual(z.toJSONSchema(op.args, { target: "draft-7" }).properties);
+  }
+  expect(counts).toEqual({ read: 168, approval: 3, projection: 2 });
+});
+test("filter before ranking, with grant-specific expiring pagination", () => {
+  const standard = names(false, false);
+  expect(operationFor(standard, "get-subscription")).toBeUndefined();
+  expect(operationFor(names(true, false), "get-subscription")).toBeDefined();
+  expect(search(c, "pk", "p", standard, { operation: "get-subscription" })).toEqual(
+    search(c, "pk", "p", standard, { operation: "unknown" }),
+  );
+  expect(search(c, "pk", "p", full, { operation: "graph-batch" })).toEqual(
+    search(c, "pk", "p", standard, { operation: "unknown" }),
+  );
+  expect(search(c, "pk", "p", standard, { query: "email" })).toMatchObject({
+    items: expect.arrayContaining([expect.objectContaining({ area: "mail" })]),
+  });
+  const first = search(c, "pk", "p", standard, {});
+  if (!first.nextCursor) throw Error();
+  const cursor = first.nextCursor;
+  expect(search(c, "pk", "p", standard, { cursor })).not.toEqual(first);
+  expect(() => search(c, "other", "p", standard, { cursor })).toThrow();
+  expect(() => search(c, "pk", "other", standard, { cursor })).toThrow();
+  expect(() => search(c, "pk", "p", standard, { cursor, area: "mail" })).toThrow();
+  vi.useFakeTimers();
+  try {
+    vi.advanceTimersByTime(301000);
+    expect(() => search(c, "pk", "p", standard, { cursor })).toThrow();
+  } finally {
+    vi.useRealTimers();
+  }
+});

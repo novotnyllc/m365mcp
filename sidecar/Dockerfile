@@ -13,6 +13,8 @@ RUN npm run build && npm ci --omit=dev --ignore-scripts --workspace sidecar --no
 FROM base
 WORKDIR /app
 COPY LICENSE ./
+COPY infra/m365-effects.json infra/
+COPY infra/softeria-LICENSE infra/
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/sidecar/package.json ./sidecar/
 COPY --from=build /app/sidecar/dist ./sidecar/dist

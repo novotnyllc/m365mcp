@@ -55,4 +55,4 @@ gh pr create --base main --head "$branch" --title "chore(deps): update upstream 
 
 $catalog_note
 
-Review [the checks]($run) and the pinned image before merging. This proposal changes only the image digest."
+Review [the checks]($run) and the pinned image before merging. This proposal changes only the image digest. Regenerate and review infra/m365-effects.json for the candidate digest, even if scopes are unchanged."

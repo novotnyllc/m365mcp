@@ -50,3 +50,25 @@ no exceptions, ingress, storage, identities or credentials. Only transmit input
 after matching the running instance to the reservation and pinned disk image.
 Delete explicitly even on cancellation. A lost create response keeps its lease
 and budget reserved. Reconcile late arrivals independently of request lifetime.
+
+## Operation coverage
+
+The [reviewed manifest](../infra/m365-effects.json) is the per-operation matrix.
+It covers all 379 names. The compact interface supports 168 constrained reads.
+Two of those reads also support projections. Three changes require separate browser
+approval for each request, including sending a plain-text message to one recipient,
+creating a personal calendar and creating a To Do list. The other 208 operations
+are unavailable through the compact interface. The matrix gives the reason for
+each exclusion, including callbacks and download capabilities, nested operations,
+specialized formats, and changes that need version checks or a dedicated review screen.
+No equivalent fallback runs through a named tool. Keep the legacy migration window
+until the loss of these operations has been reviewed and communicated.
+
+For an upstream update, compare both listener captures by running
+`node scripts/test/registry.mjs /tmp/listeners.json` after updating the digest.
+To prepare a candidate use the same command with `--write`. Review the capture
+and changes to argument shapes, effects, names, Graph endpoints and policy before
+accepting the generated manifest. The image digest and both complete raw tool arrays
+are pinned independently. The deployed manifest contains only the narrowed argument
+policies and search text. Search text is derived from Softeria's MIT-licensed
+descriptors, included under [their license](../infra/softeria-LICENSE).

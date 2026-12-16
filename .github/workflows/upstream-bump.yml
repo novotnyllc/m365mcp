@@ -50,7 +50,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - name: Open a digest-only review
+      - name: Open a digest-only review requiring a matching effect manifest
         shell: bash
         env:
           DIGEST: ${{ needs.resolve.outputs.digest }}
