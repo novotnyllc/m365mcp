@@ -1,5 +1,6 @@
 param baseName string
 param identityId string
+param controllerIdentityId string
 param alertEmail string
 param monthlyBudget int
 param budgetStart string
@@ -32,7 +33,7 @@ resource identityActivity 'Microsoft.Insights/activityLogAlerts@2020-10-01' = [f
   location: 'global'
   properties: {
     enabled: true
-    scopes: [identityId]
+    scopes: [identityId, controllerIdentityId]
     condition: {
       allOf: [
         { field: 'category', equals: 'Administrative' }
@@ -68,3 +69,5 @@ resource budget 'Microsoft.Consumption/budgets@2023-11-01' = {
     }
   }
 }
+
+output actionGroupId string = actionGroup.id

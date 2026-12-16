@@ -16,6 +16,11 @@ const env = {
   ...process.env,
   ENTRA_CLIENT_ID: '6d1dd928-6609-4ac9-a7e9-4dbbe452f70a',
   SIDECAR_DIGEST_HEX: 'a'.repeat(64),
+  CONTROLLER_DIGEST_HEX: 'b'.repeat(64),
+  RUNNER_DIGEST_HEX: 'c'.repeat(64),
+  SANDBOX_DISK_IMAGE: 'disk_test-42',
+  ANALYSIS_SIGNING_KEY: Buffer.alloc(32, 2).toString('base64'),
+  ANALYSIS_RECONCILE_KEY: Buffer.alloc(32, 3).toString('base64'),
   MASTER_KEYS: JSON.stringify({ current: Buffer.alloc(32, 1).toString('base64') }),
   ALERT_EMAIL: 'operator@example.org',
   BUDGET_START: '2025-01-01',
@@ -28,24 +33,47 @@ function bicep(...args) {
 }
 
 const arm = JSON.parse(bicep('build', 'main.bicep', '--stdout'))
+assert.equal(arm.parameters.location.defaultValue, 'eastus2')
+assert.deepEqual(arm.parameters.location.allowedValues, ['eastus2'])
 assert.equal(arm.parameters.cosmosMode.defaultValue, 'free-tier')
 assert.deepEqual(arm.parameters.cosmosMode.allowedValues.toSorted(), ['free-tier', 'serverless'])
-assert.equal(arm.parameters.sidecarDigest.defaultValue, undefined)
+for (const digest of ['sidecarDigest', 'controllerDigest', 'runnerDigest']) {
+  assert.equal(arm.parameters[digest].defaultValue, undefined)
+  assert.equal(arm.parameters[digest].minLength, 64)
+  assert.equal(arm.parameters[digest].maxLength, 64)
+}
+assert.equal(arm.parameters.sandboxDiskImageId.defaultValue, undefined)
+assert.equal(arm.parameters.sandboxDiskImageId.minLength, 1)
+assert.equal(arm.parameters.analysisEnabled.defaultValue, true)
+assert.equal(arm.parameters.analysisMonthlyLimit.minValue, 1)
+assert.equal(arm.parameters.analysisMonthlyLimit.maxValue, 1000)
 assert.equal(arm.parameters.allowedCimdClients.defaultValue, undefined)
 assert.match(arm.parameters.upstreamDigest.defaultValue, /^[a-f0-9]{64}$/)
-const secretNames = ['masterKeysJson', 'originCertPfxBase64', 'originCertPassword']
+const publicSecrets = ['masterKeysJson', 'originCertPfxBase64', 'originCertPassword', 'analysisSigningKey']
+const privateSecrets = ['analysisSigningKey', 'analysisReconcileKey']
 for (const template of [arm, ...Object.values(arm.resources).map(r => r.properties?.template).filter(Boolean)]) {
-  for (const output of Object.values(template.outputs ?? {})) {
-    assert(!output.type.toLowerCase().includes('secure'))
-  }
-  for (const key of secretNames) {
-    if (template === arm || template.parameters.sidecarDigest) {
-      assert.equal(template.parameters[key].type.toLowerCase(), 'securestring')
-    } else {
-      assert.equal(template.parameters[key], undefined)
-    }
+  const required = template === arm ? [...publicSecrets, 'analysisReconcileKey']
+    : template.parameters.sidecarDigest ? publicSecrets
+    : template.parameters.controllerDigest ? privateSecrets : []
+  const secure = Object.keys(template.parameters).filter(k => template.parameters[k].type.toLowerCase().includes('secure'))
+  assert.deepEqual(secure.sort(), required.toSorted())
+  for (const output of Object.values(template.outputs ?? {})) assert(!output.type.toLowerCase().includes('secure'))
+  for (const key of new Set([...publicSecrets, ...privateSecrets])) {
+    if (!required.includes(key)) assert.equal(template.parameters[key], undefined)
     assert(!JSON.stringify(template.outputs ?? {}).includes(key))
   }
+}
+
+// Secure values in an ARM conditional are opaque in snapshots. Check both
+// the guard and the actual secret sources before inspecting the resolved apps.
+const sandboxModule = Object.values(arm.resources).find(r => r.properties?.parameters?.controllerDigest).properties
+assert.match(sandboxModule.parameters.analysisReconcileKey,
+  /^\[if\(equals\(parameters\('analysisReconcileKey'\), parameters\('analysisSigningKey'\)\), createObject\('value', fail\('[^']+'\)\), createObject\('value', parameters\('analysisReconcileKey'\)\)\)\]$/)
+for (const suffix of ['containerApps', 'jobs']) {
+  const resource = Object.values(sandboxModule.template.resources).find(r => r.type.endsWith('/' + suffix))
+  const secrets = resource.properties.configuration.secrets
+  assert.deepEqual(secrets.find(s => s.name === 'analysis-reconcile'),
+    { name: 'analysis-reconcile', value: "[parameters('analysisReconcileKey')]" })
 }
 
 function verifyPermissions(raw) {
@@ -110,7 +138,7 @@ function verifyPermissions(raw) {
 }
 
 function verify({ diagnostics, predictedResources: resources, outputs }, mode, stage, proxy, small, regions) {
-  const { location = 'eastus', identityLocation = location } = regions
+  const { location = 'eastus2', identityLocation = location } = regions
   assert.deepEqual(diagnostics, [])
   const all = suffix => resources.filter(r => r.type.endsWith('/' + suffix))
   function one(suffix) {
@@ -118,22 +146,55 @@ function verify({ diagnostics, predictedResources: resources, outputs }, mode, s
     assert.equal(found.length, 1, suffix)
     return found[0]
   }
-  assert.equal(all('roleAssignments').length, 0)
+  for (const resource of resources.filter(r => r.type.startsWith('Microsoft.App/'))) {
+    assert(['managedEnvironments', 'managedEnvironments/managedCertificates', 'managedEnvironments/certificates',
+      'containerApps', 'jobs', 'sandboxGroups'].includes(resource.type.slice('Microsoft.App/'.length)), resource.type)
+    assert.equal(resource.location, resource.type.endsWith('/sandboxGroups') ? 'eastus2' : location, resource.type)
+  }
   assert.equal(all('workspaces').length, 0)
   assert.equal(all('diagnosticSettings').length, 0)
   assert(!JSON.stringify(outputs).includes('secret'))
-  const identity = one('userAssignedIdentities')
-  const account = one('databaseAccounts')
+  const identities = all('userAssignedIdentities')
+  assert.equal(identities.length, 2)
+  const identity = identities.find(r => r.name === 'm365mcp-identity')
+  const controllerIdentity = identities.find(r => r.name === 'm365mcp-controller-identity')
   assert.equal(identity.location, identityLocation)
-  assert.equal(identity.name, 'm365mcp-identity')
+  assert.equal(controllerIdentity.location, location)
+  for (const [id, prefix] of [[identity.id, 'uami'], [controllerIdentity.id, 'controller']]) {
+    assert.equal(outputs[prefix + 'PrincipalId'], "[reference('" + id + "', '2023-01-31').principalId]")
+    assert.equal(outputs[prefix + 'ClientId'], "[reference('" + id + "', '2023-01-31').clientId]")
+  }
+  const group = one('sandboxGroups')
+  assert.equal(group.id, outputs.sandboxGroupId)
+  assert.equal(group.name, 'm365mcp-analysis')
+  assert.equal(group.apiVersion, '2026-07-01')
+  assert.equal(group.identity, undefined)
+  assert.deepEqual(group.properties, {})
+  const owner = one('roleAssignments')
+  assert(owner.id.startsWith("[extensionResourceId('" + group.id + "', 'Microsoft.Authorization/roleAssignments',"))
+  assert.deepEqual(owner.properties, {
+    principalType: 'ServicePrincipal', principalId: outputs.controllerPrincipalId,
+    roleDefinitionId: '/subscriptions/00000000-0000-0000-0000-000000000999/providers/Microsoft.Authorization/roleDefinitions/c24cf47c-5077-412d-a19c-45202126392c',
+  })
+
+  const account = one('databaseAccounts')
+  assert.equal(account.id, outputs.cosmosAccountId)
   assert.equal(account.location, location)
   assert.equal(account.properties.locations[0].locationName, location)
-  for (const resource of resources.filter(r => r.type.startsWith('Microsoft.App/'))) {
-    assert.equal(resource.location, location, resource.type)
+  assert.equal(outputs.cosmosDatabase, 'sessions')
+  assert.equal(all('sqlDatabases').length, 2)
+  assert.equal(all('sqlDatabases/containers').length, 2)
+  for (const [database, id] of [['sessions', 'auth_state'], ['analysis', 'leases']]) {
+    const db = all('sqlDatabases').find(r => r.name === account.name + '/' + database)
+    assert.deepEqual(db.properties, { resource: { id: database } })
+    const state = all('sqlDatabases/containers').find(r => r.name === db.name + '/' + id).properties
+    assert.deepEqual(state.resource, { id, partitionKey: { paths: ['/pk'], kind: 'Hash', version: 2 }, defaultTtl: -1 })
+    assert.deepEqual(state.options, mode === 'free-tier' ? { throughput: 400 } : undefined)
   }
-  const db = one('sqlDatabases')
-  const state = one('sqlDatabases/containers').properties
   const props = account.properties
+  assert.deepEqual(props.consistencyPolicy, { defaultConsistencyLevel: 'Strong' })
+  assert.equal(props.disableKeyBasedMetadataWriteAccess, true)
+  assert.equal(props.minimalTlsVersion, 'Tls12')
   assert.equal(props.disableLocalAuth, true)
   assert.equal(props.enableMultipleWriteLocations, false)
   assert.equal(props.locations.length, 1)
@@ -143,38 +204,33 @@ function verify({ diagnostics, predictedResources: resources, outputs }, mode, s
       backupIntervalInMinutes: 240, backupRetentionIntervalInHours: 8, backupStorageRedundancy: 'Local',
     },
   })
-  assert.equal(db.properties.options, undefined)
-  assert.equal(state.resource.defaultTtl, -1)
-  assert.deepEqual(state.resource.partitionKey.paths, ['/pk'])
-  assert.equal(state.resource.id, 'auth_state')
   if (mode === 'free-tier') {
     assert.equal(props.enableFreeTier, true)
     assert.equal(props.capacity.totalThroughputLimit, 1000)
     assert.equal(props.capabilities, undefined)
-    assert.deepEqual(state.options, { throughput: 400 })
   } else {
     assert.equal(props.enableFreeTier, undefined)
     assert.equal(props.capacity, undefined)
     assert.deepEqual(props.capabilities, [{ name: 'EnableServerless' }])
-    assert.equal(state.options, undefined)
   }
 
   const assignments = all('sqlRoleAssignments')
   const principals = small ? [outputs.uamiPrincipalId, operator] : [outputs.uamiPrincipalId]
-  assert.equal(all('sqlRoleDefinitions').length, 2)
-  assert.equal(assignments.length, 2 * principals.length)
+  const controllers = [outputs.controllerPrincipalId]
+  assert.equal(all('sqlRoleDefinitions').length, 3)
+  assert.equal(assignments.length, 2 * (principals.length + 1))
   const action = 'Microsoft.DocumentDB/databaseAccounts/'
-  const roleActions = new Map([
-    [account.id, [action + 'readMetadata']],
-    [account.id + '/dbs/sessions/colls/auth_state',
-      ['items/create', 'items/read', 'items/replace', 'items/upsert', 'items/delete', 'executeQuery', 'readChangeFeed']
-        .map(name => action + 'sqlDatabases/containers/' + name)],
-  ])
-  for (const [scope, dataActions] of roleActions) {
+  const items = (...names) => names.map(name => action + 'sqlDatabases/containers/' + name)
+  for (const [scope, allowed, dataActions] of [
+    [account.id, [...principals, ...controllers], [action + 'readMetadata']],
+    [account.id + '/dbs/sessions/colls/auth_state', principals, items('items/create', 'items/read',
+      'items/replace', 'items/upsert', 'items/delete', 'executeQuery', 'readChangeFeed')],
+    [account.id + '/dbs/analysis/colls/leases', controllers, items('items/create', 'items/read', 'items/replace')],
+  ]) {
     const role = all('sqlRoleDefinitions').find(r => r.properties.assignableScopes[0] === scope)
     assert.deepEqual(role.properties.assignableScopes, [scope])
     assert.deepEqual(role.properties.permissions, [{ dataActions }])
-    for (const principalId of principals) {
+    for (const principalId of allowed) {
       const assignment = assignments.find(a => a.properties.scope === scope && a.properties.principalId === principalId)
       assert.equal(assignment.properties.roleDefinitionId, role.id)
     }
@@ -184,10 +240,73 @@ function verify({ diagnostics, predictedResources: resources, outputs }, mode, s
   assert.equal(aca.peerTrafficConfiguration.encryption.enabled, true)
   assert.deepEqual(aca.workloadProfiles, [{ name: 'Consumption', workloadProfileType: 'Consumption' }])
   assert.deepEqual(aca.appLogsConfiguration, {})
-  const app = one('containerApps')
+  assert.equal(all('containerApps').length, 2)
+  const app = all('containerApps').find(r => r.name === 'm365mcp-app')
+  const controller = all('containerApps').find(r => r.name === 'm365mcp-analysis')
+  const job = one('jobs')
+  const signing = { name: 'analysis-signing', value: "[parameters('analysisSigningKey')]" }
+  const reconcile = { name: 'analysis-reconcile', value: '[unknown()]' }
+  const signEnv = { name: 'ANALYSIS_SIGNING_KEY', secretRef: signing.name }
+  const cleanupEnv = { name: 'ANALYSIS_RECONCILE_KEY', secretRef: reconcile.name }
+  const audience = { name: 'ANALYSIS_CONTROLLER_URL',
+    value: "[format('https://{0}.internal.{1}', '" + controller.name + "', reference('" +
+      one('managedEnvironments').id + "', '2025-07-01').defaultDomain)]" }
+  const image = 'ghcr.io/novotnyllc/m365mcp-controller@sha256:' + env.CONTROLLER_DIGEST_HEX
+  const limits = { cpu: 0.25, memory: '0.5Gi' }
+  for (const workload of [app, controller, job]) {
+    assert.equal(workload.properties.environmentId, one('managedEnvironments').id)
+    assert.equal(workload.properties.workloadProfileName, 'Consumption')
+    assert.equal(workload.properties.template.volumes, undefined)
+    assert.equal(workload.properties.template.initContainers, undefined)
+    assert.equal(workload.properties.configuration.registries, undefined)
+  }
+  assert.deepEqual(controller.identity, { type: 'UserAssigned', userAssignedIdentities: { [controllerIdentity.id]: {} } })
+  assert.deepEqual(controller.properties.configuration, {
+    activeRevisionsMode: 'Single', secrets: [signing, reconcile],
+    ingress: { external: false, allowInsecure: false, targetPort: 8080, transport: 'http' },
+  })
+  assert.deepEqual(controller.properties.template.scale, { minReplicas: 0, maxReplicas: 1, cooldownPeriod: 30 })
+  assert.deepEqual(controller.properties.template.containers, [{
+    name: 'controller', image, resources: limits,
+    env: [
+      audience, signEnv, cleanupEnv,
+      { name: 'ANALYSIS_ENABLED', value: small ? 'false' : 'true' },
+      { name: 'ANALYSIS_MONTHLY_LIMIT', value: small ? '37' : '1000' },
+      { name: 'AZURE_CLIENT_ID', value: outputs.controllerClientId },
+      { name: 'COSMOS_ENDPOINT', value: outputs.cosmosEndpoint },
+      { name: 'COSMOS_DATABASE', value: 'analysis' },
+      { name: 'SANDBOX_ENDPOINT', value: 'https://management.eastus2.azuredevcompute.io' },
+      { name: 'SANDBOX_GROUP', value: group.id },
+      { name: 'SANDBOX_DISK_IMAGE', value: env.SANDBOX_DISK_IMAGE },
+      { name: 'SANDBOX_RUNNER_IMAGE', value: 'ghcr.io/novotnyllc/m365mcp-runner@sha256:' + env.RUNNER_DIGEST_HEX },
+    ],
+    probes: [{ type: 'Readiness', httpGet: { path: '/healthz', port: 8080 },
+      periodSeconds: 5, timeoutSeconds: 2, failureThreshold: 3 }],
+  }])
+  assert.equal(job.identity, undefined)
+  assert.deepEqual(job.properties.configuration, {
+    triggerType: 'Schedule', replicaTimeout: 45, replicaRetryLimit: 0, secrets: [reconcile],
+    scheduleTriggerConfig: { cronExpression: '*/15 * * * *', parallelism: 1, replicaCompletionCount: 1 },
+  })
+  assert.deepEqual(job.properties.template.containers, [{
+    name: 'cleanup', image, args: ['cleanup'], resources: limits, env: [audience, cleanupEnv],
+  }])
+  const metric = one('metricAlerts').properties
+  assert(metric.enabled)
+  assert.equal(metric.windowSize, 'PT15M')
+  assert.equal(metric.evaluationFrequency, 'PT1M')
+  assert.deepEqual(metric.scopes, [job.id])
+  assert.deepEqual(metric.actions, [{ actionGroupId: one('actionGroups').id }])
+  assert.deepEqual(metric.criteria.allOf, [{
+    name: 'ReconciliationFailed', metricNamespace: 'Microsoft.App/jobs', metricName: 'Executions',
+    dimensions: [{ name: 'state', operator: 'Include', values: ['Failed'] }],
+    criterionType: 'StaticThresholdCriterion', timeAggregation: 'Total', operator: 'GreaterThan', threshold: 0,
+  }])
+  assert.equal(JSON.stringify(resources).split('analysisSigningKey').length, 3)
+  assert.equal(JSON.stringify(resources).split('analysisReconcileKey').length, 1)
+
   const { configuration, template } = app.properties
-  assert.deepEqual(app.identity.userAssignedIdentities, { [identity.id]: {} })
-  assert.equal(app.properties.workloadProfileName, 'Consumption')
+  assert.deepEqual(app.identity, { type: 'UserAssigned', userAssignedIdentities: { [identity.id]: {} } })
   assert.deepEqual(template.scale, { minReplicas: 0, maxReplicas: 1 })
   assert.equal(configuration.activeRevisionsMode, 'Single')
   const ingress = configuration.ingress
@@ -195,7 +314,7 @@ function verify({ diagnostics, predictedResources: resources, outputs }, mode, s
   assert.equal(ingress.allowInsecure, false)
   assert.equal(ingress.targetPort, 8080)
   assert.equal(ingress.additionalPortMappings, undefined)
-  assert.deepEqual(configuration.secrets, [{ name: 'master-keys', value: "[parameters('masterKeysJson')]" }])
+  assert.deepEqual(configuration.secrets, [{ name: 'master-keys', value: "[parameters('masterKeysJson')]" }, signing])
   assert.equal(JSON.stringify(resources).split('masterKeysJson').length, 2)
   const bound = stage === 'bind'
   const host = bound ? 'mcp.example.org' : outputs.defaultFqdn
@@ -242,7 +361,8 @@ function verify({ diagnostics, predictedResources: resources, outputs }, mode, s
     })
   }
   assert.equal(sidecar.image, 'ghcr.io/novotnyllc/entra-mcp-auth-proxy@sha256:' + env.SIDECAR_DIGEST_HEX)
-  assert.deepEqual(sidecar.env.filter(v => v.secretRef), [{ name: 'MASTER_KEYS', secretRef: 'master-keys' }])
+  assert.deepEqual(sidecar.env.filter(v => v.secretRef), [{ name: 'MASTER_KEYS', secretRef: 'master-keys' }, signEnv])
+  assert.deepEqual(sidecar.env.filter(v => v.name.startsWith('ANALYSIS_')), [audience, signEnv])
   const vars = Object.fromEntries(sidecar.env.map(e => [e.name, e.value]))
   assert.equal(vars.ALLOWED_HOSTS, host)
   assert.equal(vars.PUBLIC_BASE_URL, origin)
@@ -267,6 +387,8 @@ function verify({ diagnostics, predictedResources: resources, outputs }, mode, s
   assert.equal(vars.ALLOWED_CIMD_CLIENTS, small ? 'https://client.example.org/metadata.json' : undefined)
   const synthetic = bound ? host : 'app.test.azurecontainerapps.io'
   const parsed = parseConfig({ ...vars, MASTER_KEYS: env.MASTER_KEYS, UAMI_CLIENT_ID: operator,
+    ANALYSIS_SIGNING_KEY: env.ANALYSIS_SIGNING_KEY,
+    ANALYSIS_CONTROLLER_URL: 'https://m365mcp-analysis.internal.test.eastus2.azurecontainerapps.io',
     PUBLIC_BASE_URL: 'https://' + synthetic, ALLOWED_HOSTS: synthetic, COSMOS_ENDPOINT: 'https://db.documents.azure.com:443/' })
   assert.equal(parsed.COSMOS_ENDPOINT, 'https://db.documents.azure.com')
   for (const type of ['Startup', 'Readiness', 'Liveness']) {
@@ -294,7 +416,7 @@ function verify({ diagnostics, predictedResources: resources, outputs }, mode, s
     const alert = alerts.find(a => a.properties.condition.allOf.some(c =>
       c.field === 'operationName' && c.equals === operation))?.properties
     assert(alert?.enabled, operation)
-    assert.deepEqual(alert.scopes, [identity.id])
+    assert.deepEqual(alert.scopes, [identity.id, controllerIdentity.id])
     assert.deepEqual(alert.condition.allOf, [
       { field: 'category', equals: 'Administrative' },
       { field: 'operationName', equals: operation },
@@ -323,6 +445,8 @@ try {
       .replace("param allowedTenants = ['example.org']", small ? [
         "param allowedSubjects = ['" + subject + "']",
         "param absoluteGrantTtlS = 2592000",
+        "param analysisEnabled = false",
+        "param analysisMonthlyLimit = 37",
         "param operatorPrincipalId = '" + operator + "'",
       ].join('\n') : "param allowedTenants = ['example.org']")
       + (proxy && stage === 'bind' ? "\nparam originCertPfxBase64 = 'ZmFrZQ=='\nparam originCertPassword = 'test'\n" : '')
