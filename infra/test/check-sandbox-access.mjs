@@ -57,9 +57,24 @@ function azure(args) {
 
 // Only return the fields needed to verify isolation, even if a provider starts
 // including additional configuration in a GET response.
+const listenerSettings = {
+  MS365_MCP_GRAPH_MAX_RETRIES: '0',
+  MS365_MCP_AUDIT_LOG: 'false',
+  MS365_MCP_REDACT_PII: 'true',
+  LOG_LEVEL: 'error',
+}
+const brokerSettings = {
+  PRESETS: JSON.stringify([
+    { name: 'Read-Only', origin: 'http://127.0.0.1:3001' },
+    { name: 'Full Access', origin: 'http://127.0.0.1:3000' },
+  ]),
+  PASSTHROUGH: JSON.stringify([{ path: '/attachment', origins: ['http://127.0.0.1:3100', 'http://127.0.0.1:3101'] }]),
+  ALLOWED_SCOPES: JSON.parse(readFileSync(new URL('../m365-scopes.lock.json', import.meta.url), 'utf8')).join(','),
+}
+// Project ENTRA_SCOPES so even an empty override fails the exact key-set check.
 const links = ['ANALYSIS_CONTROLLER_URL', 'SANDBOX_ENDPOINT', 'SANDBOX_GROUP', 'SANDBOX_DISK_IMAGE',
   'SANDBOX_RUNNER_IMAGE', 'AZURE_CLIENT_ID', 'UAMI_CLIENT_ID', 'M365_LISTENER_DIGEST', 'COSMOS_ENDPOINT',
-  'COSMOS_DATABASE']
+  'COSMOS_DATABASE', 'ENTRA_SCOPES', ...Object.keys(brokerSettings), ...Object.keys(listenerSettings)]
 const templateQuery = 'init:properties.template.initContainers[].name,volumes:properties.template.volumes[].name,' +
   'containers:properties.template.containers[].{name:name,image:image,command:command,args:args,' +
   'refs:env[?secretRef].secretRef,links:env[?' + links.map(link => "name=='" + link + "'").join(' || ') +
@@ -133,6 +148,16 @@ export function checkSandboxAccess(args, execute = azure) {
   requireCheck(database.disabled === true && database.consistency === 'Strong' &&
     /^https:\/\/[a-z0-9-]+\.documents\.azure\.com(?::443)?\/?$/.test(database.endpoint),
     'Cosmos requires managed identity and strong consistency')
+  requireCheck(new URL(database.endpoint).hostname === lower(account.split('/').at(-1)) + '.documents.azure.com',
+    'Cosmos endpoint does not match the deployed account')
+  for (const [db, id] of [['sessions', 'auth_state'], ['analysis', 'leases']]) {
+    const store = get(account + '/sqlDatabases/' + db + '/containers/' + id, cosmosVersion,
+      '{id:id,name:properties.resource.id,ttl:properties.resource.defaultTtl,partition:properties.resource.partitionKey}')
+    const key = store.partition
+    requireCheck(store.name === id && store.ttl === -1 && key?.kind === 'Hash' && key.version === 2 &&
+      Array.isArray(key.paths) && key.paths.length === 1 && key.paths[0] === '/pk',
+      'Unexpected Cosmos TTL or partition key for ' + db + '/' + id)
+  }
   const broker = get(app + 'containerApps/' + name + '-app', appVersion, workloadQuery)
   const privateApp = get(app + 'containerApps/' + name + '-analysis', appVersion, workloadQuery)
   const job = get(app + 'jobs/' + name + '-reconcile', appVersion, workloadQuery)
@@ -155,7 +180,8 @@ export function checkSandboxAccess(args, execute = azure) {
     const revisions = list(workload.id + '/revisions', appVersion, revisionQuery)
     requireCheck(revisions.every(r => typeof r.active === 'boolean'), 'Incomplete active revision inventory')
     const current = revisions.filter(r => r.active)
-    requireCheck(current.length === 1 && current[0].name === workload.latest && current[0].weight === 100,
+    requireCheck(current.length === 1 && current[0].name === workload.latest && current[0].weight === 100 &&
+      revisions.every(r => r.active || r.weight == null || r.weight === 0),
       'Unexpected active revision or traffic split')
     verifyTemplate(current[0], workload)
   }
@@ -181,8 +207,8 @@ export function checkSandboxAccess(args, execute = azure) {
         : key === 'cleanup' ? ['cleanup'] : []
       requireCheck(container.image === image && !container.command?.length &&
         JSON.stringify(container.args ?? []) === JSON.stringify(args), 'Unexpected image digest or startup command')
-      const values = listener ? {} : { ANALYSIS_CONTROLLER_URL: origin }
-      if (key === 'sidecar') Object.assign(values, {
+      const values = listener ? listenerSettings : { ANALYSIS_CONTROLLER_URL: origin }
+      if (key === 'sidecar') Object.assign(values, brokerSettings, {
         M365_LISTENER_DIGEST: pins.upstream, UAMI_CLIENT_ID: shared.client,
         COSMOS_ENDPOINT: database.endpoint, COSMOS_DATABASE: 'sessions',
       })
@@ -192,9 +218,12 @@ export function checkSandboxAccess(args, execute = azure) {
         AZURE_CLIENT_ID: controller.client, COSMOS_ENDPOINT: database.endpoint, COSMOS_DATABASE: 'analysis',
       })
       const settings = container.links ?? []
+      const reason = listener ? 'Unexpected listener retry or logging settings'
+        : isBroker ? 'Unexpected broker routing, scope or identity link'
+        : 'Unexpected controller, identity, sandbox, image or storage link'
       requireCheck(matches(settings.map(v => v.name), Object.keys(values)) && settings.every(v =>
         Object.hasOwn(values, v.name) && (v.name === 'SANDBOX_GROUP' ? same(v.setting, group) : v.setting === values[v.name])),
-      'Unexpected controller, identity, sandbox, image or storage link')
+        reason + ' on ' + key + (template === workload ? ' in template' : ' in serving revision'))
     }
   }
   for (const workload of [broker, privateApp, job]) verifyTemplate(workload, workload)
