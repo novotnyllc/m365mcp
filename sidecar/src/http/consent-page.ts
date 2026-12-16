@@ -105,7 +105,7 @@ function shortcuts(groups: readonly ConsentGroup[], section?: string) {
     ${action("none", "All off")}
     ${ordinary.some(g => g.read) ? action("read", "Read only") : ""}
     ${ordinary.some(g => g.write) ? action("write", "Read &amp; write") : ""}
-    ${section && actions.length ? `<p>Read &amp; write includes ${new Intl.ListFormat("en").format(actions)}.</p>` : ""}
+    ${actions.length ? `<p>Read &amp; write includes ${new Intl.ListFormat("en").format(actions)}.</p>` : ""}
     ${broad ? `<p>These shortcuts leave “${escape(broad.section ?? broad.label)}” off.
       ${broad.write ? `<strong>Separate write permission</strong> · ${escape(broad.write)}` : ""}</p>` : ""}
   </div>`;
@@ -189,7 +189,7 @@ export function consentPage(
     `<div class="request">
       <section class="identity">
         <h1>Review connection</h1>
-        <p>Approve only connections you started yourself.</p>
+        <p>Approve only connections you started yourself. An app can claim a public client ID without proving its identity.</p>
         <dl>
           <dt>${icon("account")}Signed in as</dt><dd><bdi>${escape(data.label)}</bdi></dd>
           <dt>${icon("client")}MCP client ID</dt>
