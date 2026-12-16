@@ -1,0 +1,156 @@
+// Node 26, openssl and a preinstalled Chromium headless shell. No tenant or browser profile is used.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { once } from "node:events";
+import https from "node:https";
+import { chromium } from "playwright-core";
+import policy from "../../infra/m365-permissions.json" with { type: "json" };
+import scopes from "../../infra/m365-scopes.lock.json" with { type: "json" };
+import { parseConfig } from "../../sidecar/src/config.ts";
+import { challenge, random } from "../../sidecar/src/crypto/pkce.ts";
+import { createApp, initialize } from "../../sidecar/src/http/server.ts";
+import { env, oid, tid } from "../../sidecar/test/fixtures.ts";
+import { Memory } from "../../sidecar/test/memory.ts";
+
+async function listen(server) {
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  return "https://127.0.0.1:" + server.address().port;
+}
+
+let step = "generating the ephemeral TLS certificate";
+async function exercise(browser, tls, scenario, javaScriptEnabled) {
+  // Give each case fresh cookies, storage and rate limits.
+  step = "starting the test servers";
+  const sidecar = https.createServer(tls);
+  const client = https.createServer(tls);
+  const page = await browser.newPage({
+    ignoreHTTPSErrors: true, javaScriptEnabled,
+    viewport: { width: 390, height: 844 }, colorScheme: "dark",
+  });
+  page.setDefaultTimeout(8000);
+  try {
+    const origin = await listen(sidecar);
+    const target = await listen(client);
+    const client_id = target + "/metadata";
+    const redirect_uri = target + "/done";
+    let returned, post, refreshes = 0;
+    client.on("request", (req, res) => {
+      returned = { params: new URL(req.url, target).searchParams, referer: req.headers.referer };
+      res.end("Done");
+    });
+    const config = parseConfig({
+      ...env, PUBLIC_BASE_URL: origin, ALLOWED_HOSTS: new URL(origin).host,
+      MASTER_KEYS: JSON.stringify({ current: randomBytes(32).toString("base64") }),
+      ALLOWED_SCOPES: scopes.join(" "), ENTRA_SCOPES: scopes.join(" "),
+      PERMISSION_GROUPS: scenario === "generic" ? undefined : JSON.stringify(policy),
+    });
+    const identity = { tid, oid, label: "Test account", refresh: random(), access: random(), expires: Math.floor(Date.now() / 1000) + 3600 };
+    const runtime = await initialize(config, new Memory(), () => true, {
+      authorize: () => ({ url: new URL("/callback?code=test", origin), nonce: random(), verifier: random() }),
+      exchange: async () => identity,
+      refresh: async () => { refreshes++; return identity; },
+    });
+    runtime.resolver.resolve = async () => ({ client_id, redirect_uris: [redirect_uri] });
+    const app = createApp(config, Promise.resolve(runtime), () => {});
+    sidecar.on("request", (req, res) => {
+      if (req.method === "POST" && req.url.startsWith("/consent/")) post = req.headers;
+      app.emit("request", req, res);
+    });
+    await page.route("**/*", route =>
+      [origin, target].includes(new URL(route.request().url()).origin) ? route.continue() : route.abort(),
+    );
+
+    step = "opening the browser consent page";
+    const code_verifier = random();
+    const params = new URLSearchParams({
+      client_id, redirect_uri, response_type: "code", code_challenge_method: "S256",
+      code_challenge: challenge(code_verifier), state: "client-state",
+    });
+    if (scenario === "send") params.set("scope", policy.groups.find(g => g.id === "send").write.scopes.join(" "));
+    await page.goto(origin + "/authorize?" + params);
+    assert(new URL(page.url()).pathname.startsWith("/consent/"));
+
+    step = "checking the permission controls";
+    const button = value => page.locator('button[value="' + value + '"]');
+    const quick = value => page.locator('button[data-set="' + value + '"]');
+    const radio = (id, level) => page.locator('input[name="access.' + id + '"][value="' + level + '"]');
+    if (scenario === "generic") {
+      assert(await page.locator('input[name="preset"]').first().isChecked());
+    } else if (javaScriptEnabled) {
+      assert(await button("approve").isDisabled());
+      if (scenario === "send") {
+        assert.equal(await quick("read").count(), 0);
+        assert.equal(await page.getByRole("radiogroup").count(), 1);
+      }
+      await quick(scenario === "read" ? "read" : "write").click();
+      assert(await radio("send", scenario === "read" ? "none" : "write").isChecked());
+      if (scenario === "narrow") {
+        await radio("send", "none").click();
+        assert(await radio("advanced", "read").isChecked());
+        await radio("mail", "none").click();
+        assert(await radio("advanced", "none").isChecked());
+      }
+    } else if (scenario === "manual") {
+      await radio("mail", "read").click();
+      await radio("send", "write").click();
+    }
+
+    step = "posting the browser decision";
+    const [response] = await Promise.all([
+      page.waitForResponse(r => r.request().method() === "POST"),
+      button(scenario === "cancel" ? "cancel" : "approve").click(),
+    ]);
+    assert(post.origin === origin && (!post.referer || post.referer === origin + "/"));
+    if (scenario === "empty") {
+      assert(response.status() === 400 && !returned && !refreshes);
+      assert(await page.getByRole("heading", { name: "Start a new connection" }).isVisible());
+      return;
+    }
+    assert(response.status() === 302 && !returned.referer);
+    const { params: result } = returned;
+    assert(result.get("state") === "client-state" && result.get("iss") === origin);
+    if (scenario === "cancel") {
+      assert(result.get("error") === "access_denied" && !result.has("code") && !refreshes);
+      return;
+    }
+    step = "redeeming the authorization code";
+    assert(refreshes === 1 && result.has("code"));
+    const token = await page.request.post(origin + "/token", {
+      form: { client_id, redirect_uri, grant_type: "authorization_code", code: result.get("code"), code_verifier },
+      maxRedirects: 0,
+    });
+    assert(token.status() === 200 && (await token.json()).access_token);
+  } finally {
+    for (const server of [sidecar, client]) {
+      server.closeAllConnections();
+      server.close();
+    }
+    await page.close();
+  }
+}
+
+let browser, current;
+try {
+  const bundle = execFileSync("openssl", [
+    "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=127.0.0.1",
+    "-keyout", "-", "-out", "-",
+  ], { stdio: ["ignore", "pipe", "ignore"] });
+  step = "launching headless Chromium (install the shell or set M365_CHROMIUM_PATH)";
+  browser = await chromium.launch({
+    headless: true, executablePath: process.env.M365_CHROMIUM_PATH || undefined,
+    args: ["--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"],
+  });
+  for (const name of ["empty", "manual", "cancel", "generic", "read", "full", "narrow", "send"]) {
+    current = name;
+    await exercise(browser, { key: bundle, cert: bundle }, name, !["empty", "manual", "cancel"].includes(name));
+    console.log("Consent passed", name);
+  }
+} catch {
+  // Playwright errors can include callback URLs, request bodies and cookies.
+  console.error("Browser consent failed while", step, current ?? "");
+  process.exitCode = 1;
+} finally {
+  await browser?.close();
+}
