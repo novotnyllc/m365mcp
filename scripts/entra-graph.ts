@@ -40,7 +40,7 @@ const application = ids.extend({
     name: z.string(), essential: z.boolean(), source: z.string().nullable().optional(),
   })) }).nullable(),
   keyCredentials: none, appRoles: none,
-  passwordCredentials: z.array(z.object({ endDateTime: z.string(), startDateTime: z.string() })).max(1),
+  passwordCredentials: z.array(z.object({ keyId: guid, endDateTime: z.string(), startDateTime: z.string() })).max(1),
   requiredResourceAccess: z.array(z.object({
     resourceAppId: z.literal(graphId),
     resourceAccess: z.array(z.object({ id: guid, type: z.literal("Scope") })),
@@ -175,9 +175,9 @@ async function graphRequest(tid: string, path: string, data?: unknown) {
   });
 }
 export async function addPassword(tid: string, path: string) {
-  return z.object({ secretText: z.string().min(1) }).parse(await graphRequest(tid, path + "/addPassword", {
+  return z.object({ keyId: guid, secretText: z.string().min(1) }).parse(await graphRequest(tid, path + "/addPassword", {
     passwordCredential: { displayName: "m365mcp off-Azure" },
-  })).secretText;
+  }));
 }
 
 export async function resolvePolicy(tenants: string[], subjects: string[], upns: string[]) {

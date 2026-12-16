@@ -5,7 +5,7 @@ import { pathToFileURL } from "node:url";
 import { afterAll, beforeEach, onTestFinished, afterEach, expect, test, vi } from "vitest";
 import { run } from "../setup-entra.ts";
 
-const files = vi.hoisted(() => ({ sandbox: "" }));
+const files = vi.hoisted(() => ({ sandbox: "", failWrite: false }));
 vi.mock("node:fs", async importOriginal => {
   const fs = await importOriginal<typeof import("node:fs")>();
   // Never write to the real lock, even if a negative approval test regresses.
@@ -17,7 +17,10 @@ vi.mock("node:fs", async importOriginal => {
     return path;
   }
   return { ...fs,
-    writeFileSync: (path: URL, data: string, opt: object) => fs.writeFileSync(redirect(path), data, opt),
+    writeFileSync: (path: URL, data: string, opt: object) => {
+      if (files.failWrite && typeof path === "number") throw Error("No space");
+      fs.writeFileSync(redirect(path), data, opt);
+    },
     renameSync: (from: URL, to: URL) => fs.renameSync(redirect(from) as URL, redirect(to) as URL),
   };
 });
@@ -241,7 +244,7 @@ const drift: [string, (s: State) => void][] = [
   ["extra redirect", s => s.app.spa = { redirectUris: ["https://bad.test"] }],
   ["second FIC", s => s.credentials.push(s.credentials[0]!)],
   ["wrong FIC", s => s.credentials[0]!.subject = partner],
-  ["second password", s => s.app.passwordCredentials = [{ startDateTime: "2001", endDateTime: "2035" }]],
+  ["second password", s => s.app.passwordCredentials = [{ keyId: oid, startDateTime: "2001", endDateTime: "2035" }]],
   ["certificate", s => s.app.keyCredentials = [{}]],
   ["app role", s => s.app.appRoles = [{}]],
   ["application permission", s => s.app.requiredResourceAccess = [{ resourceAppId: graph,
@@ -271,8 +274,8 @@ test("secret mode issues once to a private, exclusive file and does not log it",
   const file = join(temp, "secret");
   const args = [...target, "--phase", "finalize", "--auth-mode", "secret", "--secret-file", file];
   vi.stubGlobal("fetch", vi.fn(() => {
-    state.app.passwordCredentials = [{ startDateTime: "2000", endDateTime: "2100" }];
-    return Response.json({ secretText: "secret-canary" });
+    state.app.passwordCredentials = [{ keyId: oid, startDateTime: "2000", endDateTime: "2100" }];
+    return Response.json({ keyId: oid, secretText: "secret-canary" });
   }));
   writeFileSync(file, "existing");
   await expect(run(args)).rejects.toThrow();
@@ -280,10 +283,37 @@ test("secret mode issues once to a private, exclusive file and does not log it",
   rmSync(file);
   await run(args);
   await run(args);
-  await run([...target, "--verify", "--auth-mode", "secret"]);
+  const reuse = [...target, "--verify", "--auth-mode", "secret"];
+  const pin = file + ".key-id";
+  expect(readFileSync(pin, "utf8").trim()).toBe(oid);
+  await expect(run(reuse)).rejects.toThrow(/key ID/);
+  await run([...reuse, "--secret-key-id-file", pin]);
+  state.app.passwordCredentials = [{ keyId: partner, startDateTime: "2000", endDateTime: "2100" }];
+  await expect(run([...reuse, "--secret-key-id-file", pin])).rejects.toThrow(/key ID/);
+  await expect(run(args)).rejects.toThrow(/key ID/);
   expect(fetch).toHaveBeenCalledTimes(1);
   expect(statSync(file).mode & 0o777).toBe(0o600);
   expect(readFileSync(file, "utf8")).toBe("secret-canary");
+  expect(output()).not.toContain("canary");
+});
+
+test("a failed secret write leaves no usable key ID, and a retry does not trust the orphan", async () => {
+  const state = setup();
+  await run([...bootstrap, flag]);
+  const file = join(temp, "failed-secret");
+  const args = [...target, "--phase", "finalize", "--auth-mode", "secret", "--secret-file", file];
+  vi.stubGlobal("fetch", vi.fn(() => {
+    state.app.passwordCredentials = [{ keyId: oid, startDateTime: "2000", endDateTime: "2100" }];
+    return Response.json({ keyId: oid, secretText: "secret-canary" });
+  }));
+  files.failWrite = true;
+  try {
+    await expect(run(args)).rejects.toThrow();
+  } finally {
+    files.failWrite = false;
+  }
+  await expect(run(args)).rejects.toThrow();
+  expect(fetch).toHaveBeenCalledTimes(1);
   expect(output()).not.toContain("canary");
 });
 

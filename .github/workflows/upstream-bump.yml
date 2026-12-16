@@ -48,27 +48,12 @@ jobs:
       pull-requests: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
       - name: Open a digest-only review
         shell: bash
         env:
           DIGEST: ${{ needs.resolve.outputs.digest }}
           SCOPES: ${{ needs.inspect.outputs.scopes }}
           GH_TOKEN: ${{ github.token }}
-        run: |
-          [[ "$DIGEST" =~ ^[a-f0-9]{64}$ ]]
-          branch="codex/upstream-$DIGEST"
-          case "$SCOPES" in
-            matched) note='Both reports match the reviewed scope union.' ;;
-            drift) note='Scope drift detected. CI will block this change until the scope diff is explicitly reviewed and reconciled.' ;;
-            *) exit 1 ;;
-          esac
-          existing=$(gh pr list --state open --head "$branch" --json number --jq 'length')
-          if [[ "$existing" != 0 ]]; then exit 0; fi
-          sed -i -E "s/^param upstreamDigest string = '[a-f0-9]{64}'$/param upstreamDigest string = '$DIGEST'/" infra/main.bicep
-          git switch -c "$branch"
-          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
-            commit -m "chore(deps): update upstream container digest" -- infra/main.bicep
-          git push origin "HEAD:refs/heads/$branch"
-          run="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-          gh pr create --base main --head "$branch" --title "chore(deps): update upstream container digest" \
-            --body "$note Review [the permission comparison]($run) and the pinned image before merging. The scope lock is unchanged."
+        run: bash scripts/propose-upstream.sh

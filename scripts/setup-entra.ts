@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { closeSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { closeSync, fsyncSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
@@ -55,7 +55,7 @@ function options(args: string[]) {
   const { values: v, tokens } = parseArgs({ args, tokens: true, options: {
     phase: string, verify: boolean, "check-scopes": boolean, "tenant-id": string, "client-id": string,
     "display-name": string, "full-permissions": string, "read-permissions": string,
-    "approve-scope-additions": boolean, "auth-mode": string, "secret-file": string,
+    "approve-scope-additions": boolean, "auth-mode": string, "secret-file": string, "secret-key-id-file": string,
     "callback-url": string, "uami-principal-id": string, "allowed-tenants": string,
     "subject-domains": string, upns: string,
   } });
@@ -92,8 +92,12 @@ function options(args: string[]) {
   requireCondition(bootstrap || mode === "secret" ? !uami : uami, "Use --uami-principal-id only with FIC finalize or verify");
   requireCondition(file === undefined || phase === "finalize" && mode === "secret" && isAbsolute(file),
     "Only use --secret-file with secret finalize and an absolute path");
+  const pin = v["secret-key-id-file"];
+  requireCondition(pin === undefined || mode === "secret" && !file && isAbsolute(pin),
+    "Use a separate absolute --secret-key-id-file for verification or reuse");
+  const keyIdFile = file ? file + ".key-id" : pin;
   const csv = (s?: string) => s === undefined ? [] : s.toLowerCase().split(",").map(x => x.trim());
-  return { phase, tid, client, name, callback, mode, uami, file, desired, changed,
+  return { phase, tid, client, name, callback, mode, uami, file, keyIdFile, desired, changed,
     approve: !!v["approve-scope-additions"], tenants: csv(v["allowed-tenants"]),
     subjects: csv(v["subject-domains"]), upns: csv(v.upns) };
 }
@@ -125,6 +129,9 @@ function checkCredential({ app, credential }: Registration, o: Settings) {
   if (password) {
     requireCondition(o.mode === "secret" && Date.parse(password.startDateTime) <= Date.now() &&
       Date.parse(password.endDateTime) > Date.now(), "Unexpected or inactive client secret");
+    requireCondition(o.keyIdFile, "Missing key ID. Supply --secret-key-id-file from issuance");
+    const saved = readFileSync(o.keyIdFile, "utf8").trim();
+    requireCondition(saved === password.keyId, "Unexpected client secret key ID. Check for replacement or partial issuance");
   }
   if (credential) {
     requireCondition(o.mode === "fic" && credential.issuer === issuer(o.tid) &&
@@ -136,10 +143,20 @@ function checkCredential({ app, credential }: Registration, o: Settings) {
 }
 
 async function issuePassword(o: Settings, path: string) {
-  requireCondition(o.file, "Supply --secret-file for initial secret issuance");
+  requireCondition(o.file && o.keyIdFile, "Supply --secret-file for initial secret issuance");
   const fd = openSync(o.file, "wx", 0o600);
   try {
-    writeFileSync(fd, await addPassword(o.tid, path));
+    const pin = openSync(o.keyIdFile, "wx", 0o600);
+    try {
+      const { secretText, keyId } = await addPassword(o.tid, path);
+      writeFileSync(fd, secretText);
+      fsyncSync(fd);
+      // Only persist the expected credential ID after the secret has been saved.
+      writeFileSync(pin, keyId + "\n");
+      fsyncSync(pin);
+    } finally {
+      closeSync(pin);
+    }
   } finally {
     closeSync(fd);
   }

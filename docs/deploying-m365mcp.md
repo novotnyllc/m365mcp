@@ -129,7 +129,13 @@ node scripts/setup-entra.ts --verify "${registration[@]}"
 
 Finalization installs the sole Web callback and `m365mcp-uami` credential with audience `api://AzureADTokenExchange`. Verify checks directory state without changing it. Inspect the UAMI's own permissions separately against [the Cosmos module](../infra/modules/cosmos.bicep).
 
-For a Graph deployment outside Azure, replace the UAMI argument with `--auth-mode secret`. On initial finalize add `--secret-file` with an absolute, nonexistent path inside a private directory. Import the file into your secret store, remove the temporary copy and omit the file argument on verify. See [standalone credentials](standalone-sidecar.md#register-the-proxy-and-provision-storage). Never add a second credential as a workaround for failed federation.
+### Off-Azure secret issuance
+
+For a Graph deployment outside Azure, replace the UAMI argument with `--auth-mode secret`. On the initial finalize, add `--secret-file "$SECRET_PATH"` with an absolute, nonexistent path in a private directory. The script creates two mode-0600 files. The first contains the secret. Its sibling `$SECRET_PATH.key-id` records the nonsecret Graph credential ID after the secret has been saved.
+
+Import the secret into your vault, confirm it was saved, and remove the temporary secret file. Retain the ID file under operator control. Replace `--secret-file` with `--secret-key-id-file "$SECRET_PATH.key-id"` on subsequent finalize and verify runs. Verification checks the pinned ID and validity period. Use a live sign-in to check the runtime credential. See [standalone credentials](standalone-sidecar.md#register-the-proxy-and-provision-storage).
+
+If issuance fails, stop and inspect the application's password credentials before retrying. If the vault copy or ID cannot be verified, revoke the orphaned credential in Entra, confirm that no credential remains, and repeat issuance with a fresh path. Investigate an unexpected replacement before making changes. Never copy an unknown ID into the pin file to pass verification, or add a second credential as a workaround for failed federation.
 
 ## Verify the deployment
 
@@ -144,6 +150,12 @@ The script checks TLS, health and readiness, OAuth metadata, anonymous challenge
 3. Exercise code exchange and refresh against `/organizations/oauth2/v2.0/token` through the client. Stop rollout if either fails with managed identity federation. Investigate issuer, subject, audience, tenant policy and replication before retrying.
 4. Fetch a real test attachment from each preset over HTTPS on the public host. Check `Content-Disposition: attachment`, `X-Content-Type-Options: nosniff` and sandbox CSP. Verify only port 8080 is targeted by ingress and loopback ports 3100 and 3101 remain private. Inspect logs for leaks without copying live tokens or ticket URLs.
 5. Revoke the test grant, allow for cache expiry and confirm requests fail. Repeat after a cold start and each upgrade.
+
+### Shared listener limits
+
+Each pinned upstream counts `/mcp` requests by source IP. All grants routed to the same listener share its loopback address and **120 requests per 60 seconds**, including denied requests. Full and Read-Only have separate counters. Each dedicated attachment listener also limits downloads to 60 requests per minute per address. These limits apply in addition to the sidecar quotas. If a listener returns HTTP 429, pause requests to that preset until its window resets. Changing accounts or renewing a grant does not reset the counter.
+
+[CI](../.github/workflows/ci.yml) runs the [listener check](../scripts/test/pinned-upstream.mjs) inside the pinned image with networking disabled, a read-only root and bounded writable log storage. It compares discovery against each permission report, checks the tool catalogs and Read-Only write rejection, inspects logs with synthetic canaries, and verifies the shared MCP and attachment limits. Keep the live checks above for real authentication, Graph access and attachment handling.
 
 ## Onboard an external tenant
 
@@ -200,6 +212,8 @@ node scripts/setup-entra.ts --phase finalize "${registration[@]}" \
   --full-permissions "$FULL_REPORT" --read-permissions "$READ_REPORT" \
   --approve-scope-additions
 ```
+
+If a workflow pushed the digest branch but could not open the PR, rerun it. The updater reuses the branch only when it has one matching digest-only commit based on main. A conflict leaves the branch untouched for inspection.
 
 Review and commit the resulting lock alongside the digest change. Reconcile partner consent, rerun CI, verify the attested sidecar digest, redeploy and repeat verification. For rollback restore the prior reviewed template, lock and digest pair while retaining the current secret store. Reconcile actual consent and revoke stale grants separately. Reverting an image cannot withdraw directory permissions.
 

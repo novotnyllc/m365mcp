@@ -57,7 +57,7 @@ jobs:
           node-version-file: .nvmrc
           package-manager-cache: false
       - run: npm ci --ignore-scripts --omit=dev
-      - name: Inspect immutable upstream without network, credentials or mounts
+      - name: Inspect immutable upstream without network, credentials or host mounts
         shell: bash
         env:
           CANDIDATE: ${{ inputs.candidate }}
@@ -69,14 +69,25 @@ jobs:
           [[ "$digest" =~ ^[a-f0-9]{64}$ ]]
           image="ghcr.io/softeria/ms-365-mcp-server@sha256:$digest"
           docker pull --platform linux/amd64 "$image"
+          isolated=(
+            --rm --pull never --platform linux/amd64 --network none --read-only
+            --user 1000:1000 --cap-drop ALL --security-opt no-new-privileges --pids-limit 128
+            --memory 768m --cpus 1 --log-driver none
+            --tmpfs '/tmp:rw,noexec,nosuid,nodev,size=16m,uid=1000,gid=1000,mode=0700'
+            --env MS365_MCP_LOG_DIR=/tmp/logs
+          )
           report() {
-            timeout 90s docker run --rm --pull never --platform linux/amd64 --network none --read-only \
-              --user 1000:1000 --cap-drop ALL --security-opt no-new-privileges --pids-limit 128 \
-              --memory 768m --cpus 1 --log-driver none "$image" --org-mode --list-permissions "$@" \
+            timeout 90s docker run "${isolated[@]}" "$image" --org-mode --list-permissions "$@" \
               2>/dev/null | head -c 524288
           }
           report > "$RUNNER_TEMP/full.json"
           report --read-only > "$RUNNER_TEMP/read.json"
+          # Feed the offline harness through stdin. Never relay candidate-controlled logs to Actions.
+          if ! timeout 120s docker run "${isolated[@]}" -i --entrypoint node "$image" --input-type=module - \
+            < scripts/test/pinned-upstream.mjs >/dev/null 2>&1; then
+            echo "::error::Isolated listener, tool, log or rate-limit check failed. Reproduce in an isolated container."
+            exit 1
+          fi
       - name: Compare full and read-only permissions with the reviewed union
         id: compare
         shell: bash
