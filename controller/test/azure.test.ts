@@ -3,6 +3,9 @@ import { expect, test, vi } from "vitest";
 import { transportContract } from "../../scripts/test/sandbox-scenarios.ts";
 import { azure } from "../src/azure.ts";
 import { ConfigurationError } from "../src/sandbox.ts";
+import { controller } from "../src/controller.ts";
+import { config as signing, fixture as ledgerFixture, reservation, plan } from "./fixture.ts";
+import { mac } from "../../sidecar/src/analysis-wire.ts";
 
 const run = "23".repeat(16);
 const id = "guest-1";
@@ -168,9 +171,9 @@ test("a definitive invalid create is a configuration error, and an unacknowledge
   }
 });
 
-test("keep an acknowledged ID available to clean up after an incomplete create response", async () => {
+test("keep a verified ID and label available to clean up after an incomplete create response", async () => {
   const f = fixture();
-  f.routes["POST sandboxes"] = { status: 201, body: { id } };
+  f.routes["POST sandboxes"] = { status: 201, body: { id, labels:{run} } };
   expect(await f.api.create(run, active())).toBe(id);
   await f.api.remove(id, active(), evidence);
   expect(f.calls.filter(c => c.route.startsWith("DELETE"))).toHaveLength(1);
@@ -188,8 +191,7 @@ test("poll only Creating and require the final GET to match the run before sendi
 });
 
 const wrongSettings = [
-  { id: "other" }, { labels: {} }, { labels: { run: "00".repeat(16) } }, { state: "Idle" }, { state: "Stopped" },
-  { sandboxGroupId: "other" }, { region: "westus" }, { sourcesRef: {} }, { sourcesRef: { diskImage: { id: "other" } } },
+  { state: "Idle" }, { state: "Stopped" }, { sourcesRef: {} }, { sourcesRef: { diskImage: { id: "other" } } },
   { sourcesRef: { diskImage: { id: config.diskImage, isPublic: true } } },
   ...["snapshot", "pod", "artifactVersion"].map(key => ({ sourcesRef: { ...guest.sourcesRef, [key]: { id: "other" } } })),
   { resources: { ...create.resources, cpu: "1000m" } }, { resources: { ...create.resources, memory: "1Gi" } },
@@ -424,4 +426,72 @@ test("a durable DELETE 204 permits retrying only GET 404 and retained-state inve
   f.routes["GET snapshots"]={status:200,body:{value:[]}};
   await f.api.remove(id,active(),{run,acknowledged,record});
   expect(f.calls.filter(c=>c.route.startsWith("DELETE"))).toHaveLength(1);
+});
+
+// Exercise cleanup through the actual controller: an unsafe configuration on
+// a verified guest requires deletion, while ownership uncertainty forbids it.
+async function integrated(f: ReturnType<typeof fixture>) {
+  const state = ledgerFixture();
+  const b = { ...reservation(), run };
+  await state.reserve(b);
+  const handle = controller(signing, state.ledger, f.api, () => {});
+  const body = JSON.stringify({ ...b, plan, inputs: { input1: [] } });
+  const reply = await handle("launch", mac(signing.key, "launch", signing.origin, body), body, active());
+  return { reply: JSON.parse(reply.body), admission: state.db.rows.get("admission")?.value };
+}
+
+for (const route of ["POST sandboxes", "GET sandboxes/guest-1"]) {
+  test.each([
+    { id: undefined },
+    { id: "../invalid" },
+    { labels: undefined },
+    { labels: {} },
+    { labels: { run: "0".repeat(32) } },
+    { labels: { run: "0".repeat(32) }, sourcesRef: undefined, unreviewed: true },
+    { sandboxGroupId: "other" },
+    { region: "westus" },
+  ])(route + " quarantines missing or contradictory ownership %#", async (patch) => {
+    const f = fixture();
+    f.routes[route] = { status: route.startsWith("POST") ? 201 : 200, body: { ...guest, ...patch } };
+    const { reply, admission } = await integrated(f);
+    expect(reply).toEqual({ status: "unavailable" });
+    expect(admission).toMatchObject({ active: [{ run, stage: "uncertain" }] });
+    expect(f.calls.some((c) => c.route.startsWith("DELETE"))).toBe(false);
+    expect(f.startExecSession).not.toHaveBeenCalled();
+  });
+}
+
+test("readiness returns another valid ID with the same label: do not delete either guest", async () => {
+  const f = fixture();
+  f.routes["GET sandboxes/guest-1"] = { status: 200, body: { ...guest, id: "other" } };
+  const { reply, admission } = await integrated(f);
+  expect(reply).toEqual({ status: "unavailable" });
+  expect(admission).toMatchObject({ active: [{ run, guest: id, stage: "uncertain" }] });
+  expect(f.calls.some((c) => c.route.startsWith("DELETE"))).toBe(false);
+  expect(f.startExecSession).not.toHaveBeenCalled();
+});
+
+test("verified ownership and rejected policy still require a confirmed delete", async () => {
+  const f = fixture();
+  f.routes["GET sandboxes/guest-1"] = { status: 200, body: { ...guest, egressPolicy: undefined } };
+  const { reply, admission } = await integrated(f);
+  expect(reply).toEqual({ status: "configuration" });
+  expect(admission).toMatchObject({ active: [] });
+  expect(f.calls.filter((c) => c.route === "DELETE sandboxes/guest-1")).toHaveLength(1);
+  expect(f.startExecSession).not.toHaveBeenCalled();
+});
+
+test("a later poll contradicting an earlier verified owner is quarantined", async () => {
+  const f = fixture();
+  let count = 0;
+  f.routes["GET sandboxes/guest-1"] = () => ({
+    status: 200,
+    body: ++count === 1 ? { ...guest, state: "Creating" } : { ...guest, labels: { run: "other" } },
+  });
+  const { reply, admission } = await integrated(f);
+  expect(reply).toEqual({ status: "unavailable" });
+  expect(admission).toMatchObject({ active: [{ run, guest: id, stage: "uncertain" }] });
+  expect(count).toBe(2);
+  expect(f.calls.some((c) => c.route.startsWith("DELETE"))).toBe(false);
+  expect(f.startExecSession).not.toHaveBeenCalled();
 });

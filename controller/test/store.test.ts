@@ -105,18 +105,17 @@ test("unavailable or malformed counters reject admission, and stale writes canno
   expect(f.sandbox.create).not.toHaveBeenCalled();
 });
 
-test("expired reservations are swept without a guest and attempts count across UTC day/month boundaries", async () => {
+test("admission closes expired reservations across UTC day/month boundaries and retains their claims", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(Date.parse("2026-01-31T23:59:50Z"));
   const f = fixture(1),
     b = reservation();
   await f.reserve(b);
   vi.setSystemTime(Date.parse("2026-02-01T00:00:10Z"));
-  expect(await f.reserve(reservation(2))).toEqual({ status: "unavailable" });
-  expect(await f.cleanup()).toEqual({ status: "reconciled" });
-  expect(f.db.rows.get("deployment-2026-01")?.value).toMatchObject({ attempts: 1, seconds: 20 });
+  expect(await f.reserve(reservation(2, 2, 2))).toEqual({ status: "reserved" });
+  expect(f.db.rows.get("deployment-2026-01")?.value).toMatchObject({ attempts: 1, seconds: 15 });
   expect(await f.reserve(reservation())).toEqual({ status: "closed" });
-  expect(await f.reserve(reservation(2))).toEqual({ status: "reserved" });
+  expect(f.sandbox.inventory).not.toHaveBeenCalled();
   expect(f.db.rows.get("deployment-2026-02")?.value).toMatchObject({ attempts: 1, seconds: 120 });
   expect(f.sandbox.remove).not.toHaveBeenCalled();
 });
@@ -213,4 +212,119 @@ test("headroom pays scheduled and miscellaneous costs even while paused", async 
   await one.reserve(b);
   await one.launch(b);
   expect((await one.reserve(reservation(2))).status).toBe("quota");
+});
+
+test("reclaim several unlaunched timeouts and admit another tenant in one conditional batch", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const start = Date.parse("2026-01-01T00:00:00Z");
+  vi.setSystemTime(start);
+  const f = fixture();
+  await f.reserve(reservation(1, 1, 1));
+  await f.reserve(reservation(2, 2, 1));
+  vi.setSystemTime(start + 15_000);
+  const writes = vi.spyOn(f.db, "commit");
+  expect((await f.reserve(reservation(3, 3, 2))).status).toBe("reserved");
+  expect(writes).toHaveBeenCalledTimes(1);
+  const batch = writes.mock.calls[0]![0];
+  expect(new Set(batch.map((c) => c.id)).size).toBe(batch.length);
+  expect(batch.find((c) => c.id === "admission")?.etag).toBeTruthy();
+  expect(f.db.rows.get("deployment-2026-01")?.value).toMatchObject({ attempts: 3, seconds: 150 });
+  expect(f.db.rows.get("tenant-" + reservation().tenant + "-2026-01")?.value).toMatchObject({
+    attempts: 2,
+    seconds: 30,
+  });
+  expect((await f.reserve(reservation(1))).status).toBe("closed");
+  expect((await f.reserve(reservation(2, 2))).status).toBe("closed");
+  expect(f.sandbox.create).not.toHaveBeenCalled();
+});
+
+test("late stale launch cannot claim a reservation reclaimed by another replica", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const start = Date.parse("2026-01-01T00:00:00Z");
+  vi.setSystemTime(start);
+  const f = fixture(),
+    next = fixture(1000, f.db),
+    b = reservation();
+  await f.reserve(b);
+  const pending = Promise.withResolvers<void>(),
+    release = Promise.withResolvers<void>();
+  const original = f.db.commit.bind(f.db);
+  vi.spyOn(f.db, "commit").mockImplementationOnce(async (changes) => {
+    pending.resolve();
+    await release.promise;
+    return original(changes);
+  });
+  const old = f.ledger.launch(b, signal);
+  await pending.promise;
+  vi.setSystemTime(start + 15_001);
+  const reply = await next.reserve(reservation(2, 2, 2));
+  release.resolve();
+  expect(await old).toBe(false);
+  expect(reply.status).toBe("reserved");
+  expect(await f.ledger.launch(b, signal)).toBe(false);
+  expect(f.db.rows.get("deployment-2026-01")?.value).toMatchObject({ attempts: 2, seconds: 135 });
+});
+
+test.each(["creating", "running", "uncertain"])(
+  "expired %s cannot be reclaimed as an unused reservation",
+  async (stage) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const f = fixture(),
+      b = reservation();
+    await f.reserve(b);
+    await f.ledger.launch(b, signal);
+    if (stage === "running") await f.ledger.acknowledged(b, "guest", signal);
+    if (stage === "uncertain") await f.ledger.quarantine(b, undefined, signal);
+    vi.setSystemTime(b.deadline + 1);
+    expect((await f.reserve(reservation(2, 2, 2))).status).toBe("unavailable");
+    expect(f.db.rows.get("admission")?.value).toMatchObject({ active: [{ run: b.run, stage }] });
+  },
+);
+
+test("expiry of another tenant's unlaunched reservation cannot block a still-valid launch", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const f = fixture(),
+    first = reservation();
+  await f.reserve(first);
+  vi.setSystemTime(first.deadline - 5000);
+  const second = reservation(2, 2, 2);
+  await f.reserve(second);
+  vi.setSystemTime(first.deadline);
+  expect((await f.launch(second)).status).toBe("complete");
+  expect((await f.reserve(reservation())).status).toBe("closed");
+});
+
+test("an intervening launch claim defeats a stale expiration and its entire refund", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const f = fixture();
+  const b = reservation();
+  await f.reserve(b);
+  vi.setSystemTime(b.deadline);
+  f.db.beforeCommit = () => {
+    f.db.beforeCommit = () => {};
+    const admission = f.db.rows.get("admission")!;
+    const value = admission.value as { active: { stage: string }[] };
+    value.active[0]!.stage = "creating";
+    admission.etag = String(++f.db.seq);
+  };
+  expect((await f.reserve(reservation(2, 2, 2))).status).toBe("unavailable");
+  expect(f.db.rows.get("admission")?.value).toMatchObject({ active: [{ run: b.run, stage: "creating" }] });
+  expect(
+    f.db.rows.get("deployment-" + new Date(b.deadline - 15_000).toISOString().slice(0, 7))?.value,
+  ).toMatchObject({ attempts: 1, seconds: 120 });
+  expect(f.db.rows.has("run-" + reservation(2).run)).toBe(false);
+});
+
+test("a delayed sweep charges an unclaimed reservation only up to its signed deadline", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const f = fixture(),
+    b = reservation();
+  await f.reserve(b);
+  vi.setSystemTime(b.deadline + 900_000);
+  expect((await f.cleanup()).status).toBe("reconciled");
+  expect(
+    f.db.rows.get("deployment-" + new Date(b.deadline - 15_000).toISOString().slice(0, 7))?.value,
+  ).toMatchObject({ attempts: 1, seconds: 15 });
+  expect((await f.reserve(reservation())).status).toBe("closed");
+  expect(f.sandbox.remove).not.toHaveBeenCalled();
 });

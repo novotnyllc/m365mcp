@@ -19,7 +19,7 @@ import {
 } from "../../sidecar/src/analysis-wire.ts";
 import { accountingTimeout, deleteTimeout } from "../../sidecar/src/analysis-cost.ts";
 import type { Ledger } from "./ledger.ts";
-import { ConfigurationError, type Sandbox } from "./sandbox.ts";
+import { ConfigurationError, OwnershipError, type Sandbox } from "./sandbox.ts";
 
 interface Settings {
   origin: string;
@@ -74,6 +74,7 @@ export function controller(
     audit(b.run, "launch", started, "claimed");
     let guest: string | undefined;
     let rejected = false;
+    let disputed = false;
     let response: Reply = { status: "unavailable" };
     try {
       // No SDK call occurs before a durable, single-use claim.
@@ -95,13 +96,16 @@ export function controller(
       response = { status: "complete", result: result(plan, output) };
       audit(b.run, "exec", ready, "validated");
     } catch (e) {
+      disputed = e instanceof OwnershipError;
       response = { status: e instanceof ConfigurationError ? "configuration" : "unavailable" };
       audit(b.run, "execution", started, response.status);
     } finally {
       // Disconnect, timeout and ambiguous exec do not shorten cleanup.
       const deleting = Date.now();
       try {
-        if (!rejected) await dispose(b, guest, AbortSignal.timeout(deleteTimeout));
+        // A conflicting poll invalidates authority to delete even an ID
+        // acknowledged earlier. Retain that ID only for reconciliation.
+        if (!rejected) await dispose(b, disputed ? undefined : guest, AbortSignal.timeout(deleteTimeout));
         await ledger.close(b, rejected ? "rejected" : "deleted", AbortSignal.timeout(accountingTimeout));
         audit(b.run, "cleanup", deleting, guest ? "deleted" : "not-created");
       } catch {
