@@ -51,7 +51,9 @@ const spSchema = ids.extend({
   appId: guid, appOwnerOrganizationId: tenantId, servicePrincipalType: z.literal("Application"),
   accountEnabled: z.literal(true), appRoles: none, keyCredentials: none, passwordCredentials: none,
 });
-const fic = z.object({ issuer: z.string(), subject: z.string(), audiences: z.array(z.string()).length(1) });
+const fic = z.object({
+  name: z.string(), issuer: z.string(), subject: z.string(), audiences: z.array(z.string()).length(1),
+});
 const grant = z.object({
   id: z.string().regex(/^[A-Za-z0-9_-]+$/), resourceId: guid,
   clientId: guid, consentType: z.enum(["AllPrincipals", "Principal"]), scope: z.string(),
