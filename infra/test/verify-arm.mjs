@@ -54,6 +54,9 @@ function verifyPermissions(raw) {
   assert.deepEqual(policy, JSON.parse(readFileSync(join(infra, 'm365-permissions.json'), 'utf8')))
   assert.equal(policy.readPreset, 'Read-Only')
   assert.equal(policy.writePreset, 'Full Access')
+  assert.deepEqual(policy.writeCapableReadScopes, ['Files.ReadWrite', 'Tasks.ReadWrite'])
+  assert.deepEqual(policy.groups.filter(group => group.read?.scopes.some(s =>
+    policy.writeCapableReadScopes.includes(s))).map(group => group.id), ['excel', 'tasks', 'planner'])
   assert.deepEqual(policy.groups.filter(g => g.requiresAll).map(g => g.id), ['advanced'])
   const advanced = policy.groups.at(-1)
   assert.equal(advanced.id, 'advanced')

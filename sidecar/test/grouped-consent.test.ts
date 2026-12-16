@@ -139,11 +139,14 @@ test("scope details describe only visible choices in each section", async () => 
     section: "Communication",
     read: { ...catalog.groups[0]!.read!, scopes: ["Mail.Read", "Events.Read"] },
   };
-  const { c, rt } = await fixture({ ...catalog, groups: [mail, ...catalog.groups.slice(1)] });
+  const { c, rt } = await fixture({
+    ...catalog, writeCapableReadScopes: ["Events.Read"], groups: [mail, ...catalog.groups.slice(1)],
+  });
   const visible = (requested?: string[]) => choices(c, rt.scopes, scopeMask(requested, locked)).groups!;
   expect(visible()[0]).toMatchObject({
     section: "Communication",
     readScopes: ["Events.Read", "Mail.Read"],
+    readRequiresWrite: ["Events.Read"],
     writeScopes: ["Events.Read", "Mail.ReadWrite"],
   });
   const readOnly = visible(["Mail.Read", "Events.Read"])[0]!;
@@ -152,6 +155,7 @@ test("scope details describe only visible choices in each section", async () => 
   const justWrite = visible(["Mail.ReadWrite", "Events.Read"])[0]!;
   expect(justWrite.read).toBeUndefined();
   expect(justWrite).not.toHaveProperty("readScopes");
+  expect(justWrite).not.toHaveProperty("readRequiresWrite");
   expect(justWrite).toMatchObject({ writeIncludesRead: true, writeScopes: ["Events.Read", "Mail.ReadWrite"] });
   expect(visible(["Mail.Send"])[0]).not.toHaveProperty("writeIncludesRead");
   expect(visible(["Mail.Send"])).toMatchObject([{ id: "send", writeScopes: ["Mail.Send"] }]);

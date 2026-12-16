@@ -11,6 +11,7 @@ const cell = z.strictObject({
 export const permissionGroups = z.strictObject({
   readPreset: z.string().min(1),
   writePreset: z.string().min(1),
+  writeCapableReadScopes: z.array(z.string().min(1)).optional(),
   supersedes: z.record(z.string(), z.string()),
   groups: z
     .array(
@@ -52,6 +53,8 @@ export function validCatalog(catalog: Catalog, presets: Preset[], lock: string[]
       }
     }
   }
+  if (catalog.writeCapableReadScopes?.some((s) => !groups.some((group) => group.read?.scopes.includes(s))))
+    return false;
   return Object.entries(supersedes).every(
     ([high, low]) => lock.includes(high) && lock.includes(low) && !Object.hasOwn(supersedes, low),
   );
@@ -126,6 +129,7 @@ export function choices(c: Config, listeners: Listeners, mask?: string) {
     if (write && !read && group.read) write = group.read.description + " " + write;
     const base = group.read?.scopes ?? [];
     const readScopes = read ? effectiveScopes(catalog, new Set(base)) : [];
+    const readRequiresWrite = readScopes.filter((s) => catalog.writeCapableReadScopes?.includes(s));
     // A write tier may replace a narrower scope, or retain it alongside others.
     const writeScopes = write ? effectiveScopes(catalog, new Set([...base, ...group.write!.scopes])) : [];
     return [
@@ -136,6 +140,7 @@ export function choices(c: Config, listeners: Listeners, mask?: string) {
         requiresAll: group.requiresAll,
         ...(write && !read && group.read && { writeIncludesRead: true as const }),
         ...(read && { read, readScopes }),
+        ...(readRequiresWrite.length && { readRequiresWrite }),
         ...(write && { write, writeScopes }),
       },
     ];

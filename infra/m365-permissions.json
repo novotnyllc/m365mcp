@@ -1,6 +1,7 @@
 {
   "readPreset": "Read-Only",
   "writePreset": "Full Access",
+  "writeCapableReadScopes": ["Files.ReadWrite", "Tasks.ReadWrite"],
   "groups": [
     {
       "id": "mail",

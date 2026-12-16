@@ -78,6 +78,8 @@ Set `PERMISSION_GROUPS` to a JSON object to let users combine areas on one grant
 
 Each group needs a unique ID, a label and at least one level. An optional `section` string puts related groups together in a collapsible section. It does not grant access. Users can expand **API scopes** to see the permissions for each level. Each level lists its description, unique tool names and **additional** scopes. Write includes read where available. A write-only group offers a separate yes/no choice. Never list a tool in multiple levels. Use `supersedes` only when your API treats the higher scope as sufficient for the lower one. Use `{}` if no scopes overlap. The server rejects an empty grant.
 
+If your API requires a write-capable scope for a read tool, include that scope in the catalog's top-level `writeCapableReadScopes` array. The consent review calls out those permissions for the selected read levels. This disclosure does not change tool access.
+
 The sidecar uses `readPreset` for reads only and `writePreset` whenever any write is selected. The write listener must also serve the read tools. If a preset has its own `tools` list, it must contain every tool that can be authorized on that route.
 
 A final group with `"requiresAll": true` can hold tools that act across areas. Users must select it separately. The global shortcuts always clear this choice. Its read level requires read access to every other readable group. Its write level requires the highest available level in every other group. Keep general-purpose batch, search, download and dispatch tools out of individual groups unless the backend independently restricts their targets. Review actual operations and accepted arguments before assigning tools.
