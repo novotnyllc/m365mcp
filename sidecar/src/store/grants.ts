@@ -85,19 +85,25 @@ function tombstone(doc: Document, status: "consumed" | "revoked"): Document {
   return { ...doc, status, box: undefined, _etag: undefined, ttl: doc.type === "consent" ? 600 : 60 };
 }
 
-export async function revokeFamily(db: Store, pk: string, codeProof?: string) {
+export async function revokeFamily(db: Store, pk: string, replay?: { proof: string; evict: () => void }) {
   for (let i = 0; i < 5; i++) {
     const grant = await db.read(pk, "grant");
     // Check the exact grant version being revoked, including after a racing rotation.
     if (
-      codeProof !== undefined &&
-      (typeof grant?.code_replay_proof !== "string" || !equal(grant.code_replay_proof, codeProof))
+      replay &&
+      (typeof grant?.code_replay_proof !== "string" || !equal(grant.code_replay_proof, replay.proof))
     )
       throw new Denied();
+    // Only a proven replay can evict. Cover in-flight loads and lost batch acknowledgements.
+    replay?.evict();
     if (!grant || grant.status === "revoked") return false;
-    const ids = await db.children(pk);
-    const remove = ids.map((id): Change => ({ kind: "delete", id }));
-    if (await db.batch(pk, [replace(grant, tombstone(grant, "revoked")), ...remove])) return true;
+    try {
+      const ids = await db.children(pk);
+      const remove = ids.map((id): Change => ({ kind: "delete", id }));
+      if (await db.batch(pk, [replace(grant, tombstone(grant, "revoked")), ...remove])) return true;
+    } finally {
+      replay?.evict();
+    }
   }
   throw new Unavailable();
 }
@@ -211,9 +217,7 @@ export class Grants {
     return pair;
   }
   private async codeReplay(pk: string, proof: string): Promise<never> {
-    // A code alone cannot authorize even local cache eviction.
-    const revoked = await revokeFamily(this.db, pk, proof);
-    this.cache.evict(pk, "revoked");
+    const revoked = await revokeFamily(this.db, pk, { proof, evict: () => this.cache.evict(pk, "revoked") });
     if (!revoked) throw new Denied();
     throw new ReplayDenied();
   }

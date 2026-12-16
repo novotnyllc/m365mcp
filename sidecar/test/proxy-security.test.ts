@@ -134,6 +134,41 @@ test("public traffic cannot spend the reserve for authenticated sessions, renewa
   expect((await revoke(JSON.parse(next.body).refresh_token)).status).toBe(200);
   expect((await list(pair.access_token)).status).toBe(401);
 });
+test("overflow bounds OAuth parsing before validation and separates returning flows", async () => {
+  vi.spyOn(Date, "now").mockReturnValue(Date.now());
+  const { rt, call, authorize, db } = await setup();
+  const { cookie, state } = await authorize();
+  vi.spyOn(rt.requests, "take").mockReturnValue(false);
+  const before = db.calls;
+  const reserved = vi.spyOn(rt.reserved, "take");
+  for (let i = 0; i < 240; i++) await call("/token", new URLSearchParams());
+  expect((await call("/token", "{}")).status).toBe(429);
+  expect((await call("/revoke", "{}")).status).toBe(400);
+  expect(db.calls).toBe(before);
+  expect(reserved).not.toHaveBeenCalled();
+  const cb = await call("/callback?code=mock&state=" + state, undefined, { cookie });
+  expect(cb.status).toBe(303);
+  const page = await call(cb.headers.location!, undefined, { cookie: cb.headers["set-cookie"]![0]!.split(";")[0]! });
+  expect(page.status).toBe(200);
+  expect(reserved).toHaveBeenCalledTimes(1);
+});
+test("the verified reserve enforces both source and shared limits and reopens next minute", async () => {
+  const { rt, call, login } = await setup();
+  const pair = await login();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+  vi.spyOn(rt.requests, "take").mockReturnValue(false);
+  const request = () => call("/mcp", '{"jsonrpc":"2.0","method":"ping","id":1}', {
+    authorization: "Bearer " + pair.access_token,
+  });
+  for (let i = 0; i < 119; i++) expect(rt.reserved.take("127.0.0.1", 120, 3000)).toBe(true);
+  expect((await request()).status).toBe(200);
+  expect((await request()).status).toBe(429);
+  clock.mockReturnValue(Date.now() + 60000);
+  for (let i = 0; i < 3000; i++) expect(rt.reserved.take("other" + i, 120, 3000)).toBe(true);
+  expect((await request()).status).toBe(429);
+  clock.mockReturnValue(Date.now() + 60000);
+  expect((await request()).status).toBe(200);
+});
 test("an upstream authentication failure cannot challenge the MCP client for a new bearer", async () => {
   const origin = await listen(http.createServer((_req, res) => {
     res.writeHead(401, { "WWW-Authenticate": "Bearer" }).end("private");
@@ -276,6 +311,16 @@ test("IPv6 callers share a sign-in budget across equivalent spellings and a /64"
   for (let i = 0; i < 60; i++) expect((await attempt("2001:db8::" + i)).status).toBe(400);
   expect((await attempt("2001:0DB8:0:0:1:2:3:4")).status).toBe(429);
   expect((await attempt("2001:db8:0:1::1")).status).toBe(400);
+});
+
+test("mapped IPv4 and native addresses share a budget and zone IDs are rejected", async () => {
+  const { rt, call } = await setup({ TRUSTED_PROXY_MODE: "aca" });
+  const take = vi.spyOn(rt.requests, "take");
+  const attempt = (ip: string) => call("/authorize", undefined, { "X-Forwarded-For": ip });
+  await attempt("::ffff:192.0.2.1");
+  await attempt("192.0.2.1");
+  expect((await attempt("fe80::1%en0")).status).toBe(400);
+  expect(take.mock.calls.map(([ip]) => ip)).toEqual(["192.0.2.1", "192.0.2.1"]);
 });
 
 test("a returning user can finish after the new sign-in quota is exhausted", async () => {

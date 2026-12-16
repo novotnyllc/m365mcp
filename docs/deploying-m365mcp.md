@@ -222,6 +222,8 @@ This result cannot establish whether normalization occurred or whether ingress r
 
 ### Shared listener limits
 
+The public budget is 600 requests per source and 12,000 total per minute. When either fills, only MCP calls, token exchange, revocation, sign-in callbacks and consent can continue. Each of these routes has a separate allowance of 240 per source and 6,000 total per minute before parsing, counted separately for consent GET and POST. Verified returning requests then share a reserve of 120 per source and 3,000 total. Bound callbacks use their own limit of 60 per source and 600 total. A busy route can still exhaust its own allowance. Health probes are separate.
+
 The proxy allows up to 60 MCP requests per grant per minute and 15 download requests per source per minute. Multiple grants or sources can still exhaust shared capacity. Behind a reverse proxy, callers can share a single source quota if the trusted ingress setting does not match the deployment.
 
 Each pinned upstream counts `/mcp` requests by source IP. Grants using the same listener share its loopback address and **120 requests per 60 seconds**. Only requests reaching that listener count against its limit. Full and Read-Only have separate counters. Each dedicated attachment listener also limits downloads to 60 requests per minute per address. These limits apply in addition to the sidecar quotas. If a listener returns HTTP 429, pause requests to that listener until its window resets. Changing accounts or renewing a grant does not reset the counter.

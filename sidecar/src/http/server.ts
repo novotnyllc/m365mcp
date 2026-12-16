@@ -166,6 +166,12 @@ export function createApp(c: Config, ready: Promise<Runtime>, write?: (line: str
   );
   const downloads = new RateLimit();
   const flows = new RateLimit();
+  // Bound work before parsing any overflow query, cookie, form or bearer.
+  // Keep each route independent so a busy token endpoint cannot block revocation.
+  const admission = new Map(
+    ["POST /mcp", "POST /token", "POST /revoke", "GET /callback", "GET /consent", "POST /consent"]
+      .map(route => [route, new RateLimit()] as const),
+  );
   async function dispatch(req: IncomingMessage, res: ServerResponse, path: string, query: string) {
     validate(req, c);
     if (req.method === "GET" && (path === "/healthz" || path === "/readyz")) {
@@ -179,12 +185,12 @@ export function createApp(c: Config, ready: Promise<Runtime>, write?: (line: str
     // A full public bucket must not prevent locally verifiable credentials
     // from reaching the normal authorization and revocation checks.
     if (overflow) {
+      const route = /^\/consent\/[\w-]{22}$/.test(path) ? "/consent" : path;
+      if (path === "/consent" || !admission.get(req.method + " " + route)?.take(ip, 240, 6000))
+        throw new HttpError(429);
       if (req.method === "POST" && path === "/mcp") {
         const bearer = /^Bearer ([\w-]{86})$/i.exec(req.headers.authorization ?? "")?.[1];
         if (!bearer || !verify(c, "access", bearer) || !rt.reserved.take(ip, 120, 3000)) throw new HttpError(429);
-      } else if (!(req.method === "POST" && (path === "/token" || path === "/revoke")) &&
-                 !(req.method === "GET" && path === "/callback") && !path.startsWith("/consent/")) {
-        throw new HttpError(429);
       }
     }
     const used = rt.budget();

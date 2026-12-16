@@ -93,6 +93,20 @@ test("a write conflict without a winning grant leaves the code redeemable", asyn
   await expect(redeem()).resolves.toHaveProperty("access_token");
 });
 
+test("a proven replay evicts warm sessions even if the revocation acknowledgement is lost", async () => {
+  const { db, redeem, grants } = await setup();
+  const pair = await redeem();
+  await grants.session(pair.access_token);
+  const batch = db.batch.bind(db);
+  vi.spyOn(db, "batch").mockImplementationOnce(async (pk, ops) => {
+    expect(await batch(pk, ops)).toBe(true);
+    throw new Unavailable();
+  });
+  await expect(redeem()).rejects.toThrow(Unavailable);
+  expect([...db.rows.values()].map(d => d.status)).toEqual(["revoked"]);
+  await expect(grants.session(pair.access_token)).rejects.toThrow(Denied);
+});
+
 test("an unsuccessful replay revocation reports a storage failure", async () => {
   const { db, redeem } = await setup();
   await redeem();
