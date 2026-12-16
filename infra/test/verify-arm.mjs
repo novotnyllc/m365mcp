@@ -265,7 +265,7 @@ function verify({ diagnostics, predictedResources: resources, outputs }, mode, s
     activeRevisionsMode: 'Single', secrets: [signing, reconcile],
     ingress: { external: false, allowInsecure: false, targetPort: 8080, transport: 'http' },
   })
-  assert.deepEqual(controller.properties.template.scale, { minReplicas: 0, maxReplicas: 1 })
+  assert.deepEqual(controller.properties.template.scale, { minReplicas: 0, maxReplicas: 1, cooldownPeriod: 30 })
   assert.deepEqual(controller.properties.template.containers, [{
     name: 'controller', image, resources: limits,
     env: [
@@ -286,13 +286,15 @@ function verify({ diagnostics, predictedResources: resources, outputs }, mode, s
   assert.equal(job.identity, undefined)
   assert.deepEqual(job.properties.configuration, {
     triggerType: 'Schedule', replicaTimeout: 45, replicaRetryLimit: 0, secrets: [reconcile],
-    scheduleTriggerConfig: { cronExpression: '*/5 * * * *', parallelism: 1, replicaCompletionCount: 1 },
+    scheduleTriggerConfig: { cronExpression: '*/15 * * * *', parallelism: 1, replicaCompletionCount: 1 },
   })
   assert.deepEqual(job.properties.template.containers, [{
     name: 'cleanup', image, args: ['cleanup'], resources: limits, env: [audience, cleanupEnv],
   }])
   const metric = one('metricAlerts').properties
   assert(metric.enabled)
+  assert.equal(metric.windowSize, 'PT15M')
+  assert.equal(metric.evaluationFrequency, 'PT1M')
   assert.deepEqual(metric.scopes, [job.id])
   assert.deepEqual(metric.actions, [{ actionGroupId: one('actionGroups').id }])
   assert.deepEqual(metric.criteria.allOf, [{

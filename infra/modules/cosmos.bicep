@@ -175,7 +175,10 @@ resource metadataAssignments 'Microsoft.DocumentDB/databaseAccounts/sqlRoleAssig
 resource itemAssignments 'Microsoft.DocumentDB/databaseAccounts/sqlRoleAssignments@2024-11-15' = [
   for principal in principals: {
     parent: account
-    name: guid(items.id, principal)
+    // Reject accidental reuse of the controller as an optional grant operator.
+    name: toLower(principal) == toLower(controllerPrincipalId)
+      ? fail('The controller cannot administer grants')
+      : guid(items.id, principal)
     properties: {
       principalId: principal
       roleDefinitionId: items.id

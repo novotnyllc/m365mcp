@@ -68,7 +68,8 @@ resource controller 'Microsoft.App/containerApps@2025-07-01' = {
       }
     }
     template: {
-      scale: { minReplicas: 0, maxReplicas: 1 }
+      // Budget a 30-second cooldown after each call. Actual scale-down can lag.
+      scale: { minReplicas: 0, maxReplicas: 1, cooldownPeriod: 30 }
       containers: [
         {
           name: 'controller'
@@ -117,7 +118,10 @@ resource cleanup 'Microsoft.App/jobs@2025-07-01' = {
       replicaTimeout: 45
       replicaRetryLimit: 0
       scheduleTriggerConfig: {
-        cronExpression: '*/5 * * * *'
+        // Up to 2,976 scheduled attempts per 31-day month. Budget 45s each
+        // for job and controller plus 30s cooldown at the configured size.
+        // Immediate cleanup and overdue admission checks run independently.
+        cronExpression: '*/15 * * * *'
         parallelism: 1
         replicaCompletionCount: 1
       }
@@ -151,7 +155,7 @@ resource failedCleanup 'Microsoft.Insights/metricAlerts@2018-03-01' = {
     severity: 1
     scopes: [cleanup.id]
     evaluationFrequency: 'PT1M'
-    windowSize: 'PT5M'
+    windowSize: 'PT15M'
     criteria: {
       'odata.type': 'Microsoft.Azure.Monitor.SingleResourceMultipleMetricCriteria'
       allOf: [
