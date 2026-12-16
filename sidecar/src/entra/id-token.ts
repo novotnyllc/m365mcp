@@ -17,6 +17,9 @@ export async function validate(
     if (
       error instanceof errors.JWKSTimeout ||
       error instanceof errors.JWKSNoMatchingKey ||
+      error instanceof errors.JWKSInvalid ||
+      error instanceof errors.JWKSMultipleMatchingKeys ||
+      error instanceof errors.JWKInvalid ||
       !(error instanceof errors.JOSEError) ||
       error.code === "ERR_JOSE_GENERIC"
     )

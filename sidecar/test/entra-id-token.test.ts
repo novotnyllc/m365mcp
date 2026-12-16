@@ -1,4 +1,4 @@
-import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
+import { createLocalJWKSet, errors, exportJWK, generateKeyPair, SignJWT } from "jose";
 import { afterEach, expect, test, vi } from "vitest";
 import { env, tid, oid } from "./fixtures.ts";
 import { parseConfig } from "../src/config.ts";
@@ -105,6 +105,20 @@ test.each(["{}", "null", "not json", "[]", '{"id_token":""}'])("malformed Entra 
 test("missing signing keys during rollover do not revoke the grant", async () => {
   const missing = createLocalJWKSet({ keys: [] });
   await expect(validate(config, missing, allowed, await sign())).rejects.toThrow(Unavailable);
+});
+test.each([new errors.JWKSInvalid(), new errors.JWKSMultipleMatchingKeys(), new errors.JWKInvalid()])(
+  "signing key resolution failure $code is transient",
+  async (error) => {
+    const unavailable = async () => {
+      throw error;
+    };
+    await expect(validate(config, unavailable, allowed, await sign())).rejects.toThrow(Unavailable);
+  },
+);
+test("a signature mismatch still invalidates the grant", async () => {
+  const other = await generateKeyPair("RS256");
+  const wrong = createLocalJWKSet({ keys: [await exportJWK(other.publicKey)] });
+  await expect(validate(config, wrong, allowed, await sign())).rejects.toThrow(Denied);
 });
 test.each(["invalid_grant", "interaction_required", "consent_required", "temporary"])(
   "refresh handling %s",
