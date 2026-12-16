@@ -83,6 +83,29 @@ dd { margin-top: .3rem; font-weight: 600 }
 dd strong { color: #ffdaa3 }
 details { margin-top: .25rem; font-size: .875rem }
 summary { cursor: pointer; text-decoration: underline; text-underline-offset: .2em }
+.section { margin: 0; border-bottom: 1px solid var(--line); min-width: 0 }
+.section:last-of-type { border-bottom: 0 }
+.section > summary {
+  display: grid;
+  grid-template-columns: auto minmax(0,1fr) auto;
+  align-items: center;
+  gap: .2rem .65rem;
+  padding: .85rem 0;
+  list-style: none;
+  text-decoration: none;
+  font-size: 1rem;
+}
+.section > summary::-webkit-details-marker { display: none }
+.section > summary svg { color: var(--muted) }
+.section[open] > summary svg { transform: rotate(90deg) }
+.section > summary:hover, .section[open] > summary { color: var(--accent) }
+.preview { grid-column: 2 / -1; font-size: .875rem; color: var(--muted) }
+.section[open] .preview { display: none }
+.tally { font-size: .875rem; font-variant-numeric: tabular-nums; color: var(--muted) }
+.section:has(.choices input:checked:not([value=none])) .tally { color: var(--accent); font-weight: 600 }
+.scopes { margin-top: .45rem; color: var(--muted); font-weight: 400 }
+.scopes summary { width: fit-content; padding-block: .15rem; color: var(--accent); line-height: 1.5 }
+.scopes code { font-size: .8125rem }
 aside { display: flex; gap: .6rem; color: #ffe2b4; background: #38261366; padding: 1rem; border-radius: .7rem; font-size: .875rem }
 aside svg { margin-top: .1rem }
 aside strong { display: block; margin-bottom: .25rem }
@@ -120,8 +143,14 @@ button:focus-visible, label:has(:focus-visible), summary:focus-visible {
 }
 .quick { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: .65rem; margin: 1.5rem 0 .5rem }
 .quick button { padding-inline: .25rem }
-.quick:has(button:nth-child(2):last-child) { grid-template-columns: repeat(2,minmax(0,1fr)) }
-.quick button[aria-pressed=true], fieldset label:has(:checked) {
+.local { display: flex; flex-wrap: wrap; gap: .5rem; padding-bottom: .35rem }
+.local p { flex-basis: 100%; color: var(--warning); font-size: .875rem }
+.local span { align-self: center; font-size: .875rem; color: var(--muted) }
+.quick p { grid-column: 1 / -1; font-size: .875rem }
+.quick p strong { font-weight: 650 }
+.local button { padding: .35rem .85rem; font-size: .875rem }
+.quick:not(:has(button:nth-child(3))) { grid-template-columns: repeat(2,minmax(0,1fr)) }
+.quick button[aria-pressed=true], .local button[aria-pressed=true], fieldset label:has(:checked) {
   color: var(--accent);
   background: var(--selected);
   border-color: var(--accent);
@@ -161,7 +190,7 @@ button:focus-visible, label:has(:focus-visible), summary:focus-visible {
 .choices label:has([value=none]:checked) {
   background: var(--surface);
   color: var(--ink);
-  box-shadow: 0 0 0 1px var(--line), 0 1px 3px #0b234438;
+  box-shadow: 0 0 0 1.5px var(--muted), 0 1px 3px #0b234438;
 }
 .choices label:has(:disabled) { cursor: not-allowed; opacity: .68; background: none }
 fieldset { border: 0; padding: 0; min-width: 0; margin-block: 1.75rem }
@@ -185,12 +214,28 @@ footer {
 }
 .impact { margin-right: auto; flex: 1 1 14rem; font-variant-numeric: tabular-nums }
 .impact p { font-size: .875rem }
+#review { color: var(--accent); font-weight: 550 }
+#review summary { width: fit-content; padding-block: .15rem }
+.review-body { font-weight: 400; color: var(--ink); margin-block: .5rem }
+#review:not(.inline) .review-body { max-height: 50vh; overflow-y: auto }
+footer:has(#review.inline[open]) { position: static }
+.scope-alert { color: var(--warning) }
+.area:not(:has([value=read]:checked)) .scope-alert { display: none }
+.review-body aside { margin-block: .5rem; color: var(--warning); background: var(--well); padding: .6rem }
+.review-body p { margin-block: .35rem }
+.review-body ul { margin: 1rem 0 0; padding-left: 1.25rem }
+.review-body ul:empty { display: none }
+.review-body li { margin-block: .5rem }
+footer:has(#review[open]) .impact { flex-basis: 100% }
+[role=alert] { padding: .875rem 1rem; margin-bottom: 1rem; color: var(--warning); background: var(--well); border-radius: .5rem }
+.section:has(input:checked:not([value=none])) .tally:empty::after { content: "Selected" }
 #full { display: flex; gap: .4rem; color: var(--warning); font-weight: 550; margin-top: .25rem }
 .actions { display: flex; gap: .65rem }
 button[value=approve] { background: var(--accent); color: var(--on-accent); border-color: transparent }
 button[value=approve]:enabled:hover { background: color-mix(in srgb, var(--accent) 86%, var(--ink)) }
 button:disabled { background: var(--well); color: var(--muted); cursor: not-allowed }
 @media (prefers-reduced-motion: no-preference) {
+  .section > summary svg { transition: transform .16s ease-out }
   .choices label, button { transition: color .16s ease-out, background-color .16s ease-out, box-shadow .16s ease-out }
 }
 @media (max-width: 66rem) {
@@ -223,6 +268,10 @@ button:disabled { background: var(--well); color: var(--muted); cursor: not-allo
   .area { grid-template-columns: 1fr; gap: .75rem; padding-block: 1rem }
   .quick { gap: .4rem; margin: 1rem 0 0 }
   .quick button { font-size: .875rem; gap: .25rem }
+  .section > summary { gap: .2rem .4rem }
+  .tally { max-width: 9.75rem; text-align: right }
+  .local span { flex-basis: 100% }
+  .local button { flex: 1; padding-inline: .3rem }
   .quick svg { display: none }
   footer { padding-block: .875rem max(.875rem, env(safe-area-inset-bottom)); gap: .5rem }
   .impact { flex-basis: 100% }
@@ -241,7 +290,7 @@ footer.long, .identity:has(details[open]) { position: static }
   .choices input { position: static; width: 1em; height: 1em; opacity: 1 }
 }
 @media (forced-colors: active) {
-  .choices label:has(:checked), .quick button[aria-pressed=true] { border: 2px solid Highlight }
+  .choices label:has(:checked), [data-set][aria-pressed=true] { border: 2px solid Highlight }
   .choices label:has(:disabled) { color: GrayText; opacity: 1 }
 }
 `;
