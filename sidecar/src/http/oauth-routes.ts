@@ -240,7 +240,7 @@ export async function oauth(
       approved = { ...state.binding, tid, oid, preset, scopes: selected };
       if (!grants.allowed(approved)) throw new Denied();
     }
-    const data = await entra.exchange(get(q, "code"), state.verifier, state.nonce, q.get("iss"));
+    const data = await entra.exchange(get(q, "code"), state.verifier, state.nonce, q.get("iss"), approved?.scopes);
     const { tid, oid, label, refresh } = data;
     if (approved) {
       if (tid !== approved.tid || oid !== approved.oid) throw new Denied();

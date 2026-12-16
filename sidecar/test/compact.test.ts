@@ -41,15 +41,15 @@ test("July discovery works before initialization, list is small and private in b
     );
     expect(list.headers["cache-control"]).toBe("no-store");
     expect(JSON.parse(list.body).result.tools).toEqual(tools);
-    expect(tools.map((t) => t.name)).toEqual(["search", "execute"]);
+    expect(tools.map((t) => t.name)).toEqual(["discover", "read", "write", "analyze"]);
     expect(Buffer.byteLength(list.body)).toBeLessThan(5000);
     expect(list.body).not.toContain("send-mail");
   }
   const result = await rpc(
     token,
     "tools/call",
-    { name: "search", arguments: { area: "mail" }, _meta },
-    { ...headers("tools/call"), "mcp-name": "search" },
+    { name: "discover", arguments: { area: "mail" }, _meta },
+    { ...headers("tools/call"), "mcp-name": "discover" },
   );
   expect(JSON.parse(result.body).result.structuredContent.items.length).toBeGreaterThan(0);
   expect(Buffer.byteLength(result.body)).toBeLessThanOrEqual(4096);
@@ -91,7 +91,7 @@ test("no code mode selector or unsupported tier can be submitted", async () => {
 test("rollbacks reject compact tokens and legacy refresh cannot slide the migration deadline", async () => {
   vi.spyOn(Date, "now").mockReturnValue((legacyUntil - 86400) * 1000);
   const app = await compactFixture({}, true);
-  const old = await app.connect();
+  const old = await app.connect({ mail: "read" });
   app.c.M365_LISTENER_DIGEST = listenerDigest;
   const refreshed = await app.rt.grants.rotate(old.refresh_token, client);
   const session = await app.rt.grants.session(refreshed.access_token);
@@ -134,6 +134,7 @@ test("production startup requires a working service configuration and limits dis
   expect(page.body).not.toContain("Across all areas");
   expect(page.body.match(/Page contents are excluded/g)).toHaveLength(2);
   expect(page.body).toContain("including any earlier results");
+  expect(page.body).toContain("without asking again");
   const generic = await compactFixture({}, true);
   installServices(generic.rt, {});
   expect(generic.rt.services).toEqual({});
@@ -157,4 +158,54 @@ test.each(["GET", "DELETE"])("unsupported M365 stream method %s advertises POST 
   expect(incoming).toHaveLength(0);
   const generic = await setup();
   expect((await generic.call("/mcp", undefined, {}, method)).status).toBe(404);
+});
+
+test("omitted and empty discovery arguments agree and retired tools cannot execute", async () => {
+  const { connect, rpc, incoming } = await compactFixture({ ANALYSIS_PAUSED: "true" });
+  const { access_token } = await connect({ mail: "read" });
+  const call = async (params: object) => JSON.parse((await rpc(access_token, "tools/call", params)).body);
+  const overview = (await call({ name: "discover" })).result;
+  expect(overview).toEqual((await call({ name: "discover", arguments: {} })).result);
+  expect(overview.structuredContent).toMatchObject({ families: [{ family: "mail", writes: 0 }], analysis: "paused" });
+  expect(JSON.parse(overview.content[0].text)).toEqual(overview.structuredContent);
+  for (const name of ["search", "execute"]) expect((await call({ name, arguments: {} })).error).toBeTruthy();
+  expect(incoming).toHaveLength(0);
+});
+
+test("July metadata permits absent client info, with mandatory capabilities", async () => {
+  const { connect, rpc } = await compactFixture();
+  const { access_token } = await connect();
+  const request = (meta: object) => rpc(access_token, "tools/list", { _meta: meta }, headers("tools/list"));
+  const minimal = { ..._meta, "io.modelcontextprotocol/clientInfo": undefined };
+  expect((await request(minimal)).status).toBe(200);
+  expect((await request({ ...minimal, "io.modelcontextprotocol/clientInfo": null })).status).toBe(400);
+  expect((await request({ ...minimal, "io.modelcontextprotocol/clientCapabilities": undefined })).status).toBe(400);
+});
+
+test("legacy write grants cannot bypass durable request claims through named tools", async () => {
+  const app = await compactFixture({}, true);
+  const old = await app.connect({ send: "write" });
+  const cached = await app.rt.grants.session(old.access_token);
+  expect(cached.preset.startsWith("p1.")).toBe(true);
+  app.c.M365_LISTENER_DIGEST = listenerDigest;
+  expect(resolveSelection(app.c, app.rt.scopes, cached.preset)).toBeUndefined();
+  expect((await app.rpc(old.access_token, "tools/call", { name: "send-mail", arguments: {} })).status).toBe(401);
+  await expect(app.rt.grants.rotate(old.refresh_token, client)).rejects.toThrow();
+  expect(app.incoming).toHaveLength(0);
+});
+
+test("refresh cannot renew a legacy read grant past its earlier idle expiry", async () => {
+  const expiry = legacyUntil - 86400;
+  const clock = vi.spyOn(Date, "now").mockReturnValue((expiry - 90 * 86400) * 1000);
+  const app = await compactFixture({}, true);
+  const old = await app.connect({ mail: "read" });
+  app.c.M365_LISTENER_DIGEST = listenerDigest;
+  clock.mockReturnValue((expiry - 120) * 1000);
+  app.refresh.mockResolvedValue({ access: "delegated", refresh: "rotated", expires: expiry + 3600 });
+  const pair = await app.rt.grants.rotate(old.refresh_token, client);
+  expect(pair.expires_in).toBe(120);
+  expect(await app.rt.grants.session(pair.access_token)).toMatchObject({ idle_expiry: expiry, absolute_expiry: expiry });
+  clock.mockReturnValue(expiry * 1000);
+  await expect(app.rt.grants.rotate(pair.refresh_token, client)).rejects.toThrow();
+  await expect(app.rt.grants.session(pair.access_token)).rejects.toThrow();
 });

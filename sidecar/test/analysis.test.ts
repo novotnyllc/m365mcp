@@ -11,7 +11,6 @@ import { listen } from "./web.ts";
 
 const days = Array.from({ length: 7 }, (_, i) => "2026-01-0" + (i + 1));
 const analysis: Analysis = {
-  kind: "analysis",
   shape: "daily-v1",
   revision,
   from: days[0]!,
@@ -91,7 +90,6 @@ test.each([false, true])(
       ]),
     });
     installServices(app.rt, env, send);
-    expect(app.rt.services.actions).toBeDefined();
     const { access_token } = await app.connect({ mail: "read", calendars: "read" });
     const rows = days.map((day, i) => ({ day, unread: i % 2, meetings: Number(i !== 3) }));
     f.sandbox.run.mockImplementationOnce(async () => {
@@ -101,8 +99,8 @@ test.each([false, true])(
     f.sandbox.remove.mockImplementationOnce(async () => {
       events.push("delete");
     });
-    const { headers, meta } = protocol(modern, "execute");
-    const params = { name: "execute", arguments: analysis, _meta: { ...meta, progressToken: "step" } };
+    const { headers, meta } = protocol(modern, "analyze");
+    const params = { name: "analyze", arguments: analysis, _meta: { ...meta, progressToken: "step" } };
     const response = await app.rpc(access_token, "tools/call", params, {
       ...headers,
       accept: "application/json, text/event-stream",
@@ -307,7 +305,7 @@ test("exact discovery previews the real output contract, cost estimate and reser
   const { access_token } = await app.connect();
   app.rt.services.analysis = vi.fn();
   for (const { operation } of analysis.reads) {
-    const response = await app.rpc(access_token, "tools/call", { name: "search", arguments: { operation } });
+    const response = await app.rpc(access_token, "tools/call", { name: "discover", arguments: { operation } });
     const detail = JSON.parse(response.body).result.structuredContent.analysis;
     expect(detail.estimate).toContain("$0.000015 for 2 active seconds");
     expect(detail.reservation).toContain("120 XS guest seconds");
@@ -337,14 +335,14 @@ test.each([false, true])(
       );
       return { status: response.status, ...JSON.parse(response.body) };
     };
-    const denied = await invoke("execute", analysis);
+    const denied = await invoke("analyze", analysis);
     expect(denied.result.structuredContent.status).toMatch(/unavailable|configuration/);
     expect((await invoke("list-mail-messages", {})).error).toBeTruthy();
     expect(
-      (await invoke("search", { query: "unread mail" })).result.structuredContent.items.length,
+      (await invoke("discover", { query: "unread mail" })).result.structuredContent.items.length,
     ).toBeGreaterThan(0);
     for (const record of app.db.rows.values()) if (record.type === "grant") record.status = "revoked";
-    expect((await invoke("execute", analysis)).status).toBe(401);
+    expect((await invoke("analyze", analysis)).status).toBe(401);
     expect(app.incoming).toHaveLength(0);
     expect(f.sandbox.create).not.toHaveBeenCalled();
   },
@@ -369,7 +367,7 @@ test.each([false, true])(
       return response;
     });
     const { access_token } = await app.connect({ mail: "read", calendars: "read" });
-    const { headers, meta } = protocol(modern, "execute");
+    const { headers, meta } = protocol(modern, "analyze");
     const req = request(app.base + "/mcp", {
       method: "POST",
       headers: {
@@ -385,7 +383,7 @@ test.each([false, true])(
         jsonrpc: "2.0",
         id: 1,
         method: "tools/call",
-        params: { name: "execute", arguments: analysis, _meta: meta },
+        params: { name: "analyze", arguments: analysis, _meta: meta },
       }),
     );
     await started.promise;
@@ -395,3 +393,13 @@ test.each([false, true])(
     expect(f.sandbox.create).not.toHaveBeenCalled();
   },
 );
+
+test("broker pause prevents analysis admission and all Graph reads", async () => {
+  const app = await compactFixture({ ANALYSIS_PAUSED: "true" });
+  app.rt.services.analysis = vi.fn();
+  const { access_token } = await app.connect();
+  const response = await app.rpc(access_token, "tools/call", { name: "analyze", arguments: analysis });
+  expect(JSON.parse(response.body).result.structuredContent.status).toBe("paused");
+  expect(app.rt.services.analysis).not.toHaveBeenCalled();
+  expect(app.incoming).toHaveLength(0);
+});

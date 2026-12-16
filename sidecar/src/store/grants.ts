@@ -299,7 +299,8 @@ export class Grants {
       if (!active(grant) || !active(item)) throw new Denied();
       const updated = { ...grant, last_used_at: now(), idle_expiry: now() + idle };
       if (this.config.M365_LISTENER_DIGEST && grant.preset.startsWith("p1.")) {
-        updated.absolute_expiry = Math.min(grant.absolute_expiry ?? Infinity, legacyUntil);
+        updated.idle_expiry = grant.idle_expiry;
+        updated.absolute_expiry = Math.min(grant.idle_expiry, grant.absolute_expiry ?? Infinity, legacyUntil);
         if (!active(updated)) throw new Denied();
       }
       const { pair, writes } = this.pair(token.id, updated, key, fresh);
@@ -336,21 +337,6 @@ export class Grants {
     const token = verify(this.config, "access", raw);
     if (!token) throw new Denied();
     return this.hydrate(token, { rotated:false, revoked:false }, true);
-  }
-  async confirmGrant(expected: Metadata) {
-    // Hydration, rotation and simultaneous approvals can all replace a
-    // still-active grant. Only a failed condition permits another attempt.
-    for (let attempt = 0; attempt < 5; attempt++) {
-      const grant = await this.db.read(expected.pk, "grant");
-      if (!grant?.box || grant.type !== "grant" || !active(grant) || !this.allowed(grant) ||
-          grant.tid !== expected.tid || grant.oid !== expected.oid || grant.client_id !== expected.client_id ||
-          grant.preset !== expected.preset || grant.created_at !== expected.created_at) throw new Denied();
-      if (!(await this.db.batch(grant.pk, [replace(grant, { ...grant, _etag: undefined, ttl: ttl(grant) })])))
-        continue;
-      if (!active(grant)) throw new Denied();
-      return grant;
-    }
-    throw new Unavailable();
   }
   private async hydrate(token: Token, state: SessionLoad, authoritative = false) {
     const stale = () => {

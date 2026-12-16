@@ -16,6 +16,7 @@ export async function compactFixture(extra: Record<string, string> = {}, legacy 
   const app = await setup(
     {
       ...pinned,
+      ANALYSIS_PAUSED: "false",
       ...extra,
     },
     legacy,

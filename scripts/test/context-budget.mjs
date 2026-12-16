@@ -1,5 +1,5 @@
 // Supply the two-listener capture from pinned-upstream.mjs. Never use a live tenant.
-import { compact, tools, executeSchema } from "../../sidecar/src/http/compact.ts";
+import { compact, tools } from "../../sidecar/src/http/compact.ts";
 import { revision, operationFor } from "../../sidecar/src/catalog.ts";
 import { parseConfig } from "../../sidecar/src/config.ts";
 import { env } from "../../sidecar/test/fixtures.ts";
@@ -46,12 +46,12 @@ export function baseline(full, reads) {
 // every result. Supply synthetic listener and guest results only.
 const names = Object.keys(manifest.operations);
 const available = names.filter((name) => operationFor(names, name));
-const config = parseConfig(env);
+const config = { ...parseConfig(env), ANALYSIS_PAUSED: false };
 const bytes = (value) => Buffer.byteLength(JSON.stringify(value));
 function guard(definitions) {
   assert.deepEqual(
-    definitions.map((d) => d.name),
-    ["search", "execute"],
+    definitions.map((d) => d.name).sort(),
+    ["analyze", "discover", "read", "write"],
   );
   assert(bytes(definitions) < 5000);
 }
@@ -98,30 +98,35 @@ async function report(modern) {
   const boot = [...(await rpc(modern ? "server/discover" : "initialize")), ...(await rpc("tools/list"))];
   guard(boot.at(-1).result.tools);
   assert(bytes(boot) < 6000);
-  const search = (args, id) => rpc("tools/call", { name: "search", arguments: args }, undefined, id);
-  const execute = (args, answer) =>
-    rpc("tools/call", { name: "execute", arguments: executeSchema.parse(args) }, answer);
+  const search = (args, id) => rpc("tools/call", { name: "discover", arguments: args }, undefined, id);
+  const execute = (name, args, answer) => rpc("tools/call", { name, arguments: args }, answer);
   let maxSearch = 0,
     maxSchema = 0,
     pages = 0,
     schemas = 0;
   const found = [];
-  for (const operation of [undefined, ...available]) {
-    let cursor;
-    do {
-      const [, response] = await search({ operation, cursor }, "x".repeat(96));
-      const data = response.result.structuredContent;
-      if (operation) {
-        assert.equal(data.operation, operation);
-        maxSchema = Math.max(maxSchema, bytes(response));
-        schemas++;
-      } else {
-        found.push(...data.items.map((item) => item.operation));
-        maxSearch = Math.max(maxSearch, bytes(response));
-        pages++;
-      }
-      cursor = data.nextCursor;
-    } while (cursor);
+  async function browse(filters) {
+    const [, response] = await search(filters, "\u0001".repeat(96));
+    maxSearch = Math.max(maxSearch, bytes(response));
+    pages++;
+    return response.result.structuredContent;
+  }
+  const overview = await browse({});
+  for (const { family } of overview.families) {
+    for (const { area } of (await browse({ family })).areas) {
+      let cursor;
+      do {
+        const page = await browse({ area, cursor });
+        found.push(...page.items.map((item) => item.operation));
+        cursor = page.nextCursor;
+      } while (cursor);
+    }
+  }
+  for (const operation of available) {
+    const [, response] = await search({ operation }, "\u0001".repeat(96));
+    assert.equal(response.result.structuredContent.operation, operation);
+    maxSchema = Math.max(maxSchema, bytes(response));
+    schemas++;
   }
   assert.deepEqual(found.sort(), available.toSorted());
   assert(maxSchema <= 12288 && maxSearch <= 4096);
@@ -149,7 +154,7 @@ async function report(modern) {
     });
     direct.push(
       ...(await execute(
-        { kind: "direct", revision, operation, arguments: args },
+        "read", { revision, operation, arguments: args },
         { data: directResult(operation, { value }), more: false },
       )),
     );
@@ -161,8 +166,7 @@ async function report(modern) {
     }))};
   }`;
   const guest = await execute(
-    {
-      kind: "analysis",
+    "analyze", {
       shape: "daily-v1",
       revision,
       from: days[0],
@@ -199,7 +203,7 @@ async function report(modern) {
 
 if (import.meta.main) {
   guard(tools);
-  assert.throws(() => guard([{ ...tools[0], description: "x".repeat(5000) }, tools[1]]));
+  assert.throws(() => guard([{ ...tools[0], description: "x".repeat(5000) }, ...tools.slice(1)]));
   assert.equal(available.length, 170);
   console.log({ tools: measure(tools) });
   for (const modern of [false, true]) await report(modern);

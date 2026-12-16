@@ -1,7 +1,7 @@
 import { createLocalJWKSet, errors, exportJWK, generateKeyPair, SignJWT } from "jose";
 import { afterEach, expect, test, vi } from "vitest";
-import { env, tid, oid } from "./fixtures.ts";
 import { pinned } from "./compact-fixture.ts";
+import { env, tid, oid } from "./fixtures.ts";
 import { parseConfig } from "../src/config.ts";
 import { validate } from "../src/entra/id-token.ts";
 import { resolveTenants } from "../src/entra/tenant-resolver.ts";
@@ -169,39 +169,34 @@ test("tenant discovery resolves independent domains with bounded concurrency", a
   expect(peak).toBe(4);
 });
 
-test.each(["Mail.Send", null])("action challenge and signed authentication time are required for %s", async scope => {
-  const actionClient = new Entra(parseConfig({ ...env, ...pinned }), jwks, allowed, false, async () => ({ client_secret: "secret" }));
-  const started = now();
-  const clock = vi.spyOn(Date, "now").mockReturnValue(started * 1000);
-  try {
-    const { url, nonce, verifier } = actionClient.authorizeAction(scope);
-    let id_token = "";
-    vi.stubGlobal("fetch", async () => Response.json({
-      id_token, scope: scope ?? "openid profile", access_token: "a", expires_in: 600,
-    }));
-    const exchange = (start = started) =>
-      actionClient.exchangeAction("code", verifier, nonce, issuer, scope, start);
-    const token = (auth_time: unknown) => sign({ nonce, auth_time, exp: started + 900 });
-    for (const time of [undefined, null, true, String(started), [started], 0, -1, started + 0.25,
-      started - 1, started + 1, Number.MAX_SAFE_INTEGER, started - 301]) {
-      id_token = await token(time);
-      await expect(exchange()).rejects.toThrow(Denied);
-    }
-    id_token = await token(started);
-    await expect(exchange()).resolves.toMatchObject({ tid, oid });
-    await expect(exchange(Number.NaN)).rejects.toThrow(Denied);
-    await expect(exchange(started + 1)).rejects.toThrow(Denied);
-    clock.mockReturnValue((started + 299) * 1000);
-    await expect(exchange()).resolves.toMatchObject({ tid, oid });
-    id_token = await token(started + 20);
-    await expect(exchange()).resolves.toMatchObject({ tid, oid });
-    clock.mockReturnValue((started + 300) * 1000);
+test("explicitly reduced delegated scopes fail closed on code exchange and refresh", async () => {
+  const entra = new Entra(parseConfig({ ...env, ...pinned }), jwks, allowed, false, async () => ({ client_secret: "secret" }));
+  const id_token = await sign();
+  let scope = "openid profile https://graph.microsoft.com/Mail.Read";
+  vi.stubGlobal("fetch", async () => Response.json({ id_token, access_token: "a", expires_in: 3600, refresh_token: "r", scope }));
+  const exchange = () => entra.exchange("code", "pkce", "test", issuer, ["Mail.Send"]);
+  const refresh = () => entra.refresh({ tid, oid }, "r", ["Mail.Send"]);
+  await expect(exchange()).rejects.toThrow(Denied);
+  await expect(refresh()).rejects.toThrow(Denied);
+  scope += " https://graph.microsoft.com/Mail.Send";
+  expect((await exchange()).access).toBe("a");
+  expect((await refresh()).access).toBe("a");
+});
+
+test("only reviewed Graph and identity scopes can accompany the selected scopes", async () => {
+  const c = parseConfig({ ...env, ...pinned, ALLOWED_SCOPES: pinned.ALLOWED_SCOPES + " Other.Unreviewed" });
+  const entra = new Entra(c, jwks, allowed, false, async () => ({ client_secret: "secret" }));
+  const id_token = await sign();
+  let scope = "openid profile email offline_access " + pinned.ALLOWED_SCOPES;
+  vi.stubGlobal("fetch", async () => Response.json({ id_token, access_token: "a", expires_in: 3600, refresh_token: "r", scope }));
+  const exchange = () => entra.exchange("code", "pkce", "test", issuer, ["Mail.Read"]);
+  const refresh = () => entra.refresh({ tid, oid }, "r", ["Mail.Read"]);
+  expect((await exchange()).access).toBe("a");
+  expect((await refresh()).access).toBe("a");
+  for (const extra of ["Other.Unreviewed", "https://graph.microsoft.com/Other.Unreviewed", "https://example.org/Mail.Send"]) {
+    scope = "Mail.Read " + extra;
     await expect(exchange()).rejects.toThrow(Denied);
-    expect(url.searchParams.getAll("prompt")).toEqual(["login"]);
-    expect(url.searchParams.getAll("max_age")).toEqual(["0"]);
-    expect(client.authorize().url.searchParams.has("max_age")).toBe(false);
-    expect(client.authorize(["Mail.Send"]).url.searchParams.has("prompt")).toBe(false);
-  } finally {
-    clock.mockRestore();
+    await expect(refresh()).rejects.toThrow(Denied);
+    await expect(entra.exchange("code", "pkce", "test", issuer)).rejects.toThrow(Denied);
   }
 });

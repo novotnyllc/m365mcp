@@ -12,8 +12,10 @@ function requireCheck(ok, reason) {
 
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i
 const owner = 'c24cf47c-5077-412d-a19c-45202126392c'
+const contributor = '11b23f7a-6229-4518-88db-0576f10dd2a0'
 const lower = value => typeof value === 'string' ? value.toLowerCase() : ''
 const same = (actual, expected) => !!expected && lower(actual) === lower(expected)
+const eastUS2 = location => ['eastus2', 'east us 2'].includes(lower(location))
 const empty = values => Array.isArray(values) && !values.length
 function matches(actual, expected) {
   if (!Array.isArray(actual) || !Array.isArray(expected) || actual.length !== expected.length) return false
@@ -25,16 +27,17 @@ function target(args) {
   const option = { type: 'string' }
   const { values: v, tokens } = parseArgs({ args, tokens: true, options: {
     'tenant-id': option, subscription: option, 'sandbox-group-id': option, 'cosmos-account-id': option,
-    'operator-principal-id': option, 'sidecar-digest': option, 'controller-digest': option,
+    'operator-principal-id': option, 'sandbox-operator-id': option, 'sidecar-digest': option, 'controller-digest': option,
     'runner-digest': option, 'upstream-digest': option, 'sandbox-disk-image': option,
   } })
   const tenant = v['tenant-id'], subscription = v.subscription, operator = v['operator-principal-id']
+  const sandboxOperator = v['sandbox-operator-id']
   const group = v['sandbox-group-id'], account = v['cosmos-account-id']
   const path = /^\/subscriptions\/([^/]+)\/resourceGroups\/([a-z0-9_-][a-z0-9_.()-]{0,89})\/providers\//i
   const prefix = path.exec(group)
   const base = /^Microsoft\.App\/sandboxGroups\/([a-z][a-z0-9-]{2,19})-analysis$/i.exec(group?.slice(prefix?.[0].length))
   requireCheck(tokens.length === Object.keys(v).length && uuid.test(tenant) && uuid.test(subscription) &&
-    (!operator || uuid.test(operator)) && same(prefix?.[1], subscription) && base &&
+    (!operator || uuid.test(operator)) && (sandboxOperator === undefined || uuid.test(sandboxOperator)) && same(prefix?.[1], subscription) && base &&
     same(path.exec(account)?.[0], prefix[0]) &&
     /^Microsoft\.DocumentDB\/databaseAccounts\/[a-z0-9-]{3,44}$/i.test(account.slice(prefix[0].length)),
   'Supply --tenant-id, --subscription, --sandbox-group-id and --cosmos-account-id for one deployment')
@@ -45,7 +48,7 @@ function target(args) {
   requireCheck([sidecar, controller, runner, upstream].every(digest => /^[0-9a-f]{64}$/.test(digest)) &&
     upstream === pinned && disk && /^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,127}$/.test(disk),
   'Supply reviewed sidecar, controller and runner digest hex values, pinned upstream and verified sandbox disk ID')
-  return { tenant, subscription, group, account, operator, provider: prefix[0], name: base[1],
+  return { tenant, subscription, group, account, operator, sandboxOperator, provider: prefix[0], name: base[1],
     pins: { sidecar, controller, runner, disk, upstream }, resourceGroup: prefix[2] }
 }
 
@@ -88,7 +91,7 @@ const workloadQuery = '{id:id,identity:identity,environment:properties.environme
 const revisionQuery = '{name:name,active:properties.active,weight:properties.trafficWeight,' + templateQuery + '}'
 
 export function checkSandboxAccess(args, execute = azure) {
-  const { tenant, subscription, group, account, operator, provider, name, pins, resourceGroup } = target(args)
+  const { tenant, subscription, group, account, operator, sandboxOperator, provider, name, pins, resourceGroup } = target(args)
   function read(label, ...command) {
     try {
       return execute([...command, '--subscription', subscription, '--only-show-errors', '--output', 'json'])
@@ -136,10 +139,10 @@ export function checkSandboxAccess(args, execute = azure) {
     return !i || i.type === 'None' && !i.principalId && !Object.keys(i.userAssignedIdentities ?? {}).length
   }
   const sandbox = get(group, appVersion, '{id:id,location:location,identity:identity,environment:properties.environmentId}')
-  requireCheck(unassigned(sandbox) && !sandbox.environment && same(sandbox.location, 'eastus2') &&
+  requireCheck(unassigned(sandbox) && !sandbox.environment && eastUS2(sandbox.location) &&
     empty(list(group + '/vnetConnections', appVersion)), 'Unexpected sandbox identity, location or network attachment')
   const env = get(environment, appVersion, '{id:id,location:location,domain:properties.defaultDomain,encrypted:properties.peerTrafficConfiguration.encryption.enabled}')
-  requireCheck(same(env.location, 'eastus2') && env.encrypted === true, 'Unexpected environment location or disabled peer encryption')
+  requireCheck(eastUS2(env.location) && env.encrypted === true, 'Unexpected environment location or disabled peer encryption')
   requireCheck(empty(list(environment + '/httpRouteConfigs', appVersion)), 'Unexpected environment HTTP route in dedicated deployment')
 
   requireCheck(/^[a-z0-9-]+\.eastus2\.azurecontainerapps\.io$/.test(env.domain), 'Unexpected environment domain')
@@ -160,7 +163,12 @@ export function checkSandboxAccess(args, execute = azure) {
   }
   const broker = get(app + 'containerApps/' + name + '-app', appVersion, workloadQuery)
   const privateApp = get(app + 'containerApps/' + name + '-analysis', appVersion, workloadQuery)
-  const job = get(app + 'jobs/' + name + '-reconcile', appVersion, workloadQuery)
+  const job = get(app + 'jobs/' + name + '-reconcile', appVersion,
+    '{trigger:properties.configuration.triggerType,schedule:properties.configuration.scheduleTriggerConfig,' +
+    'timeout:properties.configuration.replicaTimeout,retries:properties.configuration.replicaRetryLimit,' + workloadQuery.slice(1))
+  requireCheck(job.trigger === 'Schedule' && job.timeout === 105 && job.retries === 0 &&
+    job.schedule?.cronExpression === '*/30 * * * *' && job.schedule.parallelism === 1 &&
+    job.schedule.replicaCompletionCount === 1, 'Unexpected cleanup schedule, timeout or retries')
   for (const [workload, expected] of [[broker, shared], [privateApp, controller]]) {
     const i = workload.identity
     requireCheck(i?.type === 'UserAssigned' && !i.principalId &&
@@ -231,7 +239,7 @@ export function checkSandboxAccess(args, execute = azure) {
   function roles(...scope) {
     const result = read('Azure role assignments', 'role', 'assignment', 'list', ...scope,
       '--fill-principal-name', 'false', '--fill-role-definition-name', 'false',
-      '--query', '[].{scope:scope,principalId:principalId,roleDefinitionId:roleDefinitionId}')
+      '--query', '[].{scope:scope,principalId:principalId,principalType:principalType,roleDefinitionId:roleDefinitionId}')
     requireCheck(Array.isArray(result), 'Incomplete Azure role inventory')
     return result
   }
@@ -244,11 +252,24 @@ export function checkSandboxAccess(args, execute = azure) {
     'Unexpected runtime Azure assignment or missing sandbox owner')
   const inherited = roles('--scope', group, '--include-inherited')
   requireCheck(inherited.filter(allowedOwner).length === 1, 'Missing or duplicate group role')
+  // Pin the human's existing three grants separately from either runtime and Cosmos access.
+  const exceptions = new Set()
+  if (sandboxOperator) {
+    requireCheck(!same(sandboxOperator, controller.principal) && !same(sandboxOperator, shared.principal),
+      'Sandbox operator must be distinct from both runtime identities')
+    const rg = '/subscriptions/' + subscription + '/resourceGroups/' + resourceGroup
+    for (const [scope, id] of [[group, contributor], [group, owner], [rg, owner]]) {
+      const found = inherited.filter(r => r.principalType === 'User' && same(r.principalId, sandboxOperator) &&
+        same(r.scope, scope) && same(r.roleDefinitionId, definition + id))
+      requireCheck(found.length === 1, 'Missing or duplicate sandbox operator assignment')
+      exceptions.add(found[0])
+    }
+  }
   // Owners who can administer ARM remain trusted. Reject inherited data-plane
   // rights, including wildcard custom roles and grants to retired principals.
   const definitions = new Set()
   for (const role of inherited) {
-    if (allowedOwner(role)) continue
+    if (allowedOwner(role) || exceptions.has(role)) continue
     const id = role.roleDefinitionId?.split('/').at(-1)
     requireCheck(uuid.test(id) && uuid.test(role.principalId) && role.scope && !same(role.scope, group) &&
       !same(role.principalId, shared.principal) && !same(role.principalId, controller.principal) && !same(id, owner),

@@ -2,6 +2,7 @@ param baseName string
 param location string
 param environmentName string
 param controllerUrl string
+param analysisEnabled bool
 @secure()
 param analysisSigningKey string
 param identityId string
@@ -89,6 +90,7 @@ var sidecarEnv = [
   { name: 'COSMOS_DATABASE', value: database }
   { name: 'MASTER_KEYS', secretRef: 'master-keys' }
   { name: 'ANALYSIS_CONTROLLER_URL', value: controllerUrl }
+  { name: 'ANALYSIS_PAUSED', value: analysisEnabled ? 'false' : 'true' }
   { name: 'ANALYSIS_SIGNING_KEY', secretRef: 'analysis-signing' }
   { name: 'PRESETS', value: string(presets) }
   { name: 'M365_LISTENER_DIGEST', value: upstreamDigest }

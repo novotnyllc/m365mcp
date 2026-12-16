@@ -6,7 +6,7 @@ const file = new URL("../../infra/m365-effects.json", import.meta.url);
 const policy = JSON.parse(readFileSync(new URL("m365-permissions.json", file)));
 const descriptorHash = (data) => createHash("sha256").update(data).digest("hex");
 const reasons = {
-  mutable: "Needs a version-bound target or a dedicated approval summary",
+  mutable: "No reviewed direct write contract",
   handoff: "Can transfer a URL, binary, attachment, stream or callback",
   compound: "Requires a nested body or multiple operations",
   lookup: "Requires a dedicated meeting URL filter",
@@ -20,7 +20,7 @@ const excluded = {
   lookup: "list-online-meetings",
   text: "get-onenote-page-content get-sharepoint-site-onenote-page-content read-mail-text",
 };
-const approved = new Set(["send-mail", "create-calendar", "create-todo-task-list"]);
+const directWrites = new Set(["send-mail", "create-calendar", "create-todo-task-list"]);
 const projected = new Set(["list-mail-messages", "get-calendar-view"]);
 export function registry(data, image) {
   const [full, read] = JSON.parse(data);
@@ -41,7 +41,7 @@ export function registry(data, image) {
         const effect = group.id === "send" || group.id === "shared-send" ? group.id : level;
         const reason =
           Object.keys(excluded).find((k) => excluded[k].split(" ").includes(name)) ??
-          (level === "write" && !approved.has(name) ? "mutable" : undefined);
+          (level === "write" && !directWrites.has(name) ? "mutable" : undefined);
         const entry = (operations[name] = { area: group.id, effect });
         if (reason) {
           entry.withheld = reason;
@@ -52,7 +52,6 @@ export function registry(data, image) {
         assert(!JSON.stringify(schema).includes('"$ref"'));
         if (level === "write") {
           assert.equal(schema.properties.body.type, "object");
-          entry.approval = true;
         } else {
           if (projected.has(name)) entry.projection = ["list-mail-messages", "search-sharepoint-sites"].includes(name) ? "mail" : "calendar";
           entry.required = schema.required ?? [];

@@ -54,8 +54,8 @@ const reads = [
   },
   {
     name: "get-excel-range-format",
-    args: { driveId: "drive", driveItemId: "item", workbookWorksheetId: "sheet", address: "A1:B2" },
-    path: "/v1.0/drives/drive/items/item/workbook/worksheets/sheet/range(address='A1:B2')/format",
+    args: { driveId: "drive", driveItemId: "item", workbookWorksheetId: "{00000000-0000-0000-0000-000000000000}", address: "A1:B2" },
+    path: "/v1.0/drives/drive/items/item/workbook/worksheets/{00000000-0000-0000-0000-000000000000}/range(address='A1:B2')/format",
     result: { columnWidth: 12.5, rowHeight: 15, horizontalAlignment: "Left", verticalAlignment: "Top", wrapText: false },
   },
   {
@@ -303,7 +303,20 @@ async function test(readOnly) {
       const message = await response.json();
       assert.equal(message.result?._meta?.http_status, status, name);
       assert.equal(!!message.result.isError, status === 429);
-      if (status === 202) assert.deepEqual(JSON.parse(message.result.content[0].text), { message: "OK!" });
+      if (status === 429) assert.deepEqual(message.result, {
+        isError: true,
+        _meta: { http_status: 429, error_code: "TooManyRequests" },
+        content: [{ type: "text", text: JSON.stringify({
+          error: 'Microsoft Graph API error: 429  - {"error":{"code":"TooManyRequests","message":"Slow down"}}',
+        }) }],
+      });
+      if (status === 201 || status === 202) {
+        const data = status === 201 ? { id: "synthetic" } : { message: "OK!" };
+        assert.deepEqual(message.result, {
+          _meta: { http_status: status, response_bytes: status === 201 ? Buffer.byteLength(JSON.stringify(data)) : 0 },
+          content: [{ type: "text", text: JSON.stringify(data, null, 2) }],
+        });
+      }
       if (status === 200) assert.deepEqual(JSON.parse(message.result.content[0].text), expected, name);
     }
     assert.equal((await rpc("tools/list", {}, "Invalid deniedCanary")).status, 401);

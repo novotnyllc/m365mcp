@@ -40,6 +40,8 @@ function fixture(operator = false) {
     { name: 'sidecar', refs: ['master-keys', 'analysis-signing'] }, { name: 'upstream-full' }, { name: 'upstream-ro' },
   ])
   const job = workloads('jobs', 'reconcile', null, [{ name: 'cleanup', refs: ['analysis-reconcile'] }])
+  Object.assign(job, { trigger: 'Schedule', timeout: 105, retries: 0,
+    schedule: { cronExpression: '*/30 * * * *', parallelism: 1, replicaCompletionCount: 1 } })
   const privateApp = workloads('containerApps', 'analysis', 'controller-identity',
     [{ name: 'controller', refs: ['analysis-reconcile', 'analysis-signing'] }])
   const audience = { ANALYSIS_CONTROLLER_URL: 'https://mcp-analysis.internal.' + domain }
@@ -156,6 +158,28 @@ test('accepts the two isolated identities, optional grant operator and inherited
   checkSandboxAccess([...args, '--operator-principal-id', administrator], fixture(true).azure)
 })
 
+test('accepts the pinned human sandbox grants independently of Cosmos access', () => {
+  const f = fixture()
+  f.sandbox.location = 'East US 2'
+  const user = { ...owner, principalType: 'User', principalId: administrator }
+  const byGroup = { ...user, roleDefinitionId: role + '11b23f7a-6229-4518-88db-0576f10dd2a0' }
+  const byResourceGroup = { ...user, scope: root + '/resourceGroups/test-rg' }
+  f.inherited.push(user, byGroup, byResourceGroup)
+  const pinned = [...args, '--sandbox-operator-id', administrator]
+  checkSandboxAccess(pinned, f.azure)
+  assert.throws(() => checkSandboxAccess(args, f.azure), /sandbox role/)
+  assert.throws(() => checkSandboxAccess([...args, '--sandbox-operator-id', shared], f.azure), /runtime identities/)
+  for (const patch of [{ principalType: 'ServicePrincipal' }, { principalId: controller }, { scope: root }]) {
+    f.inherited[4] = { ...byResourceGroup, ...patch }
+    assert.throws(() => checkSandboxAccess(pinned, f.azure), /operator assignment/)
+  }
+  f.inherited[4] = byResourceGroup
+  f.inherited.push({ ...user })
+  assert.throws(() => checkSandboxAccess(pinned, f.azure), /duplicate/)
+  f.inherited[5] = { ...user, principalId: shared }
+  assert.throws(() => checkSandboxAccess(pinned, f.azure), /sandbox role/)
+})
+
 test('rejects wrong or untrusted targets and refuses raw CLI errors', () => {
   for (const account of [cosmos.replace(subscription, controller), cosmos.replace('test-rg', '..'), cosmos + '?x=1']) {
     assert.throws(() => checkSandboxAccess([...args.slice(0, -1), account], () => assert.fail()), /Supply/)
@@ -191,6 +215,10 @@ for (const [description, mutate, reason] of [
   ['pagination', f => { f.routes.next = 'https://external.invalid' }, /pagination/],
   ['inherited group membership', f => f.membership.items.push({ id: tenant }), /membership/],
   ['group link', f => { f.sandbox.environment = environment }, /network/],
+  ['wrong region', f => { f.sandbox.location = 'East US' }, /location/],
+  ['wrong cleanup timeout', f => { f.job.timeout = 45 }, /cleanup schedule/],
+  ['cleanup retries', f => { f.job.retries = 1 }, /cleanup schedule/],
+  ['wrong cleanup interval', f => { f.job.schedule.cronExpression = '*/15 * * * *' }, /cleanup schedule/],
   ['extra job identity', f => { f.job.identity = f.broker.identity }, /cleanup identity/],
   ['shared identity on controller', f => { f.privateApp.identity = f.broker.identity }, /App identity/],
   ['listener signing authority', f => { f.broker.containers[2].refs = ['analysis-signing'] }, /secret reference/],

@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { setTimeout as wait } from "node:timers/promises";
 import { z } from "zod";
 import { audience, client, secret } from "../../sidecar/src/analysis-wire.ts";
 import { azure } from "./azure.ts";
@@ -12,6 +13,15 @@ export async function start(args: string[], env: NodeJS.ProcessEnv) {
   const origin = audience(env.ANALYSIS_CONTROLLER_URL);
   const cleanupKey = secret(env.ANALYSIS_RECONCILE_KEY);
   if (args.length === 1 && args[0] === "cleanup") {
+    // Wake the scaled-to-zero controller before starting the signed request's freshness window.
+    const warmup = AbortSignal.timeout(60_000);
+    for (;;) {
+      const response = await fetch(origin + "/healthz", { redirect: "error", signal: warmup });
+      await response.body?.cancel();
+      if (response.status === 200) break;
+      if (![502, 503, 504].includes(response.status)) throw Error();
+      await wait(2_000, undefined, { signal: warmup });
+    }
     const request = { nonce: randomBytes(16).toString("hex"), deadline: Date.now() + 35_000 };
     const result = await client(origin, cleanupKey)("reconcile", request, AbortSignal.timeout(35_000));
     if (result.status !== "reconciled") throw Error();

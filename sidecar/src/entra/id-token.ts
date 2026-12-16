@@ -1,6 +1,6 @@
 import { jwtVerify, type JWTVerifyGetKey, errors } from "jose";
 import { guid, tenantId, type Config } from "../config.ts";
-import { Denied, type Identity, now, Unavailable } from "../store/types.ts";
+import { Denied, type Identity, Unavailable } from "../store/types.ts";
 
 export async function validate(
   c: Config,
@@ -8,7 +8,6 @@ export async function validate(
   allowed: (user: Identity) => boolean,
   raw: string,
   nonce?: string,
-  action?: { started: number },
 ) {
   const { payload } = await jwtVerify(raw, jwks, {
     algorithms: ["RS256"],
@@ -27,16 +26,6 @@ export async function validate(
       throw new Unavailable();
     throw new Denied();
   });
-  if (action) {
-    // Both clocks use whole Unix seconds. Allow the challenge's own second,
-    // never an earlier authentication, a future timestamp or a stale challenge.
-    const current = now();
-    const authenticated = payload.auth_time;
-    if (!Number.isSafeInteger(action.started) || action.started > current || current - action.started >= 300 ||
-        typeof authenticated !== "number" || !Number.isSafeInteger(authenticated) ||
-        authenticated < action.started || authenticated > current)
-      throw new Denied();
-  }
   const tid = tenantId.safeParse(payload.tid).data;
   const oid = guid.safeParse(payload.oid).data;
   if (

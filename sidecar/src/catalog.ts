@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { z } from "zod";
+import { families, outcome, rank, relationships } from "./navigation.ts";
 import { cost } from "./analysis-cost.ts";
 import type { Config } from "./config.ts";
 import { decode, digest, encode } from "./crypto/tokens.ts";
@@ -13,7 +14,6 @@ const entry = z.strictObject({
   optional: z.array(z.string()).optional(),
   description: z.string().optional(),
   projection: z.enum(["mail", "calendar"]).optional(),
-  approval: z.literal(true).optional(),
 });
 const raw = readFileSync(new URL("../../infra/m365-effects.json", import.meta.url), "utf8");
 const manifest = z
@@ -42,7 +42,7 @@ const creates = new Map<string, z.ZodType>([
         .min(1)
         .max(200)
         .regex(/^(?=.*\S)[^\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]+$/u),
-      // Permit line breaks but exclude all other control characters from approval text.
+      // Permit line breaks but exclude all other control characters from message text.
       text: z
         .string()
         .min(1)
@@ -68,6 +68,7 @@ const fields = new Map<string, z.ZodType>([
   ["startDateTime", z.iso.datetime()],
   ["endDateTime", z.iso.datetime()],
   ["TimeZoneStandard", z.enum(["Iana", "Windows"])],
+  ["workbookWorksheetId", z.union([identifier, z.string().regex(/^\{[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\}$/)])],
   ["queryString", keywords],
   ["q", keywords],
   ["search", keywords],
@@ -85,18 +86,26 @@ function field(name: string) {
 }
 
 function validator(operation: string, rule: z.infer<typeof entry>) {
-  if (rule.approval && rule.effect !== "read" && creates.has(operation)) return creates.get(operation)!;
-  if (rule.effect !== "read" || !rule.required || !rule.optional || rule.approval)
+  if (creates.has(operation)) {
+    if (rule.effect !== (operation === "send-mail" ? "send" : "write")) throw Error("Unexpected write effect");
+    return creates.get(operation)!;
+  }
+  if (rule.effect !== "read" || !rule.required || !rule.optional)
     throw Error("Unknown execution policy");
   const shape: Record<string, z.ZodType> = {};
   for (const name of rule.required) shape[name] = field(name);
   for (const name of rule.optional) shape[name] = field(name).optional();
-  if (operation === "list-chat-messages" || operation === "list-chats")
+  if (["list-chat-messages", "list-chats", "list-channel-messages", "list-channel-message-replies"].includes(operation))
     shape.top = z.int().min(1).max(50).optional();
+  if (operation === "list-chat-messages") delete shape.skip;
   if (operation === "search-sharepoint-sites") shape.search = keywords;
   if (operation === "get-sharepoint-site-by-path")
     shape.siteId = z.string().regex(/^[a-z0-9-]{1,63}\.sharepoint\.com$/);
-  return z.strictObject(shape);
+  const args = z.strictObject(shape);
+  if (operation === "list-mail-messages")
+    return args.refine((a) => a.search === undefined || a.skip === undefined)
+      .meta({ not: { required: ["search", "skip"] } });
+  return args;
 }
 
 const registry = new Map(
@@ -117,6 +126,7 @@ export function operationFor(tools: readonly string[], name: string) {
 }
 
 export const searchSchema = z.strictObject({
+  family: z.string().regex(/^[a-z-]{1,40}$/).optional(),
   query: z.string().trim().min(1).max(128).optional(),
   area: z
     .string()
@@ -128,16 +138,6 @@ export const searchSchema = z.strictObject({
     .optional(),
   cursor: z.string().max(1024).optional(),
 });
-const aliases = new Map([
-  ["email", "mail"],
-  ["outlook", "mail"],
-  ["meeting", "calendar"],
-  ["meetings", "calendar"],
-  ["onedrive", "drive"],
-  ["document", "file"],
-  ["inbox", "mail"],
-  ["todo", "task"],
-]);
 const analysis = {
   version: "daily-v1",
   reads: "Set arguments to {}. from is the first UTC day. days is 1–31. The broker supplies the time range.",
@@ -151,8 +151,10 @@ const analysis = {
 export function search(c: Config, pk: string, preset: string, tools: readonly string[], input: unknown) {
   const parsed = searchSchema.safeParse(input);
   if (!parsed.success) throw new HttpError(400);
-  const { query, area, operation, cursor } = parsed.data;
-  if (operation && (query || area)) throw new HttpError(400);
+  const { family, query, area, operation, cursor } = parsed.data;
+  if ((operation || family) && (query || area || cursor !== undefined || (operation && family)))
+    throw new HttpError(400);
+  if (cursor !== undefined && !query && !area) throw new HttpError(400);
   const binding = digest(JSON.stringify([pk, preset, revision, query, area, operation]));
   let offset = 0;
   if (cursor !== undefined) {
@@ -165,70 +167,83 @@ export function search(c: Config, pk: string, preset: string, tools: readonly st
     }
   }
   const next = (offset: number) => encode(c, "search", { binding, offset }, 300);
+  const visible = tools.flatMap((name) => registry.get(name) ?? []);
+  const paused = c.ANALYSIS_PAUSED !== false;
+  const availability = paused ? "paused" : "configured";
+  const overview = () => ({
+    revision,
+    families: families.flatMap(([family, label, areas]) => {
+      const matches = visible.filter((rule) => areas.some((a) => rule.area === a));
+      const reads = matches.filter((rule) => rule.effect === "read").length;
+      return matches.length ? [{ family, label, reads, writes: matches.length - reads }] : [];
+    }),
+    ...(visible.some((rule) => rule.projection) && { analysis: availability }),
+    next: "Discover by family, then area. Use operation alone for its exact schema.",
+  });
+  const miss = () => ({ ...overview(), items: [], message: "No match. Browse these families." });
+  if (family) {
+    const areas = families.find(([key]) => key === family)?.[2].flatMap((area) => {
+      const matches = visible.filter((rule) => rule.area === area);
+      const example = rank(matches)[0];
+      return example ? [{ area, count: matches.length, example: example.operation }] : [];
+    });
+    return areas?.length ? { revision, areas, next: "Discover by area." } : miss();
+  }
+  function summary(rule: Operation) {
+    return {
+      operation: rule.operation, area: rule.area, effect: rule.effect,
+      tool: rule.effect === "read" ? "read" : "write",
+      outcome: outcome(rule),
+      required: rule.schema.required ?? [],
+    };
+  }
   if (operation) {
     const match = operationFor(tools, operation);
-    if (!match) return { revision, items: [] };
-    const details = {
-      operation,
-      area: match.area,
-      effect: match.effect,
-      approval: !!match.approval,
+    if (!match) return miss();
+    return {
+      revision,
+      ...summary(match),
+      schema: match.schema,
+      inputs: relationships(match, tools),
+      outputs: visible.flatMap((target) =>
+        relationships(target, tools)
+          .filter((link) => link.operation === operation)
+          .map(({ argument, field }) => ({ field, operation: target.operation, argument })),
+      ),
+      usage: match.effect === "read"
+        ? "Use revision and arguments. Keep parent IDs. If more, repeat with nextCursor as cursor or report partial coverage."
+        : "Include revision, arguments and a unique requestId. Never retry an uncertain change.",
       ...(match.projection && {
-        analysis: {
-          ...analysis,
-          fields:
-            match.projection === "mail"
-              ? "day (UTC received date), isRead (boolean)"
-              : "day (UTC start date), isCancelled (boolean)",
+        analysis: paused ? { status: availability } : {
+          status: availability, ...analysis,
+          fields: match.projection === "mail"
+            ? "day (UTC received date), isRead (boolean)"
+            : "day (UTC start date), isCancelled (boolean)",
         },
       }),
     };
-    if (Buffer.byteLength(JSON.stringify(match.schema)) <= 3200)
-      return { revision, ...details, schema: match.schema, offset: 0, nextCursor: undefined };
-    // Return independently addressable property groups. Required fields are repeated.
-    const { properties, ...root } = match.schema;
-    const required = new Set(root.required);
-    const all = Object.entries(properties ?? {});
-    const entries = all.filter(([key]) => !required.has(key));
-    if (offset && offset >= entries.length) throw new HttpError(400);
-    const part = [...all.filter(([key]) => required.has(key)), ...entries.slice(offset, offset + 4)];
-    return {
-      revision,
-      ...details,
-      schema: { ...root, properties: Object.fromEntries(part) },
-      offset,
-      ...(offset + 4 < entries.length && { nextCursor: next(offset + 4) }),
-    };
   }
-  const terms =
-    query
-      ?.toLowerCase()
-      .split(/[\s-]+/)
-      .map((t) => [t, aliases.get(t) ?? t]) ?? [];
-  const ranked = tools
-    .flatMap((name) => {
-      const rule = registry.get(name);
-      if (!rule || (area && rule.area !== area)) return [];
-      const intent =
-        rule.projection === "mail"
-          ? "unread inbox"
-          : rule.projection === "calendar"
-            ? "upcoming meetings"
-            : "";
-      const words = (rule.area + " " + name + " " + intent + " " + (rule.description ?? "")).toLowerCase();
-      if (!terms.every((options) => options.some((t) => words.includes(t)))) return [];
-      const score =
-        name === query
-          ? 100
-          : terms.filter((options) => options.some((t) => name.includes(t) || intent.includes(t))).length;
-      return [{ name, rule, score }];
-    })
-    .sort((a, b) => b.score - a.score || (a.name < b.name ? -1 : 1));
-  const items = ranked.slice(offset, offset + 8).map(({ name, rule }) => ({
-    operation: name,
-    area: rule.area,
-    effect: rule.effect,
-    path: rule.approval ? "approval" : rule.projection ? "direct+analysis" : "direct",
-  }));
-  return { revision, items, ...(offset + 8 < ranked.length && { nextCursor: next(offset + 8) }) };
+  if (!area && !query) return overview();
+  const ranked = rank(visible.filter((rule) => !area || rule.area === area), query);
+  if (!ranked.length) return miss();
+  const items = ranked.slice(offset, offset + 4).map(summary);
+  const result = {
+    revision, items, next: "Discover by operation for schema and ID sources.",
+    ...(offset + items.length < ranked.length && { nextCursor: next(offset + items.length) }),
+  };
+  while (items.length > 1 && !fits(result)) {
+    items.pop();
+    result.nextCursor = next(offset + items.length);
+  }
+  if (ranked.length === 1) {
+    const detail = { ...result, items: [{ ...items[0]!, schema: ranked[0]!.schema }] };
+    if (fits(detail)) return detail;
+  }
+  return result;
+}
+
+// Leave room for JSON-RPC, a maximally escaped request ID and protocol metadata.
+function fits(result: object) {
+  const json = JSON.stringify(result);
+  return Buffer.byteLength(json) + Buffer.byteLength(JSON.stringify(json)) <= 3100;
 }
