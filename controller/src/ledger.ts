@@ -36,7 +36,9 @@ const same = (a: Binding, b: Binding) =>
 
 function blocked(state: State, now: number) {
   return (
-    state.paused || state.incident || state.active.some((l) => l.stage === "uncertain" || l.deadline <= now)
+    state.paused ||
+    state.incident ||
+    state.active.some((l) => l.stage === "uncertain" || (l.stage !== "reserved" && l.deadline <= now))
   );
 }
 
@@ -120,7 +122,14 @@ export class Ledger {
 
   // Store day/month windows independently so a rollover never drops
   // concurrent reservations. Counter IDs contain only opaque references.
-  private async charges(b: Binding, time: number, seconds: number, reserve: boolean, signal: AbortSignal) {
+  private async charge(
+    changes: Change[],
+    b: Binding,
+    time: number,
+    seconds: number,
+    reserve: boolean,
+    signal: AbortSignal,
+  ) {
     const day = new Date(time).toISOString().slice(0, 10);
     const month = day.slice(0, 7);
     const scopes: [string, number, number][] = [
@@ -132,9 +141,11 @@ export class Ledger {
       { id: prefix + "-" + day, limit: daily },
       { id: prefix + "-" + month, limit: monthly },
     ]);
-    const changes = await Promise.all(
+    const updates = await Promise.all(
       windows.map(async ({ id, limit }) => {
-        const item = await this.db.read(id, signal);
+        // Expirations and the new reservation can touch the same counter.
+        // Carry the original ETag and write each counter once per batch.
+        const item = changes.find((c) => c.id === id) ?? (await this.db.read(id, signal));
         if (!item && seconds < 0) throw Error();
         const value = item ? counters.parse(item.value) : { attempts: 0, seconds: 0 };
         if (reserve) value.attempts++;
@@ -144,13 +155,35 @@ export class Ledger {
         return { id, etag: item?.etag, value: { ...value, ttl } };
       }),
     );
-    return changes.every((v) => v !== undefined) ? changes : undefined;
+    if (!updates.every((v) => v !== undefined)) return false;
+    for (const update of updates) {
+      const index = changes.findIndex((c) => c.id === update.id);
+      if (index < 0) changes.push(update);
+      else changes[index] = update;
+    }
+    return true;
+  }
+
+  // Only an unclaimed reservation proves no create was possible. Its charge
+  // ends at the signed deadline regardless of when the next request arrives.
+  // Preserve the immutable run claim. A concurrent launch changes admission's
+  // ETag and forces a fresh stage check before any refund can commit.
+  private async expire(state: State, changes: Change[], now: number, signal: AbortSignal) {
+    for (const active of state.active) {
+      if (active.stage !== "reserved" || active.deadline > now) continue;
+      if (active.guest || active.deleted) throw Error();
+      const spent = Math.max(1, Math.ceil((active.deadline - active.started) / 1000));
+      if (!(await this.charge(changes, active, active.started, spent - allowance, false, signal)))
+        throw Error();
+    }
+    state.active = state.active.filter((l) => l.stage !== "reserved" || l.deadline > now);
   }
 
   async reserve(b: Binding, signal: AbortSignal): Promise<Reply> {
     return this.edit<Reply>(signal, async (state, changes, now) => {
       if (b.deadline <= now || b.deadline > now + timeout) throw Error();
       if (state.paused || state.scanning || state.incident) return { status: "unavailable" };
+      await this.expire(state, changes, now, signal);
       const id = "run-" + b.run;
       const live = state.active.find((l) => l.run === b.run);
       const existing = live ? undefined : await this.db.read(id, signal);
@@ -167,16 +200,16 @@ export class Ledger {
         state.active.filter((l) => l.tenant === b.tenant).length >= 2
       )
         return { status: "quota" };
-      const accounting = await this.charges(b, now, allowance, true, signal);
-      if (!accounting) return { status: "quota" };
-      changes.push(...accounting, { id, value: { ...claim.parse(b), ttl } });
+      if (!(await this.charge(changes, b, now, allowance, true, signal))) return { status: "quota" };
+      changes.push({ id, value: { ...claim.parse(b), ttl } });
       state.active.push({ ...b, started: now, stage: "reserved" });
       return { status: "reserved" };
     });
   }
 
   async launch(b: Binding, signal: AbortSignal) {
-    return this.edit(signal, (state, _changes, now) => {
+    return this.edit(signal, async (state, changes, now) => {
+      await this.expire(state, changes, now, signal);
       const active = state.active.find((l) => same(l, b));
       if (!active || active.stage !== "reserved" || state.scanning || blocked(state, now)) return false;
       active.stage = "creating";
@@ -224,12 +257,12 @@ export class Ledger {
       if (!active || (reason === "cancel" && active.stage !== "reserved")) return;
       // Keep the attempt charged. Refund only verified pre-create headroom.
       // After create we retain the full allowance and charge any overrun.
-      const actual = Math.max(1, Math.ceil((now - active.started) / 1000));
+      const end = reason === "cancel" ? Math.min(now, active.deadline) : now;
+      const actual = Math.max(1, Math.ceil((end - active.started) / 1000));
       const delta = reason === "deleted" ? Math.max(0, actual - allowance) : actual - allowance;
       if (delta) {
-        const accounting = await this.charges(b, delta < 0 ? active.started : now, delta, false, signal);
-        if (!accounting) throw Error();
-        changes.push(...accounting);
+        if (!(await this.charge(changes, b, delta < 0 ? active.started : now, delta, false, signal)))
+          throw Error();
       }
       state.active = state.active.filter((l) => l !== active);
     });

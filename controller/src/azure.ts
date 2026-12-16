@@ -4,7 +4,7 @@ import { endpointForRegion, isRestError, SandboxGroupClient, type CreateSandboxR
 } from "@azure/containerapps-sandbox";
 import { ManagedIdentityCredential } from "@azure/identity";
 import { bounded, execute } from "./azure-stream.ts";
-import { ConfigurationError, type Sandbox } from "./sandbox.ts";
+import { ConfigurationError, OwnershipError, type Sandbox } from "./sandbox.ts";
 
 type Config = { endpoint: string; group: string; diskImage: string; runnerImage: string; clientId: string };
 type Transport = {
@@ -75,17 +75,31 @@ function approved(guest: Guest, config: Config) {
     deletion.deleteIntervalSeconds === deleteAfterSeconds && deletion.deleteIntervalInDays == null;
 }
 
+// Inspect ownership before deserialization: a malformed policy can throw
+// during conversion and must never hide a conflicting run or sandbox ID.
+function ownedId(raw: unknown, config: Config, run: string, expected?: string) {
+  const guest = raw as Partial<Guest> | undefined;
+  if (!validId(guest?.id) || (expected !== undefined && expected !== guest.id) ||
+      guest.labels?.run !== run ||
+      (guest.sandboxGroupId != null && (typeof guest.sandboxGroupId !== "string" ||
+        guest.sandboxGroupId.toLowerCase() !== config.group.toLowerCase())) ||
+      (guest.region != null && (typeof guest.region !== "string" || guest.region.toLowerCase() !== "eastus2")))
+    throw new OwnershipError();
+  return guest.id;
+}
+
 async function ready(client: SandboxGroupClient, config: Config, id: string, run: string, signal: AbortSignal) {
-  if (!validId(id) || !runId.test(run)) throw new ConfigurationError();
+  if (!validId(id) || !runId.test(run)) throw new OwnershipError();
   for (;;) {
     signal.throwIfAborted();
     const guest = await client.sandboxes.get(id, {
       abortSignal: signal,
       onResponse({ parsedBody }) {
+        ownedId(parsedBody, config, run, id);
         if (!parsedBody || Object.keys(parsedBody).some(key => !fields.has(key))) throw new ConfigurationError();
       },
     });
-    if (guest.id !== id || guest.labels?.run !== run) throw new ConfigurationError();
+    ownedId(guest, config, run, id);
     if (guest.state === "Running" && approved(guest, config)) return;
     if (guest.state !== "Creating") throw new ConfigurationError();
     await wait(150, undefined, { signal });
@@ -171,22 +185,22 @@ export function azure(config: Config, transport?: Transport): Sandbox {
         throw new ConfigurationError();
       }
 
-      let acknowledged: unknown;
+      let acknowledged: string | undefined;
       let rejected = false;
       try {
         const guest = await bounded(signal, client.sandboxes.create(createRequest(diskImage, run), {
           abortSignal: signal,
           onResponse({ status, parsedBody }) {
             rejected = status === 400;
-            // Keep the ID for cleanup even if deserialization of other fields fails.
-            if (status === 201 && parsedBody && typeof parsedBody === "object" && "id" in parsedBody) {
-              acknowledged = parsedBody.id;
-            }
+            if (status === 201) acknowledged = ownedId(parsedBody, config, run);
           },
         }));
-        if (validId(guest.id)) return guest.id;
+        if (!acknowledged) throw new OwnershipError();
+        return ownedId(guest, config, run, acknowledged);
       } catch (error) {
-        if (validId(acknowledged)) return acknowledged;
+        if (error instanceof OwnershipError) throw error;
+        // Recover only a verified owner if unrelated SDK fields failed to deserialize.
+        if (acknowledged) return acknowledged;
         if (rejected && isRestError(error) && error.statusCode === 400) throw new ConfigurationError();
       }
       throw new Error("sandbox creation unconfirmed");
@@ -198,7 +212,8 @@ export function azure(config: Config, transport?: Transport): Sandbox {
       const signal = AbortSignal.any([caller, AbortSignal.timeout(remaining)]);
       try {
         await bounded(signal, ready(client, config, id, run, signal));
-      } catch {
+      } catch (error) {
+        if (error instanceof OwnershipError) throw error;
         throw new ConfigurationError();
       }
       try {
