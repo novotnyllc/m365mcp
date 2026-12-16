@@ -111,7 +111,13 @@ export async function proxy(req: IncomingMessage, res: ServerResponse, rt: Runti
       admitted = pk;
     });
     if (res.destroyed) return;
-    const rpc = parse(await read(req, limit, "application/json"));
+    const body = await read(req, limit, "application/json");
+    // A chunked request initially reserves its limit. Release the unused part
+    // before reserving space for a filtered tools/list response.
+    const used = Math.min(bytes, Buffer.byteLength(body));
+    rt.bufferedBytes -= bytes - used;
+    bytes = used;
+    const rpc = parse(body);
     if (!rpc || typeof rpc !== "object" || Array.isArray(rpc) || rpc.jsonrpc !== "2.0") throw new HttpError(400);
     // Reading the body can outlive revocation, rotation or access token expiry.
     const session = await rt.grants.session(raw);

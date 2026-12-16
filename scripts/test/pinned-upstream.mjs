@@ -146,7 +146,9 @@ async function test(readOnly) {
     assert.deepEqual(hello.result.capabilities, { tools: { listChanged: false } });
     const listed = await rpc("tools/list", {});
     assert.equal(listed.status, 200);
-    const { result } = await listed.json();
+    const payload = await listed.bytes();
+    assert(payload.length <= 4 * 1024 * 1024, "Tool list exceeds the sidecar response budget");
+    const { result } = JSON.parse(Buffer.from(payload).toString("utf8"));
     assert.equal(result.nextCursor, undefined);
     const names = result.tools.map(tool => tool.name);
     assert(names.includes("list-mail-messages"));

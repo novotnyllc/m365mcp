@@ -31,10 +31,11 @@ az group create --name "$RG" --location "$LOCATION"
 Use a successful [Publish sidecar](../.github/workflows/publish-sidecar.yml) run on `main` in `novotnyllc/m365mcp`. The workflow runs CI, builds and smoke-tests the linux/amd64 image, pushes it and attests its digest. For an initial release, wait for the push workflow or dispatch it on main. Copy its summary reference into `IMAGE` and verify the provenance against the reviewed commit.
 
 ```sh
+unset SIDECAR_DIGEST_HEX
 gh attestation verify "oci://$IMAGE" --repo novotnyllc/m365mcp \
   --signer-workflow novotnyllc/m365mcp/.github/workflows/publish-sidecar.yml \
-  --source-ref refs/heads/main --source-digest "${REVIEWED_SHA:?Set the reviewed main commit SHA}"
-export SIDECAR_DIGEST_HEX="${IMAGE##*@sha256:}"
+  --source-ref refs/heads/main --source-digest "${REVIEWED_SHA:?Set the reviewed main commit SHA}" &&
+  export SIDECAR_DIGEST_HEX="${IMAGE##*@sha256:}"
 ```
 
 Confirm the reference starts with `ghcr.io/novotnyllc/entra-mcp-auth-proxy@sha256:` and the suffix is 64 lowercase hex characters. Check anonymous pull access for both images. The template supplies no registry credentials. A fork that publishes elsewhere must change the workflow owner guard, publication path, attestation verification and Bicep image path together.
@@ -82,7 +83,7 @@ Copy [main.bicepparam.example](../infra/main.bicepparam.example) once to `infra/
 | `upstreamDigest` | Use the reviewed default from [main.bicep](../infra/main.bicep). Overrides also take bare SHA-256 hex. |
 | `allowedTenants`, `allowedSubjects` | Supply at least one nonempty array. Domains or tenant GUIDs admit all eligible members. For named users only, set `allowedTenants = []` and use `domain/oid` or `tid/oid` strings. The two lists are additive. |
 | `allowedCimdClients` | Defaults to open metadata discovery with mandatory user consent. Prefer exact approved HTTPS document URLs. A trailing slash allows a prefix. Dynamic registration is disabled. |
-| `absoluteGrantTtlS` | Zero omits the absolute ceiling. Consider 2592000 seconds for new multi-organization grants. |
+| `absoluteGrantTtlS` | Zero omits the absolute ceiling. Changing it invalidates existing approvals and grants on next use. Consider 2592000 seconds for multi-organization grants. |
 | `cosmosMode` | Choose `free-tier` at account creation if the subscription has an unused allocation, otherwise `serverless`. The first uses 400 RU/s with a 1,000 RU/s account cap. Plan a migration for mode changes. |
 | `podProfile` | `standard-075` totals 0.75 vCPU and 1.5 GiB. Load-test `small-050` at 0.5 vCPU and 1 GiB before adopting it. |
 | `operatorPrincipalId` | Optional object ID for grant administration. Omit for runtime-only access. |
@@ -246,19 +247,19 @@ Wait for propagation and sign in to Azure CLI as that operator. Set `TID` and `O
 ```sh
 export COSMOS_ENDPOINT=$(stack_output cosmosEndpoint)
 export COSMOS_DATABASE=$(stack_output cosmosDatabase)
-node sidecar/src/cli.ts list-grants --tid "$TID" --oid "$OID"
+node sidecar/src/cli.ts list-grants --catalog infra/m365-permissions.json --tid "$TID" --oid "$OID"
 ```
 
-Listing returns active grant metadata. To revoke **all** active grants for that pair, run the following and verify the list is empty.
+Listing returns active grant metadata, including the scopes and access level for each approved area. Check the cross-service choice separately. Two grants with identical Microsoft scopes can have different batch permissions. Use the exact catalog from the granting revision. If its fingerprint differs or the catalog is missing, the CLI reports `catalogRequired` and preserves the encoded selection. The CLI also accepts the deployed `PERMISSION_GROUPS` value in place of `--catalog`. To revoke **all** active grants for that pair, run the following and verify the list is empty.
 
 ```sh
 node sidecar/src/cli.ts revoke-grants --tid "$TID" --oid "$OID"
-node sidecar/src/cli.ts list-grants --tid "$TID" --oid "$OID"
+node sidecar/src/cli.ts list-grants --catalog infra/m365-permissions.json --tid "$TID" --oid "$OID"
 ```
 
 Remove temporary SQL role assignments explicitly and remove `operatorPrincipalId` from future deployments. Omitting the parameter alone leaves existing assignments intact.
 
-Clients can submit their own tokens to `/revoke`. Refresh rotates opaque tokens and extends the 90-day inactivity window. Without an absolute ceiling a stolen refresh token could stay active through repeated use. Entra policy may require sign-in earlier. An Entra `invalid_grant` during renewal invalidates the family. An independently revoked session can remain cached for up to 60 seconds. For suspected compromise, also revoke Entra sessions.
+Clients can submit their own tokens to `/revoke`. Refresh rotates opaque tokens and extends the 90-day inactivity window. Changing or removing the absolute ceiling requires fresh sign-in, including for pending approvals. Without an absolute ceiling a stolen refresh token could stay active through repeated use. Entra policy may require sign-in earlier. An Entra `invalid_grant` during renewal invalidates the family. An independently revoked session can remain cached for up to 60 seconds. For suspected compromise, also revoke Entra sessions.
 
 ## Upgrade or roll back
 

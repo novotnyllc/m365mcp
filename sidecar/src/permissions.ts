@@ -68,11 +68,34 @@ export function policyVersion(c: Config, listeners: Listeners) {
     c.PUBLIC_BASE_URL,
     c.ENTRA_CLIENT_ID,
     c.ALLOW_GUESTS,
+    c.ABSOLUTE_GRANT_TTL_S,
     c.PERMISSION_GROUPS,
     routes,
     c.ALLOWED_SCOPES.toSorted(),
   ];
   return "p1." + digest(JSON.stringify(policy));
+}
+
+// A catalog fingerprint lets the operator decode a grant without the runtime
+// configuration. Never interpret indices against a different catalog.
+function selectionPrefix(c: Config, listeners: Listeners) {
+  const layout = c.PERMISSION_GROUPS ? "g." + digest(JSON.stringify(c.PERMISSION_GROUPS)) : "p";
+  return policyVersion(c, listeners) + "." + layout + ".";
+}
+
+export function describeSelection(preset: string, catalog?: Catalog) {
+  const named = /^p1\.[\w-]{64}\.p\.([\s\S]+)$/.exec(preset);
+  if (named) return { preset: named[1] };
+  const grouped = /^p1\.[\w-]{64}\.g\.([\w-]{64})\.([nrw]+)$/.exec(preset);
+  if (!grouped) return { preset };
+  const vector = grouped[2]!;
+  if (!catalog || grouped[1] !== digest(JSON.stringify(catalog)) || vector.length !== catalog.groups.length)
+    return { preset, catalogRequired: true };
+  const permissions = catalog.groups.flatMap(({ id, label, read }, i) => {
+    if (vector[i] === "n") return [];
+    return [{ id, label, access: vector[i] === "r" ? "read" : read ? "read and write" : "allow" }];
+  });
+  return { permissions };
 }
 
 export function parseScope(value: string | null, supported: string[]) {
@@ -116,7 +139,12 @@ export function choices(c: Config, listeners: Listeners, mask?: string) {
         .map((other, j) => {
           if (i === j) return level;
           if (!group.requiresAll) return "n";
-          if (level === "r") return other.read ? "r" : "n";
+          if (level === "r") {
+            if (!other.read) return "n";
+            // A client may request only the combined tier for some areas.
+            const narrow = effectiveScopes(catalog!, new Set(other.read.scopes));
+            return other.write && !narrow.every((s) => requested.has(s)) ? "w" : "r";
+          }
           return other.write ? "w" : "r";
         })
         .join("");
@@ -151,7 +179,7 @@ export function choices(c: Config, listeners: Listeners, mask?: string) {
 
 export function selection(c: Config, listeners: Listeners, form: URLSearchParams, mask?: string) {
   const { presets, groups, requested } = choices(c, listeners, mask);
-  const prefix = policyVersion(c, listeners) + ".";
+  const prefix = selectionPrefix(c, listeners);
   if (!groups) {
     const name = form.get("preset");
     return form.size === 3 && presets.some((p) => p.name === name) ? prefix + name : undefined;
@@ -172,7 +200,7 @@ export function selection(c: Config, listeners: Listeners, form: URLSearchParams
 }
 
 export function resolveSelection(c: Config, listeners: Listeners, preset: string) {
-  const prefix = policyVersion(c, listeners) + ".";
+  const prefix = selectionPrefix(c, listeners);
   if (!preset.startsWith(prefix)) return;
   const name = preset.slice(prefix.length);
   if (c.PERMISSION_GROUPS) return expand(c, name);
@@ -183,7 +211,7 @@ export function resolveSelection(c: Config, listeners: Listeners, preset: string
 
 export function verifyListeners(c: Config, listeners: Listeners) {
   const catalog = c.PERMISSION_GROUPS;
-  if (!catalog || c.ENTRA_SCOPES) return;
+  if (!catalog) return;
   for (const writable of [false, true]) {
     const name = writable ? catalog.writePreset : catalog.readPreset;
     const vector = catalog.groups.map((g) => (writable && g.write ? "w" : g.read ? "r" : "n")).join("");
@@ -193,8 +221,8 @@ export function verifyListeners(c: Config, listeners: Listeners) {
       !expected ||
       expected.listener.name !== name ||
       !actual ||
-      actual.length !== expected.scopes.length ||
-      !expected.scopes.every((s) => actual.includes(s))
+      (!c.ENTRA_SCOPES &&
+        (actual.length !== expected.scopes.length || !expected.scopes.every((s) => actual.includes(s))))
     )
       throw new Error("Permission catalog does not match listener metadata");
   }

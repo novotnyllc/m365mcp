@@ -33,7 +33,7 @@ function choice(row, level) {
 
 function update() {
   if (advanced) {
-    const read = areas.every(row => !row.read || !row.none.checked);
+    const read = areas.every(row => row.action || !row.none.checked);
     const write = areas.every(row => choice(row, "write").checked);
     if (advanced.read) advanced.read.disabled = !read;
     if (advanced.write) advanced.write.disabled = !write;

@@ -1,5 +1,5 @@
 import http from "node:http";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { client, redirect, verifier, listen, setup, params } from "./web.ts";
 import { Interaction } from "../src/entra/oauth-client.ts";
 
@@ -219,6 +219,43 @@ test("all read stays on read and full coverage never infers advanced tools", asy
   const advanced = await login({ ...all, "access.advanced": "write" });
   expect((await rpc(advanced.access_token, "tools/call", "combined")).status).toBe(200);
 });
+test("combined prerequisites permit cross-service read without batch writes", async () => {
+  const { begin, redeem, rpc } = await fixture();
+  const pending = await begin("Mail.ReadWrite Events.Read");
+  expect(pending.page.body).toContain('name="access.advanced" value="read"');
+  expect(pending.page.body).not.toContain('name="access.advanced" value="write"');
+  const issued = await pending.submit({
+    "access.mail": "write", "access.events": "read", "access.advanced": "read",
+  });
+  expect(issued.status).toBe(302);
+  const pair = JSON.parse((await redeem(issued.headers.location!)).body);
+  expect(pair.scope.split(" ").sort()).toEqual(["Events.Read", "Mail.ReadWrite"]);
+  expect((await rpc(pair.access_token, "tools/call", "search-all")).status).toBe(200);
+  expect((await rpc(pair.access_token, "tools/call", "combined")).status).toBe(403);
+});
+
+test("grant inspection distinguishes identical scopes and rejects stale catalog labels", async () => {
+  const { manage } = await import("../src/cli.ts");
+  const { tid, oid } = await import("./fixtures.ts");
+  const { login, db } = await fixture();
+  const all = { ...mixed, "access.mail": "write", "access.send": "write" };
+  await login(all);
+  await login({ ...all, "access.advanced": "write" });
+  const list = () => manage(["list-grants", "--tid", tid, "--oid", oid], db);
+  try {
+    vi.stubEnv("PERMISSION_GROUPS", JSON.stringify(catalog));
+    const rows = await list();
+    expect(Array.isArray(rows) && rows.length).toBe(2);
+    if (!Array.isArray(rows)) throw Error();
+    expect(rows[0]!.scopes).toEqual(rows[1]!.scopes);
+    expect(rows.filter(row => row.permissions?.some(p => p.id === "advanced" && p.access === "read and write"))).toHaveLength(1);
+    vi.stubEnv("PERMISSION_GROUPS", JSON.stringify({ ...catalog, groups: catalog.groups.toReversed() }));
+    expect(await list()).toMatchObject([{ catalogRequired: true }, { catalogRequired: true }]);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
 test("incomplete, ambiguous, empty and inconsistent approvals never mint credentials", async () => {
   const { begin, refresh } = await fixture();
   for (const fields of [
@@ -412,6 +449,45 @@ test("initial login cannot cross a policy change before the consent screen", asy
   expect(result.status).toBe(403);
   expect(result.headers.location).toBeUndefined();
   expect(exchange).not.toHaveBeenCalled();
+});
+
+test("a small chunked discovery request can share the budget with its reply", async () => {
+  const { login, rpc, c, rt } = await fixture();
+  c.MCP_BODY_LIMIT_BYTES = 16 * 1024 * 1024;
+  const pair = await login();
+  const list = () => rpc(pair.access_token, "tools/list", undefined, { "transfer-encoding": "chunked" });
+  expect((await list()).status).toBe(200);
+  expect(rt.bufferedBytes).toBe(0);
+  expect(rt.pending.size).toBe(0);
+});
+
+test("fixed scopes cannot mask an incompatible listener tool policy", async () => {
+  const { discover } = await import("../src/http/server.ts");
+  const { c } = await fixture();
+  c.ENTRA_SCOPES = locked;
+  for (const preset of c.PRESETS) {
+    preset.tools = ["view-mail"];
+    await expect(discover(c)).rejects.toThrow();
+    delete preset.tools;
+  }
+});
+
+test.each([7200, undefined])("a changed grant ceiling (%s) invalidates pending and issued approvals", async (ttl) => {
+  const { c, begin, redeem, refresh, call } = await fixture();
+  c.ABSOLUTE_GRANT_TTL_S = 3600;
+  const pending = await begin();
+  const issued = await (await begin()).submit();
+  expect(issued.status).toBe(302);
+  const incremental = await begin();
+  refresh.mockRejectedValueOnce(new Interaction());
+  const next = new URL((await incremental.submit()).headers.location!);
+  c.ABSOLUTE_GRANT_TTL_S = ttl;
+  const callback = await call("/callback?code=incremental&state=" + next.searchParams.get("state"), undefined, {
+    cookie: incremental.cookie,
+  });
+  expect(callback.status).toBe(403);
+  expect((await pending.submit()).status).toBe(400);
+  expect((await redeem(issued.headers.location!)).status).toBe(400);
 });
 
 test("catalog mismatch, moved permissions and duplicate listener scopes block startup", async () => {

@@ -70,6 +70,11 @@ async function exercise(browser, tls, scenario, javaScriptEnabled) {
     });
     if (scenario === "send") params.set("scope", policy.groups.find(g => g.id === "send").write.scopes.join(" "));
     if (scenario === "combined") params.set("scope", "Mail.ReadWrite");
+    if (scenario === "full-scopes") {
+      const full = scopes.filter(s => !Object.values(policy.supersedes).includes(s));
+      assert.equal(full.length, 65);
+      params.set("scope", full.join(" "));
+    }
     await page.goto(origin + "/authorize?" + params);
     assert(new URL(page.url()).pathname.startsWith("/consent/"));
 
@@ -106,6 +111,18 @@ async function exercise(browser, tls, scenario, javaScriptEnabled) {
         const details = await page.locator("#review ul").innerText();
         assert(details.includes("Files.ReadWrite") && details.includes("Tasks.ReadWrite"));
         assert(!details.includes("Files.Read.All"));
+      }
+      if (scenario === "full-scopes") {
+        const cross = page.locator("details.section").filter({ has: radio("advanced", "none") });
+        await cross.locator("summary").first().press("Enter");
+        await radio("advanced", "read").check();
+        await mail.locator("summary").first().press("Enter");
+        await radio("mail", "none").check();
+        assert(await radio("advanced", "read").isDisabled());
+        assert(await radio("advanced", "none").isChecked());
+        await radio("mail", "write").check();
+        await radio("advanced", "read").check();
+        assert(!(await radio("advanced", "write").isChecked()));
       }
       if (scenario === "full" || scenario === "narrow") {
         await page.locator("#review summary").press("Enter");
@@ -177,7 +194,7 @@ try {
     headless: true, executablePath: process.env.M365_CHROMIUM_PATH || undefined,
     args: ["--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"],
   });
-  for (const name of ["empty", "manual", "cancel", "generic", "read", "full", "narrow", "section", "send", "combined"]) {
+  for (const name of ["empty", "manual", "cancel", "generic", "read", "full", "narrow", "section", "send", "combined", "full-scopes"]) {
     current = name;
     await exercise(browser, { key: bundle, cert: bundle }, name, !["empty", "manual", "cancel"].includes(name));
     console.log("Consent passed", name);
