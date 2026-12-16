@@ -9,6 +9,7 @@ const reasons = {
   mutable: "Needs a version-bound target or a dedicated approval summary",
   handoff: "Can transfer a URL, binary, attachment, stream or callback",
   compound: "Requires a nested body or multiple operations",
+  lookup: "Requires a dedicated meeting URL filter",
   text: "Uses a specialized response format",
 };
 const excluded = {
@@ -16,6 +17,7 @@ const excluded = {
     "download-bytes get-upload-url get-download-url get-onenote-notebook-from-web-url get-mail-message-mime get-shared-mailbox-message-mime get-mail-attachment-content get-shared-mailbox-attachment-content list-mail-attachments list-shared-mailbox-attachments get-meeting-recording-content get-adhoc-call-transcript-content get-meeting-transcript-content list-drive-item-thumbnails create-upload-session create-subscription reauthorize-subscription update-subscription create-drive-item-preview create-drive-item-share-link create-mail-attachment-upload-session create-calendar-event-attachment-upload-session parse-teams-url",
   compound:
     "graph-batch get-schedule find-meeting-times get-presences-by-user-id copilot-retrieve search-query get-mail-tips",
+  lookup: "list-online-meetings",
   text: "get-onenote-page-content get-sharepoint-site-onenote-page-content read-mail-text",
 };
 const approved = new Set(["send-mail", "create-calendar", "create-todo-task-list"]);
@@ -52,15 +54,14 @@ export function registry(data, image) {
           assert.equal(schema.properties.body.type, "object");
           entry.approval = true;
         } else {
-          if (projected.has(name)) entry.projection = name === "list-mail-messages" ? "mail" : "calendar";
+          if (projected.has(name)) entry.projection = ["list-mail-messages", "search-sharepoint-sites"].includes(name) ? "mail" : "calendar";
           entry.required = schema.required ?? [];
           entry.optional = [
-            "select",
             "top",
             "skip",
             "size",
             "from",
-            ...(name === "list-mail-messages" ? ["search"] : []),
+            ...(["list-mail-messages", "search-sharepoint-sites"].includes(name) ? ["search"] : []),
           ].filter((k) => Object.hasOwn(schema.properties, k));
           for (const key of entry.required) assert.equal(schema.properties[key]?.type, "string", key);
           entry.description = tool.description

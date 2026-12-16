@@ -54,10 +54,10 @@ and budget reserved. Reconcile late arrivals independently of request lifetime.
 ## Operation coverage
 
 The [reviewed manifest](../infra/m365-effects.json) is the per-operation matrix.
-It covers all 379 names. The compact interface supports 168 constrained reads.
+It covers all 379 names. The compact interface supports 167 constrained reads.
 Two of those reads also support projections. Three changes require separate browser
 approval for each request, including sending a plain-text message to one recipient,
-creating a personal calendar and creating a To Do list. The other 208 operations
+creating a personal calendar and creating a To Do list. The other 209 operations
 are unavailable through the compact interface. The matrix gives the reason for
 each exclusion, including callbacks and download capabilities, nested operations,
 specialized formats, and changes that need version checks or a dedicated review screen.
@@ -72,3 +72,15 @@ accepting the generated manifest. The image digest and both complete raw tool ar
 are pinned independently. The deployed manifest contains only the narrowed argument
 policies and search text. Search text is derived from Softeria's MIT-licensed
 descriptors, included under [their license](../infra/softeria-LICENSE).
+
+## Connection migration
+
+The sidecar checks the deployed listener digest and issues compact p2 grants.
+Reconnect at the existing MCP URL to switch immediately. Pending legacy consent
+and unredeemed codes must restart so the new disclosure is visible. Existing p1
+grouped grants can refresh only until their original expiry or **2027-03-16
+00:00 UTC**, whichever comes first. This fixed cutoff bounds compatibility to
+at most one 90-day idle window from rollout. Restarts and refreshes cannot
+extend it. Do not change the cutoff on redeploy. Review operation gaps with
+clients before retirement. Confirm no active legacy grants remain before
+removing legacy dispatch. A rollback must understand p2 or reject it.

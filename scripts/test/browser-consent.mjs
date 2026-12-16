@@ -5,6 +5,7 @@ import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import https from "node:https";
 import { chromium } from "playwright-core";
+import {listenerDigest} from "../../sidecar/src/catalog.ts";
 import policy from "../../infra/m365-permissions.json" with { type: "json" };
 import scopes from "../../infra/m365-scopes.lock.json" with { type: "json" };
 import { parseConfig } from "../../sidecar/src/config.ts";
@@ -44,6 +45,7 @@ async function exercise(browser, tls, scenario, javaScriptEnabled) {
       ...env, PUBLIC_BASE_URL: origin, ALLOWED_HOSTS: new URL(origin).host,
       MASTER_KEYS: JSON.stringify({ current: randomBytes(32).toString("base64") }),
       ALLOWED_SCOPES: scopes.join(" "), ENTRA_SCOPES: scopes.join(" "),
+      M365_LISTENER_DIGEST: scenario === "compact" ? listenerDigest : undefined,
       PERMISSION_GROUPS: scenario === "generic" ? undefined : JSON.stringify(policy),
     });
     const identity = { tid, oid, label: "Test account", refresh: random(), access: random(), expires: Math.floor(Date.now() / 1000) + 3600 };
@@ -94,7 +96,21 @@ async function exercise(browser, tls, scenario, javaScriptEnabled) {
       await mail.locator("summary").first().press("Enter");
       assert(await radio("mail", "read").isVisible());
     }
-    if (scenario === "generic") {
+    if (scenario === "compact") {
+      await page.locator(".processing summary").press("Enter");
+      assert(await page.getByText(/entire program/).isVisible());
+      for (const colorScheme of ["light", "dark"]) {
+        await page.emulateMedia({ colorScheme });
+        assert(await page.locator(".processing").isVisible());
+      }
+      await quick("read").press("Enter");
+      assert(await radio("mail","read").isChecked());
+      assert.equal(await radio("mail","write").count(), 0);
+      assert.equal(await radio("shared-send","write").count(), 0);
+      await quick("write").press("Enter");
+      assert(await radio("calendars","write").isChecked());
+      assert(await radio("send","write").isChecked());
+    } else if (scenario === "generic") {
       assert.equal(await page.locator('input[name="preset"]:checked').count(), 0);
       await page.locator('input[name="preset"]').first().check();
     } else if (scenario === "combined" || scenario === "send") {
@@ -215,7 +231,7 @@ try {
     headless: true, executablePath: process.env.M365_CHROMIUM_PATH || undefined,
     args: ["--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"],
   });
-  for (const name of ["empty", "manual", "cancel", "generic", "read", "full", "narrow", "section", "send", "combined", "full-scopes"]) {
+  for (const name of ["compact", "empty", "manual", "cancel", "generic", "read", "full", "narrow", "section", "send", "combined", "full-scopes"]) {
     current = name;
     await exercise(browser, { key: bundle, cert: bundle }, name, !["empty", "manual", "cancel"].includes(name));
     console.log("Consent passed", name);

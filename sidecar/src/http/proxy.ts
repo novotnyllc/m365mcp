@@ -4,7 +4,8 @@ import { pipeline } from "node:stream/promises";
 import type { Config } from "../config.ts";
 import { resolveSelection } from "../permissions.ts";
 import { mark } from "../logger.ts";
-import { HttpError, json, parse, read } from "./request.ts";
+import { compact } from "./compact.ts";
+import { checkKeys, HttpError, json, parse, read } from "./request.ts";
 import type { Runtime } from "./server.ts";
 
 const forwarded = ["content-type", "accept", "mcp-protocol-version", "mcp-method", "mcp-name"];
@@ -126,6 +127,15 @@ export async function proxy(req: IncomingMessage, res: ServerResponse, rt: Runti
     const selection = resolveSelection(rt.c, rt.scopes, session.preset);
     if (!selection) throw new HttpError(403);
     const { listener, tools } = selection;
+    if (session.preset.startsWith("p2.")) {
+      if (!rt.c.M365_LISTENER_DIGEST || !tools) throw new HttpError(403);
+      if (Buffer.byteLength(body) > 65536) throw new HttpError(413);
+      checkKeys(body);
+      if ((rpc.method === "notifications/initialized"
+          ? rpc.id !== undefined
+          : typeof rpc.id !== "string" && !Number.isSafeInteger(rpc.id))) throw new HttpError(400);
+      return await compact(req, res, rt.c, session, tools, rpc, async () => { throw new HttpError(503); });
+    }
     if (rt.c.PERMISSION_GROUPS) {
       if (!tools || !groupedMethods.has(rpc.method)) throw new HttpError(403);
       if (

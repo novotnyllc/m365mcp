@@ -1,3 +1,4 @@
+import { legacyUntil } from "../permissions.ts";
 import { createHmac, randomBytes } from "node:crypto";
 import type { Config } from "../config.ts";
 import { open, seal } from "../crypto/envelope.ts";
@@ -282,6 +283,10 @@ export class Grants {
       const fresh = await this.renew(grant, creds);
       if (!active(grant) || !active(item)) throw new Denied();
       const updated = { ...grant, last_used_at: now(), idle_expiry: now() + idle };
+      if (this.config.M365_LISTENER_DIGEST && grant.preset.startsWith("p1.")) {
+        updated.absolute_expiry = Math.min(grant.absolute_expiry ?? Infinity, legacyUntil);
+        if (!active(updated)) throw new Denied();
+      }
       const { pair, writes } = this.pair(token.id, updated, key, fresh);
       const retired = this.encrypt({ ...item, status: "retired", idle_expiry: now() + 30 }, token.secret, {
         pair,

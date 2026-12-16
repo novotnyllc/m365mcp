@@ -90,6 +90,8 @@ export async function initialize(c: Config, db: Store, allowed: (user: Identity)
       if (!allowed(user) || !clientAllowed(user.client_id)) return false;
       if (!("preset" in user)) return user.policy === policyVersion(c, scopes);
       if ("type" in user && user.type === "consent") return true;
+      if (c.M365_LISTENER_DIGEST && user.preset.startsWith("p1.") &&
+          (!("type" in user) || user.type === "code")) return false;
       const current = resolveSelection(c, scopes, user.preset)?.scopes;
       return !!current && user.scopes.length === current.length && current.every((s) => user.scopes.includes(s));
     },

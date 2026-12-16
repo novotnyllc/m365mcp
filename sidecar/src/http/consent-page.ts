@@ -158,6 +158,7 @@ export function consentPage(
     csrf: string;
     tid?: string;
     selectionError?: boolean;
+    m365?: boolean;
     absoluteGrantTtlS?: number;
   },
   presets: Preset[],
@@ -198,6 +199,11 @@ export function consentPage(
         </dl>
         ${warning}
         ${groups ? limits : ""}
+        ${data.m365 ? `<details class="processing"><summary>How Azure processes your data</summary>
+          <p>The client can read selected data directly. For analysis, Azure runs the entire program the client submits in a temporary sandbox. The program may contain private text or earlier results. Keep secrets out of it.</p>
+          <p>The broker supplies only UTC dates, read status for mail and cancellation status for calendar events. The client receives daily counts. Direct reads can return full records.</p>
+          <p>Every supported change requires a separate approval. Batches, attachments and download links are unavailable.</p>
+        </details>` : ""}
       </section>
       <form method="post" autocomplete="off">
         <input type="hidden" name="csrf" value="${escape(data.csrf)}">

@@ -7,7 +7,7 @@ import { HttpError } from "./http/request.ts";
 const entry = z.strictObject({
   area: z.string(),
   effect: z.enum(["read", "write", "send", "shared-send"]),
-  withheld: z.enum(["mutable", "handoff", "compound", "text"]).optional(),
+  withheld: z.enum(["mutable", "handoff", "compound", "text", "lookup"]).optional(),
   required: z.array(z.string()).optional(),
   optional: z.array(z.string()).optional(),
   description: z.string().optional(),
@@ -71,14 +71,7 @@ const fields = new Map<string, z.ZodType>([
   ["q", keywords],
   ["search", keywords],
   ["address", z.string().regex(/^[A-Z]{1,3}[1-9]\d{0,5}(:[A-Z]{1,3}[1-9]\d{0,5})?$/)],
-  ["path", z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/)],
-  [
-    "select",
-    z
-      .string()
-      .max(256)
-      .regex(/^[a-zA-Z][a-zA-Z0-9]*(,[a-zA-Z][a-zA-Z0-9]*){0,19}$/),
-  ],
+  ["path", z.string().regex(/^(sites|teams)\/[a-zA-Z0-9_-]{1,100}$/)],
   ["top", z.int().min(1).max(100)],
   ["size", z.int().min(1).max(100)],
   ["skip", z.int().min(0).max(10000)],
@@ -97,6 +90,11 @@ function validator(operation: string, rule: z.infer<typeof entry>) {
   const shape: Record<string, z.ZodType> = {};
   for (const name of rule.required) shape[name] = field(name);
   for (const name of rule.optional) shape[name] = field(name).optional();
+  if (operation === "list-chat-messages" || operation === "list-chats")
+    shape.top = z.int().min(1).max(50).optional();
+  if (operation === "search-sharepoint-sites") shape.search = keywords;
+  if (operation === "get-sharepoint-site-by-path")
+    shape.siteId = z.string().regex(/^[a-z0-9-]{1,63}\.sharepoint\.com$/);
   return z.strictObject(shape);
 }
 
@@ -133,6 +131,7 @@ const aliases = new Map([
   ["email", "mail"],
   ["outlook", "mail"],
   ["meeting", "calendar"],
+  ["meetings", "calendar"],
   ["onedrive", "drive"],
   ["document", "file"],
   ["inbox", "mail"],
@@ -182,11 +181,15 @@ export function search(c: Config, pk: string, preset: string, tools: readonly st
         },
       }),
     };
+    if (Buffer.byteLength(JSON.stringify(match.schema)) <= 3200)
+      return { revision, ...details, schema: match.schema, offset: 0, nextCursor: undefined };
     // Return independently addressable property groups. Required fields are repeated.
     const { properties, ...root } = match.schema;
-    const entries = Object.entries(properties ?? {});
+    const required = new Set(root.required);
+    const all = Object.entries(properties ?? {});
+    const entries = all.filter(([key]) => !required.has(key));
     if (offset && offset >= entries.length) throw new HttpError(400);
-    const part = entries.slice(offset, offset + 4);
+    const part = [...all.filter(([key]) => required.has(key)), ...entries.slice(offset, offset + 4)];
     return {
       revision,
       ...details,
@@ -199,14 +202,15 @@ export function search(c: Config, pk: string, preset: string, tools: readonly st
     query
       ?.toLowerCase()
       .split(/[\s-]+/)
-      .map((t) => aliases.get(t) ?? t) ?? [];
+      .map((t) => [t, aliases.get(t) ?? t]) ?? [];
   const ranked = tools
     .flatMap((name) => {
       const rule = registry.get(name);
       if (!rule || (area && rule.area !== area)) return [];
-      const words = (rule.area + " " + name + " " + (rule.description ?? "")).toLowerCase();
-      if (!terms.every((t) => words.includes(t))) return [];
-      const score = name === query ? 100 : terms.filter((t) => name.includes(t)).length;
+      const intent = rule.projection === "mail" ? "unread inbox" : rule.projection === "calendar" ? "upcoming meetings" : "";
+      const words = (rule.area + " " + name + " " + intent + " " + (rule.description ?? "")).toLowerCase();
+      if (!terms.every((options) => options.some(t => words.includes(t)))) return [];
+      const score = name === query ? 100 : terms.filter((options) => options.some(t => name.includes(t) || intent.includes(t))).length;
       return [{ name, rule, score }];
     })
     .sort((a, b) => b.score - a.score || (a.name < b.name ? -1 : 1));

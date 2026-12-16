@@ -250,6 +250,7 @@ function verify({ diagnostics, predictedResources: resources, outputs }, mode, s
   assert.equal(vars.COSMOS_ENDPOINT, outputs.cosmosEndpoint)
   assert.equal(vars.COSMOS_DATABASE, outputs.cosmosDatabase)
   assert.equal(vars.ALLOWED_SCOPES, scopes.join(','))
+  assert.equal(vars.M365_LISTENER_DIGEST, arm.parameters.upstreamDigest.defaultValue)
   verifyPermissions(vars.PERMISSION_GROUPS)
   assert.equal(vars.ENTRA_SCOPES, undefined)
   assert.equal(vars.ENTRA_CLIENT_SECRET, undefined)

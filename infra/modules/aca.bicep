@@ -96,6 +96,7 @@ var sidecarEnv = [
   { name: 'COSMOS_DATABASE', value: database }
   { name: 'MASTER_KEYS', secretRef: 'master-keys' }
   { name: 'PRESETS', value: string(presets) }
+  { name: 'M365_LISTENER_DIGEST', value: upstreamDigest }
   { name: 'PERMISSION_GROUPS', value: string(permissionGroups) }
   { name: 'PASSTHROUGH', value: string(attachments) }
   { name: 'ALLOWED_SCOPES', value: join(scopes, ',') }

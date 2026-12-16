@@ -45,7 +45,7 @@ test("every pinned operation has the reviewed effect, a typed executor or a with
     } while (cursor);
     expect(properties).toEqual(z.toJSONSchema(op.args, { target: "draft-7" }).properties);
   }
-  expect(counts).toEqual({ read: 168, approval: 3, projection: 2 });
+  expect(counts).toEqual({ read: 167, approval: 3, projection: 2 });
 });
 test("filter before ranking, with grant-specific expiring pagination", () => {
   const standard = names(false, false);
@@ -73,5 +73,26 @@ test("filter before ranking, with grant-specific expiring pagination", () => {
     expect(() => search(c, "pk", "p", standard, { cursor })).toThrow();
   } finally {
     vi.useRealTimers();
+  }
+});
+test("path and Graph page constraints match the supported operations", () => {
+  const valid = (name: string, args: object) => operationFor(full, name)?.args.safeParse(args).success;
+  expect(valid("get-sharepoint-site-by-path", { siteId: "contoso.sharepoint.com", path: "teams/hr" })).toBe(
+    true,
+  );
+  expect(
+    valid("get-sharepoint-site-by-path", { siteId: "contoso.sharepoint.com", path: "sites/marketing" }),
+  ).toBe(true);
+  expect(
+    valid("get-sharepoint-site-by-path", { siteId: "contoso.sharepoint.com", path: "teams/../hr" }),
+  ).toBe(false);
+  expect(valid("search-sharepoint-sites", { search: "budget" })).toBe(true);
+  expect(valid("list-chats", { top: 51 })).toBe(false);
+  expect(valid("list-mail-messages", { select: "attachments" })).toBe(false);
+  expect(operationFor(full, "list-online-meetings")).toBeUndefined();
+});
+test("intent search keeps literal matches and ranks authorized projections",()=>{
+  for (const [query,name] of [["unread mail","list-mail-messages"],["upcoming meetings","get-calendar-view"]] as const) {
+    expect(search(c,"pk","p",full,{query})).toMatchObject({items:expect.arrayContaining([expect.objectContaining({operation:name})])});
   }
 });

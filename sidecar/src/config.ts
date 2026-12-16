@@ -1,3 +1,4 @@
+import { listenerDigest } from "./catalog.ts";
 import { z } from "zod";
 import { permissionGroups, validCatalog } from "./permissions.ts";
 
@@ -127,6 +128,7 @@ const settings = cosmosConfig.extend({
   ALLOWED_SCOPES: scopes,
   ENTRA_SCOPES: scopes.optional(),
   PRESETS: json(presets),
+  M365_LISTENER_DIGEST: z.literal(listenerDigest).optional(),
   PERMISSION_GROUPS: json(permissionGroups).optional(),
   PASSTHROUGH: json(z.array(route)).default([]),
   MASTER_KEYS: json(keyring),
@@ -159,6 +161,9 @@ export function parseConfig(env: NodeJS.ProcessEnv) {
   if (c.ENTRA_SCOPES && new Set(c.ENTRA_SCOPES).size !== c.ENTRA_SCOPES.length) throw new Error("Duplicate scope");
   if (c.PERMISSION_GROUPS && !validCatalog(c.PERMISSION_GROUPS, c.PRESETS, c.ENTRA_SCOPES ?? c.ALLOWED_SCOPES))
     throw new Error("Invalid PERMISSION_GROUPS");
+  if (c.M365_LISTENER_DIGEST && !c.PERMISSION_GROUPS) throw new Error("Missing PERMISSION_GROUPS");
+  if (!c.M365_LISTENER_DIGEST && c.TRUSTED_PROXY_MODE !== "none" && c.PERMISSION_GROUPS)
+    throw new Error("Missing M365_LISTENER_DIGEST");
   if (c.PASSTHROUGH.some((r) => r.origins.some((o) => c.PRESETS.some((p) => p.origin === o)))) {
     throw new Error("Download routes require isolated origins");
   }

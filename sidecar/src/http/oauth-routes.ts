@@ -276,6 +276,7 @@ export async function oauth(
       const { presets, groups } = choices(c, scopes, requested);
       const display = {
         tid, client_id, redirect_uri, label: data.label, csrf: data.csrf, selectionError,
+        m365: !!c.M365_LISTENER_DIGEST,
         absoluteGrantTtlS: c.ABSOLUTE_GRANT_TTL_S,
       };
       return consentPage(res, display, presets, groups);

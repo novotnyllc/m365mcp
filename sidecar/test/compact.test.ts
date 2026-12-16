@@ -1,0 +1,113 @@
+import { expect, test, vi } from "vitest";
+import { compactFixture, pinned } from "./compact-fixture.ts";
+import { parseConfig } from "../src/config.ts";
+import { env } from "./fixtures.ts";
+import { client } from "./web.ts";
+import { listenerDigest } from "../src/catalog.ts";
+import { legacyUntil, resolveSelection } from "../src/permissions.ts";
+import { tools } from "../src/http/compact.ts";
+
+const july = "2026-07-28";
+const clientInfo = { name: "compact", version: "1" };
+const _meta = {
+  "io.modelcontextprotocol/protocolVersion": july,
+  "io.modelcontextprotocol/clientCapabilities": {},
+  "io.modelcontextprotocol/clientInfo": clientInfo,
+};
+const headers = (method: string) => ({ "mcp-protocol-version": july, "mcp-method": method });
+test("July discovery works before initialization, list is small and private in both dialects", async () => {
+  const { connect, rpc, incoming, rt, call } = await compactFixture();
+  const pair = await connect();
+  const token = pair.access_token;
+  expect((await rt.grants.session(token)).preset.startsWith("p2.")).toBe(true);
+  const discovery = await rpc(token, "server/discover", { _meta }, headers("server/discover"));
+  expect(JSON.parse(discovery.body).result).toMatchObject({
+    resultType: "complete",
+    cacheScope: "private",
+    ttlMs: 0,
+  });
+  const hello = await rpc(token, "initialize", {
+    clientInfo,
+    capabilities: {},
+    protocolVersion: "2025-11-25",
+  });
+  expect(JSON.parse(hello.body).result.protocolVersion).toBe("2025-11-25");
+  for (const current of [true, false]) {
+    const list = await rpc(
+      token,
+      "tools/list",
+      current ? { _meta } : {},
+      current ? headers("tools/list") : {},
+    );
+    expect(list.headers["cache-control"]).toBe("no-store");
+    expect(JSON.parse(list.body).result.tools).toEqual(tools);
+    expect(tools.map((t) => t.name)).toEqual(["search", "execute"]);
+    expect(Buffer.byteLength(list.body)).toBeLessThan(5000);
+    expect(list.body).not.toContain("send-mail");
+  }
+  const result = await rpc(
+    token,
+    "tools/call",
+    { name: "search", arguments: { area: "mail" }, _meta },
+    { ...headers("tools/call"), "mcp-name": "search" },
+  );
+  expect(JSON.parse(result.body).result.structuredContent.items.length).toBeGreaterThan(0);
+  expect(Buffer.byteLength(result.body)).toBeLessThanOrEqual(4096);
+  expect((await rpc(token, "tools/list", { _meta })).status).toBe(400);
+  expect((await rpc(token, "tools/list", {}, headers("tools/list"))).status).toBe(400);
+  expect((await rpc(token, "tools/list", { _meta }, headers("tools/call"))).status).toBe(400);
+  expect((await rpc(token, "tools/list", {}, { origin: "https://other.invalid" })).status).toBe(403);
+  expect((await rpc(token, "resources/list")).status).toBe(404);
+  expect(
+    JSON.parse((await rpc(token, "tools/call", { name: "list-mail-messages", arguments: {} })).body).error,
+  ).toBeTruthy();
+  expect(
+    (
+      await call("/mcp", '{"jsonrpc":"2.0","id":1,"method":"tools/list","m\\u0065thod":"tools/list"}', {
+        authorization: "Bearer " + token,
+      })
+    ).status,
+  ).toBe(400);
+  const refresh = await rt.grants.rotate(pair.refresh_token, client);
+  expect(refresh.scope).toBe(pair.scope);
+  expect((await rt.grants.session(refresh.access_token)).preset.startsWith("p2.")).toBe(true);
+  expect(incoming).toHaveLength(0);
+});
+test("no code mode selector or unsupported tier can be submitted", async () => {
+  const { start } = await compactFixture();
+  const { page, form, approve } = await start();
+  expect(page.body).toContain("entire program");
+  expect(page.body).not.toContain("access.shared-send");
+  form.set("access.mail", "write");
+  expect((await approve()).status).toBe(400);
+  form.set("access.mail", "read");
+  for (const name of ["preset", "analysis", "codeMode"]) {
+    form.set(name, "yes");
+    expect((await approve()).status).toBe(400);
+    form.delete(name);
+  }
+  expect((await approve()).status).toBe(302);
+});
+test("rollbacks reject compact tokens and legacy refresh cannot slide the migration deadline", async () => {
+  const app = await compactFixture({}, true);
+  const old = await app.connect();
+  app.c.M365_LISTENER_DIGEST = listenerDigest;
+  const refreshed = await app.rt.grants.rotate(old.refresh_token, client);
+  const session = await app.rt.grants.session(refreshed.access_token);
+  expect(session.absolute_expiry).toBe(legacyUntil);
+  expect(session.preset.startsWith("p1.")).toBe(true);
+  const current = await app.connect();
+  const compact = await app.rt.grants.session(current.access_token);
+  expect(
+    resolveSelection({ ...app.c, M365_LISTENER_DIGEST: undefined }, app.rt.scopes, compact.preset),
+  ).toBeUndefined();
+  const time = vi.spyOn(Date, "now").mockReturnValue(legacyUntil * 1000);
+  expect(resolveSelection(app.c, app.rt.scopes, session.preset)).toBeUndefined();
+  time.mockRestore();
+});
+test("ACA requires exact listener pin", () => {
+  for (const pin of ["a".repeat(64), undefined])
+    expect(() =>
+      parseConfig({ ...env, ...pinned, TRUSTED_PROXY_MODE: "aca", M365_LISTENER_DIGEST: pin }),
+    ).toThrow();
+});
