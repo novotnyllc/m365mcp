@@ -7,6 +7,8 @@ param entraClientId = readEnvironmentVariable('ENTRA_CLIENT_ID')
 param sidecarDigest = readEnvironmentVariable('SIDECAR_DIGEST_HEX')
 param masterKeysJson = readEnvironmentVariable('MASTER_KEYS')
 param alertEmail = readEnvironmentVariable('ALERT_EMAIL')
+// Keep the first deployment's YYYY-MM-01 value for the lifetime of this budget.
+param budgetStart = readEnvironmentVariable('BUDGET_START')
 param allowedTenants = ['example.org']
 // For individual access only, remove allowedTenants and set allowedSubjects.
 // param allowedSubjects = ['example.org/00000000-0000-0000-0000-000000000001']

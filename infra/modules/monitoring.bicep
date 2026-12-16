@@ -2,7 +2,7 @@ param baseName string
 param identityId string
 param alertEmail string
 param monthlyBudget int
-param budgetStart string = utcNow('yyyy-MM-01')
+param budgetStart string
 
 resource actionGroup 'Microsoft.Insights/actionGroups@2023-01-01' = {
   name: '${baseName}-operators'

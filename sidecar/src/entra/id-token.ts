@@ -16,6 +16,7 @@ export async function validate(
   }).catch((error) => {
     if (
       error instanceof errors.JWKSTimeout ||
+      error instanceof errors.JWKSNoMatchingKey ||
       !(error instanceof errors.JOSEError) ||
       error.code === "ERR_JOSE_GENERIC"
     )

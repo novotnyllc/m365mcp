@@ -72,7 +72,8 @@ export class Entra {
       throw new Unavailable();
     });
     if (response.status >= 500 || response.status === 429) throw new Unavailable();
-    const data = (await response.json()) as Record<string, unknown>;
+    const data = (await response.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!data || typeof data !== "object" || Array.isArray(data)) throw new Unavailable();
     if (!response.ok) {
       if (
         data.error === "interaction_required" ||
@@ -87,16 +88,17 @@ export class Entra {
     }
     if (
       typeof data.id_token !== "string" ||
+      !data.id_token ||
       typeof data.access_token !== "string" ||
       !data.access_token ||
       typeof data.expires_in !== "number" ||
       !Number.isSafeInteger(data.expires_in) ||
       data.expires_in <= 0
     )
-      throw new Denied();
+      throw new Unavailable();
     const identity = await validate(this.config, this.jwks, this.allowed, data.id_token, nonce);
-    const refresh = data.refresh_token ?? params.refresh_token;
-    if (typeof refresh !== "string" || !refresh) throw new Denied();
+    const refresh = data.refresh_token === undefined ? params.refresh_token : data.refresh_token;
+    if (typeof refresh !== "string" || !refresh) throw new Unavailable();
     return { ...identity, access: data.access_token, refresh, expires: now() + data.expires_in };
   }
   async exchange(code: string, verifier: string, nonce: string, iss: string | null) {

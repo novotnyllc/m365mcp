@@ -52,6 +52,10 @@ param originCertPassword string = ''
 param alertEmail string
 @minValue(1)
 param monthlyBudget int = 5
+@description('First day of the original budget month (YYYY-MM-01). Keep this value across redeployments.')
+@minLength(10)
+@maxLength(10)
+param budgetStart string
 
 resource identity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = {
   name: '${baseName}-identity'
@@ -65,6 +69,7 @@ module monitoring './modules/monitoring.bicep' = {
     identityId: identity.id
     alertEmail: alertEmail
     monthlyBudget: monthlyBudget
+    budgetStart: budgetStart
   }
 }
 

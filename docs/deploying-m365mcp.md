@@ -84,6 +84,7 @@ Copy [main.bicepparam.example](../infra/main.bicepparam.example) once to `infra/
 | `podProfile` | `standard-075` totals 0.75 vCPU and 1.5 GiB. Load-test `small-050` at 0.5 vCPU and 1 GiB before adopting it. |
 | `operatorPrincipalId` | Optional object ID for grant administration. Omit for runtime-only access. |
 | `monthlyBudget` | Defaults to 5 in billing currency. The actual-cost alert at 100% is advisory. Test its destination and the managed identity activity alerts. |
+| `budgetStart` | Before creating the budget, export `BUDGET_START=$(date -u +%Y-%m-01)` once. Save the resulting date in deployment settings and reuse it on every redeployment. For an existing budget, use the original UTC start date in returned `YYYY-MM-01` form. |
 | `customDomainStage`, `customDomain`, `cloudflareProxyEnabled` | For the generated hostname keep `none`, empty domain and `false`. For a custom subdomain start with `prepare` and set the hostname without a scheme. |
 
 Run validation and provisioning. Use the same deployment name and parameter file for each stage. Stop on any error before reading outputs from a previous run.

@@ -96,7 +96,15 @@ test("refresh uses resource first, verifies fresh identity without nonce", async
   id_token = await sign({ oid: tid });
   await expect(refresh()).rejects.toThrow(Denied);
   id_token = undefined;
-  await expect(refresh()).rejects.toThrow(Denied);
+  await expect(refresh()).rejects.toThrow(Unavailable);
+});
+test.each(["{}", "null", "not json", "[]", '{"id_token":""}'])("malformed Entra payload %# is transient", async (body) => {
+  vi.stubGlobal("fetch", async () => new Response(body));
+  await expect(client.refresh({ tid, oid }, "r", ["s"])).rejects.toThrow(Unavailable);
+});
+test("missing signing keys during rollover do not revoke the grant", async () => {
+  const missing = createLocalJWKSet({ keys: [] });
+  await expect(validate(config, missing, allowed, await sign())).rejects.toThrow(Unavailable);
 });
 test.each(["invalid_grant", "interaction_required", "consent_required", "temporary"])(
   "refresh handling %s",

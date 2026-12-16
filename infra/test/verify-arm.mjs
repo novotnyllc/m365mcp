@@ -18,6 +18,7 @@ const env = {
   SIDECAR_DIGEST_HEX: 'a'.repeat(64),
   MASTER_KEYS: JSON.stringify({ current: Buffer.alloc(32, 1).toString('base64') }),
   ALERT_EMAIL: 'operator@example.org',
+  BUDGET_START: '2025-01-01',
 }
 
 function bicep(...args) {
@@ -204,6 +205,7 @@ function verify({ diagnostics, predictedResources: resources, outputs }, mode, s
   const budget = one('budgets').properties
   assert.equal(budget.amount, 5)
   assert.equal(budget.timeGrain, 'Monthly')
+  assert.equal(budget.timePeriod.startDate, env.BUDGET_START + 'T00:00:00Z')
   assert.deepEqual(budget.notifications.actualCost.contactEmails, [env.ALERT_EMAIL])
   const alert = one('activityLogAlerts').properties
   assert.deepEqual(alert.scopes, [identity.id])
