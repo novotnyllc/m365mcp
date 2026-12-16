@@ -132,6 +132,9 @@ export function choices(c: Config, listeners: Listeners, mask?: string) {
     return true;
   }
   const presets = catalog ? c.PRESETS : c.PRESETS.filter((p) => fits(listeners.get(p.name)!));
+  // validCatalog puts the cross-service group last. Build its prerequisites
+  // from tiers the user can actually select, even when areas share scopes.
+  const offered: { read: boolean; write: boolean }[] = [];
   const groups = catalog?.groups.flatMap((group, i, all) => {
     function available(level: "r" | "w") {
       if (!requested) return true;
@@ -139,13 +142,12 @@ export function choices(c: Config, listeners: Listeners, mask?: string) {
         .map((other, j) => {
           if (i === j) return level;
           if (!group.requiresAll) return "n";
+          const tiers = offered[j]!;
           if (level === "r") {
             if (!other.read) return "n";
-            // A client may request only the combined tier for some areas.
-            const narrow = effectiveScopes(catalog!, new Set(other.read.scopes));
-            return other.write && !narrow.every((s) => requested.has(s)) ? "w" : "r";
+            return tiers.read ? "r" : tiers.write ? "w" : "n";
           }
-          return other.write ? "w" : "r";
+          return tiers.write ? "w" : tiers.read ? "r" : "n";
         })
         .join("");
       const access = expand(c, vector);
@@ -153,6 +155,7 @@ export function choices(c: Config, listeners: Listeners, mask?: string) {
     }
     const read = group.read && available("r") ? group.read.description : undefined;
     let write = group.write && available("w") ? group.write.description : undefined;
+    offered.push({ read: !!read, write: !!write });
     if (!read && !write) return [];
     if (write && !read && group.read) write = group.read.description + " " + write;
     const base = group.read?.scopes ?? [];
@@ -213,6 +216,8 @@ export function verifyListeners(c: Config, listeners: Listeners) {
   const catalog = c.PERMISSION_GROUPS;
   if (!catalog) return;
   for (const writable of [false, true]) {
+    // A standalone catalog with fixed scopes may expose only one route.
+    if (c.ENTRA_SCOPES && !catalog.groups.some((g) => writable ? g.write : g.read)) continue;
     const name = writable ? catalog.writePreset : catalog.readPreset;
     const vector = catalog.groups.map((g) => (writable && g.write ? "w" : g.read ? "r" : "n")).join("");
     const expected = expand(c, vector);

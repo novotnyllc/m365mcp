@@ -234,6 +234,21 @@ test("combined prerequisites permit cross-service read without batch writes", as
   expect((await rpc(pair.access_token, "tools/call", "combined")).status).toBe(403);
 });
 
+test("a hidden prerequisite cannot be satisfied by another area's broader scope", async () => {
+  const { choices, scopeMask } = await import("../src/permissions.ts");
+  const { c, rt } = await fixture();
+  c.PERMISSION_GROUPS = {
+    ...catalog,
+    groups: [
+      c.PERMISSION_GROUPS!.groups[0]!,
+      { id: "shared", label: "Shared", read: cell("shared-mail", "Mail.Read") },
+      c.PERMISSION_GROUPS!.groups[3]!,
+    ],
+  };
+  const offered = choices(c, rt.scopes, scopeMask(["Mail.ReadWrite"], locked)).groups!;
+  expect(offered.map(group => group.id)).toEqual(["mail"]);
+});
+
 test("grant inspection distinguishes identical scopes and rejects stale catalog labels", async () => {
   const { manage } = await import("../src/cli.ts");
   const { tid, oid } = await import("./fixtures.ts");
@@ -459,6 +474,19 @@ test("a small chunked discovery request can share the budget with its reply", as
   expect((await list()).status).toBe(200);
   expect(rt.bufferedBytes).toBe(0);
   expect(rt.pending.size).toBe(0);
+});
+
+test.each(["read", "write"] as const)("fixed scopes validate only reachable listeners for %s-only catalogs", async level => {
+  const { discover } = await import("../src/http/server.ts");
+  const { c } = await fixture();
+  c.ENTRA_SCOPES = locked;
+  const group = { id: "one", label: "One", [level]: cell("first", "Events.Read") };
+  c.PERMISSION_GROUPS = { ...catalog, groups: [group] };
+  const active = level === "read" ? catalog.readPreset : catalog.writePreset;
+  for (const p of c.PRESETS) p.tools = p.name === active ? ["first"] : ["unused"];
+  await expect(discover(c)).resolves.toBeDefined();
+  for (const p of c.PRESETS) p.tools = ["unused"];
+  await expect(discover(c)).rejects.toThrow();
 });
 
 test("fixed scopes cannot mask an incompatible listener tool policy", async () => {
