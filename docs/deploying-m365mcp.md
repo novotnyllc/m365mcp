@@ -56,7 +56,7 @@ new secret. Never pass `--approve-scope-additions` for this migration. Stop on
 any unexpected permission, credential, callback or owner change. No additional
 Graph scopes or admin consent are required.
 
-Existing compact grants must reconnect at the same URL. The changed policy
+Existing compact grants and legacy grants with write access must reconnect at the same URL. The changed policy
 fingerprint prevents a previous connection from acquiring direct writes.
 Refresh the client's tool list after reconnecting. The connection grant
 controls subsequent operations. Entra can return previously consented scopes,
@@ -297,7 +297,10 @@ node infra/test/check-sandbox-access.mjs "${access[@]}" &&
 
 Compare the **serving revisions** and scheduled job against the approved
 deployment inputs in a restricted operator session. Inspect only these
-settings. Never export the full environment.
+settings. Never export the full environment. Confirm the new revisions
+serve all traffic and prior revisions are inactive with no remaining replicas
+or revision-specific routes before testing. Do not leave older code able to
+serve old grants after cutover.
 
 - Check the broker's `ALLOWED_TENANTS`, `ALLOWED_SUBJECTS` and
   `ALLOWED_CIMD_CLIENTS` for missing or extra entries. Tenant and subject

@@ -191,8 +191,11 @@ test("natural requests rank the correct resource and unsupported writes do not s
     if (!("items" in page)) throw Error();
     expect(page.items[0]?.operation).toBe(operation);
   }
-  for (const query of ["create meeting", "create task"])
+  for (const query of ["create meeting", "create task", "create a task in my To Do list", "create a task on my list"])
     expect(search(c, "pk", "p", full, { query })).toMatchObject({ items: [] });
+  expect(search(c, "pk", "p", full, { query: "create a To Do list" })).toMatchObject({
+    items: [expect.objectContaining({ operation: "create-todo-task-list" })],
+  });
   expect(search(c, "pk", "p", full, { query: "send-mail" })).toMatchObject({
     revision, items: [expect.objectContaining({ operation: "send-mail", schema: expect.any(Object) })],
   });
@@ -215,6 +218,14 @@ test("channel folder to workbook chain accepts projected IDs without relaxing ot
   const rows = z.array(z.object({ id: z.string() }));
   const book = { driveId, driveItemId: rows.parse(children.value)[0]!.id };
   expect(operationFor(full, "list-excel-worksheets")!.args.parse(book)).toEqual(book);
+  const childrenDetail = search(c, "pk", "p", full, { operation: "list-folder-files" });
+  if (!("outputs" in childrenDetail)) throw Error();
+  const link = childrenDetail.outputs.find(link => link.operation === "list-excel-worksheets")!;
+  expect(link).toEqual({ field: "value[].id", operation: "list-excel-worksheets", argument: "driveItemId" });
+  const sheets = search(c, "pk", "p", full, { operation: link.operation });
+  expect(sheets).toMatchObject({ outputs: expect.arrayContaining([
+    { operation: "get-excel-range", field: "value[].id", argument: "workbookWorksheetId" },
+  ]) });
   const worksheet = "{00000000-0000-0000-0000-000000000000}";
   const result = directResult("list-excel-worksheets", { value: [{ id: worksheet }] });
   const range = { ...book, workbookWorksheetId: rows.parse(result.value)[0]!.id, address: "B1:C2" };
@@ -230,7 +241,28 @@ test("Graph limits apply to schemas and runtime validation", () => {
   expect(channel.args.safeParse({ ...args, top: 51 }).success).toBe(false);
   expect(channel.args.safeParse({ ...args, top: 50 }).success).toBe(true);
   expect(channel.schema.properties?.top).toMatchObject({ maximum: 50 });
+  const replies = operationFor(full, "list-channel-message-replies")!;
+  expect(replies.schema.properties?.top).toMatchObject({ maximum: 50 });
+  expect(replies.args.safeParse({ ...args, chatMessageId: "post", top: 51 }).success).toBe(false);
+  const chat = operationFor(full, "list-chat-messages")!;
+  expect(chat.schema.properties).not.toHaveProperty("skip");
+  expect(chat.args.safeParse({ chatId: "chat", skip: 1 }).success).toBe(false);
   const messages = operationFor(full, "list-mail-messages")!;
   expect(messages.args.safeParse({ search: "budget", skip: 0 }).success).toBe(false);
   expect(messages.schema).toMatchObject({ not: { required: ["search", "skip"] } });
+});
+
+test("a site drive must come from that site even with a second files grant", () => {
+  const operation = "get-sharepoint-site-drive-by-id";
+  for (const tools of [[operation, "list-sharepoint-site-drives", "search-sharepoint-sites"], full]) {
+    expect(search(c, "pk", "p", tools, { operation })).toMatchObject({
+      inputs: [
+        { argument: "siteId", operation: "search-sharepoint-sites" },
+        { argument: "driveId", operation: "list-sharepoint-site-drives", field: "value[].id" },
+      ],
+    });
+    expect(search(c, "pk", "p", tools, { operation: "list-sharepoint-site-drives" })).toMatchObject({
+      required: ["siteId"], outputs: expect.arrayContaining([expect.objectContaining({ operation, argument: "driveId" })]),
+    });
+  }
 });

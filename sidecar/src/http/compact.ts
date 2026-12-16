@@ -60,7 +60,7 @@ export const tools = [
   },
   {
     name: "analyze",
-    description: "Run bounded Azure compute over permitted date and status projections. Check availability and costs with discover. Use a fresh requestId.",
+    description: "Run bounded Azure compute over permitted date and status projections. Check configuration and costs with discover. Admission depends on the controller. Use a fresh requestId.",
     inputSchema: schema(analyze),
     annotations: { readOnlyHint: false, destructiveHint: false },
   },
@@ -132,9 +132,10 @@ export async function compact(
       supported: [modern, ...legacy],
       requested: String(version).slice(0, 32),
     });
+  const infoField = meta?.[metadata + "clientInfo"];
   if (
     current &&
-    (!clientInfo(meta?.[metadata + "clientInfo"]) || !object(meta?.[metadata + "clientCapabilities"]))
+    ((infoField !== undefined && !clientInfo(infoField)) || !object(meta?.[metadata + "clientCapabilities"]))
   )
     return error(400, -32602, "Missing client metadata");
   const complete = current ? { resultType: "complete", _meta: { [metadata + "serverInfo"]: info } } : {};
@@ -203,7 +204,12 @@ export async function compact(
     };
     return reply(await execute(envelope.data, progress), 32768);
   } catch (e) {
-    if (e instanceof HttpError && e.status === 400) return error(200, -32602, "Invalid arguments");
+    if (e instanceof HttpError && e.status === 400) {
+      const text = p.name === "write"
+        ? "Invalid or unavailable change. Check the operation, revision and arguments with discover. Never change the request ID to retry a write."
+        : "Invalid or unavailable request. Use discover with no arguments or look up the exact operation. Check the current revision and schema. Restart pagination without a cursor.";
+      return send({ isError: true, content: [{ type: "text", text }] });
+    }
     if (streamed) return error(200, -32603, "Analysis unavailable");
     throw e;
   }

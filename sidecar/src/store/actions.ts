@@ -10,18 +10,20 @@ const day = 86400;
 const indexLifetime = 91 * day; // Beyond the grant's idle deadline. Renew on grant rotation.
 const partition = (grant: string) => "actions:" + grant;
 const indexId = "index";
-const maxBindings = 256;
-type Outcome = "accepted" | "completed" | "unknown";
+const maxEffects = 256;
+const maxReceipts = 128; // Each of 64 HMAC prefixes has a separate encrypted document.
+const receiptLifetime = 120 * day;
+type Outcome = "accepted" | "completed" | "unknown" | "notSent";
 interface Binding {
-  effect: string;
   exact: string;
-  created: number;
   status: Outcome;
-  duplicate?: boolean;
 }
+type Receipts = Record<string, Binding>;
+interface Page { doc?: Document; requests: Receipts }
 interface Index {
   key: string;
-  requests: Record<string, Binding>;
+  guards: Record<string, number>; // Zero while the outcome is uncertain, otherwise expiry.
+  buckets: Record<string, number>;
 }
 
 // Action documents share the existing TTL-enabled store. The grant fields of
@@ -53,6 +55,7 @@ function effect(index: Index, input: Direct) {
   return mac(index, "effect", [input.operation, args]);
 }
 function report(binding: Binding) {
+  if (binding.status === "notSent") return { status: "notSent", message: "Dispatch did not start." };
   if (binding.status === "unknown") return {
     status: "unknown",
     message: "A matching change may already have run. Do not repeat it. Check Microsoft 365 directly.",
@@ -80,54 +83,78 @@ export class Actions {
     doc.box = seal(this.config, doc, Buffer.alloc(32), value);
     return write(doc, prior);
   }
-  async execute(context: Context, input: Direct, send: () => Promise<void>) {
+  private async receipts(pk: string, index: Index, bucket: string): Promise<Page> {
+    const doc = await this.db.read(pk, bucket);
+    if (!doc && index.buckets[bucket]) throw new Unavailable();
+    return { doc, requests: doc ? this.unpack<Receipts>(doc) : {} };
+  }
+  private save(doc: Document | undefined, pk: string, index: Index, bucket: string, receipts: Page) {
+    const page = document(pk, bucket, receiptLifetime);
+    index.buckets[bucket] = page.idle_expiry;
+    return this.db.batch(pk, [
+      this.pack(document(pk, indexId, indexLifetime), index, doc),
+      this.pack(page, receipts.requests, receipts.doc),
+    ]);
+  }
+  async execute(context: Context, input: Direct, prepare: () => Promise<() => Promise<void>>) {
     const pk = partition(context.session.pk);
     for (let attempt = 0; attempt < 5; attempt++) {
       const doc = await this.db.read(pk, indexId);
-      const index: Index = doc ? this.unpack<Index>(doc) : { key: random(), requests: {} };
-      const { requests } = index;
+      const index: Index = doc ? this.unpack<Index>(doc) : { key: random(), guards: {}, buckets: {} };
       const id = mac(index, "request", input.requestId);
+      const bucket = id[0]!;
+      const receipts = await this.receipts(pk, index, bucket);
       const key = effect(index, input);
       const exact = mac(index, "exact", [input.operation, input.revision, input.arguments]);
-      const previous = requests[id];
+      const previous = receipts.requests[id];
       if (previous) {
         if (previous.exact !== exact) throw new HttpError(400);
         return report(previous);
       }
-      for (const [otherId, other] of Object.entries(requests)) {
-        if (other.created + day <= now() && (other.status !== "unknown" || other.duplicate))
-          delete requests[otherId];
-      }
-      if (Object.keys(requests).length >= maxBindings) throw new HttpError(429);
-      const duplicate = Object.values(requests).some(other => !other.duplicate && other.effect === key);
-      const claim: Binding = { effect: key, exact, created: now(), status: "unknown", duplicate };
-      requests[id] = claim;
+      for (const [effectId, expires] of Object.entries(index.guards))
+        if (expires && expires <= now()) delete index.guards[effectId];
+      const duplicate = Object.hasOwn(index.guards, key);
+      if (Object.keys(receipts.requests).length >= maxReceipts ||
+          (!duplicate && Object.keys(index.guards).length >= maxEffects)) throw new HttpError(429);
+      const claim: Binding = { exact, status: "unknown" };
+      receipts.requests[id] = claim;
+      if (!duplicate) index.guards[key] = 0;
       await context.fresh();
-      const change = this.pack(document(pk, indexId, indexLifetime), index, doc);
-      if (!(await this.db.batch(pk, [change]))) continue;
+      if (!(await this.save(doc, pk, index, bucket, receipts))) continue;
       if (duplicate) return report(claim);
-      // A lost acknowledgment or crash leaves the guard in force for the grant lifetime.
+      // Only a failed pre-dispatch check can release a claim without a listener response.
+      let status: Outcome = "notSent";
       try {
+        const send = await prepare();
+        context.signal.throwIfAborted();
+        status = "unknown";
         await send();
-        return await this.complete(pk, id, exact, input.operation === "send-mail" ? "accepted" : "completed");
+        status = input.operation === "send-mail" ? "accepted" : "completed";
+      } catch {
+        if (status === "unknown") return report(claim);
+      }
+      try {
+        return await this.complete(pk, id, key, exact, status);
       } catch {
         return report(claim);
       }
     }
     throw new Unavailable();
   }
-  private async complete(pk: string, id: string, exact: string, status: Outcome) {
+  private async complete(pk: string, id: string, key: string, exact: string, status: Outcome) {
     for (let attempt = 0; attempt < 5; attempt++) {
       const doc = await this.db.read(pk, indexId);
       if (!doc) throw new Denied();
       const index = this.unpack<Index>(doc);
-      const binding = index.requests[id];
-      if (!binding || binding.exact !== exact || binding.duplicate || binding.status !== "unknown")
+      const bucket = id[0]!;
+      const receipts = await this.receipts(pk, index, bucket);
+      const binding = receipts.requests[id];
+      if (!binding || binding.exact !== exact || index.guards[key] !== 0 || binding.status !== "unknown")
         throw new Denied();
       binding.status = status;
-      binding.created = now();
-      if (await this.db.batch(pk, [this.pack(document(pk, indexId, indexLifetime), index, doc)]))
-        return report(binding);
+      if (status === "notSent") delete index.guards[key];
+      else index.guards[key] = now() + day;
+      if (await this.save(doc, pk, index, bucket, receipts)) return report(binding);
     }
     throw new Unavailable();
   }
@@ -136,7 +163,14 @@ export class Actions {
     const doc = await this.db.read(pk, indexId);
     if (!doc) return;
     const index = this.unpack<Index>(doc);
-    // Do not extend the grant beyond an unresolved guard on a stale read.
+    // Renew only pages that could expire before the next idle deadline.
+    for (const [bucket, expiry] of Object.entries(index.buckets)) {
+      if (expiry > now() + indexLifetime) continue;
+      const { doc: prior, requests } = await this.receipts(pk, index, bucket);
+      const page = document(pk, bucket, receiptLifetime);
+      if (!(await this.db.batch(pk, [this.pack(page, requests, prior)]))) throw new Unavailable();
+      index.buckets[bucket] = page.idle_expiry;
+    }
     if (!(await this.db.batch(pk, [this.pack(document(pk, indexId, indexLifetime), index, doc)])))
       throw new Unavailable();
   }

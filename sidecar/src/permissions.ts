@@ -254,6 +254,8 @@ export function resolveSelection(c: Config, listeners: Listeners, preset: string
   if (!preset.startsWith(prefix)) return;
   const name = preset.slice(prefix.length);
   if (c.PERMISSION_GROUPS) {
+    // Legacy named writes cannot enforce the compact request and effect ledger.
+    if (legacy && name.includes("w")) return;
     const resolved = expand(c, name);
     if (!resolved || !c.M365_LISTENER_DIGEST) return resolved;
     for (const [index, group] of c.PERMISSION_GROUPS.groups.entries()) {

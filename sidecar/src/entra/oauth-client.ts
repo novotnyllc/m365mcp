@@ -13,7 +13,13 @@ function accessToken(data: Record<string, unknown>) {
   return { access: data.access_token, expires: now() + data.expires_in };
 }
 
-function credentials(data: Record<string, unknown>, prior?: string) {
+function credentials(data: Record<string, unknown>, prior?: string, scopes?: string[]) {
+  // A token response may omit unchanged scopes. Explicit reductions invalidate the grant.
+  if (scopes && data.scope !== undefined) {
+    if (typeof data.scope !== "string") throw new Denied();
+    const granted = new Set(data.scope.split(" ").map(scope => scope.replace(/^https:\/\/graph\.microsoft\.com\//, "")));
+    if (!scopes.every(scope => granted.has(scope))) throw new Denied();
+  }
   const refresh = data.refresh_token === undefined ? prior : data.refresh_token;
   if (typeof refresh !== "string" || !refresh) throw new Unavailable();
   return { ...accessToken(data), refresh };
@@ -105,9 +111,9 @@ export class Entra {
     const identity = await validate(this.config, this.jwks, this.allowed, data.id_token, nonce);
     return { identity, data };
   }
-  async exchange(code: string, verifier: string, nonce: string, iss: string | null) {
+  async exchange(code: string, verifier: string, nonce: string, iss: string | null, scopes?: string[]) {
     const { identity, data } = await this.redeem(code, verifier, nonce, iss);
-    return { ...identity, ...credentials(data) };
+    return { ...identity, ...credentials(data, undefined, this.config.M365_LISTENER_DIGEST ? scopes : undefined) };
   }
   private async redeem(
     code: string, verifier: string, nonce: string, iss: string | null,
@@ -140,6 +146,6 @@ export class Entra {
       consent,
     );
     if (identity.tid !== user.tid || identity.oid !== user.oid) throw new Denied();
-    return credentials(data, refresh);
+    return credentials(data, refresh, this.config.M365_LISTENER_DIGEST ? scopes : undefined);
   }
 }

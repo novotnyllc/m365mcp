@@ -17,7 +17,7 @@ Call **discover** with no arguments to see the workloads available on this conne
 
 **Analyze** runs bounded JavaScript in a disposable Azure sandbox when enabled. Azure receives the entire submitted program and selected date and status fields. Never embed secrets or previous results in code. Analysis is paused for operator testing.
 
-Previous compact connections must reconnect and refresh their tool lists. Legacy grouped connections expire by **March 16, 2027 at 00:00 UTC**. See [examples, operation limits and migration](docs/code-mode.md).
+Previous compact connections and legacy connections with write access must reconnect and refresh their tool lists. Legacy read-only grouped connections expire by **March 16, 2027 at 00:00 UTC**. See [examples, operation limits and migration](docs/code-mode.md).
 
 ## Cost and capacity
 

@@ -95,8 +95,9 @@ function validator(operation: string, rule: z.infer<typeof entry>) {
   const shape: Record<string, z.ZodType> = {};
   for (const name of rule.required) shape[name] = field(name);
   for (const name of rule.optional) shape[name] = field(name).optional();
-  if (["list-chat-messages", "list-chats", "list-channel-messages"].includes(operation))
+  if (["list-chat-messages", "list-chats", "list-channel-messages", "list-channel-message-replies"].includes(operation))
     shape.top = z.int().min(1).max(50).optional();
+  if (operation === "list-chat-messages") delete shape.skip;
   if (operation === "search-sharepoint-sites") shape.search = keywords;
   if (operation === "get-sharepoint-site-by-path")
     shape.siteId = z.string().regex(/^[a-z0-9-]{1,63}\.sharepoint\.com$/);
@@ -168,7 +169,7 @@ export function search(c: Config, pk: string, preset: string, tools: readonly st
   const next = (offset: number) => encode(c, "search", { binding, offset }, 300);
   const visible = tools.flatMap((name) => registry.get(name) ?? []);
   const paused = c.ANALYSIS_PAUSED !== false;
-  const availability = paused ? "paused" : "enabled";
+  const availability = paused ? "paused" : "configured";
   const overview = () => ({
     revision,
     families: families.flatMap(([family, label, areas]) => {
@@ -208,7 +209,7 @@ export function search(c: Config, pk: string, preset: string, tools: readonly st
         relationships(target, tools)
           .filter((link) => link.operation === operation)
           .map(({ argument, field }) => ({ field, operation: target.operation, argument })),
-      ).slice(0, 8),
+      ),
       usage: match.effect === "read"
         ? "Use revision and arguments. Keep parent IDs. If more, repeat with nextCursor as cursor or report partial coverage."
         : "Include revision, arguments and a unique requestId. Never retry an uncertain change.",

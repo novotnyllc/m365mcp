@@ -3,7 +3,8 @@ import { expect, test, vi } from "vitest";
 import { compactFixture, protocol } from "./compact-fixture.ts";
 import { client, listen } from "./web.ts";
 import { revision } from "../src/catalog.ts";
-import type { Direct } from "../src/dispatch.ts";
+import { Actions } from "../src/store/actions.ts";
+import type { Context, Direct } from "../src/dispatch.ts";
 import { directResult, type Row } from "../src/listener.ts";
 
 async function fixture() {
@@ -109,7 +110,7 @@ test.each([false, true])(
       { ...read, arguments: { skiptoken: "https://graph.microsoft.com/me/messages" } },
       { ...read, confirm: true },
     ])
-      expect(JSON.parse((await execute(access_token, denied, headers, meta)).body).error).toBeTruthy();
+      expect(JSON.parse((await execute(access_token, denied, headers, meta)).body).result.isError).toBe(true);
     expect(calls).toHaveLength(1);
   },
 );
@@ -204,10 +205,10 @@ test("file search binds the continuation to its original grant, query, offset an
   const other = await connect({ files: "read" });
   const cursor = (await run(search)).result.structuredContent.nextCursor;
   const next = { ...search, cursor };
-  expect((await run(next, other.access_token)).error).toBeTruthy();
+  expect((await run(next, other.access_token)).result.isError).toBe(true);
   for (const args of [{ queryString: "other" }, { ...query, size: 1 }, { ...query, from: 1 }])
-    expect((await run({ ...next, arguments: args })).error).toBeTruthy();
-  expect((await run({ ...next, cursor: cursor + "x" })).error).toBeTruthy();
+    expect((await run({ ...next, arguments: args })).result.isError).toBe(true);
+  expect((await run({ ...next, cursor: cursor + "x" })).result.isError).toBe(true);
   expect(calls).toHaveLength(1);
 });
 test("file search indicates remaining hits at the offset limit and rejects malformed markers", async () => {
@@ -265,7 +266,7 @@ test("analysis validates every read first, projects UTC dates and flags, reports
     ctx.progress("analyzing");
     return { rows: [] };
   }));
-  expect(JSON.parse((await execute(access_token, program)).body).error).toBeTruthy();
+  expect(JSON.parse((await execute(access_token, program)).body).result.isError).toBe(true);
   expect(service).not.toHaveBeenCalled();
   expect(calls).toHaveLength(0);
   const both = await connect();
@@ -306,11 +307,11 @@ test.each([false, true])("write rechecks grants, isolates effects and never repl
     return JSON.parse(result.body);
   };
   const other = { ...send, requestId: "other-request-000" };
-  for (const name of ["read", "analyze", "discover", "execute"])
-    expect((await call(name, send)).error).toBeTruthy();
-  expect((await call("read", { operation: send.operation, arguments: send.arguments, revision })).error).toBeTruthy();
-  expect((await call("write", { ...read, requestId: send.requestId })).error).toBeTruthy();
-  expect((await call("write", send, (await connect({ mail: "read" })).access_token)).error).toBeTruthy();
+  for (const name of ["read", "analyze", "discover"])
+    expect((await call(name, send)).result.isError).toBe(true);
+  expect((await call("read", { operation: send.operation, arguments: send.arguments, revision })).result.isError).toBe(true);
+  expect((await call("write", { ...read, requestId: send.requestId })).result.isError).toBe(true);
+  expect((await call("write", send, (await connect({ mail: "read" })).access_token)).result.isError).toBe(true);
   expect(calls).toHaveLength(0);
   state.code = 202;
   state.data = { message: "OK!" };
@@ -318,7 +319,7 @@ test.each([false, true])("write rechecks grants, isolates effects and never repl
   expect(racing.some(result => result.result?.structuredContent.status === "accepted")).toBe(true);
   expect(await call("write", send)).toMatchObject({ result: { structuredContent: { status: "accepted" } } });
   expect((await call("write", other)).result.structuredContent.status).toBe("unknown");
-  expect((await call("write", { ...send, arguments: { ...send.arguments, subject: "changed" } })).error).toBeTruthy();
+  expect((await call("write", { ...send, arguments: { ...send.arguments, subject: "changed" } })).result.isError).toBe(true);
   expect(calls).toHaveLength(1);
   expect(calls[0]?.headers.authorization).toBe("Bearer delegated");
   expect(calls[0]?.args).toMatchObject({ confirm: true, body: { Message: { subject: "test" } } });
@@ -461,3 +462,71 @@ test.each(["admission", "pre-dispatch", "final"])(
     }
   },
 );
+
+test.each([
+  ["sites", "search-sharepoint-sites", { search: "project" }, true],
+  ["mail", "list-mail-messages", { search: "project" }, false],
+  ["chats", "list-chat-messages", { chatId: "thread" }, false],
+] as const)("%s pagination emits only executable skip continuations", async (group, operation, args, canSkip) => {
+  const { state, connect, execute, calls } = await fixture();
+  const { access_token } = await connect({ [group]: "read" });
+  state.data = { value: [], "@odata.nextLink": "https://graph.microsoft.com/v1.0/items?$skip=7" };
+  const input = { operation, revision, arguments: args };
+  const page = JSON.parse((await execute(access_token, input)).body).result.structuredContent;
+  expect(page.more).toBe(true);
+  expect(Boolean(page.nextCursor)).toBe(canSkip);
+  if (canSkip) {
+    await execute(access_token, { ...input, cursor: page.nextCursor });
+    expect(calls[1]?.args).toMatchObject({ ...args, skip: 7 });
+  }
+});
+
+test("request receipts survive effect expiry, repeated rotation and more than 256 writes", async () => {
+  const { c, db, rt, connect } = await fixture();
+  const pair = await connect({ send: "write" });
+  const session = await rt.grants.session(pair.access_token);
+  const actions = new Actions(c, db);
+  const context: Context = {
+    session, signal: new AbortController().signal, fresh: async () => {}, progress() {}, snapshot: async () => { throw Error(); },
+  };
+  const sender = vi.fn(async () => {});
+  const attempt = (i: number) => actions.execute(context, {
+    ...send, requestId: "synthetic-request-" + i, arguments: { ...send.arguments, subject: "example " + i },
+  }, async () => sender);
+  let time = Date.now();
+  vi.spyOn(Date, "now").mockImplementation(() => time);
+  for (let i = 0; i < 256; i++) expect((await attempt(i)).status).toBe("accepted");
+  await expect(attempt(256)).rejects.toMatchObject({ status: 429 });
+  for (let period = 0; period < 3; period++) {
+    time += 50 * 86400000;
+    await actions.renew(session);
+    expect((await attempt(0)).status).toBe("accepted");
+  }
+  expect((await attempt(256)).status).toBe("accepted");
+  expect((await attempt(0)).status).toBe("accepted");
+  expect(sender).toHaveBeenCalledTimes(257);
+  await expect(actions.execute(context, { ...send, requestId: "synthetic-request-0" }, async () => sender))
+    .rejects.toMatchObject({ status: 400 });
+});
+
+test("a failed final pre-dispatch check is recorded without permanently suppressing the effect", async () => {
+  const { state, rt, connect, rpc, calls } = await fixture();
+  const { access_token } = await connect({ send: "write" });
+  const original = rt.grants.authoritative.bind(rt.grants);
+  let checks = 0;
+  vi.spyOn(rt.grants, "authoritative").mockImplementation(async token => {
+    if (++checks === 3) throw Error("transient pre-dispatch outage");
+    return original(token);
+  });
+  const write = async (requestId: string) => {
+    const response = await rpc(access_token, "tools/call", { name: "write", arguments: { ...send, requestId } });
+    return JSON.parse(response.body).result.structuredContent.status;
+  };
+  expect(await write("first-request-001")).toBe("notSent");
+  expect(await write("first-request-001")).toBe("notSent");
+  expect(calls).toHaveLength(0);
+  state.code = 202;
+  state.data = { message: "OK!" };
+  expect(await write("fresh-request-002")).toBe("accepted");
+  expect(calls).toHaveLength(1);
+});

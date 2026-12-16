@@ -71,7 +71,8 @@ export function rank(visible: Operation[], query?: string) {
     if (name === query) return 1000;
     if (rule.effect === "read" && (terms.includes("create") || terms.includes("send"))) return -1;
     if (rule.effect !== "read") {
-      if (name === "create-todo-task-list" && !terms.includes("list")) return -1;
+      if (name === "create-todo-task-list")
+        return /^create (?:a )?(?:new )?(?:to[ -]?do )?(?:task )?list[.!?]?$/i.test(query ?? "") ? 1 : -1;
       if (name === "create-calendar" && terms.includes("meeting")) return -1;
       if (!terms.includes(name.split("-")[0]!)) return -1;
     }
@@ -115,6 +116,7 @@ export function relationships(rule: Operation, tools: readonly string[]) {
     if (!argument.endsWith("Id")) continue;
     let source = sources[argument];
     if (operation === "get-sharepoint-site-by-path") source = undefined;
+    if (argument === "driveId" && rule.required?.includes("siteId")) source = "list-sharepoint-site-drives";
     if (argument === "eventId" && rule.required?.includes("calendarId")) source = "list-specific-calendar-events";
     if (argument === "calendarId" && area === "shared-calendars") source = "list-shared-calendars";
     if (argument === "messageId" && area === "shared-mail") source = "list-shared-mailbox-messages";

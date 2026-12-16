@@ -1,5 +1,6 @@
 import { createLocalJWKSet, errors, exportJWK, generateKeyPair, SignJWT } from "jose";
 import { afterEach, expect, test, vi } from "vitest";
+import { pinned } from "./compact-fixture.ts";
 import { env, tid, oid } from "./fixtures.ts";
 import { parseConfig } from "../src/config.ts";
 import { validate } from "../src/entra/id-token.ts";
@@ -166,4 +167,18 @@ test("tenant discovery resolves independent domains with bounded concurrency", a
   const allowed = await resolveTenants({ ...config, ALLOWED_TENANTS: domains });
   expect(allowed({ tid, oid })).toBe(true);
   expect(peak).toBe(4);
+});
+
+test("explicitly reduced delegated scopes fail closed on code exchange and refresh", async () => {
+  const entra = new Entra(parseConfig({ ...env, ...pinned }), jwks, allowed, false, async () => ({ client_secret: "secret" }));
+  const id_token = await sign();
+  let scope = "openid profile https://graph.microsoft.com/Mail.Read";
+  vi.stubGlobal("fetch", async () => Response.json({ id_token, access_token: "a", expires_in: 3600, refresh_token: "r", scope }));
+  const exchange = () => entra.exchange("code", "pkce", "test", issuer, ["Mail.Send"]);
+  const refresh = () => entra.refresh({ tid, oid }, "r", ["Mail.Send"]);
+  await expect(exchange()).rejects.toThrow(Denied);
+  await expect(refresh()).rejects.toThrow(Denied);
+  scope += " https://graph.microsoft.com/Mail.Send";
+  expect((await exchange()).access).toBe("a");
+  expect((await refresh()).access).toBe("a");
 });

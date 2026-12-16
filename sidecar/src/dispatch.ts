@@ -83,7 +83,7 @@ function pageFrom(next: unknown, rule: Operation) {
     skip.length === 1 &&
     /^\d{1,5}$/.test(skip[0]!) &&
     Number(skip[0]) <= 10000 &&
-    rule.optional?.includes("skip")
+    rule.schema.properties?.skip
   )
     return { skip: Number(skip[0]) };
   if (!skip.length && rule.projection && token.length === 1 && /^[A-Za-z0-9_+/=-]{1,1024}$/.test(token[0]!))
@@ -105,7 +105,7 @@ function continuation(rt: Runtime, grant: Metadata, rule: Operation, input: Dire
   return (data: Row) => {
     const projected = directResult(rule.operation, data);
     let next: Row | undefined = pageFrom(data["@odata.nextLink"], rule);
-    if (args.search && next?.skip !== undefined) next = undefined;
+    if (rule.operation === "list-mail-messages" && args.search && next?.skip !== undefined) next = undefined;
     let more = "@odata.nextLink" in data || !!data.truncated || !!data.incomplete;
     if (rule.operation === "search-files" && Array.isArray(projected.value)) {
       // The pinned driveItem search uses offset pagination inside hitsContainers.
@@ -280,7 +280,7 @@ export async function dispatch(
       output = await actions.execute(context, { ...input, arguments: args }, async () => {
         const session = await current();
         const target = authorize(rt, session, input.operation);
-        await write(target.origin, session.access, input, args, signal);
+        return () => write(target.origin, session.access, input, args, signal);
       });
     } else {
       const finish = continuation(rt, grant, operation, input, args);
