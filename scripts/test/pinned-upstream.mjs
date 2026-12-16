@@ -1,5 +1,7 @@
 // Runs inside the immutable upstream image with --network none and an empty writable tmpfs.
 // For local verification pass an absolute path to the extracted image's dist/index.js.
+import { createHash } from "node:crypto";
+import { writeFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
 import { once } from "node:events";
@@ -182,6 +184,9 @@ async function test(readOnly) {
     const { result } = JSON.parse(Buffer.from(payload).toString("utf8"));
     assert.equal(result.nextCursor, undefined);
     const names = result.tools.map(tool => tool.name);
+    assert.equal(names.length, new Set(names).size);
+    assert.equal(names.length, readOnly ? 191 : 379);
+    assert.equal(hello.jsonrpc, "2.0");
     assert(names.includes("list-mail-messages"));
     assert.equal(names.includes("send-mail"), !readOnly);
     assert.equal((await rpc("tools/list", {}, "Invalid deniedCanary")).status, 401);
@@ -237,6 +242,12 @@ const policy = JSON.parse(process.env.PERMISSION_GROUPS ??
   readFileSync(new URL("../../infra/m365-permissions.json", import.meta.url), "utf8"));
 try {
   checkCatalog(policy, listeners);
+  // A digest can also be checked in a read-only container without mounting the repository.
+  const data = JSON.stringify(listeners.map(({tools}) => tools));
+  const fingerprint = createHash("sha256").update(data).digest("hex");
+  if (process.env.DESCRIPTORS_SHA256) assert.equal(fingerprint, process.env.DESCRIPTORS_SHA256);
+  if (process.env.CAPTURE_DESCRIPTORS) writeFileSync(process.env.CAPTURE_DESCRIPTORS, data, { flag: "wx" });
+  console.log("Descriptor SHA256", fingerprint);
 } catch (error) {
   if (!(error instanceof assert.AssertionError)) throw error;
   // Allow the scheduled digest proposal to flag catalog drift. PR checks still fail.
