@@ -5,10 +5,8 @@ import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import http from "node:http";
 import https from "node:https";
-import { setTimeout as delay } from "node:timers/promises";
 import { chromium } from "playwright-core";
-import { installActions } from "../../sidecar/src/http/action-routes.ts";
-import { listenerDigest, revision } from "../../sidecar/src/catalog.ts";
+import { listenerDigest } from "../../sidecar/src/catalog.ts";
 import policy from "../../infra/m365-permissions.json" with { type: "json" };
 import scopes from "../../infra/m365-scopes.lock.json" with { type: "json" };
 import { parseConfig } from "../../sidecar/src/config.ts";
@@ -52,7 +50,7 @@ async function exercise(browser, tls, scenario, javaScriptEnabled) {
     const target = await listen(client);
     const client_id = target + "/metadata";
     const redirect_uri = target + "/done";
-    let returned, post, decision, refreshes = 0;
+    let returned, post, refreshes = 0;
     const listenerURL = (await listen(listener)).replace("https:", "http:");
     client.on("request", (req, res) => {
       returned = { params: new URL(req.url, target).searchParams, referer: req.headers.referer };
@@ -73,16 +71,12 @@ async function exercise(browser, tls, scenario, javaScriptEnabled) {
     const runtime = await initialize(config, new Memory(), () => true, {
       authorize: () => ({ url: new URL("/callback?code=test", origin), nonce: random(), verifier: random() }),
       exchange: async () => identity,
-      authorizeAction: () => ({ url: new URL("/callback?code=action", origin), nonce: random(), verifier: random() }),
-      exchangeAction: async () => ({ tid, oid, label: "alex@example.org", expires: identity.expires, access: "synthetic-action" }),
       refresh: async () => { refreshes++; return identity; },
     });
-    installActions(runtime);
     runtime.resolver.resolve = async () => ({ client_id, redirect_uris: [redirect_uri] });
     const app = createApp(config, Promise.resolve(runtime), () => {});
     sidecar.on("request", (req, res) => {
       if (req.method === "POST" && req.url.startsWith("/consent/")) post = req.headers;
-      if (req.method === "POST" && req.url === "/actions/decision") decision = req.headers;
       app.emit("request", req, res);
     });
     await page.route("**/*", route =>
@@ -124,6 +118,7 @@ async function exercise(browser, tls, scenario, javaScriptEnabled) {
     if (scenario === "compact") {
       await page.locator(".processing summary").press("Enter");
       assert(await page.getByText(/entire program/).isVisible());
+      assert(await page.getByText(/without asking again/).isVisible());
       for (const colorScheme of ["light", "dark"]) {
         await page.emulateMedia({ colorScheme });
         assert(await page.locator(".processing").isVisible());
@@ -240,57 +235,7 @@ async function exercise(browser, tls, scenario, javaScriptEnabled) {
       maxRedirects: 0,
     });
     assert(token.status() === 200 && (await token.json()).access_token);
-    if (scenario === "compact") {
-      for (const approve of [false, true]) {
-        step = "checking the private action page and keyboard decision";
-        // Give the synthetic browser the same admission windows as a human.
-        await delay(1050);
-        const rpc = async args => {
-          const response = await page.request.post(origin + "/mcp", {
-            headers: { authorization: "Bearer " + (await token.json()).access_token },
-            data: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "execute", arguments: args } },
-          });
-          return (await response.json()).result.structuredContent;
-        };
-        const pending = await rpc({
-          kind: "direct", revision, operation: "send-mail", requestId: random(),
-          arguments: {
-            to: "guest@example.invalid", subject: "Résumé • رسالة يوم الثلاثاء",
-            text: "שלום, धन्यवाद. Thanks for joining us.\n\nThe next meeting is Friday at 10. <Review before sharing>",
-          },
-        });
-        assert.equal(pending.status, "pending");
-        await page.goto(pending.approvalUrl);
-        assert.equal(await page.getByText("guest@example.invalid").count(), 0);
-        await page.getByRole("button", { name: "Sign in to review" }).press("Enter");
-        assert(await page.getByText("guest@example.invalid").isVisible());
-        assert(await page.getByText("alex@example.org", { exact: true }).isVisible());
-        assert(await page.getByText(/outgoing email address is unverified/).isVisible());
-        assert(await page.getByText(/outside your organization/).isVisible());
-        assert(await page.getByText(/<Review before sharing>/).isVisible());
-        assert(await page.getByText("Résumé • رسالة يوم الثلاثاء").isVisible());
-        assert.equal(await page.locator("dd.body").textContent(), "שלום, धन्यवाद. Thanks for joining us.\n\nThe next meeting is Friday at 10. <Review before sharing>");
-        assert.equal(calls.length, 0);
-        for (const [width, height, colorScheme] of [[375, 812, "dark"], [1280, 900, "light"]]) {
-          await page.setViewportSize({ width, height });
-          await page.emulateMedia({ colorScheme });
-          assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
-          assert(await page.getByRole("button", { name: "Send email" }).isVisible());
-        }
-        await page.keyboard.press("Tab");
-        assert(await page.getByRole("button", { name: "Cancel" }).evaluate(el => el === document.activeElement));
-        if (approve) await page.keyboard.press("Tab");
-        await page.keyboard.press("Enter");
-        await page.getByRole("heading", { name: approve ? "Request accepted" : "Request declined" }).waitFor();
-        assert(decision.origin === origin && (!decision.referer || decision.referer === origin + "/"));
-        assert.equal(calls.length, Number(approve));
-        assert.deepEqual(await rpc({ kind: "status", ticket: pending.ticket }), {
-          status: approve ? "completed" : "declined",
-        });
-      }
-      assert.equal(calls[0].params.name, "send-mail");
-      assert.equal(calls[0].token, "Bearer synthetic-action");
-    }
+    assert.equal(calls.length, 0);
   } finally {
     for (const server of [sidecar, client, listener]) {
       server.closeAllConnections();

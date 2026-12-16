@@ -322,7 +322,7 @@ test("lost grant-revocation acknowledgements still purge action state in bounded
   expect([...db.rows.values()].filter(d => d.type === "action" && d.box)).toHaveLength(0);
 });
 
-test("legitimate concurrent grant confirmations retry a stale ETag after authoritative hydration", async () => {
+test("legitimate concurrent grant checks retry a stale ETag after authoritative hydration", async () => {
   const { grants, db, redeem } = await setup();
   const { access_token } = await redeem();
   const grant = await grants.session(access_token);
@@ -331,9 +331,9 @@ test("legitimate concurrent grant confirmations retry a stale ETag after authori
     await grants.authoritative(access_token);
     return batch(pk, changes);
   });
-  await expect(grants.confirmGrant(grant)).resolves.toMatchObject({ status: "active" });
-  const approvals = await Promise.all(Array.from({ length: 4 }, () => grants.confirmGrant(grant)));
-  expect(approvals.map(row => row.pk)).toEqual(Array(4).fill(grant.pk));
+  await expect(grants.authoritative(access_token)).resolves.toMatchObject({ status: "active" });
+  const sessions = await Promise.all(Array.from({ length: 4 }, () => grants.authoritative(access_token)));
+  expect(sessions.map(row => row.pk)).toEqual(Array(4).fill(grant.pk));
 });
 
 test("a grant conflict rechecks current revocation before allowing any operation", async () => {
@@ -345,18 +345,18 @@ test("a grant conflict rechecks current revocation before allowing any operation
     await grants.revoke(access_token);
     return batch(pk, changes);
   });
-  await expect(grants.confirmGrant(grant)).rejects.toThrow(Denied);
+  await expect(grants.authoritative(access_token)).rejects.toThrow(Denied);
   expect((await db.read(grant.pk, "grant"))?.status).toBe("revoked");
 });
 
-test("grant confirmation distinguishes unavailable storage from definitive revocation", async () => {
+test("grant check distinguishes unavailable storage from definitive revocation", async () => {
   const { grants, db, redeem } = await setup();
   const { access_token } = await redeem();
-  const grant = await grants.session(access_token);
+  await grants.session(access_token);
   const batch = vi.spyOn(db, "batch").mockResolvedValue(false);
-  await expect(grants.confirmGrant(grant)).rejects.toThrow(Unavailable);
+  await expect(grants.authoritative(access_token)).rejects.toThrow(Unavailable);
   expect(batch).toHaveBeenCalledTimes(5);
   batch.mockClear().mockRejectedValueOnce(new Unavailable());
-  await expect(grants.confirmGrant(grant)).rejects.toThrow(Unavailable);
+  await expect(grants.authoritative(access_token)).rejects.toThrow(Unavailable);
   expect(batch).toHaveBeenCalledTimes(1);
 });

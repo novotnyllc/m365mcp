@@ -1,3 +1,4 @@
+import { Actions } from "./store/actions.ts";
 import { operationFor, revision, type Operation } from "./catalog.ts";
 import { decode, digest, encode } from "./crypto/tokens.ts";
 import type { Execute } from "./http/compact.ts";
@@ -8,8 +9,8 @@ import { directResult, directSelect, invoke, record, type Row } from "./listener
 import { resolveSelection } from "./permissions.ts";
 import type { Metadata } from "./store/types.ts";
 
-export type Direct = Extract<Execute, { kind: "direct" }>;
-export type Analysis = Extract<Execute, { kind: "analysis" }>;
+export type Direct = Extract<Execute, { operation: string }> & { requestId?: string; cursor?: string };
+export type Analysis = Extract<Execute, { program: string }>;
 export type Stage = "fetching" | "analyzing" | "cleaning up";
 export interface Context {
   session: Metadata;
@@ -20,10 +21,6 @@ export interface Context {
   progress(stage: Stage): void;
 }
 export interface DispatchServices {
-  actions?: {
-    create(context: Context, input: Direct): Promise<object>;
-    status(context: Context, ticket: string): Promise<object>;
-  };
   analysis?: (context: Context, input: Analysis) => Promise<object>;
 }
 
@@ -40,26 +37,14 @@ function validate(rule: Operation, input: Direct) {
     input.revision !== revision ||
     !result.success ||
     !record(result.data) ||
-    (rule.approval && (!input.requestId || input.cursor !== undefined)) ||
-    (!rule.approval && input.requestId !== undefined)
+    (rule.effect !== "read" && (!input.requestId || input.cursor !== undefined)) ||
+    (rule.effect === "read" && input.requestId !== undefined)
   )
     throw new HttpError(400);
   return result.data;
 }
 
-// Only the browser approval owner calls this after atomically claiming the
-// immutable effect. Errors after sending are indeterminate. Never replay.
-export async function dispatchApproved(
-  rt: Runtime,
-  grant: Metadata,
-  access: string,
-  input: Direct,
-  signal: AbortSignal,
-) {
-  const current = await rt.grants.confirmGrant(grant);
-  const { operation, origin } = authorize(rt, current, input.operation);
-  if (!operation.approval) throw new HttpError(400);
-  const args = validate(operation, input);
+async function write(origin: string, access: string, input: Direct, args: Row, signal: AbortSignal) {
   const mail = input.operation === "send-mail";
   const body = mail
     ? {
@@ -120,6 +105,7 @@ function continuation(rt: Runtime, grant: Metadata, rule: Operation, input: Dire
   return (data: Row) => {
     const projected = directResult(rule.operation, data);
     let next: Row | undefined = pageFrom(data["@odata.nextLink"], rule);
+    if (args.search && next?.skip !== undefined) next = undefined;
     let more = "@odata.nextLink" in data || !!data.truncated || !!data.incomplete;
     if (rule.operation === "search-files" && Array.isArray(projected.value)) {
       // The pinned driveItem search uses offset pagination inside hitsContainers.
@@ -150,7 +136,7 @@ function prepare(rt: Runtime, grant: Metadata, input: Analysis) {
   // free-form filters or projections, including on later reads.
   return input.reads.map((read) => {
     const { operation, origin } = authorize(rt, grant, read.operation);
-    if (!operation.projection || Object.keys(read.arguments).length) throw new HttpError(400);
+    if (operation.effect !== "read" || !operation.projection || Object.keys(read.arguments).length) throw new HttpError(400);
     const mail = operation.projection === "mail";
     const args = mail
       ? {
@@ -217,7 +203,7 @@ export async function dispatch(
     signal.throwIfAborted();
     return session;
   }
-  const reads = input.kind === "analysis" ? prepare(rt, grant, input) : [];
+  const reads = "program" in input ? prepare(rt, grant, input) : [];
   const consumed = new Set<number>();
   let stopped = false;
   let pending = 0;
@@ -280,20 +266,22 @@ export async function dispatch(
       }
     },
   };
-  const { actions, analysis } = rt.services;
+  const { analysis } = rt.services;
   let output: object;
-  if (input.kind === "analysis") {
+  if ("program" in input) {
+    if (rt.c.ANALYSIS_PAUSED) return { status: "paused", message: "Analysis is paused. Use read." };
     if (!analysis) throw new HttpError(503);
     output = await analysis(context, input);
-  } else if (input.kind === "status") {
-    if (!actions) throw new HttpError(503);
-    output = await actions.status(context, input.ticket);
   } else {
     const { operation, origin } = authorize(rt, grant, input.operation);
     const args = validate(operation, input);
-    if (operation.approval) {
-      if (!actions) throw new HttpError(503);
-      output = await actions.create(context, { ...input, arguments: args });
+    if (operation.effect !== "read") {
+      const actions = new Actions(rt.c, rt.grants.db);
+      output = await actions.execute(context, { ...input, arguments: args }, async () => {
+        const session = await current();
+        const target = authorize(rt, session, input.operation);
+        await write(target.origin, session.access, input, args, signal);
+      });
     } else {
       const finish = continuation(rt, grant, operation, input, args);
       const select = directSelect(operation.operation);

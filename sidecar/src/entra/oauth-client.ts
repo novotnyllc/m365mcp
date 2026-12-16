@@ -6,30 +6,6 @@ import { clientAuth } from "./client-auth.ts";
 import { validate } from "./id-token.ts";
 import { authority, discovery } from "./tenant-resolver.ts";
 
-function actionScopes(scope: string | null) {
-  return scope === null ? "openid profile" : scope + " openid profile";
-}
-
-// Entra can include earlier consent in a dynamic grant. Validate its response
-// against the pinned catalog, never use the response to authorize operations.
-function verifyActionScopes(c: Config, required: string, returned: unknown) {
-  if (!c.M365_LISTENER_DIGEST || !c.PERMISSION_GROUPS || typeof returned !== "string" ||
-      !/^[\x20-\x7e]+$/.test(returned)) throw new Denied();
-  const configured = c.ENTRA_SCOPES ?? c.ALLOWED_SCOPES;
-  const reviewed = new Set(c.PERMISSION_GROUPS.groups.flatMap(group => [
-    ...(group.read?.scopes ?? []), ...(group.write?.scopes ?? []),
-  ]).filter(name => configured.includes(name)).map(name => name.toLowerCase()));
-  const graph = "https://graph.microsoft.com/";
-  let present = false;
-  for (const value of returned.trim().split(/ +/)) {
-    if (["openid", "profile", "email", "offline_access"].includes(value.toLowerCase())) continue;
-    const name = (value.startsWith(graph) ? value.slice(graph.length) : value).toLowerCase();
-    if (!reviewed.has(name)) throw new Denied();
-    if (name === required.toLowerCase()) present = true;
-  }
-  if (!present) throw new Denied();
-}
-
 function accessToken(data: Record<string, unknown>) {
   if (typeof data.access_token !== "string" || !data.access_token ||
       typeof data.expires_in !== "number" || !Number.isSafeInteger(data.expires_in) || data.expires_in <= 0)
@@ -94,16 +70,8 @@ export class Entra {
     if (claims) url.searchParams.set("claims", claims);
     return { url, verifier, nonce };
   }
-  // Action authentication cannot bootstrap a renewable delegation.
-  authorizeAction(scope: string | null) {
-    const auth = this.authorize();
-    auth.url.searchParams.set("scope", actionScopes(scope));
-    auth.url.searchParams.set("prompt", "login");
-    auth.url.searchParams.set("max_age", "0");
-    return auth;
-  }
   private async request(
-    params: Record<string, string>, consent: boolean, nonce?: string, action?: { started: number },
+    params: Record<string, string>, consent: boolean, nonce?: string,
   ) {
     const body = new URLSearchParams({
       ...params,
@@ -134,28 +102,15 @@ export class Entra {
       throw new Unavailable();
     }
     if (typeof data.id_token !== "string" || !data.id_token) throw new Unavailable();
-    const identity = await validate(this.config, this.jwks, this.allowed, data.id_token, nonce, action);
+    const identity = await validate(this.config, this.jwks, this.allowed, data.id_token, nonce);
     return { identity, data };
   }
   async exchange(code: string, verifier: string, nonce: string, iss: string | null) {
     const { identity, data } = await this.redeem(code, verifier, nonce, iss);
     return { ...identity, ...credentials(data) };
   }
-  async exchangeAction(
-    code: string, verifier: string, nonce: string, iss: string | null, scope: string | null, started: number,
-  ) {
-    const { identity, data } = await this.redeem(code, verifier, nonce, iss, { scope: actionScopes(scope), started });
-    const { tid, oid, label } = identity;
-    // A reconciliation verifies identity only. It cannot dispatch and never
-    // receives access or refresh material from the exchange.
-    if (scope === null) return { tid, oid, label };
-    // Access tokens are opaque. Check Entra's authenticated scope response
-    // and discard any unsolicited refresh material at the exchange boundary.
-    verifyActionScopes(this.config, scope, data.scope);
-    return { tid, oid, label, ...accessToken(data) };
-  }
   private async redeem(
-    code: string, verifier: string, nonce: string, iss: string | null, action?: { scope: string; started: number },
+    code: string, verifier: string, nonce: string, iss: string | null,
   ) {
     if (
       (!iss && this.requireIssuer) ||
@@ -167,12 +122,10 @@ export class Entra {
         grant_type: "authorization_code",
         code,
         code_verifier: verifier,
-        ...(action && { scope: action.scope }),
         redirect_uri: this.config.PUBLIC_BASE_URL + "/callback",
       },
       false,
       nonce,
-      action,
     );
     if (iss !== null && data.identity.issuer !== iss) throw new Denied();
     return data;

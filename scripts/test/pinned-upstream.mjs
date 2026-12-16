@@ -54,8 +54,8 @@ const reads = [
   },
   {
     name: "get-excel-range-format",
-    args: { driveId: "drive", driveItemId: "item", workbookWorksheetId: "sheet", address: "A1:B2" },
-    path: "/v1.0/drives/drive/items/item/workbook/worksheets/sheet/range(address='A1:B2')/format",
+    args: { driveId: "drive", driveItemId: "item", workbookWorksheetId: "{00000000-0000-0000-0000-000000000000}", address: "A1:B2" },
+    path: "/v1.0/drives/drive/items/item/workbook/worksheets/{00000000-0000-0000-0000-000000000000}/range(address='A1:B2')/format",
     result: { columnWidth: 12.5, rowHeight: 15, horizontalAlignment: "Left", verticalAlignment: "Top", wrapText: false },
   },
   {

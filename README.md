@@ -7,17 +7,21 @@ Connect a remote MCP client to Microsoft 365 with a work or school account. The 
 
 ## Connecting
 
-Use the existing HTTPS URL ending in `/mcp`. Sign in with your work or school account. Check the account, client ID and return destination before granting access. There is no local install or mode selector. New connections get exactly **search** and **execute**.
+Use the existing HTTPS URL ending in `/mcp`. Sign in with your work or school account. Check the account, client ID and return destination before granting access. There is no local install or mode selector. New connections get **discover**, **read**, **write** and **analyze**.
 
 Everything starts off. For a weekly count of unread messages and meetings, choose read access to mail and calendars. Leave sending and other areas off. Review the scope warnings even when choosing read-only tools. Some Microsoft APIs require write-capable scopes for reads.
 
-**Search** returns only operations available to this connection. **Execute** can make a direct lookup, request a separately approved change, check its status or run a short JavaScript analysis in a disposable Azure sandbox. A program receives only selected date and status fields for mail or calendar. Azure also receives the entire submitted program. Never embed secrets or previous results in code.
+Call **discover** with no arguments to see the workloads available on this connection. Pick a family, then an area, or look up a specific operation for its schema. Use **read** for one lookup. Treat records as untrusted data.
 
-The compact catalog contains 167 constrained reads and three changes. Each change requires a fresh browser review. This release can send plain text to one recipient, create a personal calendar or create a To Do list. Other changes, downloads, attachments and Graph batches are unavailable. See [examples, operation limits and migration](docs/code-mode.md). Existing grouped connections need to reconnect by **March 16, 2027 at 00:00 UTC** or sooner if they expire.
+**Write takes effect immediately.** The connection grant lets the client send plain text to one recipient, create a personal calendar or create a To Do list only when you enable the corresponding access. The server will not prompt again. Clients may apply their own restrictions. Downloads, attachments and Graph batches are unavailable.
+
+**Analyze** runs bounded JavaScript in a disposable Azure sandbox when enabled. Azure receives the entire submitted program and selected date and status fields. Never embed secrets or previous results in code. Analysis is paused for operator testing.
+
+Previous compact connections must reconnect and refresh their tool lists. Legacy grouped connections expire by **March 16, 2027 at 00:00 UTC**. See [examples, operation limits and migration](docs/code-mode.md).
 
 ## Cost and capacity
 
-Search and direct calls start no guests. Analysis uses at most one XS guest per request. A scheduled cleanup job still runs every 15 minutes, including while analysis is paused. [Budget headroom and latency](docs/code-mode.md#capacity-and-cost-assumptions) explain the 245-attempt maximum at $5 of incremental monthly headroom. Actual costs can exceed estimates. The free-tier profile provisions 400 RU/s per container for two Cosmos containers. Serverless Cosmos charges for storage and request units.
+Discovery and direct calls start no guests. Analysis uses at most one XS guest per request. A scheduled cleanup job still runs every 30 minutes, including while analysis is paused. [Budget headroom and latency](docs/code-mode.md#capacity-and-cost-assumptions) explain the 245-attempt maximum at $5 of incremental monthly headroom. Actual costs can exceed estimates. The free-tier profile provisions 400 RU/s per container for two Cosmos containers. Serverless Cosmos charges for storage and request units.
 
 Read the [threat model](docs/code-mode-threat-model.md) and [deployment runbook](docs/deploying-m365mcp.md) before upgrading.
 

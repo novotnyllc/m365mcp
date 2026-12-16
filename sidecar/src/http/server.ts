@@ -9,7 +9,6 @@ import { Grants } from "../store/grants.ts";
 import { Denied, InvalidScope, type Identity, type Store, now, ReplayDenied, Unavailable } from "../store/types.ts";
 import { logResponse, mark } from "../logger.ts";
 import { acceptsHtml, HttpError, json, unique } from "./request.ts";
-import { actionRoute } from "./action-routes.ts";
 import { oauth } from "./oauth-routes.ts";
 import { attachment, proxy } from "./proxy.ts";
 import { policyVersion, resolveSelection, verifyListeners } from "../permissions.ts";
@@ -221,11 +220,6 @@ export function createApp(c: Config, ready: Promise<Runtime>, write?: (line: str
     if (["/authorize", "/register"].includes(path) && (used >= 40 || !flows.take(ip, 60, 600)))
       throw new HttpError(429);
     const params = unique(new URLSearchParams(query));
-    if (c.M365_LISTENER_DIGEST && (path.startsWith("/actions/") ||
-        (path === "/callback" && params.get("state")?.startsWith("action.")))) {
-      if (used >= 40 || !flows.take(ip, 60, 600)) throw new HttpError(429);
-      return actionRoute(req, res, path, params, rt);
-    }
     return oauth(req, res, path, params, rt, ip, overflow);
   }
   const server = http.createServer(

@@ -2,8 +2,7 @@ import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from "node:cr
 import type { Config } from "../config.ts";
 import type { Envelope, Metadata } from "../store/types.ts";
 
-export type PurposeBlob = "state" | "registration" | "consent" | "search" | "page"
-  | "action-link" | "action-state" | "action-review-v2" | "action-start" | "action-token";
+export type PurposeBlob = "state" | "registration" | "consent" | "search" | "page";
 type Binding = Metadata | PurposeBlob;
 function derive(c: Config, binding: Binding, secret: Buffer, kid: string, salt: Buffer) {
   const master = c.MASTER_KEYS.get(kid);

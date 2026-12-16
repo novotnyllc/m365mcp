@@ -185,7 +185,7 @@ test("two-phase creation, home consent, exact FIC, hardening and idempotent veri
   expect(state.app).toMatchObject({
     signInAudience: "AzureADMultipleOrgs", isFallbackPublicClient: false,
     servicePrincipalLockConfiguration: { isEnabled: true, allProperties: true },
-    optionalClaims: { idToken: [{ name: "acct", essential: false }, { name: "auth_time", essential: false }] },
+    optionalClaims: { idToken: [{ name: "acct", essential: false }] },
     requiredResourceAccess: [{ resourceAppId: graph, resourceAccess: permissions.map(p => ({ id: p.id, type: "Scope" })) }],
     web: { redirectUris: [], implicitGrantSettings: { enableIdTokenIssuance: false, enableAccessTokenIssuance: false } },
   });
@@ -214,32 +214,13 @@ test("two-phase creation, home consent, exact FIC, hardening and idempotent veri
   expect(question).toHaveBeenCalledTimes(1);
 });
 
-test("finalize upgrades an acct-only registration without changing Graph consent or credentials", async () => {
-  const state = setup();
-  await run([...bootstrap, flag]);
-  await run(finalize);
-  state.writes.length = 0;
-  state.patches.length = 0;
-  state.app.optionalClaims = { idToken: [{ name: "acct", essential: false }] };
-  await expect(run(verify)).rejects.toThrow(/auth_time claim/);
-  expect(state.writes).toEqual([]);
-  await run(finalize);
-  await run(verify);
-  await run(finalize);
-  expect(state.writes).toEqual(["PATCH /applications/" + client]);
-  expect(state.patches[0]).not.toHaveProperty("requiredResourceAccess");
-  expect(state.app.optionalClaims).toEqual({
-    idToken: [{ name: "acct", essential: false }, { name: "auth_time", essential: false }],
-  });
-});
-
 test("claim-only upgrades preserve unrelated claims and application settings", async () => {
   const state = setup();
   await run([...bootstrap, flag]);
   await run(finalize);
   const groups = { name: "groups", essential: false, source: null, additionalProperties: ["sam_account_name"] };
   const existing = {
-    idToken: [groups, { name: "acct", essential: false }],
+    idToken: [groups],
     saml2Token: [groups], accessToken: [{ name: "email", essential: true, source: null }],
     kerberosTicket: [{ ...groups, additionalProperties: ["cloud_only_group_sids"] }],
   };
@@ -250,7 +231,7 @@ test("claim-only upgrades preserve unrelated claims and application settings", a
   await run(verify);
   await run(finalize);
   expect(state.patches).toEqual([{ optionalClaims: {
-    ...existing, idToken: [...existing.idToken, { name: "auth_time", essential: false }],
+    ...existing, idToken: [...existing.idToken, { name: "acct", essential: false }],
   } }]);
   expect(state.app.web).toHaveProperty("logoutUrl", "https://mcp.example.org/signout");
   state.app.optionalClaims = { ...existing, futureToken: [] };
@@ -284,9 +265,6 @@ test("approved report update converges in the registration, admin consent and lo
 type State = ReturnType<typeof setup>;
 const drift: [string, (s: State) => void][] = [
   ["acct", s => s.app.optionalClaims = null],
-  ["custom auth_time", s => s.app.optionalClaims = { idToken: [
-    { name: "acct", essential: false }, { name: "auth_time", essential: false, source: "user" },
-  ] }],
   ["public client", s => s.app.isFallbackPublicClient = true],
   ["implicit grant", s => s.app.web = { redirectUris: [callback],
     implicitGrantSettings: { enableIdTokenIssuance: true, enableAccessTokenIssuance: false } }],
@@ -363,7 +341,7 @@ test("secret mode issues once to private, exclusive files with an explicit expir
   expect(readFileSync(pin, "utf8").trim()).toBe(oid);
   await expect(run(reuse)).rejects.toThrow(/key ID/);
   await run([...reuse, "--secret-key-id-file", pin]);
-  state.app.optionalClaims = { idToken: [{ name: "acct", essential: false }] };
+  state.app.optionalClaims = { idToken: [] };
   state.writes.length = 0;
   await run([...target, "--phase", "finalize", "--auth-mode", "secret", "--secret-key-id-file", pin]);
   await run([...reuse, "--secret-key-id-file", pin]);

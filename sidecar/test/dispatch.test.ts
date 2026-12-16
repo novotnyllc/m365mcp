@@ -1,9 +1,9 @@
 import http from "node:http";
 import { expect, test, vi } from "vitest";
 import { compactFixture, protocol } from "./compact-fixture.ts";
-import { listen } from "./web.ts";
+import { client, listen } from "./web.ts";
 import { revision } from "../src/catalog.ts";
-import { dispatchApproved, type Direct } from "../src/dispatch.ts";
+import type { Direct } from "../src/dispatch.ts";
 import { directResult, type Row } from "../src/listener.ts";
 
 async function fixture() {
@@ -47,12 +47,11 @@ async function fixture() {
     ]),
   });
   const execute = (token: string, input: Row, headers: Record<string, string> = {}, meta: Row = {}) =>
-    app.rpc(token, "tools/call", { name: "execute", arguments: input, _meta: meta }, headers);
+    app.rpc(token, "tools/call", { name: "program" in input ? "analyze" : "read", arguments: input, _meta: meta }, headers);
   return { ...app, calls, state, execute };
 }
-const read = { kind: "direct", operation: "list-mail-messages", revision, arguments: {} };
+const read = { operation: "list-mail-messages", revision, arguments: {} };
 const program = {
-  kind: "analysis",
   revision,
   requestId: "0123456789abcdef",
   from: "2026-01-01",
@@ -65,7 +64,6 @@ const program = {
   ],
 };
 const send: Direct = {
-  kind: "direct",
   operation: "send-mail",
   revision,
   requestId: "0123456789abcdef",
@@ -78,11 +76,11 @@ test.each([false, true])(
     const { rt, execute, connect, calls } = await fixture();
     const { access_token } = await connect();
     rt.services.analysis = vi.fn();
-    const { headers, meta } = protocol(modern, "execute");
+    const { headers, meta } = protocol(modern, "read");
     const response = await execute(
       access_token,
       read,
-      { ...headers, "mcp-name": "execute", cookie: "not-for-listener" },
+      { ...headers, "mcp-name": "read", cookie: "not-for-listener" },
       meta,
     );
     expect(JSON.parse(response.body)).toMatchObject({
@@ -295,22 +293,102 @@ test("analysis validates every read first, projects UTC dates and flags, reports
     },
   ]);
 });
-test("approved execution stays unavailable without a human decision and requires a positive acknowledgment", async () => {
-  const { state, rt, connect, execute, calls } = await fixture();
-  const { access_token } = await connect({ send: "write" });
-  const grant = await rt.grants.session(access_token);
-  expect((await execute(access_token, send)).status).toBe(503);
+test.each([false, true])("write rechecks grants, isolates effects and never replays a send, modern=%s", async modern => {
+  const { state, connect, rpc, calls, db } = await fixture();
+  const { access_token } = await connect({ send: "write", mail: "read" });
+  let time = Date.now();
+  vi.spyOn(Date, "now").mockImplementation(() => time);
+  const call = async (name: string, args: object, token = access_token) => {
+    time += 1000; // Separate the synthetic calls across storage admission windows.
+    const { headers, meta } = protocol(modern, name);
+    const result = await rpc(token, "tools/call", { name, arguments: args, _meta: meta }, headers);
+    expect(result.status).toBe(200);
+    return JSON.parse(result.body);
+  };
+  const other = { ...send, requestId: "other-request-000" };
+  for (const name of ["read", "analyze", "discover", "execute"])
+    expect((await call(name, send)).error).toBeTruthy();
+  expect((await call("read", { operation: send.operation, arguments: send.arguments, revision })).error).toBeTruthy();
+  expect((await call("write", { ...read, requestId: send.requestId })).error).toBeTruthy();
+  expect((await call("write", send, (await connect({ mail: "read" })).access_token)).error).toBeTruthy();
   expect(calls).toHaveLength(0);
   state.code = 202;
   state.data = { message: "OK!" };
-  const invoke = () => dispatchApproved(rt, grant, "fresh", send, AbortSignal.timeout(2000));
-  await invoke();
-  expect(calls[0]?.headers.authorization).toBe("Bearer fresh");
+  const racing = await Promise.all([call("write", send), call("write", send)]);
+  expect(racing.some(result => result.result?.structuredContent.status === "accepted")).toBe(true);
+  expect(await call("write", send)).toMatchObject({ result: { structuredContent: { status: "accepted" } } });
+  expect((await call("write", other)).result.structuredContent.status).toBe("unknown");
+  expect((await call("write", { ...send, arguments: { ...send.arguments, subject: "changed" } })).error).toBeTruthy();
+  expect(calls).toHaveLength(1);
+  expect(calls[0]?.headers.authorization).toBe("Bearer delegated");
   expect(calls[0]?.args).toMatchObject({ confirm: true, body: { Message: { subject: "test" } } });
-  state.code = 429;
-  await expect(invoke()).rejects.toMatchObject({ status: 429 });
-  expect(calls).toHaveLength(2);
+  expect(JSON.stringify([...db.rows.values()])).not.toContain("x@example.invalid");
 });
+
+test.each([
+  ["calendars", "create-calendar", { name: "Test" }],
+  ["tasks", "create-todo-task-list", { displayName: "Test" }],
+] as const)("direct %s creation requires a positive listener response", async (group, operation, args) => {
+  const { state, connect, rpc, calls } = await fixture();
+  const { access_token } = await connect({ [group]: "write" });
+  const write = async (requestId: string) => {
+    const response = await rpc(access_token, "tools/call", {
+      name: "write", arguments: { operation, revision, arguments: args, requestId },
+    });
+    return JSON.parse(response.body).result.structuredContent;
+  };
+  state.code = 201;
+  state.data = { id: "created" };
+  expect(await write("test-request-0000")).toEqual({ status: "completed" });
+  expect(calls[0]?.args).toEqual({ confirm: true, body: args });
+});
+
+test("uncertain effects survive refresh and the ordinary duplicate window", async () => {
+  const { state, connect, rpc, rt, calls, refresh } = await fixture();
+  const pair = await connect({ send: "write" });
+  const write = async (token: string, requestId: string) => {
+    const response = await rpc(token, "tools/call", { name: "write", arguments: { ...send, requestId } });
+    return JSON.parse(response.body).result.structuredContent.status;
+  };
+  state.mode = "mismatch";
+  expect(await write(pair.access_token, "test-request-0000")).toBe("unknown");
+  vi.spyOn(Date, "now").mockReturnValue(Date.now() + 2 * 86400000);
+  refresh.mockResolvedValue({ refresh: "new", access: "renewed", expires: Date.now() / 1000 + 3600 });
+  const rotated = await rt.grants.rotate(pair.refresh_token, client);
+  expect(await write(rotated.access_token, "test-request-0001")).toBe("unknown");
+  expect(await write(rotated.access_token, "test-request-0000")).toBe("unknown");
+  expect(calls).toHaveLength(1);
+});
+test.each(["claim", "completion", "revocation"])("lost or revoked %s cannot trigger redispatch", async stage => {
+  const { state, connect, rpc, rt, db, calls } = await fixture();
+  const { access_token } = await connect({ send: "write" });
+  state.code = 202;
+  state.data = { message: "OK!" };
+  const batch = db.batch.bind(db);
+  let saved = 0;
+  vi.spyOn(db, "batch").mockImplementation(async (pk, changes) => {
+    const committed = await batch(pk, changes);
+    if (committed && pk.startsWith("actions:")) {
+      saved++;
+      if (stage === "revocation" && saved === 1) await rt.grants.revoke(access_token);
+      if (stage === "claim" && saved === 1 || stage === "completion" && saved === 2)
+        throw Error("lost storage response");
+    }
+    return committed;
+  });
+  const write = () => rpc(access_token, "tools/call", { name: "write", arguments: send });
+  const first = await write();
+  const repeat = await write();
+  if (stage === "revocation") {
+    expect([first.status, repeat.status]).toEqual([401, 401]);
+  } else {
+    if (stage === "completion") expect(JSON.parse(first.body).result.structuredContent.status).toBe("unknown");
+    else expect(first.status).toBeGreaterThanOrEqual(500);
+    expect(JSON.parse(repeat.body).result.structuredContent.status).toBe(stage === "claim" ? "unknown" : "accepted");
+  }
+  expect(calls).toHaveLength(stage === "completion" ? 1 : 0);
+});
+
 test("an upstream 429 blocks remaining analysis reads and no launch receives data", async () => {
   const { rt, execute, connect, calls, state } = await fixture();
   const { access_token } = await connect();

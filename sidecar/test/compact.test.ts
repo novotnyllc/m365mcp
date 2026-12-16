@@ -41,15 +41,15 @@ test("July discovery works before initialization, list is small and private in b
     );
     expect(list.headers["cache-control"]).toBe("no-store");
     expect(JSON.parse(list.body).result.tools).toEqual(tools);
-    expect(tools.map((t) => t.name)).toEqual(["search", "execute"]);
+    expect(tools.map((t) => t.name)).toEqual(["discover", "read", "write", "analyze"]);
     expect(Buffer.byteLength(list.body)).toBeLessThan(5000);
     expect(list.body).not.toContain("send-mail");
   }
   const result = await rpc(
     token,
     "tools/call",
-    { name: "search", arguments: { area: "mail" }, _meta },
-    { ...headers("tools/call"), "mcp-name": "search" },
+    { name: "discover", arguments: { area: "mail" }, _meta },
+    { ...headers("tools/call"), "mcp-name": "discover" },
   );
   expect(JSON.parse(result.body).result.structuredContent.items.length).toBeGreaterThan(0);
   expect(Buffer.byteLength(result.body)).toBeLessThanOrEqual(4096);
@@ -134,6 +134,7 @@ test("production startup requires a working service configuration and limits dis
   expect(page.body).not.toContain("Across all areas");
   expect(page.body.match(/Page contents are excluded/g)).toHaveLength(2);
   expect(page.body).toContain("including any earlier results");
+  expect(page.body).toContain("without asking again");
   const generic = await compactFixture({}, true);
   installServices(generic.rt, {});
   expect(generic.rt.services).toEqual({});
@@ -157,4 +158,16 @@ test.each(["GET", "DELETE"])("unsupported M365 stream method %s advertises POST 
   expect(incoming).toHaveLength(0);
   const generic = await setup();
   expect((await generic.call("/mcp", undefined, {}, method)).status).toBe(404);
+});
+
+test("omitted and empty discovery arguments agree and retired tools cannot execute", async () => {
+  const { connect, rpc, incoming } = await compactFixture({ ANALYSIS_PAUSED: "true" });
+  const { access_token } = await connect({ mail: "read" });
+  const call = async (params: object) => JSON.parse((await rpc(access_token, "tools/call", params)).body);
+  const overview = (await call({ name: "discover" })).result;
+  expect(overview).toEqual((await call({ name: "discover", arguments: {} })).result);
+  expect(overview.structuredContent).toMatchObject({ families: [{ family: "mail", writes: 0 }], analysis: "paused" });
+  expect(JSON.parse(overview.content[0].text)).toEqual(overview.structuredContent);
+  for (const name of ["search", "execute"]) expect((await call({ name, arguments: {} })).error).toBeTruthy();
+  expect(incoming).toHaveLength(0);
 });

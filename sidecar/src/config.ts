@@ -130,6 +130,7 @@ const settings = cosmosConfig.extend({
   ALLOWED_SCOPES: scopes,
   ENTRA_SCOPES: scopes.optional(),
   PRESETS: json(presets),
+  ANALYSIS_PAUSED: z.enum(["true", "false"]).default("true").transform(value => value === "true"),
   M365_LISTENER_DIGEST: z.literal(listenerDigest).optional(),
   PERMISSION_GROUPS: json(permissionGroups).optional(),
   PASSTHROUGH: json(z.array(route)).default([]),

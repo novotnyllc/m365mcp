@@ -104,7 +104,7 @@ function options(args: string[]) {
 type Settings = NonNullable<ReturnType<typeof options>>;
 type Registration = NonNullable<ReturnType<ReturnType<typeof directory>["findApp"]>>;
 
-const idClaims = ["acct", "auth_time"];
+const idClaims = ["acct"];
 const hardening = {
   signInAudience: "AzureADMultipleOrgs", isFallbackPublicClient: false,
   servicePrincipalLockConfiguration: { isEnabled: true, allProperties: true },
