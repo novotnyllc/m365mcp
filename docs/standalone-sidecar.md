@@ -49,13 +49,17 @@ The list checks `tools/call` by exact name. Other methods, including `tools/list
 
 ### Client registration
 
-By default an HTTPS Client ID Metadata Document (CIMD) can identify a client. Open discovery lets unfamiliar clients initiate sign-in. The user must check the actual client ID and redirect and approve a preset after sign-in. Restrict `ALLOWED_CIMD_CLIENTS` to canonical HTTPS document URLs where possible. An entry ending in `/` matches a prefix.
+By default a client can publish an HTTPS Client ID Metadata Document (CIMD). Open discovery lets unfamiliar clients initiate sign-in. Restrict `ALLOWED_CIMD_CLIENTS` to canonical HTTPS document URLs where possible. An entry ending in `/` matches a prefix. A public client ID cannot prove which app initiated the request. Approve only connections you started yourself. Check the client ID and return destination before approving a preset.
+
+Redirects must match exactly, with one exception for resolved CIMD clients. A native app can register `http://127.0.0.1/callback` or `http://[::1]/callback` without a port and supply a canonical runtime port, for example `http://127.0.0.1:49152/callback`. Removing only the port must reproduce the registered URI byte for byte, including address family, path, query and encoding. Port zero is rejected. Fixed ports, `localhost`, HTTPS and private schemes still require exact matches.
+
+The consent page shows the full loopback URI. The client must submit that same URI including the port, together with its S256 PKCE verifier, when exchanging the code. Never share the return URL.
 
 After an allowed sign-in, the proxy replaces the initial transaction cookie with a sealed ten-minute proof. Both viewing and submitting the consent form require this proof before any storage read. Restart sign-in if the proof expires.
 
 Roll out policy changes to every replica. On next use, the proxy rejects pending approvals and codes for removed clients. It revokes an existing grant family if the client loses access, its preset disappears, or that preset's discovered scope set changes. This includes cached sessions and refresh retries during the grace period. Users must sign in again after the policy permits access.
 
-`ALLOW_DCR=false` keeps dynamic registration off. Enabling it adds `POST /register` for public clients with a sealed one-day registration. This is a separate path outside the CIMD allowlist. Redirects must match registered URIs exactly. HTTPS and local HTTP redirects are supported. Only add trusted dotted private schemes to `PRIVATE_REDIRECT_SCHEMES` when needed.
+`ALLOW_DCR=false` keeps dynamic registration off. Enabling it adds `POST /register` for public clients with a sealed one-day registration. This is a separate path outside the CIMD allowlist. Dynamically registered redirects always require an exact match, including the port. HTTPS and local HTTP redirects are supported. Only add trusted dotted private schemes to `PRIVATE_REDIRECT_SCHEMES` when needed.
 
 ## Docker Compose example
 
