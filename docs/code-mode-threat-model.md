@@ -39,7 +39,9 @@ depend on their administrators.
 
 [Entra can return earlier consents](https://learn.microsoft.com/en-us/entra/identity-platform/reference-breaking-changes#august-2021)
 in the same token. Treat that opaque bearer as potentially carrying the entire
-reviewed inventory. The broker uses the connection grant, current policy,
+reviewed inventory. On exchange and refresh the broker rejects explicit scope
+responses that omit selected permissions or include unreviewed Graph permissions.
+The broker uses the connection grant, current policy,
 tool contract and exact arguments to authorize dispatch.
 The trusted listener receives the bearer for that dispatch. Compromise of
 the broker or listener could expose broader permissions until token expiry.

@@ -182,3 +182,21 @@ test("explicitly reduced delegated scopes fail closed on code exchange and refre
   expect((await exchange()).access).toBe("a");
   expect((await refresh()).access).toBe("a");
 });
+
+test("only reviewed Graph and identity scopes can accompany the selected scopes", async () => {
+  const c = parseConfig({ ...env, ...pinned, ALLOWED_SCOPES: pinned.ALLOWED_SCOPES + " Other.Unreviewed" });
+  const entra = new Entra(c, jwks, allowed, false, async () => ({ client_secret: "secret" }));
+  const id_token = await sign();
+  let scope = "openid profile email offline_access " + pinned.ALLOWED_SCOPES;
+  vi.stubGlobal("fetch", async () => Response.json({ id_token, access_token: "a", expires_in: 3600, refresh_token: "r", scope }));
+  const exchange = () => entra.exchange("code", "pkce", "test", issuer, ["Mail.Read"]);
+  const refresh = () => entra.refresh({ tid, oid }, "r", ["Mail.Read"]);
+  expect((await exchange()).access).toBe("a");
+  expect((await refresh()).access).toBe("a");
+  for (const extra of ["Other.Unreviewed", "https://graph.microsoft.com/Other.Unreviewed", "https://example.org/Mail.Send"]) {
+    scope = "Mail.Read " + extra;
+    await expect(exchange()).rejects.toThrow(Denied);
+    await expect(refresh()).rejects.toThrow(Denied);
+    await expect(entra.exchange("code", "pkce", "test", issuer)).rejects.toThrow(Denied);
+  }
+});
