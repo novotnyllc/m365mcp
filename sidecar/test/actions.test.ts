@@ -79,7 +79,9 @@ async function fixture(modern=false) {
     expect(signIn.status).toBe(303);
     const params = new URL(signIn.headers.location!).searchParams;
     const callback = (value = headers.cookie) =>
-      app.call("/callback?code=action-code&state=" + params.get("state"), undefined, { cookie: value });
+      app.call("/callback?" + new URLSearchParams({
+        code: "action-code", state: params.get("state")!, iss: identity.issuer,
+      }), undefined, { cookie: value });
     return { params, callback };
   };
   const review = async (url: string) => {
@@ -124,6 +126,7 @@ test.each([false,true])("cold approval sends exactly the reviewed plain text, mo
   const { params, page, post, callback } = await review(pending.approvalUrl);
   expect(params.get("scope")).toBe("Mail.Send openid profile");
   expect(params.get("prompt")).toBe("login");
+  expect(params.get("max_age")).toBe("0");
   expect(params.get("redirect_uri")).toBe(origin + "/callback");
   expect(params.get("code_challenge_method")).toBe("S256");
   expect(page.headers["content-security-policy"]).toContain("frame-ancestors 'none'");
@@ -300,6 +303,7 @@ test("an ambiguous response requires separate verification, a new key and a fres
   const create = (requestId: string) => execute({ ...send, requestId }, fresh.access_token);
   const hold = await review((await create("keep_the_blocked_send")).approvalUrl);
   expect(hold.params.get("scope")).toBe("openid profile");
+  expect(hold.params.get("max_age")).toBe("0");
   expect(hold.page.body).toContain("Review a matching request");
   expect((await hold.post("decline")).body).toContain("Block kept");
   expect(await poll(a.ticket, fresh.access_token)).toEqual({ status: "unknown" });
@@ -369,14 +373,15 @@ test("action sign-in verifies the exact resource scope and signed nonce without 
   const keys = await generateKeyPair("RS256");
   const jwks = createLocalJWKSet({ keys: [await exportJWK(keys.publicKey)] });
   const entra = new Entra(c, jwks, () => true, true, async () => ({ client_secret: "synthetic" }));
+  const started = now();
   const { nonce, verifier } = entra.authorizeAction("Mail.Send");
   const id_token = await new SignJWT({
-    tid: identity.tid, oid: identity.oid, iss: identity.issuer, aud: c.ENTRA_CLIENT_ID, nonce, acct: 0, exp: now() + 120,
+    tid: identity.tid, oid: identity.oid, iss: identity.issuer, aud: c.ENTRA_CLIENT_ID, nonce, acct: 0, auth_time: started, exp: now() + 120,
   }).setProtectedHeader({ alg: "RS256" }).sign(keys.privateKey);
   let scope: string | undefined;
   let refresh_token: string | undefined;
   const exchange = (challenge = nonce) =>
-    entra.exchangeAction("code", verifier, challenge, identity.issuer, "Mail.Send");
+    entra.exchangeAction("code", verifier, challenge, identity.issuer, "Mail.Send", started);
   vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
     const params = new URLSearchParams(String(init!.body));
     expect(params.get("scope")).toBe("Mail.Send openid profile");
@@ -397,7 +402,7 @@ test("action sign-in verifies the exact resource scope and signed nonce without 
     expect(new URLSearchParams(String(init!.body)).get("scope")).toBe("openid profile");
     return Response.json({ id_token, scope: "openid profile", access_token: "discard", refresh_token });
   });
-  const result = await entra.exchangeAction("code", verifier, nonce, identity.issuer, null);
+  const result = await entra.exchangeAction("code", verifier, nonce, identity.issuer, null, started);
   expect(result).toEqual({ tid: identity.tid, oid: identity.oid, label: identity.oid });
 });
 
@@ -435,3 +440,120 @@ test.each([identity.oid, "guest_external.example#EXT#@example.onmicrosoft.com"])
     expect(calls).toHaveLength(0);
   },
 );
+
+test("the callback checks signed freshness against the sealed login challenge, independent of ticket creation", async () => {
+  const { execute, c, rt, advance, calls, beginReview } = await fixture();
+  const keys = await generateKeyPair("RS256");
+  const jwks = createLocalJWKSet({ keys: [await exportJWK(keys.publicKey)] });
+  rt.entra = new Entra(c, jwks, () => true, true, async () => ({ client_secret: "synthetic" }));
+  const { approvalUrl } = await execute(send);
+  let id_token: string;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+    Response.json({ id_token, scope: "Mail.Send", access_token: "synthetic", expires_in: 600 }));
+  for (const skew of [-1, 0]) {
+    advance(30);
+    const { params, callback } = await beginReview(approvalUrl);
+    id_token = await new SignJWT({
+      tid: identity.tid, oid: identity.oid, iss: identity.issuer, aud: c.ENTRA_CLIENT_ID,
+      nonce: params.get("nonce"), acct: 0, auth_time: now() + skew, exp: now() + 120,
+    }).setProtectedHeader({ alg: "RS256" }).sign(keys.privateKey);
+    advance(10);
+    const result = await callback();
+    expect(result.status).toBe(skew < 0 ? 403 : 200);
+    expect(result.body.includes(send.arguments.to)).toBe(skew === 0);
+  }
+  expect(calls).toHaveLength(0);
+});
+
+test("concurrent independent listener successes both survive an index ETag conflict", async () => {
+  const { execute, review, db, state, calls, poll, restart } = await fixture();
+  const first = await execute(send);
+  const second = await execute({ ...next, arguments: { ...next.arguments, to: "other@example.org" } });
+  const a = await review(first.approvalUrl);
+  const b = await review(second.approvalUrl);
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const ready = Promise.withResolvers<void>();
+  state.accepted = async () => {
+    if (calls.length === 1) entered.resolve();
+    else release.resolve();
+    await release.promise;
+  };
+  // Both dispatches are already claimed. Force their outcome batches to
+  // compare the same ETag regardless of which HTTP response arrives first.
+  const batch = db.batch.bind(db);
+  let completions = 0;
+  vi.spyOn(db, "batch").mockImplementation(async (pk, changes) => {
+    if (pk.startsWith("actions:") && changes.length === 1 && changes[0]!.id === "index") {
+      if (++completions === 1) await ready.promise;
+      else ready.resolve();
+    }
+    return batch(pk, changes);
+  });
+  const left = a.post();
+  await entered.promise;
+  const results = await Promise.all([left, b.post()]);
+  expect(results.every(r => r.body.includes("Request accepted"))).toBe(true);
+  await restart();
+  expect(await poll(first.ticket)).toEqual({ status: "completed" });
+  expect(await poll(second.ticket)).toEqual({ status: "completed" });
+  expect(calls).toHaveLength(2);
+});
+
+test.each([true, false])("racing conditional claims for independent and identical requests (identical=%s)", async same => {
+  const { execute, review, db, calls, poll } = await fixture();
+  const a = await execute(send);
+  const b = same ? await execute(send) : await execute({ ...next, arguments: { ...send.arguments, subject: "Other" } });
+  const first = await review(a.approvalUrl);
+  const second = same ? first : await review(b.approvalUrl);
+  const gate = Promise.withResolvers<void>();
+  const batch = db.batch.bind(db);
+  let claims = 0;
+  vi.spyOn(db, "batch").mockImplementation(async (pk, changes) => {
+    if (pk.startsWith("actions:") && changes.some(c => c.kind === "replace" && c.doc.status === "consumed")) {
+      if (++claims === 1) await gate.promise;
+      else gate.resolve();
+    }
+    return batch(pk, changes);
+  });
+  await Promise.all([first.post(), second.post()]);
+  expect(calls).toHaveLength(same ? 1 : 2);
+  expect(await poll(a.ticket)).toEqual({ status: "completed" });
+  expect(await poll(b.ticket)).toEqual({ status: "completed" });
+});
+
+test("an approval cannot adopt a new browser proof after a conditional conflict", async () => {
+  const { execute, review, db, calls, poll } = await fixture();
+  const request = await execute(send);
+  const old = await review(request.approvalUrl);
+  const batch = db.batch.bind(db);
+  vi.spyOn(db, "batch").mockImplementationOnce(async (pk, changes) => {
+    await review(request.approvalUrl);
+    return batch(pk, changes);
+  });
+  expect((await old.post()).status).toBe(403);
+  expect(await poll(request.ticket)).toEqual({ status: "pending" });
+  expect(calls).toHaveLength(0);
+});
+
+test("exhausted completion conflicts leave an unknown claim without repeating the listener call", async () => {
+  const { execute, review, db, calls, poll, state } = await fixture();
+  const request = await execute(send);
+  const { post } = await review(request.approvalUrl);
+  const batch = db.batch.bind(db);
+  let attempts = 0;
+  state.accepted = async () => {
+    vi.spyOn(db, "batch").mockImplementation(async (pk, changes) => {
+      if (pk.startsWith("actions:") && changes[0]?.id === "index") {
+        attempts++;
+        return false;
+      }
+      return batch(pk, changes);
+    });
+  };
+  expect((await post()).body).toContain("Outcome unknown");
+  expect(attempts).toBe(5);
+  expect(await poll(request.ticket)).toEqual({ status: "unknown" });
+  expect((await post()).body).toContain("Outcome unknown");
+  expect(calls).toHaveLength(1);
+});

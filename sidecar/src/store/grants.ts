@@ -338,14 +338,19 @@ export class Grants {
     return this.hydrate(token, { rotated:false, revoked:false }, true);
   }
   async confirmGrant(expected: Metadata) {
-    const grant = await this.db.read(expected.pk, "grant");
-    if (!grant?.box || !active(grant) || !this.allowed(grant) || grant.tid !== expected.tid ||
-        grant.oid !== expected.oid || grant.client_id !== expected.client_id || grant.preset !== expected.preset ||
-        grant.created_at !== expected.created_at) throw new Denied();
-    if (!(await this.db.batch(grant.pk, [replace(grant, {...grant, _etag:undefined, ttl:ttl(grant)})])))
-      throw new Denied();
-    if (!active(grant)) throw new Denied();
-    return grant;
+    // Hydration, rotation and simultaneous approvals can all replace a
+    // still-active grant. Only a failed condition permits another attempt.
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const grant = await this.db.read(expected.pk, "grant");
+      if (!grant?.box || grant.type !== "grant" || !active(grant) || !this.allowed(grant) ||
+          grant.tid !== expected.tid || grant.oid !== expected.oid || grant.client_id !== expected.client_id ||
+          grant.preset !== expected.preset || grant.created_at !== expected.created_at) throw new Denied();
+      if (!(await this.db.batch(grant.pk, [replace(grant, { ...grant, _etag: undefined, ttl: ttl(grant) })])))
+        continue;
+      if (!active(grant)) throw new Denied();
+      return grant;
+    }
+    throw new Unavailable();
   }
   private async hydrate(token: Token, state: SessionLoad, authoritative = false) {
     const stale = () => {

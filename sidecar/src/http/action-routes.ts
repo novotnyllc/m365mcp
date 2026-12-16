@@ -15,6 +15,7 @@ interface BrowserState extends Reference {
   cookieHash: string;
 }
 interface Callback extends BrowserState {
+  started: number;
   verifier: string;
   nonce: string;
 }
@@ -103,7 +104,9 @@ async function action(
     }
     const { grant, input } = pending.payload;
     const scope = scopeFor(rt, grant, input, pending.reconcile);
-    const fresh = await rt.entra.exchangeAction(get(query, "code"), ref.verifier, ref.nonce, query.get("iss"), scope);
+    const fresh = await rt.entra.exchangeAction(
+      get(query, "code"), ref.verifier, ref.nonce, query.get("iss"), scope, ref.started,
+    );
     if (fresh.tid !== grant.tid || fresh.oid !== grant.oid) throw new Denied();
     const token = scope && "access" in fresh ? fresh : undefined;
     if (scope && (!token?.access || token.expires <= now())) throw new Denied();
@@ -112,7 +115,8 @@ async function action(
     if (!current.payload || current.payload.callback !== consumed) throw new Denied();
     const secret = random();
     const { pk, id, version, expires } = ref;
-    const csrf = encode(c, "action-review", { pk, id, version, expires, cookieHash: digest(secret) }, 86400);
+    // Only forms issued after the signed authentication-time check can act.
+    const csrf = encode(c, "action-review-v2", { pk, id, version, expires, cookieHash: digest(secret) }, 86400);
     // This token never reaches the browser and is unreadable with storage and
     // master keys alone. The signed-in browser holds the other key until POST.
     const proof = seal(c, "action-token", Buffer.from(secret, "base64url"), {
@@ -130,7 +134,7 @@ async function action(
   const body = await form(req);
   const start = path === "/actions/start";
   const csrf = get(body, "csrf");
-  const ref = decode<BrowserState>(c, start ? "action-start" : "action-review", csrf);
+  const ref = decode<BrowserState>(c, start ? "action-start" : "action-review-v2", csrf);
   if (ref.expires <= now()) return outcomePage(res, "expired");
   const secret = verifyCookie(req, ref);
   const pending = await store.review(ref);
@@ -145,7 +149,7 @@ async function action(
     if (body.size !== 1) throw new Denied();
     await rt.grants.confirmGrant(grant);
     const { url, verifier, nonce } = rt.entra.authorizeAction(scope);
-    const state = "action." + encode(c, "action-state", { ...ref, verifier, nonce }, 300);
+    const state = "action." + encode(c, "action-state", { ...ref, verifier, nonce, started: now() }, 300);
     await pending.update({ callback: digest(state) });
     url.searchParams.set("state", state);
     return redirect(res, url);
@@ -159,8 +163,14 @@ async function action(
   const credential = open<Proof>(c, "action-token", secret, proof);
   if (credential.expires <= now() || !equal(credential.csrf, digest(csrf))) throw new Denied();
   setCookie(res, ref, "");
+  const confirm = () => rt.grants.confirmGrant(grant);
+  const revalidate = async (signal?: AbortSignal) => {
+    await confirm();
+    signal?.throwIfAborted();
+    if (res.destroyed || credential.expires <= now()) throw new Denied();
+  };
   if (decision === "decline") {
-    await pending.decide(decision);
+    await pending.decide(decision, revalidate);
     return outcomePage(res, pending.reconcile ? "blocked" : "declined");
   }
   const count = rt.pending.get(grant.pk) ?? 0;
@@ -173,17 +183,16 @@ async function action(
     if (remaining <= 0 || res.destroyed) throw new Denied();
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(Math.min(remaining, 15000))]);
     if (decision === "reconcile") {
-      await rt.grants.confirmGrant(grant);
-      signal.throwIfAborted();
-      await pending.decide(decision);
+      await revalidate(signal);
+      await pending.decide(decision, () => revalidate(signal));
       return outcomePage(res, "reconciled");
     }
     if (pending.reconcile || !credential.access) throw new Denied();
     try {
-      await pending.decide("approve");
+      await pending.decide("approve", () => revalidate(signal));
     } catch (error) {
-      // The competing confirmation can win between our read and the
-      // conditional batch. Read its outcome only. Never retry the claim.
+      // A competing confirmation won. Display the suppression without
+      // dispatching or adopting the other browser's proof.
       if (error instanceof Denied && (await store.review(ref)).duplicate)
         return outcomePage(res, "duplicate");
       throw error;
@@ -198,8 +207,8 @@ async function action(
         ? "failed" : "unknown";
     }
     try {
-      await store.finish(ref, status);
-      await rt.grants.confirmGrant(grant);
+      await store.finish(ref, status, confirm);
+      await confirm();
     } catch {
       return outcomePage(res, "unknown");
     }

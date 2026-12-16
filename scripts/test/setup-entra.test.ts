@@ -185,7 +185,7 @@ test("two-phase creation, home consent, exact FIC, hardening and idempotent veri
   expect(state.app).toMatchObject({
     signInAudience: "AzureADMultipleOrgs", isFallbackPublicClient: false,
     servicePrincipalLockConfiguration: { isEnabled: true, allProperties: true },
-    optionalClaims: { idToken: [{ name: "acct", essential: false }] },
+    optionalClaims: { idToken: [{ name: "acct", essential: false }, { name: "auth_time", essential: false }] },
     requiredResourceAccess: [{ resourceAppId: graph, resourceAccess: permissions.map(p => ({ id: p.id, type: "Scope" })) }],
     web: { redirectUris: [], implicitGrantSettings: { enableIdTokenIssuance: false, enableAccessTokenIssuance: false } },
   });
@@ -214,6 +214,25 @@ test("two-phase creation, home consent, exact FIC, hardening and idempotent veri
   expect(question).toHaveBeenCalledTimes(1);
 });
 
+test("finalize upgrades an acct-only registration without changing Graph consent or credentials", async () => {
+  const state = setup();
+  await run([...bootstrap, flag]);
+  await run(finalize);
+  state.writes.length = 0;
+  state.patches.length = 0;
+  state.app.optionalClaims = { idToken: [{ name: "acct", essential: false }] };
+  await expect(run(verify)).rejects.toThrow(/auth_time claim/);
+  expect(state.writes).toEqual([]);
+  await run(finalize);
+  await run(verify);
+  await run(finalize);
+  expect(state.writes).toEqual(["PATCH /applications/" + client]);
+  expect(state.patches[0]).not.toHaveProperty("requiredResourceAccess");
+  expect(state.app.optionalClaims).toEqual({
+    idToken: [{ name: "acct", essential: false }, { name: "auth_time", essential: false }],
+  });
+});
+
 test("approved report update converges in the registration, admin consent and lock", async () => {
   const state = setup();
   await run([...bootstrap, flag]);
@@ -240,6 +259,9 @@ test("approved report update converges in the registration, admin consent and lo
 type State = ReturnType<typeof setup>;
 const drift: [string, (s: State) => void][] = [
   ["acct", s => s.app.optionalClaims = null],
+  ["custom auth_time", s => s.app.optionalClaims = { idToken: [
+    { name: "acct", essential: false }, { name: "auth_time", essential: false, source: "user" },
+  ] }],
   ["public client", s => s.app.isFallbackPublicClient = true],
   ["implicit grant", s => s.app.web = { redirectUris: [callback],
     implicitGrantSettings: { enableIdTokenIssuance: true, enableAccessTokenIssuance: false } }],
