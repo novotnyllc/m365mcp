@@ -47,6 +47,64 @@ for (const template of [arm, ...Object.values(arm.resources).map(r => r.properti
   }
 }
 
+function verifyPermissions(raw) {
+  assert.equal(typeof raw, 'string')
+  const policy = JSON.parse(raw)
+  assert.equal(raw, JSON.stringify(policy))
+  assert.deepEqual(policy, JSON.parse(readFileSync(join(infra, 'm365-permissions.json'), 'utf8')))
+  assert.equal(policy.readPreset, 'Read-Only')
+  assert.equal(policy.writePreset, 'Full Access')
+  assert.deepEqual(policy.groups.filter(g => g.requiresAll).map(g => g.id), ['advanced'])
+  const advanced = policy.groups.at(-1)
+  assert.equal(advanced.id, 'advanced')
+  assert.deepEqual(advanced.read.tools.toSorted(), [
+    'copilot-retrieve', 'download-bytes', 'get-download-url', 'get-subscription', 'list-subscriptions', 'search-query',
+  ])
+  assert.deepEqual(advanced.write.tools.toSorted(), [
+    'create-subscription', 'delete-subscription', 'get-upload-url', 'graph-batch', 'reauthorize-subscription', 'update-subscription',
+  ])
+  const byId = Object.fromEntries(policy.groups.map(group => [group.id, group]))
+  const sections = Object.groupBy(policy.groups, group => group.section)
+  assert.deepEqual(Object.fromEntries(Object.entries(sections).map(([name, groups]) => [name, groups.map(g => g.id)])), {
+    'Mail': ['mail', 'send', 'shared-mail', 'shared-send', 'settings'],
+    'Calendars and contacts': ['calendars', 'shared-calendars', 'contacts', 'rooms'],
+    'Files and sites': ['files', 'sharing', 'excel', 'sites', 'lists'],
+    'Notes and tasks': ['notes', 'site-notes', 'tasks', 'planner'],
+    'Teams': ['chats', 'channels', 'teams', 'presence', 'apps'],
+    'Meetings and calls': ['meetings', 'recordings', 'transcripts', 'attendance'],
+    'People and groups': ['profile', 'directory', 'groups', 'group-members'],
+    'Across services': ['advanced'],
+  })
+  for (const prefix of ['', 'shared-']) {
+    const suffix = prefix ? '.Shared' : ''
+    assert.equal(byId[prefix + 'send'].read, undefined)
+    assert.deepEqual(byId[prefix + 'send'].write.scopes, ['Mail.Send' + suffix])
+    assert.deepEqual(byId[prefix + 'mail'].write.scopes, ['Mail.ReadWrite' + suffix])
+    assert.deepEqual(byId[prefix + 'calendars'].write.scopes, ['Calendars.ReadWrite' + suffix])
+  }
+  assert.deepEqual(byId.settings.write.scopes, ['MailboxSettings.ReadWrite'])
+  for (const id of ['directory', 'sites', 'recordings', 'transcripts', 'attendance']) {
+    assert.equal(byId[id].write, undefined)
+  }
+  // Identical Graph scope sets must not merge independently granted operations.
+  const owner = new Map(policy.groups.flatMap(group => [group.read, group.write].filter(Boolean)
+    .flatMap(level => level.tools.map(tool => [tool, group.id]))))
+  for (const [tool, group] of [
+    ['create-drive-item-share-link', 'sharing'], ['upload-file-content', 'files'], ['update-excel-range', 'excel'],
+    ['list-sharepoint-site-lists', 'lists'], ['get-sharepoint-site', 'sites'],
+    ['create-planner-task', 'planner'], ['create-todo-task', 'tasks'],
+    ['add-group-owner', 'group-members'], ['reply-to-group-thread', 'groups'],
+  ]) assert.equal(owner.get(tool), group, tool)
+  for (const [wider, narrower] of Object.entries(policy.supersedes)) {
+    assert.equal(wider, narrower + 'Write')
+  }
+  const levels = policy.groups.flatMap(g => [g.read, g.write].filter(Boolean))
+  assert.deepEqual([...new Set(levels.flatMap(level => level.scopes))].sort(), scopes.toSorted())
+  assert.equal(owner.size, 379)
+  assert.equal(levels.flatMap(level => level.tools).length, owner.size)
+  assert.equal(policy.groups.flatMap(g => g.read?.tools ?? []).length, 191)
+}
+
 function verify({ diagnostics, predictedResources: resources, outputs }, mode, stage, proxy, small, regions) {
   const { location = 'eastus', identityLocation = location } = regions
   assert.deepEqual(diagnostics, [])
@@ -188,33 +246,7 @@ function verify({ diagnostics, predictedResources: resources, outputs }, mode, s
   assert.equal(vars.COSMOS_ENDPOINT, outputs.cosmosEndpoint)
   assert.equal(vars.COSMOS_DATABASE, outputs.cosmosDatabase)
   assert.equal(vars.ALLOWED_SCOPES, scopes.join(','))
-  assert.equal(typeof vars.PERMISSION_GROUPS, 'string')
-  const policy = JSON.parse(vars.PERMISSION_GROUPS)
-  assert.equal(vars.PERMISSION_GROUPS, JSON.stringify(policy))
-  assert.deepEqual(policy, JSON.parse(readFileSync(join(infra, 'm365-permissions.json'), 'utf8')))
-  assert.equal(policy.readPreset, 'Read-Only')
-  assert.equal(policy.writePreset, 'Full Access')
-  assert.deepEqual(policy.groups.filter(g => g.requiresAll).map(g => g.id), ['advanced'])
-  const advanced = policy.groups.at(-1)
-  assert.equal(advanced.id, 'advanced')
-  assert.deepEqual(advanced.read.tools.toSorted(), [
-    'copilot-retrieve', 'download-bytes', 'get-download-url', 'get-subscription', 'list-subscriptions', 'search-query',
-  ])
-  assert.deepEqual(advanced.write.tools.toSorted(), [
-    'create-subscription', 'delete-subscription', 'get-upload-url', 'graph-batch', 'reauthorize-subscription', 'update-subscription',
-  ])
-  const byId = Object.fromEntries(policy.groups.map(group => [group.id, group]))
-  assert.equal(byId.send.read, undefined)
-  assert.deepEqual(byId.send.write.scopes.toSorted(), ['Mail.Send', 'Mail.Send.Shared'])
-  assert.deepEqual(byId.mail.write.scopes.toSorted(), ['Mail.ReadWrite', 'Mail.ReadWrite.Shared'])
-  assert.deepEqual(byId.settings.write.scopes, ['MailboxSettings.ReadWrite'])
-  for (const [wider, narrower] of Object.entries(policy.supersedes)) {
-    assert.equal(wider, narrower + 'Write')
-  }
-  const levels = policy.groups.flatMap(g => [g.read, g.write].filter(Boolean))
-  assert.deepEqual([...new Set(levels.flatMap(level => level.scopes))].sort(), scopes.toSorted())
-  assert.equal(new Set(levels.flatMap(level => level.tools)).size, 379)
-  assert.equal(policy.groups.flatMap(g => g.read?.tools ?? []).length, 191)
+  verifyPermissions(vars.PERMISSION_GROUPS)
   assert.equal(vars.ENTRA_SCOPES, undefined)
   assert.equal(vars.ENTRA_CLIENT_SECRET, undefined)
   assert.deepEqual(JSON.parse(vars.PRESETS), [
