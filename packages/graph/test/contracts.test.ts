@@ -5,7 +5,7 @@ import test, { type TestContext } from "node:test";
 import { defineRead, type ReadSpec, type ReadContract } from "../src/contracts.ts";
 import { extraReads } from "../src/registry.ts";
 import { rights } from "../src/mail.ts";
-import { MailReader, type GraphGrant } from "../src/transport.ts";
+import { MailReader, pageExpiry, type GraphGrant } from "../src/transport.ts";
 
 const args = { listId: "A=", title: "Pat's list & others" };
 const list = {
@@ -565,6 +565,9 @@ const delta = {
 } as const;
 
 test("Planner delta cursors are separate from pages, expire locally and cannot change the provider query", async t => {
+  let now = Date.now();
+  const deadline = now + 600_000;
+  t.mock.method(Date, "now", () => now);
   const root = "https://graph.microsoft.com/beta" + deltaPath;
   const next = root + "?$skipToken=page";
   const state = root + "?%24expand=details&%24deltatoken=0%257eabcd";
@@ -575,12 +578,15 @@ test("Planner delta cursors are separate from pages, expire locally and cannot c
   assert.match(contract.operation.js, /deltaCursor\?:string/);
   const page = await reader.read(grant, delta.op, {});
   assert.deepEqual(page, { items: [], complete: false, cursor });
+  now = deadline - 10;
   const final = await reader.read(grant, delta.op, {}, page.cursor);
+  assert.equal(pageExpiry(final), deadline);
   assert.deepEqual(final, { items: [], complete: true, deltaCursor: cursor });
   await assert.rejects(reader.read({ ...grant, rev: "changed" }, delta.op, {}, final.deltaCursor), { code: "invalid_cursor" });
-  await reader.read(grant, delta.op, {}, final.deltaCursor);
+  now = deadline - 1;
+  assert.equal(pageExpiry(await reader.read(grant, delta.op, {}, final.deltaCursor)), deadline);
   assert.deepEqual(calls.map(req => req.url), [root, next, state]);
-  t.mock.method(Date, "now", () => Number.MAX_SAFE_INTEGER);
+  now = deadline;
   await assert.rejects(reader.read(grant, delta.op, {}, final.deltaCursor), { code: "invalid_cursor" });
   assert.equal(calls.length, 3);
 });

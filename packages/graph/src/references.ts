@@ -119,24 +119,22 @@ export async function resolveReferences(grant: GraphGrant, store: CursorStore, c
 // lets the caller present just one reference without selecting siblings by ordinal.
 export async function issueReferences(grant: GraphGrant, store: CursorStore, right: Stamp,
   produces: Producer, keys: readonly string[], args: Record<string, unknown>, items: Record<string, unknown>[],
-  proof?: Awaited<ReturnType<typeof resolveReferences>>, evidence?: { workbook?: string; business?: true; file?: FileStamp }[]) {
+  proof: { expiresAt: number; recheck(): void; ancestors: Stamp[] }, evidence?: { workbook?: string; business?: true; file?: FileStamp }[]) {
   if (!items.length) return;
   const refs = items.map((row, index) => {
     const value = row[produces.field];
     if (typeof value !== "string") throw new GraphError("provider_error");
     return { key: randomBytes(16).toString("base64url"), value, ...evidence?.[index] };
   });
-  const expiresAt = Math.min(Date.now() + ttl, proof?.expiresAt ?? Infinity);
+  const { expiresAt, ancestors, recheck } = proof;
   const { id, revision, limits } = right;
   const value = JSON.stringify({ type: "graph-reference-v1", binding: binding(grant), expiresAt,
-    producer: { id, revision, limits }, ancestors: proof?.ancestors ?? [], kind: produces.kind,
+    producer: { id, revision, limits }, ancestors, kind: produces.kind,
     parents: parents(keys, args), items: refs });
   if (new TextEncoder().encode(value).length > 16_384) throw new GraphError("too_large");
-  const cursor = await store.put(grant.lineage, value, expiresAt, () => {
-    grant.recheck();
-    proof?.recheck();
-    if (Date.now() >= expiresAt) invalid();
-  });
+  recheck();
+  const cursor = await store.put(grant.lineage, value, expiresAt, recheck);
+  recheck();
   if (!/^[A-Za-z0-9_-]{22,128}$/.test(cursor)) throw new GraphError("provider_error");
   items.forEach((row, i) => { row[produces.field] = "ref_" + cursor + "." + refs[i]?.key; });
 }
