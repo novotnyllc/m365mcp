@@ -71,6 +71,11 @@ export function windowPath(spec: ReadSpec) {
   const reserved = ["calendar.groups.view", "calendar.groups.instances", "calendar.work.occurrences"].includes(spec.op);
   if (!groupView && !instances && !hours && !reserved && !("calendarWindow" in spec)) return;
   const fail = () => { throw new Error("Invalid calendar window"); };
+  // sharedCalendar separately closes the paths, fields and protected parent chain.
+  if (spec.method === "GET" && spec.sharedResource === "calendar" && spec.calendarWindow === true &&
+      spec.paging === "page" && spec.args?.startDateTime === "dateTime" && spec.args.endDateTime === "dateTime" &&
+      (spec.op === "calendar.shared.view" && spec.path === "/users/{user-id}/calendar/calendarView" ||
+       spec.op === "calendar.shared.instances" && spec.path === "/users/{user-id}/calendar/events/{event-id}/instances")) return "query";
   if (spec.method !== "GET" || spec.calendarWindow !== true || spec.paging !== "page" ||
       spec.args?.startDateTime !== "dateTime" || spec.args.endDateTime !== "dateTime" ||
       !Object.values(spec.ids ?? {}).every(key => spec.args?.[key] === "id" && spec.consumes?.[key])) return fail();
