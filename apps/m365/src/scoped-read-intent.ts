@@ -9,13 +9,18 @@ export function requiresSource(op: string) {
 
 function notebook(q: string) {
   if (!/\b(?:onenote|notebooks?|blocs?)\b|ノートブック/.test(q)) return;
-  const group = /\b(?:(?:microsoft |m)365 group|grupo (?:de )?(?:microsoft |m)365)\b|365\s*グループ/.test(q);
+  // The 365 group can have a name. Exclude section groups from
+  // ownership evidence before comparing the competing sources.
+  const owner = q.replace(/section groups?|grupos? de secciones|セクショングループ/gu, '');
+  const group = /(?:\b(?:microsoft\s*|m)365\b|365\s*(?:の|グループ))/u.test(owner) &&
+    /\b(?:group|grupo)\b|グループ/u.test(owner);
   const site = /\b(?:sharepoint|site|sitio)\b|サイト|シェアポイント/.test(q);
-  const accessible = /\b(?:accessible notebooks|notebooks i can access|blocs(?: de notas)? accesibles)\b|アクセスできるノートブック/.test(q);
-  const recent = /\b(?:recently (?:accessed|used|opened)|recientes?)\b|最近(?:開|使用|使)/.test(q);
+  const shared = /\b(?:shared|compartid\w*)\b|共有/.test(q);
+  const accessible = !shared && /\b(?:accessible notebooks|notebooks i can access|blocs(?: de notas)? accesibles)\b|アクセスできるノートブック/.test(q);
+  const recent = /\b(?:recently (?:accessed|used|opened)|(?:used|opened|accessed) (?:most )?recently|recientes?|(?:utilizado|usado|abierto) ultimamente)\b|最近(?:開|使用|使)/.test(q);
   if (!group && !site && !accessible && !recent) return;
-  if (Number(group) + Number(site) + Number(accessible) > 1 ||
-      /\b(?:shared|personal|compartid\w*|content|text|body|texto|contenido|attachments?|adjuntos?)\b|共有|本文|テキスト|添付|内容/.test(q)) return null;
+  if (shared || Number(group) + Number(site) + Number(accessible) > 1 ||
+      /\b(?:personal|content|text|body|texto|contenido|attachments?|adjuntos?)\b|本文|テキスト|添付|内容/.test(q)) return null;
   const source = group ? 'onenote.groups.' : site ? 'onenote.sites.' : 'onenote.me.';
   // Remove the location before interpreting a nested parent. A Microsoft
   // 365 group is not itself a OneNote section group.
@@ -23,7 +28,7 @@ function notebook(q: string) {
   const section = /\b(?:sections?|seccion(?:es)?)\b|セクション/.test(child);
   const page = /\b(?:pages?|paginas?)\b|ページ/.test(q);
   const nested = /\b(?:nested|subgroups?|child|subgrupos?|anidad\w*)\b|入れ子|下位|子グループ/.test(q);
-  const many = /\b(?:notebooks|blocs|sections|secciones|groups|grupos|pages|paginas|titles|titulos)\b|一覧|すべて|全部/.test(q.replace(/\bgrupo de secciones\b/g, '#'));
+  const many = /\b(?:notebooks|blocs|sections|secciones|groups|grupos|pages|paginas|titles|titulos)\b|一覧|すべて|全部|並べて/.test(q.replace(/\bgrupo de secciones\b/g, '#'));
   if (recent) return !group && !site && !section && !page && !child.includes('#') &&
     /\b(?:notebooks|blocs)\b|ノートブック/.test(q) ? source + 'recent' : null;
   if (source === 'onenote.me.' && (!many || nested || section && page)) return null;
@@ -37,6 +42,7 @@ function notebook(q: string) {
     return source + (many ? book ? 'notebookGroups' : 'sectionGroups' : 'sectionGroup');
   }
   if (section) return source + (many ? book ? 'notebookSections' : 'sections' : 'section');
+  if (group && /グループの(?:onenote)?ノートブックを/.test(q) && !/(?:この|その|特定の|選択した)ノートブック/.test(q)) return source + 'notebooks';
   if (!accessible && /\b(?:notebooks?|blocs?)\b|ノートブック/.test(q)) return source + (many ? 'notebooks' : 'notebook');
   return null;
 }
