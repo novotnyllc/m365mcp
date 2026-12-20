@@ -3,9 +3,9 @@ import type { ReadSpec } from "./contracts.ts";
 import { GraphError, object } from "./mail.ts";
 import { identifiers, type Fields } from "./projection.ts";
 
-export type TaskData = "assignments" | "details" | "comments" | "delta" | "todoDelta" | "bucketDelta";
+export type TaskData = "assignments" | "details" | "comments" | "delta" | "todoDelta" | "bucketDelta" | "groupPlanDelta";
 export function isTaskDelta(kind?: TaskData) {
-  return kind === "delta" || kind === "todoDelta" || kind === "bucketDelta";
+  return kind === "delta" || kind === "todoDelta" || kind === "bucketDelta" || kind === "groupPlanDelta";
 }
 
 const text = { nullable: "string" } as const;
@@ -24,6 +24,7 @@ const fields = {
     id: "id", removed: "boolean", title: { optional: text }, status: { optional: text },
     importance: { optional: text }, lastModifiedDateTime: { optional: text },
   },
+  groupPlanDelta: { id: "id", removed: "boolean", title: { optional: text } },
   bucketDelta: { id: "id", removed: "boolean", name: { optional: text } },
   delta: {
     id: "id", removed: "boolean", title: { optional: text },
@@ -67,7 +68,17 @@ export function validateTaskData(spec: ReadSpec & { taskData?: TaskData }) {
   if (spec.method === "GET" && spec.skipSelect && !spec.filter && spec.scope === "Tasks.Read" &&
       spec.source === "Planner" && kind && Object.hasOwn(fields, kind) &&
       JSON.stringify(spec.fields) === JSON.stringify(fields[kind])) {
-    if (kind === "delta") {
+    if (kind === "groupPlanDelta") {
+      const parent = spec.consumes?.teamId;
+      if (spec.op === "tasks.planner.groupPlanDelta" && spec.version === "beta" && spec.target === "groups" &&
+          spec.path === "/groups/{group-id}/planner/plans/delta" && spec.documentation === "plannerplan-delta" &&
+          spec.operationId === "beta:api/plannerplan-delta.md#GET /groups/{}/planner/plans/delta" &&
+          spec.args?.teamId === "guid" && spec.ids?.["group-id"] === "teamId" && parent?.kind === "teams.team" &&
+          !parent.global && !parent.parents?.length && parent.from.length === 1 && parent.from[0] === "teams.joined" &&
+          spec.matchArgs?.["container.containerId"] === "teamId" && spec.produces?.field === "id" &&
+          spec.produces.kind === "tasks.planner.deltaGroupPlan" && spec.paging === "page" &&
+          spec.skipTop && spec.pagingKey === "$skipToken") return;
+    } else if (kind === "delta") {
       if (spec.op === "tasks.planner.assignedDelta" && spec.version === "beta" && spec.target === "me" &&
           spec.path === deltaPath && spec.documentation === "plannertask-delta" &&
           spec.operationId === "beta:api/plannertask-delta.md#GET " + deltaPath &&
@@ -92,8 +103,8 @@ export function validateTaskData(spec: ReadSpec & { taskData?: TaskData }) {
   throw new Error("Invalid Planner data contract");
 }
 
-// Match raw bytes before URL normalization. The bucket example rewrites the
-// selector into OData key syntax. Derive it only from the original sealed plan.
+// Match raw bytes before URL normalization. Bucket and group examples use
+// different OData key syntax. Derive each from its original sealed selector.
 export function taskDeltaLink(value: unknown, first: URL, code: "invalid_cursor" | "provider_error"): string {
   if (typeof value !== "string" || value.length > 8192 ||
       first.origin !== "https://graph.microsoft.com" || first.href !== first.origin + first.pathname) throw new GraphError(code);
@@ -103,6 +114,10 @@ export function taskDeltaLink(value: unknown, first: URL, code: "invalid_cursor"
   if (first.href === deltaUrl && url === deltaUrl &&
       /^(?:(?:%24|\$)expand=details&)?(?:%24|\$)delta[Tt]oken=[a-zA-Z0-9._~-]+(?:%257[eE][a-zA-Z0-9._~-]+)?$/
         .test(query)) return value;
+  const group = /^\/beta\/groups\/([^/]+)\/planner\/plans\/delta$/.exec(first.pathname)?.[1];
+  if (group && identifiers.guid.safeParse(group).success &&
+      url === first.origin + "/beta/groups/('" + group + "')/planner/plans" &&
+      /^deltatoken=[a-zA-Z0-9._~-]+(?:%257[eE][a-zA-Z0-9._~-]+)?$/.test(query)) return value;
   const plan = /^\/beta\/planner\/plans\/([a-zA-Z0-9_-]{1,512})\/buckets\/delta$/.exec(first.pathname)?.[1];
   if (plan && (url === first.origin + "/beta/planner/plans('" + plan + "')/buckets" &&
       /^deltatoken=[a-zA-Z0-9._~-]+(?:%257[eE][a-zA-Z0-9._~-]+)?$/.test(query) ||
@@ -183,11 +198,15 @@ export function taskRow(kind: TaskData, row: unknown, oid?: string): unknown {
     return { messageType, createdDateTime, deletedTime,
       text: live && messageType === "richTextHtml" && row.content != null ? comment(row.content) : null };
   }
+  if (kind === "groupPlanDelta" && (!object(row.container) || row.container.type !== "group")) {
+    throw new GraphError("provider_error");
+  }
   const removed = row["@removed"];
   if (removed !== undefined) {
     if (!object(removed) || (removed.reason !== "deleted" && removed.reason !== "changed")) throw new GraphError("provider_error");
     return { id: row.id, removed: true };
   }
+  if (kind === "groupPlanDelta") return { id: row.id, removed: false, title: row.title };
   if (kind === "bucketDelta") return { id: row.id, removed: false, name: row.name };
   if (kind === "todoDelta") {
     const { id, title, status, importance, lastModifiedDateTime } = row;

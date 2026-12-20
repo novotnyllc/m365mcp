@@ -475,3 +475,39 @@ test("Unified user roots derive their sole account from the grant and bind desce
     assert.equal(calls.length, before);
   }
 });
+
+test("group plan delta checks group ownership, original issuer and the exact OData continuation", async t => {
+  const { reader, grant, respond, calls } = fixture(t);
+  respond({ value: [team] });
+  const teamId = ref(await reader.read(grant, "teams.joined", {}));
+  const op = "tasks.planner.groupPlanDelta";
+  const root = "https://graph.microsoft.com/beta/groups/";
+  const state = root + "('" + team.id + "')/planner/plans?deltatoken=0%257etest";
+  const row = { ...plan, container: { containerId: team.id, type: "group", url: "PRIVATE" }, sharedWith: "PRIVATE" };
+  respond({ value: [row], "@odata.deltaLink": state });
+  const page = await reader.read(grant, op, { teamId });
+  assert.equal(calls.at(-1)?.url, root + team.id + "/planner/plans/delta");
+  assert.ok(page.deltaCursor);
+  assert.deepEqual(page.items, [{ id: ref(page), title: plan.title, removed: false }]);
+  assert.doesNotMatch(JSON.stringify(page), /PRIVATE|deltatoken/);
+  const before = calls.length;
+  await assert.rejects(reader.read(grant, "tasks.planner.plan", { plannerPlanId: ref(page) }));
+  await assert.rejects(reader.read(grant, op, { teamId: team.id }));
+  await assert.rejects(reader.read({ ...grant, rights: grant.rights.filter(r => r.id !== "teams.joined") },
+    op, { teamId }, page.deltaCursor));
+  assert.equal(calls.length, before);
+  respond({ value: [{ ...row, "@removed": { reason: "deleted" } }], "@odata.deltaLink": state });
+  const later = await reader.read(grant, op, { teamId }, page.deltaCursor);
+  assert.deepEqual(later.items, [{ id: ref(later), removed: true }]);
+  assert.equal(calls.at(-1)?.url, state);
+  for (const container of [undefined, { ...row.container, type: "roster" }, { ...row.container, containerId: "other" }]) {
+    respond({ value: [{ ...row, container }], "@odata.deltaLink": state });
+    await assert.rejects(reader.read(grant, op, { teamId }), { code: "provider_error" });
+  }
+  for (const link of [state.replace(team.id, unifiedPlan.id), state.replace("groups/(", "groups("),
+    state + "&$expand=details", state.replace("deltatoken", "skipToken"), state.replace("groups/", "planner/rosters/"),
+    state.replace("groups/", "x/../groups/"), state.replace("257e", "2526")]) {
+    respond({ value: [], "@odata.deltaLink": link });
+    await assert.rejects(reader.read(grant, op, { teamId }), { code: "provider_error" });
+  }
+});

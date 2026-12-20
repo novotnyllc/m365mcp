@@ -206,6 +206,15 @@ export const reads: readonly ReadContract[] = [
     terms: "group owner team equipo grupo 所有 グループ チーム",
   }),
   defineRead({
+    ...planner, ...joinedGroup, ...noQuery, version: "beta", op: "tasks.planner.groupPlanDelta",
+    documentation: "plannerplan-delta", operationId: "beta:api/plannerplan-delta.md#GET /groups/{}/planner/plans/delta",
+    path: "/groups/{group-id}/planner/plans/delta", pagingKey: "$skipToken", matchArgs: { "container.containerId": "teamId" },
+    fields: taskFields("groupPlanDelta"), taskData: "groupPlanDelta", produces: { field: "id", kind: "tasks.planner.deltaGroupPlan" },
+    label: { en: "Track group plan changes", es: "Ver cambios de planes del grupo", ja: "グループのプラン変更を確認" },
+    description: "Read basic plan changes for a joined team’s group. Use cursor for more pages and deltaCursor for a later round. IDs are temporary.",
+    terms: "group plans changes delta planes grupo cambios グループ プラン 変更 差分",
+  }),
+  defineRead({
     ...planner, ...joinedChannel, ...noQuery, version: "beta", op: "tasks.planner.channelPlans",
     operationId: "teams.channels.planner.ListPlans", documentation: "teamschannelplanner-list-plans",
     path: "/teams/{team-id}/channels/{channel-id}/planner/plans", fields: planSummary,
