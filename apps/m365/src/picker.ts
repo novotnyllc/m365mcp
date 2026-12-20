@@ -22,6 +22,13 @@ const js = `(() => {
         block.querySelector("[data-level]").value = state || "mixed";
         continue;
       }
+      const separate = block.querySelector("[data-separate]");
+      if (separate) {
+        const labels = boxes.filter(box => box.checked && box.dataset.access === "individual")
+          .map(box => box.closest("label").querySelector("strong").textContent);
+        separate.textContent = labels.map(label => "+ " + label).join(" · ");
+        separate.hidden = !labels.length;
+      }
       const output = block.querySelector("[data-state]");
       const single = boxes.length === 1 && boxes[0].dataset.access === "individual";
       output.textContent = state ? output.dataset[state] : single ? text.selected : text.mixed;
@@ -156,6 +163,8 @@ const css = `
   background: none; font-size: .8125rem; padding: 2px 0 0; color: var(--muted); overflow-wrap: anywhere;
 }
 .access-picker .pick-alert { color: var(--warn); font-weight: 600; margin: 0; padding: 14px var(--pick-space) 0 }
+.access-picker [data-separate] { padding-block: 10px; font-size: .875rem }
+.access-picker .pick-head:has([aria-expanded=true]) + [data-separate] { display: none }
 .access-picker .pick-note { margin: 4px var(--pick-space); font-size: .875rem; color: var(--muted) }
 .access-picker .pick-info { margin: 14px 0 0 }
 .access-picker .pick-info strong { display: block; color: var(--ink); margin-bottom: 4px }

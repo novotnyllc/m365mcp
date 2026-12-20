@@ -22,7 +22,7 @@ export function renderApproval(
   const consequence = consequences.get(op);
   if (!consequence) throw new Error("Missing approval consequence");
   const fields = review.fields.map(({ label, value }) =>
-    `<dt><strong>${escape(label)}</strong></dt><dd><pre><bdi>${escape(value)}</bdi></pre></dd>`);
+    `<dt><strong>${escape(label)}</strong>${value === "" ? " (empty)" : ""}</dt><dd><pre><bdi>${escape(value)}</bdi></pre></dd>`);
   const warning = acknowledgment ? `<aside class="warning"><p><strong>A previous change has an unknown outcome.</strong> ${reconcile}</p></aside>
     <label><input type="checkbox" required name="acknowledgment" value="${escape(acknowledgment)}">
     I checked Outlook and verified this is a separate change.</label>` : "";
