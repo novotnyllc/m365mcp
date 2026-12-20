@@ -1,3 +1,5 @@
+import { reads } from "../../../packages/graph/src/reads/mail.ts";
+import type { Resolution } from "../resolution.ts";
 import type { Area, Family, Rule, Source } from "../families.ts";
 
 type Purpose = [task: string, effect: string, concern?: string];
@@ -296,3 +298,68 @@ export const area: Area = { topic: "Mail", rules: [
     "POST permanentDelete": ["permanently delete an Outlook task", "permanent delete"],
   }),
 ] };
+
+// Bind the exact projected signature to each reviewed source. No continuation or retry can switch versions.
+function select(op: string, sourceId: string, reason: string, alternate?: string): Resolution[] {
+  const transport = reads.find(entry => entry.operation.op === op)?.transport;
+  if (!transport) throw new Error("Missing mail read " + op);
+  const { id: transportId, operationId, ...candidate } = transport;
+  const omission = sourceId === operationId;
+  if (!omission && sourceId !== candidate.version + ":" + operationId) throw new Error("Mail selection drift " + op);
+  const path = omission ? candidate.path.replace(/\{[\w-]+\}/g, "{}") : candidate.path;
+  const proof = { ...candidate, path, transportId, reason };
+  const result: Resolution[] = [{ ...proof, sourceId, kind: omission ? "omission" : "selected" }];
+  if (alternate) {
+    if (candidate.version !== "v1.0" || alternate !== sourceId.replace(/^v1\.0:/, "beta:")) throw new Error("Mail alternate drift " + op);
+    result.push({ ...proof, version: "beta", sourceId: alternate, kind: "alternate" });
+  }
+  return result;
+}
+
+export const resolutions: readonly Resolution[] = [
+  ...select("mail.notes.list", "v1.0:me.ListNotes",
+    "Stable metadata and the Notes reference support paged title and timestamp selection. Beta has no matching operation."),
+  ...select("mail.notes.get", "v1.0:me.GetNotes",
+    "Stable metadata supports one ShortNotes item and its category and attachment flags without fetching content."),
+  ...select("mail.notes.attachments", "v1.0:me.notes.ListAttachments",
+    "Stable note metadata has an explicit Notes attachment route. Select attachment metadata only and omit the undocumented $top."),
+  ...select("mail.categories.list", "v1.0:me.outlook.ListMasterCategories",
+    "Both versions page the same master category IDs, names and colors for this mailbox under MailboxSettings.Read.",
+    "beta:me.outlook.ListMasterCategories"),
+  ...select("mail.categories.get", "v1.0:me.outlook.GetMasterCategories",
+    "Both versions bind the same mailbox category ID and return the same name and color under MailboxSettings.Read.",
+    "beta:me.outlook.GetMasterCategories"),
+  ...select("mail.rules.list", "v1.0:api/mailfolder-list-messagerules.md#GET /me/mailFolders/inbox/messageRules",
+    "Both references fix the folder to Inbox and support paging rule state without conditions or forwarding targets.",
+    "beta:api/mailfolder-list-messagerules.md#GET /me/mailFolders/inbox/messageRules"),
+  ...select("mail.rules.get", "v1.0:api/messagerule-get.md#GET /me/mailFolders/inbox/messageRules/{}",
+    "Both Inbox-only references bind one rule and expose its enabled, read-only and error state.",
+    "beta:api/messagerule-get.md#GET /me/mailFolders/inbox/messageRules/{}"),
+  ...select("mail.attachments.list", "v1.0:me.messages.ListAttachments",
+    "Both versions page the same base attachment metadata for one message under Mail.Read without content or expansion.",
+    "beta:me.messages.ListAttachments"),
+  ...select("mail.attachments.inFolder", "v1.0:me.mailFolders.messages.ListAttachments",
+    "Both Mail.Read routes require the same folder and message and support the same attachment metadata and page limit.",
+    "beta:me.mailFolders.messages.ListAttachments"),
+  ...select("mail.folders.get", "beta:me.GetMailFolders",
+    "Only beta exposes wellKnownName to identify a default folder independently of its localized display name."),
+  ...select("mail.folders.operations", "beta:me.mailFolders.ListOperations",
+    "Only beta exposes the folder operation list. Omit OData options per the page and retain only operation IDs and states."),
+  ...select("mail.folders.message", "v1.0:me.mailFolders.GetMessages",
+    "Both versions support the same message and folder bindings and basic message fields with Mail.ReadBasic.",
+    "beta:me.mailFolders.GetMessages"),
+  ...select("mail.messages.status", "beta:me.GetMessages",
+    "Only beta includes unsubscribeEnabled alongside message state. Do not expose header commands or perform unsubscribe."),
+  ...select("mail.focused.overrides", "v1.0:me.inferenceClassification.ListOverrides",
+    "Both versions provide the same sender classifications under Mail.Read, with $select and $top in both metadata definitions.",
+    "beta:me.inferenceClassification.ListOverrides"),
+  ...select("mail.settings.locale", "v1.0:me.GetMailboxSettings",
+    "Both versions expose the same locale, time zone and formats on the signed-in mailbox with MailboxSettings.Read.",
+    "beta:me.GetMailboxSettings"),
+  ...select("mail.settings.hours", "v1.0:api/user-get-mailboxsettings.md#GET /me/mailboxSettings/workingHours",
+    "Both references show the working hours object on this exact request without query parameters. Keep the time zone name only.",
+    "beta:api/user-get-mailboxsettings.md#GET /me/mailboxSettings/workingHours"),
+  ...select("mail.settings.replies", "v1.0:api/user-get-mailboxsettings.md#GET /me/mailboxSettings/automaticRepliesSetting",
+    "Both references return automatic reply status and schedule on the same queryless GET. Discard internal and external reply text.",
+    "beta:api/user-get-mailboxsettings.md#GET /me/mailboxSettings/automaticRepliesSetting"),
+];
