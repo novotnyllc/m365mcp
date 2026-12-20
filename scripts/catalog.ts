@@ -12,6 +12,7 @@ import { chatSelfEvidence, recentSelfEvidence, selfEvidence } from "./catalog/pr
 import { modelIndex } from "./catalog/provenance-models.ts";
 import assert from "node:assert/strict";
 import { assertGrantPages } from "./catalog/eligibility-grants.ts";
+import { assertOperationDescriptions } from "./catalog/eligibility-operation.ts";
 import { assertManagementPages } from "./catalog/eligibility-management.ts";
 import { assertAdministrativeModels } from "./catalog/areas/cross-workload.metadata.ts";
 import { callDelegationNotice } from "./catalog/areas/cross-workload.evidence.ts";
@@ -133,6 +134,7 @@ export function inventory(
   if (calculatorModel) verifyDriveModel(version, calculatorModel, paths, object(object(document.components).schemas));
   if (metadataRevision !== undefined) {
     assertManagementPages(version, pages);
+    assertOperationDescriptions(version, paths, pages);
     assertGrantPages(pages);
     assertAdministrativeModels(version, metadataRevision, yaml, paths, object(object(document.components).schemas));
   }
