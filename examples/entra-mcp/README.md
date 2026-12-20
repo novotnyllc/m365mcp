@@ -47,10 +47,9 @@ The grant has `scopes`, `identity` and `profileId`. Call `grant.dispatch(prepare
 
 1. Replace the backend with your API, or point the gateway at an API you already run.
 2. Replace the scope list and the handler in the gateway.
-3. Register your own Entra applications. The [setup script](../../scripts/setup-entra.ts) accepts `--kind backend` and `--kind gateway` for this template, with `--backend-app-id` on the gateway. It follows the same plan, digest and apply steps as the [connector setup](../../docs/setup.md).
-4. Deploy each Worker closed with its own SQLite Durable Object, a Workers OIDC binding for `api://AzureADTokenExchange` and the `BROKER_KEYS` and `BROKER_POLICY` secrets. The policy format is the one in the [connector setup](../../docs/setup.md#write-the-policy), with your scope names.
+3. Fill in the placeholders in each Wrangler configuration with your own names and identifiers.
 
-Use names, origins, registrations and storage that belong only to your server. Share none of them with a connector installation.
+The repository's setup script and guides cover the connector only. Registering Entra applications for your own server, deploying it and operating it are your work. Use names, origins, registrations and storage that belong only to your server.
 
 ## Limits
 
