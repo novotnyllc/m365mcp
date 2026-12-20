@@ -319,7 +319,7 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
       transport.effect === "read", "invalid primary role");
     assert(!anchors.has(source.id) || taskEdits.has(source.id) || source.id === stream ||
       source.id === directory || source.id === itemSource || notebooks.has(source.id) || calendarPairs.has(source.id) || mentions.has(source.id) ||
-      eventRolePairs.has(source.id), "overlapping transport selections");
+      profilePairs.has(source.id) || eventRolePairs.has(source.id), "overlapping transport selections");
     anchors.add(source.id);
     registry.set(transport.id, { transport, anchor });
   }
