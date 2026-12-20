@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
 import type { Evidence, Source } from "./families.ts";
 
-type Metadata = { url?: string; retirement?: string; removalDate?: string; description?: string };
-type Inputs = Evidence & { operationEvidence?: ReadonlyMap<string, Metadata> };
+type Metadata = { retirement?: string; removalDate?: string; description?: string };
 type Finding = { kind: "excluded"; evidence: string; reason: string } |
   { kind: "pending"; evidence?: string; reason: string };
 
@@ -171,7 +170,184 @@ function resourceLimit({ path, version, method }: { path: string; version: strin
   }
 }
 
-function assess(row: Source, input: Inputs): Finding {
+// A typed cast changes the target. Visiting a user's directory role or the
+// service principal behind an owner is distinct from finding a colleague.
+type ResourceFact = [slug: string, statement: string, task: string];
+const casts = new Map<string, ResourceFact>([
+  ["application", ["application", "Represents an application.", "Application registration inventory"]],
+  ["servicePrincipal", ["serviceprincipal", "an instance of an application in a directory", "Enterprise application inventory"]],
+  ["directoryRole", ["directoryrole", "Microsoft Entra directory role", "Administrative role inventory"]],
+  ["administrativeUnit", ["administrativeunit", "An administrative unit provides a conceptual container", "Directory administrative unit inventory"]],
+  ["device", ["device", "Represents a device registered in the", "Directory device inventory"]],
+]);
+
+const accountMaintenance = new Map<string, string>([
+  ["restore", "directory-deleteditems-restore"],
+  ["retryServiceProvisioning", "user-retryserviceprovisioning"],
+  ["exportPersonalData", "user-exportpersonaldata"],
+  ["microsoft.graph.identityGovernance.attest", "user-attest"],
+  ["microsoft.graph.identityGovernance.addSelfAsSponsor", "user-addselfassponsor"],
+  ["microsoft.graph.identityGovernance.removeSelfAsSponsor", "user-removeselfassponsor"],
+]);
+
+function directoryTarget(path: string, method: string, version: string): ResourceFact | undefined {
+  const action = /^\/(?:me|users\/\{\})\/([\w.]+)$/.exec(path)?.[1];
+  if (method === "POST" && action) {
+    const api = accountMaintenance.get(action);
+    if (api) return ["user", "../api/" + api + ".md", "Directory account maintenance and guest governance"];
+    if (version === "beta" && action === "convertExternalToInternalMemberUser") {
+      return ["user", "user-convertexternaltointernalmemberuser.md", "Directory account conversion"];
+    }
+  }
+  if (/^\/(?:me|users\/\{\})\/sponsors(?:\/|$)/.test(path)) {
+    return ["user", "The users and groups responsible for this guest", "Guest privilege sponsors"];
+  }
+  if (/^\/(?:me|users\/\{\})\/sponsorOf(?:\/|$)/.test(path)) {
+    return ["user", "Directory objects that this user sponsors", "Directory sponsorship inventory"];
+  }
+  if (method === "POST" && path === "/groups/{}/restore") {
+    return ["group", "directory-deleteditems-restore.md", "Deleted directory group restoration"];
+  }
+  if (version !== "beta") return;
+  if (/^\/groups\/\{\}\/sponsorOf(?:\/|$)/.test(path)) {
+    return ["group", "directory objects that the group directly sponsors", "Group sponsorship inventory"];
+  }
+  if (method === "POST" && path === "/users/validatePassword") {
+    return ["user", "user-validatepassword.md", "Directory password policy"];
+  }
+  if (method === "POST" && /^\/me\/(?:get|delete)PasswordSingleSignOnCredentials$/.test(path)) {
+    return ["passwordsinglesignoncredentialset", "credentials that completely define a sign in flow", "Single sign-on credential management"];
+  }
+  if (/^\/(?:me|users\/\{\})\/appRoleAssignedResources\(appId='\{\}'\)$/.test(path)) {
+    return ["user", "user-list-approleassignedresources.md", "Application role assignment inventory"];
+  }
+}
+
+function administrativeTarget(path: string, method: string): ResourceFact | undefined {
+  if (method === "GET") {
+    const cast = /^\/(?:me|(?:groups|users|contacts)\/\{\})\/(?:createdObjects|ownedObjects|memberOf|transitiveMemberOf|members|owners|transitiveMembers)(?:\/\{\})?\/graph\.(\w+)(?:\/\$count)?$/.exec(path);
+    if (cast?.[1]) return casts.get(cast[1]);
+    // These diagnostics belong to the directory object even when reached
+    // through a document, team or community. Leave the user and group intact.
+    if (/\/(?:createdByUser|lastModifiedByUser|user|group|owners\/\{\})\/serviceProvisioningErrors(?:\/\$count)?$/.test(path)) {
+      return ["serviceprovisioningerror", "abstract base type for service provisioning errors", "Directory provisioning diagnostics"];
+    }
+  }
+  if (/^\/users\/microsoft\.graph\.[aA]gentUser(?:\/|$)/.test(path)) {
+    return ["agentuser", "user identity in Microsoft Entra ID designed for AI-powered applications", "Entra agent identity management"];
+  }
+  if (/^\/(?:me|users\/\{\})\/lifecycle(?:\/|$)/.test(path)) {
+    return ["identitygovernance-useridentitylifecycle", "user governed by lifecycle policies", "Identity lifecycle policy and compliance"];
+  }
+  if (/^\/(?:employeeExperience\/roles|(?:me|users\/\{\})\/employeeExperience\/assignedRoles)(?:\/\{\})?(?:\/members(?:\/\{\})?)?(?:\/\$count)?$/.test(path)) {
+    return ["engagementrole", "predefined Viva Engage role", "Viva Engage role assignments"];
+  }
+  if (/^\/search\/acronyms(?:\/|$)/.test(path)) {
+    return ["search-acronym", "an administrative answer in Microsoft Search", "Organization search acronym administration"];
+  }
+  if (/^\/search\/bookmarks(?:\/|$)/.test(path)) {
+    return ["search-bookmark", "an administrative answer in Microsoft Search", "Organization search bookmark administration"];
+  }
+  if (/^\/search\/qnas(?:\/|$)/.test(path)) {
+    return ["search-qna", "Q&As are administrative answer results", "Organization search answer administration"];
+  }
+  if (/^\/subscriptions(?:\/|$)/.test(path)) {
+    return ["subscription", "allows a client app to receive change notifications", "Client application notification subscriptions"];
+  }
+  if (/^\/(?:(?:me|users\/\{\})\/)?informationProtection\/bitlocker(?:\/|$)/.test(path)) {
+    return ["bitlocker", "BitLocker", "BitLocker key administration"];
+  }
+}
+
+// Match the owning service before interpreting names shared with user tasks.
+// For example, a Project Rome history item and a Planner history item are distinct.
+const otherServices: [RegExp, ...ResourceFact][] = [
+  [/^\/(?:me|users\/\{\})\/cloudClipboard(?:\/|$)/,
+    "cloudclipboardroot", "collection of Cloud Clipboard items", "Cloud Clipboard synchronization"],
+  [/^\/(?:me|users\/\{\})\/settings\/windows(?:\/|$)/,
+    "windowssetting", "settings from the Windows operating system", "Windows settings backup and synchronization"],
+  [/^\/(?:me|users\/\{\})\/activities(?:\/|$)/,
+    "projectrome-activity", "a single activity within an app", "Project Rome application activity and history"],
+  [/^\/employeeExperience\/learningProviders(?:\/|$)/,
+    "learningprovider", "a learning provider in Viva learning", "Viva Learning provider catalog and course records"],
+  [/^\/(?:(?:me|users\/\{\})\/)?employeeExperience\/learningCourseActivities(?:\(|\/|$)/,
+    "learningcourseactivity", "activities that are part of an employee learning course", "Viva Learning course activity"],
+  [/^\/employeeExperience\/communities(?:\/\{\})?(?:\/owners(?:\/\{\}|\([^/]+\))?)?(?:\/\$count)?$/,
+    "community", "a community in Viva Engage", "Standalone Viva Engage communities and ownership"],
+  [/^\/employeeExperience\/engagementAsyncOperations(?:\/|$)/,
+    "engagementasyncoperation", "status of a Viva Engage async operation", "Viva Engage operation tracking"],
+  [/^\/functions(?:\/|$)/,
+    "synchronization-attributemappingfunctionschema", "an attribute mapping to transform values during synchronization", "Directory synchronization function schemas"],
+  [/^\/filterOperators(?:\/|$)/,
+    "synchronization-filteroperatorschema", "an operator that can be used in a filter", "Directory synchronization filter schemas"],
+];
+
+const betaServices: [RegExp, ...ResourceFact][] = [
+  ...otherServices,
+  [/^\/employeeExperience\/goals(?:\/|$)/,
+    "goals", "goals container in a Viva Goals organization", "Viva Goals exports"],
+  [/^\/(?:me|users\/\{\})\/employeeExperience\/storyline(?:\/|$)/,
+    "storyline", "storyline for following and engagement features", "Viva Engage storyline follows"],
+  [/^\/monitoring(?:\/|$)/,
+    "devicemanagement-monitoring", "Microsoft Endpoint Manager admin center", "Device management alerts"],
+  [/^\/templates\/deviceTemplates(?:\/|$)/,
+    "devicetemplate", "property values that are common to a set of device objects", "Device template administration"],
+  [/^\/threatSubmission\/emailThreatSubmissionPolicies(?:\/|$)/,
+    "security-emailthreatsubmissionpolicy", "guidelines of an organization to report potential threats", "Organization threat reporting policy"],
+  [/^\/(?:me|users\/\{\})\/usageRights(?:\/|$)/,
+    "usageright", "usageRight a user/device has assigned", "Directory licensing inventory"],
+];
+
+function otherTarget(path: string, method: string, version: string): ResourceFact | undefined {
+  for (const [route, slug, statement, task] of version === "beta" ? betaServices : otherServices) {
+    if (route.test(path)) return [slug, statement, task];
+  }
+  if (method !== "GET" && /^\/(?:external\/)?connections\/\{\}\/items(?:\/\{\})?$/.test(path)) {
+    return ["externalconnectors-externalitem", "An item added to a Microsoft Graph connection", "Connector index maintenance"];
+  }
+  if (method !== "GET" && /^\/(?:external\/)?connections\/\{\}\/items\/\{\}\/(?:activities(?:\/\{\})?|microsoft\.graph\.externalConnectors\.addActivities)$/.test(path)) {
+    return ["externalconnectors-externalactivity", "a record of a user interaction with an externalItem object", "Connector activity ingestion"];
+  }
+  // This namespace contains administrator-defined labels, distinct from
+  // assigning a label to an item or evaluating how it would apply.
+  if (version === "beta" && ["POST", "PATCH", "DELETE"].includes(method) &&
+      /^\/(?:(?:me|users\/\{\})\/)?security\/informationProtection\/sensitivityLabels(?:\/\{\})?$/.test(path)) {
+    return ["security-sensitivitylabel", "The admin-defined description for the label", "Purview sensitivity label definition management"];
+  }
+  if (method !== "GET" && /^\/appCatalogs\/teamsApps(?:\/|$)/.test(path)) {
+    return ["teamsapp", "an app in the Microsoft Teams app catalog", "Teams app catalog publishing and maintenance"];
+  }
+  // Store-wide settings are distinct from group, set and term operations.
+  // A group can be scoped to a site collection, including under a global URL.
+  if (method !== "GET" && /^(?:\/(?:groups\/\{\}\/)?sites\/\{\}(?:\/getByPath\(path='\{\}'\))?)?\/termStore(?:s(?:\/\{\})?)?$/.test(path)) {
+    return ["termstore-store", "Default language of the term store", "Taxonomy store administration"];
+  }
+  if (/^\/security\/dataSecurityAndGovernance(?:\/protectionScopes)?$/.test(path) ||
+      (method !== "GET" && /^\/security\/dataSecurityAndGovernance\/sensitivityLabels(?:\/\{\})?(?:\/sublabels(?:\/\{\})?)?$/.test(path))) {
+    return ["tenantdatasecurityandgovernance", "features applicable across the entire tenant", "Tenant-wide data governance configuration"];
+  }
+}
+
+function modelLimit(source: Source, resources: Evidence["resourcePages"]) {
+  if (!resources || !source.path || !source.method) return;
+  const { method, version } = source;
+  const path = source.path.replace(/\{[\w-]+\}/g, "{}");
+  if (method === "GET" && version === "v1.0" &&
+      /^\/(?:groups\/\{\}\/)?sites\/\{\}\/termStore(?:s\/\{\})?\/sets$/.test(path)) {
+    const page = version + ":resources/termstore-store.md";
+    assert(resources.get(page)?.includes("This relationship can only be used to load a specific term set."),
+      "review term set collection restrictions");
+    return exclude(page, "Stable store.sets supports addressing a specific set only. Keep group-scoped lists separate.");
+  }
+  const fact = administrativeTarget(path, method) ?? directoryTarget(path, method, version) ?? otherTarget(path, method, version);
+  if (!fact) return;
+  const [slug, statement, task] = fact;
+  const page = version + ":resources/" + slug + ".md";
+  assert(resources.get(page)?.includes(statement), "review changed resource evidence " + page);
+  return exclude(page, "Outside delegated productivity scope (" + task + ").");
+}
+
+function assess(row: Source, input: Evidence): Finding {
   const { version, method, path, scopes } = row;
   const metadata = row.kind === "operation" ? input.operationEvidence?.get(row.id) : undefined;
   const page = (slug: string) => version + ":api/" + slug + ".md";
@@ -191,7 +367,7 @@ function assess(row: Source, input: Inputs): Finding {
       return exclude(page(slug), "The documented GET function without trailing () explicitly denies work or school delegation.");
     }
   }
-  const limit = resourceLimit({ path, version, method });
+  const limit = resourceLimit({ path, version, method }) ?? modelLimit(row, input.resourcePages);
   if (limit) return limit;
   if (pages.length) {
     return { kind: "pending", evidence: pages.join(", "), reason: scopes.length
@@ -212,16 +388,68 @@ function assess(row: Source, input: Inputs): Finding {
   return { kind: "pending", reason: "No matching documented request. Verify delegated support for this specific method and path." };
 }
 
+type Operation = Extract<Source, { kind: "operation" }>;
+
+function comparisonKey(row: Operation, digest: string) {
+  const segments = row.path.split("/");
+  let start = segments.length - 1;
+  while (start > 0 && /^[{$]/.test(segments[start] ?? "")) start--;
+  const parameters = row.parameters.filter(name => !row.path.includes("{" + name + "}")).sort();
+  return JSON.stringify([row.topic, row.version, row.method, segments.slice(start), row.body, parameters, digest]);
+}
+
+// Choose a reproducible review order, never a transport preference. Only point
+// to a strictly earlier member so that hints cannot form cycles.
+function earlier(a: Operation, b: Operation) {
+  if (!!a.scopes.length !== !!b.scopes.length) return a.scopes.length > 0;
+  if (a.path.length !== b.path.length) return a.path.length < b.path.length;
+  return a.id < b.id;
+}
+
+function comparisons(input: Evidence, findings: Map<string, Finding>) {
+  const index = new Map<string, { source: Operation; key: string }>();
+  const route = (source: Operation, path: string) => source.version + " " + source.method + " " + path;
+  for (const source of input.sources) {
+    if (source.kind !== "operation" || !source.grouped.length || findings.get(source.id)?.kind !== "pending") continue;
+    const digest = input.groupSchemas?.get(source.id);
+    if (!digest) continue;
+    assert(/^[a-f0-9]{64}$/.test(digest), "invalid operation schema digest");
+    const name = route(source, source.path);
+    assert(!index.has(name), "duplicate grouped route " + name);
+    index.set(name, { source, key: comparisonKey(source, digest) });
+  }
+
+  for (const { source, key } of index.values()) {
+    if (source.documentation.length || source.scopes.length) continue;
+    let first = source;
+    for (const path of source.grouped) {
+      const candidate = index.get(route(source, path));
+      if (candidate?.key === key && candidate.source.grouped.includes(source.path) && earlier(candidate.source, first)) {
+        first = candidate.source;
+      }
+    }
+    if (first === source) continue;
+    const finding = findings.get(source.id);
+    assert(finding?.kind === "pending");
+    // Cite the exact sibling, preserving any original API-page evidence. The
+    // target selectors, authority, projections, preconditions and paging may
+    // still differ even when the OpenAPI bodies and responses are identical.
+    finding.evidence = finding.evidence ? finding.evidence + ", " + first.id : first.id;
+    finding.reason += " Compare the cited reciprocal navigation with matching request body and response definitions.";
+  }
+}
+
 // Run only on the unresolved subset of the pinned source inventory. This pass
 // cannot select a transport, propagate a permission, or merge two routes.
-export function eligibility(input: Inputs) {
-  const seen = new Set<string>();
-  return input.sources.map(row => {
-    assert(!seen.has(row.id), "duplicate eligibility source " + row.id);
-    seen.add(row.id);
+export function eligibility(input: Evidence) {
+  const findings = new Map<string, Finding>();
+  for (const row of input.sources) {
+    assert(!findings.has(row.id), "duplicate eligibility source " + row.id);
     const name = row.kind === "operation" ? row.operationId : "api/" + row.documentation + ".md#" + row.request;
     assert((row.version === "v1.0" || row.version === "beta") && row.id === row.version + ":" + name,
       "invalid eligibility version or identity " + row.id);
-    return { sourceId: row.id, ...assess(row, input) };
-  });
+    findings.set(row.id, assess(row, input));
+  }
+  if (input.groupSchemas) comparisons(input, findings);
+  return Array.from(findings, ([sourceId, finding]) => ({ sourceId, ...finding }));
 }

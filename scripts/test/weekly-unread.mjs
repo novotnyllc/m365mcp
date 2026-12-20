@@ -1,7 +1,8 @@
+import { PROGRAM_WASM_SHA256 } from "../../apps/m365/src/program-version.ts";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { build } from "esbuild";
+import { buildWorker } from "../guest.mjs";
 import { Miniflare, convertV4MiniflareOptions, Response } from "miniflare";
 import { journey, wireSession } from "./context-budget.mjs";
 
@@ -12,16 +13,13 @@ const messages = [13, 14, 15, 20, 21, 12, 14, 19, 20, 23, 16, 17].map((day, inde
 
 async function setup(offsets) {
   const config = JSON.parse(await readFile(new URL("../../apps/m365/wrangler.jsonc", import.meta.url), "utf8"));
-  const { outputFiles } = await build({
-    entryPoints: [fileURLToPath(new URL("./weekly-worker.mjs", import.meta.url))],
-    write: false, bundle: true, format: "esm", external: ["node:*", "cloudflare:*"],
-  });
+  const { modules } = await buildWorker({ entryPoints: [fileURLToPath(new URL("./weekly-worker.mjs", import.meta.url))] });
   return new Miniflare(convertV4MiniflareOptions({
     cf: false, host: "127.0.0.1", workers: [{
-      name: "weekly", modules: true, script: outputFiles[0].text,
+      name: "weekly", modules,
       compatibilityDate: config.compatibility_date, compatibilityFlags: config.compatibility_flags,
       workerLoaders: { LOADER: {} }, durableObjects: { DO: { className: "Authority", useSQLite: true } },
-      bindings: { PROGRAMS_VERIFIED: "true", PROGRAMS_MONTHLY_LIMIT: "100" },
+      bindings: { PROGRAMS_VERIFIED: PROGRAM_WASM_SHA256, PROGRAMS_MONTHLY_LIMIT: "100" },
       outboundService(request) {
         const url = new URL(request.url);
         const offset = Number(url.searchParams.get("$skip"));

@@ -12,13 +12,16 @@ const seconds = () => Math.floor(Date.now() / 1000);
 export function provider(t, { tid, oid, clientId, name = 'Sample' }) {
   const codes = new Map();
   const refresh = new Map();
+  const iss = 'https://oidc.cloudflare.com/accounts/' + crypto.randomUUID().replaceAll('-', '');
+  const sub = 'worker:' + crypto.randomUUID();
   const fixture = {
+    pins: { ENTRA_OIDC_ISSUER: iss, ENTRA_OIDC_SUBJECT: sub },
     assertion: {
       getToken() {
+        const iat = seconds();
         return new SignJWT({
-          iss: 'https://oidc.cloudflare.com/accounts/test', sub: 'worker:fixture',
-          aud: 'api://AzureADTokenExchange', exp: seconds() + 300,
-        }).setJti(opaque()).setProtectedHeader({ alg: 'RS256' }).sign(worker.privateKey);
+          iss, sub, execution: 'deployed', aud: 'api://AzureADTokenExchange', iat, nbf: iat, exp: iat + 300,
+        }).setJti(crypto.randomUUID()).setProtectedHeader({ alg: 'RS256', kid: 'worker' }).sign(worker.privateKey);
       },
     },
     fields: {},

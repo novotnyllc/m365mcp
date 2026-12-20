@@ -4,7 +4,9 @@ import type { Grant, Right } from '@m365mcp/broker/src/oauth.ts';
 import { rights as catalogRights } from '@m365mcp/graph/src/catalog.ts';
 import { operations, rights, plan } from '@m365mcp/graph/src/mail.ts';
 import type { CursorStore } from '@m365mcp/graph/src/transport.ts';
-import { createDiscovery, discover, discoveryOption, localizedGroup, localizedLabel, topics } from '../src/discovery.ts';
+import { searchOperation } from '@m365mcp/graph/src/search.ts';
+import { extraReads } from '@m365mcp/graph/src/registry.ts';
+import { createDiscovery, createWorkloadDiscovery, discover, discoveryOption, localizedGroup, localizedLabel, topics } from '../src/discovery.ts';
 
 type Option = Parameters<typeof createDiscovery>[0][number];
 function option(id: string, labels: Option['labels'], terms: string, effect = 'read'): Option {
@@ -392,4 +394,148 @@ test('weak matches and stale hints cannot surface a change without the right act
   const narrow = createDiscovery([{ ...send, terms: 'post', actions: send.actions.map(a => ({ ...a, terms: 'post' })) }]);
   assert.doesNotMatch(await narrow.discover(grant([read, send.right]), { task: 'Show sent mail' }, store),
     /mail.send|intentId/);
+});
+
+test('ambiguous draft requests need clarification and action verbs distinguish the three choices', async () => {
+  const off = grant([read], catalogRights.filter(r => r.effect !== 'read'));
+  for (const [locale, task, option] of [
+    ['es', 'Prepara un borrador para el viernes', 'mail.createDraft'],
+    ['en', 'Correct the spelling in a draft', 'mail.editDraft'],
+    ['ja', '明日の件で返信の下書きを作成して', 'mail.createReply'],
+  ] as const) {
+    const answer = await discover(off, { locale, task }, storage());
+    assert.ok(answer.includes(option + ' '));
+    assert.doesNotMatch(answer, /intentId|\(/);
+  }
+  assert.match(await discover(off, { task: 'A draft please' }, storage()), /Clarify/);
+  assert.doesNotMatch(await discover(grant(), { task: 'A draft email' }, storage()), /Clarify|reconnect/);
+});
+
+test('operation details name only currently reachable producers, including in localized examples', async () => {
+  const { extraReads, extraChanges } = await import('@m365mcp/graph/src/registry.ts');
+  const entries = [...extraReads, ...extraChanges];
+  const catalog = createDiscovery(entries.map(discoveryOption));
+  function right(id: string) {
+    const entry = entries.find(item => item.right.id === id);
+    assert.ok(entry);
+    return entry.right;
+  }
+  const producer = right('tasks.planner.assigned');
+  const alternate = right('tasks.planner.myDay');
+  const store = storage();
+  for (const op of ['tasks.planner.task', 'tasks.planner.renameTask']) {
+    const consumer = right(op);
+    for (const locale of ['en', 'es', 'ja']) {
+      const current = grant([producer, consumer], [alternate]);
+      const detail = await catalog.discover(current, { op, locale }, store);
+      assert.match(detail, /Reference from tasks\.planner\.assigned"/);
+      assert.doesNotMatch(detail, /myDay|planTasks|bucketTasks/);
+      assert.match(detail, /"plannerTaskId":"ref_/);
+      const both = await catalog.discover(grant([producer, alternate, consumer]), { op, locale }, store);
+      assert.match(both, /Reference from tasks\.planner\.assigned or tasks\.planner\.myDay"/);
+      await assert.rejects(catalog.discover(grant([consumer]), { op, locale }, store), { code: 'unavailable' });
+    }
+  }
+  const recursive = 'files.drive.item.children.list';
+  const roots = 'files.drive.root.children.list';
+  const drives = right('files.drives.list');
+  const current = grant([drives, right(roots), right(recursive)]);
+  const detail = await catalog.discover(current, { op: recursive }, store);
+  assert.match(detail, /Reference from files\.drive\.root\.children\.list"/);
+  assert.doesNotMatch(detail, /or files\.drive\.item\.children\.list/);
+  const cycle = grant([drives, right(recursive)]);
+  assert.ok(!(await catalog.discover(cycle, {}, store)).includes(recursive));
+  const move = catalogRights.find(r => r.id === 'mail.move');
+  assert.ok(move);
+  const moveOnly = await discover(grant([move]), { op: move.id }, store);
+  assert.doesNotMatch(moveOnly, /mail\.folders|mail\.children/);
+  assert.match(moveOnly, /destinationId/);
+});
+
+test('staged search only advertises selected, reachable sources with their own argument hints', async () => {
+  const registered = extraReads.filter(c => ['files.drives.list', 'files.drive.root.children.list', 'mail.notes.list'].includes(c.operation.op));
+  const find = (id: string) => {
+    const entry = registered.find(c => c.operation.op === id);
+    assert.ok(entry);
+    return entry.right;
+  };
+  const drives = find('files.drives.list');
+  const files = find('files.drive.root.children.list');
+  const notes = find('mail.notes.list');
+  const staged = createWorkloadDiscovery(registered.map(discoveryOption), g => searchOperation(g, registered));
+  const store = storage();
+  const op = 'search.permitted';
+  const selected = grant([read, drives, files], [notes]);
+  assert.deepEqual(staged.topics(selected), ['mail.messages', 'mail.folders', 'files.drives', 'files.drive']);
+  for (const [locale, task] of [['en', 'Search across sources'], ['es', 'Buscar en varias fuentes'], ['ja', '横断検索']] as const) {
+    const detail = await staged.discover(selected, { op, locale }, store, true);
+    bounded(detail, 12288);
+    for (const id of ['mail.search', drives.id, files.id]) assert.ok(detail.includes(id));
+    assert.doesNotMatch(detail, /mail\.notes|mail\.programs|JavaScript|intentId/);
+    assert.match(detail, /native/);
+    assert.match(detail, /scan/);
+    const example = JSON.parse(detail.split('example ')[1]!);
+    assert.equal(example.rev, selected.rev);
+    assert.equal(example.op, op);
+    assert.equal(example.args.sources[0].op, 'mail.search');
+    const answer = await staged.discover(selected, { task, locale }, store);
+    assert.match(answer, /search\.permitted\(/);
+    assert.doesNotMatch(answer, /mail\.notes/);
+    bounded(answer);
+  }
+  assert.match(await staged.discover(selected, {}, store), /search\.permitted/);
+  assert.match(await staged.discover(selected, { topic: 'files.drive' }, store), /search\.permitted\(/);
+  assert.doesNotMatch(await staged.discover(selected, { topic: 'mail.folders' }, store), /search\.permitted/);
+  assert.doesNotMatch(await staged.discover(selected, { task: 'Find unread mail' }, store), /search\.permitted/);
+  assert.doesNotMatch(await discover(selected, {}, store), /search\.permitted/);
+  const onlyFiles = await staged.discover(grant([drives]), { op }, store);
+  assert.doesNotMatch(onlyFiles, /mail\.search|mail\.notes|root\.children/);
+  assert.ok(onlyFiles.includes(drives.id));
+  for (const denied of [grant([]), grant([], [read]), grant([files]), grant([], [], [notes]),
+    grant([{ ...drives, revision: 'stale' }]), { ...grant([drives]), eligible: [] }]) {
+    await assert.rejects(staged.discover(denied, { op }, store), { code: 'unavailable' });
+    assert.doesNotMatch(await staged.discover(denied, {}, store), /search\.permitted/);
+  }
+  await assert.rejects(discover(selected, { task: 'Search across sources' }, store), { code: 'unavailable' });
+  const stale = createWorkloadDiscovery([], () => searchOperation(selected, registered));
+  await assert.rejects(stale.discover(grant(), { op }, store), { code: 'unavailable' });
+});
+
+test('discovery continuations bind staged search coverage and recheck on release', async () => {
+  const options = extraReads.map(discoveryOption);
+  const staged = createWorkloadDiscovery(options, g => searchOperation(g, extraReads));
+  const limited = createWorkloadDiscovery(options, g => searchOperation(g, []));
+  const store = storage();
+  const current = grant([read, ...extraReads.map(c => c.right)]);
+  for (const locale of ['en', 'es', 'ja']) {
+    bounded(await staged.discover(current, { task: 'search.permitted', locale }, store));
+    bounded(await staged.discover(current, { op: 'search.permitted', locale }, store), 12288);
+  }
+  const cursor = continuation(await staged.discover(current, { locale: 'ja' }, store));
+  await assert.rejects(limited.discover(current, { cursor }, store), { code: 'invalid_cursor' });
+  await assert.rejects(staged.discover({ ...current, lineage: 'other' }, { cursor }, store), { code: 'invalid_cursor' });
+  await assert.rejects(staged.discover(current, { cursor }, storage()), { code: 'invalid_cursor' });
+  let revoked = false;
+  const revokedDuringSearch = createWorkloadDiscovery(options, g => {
+    const result = searchOperation(g, extraReads);
+    revoked = true;
+    return result;
+  });
+  await assert.rejects(revokedDuringSearch.discover({
+    ...current, recheck() { if (revoked) throw new Error('revoked'); },
+  }, { op: 'search.permitted' }, store), /revoked/);
+});
+
+test('a mixed dependency is named only when the complete action is selectable', async () => {
+  const dependent = option('tasks.combined', { en: 'Combined', es: 'Conjunto', ja: '複合' }, 'combined', 'write');
+  dependent.right.requiresRights = [planner.right.id];
+  const catalog = createWorkloadDiscovery([planner, dependent]);
+  const op = dependent.actions[0]!.op;
+  const store = storage();
+  const missing = grant([dependent.right]);
+  assert.deepEqual(catalog.topics(missing), []);
+  assert.doesNotMatch(await catalog.discover(missing, {}, store), /tasks\./);
+  await assert.rejects(catalog.discover(missing, { op }, store), { code: 'unavailable' });
+  const complete = grant([dependent.right, planner.right]);
+  assert.match(await catalog.discover(complete, { op }, store), /requires tasks\.combined .* tasks\.planner/);
 });

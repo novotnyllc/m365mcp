@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { classify } from "./families.ts";
 import { area } from "./areas/files.ts";
-import { calendarEvidence, resourceEvidence, siteEvidence } from "./provenance-resources.ts";
+import { calendarEvidence, noteEvidence, resourceEvidence, siteEvidence } from "./provenance-resources.ts";
 import type { Source } from "./families.ts";
 
 const root = "/drives/{drive-id}/root/children";
@@ -84,4 +84,18 @@ test("calendar matrix never mixes a user's delegated permissions with a group's"
   assert.throws(() => calendarEvidence("beta", "calendar-get", page.replace("Delegated", "Other"), evidence));
   assert.throws(() => calendarEvidence("beta", "calendar-get", page.replace("Calendars.ReadBasic", "Group.Read.All"), evidence));
   assert.throws(() => calendarEvidence("beta", "calendar-get", page, { ...evidence, sources: [{ ...user, path: "/me/events" }] }));
+});
+
+test("OneNote page content proof rejects a different selector, $value and absent permission", () => {
+  const page = "**Getting page content**\nGET /me/onenote/pages/{id}/content[?includeIDs=true]\n## Permissions";
+  const source: Source = {
+    id: "v1.0:me.onenote.GetPagesContent", version: "v1.0", kind: "operation", operationId: "me.onenote.GetPagesContent",
+    method: "GET", path: "/me/onenote/pages/{onenotePage-id}/content", topic: "OneNote", subgroup: "pages",
+    scopes: [], documentation: [], selector: "me", parameters: [], grouped: [], unusual: false, body: false,
+  };
+  const evidence = { sources: [source], pageScopes: new Map([["v1.0:api/page-get.md", ["Notes.Read"]]]) };
+  assert.deepEqual(noteEvidence("v1.0", page, evidence).source.scopes, ["Notes.Read"]);
+  assert.throws(() => noteEvidence("v1.0", page.replace("/me/", "/users/{id}/"), evidence));
+  assert.throws(() => noteEvidence("v1.0", page.replace("/content", "/$value"), evidence));
+  assert.throws(() => noteEvidence("v1.0", page, { ...evidence, pageScopes: new Map() }));
 });

@@ -6,8 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { documentationSource, families, type Area, type Evidence, type Source } from "./catalog/families.ts";
 import { extraChanges, extraReads } from "../packages/graph/src/registry.ts";
-import { resolvePending, resolveSources, trustedChanges, trustedReads, verifyCoverage, type Resolution } from "./catalog/resolution.ts";
-import { calendarEvidence, resourceEvidence, siteEvidence } from "./catalog/provenance-resources.ts";
+import { resolvePending, resolveSources, trustedChanges, trustedReads, verifyCoverage, verifyPrerequisites, type Resolution } from "./catalog/resolution.ts";
+import { calendarEvidence, noteEvidence, resourceEvidence, siteEvidence } from "./catalog/provenance-resources.ts";
 import { reviewGroups } from "./catalog/resolution-groups.ts";
 import { provenance } from "./catalog/provenance.ts";
 import { scope } from "./catalog/scope.ts";
@@ -165,6 +165,8 @@ export function inventory(
       if (sink) {
         assert(parameters.every(p => typeof p === "string"), "invalid parameter evidence");
         const detail = object(operation);
+        if (grouped.length) pendingSources?.groupSchemas?.set(version + ":" + operationId,
+          sha256(JSON.stringify([detail.requestBody, detail.responses], canonical)));
         const url = object(detail.externalDocs ?? {}).url;
         const { version: retirement, removalDate, description } = object(detail["x-ms-deprecation"] ?? {});
         if (typeof url === "string" || typeof retirement === "string" || typeof removalDate === "string") {
@@ -245,11 +247,12 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
   const resourceSources = resources.map(row => row.source);
   const siteLinks = versions.map(v => siteEvidence(v, readFileSync(join(resourceDir(v), "site.md"), "utf8"),
     readFileSync(join(resourceDir(v), "../api/site-get.md"), "utf8"), evidence));
+  const noteLinks = versions.map(v => noteEvidence(v, readFileSync(join(resourceDir(v), "../api/page-get.md"), "utf8"), evidence));
   const calendarLinks = versions.flatMap(v => (["calendar-get", "calendar-list-events"] as const).flatMap(slug =>
     calendarEvidence(v, slug, readFileSync(join(resourceDir(v), "../api/" + slug + ".md"), "utf8"), evidence)));
   assert.equal(calendarLinks.length, 28, "changed calendar evidence set");
   for (const link of calendarLinks) pageScopes.set(link.page, link.scopes);
-  const pins = { metadata: lock.metadata.commit, docs: lock.docs.commit, digest, resources, siteLinks, calendarLinks };
+  const pins = { metadata: lock.metadata.commit, docs: lock.docs.commit, digest, resources, siteLinks, calendarLinks, noteLinks };
   if (mode === "--provenance") return {
     ...pins, candidates: provenance(evidence),
     locked: lock.selected.map(s => ({
@@ -268,13 +271,21 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
     proofs.set(area.topic, resolutions);
   }
   if (mode === "--families") return { ...pins, pageScopes: Object.fromEntries(pageScopes), families: families(areas, sources) };
-  const linked = new Map([...siteLinks, ...calendarLinks].map(link => [link.source.id, link.source]));
-  const reviewed = { ...evidence, sources: sources.map(s => linked.get(s.id) ?? s) };
+  const linked = new Map([...siteLinks, ...calendarLinks, ...noteLinks].map(link => [link.source.id, link.source]));
+  const resourcePages = new Map<string, string>();
+  for (const version of versions) {
+    const folder = resourceDir(version);
+    for (const file of readdirSync(folder)) {
+      if (file.endsWith(".md")) resourcePages.set(version + ":resources/" + file, readFileSync(join(folder, file), "utf8"));
+    }
+  }
+  const reviewed = { ...evidence, resourcePages, sources: sources.map(s => linked.get(s.id) ?? s) };
   const groups = families(areas, [...reviewed.sources, ...resourceSources]);
 
   const reads = trustedReads(extraReads);
   const transports = [...reads, ...trustedChanges(extraChanges, reads)];
-  const available = new Set(versions.flatMap(v => readdirSync(resourceDir(v)).map(file => v + ":resources/" + file)));
+  verifyPrerequisites(transports);
+  const available = new Set(resourcePages.keys());
   const all = resolveSources(groups, pageScopes, transports, proofs, evidence.auxiliary);
   const resourceIds = new Set(resourceSources.map(s => s.id));
   const resourceDecisions = all.filter(d => resourceIds.has(d.sourceId));
@@ -308,7 +319,7 @@ async function check(stable: string, beta: string, archive: string, mode?: strin
     const rows: Row[] = [];
     const listing: object[] = [];
     const evidence: Evidence | undefined = mode && ["--families", "--coverage", "--resolutions", "--groups", "--provenance"].includes(mode)
-      ? { sources: [], pageScopes: new Map(), unsupported: new Set(), auxiliary: [], operationEvidence: new Map() } : undefined;
+      ? { sources: [], pageScopes: new Map(), unsupported: new Set(), auxiliary: [], operationEvidence: new Map(), groupSchemas: new Map() } : undefined;
     const gaps: Gap[] = [];
     const results = versions.map(version => {
       const tableDir = join(dir, tables(version));

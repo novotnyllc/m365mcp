@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { encode } from "gpt-tokenizer/encoding/o200k_base";
-import { extraReads } from "@m365mcp/graph/src/registry.ts";
+import { extraReads, extraChanges } from "@m365mcp/graph/src/registry.ts";
+import { compileSelection } from "../../apps/m365/src/registration.ts";
 import { operations, rights } from "@m365mcp/graph/src/catalog.ts";
 import { operations as reads, rights as readRights } from "@m365mcp/graph/src/mail.ts";
 import { createDiscovery, discoveryOption, discover, topics } from "../../apps/m365/src/discovery.ts";
@@ -136,7 +137,7 @@ function cursors() {
 }
 
 async function boundaries() {
-  const target = extraReads.find(c => c.operation.op === "meetings.transcripts.list");
+  const target = extraReads.find(c => c.operation.op === "meetings.online.find");
   const { right, operation } = target;
   const store = cursors();
   const hidden = grant("limited", readRights);
@@ -161,6 +162,22 @@ async function boundaries() {
     const enabled = grant("limited", [...readRights, right]);
     assert.ok((await call(enabled, { task, locale })).includes(operation.signature));
   }
+  const list = extraReads.find(c => c.operation.op === "meetings.transcripts.list");
+  const content = extraReads.find(c => c.operation.op === "meetings.transcripts.content");
+  // A downstream selection cannot supply a missing meeting or transcript reference.
+  for (const current of [
+    grant("limited", [list.right, content.right]),
+    grant("limited", [list.right, content.right], [right]),
+    grant("limited", [list.right, content.right], [], [right]),
+    grant("limited", [right, content.right]),
+  ]) {
+    assert.ok(!catalog.topics(current).includes(content.operation.topic));
+    await assert.rejects(call(current, { op: content.operation.op }), { code: "unavailable" });
+    await assert.rejects(call(current, { topic: content.operation.topic }), { code: "unavailable" });
+    assert.ok(!(await call(current, {})).includes(content.right.id));
+  }
+  const complete = grant("limited", [right, list.right, content.right]);
+  assert.ok((await call(complete, { op: content.operation.op })).includes(content.operation.signature));
   const summary = await call(expanded.current, { locale: "ja" });
   const cursor = /^cursor (\S+)$/m.exec(summary)?.[1];
   assert.ok(cursor);
@@ -171,9 +188,11 @@ async function boundaries() {
 
 function synthetic() {
   const groups = ["mail", "calendar", "people", "tasks", "teams", "meetings", "files", "excel", "sharepoint", "onenote"];
+  // Synthetic copies have new IDs and cannot satisfy the original reference chains.
+  const standalone = extraReads.filter(sample => !sample.right.requiresAny);
   const samples = groups.flatMap(group => Array.from({ length: 30 }, (_, i) => {
     const op = group + ".sample" + i;
-    const sample = extraReads[i % extraReads.length];
+    const sample = standalone[i % standalone.length];
     const label = { en: "Example " + i, es: "Ejemplo " + i, ja: "長い表示名".repeat(4) + i };
     return discoveryOption({
       right: { ...sample.right, id: op, label: label.en },
@@ -200,7 +219,9 @@ async function cost(fixture) {
   const metrics = {};
   for (const query of queries) {
     const text = await directory.discover(current, { ...query, locale: "ja" }, store);
-    const frame = size({ resultType: "complete", ...message(text) });
+    // Fix the variable UUID text without changing byte length.
+    const stable = text.replace(/"intentId":"[a-f0-9-]{36}"/g, '"intentId":"12345678-abcd-7000-8000-123456789abc"');
+    const frame = size({ resultType: "complete", ...message(stable) });
     const category = query.op ? "detail" : "browse";
     assert.ok(frame.bytes <= (query.op ? 12288 : 4096));
     const stat = metrics[category] ??= { pages: 0, peakBytes: 0, peakTokens: 0 };
@@ -212,16 +233,31 @@ async function cost(fixture) {
   return { operations: actions.length, topics: topics.length, descriptors, ...metrics };
 }
 
+async function registry() {
+  const additions = [...extraReads, ...extraChanges];
+  const selection = compileSelection({ reads: extraReads, changes: extraChanges, removal: true });
+  const fixture = {
+    directory: selection.discovery,
+    current: grant("registry", selection.rights),
+    actions: [...operations, ...additions.map(entry => entry.operation)],
+  };
+  const labels = {};
+  for (const locale of ["en", "es", "ja"]) {
+    labels[locale] = await score(fixture, locale, fixture.actions.map(a => [a.op, a.label[locale]]));
+  }
+  return { ...await cost(fixture), labels };
+}
+
 export async function measureDiscovery() {
   await boundaries();
   const retrieval = await cohorts();
   return {
     scope: "Offline, preselected server and grant. Cached clients reuse the task field. No host selection, approval or Graph execution.",
-    wire: "Modeled modern JSON-RPC response bodies, Japanese browse and detail, deterministic cursor lengths, o200k_base. No HTTP headers.",
+    wire: "Modeled modern JSON-RPC response bodies, Japanese browse and detail, fixed intent IDs and cursor lengths, o200k_base. No HTTP headers.",
     unscored: ["With Gmail also available, find the receipt in my work Outlook mailbox.",
       "Find the message from Sam when both accounts contain a Sam. Clarify first."],
     baseline, retrieval, passed: retrieval.every(r => r.tasks.pass && r.labels.pass),
-    compiled: await cost(expanded), synthetic: await cost(synthetic()),
+    registry: await registry(), compiled: await cost(expanded), synthetic: await cost(synthetic()),
   };
 }
 
