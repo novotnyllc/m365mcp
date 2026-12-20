@@ -46,7 +46,10 @@ import { driveWorkbookSpecs } from "./workbook-drive.ts";
 const driveWorkbooks = driveWorkbookSpecs().map(spec => defineRead(spec));
 const typedCalculations = [...booleanCalculations, ...dateCalculations, ...textCalculations];
 const membershipChecks = new Set(["teams.associatedTeams", "teams.myChatMembers", "teams.myChannelAccess"]);
-const pendingSelectors = new Set(["calendar.mailbox.view", "people.contacts.childCompanies", "people.contacts.childCategories"]);
+const pendingSelectors = new Set([
+  "calendar.mailbox.view", "calendar.mailbox.reminders", "calendar.self.reminders",
+  "calendar.self.permissions", "calendar.self.permission",
+  "people.contacts.childCompanies", "people.contacts.childCategories"]);
 const pendingReads: readonly ReadContract[] = [
   ...heldTeamsReads.filter(read => !membershipChecks.has(read.right.id)),
   ...channelRosterReads, ...defaultItemReads, ...libraryHistoryReads,

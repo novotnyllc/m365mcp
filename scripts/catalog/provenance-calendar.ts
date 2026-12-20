@@ -56,3 +56,61 @@ export function groupDeltaEvidence(page: string, input: Evidence) {
     return { page: key + "#" + row.id, scopes: [] as string[], source: { ...row, documentation: ["event-delta"], scopes: [] as string[] } };
   });
 }
+
+// The metadata declares PascalCase parameter names. Preserve those exact
+// named strings, independently from the lower-case interactive example.
+// The response digest covers [no request body, reminderViewResponse, 4XX,
+// 5XX]. The immutable metadata pin also covers the referenced reminder model.
+export function reminderOperationEvidence(version: string, input: Evidence) {
+  const slug = "user-reminderview";
+  const key = version + ":api/" + slug + ".md";
+  const scope = "Calendars.ReadBasic";
+  const request = "GET /users/{}/reminderView(startDateTime={},endDateTime={})";
+  const url = "https://learn.microsoft.com/graph/api/user-reminderview?view=graph-rest-" + (version === "beta" ? "beta" : "1.0");
+  assert((version === "v1.0" || version === "beta") && input.pageScopes.get(key)?.includes(scope) &&
+    input.apiRequests?.get(key)?.has(request) && !input.unsupported?.has(key), "review reminder operation page");
+  return ["me", "users"].map(selector => {
+    const own = selector === "users";
+    const operationId = own ? "users.user.reminderView" : "me.reminderView";
+    const id = version + ":" + operationId;
+    const path = (own ? "/users/{user-id}" : "/me") + "/reminderView(StartDateTime='{StartDateTime}',EndDateTime='{EndDateTime}')";
+    const row = input.sources.find(s => s.id === id);
+    assert(row?.kind === "operation" && row.topic === "Calendar" && row.version === version && row.method === "GET" &&
+      row.path === path && row.operationId === operationId && row.selector === selector && !row.body &&
+      !row.documentation.length && !row.scopes.length && input.operationEvidence?.get(id)?.url === url &&
+      input.groupSchemas?.get(id) === "44896ba5314cc45c9ff2edc21441d2a2991f018df764efa082cef1bb03c7bcd5",
+    "review named reminder parameters and response " + id);
+    assert.deepEqual(row.parameters, [...(own ? ["user-id"] : []), "StartDateTime", "EndDateTime",
+      ...["top", "skip", "search", "filter", "count"].map(name => "#/components/parameters/" + name)]);
+    const scopes = [scope];
+    return { page: key + "#" + id, scopes, source: { ...row, scopes, documentation: [slug] } };
+  });
+}
+
+// Delegated authority varies by row on these pages. The calendarPermission
+// resource explicitly limits reads to the owner. Only review the signed-in
+// user's primary calendar, without assuming group ownership or delegation.
+export function primaryPermissions(version: string, resource: string, api: (slug: string) => string, input: Evidence) {
+  assert((version === "v1.0" || version === "beta") &&
+    resource.includes("List, create, get, update, and delete of calendar permissions is supported on behalf of only the calendar owner."),
+  "review permission ownership");
+  return ["calendar-list-calendarpermissions", "calendarpermission-get"].map(slug => {
+    const page = api(slug);
+    const key = version + ":api/" + slug + ".md";
+    const listed = slug === "calendar-list-calendarpermissions";
+    const operationId = "users.calendar." + (listed ? "List" : "Get") + "CalendarPermissions";
+    const path = "/users/{user-id}/calendar/calendarPermissions" + (listed ? "" : "/{calendarPermission-id}");
+    const row = input.sources.find(r => r.id === version + ":" + operationId);
+    const matrix = page.split("\n").filter(s => s.startsWith("|")).map(s => s.split("|").map(c => c.trim()));
+    const headers = matrix.filter(r => r[1] === "Calendar");
+    const user = matrix.filter(r => r[1] === "user calendar");
+    assert(headers.length === 1 && headers[0]?.[2] === "Delegated (work or school account)" && user.length === 1 &&
+      user[0]?.[2] === "Calendars.ReadBasic, Calendars.Read, Calendars.ReadWrite" && input.pageScopes.get(key)?.length === 0 &&
+      page.split("\n").includes("GET " + path.replace(/\{[\w-]+\}/g, "{id}")) &&
+      row?.kind === "operation" && row.topic === "Calendar" && row.method === "GET" && row.path === path &&
+      row.selector === "users" && !row.body && !row.scopes.length && row.documentation.length === 1 && row.documentation[0] === slug,
+    "invalid delegated calendar permission selector " + key);
+    const scopes = ["Calendars.ReadBasic"];
+    return { page: key + "#" + row.id, scopes, source: { ...row, scopes } };
+  });
+}

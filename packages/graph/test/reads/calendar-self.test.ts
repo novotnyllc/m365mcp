@@ -20,27 +20,30 @@ const master = { id: "Event=", type: "seriesMaster", isAllDay: false, isCancelle
 const instance = { ...master, id: "Exception=", seriesMasterId: master.id, type: "exception", originalStart: range.startDateTime };
 
 test("all signed-in calendar routes have a closed authority and selector", () => {
-  assert.equal(selfCalendarReads.length, 32);
+  assert.equal(selfCalendarReads.length, 36);
   for (const spec of selfCalendarSpecs()) {
     const read = selfCalendarReads.find(r => r.transport.id === spec.op);
     assert.ok(read && evidenceReads.includes(read));
-    assert.equal(extraReads.includes(read), read.right.id !== "calendar.mailbox.view");
+    assert.equal(extraReads.includes(read), !["calendar.mailbox.view", "calendar.mailbox.reminders", "calendar.self.reminders",
+      "calendar.self.permissions", "calendar.self.permission"].includes(read.right.id));
     const { example, label, terms } = read.operation;
-    const values: Record<string, string> = { ...range, calendarGroupId: "Group=", calendarId: calendar.id, eventId: master.id };
+    const values: Record<string, string> = { ...range, permissionId: "Role=", calendarGroupId: "Group=", calendarId: calendar.id, eventId: master.id };
     const args = Object.fromEntries(Object.keys(example).map(name => [name, values[name]]));
     const { url } = read.plan(args, identity);
     assert.equal(url.origin, "https://graph.microsoft.com");
     const self = spec.target === "users";
     assert.equal(url.pathname, "/" + spec.version + spec.path.replace("{user-id}", identity.oid)
-      .replace("{calendarGroup-id}", "Group%3D").replace("{calendar-id}", "Calendar%3D").replace("{event-id}", "Event%3D"));
-    assert.equal(url.searchParams.has("$top"), spec.paging === "page");
-    assert.equal(url.searchParams.has("startDateTime"), "calendarWindow" in spec);
+      .replace("{StartDateTime}", "2030-01-07T00:00:00.0000000").replace("{EndDateTime}", "2030-01-08T00:00:00.0000000")
+      .replace("{calendarPermission-id}", "Role%3D").replace("{calendarGroup-id}", "Group%3D").replace("{calendar-id}", "Calendar%3D").replace("{event-id}", "Event%3D"));
+    const reminder = spec.documentation === "user-reminderview";
+    assert.equal(url.searchParams.has("$top"), spec.paging === "page" && !reminder);
+    assert.equal(url.searchParams.has("startDateTime"), "calendarWindow" in spec && !reminder);
     assert.doesNotMatch(String(url.searchParams.get("$select")), /body|attendees|contentBytes|webLink/);
     assert.equal(read.right.scopes[0], spec.op.endsWith(".attachments") ? "Calendars.Read" : "Calendars.ReadBasic");
     assert.throws(() => read.plan({ ...args, userId: identity.oid }, identity));
     if (self) assert.throws(() => read.plan(args));
     for (const change of [{ ownCalendar: !self }, { path: "/users/{user-id}/calendar/events" + "/extra" },
-      { scope: "Calendars.Read.Shared" }, { fields: { subject: "string", body: "string" } }, { skipSelect: true }, { sharedResource: "calendar" }]) {
+      { scope: "Calendars.Read.Shared" }, { fields: { subject: "string", body: "string" } }, { skipSelect: !reminder }, { sharedResource: "calendar" }]) {
       assert.throws(() => defineRead(Object.assign({ ...spec, label, terms, example: args, description: "Test" }, change)));
     }
     if ("calendarWindow" in spec) assert.throws(() => read.plan({ ...args, endDateTime: "2030-02-08T00:00:00Z" }, identity));
@@ -182,4 +185,48 @@ test("group calendar reads cannot inherit another resource grant or lose their m
         source: "Calendar", description: "Test" }, change)));
     }
   }
+});
+
+test("metadata reminder views preserve exact named parameters and expose no identifiers or action references", async t => {
+  const { reader, grant, replies, calls } = setup(t);
+  const fields = { eventSubject: "Review", eventStartTime: master.start, eventEndTime: master.end, reminderFireTime: null };
+  for (const [op, target] of [["calendar.mailbox.reminders", "me"], ["calendar.self.reminders", "users/" + identity.oid]] as const) {
+    replies.push({ value: [{ ...fields, eventId: "Event=", eventLocation: "PRIVATE", eventWebLink: "PRIVATE", changeKey: "PRIVATE" }] });
+    const result = await reader.read(grant, op, range);
+    assert.equal(calls.at(-1)?.href, "https://graph.microsoft.com/v1.0/" + target +
+      "/reminderView(StartDateTime='2030-01-07T00:00:00.0000000',EndDateTime='2030-01-08T00:00:00.0000000')");
+    assert.deepEqual(result.items, [fields]);
+    const count = calls.length;
+    for (const patch of [{ endDateTime: "2030-01-08T00:00:00+01:00" }, { startDateTime: range.endDateTime },
+      { userId: identity.oid }, { limit: 100 }, { endDateTime: "2030-01-08T00:00:00Z')" }]) {
+      await assert.rejects(reader.read(grant, op, { ...range, ...patch }));
+    }
+    assert.equal(calls.length, count);
+  }
+});
+
+test("only a listed sharing entry on the signed-in primary calendar can be inspected", async t => {
+  const { grant, reader, replies, calls } = setup(t);
+  const entry = { id: "RGVmYXVsdA==", emailAddress: { name: "My Organization", address: "PRIVATE" }, role: "freeBusyRead",
+    isInsideOrganization: true, isRemovable: false, allowedRoles: ["none", "freeBusyRead", "limitedRead", "read", "write"] };
+  const access = { ...entry, id: "Member=", role: "delegateWithPrivateEventAccess", emailAddress: { name: "Alex", address: "PRIVATE" } };
+  replies.push({ value: [entry, access] });
+  const page = await reader.read(grant, "calendar.self.permissions", {});
+  assert.equal(calls[0]?.pathname, "/v1.0/users/" + identity.oid + "/calendar/calendarPermissions");
+  assert.equal(calls[0]?.searchParams.get("$select"), "id,emailAddress,role,isInsideOrganization");
+  assert.deepEqual(page.items.map(r => r.role), ["freeBusyRead", "delegateWithPrivateEventAccess"]);
+  assert.doesNotMatch(JSON.stringify(page), /Member=|RGVmYXVsdA|PRIVATE|allowedRoles|isRemovable/);
+  const args = { permissionId: page.items[0]?.id };
+  const inspect = (value: object) => reader.read(grant, "calendar.self.permission", value);
+  await assert.rejects(inspect({ permissionId: entry.id }));
+  await assert.rejects(inspect({ ...args, userId: identity.oid }));
+  await assert.rejects(inspect({ ...args, role: "write" }));
+  await assert.rejects(reader.read(grant, "calendar.self.calendar", { calendarId: args.permissionId }));
+  assert.equal(calls.length, 1);
+  replies.push(entry);
+  const detail = await inspect(args);
+  assert.equal(calls.at(-1)?.pathname, calls[0]?.pathname + "/RGVmYXVsdA%3D%3D");
+  assert.deepEqual(detail.items, [{ ...entry, emailAddress: { name: "My Organization" }, id: args.permissionId }]);
+  replies.push(access);
+  await assert.rejects(inspect(args));
 });

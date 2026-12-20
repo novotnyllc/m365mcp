@@ -1,5 +1,6 @@
 import type { ReadSpec } from "./contracts.ts";
-import { calendar, groupFields, summary, detail, occurrence } from "./calendar-fields.ts";
+import { typedReminderSegment } from "./calendar-guard.ts";
+import { calendar, groupFields, summary, detail, occurrence, time } from "./calendar-fields.ts";
 
 const base = {
   method: "GET", effect: "read", revision: "1", scope: "Calendars.ReadBasic", source: "Calendar",
@@ -32,7 +33,24 @@ const window = { calendarWindow: true, fields: occurrence } as const;
 const files = { documentation: "event-list-attachments", scope: "Calendars.Read",
   fields: { name: "string", contentType: { nullable: "string" }, size: "number", isInline: "boolean" } } as const;
 const { id: _id, ...viewSummary } = occurrence;
+const reminders = { calendarWindow: true, documentation: "user-reminderview", args: dates, skipSelect: true, skipTop: true,
+  fields: { eventSubject: { nullable: "string" }, eventStartTime: { nullable: time },
+    eventEndTime: { nullable: time }, reminderFireTime: { nullable: time } } } as const;
+const permission = { ...self, topic: "calendar.permissions" } as const;
+const role = { id: "id", emailAddress: { name: { nullable: "string" } }, role: "string", isInsideOrganization: "boolean" } as const;
+const permissions = user + "/calendar/calendarPermissions";
 const owners = [
+  { ...permission, op: "calendar.self.permissions", operationId: "users.calendar.ListCalendarPermissions",
+    path: permissions, documentation: "calendar-list-calendarpermissions", fields: role, produces: produce("calendar.self.permissions") },
+  { ...permission, op: "calendar.self.permission", operationId: "users.calendar.GetCalendarPermissions",
+    path: permissions + "/{calendarPermission-id}", documentation: "calendarpermission-get", paging: "single",
+    args: { permissionId: "id" }, ids: { "calendarPermission-id": "permissionId" },
+    consumes: { permissionId: { kind: "calendar.self.permissions", from: ["calendar.self.permissions"] } },
+    fields: { ...role, isRemovable: "boolean", allowedRoles: ["string"] } },
+  { ...base, ...reminders, target: "me", op: "calendar.mailbox.reminders", path: "/me/" + typedReminderSegment,
+    operationId: "me.reminderView" },
+  { ...self, ...reminders, op: "calendar.self.reminders", path: user + "/" + typedReminderSegment,
+    operationId: "users.user.reminderView" },
   { ...base, target: "me", calendarWindow: true, op: "calendar.mailbox.view", path: "/me/calendarView",
     operationId: "me.ListCalendarView", documentation: "user-list-calendarview", args: dates, fields: viewSummary },
   { ...groupBase, op: "calendar.self.groups", path: groups, operationId: "users.ListCalendarGroups",

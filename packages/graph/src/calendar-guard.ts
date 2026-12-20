@@ -61,6 +61,7 @@ export function namedCalendar(row: unknown, shared: boolean) {
 
 const groupCalendar = "/me/calendarGroups/{calendarGroup-id}/calendars/{calendar-id}";
 export const occurrenceSegment = "occurrencesView(startDateTime='{startDateTime}',endDateTime='{endDateTime}')";
+export const typedReminderSegment = "reminderView(StartDateTime='{StartDateTime}',EndDateTime='{EndDateTime}')";
 export const reminderSegment = "reminderView(startDateTime='{startDateTime}',endDateTime='{endDateTime}')";
 export const reminderPath = "/me/" + reminderSegment;
 export const reminderSource = "v1.0:api/user-reminderview.md#GET /me/reminderView(startDateTime='{}',endDateTime='{}')";
@@ -93,6 +94,7 @@ export function windowPath(spec: ReadSpec) {
   if (spec.method !== "GET" || spec.calendarWindow !== true || spec.paging !== "page" ||
       spec.args?.startDateTime !== "dateTime" || spec.args.endDateTime !== "dateTime" ||
       !Object.values(spec.ids ?? {}).every(key => spec.args?.[key] === "id" && spec.consumes?.[key])) return fail();
+  if (spec.op === "calendar.self.reminders" || spec.op === "calendar.mailbox.reminders") return "utc";
   if (spec.ownCalendar || spec.op === "calendar.mailbox.instances" || spec.op === "calendar.mailbox.view") return "query";
   if (spec.outlookDelta === "calendar" && spec.path.endsWith("/calendarView/delta")) return "query";
   if (reminders) {
