@@ -61,5 +61,7 @@ export const personalPeopleReads: readonly ReadContract[] = personalPeopleSpecs(
   const [en, es, ja, description] = choice;
   const example = "args" in spec ? Object.fromEntries(Object.keys(spec.args).map(key => [key, key + "Example="])) : {};
   const source = spec.scope === "People.Read" ? "People" : "Outlook";
-  return defineRead({ ...spec, source, label: { en, es, ja }, description, example, terms: [en, es, ja].join(" ") });
+  const label = spec.target === "users" ?
+    { en: en + " (signed-in user ID)", es: es + " (id. del usuario actual)", ja: ja + "（サインイン中のユーザー ID）" } : { en, es, ja };
+  return defineRead({ ...spec, source, label, description, example, terms: [en, es, ja].join(" ") });
 });

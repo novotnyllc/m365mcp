@@ -177,7 +177,7 @@ export const heldTaskReads: readonly ReadContract[] = [
   defineRead({
     ...filtered, ...teamFilter, op: "tasks.planner.byOwner", operationId: "planner.ListPlans",
     path: "/planner/plans", documentation: "planner-list-plans", fields: planSummary,
-    label: { en: "Check plans owned by a team", es: "Ver planes de un equipo", ja: "チーム所有のプランを確認" },
+    label: { en: "Check plans owned by a team I joined", es: "Ver planes de un equipo del que soy miembro", ja: "参加しているチームが所有するプランを確認" },
     description: "Read basic plan names and creation times for a joined team. Verify both owner and container.",
     terms: "plans team owner planes equipo propietario プラン 所有者 チーム",
   }),
