@@ -154,3 +154,28 @@ test("only the pinned identity reads may use the sign-in exception", () => {
   assert.throws(() => checkPurpose({ ...org, method: "PATCH" }), /invalid sign-in/);
   assert.throws(() => checkPurpose({ ...org, path: "/organization/{id}" }), /unknown sign-in/);
 });
+
+test("navigation candidates require an explicit grouping and preserve selector, version and verb", () => {
+  const rows: Row[] = [];
+  const source = `info: {version: beta}
+paths:
+  /me/messages:
+    get: {operationId: me.List}
+  /me/mailFolders/{id}/messages:
+    x-ms-docs-grouped-path: [/me/messages]
+    get: {operationId: me.InFolder}
+    post: {operationId: me.Post}
+  /users/{id}/messages:
+    x-ms-docs-grouped-path: [/me/messages]
+    get: {operationId: user.List}
+  /me/other/messages:
+    get: {operationId: me.Other}
+`;
+  const rules = { ...policy, selected: [] };
+  const result = inventory("beta", source, new Map(), rules, () => {}, new Map(), rows);
+  assert.equal(result.review, 5);
+  const [mail] = report(rows, []);
+  assert.equal(mail?.navigationCandidates, 1);
+  assert.equal(mail?.reviewFamilies, 4);
+  assert.throws(() => requireCoverage([result]), /incomplete/);
+});

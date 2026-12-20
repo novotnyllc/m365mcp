@@ -100,6 +100,8 @@ export function inventory(
   const counts = { allow: 0, review: 0, excluded: 0 };
   for (const [path, item] of Object.entries(paths)) {
     assert(path.startsWith("/"), "unexpected path key " + path);
+    const grouped = object(item)["x-ms-docs-grouped-path"] ?? [];
+    assert(Array.isArray(grouped) && grouped.every(p => typeof p === "string"), "invalid grouped navigation");
     for (const [verb, operation] of Object.entries(object(item))) {
       if (pathProperties.has(verb) || verb.startsWith("x-")) continue;
       assert(verbs.has(verb), "unsupported path property " + verb);
@@ -122,7 +124,7 @@ export function inventory(
       counts[status]++;
       const evidence = references.get(template(method, path)) ?? [];
       const row: Row = {
-        version, method, path, operationId, status, topic, subgroup,
+        version, method, path, operationId, status, topic, subgroup, grouped,
         reason: allow?.reason ?? deny ?? "No reviewed mapping",
         scopes: [...new Set(evidence.flatMap(slug => docs.get(slug)?.scopes ?? []))].sort(),
         selector: path.split("/")[1] ?? "",
