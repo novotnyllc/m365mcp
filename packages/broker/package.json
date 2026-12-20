@@ -1,0 +1,9 @@
+{
+  "name": "@m365mcp/broker",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "dependencies": {
+    "jose": "6.3.1"
+  }
+}

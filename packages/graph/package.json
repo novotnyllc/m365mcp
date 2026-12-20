@@ -1,0 +1,7 @@
+{
+  "name": "@m365mcp/graph",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "dependencies": {}
+}

@@ -1,0 +1,9 @@
+{
+  "name": "@m365mcp/scope-ferry",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "dependencies": {
+    "@m365mcp/broker": "*"
+  }
+}

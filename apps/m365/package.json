@@ -1,0 +1,12 @@
+{
+  "name": "@m365mcp/m365",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "dependencies": {
+    "@m365mcp/broker": "*",
+    "@m365mcp/graph": "*",
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "zod": "4.6.7"
+  }
+}
