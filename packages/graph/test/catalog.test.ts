@@ -10,25 +10,45 @@ test("the 54 published delegated scopes are unchanged and exclude identity-only 
     "9a9bc9e88383856dfe6d21856379f2abf768733f10044734ab3dee09fbb58175");
 });
 
-test("discovery offers native examples and scope hints across both versions of ten areas", () => {
-  for (const version of ["v1.0", "beta"]) {
-    const rows = discover(version);
-    assert.deepEqual([...new Set(rows.map(r => r.area))].sort(),
-      ["calendar", "excel", "files", "mail", "meetings", "onenote", "people", "sharepoint", "tasks", "teams"]);
-    for (const r of rows) {
-      assert.ok(r.path.startsWith("/" + version + "/"));
-      assert.ok(r.scopes.length && r.scopes.every(scope => delegatedScopes.includes(scope)));
-      assert.ok(r.summary && r.method);
-    }
-    assert.equal(new Set(rows.map(r => r.method + " " + r.path)).size, rows.length);
-  }
+test("discovery returns matching granted scopes only, including alternatives to narrower permissions", () => {
+  assert.deepEqual(discover("GET /v1.0/me/messages", ["Mail.Read"])[0],
+    { method: "GET", path: "/v1.0/me/messages", scopes: ["Mail.Read"] });
+  assert.deepEqual(discover("mail", ["Mail.ReadBasic", "Mail.ReadWrite", "User.Read"])[0],
+    { method: "GET", path: "/v1.0/me/messages", scopes: ["Mail.ReadWrite", "Mail.ReadBasic"] });
+  assert.equal(discover("sendMail", ["Mail.Send"])[0]?.path, "/v1.0/me/sendMail");
+  assert.deepEqual(discover("sendMail", ["Mail.Read"]), []);
+  assert.deepEqual(discover("mail", []), []);
+  assert.deepEqual(discover("contacts", ["Contacts.Read.Shared"]), []);
+  assert.deepEqual(discover("calendar", ["Calendars.Read"])[0]?.path, "/v1.0/me/events");
+  assert.throws(() => discover("x".repeat(257), delegatedScopes), { code: "invalid_arguments" });
 });
 
-test("discovery matches native paths, methods and words without requiring permission", () => {
-  assert.equal(discover("GET /v1.0/me/messages")[0]?.path, "/v1.0/me/messages");
-  assert.equal(discover("/beta/me/sendMail")[0]?.method, "POST");
-  assert.deepEqual(discover("mail.send reply")[0]?.scopes, ["Mail.Send"]);
-  assert.equal(discover("teams chat post").some(e => e.path.includes("/chats/")), true);
-  assert.deepEqual(discover("nomatchforanyexample"), []);
-  assert.throws(() => discover("x".repeat(257)), { code: "invalid_arguments" });
+test("native spelling, placeholders and function signatures retain version evidence", () => {
+  const cases = [
+    ["GET /me/messages/{id}", "Mail.Read", "/v1.0/me/messages/{message-id}"],
+    ["beta sendmail", "Mail.Send", "/beta/me/sendMail"],
+    ["/me/profile", "User.Read", "/beta/me/profile"],
+    ["/me/drive/root/children", "Files.Read", "/v1.0/me/drive/root/children"],
+    ["GET /me/drive/items/{id}/workbook/worksheets", "Files.ReadWrite", "/v1.0/me/drive/items/{driveItem-id}/workbook/worksheets"],
+    ["/me/onenote/notebooks", "Notes.Read", "/v1.0/me/onenote/notebooks"],
+    ["/me/todo/lists", "Tasks.Read", "/v1.0/me/todo/lists"],
+    ["/me/contacts", "Contacts.Read", "/v1.0/me/contacts"],
+    ["/me/joinedteams", "Team.ReadBasic.All", "/v1.0/me/joinedTeams"],
+    ["/me/onlinemeetings", "OnlineMeetings.Read", "/v1.0/me/onlineMeetings"],
+    ["/sites", "Sites.Read.All", "/v1.0/sites"],
+    ["getSchedule", "Calendars.Read", "/v1.0/me/calendar/getSchedule"],
+  ] as const;
+  for (const [query, scope, path] of cases) assert.equal(discover(query, [scope])[0]?.path, path, query);
+  assert.deepEqual(discover("/v1.0/me/profile", ["User.Read"]), []);
+  assert.deepEqual(discover("/beta/me/drive/root/children", ["Files.Read"]), []);
+  assert.match(discover("GET range(address", ["Files.ReadWrite"])[0]!.path, /range\(address='\{address\}'\)/);
+});
+
+test("broad discovery is bounded and deterministic without leaking unrelated grants or invalid placeholders", () => {
+  const hits = discover("GET", delegatedScopes);
+  assert.equal(hits.length, 12);
+  assert.deepEqual(hits, discover("get", delegatedScopes.toReversed()));
+  assert.ok(hits.every(h => h.method === "GET" && h.path.startsWith("/v1.0/")));
+  assert.equal(new Set(hits.map(h => h.path)).size, hits.length);
+  assert.deepEqual(discover("/chats/{id}}/messages/forwardToChat", delegatedScopes), []);
 });
