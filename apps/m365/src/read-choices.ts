@@ -301,6 +301,22 @@ const individual = new Map<string, Topic>([
     title: { en: "Read transcript text", es: "Leer transcripciones", ja: "文字起こしを読む" },
     impact: { es: "Leer texto y nombres de oradores de una transcripción de tamaño limitado para una reunión de calendario vigente que organizaste o a la que te invitaron. Depende de la configuración del administrador.", ja: "自分が開催したか招待された有効な予定表の会議について、文字起こし 1 件の本文と発言者名をサイズ制限付きで読み取ります。管理者の設定によっては利用できません。" },
   }],
+  ["people.profile.emails", {
+    separate: true,
+    title: { en: "Read profile email addresses", es: "Ver direcciones de correo del perfil", ja: "プロフィールのメールアドレスを確認" },
+    impact: {
+      es: "Leer las direcciones de correo y sus tipos en tu perfil de trabajo. Puede incluir direcciones personales.",
+      ja: "職場のプロフィールにあるメールアドレスと種類を読み取ります。個人用アドレスが含まれる場合があります。",
+    },
+  }],
+  ["people.profile.phones", {
+    separate: true,
+    title: { en: "Read profile phone numbers", es: "Ver teléfonos del perfil", ja: "プロフィールの電話番号を確認" },
+    impact: {
+      es: "Leer números de teléfono y sus tipos en tu perfil de trabajo. Puede incluir números personales.",
+      ja: "職場のプロフィールにある電話番号と種類を読み取ります。個人用の電話番号が含まれる場合があります。",
+    },
+  }],
   ["people.profile.image", {
     separate: true, photo: true,
     title: { en: "Read my photo", es: "Leer mi foto", ja: "自分の写真を取得" },
@@ -353,6 +369,18 @@ const actionImpacts = new Map<string, Topic["impact"]>([
     es: "Ver el nombre y color de un calendario adicional de este grupo.",
     ja: "このグループ内の追加の予定表 1 件の名前と色を確認します。",
   }],
+  ["calendar.groups.view", {
+    es: "Ver asuntos y horarios de eventos y excepciones de un calendario propio del grupo durante un máximo de 31 días.",
+    ja: "グループ内の自分の予定表にある予定や例外の件名と日時を最長 31 日分確認します。",
+  }],
+  ["calendar.groups.instances", {
+    es: "Ver repeticiones y excepciones de una serie durante un máximo de 31 días. Se omiten las canceladas.",
+    ja: "定期的な予定とその例外を最長 31 日分確認します。キャンセルされた予定は含みません。",
+  }],
+  ["calendar.work.occurrences", {
+    es: "Ver horarios y tipos de lugar de trabajo durante un máximo de 31 días. Se omite el edificio y el puesto concreto.",
+    ja: "勤務時間と勤務場所の種類を最長 31 日分確認します。建物や座席は含みません。",
+  }],
   ["calendar.groups.events", {
     es: "Ver asuntos y horarios de eventos individuales y series de un calendario propio del grupo.",
     ja: "グループ内の自分の予定表にある単発の予定と定期的な予定の件名や日時を確認します。",
@@ -400,6 +428,34 @@ const actionImpacts = new Map<string, Topic["impact"]>([
   ["teams.chatHosted", inlineItems],
   ["teams.postHosted", inlineItems],
   ["teams.replyHosted", inlineItems],
+  ["people.profile.names", {
+    es: "Ver nombres para mostrar y etiquetas de idioma de tu perfil de trabajo.",
+    ja: "職場のプロフィールの表示名と言語タグを確認します。",
+  }],
+  ["people.profile.positions", {
+    es: "Consultar puestos, empresas y cuáles figuran como actuales en tu perfil de trabajo.",
+    ja: "職場のプロフィールにある役職、勤務先と現職かどうかを確認します。",
+  }],
+  ["people.profile.education", {
+    es: "Consultar nombres de centros de estudios y programas académicos de tu perfil de trabajo.",
+    ja: "職場のプロフィールにある学校名と教育課程名を確認します。",
+  }],
+  ["people.profile.certifications", {
+    es: "Consultar nombres, fechas y emisores de las certificaciones de tu perfil de trabajo.",
+    ja: "職場のプロフィールにある認定資格の名称、発行日と発行元を確認します。",
+  }],
+  ["people.profile.awards", {
+    es: "Consultar nombres, fechas y entidades que otorgaron los premios de tu perfil de trabajo.",
+    ja: "職場のプロフィールにある受賞歴の名称、日付と授与団体を確認します。",
+  }],
+  ["people.profile.patents", {
+    es: "Consultar títulos de patentes, fechas y si están pendientes en tu perfil de trabajo.",
+    ja: "職場のプロフィールにある特許の名称、日付と出願中かどうかを確認します。",
+  }],
+  ["people.profile.publications", {
+    es: "Consultar títulos, fechas y editoriales de las publicaciones de tu perfil de trabajo.",
+    ja: "職場のプロフィールにある出版物のタイトル、日付と出版社を確認します。",
+  }],
   ["people.reporting.directReports", {
     es: "Ver los nombres y correos de quienes dependen de ti. Microsoft exige acceso a los datos básicos de los perfiles de toda la organización.",
     ja: "直属の部下の名前とメールアドレスを表示します。Microsoft は組織全体のプロフィールの基本情報を読み取る権限を要求します。",

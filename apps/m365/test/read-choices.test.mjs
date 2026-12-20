@@ -316,7 +316,7 @@ test("directory, transcript speakers and JPEG content need individual permission
       else if (right.id === "meetings.transcripts.content") assert.match(description, /speaker|oradores|発言者/);
       else {
         assert.match(description, /JPEG/);
-        assert.match(description, /not decode|sin decodificar|デコードせず/);
+        assert.match(description, /not decoded|sin decodificar|デコードせず/);
         assert.match(description, /untrusted|no confiables|安全性は保証されません/);
       }
     }
@@ -473,6 +473,22 @@ test("organization places are independent of calendars, groups and event attachm
     }
     for (const row of attachments) assert.match(describeChoice(row, language).description, /contents are omitted|No se incluye el contenido|内容は取得しません/);
   }
+});
+
+test("work profile browsing does not opt into personal phone numbers or email addresses", () => {
+  const contacts = pick("people.profile.phones", "people.profile.emails");
+  const profile = registered.filter(r => r.id.startsWith("people.profile."));
+  const selected = profile.filter(r => !r.readChoice.separate).map(r => r.id);
+  for (const language of ["en", "es", "ja"]) {
+    const html = select(profile, { language, selected });
+    for (const option of contacts) {
+      assert.ok(option.readChoice.separate && !html.includes(`value="${option.id}" checked`));
+      const { description } = describeChoice(option, language);
+      assert.ok(html.includes(description));
+      assert.match(description, /personal|個人用/);
+    }
+  }
+  assert.throws(() => contentProjection("people.profile.names", '{"address":"string"}'), /Unreviewed/);
 });
 
 test("site terminology requires both its own selection and a visible site lookup", () => {

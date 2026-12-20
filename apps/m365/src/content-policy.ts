@@ -24,6 +24,17 @@ const metadata = new Set(`
 `.trim().split(/\s+/));
 for (let i = 1; i <= 25; i++) metadata.add("categoryDescriptions.category" + i);
 
+const specificMetadata = new Map<string, string[]>([
+  ["people.profile.emails", ["address"]],
+  ["people.profile.phones", ["number"]],
+  ["people.profile.positions", ["detail.jobTitle", "detail.company.displayName"]],
+  ["people.profile.education", ["institution.displayName", "program.displayName"]],
+  ["people.profile.certifications", ["issuedDate", "issuingAuthority"]],
+  ["people.profile.awards", ["issuedDate", "issuingAuthority"]],
+  ["people.profile.patents", ["issuedDate"]],
+  ["people.profile.publications", ["publishedDate", "publisher"]],
+]);
+
 const messageFields = ["text", "mentions.mentionText", "attachments.name", "attachments.contentType"];
 const content = new Map<string, string[]>([
   ["tasks.planner.details", ["description", "checklist.title", "references.alias"]],
@@ -50,7 +61,7 @@ export function contentProjection(op: string, projection: string, separate = fal
   if (individual && !separate) throw new Error("Separate content permission required");
   function visit(value: unknown, path: string) {
     if (value === "string") {
-      if (!metadata.has(path) && !expected.delete(path)) throw new Error("Unreviewed content field");
+      if (!metadata.has(path) && !specificMetadata.get(op)?.includes(path) && !expected.delete(path)) throw new Error("Unreviewed content field");
     } else if (Array.isArray(value)) {
       for (const field of value) visit(field, path);
     } else if (value && typeof value === "object") {
