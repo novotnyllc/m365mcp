@@ -1,5 +1,6 @@
 import { defineRead } from "../contracts.ts";
 
+// Example drive id copied from pinned v1.0/api/driveitem-search.md. Synthetic example value only, never a route input.
 const drive = "b!ISJs1WRro0y0EWgkUYcktDa0mE8zSlFEqFzqRn70Zwp1CEtDEBZgQICPkRbil_5Z";
 const fromItems = ["files.drive.root.children.list", "files.drive.item.children.list"];
 const itemRefs = {
@@ -103,22 +104,6 @@ export const textRange = defineRead({
   fields: { base64: "string", mediaType: "string", offset: "number", total: "number" },
 });
 
-// Same bounded text range through the v1.0 content route, a distinct authority that follows only the documented redirect.
-export const textDownload = defineRead({
-  op: "files.textDownload", topic: "files.drive", source: "Files",
-  label: { en: "Download text range", es: "Descargar rango de texto", ja: "テキストの範囲をダウンロード" },
-  description: "Download a bounded byte range of a local .txt file you own.",
-  terms: "text download range txt texto archivo", example: { driveId: drive, driveItemId: "01ABCDEF", offset: 1, length: 4 },
-  revision: "1", scope: "Files.Read", target: "drives", effect: "read",
-  version: "v1.0", method: "GET", path: "/drives/{drive-id}/items/{driveItem-id}/content",
-  operationId: "drives.GetItemsContent", documentation: "driveitem-get-content",
-  paging: "single", binary: "textDownload",
-  args: { driveId: "driveId", driveItemId: "driveItemId", offset: "integer", length: "integer" },
-  ids: { "drive-id": "driveId", "driveItem-id": "driveItemId" },
-  consumes: itemRefs,
-  fields: { base64: "string", mediaType: "string", offset: "number", total: "number" },
-});
-
 // Read-only docx text from the saved file through the beta contentStream route, with the format checked by the binary kind.
 export const docxDocument = defineRead({
   op: "files.document.docx", topic: "files.document", source: "Files",
@@ -167,7 +152,7 @@ export const xlsxDocument = defineRead({
   fields: { format: "string", source: "string", text: "string", truncated: "boolean" },
 });
 
-// Shared export: the runtime and other lanes import only these seven reads.
-export const reads = Object.freeze([listDrives, rootChildren, itemGet, itemChildren, itemVersions, textRange, textDownload]);
-// Offline-only export: Office text reads are kept out of the shared array so shared imports cannot register them.
+// Shared export: the runtime and other lanes import only these six reads. The unverified v1.0 redirect download is withdrawn pending live proof.
+export const reads = Object.freeze([listDrives, rootChildren, itemGet, itemChildren, itemVersions, textRange]);
+// Offline export: Office text reads are proved here but not yet registered. The integrator registers them only after the m365 choice topic and verified assembly.
 export const officeReads = Object.freeze([docxDocument, pptxDocument, xlsxDocument]);
