@@ -3,11 +3,9 @@ import type { EffectReview } from "@m365mcp/graph/src/effects.ts";
 import type { ApprovedChange } from "./effects.ts";
 
 const labels = new Map<string, [string, string, string]>([
-  ["Drive", ["Your business drive ID", "Id. de tu unidad de trabajo", "自分の職場用ドライブ ID"]],
   ["Folder", ["Workbook folder", "Carpeta del libro", "ブックのフォルダー"]],
   ["Workbook", ["Workbook", "Libro de Excel", "ブック"]],
-  ["Item ID", ["Workbook ID", "Id. del libro", "ブック ID"]],
-  ["Version", ["Current version", "Versión actual", "現在のバージョン"]],
+  ["Version", ["Version fingerprint", "Huella de la versión", "バージョンの識別用ハッシュ"]],
   ["Worksheet", ["Worksheet", "Hoja de cálculo", "ワークシート"]],
   ["Cell", ["Target cell", "Celda de destino", "投稿先のセル"]],
   ["Comment", ["Comment to post", "Comentario que se publicará", "投稿するコメント"]],

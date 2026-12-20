@@ -17,6 +17,7 @@ export function meetingProof(t: ChangeTransport): Action {
   if (create) {
     assert(t.method === "POST" && t.path === "/me/onlineMeetings" && t.operationId === "me.CreateOnlineMeetings" &&
       t.documentation === "application-post-onlinemeetings" && !t.preflights.length, "invalid standalone meeting creation");
+    assert.deepEqual(p.sealedResult, { kind: "meetings.online", consumer: "meetings.online.get", lifetime: 600_000 });
     assert.deepEqual(p.fields, ["subject", "startDateTime", "endDateTime"]);
     assert.deepEqual(p.consumes, {});
     assert.deepEqual(JSON.parse(t.projection), ["id", "subject", "startDateTime", "endDateTime", "participants"]);
@@ -24,6 +25,7 @@ export function meetingProof(t: ChangeTransport): Action {
   }
   const [get] = t.preflights;
   assert(t.method === "PATCH" && t.path === "/me/onlineMeetings/{onlineMeeting-id}" && t.operationId === "me.UpdateOnlineMeetings" &&
+    p.sealedResult === undefined &&
     t.documentation === "onlinemeeting-update" && t.preflights.length === 1 && get && get.path === t.path &&
     get.method === "GET" && get.operationId === "me.GetOnlineMeetings" && get.scope === "OnlineMeetings.Read" &&
     get.documentation === "onlinemeeting-get", "invalid meeting option change");
