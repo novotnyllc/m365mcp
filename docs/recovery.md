@@ -43,6 +43,8 @@ On the original authorized connection, call `microsoft365_execute` with only `{"
 | `Unknown` | Dispatch may be in progress or the final result could not be verified. Stop dependent work. |
 | `Unavailable` | The connection cannot retrieve the receipt. The effect may still have happened. |
 
+When the final receipt is stored, `Accepted` clears the unresolved flag for that dispatch. A later independent approval can therefore proceed without an unresolved warning even when delivery is still pending. `Unknown` retains the flag and can require acknowledgment before independent work. Neither status authorizes a retry. Check the original status and destination before any dependent step. Never interpret a missing warning as proof of failure.
+
 An expected empty 204 response means `Accepted`. For a OneNote append, check the end of the selected page for the exact paragraph. For a deletion or update, check the affected item. A redirect, mismatched response URL or contradictory body or headers leave the result `Unknown`. Keep uncertain work stopped. Never use another intent to retry it.
 
 **After an outage**, check status on the original connection before reconnecting. A completed change can outlast its [message reference](permissions.md#using-mail-references). The reference expires within ten minutes even when the receipt remains available. If the reference is missing or expired, locate the item in Outlook or repeat an authorized read. Never repeat the change to obtain a new reference.
