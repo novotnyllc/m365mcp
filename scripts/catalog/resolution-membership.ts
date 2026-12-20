@@ -1,3 +1,4 @@
+import { noteLocationEvidence } from "./resolution-onenote-locations.ts";
 import { libraryEvidence } from "./resolution-libraries.ts";
 import assert from "node:assert/strict";
 import { groupDirectorySpecs, groupMailSpecs } from "../../packages/graph/src/group-mail.ts";
@@ -19,6 +20,8 @@ const consumers = [...mail, ...groupDirectorySpecs(), planner];
 // Direct membership can establish the group selector only. Each child still
 // needs an independent source, grant, parent chain and projection.
 export const membershipEvidence: typeof sharedMailEvidence = (t, source, registry, lookup, pages) => {
+  const notes = noteLocationEvidence(t, source, registry, lookup, pages);
+  if (notes) return notes;
   const library = libraryEvidence(t, source, registry, lookup, pages);
   if (library) return library;
   const p = JSON.parse(t.preconditions);

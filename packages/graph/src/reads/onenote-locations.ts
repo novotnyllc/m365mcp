@@ -1,0 +1,39 @@
+import { defineRead, type ReadContract } from "../contracts.ts";
+import { locationSpecs, topics } from "../onenote-locations.ts";
+
+const labels: Record<string, [string, string, string]> = {
+  notebooks: ["List notebooks", "Ver blocs de notas", "ノートブック一覧"],
+  sectionGroups: ["List section groups", "Ver grupos de secciones", "セクション グループ一覧"],
+  sections: ["List sections", "Ver secciones", "セクション一覧"],
+  pages: ["List page titles", "Ver títulos de página", "ページのタイトル一覧"],
+  notebookGroups: ["List section groups in a notebook", "Ver grupos de secciones de un bloc", "ノートブック内のセクション グループ一覧"],
+  notebookSections: ["List sections in a notebook", "Ver secciones de un bloc", "ノートブック内のセクション一覧"],
+  childGroups: ["List nested section groups", "Ver subgrupos de secciones", "下位セクション グループ一覧"],
+  groupSections: ["List sections in a section group", "Ver secciones de un grupo", "セクション グループ内のセクション一覧"],
+  sectionPages: ["List page titles in a section", "Ver títulos de página en una sección", "セクション内のページ タイトル一覧"],
+  notebook: ["Check one notebook", "Consultar un bloc de notas", "ノートブックの確認"],
+  sectionGroup: ["Check one section group", "Consultar un grupo de secciones", "セクション グループの確認"],
+  section: ["Check one section", "Consultar una sección", "セクションの確認"],
+  page: ["Check one page title", "Consultar el título de una página", "ページ タイトルの確認"],
+  recent: ["List recently accessed notebooks", "Ver blocs de notas recientes", "最近使用したノートブック一覧"],
+};
+const locations = {
+  groups: ["Microsoft 365 group", "Grupo de Microsoft 365", "Microsoft 365 グループ", "in a group you belong to directly"],
+  sites: ["SharePoint site", "Sitio de SharePoint", "SharePoint サイト", "on a verified SharePoint site in your organization"],
+  me: ["My accessible notebooks", "Mis blocs de notas accesibles", "アクセスできるノートブック", "across your own and shared notebooks"],
+};
+
+export const locationReads: readonly ReadContract[] = Object.freeze(locationSpecs().map(spec => {
+  const label = labels[spec.op.split(".")[2] ?? ""];
+  const location = locations[spec.target];
+  if (!label) throw new Error("Missing OneNote label");
+  const [en, es, ja] = label;
+  const recent = spec.op === "onenote.me.recent";
+  return defineRead({
+    ...spec, topic: topics[spec.target],
+    label: { en: location[0] + " · " + en, es: location[1] + " · " + es, ja: location[2] + "の" + ja },
+    description: recent ? "Read names of recently accessed notebooks. Choose whether to include notebooks you own."
+      : en + " " + location[3] + ". Read names, dates and location details without page bodies or links.",
+    terms: ["OneNote", ...location, ...label].join(" "),
+  });
+}));

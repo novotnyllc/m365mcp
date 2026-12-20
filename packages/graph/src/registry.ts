@@ -22,6 +22,7 @@ import { groupDirectoryReads, groupMailReads, groupMembership } from "./reads/ma
 import { memberLookup, sharedInboxReads } from "./reads/mail-shared.ts";
 import { reads as mail } from "./reads/mail.ts";
 import { eventReadContracts, reads as meetings } from "./reads/meetings.ts";
+import { locationReads as noteLocations } from "./reads/onenote-locations.ts";
 import { reads as onenote, resourceReads } from "./reads/onenote.ts";
 import { profileReads, profileSelectors, profileVisibility } from "./reads/people-profile.ts";
 import { memberLookup as peopleMemberLookup, sharedPeopleReads } from "./reads/people-shared.ts";
@@ -33,7 +34,7 @@ import { driveWorkbookSpecs } from "./workbook-drive.ts";
 
 const driveWorkbooks = driveWorkbookSpecs().map(spec => defineRead(spec));
 const typedCalculations = [...booleanCalculations, ...dateCalculations, ...textCalculations];
-const pendingReads: readonly ReadContract[] = [...heldTeamsReads, attachmentText, plannerRequirements];
+const pendingReads: readonly ReadContract[] = [...noteLocations, ...heldTeamsReads, attachmentText, plannerRequirements];
 
 // Eligible for separate consent and review in the application release snapshot.
 const candidates: readonly ReadContract[] = [

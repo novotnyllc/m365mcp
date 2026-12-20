@@ -1,13 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { classify, review, type Source } from "../families.ts";
+import { locationReads } from "../../../packages/graph/src/reads/onenote-locations.ts";
+import { evidenceReads } from "../../../packages/graph/src/registry.ts";
+import { membershipEvidence } from "../resolution-membership.ts";
+import { ownRecent, recentSelfEvidence } from "../provenance-self.ts";
 import { reads } from "../../../packages/graph/src/reads/onenote.ts";
 import { mediaEvidence } from "../resolution-media.ts";
 import { notebookPair } from "../resolution-notebooks.ts";
 import { trustedReads } from "../resolution.ts";
 import { area, resolutions } from "./onenote.ts";
 
-function operation(method: string, path: string, version = "v1.0"): Source {
+function operation(method: string, path: string, version = "v1.0"): Extract<Source, { kind: "operation" }> {
   return {
     kind: "operation", id: version + ":" + method + " " + path, version, topic: "OneNote", subgroup: "onenote", method, path,
     operationId: "onenote.operation", documentation: [], scopes: [], body: method !== "GET", parameters: [], grouped: [],
@@ -99,7 +103,7 @@ test("unknown owners, segments and methods stay unclassified", () => {
 test("OneNote metadata proofs keep both role hierarchies separate and preserve the alternate section page", () => {
   const transports = trustedReads(reads);
   assert.equal(transports.length, 22);
-  assert.equal(resolutions.length, 27);
+  assert.equal(resolutions.length, 89);
   assert.equal(new Set(resolutions.map(proof => proof.sourceId)).size, resolutions.length);
   for (const transport of transports) {
     const { id, path, operationId, documentation } = transport;
@@ -218,5 +222,72 @@ test("a resource read proves its page lookups independently under each notebook 
     assert.throws(() => verify(rules, scopes.filter(s => s !== candidate.scope)));
     assert.throws(() => verify({ ...rules, binaryHelpers: rules.binaryHelpers.slice(1) }));
     assert.throws(() => verify({ ...rules, consumes: JSON.parse((candidate === proof ? shared : proof).preconditions).consumes }));
+  }
+});
+
+test("every OneNote location has exact read evidence for both versions and a separate location proof", () => {
+  const registry = new Map(trustedReads(evidenceReads).map(t => [t.id, t]));
+  for (const t of trustedReads(locationReads)) {
+    for (const version of ["v1.0", "beta"]) {
+      const proof = resolutions.find(r => r.sourceId === version + ":" + t.operationId);
+      assert.ok(proof?.kind === (version === "v1.0" ? "selected" : "alternate"));
+      assert.equal(proof.transportId, t.id);
+      assert.equal(proof.target, t.target);
+      assert.equal(proof.path, t.path);
+      assert.equal(proof.scope, "Notes.Read.All");
+      assert.equal(proof.preconditions, t.preconditions);
+      assert.equal(proof.projection, t.projection);
+      assert.equal(proof.paging, t.paging);
+      assert.equal(proof.documentation, version === "beta" && t.documentation === "onenotesection-get"
+        ? "section-get" : t.documentation);
+    }
+    const conditions = JSON.parse(t.preconditions);
+    const parameters = [...Object.keys(conditions.ids ?? {}), ...(t.paging === "page" ? ["$top", "$skip"] : []),
+      ...(conditions.noteLocation.query ? ["$expand"] : []), conditions.noteLocation.recent ? "includePersonalNotebooks" : "$select"];
+    const source = { ...operation("GET", t.path), id: "v1.0:" + t.operationId, operationId: t.operationId, parameters,
+      selector: t.target, scopes: [t.scope], documentation: [t.documentation] };
+    assert.throws(() => membershipEvidence(t, { ...source, parameters: [] }, registry, () => undefined, new Map()),
+      /missing OneNote selector/);
+    if (t.target === "me") {
+      assert.deepEqual(membershipEvidence(t, source, registry, () => undefined, new Map()), []);
+      continue;
+    }
+    const helper = registry.get(t.target === "groups" ? "mail.groups.memberships" : "sharepoint.sites.get");
+    assert.ok(helper);
+    const parent = { ...operation("GET", helper.path), id: "v1.0:" + helper.operationId, operationId: helper.operationId,
+      documentation: [helper.documentation], scopes: [helper.scope], selector: helper.target };
+    const lookup = () => ({ group: { status: "review", effect: "read" }, source: parent });
+    const pages = new Map([["v1.0:api/" + helper.documentation + ".md", parent.scopes]]);
+    assert.deepEqual(membershipEvidence(t, source, registry, lookup, pages), [parent.id]);
+    assert.throws(() => membershipEvidence(t, source, registry, lookup, new Map()));
+    assert.throws(() => membershipEvidence(t, source, new Map(), lookup, pages));
+    assert.throws(() => membershipEvidence({ ...t, preconditions: "{}" }, source, registry, lookup, pages));
+    assert.throws(() => membershipEvidence({ ...t, scope: "Notes.Read" }, source, registry, lookup, pages));
+  }
+});
+
+test("the only named-user equivalence is the explicitly self-only recent notebook function", () => {
+  const { slug, scope, own, user, path, alias } = ownRecent;
+  const page = ["GET " + path, "GET " + alias.replace("{user-id}", "{id | userPrincipalName}"),
+    "The `{id | userPrincipalName}` for the user must match the user encoded in the authorization token used to make the request."].join("\n");
+  for (const version of ["v1.0", "beta"]) {
+    const sources: Source[] = [true, false].map(isMe => ({
+      ...operation("GET", isMe ? path : alias, version), selector: isMe ? "me" : "users", documentation: [slug], scopes: [scope],
+      id: version + ":" + (isMe ? own : user), operationId: isMe ? own : user,
+      parameters: [...(isMe ? [] : ["user-id"]), "includePersonalNotebooks", "$top"],
+    }));
+    const evidence = { sources, pageScopes: new Map([[version + ":api/" + slug + ".md", [scope]]]),
+      groupSchemas: new Map(sources.map(s => [s.id, "response"])) };
+    const link = recentSelfEvidence(version, page, evidence);
+    assert.equal(link.sourceId, version + ":" + user);
+    const proof = resolutions.find(r => r.sourceId === link.sourceId);
+    assert.ok(proof?.kind === "alias" && proof.transportId === ownRecent.authority);
+    for (const token of ["must match", "GET /me/", "GET /users/"]) {
+      assert.throws(() => recentSelfEvidence(version, page.replace(token, ""), evidence));
+    }
+    assert.throws(() => recentSelfEvidence(version, page, { ...evidence, pageScopes: new Map() }));
+    assert.throws(() => recentSelfEvidence(version, page, { ...evidence, sources: sources.map(s => ({ ...s, parameters: [] })) }));
+    evidence.groupSchemas.set(link.sourceId, "different");
+    assert.throws(() => recentSelfEvidence(version, page, evidence));
   }
 });

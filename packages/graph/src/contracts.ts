@@ -10,6 +10,7 @@ import { checkLibrarySite, libraryItem, pagePart, sitePolicy, siteQuery } from "
 import { mailDeltaRow, mailDeltaSelect, validateMailDelta } from "./mail-delta.ts";
 import { sharingPolicy, sharingProbe, sharingRow } from "./file-sharing.ts";
 import { libraryPolicy, type Library } from "./file-locations.ts";
+import { noteLocation, recentSegment, verifyNoteLocation } from "./onenote-locations.ts";
 import { groupMailPolicy } from "./group-mail.ts";
 import { reportingUsers } from "./shared-people.ts";
 import { sharedPolicy, type Workload } from "./shared-peer.ts";
@@ -137,12 +138,14 @@ function parameters(spec: ReadSpec) {
   const named = rootNamePolicy(spec, bound);
   const shared = sharedPolicy(spec, bound);
   const library = libraryPolicy(spec, bound);
+  const notes = noteLocation(spec);
+  if (notes?.recent) bound.add("includePersonalNotebooks");
   const groupMail = spec.method === "GET" && spec.groupMail === true ? groupMailPolicy(spec) : undefined;
   if ("groupMail" in spec || spec.op.startsWith("mail.groups.") || spec.op === "tasks.planner.membershipPlans" ||
       spec.produces?.kind.startsWith("mail.group") ||
       Object.values(spec.consumes ?? {}).some(rule => rule.kind.startsWith("mail.group")) ||
       /^\/me\/memberOf(?:\/|$)|^\/groups\/[^/]+(?:$|\/(?:members|owners|conversations|threads|posts)(?:\/|$))/i.test(spec.path)) {
-    requireSpec(groupMail || library?.library === "shared");
+    requireSpec(groupMail || library?.library === "shared" || notes?.boundary?.authority === "mail.groups.memberships");
   }
   const shape: Record<string, z.ZodType> = {};
   const types: string[] = [];
@@ -207,6 +210,7 @@ function parameters(spec: ReadSpec) {
     bound.add("q");
   }
   for (const segment of parts) {
+    if (notes?.recent && segment === recentSegment) continue;
     if (named && (segment === "root:" || segment === "{item-path}")) continue;
     if (spec.method === "GET" && spec.ownPlanner && segment === "{user-id}") continue;
     if (spec.method === "GET" && spec.teamsSelf && (segment === "{user-id}" || segment === accessSegment)) continue;
@@ -381,7 +385,7 @@ function parameters(spec: ReadSpec) {
     shape.limit = z.int().min(1).max(10).optional();
     types.push("limit?:number");
   }
-  return { binaryHelpers, sharedMailboxHelpers, shared, groupMail, library, window, cells, schema: z.strictObject(shape), params: types.join(",") };
+  return { binaryHelpers, sharedMailboxHelpers, shared, groupMail, notes, library, window, cells, schema: z.strictObject(shape), params: types.join(",") };
 }
 
 // Projection has already validated field names and bounded the depth. Include
@@ -411,7 +415,7 @@ export function defineRead(descriptor: ReadSpec) {
   requireSpec((version === "v1.0" || version === "beta") && (method === "GET" || method === "POST") &&
     (paging === "page" || paging === "single") && operationId.trim() && /^[\w.-]+$/.test(documentation) &&
     /^[a-zA-Z][\w-]*(?:\.[\w-]+)+$/.test(scope));
-  const { schema, params, binaryHelpers, sharedMailboxHelpers, shared, groupMail, library, window, cells } = parameters(spec);
+  const { schema, params, binaryHelpers, sharedMailboxHelpers, shared, groupMail, notes, library, window, cells } = parameters(spec);
   const mailDelta = spec.method === "GET" && spec.mailDelta;
   if ("mailDelta" in spec || /^mail\.(?:messages|folders|notes)\.delta$/.test(op) ||
       /^\/me\/(?:notes|mailFolders(?:\/[^/]+\/messages)?)\/delta$/i.test(path)) validateMailDelta(spec);
@@ -510,6 +514,8 @@ export function defineRead(descriptor: ReadSpec) {
   if (spec.method === "GET" && spec.calendarShared !== undefined) for (const key of calendarChecks) select.add(key);
   const expandParent = spec.method === "GET" ? (termSet ? "parentGroup" : spec.expandParent) : undefined;
   if (expandParent) select.delete(expandParent);
+  for (const key of notes?.expand ?? []) select.delete(key);
+  if (notes && !notes.recent && !notes.expand.length) select.add("userRole");
   if (spec.method === "GET" && spec.listTitle) select.delete("fields");
   if (spec.method === "GET" && spec.tenantSite) select.add("sharepointIds");
   if (spec.method === "GET" && (spec.ownNotebook || spec.sharedNotebook)) select.add("userRole");
@@ -548,6 +554,7 @@ export function defineRead(descriptor: ReadSpec) {
         mailDeltaMarker: mailDelta ? "series-v1" : undefined,
         sharingSelect: sharing?.select, sharingHelper: sharing?.helper,
         library: spec.library, librarySelect: library?.select, libraryHelpers: library?.membership?.helpers,
+        noteLocation: notes && { query: notes.query, expand: notes.expand, recent: notes.recent, helpers: notes.helpers },
         groupMail: spec.groupMail, groupMailHelpers: groupMail?.helpers, groupMailSelect: groupMail?.select,
         sharedMember: spec.sharedMember, sharedResource: spec.sharedResource, sharedSelect: shared?.adapter.select, sharedHelpers: shared?.helpers,
         ownPlanner: spec.ownPlanner, teamsText: spec.teamsText, teamsUser: spec.teamsUser, teamsSelf: spec.teamsSelf,
@@ -587,6 +594,7 @@ export function defineRead(descriptor: ReadSpec) {
       if (op === namedRoot && slot === "item-path") return namedSegment(args.name);
       if (spec.method === "GET" && spec.driveSearch && slot === "q") return driveLiteral(args.q);
       if (spec.workbook && slot === "address" && typeof args.address === "string") return args.address;
+      if (notes?.recent && slot === "includePersonalNotebooks") return String(args[slot]);
       const key = spec.ids?.[slot];
       const segment = key && args[key];
       if (typeof segment !== "string") throw new GraphError("invalid_arguments");
@@ -611,6 +619,7 @@ export function defineRead(descriptor: ReadSpec) {
       if (!spec.skipSelect && !binary) url.searchParams.set("$select", [...select].join(","));
       if (!single && !skipTop) url.searchParams.set("$top", String(size));
       if (expandParent) url.searchParams.set("$expand", expandParent);
+      if (notes?.query) url.searchParams.set("$expand", notes.query);
       if (spec.listTitle) url.searchParams.set("$expand", "fields(select=Title)");
       if (spec.sharedNotebook && !single) url.searchParams.set("$filter", "userRole eq 'Reader' or userRole eq 'Contributor'");
       if (spec.ownNotebook && !single) url.searchParams.set("$filter", "userRole eq 'Owner'");
@@ -643,6 +652,7 @@ export function defineRead(descriptor: ReadSpec) {
         if (!series) throw new GraphError("invalid_cursor");
         return fields.project(mailDeltaRow(op, row, args, series));
       }
+      if (notes) verifyNoteLocation(row, notes);
       if (op === "sharepoint.pages.part") row = pagePart(row, args.partId);
       if (spec.method === "GET" && spec.ownDrive) {
         const owner = property(row, ["owner", "user", "id"]);
@@ -722,6 +732,7 @@ export function defineRead(descriptor: ReadSpec) {
         adapter: sharingProbe, authority: sharingProbe.authority, peer: false as const } :
       library?.membership ? { args: { ...args, tenant: identity?.tid?.toLowerCase() }, adapter: library.membership,
         authority: library.authority, peer: false as const } :
+      notes?.boundary ? { ...notes.boundary, args: { ...args, tenant: identity?.tid }, peer: false as const } :
       groupMail && { args, adapter: groupMail, authority: "mail.groups.memberships", peer: false as const };
     return { url, method, body, single, size, project, constrain, skipTop, pagingKey, workbook, binary, taskData,
       verifyParent, verifyMember, memberLookup, resource, library, sharing, mailDelta, mailDeltaPrefer };
