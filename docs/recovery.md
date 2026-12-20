@@ -16,3 +16,23 @@ Use two separate installations, two invited test accounts and two independent gr
 2. Restrict privileged access. Disable compromised federation and revoke affected families. Coordinate upstream session and consent revocation with the tenant administrator. Check downstream access with the backend operator. Replace exposed keys, re-encrypt trusted records under the new version and retire old keys. Rotation alone cannot retract copied credentials.
 3. For an uncertain write, stop the workflow. Check Sent Items, the destination folder or the relevant backend with an authorized operator. Record the outcome privately. If still uncertain, leave it unresolved. Never resend on timeout, reconnect or receipt expiry.
 4. Redeploy reviewed code and configuration. Reconcile restored state offline as above. Repeat affected denial checks and an authorized control request. Reopen only after verifying current restrictions, destination state for resumed workflows and safe telemetry. Keep unresolved paths closed.
+
+## Mail receipts
+
+On the original authorized connection, call `microsoft365_execute` with only `{"status":"<intentId>"}` using the ID from the [proposal](consent.md#approve-one-change). A status check never dispatches a change.
+
+| Receipt | What to do |
+| --- | --- |
+| `Proposed` | Review or cancel the pending change in the browser. |
+| `NotSent` | No dispatch occurred. Inspect the latest target before requesting a fresh review. |
+| `Rejected` | Graph refused the request. Resolve the reported problem or conflict before a fresh review. |
+| `Completed` | Use the returned message ID for the move or draft. Check the result in Outlook. |
+| `Accepted` | Graph accepted a new send for processing. Delivery remains unconfirmed. Do not send again. |
+| `Unknown` | Dispatch may be in progress or the final result could not be verified. Stop dependent work. |
+| `Unavailable` | The connection cannot retrieve the receipt. The effect may still have happened. |
+
+A lost response, interrupted result recording or unverifiable provider response can leave an unknown outcome even when Outlook changed. For example, a missing or transformed body in the response to a new draft, reply or body edit yields `Unknown`. Check the intended account in Outlook. Compare Sent Items against the recipients, time, subject and body. For a move inspect both folders. For a draft inspect Drafts, the conversation and the exact changed fields. A delayed sync or missing item cannot prove failure. Recheck status and keep uncertain work stopped.
+
+An unresolved dispatch can trigger a warning on the next approval across **all connections to that mailbox**. Acknowledge only after checking Outlook and verifying that the new request is a separate change. Acknowledgment allows that separate dispatch. It does not resolve the earlier receipt or make replay safe.
+
+The duplicate guard lasts 30 days from dispatch, or from proposal creation if never dispatched. Revocation can erase receipt details sooner while leaving the guard. A fresh login cannot retrieve the earlier receipt. Expiry, loss of access and absence of a warning never establish that a change is safe to repeat.
