@@ -28,8 +28,8 @@ test('SF1–3 count synthetic callback, identity and assertion denials without s
   assert.equal((await f.broker.fetch(callback)).status, 200);
   assert.equal((await f.broker.fetch(callback)).status, 400);
   counts(f.db, { callback_binding: 2 });
-  assert.equal((await f.choices(undefined, { acct: 1 })).status, 503);
-  assert.equal((await f.choices(undefined, { oid: crypto.randomUUID() })).status, 400);
+  assert.equal((await f.choices({ acct: 1 })).status, 503);
+  assert.equal((await f.choices({ oid: crypto.randomUUID() })).status, 400);
   const delegated = await f.select(['Mail.Read']);
   assert.equal((await f.broker.fetch(f.callback(delegated, { oid: other }))).status, 503);
   const calls = f.upstream.calls.length;
@@ -67,17 +67,6 @@ test('SF5 only proven reuse counts and stale credentials never dispatch', async 
   assert.equal((await f.call(rotated.access_token)).status, 401);
   assert.equal(dispatch, 0);
   counts(f.db, { callback_binding: 1, code_reuse: 1, refresh_reuse: 1, stale: 2 });
-});
-
-test('SF8 count a competing replacement when the winning exchange retires its sibling', async t => {
-  const f = fixture(t);
-  const first = await f.connect();
-  const a = await f.code(['Mail.Read', 'Mail.Send'], first.access_token);
-  const b = await f.code(['Mail.Read', 'Files.Read'], first.access_token);
-  assert.equal((await f.exchange(a)).status, 200);
-  counts(f.db, { replacement: 1 });
-  assert.equal((await f.exchange(b)).status, 400);
-  counts(f.db, { replacement: 1, callback_binding: 1 });
 });
 
 test('SF6–7 count record authentication failure and admission without exposing details', async t => {

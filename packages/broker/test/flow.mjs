@@ -42,9 +42,9 @@ export function fixture(t) {
     },
   };
   let broker;
-  function start(params = {}, prior) {
+  function start(params = {}) {
     const request = new Request(issuer + '/authorize?' + new URLSearchParams({ ...auth, ...params }));
-    return prior ? broker.authorizeReplacement(request, prior) : broker.fetch(request);
+    return broker.fetch(request);
   }
   async function consent(page, selected = [], decision = 'allow', headers) {
     return broker.fetch(post(issuer + '/oauth/consent', [
@@ -55,15 +55,15 @@ export function fixture(t) {
     assert.equal(page.status, 303);
     return new Request(upstream.callback(location(page), claims), { headers: { Cookie: cookie(page) } });
   }
-  async function choices(prior, claims) {
-    const login = await start({}, prior);
+  async function choices(claims) {
+    const login = await start();
     return broker.fetch(callback(login, claims));
   }
-  async function select(selected, prior) {
-    return consent(await choices(prior), selected);
+  async function select(selected) {
+    return consent(await choices(), selected);
   }
-  async function code(selected = ['Mail.Read'], prior) {
-    const page = await select(selected, prior);
+  async function code(selected = ['Mail.Read']) {
+    const page = await select(selected);
     const result = await broker.fetch(callback(page));
     assert.equal(result.status, 303);
     const url = new URL(location(result));
@@ -79,8 +79,8 @@ export function fixture(t) {
       code_verifier: verifier, ...overrides,
     }));
   }
-  async function connect(selected, prior) {
-    const response = await exchange(await code(selected, prior));
+  async function connect(selected) {
+    const response = await exchange(await code(selected));
     assert.equal(response.status, 200);
     return response.json();
   }
