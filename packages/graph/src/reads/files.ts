@@ -170,7 +170,22 @@ export const textDownload = defineRead({
 });
 
 
-export const reads = Object.freeze([listDrives, rootChildren, itemGet, itemChildren, itemVersions, textRange]);
+// Bounded search of one drive root under a producer-bound drive. The q text is typed and encoded by the contract.
+export const rootSearch = defineRead({
+  op: "files.drive.root.search", topic: "files.drive", source: "Files",
+  label: { en: "Search drive files", es: "Buscar archivos de la unidad", ja: "ドライブ内のファイルを検索" },
+  description: "Search the root of a drive you can access by name.",
+  terms: "search find files drive buscar archivos ファイル 検索", example: { driveId: drive, q: "report" },
+  revision: "1", scope: "Files.Read", target: "drives", effect: "read",
+  version: "v1.0", method: "GET", path: "/drives/{drive-id}/root/search(q='{q}')",
+  operationId: "v1.0:api/driveitem-search.md#GET /drives/{}/root/search(q='{}')", documentation: "driveitem-search",
+  paging: "page", pagingKey: "$skipToken", driveSearch: true,
+  args: { driveId: "driveId", q: "text" }, ids: { "drive-id": "driveId" },
+  consumes: { driveId: { kind: "files.drive", from: ["files.drives.list"] } },
+  localItem: true, matchArgs: { "parentReference.driveId": "driveId" },
+  fields: { id: "driveItemId", name: "string", size: "number", file: { nullable: { mimeType: "string" } }, folder: { nullable: { childCount: "number" } } },
+});
+export const reads = Object.freeze([listDrives, rootChildren, itemGet, itemChildren, itemVersions, textRange, rootSearch]);
 // Build-only evidence export for the unverified v1.0 redirect read. Never imported by release or JS selection.
 export const buildOnlyReads = Object.freeze([textDownload]);
 // Offline export: Office text reads are proved here but not yet registered. The integrator registers them only after the m365 choice topic and verified assembly.
