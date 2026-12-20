@@ -3,10 +3,10 @@ import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { baseScopes } from "../../src/mail.ts";
 import { reads as personal } from "../../src/reads/people.ts";
-import { profileReads } from "../../src/reads/people-profile.ts";
+import { profileReads, profileSelectors, profileVisibility } from "../../src/reads/people-profile.ts";
 import { MailReader, type GraphGrant, type Page } from "../../src/transport.ts";
 
-const reads = [...personal, ...profileReads];
+const reads = [...personal, ...profileReads, ...profileSelectors, ...profileVisibility];
 
 function setup(t: TestContext) {
   const db = new DatabaseSync(":memory:");
@@ -317,5 +317,43 @@ test("signed-in profile entries use protected references to check recorded audie
     respond({ id: "Other", ...saved });
     await assert.rejects(reader.read(grant, "people." + check, { entryId }), { code: "provider_error" });
     prior = entryId;
+  }
+});
+
+test("profile selectors use independent grants and never accept an ordinary list or different facet as an issuer", async t => {
+  const { reader, grant, calls, read } = setup(t);
+  const display = { displayName: "Example" };
+  const address = { type: "other" };
+  const saved = { allowedAudiences: "organization", lastModifiedDateTime: null };
+  let other: string | undefined;
+  for (const [name, path, expected] of [
+    ["names", "names", display], ["emails", "emails", address], ["phones", "phones", address],
+    ["positions", "positions", { detail: { jobTitle: "Editor" } }],
+    ["education", "educationalActivities", { institution: display }], ["projects", "projects", display],
+    ["certifications", "certifications", display], ["awards", "awards", display], ["interests", "interests", display],
+    ["patents", "patents", display], ["publications", "publications", display],
+    ["skills", "skills", display], ["languages", "languages", display],
+  ] as const) {
+    const producer = "profile." + name + ".select";
+    const check = "profile." + name + ".visibility";
+    const endpoint = "beta/me/profile/" + path;
+    const legacy = personal.find(contract => contract.right.id === "people.profile." + name);
+    assert(legacy && !JSON.parse(legacy.transport.preconditions).produces);
+    const original = { ...grant, rights: [legacy.right] };
+    const before = calls.length;
+    await assert.rejects(reader.read(original, "people." + producer, {}), { code: "unavailable" });
+    assert.equal(calls.length, before);
+    const row = { id: "RawItem=", ...expected, address: "PRIVATE", number: "PRIVATE", description: "PRIVATE" };
+    const result = await read(producer, {}, endpoint, "id," + Object.keys(expected).join(","), row);
+    const entryId = ref(result);
+    assert.deepEqual(result.items, [{ id: entryId, ...expected }]);
+    const item = await read(check, { entryId }, endpoint + "/RawItem%3D", "id,allowedAudiences,lastModifiedDateTime",
+      { ...row, ...saved }, "single");
+    assert.deepEqual(item.items, [{ id: entryId, ...saved }]);
+    const removed = { ...grant, rights: grant.rights.filter(r => r.id !== "people." + producer) };
+    await assert.rejects(reader.read(removed, "people." + check, { entryId }), { code: "unavailable" });
+    if (other) await assert.rejects(reader.read(grant, "people." + check, { entryId: other }));
+    assert.equal(calls.length, before + 2);
+    other = entryId;
   }
 });
