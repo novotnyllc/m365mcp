@@ -1,6 +1,6 @@
 import { defineRead, type ReadContract } from "../contracts.ts";
 import { exampleDriveId } from "../drive-example.ts";
-import { librarySpecs } from "../file-locations.ts";
+import { librarySpecs, navigationSpecs } from "../file-locations.ts";
 
 const examples = {
   teams: { teamId: "11111111-2222-3333-4444-555555555555" },
@@ -29,5 +29,26 @@ export const locationReads: readonly ReadContract[] = Object.freeze(librarySpecs
     ...spec, source: "Files", label: { en, es, ja }, terms: terms[spec.library],
     example: { ...examples[spec.library], ...(root && { driveId: exampleDriveId }) },
     description: en + ". " + detail + " File contents and sharing links are excluded.",
+  });
+}));
+
+const navigationLabels = {
+  "files.teams.browse": ["Browse the top level of a team library", "Explorar el primer nivel de una biblioteca de equipo", "チーム ライブラリの最上位を参照"],
+  "files.shared.browse": ["Browse the top level of a group library", "Explorar el primer nivel de una biblioteca de grupo", "グループ ライブラリの最上位を参照"],
+  "files.sharepoint.browse": ["Browse the top level of a SharePoint library", "Explorar el primer nivel de una biblioteca de SharePoint", "SharePoint ライブラリの最上位を参照"],
+  "files.teams.children": ["List files and subfolders in a team folder", "Ver archivos y subcarpetas de una carpeta de equipo", "チームのフォルダー内のファイルとサブフォルダーを一覧表示"],
+  "files.shared.children": ["List files and subfolders in a group folder", "Ver archivos y subcarpetas de una carpeta de grupo", "グループのフォルダー内のファイルとサブフォルダーを一覧表示"],
+  "files.sharepoint.children": ["List files and subfolders in a SharePoint folder", "Ver archivos y subcarpetas de una carpeta de SharePoint", "SharePoint フォルダー内のファイルとサブフォルダーを一覧表示"],
+  "files.teams.get": ["Inspect one team file or folder", "Consultar un archivo o una carpeta de equipo", "チームのファイルまたはフォルダーの詳細を確認"],
+  "files.shared.get": ["Inspect one group file or folder", "Consultar un archivo o una carpeta de grupo", "グループのファイルまたはフォルダーの詳細を確認"],
+  "files.sharepoint.get": ["Inspect one SharePoint file or folder", "Consultar un archivo o una carpeta de SharePoint", "SharePoint のファイルまたはフォルダーの詳細を確認"],
+} as const;
+
+export const navigationReads: readonly ReadContract[] = Object.freeze(navigationSpecs().map(spec => {
+  const [en, es, ja] = navigationLabels[spec.op as keyof typeof navigationLabels];
+  return defineRead({
+    ...spec, source: "Files", label: { en, es, ja }, terms: terms[spec.library] + " folder subfolders carpeta フォルダー",
+    example: { ...examples[spec.library], driveId: exampleDriveId, ...("driveItemId" in spec.args && { driveItemId: "AB123" }) },
+    description: en + ". Return protected references, names, sizes, folder counts and timestamps only. No contents or sharing links.",
   });
 }));

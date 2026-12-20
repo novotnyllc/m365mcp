@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { ReadSpec } from "./contracts.ts";
 import { groupMembershipProbe } from "./group-mail.ts";
 import { GraphError, object } from "./mail.ts";
+import { breadcrumb, folderName } from "./file-evidence.ts";
 import { identifiers } from "./projection.ts";
 
 const parents = {
@@ -52,6 +53,32 @@ function children(library: Library) {
   } as const;
 }
 
+export type Navigation = "browse" | "children" | "get";
+
+function navigation(library: Library, action: Navigation) {
+  const base = children(library);
+  const prefix = base.topic + ".";
+  const item = action !== "browse";
+  const detail = action === "get";
+  return {
+    ...base, op: prefix + action, paging: detail ? "single" : "page",
+    operationId: !item ? base.operationId : detail ? "drives.GetItems" : "drives.items.ListChildren",
+    documentation: detail ? "driveitem-get" : base.documentation,
+    path: !item ? base.path : "/drives/{drive-id}/items/{driveItem-id}" + (detail ? "" : "/children"),
+    args: { ...base.args, ...(item && { driveItemId: "driveItemId" as const }) },
+    ids: { ...base.ids, ...(item && { "driveItem-id": "driveItemId" }) },
+    consumes: { ...base.consumes, ...(item && { driveItemId: { kind: prefix + "entry",
+      from: [prefix + "browse", prefix + "children"], parents: [parents[library].key, "driveId"] } }) },
+    ...(!detail && { produces: { field: "id", kind: prefix + "entry" } }),
+    matchArgs: { ...base.matchArgs, ...(action === "children" && { "parentReference.id": "driveItemId" }) },
+    fields: { id: "driveItemId", ...base.fields, folder: { optional: { childCount: "number" } },
+      ...(detail && { createdDateTime: "string" as const }) },
+  } as const;
+}
+const navigationPins = (["teams", "shared", "sharepoint"] as const).flatMap(library =>
+  (["browse", "children", "get"] as const).map(action => navigation(library, action)));
+export function navigationSpecs() { return structuredClone(navigationPins); }
+
 const pins = [producer("files.teams.libraries"), producer("files.shared.library"),
   producer("files.sharepoint.libraries"), producer("files.sharepoint.default"),
   children("teams"), children("shared"), children("sharepoint")] as const;
@@ -75,8 +102,9 @@ function joined(consumer: string) {
 }
 
 export function libraryPolicy(spec: ReadSpec, bound: Set<string>) {
-  const pin = pins.find(item => item.op === spec.op);
-  const kind = /^files\.(teams|shared|sharepoint)\.library$/;
+  const nav = navigationPins.find(item => item.op === spec.op);
+  const pin = nav ?? pins.find(item => item.op === spec.op);
+  const kind = /^files\.(teams|shared|sharepoint)\.(library|entry)$/;
   if (!pin && !("library" in spec) && !kind.test(spec.produces?.kind ?? "") &&
       !Object.values(spec.consumes ?? {}).some(rule => kind.test(rule.kind)) &&
       !/^\/(?:sites|groups)\/[^/]+\/drives?$/i.test(spec.path)) return;
@@ -91,7 +119,10 @@ export function libraryPolicy(spec: ReadSpec, bound: Set<string>) {
   if (root) bound.add(key);
   const membership = library === "shared" ? groupMembershipProbe(operationId) :
     library === "teams" ? joined(operationId) : undefined;
-  return { library, root, key, authority, membership, select: root ? ["sharepointIds", "deleted", "malware"] : ["sharepointIds"] };
+  const action = nav?.op.split(".").at(-1) as Navigation | undefined;
+  return { library, root, key, authority, membership, action, select: nav ?
+    ["sharepointIds", "deleted", "malware", "file", "root", "package", "pendingOperations", "specialFolder", "bundle"] :
+    root ? ["sharepointIds", "deleted", "malware"] : ["sharepointIds"] };
 }
 
 function guid(value: unknown) {
@@ -126,7 +157,7 @@ export function libraryStamp(policy: NonNullable<ReturnType<typeof libraryPolicy
     }
     if (!object(parent) || parent.driveId !== drive || parent.shareId != null ||
         parent.driveType !== "documentLibrary" || !identifiers.driveItemId.safeParse(parent.id).success ||
-        parent.path !== "/drives/" + drive + "/root:" || !Number.isSafeInteger(row.size) || Number(row.size) < 0 ||
+        (!policy.action && parent.path !== "/drives/" + drive + "/root:") || !Number.isSafeInteger(row.size) || Number(row.size) < 0 ||
         parent.siteId != null && !sameSite(parent.siteId)) {
       throw new GraphError("provider_error");
     }
@@ -136,4 +167,59 @@ export function libraryStamp(policy: NonNullable<ReturnType<typeof libraryPolicy
         nested.listId != null && guid(nested.listId) !== list)) throw new GraphError("provider_error");
   } else if (row.driveType !== "documentLibrary") throw new GraphError("provider_error");
   return createHash("sha256").update(JSON.stringify([policy.library, args[policy.key], drive, tenant, site, web, list])).digest("base64url");
+}
+
+type Policy = NonNullable<ReturnType<typeof libraryPolicy>>;
+type Proof = { libraries: Map<string, string>; directories: Map<string, string>; entries: Map<string, string> };
+
+// Only a listing can confer navigation. The sealed item and directory digests
+// are metadata proofs, never home-drive, workbook or download authorities.
+export function libraryInput(policy: Policy, proof?: Proof) {
+  if (!policy.root) return;
+  const location = proof?.libraries.get("driveId");
+  if (!location) throw new GraphError("invalid_arguments");
+  if (policy.action !== "children" && policy.action !== "get") return { location };
+  const entry = proof?.entries.get("driveItemId");
+  const directory = proof?.directories.get("driveItemId");
+  if (location !== proof?.libraries.get("driveItemId") || !entry || policy.action === "children" && !directory) {
+    throw new GraphError("invalid_arguments");
+  }
+  return { location, entry, directory };
+}
+
+function seal(...parts: unknown[]) {
+  return createHash("sha256").update(JSON.stringify(parts)).digest("base64url");
+}
+
+export function libraryReceipts(policy: Policy, rows: unknown[], args: Record<string, unknown>, tid: string,
+  input?: ReturnType<typeof libraryInput>) {
+  const seen = new Set<string>();
+  let rootId: unknown;
+  return rows.map(row => {
+    const library = libraryStamp(policy, row, args, tid);
+    if (policy.root && library !== input?.location) throw new GraphError("provider_error");
+    if (!policy.action) return { library };
+    if (!object(row) || !object(row.parentReference) || !object(row.sharepointIds) ||
+        typeof row.id !== "string" || !identifiers.driveItemId.safeParse(row.id).success ||
+        row.id.toLowerCase() === "root" || seen.has(row.id) || row.id === row.parentReference.id ||
+        ["root", "package", "pendingOperations", "specialFolder", "bundle", "@odata.nextLink", "@odata.deltaLink", "value"]
+          .some(key => row[key] != null) || !folderName(row.name)) throw new GraphError("provider_error");
+    seen.add(row.id);
+    const facet = row.folder;
+    const folder = object(facet);
+    if (folder ? row.file != null || !Number.isSafeInteger(facet.childCount) || Number(facet.childCount) < 0 :
+        row.folder !== undefined || !object(row.file)) throw new GraphError("provider_error");
+    const parent = row.parentReference;
+    const path = breadcrumb(parent.path, String(args.driveId));
+    if (!path || path.length && parent.name != null && parent.name !== path.at(-1)) throw new GraphError("provider_error");
+    if (policy.action === "browse") {
+      rootId ??= parent.id;
+      if (path.length || parent.id !== rootId) throw new GraphError("provider_error");
+    }
+    if (policy.action === "children" && (!path.length || parent.id !== args.driveItemId ||
+        input?.directory !== seal(library, parent.id, path))) throw new GraphError("provider_error");
+    const entry = seal(library, row.id, guid(row.sharepointIds.listItemUniqueId), parent.id, path, row.name, folder);
+    if (policy.action === "get" && (row.id !== args.driveItemId || entry !== input?.entry)) throw new GraphError("provider_error");
+    return { library, entry, directory: folder ? seal(library, row.id, [...path, row.name]) : undefined };
+  });
 }

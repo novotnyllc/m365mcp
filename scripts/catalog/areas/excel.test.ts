@@ -211,10 +211,11 @@ const pages = new Map<string, readonly string[]>(sources.map(row => [
 // Only the file reads and proofs whose source rows the fixture carries are loaded.
 const carried = new Set(sources.map(row => row.id));
 const driveReads = fileReads.filter(({ transport }) => carried.has(transport.version + ":" + transport.operationId) || carried.has(transport.operationId));
-// The shared root wire also has Teams, group and site variants. None can
-// issue workbook inputs, so this personal-drive fixture carries only its primary.
+// The shared root and item routes also have Teams, group and site variants.
+// Only the home-drive primaries can issue workbook inputs.
 const driveProofs = fileProofs.filter(proof => carried.has(proof.sourceId)).map(proof =>
-  proof.kind === "omission" && proof.transportId === "files.drive.root.children.list" ? { ...proof, siblings: undefined } : proof);
+  (proof.kind === "omission" || proof.kind === "selected") && ["files.drive.root.children.list", "files.drive.item.get",
+    "files.drive.item.children.list"].includes(proof.transportId) ? { ...proof, siblings: undefined } : proof);
 const excelReads = trustedReads(reads);
 const registered = trustedReads([...driveReads, ...reads]);
 const compared = ["method", "scope", "target", "effect", "authority", "projection", "paging", "preconditions"] as const;

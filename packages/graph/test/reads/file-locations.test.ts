@@ -3,12 +3,12 @@ import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { defineRead } from "../../src/contracts.ts";
 import { exampleDriveId as drive } from "../../src/drive-example.ts";
-import { librarySpecs } from "../../src/file-locations.ts";
-import { locationReads } from "../../src/reads/file-locations.ts";
+import { librarySpecs, navigationSpecs } from "../../src/file-locations.ts";
+import { locationReads, navigationReads } from "../../src/reads/file-locations.ts";
 import { groupMembership } from "../../src/reads/mail-groups.ts";
 import { reads as sites } from "../../src/reads/sharepoint.ts";
 import { reads as teams } from "../../src/reads/teams.ts";
-import { rootChildren } from "../../src/reads/files.ts";
+import { itemGet, listDrives, rootChildren, textDownload } from "../../src/reads/files.ts";
 import { MailReader, type GraphGrant } from "../../src/transport.ts";
 
 const tid = "11111111-2222-4333-8444-555555555555";
@@ -23,7 +23,7 @@ const row = { ...summary, parentReference: parent, sharepointIds, id: "hidden", 
 const team = { id, tenantId: tid, displayName: "Team", isArchived: false };
 const group = { id, "@odata.type": "#microsoft.graph.group", groupTypes: ["Unified"], displayName: "Group" };
 const pass = { value: [team] };
-const contracts = [...locationReads, rootChildren, groupMembership,
+const contracts = [...locationReads, ...navigationReads, rootChildren, listDrives, itemGet, textDownload, groupMembership,
   ...teams.filter(r => r.operation.op === "teams.joined"),
   ...sites.filter(r => ["sharepoint.sites.root", "sharepoint.sites.get"].includes(r.operation.op))];
 
@@ -143,7 +143,7 @@ test("site libraries bind collection, web, library and tenant on both producers 
 
 test("the compiler refuses any unreviewed authority, route, location, selector or projection", () => {
   assert.equal(locationReads.length, 7);
-  for (const spec of librarySpecs()) {
+  for (const spec of [...librarySpecs(), ...navigationSpecs()]) {
     const example = Object.fromEntries(Object.keys(spec.args).map(key => [key,
       key === "driveId" ? drive : key === "siteId" ? site.id : id]));
     const full = { ...spec, label: { en: "Test", ja: "Test", es: "Test" }, source: "Files", terms: "library",
@@ -154,4 +154,122 @@ test("the compiler refuses any unreviewed authority, route, location, selector o
       assert.throws(() => defineRead({ ...full, ...change }));
     }
   }
+});
+
+const folder = { ...row, id: "folder1", name: "Quarter One", folder: { childCount: 1, hidden: true },
+  sharepointIds: { ...sharepointIds, listItemUniqueId: id } };
+const folderParent = { ...parent, id: folder.id, path: parent.path + "/Quarter%20One" };
+const nested = { ...folder, id: "folder2", name: "Reports", parentReference: folderParent,
+  sharepointIds: { ...sharepointIds, listItemUniqueId: other } };
+const leaf = { ...row, id: "file1", name: "Summary.pdf", file: { mimeType: "hidden" },
+  sharepointIds: { ...sharepointIds, listItemUniqueId: tid }, createdDateTime: "2026-01-01T00:00:00Z",
+  parentReference: { ...parent, id: nested.id, path: folderParent.path + "/Reports" } };
+
+async function siteLibrary(f: ReturnType<typeof fixture>) {
+  f.queue.push(site, site, driveRow);
+  const siteId = await f.first("sharepoint.sites.get", { siteId: await f.first("sharepoint.sites.root") });
+  const driveId = await f.first("files.sharepoint.default", { siteId });
+  return { siteId, driveId };
+}
+
+test("sealed SharePoint folders can be traversed repeatedly without exposing a provider ID, path or content", async t => {
+  const f = fixture(t);
+  const { first, queue, read, records, calls } = f;
+  const args = await siteLibrary(f);
+  queue.push({ value: [folder] }, (url: URL) => ({ value: [], "@odata.nextLink": url.href + "&$skiptoken=more" }),
+    { value: [nested] }, { value: [leaf] }, leaf);
+  const [top] = (await read("files.sharepoint.browse", args)).items;
+  assert.match(String(top?.id), /^ref_/);
+  assert.deepEqual(top, { ...summary, name: folder.name, id: top?.id, folder: { childCount: 1 } });
+  const next = { ...args, driveItemId: top?.id };
+  const page = await read("files.sharepoint.children", next);
+  assert.ok(page.cursor);
+  const second = (await read("files.sharepoint.children", next, page.cursor)).items[0]?.id;
+  const ref = await first("files.sharepoint.children", { ...args, driveItemId: second });
+  assert.match(String(ref), /^ref_/);
+  const exact = { ...args, driveItemId: ref };
+  assert.deepEqual((await read("files.sharepoint.get", exact)).items, [
+    { ...summary, id: ref, name: leaf.name, createdDateTime: leaf.createdDateTime },
+  ]);
+  assert.deepEqual(calls.slice(3).map(url => url.pathname.split(drive).at(-1)),
+    ["/root/children", "/items/folder1/children", "/items/folder1/children", "/items/folder2/children", "/items/file1"]);
+  assert.match(calls.at(-1)!.searchParams.get("$select")!, /remoteItem/);
+  assert.doesNotMatch(JSON.stringify([...records.values()]), /hidden|Quarter|Reports|Summary|microsoft.graph.downloadUrl/);
+  await assert.rejects(read("files.sharepoint.children", exact), { code: "invalid_arguments" });
+  await assert.rejects(read("files.sharepoint.get", { ...exact, driveItemId: leaf.id }), { code: "invalid_arguments" });
+  await assert.rejects(read("files.sharepoint.children", { ...args, driveItemId: second }, page.cursor), { code: "invalid_cursor" });
+  assert.equal(calls.length, 8);
+});
+
+test("item and folder evidence fail closed on conflicting paths, aliases, library changes or authority loss", async t => {
+  const f = fixture(t);
+  const { first, queue, read, records, calls, reader, grant } = f;
+  const args = await siteLibrary(f);
+  queue.push({ value: [folder] });
+  const target = { ...args, driveItemId: await first("files.sharepoint.browse", args) };
+  const count = records.size;
+  for (const change of [{ id: "root" }, { id: parent.id }, { remoteItem: {} }, { package: {} }, { file: {} },
+    { folder: { childCount: -1 } }, { sharepointIds }, { name: "../elsewhere" }, { pendingOperations: {} },
+    { parentReference: { ...parent, path: folderParent.path } }]) {
+    queue.push({ value: [{ ...folder, ...change }] });
+    await assert.rejects(read("files.sharepoint.browse", args), { code: "provider_error" });
+  }
+  queue.push({ value: [folder, folder] });
+  await assert.rejects(read("files.sharepoint.browse", args), { code: "provider_error" });
+  for (const change of [{ id: other }, { driveId: drive + "2" }, { shareId: "external" }, { path: parent.path },
+    { path: parent.path + "/Other" }, { path: parent.path + "/a%2fb" }, { name: "Other" }, { siteId: other }]) {
+    queue.push({ value: [{ ...nested, parentReference: { ...folderParent, ...change } }] });
+    await assert.rejects(read("files.sharepoint.children", target), { code: "provider_error" });
+  }
+  for (const change of [{ id: other }, { name: "Other" }, { remoteItem: {} }, { parentReference: { ...parent, id: "another" } },
+    { sharepointIds: { ...folder.sharepointIds, listItemUniqueId: other } },
+    { sharepointIds: { ...folder.sharepointIds, listId: other } }, { folder: undefined, file: {} }]) {
+    queue.push({ ...folder, createdDateTime: leaf.createdDateTime, ...change });
+    await assert.rejects(read("files.sharepoint.get", target), { code: "provider_error" });
+  }
+  assert.equal(records.size, count);
+  queue.push({ ...driveRow, sharepointIds: { ...sharepointIds, listId: other } });
+  const driveId = await first("files.sharepoint.default", { siteId: args.siteId });
+  const before = calls.length;
+  await assert.rejects(read("files.sharepoint.get", { ...target, driveId }), { code: "invalid_arguments" });
+  for (const remove of ["sharepoint.sites.get", "files.sharepoint.default", "files.sharepoint.browse"]) {
+    await assert.rejects(reader.read({ ...grant, rights: grant.rights.filter(r => r.id !== remove) },
+      "files.sharepoint.children", target), { code: "unavailable" });
+  }
+  assert.equal(calls.length, before);
+});
+
+test("matching team, group and home IDs confer no authority across locations or for downloads", async t => {
+  const { queue, read, first, calls, authorities } = fixture(t);
+  const members = { value: [group] };
+  queue.push(pass, pass, { value: [driveRow] }, pass, pass, { value: [folder] }, pass);
+  const teamId = await first("teams.joined");
+  const teamArgs = { teamId, driveId: await first("files.teams.libraries", { teamId }) };
+  const teamItem = await first("files.teams.browse", teamArgs);
+  queue.push(members, members, driveRow, members, members, { value: [folder] }, members);
+  const groupId = await first("mail.groups.memberships");
+  const groupArgs = { groupId, driveId: await first("files.shared.library", { groupId }) };
+  const groupItem = await first("files.shared.browse", groupArgs);
+  queue.push({ value: [{ ...driveRow, driveType: "business", owner: { user: { id: other } } }] }, { value: [folder] });
+  const driveId = await first("files.drives.list");
+  const homeItem = await first("files.drive.root.children.list", { driveId });
+  const before = calls.length;
+  for (const driveItemId of [teamItem, homeItem]) {
+    await assert.rejects(read("files.shared.get", { ...groupArgs, driveItemId }), { code: "invalid_arguments" });
+  }
+  for (const driveItemId of [teamItem, groupItem]) {
+    for (const op of ["files.drive.item.get", "files.textDownload"]) {
+      await assert.rejects(read(op, { driveId, driveItemId }), { code: "invalid_arguments" });
+    }
+  }
+  await assert.rejects(read("files.teams.children", { ...teamArgs, driveItemId: groupItem }), { code: "invalid_arguments" });
+  assert.equal(calls.length, before);
+  queue.push(pass, { value: [nested] }, { value: [] });
+  await assert.rejects(read("files.teams.children", { ...teamArgs, driveItemId: teamItem }), { code: "unavailable" });
+  assert.deepEqual(authorities.slice(-3), ["teams.joined", "files.teams.children", "teams.joined"]);
+  queue.push(members, { ...folder, createdDateTime: leaf.createdDateTime }, members);
+  assert.equal(await first("files.shared.get", { ...groupArgs, driveItemId: groupItem }), groupItem);
+  assert.deepEqual(authorities.slice(-3), ["mail.groups.memberships", "files.shared.get", "mail.groups.memberships"]);
+  assert.ok(calls.every(call => !/shares|sharedWithMe|content/.test(call.pathname)));
+  assert.equal(queue.length, 0);
 });

@@ -45,3 +45,17 @@ When enabled, adding a blank worksheet and posting a plain comment each require 
 The drive must belong to the signed-in user and be a business OneDrive. A local XLSX file must match the protected drive, parent, tenant, site, web, list and file snapshot. The service rejects a sharing marker and requires the signed-in user as creator and last editor on both file checks. Those checks cannot establish that nobody else can access the workbook. People with current or future access can see the result.
 
 Excel does not provide a conditional version check on these requests. The workbook can change after the final read. Comments use a sheet name, so a rename or replacement can redirect a post. The service checks the returned address and text and looks up the sheet by ID again. These checks cannot rule out a temporary rename. For a new worksheet, the service compares complete lists of up to 32 sheets and verifies that the new sheet has the requested name and a new ID. It does not verify cell contents or prevent recalculation. If a response is lost or the evidence is inconclusive, check the workbook in Excel before requesting another change. The service does not retry the write.
+
+## Library navigation under review
+
+Nine additional metadata permissions are held outside the runtime and JavaScript catalogs. They would let a user browse a verified library, list files and subfolders in a selected folder, or inspect one listed item. Each location has its own three choices.
+
+| Location | Starting point | Root listing | Folder listing | Item details |
+| --- | --- | --- | --- | --- |
+| Directly joined team | `files.teams.libraries` | `files.teams.browse` | `files.teams.children` | `files.teams.get` |
+| Direct Microsoft 365 group membership | `files.shared.library` | `files.shared.browse` | `files.shared.children` | `files.shared.get` |
+| Verified SharePoint site | `files.sharepoint.libraries` or `files.sharepoint.default` | `files.sharepoint.browse` | `files.sharepoint.children` | `files.sharepoint.get` |
+
+The existing top-level summaries remain unchanged. For navigation, retain the protected team, group or site reference and the library reference. The root listing issues protected item references. A folder reference from either listing can open the next level. Details require a listed item from the same location. Names, sizes, modification times and folder child counts are visible. Details also include creation time. File contents, provider paths, raw IDs, downloads and sharing links stay outside these reads.
+
+The pinned v1.0 and beta sources support `Files.Read` on the root children, item children and item GET routes. Navigation uses v1.0 with the existing beta library lookups. It retains the original location permission and checks direct team or group membership before and after each request. The tenant, site, web, list and drive must match the library. A moved or renamed item needs a fresh listing. Remote pointers, ambiguous entries and missing identity evidence fail the page. These references cannot authorize a home OneDrive read, workbook session or file change.
