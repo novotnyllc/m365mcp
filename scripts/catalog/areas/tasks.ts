@@ -271,12 +271,15 @@ export const area: Area = { topic: "Tasks", rules: [
   rule("planner-unified", unified), rule("rosters", roster), rule("business-scenarios", scenario),
 ] };
 
-const selections = new Map(reads.map(({ transport }) => [transport.version + ":" + transport.operationId, transport]));
+const selections = new Map(reads.map(({ transport }) => [
+  transport.operationId.includes(":api/") ? transport.operationId : transport.version + ":" + transport.operationId,
+  transport,
+]));
 
 function selected(sourceId: string, reason: string): Resolution {
   const transport = selections.get(sourceId);
   assert(transport, "missing reviewed Tasks read " + sourceId);
-  return { ...transport, sourceId, transportId: transport.id, kind: "selected", reason };
+  return { ...transport, sourceId, transportId: transport.id, kind: sourceId.includes(":api/") ? "omission" : "selected", reason };
 }
 
 function equivalentTodo(sourceId: string, reason: string): Resolution {
@@ -330,7 +333,10 @@ export const resolutions: readonly Resolution[] = [
   selected("v1.0:planner.GetTasks", "A Planner task ID directly addresses its summary, completion and checklist counts."),
   selected("beta:planner.plans.ListGoals", "Plan goals expose status and dates independently of task progress."),
   selected("beta:planner.plans.ListHistoryItems", "Bind plan history to its plan. Project task changes and actor names without identity keys or raw records."),
-  selected("beta:planner.tasks.ListMessages", "Only skipToken paging is documented. Check the parent and return comment metadata locally."),
+  selected("beta:api/plannertask-delta.md#GET /me/planner/tasks/delta",
+    "Follow only the documented signed-in assignment route. Keep state private and discard details even when the service expands them."),
+  selected("v1.0:planner.tasks.GetDetails", "Verify the task ID and project bounded checklist and reference values without exposing map keys."),
+  selected("beta:planner.tasks.ListMessages", "Check the parent, restrict skipToken paging and display plain text only from live messages."),
   change("v1.0:me.todo.UpdateLists", "update", "v1.0:me.todo.GetLists", "tasks.todo.renameList",
     "Update only displayName on the signed-in list route after checking the current name."),
   change("v1.0:me.todo.lists.CreateTasks", "create", "v1.0:me.todo.GetLists", "tasks.todo.createTask",

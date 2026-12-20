@@ -1,4 +1,5 @@
 import { defineRead, type ReadContract } from "../contracts.ts";
+import { taskFields } from "../task-data.ts";
 
 const read = { revision: "1", method: "GET", effect: "read", scope: "Tasks.Read", paging: "page" } as const;
 const todo = { ...read, version: "v1.0", source: "To Do", topic: "tasks.todo", target: "me" } as const;
@@ -232,12 +233,30 @@ export const reads: readonly ReadContract[] = [
     terms: "history changes activity historial cambios actividad 履歴 変更 アクティビティ",
   }),
   defineRead({
-    ...planner, ...inPlannerTask, ...noQuery, version: "beta", op: "tasks.planner.comments",
+    ...mine, ...noQuery, version: "beta", op: "tasks.planner.assignedDelta",
+    operationId: "beta:api/plannertask-delta.md#GET /me/planner/tasks/delta",
+    documentation: "plannertask-delta", path: "/me/planner/tasks/delta", pagingKey: "$skipToken",
+    taskData: "delta", fields: taskFields("delta"), produces: { field: "id", kind: "tasks.planner.deltaTask" },
+    label: { en: "My Planner assignment changes", es: "Cambios en mis tareas de Planner", ja: "Planner の自分の担当タスクの変更" },
+    description: "Read changes to Planner tasks assigned to you. Use cursor for more pages or deltaCursor for a later round. IDs are temporary.",
+    terms: "changes delta assignments removed cambios asignaciones eliminadas 担当タスク 差分 削除", example: {},
+  }),
+  defineRead({
+    ...planner, ...inPlannerTask, op: "tasks.planner.details", paging: "single", skipSelect: true,
+    operationId: "planner.tasks.GetDetails", documentation: "plannertaskdetails-get",
+    path: "/planner/tasks/{plannerTask-id}/details", taskData: "details",
+    matchArgs: { id: "plannerTaskId" }, fields: taskFields("details"),
+    label: { en: "Read Planner task details", es: "Ver detalles de una tarea de Planner", ja: "Planner タスクの詳細を確認" },
+    description: "Read a Planner task’s description, checklist and reference labels. Reference URLs and identities stay hidden.",
+    terms: "details description checklist references detalles descripción pasos referencias 詳細 チェックリスト 参照",
+  }),
+  defineRead({
+    ...planner, ...inPlannerTask, ...noQuery, version: "beta", revision: "2", op: "tasks.planner.comments",
     operationId: "planner.tasks.ListMessages", documentation: "plannertask-list-messages",
     path: "/planner/tasks/{plannerTask-id}/messages", pagingKey: "$skipToken",
-    matchArgs: { parentEntityId: "plannerTaskId" }, fields: { messageType: "string", createdDateTime: "string" },
-    label: { en: "Planner comment activity", es: "Actividad de comentarios de Planner", ja: "Planner のコメント履歴" },
-    description: "Read the time and type of each comment on a Planner task. Text and authors stay hidden.",
+    matchArgs: { parentEntityId: "plannerTaskId" }, taskData: "comments", fields: taskFields("comments"),
+    label: { en: "Read Planner comments", es: "Ver comentarios de Planner", ja: "Planner のコメントを確認" },
+    description: "Read comment times and plain text on a Planner task. Text is hidden for deleted or unsupported messages.",
     terms: "comments messages comentarios mensajes コメント メッセージ",
   }),
 ];
