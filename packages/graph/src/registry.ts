@@ -29,11 +29,11 @@ import { reads as sharepoint, pendingSiteReads } from "./reads/sharepoint.ts";
 import { membershipPlans, personalActivity, reads as tasks } from "./reads/tasks.ts";
 import { reads as teams, pendingTeamsReads } from "./reads/teams.ts";
 
-const pendingReads: readonly ReadContract[] = [...navigationReads];
+const pendingReads: readonly ReadContract[] = [];
 
 // Eligible for separate consent and review in the application release snapshot.
 const candidates: readonly ReadContract[] = [
-  ...pendingCalendarReads, ...resourceReads, ...pendingSiteReads, ...pendingTeamsReads, ...locationReads,
+  ...pendingCalendarReads, ...resourceReads, ...pendingSiteReads, ...pendingTeamsReads, ...locationReads, ...navigationReads,
   personalActivity, membershipPlans,
   groupMembership, ...groupMailReads,
   calendarMemberLookup, ...sharedCalendarReads, ...pendingSharedCalendarReads, peopleMemberLookup, ...sharedPeopleReads,
@@ -52,10 +52,10 @@ export const extraReads = Object.freeze(evidenceReads.filter(read =>
   read !== textDownload && !pendingReads.includes(read)));
 export const extraChanges: readonly ChangeContract[] = Object.freeze([
   ...calendarChanges, ...mailChanges, disableRule, ...reviewedActions, ...noteChanges, ...peopleChanges, ...siteChanges, ...taskChanges, ...teamChanges,
-  ...homeChanges, ...workbookChanges,
+  ...homeChanges, ...workbookChanges, ...draftActions,
 ]);
 
 // Additional contracts here are for source verification only.
 export const evidenceChanges: readonly ChangeContract[] = Object.freeze([
-  ...extraChanges, copy, ...draftActions, ...reminderChanges, ...meetingChanges,
+  ...extraChanges, copy, ...reminderChanges, ...meetingChanges,
 ]);
