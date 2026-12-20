@@ -6,6 +6,8 @@ import { compileSelection } from "../../apps/m365/src/registration.ts";
 
 // Natural variants distinct from both catalog labels and the retrieval benchmark.
 const cases = [
+  ["excel.comments.create", "Post a comment on cell J12 in my Excel workbook", "Deja un comentario en la celda C8 de Excel", "ExcelのセルB2にコメントを付けて"],
+  ["excel.worksheets.add", "Add a blank tab to this Excel workbook", "Crea una hoja nueva en el libro de Excel", "Excelのブックに新しいシートを追加して"],
   ["files.text.createInRoot", "Make a plain text file at the top of OneDrive", "Crea un fichero de texto en la raíz de OneDrive", "OneDriveの最上位にテキストファイルを作って"],
   ["files.docx.createInRoot", "Create a Word document in my OneDrive root folder", "Prepara un documento Word en la carpeta raíz de OneDrive", "OneDriveのルートフォルダーにWord文書を作成して"],
   ["files.pptx.createInRoot", "Create one PowerPoint slide in the root of my drive", "Crea una diapositiva PowerPoint en la raíz de mi unidad", "ドライブの直下にPowerPointのスライドを作って"],
