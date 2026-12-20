@@ -149,7 +149,8 @@ function site(text: string, keys: Keys) {
   const selectedParent = childCollection(text, /サイト|リスト|ライブラリ/, /コンテンツタイプ|列|項目|フィールド/);
   if (column) {
     const single = !selectedParent && specific && !/\b(columns|fields|columnas|campos|column names|field names|nombres de columna)\b|一覧|列名/.test(text);
-    const scope = (list ? 'list' : 'site') + (type ? 'Type' : '');
+    const siteColumn = /\b(?:site columns?|columnas? de sitio)\b|サイト列/.test(text);
+    const scope = (list && !siteColumn ? 'list' : 'site') + (type ? 'Type' : '');
     return 'sharepoint.columns.' + scope + (single ? 'Column' : '');
   }
   if (type) return 'sharepoint.types.' + (list ? 'list' : 'site') + (!selectedParent && specific && !/\b(types|tipos)\b/.test(text) ? 'Type' : '');
@@ -192,6 +193,7 @@ function teams(text: string, keys: Keys) {
   if (keys.has('worksheet') && (keys.has('chat') || keys.has('channel')))
     return keys.has('chat') ? 'teams.chatTabs' : 'teams.channelTabs';
   if (keys.has('chat')) {
+    if (keys.has('favorites') && keys.has('message')) return 'teams.pinnedMessages';
     if (keys.has('post') || keys.has('reply')) return;
     if (keys.has('message') || /\b(sent|enviados)\b|送信日時/.test(text)) return 'teams.chatMessages';
     return member ? 'teams.chatMembers' : 'teams.chats';
@@ -215,6 +217,8 @@ function people(text: string, keys: Keys) {
   const folder = keys.has('folder');
   if (keys.has('manager') && (keys.has('meetings') || keys.has('view') || keys.has('count') ||
     /\b(reports? to (?:my|the)|reportan a mi)\b|上司の部下/.test(text))) return;
+  if (keys.has('colleague') && (keys.has('manager') || keys.has('direct')))
+    return keys.has('manager') ? 'people.colleague.manager' : 'people.colleague.directReports';
   if (keys.has('direct')) return 'people.reporting.directReports';
   if (keys.has('manager')) return 'people.reporting.manager';
   if (!contact && keys.has('lookup') && /\b(e-?mail|address|correo|direccion)\b|メール|アドレス/.test(text)) return 'people.directory.lookup';
@@ -249,6 +253,10 @@ function people(text: string, keys: Keys) {
 function calendar(text: string, keys: Keys) {
   if (keys.has('shared')) return keys.has('calendar') && !keys.has('event') && !keys.has('view') && !keys.has('schedule')
     ? 'calendar.shared.calendars' : undefined;
+  if (keys.has('attachment')) {
+    if (keys.has('group')) return 'calendar.groups.attachments';
+    return keys.has('named') ? 'calendar.personal.namedAttachments' : 'calendar.personal.attachments';
+  }
   if (keys.has('remote') && keys.has('hours')) return 'calendar.work.recurrences';
   if (keys.has('schedule') && !keys.has('event') &&
     (keys.has('calendar') || keys.has('view') || /\b(availability|slots?|room|schedule|disponibilidad|sala|huecos?)\b|空き時間|空いて|都合/.test(text)))
@@ -323,6 +331,10 @@ function mail(text: string, keys: Keys) {
 export function readScope(keys: Keys): string | undefined {
   if (keys.has('delegatedInbox')) return 'mail.shared.';
   if (keys.has('calendar') && keys.has('shared')) return 'calendar.shared.';
+  if (keys.has('calendar') && keys.has('group')) return 'calendar.groups.';
+  if (keys.has('webinar')) return 'meetings.webinars.';
+  if (keys.has('townhall')) return 'meetings.townhalls.';
+  if (keys.has('colleague') && (keys.has('manager') || keys.has('direct'))) return 'people.colleague.';
   if (keys.has('calendar') && keys.has('named')) return 'calendar.personal.named';
   if ((keys.has('onenote') || keys.has('notebook')) && keys.has('shared')) return 'onenote.shared';
   if (keys.has('todo') !== keys.has('planner')) return keys.has('todo') ? 'tasks.todo.' : 'tasks.planner.';
@@ -351,7 +363,26 @@ export function readIntent(text: string, keys: Keys): string | undefined {
     if (/\b(room lists?|listas? de salas)\b|会議室リスト/.test(q)) return 'calendar.places.roomLists';
     return 'calendar.places.rooms';
   }
-  if (has('excel') && has('table') && !has('worksheet')) return 'excel.tables.list';
+  if (has('webinar') || has('townhall')) {
+    const prefix = has('webinar') ? 'meetings.webinars.' : 'meetings.townhalls.';
+    if (/\b(presenters?|speakers?|presenting|presentadores?|ponentes?)\b|登壇者|発表者|講演者/.test(q)) return prefix + 'presenters';
+    if (!has('attendance') && /\b(sessions?|sesion(?:es)?)\b|セッション/.test(q))
+      return prefix + (has('detail') && !/\b(sessions|sesiones)\b|一覧/.test(q) ? 'session' : 'sessions');
+  }
+  if (has('excel')) {
+    if (/\b(fonts?|typeface|fuentes?|tipografia)\b|フォント|書体/.test(q)) return 'excel.range.font.get';
+    if (/\b(?:pivot tables?|tablas? dinamicas?)\b|ピボットテーブル/.test(q)) return 'excel.worksheet.pivotTables.list';
+    if (/\b(?:charts?|graphs?|graficos?)\b|グラフ/.test(q)) return 'excel.worksheet.charts.list';
+    if (has('table')) {
+      if (has('column')) return 'excel.table.columns.list';
+      if (/\b(rows?|filas?)\b|行/.test(q) && !/\b(header|encabezado)\b|見出し/.test(q)) return 'excel.table.rows.list';
+      if (!has('range')) return has('worksheet') ? 'excel.worksheet.tables.list' : 'excel.tables.list';
+    }
+    if (has('worksheet') && !has('name') && !has('range') && !/\b(?:cells?|[a-z]{1,3}\d+|celdas?|rango|protection|proteccion|protected|protegida)\b|セル|保護/.test(q)) {
+      const collection = /\b(worksheets|sheets|tabs|hojas|pestanas|workbook|libro)\b|一覧|ブック/.test(q);
+      return has('detail') && !collection ? 'excel.worksheet.get' : 'excel.worksheets.list';
+    }
+  }
   if (has('excel') && !(has('xlsx') && /\b(saved|stored|guardado|guardados)\b|保存済/.test(q))) return;
   if ([has('onenote'), has('sharepoint'), has('planner') || has('todo')].filter(Boolean).length > 1) return;
   if (has('delegatedInbox')) return delegatedInbox(q, keys);
@@ -385,7 +416,7 @@ export function readIntent(text: string, keys: Keys): string | undefined {
     if (has('version') || has('history')) return 'files.drive.item.versions.list';
     if (has('range') && /\b(txt|bytes?|text file|archivo de texto)\b|テキストファイル|バイト/.test(q)) return 'files.textRange';
     if (has('root')) return 'files.drive.root.children.list';
-    if (has('folder') && has('container')) return 'files.drive.item.children.list';
+    if (has('folder') && (has('container') || /\b(in|en|contains?|dentro)\b|フォルダー?に/.test(q))) return 'files.drive.item.children.list';
     if (has('detail') && has('item')) return 'files.drive.item.get';
     if (has('drive') && !has('item') && !has('folder')) return 'files.drives.list';
   }
