@@ -3,7 +3,7 @@ import test from "node:test";
 import { fixture } from "@m365mcp/broker/test/flow.mjs";
 import { extraReads } from "@m365mcp/graph/src/registry.ts";
 import { calculations } from "@m365mcp/graph/src/reads/excel.ts";
-import { officeReads, textRange } from "@m365mcp/graph/src/reads/files.ts";
+import { officeReads, rootSearch, textRange } from "@m365mcp/graph/src/reads/files.ts";
 import { actions } from "@m365mcp/graph/src/changes/mail-actions.ts";
 import { removalRight } from "@m365mcp/graph/src/mail-effect-contracts.ts";
 import { rights } from "@m365mcp/graph/src/catalog.ts";
@@ -209,6 +209,28 @@ test("unsubscribe needs a message reference, reading, sending and removal as fou
   const grant = await f.connect(ids);
   const result = await (await f.call(grant.access_token)).json();
   assert.deepEqual(result.rights.sort(), ids.sort());
+});
+
+test("drive search requires its own choice and explains the limits of the metadata returned", async t => {
+  const [search] = readChoices([rootSearch]);
+  const browse = pick("files.drives.list", "files.drive.root.children.list");
+  assert.ok(!select([search]).includes('name="right"'));
+  assert.equal(search.readChoice.separate, true);
+  assert.equal(search.readChoice.content, false);
+  const options = [...browse, search];
+  for (const [language, warning, metadata] of [
+    ["en", "name-only", "metadata"], ["es", "más que el nombre", "metadatos"], ["ja", "名前以外", "メタデータ"],
+  ]) {
+    const html = select(options, { language, selected: browse.map(r => r.id) });
+    assert.match(html, /data-access="individual"[^>]*name="right" value="files\.drive\.root\.search"/);
+    assert.ok(!html.includes('value="files.drive.root.search" checked'));
+    const { description } = describeChoice(search, language);
+    assert.ok(html.includes(description) && description.includes(warning) && description.includes(metadata));
+  }
+  const f = configure(t, options);
+  const ids = browse.map(r => r.id);
+  const grant = await f.connect(ids);
+  assert.deepEqual((await (await f.call(grant.access_token)).json()).rights.sort(), ids.sort());
 });
 
 test("file browsing never opts into byte ranges or any saved Office format", async t => {

@@ -221,8 +221,16 @@ const topics = new Map<string, Topic>([
   }],
 ]);
 
-// Content is a separate decision even where the provider scope and topic also cover metadata.
-const content = new Map<string, Topic>([
+// Content and broader searches are separate decisions even where the provider scope and topic also cover metadata.
+const individual = new Map<string, Topic>([
+  ["files.drive.root.search", {
+    separate: true,
+    title: { en: "Search drive files", es: "Buscar archivos de la unidad", ja: "ドライブ内のファイルを検索" },
+    impact: {
+      es: "Buscar desde la raíz de una unidad a la que tienes acceso. La búsqueda puede tener en cuenta más que el nombre. Solo se devuelven metadatos como el nombre, el tamaño, el tipo de archivo o el número de elementos.",
+      ja: "アクセス可能なドライブのルートから検索します。名前以外も検索対象になる場合があります。取得するのは名前、サイズ、ファイルの種類、フォルダー内の項目数などのメタデータだけです。",
+    },
+  }],
   ["onenote.text", {
     separate: true,
     title: { en: "Read page text", es: "Leer texto de página", ja: "ページ本文を読む" },
@@ -293,7 +301,7 @@ export function readChoices(reads: readonly ReadContract[]): readonly ReadChoice
   return reads.map(contract => {
     if (!isReadContract(contract)) throw new Error("Uncompiled read choice");
     const { operation, right } = contract;
-    const section = content.get(right.id) ?? topics.get(operation.topic);
+    const section = individual.get(right.id) ?? topics.get(operation.topic);
     if (!section || operation.topic.split(".", 1)[0] !== workload(right) || operation.right !== right.id ||
         operation.effect !== "read" || right.effect !== "read" || seen.has(right.id)) {
       throw new Error("Missing or ambiguous read choice");
