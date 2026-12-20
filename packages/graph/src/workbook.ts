@@ -86,6 +86,11 @@ export async function readWorkbook(url: string, proof: Awaited<ReturnType<typeof
   const id = proof?.args.driveItemId;
   if (!snapshot || !proof?.business.has("driveId") || typeof id !== "string" ||
       !identifiers.driveItemId.safeParse(id).success) throw new GraphError("invalid_arguments");
+  // A child handle from an older version cannot be paired with a fresh item
+  // handle for the same drive and ID after a replacement or move.
+  for (const key of ["worksheetId", "tableId"]) {
+    if (Object.hasOwn(proof.args, key) && proof.workbooks.get(key) !== snapshot) throw new GraphError("invalid_arguments");
+  }
   const endpoint = (path: string) => "https://graph.microsoft.com/" + version +
     path.replace("{driveItem-id}", encodeURIComponent(id));
   const [metadata, begin, end] = routes;

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { graphObject, MailReader, type GraphGrant } from "../src/transport.ts";
-import { defineRead } from "../src/contracts.ts";
+import { defineRead, type ReadContract } from "../src/contracts.ts";
 import { numericFunctions } from "../src/numeric-functions.ts";
 import { workbookDigest } from "../src/workbook.ts";
 
@@ -59,12 +59,12 @@ const expected = root + "?%24select=id%2Cname%2Cfile%2Cfolder%2CremoteItem%2Cpar
 const meta = { ...file, cTag: "content-v1" };
 const session = "cluster=opaque-session&session=abc%2B123";
 
-async function fixture(t: TestContext, driveType = "business", item = file, consumer = sheets) {
+async function fixture(t: TestContext, driveType = "business", item = file, consumer = sheets, additional: ReadContract[] = []) {
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
   const saved = new Map<string, string>();
   const calls: Request[] = [];
-  const reads = [drive, entries, consumer];
+  const reads = [drive, entries, consumer, ...additional];
   const reader = new MailReader(() => ({
     async get(_, key) { return saved.get(key); },
     async put(_, value, _expires, check) {
@@ -81,7 +81,7 @@ async function fixture(t: TestContext, driveType = "business", item = file, cons
     async dispatch(id, prepare) {
       const start = prepare("synthetic");
       this.recheck();
-      if (calls.length >= 2) assert.equal(id, consumer.operation.op);
+      if (calls.length >= 2) assert.ok(reads.slice(2).some(read => read.operation.op === id));
       const before = calls.length;
       const pending = start();
       assert.equal(calls.length, before + 1);
@@ -292,4 +292,70 @@ test("only a workbook function accepts the scalar error field and never returns 
     await assert.rejects(run(), { code: "provider_error" });
     assert.equal(calls.at(-1)?.url, root + "/workbook/closeSession");
   }
+});
+
+const sheetId = "{11111111-2222-3333-4444-555555555555}";
+const worksheetList = defineRead({ ...worksheet, op: "excel.worksheets.list",
+  produces: { field: "id", kind: "excel.worksheet" }, fields: { id: "bracedGuid" } });
+const area = {
+  ...worksheet, op: "excel.worksheet.range.get", documentation: "range-get", paging: "single",
+  path: worksheet.path + "/{id|name}/range(address='{address}')",
+  operationId: "v1.0:api/range-get.md#GET /me/drive/items/{}/workbook/worksheets/{}/range(address='<address>')",
+  ids: { ...worksheet.ids, "id|name": "worksheetId" },
+  args: { ...worksheet.args, worksheetId: "bracedGuid", address: "a1" },
+  example: { ...worksheet.example, worksheetId: sheetId, address: "A1:B2" },
+  consumes: { ...worksheet.consumes,
+    worksheetId: { kind: "excel.worksheet", from: [worksheetList.operation.op], parents: ["driveId", "driveItemId"] } },
+  fields: { address: "string", rowCount: "number", columnCount: "number", cellCount: "number", rowIndex: "number",
+    columnIndex: "number", values: [["cell"]], text: [["string"]], formulas: [["cell"]], numberFormat: [["cell"]] },
+} as const;
+const grid = {
+  address: "Sheet1!A1:B2", rowCount: 2, columnCount: 2, cellCount: 4, columnIndex: 0, rowIndex: 0,
+  values: [[1, true], ["a", null]], text: [["1", "true"], ["a", ""]], formulas: [["=1", true], ["a", null]],
+  numberFormat: [["General", "General"], ["General", "General"]],
+};
+
+test("range selects require a protected worksheet, bounded A1 rectangle and matching response geometry", () => {
+  const contract = defineRead(area);
+  for (const address of ["A1", "XFD1048576", "A1:AX50", "A1:A100"]) contract.plan({ ...area.example, address });
+  for (const address of ["a1", "Sheet!A1", "A1')/delete", "$A$1", "A0", "A1:A101", "B2:A1", "A1:AX51",
+    "XFE1", "A1048577", "A1:ZZ1", "R1C1", "=1", "A:A"]) {
+    assert.throws(() => contract.plan({ ...area.example, address }), { code: "invalid_arguments" });
+  }
+  const step = contract.plan(area.example);
+  assert.deepEqual(step.project({ ...grid, unused: "hidden" }), grid);
+  for (const patch of [{ cellCount: 5 }, { address: "Sheet1!A2:B3" }, { columnIndex: 1 }, { formulas: [[]] },
+    { values: [[{}, 3], [true, null]] }, { text: [[1, 2], [3, 4]] }, { numberFormat: null }]) {
+    assert.throws(() => step.project({ ...grid, ...patch }), { code: "provider_error" });
+  }
+  assert.throws(() => step.project({ ...grid, address: "Sheet!A1:AX51" }), { code: "too_large" });
+  for (const change of [{ op: "excel.worksheet.get" }, { path: area.path + "/formula" }, { consumes: worksheet.consumes },
+    { fields: { ...area.fields, urls: "string" } }, { args: { ...area.args, address: "text" } }] as const) {
+    assert.throws(() => defineRead({ ...area, ...change }));
+  }
+  assert.throws(() => defineRead({ ...worksheet, fields: { name: "cell" } }));
+});
+
+test("worksheet references bind to the same verified item version through a separate unsaved range session", async t => {
+  const contract = defineRead(area);
+  const { reader, grant, calls, responses, args, saved } = await fixture(t, "business", file, worksheetList, [contract]);
+  const normal = [...responses];
+  responses[2] = () => Response.json({ value: [{ id: sheetId }] });
+  const worksheetId = (await reader.read(grant, worksheetList.operation.op, args)).items[0]?.id;
+  const input = { ...args, worksheetId, address: "A1:B2" };
+  await assert.rejects(reader.read(grant, area.op, { ...input, worksheetId: sheetId }), { code: "invalid_arguments" });
+  await assert.rejects(reader.read(grant, area.op, { ...input, address: "A1:A101" }), { code: "invalid_arguments" });
+  assert.equal(calls.length, 7);
+  responses.push(...normal.slice(0, 2), () => Response.json(grid), ...normal.slice(3));
+  assert.deepEqual(await reader.read(grant, area.op, input), { items: [grid], complete: true });
+  assert.equal(calls.length, 12);
+  assert.equal(new URL(calls[9]?.url ?? "").pathname,
+    "/v1.0/me/drive/items/book/workbook/worksheets/" + encodeURIComponent(sheetId) + "/range(address='A1:B2')");
+  assert.equal(calls[9]?.headers.get("Workbook-Session-Id"), session);
+  const key = String(args.driveItemId).slice(4).split(".")[0] ?? "";
+  const record = JSON.parse(saved.get(key) ?? "");
+  record.items[0].workbook = workbookDigest({ ...file, eTag: "version2" });
+  saved.set(key, JSON.stringify(record));
+  await assert.rejects(reader.read(grant, area.op, input), { code: "invalid_arguments" });
+  assert.equal(calls.length, 12);
 });
