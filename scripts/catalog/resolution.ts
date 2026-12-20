@@ -11,7 +11,7 @@ import { mentions } from "./resolution-teams.ts";
 import { mediaEvidence, stream, transcript } from "./resolution-media.ts";
 import { actionProof } from "./resolution-actions.ts";
 import { eligibility } from "./eligibility.ts";
-import { verifyWorkbookChain, workbookEvidence } from "./resolution-workbook.ts";
+import { verifyWorkbookChain, workbookEvidence, workbookTemplate } from "./resolution-workbook.ts";
 import type { families, Source, Evidence } from "./families.ts";
 
 type Comparison = {
@@ -138,9 +138,9 @@ function compare(source: Source, proof: Candidate, transport: Transport) {
   }
 }
 
-function checkRoute(source: Source, transport: Transport) {
+function checkRoute(source: Source, transport: Transport, template?: string) {
   // Documentation templates omit placeholder names. Keep every literal and the full selector.
-  const path = source.kind === "documentation" ? transport.path.replace(/\{[\w-]+\}/g, "{}") : transport.path;
+  const path = source.kind === "documentation" ? template ?? transport.path.replace(/\{[\w-]+\}/g, "{}") : transport.path;
   assert(transport.operationId === (source.kind === "operation" ? source.operationId : source.id) &&
     transport.version === source.version && path === source.path && transport.method === source.method,
   "transport route mismatch");
@@ -290,7 +290,7 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
     const anchor = members.get(transport.version + ":" + transport.operationId) ?? members.get(transport.operationId);
     assert(anchor && anchor.group.status === "review", "untrusted or excluded transport source");
     const { source } = anchor;
-    checkRoute(source, transport);
+    checkRoute(source, transport, workbookTemplate(transport, byId));
     const media = mediaEvidence(transport, source, byId, id => members.get(id), pages);
     if (media) helpers.set(source.id, media);
     const ids = workbookEvidence(transport, source.topic, id => members.get(id), pages);
