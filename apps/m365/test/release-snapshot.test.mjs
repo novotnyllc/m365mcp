@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { delegatedScopes, rights as mailRights } from "@m365mcp/graph/src/catalog.ts";
 import { mailTransportRevision } from "@m365mcp/graph/src/mail-effects.ts";
 import { transportRevision } from "@m365mcp/graph/src/transport.ts";
-import { generate } from "../scripts/release-snapshot.mjs";
+import { diff, generate } from "../scripts/release-snapshot.mjs";
 import { releasePins } from "../src/release-pins.ts";
 import { release } from "../src/release-selection.ts";
 import { candidateFor, fingerprint, pinnedRelease, snapshot } from "../src/release-snapshot.ts";
@@ -20,7 +20,7 @@ test("the installer and expanded entry point reproduce only reviewed rights and 
   assert.deepEqual(release.changes.map(r => r.change.right.id), releasePins.changes.map(([id]) => id));
   assert.deepEqual(release.programReads.map(r => r.right.id), releasePins.programReads);
   assert.equal(transportRevision, releasePins.readTransport);
-  for (const [id, revision, , transport] of releasePins.mail) {
+  for (const [id, revision, , , transport] of releasePins.mail) {
     assert.equal(transport, id === "mail.read" ? revision : fingerprint(mailTransportRevision(id)));
   }
   for (const [id, revision, limits] of [...releasePins.reads, ...releasePins.changes]) {
@@ -36,7 +36,7 @@ test("selection drift fails closed instead of granting a newer revision or falli
   for (const change of [
     p => p.version++, p => p.reads[0][0] = "unknown", p => p.reads[0][1] += "x", p => p.reads[0][2] = null,
     p => p.reads.pop(), p => p.changes[0][2] += "x", p => p.programs.pop(), p => p.programReads.pop(),
-    p => p.mail[1][3] += "x", p => p.programs[0][1] += "x", p => p.removal = null,
+    p => p.mail[1][4] += "x", p => p.reads[0][3].push("new"), p => p.baseScopes.pop(), p => p.programs[0][1] += "x", p => p.removal = null,
     p => p.readTransport += "x", p => p.search += "x", p => p.authority += "x",
   ]) {
     const copy = structuredClone(releasePins);
@@ -64,6 +64,28 @@ test("a reviewed narrower snapshot is independently usable without unrelated cat
   ]) assert.throws(() => generate(JSON.stringify({ ...narrow, ...bad })));
 });
 
+test("review shows scope and transport changes even without an operation revision or scope union change", () => {
+  const previous = structuredClone(releasePins);
+  const scope = previous.reads[0][3][0];
+  previous.changes[0][2] = "old-transport";
+  previous.mail[1][4] = "old-mail";
+  previous.reads[0][3] = [];
+  previous.reads[1][1] = "old-revision";
+  previous.readTransport = "old";
+  previous.programReads.pop();
+  const changes = new Map(diff(previous, releasePins).map(change => [change.field, change]));
+  assert.equal(changes.get(previous.reads[0][0]).to.scopes[0], scope);
+  assert.equal(changes.get(previous.reads[1][0]).from.revision, "old-revision");
+  assert.equal(changes.get(previous.changes[0][0]).from.transport, "old-transport");
+  assert.equal(changes.get(previous.mail[1][0]).from.transport, "old-mail");
+  assert.equal(changes.get("readTransport").from, "old");
+  assert.equal(changes.get("programReads." + releasePins.programReads.at(-1)).from, false);
+  const small = snapshot(narrow).pins;
+  const delta = diff(small, releasePins);
+  assert.deepEqual(delta.find(change => change.field === "delegatedScopes").to, release.delegatedScopes.toSorted());
+  assert.equal(delta.find(change => change.field === previous.reads[0][0]).from, null);
+});
+
 test("generation is explicit, offline, deterministic and independent of environment and operator identity", () => {
   const run = (args, input) => spawnSync(process.execPath, ["--permission", "--allow-fs-read=" + process.cwd(), script, ...args],
     { input, encoding: "utf8", env: { LANG: "ja_JP.UTF-8", BROKER_POLICY: "sentinel", ENTRA_CLIENT_ID: "sentinel" } });
@@ -72,7 +94,11 @@ test("generation is explicit, offline, deterministic and independent of environm
   assert.deepEqual(JSON.parse(input.stdout), candidateFor(releasePins));
   assert.equal(run(["--generate"], input.stdout).stdout, source);
   assert.equal(run(["--check"]).status, 0);
-  for (const args of [[], ["--all"], ["--generate", "--all"], ["--generate"]]) {
+  assert.deepEqual(JSON.parse(run(["--diff"], input.stdout).stdout), []);
+  const reduced = JSON.parse(run(["--diff"], JSON.stringify(narrow)).stdout);
+  assert.ok(reduced.some(row => row.field === "delegatedScopes"));
+  assert.ok(reduced.some(row => row.field === "tasks.todo.lists" && row.to === null));
+  for (const args of [[], ["--all"], ["--generate", "--all"], ["--generate"], ["--diff"]]) {
     const failure = run(args, '{"reads":["sentinel"],"reads":' + JSON.stringify(narrow).slice(9));
     assert.equal(failure.status, 2);
     assert.equal(failure.stdout, "");

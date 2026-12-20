@@ -437,6 +437,27 @@ const individual = new Map<string, Topic>([
   }],
 ]);
 
+const plannerAccess = {
+  groupPlans: { es: "Consultar títulos y fechas de creación de planes básicos del grupo de un equipo al que perteneces.", ja: "参加チームのグループにある基本プランの名前と作成日を表示します。" },
+  groupPlanDelta: { es: "Ver cambios en planes básicos del grupo de un equipo al que perteneces, incluidas las eliminaciones.", ja: "参加チームのグループにある基本プランの変更と削除を表示します。" },
+  channelPlans: { es: "Ver títulos y fechas de creación de planes básicos de un canal compartido de Teams.", ja: "Teams の共有チャネルにある基本プランの名前と作成日を表示します。" },
+  unifiedPlans: { es: "Ver nombres de planes de Planner Unified asociados a tu cuenta.", ja: "自分のアカウントに関連付けられた Planner Unified プランの名前を表示します。" },
+  unifiedAssigned: { es: "Consultar nombres y estados de las tareas de Planner Unified que tienes asignadas.", ja: "自分に割り当てられた Planner Unified タスクの名前と状態を表示します。" },
+  unifiedGroupPlans: { es: "Ver nombres de planes de Planner Unified del grupo de un equipo al que perteneces.", ja: "参加チームのグループにある Planner Unified プランの名前を表示します。" },
+  unifiedChannelPlans: { es: "Ver nombres de planes de Planner Unified de un canal de un equipo al que perteneces.", ja: "参加チームのチャネルにある Planner Unified プランの名前を表示します。" },
+  unifiedPlan: { es: "Consultar nombre, hora de modificación y disponibilidad de chat de un plan de Planner Unified.", ja: "Planner Unified プランの名前、変更日時、チャットの利用可否を確認します。" },
+  unifiedBuckets: { es: "Ver nombres y horas de modificación de depósitos de un plan de Planner Unified.", ja: "Planner Unified プランのバケット名と変更日時を表示します。" },
+  unifiedTasks: { es: "Ver nombres y estados de tareas de un plan de Planner Unified.", ja: "Planner Unified プランのタスク名と状態を表示します。" },
+  unifiedTask: { es: "Ver estado, progreso, prioridad y hora de finalización de una tarea de Planner Unified.", ja: "Planner Unified タスクの状態、進捗、優先度、完了日時を表示します。" },
+};
+for (const [name, impact] of Object.entries(plannerAccess)) {
+  individual.set("tasks.planner." + name, {
+    separate: true,
+    title: { en: "Team and Unified plans", es: "Planes de equipo y de Unified", ja: "チームと Unified のプラン" },
+    impact,
+  });
+}
+
 const eventAttachments = {
   es: "Ver nombres, tipos y tamaños de los adjuntos del evento y si están insertados. No se incluye el contenido.",
   ja: "予定の添付ファイルの名前、種類、サイズと埋め込みの有無を確認します。ファイルの内容は取得しません。",

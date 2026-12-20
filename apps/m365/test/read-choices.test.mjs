@@ -630,3 +630,40 @@ test("every projected string is classified and content needs an independent deci
     assert.throws(() => contentProjection(right.id, JSON.stringify(expanded), true), /Unreviewed/);
   }
 });
+
+test("additional Planner roots and descendants stay independent of existing presets", () => {
+  const actions = pick(...["groupPlans", "channelPlans", "groupPlanDelta", "unifiedPlans", "unifiedAssigned",
+    "unifiedGroupPlans", "unifiedChannelPlans", "unifiedPlan", "unifiedBuckets", "unifiedTasks", "unifiedTask"]
+    .map(name => "tasks.planner." + name));
+  for (const row of actions) {
+    assert.equal(row.readChoice.separate, true);
+    assert.equal(new Set(["en", "es", "ja"].map(language => describeChoice(row, language).description)).size, 3);
+  }
+});
+
+test("adding new Planner sources retires all four old descendant grants, including on rollback", async t => {
+  const oldLimits = new Map([
+    ["tasks.planner.unifiedPlan", "fslim4HxM1tlvUlmfy1YViDDWSa1xZimRI7_etZVdqw"],
+    ["tasks.planner.unifiedBuckets", "G4Ang2Hc-2QIGt4UpR9gS6Z9Vo4-b8tDIjH2Jd4PjgE"],
+    ["tasks.planner.unifiedTasks", "MeshywVwfa5QQOKde-eEeUcArO8DZlHdHZHst--q10U"],
+    ["tasks.planner.unifiedTask", "OndT-tgHvmmJ5t6TjnqL5jtHpLhUUi7DbhEUy32X-5E"],
+  ]);
+  const roots = ["teams.joined", "tasks.planner.unifiedGroupPlans"];
+  const ids = [...roots, ...oldLimits.keys()];
+  const added = ["tasks.planner.unifiedAssigned", "tasks.planner.unifiedPlans"];
+  const current = pick(...ids, "teams.channels", "teams.primaryChannel", "tasks.planner.unifiedChannelPlans", ...added);
+  // Keep the original source active to isolate each consumer's alternate-source change.
+  const prior = current.filter(r => !added.includes(r.id)).map(r => oldLimits.has(r.id) ? {
+    ...r, limits: oldLimits.get(r.id), requiresAny: r.requiresAny.map(group => group.filter(id => !added.includes(id))),
+  } : r);
+  const f = configure(t, prior);
+  const grant = await f.connect(ids);
+  const inspect = async () => (await (await f.call(grant.access_token)).json()).rights.sort();
+  assert.deepEqual(await inspect(), ids.toSorted());
+  for (const catalog of [current, prior]) {
+    f.options.rights = catalog;
+    f.tenant.rights = catalog.map(r => r.id);
+    f.restart();
+    assert.deepEqual(await inspect(), roots.toSorted());
+  }
+});
