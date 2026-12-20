@@ -68,6 +68,31 @@ test("only M365 imports the pinned metered guest from an identical private build
   assert.throws(run, /Unexpected module import/);
 });
 
+test("only M365 can statically import node:zlib for Office archives", t => {
+  const { run, module, scratch, worker, put } = fixture(t);
+  const zlib = 'import { crc32, inflateRawSync } from "node:zlib";\n';
+  for (const name of ["scope-ferry", "backend", "m365"]) {
+    const source = readFileSync(join(scratch, name, "index.js"), "utf8");
+    module(name, zlib + source);
+    if (name === "m365") {
+      run();
+      put(join(worker(name), "bundle/index.js"), source);
+      assert.throws(run, /bundle mismatch/);
+    } else {
+      assert.throws(run, /Unexpected module import/);
+    }
+    for (const invalid of ['import("node:zlib");', 'import "node:fs";', 'require("node:zlib");']) {
+      module(name, invalid + "\n" + source);
+      assert.throws(run, /Unexpected module import/);
+    }
+    for (const [call, id] of [["import", "unsupported-dynamic-import"], ["require", "unsupported-require-call"]]) {
+      module(name, call + "(globalThis.moduleName);\n" + source);
+      assert.throws(run, error => error.errors?.[0]?.id === id);
+    }
+    module(name, source);
+  }
+});
+
 test("rejects configuration drift even if both bundles match", t => {
   const { worker, put, run } = fixture(t);
   for (const change of [
