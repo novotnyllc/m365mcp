@@ -287,12 +287,8 @@ export const area: Area = { topic: "Excel", rules: [
   } },
 ] };
 
-// No source is resolved. No Excel read is registered, a proof is only accepted for a registered transport, and no row
-// has evidence for an exclusion.
-export const resolutions: readonly Resolution[] = Object.freeze([]);
-
-// Proofs for three compiled workbook reads, kept apart from resolutions until those reads are registered. Every proof
-// cites the Files.ReadWrite evidence of its own page. The private steps are the item check, a session opened with
+// Each compiled workbook read requires the Files.ReadWrite evidence of its own page.
+// The private steps are the item check, a session opened with
 // persistChanges false and its close call. They grant nothing on their own.
 const item = "/me/drive/items/{driveItem-id}";
 const steps = [
@@ -350,7 +346,7 @@ function candidate(tail: string, primary: string, projection: Record<string, str
 // Not proven here and still pending: v1.0 workbook-list-tables, whose page offers Files.Read only, beta
 // workbook-list-tables, which has no proven page of its own name on v1.0, the beta second pages worksheet-list and
 // nameditem-list, and every comments page.
-export const candidates: readonly Resolution[] = Object.freeze([
+export const resolutions: readonly Resolution[] = Object.freeze([
   ...candidate("worksheets", "workbook-list-worksheets", { id: "bracedGuid", name: "string", position: "number", visibility: "string" },
     "excel.worksheet", "Files.ReadWrite and an optional Workbook-Session-Id header.",
     [["alternate", "beta", "workbook-list-worksheets"], ["twin", "v1.0", "worksheet-list"]]),

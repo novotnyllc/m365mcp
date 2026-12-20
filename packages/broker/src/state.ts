@@ -1,11 +1,14 @@
 import { Buffer } from 'node:buffer';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { client, digest, opaque, requireValid } from './clients.ts';
+import type { Signals } from './signals.ts';
 import type { Identity } from './entra.ts';
 
 export type BrokerEnv = {
   ISSUER: string;
   ENTRA_CLIENT_ID: string;
+  ENTRA_OIDC_ISSUER?: string;
+  ENTRA_OIDC_SUBJECT?: string;
   ENTRA_OIDC: Pick<OidcTokenBinding, 'getToken'>;
   BROKER_KEYS: string;
   BROKER_POLICY: string;
@@ -99,10 +102,13 @@ export class Vault {
   readonly storage: DurableObjectStorage;
   readonly sql: SqlStorage;
   readonly #keys: Keyring;
+  readonly signals: Signals;
   readonly #invalidate?: (lineage: string, retire: boolean) => void;
 
-  constructor(storage: DurableObjectStorage, env: BrokerEnv, audience: string, invalidate?: (lineage: string, retire: boolean) => void) {
+  constructor(storage: DurableObjectStorage, env: BrokerEnv, audience: string, signals: Signals,
+    invalidate?: (lineage: string, retire: boolean) => void) {
     this.storage = storage;
+    this.signals = signals;
     this.sql = storage.sql;
     this.#invalidate = invalidate;
     this.#keys = new Keyring(env, audience);
@@ -113,7 +119,20 @@ export class Vault {
       CREATE TABLE IF NOT EXISTS broker_tokens(
         id TEXT PRIMARY KEY, kind TEXT, lineage TEXT, generation INTEGER, expires INTEGER);
       CREATE INDEX IF NOT EXISTS broker_token_lineage ON broker_tokens(lineage);
+      CREATE INDEX IF NOT EXISTS broker_token_expiry ON broker_tokens(expires);
       CREATE TABLE IF NOT EXISTS broker_profiles(subject TEXT PRIMARY KEY, profile TEXT UNIQUE)`);
+  }
+
+  // A winning exchange deletes sibling codes. Observe that conflict without
+  // retaining proofs or attaching another identifier to a denied request.
+  competingCode(lineage: string, id: string) {
+    try {
+      return this.sql.exec(`SELECT 1 FROM broker_records
+        WHERE lineage=? AND kind='code' AND id!=? AND expires>? LIMIT 1`,
+      lineage, id, Date.now()).toArray().length > 0;
+    } catch {
+      return false;
+    }
   }
 
   #aad({ id, kind, lineage, generation, subject, expires, kid }: Omit<Sealed, 'body'>) {
@@ -129,7 +148,12 @@ export class Vault {
   }
 
   #open<T>(row: Sealed): T {
-    return this.#keys.open<T>(this.#aad(row), row.body);
+    try {
+      return this.#keys.open<T>(this.#aad(row), row.body);
+    } catch (error) {
+      this.signals.count('decrypt');
+      throw error;
+    }
   }
 
   read<T>(kind: Kind, id: string): T | undefined {
@@ -148,14 +172,18 @@ export class Vault {
     });
   }
 
-  admit() {
-    const { count } = this.sql.exec<{ count: number }>(
-      "SELECT count(*) AS count FROM broker_records WHERE kind!='family' AND expires>?", Date.now()).one();
-    requireValid(count < 256);
+  admit(publicStart = false) {
+    // Unbound start and identity pages share one allowance. Reserve 64 active
+    // records for invited users, including bound approvals and replacements.
+    const { count, starts } = this.sql.exec<{ count: number; starts: number }>(`
+      SELECT count(*) AS count, count(CASE WHEN kind='browser' AND subject='' THEN 1 END) AS starts
+      FROM broker_records WHERE kind!='family' AND expires>?`, Date.now()).one();
+    this.signals.check(count < 256 && (!publicStart || starts < 192), 'admission');
   }
 
   checkPolicy(version: string) {
-    requireValid(this.sql.exec<{ version: string }>('SELECT version FROM broker_policy WHERE id=1').one().version === version);
+    this.signals.check(this.sql.exec<{ version: string }>(
+      'SELECT version FROM broker_policy WHERE id=1').one().version === version, 'stale');
   }
 
   profile(identity: Identity) {
@@ -206,11 +234,24 @@ export class Vault {
     return this.sql.exec<Token>('SELECT * FROM broker_tokens WHERE id=? AND expires>?', id, Date.now()).toArray()[0];
   }
 
+  // Called inside the replay/revocation transaction. A disjoint replacement remains
+  // revocable by the predecessor until exchange commits the successor generation.
+  retireGeneration({ lineage, generation }: Token) {
+    if (!lineage) return;
+    const current = this.sql.exec(`SELECT 1 FROM broker_records
+      WHERE id=? AND lineage=? AND kind IN ('family','replacement') AND generation=? AND expires>?`,
+    lineage, lineage, generation, Date.now()).toArray();
+    if (current.length) this.invalidate(lineage, 'retire');
+  }
+
   invalidate(lineage: string, change: 'reduce' | 'replace' | 'retire') {
     this.#invalidate?.(lineage, change === 'retire');
     this.sql.exec("DELETE FROM broker_records WHERE lineage=? AND kind!='family'", lineage);
     if (change !== 'reduce') {
-      this.sql.exec('DELETE FROM broker_tokens WHERE lineage=?', lineage);
+      // Spent refreshes and code proofs stay non-authorizing through their original
+      // absolute cutoff. At final retirement sever even the opaque lineage link.
+      this.sql.exec("DELETE FROM broker_tokens WHERE lineage=? AND kind IN ('access','refresh')", lineage);
+      if (change === 'retire') this.sql.exec("UPDATE broker_tokens SET lineage='' WHERE lineage=?", lineage);
       this.sql.exec("DELETE FROM broker_records WHERE lineage=? AND kind='family'", lineage);
     }
   }
@@ -226,7 +267,9 @@ export class Vault {
   }
 
   async schedule(external?: number | null) {
-    const { next } = this.sql.exec<{ next: number | null }>('SELECT min(expires) AS next FROM broker_records').one();
+    const { next } = this.sql.exec<{ next: number | null }>(`SELECT min(expiry) AS next FROM (
+      SELECT min(expires) AS expiry FROM broker_records UNION ALL SELECT min(expires) AS expiry FROM broker_tokens
+    )`).one();
     const earliest = Math.min(next ?? Infinity, external ?? Infinity);
     if (Number.isFinite(earliest)) {
       const alarm = await this.storage.getAlarm();

@@ -1,4 +1,5 @@
 import { base64url, createRemoteJWKSet, customFetch, decodeJwt, decodeProtectedHeader, jwtVerify } from "jose";
+import type { Reason, Signals } from "./signals.ts";
 
 export type Identity = { tid: string; oid: string; name: string; email?: string; nickname?: string };
 export type Credential = {
@@ -10,10 +11,13 @@ export type Credential = {
   nonceHash: string;
 };
 export type EntraConfig = {
+  signals?: Signals;
   clientId: string;
   redirectUri: string;
   audience: string;
   assertion: Pick<OidcTokenBinding, "getToken">;
+  assertionIssuer?: string;
+  assertionSubject?: string;
   tenants: Readonly<Record<string, readonly string[]>>;
 };
 export type Leg = {
@@ -60,7 +64,13 @@ function tenant(config: EntraConfig, tid: unknown): asserts tid is string {
   check(Object.hasOwn(config.tenants, tid));
 }
 
+export function hasWorkerPins({ assertionIssuer, assertionSubject }: EntraConfig) {
+  return typeof assertionIssuer === "string" && /^https:\/\/oidc\.cloudflare\.com\/accounts\/[a-f0-9]{32}$/.test(assertionIssuer) &&
+    typeof assertionSubject === "string" && /^worker:[a-zA-Z0-9_-]{1,128}$/.test(assertionSubject);
+}
+
 function parameters(config: EntraConfig, scopes: readonly string[], identity?: Identity) {
+  check(hasWorkerPins(config));
   const callback = URL.parse(config.redirectUri);
   check(callback?.protocol === "https:" && config.redirectUri === callback.origin + "/oauth/callback");
   check(guid.test(config.clientId));
@@ -157,16 +167,24 @@ async function request(config: EntraConfig, scopes: readonly string[], expected:
   let data: unknown;
   let status: number;
   let started: number;
+  let failure: Reason | undefined = "upstream";
   try {
     const { authority, scope } = parameters(config, scopes, expected);
     const assertion = await config.assertion.getToken();
-    // Reject binding misconfiguration here. Entra verifies the signature and exact federated issuer/subject.
-    const { aud, exp, iss, sub } = decodeJwt(assertion);
-    check(decodeProtectedHeader(assertion).alg === "RS256" && aud === "api://AzureADTokenExchange");
-    check(iss && /^https:\/\/oidc\.cloudflare\.com\/accounts\/[\w-]+$/.test(iss) && sub && /^worker:[\w-]+$/.test(sub));
-    check(typeof exp === "number" && Number.isSafeInteger(exp) && exp > Date.now() / 1000);
+    failure = "worker_identity";
+    // Entra verifies the native binding signature. RS256 needs at least 342 unpadded base64url characters.
+    check(typeof assertion === "string" && assertion.length <= 16384 && /^[\w-]+\.[\w-]+\.[\w-]{342,}$/.test(assertion));
+    const { alg, kid } = decodeProtectedHeader(assertion);
+    const { aud, exp, iat, nbf, iss, sub, execution, jti } = decodeJwt(assertion);
+    check(alg === "RS256" && token(kid) && aud === "api://AzureADTokenExchange");
+    check(iss === config.assertionIssuer && sub === config.assertionSubject && execution === "deployed");
+    check(typeof jti === "string" && guid.test(jti));
     started = Date.now();
+    check(typeof iat === "number" && Number.isSafeInteger(iat) && nbf === iat && exp === iat + 300 &&
+      nbf <= started / 1000 && exp > started / 1000);
+    failure = undefined; // Live authority check counts its own stale denials.
     check(beforeFetch?.() === undefined);
+    failure = "upstream";
     const response = await fetch(authority + "token", {
       method: "POST",
       redirect: "error",
@@ -181,15 +199,20 @@ async function request(config: EntraConfig, scopes: readonly string[], expected:
     });
     status = response.status;
     data = await response.json();
-  } catch {
+    check(record(data));
+  } catch (error) {
+    if (failure) config.signals?.count(error instanceof DOMException && error.name === "TimeoutError" ? "timeout" : failure);
     denied();
   }
-  check(record(data));
+  if (status !== 200 || "error" in data) config.signals?.count("upstream");
   if (status === 400 && typeof data.error === "string" && [
     "invalid_grant", "interaction_required", "login_required", "account_selection_required", "consent_required",
   ].includes(data.error)) throw new InteractionRequired();
   check(status === 200 && !("error" in data));
-  return { ...await verify(config, data.id_token, expected).catch(denied), data, started };
+  return { ...await verify(config, data.id_token, expected).catch(() => {
+    config.signals?.count("identity");
+    denied();
+  }), data, started };
 }
 
 function credential(config: EntraConfig, scopes: readonly string[], result: Awaited<ReturnType<typeof request>>,
@@ -197,12 +220,19 @@ function credential(config: EntraConfig, scopes: readonly string[], result: Awai
   const { data, identity, started, subject } = result;
   const { access_token, expires_in, token_type, scope } = data;
   const refreshToken = data.refresh_token === undefined ? prior?.refreshToken : data.refresh_token;
-  check(typeof token_type === "string" && token_type.toLowerCase() === "bearer");
-  check(token(access_token) && token(refreshToken) && typeof expires_in === "number" && Number.isSafeInteger(expires_in));
+  if (typeof token_type !== "string" || token_type.toLowerCase() !== "bearer" ||
+    !token(access_token) || !token(refreshToken) || typeof expires_in !== "number" || !Number.isSafeInteger(expires_in)) {
+    config.signals?.count("upstream");
+    denied();
+  }
   const expiresAt = started + expires_in * 1000;
-  check(Number.isSafeInteger(expiresAt) && expiresAt > Date.now());
+  if (!Number.isSafeInteger(expiresAt) || expiresAt <= Date.now()) {
+    config.signals?.count("upstream");
+    denied();
+  }
   // A verified renewal that no longer proves authority must retire the existing grant.
   function requireScope(condition: unknown): asserts condition {
+    if (!condition) config.signals?.count("scope");
     if (!condition && prior) throw new InteractionRequired();
     check(condition);
   }
@@ -226,8 +256,13 @@ export async function redeem(config: EntraConfig, leg: Leg, code: string, verifi
   check(token(code) && /^[\w.~-]{43,128}$/.test(verifier) && await hash(verifier) === leg.challenge);
   if (issuer !== null) {
     const tid = issuer.split("/")[3];
-    tenant(config, tid);
-    check(issuer === login + tid + "/v2.0" && (!leg.identity || leg.identity.tid === tid));
+    try {
+      tenant(config, tid);
+      check(issuer === login + tid + "/v2.0" && (!leg.identity || leg.identity.tid === tid));
+    } catch {
+      config.signals?.count("identity");
+      denied();
+    }
   }
   const result = await request(config, leg.scopes, leg.identity, {
     grant_type: "authorization_code",
@@ -235,7 +270,10 @@ export async function redeem(config: EntraConfig, leg: Leg, code: string, verifi
     code_verifier: verifier,
     redirect_uri: config.redirectUri,
   });
-  check(result.member && result.nonce === leg.nonce && (issuer === null || issuer === result.issuer));
+  if (!result.member || result.nonce !== leg.nonce || (issuer !== null && issuer !== result.issuer)) {
+    config.signals?.count("identity");
+    denied();
+  }
   const identity = result.identity;
   if (!leg.identity) return { identity };
   return { identity, credential: credential(config, leg.scopes, result, await hash(leg.nonce)) };
@@ -248,8 +286,14 @@ export async function renew(config: EntraConfig, identity: Identity, prior: Cred
     grant_type: "refresh_token",
     refresh_token: prior.refreshToken,
   }, beforeFetch);
-  check(result.subject === prior.subject);
-  if (result.nonce !== undefined) check(token(result.nonce) && await hash(result.nonce) === prior.nonceHash);
-  if (!result.member) throw new InteractionRequired();
+  if (result.subject !== prior.subject || (result.nonce !== undefined &&
+    (!token(result.nonce) || await hash(result.nonce) !== prior.nonceHash))) {
+    config.signals?.count("identity");
+    denied();
+  }
+  if (!result.member) {
+    config.signals?.count("identity");
+    throw new InteractionRequired();
+  }
   return credential(config, scopes, result, prior.nonceHash, prior);
 }

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import test from "node:test";
-import { build } from "esbuild";
+import { buildWorker } from "../../../scripts/guest.mjs";
 import { convertV4MiniflareOptions, Miniflare, Response } from "miniflare";
 import { client, digest, opaque } from "@m365mcp/broker/src/clients.ts";
 import { auth, cookie, csrf, fixture as brokerFixture, issuer, location, oid, resource, tid } from "@m365mcp/broker/test/flow.mjs";
@@ -26,21 +26,18 @@ async function fixture(t, activate) {
   const clientId = crypto.randomUUID();
   const microsoft = provider(null, { tid, oid, clientId });
   const tenant = { invited: [oid], rights: all, approved: delegatedScopes, reviewed: delegatedScopes };
-  const { outputFiles } = await build({
-    entryPoints: [resolve(app, config.main)], bundle: true, format: "esm", write: false,
-    external: ["node:*", "cloudflare:*"],
-  });
+  const { modules } = await buildWorker({ entryPoints: [resolve(app, config.main)] });
   const worker = { modules: true, compatibilityDate: config.compatibility_date };
   const [object] = config.durable_objects.bindings;
   const calls = [];
   let onRead;
   const runtime = new Miniflare(convertV4MiniflareOptions({
     cf: false, host: "127.0.0.1", workers: [{
-      ...worker, name: config.name, script: outputFiles[0].text, compatibilityFlags: config.compatibility_flags,
+      ...worker, name: config.name, modules, compatibilityFlags: config.compatibility_flags,
       durableObjects: { [object.name]: { className: object.class_name, useSQLite: true } },
       ...(activate && { workerLoaders: { LOADER: {} } }),
       bindings: {
-        ISSUER: issuer, ENTRA_CLIENT_ID: clientId,
+        ISSUER: issuer, ENTRA_CLIENT_ID: clientId, ...microsoft.pins,
         BROKER_KEYS: JSON.stringify({ active: "test", keys: { test: opaque() } }),
         BROKER_POLICY: JSON.stringify({ version: "test", tenants: { [tid]: tenant } }),
         ...(activate && { PROGRAMS_VERIFIED: "true", PROGRAMS_MONTHLY_LIMIT: "20" }),

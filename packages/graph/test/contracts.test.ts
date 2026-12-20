@@ -426,3 +426,130 @@ test("only a declared OneNote parent may be expanded for the response check", ()
   assert.throws(() => defineRead({ ...sections, expandParent: "parentNotebook" }));
   assert.throws(() => defineRead({ ...sections, matchArgs: undefined }));
 });
+
+const windowArgs = { startDateTime: "2026-06-01T01:30:00+01:30", endDateTime: "2026-06-01T01:00:00Z" };
+const calendarView = {
+  ...list, path: "/me/calendar/calendarView", calendarWindow: true, fields: { id: "id" }, filter: undefined,
+  args: { startDateTime: "dateTime", endDateTime: "dateTime" }, example: windowArgs, ids: {},
+} as const;
+
+test("calendar windows are ordered, bounded instants preserved on every cursor request", async t => {
+  const contract = defineRead(calendarView);
+  let drift = false;
+  const { grant, reader, calls } = fixture(t, contract, request => Response.json({ value: [],
+    "@odata.nextLink": (drift ? request.url.replace("2026", "2027") : request.url) + "&$skip=1" }));
+  for (const endDateTime of ["2026-06-01T00:00:00Z", "2026-06-01T01:00:00+02:00", "2026-07-02T00:00:00.001Z",
+    "2026-06-01", "2026-06-31T01:00:00Z", "2026-06-01T01:00:00Z&$expand=*"]) {
+    await assert.rejects(reader.read(grant, list.op, { ...windowArgs, endDateTime }), { code: "invalid_arguments" });
+  }
+  assert.equal(calls.length, 0);
+  assert.equal((await reader.read(grant, list.op, windowArgs)).cursor, cursor);
+  assert.deepEqual(Object.fromEntries(new URL(calls[0]?.url ?? "").searchParams), { ...windowArgs, $select: "id", $top: "5" });
+  drift = true;
+  await assert.rejects(reader.read(grant, list.op, windowArgs), { code: "provider_error" });
+  assert.throws(() => defineRead({ ...calendarView, path: "/me/events" }));
+});
+
+test("calendar list references cannot cross creator, shared or default-calendar boundaries", async t => {
+  const named = { ...list, path: "/me/calendars", args: {}, example: {}, ids: {}, fields: { id: "id", name: "string" },
+    filter: undefined, calendarShared: false, produces: { kind: "calendar.created", field: "id" } } as const;
+  const contract = defineRead(named);
+  const own = { id: "a", name: "own", canShare: true, isSharedWithMe: false, isDefaultCalendar: false };
+  const shared = { ...own, id: "b", name: "shared", canShare: false, isSharedWithMe: true };
+  const mixed: unknown[] = [own, shared, { ...own, canShare: false }, { ...own, isDefaultCalendar: true }];
+  const { reader, grant, calls } = fixture(t, contract, () => Response.json({ value: mixed }));
+  const page = await reader.read(grant, list.op, {});
+  assert.equal(page.items.length, 1);
+  assert.equal(page.items[0]?.name, "own");
+  assert.match(String(page.items[0]?.id), /^ref_/);
+  assert.equal(new URL(calls[0]?.url ?? "").searchParams.get("$select"), "id,name,isSharedWithMe,canShare,isDefaultCalendar");
+  const sharedOnly = defineRead({ ...named, calendarShared: true });
+  assert.notEqual(contract.right.limits, sharedOnly.right.limits);
+  assert.deepEqual(sharedOnly.plan({}).constrain(mixed), [shared]);
+  mixed.push({ ...own, canShare: undefined });
+  await assert.rejects(reader.read(grant, list.op, {}), { code: "provider_error" });
+});
+
+test("fixed getSchedule sends UTC and discloses only validated half-hour slots in requested address order", async t => {
+  const args = { ...windowArgs, schedules: ["a@example.org", "b@example.org"] };
+  const schedule = { ...search, path: "/me/calendar/getSchedule", paging: "page", schedule: true,
+    documentation: "calendar-getschedule", example: args, args: { ...calendarView.args, schedules: "smtpList" },
+    body: { schedules: "schedules", startTime: "startDateTime", endTime: "endDateTime" },
+    fields: { scheduleId: "string", availabilityView: "string" } } as const;
+  const contract = defineRead(schedule);
+  const a = { scheduleId: "A@example.org", availabilityView: "00", scheduleItems: [{ subject: "private" }] };
+  const b = { scheduleId: "b@example.org", availabilityView: "23" };
+  let rows: unknown[] = [b, a];
+  const { reader, grant, calls } = fixture(t, contract, () => Response.json({ value: rows }));
+  for (const change of [{ schedules: [] }, { schedules: ["a@example.org", "A@example.org"] }, { schedules: Array(6).fill("a@example.org") },
+    { schedules: ["Name <a@example.org>"] }, { schedules: ["abc@a.example\n"] }, { limit: 1 }, { timeZone: "UTC" },
+    { endDateTime: "2026-06-01T01:01:00Z" }, { availabilityViewInterval: 5 }]) {
+    await assert.rejects(reader.read(grant, search.op, { ...args, ...change }), { code: "invalid_arguments" });
+  }
+  assert.equal(calls.length, 0);
+  assert.deepEqual(await reader.read(grant, search.op, args), {
+    items: [{ scheduleId: "a@example.org", availabilityView: "00" }, b], complete: true,
+  });
+  assert.equal(calls[0]?.url, "https://graph.microsoft.com/v1.0/me/calendar/getSchedule");
+  assert.deepEqual(await calls[0]?.json(), { schedules: args.schedules, availabilityViewInterval: 30,
+    startTime: { dateTime: "2026-06-01T00:00:00.000", timeZone: "UTC" }, endTime: { dateTime: "2026-06-01T01:00:00.000", timeZone: "UTC" } });
+  for (rows of [[a], [a, a], [b, { ...a, error: {} }], [b, { ...a, scheduleId: "other@example.org" }],
+    [b, { ...a, availabilityView: "1" }], [b, { ...a, availabilityView: "04" }]]) {
+    await assert.rejects(reader.read(grant, search.op, args), { code: "provider_error" });
+  }
+  assert.throws(() => defineRead({ ...schedule, fields: { ...schedule.fields, scheduleItems: "string" } }));
+});
+
+test("composite site ID continuations accept literal commas only at the same canonical ID", async t => {
+  const guid = "00000000-0000-0000-0000-000000000001";
+  const siteId = ["example.sharepoint.com", guid, guid].join(",");
+  const contract = defineRead({ ...list, target: "sites", path: "/sites/{site-id}/lists", fields: { id: "id" },
+    args: { siteId: "siteId" }, ids: { "site-id": "siteId" }, filter: undefined, example: { siteId } });
+  let drift = false;
+  const { reader, grant } = fixture(t, contract, req => Response.json({ value: [],
+    "@odata.nextLink": req.url.replaceAll("%2C", drift ? "%2F" : ",") + "&$skip=1" }));
+  assert.equal((await reader.read(grant, list.op, { siteId })).cursor, cursor);
+  drift = true;
+  await assert.rejects(reader.read(grant, list.op, { siteId }), { code: "provider_error" });
+});
+
+test("directory lookups use one exact SMTP value, including case-sensitive response checks", () => {
+  const lookup = { ...list, version: "v1.0", target: "users", path: "/users", args: { email: "smtp" }, ids: {},
+    scope: "User.ReadBasic.All", documentation: "user-list", example: { email: "a@example.org" },
+    filter: { field: "mail", op: "eq", arg: "email" }, fields: { mail: "string" } } as const;
+  const read = defineRead(lookup);
+  const step = read.plan(lookup.example);
+  assert.equal(step.url.searchParams.get("$filter"), "mail eq 'a@example.org'");
+  assert.deepEqual(step.project({ mail: "a@example.org", id: "other" }), { mail: "a@example.org" });
+  assert.throws(() => step.project({ mail: "A@example.org" }), { code: "provider_error" });
+  assert.throws(() => read.plan({ email: "a@example.org' or true" }), { code: "invalid_arguments" });
+  assert.throws(() => defineRead({ ...lookup, fields: { ...lookup.fields, id: "id" } }));
+});
+
+test("custom contact folders require explicit null and never expose known default IDs", async t => {
+  const contract = defineRead({ ...list, path: "/me/contactFolders", args: {}, ids: {}, filter: undefined, example: {},
+    customContactFolder: true, fields: { id: "id" }, scope: "Contacts.Read", produces: { field: "id", kind: "people.folder" } });
+  const rows: unknown[] = [{ id: "default", wellKnownName: "contacts" }, { id: "custom", wellKnownName: null }];
+  const { reader, grant, calls } = fixture(t, contract, () => Response.json({ value: rows }));
+  const page = await reader.read(grant, list.op, {});
+  assert.equal(page.items.length, 1);
+  assert.match(String(page.items[0]?.id), /^ref_/);
+  assert.equal(new URL(calls[0]?.url ?? "").searchParams.get("$select"), "id,wellKnownName");
+  rows.push({ id: "unknown" });
+  await assert.rejects(reader.read(grant, list.op, {}), { code: "provider_error" });
+});
+
+test("shared notebooks require an explicit Reader or Contributor role and sharing state", () => {
+  const spec = { ...list, path: "/me/onenote/notebooks", args: {}, ids: {}, filter: undefined, example: {},
+    sharedNotebook: true, fields: { id: "id" } } as const;
+  assert.throws(() => defineRead({ ...spec, ownNotebook: true }));
+  const step = defineRead(spec).plan({});
+  assert.equal(step.url.searchParams.get("$filter"), "userRole eq 'Reader' or userRole eq 'Contributor'");
+  assert.equal(step.url.searchParams.get("$select"), "id,userRole,isShared");
+  for (const userRole of ["Reader", "Contributor"]) {
+    assert.deepEqual(step.project({ id: "one", userRole, isShared: true }), { id: "one" });
+  }
+  for (const bad of [{ userRole: "Owner" }, { isShared: false }, { userRole: "None" }, { isShared: null }]) {
+    assert.throws(() => step.project({ id: "one", userRole: "Reader", isShared: true, ...bad }), { code: "provider_error" });
+  }
+});

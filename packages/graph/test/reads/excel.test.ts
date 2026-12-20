@@ -239,4 +239,3 @@ test("more rows than one page, a changed file, a malformed worksheet ID or a thr
   await assert.rejects(run(), { code: "throttled" });
   assert.equal(calls.length, sent);
 });
-

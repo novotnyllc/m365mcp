@@ -55,9 +55,14 @@ export function effects(sql: SqlStorage, keys: Keyring, reader: MailReader, sele
   const plan = effectRegistry(selected.map(item => item.change));
   const copyFor = new Map(mailApprovals);
   const shared = new Set<string>();
+  const requiresProof = new Set<string>();
   for (const { change, scope, submitLabel, translations } of selected) {
     const { op, label } = change.operation;
-    if (scope === "shared") shared.add(op);
+    // The compiler pins the scopes, verbs and paths of the two root collection creates.
+    if (change.requiresProof !== false || (op !== "mail.folders.create" && op !== "mail.categories.create")) {
+      requiresProof.add(op);
+    }
+    if (scope === "shared" && !op.startsWith("mail.")) shared.add(op);
     else if (scope !== "personal" || change.transport.target !== "me") throw new Error("Invalid change scope");
     const copy: ApprovalText = {
       en: { ...change.guidance, title: label.en, submitLabel: submitLabel.en },
@@ -82,7 +87,7 @@ export function effects(sql: SqlStorage, keys: Keyring, reader: MailReader, sele
   // The original mailbox column also holds a digest of each resolved, non-mail target.
   function lockKey(grant: Grant, op: string, review: EffectReview) {
     const owner = subject(grant.identity);
-    if (mailApprovals.has(op)) return owner;
+    if (mailApprovals.has(op) || op === "mail.messages.organize") return owner;
     if (!review.target || !/^[A-Za-z0-9_-]{43}$/.test(review.target)) throw new GraphError("unavailable");
     return digest(JSON.stringify(["m365:target:v1", shared.has(op) ? null : owner, review.target]));
   }
@@ -144,7 +149,7 @@ export function effects(sql: SqlStorage, keys: Keyring, reader: MailReader, sele
     if (raced) return raced;
     const now = Date.now();
     const deadline = Math.min(now + lifetime, review.expiresAt ?? Infinity);
-    if (deadline <= now || (!mailApprovals.has(op) && !Number.isSafeInteger(review.expiresAt))) {
+    if (deadline <= now || (requiresProof.has(op) && !Number.isSafeInteger(review.expiresAt))) {
       throw new GraphError("unavailable");
     }
     expire(now);

@@ -1,3 +1,6 @@
+import assert from "node:assert/strict";
+import { reads } from "../../../packages/graph/src/reads/sharepoint.ts";
+import type { Resolution } from "../resolution.ts";
 import type { Area, Family, Rule, Source } from "../families.ts";
 
 type Names = Readonly<{ one: string; many: string; as?: string }>;
@@ -433,3 +436,94 @@ export const area: Area = {
     return resolved?.group === id ? resolved.family : undefined;
   } })),
 };
+
+function selection(sourceId: string, reason: string) {
+  const transport = reads.find(({ transport: t }) => t.operationId === sourceId || t.version + ":" + t.operationId === sourceId)?.transport;
+  assert(transport, "missing SharePoint read " + sourceId);
+  const omission = transport.operationId === sourceId;
+  return {
+    ...transport, kind: omission ? "omission" as const : "selected" as const, sourceId, transportId: transport.id,
+    path: omission ? transport.path.replace(/\{[\w-]+\}/g, "{}") : transport.path, reason,
+  };
+}
+
+// These pairs were checked on both pins. Neither grouped routes nor other selectors
+// (in particular /groups and /users) are interchangeable with the reviewed target.
+function pair(stable: string, beta: string, reason: string): Resolution[] {
+  const chosen = selection(stable, reason);
+  assert.equal(chosen.version, "v1.0");
+  assert.equal(beta, stable.replace(/^v1\.0:/, "beta:"));
+  return [chosen, { ...chosen, version: "beta", sourceId: beta, kind: "alternate",
+    reason: reason + " Both versions have the same path, Sites.Read.All grant, metadata and page controls." }];
+}
+
+export const resolutions: readonly Resolution[] = [
+  ...pair("v1.0:me.ListFollowedSites", "beta:me.ListFollowedSites",
+    "Use the signed-in user’s follows and require matching tenant and site identifiers."),
+  ...pair("v1.0:api/site-get.md#GET /sites/root", "beta:api/site-get.md#GET /sites/root",
+    "The documented root selector requires no supplied hostname and returns one tenant-verified site."),
+  ...pair("v1.0:sites.site.GetSite", "beta:sites.site.GetSite",
+    "Verify the complete site ID from the followed, root or subsite read against site and tenant data."),
+  ...pair("v1.0:sites.ListSites", "beta:sites.ListSites",
+    "Read immediate child sites under the verified parent and check each tenant."),
+  selection("beta:api/sitesettings-get.md#GET /sites/{}/settings",
+    "The beta site settings request exposes the selected site’s language and time zone."),
+  ...pair("v1.0:sites.ListLists", "beta:sites.ListLists",
+    "Use list template metadata to distinguish libraries without expanding items or system lists."),
+  ...pair("v1.0:sites.GetLists", "beta:sites.GetLists",
+    "Get one list by its reference from the same site, with no list-title selector."),
+  ...pair("v1.0:sites.lists.ListItems", "beta:sites.lists.ListItems",
+    "Bound the default item page locally and omit field expansions and unsupported query options."),
+  ...pair("v1.0:sites.lists.GetItems", "beta:sites.lists.GetItems",
+    "Read one matching numeric list item with its dates and content type name only."),
+  ...pair("v1.0:sites.lists.items.ListVersions", "beta:sites.lists.items.ListVersions",
+    "List version times within the selected item, preserving the full site and list ancestry."),
+  ...pair("v1.0:sites.lists.items.GetVersions", "beta:sites.lists.items.GetVersions",
+    "Check one dotted version label against its original list item and omit historical values."),
+  ...pair("v1.0:sites.lists.items.ListDocumentSetVersions", "beta:sites.lists.items.ListDocumentSetVersions",
+    "Read document set capture metadata without captured files, users or comments."),
+  ...pair("v1.0:sites.lists.items.GetDocumentSetVersions", "beta:sites.lists.items.GetDocumentSetVersions",
+    "Check a document set snapshot by its own numeric reference under the original item."),
+  ...pair("v1.0:sites.ListPages", "beta:sites.ListPages",
+    "The base page collection supplies page titles, layouts and dates without canvas content."),
+  ...pair("v1.0:sites.GetPages", "beta:sites.GetPages",
+    "Check an exact base page ID from this site’s page collection."),
+  ...pair("v1.0:api/sitepage-list.md#GET /sites/{}/pages/microsoft.graph.sitePage",
+    "beta:api/sitepage-list.md#GET /sites/{}/pages/microsoft.graph.sitePage",
+    "Use the documented sitePage cast to include promotion and comment flags."),
+  ...pair("v1.0:api/sitepage-get.md#GET /sites/{}/pages/{}/microsoft.graph.sitePage",
+    "beta:api/sitepage-get.md#GET /sites/{}/pages/{}/microsoft.graph.sitePage",
+    "Check the page ID behind the sitePage cast without expanding the canvas."),
+  selection("beta:api/newslinkpage-list.md#GET /sites/{}/pages/microsoft.graph.newsLinkPage",
+    "The beta newsLinkPage cast identifies news links without returning destination URLs."),
+  selection("beta:api/newslinkpage-get.md#GET /sites/{}/pages/{}/microsoft.graph.newsLinkPage",
+    "Check the selected news link ID under the beta cast and return only page metadata."),
+  selection("beta:api/pagetemplate-list.md#GET /sites/{}/pageTemplates/microsoft.graph.pageTemplate",
+    "The beta pageTemplate cast exposes template names and layouts without web parts."),
+  selection("beta:api/pagetemplate-get.md#GET /sites/{}/pageTemplates/{}/microsoft.graph.pageTemplate",
+    "Verify the template ID under the same site and beta cast without returning content."),
+  ...pair("v1.0:sites.ListColumns", "beta:sites.ListColumns",
+    "List site column names and requirements without requesting hidden columns."),
+  ...pair("v1.0:sites.GetColumns", "beta:sites.GetColumns",
+    "Check field constraints on one site column from this site."),
+  ...pair("v1.0:sites.lists.ListColumns", "beta:sites.lists.ListColumns",
+    "List field definitions under the selected list without reading field values."),
+  ...pair("v1.0:sites.lists.GetColumns", "beta:sites.lists.GetColumns",
+    "Check indexing and constraints for a column bound to the selected list."),
+  ...pair("v1.0:sites.ListContentTypes", "beta:sites.ListContentTypes",
+    "Read content type names and modification flags in the selected site."),
+  ...pair("v1.0:sites.GetContentTypes", "beta:sites.GetContentTypes",
+    "Check one site type from that site’s own content type collection."),
+  ...pair("v1.0:sites.lists.ListContentTypes", "beta:sites.lists.ListContentTypes",
+    "List content type names and modification flags within one list."),
+  ...pair("v1.0:sites.lists.GetContentTypes", "beta:sites.lists.GetContentTypes",
+    "Check one list type with matching list and site references."),
+  ...pair("v1.0:sites.contentTypes.ListColumns", "beta:sites.contentTypes.ListColumns",
+    "List only column definitions for the selected site content type."),
+  ...pair("v1.0:sites.contentTypes.GetColumns", "beta:sites.contentTypes.GetColumns",
+    "Verify a column under the same site and site content type."),
+  ...pair("v1.0:sites.lists.contentTypes.ListColumns", "beta:sites.lists.contentTypes.ListColumns",
+    "Read definitions from a list content type under its list and site."),
+  ...pair("v1.0:sites.lists.contentTypes.GetColumns", "beta:sites.lists.contentTypes.GetColumns",
+    "Check a column reference bound to its list type, list and site."),
+];

@@ -4,7 +4,7 @@ import { escape, screen, wantsHTML } from './screen.ts';
 import { authorization, client, digest, form, opaque, parameters, required,
   requireValid, type Authorization } from './clients.ts';
 import { authorizeUrl, redeem, type Identity, type Leg } from './entra.ts';
-import { Authority, browserLifetime, type Offer, type Right, type Stamp, type Ticket } from './grants.ts';
+import { Authority, browserLifetime, reachable, type Offer, type Right, type Stamp, type Ticket } from './grants.ts';
 import { subject } from './state.ts';
 
 type Connect = {
@@ -67,6 +67,7 @@ export class Browser {
   readonly text: Messages;
   readonly url: URL;
   release?: () => void;
+  expiredCallbackCookie?: string;
 
   constructor(authority: Authority, request: Request, url: URL) {
     this.authority = authority;
@@ -89,11 +90,12 @@ export class Browser {
     const secret = opaque();
     const seconds = Math.floor((page.expires - Date.now()) / 1000);
     requireValid(seconds > 0);
-    vault.admit();
+    const owner = prior?.subject ?? (page.identity ? subject(page.identity) : '');
+    vault.admit(!owner);
     vault.put('browser', digest(key), {
       lineage: prior?.lineage ?? retired?.lineage ?? digest(key),
       generation: prior?.generation ?? retired?.generation ?? 0,
-      subject: prior?.subject ?? (page.identity ? subject(page.identity) : ''),
+      subject: owner,
       expires: page.expires,
     }, { ...page, cookieHash: digest(secret), policy: version });
     response.headers.append('Set-Cookie', cookie(key, secret, seconds));
@@ -222,9 +224,9 @@ export class Browser {
     return redirect(destination);
   }
 
-  #choices(intent: Connect, identity: Identity, expires: number, draft?: string[]) {
+  #choices(intent: Connect, identity: Identity, expires: number, draft?: string[], incomplete = false) {
     const prior = intent.prior && this.authority.current(intent.prior);
-    requireValid(!prior || prior.subject === subject(identity));
+    this.authority.signals.check(!prior || prior.subject === subject(identity), 'identity');
     const retained = prior?.frozen.map(([id]) => id) ?? [];
     const selected = draft ?? retained;
     const eligible = this.authority.eligible(identity, selected);
@@ -235,18 +237,20 @@ export class Browser {
     });
     const content = html === undefined ? picker(this.#describe(choices), this.#describe(pending), selected, this.text)
       : `<div class="picker">${html}</div>`;
-    return this.#form({ stage: 'choices', intent, identity, expires }, this.text.choose, content,
+    const warning = incomplete ? `<aside class="warning" role="alert">${this.text.incomplete}</aside>` : '';
+    return this.#form({ stage: 'choices', intent, identity, expires }, this.text.choose, warning + content,
       choices.length || prior ? this.text.review : undefined);
   }
 
   #review(page: Page) {
     const { identity, intent, selected } = page;
     requireValid(intent.kind === 'connect' && identity && selected);
-    const rights = this.authority.selection(identity, selected);
+    const rights = this.authority.draft(identity, selected);
+    if (!rights) return this.#choices(intent, identity, page.expires, selected, true);
     const previous = intent.prior && this.authority.current(intent.prior);
     const prior = previous ? this.authority.selection(identity, previous.frozen.map(([id]) => id)) : [];
-    const removed = prior.filter(right => !selected.includes(right.id));
-    const retained = new Set(prior.map(right => right.id));
+    const retained = new Set(reachable(prior.filter(right => selected.includes(right.id)), 'selected').map(right => right.id));
+    const removed = prior.filter(right => !retained.has(right.id));
     const kept = rights.filter(right => retained.has(right.id));
     const added = rights.filter(right => !retained.has(right.id));
     const { options } = this.authority;
@@ -310,7 +314,7 @@ export class Browser {
       const { approval } = this.authority.options;
       requireValid(intent.kind === 'approval' && approval && page.identity && !params.has('right'));
       const grant = this.authority.approval(intent.ticket);
-      requireValid(subject(page.identity) === subject(grant.identity));
+      this.authority.signals.check(subject(page.identity) === subject(grant.identity), 'identity');
       this.release = grant.recheck;
       if (decision === 'cancel') {
         this.authority.vault.storage.transactionSync(() => {
@@ -338,10 +342,13 @@ export class Browser {
     } else {
       requireValid(stage === 'review' && intent.kind === 'connect');
       const draft = offer(page);
-      const removed = intent.prior && this.authority.current(intent.prior).frozen
-        .map(([id]) => id).filter(id => !draft.selected.includes(id));
+      const previous = intent.prior && this.authority.current(intent.prior).frozen;
       const saved = this.authority.save(draft);
-      if (removed?.length) intent.recorded = { removed, revoked: !saved };
+      if (previous) {
+        const retained = new Set(saved?.prior && this.authority.current(saved.prior).frozen.map(([id]) => id));
+        const removed = previous.map(([id]) => id).filter(id => !retained.has(id));
+        if (removed.length) intent.recorded = { removed, revoked: !saved };
+      }
       response = saved ? this.#login({
         stage, expires: saved.expires, intent: { ...intent, prior: saved.prior, retired: saved.retired },
         identity: saved.identity, selected: saved.selected,
@@ -359,19 +366,22 @@ export class Browser {
     const page = this.#take(key, true);
     const { leg, verifier, intent, expires } = page;
     requireValid(leg && leg.state === key && verifier);
+    // Expire only the cookie that proved this consumed transaction. Provider
+    // declines and token failures use the same final response path as success.
+    this.expiredCallbackCookie = cookie(key, '', 0);
     if (params.has('error')) {
       requireValid(!params.has('code'));
       return this.#finish(intent);
     }
     const { identity, credential } = await redeem(this.authority.entra, leg, required(params, 'code'), verifier, params.get('iss'));
-    requireValid(expires > Date.now());
+    this.authority.signals.check(expires > Date.now(), 'stale');
     this.authority.invited(identity);
     let response: Response;
     if (intent.kind === 'approval') {
       const { approval } = this.authority.options;
       requireValid(approval && page.stage === 'identity');
       const grant = this.authority.approval(intent.ticket);
-      requireValid(subject(grant.identity) === subject(identity));
+      this.authority.signals.check(subject(grant.identity) === subject(identity), 'identity');
       const preview = await approval.preview(intent.ticket.ref, grant, this.language);
       const { html, submitLabel, consequence } = typeof preview === 'string'
         ? { html: preview, submitLabel: this.text.approve, consequence: undefined } : preview;
@@ -382,11 +392,10 @@ export class Browser {
     } else if (page.stage === 'identity') {
       response = this.#choices(intent, identity, expires);
     } else {
-      requireValid(credential && page.identity && subject(page.identity) === subject(identity));
+      this.authority.signals.check(credential && page.identity && subject(page.identity) === subject(identity), 'identity');
       const code = await this.authority.complete({ ...offer(page), identity }, credential);
       response = this.#finish(intent, code);
     }
-    response.headers.append('Set-Cookie', cookie(key, '', 0));
     return response;
   }
 }

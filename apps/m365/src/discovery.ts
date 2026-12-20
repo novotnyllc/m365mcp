@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
+import { reachable } from '@m365mcp/broker/src/grants.ts';
 import type { Grant, Right } from '@m365mcp/broker/src/oauth.ts';
 import { GraphError, type Operation } from '@m365mcp/graph/src/mail.ts';
 import { operations, rights } from '@m365mcp/graph/src/catalog.ts';
@@ -26,7 +27,7 @@ const workloads = new Map<string, Operation['label']>([
   ['onenote', { en: 'OneNote', es: 'OneNote', ja: 'OneNote' }],
 ]);
 
-function workload(right: Right) {
+export function workload(right: Right) {
   return right.id.split('.', 1)[0] ?? '';
 }
 
@@ -50,13 +51,13 @@ const continuation = z.strictObject({
 }).refine(page => Boolean(page.topic) !== Boolean(page.group));
 
 const hints: Record<string, [string, unknown]> = {
-  'mail.search': ['find search invoice invoices buscar busca encuentra factura facturas 検索 探して 請求書', { query: 'invoice', limit: 5 }],
-  'mail.get': ['read open text body leer abre texto cuerpo 本文 開いて 読んで', { id: 'messageId' }],
+  'mail.search': ['find search mention mentioning mentions containing invoice invoices buscar encontrar busca encuentra sobre factura facturas 検索 探して 含む 請求書', { query: 'invoice', limit: 5 }],
+  'mail.get': ['read open text body contents leer léeme abrir abre texto cuerpo contenido 本文 開いて 読んで 内容', { id: 'messageId' }],
   'mail.unread': ['unread sin_leer no_leídos no_leído 未読', { limit: 5 }],
-  'mail.thread': ['conversation conversations thread hilo conversación conversaciones 会話 スレッド', { id: 'conversationId' }],
-  'mail.list': ['latest recent list nuevos recientes lista 最新 一覧', { limit: 5 }],
+  'mail.thread': ['conversation conversations exchange thread chain correspondence hilo intercambio conversación conversaciones 会話 スレッド やり取り 履歴', { id: 'conversationId' }],
+  'mail.list': ['latest recent newest new list últimos recientes nuevos lista 最近 届いた 最新 一覧', { limit: 5 }],
   'mail.folders': ['folders folder carpetas carpeta フォルダ', { limit: 5 }],
-  'mail.children': ['subfolders child subcarpetas サブフォルダ 子フォルダ', { id: 'folderId' }],
+  'mail.children': ['subfolders child nested underneath under subcarpetas anidadas dentro_de サブフォルダ 子フォルダ フォルダの下 下位', { id: 'folderId' }],
   'mail.folderMessages': ['folder carpeta フォルダ in_folder in_a_folder in_the_folder de_una_carpeta en_carpeta フォルダ内 フォルダー内', { id: 'folderId', limit: 5 }],
 };
 
@@ -72,11 +73,11 @@ const mail: Option = {
 };
 
 const effectTerms: Record<string, string> = {
-  'mail.move': 'move file_this file_that file_the_message file_mail relocate mover archivar trasladar 移動 仕分け',
+  'mail.move': 'move file_this file_that file_the_message file_mail relocate mover archivar trasladar pasar 移動 移して 移し 仕分け',
   'mail.createDraft': 'create_draft create_a_draft new_draft draft_message draft_an_email compose crear_borrador nuevo_borrador redactar 下書きを作成 新規下書き',
   'mail.createReply': 'reply respond response respuesta responder contestar 返信 返事',
-  'mail.editDraft': 'edit update modify change revise shorten rewrite trim reword redact editar modificar cambiar actualizar revisar acortar reescribir resumir 編集 修正 変更 書き直 短く 推敲',
-  'mail.send': 'send enviar envía enviar_correo 送信 送って',
+  'mail.editDraft': 'edit update modify change revise shorten rewrite trim reword fix correct replace redact editar modificar cambiar actualizar revisar corregir acortar reescribir resumir 編集 修正 変更 直して 直す 書き直 短く 推敲',
+  'mail.send': 'send enviar mandar envía enviar_correo 送信 送って 送る',
 };
 
 export function discoveryOption({ right, operation, context }: {
@@ -84,6 +85,43 @@ export function discoveryOption({ right, operation, context }: {
 }): Option {
   return { right, labels: operation.label, terms: operation.terms, context, actions: [operation] };
 }
+
+// Related concepts supplement reviewed terms; only a visible option can match.
+const concepts: Record<string, string> = {
+  'mail.get': 'contents text say says contenido texto 本文 内容',
+  'mail.list': 'recent newest latest new recientes últimos 最新 最近',
+  'mail.unread': "unopened not_read pending pendientes pendiente 読んでない 未開封 未読",
+  'mail.folders': 'root top_level raíz principales 最上位 ルート',
+  'mail.children': 'nested child below subfolder children subcarpetas hijas サブフォルダ 子フォルダ 下位',
+  'mail.folders.operations': 'operation operations running operaciones progreso 実行中 処理',
+  'mail.attachments.list': 'enclosures anexos',
+  'mail.attachments.inFolder': 'attachment_files archivos_adjuntos 添付ファイル',
+  'mail.messages.status': 'unsubscribe subscription suscripción suscripciones cancelar_suscripción 配信停止 登録解除',
+  'mail.settings.locale': 'format formatting date_format time_format formato formatos formato_de_fecha 日付形式 書式 表示形式',
+  'files.drives.list': 'onedrive drives drive storage unidades almacenamiento 個人用 ドライブ',
+  'meetings.attendance.reports': 'sessions headcount headcounts totals counts sesiones participantes totales gente cantidad 開催回 出席人数 参加者数',
+  'meetings.attendance.records': 'attended duration minutes joined participants asistió asistieron asistente duración minutos entró salió participantes 参加時間 参加者 滞在時間 入退室',
+  'meetings.transcripts.list': 'transcripts transcription transcripciones 書き起こし',
+  'meetings.recordings.list': 'recorded recordings grabaciones grabada 録音',
+  'teams.incomingChannels': 'external other_teams incoming externos entrantes otros_equipos 他チーム 外部',
+  'teams.posts': 'posted publication publicaciones publicado publicaron 投稿',
+  'teams.presence': 'available busy away online disponible ocupado ausente 退席 連絡可能',
+  'teams.allChannelMembers': 'inherited indirect included heredado indirectos 経由 継承 間接',
+  'teams.replies': 'reply responses respuesta contestaciones 返信 返答',
+  'tasks.planner.comments': 'comment commented comentario comentó comentar コメント',
+  'tasks.planner.history': 'changed modified edits modificada cambios historial 更新 変更履歴',
+};
+
+const commands: Record<string, string> = {
+  create: 'create add crear agregar 作成 追加',
+  add: 'add create agregar añadir crear 追加 作成',
+  delete: 'delete remove eliminar borrar 削除',
+  rename: 'rename renombrar cambiar_nombre 名前変更 名前を変更 名を変更',
+  complete: 'complete finish finalizar completar 完了',
+  check: 'check uncheck marcar desmarcar チェック',
+  recolor: 'recolor change_color cambiar_color 色を変更',
+  organize: 'organize classify clasificar organizar 整理 分類する',
+};
 
 const changes: Option[] = operations.flatMap(action => {
   if (action.effect === 'read') return [];
@@ -197,7 +235,7 @@ function rank(task: string, choices: Choice[], lang: Language, room: number): st
     if (identifier) return 0;
     let hits = 0;
     for (const term of terms.split(' ')) {
-      if (!term) continue;
+      if (!term || /^(?:del|los|las|mis|the|and|out)$/.test(term)) continue;
       if (japanese(term)) {
         if (text.includes(term)) hits += 1 + term.length / 10;
       } else if (phrase.includes('_' + term + '_')) {
@@ -205,7 +243,10 @@ function rank(task: string, choices: Choice[], lang: Language, room: number): st
       } else if (term.length >= 5 && /[aei]r$/.test(term)) {
         // Spanish imperative forms of catalog infinitives, including stem changes.
         const command = fold(term).replace(/[ei]r$/, 'e').replace(/ar$/, 'a');
-        if (latin.some(word => word === command || word.replace('ue', 'o') === command)) hits++;
+        if (latin.some(word => {
+          const verb = word.replace(/(?:les?|me|nos|s)$/, '');
+          return verb === command || verb.replace('ue', 'o').replace('ie', 'e') === command;
+        })) hits++;
       }
     }
     return hits;
@@ -223,30 +264,71 @@ function rank(task: string, choices: Choice[], lang: Language, room: number): st
       } else if (word.length >= 4) {
         const term = fold(word);
         if (metadata.includes(term)) weight += 0.6;
-        else if (term.length > 6 && metadata.some(token => token.startsWith(term.slice(0, 6)))) weight += 0.5;
+        else if (term.length >= 5 && metadata.includes(term.replace(/s$/, ''))) weight += 0.5;
       }
     }
-    return weight;
+    if (weight && action.op.startsWith('mail.') && mail) weight += 0.75;
+    if (contextual.has(action.op)) weight += 3;
+    return weight + score('', concepts[action.op] ?? '') * 2;
   }
   if (choices.some(c => c.right.id === 'mail.send' || c.right.id === 'mail.createReply') &&
       score('', 'send enviar envía 送信 送って') && score('', 'draft drafts reply replies response responses borrador borradores respuesta respuestas contestación contestaciones 下書き 返信 返事 回答')) {
     return guidance[lang].send;
   }
+  const draft = score('', 'draft drafts borrador borradores 下書き');
+  const reply = score('', 'reply respond response replies reply_all respuesta respuestas responder contestar 返事 返信');
+  const compose = score('', 'create compose prepare start write new fresh unsent crear redactar preparar preparado nuevo nueva 作成 新規 作って');
+  const mail = score('', 'email emails mail mailbox message messages correo correos buzón mensaje mensajes メール');
+  const folder = score('', 'folder carpeta フォルダ');
+  const categories = score('', 'category categories categoría categorías 分類');
+  const attachments = score('', 'attachments attachment attached adjuntos adjunto 添付');
+  const contextual = new Set<string>();
+  if (mail && score('', "not haven't never no まだ") && score('', 'opened read abierto leído 読ん')) contextual.add('mail.unread');
+  if (folder && mail && !score('', effectTerms['mail.move']!)) contextual.add('mail.folderMessages');
+  if (folder && categories) contextual.add('mail.folders.message');
+  if (folder && attachments) contextual.add('mail.attachments.inFolder');
+  if (mail && attachments) contextual.add('mail.attachments.list');
+  if (categories && score('', 'note nota メモ')) contextual.add('mail.notes.get');
+  if (attachments && score('', 'to_do')) contextual.add('tasks.todo.attachments');
+
+  function changeScore(choice: Choice) {
+    const id = choice.right.id;
+    const direct = score(id, choice.terms);
+    if (identifier) return direct;
+    if (id === 'mail.createDraft') return reply ? 0 : direct + (draft ? compose : 0);
+    if (id === 'mail.send' && /^email\s/.test(text) && words.includes('to')) return direct + 1;
+    if (!/^(tasks|mail)\.\w+\./.test(id)) return direct;
+    // Compiled change terms also contain target nouns. Require a matching action.
+    const verb = id.split('.').at(-1)?.split(/(?=[A-Z])/)[0];
+    const command = verb && commands[verb];
+    if (!command || !direct || /^(?:[¿]?(?:what|which|how|qué|cuántos?|cuándo)\b)/u.test(text)) return 0;
+    const intent = score('', command);
+    if (!intent) return 0;
+    const source = id.startsWith('tasks.planner.') ? 'planner' : 'to_do';
+    return direct + intent + Number(id.startsWith('tasks.') && phrase.includes('_' + source + '_'));
+  }
+  if (draft && !reply && !compose && !score('', effectTerms['mail.editDraft']!) &&
+      !score('', 'status check list read show estado ver leer mostrar 一覧 確認 状態') &&
+      choices.some(c => c.right.id === 'mail.editDraft' || c.right.id === 'mail.createDraft')) {
+    return guidance[lang].clarify;
+  }
   const matches = choices.flatMap(choice => {
     const context = choice.context ? score(choice.right.id, choice.context) : 0;
     if (choice.context && !context) return [];
     // Suppress change recommendations for questions about prior activity.
-    if (choice.right.effect !== 'read' && /^(?:(?:what|when|where|why|who|how) did|did|has|have) /.test(text)) return [];
-    const base = Object.values(choice.labels).some(value => normalize(value) === text) ? 100 : score(choice.right.id, choice.terms);
-    // Reinforce directly matched change terms only when the label also fits.
-    const overlap = choice.right.effect !== 'read' && base
-      ? words.filter(w => w.length > 1 && japanese(w) && choice.labels.ja.includes(w)).length : 0;
+    if (choice.right.effect !== 'read' && /^(?:(?:what|when|where|why|who|how) did|did|has|have|¿(?:qué|cuánto|cuándo)) /.test(text)) return [];
+    const change = choice.right.effect !== 'read';
+    const base = Object.values(choice.labels).some(value => normalize(value) === text) ? 100 :
+      change ? changeScore(choice) : score(choice.right.id, choice.terms);
+    if (change && !base) return [];
+    // Keep an explicit action ahead of incidental nouns in read descriptions.
+    const overlap = change ? 3 + Number(choice.right.id.startsWith('mail.') && !!mail) : 0;
     if (choice.status !== 'on' || !choice.actions.length) {
       return [{ choice, score: base && (base + context + overlap + 1), line: row(choice, lang) }];
     }
     // A broad workload match is only a fallback when no action matches.
     return choice.actions.map(a => {
-      const hits = score(a.op, a.terms) + readScore(a);
+      const hits = change ? base : score(a.op, a.terms) + readScore(a);
       return { choice, score: hits ? hits + context + overlap + 1 : Number(base > 0), line: signature(a, lang) };
     });
   }).filter(m => m.score > 0).sort((a, b) => b.score - a.score);
@@ -281,6 +363,24 @@ function digest(value: unknown) {
   return createHash('sha256').update(JSON.stringify(value)).digest('base64url');
 }
 
+// Keep executable examples and validation constraints intact. Only describe active producers.
+function argumentSchema(action: Option['actions'][number], choices: Choice[]) {
+  const reads = new Set(choices.flatMap(c => c.actions.filter(a => a.effect === 'read').map(a => a.op)));
+  return JSON.stringify(action.args, (key, value) => {
+    if (key !== 'description' || typeof value !== 'string') return value;
+    const match = /^(Reference|Folder ID) from (.+?)(\.?)$/i.exec(value);
+    if (!match) return value;
+    const [, kind, names, punctuation] = match;
+    const protectedRef = kind === 'Reference';
+    const producers = names!.split(' or ').filter(id => reads.has(id) && (!protectedRef || id !== action.op));
+    if (!producers.length) {
+      if (protectedRef) throw new GraphError('unavailable');
+      return kind + '.';
+    }
+    return kind + ' from ' + producers.join(' or ') + punctuation;
+  });
+}
+
 export function createDiscovery(additions: readonly Option[]) {
   const options = new Map<string, Option>();
   const operationIds = new Set<string>();
@@ -312,7 +412,10 @@ export function createDiscovery(additions: readonly Option[]) {
       const status = option === programs && current.status === 'on' && !canRun(grant) ? 'off' : current.status;
       choices.push({ ...option, status, actions: status === 'on' ? option.actions : [] });
     }
-    return choices;
+    if (!choices.some(c => c.right.requiresAny)) return choices;
+    const available = new Set(reachable(choices.map(c => c.right), 'eligible').map(r => r.id));
+    const active = new Set(reachable(choices.filter(c => c.status === 'on').map(c => c.right), 'selected').map(r => r.id));
+    return choices.filter(c => (c.status === 'on' ? active : available).has(c.right.id));
   }
 
   function localizedLabel(right: Right, locale: string) {
@@ -342,7 +445,7 @@ export function createDiscovery(additions: readonly Option[]) {
         if (action) return finish([
           signature(action, locale),
           `requires ${choice.right.id} ${choice.right.scopes.join(' ')}`,
-          `args ${JSON.stringify(action.args)}`,
+          `args ${argumentSchema(action, choices)}`,
           ...(action.effect === 'read' ? [] : [guidance[locale].intent]),
           ...(active && choice.right.id === mail.right.id && action.js ? [
             'JavaScript {rev,reads,code} — declare 1–8 distinct read op IDs. Async body ≤8192 UTF-8 bytes, no import or export keywords.',
@@ -425,4 +528,8 @@ export function createDiscovery(additions: readonly Option[]) {
   return { discover, topics, localizedLabel };
 }
 
-export const { discover, topics, localizedLabel } = createDiscovery([...changes, programs]);
+export function createWorkloadDiscovery(additions: readonly Option[]) {
+  return createDiscovery([...changes, programs, ...additions]);
+}
+
+export const { discover, topics, localizedLabel } = createWorkloadDiscovery([]);

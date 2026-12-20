@@ -10,47 +10,14 @@ export type ProgramInput = z.infer<typeof program>;
 export type ProgramResult = ReturnType<ReturnType<typeof bridge>["result"]>;
 export type Programs = ReturnType<typeof programs>;
 
-interface Guest extends WorkerEntrypoint {
-  run(read: (value: string) => Promise<string>): Promise<string>;
+// Distinguish a trusted interpreter trap internally. Public callers still get "unavailable".
+export class ProgramFuelExhausted extends GraphError {
+  constructor() { super("unavailable"); }
 }
 
-// Keep untrusted source in a separate module. Only primitive JSON strings cross either RPC boundary.
-const main = `import { WorkerEntrypoint } from "cloudflare:workers";
-for (const key of ["caches", "console", "process"]) {
-  Object.defineProperty(globalThis, key, { value: undefined, configurable: false, writable: false });
+interface Guest extends WorkerEntrypoint {
+  run(read: (value: string) => Promise<string>, source: string): Promise<string>;
 }
-const { parse, stringify } = JSON;
-const { getPrototypeOf, prototype } = Object;
-const { isArray } = Array;
-const { isFinite } = Number;
-function encode(value, limit) {
-  const text = stringify(value, function (key, item) {
-    if (this[key] !== item || typeof item === "number" && !isFinite(item) ||
-        item !== null && typeof item === "object" && !isArray(item) &&
-        getPrototypeOf(item) !== prototype && getPrototypeOf(item) !== null ||
-        !["number", "boolean", "string", "object"].includes(typeof item)) throw Error();
-    return item;
-  });
-  if (text.length > limit) throw Error();
-  return text;
-}
-export default class extends WorkerEntrypoint {
-  async run(capability) {
-    try {
-      const { default: execute } = await import("./program.js");
-      let calls = 0;
-      const read = async (op, args, cursor) => {
-        // Let the host revoke on the ninth attempt without flooding RPC.
-        if (++calls > 9) throw Error();
-        const input = { op, args, ...(cursor === undefined ? {} : { cursor }) };
-        return parse(await capability(encode(input, 4096)));
-      };
-      return encode(await execute(read), 12288);
-    } catch {
-      return "";
-    }
-  }
-}`;
 
 function dispose(value: unknown) {
   if (value && (typeof value === "object" || typeof value === "function") &&
@@ -60,7 +27,8 @@ function dispose(value: unknown) {
   }
 }
 
-export function programs(sql: SqlStorage, env: ProgramEnv, mail: Pick<MailReader, "read">) {
+export function programs(sql: SqlStorage, env: ProgramEnv, mail: Pick<MailReader, "read">,
+  guestModules: () => WorkerLoaderWorkerCode["modules"]) {
   const { LOADER, PROGRAMS_VERIFIED, PROGRAMS_MONTHLY_LIMIT } = env;
   const enabled = !!LOADER && PROGRAMS_VERIFIED === "true" && typeof PROGRAMS_MONTHLY_LIMIT === "string" &&
     /^(?:[1-9]\d{0,2}|1000)$/.test(PROGRAMS_MONTHLY_LIMIT);
@@ -104,17 +72,20 @@ export function programs(sql: SqlStorage, env: ProgramEnv, mail: Pick<MailReader
           compatibilityFlags: ["rpc_dispose_cancels_call", "enable_abortsignal_rpc",
             "disallow_importable_env", "no_nodejs_compat", "no_nodejs_compat_v2"],
           globalOutbound: null, env: {}, limits,
-          mainModule: "main.js", modules: {
-            "main.js": main, "program.js": "export default async function(read) {\n" + code + "\n}",
-          },
+          mainModule: "main.js", modules: guestModules(),
         });
-        call = worker.getEntrypoint<Guest>(undefined, { limits }).run(run.read);
+        call = worker.getEntrypoint<Guest>(undefined, { limits }).run(run.read, code);
         const canceled = new Promise<never>((_, reject) => {
           const cancel = () => reject(new GraphError("unavailable"));
           if (controller.signal.aborted) cancel();
           else controller.signal.addEventListener("abort", cancel, { once: true });
         });
         result = await Promise.race([call, canceled]);
+        if (result === "fuel") {
+          run.recheck();
+          throw new ProgramFuelExhausted();
+        }
+        if (result === "") throw new GraphError("unavailable");
         return run.result(result);
       } catch (error) {
         throw error instanceof GraphError ? error : new GraphError("unavailable");

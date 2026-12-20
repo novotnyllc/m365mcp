@@ -2,11 +2,15 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { GraphError, object, type Operation } from "./mail.ts";
 import { fieldName, identifier, identifiers, projection, type Fields } from "./projection.ts";
+import { calendarChecks, calendarWindow, namedCalendar, schedulePolicy, scheduleQuery, smtp, smtpList, windowDays } from "./calendar-guard.ts";
+import { mediaSpec, type Media } from "./media.ts";
+import { fileChecks } from "./file-evidence.ts";
 import { workbookFields, workbookHelpers } from "./workbook.ts";
 import { referenceExample, referencePattern, validateConsumers, type ReferenceRules } from "./references.ts";
 
 const inputs = {
   ...identifiers,
+  smtp, smtpList,
   text: z.string().min(1).max(256).regex(/^[^\p{Cc}\p{Cs}]+$/u),
   boolean: z.boolean(),
   integer: z.int(),
@@ -20,11 +24,13 @@ export type ReadSpec = ReferenceRules & {
   version: "v1.0" | "beta"; path: string; operationId: string; documentation: string;
   fields: Fields; paging: "single" | "page"; args?: Readonly<Record<string, Arg>>; ids?: Bindings;
 } & (
-  { method: "GET"; skipSelect?: true; skipTop?: true; pagingKey?: "$skip" | "$skiptoken" | "$skipToken";
+  { method: "GET"; binary?: Media; skipSelect?: true; skipTop?: true; pagingKey?: "$skip" | "$skiptoken" | "$skipToken";
+    calendarWindow?: true; calendarShared?: boolean;
     workbook?: true; expandParent?: "parentNotebook" | "parentSectionGroup" | "parentSection";
-    tenantSite?: true; ownNotebook?: true; channelToken?: true; ownDrive?: true; localItem?: true; workbookEvidence?: true;
+    tenantSite?: true; ownNotebook?: true; sharedNotebook?: true; customContactFolder?: true;
+    channelToken?: true; ownDrive?: true; localItem?: true; workbookEvidence?: true; fileEvidence?: true;
     matchArgs?: Bindings; filter?: { field: string; op: "eq" | "ge" | "le"; arg: string } } |
-  { method: "POST"; sideEffectFree: string; body: Bindings }
+  { method: "POST"; schedule?: true; sideEffectFree: string; body: Bindings }
 );
 
 function requireSpec(valid: unknown): asserts valid {
@@ -58,14 +64,23 @@ function parameters(spec: ReadSpec) {
   for (const [key, type] of Object.entries(args)) {
     requireSpec(fieldName(key) && Object.hasOwn(inputs, type) &&
       !/^((account|tenant|profile|grant|client)(Id)?|revision|rev|op|url|path|method|version|scope|cursor|limit|filter)$/i.test(key));
-    shape[key] = inputs[type];
-    types.push(key + ":" + (type === "integer" ? "number" : type === "boolean" ? type : "string"));
+    if (type === "smtp") requireSpec(key === "email" && spec.method === "GET" && spec.path === "/users" &&
+      spec.version === "v1.0" && spec.documentation === "user-list" && spec.scope === "User.ReadBasic.All" &&
+      spec.filter?.field === "mail" && spec.filter.arg === key && spec.filter.op === "eq" &&
+      spec.fields.mail === "string" && !spec.skipSelect && Object.keys(spec.fields).every(k => k === "mail" || k === "displayName"));
+    if (type === "smtpList") requireSpec(spec.method === "POST" && spec.schedule && key === "schedules");
+    const range = spec.method === "GET" && (spec.binary === "textRange" || spec.binary === "textDownload");
+    shape[key] = range && key === "offset" ? z.int().nonnegative() : range && key === "length" ?
+      z.int().min(1).max(8192) : inputs[type];
+    types.push(key + ":" + (type === "integer" ? "number" : type === "boolean" ? type : type === "smtpList" ? "string[]" : "string"));
   }
   const bound = new Set<string>();
   const slots = new Set<string>();
   const parts = spec.path.split("/");
   requireSpec(parts.shift() === "" && fieldName(spec.target) && parts[0] === spec.target);
+  const binaryHelpers = spec.method === "GET" && spec.binary !== undefined ? mediaSpec(spec, bound) : undefined;
   for (const segment of parts) {
+    if (segment === "$value" && spec.method === "GET" && spec.binary === "photo") continue;
     if (/^[a-zA-Z][a-zA-Z0-9_.-]*$/.test(segment)) continue;
     const slot = /^\{([a-zA-Z][\w-]*|id\|name)\}$/.exec(segment)?.[1];
     requireSpec(slot && Object.hasOwn(ids, slot));
@@ -79,6 +94,13 @@ function parameters(spec: ReadSpec) {
   if (parts.includes("workbook")) requireSpec(spec.method === "GET" && spec.workbook);
   if (spec.method === "POST") {
     requireSpec(!("filter" in spec) && spec.sideEffectFree?.trim() && object(spec.body));
+    if (spec.schedule !== undefined || spec.path.endsWith("/getSchedule")) {
+      requireSpec(spec.schedule === true && spec.path === "/me/calendar/getSchedule" && spec.documentation === "calendar-getschedule" &&
+        spec.paging === "page" && args.schedules === "smtpList" && args.startDateTime === "dateTime" &&
+        args.endDateTime === "dateTime" && Object.keys(spec.body).length === 3 && spec.body.schedules === "schedules" &&
+        spec.body.startTime === "startDateTime" && spec.body.endTime === "endDateTime" &&
+        Object.keys(spec.fields).length === 2 && spec.fields.scheduleId === "string" && spec.fields.availabilityView === "string");
+    }
     for (const [name, key] of Object.entries(spec.body)) {
       requireSpec(fieldName(name) && Object.hasOwn(args, key));
       bound.add(key);
@@ -88,6 +110,20 @@ function parameters(spec: ReadSpec) {
     requireSpec(spec.skipTop === undefined || (spec.skipTop === true && spec.paging === "page"));
     requireSpec(spec.pagingKey === undefined || (spec.paging === "page" &&
       ["$skip", "$skiptoken", "$skipToken"].includes(spec.pagingKey)));
+    if (spec.calendarWindow !== undefined) {
+      const calendar = /^\/me\/(?:calendar|calendars\/\{([\w-]+)\})\/(?:calendarView|events\/\{([\w-]+)\}\/instances)$/;
+      requireSpec(spec.calendarWindow === true && spec.paging === "page" && calendar.test(spec.path) &&
+        args.startDateTime === "dateTime" && args.endDateTime === "dateTime" &&
+        Object.values(ids).every(key => args[key] === "id" && spec.consumes?.[key]));
+      bound.add("startDateTime");
+      bound.add("endDateTime");
+    }
+    if (spec.calendarShared !== undefined) {
+      requireSpec(typeof spec.calendarShared === "boolean" && spec.paging === "page" && !spec.filter &&
+        (spec.path === "/me/calendars" || /^\/me\/calendarGroups\/\{[\w-]+\}\/calendars$/.test(spec.path)) &&
+        Object.values(ids).every(key => args[key] === "id" && spec.consumes?.[key]) &&
+        spec.produces?.field === "id" && spec.fields.id === "id");
+    }
     if (spec.workbook !== undefined) {
       const { driveId, driveItemId } = spec.consumes ?? {};
       requireSpec(spec.workbook === true && spec.version === "v1.0" && spec.scope === "Files.ReadWrite" &&
@@ -117,6 +153,17 @@ function parameters(spec: ReadSpec) {
         parent === (group === "notebooks" ? "parentNotebook" : group === "sections" ? "parentSection" : "parentSectionGroup") &&
         spec.matchArgs?.[parent + ".id"] === ids[slot] && !spec.fields[parent]);
     }
+    if (spec.customContactFolder !== undefined) {
+      requireSpec(spec.customContactFolder === true && spec.version === "beta" && !spec.fields.wellKnownName &&
+        !spec.skipSelect && spec.scope === "Contacts.Read" && spec.fields.id === "id" &&
+        (spec.paging === "page" ? spec.path === "/me/contactFolders" && spec.produces?.kind === "people.folder" :
+          spec.path === "/me/contactFolders/{contactFolder-id}" && spec.consumes?.folderId?.kind === "people.folder"));
+    }
+    if (spec.sharedNotebook !== undefined) {
+      requireSpec(spec.sharedNotebook === true && !spec.ownNotebook && !spec.filter && !spec.fields.userRole &&
+        (spec.paging === "page" ? spec.path === "/me/onenote/notebooks" :
+          /^\/me\/onenote\/notebooks\/\{[\w-]+\}$/.test(spec.path)));
+    }
     if (spec.ownNotebook !== undefined) {
       requireSpec(spec.ownNotebook === true && !spec.filter && !spec.fields.userRole &&
         (spec.paging === "page" ? spec.path === "/me/onenote/notebooks" :
@@ -125,6 +172,12 @@ function parameters(spec: ReadSpec) {
     if (spec.ownDrive !== undefined) {
       requireSpec(spec.ownDrive === true && spec.path === "/me/drives" && spec.fields.id === "driveId" &&
         spec.produces?.field === "id" && !spec.fields.owner);
+    }
+    if (spec.fileEvidence !== undefined) {
+      requireSpec(spec.fileEvidence === true && spec.localItem && !spec.skipSelect &&
+        spec.produces?.kind === "files.driveItem" && spec.produces.field === "id" && spec.fields.id === "driveItemId" &&
+        fileChecks.every(key => ["id", "name", "size"].includes(key) || !spec.fields[key]) &&
+        spec.consumes?.driveId?.kind === "files.drive" && spec.matchArgs?.["parentReference.driveId"] === "driveId");
     }
     if (spec.workbookEvidence !== undefined) {
       requireSpec(spec.workbookEvidence === true && spec.localItem && !spec.skipSelect &&
@@ -156,11 +209,11 @@ function parameters(spec: ReadSpec) {
     }
   }
   requireSpec(bound.size === Object.keys(args).length);
-  if (spec.paging === "page" && !(spec.method === "GET" && spec.skipTop)) {
+  if (spec.paging === "page" && !(spec.method === "GET" ? spec.skipTop : spec.schedule)) {
     shape.limit = z.int().min(1).max(10).optional();
     types.push("limit?:number");
   }
-  return { schema: z.strictObject(shape), params: types.join(",") };
+  return { binaryHelpers, schema: z.strictObject(shape), params: types.join(",") };
 }
 
 // Only trusted, statically reviewed specs enter this compiler. No MCP arguments can supply a descriptor.
@@ -171,9 +224,12 @@ export function defineRead(descriptor: ReadSpec) {
   requireSpec((version === "v1.0" || version === "beta") && (method === "GET" || method === "POST") &&
     (paging === "page" || paging === "single") && operationId.trim() && /^[\w.-]+$/.test(documentation) &&
     /^[a-zA-Z][\w-]*(?:\.[\w-]+)+$/.test(scope));
-  const { schema, params } = parameters(spec);
+  const { schema, params, binaryHelpers } = parameters(spec);
+  const binary = spec.method === "GET" ? spec.binary : undefined;
   requireSpec(schema.safeParse(spec.example).success);
-  const fields = projection(spec.fields);
+  if (spec.method === "GET" && spec.calendarWindow) calendarWindow(spec.example);
+  if (spec.method === "POST" && spec.schedule) scheduleQuery(spec.example);
+  const fields = projection(spec.fields, binary ? 16_000 : 4096);
   const single = paging === "single";
   const last = single && method === "GET" && /\{([\w-]+|id\|name)\}$/.exec(path)?.[1];
   const itemKey = last && spec.ids?.[last];
@@ -212,6 +268,7 @@ export function defineRead(descriptor: ReadSpec) {
   }
   const references = produces || consumes ? Object.freeze({
     ownDrive: spec.method === "GET" && spec.ownDrive,
+    fileEvidence: spec.method === "GET" && spec.fileEvidence,
     workbookEvidence: spec.method === "GET" && spec.workbookEvidence,
     produces, consumes, itemKey, parents: Object.freeze(keys.filter(key => key !== itemKey && key !== folder)),
     parse(value: unknown) {
@@ -223,15 +280,19 @@ export function defineRead(descriptor: ReadSpec) {
   const checks = Object.entries(spec.method === "GET" ? spec.matchArgs ?? {} : {});
   const select = new Set(fields.select.split(","));
   for (const [name] of checks) select.add(name.split(".")[0] ?? "");
+  if (spec.method === "GET" && spec.calendarShared !== undefined) for (const key of calendarChecks) select.add(key);
   if (spec.method === "GET" && spec.expandParent) select.delete(spec.expandParent);
   if (spec.method === "GET" && spec.tenantSite) select.add("sharepointIds");
-  if (spec.method === "GET" && spec.ownNotebook) select.add("userRole");
+  if (spec.method === "GET" && (spec.ownNotebook || spec.sharedNotebook)) select.add("userRole");
+  if (spec.method === "GET" && spec.sharedNotebook) select.add("isShared");
+  if (spec.method === "GET" && spec.customContactFolder) select.add("wellKnownName");
   if (spec.method === "GET" && spec.ownDrive) {
     select.add("owner");
     select.add("driveType");
   }
   if (spec.method === "GET" && spec.localItem) select.add("remoteItem");
   if (spec.method === "GET" && spec.workbookEvidence) for (const key of workbookFields) select.add(key);
+  if (spec.method === "GET" && spec.fileEvidence) for (const key of fileChecks) select.add(key);
   const continuation = !single && method === "GET" && !workbook;
   const result = `{items:${fields.type}[],complete:boolean${continuation ? ",cursor?:string" : ""}}`;
   const operation: Operation & { terms: string; example: Record<string, unknown> } = {
@@ -245,13 +306,17 @@ export function defineRead(descriptor: ReadSpec) {
     ...(spec.method === "POST" && { sideEffectFree: spec.sideEffectFree }),
     preconditions: JSON.stringify({ args: spec.args, ids: spec.ids, produces, consumes,
       ...(spec.method === "GET" ? { filter: spec.filter, skipSelect: spec.skipSelect,
+        binary, binaryHelpers, calendarWindowDays: spec.calendarWindow && windowDays, calendarShared: spec.calendarShared,
         workbookHelpers: workbook ? workbookHelpers(operationId, op) : undefined,
         expandParent: spec.expandParent, tenantSite: spec.tenantSite, ownNotebook: spec.ownNotebook,
-        ownDrive: spec.ownDrive, workbookEvidence: spec.workbookEvidence, localItem: spec.localItem, channelToken: spec.channelToken,
-        skipTop: spec.skipTop, pagingKey: spec.pagingKey, matchArgs: spec.matchArgs } : { body: spec.body }) }),
+        customContactFolder: spec.customContactFolder, sharedNotebook: spec.sharedNotebook,
+        ownDrive: spec.ownDrive, fileEvidence: spec.fileEvidence, workbookEvidence: spec.workbookEvidence, localItem: spec.localItem, channelToken: spec.channelToken,
+        skipTop: spec.skipTop, pagingKey: spec.pagingKey, matchArgs: spec.matchArgs } : { body: spec.body,
+        schedule: spec.schedule && schedulePolicy }) }),
   };
   const limits = createHash("sha256").update(JSON.stringify(transport)).digest("base64url");
   const right = Object.freeze({
+    ...(consumes && { requiresAny: Object.freeze(Object.values(consumes).map(rule => rule.from)) }),
     id: op, revision, effect, label: spec.label.en, description: spec.description, scopes: Object.freeze([scope]), limits,
   });
 
@@ -268,12 +333,18 @@ export function defineRead(descriptor: ReadSpec) {
     });
     const url = new URL(`https://graph.microsoft.com/${version}${resolved}`);
     const skipTop = spec.method === "GET" && spec.skipTop;
-    const size = skipTop ? 10 : typeof args.limit === "number" ? args.limit : 5;
+    const scheduled = spec.method === "POST" && spec.schedule ? scheduleQuery(args) : undefined;
+    const size = scheduled?.size ?? (skipTop ? 10 : typeof args.limit === "number" ? args.limit : 5);
     let body: string | undefined;
     if (spec.method === "GET") {
-      if (!spec.skipSelect) url.searchParams.set("$select", [...select].join(","));
+      if (spec.calendarWindow) {
+        calendarWindow(args);
+        for (const key of ["startDateTime", "endDateTime"]) url.searchParams.set(key, String(args[key]));
+      }
+      if (!spec.skipSelect && !binary) url.searchParams.set("$select", [...select].join(","));
       if (!single && !skipTop) url.searchParams.set("$top", String(size));
       if (spec.expandParent) url.searchParams.set("$expand", spec.expandParent);
+      if (spec.sharedNotebook && !single) url.searchParams.set("$filter", "userRole eq 'Reader' or userRole eq 'Contributor'");
       if (spec.ownNotebook && !single) url.searchParams.set("$filter", "userRole eq 'Owner'");
       if (spec.filter) {
         const { field, op, arg } = spec.filter;
@@ -281,8 +352,19 @@ export function defineRead(descriptor: ReadSpec) {
       }
       url.search = url.search.replaceAll("+", "%20");
     } else {
-      body = JSON.stringify(Object.fromEntries(Object.entries(spec.body).map(([name, key]) => [name, args[key]])));
+      body = scheduled?.body ?? JSON.stringify(Object.fromEntries(Object.entries(spec.body).map(([name, key]) => [name, args[key]])));
       if (new TextEncoder().encode(body).length > 16_384) throw new GraphError("too_large");
+    }
+    const shared = spec.method === "GET" ? spec.calendarShared : undefined;
+    function constrain(rows: unknown[]) {
+      if (scheduled) return scheduled.order(rows);
+      if (spec.method === "GET" && spec.customContactFolder && !single) return rows.filter(row => {
+        const role = property(row, ["wellKnownName"]);
+        if (role !== null && typeof role !== "string") throw new GraphError("provider_error");
+        return role === null;
+      });
+      if (shared !== undefined) return rows.filter(row => namedCalendar(row, shared));
+      return rows;
     }
     function project(row: unknown) {
       if (spec.method === "GET" && spec.ownDrive) {
@@ -296,6 +378,15 @@ export function defineRead(descriptor: ReadSpec) {
       }
       for (const [name, key] of checks) {
         if (property(row, name.split(".")) !== args[key]) throw new GraphError("provider_error");
+      }
+      if (spec.method === "GET" && spec.customContactFolder && property(row, ["wellKnownName"]) !== null) {
+        throw new GraphError("provider_error");
+      }
+      if (spec.method === "GET" && spec.sharedNotebook) {
+        const role = property(row, ["userRole"]);
+        if (property(row, ["isShared"]) !== true || (role !== "Reader" && role !== "Contributor")) {
+          throw new GraphError("provider_error");
+        }
       }
       if (spec.method === "GET" && spec.ownNotebook && property(row, ["userRole"]) !== "Owner") {
         throw new GraphError("provider_error");
@@ -318,7 +409,7 @@ export function defineRead(descriptor: ReadSpec) {
     }
     const pagingKey = spec.method === "GET" && spec.channelToken ? "channel" :
       spec.method === "GET" ? spec.pagingKey ?? "graph" : "graph";
-    return { url, method, body, single, size, project, skipTop, pagingKey, workbook };
+    return { url, method, body, single, size, project, constrain, skipTop, pagingKey, workbook, binary };
   }
 
   const contract = Object.freeze({ operation: Object.freeze(operation), right, transport: Object.freeze(transport), plan, references });

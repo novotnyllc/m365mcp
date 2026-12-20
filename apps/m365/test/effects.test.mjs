@@ -5,6 +5,10 @@ import { Keyring } from "@m365mcp/broker/src/state.ts";
 import { cookie, csrf, fixture, issuer, other, post, tid } from "@m365mcp/broker/test/flow.mjs";
 import { baseScopes, rights, delegatedScopes } from "@m365mcp/graph/src/catalog.ts";
 import { defineChange } from "@m365mcp/graph/src/change.ts";
+import { changes as mailChanges } from "@m365mcp/graph/src/changes/mail.ts";
+import { changes as taskChanges } from "@m365mcp/graph/src/changes/tasks.ts";
+import { approvedChange } from "../src/approval-registrations.ts";
+import { renderApproval } from "../src/approval.ts";
 import { defineRead } from "@m365mcp/graph/src/contracts.ts";
 import { effectRegistry } from "@m365mcp/graph/src/effect-registry.ts";
 import { cursors } from "../src/cursors.ts";
@@ -432,6 +436,7 @@ test("additional changes require deliberate registration of an intact compiled c
   assert.throws(() => effectRegistry([])({}, rename.right.id, {}, reader), /unavailable/);
   assert.throws(() => effectRegistry([{ ...rename }]), /Uncompiled/);
   assert.throws(() => effectRegistry([rename, rename]), /Invalid change/);
+  assert.throws(() => effects(sql, keys, reader, [{ ...approvedChange(mailChanges[0]), scope: "shared" }]), /Invalid change scope/);
   assert.throws(() => effects(sql, keys, reader, [{ ...sampleChange, scope: "personal" }]), /Invalid change scope/);
   assert.throws(() => effects(sql, keys, reader, [{ ...sampleChange, submitLabel: { ...label, ja: "" } }]), /Incomplete/);
 });
@@ -526,4 +531,143 @@ test("a stale precondition or expired resource proof stops a compiled change bef
   assert.equal((await account.status(proposal.intentId)).status, "NotSent");
   assert.equal(calls.length, count);
   assert.ok(calls.every(r => r.method === "GET"));
+});
+
+test("reply review separates the original envelope, attachment warning and actual reply recipients", async t => {
+  const { f, connect, preview, calls } = setup(t);
+  const op = "mail.createReply";
+  const account = await connect([op]);
+  const recipient = name => ({ emailAddress: { address: name + "@example.test" } });
+  const original = {
+    id: "source", subject: "Original", changeKey: "v1", isDraft: false, conversationId: "thread",
+    sender: recipient("sender"), from: recipient("author"), replyTo: [recipient("reply")],
+    toRecipients: [recipient("original")], ccRecipients: [recipient("copy")], bccRecipients: [], hasAttachments: true,
+  };
+  f.graph = () => Response.json(original);
+  const payload = { op, args: { id: original.id, body: '</bdi></pre><button name="decision">Send</button>\u202e' } };
+  for (const [language, sender, from, reply, originalTo, originalCc, originalBcc, attachments, warning, submit] of [
+    ["en", "Original sender", "Original FROM", "Original Reply-To", "Original TO", "Original CC", "Original BCC",
+      "Original non-inline attachments", "No attachments requested.", "Create reply draft"],
+    ["es", "Remitente original", "Campo «De» original", "Dirección de respuesta original", "Para original", "Cc original",
+      "Cco original", "Adjuntos originales fuera del cuerpo", "No se han solicitado adjuntos.", "Crear borrador de respuesta"],
+    ["ja", "元の送信者", "元の差出人（From）", "元の返信先（Reply-To）", "元の宛先", "元の Cc", "元の Bcc",
+      "元の添付ファイル（インラインを除く）", "ファイルの添付はリクエストされていません。", "返信の下書きを作成"],
+  ]) {
+    const page = await preview(await account.propose(payload), {}, language);
+    const html = await page.text();
+    for (const text of [sender, from, reply, originalTo, originalCc, originalBcc, attachments, warning, submit, "U+202e"]) {
+      assert.ok(html.includes(text), text);
+    }
+    assert.doesNotMatch(html, /<button name="decision">Send|Send message now/);
+    assert.equal(html.match(/reply@example.test/g)?.length, 2);
+    assert.match(html, /sender@example.test.*author@example.test/);
+  }
+  original.replyTo = [];
+  original.hasAttachments = false;
+  const page = await preview(await account.propose(payload), {}, "ja");
+  const html = await page.clone().text();
+  assert.match(html, /元の返信先（Reply-To）.*?（なし）/);
+  assert.match(html, /元の添付ファイル（インラインを除く）.*?いいえ/);
+  original.hasAttachments = true;
+  assert.match(await (await f.consent(page)).text(), /Not sent/);
+  assert.ok(calls.every(r => r.method === "GET"));
+});
+
+test("offline action copy is tied to the reviewed descriptor, never to the proposed content", t => {
+  const all = [...mailChanges, ...taskChanges];
+  assert.equal(new Set(all.map(change => change.right.id)).size, all.length);
+  assert.equal(mailChanges.length, 7);
+  assert.equal(taskChanges.length, 14);
+  assert.throws(() => approvedChange(rename), /Unreviewed/);
+  assert.throws(() => approvedChange({ ...mailChanges[0] }), /Unreviewed/);
+  const selected = all.map(approvedChange);
+  setup(t, [], selected);
+  for (const { change, submitLabel, translations, scope } of selected) {
+    const { op, label } = change.operation;
+    assert.throws(() => effectRegistry([])({}, op, {}, null), /unavailable/);
+    assert.equal(scope, taskChanges.includes(change) ? "shared" : "personal");
+    for (const lang of ["en", "es", "ja"]) {
+      const guidance = lang === "en" ? change.guidance : translations[lang];
+      assert.ok(guidance.reconcile.includes(change.operation.source));
+      if (scope === "shared") {
+        assert.match(guidance.consequence, /notifications|notificaciones|通知/);
+        assert.doesNotMatch(JSON.stringify(guidance), /Outlook/);
+      }
+      const copy = { [lang]: { ...guidance, submitLabel: submitLabel[lang], title: label[lang] } };
+      const title = 'Send message now</bdi></pre><button name="decision">Send</button>';
+      const review = { title, fields: [{ label: "New title", value: title }] };
+      const result = renderApproval({ clientId: "client" }, { intentId: "id", op, review }, undefined, lang, copy);
+      assert.equal(result.submitLabel, submitLabel[lang]);
+      assert.equal(result.consequence, guidance.consequence);
+      assert.ok(result.html.includes(label[lang]));
+      assert.doesNotMatch(result.html, /<button|<input|<form/);
+      assert.ok(result.html.includes("&lt;button"));
+    }
+  }
+});
+
+test("a missing proof expiry fails closed on referenced targets", async t => {
+  const { connection, calls, sql } = taskFixture(t);
+  const account = await connection();
+  const resolve = MailReader.prototype.resolveChange;
+  t.mock.method(MailReader.prototype, "resolveChange", async function(...args) {
+    return { ...await resolve.call(this, ...args), expiresAt: undefined };
+  });
+  await assert.rejects(account.propose(account.request()), { code: "unavailable" });
+  assert.equal(sql.exec("SELECT count(*) AS n FROM m365_effects").one().n, 0);
+  assert.ok(calls.every(request => request.method === "GET"));
+});
+
+test("only the two exact mailbox collection creates use a ten-minute review without a resource proof", async t => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const creates = [...mailChanges, ...taskChanges].filter(c => !c.requiresProof);
+  assert.deepEqual(creates.map(c => [c.right.id, c.transport.method, c.transport.path, c.transport.scope]), [
+    ["mail.folders.create", "POST", "/me/mailFolders", "Mail.ReadWrite"],
+    ["mail.categories.create", "POST", "/me/outlook/masterCategories", "MailboxSettings.ReadWrite"],
+  ]);
+  const { connect, f, calls, preview, row } = setup(t, [], creates.map(approvedChange));
+  f.graph = async request => Response.json({ ...await request.clone().json(), id: "created" }, { status: 201 });
+  for (const change of creates) {
+    const { op, example } = change.operation;
+    const account = await connect([op]);
+    const request = { op, args: example };
+    const proposal = await account.propose(request);
+    assert.equal(row(proposal.intentId).deadline, now + 600_000);
+    const stale = await preview(proposal);
+    now += 600_000;
+    assert.equal((await f.consent(stale)).status, 400);
+    const approved = await account.propose(request);
+    const page = await preview(approved, {}, "es");
+    const html = await page.clone().text();
+    assert.ok(html.includes(approvedChange(change).translations.es.consequence));
+    assert.ok(html.includes(change.transport.path));
+    assert.match(await (await f.consent(page)).text(), /Completed/);
+    assert.equal((await account.propose(request, approved.intentId)).status, "Completed");
+  }
+  assert.deepEqual(calls.map(r => [r.method, new URL(r.url).pathname]), [
+    ["POST", "/v1.0/me/mailFolders"], ["POST", "/v1.0/me/outlook/masterCategories"],
+  ]);
+});
+
+test("typed completion and clearing fields cannot reinterpret user-provided titles", () => {
+  for (const [op, key, value, expected] of [
+    ["tasks.todo.completeTask", "status", '"completed"', ["Completed", "Completada", "完了"]],
+    ["tasks.planner.completeTask", "percentComplete", "100", ["progress (%)", "progreso (%)", "進捗率（%）"]],
+    ["tasks.todo.checkStep", "isChecked", "false", ["Unchecked", "Sin marcar", "チェックなし"]],
+    ["mail.messages.organize", "flag", '{"flagStatus":"notFlagged"}', ["Not flagged", "Sin marca de seguimiento", "フラグなし"]],
+    ["mail.categories.recolor", "color", '"none"', ["No color", "Sin color", "色なし"]],
+    ["mail.messages.organize", "categories", "[]", ["Clear all categories", "Quitar todas las categorías", "すべての分類項目を解除"]],
+  ]) {
+    const change = [...taskChanges, ...mailChanges].find(c => c.operation.op === op);
+    const { translations, submitLabel } = approvedChange(change);
+    for (const [index, lang] of ["en", "es", "ja"].entries()) {
+      const guidance = lang === "en" ? change.guidance : translations[lang];
+      const review = { title: "", fields: [{ label: "New " + key, value }, { label: "Current title", value }] };
+      const copy = { [lang]: { ...guidance, submitLabel: submitLabel[lang], title: change.operation.label[lang] } };
+      const { html } = renderApproval({ clientId: "client" }, { op, intentId: "id", review }, undefined, lang, copy);
+      assert.ok(html.includes(expected[index]));
+      assert.ok(html.includes("<bdi>" + value.replaceAll('"', "&quot;") + "</bdi>"));
+    }
+  }
 });
