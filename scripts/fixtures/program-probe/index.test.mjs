@@ -6,6 +6,7 @@ import test from "node:test";
 import { build } from "esbuild";
 import { convertV4MiniflareOptions, Miniflare, Response } from "miniflare";
 import { cpu } from "./cpu.ts";
+import { simulatedReads } from "./reads.ts";
 
 const config = JSON.parse(readFileSync(new URL("./wrangler.example.jsonc", import.meta.url), "utf8"));
 const origin = "https://fixture.invalid";
@@ -46,13 +47,15 @@ async function setup(t, loader) {
     await runtime.dispose();
     assert.equal(outbound, 0);
   });
-  return (options = {}, url = origin + "/probe") => runtime.dispatchFetch(url, {
+  const send = (options = {}, url = origin + "/probe") => runtime.dispatchFetch(url, {
     method: "POST", ...options, headers: { Authorization: "Bearer " + token, ...options.headers },
   });
+  const namespace = await runtime.getDurableObjectNamespace("PROBE");
+  return { send, direct: (name, key = token) => namespace.getByName(name).run(key) };
 }
 
 test("only one authenticated empty POST can run the fixed native suite", async t => {
-  const send = await setup(t, true);
+  const { send } = await setup(t, true);
   for (const options of [{ method: "GET" }, { body: "{}" }, { headers: { Authorization: "" } },
     { headers: { Origin: origin } }, { headers: { "Content-Encoding": "gzip" } },
     { headers: { Authorization: "Bearer " + randomBytes(32).toString("hex") } }]) {
@@ -68,32 +71,58 @@ test("only one authenticated empty POST can run the fixed native suite", async t
   const result = await response.json();
   assert.deepEqual(result, {
     disabled: true, first: true, second: true, cancellation: true, deadline: true,
-    cpuStopped: false, cpuEnforced: false, cpuCompleted: true, recovery: true, attempts: true, reads: true,
+    appRejectedEarly: false, cpuEnforced: false, cpuCompleted: true, recovery: true, attempts: true, reads: true,
   });
   assert.equal((await send()).status, 409);
 });
 
 test("a missing loader consumes the one shot without a retry or diagnostics", async t => {
-  const send = await setup(t, false);
+  const { send, direct } = await setup(t, false);
+  assert.equal((await direct("other")).status, 404);
+  assert.equal((await direct("authority", randomBytes(32).toString("hex"))).status, 404);
   const response = await send();
   assert.equal(response.status, 503);
   assert.equal(await response.text(), "");
   assert.equal((await send()).status, 409);
 });
 
-test("only a CPU-specific runtime rejection counts as native CPU evidence", async () => {
-  for (const [message, cpuEnforced] of [
-    ["Worker exceeded CPU time limit.", true], ["Script startup exceeded CPU time limit", false],
-    ["timeout", false], ["internal error", false],
+test("only an early CPU-specific RPC rejection counts as native CPU evidence", async t => {
+  let now = 0;
+  t.mock.method(Date, "now", () => now);
+  for (const [message, elapsed, cpuEnforced] of [
+    ["Worker exceeded CPU time limit.", 60, true], ["Worker exceeded CPU time limit.", 2500, false],
+    ["Script startup exceeded CPU time limit", 5, false], ["timeout", 5, false], ["internal error", 5, false],
   ]) {
+    let disposed = false;
+    const code = { mainModule: "fixture.js" };
     const loader = {
-      load(code) {
-        assert.equal(code.globalOutbound, null);
-        assert.deepEqual(code.env, {});
-        assert.deepEqual(code.limits, { cpuMs: 50, subRequests: 10 });
-        return { getEntrypoint: () => ({ async fetch() { throw Error(message); } }) };
+      load(value) {
+        assert.equal(value, code);
+        return { getEntrypoint: () => ({
+          run() {
+            now += elapsed;
+            return Object.assign(Promise.reject(Error(message)), { [Symbol.dispose]() { disposed = true; } });
+          },
+        }) };
       },
     };
-    assert.deepEqual(await cpu(loader), { cpuEnforced, cpuCompleted: false });
+    assert.deepEqual(await cpu(loader, code), { cpuEnforced, cpuCompleted: false });
+    assert.equal(disposed, true);
   }
+});
+
+test("a delayed observer cannot make a late first guest read timely or hide missing signals", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100 });
+  const mail = simulatedReads();
+  const signal = new AbortController().signal;
+  const start = Date.now();
+  const observation = new Promise(resolve => setTimeout(() => resolve(mail.live(0, start)), 200));
+  t.mock.timers.setTime(start + 201);
+  await mail.read({}, "mail.unread", {}, undefined, signal);
+  t.mock.timers.tick(50);
+  assert.equal(await observation, false);
+  await mail.direct();
+  assert.equal(mail.calls.length, 1);
+  await assert.rejects(mail.read({}, "mail.unread", {}));
+  assert.equal(mail.calls.length, 2);
 });
