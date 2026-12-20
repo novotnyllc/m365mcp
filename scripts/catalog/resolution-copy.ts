@@ -45,10 +45,11 @@ export function copyProof(t: ChangeTransport): Action {
   assert(t.id === "mail.copy" && t.authority === t.id && t.effect === "write" && t.method === "POST" &&
     t.version === "v1.0" && t.target === "me" && t.operationId === "me.messages.message.copy" &&
     t.path === "/me/messages/{message-id}/copy" && t.scope === "Mail.ReadWrite" && t.documentation === "message-copy" &&
-    t.paging === "single" && p.status === 201 && p.receiptRevision === "graph:change-receipt:v2" &&
+    t.paging === "single" && p.revision === "2" && p.assurance === "returnedCopyMetadataAndSourceVersion" &&
+    p.status === 201 && p.receiptRevision === "graph:change-receipt:v2" &&
     p.args?.type === "object" && p.args.additionalProperties === false && t.preflights.length === checks.length,
   "unverified message copy");
-  assert.deepEqual(JSON.parse(t.projection), { status: "Completed" });
+  assert.deepEqual(JSON.parse(t.projection), { status: "Accepted" });
   assert.deepEqual(p.body, { destinationId: "destinationId" });
   assert.deepEqual(p.requiresRights, ["mail.read"]);
   assert.deepEqual(p.consumes, { messageId: { kind: "mail.message", from: ["mail.messages.targets"] },

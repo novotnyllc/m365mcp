@@ -56,9 +56,9 @@ const text = new Map<string, Wording>([
   ["mail.createForward", { ...unsent, button: ["Save forward draft", "Guardar borrador de reenvío", "転送の下書きを保存"] }],
   ["mail.copy", {
     button: ["Copy message", "Copiar mensaje", "メッセージをコピー"],
-    consequence: ["Se conservará el original y se copiará el mensaje con todos los adjuntos, incluidas las imágenes insertadas. Quienes tengan acceso a la carpeta de destino podrán ver la copia. Es posible que se copien cambios posteriores a la última comprobación.",
-      "元のメッセージを残して、本文内の画像を含むすべての添付ファイルと一緒にコピーします。コピー先のフォルダーにアクセスできる人が閲覧できます。最終確認後の変更もコピーされる場合があります。"],
-    verify: ["ambas carpetas para evitar una copia duplicada", "重複を避けるために両方のフォルダー"],
+    consequence: ["Se pedirá a Outlook que copie el mensaje y conserve el original. La copia puede incluir adjuntos, imágenes insertadas y cambios posteriores a la última comprobación. Quienes tengan acceso a la carpeta de destino podrán verla. Solo se comprueban los metadatos. No se verifican el cuerpo ni los adjuntos.",
+      "元のメッセージを残してコピーするよう Outlook に依頼します。添付ファイル、本文内の画像、最終確認後の変更もコピーされる場合があります。コピー先フォルダーにアクセスできる人はコピーを閲覧できます。確認するのはメタデータのみで、本文や添付ファイルは検証しません。"],
+    verify: ["el cuerpo, los adjuntos y las imágenes insertadas en ambas carpetas para evitar duplicados", "重複を避けるため、両方のフォルダーで本文、添付ファイル、本文内の画像"],
   }],
   ["mail.rules.disable", {
     button: ["Disable rule", "Desactivar regla", "ルールを無効にする"],

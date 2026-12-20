@@ -1058,7 +1058,7 @@ export const releasePins = {
     ["mail.rules.createCategory","1","MCRx0WhuVxBcN-sRZjnGIH46y5IvS-WB4jntawzmil8",["MailboxSettings.ReadWrite"]],
     ["calendar.dismissReminder","1","i3jNNm_yW4sZ6MfCTSIh6uvDWjeHlY54n0kSu54plpo",["Calendars.ReadWrite"]],
     ["calendar.snoozeReminder","1","hDBuQaxwcgsJ75zU4xGYQ9DJx0lJeYRNgk_fJz_jngY",["Calendars.ReadWrite"]],
-    ["mail.copy","1","gfXaVDVv0K4ZkAKLU_zhpOWs9RGZcRnFjVFkiRwQtxE",["Mail.ReadWrite"]],
+    ["mail.copy","2","yhgiNp3GS8X6Wu9rObfKH59k_0WfzQUsWSnJyYvwa58",["Mail.ReadWrite"]],
     ["teams.markUnreadAfter","1","ZVwlDJeCFv2iMrvOTdi6-cl1yy2MugVnuQS0H6KsW2g",["Chat.ReadWrite"]],
     ["files.xlsx.createInRoot","5","iXCL43wbVeiPg-rm9mpt9lv-Y9eMTtrFQ8dDIoABACQ",["Files.ReadWrite"]],
     ["tasks.planner.moveBucket","1","snpD08RQr97MnXLCiI1mo1r7mvsGuyj-gfOD_o6fwyQ",["Tasks.ReadWrite"]],
@@ -1304,5 +1304,5 @@ export const releasePins = {
     ["teams.chats.programs","JIHjOPn5q83zJ3-I-O2WvHXuY20ST_N6Tb0qFhqCpSw",null,[]],
   ],
   search: "FaAfJZIpRXtQ91kkPnvFeXJMuKXzvrOhuiEi_m5AG6g",
-  authority: "lRjZFpJ849Mk42crNgr5YShbp8pPjRfHJH13ZpmrWJk",
+  authority: "cdjROLWz_44NRgbDQKleNyGxxP5nSL6RWzcZ8OX1H-A",
 } as const satisfies ReleasePins;

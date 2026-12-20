@@ -464,7 +464,7 @@ export const draftResolutions: readonly Resolution[] = draftActions.map(action =
 export const copyResolution: Resolution = {
   ...copy.transport, sourceId: "v1.0:me.messages.message.copy", kind: "selected",
   familyEffect: "copy", transportId: "mail.copy",
-  reason: "Create one copy in another folder in the same mailbox. Verify the new item and the unchanged original independently.",
+  reason: "Accept only a returned copy ID with matching metadata in the selected folder and an unchanged source version. No verification of the body or attachment contents.",
   preflights: [
     actionLookup(copy, 0, "v1.0:me.GetMessages", "Review the original, sender, attachment indicator and change key before copying."),
     actionLookup(copy, 1, "v1.0:me.GetMailFolders", "Resolve the documented msgfolderroot alias for both folder paths."),

@@ -13,7 +13,7 @@ const operationId = "me.messages.message.copy";
 const message = "/me/messages/{message-id}";
 const folder = "/me/mailFolders/{mailFolder-id}";
 const path = message + "/copy";
-const revision = "1";
+const revision = "2";
 const consumes: Consumes = {
   messageId: { kind: "mail.message", from: ["mail.messages.targets"] },
   destinationId: { kind: "mail.folder", from: ["mail.folders.get"] },
@@ -72,21 +72,21 @@ const requiresRights = Object.freeze(["mail.read"]);
 const label = Object.freeze({ en: "Copy a message to another folder", es: "Copiar un mensaje a otra carpeta",
   ja: "メッセージを別のフォルダーにコピー" });
 const guidance = Object.freeze({
-  consequence: "Keep the original and copy the message and all attachments, including inline images. Anyone with access to the destination can see the copy. Outlook changes after the last check may be copied.",
-  reconcile: "Check both folders in Outlook before requesting another copy. Repeating the request could create a duplicate.",
+  consequence: "Ask Outlook to copy this message and keep the original. The copy may include attachments, inline images and changes made after the last check. Anyone with access to the destination can see the copy. Only message metadata is checked. The body and attachments are not verified.",
+  reconcile: "Check both folders in Outlook, including the body, attachments and inline images. Do not repeat the request while uncertain. Another copy could create a duplicate.",
   changed: "Check the message and both folder paths in Outlook and review the copy again.",
 });
 const args = z.toJSONSchema(schema);
 const transport = Object.freeze({
   id: op, version: "v1.0", method: "POST", path, operationId, documentation: "message-copy",
   scope: "Mail.ReadWrite", target: "me", effect: "write" as const, authority: op, role: "change" as const,
-  paging: "single", projection: JSON.stringify({ status: "Completed" }),
+  paging: "single", projection: JSON.stringify({ status: "Accepted" }),
   preconditions: JSON.stringify({ revision, args, consumes, requiresRights, body: { destinationId: "destinationId" },
-    status: 201, receiptRevision, preflights }),
+    status: 201, assurance: "returnedCopyMetadataAndSourceVersion", receiptRevision, preflights }),
 });
 const limits = digest([1, transport, guidance, label.en]);
 const right = Object.freeze({ id: op, revision, effect: transport.effect, label: label.en,
-  description: "Copy one non-draft message and its attachments to another visible folder in your mailbox. Keep the original.",
+  description: "Request a copy of one non-draft message in another visible folder in your mailbox. Attachments and inline images may be copied. Only metadata is checked.",
   scopes: Object.freeze([transport.scope]), limits, requiresRights });
 const operation = Object.freeze({ op, right: op, effect: transport.effect, topic: "mail.messages", source: "Outlook",
   label, terms: "copy duplicate folder message copiar carpeta mensaje フォルダー コピー メッセージ", args,
@@ -199,7 +199,9 @@ function plan(grant: GraphGrant, input: unknown, reader: MailReader): EffectPlan
           { label: "Original FROM", value: data.from.emailAddress.address },
           { label: "Source folder", value: paths.from },
           { label: "Destination folder", value: paths.to },
-          { label: "Non-inline attachments", value: data.hasAttachments ? "Yes" : "No" },
+          { label: "Attachment indicator", value: data.hasAttachments ?
+            "Outlook reports non-inline attachments. Inline images are not checked." :
+            "Outlook reports no non-inline attachments. Inline images may still be present." },
           { label: "Message version fingerprint", value: digest(data).slice(0, 12) },
         ],
         preconditions: { actor, source: digest(data), folders: paths.evidence, payload: digest(body) },
@@ -241,7 +243,9 @@ function plan(grant: GraphGrant, input: unknown, reader: MailReader): EffectPlan
         const receipt = await effectReceipt(response, wire.url, 201);
         if (receipt) return receipt;
         await step.verify(await graphObject(response, 201));
-        return { status: "Completed" };
+        // A 201 and matching fields corroborate a new item, not the body,
+        // attachment contents or inline images. Never issue a content receipt.
+        return { status: "Accepted" };
       } catch {
         return { status: "Unknown" };
       }
