@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { reads } from "../../src/reads/mail.ts";
-import { MailReader, type GraphGrant } from "../../src/transport.ts";
+import { MailReader, type GraphGrant, type CursorStore } from "../../src/transport.ts";
 
 const rule = { id: "AQAAAJ5dZp8=", displayName: "Review", sequence: 1, isEnabled: true };
 const category = { id: "4a9c8bee-4771-4a30-aafe-ea4221cab9e9", displayName: "Travel", color: "preset6" };
@@ -47,6 +47,12 @@ const cases: Example[] = [
     status: "scheduled", scheduledStartDateTime: { dateTime: "2026-01-01T00:00:00", timeZone: "UTC" },
     scheduledEndDateTime: { dateTime: "2026-01-03T00:00:00", timeZone: "UTC" },
   }],
+  ["mail.folders.targets", "Mail.ReadBasic", "beta/me/mailFolders", {},
+    { id: folderId, displayName: "Inbox", wellKnownName: "inbox" }, true],
+  ["mail.folders.childTargets", "Mail.ReadBasic", "beta/me/mailFolders/F%3D/childFolders", { folderId },
+    { id: "C=", displayName: "Travel", wellKnownName: null }, true],
+  ["mail.messages.targets", "Mail.ReadBasic", "beta/me/messages", {},
+    { id: messageId, subject: "Travel", categories: ["Travel"], flag: { flagStatus: "flagged" } }, true],
 ];
 
 test("each candidate covers an independent read and has a closed discovery example", () => {
@@ -67,7 +73,15 @@ for (const [op, scope, path, args, expected, page] of cases) {
     assert.deepEqual(entry.right.scopes, [scope]);
     const db = new DatabaseSync(":memory:");
     t.after(() => db.close());
-    const reader = new MailReader(() => assert.fail("unexpected cursor"), {
+    const references: CursorStore = {
+      async put(_, record, _expires, check) {
+        check();
+        assert.doesNotMatch(record, /PRIVATE|Travel|Inbox/);
+        return crypto.randomUUID();
+      },
+      async get() { assert.fail("unexpected lookup"); },
+    };
+    const reader = new MailReader(() => references, {
       exec(query, ...params) { return db.prepare(query).all(...params); },
     }, reads);
     const calls: Request[] = [];
@@ -105,7 +119,12 @@ for (const [op, scope, path, args, expected, page] of cases) {
       await assert.rejects(reader.read(grant, op, { ...input, [key]: "a%2Fb" }), { code: "invalid_arguments" });
     }
     assert.equal(calls.length, 0);
-    assert.deepEqual(await reader.read(grant, op, input), { items: [expected], complete: true });
+    const result = await reader.read(grant, op, input);
+    const protectedId = ["mail.categories.get", "mail.notes.get", "mail.folders.targets",
+      "mail.folders.childTargets", "mail.messages.targets"].includes(op);
+    const issued = result.items[0]?.id;
+    if (protectedId) assert.match(String(issued), /^ref_[\w-]+\.[\w-]+$/);
+    assert.deepEqual(result, { items: [protectedId ? { ...expected, id: issued } : expected], complete: true });
     assert.equal(calls.length, 1);
     const request = calls[0];
     assert.ok(request);
@@ -115,7 +134,7 @@ for (const [op, scope, path, args, expected, page] of cases) {
     const url = new URL(request.url);
     assert.equal(url.origin + url.pathname, "https://graph.microsoft.com/" + path);
     const selected = Object.keys(expected);
-    if (op === "mail.folders.message") {
+    if (op === "mail.folders.message" || op === "mail.folders.childTargets") {
       selected.push("parentFolderId");
       assert.throws(() => entry.plan(args).project({ ...row, parentFolderId: "OTHER" }), { code: "provider_error" });
     }
