@@ -7,6 +7,27 @@ import { compileSelection } from "../../apps/m365/src/registration.ts";
 // Independently worded requests. Each pair changes either the role of a
 // resource, the requested property or whether to inspect or alter its state.
 const pairs = [
+  ["calendar.personal.view", "Show all appointments this week including repeat events", "Ver toda mi agenda semanal incluyendo reuniones recurrentes", "今週の予定を定期イベントも含め一覧で"],
+  ["calendar.personal.instances", "List the occurrences of a recurring event in my calendar", "Enumera las repeticiones de la cita en mi calendario", "この予定表で定例のイベントの回を一覧にして"],
+  ["calendar.personal.namedView", "Read my alternate calendar for Friday", "¿Qué tengo este jueves en el calendario alternativo?", "サブ予定表で今月の予定を教えて"],
+  ["meetings.online.find", "Find the meeting with my join code", "Busca la reunión por el código de acceso", "参加コードから会議を探して"],
+  ["meetings.online.get", "Are recordings allowed in this meeting?", "¿Se permite grabar la reunión?", "会議の録画の設定を調べて"],
+  ["meetings.recordings.get", "What is the duration of this meeting recording?", "¿Cuánto dura esta grabación de la reunión?", "この会議の録画の長さは？"],
+  ["people.reporting.directReports", "Who reports directly to me?", "¿Qué empleados reportan directamente a mí?", "私の直属の社員を一覧で"],
+  ["files.drive.root.children.list", "Which files are at the top level of my drive?", "Lista el contenido del nivel superior de OneDrive", "OneDriveの最上層には何がある？"],
+  ["onenote.childGroups", "Does my OneNote group hold other section groups?", "¿Qué grupos contiene ese grupo de OneNote?", "選んだOneNoteグループの子グループを確認"],
+  ["sharepoint.columns.list", "List the field names for that SharePoint library", "¿Qué columnas contiene esta biblioteca de SharePoint?", "選んだSharePointライブラリの列名を表示"],
+  ["teams.posts", "Show channel posts in Teams without replies", "Enumera las publicaciones del canal de Teams sin incluir respuestas", "Teamsチャネルの投稿数を返信を含めずに教えて"],
+  ["teams.replies", "Who answered that channel post?", "¿Quién ha contestado al mensaje del canal?", "このチャネル投稿の返信を見たい"],
+  ["teams.replyChannel", "Answer a Teams post with a question", "Responde a la publicación de Teams con una pregunta", "このチャネルの投稿に内容を確認したいと返信して"],
+  ["mail.messages.organize", "Change the categories on that email", "Cambia las categorías de este correo", "このメールに分類を割り当てて"],
+  ["mail.categories.recolor", "Switch the color of my Outlook category to blue", "Pon la categoría del buzón en rojo", "Outlookのカテゴリを黄色にして"],
+  ["mail.messages.status", "Can I opt out of this email?", "¿Admite este mensaje de correo la opción de baja?", "配信停止が可能なメールですか？"],
+  ["mail.send", "Email Ali a short note about lunch", "Envía un correo a Manuel sobre la comida", "打ち合わせ場所をメールで知らせて"],
+  ["mail.createReply", "Keep a response to this email in drafts", "Guarda una respuesta al mensaje como borrador", "確認用の返信案を下書きに保存して"],
+  ["tasks.todo.checklist", "How many steps of this To Do checklist are complete?", "¿Cuántos pasos completados hay en esta tarea de To Do?", "このTo Doタスクのチェックリストで完了したのは何件？"],
+  ["tasks.planner.renameTask", "Retitle my Planner task Review", "Cambia el título de la tarjeta de Planner a Revisión", "Plannerのタスク名を見直し履歴に変更して"],
+
   ["tasks.todo.task", "Check the completion date of this To Do task", "Comprueba cuándo se terminó esta tarea de To Do", "このTo Doタスクの完了日を調べて"],
   ["tasks.planner.task", "Check whether the Planner task has been finished", "Comprueba si ya se completó la tarea de Planner", "Plannerのタスクはもう終わった？"],
   ["tasks.todo.step", "Check whether this To Do step is ticked", "Verifica si este paso de To Do está marcado", "To Doのこのステップはチェック済み？"],
