@@ -67,6 +67,7 @@ export class Browser {
   readonly text: Messages;
   readonly url: URL;
   release?: () => void;
+  expiredCallbackCookie?: string;
 
   constructor(authority: Authority, request: Request, url: URL) {
     this.authority = authority;
@@ -89,11 +90,12 @@ export class Browser {
     const secret = opaque();
     const seconds = Math.floor((page.expires - Date.now()) / 1000);
     requireValid(seconds > 0);
-    vault.admit();
+    const owner = prior?.subject ?? (page.identity ? subject(page.identity) : '');
+    vault.admit(!owner);
     vault.put('browser', digest(key), {
       lineage: prior?.lineage ?? retired?.lineage ?? digest(key),
       generation: prior?.generation ?? retired?.generation ?? 0,
-      subject: prior?.subject ?? (page.identity ? subject(page.identity) : ''),
+      subject: owner,
       expires: page.expires,
     }, { ...page, cookieHash: digest(secret), policy: version });
     response.headers.append('Set-Cookie', cookie(key, secret, seconds));
@@ -364,6 +366,9 @@ export class Browser {
     const page = this.#take(key, true);
     const { leg, verifier, intent, expires } = page;
     requireValid(leg && leg.state === key && verifier);
+    // Expire only the cookie that proved this consumed transaction. Provider
+    // declines and token failures use the same final response path as success.
+    this.expiredCallbackCookie = cookie(key, '', 0);
     if (params.has('error')) {
       requireValid(!params.has('code'));
       return this.#finish(intent);
@@ -391,7 +396,6 @@ export class Browser {
       const code = await this.authority.complete({ ...offer(page), identity }, credential);
       response = this.#finish(intent, code);
     }
-    response.headers.append('Set-Cookie', cookie(key, '', 0));
     return response;
   }
 }

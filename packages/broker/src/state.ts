@@ -149,10 +149,13 @@ export class Vault {
     });
   }
 
-  admit() {
-    const { count } = this.sql.exec<{ count: number }>(
-      "SELECT count(*) AS count FROM broker_records WHERE kind!='family' AND expires>?", Date.now()).one();
-    requireValid(count < 256);
+  admit(publicStart = false) {
+    // Unbound start and identity pages share one allowance. Reserve 64 active
+    // records for invited users, including bound approvals and replacements.
+    const { count, starts } = this.sql.exec<{ count: number; starts: number }>(`
+      SELECT count(*) AS count, count(CASE WHEN kind='browser' AND subject='' THEN 1 END) AS starts
+      FROM broker_records WHERE kind!='family' AND expires>?`, Date.now()).one();
+    requireValid(count < 256 && (!publicStart || starts < 192));
   }
 
   checkPolicy(version: string) {
