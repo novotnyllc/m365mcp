@@ -1,14 +1,23 @@
 import { clientName } from "@m365mcp/broker/src/clients.ts";
 import type { BrokerOptions, Right } from "@m365mcp/broker/src/oauth.ts";
+import { localeFor } from "@m365mcp/broker/src/screen.ts";
 import { rights as mailRights } from "@m365mcp/graph/src/catalog.ts";
-import { language, localizedGroup, localizedLabel } from "./discovery.ts";
-import { programRight } from "./program-policy.ts";
+import { localizedGroup, localizedLabel } from "./discovery.ts";
+import { canRun, programRight } from "./program-policy.ts";
 import { pickerChevron, workloadIcon } from "./workload-icons.ts";
 export { choiceAssets } from "./picker.ts";
 
 const notices = {
   en: {
-    profile: "The client and its model can see your account ID, name, email, organization and requested results when available. Your ID stays the same after reconnecting.",
+    subtitle: "For Microsoft 365",
+    start: "Connect your Microsoft 365 work account.",
+    accepted: "Microsoft accepted the message for sending. Delivery is unconfirmed.",
+    profile: `${clientName} and its model can see your results and account ID. This ID stays the same after reconnecting. Tool descriptions automatically share your name, email and organization when available.`,
+    active: "JavaScript programs can read your mail.",
+    offProgram: "Inactive", resumes: "Will turn on",
+    inactive: "JavaScript is selected but inactive. Adding Read mail will turn it on.",
+    suspended: "Removing Read mail stops JavaScript programs immediately. JavaScript stays selected and will turn back on if you restore Read mail.",
+    resumed: "Adding Read mail also turns on your previously selected JavaScript permission. To keep programs off, edit your choices and clear Run JavaScript on mail.",
     shared: "Several actions use Mail.ReadWrite. Keeping any one of them requires that Microsoft permission. Only the actions you choose are enabled here.",
     program: programRight.description,
     pending: "Unavailable until your administrator approves",
@@ -23,14 +32,22 @@ const notices = {
     added: "Added", removed: "Removed", selected: "Selected", privacy: "What the client can see",
   },
   es: {
-    profile: "El cliente y su modelo pueden ver el identificador de tu cuenta, tu nombre, correo electrónico, organización y resultados solicitados si están disponibles. El identificador se mantiene al volver a conectarte.",
+    subtitle: "Para Microsoft 365",
+    start: "Conecta tu cuenta de trabajo de Microsoft 365.",
+    accepted: "Microsoft aceptó el mensaje para su envío. La entrega no está confirmada.",
+    profile: `${clientName} y su modelo pueden ver los resultados y el identificador de tu cuenta. El identificador se mantiene al volver a conectarte. Las descripciones de las herramientas comparten automáticamente tu nombre, correo electrónico y organización cuando están disponibles.`,
+    active: "Los programas de JavaScript podrán leer tu correo.",
+    offProgram: "Inactivo", resumes: "Se activará",
+    inactive: "JavaScript está seleccionado, pero inactivo. Se activará si añades Leer correo.",
+    suspended: "Quitar Leer correo detiene de inmediato los programas de JavaScript. JavaScript sigue seleccionado y se reactivará si restauras Leer correo.",
+    resumed: "Añadir Leer correo activa también el permiso de JavaScript que seleccionaste antes. Para evitarlo, edita tus opciones y desmarca Ejecutar JavaScript en correo.",
     shared: "Varias acciones usan Mail.ReadWrite. Conservar cualquiera de ellas requiere ese permiso de Microsoft. Solo se habilitan las acciones seleccionadas.",
-    program: "Selecciona también Leer correo. Esta opción por sí sola no da acceso al correo. Los cambios requieren permisos y aprobación por separado.",
+    program: "Los programas solo funcionan si seleccionas también Leer correo. Restaurar Leer correo los reactiva. Los cambios requieren permisos y aprobación por separado.",
     pending: "No disponible hasta que lo apruebe el administrador",
     somePending: "Algunas acciones requieren aprobación del administrador",
     readNotice: `${clientName} puede leer los datos seleccionados sin volver a preguntar.`,
     empty: "No hay opciones de acceso disponibles para esta cuenta.",
-    intro: "Revisarás cada cambio antes de aplicarlo.",
+    intro: "Cada cambio requiere tu aprobación por separado.",
     separate: "Elegir por separado", separateHelp: "Los ajustes del grupo no activan estas opciones.",
     reset: "Un ajuste del grupo restablece sus opciones individuales, incluidos los permisos separados.",
     messages: "Mensajes y carpetas", drafts: "Borradores",
@@ -38,14 +55,22 @@ const notices = {
     added: "Añadidas", removed: "Eliminadas", selected: "Seleccionadas", privacy: "Información que verá el cliente",
   },
   ja: {
-    profile: "クライアントとそのモデルには、アカウント識別子、利用可能な名前、メールアドレス、組織名、要求された結果が表示されます。再接続しても識別子は変わりません。",
+    subtitle: "Microsoft 365 向け",
+    start: "Microsoft 365 の職場アカウントを接続します。",
+    accepted: "Microsoft がメッセージの送信を受け付けました。配信は未確認です。",
+    profile: `${clientName} とそのモデルは、結果とアカウント ID を確認できます。再接続しても ID は変わりません。名前、メールアドレス、組織名は、取得できた場合にツールの説明で自動的に共有されます。`,
+    active: "JavaScript プログラムがメールを読み取れるようになります。",
+    offProgram: "無効", resumes: "有効に変更",
+    inactive: "JavaScript は選択されていますが、現在は無効です。「メールの読み取り」を追加すると有効になります。",
+    suspended: "「メールの読み取り」を外すと、JavaScript プログラムは直ちに停止します。JavaScript は選択されたままなので、「メールの読み取り」を再度選ぶと有効に戻ります。",
+    resumed: "「メールの読み取り」を追加すると、以前選択した JavaScript も有効になります。無効のままにするには、選択内容を編集し、「メールで JavaScript を実行」を外してください。",
     shared: "複数の操作で Mail.ReadWrite を使用します。いずれかを維持するにはこの権限が必要です。選択した操作だけが有効になります。",
-    program: "「メールの読み取り」も選択してください。この項目だけではメールにアクセスできません。変更には別途の権限と承認が必要です。",
+    program: "「メールの読み取り」も選択している間だけ実行できます。読み取りを再度選ぶと実行可能に戻ります。変更には別途の権限と承認が必要です。",
     pending: "管理者が承認するまで利用できません",
     somePending: "一部の操作に管理者の承認が必要です",
     readNotice: `${clientName} は再確認せずに選択したデータを読み取れます。`,
     empty: "このアカウントで選択できる権限はありません。",
-    intro: "変更は実行前に毎回確認できます。",
+    intro: "変更は実行前に毎回承認が必要です。",
     separate: "個別に選択", separateHelp: "一括設定では有効になりません。",
     reset: "一括設定を適用すると、対象グループ内の個別の権限と例外がすべて解除されます。",
     messages: "メッセージとフォルダー", drafts: "下書き",
@@ -116,10 +141,44 @@ function choice(right: Right & { picker?: { section: string; preset: string } },
   }
 }
 
+export const subtitle = (language: string | null) => notices[localeFor(language)].subtitle;
+export const startSummary = (language: string | null) => notices[localeFor(language)].start;
+export const acceptedSummary = (language: string | null) => notices[localeFor(language)].accepted;
+
+export const describeChoice: NonNullable<BrokerOptions["describeChoice"]> = (right, language) => {
+  const locale = localeFor(language);
+  return {
+    label: localizedLabel(right, locale),
+    description: right.id === programRight.id ? notices[locale].program : descriptions.get(right.id)?.[locale] ?? right.description,
+  };
+};
+
+function accessNotice(rights: readonly Right[], text: Notice) {
+  return [
+    rights.some(r => r.effect === "read" && r.id !== programRight.id) && text.readNotice,
+    rights.some(r => r.effect !== "read") && text.intro,
+  ].filter(Boolean).join(" ");
+}
+
+export const review: NonNullable<BrokerOptions["review"]> = (selected, prior, language) => {
+  if (!selected.length) return { disclosure: "" };
+  const text = notices[localeFor(language)];
+  const disclosure = [text.profile, accessNotice(selected, text)].filter(Boolean).join(" ");
+  const isProgram = (right: Right) => right.id === programRight.id;
+  if (!selected.some(isProgram)) return { disclosure };
+
+  // A retained program choice can gain or lose access when only Read mail changes.
+  const active = canRun({ rights: selected });
+  const wasActive = canRun({ rights: prior });
+  if (wasActive && !active) return { disclosure, changes: [text.suspended] };
+  if (!wasActive && active && prior.some(isProgram)) return { disclosure, changes: [text.resumed] };
+  return { disclosure, changes: [active ? text.active : text.inactive] };
+};
+
 export const renderChoices: NonNullable<BrokerOptions["renderChoices"]> = (_, rights, context) => {
-  const locale = language(context.language?.split(/[,;]/)[0]?.trim());
+  const locale = localeFor(context.language);
   const text = notices[locale];
-  const available = rights.filter(right => right.id !== programRight.id || rights.some(r => r.id === "mail.read"));
+  const available = rights.filter(right => !right.requiresEligible || rights.some(r => r.id === right.requiresEligible));
   if (!available.length && !context.pending.length) return `<p lang="${locale}">${text.empty}</p>`;
   const workload = (right: Right) => right.id.split(".", 1)[0] ?? "";
   const groups = Map.groupBy([...available, ...context.pending], workload);
@@ -128,10 +187,12 @@ export const renderChoices: NonNullable<BrokerOptions["renderChoices"]> = (_, ri
 
   function action({ right, access }: Choice) {
     const checked = selected.has(right.id) ? " checked" : "";
-    const description = right.id === programRight.id ? text.program : descriptions.get(right.id)?.[locale] ?? right.description;
+    const { label, description } = describeChoice(right, locale);
+    const status = right.id === programRight.id
+      ? `<span hidden data-requires="${programRight.requiresEligible}" data-off="${text.offProgram}" data-resumes="${text.resumes}" role="status"></span>` : "";
     const scopes = right.scopes.length ? `<code>${escape(right.scopes.join(" "))}</code>` : "";
     return `<label class="pick-row"><input type="checkbox" autocomplete="off" data-access="${access}"${prior.has(right.id) ? " data-prior" : ""} name="right" value="${escape(right.id)}"${checked}>
-      <span><strong>${escape(localizedLabel(right, locale))}</strong> <span data-change></span>
+      <span><strong>${escape(label)}</strong> <span data-change></span> ${status}
       <span class="pick-description">${escape(description)}</span></span>${scopes}</label>`;
   }
 
@@ -195,13 +256,11 @@ export const renderChoices: NonNullable<BrokerOptions["renderChoices"]> = (_, ri
       ${holds ? `<div class="pick-section pick-pending"><strong>${text.pending}</strong><ul>${holds}</ul></div>` : ""}
       </div></section>`;
   });
-  const hasReads = available.some(r => r.effect === "read" && r.id !== programRight.id);
-  const hasWrites = available.some(r => r.effect !== "read");
   const hasPresets = available.some(r => choice(r, text).access !== "individual");
   const shared = available.filter(r => r.scopes.includes("Mail.ReadWrite")).length > 1;
   return `<div class="access-picker" lang="${locale}" data-mixed="${text.mixed}" data-selected="${text.selected}"
     data-added="${text.added}" data-removed="${text.removed}"${prior.size ? " data-replacing=\"yes\"" : ""}>
-    ${available.length ? `<p class="pick-intro">${hasReads ? escape(text.readNotice) : ""} ${hasWrites ? text.intro : ""}
+    ${available.length ? `<p class="pick-intro">${escape(accessNotice(available, text))}
       ${hasPresets ? `<span data-enhance hidden>${text.reset}</span>` : ""}</p>` : ""}
     ${sections.join("")}
     <p ${available.length ? "data-enhance " : ""}hidden data-tally role="status"></p>

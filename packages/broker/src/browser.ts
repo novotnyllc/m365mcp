@@ -1,6 +1,7 @@
+import { messages, type Messages } from './messages.ts';
 import { boundedText } from './body.ts';
 import { escape, screen, wantsHTML } from './screen.ts';
-import { authorization, client, clientName, digest, form, opaque, parameters, required,
+import { authorization, client, digest, form, opaque, parameters, required,
   requireValid, type Authorization } from './clients.ts';
 import { authorizeUrl, redeem, type Identity, type Leg } from './entra.ts';
 import { Authority, browserLifetime, type Offer, type Right, type Stamp, type Ticket } from './grants.ts';
@@ -11,6 +12,7 @@ type Connect = {
   auth: Authorization;
   prior?: Stamp;
   retired?: Stamp;
+  recorded?: { removed: string[]; revoked: boolean };
 };
 type Approval = { kind: 'approval'; ticket: Ticket; id: string };
 type Intent = Connect | Approval;
@@ -31,15 +33,15 @@ function list(rights: readonly Right[]) {
     <span>${escape(r.description)}</span></li>`).join('') + '</ul>';
 }
 
-function picker(choices: readonly Right[], pending: readonly Right[], selected: readonly string[]) {
+function picker(choices: readonly Right[], pending: readonly Right[], selected: readonly string[], text: Messages) {
   const options = choices.map(r => `<li><label class="option">
     <input type="checkbox" name="right" value="${escape(r.id)}"${selected.includes(r.id) ? ' checked' : ''}>
     <span><strong>${escape(r.label)}</strong><span>${escape(r.description)}</span>
     ${r.scopes.length ? `<code>${escape(r.scopes.join(', '))}</code>` : ''}</span></label></li>`);
   const available = options.length
-    ? `<p>Choose what ${clientName} can do with this account.</p><ul class="options">${options.join('')}</ul>`
-    : '<p>No access options are available for this account.</p>';
-  return available + (pending.length ? '<h2>Needs administrator approval in Microsoft</h2>' + list(pending) : '');
+    ? `<p>${text.choiceHelp}</p><ul class="options">${options.join('')}</ul>`
+    : `<p>${text.empty}</p>`;
+  return available + (pending.length ? `<h2>${text.pending}</h2>` + list(pending) : '');
 }
 
 function redirect(location: string) {
@@ -62,6 +64,7 @@ export class Browser {
   readonly authority: Authority;
   readonly request: Request;
   readonly language: string | null;
+  readonly text: Messages;
   readonly url: URL;
   release?: () => void;
 
@@ -69,6 +72,7 @@ export class Browser {
     this.authority = authority;
     this.request = request;
     this.language = request.headers.get('Accept-Language');
+    this.text = messages(this.language);
     this.url = url;
   }
 
@@ -115,7 +119,7 @@ export class Browser {
   #form(page: Page, title: string, content: string, label?: string, consequence?: string) {
     const { stage, intent } = page;
     requireValid(stage !== 'identity' && stage !== 'delegated');
-    const { name, choiceAssets } = this.authority.options;
+    const { name, subtitle, choiceAssets } = this.authority.options;
     const csrf = opaque();
     const bound = this.#bound(intent);
     const profile = page.identity && bound && this.authority.current(bound).identity;
@@ -126,7 +130,7 @@ export class Browser {
       nickname: this.authority.invited(page.identity).label?.trim() || profile?.nickname,
     };
     return this.#save(page, csrf, screen({
-      stage, title, name, content, identity, approval: intent.kind === 'approval',
+      stage, title, name, subtitle, content, identity, approval: intent.kind === 'approval',
       form: {
         csrf, label, consequence, destructive: stage === 'review' && !page.selected?.length && !!bound,
         redirect: intent.kind === 'connect' ? intent.auth.redirect : undefined,
@@ -141,21 +145,19 @@ export class Browser {
     const auth = authorization(this.url.searchParams, issuer + '/mcp');
     const prior = priorAccess === undefined ? undefined : this.authority.predecessor(priorAccess);
     const page: Page = { stage: 'start', intent: { kind: 'connect', auth, prior }, expires: Date.now() + browserLifetime };
-    const start = this.authority.options.startSummary ?? 'Sign in with your work or school account.';
+    const text = this.text;
+    const start = this.authority.options.startSummary ?? text.account;
     const summary = typeof start === 'string' ? start : start(this.language);
-    return this.#form(page, prior ? 'Update your connection' : 'Sign in to continue',
-      `<p>${escape(summary)} You’ll choose what <strong>${clientName}</strong> can access.</p>
-      <p>Continue only if you started this request in ${clientName}.</p>
-      ${prior ? '<p>Sign in with the same account. You’ll review changes before replacing this connection.</p>' :
-        '<p>This creates a separate connection. All access starts off. Existing connections keep their access.</p>'}
-      <details><summary>Connection details</summary><dl>
-        <dt>Client ID</dt><dd><bdi>${client}</bdi></dd>
-        <dt>Service</dt><dd>${escape(issuer)}/mcp</dd>
-        <dt>Return address</dt><dd>${escape(auth.redirect)}</dd>
-        <dt>Client scope</dt><dd>mcp</dd>
-        <dt>Sign-in scopes</dt><dd>openid, profile</dd>
+    return this.#form(page, prior ? text.update : text.start,
+      `<p>${escape(summary)} ${text.next}</p><p>${text.own}</p><p>${prior ? text.same : text.separate}</p>
+      <details><summary>${text.details}</summary><dl>
+        <dt>${text.client}</dt><dd><bdi>${client}</bdi></dd>
+        <dt>${text.service}</dt><dd>${escape(issuer)}/mcp</dd>
+        <dt>${text.address}</dt><dd>${escape(auth.redirect)}</dd>
+        <dt>${text.scope}</dt><dd>mcp</dd>
+        <dt>${text.identityScopes}</dt><dd>openid, profile</dd>
       </dl></details>
-      ${prior ? '' : '<details><summary>Replacing an existing connection?</summary><p>Revoke it first. Removing it locally may leave access active. If you cancel after revoking, you’ll need to sign in again.</p></details>'}`);
+      ${prior ? '' : `<details><summary>${text.replace}</summary><p>${text.replaceHelp}</p></details>`}`);
   }
 
   approve() {
@@ -165,9 +167,9 @@ export class Browser {
     requireValid(ticket);
     this.authority.current(ticket.stamp);
     return this.#form({ stage: 'start', intent: { kind: 'approval', ticket, id }, expires: ticket.expires },
-      'Review a requested change', `<p>Continue only if you requested this change in <strong>${clientName}</strong>. Sign in with the connected account to review it.</p>
-      <details><summary>Sign-in details</summary><dl><dt>Client ID</dt><dd>${client}</dd>
-      <dt>Sign-in scopes</dt><dd>openid, profile</dd></dl></details>`);
+      this.text.reviewChange, `<p>${this.text.requested}</p>
+      <details><summary>${this.text.signDetails}</summary><dl><dt>${this.text.client}</dt><dd>${client}</dd>
+      <dt>${this.text.identityScopes}</dt><dd>openid, profile</dd></dl></details>`);
   }
 
   #login(page: Page, scopes?: readonly string[]) {
@@ -181,18 +183,43 @@ export class Browser {
       leg.state, redirect(url));
   }
 
+  #describe(rights: readonly Right[]) {
+    const { describeChoice } = this.authority.options;
+    return rights.map(right => {
+      if (!describeChoice) return right;
+      const { label, description } = describeChoice(right, this.language);
+      return { ...right, label, description };
+    });
+  }
+
   #finish(intent: Intent, code?: string) {
+    const text = this.text;
+    const { name, subtitle } = this.authority.options;
+    const language = this.language;
     if (intent.kind === 'approval') {
       return wantsHTML(this.request) ? screen({
-        stage: 'outcome', name: this.authority.options.name, title: 'Review canceled',
-        content: '<p>You did not approve this change. You can close this window.</p>',
+        stage: 'outcome', name, subtitle, language, title: text.canceled, content: `<p>${text.canceledHelp}</p>`,
       }) : new Response('Canceled. No change approved.');
     }
     if (intent.retired && !code) this.authority.cancelReplacement(intent.retired);
     const params = new URLSearchParams({ state: intent.auth.state, iss: this.authority.issuer });
     if (code) params.set('code', code);
     else params.set('error', 'access_denied');
-    return redirect(intent.auth.redirect + '?' + params);
+    const destination = intent.auth.redirect + '?' + params;
+    // Only a confirmed reduction may produce a receipt. Keep successful codes on the redirect path.
+    if (!code && intent.recorded && wantsHTML(this.request)) {
+      const { removed, revoked } = intent.recorded;
+      const rights = this.authority.options.rights.filter(right => removed.includes(right.id));
+      return screen({
+        stage: 'outcome', name, subtitle, language, title: revoked || intent.retired ? text.revoked : text.reduced,
+        content: `${revoked || intent.retired ? `<p>${text.ended}</p>` : ''}
+          ${revoked ? '' : `<p>${text.noAdditions}</p>`}
+          <h2>${text.removed}</h2>${list(this.#describe(rights))}
+          <p>${text.finish}</p>
+          <a class="return" href="${escape(destination)}" rel="noreferrer noopener" referrerpolicy="no-referrer">${text.return}</a>`,
+      });
+    }
+    return redirect(destination);
   }
 
   #choices(intent: Connect, identity: Identity, expires: number, draft?: string[]) {
@@ -206,9 +233,10 @@ export class Browser {
     const html = this.authority.options.renderChoices?.(identity, choices, {
       selected, prior: retained, pending, language: this.language,
     });
-    const content = html === undefined ? picker(choices, pending, selected) : `<div class="picker">${html}</div>`;
-    return this.#form({ stage: 'choices', intent, identity, expires }, `Choose access for ${clientName}`, content,
-      choices.length || prior ? 'Review choices' : undefined);
+    const content = html === undefined ? picker(this.#describe(choices), this.#describe(pending), selected, this.text)
+      : `<div class="picker">${html}</div>`;
+    return this.#form({ stage: 'choices', intent, identity, expires }, this.text.choose, content,
+      choices.length || prior ? this.text.review : undefined);
   }
 
   #review(page: Page) {
@@ -216,31 +244,31 @@ export class Browser {
     requireValid(intent.kind === 'connect' && identity && selected);
     const rights = this.authority.selection(identity, selected);
     const previous = intent.prior && this.authority.current(intent.prior);
-    const removed = previous ? this.authority.selection(identity,
-      previous.frozen.map(([id]) => id).filter(id => !selected.includes(id))) : [];
-    const retained = new Set(previous?.frozen.map(([id]) => id));
+    const prior = previous ? this.authority.selection(identity, previous.frozen.map(([id]) => id)) : [];
+    const removed = prior.filter(right => !selected.includes(right.id));
+    const retained = new Set(prior.map(right => right.id));
     const kept = rights.filter(right => retained.has(right.id));
     const added = rights.filter(right => !retained.has(right.id));
-    const changes = [
-      removed.length ? '<h2>Remove immediately</h2>' + list(removed) : '',
-      added.length ? (previous ? '<h2>Add when the connection completes</h2>' : '<h2>Selected access</h2>') + list(added) : '',
-      kept.length ? '<h2>Keep access</h2>' + list(kept) : '',
-    ].join('');
+    const { options } = this.authority;
+    const text = this.text;
+    const section = (title: string, items: Right[]) => items.length ? `<h2>${title}</h2>${list(this.#describe(items))}` : '';
+    const changes = section(text.remove, removed) + section(previous ? text.add : text.selected, added) + section(text.keep, kept);
     const scopes = [...this.authority.scopes(rights), 'openid', 'profile', 'offline_access'];
     const permissions = rights.length
-      ? `<h2>Microsoft permissions</h2><p>Microsoft may grant broader permissions. ${clientName} can use only the actions you select here.</p>
-        <dl class="details"><dt>Scopes</dt><dd><code>${escape(scopes.join(', '))}</code></dd>
-        <dt>Service</dt><dd>${escape(this.authority.options.audience)}</dd></dl>
-        <p>Offline access lets this connection renew while you’re away. Removing access here leaves Microsoft consent in place.</p>`
-      : previous ? `<aside class="warning">${clientName} will lose all access through this connection immediately. Other connections and Microsoft consent stay in place.</aside>`
-        : `<p>Edit your choices to select permissions, or cancel to return to ${clientName}.</p>`;
+      ? `<h2>${text.permissions}</h2><p>${text.effective}</p>
+        <dl class="details"><dt>${text.scopes}</dt><dd><code>${escape(scopes.join(', '))}</code></dd>
+        <dt>${text.service}</dt><dd>${escape(options.audience)}</dd></dl>
+        <p>${text.offline}</p>`
+      : previous ? `<aside class="warning">${text.revokeHelp}</aside>` : `<p>${text.noneHelp}</p>`;
+    const review = options.review?.(rights, prior, this.language);
+    const disclosure = review?.disclosure ? `<div class="disclosure">${escape(review.disclosure)}</div>` : '';
+    const notices = review?.changes?.map(change => `<aside class="warning">${escape(change)}</aside>`).join('') ?? '';
     const warning = removed.length && rights.length
-      ? `<aside class="warning">${kept.length ? '' : '<strong>Your current connection will stop working immediately.</strong> '}
-        Confirming removes access listed under “Remove immediately” even if you cancel at Microsoft or the connection fails.</aside>` : '';
-    const label = removed.length ? 'Remove and continue' : 'Confirm and continue';
+      ? `<aside class="warning">${kept.length ? '' : `<strong>${text.stops}</strong> `}${text.reduction}</aside>` : '';
+    const label = removed.length ? text.reduce : text.confirm;
     return this.#form({ stage: 'review', intent, identity, selected, expires: page.expires },
-      rights.length ? `Review access for ${clientName}` : previous ? 'Revoke this connection?' : 'No access selected',
-      changes + permissions + warning, rights.length ? label : previous ? 'Revoke access' : undefined);
+      rights.length ? text.title : previous ? text.revoke : text.none,
+      changes + permissions + disclosure + notices + warning, rights.length ? label : previous ? text.revokeAction : undefined);
   }
 
   async #outcome(response: Response) {
@@ -249,13 +277,16 @@ export class Browser {
     const message = await boundedText(response, 8192);
     const accepted = message.trim() === 'Accepted.' && this.authority.options.approval?.acceptedSummary;
     const summary = typeof accepted === 'function' ? accepted(this.language) : accepted;
-    const warning = /^(Unknown|Not sent|Rejected)\b/i.test(message);
+    const states = ['Accepted', 'Completed', 'Rejected', 'Unknown', 'Not sent'] as const;
+    const state = states.find(status => message.startsWith(status + '.'));
+    const result = state ? this.text[state] + message.slice(state.length) : message;
+    const warning = state === 'Unknown' || state === 'Rejected' || state === 'Not sent';
     return screen({
-      stage: 'outcome', name: this.authority.options.name, title: 'Change status', status: response.status,
-      content: `<p${warning ? ' class="warning"' : ''}>${escape(message)}</p>
+      stage: 'outcome', name: this.authority.options.name, subtitle: this.authority.options.subtitle,
+      language: this.language, title: this.text.status, status: response.status,
+      content: `<p${warning ? ' class="warning"' : ''}>${escape(result)}</p>
         ${summary ? `<p>${escape(summary)}</p>` : ''}
-        <p>${/^Unknown\b/i.test(message) ? `Check the receipt in ${clientName} before taking any further action.` :
-          `You can close this window and return to ${clientName}.`}</p>`,
+        <p>${state === 'Unknown' ? this.text.checkReceipt : this.text.close}</p>`,
     });
   }
 
@@ -306,7 +337,11 @@ export class Browser {
       response = this.#review({ ...page, selected: params.getAll('right') });
     } else {
       requireValid(stage === 'review' && intent.kind === 'connect');
-      const saved = this.authority.save(offer(page));
+      const draft = offer(page);
+      const removed = intent.prior && this.authority.current(intent.prior).frozen
+        .map(([id]) => id).filter(id => !draft.selected.includes(id));
+      const saved = this.authority.save(draft);
+      if (removed?.length) intent.recorded = { removed, revoked: !saved };
       response = saved ? this.#login({
         stage, expires: saved.expires, intent: { ...intent, prior: saved.prior, retired: saved.retired },
         identity: saved.identity, selected: saved.selected,
@@ -339,10 +374,11 @@ export class Browser {
       requireValid(subject(grant.identity) === subject(identity));
       const preview = await approval.preview(intent.ticket.ref, grant, this.language);
       const { html, submitLabel, consequence } = typeof preview === 'string'
-        ? { html: preview, submitLabel: 'Approve change', consequence: undefined } : preview;
+        ? { html: preview, submitLabel: this.text.approve, consequence: undefined } : preview;
+      requireValid(submitLabel.trim() && (typeof preview === 'string' || consequence?.trim()));
       this.release = grant.recheck;
       response = this.#form({ stage: 'confirm', intent, identity, expires },
-        'Approve this exact change?', `<div class="preview">${html}</div>`, submitLabel, consequence);
+        this.text.confirmChange, `<div class="preview">${html}</div>`, submitLabel, consequence);
     } else if (page.stage === 'identity') {
       response = this.#choices(intent, identity, expires);
     } else {

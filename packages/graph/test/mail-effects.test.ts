@@ -8,6 +8,8 @@ import { MailReader, type GraphGrant } from "../src/transport.ts";
 const recipient = (address: string) => ({ emailAddress: { address } });
 const message = {
   id: "MSG=", subject: "Hello", changeKey: "V1", isDraft: false, parentFolderId: "inboxId",
+  sender: recipient("sender@example.test"), hasAttachments: true,
+  toRecipients: [recipient("a@example.test")], ccRecipients: [recipient("b@example.test")], bccRecipients: [],
   conversationId: "C+/==", from: recipient("from@example.test"), replyTo: [recipient("reply@example.test")],
 };
 const source = '<html><body><p>Dear Pat</p><img src="cid:logo"><p>Signature</p><blockquote>Previous</blockquote></body></html>';
@@ -15,6 +17,7 @@ const draft = {
   ...message, id: "D=", isDraft: true, toRecipients: message.replyTo, ccRecipients: [], bccRecipients: [],
   body: { contentType: "html", content: source }, attachments: [{ name: "PRIVATE" }],
 };
+const createdDraft = { ...draft, hasAttachments: false, attachments: [] };
 const compose = { subject: "Hello", body: "Hi", to: ["reply@example.test"] };
 const changed = { ...draft, changeKey: "V2", subject: "New" };
 const origin = "https://graph.microsoft.com/v1.0/me/";
@@ -70,7 +73,7 @@ test("every write requires its own exact grant, even with the same upstream perm
     }
     grant.rights = effectRights.filter(right => right.id !== op);
     assert.throws(() => effect(op, example), { message: "unavailable" });
-    for (const change of [{ revision: "2" }, { effect: "read" }, { scopes: [] }]) {
+    for (const change of [{ revision: "stale" }, { effect: "read" }, { scopes: [] }]) {
       grant.rights = effectRights.map(right => ({ ...right, ...change }));
       assert.throws(() => effect(op, example), { message: "unavailable" });
     }
@@ -162,17 +165,30 @@ test("move verifies folder name and message version and returns the new ID", asy
 
 test("createReply keeps the original conversation, honors replyTo and cannot send", async t => {
   const { calls, run } = fixture(t, Response.json(message),
-    Response.json({ ...draft, body: { contentType: "text", content: "Thanks" } }, { status: 201 }));
+    Response.json({ ...createdDraft, body: { contentType: "text", content: "Thanks" } }, { status: 201 }));
   const { result, review } = await run("mail.createReply", { id: message.id, body: "Thanks" });
   assert.deepEqual(result, { status: "Completed", id: draft.id });
-  assert.equal(review.fields.find(f => f.label === "TO")?.value, "reply@example.test");
+  const fields = Object.fromEntries(review.fields.map(f => [f.label, f.value]));
+  assert.equal(fields["Original sender"], "sender@example.test");
+  assert.equal(fields["Original FROM"], "from@example.test");
+  assert.equal(fields["Original Reply-To"], "reply@example.test");
+  assert.equal(fields["Original TO"], "a@example.test");
+  assert.equal(fields["Original CC"], "b@example.test");
+  assert.equal(fields["Original BCC"], "(none)");
+  assert.equal(fields["Original non-inline attachments"], "Yes");
+  assert.match(fields["Reply attachments"] ?? "", /inline content/);
+  assert.equal(fields.TO, "reply@example.test");
+  assert.equal(fields.CC, "(none)");
+  assert.equal(fields.BCC, "(none)");
+  assert.equal(new URL(calls[0]?.url ?? "").searchParams.get("$select"),
+    "id,changeKey,isDraft,subject,sender,from,replyTo,toRecipients,ccRecipients,bccRecipients,conversationId,hasAttachments");
   assert.equal(calls[1]?.url, origin + "messages/MSG%3D/createReply");
   assert.deepEqual(await calls[1]?.json(), { message: { body: { contentType: "Text", content: "Thanks" } } });
 });
 
 test("draft creation and send are separate POSTs with fixed JSON and independent rights", async t => {
   const { calls, run, grant } = fixture(t, Response.json({
-    ...draft, body: { contentType: "Text", content: compose.body },
+    ...createdDraft, body: { contentType: "Text", content: compose.body },
   }, { status: 201 }), new Response(null, { status: 202 }));
   grant.rights = effectRights.filter(r => r.id === "mail.createDraft");
   assert.deepEqual((await run("mail.createDraft", compose)).result, { status: "Completed", id: draft.id });
@@ -283,7 +299,7 @@ test("created drafts and replies need the exact reviewed text and format before 
     undefined, { content: compose.body }, { contentType: "html", content: compose.body },
     { contentType: "text", content: compose.body + " unexpected text" }, { contentType: "text", content: null },
   ];
-  const created = (body: unknown) => Response.json({ ...draft, body }, { status: 201 });
+  const created = (body: unknown) => Response.json({ ...createdDraft, body }, { status: 201 });
   const { calls, run } = fixture(t, ...bodies.flatMap(body => [created(body), Response.json(message), created(body)]));
   for (const _ of bodies) {
     assert.deepEqual((await run("mail.createDraft", compose)).result, { status: "Unknown" });
@@ -312,4 +328,36 @@ test("HTML opening edits preserve CRLF and simple Outlook typography byte for by
     const content = '<style>' + css + 'p{' + unsafe + '}</style><p>Dear Pat</p>';
     assert.throws(() => editBody({ contentType: "html", content }, change));
   }
+});
+
+test("reply preview binds the sender, original recipients and attachment status even when Reply-To is present", async t => {
+  const invalid = ["sender", "from", "replyTo", "toRecipients", "ccRecipients", "bccRecipients", "hasAttachments"];
+  const { effect, calls } = fixture(t, ...invalid.map(key => Response.json({ ...message, [key]: null })),
+    Response.json(message), Response.json({ ...message, sender: recipient("different@example.test") }),
+    Response.json({ ...message, replyTo: [], hasAttachments: false }));
+  const plan = effect("mail.createReply", { id: message.id, body: "Thanks" });
+  for (const _ of invalid) await assert.rejects(plan.review(), { code: "provider_error" });
+  const old = await plan.review();
+  assert.notDeepEqual(await plan.review(), old);
+  assert.throws(() => plan.prepare(old, "synthetic"), { code: "unavailable" });
+  const fallback = await plan.review();
+  assert.equal(fallback.fields.find(f => f.label === "TO")?.value, "from@example.test");
+  assert.equal(fallback.fields.find(f => f.label === "Original non-inline attachments")?.value, "No");
+  assert.ok(calls.every(request => request.method === "GET"));
+});
+
+test("new drafts and replies with unverifiable or contradictory attachments stay unknown, without retry or send", async t => {
+  const variants = [{ hasAttachments: true }, { hasAttachments: undefined }, { attachments: [{}] },
+    { attachments: null }, { "attachments@odata.nextLink": "https://example.test" }];
+  const responses = variants.flatMap(variant => {
+    const value = { ...createdDraft, body: { contentType: "text", content: compose.body }, ...variant };
+    return [Response.json(value, { status: 201 }), Response.json(message), Response.json(value, { status: 201 })];
+  });
+  const { run, calls } = fixture(t, ...responses);
+  for (const _ of variants) {
+    assert.deepEqual((await run("mail.createDraft", compose)).result, { status: "Unknown" });
+    assert.deepEqual((await run("mail.createReply", { id: message.id, body: compose.body })).result, { status: "Unknown" });
+  }
+  assert.equal(calls.length, variants.length * 3);
+  assert.ok(calls.every(request => !new URL(request.url).pathname.includes("send")));
 });

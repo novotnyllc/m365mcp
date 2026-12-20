@@ -77,3 +77,14 @@ test("workbook evidence selects the hidden evidence fields without projecting th
   const row = { id: "01ABC", name: "a.xlsx", size: 10, parentReference: { driveId: drive }, remoteItem: null, file: { mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }, eTag: "\"{1},1\"" };
   assert.deepEqual(project(row), { id: "01ABC", name: "a.xlsx", size: 10 });
 });
+test("files.drives.list is the registered ownDrive producer on documented GET /me/drives", () => {
+  assert.ok(list);
+  assert.equal(list.operation.op, "files.drives.list");
+  assert.deepEqual(list.right.scopes, ["Files.Read"]);
+  assert.equal(list.transport.path, "/me/drives");
+  assert.equal(list.transport.documentation, "drive-list");
+  assert.equal(list.transport.projection, '{"id":"driveId","name":"string","driveType":"string"}');
+  assert.equal(list.transport.preconditions, '{"produces":{"field":"id","kind":"files.drive"},"ownDrive":true}');
+  assert.deepEqual(trustedReads([list]), [list.transport]);
+  assert.throws(() => trustedReads([{ ...list }]), /untrusted read contract/);
+});

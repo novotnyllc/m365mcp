@@ -1,4 +1,6 @@
 import { clientName, opaque, requireValid } from './clients.ts';
+import { localeFor, messages, type Messages } from './messages.ts';
+export { localeFor } from './messages.ts';
 import type { Identity } from './entra.ts';
 import type { BrokerOptions } from './grants.ts';
 
@@ -76,6 +78,7 @@ main{width:100%;max-width:548px;margin:auto;border:1px solid var(--line);border-
 .product{gap:10px;font-weight:650;letter-spacing:-.025em;font-size:1.0625rem}
 svg{flex:none;display:block}
 .product svg{color:var(--accent)}
+.product small{display:block;font-size:.8125rem;line-height:1.3;font-weight:450;letter-spacing:normal;color:var(--muted)}
 .appearance{position:relative;gap:4px;color:var(--muted);font-size:.875rem}
 .appearance svg{position:absolute;pointer-events:none;left:10px}
 .appearance select{cursor:pointer;min-height:40px;max-width:100%;padding:6px 4px 6px 33px;background:var(--surface);border:1px solid var(--line);border-radius:8px}
@@ -110,6 +113,10 @@ details>dl,details>p{padding:0 16px 16px}
 details>p{color:var(--muted)}
 .account details{border:none;background:transparent;font-size:.8125rem}
 .account summary{padding:6px 0 0}
+.account .check{margin-top:8px}
+.return{display:inline-block;background:var(--accent);color:var(--accent-ink);font-weight:600;padding:12px 18px;border-radius:8px}
+.return:hover{text-decoration-thickness:2px}
+.disclosure{padding:14px;border-radius:10px;background:var(--subtle);font-size:.9375rem;white-space:pre-line}
 .account details>dl{padding:8px 0 0;grid-template-columns:auto minmax(0,1fr)}
 .account details dd{font-family:ui-monospace,monospace;font-size:.75rem}
 dl{display:grid;grid-template-columns:minmax(96px,30%) minmax(0,1fr);gap:10px 14px}
@@ -153,8 +160,11 @@ pre{font:inherit;white-space:pre-wrap;tab-size:4}
   .appearance{flex:none}
   .product{font-size:1rem;gap:7px;line-height:1.25;min-width:0}
   .product svg{width:26px}
-  .appearance select{font-size:.875rem;padding-left:6px}
+  .appearance select{font-size:.875rem;padding-left:6px;max-width:92px}
   .appearance svg,.actions button>svg,.account svg{display:none}
+  .actions{flex-wrap:wrap}
+  .actions button{min-width:0;max-width:100%}
+  .actions button[value=allow]{min-width:min(130px,100%)}
   .section{padding-block:22px}
   .actions{gap:8px;padding-block:16px}
   .actions button{padding-inline:10px;font-size:.875rem}
@@ -190,14 +200,15 @@ function icon(path: string, size = 18) {
     <path d="${path}"/></svg>`;
 }
 
-function brand(name: string) {
+function brand(name: string, text: Messages, subtitle?: string) {
   const mark = name === 'Sample Workspace'
     ? 'M3 12l9-3 9 3-3 6-6 2-6-2zM6 11V6h12v5M10 6V3h4v3M12 9v7M2 21l4-1m12 0 4 1'
     : 'M12 2 2 7l10 5 10-5zM2 12l10 5 10-5M2 17l10 5 10-5';
-  return `<header class="brand"><div class="product">${icon(mark,32)}<span>${escape(name)}</span></div>
+  return `<header class="brand"><div class="product">${icon(mark,32)}<span>${escape(name)}
+      ${subtitle ? `<small>${escape(subtitle)}</small>` : ''}</span></div>
     <label class="appearance" hidden>${icon('M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 3v18M15 7v10M18 10v4')}
-      <select id="appearance" aria-label="Appearance" title="Appearance">
-        <option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option>
+      <select id="appearance" aria-label="${text.appearance}" title="${text.appearance}">
+        <option value="system">${text.system}</option><option value="light">${text.light}</option><option value="dark">${text.dark}</option>
       </select></label></header>`;
 }
 
@@ -210,21 +221,15 @@ const accountText = {
     missing: '組織名を取得できません', details: 'アカウントの詳細', tenant: 'テナント ID', id: 'アカウント ID' },
 };
 
-export function localeFor(language?: string | null) {
-  const primary = language?.split(/[-,;]/)[0]?.trim().toLowerCase();
-  return primary === 'es' || primary === 'ja' ? primary : 'en';
-}
-
-// Official Microsoft symbol and sign-in redlines. Keep the SVG unchanged and the label accessible.
+export // Official Microsoft symbol and sign-in redlines. Keep the SVG unchanged and the label accessible.
 // https://learn.microsoft.com/en-us/entra/identity-platform/howto-add-branding-in-apps
 // https://learn.microsoft.com/en-us/entra/identity-platform/media/howto-add-branding-in-apps/ms-symbollockup_mssymbol_19.svg
 const microsoftSymbol = `<svg xmlns="http://www.w3.org/2000/svg" width="21" height="21" viewBox="0 0 21 21"><title>MS-SymbolLockup</title><rect x="1" y="1" width="9" height="9" fill="#f25022"/><rect x="1" y="11" width="9" height="9" fill="#00a4ef"/><rect x="11" y="1" width="9" height="9" fill="#7fba00"/><rect x="11" y="11" width="9" height="9" fill="#ffb900"/></svg>`;
 
 function signIn(language?: string | null) {
   const locale = localeFor(language);
-  const label = { en: 'Sign in with Microsoft', es: 'Iniciar sesión con Microsoft', ja: 'Microsoft でサインイン' };
   return `<button name="decision" value="allow" class="signin" lang="${locale}">
-    <span aria-hidden="true">${microsoftSymbol}</span><span>${label[locale]}</span></button>`;
+    <span aria-hidden="true">${microsoftSymbol}</span><span>${messages(language).signin}</span></button>`;
 }
 
 function account(identity: Identity, language?: string | null) {
@@ -242,11 +247,13 @@ function account(identity: Identity, language?: string | null) {
     </div><details><summary>${text.details}</summary><dl>
       <dt>${text.tenant}</dt><dd><bdi>(${escape(tid)})</bdi></dd>
       ${email ? '' : `<dt>${text.id}</dt><dd><bdi>(${escape(oid)})</bdi></dd>`}
-    </dl></details></div></div>`;
+    </dl></details>
+    ${email ? '' : `<small class="check">${messages(language).checkAccount}</small>`}</div></div>`;
 }
 
 type Screen = {
   name: string;
+  subtitle?: BrokerOptions['subtitle'];
   stage: 'start' | 'choices' | 'review' | 'confirm' | 'outcome' | 'admin' | 'error';
   title: string;
   content: string;
@@ -258,14 +265,16 @@ type Screen = {
   status?: number;
 };
 
-function progress({ stage, approval }: Screen) {
-  if (stage === 'admin') return 'Administrator consent';
-  if (stage === 'error') return 'Request unavailable';
+function progress({ stage, approval, language }: Screen) {
+  const text = messages(language);
+  if (stage === 'admin') return text.admin;
+  if (stage === 'error') return text.unavailable;
   if (stage === 'outcome') return clientName;
   const step = stage === 'start' ? 1 : stage === 'review' ? 3 : 2;
   const total = approval ? 2 : 3;
   const bars = Array.from({ length: total }, (_, i) => i < step ? '<i class="active"></i>' : '<i></i>');
-  return `<span aria-hidden="true" class="steps">${bars.join('')}</span>Step ${step} of ${total} · ${clientName}`;
+  const separator = { en: ' of ', es: ' de ', ja: '/' }[localeFor(language)];
+  return `<span aria-hidden="true" class="steps">${bars.join('')}</span>${text.step} ${step}${separator}${total} · ${clientName}`;
 }
 
 export function screen(options: Screen) {
@@ -277,19 +286,21 @@ export function screen(options: Screen) {
   const allow = stage === 'start' ? signIn(options.language) : form?.label ?
     `<button name="decision" value="allow"${described}${form.destructive ? ' class="destructive"' : ''}>${escape(form.label)}
       ${stage === 'choices' ? icon('M4 12h16m-7-7 7 7-7 7') : ''}</button>` : '';
-  const html = `<!doctype html><html lang="en" data-theme="system"><head><meta charset="utf-8">
+  const text = messages(options.language);
+  const subtitle = typeof options.subtitle === 'function' ? options.subtitle(options.language ?? null) : options.subtitle;
+  const html = `<!doctype html><html lang="${localeFor(options.language)}" data-theme="system"><head><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">
     <title>${escape(title)} · ${escape(name)}</title><script nonce="${nonce}">${theme}</script>
     <style nonce="${nonce}">${css}\n${assets?.css ?? ''}</style></head>
-    <body data-stage="${stage}"><main>${brand(name)}
+    <body data-stage="${stage}"><main>${brand(name, text, subtitle)}
     ${form ? `<form method="post" action="/oauth/consent"><input type="hidden" name="csrf" value="${escape(form.csrf)}">` : ''}
     <div class="section"><div class="progress">${progress(options)}</div><h1>${escape(title)}</h1>
     ${identity ? account(identity, options.language) : ''}<div class="content">${content}
       ${form?.consequence ? `<aside class="warning" id="consequence"><strong>${escape(form.consequence)}</strong></aside>` : ''}
     </div></div>
     ${form ? `<footer class="actions">
-      ${stage === 'review' ? '<button name="decision" value="edit" formnovalidate>Edit choices</button>' : ''}
-      <button name="decision" value="cancel" formnovalidate>Cancel</button>
+      ${stage === 'review' ? `<button name="decision" value="edit" formnovalidate>${text.edit}</button>` : ''}
+      <button name="decision" value="cancel" formnovalidate>${text.cancel}</button>
       ${allow}</footer></form>` : ''}</main>
     ${assets?.js ? `<script nonce="${nonce}">${assets.js}</script>` : ''}</body></html>`;
   const redirect = form?.redirect ? ' ' + new URL(form.redirect).origin : '';

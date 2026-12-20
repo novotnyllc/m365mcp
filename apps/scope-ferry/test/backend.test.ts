@@ -52,6 +52,8 @@ test("initialize, ping and filtered listings are local and use the same contract
   for (const protocolVersion of ["2025-06-18", "2025-11-25"]) {
     const init = await json(rpc("initialize", { protocolVersion, capabilities: {}, clientInfo: { name: "test", version: "1" } }));
     assert.equal(init.result.protocolVersion, protocolVersion);
+    assert.equal(init.result.serverInfo.name, "scope-ferry");
+    assert.equal(init.result.serverInfo.title, "Sample Workspace");
     const headers = { "MCP-Protocol-Version": protocolVersion };
     assert.equal((await send({ jsonrpc: "2.0", method: "notifications/initialized" }, headers)).status, 202);
     assert.deepEqual((await json(rpc("ping"), headers)).result, {});

@@ -3,14 +3,16 @@ import { z } from "zod";
 import { defineRead, type ReadSpec } from "./contracts.ts";
 import type { EffectGuidance, EffectOutcome, EffectPlan, EffectReview } from "./effects.ts";
 import { GraphError, id, object } from "./mail.ts";
-import { fieldName } from "./projection.ts";
+import { checkMail, checkMailState, mailInputs } from "./change-mail.ts";
+import { fieldName, type Fields } from "./projection.ts";
 import { referenceExample, referencePattern, validateConsumers, type Consumes } from "./references.ts";
 import { backoff, graphObject, type GraphGrant, type MailReader } from "./transport.ts";
 
 const text = z.string().min(1).max(255).regex(/^[^\p{Cc}\p{Cs}]+$/u);
 const inputs = {
+  ...mailInputs, subject: text,
   title: text, displayName: text, name: text, isChecked: z.boolean(),
-  importance: z.enum(["low", "normal", "high"]), percentComplete: z.int().min(0).max(100),
+  importance: z.enum(["low", "normal", "high"]),
 };
 type Key = keyof typeof inputs;
 type Pin = Pick<ReadSpec, "path" | "operationId" | "documentation">;
@@ -19,12 +21,13 @@ export type ChangeSpec = Pick<ReadSpec, "op" | "topic" | "source" | "label" | "d
     ids: Readonly<Record<string, string>>;
     consumes: Consumes;
     guidance: EffectGuidance;
-    preflight: Pin & { display: "title" | "displayName" | "name"; skipSelect?: true };
   } & (
-    | { method: "PATCH"; status: 200 | 204; guard: "etag" | "reread"; fields: readonly Key[] }
-    | { method: "POST"; status: 201; guard: "reread"; fields: readonly Key[] }
+    | { method: "POST"; status: 201; guard: "create"; fields: readonly Key[]; preflight?: never }
+    | ({ preflight: Pin & { display: "title" | "displayName" | "name" | "subject"; scope?: string; skipSelect?: true } } & (
+    | { method: "PATCH"; status: 200 | 204; guard: "etag" | "reread"; fields: readonly Key[]; complete?: "status" | "percentComplete" }
+    | { method: "POST"; status: 201; guard: "reread"; fields: readonly Key[]; parentField?: "parentFolderId" }
     | { method: "DELETE"; status: 204; guard: "etag"; fields: readonly [] }
-  );
+  )));
 
 function check(ok: unknown): asserts ok {
   if (!ok) throw new GraphError("unavailable");
@@ -35,7 +38,9 @@ function digest(value: unknown) {
 }
 
 function scalar(key: Key) {
-  return key === "isChecked" ? "boolean" : key === "percentComplete" ? "number" : "string";
+  if (key === "categories") return ["string"] as const;
+  if (key === "flag") return { flagStatus: "string" } as const;
+  return key === "isChecked" || key === "isEnabled" ? "boolean" : "string";
 }
 
 // Only reviewed, compiled descriptors reach the registry. No request can supply a route or schema.
@@ -44,21 +49,34 @@ export function defineChange(descriptor: ChangeSpec) {
   const { op, revision, scope, target, version, path, method, fields, ids, consumes, preflight, guard,
     status, operationId, documentation, topic, source, terms, label, description } = spec;
   const guidance = Object.freeze(spec.guidance);
+  checkMail(spec);
+  const partial = op === "mail.messages.organize";
+  const parentField = "parentField" in spec ? spec.parentField : undefined;
   check([guidance.changed, guidance.reconcile, guidance.consequence].every(value => value.trim()));
   check(["me", "planner", "teams", "drives", "sites", "groups"].includes(target) &&
-    /^[\w.-]+$/.test(documentation) && operationId.trim() && operationId !== preflight.operationId);
-  check(/\/\{[\w-]+\}$/.test(preflight.path) && ["title", "displayName", "name"].includes(preflight.display));
-  const suffix = path.slice(preflight.path.length);
-  check(method === "POST" ? path.startsWith(preflight.path) && /^\/[A-Za-z]+$/.test(suffix) &&
+    /^[\w.-]+$/.test(documentation) && operationId.trim() && operationId !== preflight?.operationId);
+  const suffix = preflight ? path.slice(preflight.path.length) : "";
+  if (preflight) {
+    check(/\/\{[\w-]+\}$/.test(preflight.path) && ["title", "displayName", "name", "subject"].includes(preflight.display));
+    check(method === "POST" ? path.startsWith(preflight.path) && /^\/[A-Za-z]+$/.test(suffix) &&
     status === 201 && guard === "reread" : path === preflight.path && (
       method === "DELETE" ? status === 204 && guard === "etag" :
         method === "PATCH" && (status === 200 || status === 204) && (guard === "reread" || guard === "etag")));
-  check((method === "DELETE") === (fields.length === 0) && new Set(fields).size === fields.length);
+  }
+  const complete = "complete" in spec ? spec.complete : undefined;
+  if (complete !== undefined) {
+    check(method === "PATCH" && preflight.display === "title" && scope === "Tasks.ReadWrite" &&
+      (complete === "status" ? operationId === "me.todo.lists.UpdateTasks" && path === "/me/todo/lists/{todoTaskList-id}/tasks/{todoTask-id}" :
+        complete === "percentComplete" && operationId === "planner.UpdateTasks" && path === "/planner/tasks/{plannerTask-id}"));
+  }
+  const fixed = complete ? { [complete]: complete === "status" ? "completed" : 100 } : undefined;
+  check((method === "DELETE" || !!fixed) === (fields.length === 0) && new Set(fields).size === fields.length);
   const keys = Object.values(ids);
-  validateConsumers(consumes, keys);
-  check(preflight.path.split("{").length === keys.length + 1 && keys.length === Object.keys(consumes).length && new Set(keys).size === keys.length &&
-    keys.every(key => Object.hasOwn(consumes, key) && !Object.hasOwn(inputs, key)));
-  const projected: Record<string, "id" | "string" | "number" | "boolean"> = { id: "id", [preflight.display]: "string" };
+  if (preflight) validateConsumers(consumes, keys);
+  check(!preflight || preflight.path.split("{").length === keys.length + 1 && keys.length === Object.keys(consumes).length && new Set(keys).size === keys.length &&
+    keys.every(key => Object.hasOwn(consumes, key) && key !== complete && !Object.hasOwn(inputs, key)));
+  const projected: Record<string, Fields[string]> = { id: "id" };
+  if (preflight) projected[preflight.display] = preflight.display === "subject" ? { nullable: "string" } : "string";
   const shape: Record<string, z.ZodType> = {};
   const example = { ...spec.example };
   const params: string[] = [];
@@ -70,27 +88,29 @@ export function defineChange(descriptor: ChangeSpec) {
   }
   for (const key of fields) {
     check(Object.hasOwn(inputs, key));
-    shape[key] = inputs[key];
-    params.push(key + ":" + scalar(key));
-    if (method === "PATCH") projected[key] = scalar(key);
+    shape[key] = partial ? inputs[key].optional() : inputs[key];
+    const type = key === "categories" ? "string[]" : key === "flag" ? "{flagStatus:string}" : key === "isEnabled" ? "false" : scalar(key);
+    params.push(key + (partial ? "?:" : ":") + type);
+    if (method === "PATCH" && key !== "subject") projected[key] = scalar(key);
   }
+  if (complete) projected[complete] = complete === "status" ? "string" : "number";
   const schema = z.strictObject(shape);
-  check(schema.safeParse(example).success);
-  const read = defineRead({
-    op, revision, scope, target, version, topic, source, terms, label, description,
+  check(schema.safeParse(example).success && (!partial || fields.some(key => key in example)));
+  const read = preflight && defineRead({
+    op, revision, scope: preflight.scope ?? scope, target, version, topic, source, terms, label, description,
     method: "GET", effect: "read", paging: "single", ids, fields: projected,
     path: preflight.path, operationId: preflight.operationId, documentation: preflight.documentation,
     skipSelect: preflight.skipSelect, args: Object.fromEntries(keys.map(key => [key, "id"])),
     example: Object.fromEntries(keys.map(key => [key, spec.example[key]])),
   });
-  const preflights = Object.freeze([Object.freeze({ ...read.transport, id: op + ".preflight",
-    role: "preflight" as const, consumer: operationId })]);
-  const args = z.toJSONSchema(schema);
+  const preflights = Object.freeze(read ? [Object.freeze({ ...read.transport, id: op + ".preflight",
+    role: "preflight" as const, consumer: operationId })] : []);
+  const args = { ...z.toJSONSchema(schema), ...(partial && { anyOf: fields.map(key => ({ required: [key] })) }) };
   const transport = Object.freeze({
     id: op, version, method, path, operationId, documentation, scope, target, effect: "write" as const, authority: op,
     role: "change" as const, paging: "single", projection: JSON.stringify(status === 204 ? {} :
-      { id: "id", ...Object.fromEntries(fields.map(key => [key, scalar(key)])) }),
-    preconditions: JSON.stringify({ args, ids, consumes, fields, guard, status, preflights }),
+      { id: "id", ...(parentField && { [parentField]: "id" }), ...Object.fromEntries(fields.map(key => [key, scalar(key)])), ...(complete && { [complete]: projected[complete] }) }),
+    preconditions: JSON.stringify({ args, ids, consumes, fields, fixed, parentField, guard, status, preflights }),
   });
   const limits = digest([1, transport, guidance, label.en]);
   const right = Object.freeze({ id: op, revision, effect: transport.effect, label: label.en,
@@ -108,16 +128,17 @@ export function defineChange(descriptor: ChangeSpec) {
     authorize();
     if (!object(input)) throw new GraphError("invalid_arguments");
     const parsed = schema.safeParse(input);
-    if (!parsed.success) throw new GraphError("invalid_arguments");
+    if (!parsed.success || partial && !fields.some(key => parsed.data[key] !== undefined)) throw new GraphError("invalid_arguments");
     const refs = Object.fromEntries(keys.map(key => [key, parsed.data[key]]));
-    const body = Object.fromEntries(fields.map(key => [key, parsed.data[key]]));
+    const body = fixed ?? Object.fromEntries(fields.filter(key => parsed.data[key] !== undefined).map(key => [key, parsed.data[key]]));
     let prepared = false;
     let state: { json: string; url: URL; tag?: string; currentId: unknown; recheck(): void } | undefined;
 
-    async function review(): Promise<EffectReview> {
-      authorize();
-      check(!prepared);
-      state = undefined;
+    async function inspect() {
+      if (!read) {
+        const url = new URL("https://graph.microsoft.com/" + version + path);
+        return { url, proof: { args: refs, expiresAt: undefined, recheck: authorize }, current: { id: undefined }, tag: undefined };
+      }
       const proof = await reader.resolveChange(grant, consumes, refs);
       const step = read.plan(proof.args);
       const { current, tag } = await grant.dispatch(op, bearer => {
@@ -130,6 +151,13 @@ export function defineChange(descriptor: ChangeSpec) {
           const data = await graphObject(response, 200);
           check(!Object.hasOwn(data, "@odata.nextLink"));
           const current = step.project(data);
+          checkMailState(path, data, body);
+          if (complete) {
+            const before = current[complete];
+            check(text.safeParse(current.title).success && String(current.title).trim() &&
+              (complete === "status" ? typeof before === "string" && ["notStarted", "inProgress", "waitingOnOthers", "deferred"].includes(before) :
+                z.int().min(0).max(99).safeParse(before).success));
+          }
           const header = response.headers.get("etag");
           const tag = data["@odata.etag"] ?? header;
           if (guard === "etag" || tag !== null) {
@@ -139,15 +167,24 @@ export function defineChange(descriptor: ChangeSpec) {
           return { current, tag: undefined };
         });
       });
-      authorize();
-      proof.recheck();
       const url = new URL(step.url);
       url.search = "";
+      return { url, proof, current, tag };
+    }
+
+    async function review(): Promise<EffectReview> {
+      authorize();
+      check(!prepared);
+      state = undefined;
+      const { url, proof, current, tag } = await inspect();
+      authorize();
+      proof.recheck();
       const target = digest(url.pathname.slice(version.length + 1));
       if (method === "POST") url.pathname += suffix;
       const review = {
-        title: label.en, target,
+        title: label.en, target, expiresAt: proof.expiresAt,
         fields: [
+          ...(!read ? [{ label: "Destination", value: path }] : []),
           ...keys.map(key => ({ label: key, value: String(proof.args[key]) })),
           ...Object.entries(current).filter(([key]) => key !== "id")
             .map(([key, value]) => ({ label: "Current " + key, value: JSON.stringify(value) })),
@@ -188,7 +225,8 @@ export function defineChange(descriptor: ChangeSpec) {
             const data = await graphObject(response, status);
             if (!Object.hasOwn(data, "@odata.nextLink") && typeof data.id === "string" && id.test(data.id) &&
                 (method === "POST" ? data.id !== step.currentId : data.id === step.currentId) &&
-                fields.every(key => data[key] === body[key])) return { status: "Completed", id: data.id };
+                (!parentField || data[parentField] === step.currentId) &&
+                Object.entries(body).every(([key, value]) => JSON.stringify(data[key]) === JSON.stringify(value))) return { status: "Completed", id: data.id };
           }
         } catch {
           // A lost or unreadable response cannot disprove a committed change.
@@ -199,7 +237,7 @@ export function defineChange(descriptor: ChangeSpec) {
 
     return { right: op, args: structuredClone(parsed.data), lock: digest([path, refs]), transportRevision: limits, review, prepare };
   }
-  const contract = Object.freeze({ right, operation, transport, preflights, guidance, plan });
+  const contract = Object.freeze({ right, operation, transport, preflights, guidance, plan, requiresProof: guard !== "create" });
   contracts.add(contract);
   return contract;
 }

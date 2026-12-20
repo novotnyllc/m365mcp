@@ -11,7 +11,7 @@ flowchart LR
     Authority -->|Private BACKEND binding| API[Protected MCP backend]
 ```
 
-The fixture accepts two calls. Both are synthetic. The write changes no data.
+**Sample Workspace** is the demonstration product. Its name appears on the sign-in and consent pages and in MCP `serverInfo.title`. Clients that display the technical `serverInfo.name` see `scope-ferry`. Both sample calls use synthetic data. The write changes nothing.
 
 | Tool | Exact arguments | Local right | Delegated scope | Text result |
 | --- | --- | --- | --- | --- |
@@ -39,6 +39,14 @@ The [workerd test](../apps/scope-ferry/test/binding.test.mjs) uses SQLite, priva
 4. On the fixture, pin `BACKEND_OIDC_ISSUER` and `BACKEND_OIDC_SUBJECT` to the verified deployed Ferry identity and redeploy. Verify the chosen [consent mode](setup.md#choose-the-authorization-boundary), then qualify the route with an authorized synthetic member before opening ordinary access. Upgrading to `fixture-v2` retires earlier fixture grants. Verify old tokens fail and reconnect with new choices.
 
 **Deployment check pending.** The dry run serialized `props.gateway`, but management API readback omitted it. Runtime delivery remains unverified. Keep the check in place. Require an authorized call through the deployed binding and the negative [SF4 checks](security/scope-ferry.md) before opening access. A sibling can copy binding properties.
+
+## Check the sign-in experience
+
+Host sign-in and consent on Ferry’s verified HTTPS origin. The [shared broker](../packages/broker/src/browser.ts) renders these pages independently of the MCP client and private backend. Before continuing to Microsoft, verify the browser origin and check the client, service and return address under **Connection details**.
+
+Give each enrolled organization a recognizable name by setting `label` on its tenant entry in the private [broker policy](setup.md#configure-and-qualify-access), for example `"label": "Example Cooperative"`. Verify the name against that tenant’s ID and increment the policy version. After sign-in, check the signed-in member and organization under **Sample Workspace**. Expand **Account details** to compare the tenant ID. New connections start with all access off. Choose only **Read the sample**, review the request and confirm that the client sees only `fixture_read`.
+
+The title and organization name are display labels. The broker checks the signed tenant and member IDs and binds each connection to its own grant. A tool call cannot choose a different account.
 
 ## Verify the private contract
 
@@ -73,6 +81,8 @@ Ferry rejects redirects and accepts only the exact HTTP 200 `application/json` r
 - **Delegated user.** Verify the `Authorization` bearer against the configured tenant’s signing keys and issuer restrictions. Require RS256, valid times, `https://login.microsoftonline.com/<tenant-id>/v2.0` as issuer, `ver=2.0`, the API client GUID as audience, the Ferry client ID as `azp`, invited `tid` and `oid`, member `acct=0`, user subject and the tool’s `scp` entry. Never accept a Graph or MCP bearer here.
 
 ## Adapt another MCP backend
+
+Set `serverInfo.title` in the [backend policy](../apps/scope-ferry/src/backend.ts) to the name users recognize for your service. Keep `serverInfo.name` stable. Update the [consent copy](../apps/scope-ferry/src/index.ts) for English, Spanish and Japanese so the sign-in, choice and review pages describe the real effects of each right. Match the Entra Web registration’s display name, update the sample tests and verify the browser and MCP titles together after deployment. Keep these names under operator control. Never use tool responses or client metadata to brand the consent page.
 
 1. Define each reviewed operation in the [rights table](../apps/scope-ferry/src/backend.ts). For example, a stock lookup could permit only `stock_read` with `{"warehouse":"demo"}`. Assign a stable local ID, revision, effect, delegated scopes and exact target limits. Derive listings and enforcement from the same rules. A second tool needs its own opt-in even if its scope matches.
 2. Replace the fixture registration definitions, audience, service target and verifier together. Review [setup code](../scripts/setup-entra.ts) before using it with a different API. Implement bounded request validation and response projection for the new schema. Preserve `grant.dispatch` and the final recheck. Discard caller credentials and metadata. Never forward arbitrary URLs, batches or selectors.
