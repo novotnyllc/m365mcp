@@ -79,10 +79,12 @@ test("Full static selection and review across language and display preferences",
       assert.deepEqual(await selected(page), ["mail.send"]);
       assert.ok(await box(page, "mail.send").isVisible());
       const tasks = await openGroup(page, "tasks");
-      const planner = box(page, "tasks.planner.programs");
-      await snapshot(page, tag + "-planner", planner);
-      const details = tasks.locator("details").filter({ hasText: label("tasks.planner.plans", locale) });
+      const plannerRow = 'label.pick-row:has(> input[value="tasks.planner.programs"])';
+      await snapshot(page, tag + "-planner", tasks.locator(plannerRow + " > input"));
+      const details = tasks.locator(plannerRow + " + details.pick-needs");
       await details.locator("summary").click();
+      assert.ok(await details.locator("p").isVisible());
+      assert.ok((await details.innerText()).includes(label("tasks.planner.plans", locale)));
       await snapshot(page, tag + "-planner-reads", details.locator("summary"));
       await tasks.locator("[data-expand]").click();
       for (const area of ["calendar", "files"]) await openGroup(page, area);
