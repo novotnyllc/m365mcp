@@ -60,7 +60,13 @@ export function validateCalculation(spec: Extract<ReadSpec, { method: "POST" }>)
 
 export function calculationResult(data: Record<string, unknown>) {
   const { value, error } = data;
-  if (Object.keys(data).some(key => !["value", "error", "@odata.context"].includes(key))) throw new GraphError("provider_error");
+  const id = data["@odata.id"];
+  const type = data["@odata.type"];
+  if (Object.keys(data).some(key => !["value", "error", "@odata.context", "@odata.id", "@odata.type"].includes(key)) ||
+      type !== undefined && type !== "#microsoft.graph.workbookFunctionResult" ||
+      id !== undefined && (typeof id !== "string" || !/^[^\p{Cc}\p{Cs}]{1,2048}$/u.test(id))) {
+    throw new GraphError("provider_error");
+  }
   if (error === null && typeof value === "number" && Number.isFinite(value)) return { value, error };
   if (value === null && typeof error === "string" && error.length && error.length <= 256) {
     return { value, error: "calculation_failed" };
