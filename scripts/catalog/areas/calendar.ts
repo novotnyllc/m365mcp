@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { sharedCalendarReads } from "../../../packages/graph/src/reads/calendar-shared.ts";
 import { reads } from "../../../packages/graph/src/reads/calendar.ts";
 import { changes } from "../../../packages/graph/src/changes/calendar.ts";
 import type { Resolution, SiblingProof } from "../resolution.ts";
@@ -189,7 +190,7 @@ export const area: Area = {
   rules: [{ id: "mailbox", classify: mailbox }, { id: "places", classify: places }],
 };
 
-const transports = new Map(reads.map(({ transport }) => [transport.version + ":" + transport.operationId, transport]));
+const transports = new Map([...reads, ...sharedCalendarReads].map(({ transport }) => [transport.version + ":" + transport.operationId, transport]));
 
 function selected(sourceId: string, reason: string): Resolution {
   const transport = transports.get(sourceId);
@@ -266,6 +267,9 @@ export const resolutions: readonly Resolution[] = [
   ownWorkPlan("beta", "users.user.settings.workHoursAndLocations.occurrencesView", "occurrences"),
   ...calendarActions(false),
   ...calendarActions(true),
+  selected("v1.0:users.GetCalendar", "Read the directly delegated primary calendar for one verified member. Check its owner and report private item permission separately."),
+  selected("v1.0:users.calendar.ListEvents", "Recheck the member and primary calendar on each page. Return only normal-sensitivity summaries and protected event references."),
+  selected("v1.0:users.calendar.GetEvents", "Match one listed event under the same member and primary calendar. Recheck sensitivity before returning details."),
   selected("v1.0:me.ListCalendarGroups", "Return group names and protected references in the signed-in mailbox."),
   selected("v1.0:me.GetCalendarGroups", "Check a listed group by ID under the same mailbox."),
   selected("v1.0:me.calendarGroups.ListCalendars", "Issue group-bound references for non-default calendars with creator rights, excluding shared copies."),
