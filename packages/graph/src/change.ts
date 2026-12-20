@@ -9,6 +9,7 @@ import { defineSharePointChange, type SharePointChangeSpec } from "./change-shar
 import { defineTeamsChange, type TeamsChangeSpec } from "./change-teams.ts";
 import { compileMailAction, type MailActionSpec } from "./mail-action.ts";
 import { GraphError, id, object } from "./mail.ts";
+import { checkPeople, contactName } from "./change-people.ts";
 import { checkMail, checkMailState, mailInputs } from "./change-mail.ts";
 import { fieldName, type Fields } from "./projection.ts";
 import { referenceExample, referencePattern, validateConsumers, type Consumes } from "./references.ts";
@@ -18,7 +19,7 @@ const text = z.string().min(1).max(255).regex(/^[^\p{Cc}\p{Cs}]+$/u);
 const comment = z.string().min(1).max(1024).regex(/^(?:[\p{L}\p{M}\p{N} ,!?'’()—-]|\.(?= |$))+$/u)
   .refine(value => /[\p{L}\p{N}]/u.test(value) && !/\p{Default_Ignorable_Code_Point}/u.test(value));
 const inputs = {
-  content: comment,
+  content: comment, givenName: contactName, surname: contactName,
   ...mailInputs, subject: text,
   title: text, displayName: text, name: text, isChecked: z.boolean(),
   importance: z.enum(["low", "normal", "high"]),
@@ -58,7 +59,10 @@ function compileChange(descriptor: ChangeSpec) {
   const { op, revision, scope, target, version, path, method, fields, ids, consumes, preflight, guard,
     status, operationId, documentation, topic, source, terms, label, description } = spec;
   const guidance = Object.freeze(spec.guidance);
-  if (op === "tasks.todo.createList" || path === "/me/todo/lists") {
+  const people = /^\/me\/contact(?:Folders|s)(?:\/|$)/i.test(path) || op.startsWith("people.") ||
+    scope.startsWith("Contacts.") || fields.some(key => key === "givenName" || key === "surname");
+  if (people) checkPeople(spec);
+  else if (op === "tasks.todo.createList" || path === "/me/todo/lists") {
     check(op === "tasks.todo.createList" && target === "me" && path === "/me/todo/lists" &&
       operationId === "me.todo.CreateLists" && documentation === "todo-post-lists" && version === "v1.0" &&
       method === "POST" && status === 201 && guard === "create" && scope === "Tasks.ReadWrite" &&
@@ -81,6 +85,18 @@ function compileChange(descriptor: ChangeSpec) {
         op === "tasks.planner.createTask" && path === "/planner/tasks" && operationId === "planner.CreateTasks" &&
           documentation === "planner-post-tasks" && fields.join() === "title"));
   }
+  const addStep = op === "tasks.planner.addStep";
+  if (addStep || operationId === "planner.tasks.UpdateDetails" || path === "/planner/tasks/{plannerTask-id}/details") {
+    const task = consumes.plannerTaskId;
+    check(addStep && method === "PATCH" && status === 204 && guard === "etag" && scope === "Tasks.ReadWrite" &&
+      version === "v1.0" && operationId === "planner.tasks.UpdateDetails" && documentation === "plannertaskdetails-update" &&
+      path === "/planner/tasks/{plannerTask-id}/details" && preflight.path === "/planner/tasks/{plannerTask-id}" &&
+      preflight.operationId === "planner.GetTasks" && preflight.documentation === "plannertask-get" && preflight.display === "title" &&
+      fields.join() === "title" && ids["plannerTask-id"] === "plannerTaskId" && task?.kind === "tasks.planner.task" &&
+      task.global && task.from.every(id => ["tasks.planner.assigned", "tasks.planner.myDay",
+        "tasks.planner.planTasks", "tasks.planner.bucketTasks"].includes(id)));
+  }
+  const checklist = addStep ? { key: "randomUUID", "@odata.type": "microsoft.graph.plannerChecklistItem", isChecked: false } : undefined;
   const postComment = op === "tasks.planner.postComment";
   if (postComment || fields.some(key => key === "content") || parentField === "parentEntityId" ||
       path === "/planner/tasks/{plannerTask-id}/messages") {
@@ -98,7 +114,7 @@ function compileChange(descriptor: ChangeSpec) {
   if (preflight) {
     check(/\/\{[\w-]+\}$/.test(preflight.path) && ["title", "displayName", "name", "subject"].includes(preflight.display));
     check(method === "POST" ? (inPlan || path.startsWith(preflight.path) && /^\/[A-Za-z]+$/.test(suffix)) &&
-      status === 201 && guard === "reread" : path === preflight.path && (
+      status === 201 && guard === "reread" : (addStep || path === preflight.path) && (
       method === "DELETE" ? status === 204 && guard === "etag" :
         method === "PATCH" && (status === 200 || status === 204) && (guard === "reread" || guard === "etag")));
   }
@@ -127,29 +143,39 @@ function compileChange(descriptor: ChangeSpec) {
   }
   for (const key of fields) {
     check(Object.hasOwn(inputs, key));
-    shape[key] = partial ? inputs[key].optional() : inputs[key];
+    shape[key] = people ? contactName
+      : addStep ? text.regex(/[^\s\p{Default_Ignorable_Code_Point}]/u).regex(/^[^\p{Cf}\p{Zl}\p{Zp}]+$/u) : partial ? inputs[key].optional() : inputs[key];
     const type = key === "categories" ? "string[]" : key === "flag" ? "{flagStatus:string}" : key === "isEnabled" ? "false" : scalar(key);
     params.push(key + (partial ? "?:" : ":") + type);
     if (method === "PATCH" && key !== "subject") projected[key] = scalar(key);
   }
   if (complete) projected[complete] = complete === "status" ? "string" : "number";
+  const ruleGuard = op === "mail.rules.disable" ? { isReadOnly: false, hasError: false } : undefined;
+  if (ruleGuard) Object.assign(projected, { isReadOnly: "boolean", hasError: "boolean" });
   const schema = z.strictObject(shape);
   check(schema.safeParse(example).success && (!partial || fields.some(key => key in example)));
   const read = preflight && defineRead({
     op, revision, scope: preflight.scope ?? scope, target, version, topic, source, terms, label, description,
     method: "GET", effect: "read", paging: "single", ids, consumes, fields: projected,
     path: preflight.path, operationId: preflight.operationId, documentation: preflight.documentation,
+    ...(people && version === "beta" && { customContactFolder: true }),
     skipSelect: preflight.skipSelect, args: Object.fromEntries(keys.map(key => [key, "id"])),
     example: Object.fromEntries(keys.map(key => [key, spec.example[key]])),
   });
   const preflights = Object.freeze(read ? [Object.freeze({ ...read.transport, id: op + ".preflight",
-    role: "preflight" as const, consumer: operationId })] : []);
+    role: "preflight" as const, consumer: operationId }), ...(addStep ? [Object.freeze({
+      id: op + ".details", role: "preflight" as const, consumer: operationId, version, method: "GET",
+      path, operationId: "planner.tasks.GetDetails", documentation: "plannertaskdetails-get",
+      scope, target, authority: op, effect: "read", paging: "single",
+      projection: JSON.stringify({ id: "id", checklist: "guidKeys", "@odata.etag": "string" }),
+      preconditions: JSON.stringify({ ids, skipSelect: true }),
+    })] : [])] : []);
   const args = { ...z.toJSONSchema(schema), ...(partial && { anyOf: fields.map(key => ({ required: [key] })) }) };
   const transport = Object.freeze({
     id: op, version, method, path, operationId, documentation, scope, target, effect: "write" as const, authority: op,
     role: "change" as const, paging: "single", projection: JSON.stringify(status === 204 ? {} :
       { id: "id", ...(parentField && { [parentField]: "id" }), ...(postComment && { mentions: [] }), ...Object.fromEntries(fields.map(key => [key, scalar(key)])), ...(complete && { [complete]: projected[complete] }) }),
-    preconditions: JSON.stringify({ args, ids, consumes, fields, fixed: bucketBody ?? fixed,
+    preconditions: JSON.stringify({ args, ids, consumes, fields, ruleGuard, checklist, fixed: bucketBody ?? fixed,
       parentField, planIdFrom: inPlan ? "plannerPlanId" : undefined, guard, status, preflights }),
   });
   const limits = digest([1, transport, guidance, label.en]);
@@ -172,7 +198,7 @@ function compileChange(descriptor: ChangeSpec) {
     const refs = Object.fromEntries(keys.map(key => [key, parsed.data[key]]));
     const body = fixed ?? Object.fromEntries(fields.filter(key => parsed.data[key] !== undefined).map(key => [key, parsed.data[key]]));
     let prepared = false;
-    let state: { json: string; url: URL; payload: string; tag?: string; currentId: unknown; recheck(): void } | undefined;
+    let state: { json: string; url: URL; payload: string; existing?: string[]; tag?: string; currentId: unknown; recheck(): void } | undefined;
 
     async function inspect() {
       if (!read) {
@@ -181,47 +207,62 @@ function compileChange(descriptor: ChangeSpec) {
       }
       const proof = await reader.resolveChange(grant, consumes, refs);
       const step = read.plan(proof.args);
-      const { current, tag } = await grant.dispatch(op, bearer => {
+      const get = (url: URL) => grant.dispatch(op, bearer => {
         authorize();
         proof.recheck();
         const controller = new AbortController();
-        const wire = request(step.url, controller, bearer, "GET");
+        const wire = request(url, controller, bearer, "GET");
         return reader.prepareMail(grant, controller, async throttle => {
+          authorize();
+          proof.recheck();
           const response = await send(wire, throttle);
           const data = await graphObject(response, 200);
           check(!Object.hasOwn(data, "@odata.nextLink"));
-          const current = step.project(data);
-          checkMailState(path, data, body);
-          if (postComment || inPlan) check(text.safeParse(current.title).success && String(current.title).trim());
-          if (complete) {
-            const before = current[complete];
-            check(text.safeParse(current.title).success && String(current.title).trim() &&
-              (complete === "status" ? typeof before === "string" && ["notStarted", "inProgress", "waitingOnOthers", "deferred"].includes(before) :
-                z.int().min(0).max(99).safeParse(before).success));
-          }
-          const header = response.headers.get("etag");
-          const tag = data["@odata.etag"] ?? header;
-          if (guard === "etag" || tag !== null) {
-            check(typeof tag === "string" && /^(W\/)?"[!#-~]{1,512}"$/.test(tag) && (header === null || header === tag));
-            return { current, tag };
-          }
-          return { current, tag: undefined };
+          authorize();
+          proof.recheck();
+          return { data, header: response.headers.get("etag") };
         });
       });
+      const { data, header } = await get(step.url);
+      const current = step.project(data);
+      if (people) check(contactName.safeParse(current.displayName).success);
+      else checkMailState(path, data, body);
+      if (ruleGuard) {
+        check(current.isReadOnly === false && current.hasError === false);
+        delete current.isReadOnly;
+        delete current.hasError;
+      }
+      if (postComment || inPlan || addStep) check(text.safeParse(current.title).success && String(current.title).trim());
+      if (complete) {
+        const before = current[complete];
+        check(text.safeParse(current.title).success && String(current.title).trim() &&
+          (complete === "status" ? typeof before === "string" && ["notStarted", "inProgress", "waitingOnOthers", "deferred"].includes(before) :
+            z.int().min(0).max(99).safeParse(before).success));
+      }
       const url = new URL(step.url);
       url.search = "";
-      return { url, proof, current, tag };
+      const parentTag = versionTag(data, header, guard === "etag" && !addStep);
+      if (!addStep) return { url, proof, current, tag: parentTag };
+      const details = await get(new URL(url.href + "/details"));
+      const list = details.data.checklist;
+      check(details.data.id === current.id && object(list) &&
+        Object.entries(list).every(([key, item]) => z.guid().safeParse(key).success && object(item)));
+      const existing = Object.keys(list).map(key => key.toLowerCase()).sort();
+      check(new Set(existing).size === existing.length);
+      const tag = versionTag(details.data, details.header, true);
+      return { url, proof, current, tag, parentTag, existing };
     }
 
     async function review(): Promise<EffectReview> {
       authorize();
       check(!prepared);
       state = undefined;
-      const { url, proof, current, tag } = await inspect();
+      const { url, proof, current, tag, parentTag, existing } = await inspect();
       authorize();
       proof.recheck();
       const target = digest(url.pathname.slice(version.length + 1));
-      if (inPlan) url.pathname = "/" + version + path;
+      if (addStep) url.pathname += "/details";
+      else if (inPlan) url.pathname = "/" + version + path;
       else if (method === "POST") url.pathname += suffix;
       const payload = inPlan ? { planId: current.id, ...body, ...bucketBody } : body;
       const review = {
@@ -231,14 +272,16 @@ function compileChange(descriptor: ChangeSpec) {
           ...keys.map(key => ({ label: key, value: String(proof.args[key]) })),
           ...Object.entries(current).filter(([key]) => key !== "id")
             .map(([key, value]) => ({ label: "Current " + key, value: JSON.stringify(value) })),
-          ...Object.entries(body).map(([key, value]) => ({ label: "New " + key, value: JSON.stringify(value) })),
+          ...Object.entries(body).map(([key, value]) => ({ label: addStep ? "New checklist title" : "New " + key, value: JSON.stringify(value) })),
+          ...(addStep ? [{ label: "New isChecked", value: "false" }] : []),
           ...(bucketBody ? [{ label: "New orderHint", value: JSON.stringify(bucketBody.orderHint) }] : []),
           ...(guard === "reread" ? [{ label: "Concurrency", value:
             "A simultaneous change after the final check may be lost. There is no atomic version check." }] : []),
         ],
-        preconditions: { ids: proof.args, current, tag, body: payload, version, operationId },
+        preconditions: { ids: proof.args, current, tag, body: payload, version, operationId,
+          ...(existing && { parentTag, checklist, keysDigest: digest(existing) }) },
       };
-      state = { json: JSON.stringify(review), url, payload: JSON.stringify(payload), tag, currentId: current.id, recheck: proof.recheck };
+      state = { json: JSON.stringify(review), url, existing, payload: JSON.stringify(payload), tag, currentId: current.id, recheck: proof.recheck };
       return structuredClone(review);
     }
 
@@ -250,8 +293,16 @@ function compileChange(descriptor: ChangeSpec) {
       prepared = true;
       step.recheck();
       const controller = new AbortController();
-      const wire = request(step.url, controller, bearer, method,
-        method === "DELETE" ? undefined : step.payload, guard === "etag" ? step.tag : undefined);
+      let payload = method === "DELETE" ? undefined : step.payload;
+      if (checklist) {
+        // The server assigns the key once, after matching the approved step and the latest details version.
+        const key = crypto.randomUUID();
+        check(step.existing && !step.existing.includes(key.toLowerCase()));
+        payload = JSON.stringify({ checklist: { [key]: {
+          "@odata.type": checklist["@odata.type"], title: body.title, isChecked: checklist.isChecked,
+        } } });
+      }
+      const wire = request(step.url, controller, bearer, method, payload, guard === "etag" ? step.tag : undefined);
       return reader.prepareMail(grant, controller, async (throttle): Promise<EffectOutcome> => {
         authorize();
         step.recheck();
@@ -317,6 +368,13 @@ export function defineChange(descriptor: ChangeSpec | MailActionSpec | TeamsChan
   const trusted = Object.freeze({ ...contract, right: authority });
   contracts.add(trusted);
   return trusted;
+}
+
+function versionTag(data: Record<string, unknown>, header: string | null, required: boolean) {
+  const tag = data["@odata.etag"] ?? header;
+  if (!required && tag === null) return;
+  check(typeof tag === "string" && /^(W\/)?"[!#-~]{1,512}"$/.test(tag) && (header === null || header === tag));
+  return tag;
 }
 
 function request(url: URL, controller: AbortController, bearer: string, method: string, body?: string, tag?: string) {

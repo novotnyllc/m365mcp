@@ -17,13 +17,23 @@ const grant = { rights: [...direct, ...permissions] };
 const task = "tasks.todo.task";
 
 test("each topic needs its exact program opt-in, selected reads and reachable producers", () => {
-  assert.equal(selected.length, 190);
-  assert.equal(programSupported(extraReads.find(c => c.right.id === "files.drive.root.search")), false);
+  assert.equal(selected.length, 184);
+  const full = { rights: [...extraReads.map(c => c.right), ...permissions] };
+  assert.equal(permissions.some(r => r.id === "calendar.shared.programs"), false);
+  for (const op of [
+    "files.drive.root.search", "sharepoint.sites.search", "sharepoint.sites.get", "sharepoint.items.title",
+    "calendar.shared.calendars", "sharepoint.columns.listColumn", "sharepoint.columns.siteColumn",
+    "sharepoint.columns.listTypeColumn", "sharepoint.columns.siteTypeColumn", "sharepoint.pages.parts",
+    "sharepoint.pages.verticalParts", "sharepoint.pages.columnParts", "sharepoint.pages.part", "sharepoint.pages.position",
+  ]) {
+    assert.equal(programSupported(extraReads.find(c => c.right.id === op)), false);
+    assert.equal(canProgramRead(full, op, selected, extraReads), false);
+  }
   const offline = evidenceReads.find(c => c.right.id === "files.textDownload");
   assert.ok(offline);
   assert.equal(extraReads.includes(offline), false);
   assert.equal(programSupported(offline), false);
-  assert.equal(permissions.length, 48);
+  assert.equal(permissions.length, 47);
   assert.equal(canRun(grant), false);
   assert.equal(canRunPrograms(grant), false);
   assert.equal(canRunPrograms(grant, selected), true);

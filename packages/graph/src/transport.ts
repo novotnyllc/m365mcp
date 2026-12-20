@@ -5,7 +5,7 @@ import { GraphError, object, operations, plan, rights } from "./mail.ts";
 import { isTaskDelta, taskDeltaLink } from "./task-data.ts";
 import { readMedia, type MediaCall } from "./media.ts";
 import { memberDigest } from "./shared-mail.ts";
-import { fileEvidence } from "./file-evidence.ts";
+import { fileEvidence, rootEvidence } from "./file-evidence.ts";
 import { calculationResult, readWorkbook, workbookDigest, type WorkbookCall } from "./workbook.ts";
 import { issueReferences, resolveReferences, validateConsumers, type Consumes } from "./references.ts";
 
@@ -302,7 +302,7 @@ export class MailReader {
     validateConsumers(consumes, ids);
     const proof = await this.#resolve(grant, consumes, args);
     return { args: proof.args, expiresAt: proof.expiresAt, recheck: proof.recheck,
-      files: proof.files, business: proof.business };
+      files: proof.files, business: proof.business, roots: proof.roots as ReadonlyMap<string, string> };
   }
 
   async read(grant: GraphGrant, op: string, args: unknown, cursor?: string, signal?: AbortSignal,
@@ -320,6 +320,7 @@ export class MailReader {
     const refs = extra?.references;
     const input = refs?.parse(args);
     const proof = input && refs?.consumes ? await this.#resolve(grant, refs.consumes, input) : undefined;
+    if (refs?.rootEvidence && !proof?.business.has("driveId")) throw new GraphError("unavailable");
     const resolved = proof?.args ?? input;
     const step = extra ? extra.plan(resolved ?? args, grant.identity) : plan(op, args);
     const pagingKey = "pagingKey" in step ? step.pagingKey : "legacy";
@@ -403,6 +404,7 @@ export class MailReader {
       recheck();
       await issueReferences(grant, this.#storeFor(grant), extra.right, refs.produces, refs.parents, resolved,
         result.items, { expiresAt, recheck, ancestors: proof?.ancestors ?? [] }, selected.map(row => ({
+          root: refs.rootEvidence ? rootEvidence(row, tid, String(resolved.driveId)) : undefined,
           peer: memberLookup ? memberDigest(row, grant.identity) : undefined,
           workbook: refs.workbookEvidence ? workbookDigest(row) : workbook ? proof?.workbooks.get("driveItemId") : undefined,
           business: refs.ownDrive && object(row) && row.driveType === "business" ? true : undefined,

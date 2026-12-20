@@ -3,14 +3,17 @@ import { z } from "zod";
 import { readBytes, readFileBytes } from "../bytes.ts";
 import { createDocument, documentByteLimit, documentMime, updateDocument } from "../documents.ts";
 import type { EffectOutcome, EffectPlan, EffectReview } from "../effects.ts";
-import { fileEvidence } from "../file-evidence.ts";
+import { fileEvidence, rootChecks } from "../file-evidence.ts";
 import { GraphError, object } from "../mail.ts";
 import { docxDocument, itemGet, pptxDocument, textRange } from "../reads/files.ts";
 import { referenceExample, referencePattern } from "../references.ts";
 import { backoff, graphObject, type GraphGrant, type MailReader } from "../transport.ts";
-import { check, fileName, folderPath, inspectItem, outcome, select, targetIds, type Format } from "./documents-target.ts";
+import { check, fileName, folderPath, inspectItem, inspectRoot, outcome, select, targetIds, type Format } from "./documents-target.ts";
 
 const actions = {
+  "text.createInRoot": ["text", "Create a text file in the drive root", "Crear un archivo de texto en la raíz", "ルートにテキストファイルを作成"],
+  "docx.createInRoot": ["docx", "Create a Word document in the drive root", "Crear un documento de Word en la raíz", "ルートに Word 文書を作成"],
+  "pptx.createInRoot": ["pptx", "Create a PowerPoint slide in the drive root", "Crear una presentación de PowerPoint en la raíz", "ルートに PowerPoint スライドを作成"],
   "text.create": ["text", "Create a text file", "Crear un archivo de texto", "テキストファイルを作成"],
   "docx.create": ["docx", "Create a Word document", "Crear un documento de Word", "Word 文書を作成"],
   "pptx.create": ["pptx", "Create a PowerPoint slide", "Crear una presentación de PowerPoint", "PowerPoint スライドを作成"],
@@ -21,11 +24,11 @@ const actions = {
 export type DocumentChangeSpec = { documentAction: keyof typeof actions };
 const itemPath = "/drives/{drive-id}/items/{driveItem-id}";
 const ids = { "drive-id": "driveId", "driveItem-id": "driveItemId" };
-const consumes = {
+const itemSources = {
   driveId: { kind: "files.drive", from: ["files.drives.list"] },
   driveItemId: { kind: "files.driveItem", from: ["files.drive.root.children.list", "files.drive.item.children.list"], parents: ["driveId"] },
 };
-const refs = {
+const itemRefs = {
   driveId: z.string().regex(referencePattern).describe("Reference from files.drives.list"),
   driveItemId: z.string().regex(referencePattern).describe("Reference from files.drive.root.children.list or files.drive.item.children.list"),
 };
@@ -59,7 +62,11 @@ function replace(format: Format, bytes: Uint8Array, find: string, replacement: s
 
 function compile(action: DocumentChangeSpec["documentAction"]) {
   const [format, en, es, ja] = actions[action];
-  const create = action.endsWith(".create");
+  const root = action.endsWith(".createInRoot");
+  const create = root || action.endsWith(".create");
+  const consumes = root ? { driveId: itemSources.driveId,
+    driveItemId: { kind: "files.driveRoot", from: ["files.drive.root.get"], parents: ["driveId"] } } : itemSources;
+  const refs = root ? { ...itemRefs, driveItemId: z.string().regex(referencePattern).describe("Reference from files.drive.root.get") } : itemRefs;
   const op = "files." + action;
   const limit = format === "text" ? 8192 : documentByteLimit;
   const schema = create ? z.strictObject({ ...refs, name: fileName(format), text }) :
@@ -81,6 +88,9 @@ function compile(action: DocumentChangeSpec["documentAction"]) {
   const base = { method: "GET", role: "preflight", consumer: operationId, authority: op, target: "drives",
     effect: "read", scope: "Files.Read", paging: "single" } as const;
   const preflights = Object.freeze([
+    root ? Object.freeze({ ...base, id: op + ".preflight", version: "v1.0" as const, target: "me", path: "/me/drive/root",
+      operationId: "v1.0:api/driveitem-get.md#GET /me/drive/root", documentation: "driveitem-get", projection: JSON.stringify(rootChecks),
+      preconditions: JSON.stringify({ ids: {}, select: true, business: true, unshared: true, rootEvidence: true }) }) :
     Object.freeze({ ...base, id: op + ".preflight", version: "v1.0" as const, path: itemPath,
       operationId: "drives.GetItems", documentation: "driveitem-get", projection: JSON.stringify(select),
       preconditions: JSON.stringify({ ids, select: true, business: true, unshared: true,
@@ -96,6 +106,8 @@ function compile(action: DocumentChangeSpec["documentAction"]) {
     projection: JSON.stringify(select),
     preconditions: JSON.stringify({ args, ids: create ? { ...ids, name: "name" } : ids, consumes, fields, format, limit,
       guard: create ? "fail" : "etag", condition: create ? "@microsoft.graph.conflictBehavior=fail" : "If-Match",
+      ...(create && { verifyIncompleteCreate: { method: "GET", version: "v1.0", path: itemPath,
+        operationId: "drives.GetItems", documentation: "driveitem-get", scope: "Files.Read", select } }),
       contentType: uploadContentType, storedMime: mime[format], status: create ? 201 : 200, requiresRights, preflights }),
   });
   const consequence = create ? "Create one new file in this folder. An existing name must stop the upload." :
@@ -107,9 +119,9 @@ function compile(action: DocumentChangeSpec["documentAction"]) {
     reconcile: "Check the file name, contents and version history in OneDrive. Do not repeat the upload while its outcome is uncertain.",
   });
   const limits = digest([1, transport, guidance, en]);
-  const right = Object.freeze({ id: op, effect: "write" as const, revision: "2", label: en, scopes: Object.freeze([scope]),
+  const right = Object.freeze({ id: op, effect: "write" as const, revision: "3", label: en, scopes: Object.freeze([scope]),
     limits, description: en + " in your own business drive. " + consequence });
-  return { operation, transport, right, requiresRights, guidance, preflights, required, schema, create, format, limit };
+  return { operation, transport, right, requiresRights, guidance, preflights, required, schema, create, root, consumes, format, limit };
 }
 
 async function send(request: Request, throttle: (wait: number) => void) {
@@ -121,7 +133,7 @@ async function send(request: Request, throttle: (wait: number) => void) {
 export function defineDocumentChange(spec: DocumentChangeSpec) {
   check(Object.keys(spec).length === 1 && Object.hasOwn(spec, "documentAction") &&
     typeof spec.documentAction === "string" && Object.hasOwn(actions, spec.documentAction));
-  const { operation, transport, right, requiresRights, guidance, preflights, required, schema, create, format, limit } =
+  const { operation, transport, right, requiresRights, guidance, preflights, required, schema, create, root, consumes, format, limit } =
     compile(spec.documentAction);
 
   function plan(grant: GraphGrant, input: unknown, reader: MailReader): EffectPlan {
@@ -156,8 +168,10 @@ export function defineDocumentChange(spec: DocumentChangeSpec) {
       check(create ? !stamp : stamp && stamp.kind === format && stamp.size <= limit);
       const path = "/drives/" + encodeURIComponent(drive) + "/items/" + encodeURIComponent(id);
       const itemUrl = "https://graph.microsoft.com/v1.0" + path;
-      const metadata = new URL(itemUrl);
-      metadata.searchParams.set("$select", select.join(","));
+      const metadata = new URL(root ? "https://graph.microsoft.com/v1.0/me/drive/root" : itemUrl);
+      metadata.searchParams.set("$select", (root ? rootChecks : select).join(","));
+      const rootStamp = proof.roots.get("driveItemId");
+      check(root ? create && rootStamp : !rootStamp);
       const deadline = AbortSignal.timeout(12_000);
       function get<T>(url: string, accept: string, parse: (response: Response, signal: AbortSignal) => Promise<T>, range?: string) {
         return grant.dispatch(right.id, bearer => {
@@ -180,7 +194,7 @@ export function defineDocumentChange(spec: DocumentChangeSpec) {
       }
       const read = () => get(metadata.href, "application/json", response => graphObject(response, 200));
       const data = await read();
-      const item = inspectItem(data, tenant, drive);
+      const item = rootStamp ? inspectRoot(data, tenant, drive, rootStamp) : inspectItem(data, tenant, drive);
       check(item.id === id);
       let bytes: Uint8Array;
       let name: string;
@@ -192,7 +206,7 @@ export function defineDocumentChange(spec: DocumentChangeSpec) {
         bytes = format === "text" ? new TextEncoder().encode(args.text) : createDocument(format, args.text);
         url = itemUrl + ":/" + encodeURIComponent(name) + ":/content?@microsoft.graph.conflictBehavior=fail";
       } else {
-        check(!create && stamp && fileEvidence(data, tenant)?.digest === stamp.digest && typeof data.cTag === "string");
+        check(!item.root && !create && stamp && fileEvidence(data, tenant)?.digest === stamp.digest && typeof data.cTag === "string");
         name = item.name;
         const extent = "0-" + (stamp.size - 1);
         const before = await get("https://graph.microsoft.com/beta" + path + "/contentStream", mime[format],
@@ -210,8 +224,11 @@ export function defineDocumentChange(spec: DocumentChangeSpec) {
       deadline.throwIfAborted();
       recheck();
       const output = { name, size: bytes.length, sha256: digest(bytes) };
-      const fields = { Drive: drive, Site: item.siteId, "Parent ID": item.parentId,
-        "Folder path": folderPath(item, create), [create ? "Folder" : "File"]: item.name, "Item ID": id, Version: item.eTag,
+      const fields = { Drive: drive, Site: item.siteId,
+        ...(!item.root && { "Parent ID": item.parentId }),
+        "Folder path": folderPath(item, create),
+        ...(!item.root && { [create ? "Folder" : "File"]: item.name }), "Item ID": id,
+        ...(!item.root && { Version: item.eTag }),
         ...(source && { "Current SHA-256": source.sha256 }), ...("name" in args ?
           { "New file": name, Text: args.text } : { Find: args.find, Replacement: args.replacement }),
         "New size in bytes": String(output.size), "New SHA-256": output.sha256 };
@@ -238,14 +255,36 @@ export function defineDocumentChange(spec: DocumentChangeSpec) {
       prepared = true;
       step.recheck();
       const controller = new AbortController();
+      const headers = new Headers({ Authorization: "Bearer " + bearer, Accept: "application/json", "Content-Type": uploadContentType });
+      if (!create) {
+        check(!step.expected.item.root);
+        headers.set("If-Match", step.expected.item.eTag);
+      }
       const request = new Request(step.url, { method: "PUT", redirect: "manual", body: step.bytes,
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(12_000)]),
-        headers: { Authorization: "Bearer " + bearer, Accept: "application/json", "Content-Type": uploadContentType,
-          ...(!create && { "If-Match": step.expected.item.eTag }) } });
+        headers });
+      const getCreated = (id: string) => {
+        step.recheck();
+        check(create);
+        const path = "/drives/" + encodeURIComponent(step.expected.drive) + "/items/" + encodeURIComponent(id);
+        const url = new URL("https://graph.microsoft.com/v1.0" + path);
+        url.searchParams.set("$select", select.join(","));
+        return grant.dispatch(itemGet.right.id, token => {
+          step.recheck();
+          const verify = new AbortController();
+          const read = new Request(url, { redirect: "manual", headers: { Authorization: "Bearer " + token,
+            Accept: "application/json" }, signal: AbortSignal.any([verify.signal, request.signal]) });
+          return reader.prepareMail(grant, verify, async throttle => {
+            step.recheck();
+            read.signal.throwIfAborted();
+            return graphObject(await send(read, throttle), 200);
+          });
+        });
+      };
       return reader.prepareMail(grant, controller, async (throttle): Promise<EffectOutcome> => {
         step.recheck();
         try {
-          const result = await outcome(await send(request, throttle), step.expected);
+          const result = await outcome(await send(request, throttle), step.expected, getCreated);
           step.recheck();
           return result;
         } catch {

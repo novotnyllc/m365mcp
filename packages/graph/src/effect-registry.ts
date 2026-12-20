@@ -9,6 +9,8 @@ const reserved = new Set(["mail.programs", ...reads.map(item => item.op),
 const sends = new Set([
   "mail.unsubscribe", "calendar.invite", "calendar.rescheduleMeeting", "calendar.cancel",
   "calendar.accept", "calendar.tentativelyAccept", "calendar.decline",
+  "calendar.named.invite", "calendar.named.rescheduleMeeting", "calendar.named.cancel",
+  "calendar.named.accept", "calendar.named.tentativelyAccept", "calendar.named.decline",
 ]);
 const compiledMail = new Set([
   "mail.recall", "mail.unsubscribe", "mail.folders.markRead",

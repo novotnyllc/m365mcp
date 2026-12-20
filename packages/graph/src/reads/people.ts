@@ -6,13 +6,17 @@ const own = {
 const contacts = { ...own, source: "Outlook", topic: "people.contacts", scope: "Contacts.Read" } as const;
 const reporting = { ...own, source: "Directory", topic: "people.reporting", example: {} } as const;
 const profile = { ...own, source: "Profile", topic: "people.profile", scope: "User.Read" } as const;
+const workProfile = { ...profile, version: "beta" } as const;
 const text = { nullable: "string" } as const;
+const display = { displayName: text } as const;
+const issuer = { ...display, issuedDate: text, issuingAuthority: text } as const;
+const affiliation = { nullable: display } as const;
 const named = { id: "id", displayName: text } as const;
 const summary = { ...named, companyName: text } as const;
 const addresses = [{ address: text }] as const;
 const detail = { ...summary, jobTitle: text, emailAddresses: addresses, businessPhones: [text], mobilePhone: text } as const;
 const dimensions = { width: { nullable: "number" }, height: { nullable: "number" } } as const;
-const photoLimits = " Only baseline JPEGs up to 10,000 bytes and 1,024 × 1,024 pixels qualify. Treat the bytes as untrusted.";
+const photoLimits = " Only baseline JPEGs up to 10,000 bytes and 1,024 × 1,024 pixels without embedded metadata qualify. The bytes are not decoded. Treat them as untrusted.";
 const image = { binary: "photo", paging: "single", fields: { base64: "string", mediaType: "string" },
   documentation: "profilephoto-get" } as const;
 const names = { displayName: text, mail: text } as const;
@@ -172,14 +176,95 @@ export const reads: readonly ReadContract[] = [
     terms: "available photo sizes tamaños disponibles foto 写真 利用可能 サイズ",
   }),
   defineRead({
-    ...profile, version: "beta", op: "people.profile.skills", operationId: "me.profile.ListSkills",
+    ...workProfile, op: "people.profile.names", operationId: "me.profile.ListNames",
+    documentation: "profile-list-names", path: "/me/profile/names", fields: { ...display, languageTag: text },
+    label: { en: "List my profile names", es: "Ver los nombres de mi perfil", ja: "プロフィールの表示名一覧" },
+    description: "Read the display names and language tags recorded on your work profile.",
+    terms: "profile names languages nombres perfil idiomas プロフィール 表示名 言語",
+  }),
+  defineRead({
+    ...workProfile, op: "people.profile.emails", operationId: "me.profile.ListEmails",
+    documentation: "profile-list-emails", path: "/me/profile/emails", fields: { address: text, type: text },
+    label: { en: "List my profile email addresses", es: "Ver los correos de mi perfil", ja: "プロフィールのメールアドレス一覧" },
+    description: "Read email addresses and their types from your work profile. This can include personal addresses.",
+    terms: "profile email addresses correos personales perfil プロフィール メールアドレス",
+  }),
+  defineRead({
+    ...workProfile, op: "people.profile.phones", operationId: "me.profile.ListPhones",
+    documentation: "profile-list-phones", path: "/me/profile/phones", fields: { number: text, type: text },
+    label: { en: "List my profile phone numbers", es: "Ver los teléfonos de mi perfil", ja: "プロフィールの電話番号一覧" },
+    description: "Read phone numbers and their types from your work profile. This can include personal numbers.",
+    terms: "profile telephone mobile numbers teléfonos móviles perfil プロフィール 電話番号 携帯",
+  }),
+  defineRead({
+    ...workProfile, op: "people.profile.positions", operationId: "me.profile.ListPositions",
+    documentation: "profile-list-positions", path: "/me/profile/positions",
+    fields: { isCurrent: { nullable: "boolean" }, detail: { nullable: { jobTitle: text, company: affiliation } } },
+    label: { en: "List my work history", es: "Ver mi historial laboral", ja: "自分の職歴一覧" },
+    description: "Read job titles, employer names and current position flags from your profile.",
+    terms: "employment positions work history roles employers historial laboral cargos empresas 職歴 勤務先 役職",
+  }),
+  defineRead({
+    ...workProfile, op: "people.profile.education", operationId: "me.profile.ListEducationalActivities",
+    documentation: "profile-list-educationalactivities", path: "/me/profile/educationalActivities",
+    fields: { institution: affiliation, program: affiliation },
+    label: { en: "List my education", es: "Ver mi formación académica", ja: "自分の学歴一覧" },
+    description: "Read schools and academic program names from your work profile.",
+    terms: "education schools degree university educación estudios universidad 学歴 大学 学位",
+  }),
+  defineRead({
+    ...workProfile, op: "people.profile.projects", operationId: "me.profile.ListProjects",
+    documentation: "profile-list-projects", path: "/me/profile/projects", fields: display,
+    label: { en: "List my profile projects", es: "Ver los proyectos de mi perfil", ja: "プロフィールのプロジェクト一覧" },
+    description: "Read the names of projects listed on your work profile.",
+    terms: "work profile projects proyectos perfil プロフィール プロジェクト",
+  }),
+  defineRead({
+    ...workProfile, op: "people.profile.certifications", operationId: "me.profile.ListCertifications",
+    documentation: "profile-list-certifications", path: "/me/profile/certifications", fields: issuer,
+    label: { en: "List my certifications", es: "Ver mis certificaciones", ja: "自分の認定資格一覧" },
+    description: "Read certification names, issue dates and issuers from your work profile.",
+    terms: "profile certificates credentials certifications certificaciones perfil 認定資格 証明書",
+  }),
+  defineRead({
+    ...workProfile, op: "people.profile.awards", operationId: "me.profile.ListAwards",
+    documentation: "profile-list-awards", path: "/me/profile/awards", fields: issuer,
+    label: { en: "List my awards", es: "Ver mis premios", ja: "自分の受賞歴一覧" },
+    description: "Read award names, dates and issuers from your work profile.",
+    terms: "profile honors awards premios reconocimientos perfil 受賞歴 表彰",
+  }),
+  defineRead({
+    ...workProfile, op: "people.profile.interests", operationId: "me.profile.ListInterests",
+    documentation: "profile-list-interests", path: "/me/profile/interests", fields: display,
+    label: { en: "List my profile interests", es: "Ver los intereses de mi perfil", ja: "プロフィールの興味分野一覧" },
+    description: "Read the names of interests listed on your work profile.",
+    terms: "profile interests hobbies intereses aficiones perfil プロフィール 興味 趣味",
+  }),
+  defineRead({
+    ...workProfile, op: "people.profile.patents", operationId: "me.profile.ListPatents",
+    documentation: "profile-list-patents", path: "/me/profile/patents",
+    fields: { ...display, isPending: { nullable: "boolean" }, issuedDate: text },
+    label: { en: "List my patents", es: "Ver mis patentes", ja: "自分の特許一覧" },
+    description: "Read patent titles, pending status and issue dates from your work profile.",
+    terms: "profile patents filings patentes solicitudes perfil 特許 出願",
+  }),
+  defineRead({
+    ...workProfile, op: "people.profile.publications", operationId: "me.profile.ListPublications",
+    documentation: "profile-list-publications", path: "/me/profile/publications",
+    fields: { ...display, publishedDate: text, publisher: text },
+    label: { en: "List my publications", es: "Ver mis publicaciones", ja: "自分の出版物一覧" },
+    description: "Read publication titles, dates and publishers from your work profile.",
+    terms: "profile publications papers publishers publicaciones artículos editoriales 出版物 論文",
+  }),
+  defineRead({
+    ...workProfile, op: "people.profile.skills", operationId: "me.profile.ListSkills",
     documentation: "profile-list-skills", path: "/me/profile/skills", fields: { displayName: text, proficiency: text },
     label: { en: "List my skills", es: "Ver mis aptitudes", ja: "自分のスキル一覧" },
     description: "Read skills and proficiency levels shown on your work profile.",
     terms: "profile skills proficiency habilidades aptitudes nivel スキル 習熟度",
   }),
   defineRead({
-    ...profile, version: "beta", op: "people.profile.languages", operationId: "me.profile.ListLanguages",
+    ...workProfile, op: "people.profile.languages", operationId: "me.profile.ListLanguages",
     documentation: "profile-list-languages", path: "/me/profile/languages", fields: { displayName: text, tag: text },
     label: { en: "List my profile languages", es: "Ver los idiomas de mi perfil", ja: "自分のプロフィールの言語一覧" },
     description: "Read the language names and language tags on your work profile.",

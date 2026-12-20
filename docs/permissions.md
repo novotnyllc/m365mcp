@@ -1,6 +1,70 @@
-# Outlook permissions and coverage
+# Permissions and coverage
 
-The [catalog](../packages/graph/src/catalog.ts) uses delegated permissions for the signed-in user’s own mailbox. Every connection uses `User.Read` for profile information. Tenant approval sets the ceiling. All six local choices start off. See [consent and approval](consent.md) for changing access and reviewing a proposed action.
+Every operation belongs to one choice. A choice is off until the user selects it for one connection, and tenant approval sets the upper limit. See [consent and approval](consent.md) for selecting choices and reviewing a proposed change.
+
+The Productivity Connector is built with one of two selections.
+
+| Selection | Status | Groups |
+| --- | --- | --- |
+| Default | Served by the checked-in configuration | Outlook mail, described under [Default mail choices](#default-mail-choices) |
+| Expanded | Opt-in candidate, enabled only by a deliberate build and tenant enrollment | Calendar, Excel, Files, Mail, Meetings, OneNote, People, SharePoint, Tasks and Teams |
+
+Neither selection covers all of Microsoft Graph. An operation that is absent from the inventory below does not exist in that build.
+
+## Generate the expanded inventory
+
+Run the generator from the repository root with Node 26 and the locked dependencies. It reads no account, policy file or network.
+
+```sh
+npm ci --ignore-scripts
+node apps/m365/scripts/release-policy.mjs --markdown
+node apps/m365/scripts/release-policy.mjs --json
+```
+
+The Markdown summary has one row for each group with its read choices, change permissions and optional JavaScript choices, followed by the delegated Graph permissions. The JSON form is the complete inventory. The [generator notes](../apps/m365/scripts/README.md) define every field. This page quotes no totals because they change with each reviewed addition.
+
+| JSON field | Meaning |
+| --- | --- |
+| `rights` | Every choice with its `effect`, which is `read`, `write` or `send`, and the Graph `scopes` it needs |
+| `requiresAny` | Groups of other choices. One choice from each group must also be selected, usually a read that supplies the identifier |
+| `requiresRights` | Choices that must all be selected as well |
+| `programs` | Optional JavaScript choices and the reads each one supports. See [JavaScript reads](programs.md) |
+| `delegatedScopes` | The Graph permissions the registration must list for this build |
+| `scopeFingerprint` | SHA-256 over the sorted scope names, for comparison with the installer |
+| `policyFingerprint` | SHA-256 over the rest of the inventory, for comparing two checkouts |
+
+For example, the inventory lists `people.contacts.create` with effect `write` and scope `Contacts.ReadWrite`. Selecting it lets a client propose a new contact. It does not let the client list contacts, which is the separate choice `people.contacts.list` under `Contacts.Read`.
+
+### Verify a build against its registration
+
+```mermaid
+flowchart LR
+    A["Reviewed checkout"] --> B["release-policy.mjs --json"]
+    A --> C["setup-entra.ts --manifest release"]
+    B --> D{"Same scopeFingerprint"}
+    C --> D
+    D -->|yes| E["Continue with tenant verification"]
+    D -->|no| F["Stop and reconcile"]
+```
+
+1. Run the generator twice on the same checkout and confirm identical output. Repeating the command produces identical bytes.
+2. Compare `scopeFingerprint` with the value the [setup script](setup.md#expanded-release-checks-and-rollback) reports for the release manifest. A mismatch means the registration and the build disagree.
+3. Compare `policyFingerprint` between the reviewed checkout and the checkout being built.
+4. Run `node --test apps/m365/test/release-consent.test.mjs` to confirm every choice has consent text in each supported language and can be found by its label.
+
+The fingerprints support comparison only. They do not show that a Worker is deployed, that a tenant granted consent or that any user selected a choice.
+
+### How the expanded choices behave
+
+- **One choice for each read and each change.** Selecting a change never grants the read that finds its target. The inventory names the read under `requiresAny`.
+- **Presets cover reads and writes within a group.** JavaScript choices and other separate permissions are selected individually.
+- **Every change needs its own approval.** Discovery marks a change with `Approval required`. The [approval steps](consent.md#approve-one-change) are the same in both selections.
+- **Search uses selected sources only.** `search.permitted` has no permission of its own. It reads through the reads the user already selected and reports which sources it covered.
+- **Saved Office files are a partial text extract.** See [saved Office files](office-files.md) for what the reader includes and rejects.
+
+## Default mail choices
+
+The [catalog](../packages/graph/src/catalog.ts) uses delegated permissions for the signed-in user’s own mailbox. Every connection uses `User.Read` for profile information. All six choices start off.
 
 | Choice | Local right | Graph scope | What it enables |
 | --- | --- | --- | --- |
@@ -21,7 +85,7 @@ For an edit, supply the draft ID and at least one change. A subject-only edit re
 
 A body edit replaces one unique, case-sensitive literal using `{"find":"Monday","replace":"Tuesday"}`. The service splices the original source, shows both versions and submits the entire resulting body field. For HTML the match must fit in one supported text node. The replacement is escaped and surrounding source, including line endings, is preserved. Only a limited set of typography rules is supported. Tags, attributes, entities, hidden or ambiguous targets, external stylesheets and unsupported styling can prevent an edit. Complex HTML may require editing in Outlook. The [body parser](../packages/graph/src/draft-body.ts) refuses sources over 120,000 UTF-16 units or HTML with more than 4,096 opening angle brackets. The complete proposal must also fit within 256 KiB before encryption.
 
-The service rechecks the draft and its change key before updating. A detected conflict requires a fresh review. **A simultaneous or unsynced Outlook save to the same field can still be lost.** There is no atomic version condition on this PATCH. Finish and sync other edits first.
+The service reads the draft and its ETag before the review. The update sends that exact tag in an `If-Match` header, and a draft without a usable tag cannot be edited. A 412 response is recorded as a rejected conflict and needs a fresh review. A successful response must show a new change key and only the approved fields. **Finish and sync other edits first.** A save that Outlook has yet to sync is invisible to this check, so one of the two versions can still be lost. Enforcement of the condition by Outlook for body and recipient edits remains unverified.
 
 ## Read mail
 

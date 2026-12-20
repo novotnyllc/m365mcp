@@ -35,7 +35,7 @@ const groupCalendar = {
 const groupEvent = {
   args: { ...groupCalendar.args, eventId: "id" }, ids: { ...groupCalendar.ids, "event-id": "eventId" },
   consumes: { ...groupCalendar.consumes,
-    eventId: { kind: "calendar.groupEvent", from: ["calendar.groups.events"], parents: ["calendarGroupId", "calendarId"] } },
+    eventId: { kind: "calendar.groupEvent", from: ["calendar.groups.events", "calendar.groups.view"], parents: ["calendarGroupId", "calendarId"] } },
   example: { ...groupCalendar.example, eventId: "EventG=" },
 } as const;
 const dates = { startDateTime: "dateTime", endDateTime: "dateTime" } as const;
@@ -118,11 +118,28 @@ export const reads: readonly ReadContract[] = [
     terms: "events in calendar group eventos en grupo de calendarios 予定表グループ イベント",
   }),
   defineRead({
-    ...group, ...groupEvent, op: "calendar.groups.event", path: groupedPath + "/events/{event-id}", operationId: "me.calendarGroups.calendars.GetEvents",
+    ...group, ...groupEvent, revision: "2", op: "calendar.groups.event", path: groupedPath + "/events/{event-id}", operationId: "me.calendarGroups.calendars.GetEvents",
     documentation: "event-get", fields: detail, paging: "single",
     label: { en: "Read event details in a calendar group", es: "Consultar un evento en un grupo de calendarios", ja: "予定表グループ内の予定を確認" },
     description: "Read recurrence, reminders and your response to a listed event on your calendar in this group.",
     terms: "calendar group event recurrence grupo de calendarios evento repetición 予定表グループ 定期的な予定",
+  }),
+  defineRead({
+    ...group, ...groupCalendar, op: "calendar.groups.view", path: groupedPath + "/calendarView",
+    operationId: "me.calendarGroups.calendars.ListCalendarView", documentation: "calendar-list-calendarview", calendarWindow: true,
+    args: { ...groupCalendar.args, ...dates }, example: { ...groupCalendar.example, ...day }, fields: occurrence, produces: grouped,
+    label: { en: "View your calendar in a group by date", es: "Ver por fecha tu calendario de un grupo", ja: "日付でグループ内の自分の予定表を表示" },
+    description: "View events, occurrences and exceptions over up to 31 days on your calendar in this group.",
+    terms: "agenda calendar group by date grupo de calendarios por fecha 予定表グループ 日付",
+  }),
+  defineRead({
+    ...group, ...groupEvent, op: "calendar.groups.instances", path: groupedPath + "/events/{event-id}/instances",
+    operationId: "me.calendarGroups.calendars.events.ListInstances", documentation: "event-list-instances", calendarWindow: true,
+    args: { ...groupEvent.args, ...dates }, example: { ...groupEvent.example, ...day }, fields: occurrence,
+    produces: { field: "id", kind: "calendar.groupInstance" },
+    label: { en: "List series instances in a calendar group", es: "Ver instancias de una serie en un grupo de calendarios", ja: "予定表グループ内の繰り返しと例外を表示" },
+    description: "List occurrences and exceptions of one series on your calendar in this group over up to 31 days. Canceled occurrences are omitted.",
+    terms: "calendar group instances exceptions grupo de calendarios instancias excepciones 予定表グループ 定期的な予定 例外",
   }),
   defineRead({
     ...read, op: "calendar.personal.default", path: "/me/calendar", operationId: "me.GetCalendar",
@@ -144,13 +161,14 @@ export const reads: readonly ReadContract[] = [
     description: "Check the name and color of an additional calendar you listed.", terms: "calendar color calendario color 予定表 色",
   }),
   defineRead({
-    ...read, ...inGroup, version: "beta", topic: "calendar.shared", op: "calendar.shared.calendars",
+    ...read, ...inGroup, version: "beta", revision: "2", topic: "calendar.shared", op: "calendar.shared.calendars",
     path: groupPath + "/calendars", operationId: "me.calendarGroups.ListCalendars", documentation: "calendargroup-list-calendars",
     scope: "Calendars.Read.Shared", calendarShared: true, matchArgs: { calendarGroupId: "calendarGroupId" },
-    fields: { ...calendar, sharingLevel: "string" }, produces: { field: "id", kind: "calendar.sharedCopy" },
+    fields: { ...calendar, sharingLevel: "string", canEdit: "boolean", canViewPrivateItems: "boolean" },
+    produces: { field: "id", kind: "calendar.sharedCopy" },
     label: { en: "List shared calendars in a group", es: "Ver calendarios compartidos en un grupo", ja: "グループ内の共有予定表を一覧表示" },
-    description: "See shared calendars in one listed group and their event visibility levels. This grants no edit or delegate actions.",
-    terms: "shared calendar visibility calendario compartido visibilidad 共有予定表 公開範囲",
+    description: "Check Outlook event visibility, private item access and edit permission for each shared calendar in a group. No events are read or changed.",
+    terms: "shared calendar visibility private items edit permission calendario compartido visibilidad privados permiso edición 共有予定表 公開範囲 非公開 編集権限",
   }),
   defineRead({
     ...read, op: "calendar.personal.events", path: "/me/calendar/events", operationId: "me.calendar.ListEvents",
@@ -226,7 +244,7 @@ export const reads: readonly ReadContract[] = [
     description: "Read attachment names, types, sizes and inline status for an event on another calendar you own. File contents are omitted.",
   }),
   defineRead({
-    ...group, ...groupEvent, ...attachments, op: "calendar.groups.attachments", path: groupedPath + "/events/{event-id}/attachments",
+    ...group, ...groupEvent, ...attachments, revision: "2", op: "calendar.groups.attachments", path: groupedPath + "/events/{event-id}/attachments",
     operationId: "me.calendarGroups.calendars.events.ListAttachments",
     label: { en: "List event attachments in a calendar group", es: "Ver adjuntos de un evento en un grupo de calendarios", ja: "予定表グループ内の予定の添付ファイルを一覧表示" },
     description: "Read attachment names, types, sizes and inline status for an event on your calendar in this group. File contents are omitted.",
@@ -266,6 +284,15 @@ export const reads: readonly ReadContract[] = [
     label: { en: "Check free and busy times", es: "Consultar disponibilidad", ja: "空き時間を確認" },
     description: "Check half-hour availability for up to five addresses over up to 31 days. No event details are returned.",
     terms: "schedule availability free busy disponibilidad horarios libre ocupado 空き時間 予定あり",
+  }),
+  defineRead({
+    ...read, topic: "calendar.work", op: "calendar.work.occurrences",
+    path: "/me/settings/workHoursAndLocations/occurrencesView(startDateTime='{startDateTime}',endDateTime='{endDateTime}')",
+    operationId: "me.settings.workHoursAndLocations.occurrencesView", documentation: "workhoursandlocationssetting-occurrencesview",
+    scope: "Calendars.Read", calendarWindow: true, args: dates, example: day, fields: { start: time, end: time, workLocationType: "string" },
+    label: { en: "View work hours by date", es: "Ver horarios de trabajo por fecha", ja: "日付で勤務時間を表示" },
+    description: "Read work hours and location types over up to 31 days. Supply UTC times ending in Z. No building or desk is identified.",
+    terms: "work plan hours by date office remote horario laboral por fecha teletrabajo 勤務時間 期間 出社 在宅勤務",
   }),
   defineRead({
     ...read, topic: "calendar.work", op: "calendar.work.recurrences", path: "/me/settings/workHoursAndLocations/recurrences",

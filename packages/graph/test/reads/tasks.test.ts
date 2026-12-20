@@ -199,7 +199,7 @@ test("Planner verifies plan and bucket membership and keeps history distinct fro
   assert.equal(result.items[0]?.id, plannerTaskId);
   assert.equal(result.items[0]?.activeChecklistItemCount, 1);
   const details = { id: assigned.id, description: "Check the brief",
-    checklist: { "d280ed1a-9f6b-4f9c-a962-fb4d00dc50ff": { title: "Review", isChecked: false, actor: "PRIVATE" } },
+    checklist: { "00000000-0000-4000-8000-000000000001": { title: "Review", isChecked: false, actor: "PRIVATE" } },
     references: { "https%3A//PRIVATE": { type: "Other", alias: "Brief" } } };
   const page = await read("planner.details", { plannerTaskId }, "v1.0/planner/tasks/" + assigned.id + "/details", details, undefined, true);
   assert.deepEqual(page.items, [{ description: details.description, checklist: [{ title: "Review", isChecked: false }],
@@ -240,7 +240,7 @@ test("assignment changes bind state to the exact route and never confer task aut
   const { grant, reader, calls, respond } = fixture(t);
   const op = "tasks.planner.assignedDelta";
   const root = "https://graph.microsoft.com/beta/me/planner/tasks/delta";
-  const state = root + "?%24expand=details&%24deltatoken=0%257eaa6c4c81-656f-40e8-a2c5-60f4116fa9a4";
+  const state = root + "?%24expand=details&%24deltatoken=0%257e00000000-0000-4000-8000-000000000002";
   const next = root + "?$skipToken=PRIVATE";
   respond({ value: [{ ...assigned, details: { description: "PRIVATE" } }], "@odata.nextLink": next });
   const page = await reader.read(grant, op, {});
@@ -269,12 +269,12 @@ test("assignment changes bind state to the exact route and never confer task aut
 
 test("assignment summaries compare the signed-in identity without disclosing user map keys", async t => {
   const { grant, reader, calls, read, respond } = fixture(t);
-  const oid = "fbab97d0-4932-4511-b675-204639209557";
+  const oid = "aaaaaaaa-0000-4000-8000-000000000001";
   grant.identity.oid = oid;
   const task = await read("planner.assigned", {}, "v1.0/me/planner/tasks", assigned, taskFields);
   const plannerTaskId = ref(task);
   const args = { plannerTaskId };
-  const other = "1e9955d2-6acd-45bf-86d3-b546fdc795eb";
+  const other = "bbbbbbbb-0000-4000-8000-000000000002";
   const assignedDateTime = "2015-03-25T18:38:21.956Z";
   const mine = { assignedDateTime, assignedBy: { user: { id: "PRIVATE" } } };
   const row = { id: assigned.id, assignments: { [oid.toUpperCase()]: mine, [other]: {} } };

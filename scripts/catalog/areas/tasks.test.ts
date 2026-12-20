@@ -114,6 +114,21 @@ test("Tasks evidence binds every read to one primary and keeps alternate version
   for (const proof of resolutions) {
     if (proof.kind === "selected" || proof.kind === "omission") continue;
     assert.equal(proof.kind, "alternate");
+    if (proof.effect === "write") {
+      const stable = changes.find(item => item.transport.id === proof.transportId);
+      assert.ok(stable);
+      assert.equal(proof.sourceId, "beta:" + stable.transport.operationId);
+      assert.equal(stable.transport.version, "v1.0");
+      assert.equal(proof.authority, stable.right.id);
+      assert.equal(proof.path, stable.transport.path);
+      assert.equal(proof.scope, "Tasks.ReadWrite");
+      assert.equal(proof.familyEffect, decision(proof.path, proof.method, proof.version).effect);
+      assert.equal(proof.preconditions, stable.transport.preconditions);
+      assert.equal(proof.projection, stable.transport.projection);
+      assert.equal(proof.preflights, undefined);
+      assert.equal(stable.preflights.length, 1);
+      continue;
+    }
     const stable = transports.find(item => item.id === proof.transportId);
     assert.ok(stable);
     assert.equal(proof.sourceId, "beta:" + stable.operationId.replace(/^v1\.0:/, ""));
@@ -130,7 +145,7 @@ test("Tasks evidence binds every read to one primary and keeps alternate version
 });
 
 test("Planner equivalents preserve plan, bucket and task bindings without granting assignment access", () => {
-  const planner = resolutions.flatMap(proof => proof.kind === "alternate" && proof.transportId.startsWith("tasks.planner.")
+  const planner = resolutions.flatMap(proof => proof.kind === "alternate" && proof.effect === "read" && proof.transportId.startsWith("tasks.planner.")
     ? [proof.transportId] : []);
   assert.deepEqual(planner.sort(), [
     "tasks.planner.assigned", "tasks.planner.bucket", "tasks.planner.bucketTasks", "tasks.planner.buckets",
@@ -161,6 +176,14 @@ test("each Tasks change proves its exact field authority and preflight separatel
       assert.equal(proof.path, "/me/todo/lists");
       continue;
     }
+    if (transport.id === "tasks.planner.addStep") {
+      assert.deepEqual(proof.preflights?.map(p => p.sourceId), ["v1.0:planner.GetTasks", "v1.0:planner.tasks.GetDetails"]);
+      const details = proof.preflights?.[1];
+      assert.equal(details?.authority, proof.authority);
+      assert.equal(details?.scope, proof.scope);
+      assert.equal(details?.path, proof.path);
+      assert.equal(details?.consumer, transport.operationId);
+    }
     const [preflight] = proof.preflights ?? [];
     assert.ok(preflight);
     assert.equal(preflight.sourceId, prefix + transport.preflights[0]?.operationId);
@@ -169,4 +192,31 @@ test("each Tasks change proves its exact field authority and preflight separatel
     assert.equal(preflight.effect, "read");
     assert.equal(preflight.scope, proof.scope);
   }
+});
+
+test("only reviewed generated Planner mutations are candidates for read-only navigation exclusion", () => {
+  function generated(path: string, method: string, operationId: string, version = "beta") {
+    const source = operation(path, method, version);
+    assert.equal(source.kind, "operation");
+    return { ...source, id: version + ":" + operationId, operationId };
+  }
+  for (const source of [
+    generated("/planner/tasks/{plannerTask-id}/details", "DELETE", "planner.tasks.DeleteDetails", "v1.0"),
+    generated("/planner/plans/{plannerPlan-id}/details", "DELETE", "planner.plans.DeleteDetails"),
+    generated("/planner/tasks/{plannerTask-id}/bucketTaskBoardFormat", "DELETE", "planner.tasks.DeleteBucketTaskBoardFormat"),
+    generated("/planner/plans/{plannerPlan-id}/historyItems", "POST", "planner.plans.CreateHistoryItems"),
+    generated("/planner/plans/{plannerPlan-id}/historyItems/{plannerHistoryItem-id}", "PATCH", "planner.plans.UpdateHistoryItems"),
+    generated("/planner/plans/{plannerPlan-id}/historyItems/{plannerHistoryItem-id}", "DELETE", "planner.plans.DeleteHistoryItems"),
+  ]) {
+    const result = classify(area, source);
+    assert.equal(result?.status, "excluded");
+    assert.match(result.reason, /read-only/);
+    assert.match(result.evidence, /graph\/api\/resources\/planner\w+.*#methods$/);
+    assert.equal(classify(area, { ...source, scopes: ["Tasks.ReadWrite"] })?.status, "review");
+    assert.equal(classify(area, { ...source, documentation: ["new-page"] })?.status, "review");
+    assert.equal(classify(area, { ...source, operationId: "different" })?.status, "review");
+  }
+  assert.equal(decision("/planner/tasks/{}/details", "PATCH").status, "review");
+  assert.equal(decision("/planner/tasks/{}/messages/{}", "DELETE").status, "review");
+  assert.equal(decision("/planner/plans/{}/historyItems", "GET").status, "review");
 });
