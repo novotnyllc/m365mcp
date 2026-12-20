@@ -711,3 +711,51 @@ test("home writes reject nested references and contradictory root or file eviden
   }
   assert.ok(calls.every(req => req.method === "GET" && !req.url.endsWith("contentStream")));
 });
+
+for (const format of formats) for (const create of [true, false]) {
+  test(format + " home " + (create ? "create" : "replace") + " never retries an unexpected or lost PUT response", async t => {
+    // Each case has a new grant and quota store so a 429 cannot mask a later dispatch.
+    for (const status of [create ? 200 : 201, 423, 429, 503, "lost"] as const) {
+      await t.test(String(status), async t => {
+        const { plan, responses, checks, result, calls, grant } = await setup(t, format, create, "business", true);
+        responses.push(...checks, () => {
+          if (status === "lost") throw new Error("connection lost after dispatch");
+          return Response.json(result, { status });
+        });
+        const p = plan();
+        const approved = await p.review();
+        const before = calls.length;
+        const outcome = await grant.dispatch(p.right, bearer => p.prepare(approved, bearer));
+        assert.deepEqual(outcome, { status: status === 429 ? "Rejected" : "Unknown" });
+        assert.deepEqual(calls.slice(before).map(req => req.method), ["PUT"]);
+        assert.equal(calls.at(-1)?.headers.get("Authorization"), "Bearer fixture");
+        assert.throws(() => p.prepare(approved, "fixture"));
+      });
+    }
+  });
+}
+
+test("home verification rechecks the live grant after each ancillary GET is prepared", async t => {
+  for (const stop of [1, 2, 3]) await t.test("withdraw before read " + stop, async t => {
+    const { plan, grant, responses, checks, result, calls, readback } = await setup(t, "docx", false, "business", true);
+    responses.push(...checks, () => Response.json(result), ...readback);
+    const p = plan();
+    const approved = await p.review();
+    const before = calls.length;
+    let live = true;
+    const reads: string[] = [];
+    grant.recheck = () => { if (!live) throw new Error("grant withdrawn"); };
+    grant.dispatch = async (right, prepare) => {
+      const start = prepare("fixture");
+      if (right !== p.right) {
+        reads.push(right);
+        if (reads.length === stop) live = false;
+      }
+      return start();
+    };
+    const outcome = await grant.dispatch(p.right, bearer => p.prepare(approved, bearer));
+    assert.deepEqual(outcome, { status: "Unknown" });
+    assert.deepEqual(reads, ["files.drive.item.get", "files.document.docx", "files.drive.item.get"].slice(0, stop));
+    assert.deepEqual(calls.slice(before).map(req => req.method), ["PUT", "GET", "GET"].slice(0, stop));
+  });
+});

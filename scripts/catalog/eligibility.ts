@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { documentedRequests, restrictedNavigation } from "./eligibility-restrictions.ts";
 import { assertEligibleCounterparts as assertPageTasks, pageStream } from "./eligibility-onenote.ts";
+import { assertProjectionTasks, projectionMutation } from "./eligibility-projections.ts";
 import { assertStatusReads, statusMutation } from "./eligibility-status.ts";
 import { templateActivity } from "./eligibility-template.ts";
 import { administrativeAction } from "./eligibility-administration.ts";
@@ -387,7 +388,7 @@ function assess(row: Source, input: Evidence, documented: ReadonlySet<string>): 
     administrativeAction(row, input, hint) ?? embeddedAdministration(row, input) ??
     templateActivity(row, input, documented) ?? restrictedNavigation(row, input, documented) ??
     pageStream(row, input, documented) ?? statusMutation(row, input, documented) ??
-    storeSetCount(row, input) ?? modelLimit(row, input.resourcePages);
+    projectionMutation(row, input, documented) ?? storeSetCount(row, input) ?? modelLimit(row, input.resourcePages);
   if (limit) return limit;
   if (pages.length) {
     return { kind: "pending", evidence: pages.join(", "), reason: scopes.length
@@ -479,4 +480,5 @@ export function eligibility(input: Evidence) {
 export function assertEligibleCounterparts(decisions: readonly { sourceId: string; kind: string; transportId?: string }[]) {
   assertPageTasks(decisions);
   assertStatusReads(decisions);
+  assertProjectionTasks(decisions);
 }

@@ -95,6 +95,7 @@ test("a verb in a task title does not turn a rename into a request to deliver a 
 });
 
 const routed = [
+  ["calendar.personal.reminders", "Which calendar alerts will fire tomorrow?", "Dime los avisos del calendario para esta semana", "明日の予定表のリマインダーを一覧で見せて"],
   ["excel.worksheets.list", "Does this Excel workbook contain a tab for tax?", "¿Tiene este libro de Excel una pestaña de impuestos?", "Excelのブックに税金のシートはありますか"],
   ["excel.worksheet.charts.list", "Which charts are on my Excel sheet?", "¿Qué gráficos contiene la hoja de Excel?", "Excelのこのシートのグラフを一覧で教えて"],
   ["excel.table.columns.list", "Read column names from the Excel table", "Dime las columnas de la tabla en Excel", "Excelのテーブルの列名を見せて"],

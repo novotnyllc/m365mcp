@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { extraChanges, extraReads } from "@m365mcp/graph/src/registry.ts";
 import { operations } from "@m365mcp/graph/src/catalog.ts";
+import { changes as meetingChanges } from "@m365mcp/graph/src/changes/meetings.ts";
+import { createWorkloadDiscovery, discoveryOption } from "../../apps/m365/src/discovery.ts";
 import { compileSelection } from "../../apps/m365/src/registration.ts";
 
 // Natural variants distinct from both catalog labels and the retrieval benchmark.
@@ -239,5 +241,43 @@ test("a missing specific read does not prompt consent to a different disabled ri
       ...current, rights: [], eligible: current.eligible.map(r => ({ ...r, status: "off" })),
     }, { task }, {}).catch(e => { assert.equal(e.code, "unavailable"); return ""; });
     assert.doesNotMatch(result, / off\n|reconnect/, task);
+  }
+});
+
+// Exercise the compiled candidate in isolation. This fixture neither adds
+// the right to the registered catalog nor assumes the right is available.
+test("standalone creation keeps its own ID and cannot become an invitation", async () => {
+  const op = "meetings.online.create";
+  const meeting = meetingChanges.find(c => c.operation.op === op);
+  const invitation = extraChanges.find(c => c.operation.op === "calendar.invite");
+  const calendar = extraReads.find(c => c.operation.op === "calendar.personal.default");
+  const { discover } = createWorkloadDiscovery([meeting, invitation, calendar].map(c => discoveryOption(c)));
+  for (const [locale, task] of [
+    ["en", "Set up a standalone Teams meeting for Thursday"],
+    ["es", "Crea una reunión independiente de Teams para el viernes"],
+    ["ja", "Teamsで単独のオンライン会議を作って"],
+  ]) {
+    for (const mode of ["on", "off", "hidden"]) {
+      const current = {
+        ...grant(),
+        rights: [calendar.right, invitation.right, ...(mode === "on" ? [meeting.right] : [])],
+        eligible: [{ ...calendar.right, status: "on" }, { ...invitation.right, status: "on" },
+          ...(mode === "hidden" ? [] : [{ ...meeting.right, status: mode }])],
+      };
+      const request = query => discover(current, { ...query, locale }, {});
+      assert.ok((await request({ op: invitation.operation.op })).includes(invitation.operation.signature));
+      const result = await request({ task }).catch(e => { assert.equal(e.code, "unavailable"); return ""; });
+      assert.doesNotMatch(result, /calendar\.invite/);
+      if (mode === "on") {
+        assert.ok(result.split("\n")[1].startsWith(op + "("));
+        assert.ok((await request({ op })).includes(meeting.operation.signature));
+        assert.ok((await request({ task: op })).includes(meeting.operation.signature));
+      } else {
+        assert.doesNotMatch(result, /intentId|approvalUrl/);
+        if (mode === "off") assert.ok(result.split("\n")[1].endsWith(" off") && result.includes(op));
+        else assert.equal(result, "");
+        await assert.rejects(request({ op }), { code: "unavailable" });
+      }
+    }
   }
 });

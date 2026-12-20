@@ -11,7 +11,7 @@ import { changes as siteChanges } from "./changes/sharepoint.ts";
 import { changes as taskChanges } from "./changes/tasks.ts";
 import { changes as teamChanges } from "./changes/teams.ts";
 import type { ReadContract } from "./contracts.ts";
-import { calendarMemberLookup, sharedCalendarReads } from "./reads/calendar-shared.ts";
+import { calendarMemberLookup, pendingSharedCalendarReads, sharedCalendarReads } from "./reads/calendar-shared.ts";
 import { reads as calendar, pendingCalendarReads } from "./reads/calendar.ts";
 import { reads as excel } from "./reads/excel.ts";
 import { reads as files, driveRootGet, officeReads, textDownload } from "./reads/files.ts";
@@ -35,7 +35,7 @@ const candidates: readonly ReadContract[] = [
   ...pendingCalendarReads, ...resourceReads, ...pendingSiteReads, ...pendingTeamsReads,
   personalActivity, membershipPlans,
   groupMembership, ...groupMailReads,
-  calendarMemberLookup, ...sharedCalendarReads, peopleMemberLookup, ...sharedPeopleReads,
+  calendarMemberLookup, ...sharedCalendarReads, ...pendingSharedCalendarReads, peopleMemberLookup, ...sharedPeopleReads,
   ...profileReads,
   ...groupDirectoryReads, ...mailDeltaReads, ...profileSelectors, ...profileVisibility, ...contactDetails,
 ];
