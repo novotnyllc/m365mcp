@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
+import { removalRight } from "../src/mail-effect-contracts.ts";
 import { editBody } from "../src/draft-body.ts";
 import { effectOperations, effectRights, mailEffect } from "../src/mail-effects.ts";
 import { MailReader, type GraphGrant } from "../src/transport.ts";
@@ -154,13 +155,14 @@ test("text splice is literal and fails closed for ambiguity, HTML markup, hidden
 
 test("move verifies folder name and message version and returns the new ID", async t => {
   const { calls, run } = fixture(t, Response.json(message), Response.json({ id: "F=", displayName: "Files" }),
-    Response.json({ ...message, id: "MOVED", parentFolderId: "F=" }, { status: 201 }));
+    Response.json({ id: "Other" }), Response.json({ ...message, id: "MOVED", parentFolderId: "F=" }, { status: 201 }));
   const { result, review } = await run("mail.move", { id: message.id, destinationId: "F=" });
   assert.deepEqual(result, { status: "Completed", id: "MOVED" });
   assert.match(JSON.stringify(review), /Files/);
   assert.equal(calls[1]?.url, origin + "mailFolders/F%3D?%24select=id%2CdisplayName");
-  assert.equal(calls[2]?.url, origin + "messages/MSG%3D/move");
-  assert.deepEqual(await calls[2]?.json(), { destinationId: "F=" });
+  assert.equal(calls[2]?.url, origin + "mailFolders/deleteditems?%24select=id");
+  assert.equal(calls[3]?.url, origin + "messages/MSG%3D/move");
+  assert.deepEqual(await calls[3]?.json(), { destinationId: "F=" });
 });
 
 test("createReply keeps the original conversation, honors replyTo and cannot send", async t => {
@@ -279,7 +281,7 @@ test("write throttling blocks further prepare calls and reads across connections
 
 test("a mismatched destination, reply thread or extra draft recipient never yields a usable ID", async t => {
   const { run } = fixture(t, Response.json(message), Response.json({ id: "F", displayName: "Files" }),
-    Response.json(message, { status: 201 }), Response.json(message),
+    Response.json({ id: "D" }), Response.json(message, { status: 201 }), Response.json(message),
     Response.json({ ...draft, conversationId: "different" }, { status: 201 }),
     Response.json({ ...draft, ccRecipients: [recipient("other@example.test")] }, { status: 201 }));
   assert.deepEqual((await run("mail.move", { id: message.id, destinationId: "F" })).result, { status: "Unknown" });
@@ -360,4 +362,41 @@ test("new drafts and replies with unverifiable or contradictory attachments stay
   }
   assert.equal(calls.length, variants.length * 3);
   assert.ok(calls.every(request => !new URL(request.url).pathname.includes("send")));
+});
+
+test("filing uses the canonical Deleted Items ID and keeps explicit removal permission live until dispatch", async t => {
+  const removal = () => [Response.json(message), Response.json({ id: "F", displayName: "Papierkorb" }), Response.json({ id: "F" })];
+  const { effect, calls, grant, run } = fixture(t, ...removal(), ...removal(), ...removal(), ...removal(),
+    Response.json({ ...message, id: "NEW", parentFolderId: "F" }, { status: 201 }));
+  const args = { id: message.id, destinationId: "F" };
+  const allowed = [...effectRights, removalRight];
+  await assert.rejects(effect("mail.move", args).review(), { code: "unavailable" });
+  grant.rights = allowed;
+  const revoked = effect("mail.move", args);
+  const first = await revoked.review();
+  assert.equal(first.removal, true);
+  assert.match(JSON.stringify(first), /Deleted Items/);
+  grant.rights = effectRights;
+  assert.throws(() => revoked.prepare(first, "synthetic"), { code: "unavailable" });
+  grant.rights = allowed;
+  const changed = effect("mail.move", args);
+  const send = changed.prepare(await changed.review(), "synthetic");
+  grant.rights = effectRights;
+  await assert.rejects(async () => send(), { code: "unavailable" });
+  assert.ok(calls.every(r => r.method === "GET"));
+  grant.rights = allowed;
+  assert.deepEqual((await run("mail.move", args)).result, { status: "Completed", id: "NEW" });
+  assert.equal(calls.filter(r => r.method === "POST").length, 1);
+});
+
+test("an ordinary folder called Deleted Items remains a filing target, and an unresolved special folder stops the move", async t => {
+  const reads = () => [Response.json(message), Response.json({ id: "F", displayName: "Deleted Items" })];
+  const { run, effect, calls } = fixture(t, ...reads(), Response.json({}), ...reads(), Response.json({ id: "D" }),
+    Response.json({ ...message, id: "NEW", parentFolderId: "F" }, { status: 201 }));
+  const args = { id: message.id, destinationId: "F" };
+  await assert.rejects(effect("mail.move", args).review(), { code: "provider_error" });
+  const { result, review } = await run("mail.move", args);
+  assert.equal(review.removal, undefined);
+  assert.equal(result.status, "Completed");
+  assert.equal(calls.filter(r => r.method === "POST").length, 1);
 });
