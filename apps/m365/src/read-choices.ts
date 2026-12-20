@@ -532,7 +532,111 @@ independent({ en: "Read shared contacts", es: "Consultar contactos compartidos",
   },
 });
 
+independent({ en: "Check my Planner activity", es: "Ver mi actividad en Planner", ja: "自分の Planner の利用状況を確認" }, {
+  "tasks.planner.personalActivity": {
+    es: "Contar las referencias a favoritos devueltas y ver las horas de acceso registradas por las aplicaciones en las últimas 24 horas. El historial puede estar incompleto.",
+    ja: "取得できたお気に入りの参照数と、過去 24 時間にアプリが記録したアクセス時刻を確認します。すべての履歴が含まれるとは限りません。",
+  },
+});
+
+const profileEntries = {
+  account: {
+    es: "Consultar el código de país y la categoría de cuenta de tu perfil de trabajo.",
+    ja: "職場のプロフィールにある国コードとアカウントの種類を確認します。",
+  },
+  addresses: {
+    es: "Ver etiquetas y tipos de dirección, ciudades, provincias y países o regiones. Puede incluir la ubicación de tu domicilio.",
+    ja: "住所のラベル、種類、市区町村、都道府県、国または地域を確認します。自宅の所在地が含まれる場合があります。",
+  },
+  anniversaries: {
+    es: "Consultar fechas y tipos de aniversarios de tu perfil, incluidas fechas personales como tu cumpleaños.",
+    ja: "プロフィールの記念日の日付と種類を確認します。誕生日など個人的な日付が含まれる場合があります。",
+  },
+  notes: {
+    es: "Leer títulos de notas de tu perfil de trabajo. El texto de las notas se omite.",
+    ja: "職場のプロフィールからメモのタイトルを読み取ります。本文は取得しません。",
+  },
+  webAccounts: {
+    es: "Ver nombres de servicios web de tu perfil. Se omiten los identificadores de cuenta y enlaces.",
+    ja: "プロフィールにあるウェブサービス名を確認します。アカウント ID とリンクは取得しません。",
+  },
+  websites: {
+    es: "Ver nombres de sitios web de tu perfil. Se omiten los enlaces y descripciones.",
+    ja: "プロフィールにあるウェブサイト名を確認します。リンクと説明文は取得しません。",
+  },
+};
+const profileEntry = { en: "Read my profile entries", es: "Consultar datos de mi perfil", ja: "自分のプロフィール項目を確認" };
+const visibility = {
+  es: "Ver el público registrado y la hora de modificación del dato seleccionado. Esto no identifica a las personas que lo han visto.",
+  ja: "選択した項目に設定された公開範囲と更新日時を確認します。実際に閲覧した人は特定できません。",
+};
+for (const [key, impact] of Object.entries(profileEntries)) {
+  const id = "people.profile." + key;
+  independent(profileEntry, { [id]: impact, [id + ".visibility"]: visibility });
+}
+
+independent({ en: "Check my Microsoft 365 groups", es: "Ver mis grupos de Microsoft 365", ja: "自分の Microsoft 365 グループを確認" }, {
+  "mail.groups.memberships": {
+    en: "List names of Microsoft 365 groups you belong to directly. Microsoft requires broader access to group memberships across your organization.",
+    es: "Ver nombres de grupos de Microsoft 365 a los que perteneces directamente. Microsoft exige acceso más amplio a la pertenencia a grupos de toda la organización.",
+    ja: "自分が直接所属する Microsoft 365 グループの名前を表示します。Microsoft は組織全体のグループ所属情報の読み取り権限を要求します。",
+  },
+});
+
+const groupMail = {
+  conversations: {
+    es: "Ver asuntos, horas de entrega e indicadores de adjuntos de las conversaciones de un grupo.",
+    ja: "グループの会話の件名、配信日時、添付ファイルの有無を確認します。",
+  },
+  threads: {
+    es: "Ver asuntos, horas de entrega e indicadores de adjuntos de los hilos de un grupo.",
+    ja: "グループ内のスレッドの件名、配信日時、添付ファイルの有無を確認します。",
+  },
+  thread: {
+    es: "Ver asunto, última entrega, bloqueo y si hay adjuntos en un hilo del grupo.",
+    ja: "グループ内のスレッド 1 件の件名、最終配信日時、ロック状態、添付ファイルの有無を確認します。",
+  },
+  posts: {
+    es: "Ver fechas de publicaciones y si hay adjuntos en un hilo. El texto y los participantes se omiten.",
+    ja: "スレッドの投稿日時と添付ファイルの有無を確認します。本文と参加者は取得しません。",
+  },
+  post: {
+    es: "Ver fechas, categorías y si hay adjuntos en una publicación del grupo.",
+    ja: "グループの投稿 1 件の日時、分類項目、添付ファイルの有無を確認します。",
+  },
+  attachments: {
+    es: "Ver nombres, tipos, tamaños y si los adjuntos de una publicación están insertados. Se omite el contenido.",
+    ja: "投稿の添付ファイルの名前、種類、サイズ、埋め込みの有無を確認します。内容は取得しません。",
+  },
+  conversationThreads: {
+    es: "Ver asuntos, últimas entregas e indicadores de adjuntos de los hilos de una conversación seleccionada.",
+    ja: "選択した会話のスレッドの件名、最終配信日時、添付ファイルの有無を確認します。",
+  },
+  conversationThread: {
+    es: "Ver asunto, última entrega, bloqueo y si hay adjuntos en un hilo de la conversación seleccionada.",
+    ja: "選択した会話のスレッド 1 件の件名、最終配信日時、ロック状態、添付ファイルの有無を確認します。",
+  },
+  conversationPosts: {
+    es: "Ver fechas de publicaciones y si hay adjuntos en un hilo de la conversación seleccionada.",
+    ja: "選択した会話内のスレッドの投稿日時と添付ファイルの有無を確認します。",
+  },
+  conversationPost: {
+    es: "Ver fechas, categorías y si hay adjuntos en una publicación del hilo de la conversación seleccionada.",
+    ja: "選択した会話とスレッドの投稿 1 件の日時、分類項目、添付ファイルの有無を確認します。",
+  },
+  conversationAttachments: {
+    es: "Ver nombres, tipos, tamaños y si los adjuntos están insertados en una publicación del hilo de la conversación seleccionada. Se omite el contenido.",
+    ja: "選択した会話とスレッドの投稿の添付ファイルの名前、種類、サイズ、埋め込みの有無を確認します。内容は取得しません。",
+  },
+};
+for (const [key, impact] of Object.entries(groupMail)) {
+  independent({ en: "Read group mail", es: "Consultar correo de grupo", ja: "グループのメールを確認" }, {
+    ["mail.groups." + key]: impact,
+  });
+}
+
 const plannerAccess = {
+  membershipPlans: { es: "Ver títulos y fechas de creación de planes básicos tras comprobar tu pertenencia directa al grupo de Microsoft 365.", ja: "Microsoft 365 グループに直接所属することを確認後、基本プランの名前と作成日を表示します。" },
   groupPlans: { es: "Consultar títulos y fechas de creación de planes básicos del grupo de un equipo al que perteneces.", ja: "参加チームのグループにある基本プランの名前と作成日を表示します。" },
   groupPlanDelta: { es: "Ver cambios en planes básicos del grupo de un equipo al que perteneces, incluidas las eliminaciones.", ja: "参加チームのグループにある基本プランの変更と削除を表示します。" },
   channelPlans: { es: "Ver títulos y fechas de creación de planes básicos de un canal compartido de Teams.", ja: "Teams の共有チャネルにある基本プランの名前と作成日を表示します。" },
@@ -747,6 +851,12 @@ export function programLabels(right: Right): Text {
   };
 }
 
+const groupMailAccess = {
+  en: " Microsoft requests broader group conversation access. Only selected fields from your groups are available here.",
+  es: " Microsoft solicita acceso más amplio a las conversaciones de grupo. Aquí solo se devuelven los datos seleccionados de tus grupos.",
+  ja: "Microsoft はグループの会話の幅広い読み取り権限を要求します。ここでは所属グループの選択した情報だけを取得します。",
+};
+
 // Pass only reviewed, explicitly selected registrations. This module never imports the offline catalog.
 export function readChoices(reads: readonly ReadContract[]): readonly ReadChoice[] {
   const seen = new Set<string>();
@@ -760,7 +870,12 @@ export function readChoices(reads: readonly ReadContract[]): readonly ReadChoice
     }
     const body = contentProjection(right.id, contract.transport.projection, section.separate);
     seen.add(right.id);
-    const impact = actionImpacts.get(right.id) ?? section.impact;
+    const copy = actionImpacts.get(right.id) ?? section.impact;
+    const impact = right.scopes.includes("Group-Conversation.Read.All") ? {
+      en: (copy.en ?? right.description) + groupMailAccess.en,
+      es: copy.es + groupMailAccess.es,
+      ja: copy.ja + groupMailAccess.ja,
+    } : copy;
     return Object.freeze({
       ...right, readChoice: Object.freeze({ ...section, impact, content: body, topic: operation.topic, label: operation.label }),
     });
