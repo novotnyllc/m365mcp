@@ -269,12 +269,19 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
   }
   if (mode === "--families") return { ...pins, pageScopes: Object.fromEntries(pageScopes), families: families(areas, sources) };
   const linked = new Map([...siteLinks, ...calendarLinks].map(link => [link.source.id, link.source]));
-  const reviewed = { ...evidence, sources: sources.map(s => linked.get(s.id) ?? s) };
+  const resourcePages = new Map<string, string>();
+  for (const version of versions) {
+    const folder = resourceDir(version);
+    for (const file of readdirSync(folder)) {
+      if (file.endsWith(".md")) resourcePages.set(version + ":resources/" + file, readFileSync(join(folder, file), "utf8"));
+    }
+  }
+  const reviewed = { ...evidence, resourcePages, sources: sources.map(s => linked.get(s.id) ?? s) };
   const groups = families(areas, [...reviewed.sources, ...resourceSources]);
 
   const reads = trustedReads(extraReads);
   const transports = [...reads, ...trustedChanges(extraChanges, reads)];
-  const available = new Set(versions.flatMap(v => readdirSync(resourceDir(v)).map(file => v + ":resources/" + file)));
+  const available = new Set(resourcePages.keys());
   const all = resolveSources(groups, pageScopes, transports, proofs, evidence.auxiliary);
   const resourceIds = new Set(resourceSources.map(s => s.id));
   const resourceDecisions = all.filter(d => resourceIds.has(d.sourceId));
