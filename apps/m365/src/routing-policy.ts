@@ -42,7 +42,7 @@ function suspended(text: string, evidence: Evidence) {
   const clause = requestClause(text);
   // An unresolved intention or a reported command is not a direction.
   if (/^(?:maybe|perhaps|i might|i may want to|i'm considering|quiza[s]?|tal vez|estoy pensando en)\b|(?:かも(?:しれない)?|うかな|迷っている|迷ってる)[?？]?$/u.test(clause)) return true;
-  if (/^(?:(?:the|this|that|my|el|la|este|esta|mi) )?(?:message|email|subject|title|example|note|text|mensaje|correo|asunto|titulo|ejemplo|nota|texto) (?:says?|said|reads?|contains?|dice|decia|contiene)\b|(?:と書いてある|と書かれている|と記載されている|とのこと)$/u.test(clause)) return true;
+  if (/^(?:(?:the|this|that|my|el|la|este|esta|mi) )?(?:(?:chat|teams|channel|mail|email) )?(?:message|email|subject|title|example|note|text|mensaje|correo|asunto|titulo|ejemplo|nota|texto) (?:says?|said|reads?|contains?|dice|decia|contiene)\b|(?:と書いてある|と書かれている|と記載されている|とのこと)$/u.test(clause)) return true;
   if (/\b(?:no action|haven't (?:agreed|decided)|have not (?:agreed|decided)|undecided|no he (?:decidido|dado|aceptado)|sin decidir)\b|(?:同意|承認)していない|決めていない|実行は不要/u.test(clause)) return true;
   if (/\b(?:decision|decide|decidir)\b/.test(clause) && /\b(?:later|defer|postpone|despues|luego|aplaza)\b/.test(clause)) return true;
   if (/\b(?:do nothing|(?:do not|don't) (?:act|proceed|do anything)|hold (?:off|on)|wait (?:until|for)|no hagas nada|no actues|espera (?:a|hasta))\b|何もしない|何もせず|待って|保留にして/u.test(clause)) return true;

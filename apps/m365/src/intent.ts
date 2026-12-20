@@ -117,12 +117,12 @@ const objects = {
 };
 
 const verbs = {
-  create: '新設 足して 足したい 加えて 加えたい get_ready leave_ready deja_listo deja_lista dejame_listo dejame_lista alistar preparar 用意 準備 保存して add haz hazme haznos make put put_together draw_up jot insert insertar 挿入し save set_up turn_into crear guardar apuntar incorporar つくっ 草案を 下書きに compose prepare write start agregar añadir hacer redactar preparar escribir 作成 作っ 作り 作る 新規 追加 書いて',
+  create: '新設 足して 足したい 加えて 加えたい get_ready leave_ready deja_listo deja_lista dejame_listo dejame_lista alistar preparar 用意 準備 保存して add haz hazme haznos make put put_together draw_up jot insert insertar 挿入し save set_up turn_into crear guardar apuntar incorporar つくっ 草案を 下書きに compose prepare write start agregar añadir hacer redactar preparar escribir 作成 作っ 作り 作る 追加 書いて',
   delete: 'remove get_rid_of clear_out trash drop quitar descartar desaparecer 削除し 取り消す erase eliminate discard borrar eliminar suprimir 削除 消して 消す 取り除',
   rename: 'retitle relabel new_name new_title different_name different_title otro_nombre otro_título nuevo_título denominar 改め リネーム renombrar nuevo_nombre 名前変更 改名',
   edit: '置換 置き換 訂正 substitute sustituir sustituye reemplazar 差し替 modify improve shorter longer polish revise proofread adjust amend tweak expand refine corregir mejorar ajustar cambiar arreglar 推敲 加筆 書き換 直し 手直し 整え update change shorten rewrite reword trim fix correct replace switch set edit editar modificar actualizar corrige acortar revisar reescribir 編集 修正 変更 直す 変え 書き直 短く',
   complete: 'tick_off check_off finish wrap_up cross_off mark_off finalizar acabar 済みに 終え close completar terminar 完了し 完了させ 終了し 終わら',
-  check: 'uncheck cross_off tachar チェック済 チェック外 tick untick mark marcar desmarcar チェックを チェックし チェックする',
+  check: 'uncheck cross_off tachar チェック外 tick untick mark marcar desmarcar チェックを チェックし チェックする',
   recolor: 'recolour recolorear',
   organize: 'unflag categorize flag classify categorize tag organize categorizar clasificar organizar marcar フラグを 分類する',
   move: 'refile llevar relocate transfer file_selected file_the_selected archive 移す 移さ 移動さ file_this file_that file_mail file_the_message mover archivar trasladar pasar 移動 移し 仕分け',
@@ -349,6 +349,11 @@ export function intent(text: string, tokens: string[]) {
   let commandText = keys.has('step') ? normalized.replace(/\b(?:tarea|paso) de [a-z]+[aei]r\b/g, '') : normalized;
   // Metadata compounds describe the message. Keep any separate delivery verb.
   commandText = commandText.replace(/送信(?=(?:した|された)?(?:日|時刻|時間|者|済み?|元|先|履歴|状況|状態))/gu, '');
+  // Do not interpret predicative adjectives or relative clauses as verbs.
+  // Keep the resource and state in normalized for read ranking.
+  commandText = commandText
+    .replace(/\bcomplete(?=\s+(?:in|for|on|by|as|with|at)\b|[.!?]|$)/gu, '')
+    .replace(/(?:完了|終了)し(?:た|ている|ています)/gu, '');
   const words = commandText === original ? tokens.map(plain) : commandText.match(/[a-z0-9]+/g) ?? [];
   const phrase = '_' + words.join('_') + '_';
   const acts = new Set<string>();
@@ -390,6 +395,9 @@ export function intent(text: string, tokens: string[]) {
     acts.add('edit');
   if (keys.has('draft') && /\b(?:existing|current|already|started|previous|anterior|existente|ya|actual|agrega|anade|append|add|insert|remove)\b|作成済|既存|書きかけ|追記|書き足|一文|加筆/u.test(normalized) &&
       (acts.has('create') || /追加|書き足|追記/.test(normalized))) acts.add('edit');
+  if (/新規[^。?!]{0,24}を(?:入れて|入れる|登録して)/u.test(normalized)) acts.add('create');
+  if (keys.has('draft') && /\b(?:leave|keep|deja(?:me|nos)?|guarda(?:me|nos)?)\b.*\b(?:in drafts|en borradores|as a draft|como borrador)\b/.test(normalized))
+    acts.add('create');
   if (keys.has('draft') && /\b(turn|convert|convertir|convierte)\b|下書き(?:に|保存|として保存)|保存して/.test(normalized)) acts.add('create');
   if (keys.has('mail') && /\b(stop receiving|deja de recibir|dejar de recibir)\b|配信を(?:停止|止め)/u.test(normalized))
     acts.add('unsubscribe');
@@ -401,7 +409,6 @@ export function intent(text: string, tokens: string[]) {
   if (keys.has('chat') && acts.has('post')) acts.delete('delete');
   if (acts.has('edit') && /\b(name|title|heading|nombre|titulo|encabezado)\b|名前|名称|名を|タイトル/u.test(normalized)) acts.add('rename');
   if (acts.has('edit') && keys.has('category') && /\b(?:colou?r|red|green|blue|yellow|rojo|verde|azul|amarillo)\b|色/u.test(normalized)) acts.add('recolor');
-  if (keys.has('draft') && /\b(?:new|nuevo|nueva|fresh|unsent)\b/.test(normalized)) acts.add('create');
   if (keys.has('category') && /\b(assign|apply|add|give|set|put|asigna|asignar|anade|aplica|pon|quita|elimina)\b|付け|つけ|外し|設定|割り当/.test(normalized) &&
       (keys.has('mail') || keys.has('message'))) acts.add('organize');
   if (keys.has('category') && /\b(?:colou?r|tono)\b|色/.test(normalized) &&
