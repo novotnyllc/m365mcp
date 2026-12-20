@@ -541,7 +541,7 @@ test("offline action copy is tied to the reviewed descriptor, never to the propo
   assert.equal(mailChanges.length, 7);
   assert.equal(mailActions.length, 3);
   assert.equal(taskChanges.length, 18);
-  assert.equal(teamChanges.length, 16);
+  assert.equal(teamChanges.length, 18);
   assert.throws(() => approvedChange(rename), /Unreviewed/);
   assert.throws(() => approvedChange({ ...mailChanges[0] }), /Unreviewed/);
   const selected = all.map(approvedChange);
@@ -553,7 +553,11 @@ test("offline action copy is tied to the reviewed descriptor, never to the propo
     for (const lang of ["en", "es", "ja"]) {
       const guidance = lang === "en" ? change.guidance : translations[lang];
       assert.ok(guidance.reconcile.includes(change.operation.source));
-      if (scope === "shared") {
+      const visibility = op === "teams.hideChat" || op === "teams.unhideChat";
+      if (visibility) {
+        assert.match(guidance.consequence, /your chat list|tu lista de chats|自分のチャット一覧/);
+        assert.doesNotMatch(guidance.consequence, /notifications|notificaciones|通知/);
+      } else if (scope === "shared") {
         assert.match(guidance.consequence, /notifications|notificaciones|通知/);
         assert.doesNotMatch(JSON.stringify(guidance), /Outlook/);
       }
@@ -563,7 +567,7 @@ test("offline action copy is tied to the reviewed descriptor, never to the propo
       }
       const copy = { [lang]: { ...guidance, submitLabel: submitLabel[lang], title: label[lang] } };
       const title = 'Send message now</bdi></pre><button name="decision">Send</button>';
-      const review = { title, fields: [{ label: "New title", value: title }] };
+      const review = { title, fields: [{ label: visibility ? "Destination" : "New title", value: title }] };
       const result = renderApproval({ clientId: "client" }, { intentId: "id", op, review }, undefined, lang, copy);
       assert.equal(result.submitLabel, submitLabel[lang]);
       assert.equal(result.consequence, guidance.consequence);

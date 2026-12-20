@@ -149,10 +149,10 @@ test("reviewed read pairs preserve authority, projection and request shape acros
 
 test("selected actions prove separate mention authorities and one explicit forward destination", () => {
   const actions = resolutions.flatMap(r => r.kind === "selected" && r.effect === "write" ? [r] : []);
-  assert.equal(actions.length, 13);
+  assert.equal(actions.length, 15);
   const all = actions.flatMap(r => [r, ...r.siblings ?? []]);
-  assert.equal(all.length, 16);
-  assert.equal(new Set(all.map(a => a.authority)).size, 16);
+  assert.equal(all.length, 18);
+  assert.equal(new Set(all.map(a => a.authority)).size, 18);
   for (const proof of all) {
     assert.equal(proof.method, "POST");
     assert.equal(proof.authority, proof.transportId);
