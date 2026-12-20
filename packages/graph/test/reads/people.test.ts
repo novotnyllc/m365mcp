@@ -34,7 +34,7 @@ function setup(t: TestContext) {
   });
   async function read(op: string, args: object, path: string, select: string, row: object,
     paging: "single" | "page" | "noTop" = "page") {
-    const input = { "@odata.id": "PRIVATE", "@odata.type": "PRIVATE", id: "PRIVATE", personalNotes: "PRIVATE",
+    const input = { "@odata.id": "PRIVATE", "@odata.type": path.endsWith("/photo") ? "#microsoft.graph.profilePhoto" : "PRIVATE", id: "PRIVATE", personalNotes: "PRIVATE",
       photo: "PRIVATE", webUrl: "PRIVATE", members: ["PRIVATE"], body: "PRIVATE", ...row };
     body = paging === "single" ? input : { value: [input] };
     const before = calls.length;

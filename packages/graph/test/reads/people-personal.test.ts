@@ -179,6 +179,74 @@ test("contact images stay bound to the selected personal folder and retain the b
 });
 
 for (const [name, owner] of [["contacts", "me"], ["personal", me]] as const) {
+  test(name + " folder photos require the same owner, folder, issuer and current grants", async t => {
+    const { reader, grant, calls, read, pick } = setup(t);
+    const folderId = await pick("contacts.folders", {}, folder);
+    const other = await pick("contacts.folders", {}, { ...folder, id: "RAWother=" });
+    const issuer = name + ".inFolder";
+    for (const parentFolderId of [undefined, "RAWother="]) {
+      await assert.rejects(pick(issuer, { folderId }, { ...work, parentFolderId }), { code: "provider_error" });
+    }
+    const contactId = await pick(issuer, { folderId }, { ...work, parentFolderId: folder.id });
+    const args = { folderId, contactId };
+    const alternate = await pick((name === "contacts" ? "personal" : "contacts") + ".inFolder",
+      { folderId }, { ...work, parentFolderId: folder.id });
+    const start = calls.length;
+    for (const op of ["people." + name + ".folderPhoto", "people." + name + ".folderImage"]) {
+      for (const invalid of [{ ...args, folderId: other }, { ...args, contactId: alternate },
+        { ...args, contactId: work.id }, { ...args, userId: crypto.randomUUID() }]) {
+        await assert.rejects(reader.read(grant, op, invalid));
+      }
+      for (const id of ["people.contacts.folders", "people." + issuer, op]) {
+        await assert.rejects(reader.read({ ...grant, rights: grant.rights.filter(r => r.id !== id) }, op, args));
+      }
+      await assert.rejects(reader.read({ ...grant, identity: { ...identity, oid: crypto.randomUUID() } }, op, args));
+    }
+    assert.equal(calls.length, start);
+    const path = root + owner + "/contactfolders/RAWfolder%3D/contacts/RAWitem%3D/photo";
+    const dimensions = { width: 648, height: 504 };
+    const photo = name + ".folderPhoto", image = name + ".folderImage";
+    const page = await read(photo, args, { ...dimensions, "@odata.type": "#microsoft.graph.profilePhoto",
+      "@odata.mediaReadLink": "https://example.invalid/SECRET", id: "RAWphoto", other: "SECRET" });
+    assert.deepEqual(page.items, [dimensions]);
+    const url = new URL(calls.at(-1)!.url);
+    assert.equal(url.origin + url.pathname, path);
+    assert.deepEqual([...url.searchParams], [["$select", "width,height"]]);
+    for (const invalid of [null, 0, -1, 1.1, 2 ** 31, "1", undefined]) {
+      for (const field of ["width", "height"]) {
+        await assert.rejects(read(photo, args, { ...dimensions, [field]: invalid }), { code: "provider_error" });
+      }
+    }
+    for (const extra of [{ "@odata.type": "#microsoft.graph.contact" }, { parentFolderId: "RAWother=" },
+      { "@odata.nextLink": "https://example.invalid/SECRET" }]) {
+      await assert.rejects(read(photo, args, { ...dimensions, ...extra }), { code: "provider_error" });
+    }
+    const headers = { "Content-Type": "image/jpeg" };
+    // Supply enough scan data for either SOF0 width so only the pixel bound differs.
+    const wide = Uint8Array.from([...jpeg.slice(0, -3), ...Array(33).fill(0), 0xff, 0xd9]);
+    const widthOffset = wide.indexOf(0xc0) + 6;
+    wide.set([4, 0], widthOffset);
+    const result = await read(image, args, new Response(wide, { headers }));
+    assert.deepEqual(result.items, [{ mediaType: "image/jpeg", base64: Buffer.from(wide).toString("base64") }]);
+    const oversized = wide.slice();
+    oversized.set([4, 1], widthOffset);
+    for (const response of [
+      new Response(oversized, { headers }),
+      new Response(jpeg, { headers: { ...headers, "Content-Range": "bytes 0-1/2" } }),
+      new Response(jpeg, { headers: { "Content-Type": "image/png" } }),
+      new Response(jpeg, { headers, status: 206 }),
+      new Response(jpeg, { headers: { ...headers, Location: "https://example.invalid/SECRET" }, status: 302 }),
+      new Response(jpeg, { headers, status: 404 }),
+    ]) {
+      const before = calls.length;
+      await assert.rejects(read(image, args, response), { code: "provider_error" });
+      assert.equal(calls.length, before + 1);
+      assert.equal(calls.at(-1)?.url, path + "/$value");
+      assert.equal(calls.at(-1)?.redirect, "manual");
+    }
+    for (const request of calls) assert.doesNotMatch(request.headers.get("prefer") ?? "", /ImmutableId/i);
+  });
+
   for (const contacts of [true, false]) {
     const op = name + (contacts ? ".changes" : ".folderChanges");
     test(op + " correlates only within one cursor series and rejects cross-target continuations", async t => {
