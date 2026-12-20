@@ -52,13 +52,24 @@ function read(text: string) {
   return input;
 }
 
-function canonical(value: unknown) {
+function checkedPolicy(value: unknown) {
   const source = plain.parse(value);
+  for (const { rights, approved, reviewed } of Object.values(source.tenants)) {
+    check(rights.every(right => index.has(right)));
+    check(approved.every(scope => release.delegatedScopes.includes(scope) && reviewed.includes(scope)));
+    // Plain recovery policies may anticipate extra scopes returned by Microsoft
+    // across releases. Only bare workload names belong in this token ceiling.
+    check(reviewed.every(scope => /^[a-zA-Z0-9][\w.-]*$/.test(scope) &&
+      !["openid", "profile", "offline_access", "email"].includes(scope.toLowerCase())));
+  }
+  return source;
+}
+
+function canonical(value: unknown) {
+  const source = checkedPolicy(value);
   const tenants = Object.fromEntries(Object.entries(source.tenants).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
     .map(([id, tenant]) => {
-      check(tenant.reviewed.every(scope => release.delegatedScopes.includes(scope)) &&
-        tenant.approved.every(scope => tenant.reviewed.includes(scope)));
-      check(tenant.rights.every(right => index.has(right)));
+      check(tenant.reviewed.every(scope => release.delegatedScopes.includes(scope)));
       return [id, { ...tenant, rights: tenant.rights.toSorted() }] as const;
     }));
   return { version: source.version, tenants };
@@ -118,7 +129,7 @@ export function deploymentPolicy(input: string): string {
     if (input.startsWith(prefix)) return unpackPolicy(input);
     // Keep ordinary explicit policies unchanged. Never retry an invalid envelope
     // as plain policy or accept ambiguous keys and mixed representations.
-    plain.parse(read(input));
+    checkedPolicy(read(input));
     return input;
   } catch {
     throw invalid();
