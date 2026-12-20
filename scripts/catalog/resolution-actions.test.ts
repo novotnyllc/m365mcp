@@ -79,3 +79,16 @@ test("task creation distinguishes a personal list from protected Planner parents
     }
   }
 });
+
+test("Inbox rules permit only false and require the current protected rule state", async () => {
+  const { disableRule } = await import("../../packages/graph/src/changes/mail.ts");
+  const [t] = trustedChanges([disableRule], []);
+  assert(t);
+  assert.equal(actionProof(t)?.checks[0]?.scope, "MailboxSettings.Read");
+  const p = JSON.parse(t.preconditions);
+  for (const change of [{ fields: ["conditions"] }, { consumes: {} }, { fixed: { isEnabled: true } },
+    { args: { ...p.args, properties: { ...p.args.properties, isEnabled: { type: "boolean", const: true } } } }]) {
+    assert.throws(() => actionProof({ ...t, preconditions: JSON.stringify({ ...p, ...change }) }));
+  }
+  assert.throws(() => actionProof({ ...t, preflights: [] }));
+});

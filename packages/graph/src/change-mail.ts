@@ -74,12 +74,16 @@ export function checkMail(spec: ChangeSpec) {
         names === "color" && get("me.outlook.GetMasterCategories", "outlookcategory-get", "displayName") &&
         operationId === "me.outlook.UpdateMasterCategories" && documentation === "outlookcategory-update");
       break;
-    case rule:
+    case rule: {
+      const issuer = spec.consumes.ruleId;
+      requireMail(spec.ids["messageRule-id"] === "ruleId" && issuer?.kind === "mail.rule" && !issuer.global &&
+        !issuer.parents?.length && issuer.from.length === 1 && issuer.from[0] === "mail.rules.get");
       requireMail(stable && settings && getScope === "MailboxSettings.Read" && op === "mail.rules.disable" &&
         names === "isEnabled" && get("v1.0:api/messagerule-get.md#GET /me/mailFolders/inbox/messageRules/{}", "messagerule-get", "displayName") &&
         operationId === "v1.0:api/messagerule-update.md#PATCH /me/mailFolders/inbox/messageRules/{}" &&
         documentation === "messagerule-update");
       break;
+    }
     default: throw new GraphError("unavailable");
   }
 }
@@ -92,5 +96,9 @@ export function checkMailState(path: string, data: Record<string, unknown>, body
       Object.entries(data.flag).every(([name, value]) => name === "flagStatus" || value === null));
   }
   if (path === category) requireMail(color.safeParse(data.color).success);
-  if (path === rule) requireMail(data.isEnabled === true);
+  if (path === rule) {
+    const name = data.displayName;
+    requireMail(data.isEnabled === true && typeof name === "string" && name.length <= 255 &&
+      /[\p{L}\p{N}\p{P}\p{S}]/u.test(name) && !/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/u.test(name));
+  }
 }

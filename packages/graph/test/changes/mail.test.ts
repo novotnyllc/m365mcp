@@ -217,6 +217,11 @@ test("rule approval can only turn off an enabled Inbox rule and cannot assert su
     assert.throws(() => plan(wrong), { code: "invalid_arguments" });
   }
   assert.equal(calls.length, 0);
+  for (const displayName of ["", "   ", "\u200b", "Rule\u202e", "Name\nOther", "a".repeat(256)]) {
+    Object.assign(state, { displayName });
+    await assert.rejects(plan(off).review(), { code: "unavailable" });
+  }
+  Object.assign(state, { displayName: "領収書" });
   const effect = plan(off);
   const approved = await effect.review();
   assert.deepEqual(approved.fields.filter(field => /isEnabled/.test(field.label)), [
