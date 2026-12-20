@@ -68,3 +68,32 @@ test("a POST signature must bind the workbookFunctions model and both drive URL 
   assert.throws(() => verifyDriveAction(graph, "abs", { post, parameters: parameters.slice(1) }));
   assert.throws(() => verifyDriveAction(graph, "abs", { post: { ...post, "x-ms-pageable": {} }, parameters }));
 });
+
+test("the held drive candidates compile independently without enrolling new rights", async () => {
+  const { driveCalculations } = await import("../../packages/graph/src/reads/excel-drive-functions.ts");
+  const { defineRead } = await import("../../packages/graph/src/contracts.ts");
+  const { evidenceReads } = await import("../../packages/graph/src/registry.ts");
+  const { trustedReads } = await import("./resolution.ts");
+  assert(!evidenceReads.some(read => read.transport.operationId.startsWith(driveAction)));
+  const direct = trustedReads(driveCalculations.map(defineRead));
+  assert.equal(direct.length, 231);
+  for (const transport of direct) {
+    assert(driveCalculation(transport));
+    assert.notEqual(transport.operationId, driveAction + "days360");
+  }
+});
+
+test("Excel DELTA does not claim grouped drive change feeds", async () => {
+  const { driveCalculations } = await import("../../packages/graph/src/reads/excel-drive-functions.ts");
+  const { defineRead } = await import("../../packages/graph/src/contracts.ts");
+  const spec = driveCalculations.find(s => s.op === "excel.drive.functions.delta");
+  assert(spec);
+  const { transport } = defineRead(spec);
+  const grouped = ["/drives/{drive-id}/items/{driveItem-id}/delta()", "/drives/{drive-id}/items/{driveItem-id}/delta(token='{token}')",
+    "/drives/{drive-id}/list/items/delta()", "/drives/{drive-id}/list/items/delta(token='{token}')"];
+  const row = { ...source, id: "v1.0:" + transport.operationId, operationId: transport.operationId, path: transport.path, grouped };
+  const names = new Set(["delta"]);
+  assert.equal(driveClaim(transport, row, names).proof.sourceId, row.id);
+  assert.throws(() => driveClaim(transport, { ...row, grouped: [] }, names));
+  for (const path of grouped) assert.throws(() => driveClaim(transport, { ...row, path }, names));
+});

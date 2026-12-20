@@ -32,8 +32,16 @@ export function driveClaim(t: Transport, source: Source | undefined, functions: 
   const sourceId = "v1.0:" + t.operationId;
   assert(functions.has(name) && source?.kind === "operation" && source.id === sourceId && source.version === "v1.0" &&
     source.operationId === t.operationId && source.path === t.path && source.selector === "drives" &&
-    source.topic === "Excel" && source.method === "POST" && source.body && !source.grouped.length &&
+    source.topic === "Excel" && source.method === "POST" && source.body &&
     !source.scopes.length && !source.documentation.length, "unexpected drive function source " + sourceId);
+  // OAS groups Excel DELTA(number1, number2) with drive change feeds by
+  // spelling. Pin those hints as drift evidence only. None is an alias.
+  assert.deepEqual(source.grouped, name === "delta" ? [
+    "/drives/{drive-id}/items/{driveItem-id}/delta()",
+    "/drives/{drive-id}/items/{driveItem-id}/delta(token='{token}')",
+    "/drives/{drive-id}/list/items/delta()",
+    "/drives/{drive-id}/list/items/delta(token='{token}')",
+  ] : []);
   assert.deepEqual(source.parameters, ["drive-id", "driveItem-id"]);
   const proof: Resolution = { ...t, sourceId, transportId: t.id, kind: "selected",
     reason: "Exact v1.0 " + name + " workbook action by drive and item ID. Excel resource Files.ReadWrite scope, " +
