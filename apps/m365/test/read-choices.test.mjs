@@ -7,8 +7,10 @@ import { memberLookup as peopleMemberLookup, sharedPeopleReads } from "@m365mcp/
 import { programSupported } from "../src/program-policy.ts";
 import { calculations, selections } from "@m365mcp/graph/src/reads/excel.ts";
 import { officeReads, rootSearch, textRange } from "@m365mcp/graph/src/reads/files.ts";
-import { groupMailReads, groupMembership } from "@m365mcp/graph/src/reads/mail-groups.ts";
-import { profileReads } from "@m365mcp/graph/src/reads/people-profile.ts";
+import { mailDeltaReads } from "@m365mcp/graph/src/reads/mail-delta.ts";
+import { groupMailReads, groupMembership, groupDirectoryReads } from "@m365mcp/graph/src/reads/mail-groups.ts";
+import { contactDetails } from "@m365mcp/graph/src/reads/people.ts";
+import { profileReads, profileSelectors, profileVisibility } from "@m365mcp/graph/src/reads/people-profile.ts";
 import { membershipPlans, personalActivity } from "@m365mcp/graph/src/reads/tasks.ts";
 import { memberLookup, sharedInboxReads } from "@m365mcp/graph/src/reads/mail-shared.ts";
 import { eventReadContracts } from "@m365mcp/graph/src/reads/meetings.ts";
@@ -689,7 +691,10 @@ test("delegated calendar and people permissions require their own member and res
       if (language !== "en") assert.notEqual(description, row.description);
       if (ids.includes(row.id)) assert.match(description, /all user profiles|todos los perfiles|全員のプロフィール/);
       if (row.id.startsWith("calendar.shared.event")) assert.match(description, /confidential|confidenciales|社外秘/);
-      if (row.id === "people.colleague.photo") assert.match(description, /dimensions|dimensiones|縦横/);
+      if (row.id === "people.colleague.photo") {
+        assert.match(description, /dimensions|dimensiones|縦横/);
+        assert.match(description, /administrator|administrador|管理者/i);
+      }
     }
   }
   const f = configure(t, choices);
@@ -717,6 +722,7 @@ test("group mail and Planner history require explicit consent with direct member
       const { description } = describeChoice(row, language);
       assert.ok(html.includes(description), row.id);
       if (row === choices[0]) assert.match(description, /directly|directamente|直接/);
+      if (row.id.startsWith("mail.groups.")) assert.match(description, /administrator|administrador|管理者/i);
       if (row.scopes.includes("Group-Conversation.Read.All")) {
         assert.match(description, /broader|más amplio|幅広い/);
         if (row.readChoice.content) assert.match(description, /untrusted|confianza|信頼/);
@@ -766,4 +772,51 @@ test("profile history, location, notes and each visibility check require separat
   assert.match(await (await f.review(ids)).text(), /role="alert"/);
   const grant = await f.connect([ids[0]]);
   assert.deepEqual((await (await f.call(grant.access_token)).json()).rights, [ids[0]]);
+});
+
+test("personal labels and visibility require independent, exactly matched references", async t => {
+  const additions = [...profileSelectors, ...profileVisibility, ...contactDetails];
+  assert.equal(additions.length, 29);
+  assert.ok(!additions.some(programSupported));
+  const rows = pick(...additions.map(c => c.right.id));
+  const selected = ["people.profile.names", "people.profile.phones", "people.profile.emails"];
+  for (const row of rows) {
+    assert.ok(row.readChoice.separate, row.id);
+    assert.equal(new Set(["en", "es", "ja"].map(lang => describeChoice(row, lang).description)).size, 3);
+    if (!row.id.endsWith(".visibility")) continue;
+    const base = row.id.slice(0, -".visibility".length);
+    assert.deepEqual(row.requiresAny, [[base + ".select"]]);
+    const original = extraReads.find(c => c.right.id === base);
+    assert.ok(original && !original.references?.produces);
+    assert.doesNotMatch(select(pick(base, row.id)), /value="[^"]+\.visibility"/);
+  }
+  const f = configure(t, [...pick(...selected), ...rows.filter(row => row.id.startsWith("people.profile."))]);
+  const wrong = await f.review([...selected, "people.profile.names.select", "people.profile.phones.visibility"]);
+  assert.match(await wrong.text(), /role="alert"/);
+  const grant = await f.connect(selected);
+  assert.deepEqual((await (await f.call(grant.access_token)).json()).rights.sort(), selected.toSorted());
+});
+
+test("direct membership cannot enable rosters or change history, and protected folder checks stay mandatory", async t => {
+  const additions = [...groupDirectoryReads, ...mailDeltaReads];
+  assert.equal(additions.length, 6);
+  assert.ok(!additions.some(programSupported));
+  const rows = pick(...additions.map(c => c.right.id));
+  for (const row of rows) {
+    assert.ok(row.readChoice.separate);
+    for (const lang of ["en", "es", "ja"]) {
+      const { description } = describeChoice(row, lang);
+      if (row.id.endsWith(".delta")) {
+        assert.match(description, /ten minutes|10 minutos|10 分/);
+        if (row.id !== "mail.folders.delta") assert.match(description, /untrusted|confianza|信頼/);
+      } else assert.deepEqual(row.requiresAny, [[groupMembership.right.id]]);
+    }
+  }
+  const member = groupMembership.right.id;
+  const f = configure(t, registered);
+  for (const ids of [["mail.groups.owners"], [member, "mail.messages.delta"]]) {
+    assert.match(await (await f.review(ids)).text(), /role="alert"/);
+  }
+  const grant = await f.connect([member]);
+  assert.deepEqual((await (await f.call(grant.access_token)).json()).rights, [member]);
 });

@@ -686,3 +686,28 @@ for (const format of formats) for (const create of [true, false]) {
     assert.equal(calls.at(-1)?.url.split("?")[0], resource + result.id);
   });
 }
+
+test("home writes reject nested references and contradictory root or file evidence before content", async t => {
+  const { grant, reader, args, responses, calls, item, plan } = await setup(t, "docx", false, "business", true);
+  const first = { ...folder, parentReference: { driveId, siteId, id: root.id, path: "/drives/b!drive/root:" } };
+  const child = { ...item, parentReference: { driveId, siteId, id: first.id, path: "/drives/b!drive/root:/Notes" } };
+  responses.push(() => Response.json({ value: [first] }), () => Response.json({ value: [child] }));
+  const folders = await reader.read(grant, rootChildren.right.id, { driveId: args.driveId });
+  const children = await reader.read(grant, itemChildren.right.id, { driveId: args.driveId, driveItemId: folders.items[0]?.id });
+  const create = rootChanges.find(c => c.operation.op === "files.docx.createInRoot");
+  assert.ok(create);
+  grant.rights = [...grant.rights, create.right];
+  const count = calls.length;
+  for (const driveItemId of [folders.items[0]?.id, children.items[0]?.id]) {
+    await assert.rejects(plan({ ...args, driveItemId }).review());
+    await assert.rejects(create.plan(grant, { driveId: args.driveId, driveItemId, name: "New.docx", text }, reader).review());
+  }
+  assert.equal(calls.length, count);
+  for (const patch of [{ parentReference: child.parentReference }, { createdBy: {} }, { lastModifiedBy: {} },
+    { parentReference: { ...item.parentReference, name: "Nested" } }, { cTag: "changed" },
+    { sharepointIds: { ...metadata.sharepointIds, listId: tid } }, { eTag: '"changed"' }]) {
+    responses.push(() => Response.json(root), () => Response.json({ ...item, ...patch }));
+    await assert.rejects(plan().review());
+  }
+  assert.ok(calls.every(req => req.method === "GET" && !req.url.endsWith("contentStream")));
+});

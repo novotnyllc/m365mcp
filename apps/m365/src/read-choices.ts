@@ -363,6 +363,15 @@ const individual = new Map<string, Topic>([
       ja: "選択したリスト項目 1 件のタイトルだけを読み取ります。他のフィールドと添付ファイルは含みません。",
     },
   }],
+  ["files.drive.root.get", {
+    separate: true,
+    title: { en: "Verify my work OneDrive", es: "Verificar mi OneDrive de trabajo", ja: "職場用 OneDrive を確認" },
+    impact: {
+      en: "Verify the top level of your own work OneDrive and return only a protected reference. Listing, creating or replacing files requires separate permission.",
+      es: "Verificar la raíz de tu OneDrive de trabajo y devolver solo una referencia protegida. Listar, crear o reemplazar archivos requiere permisos independientes.",
+      ja: "自分の職場用 OneDrive のルートを確認し、保護された参照だけを返します。ファイルの一覧表示、作成、置き換えにはそれぞれ別の許可が必要です。",
+    },
+  }],
   ["files.drive.root.search", {
     separate: true,
     title: { en: "Search drive files", es: "Buscar archivos de la unidad", ja: "ドライブ内のファイルを検索" },
@@ -475,9 +484,9 @@ independent({ en: "Check a colleague’s profile", es: "Consultar el perfil de u
     ja: "選択した同僚の直属の部下の名前とメールアドレスを確認します。",
   },
   "people.colleague.photo": {
-    en: "Microsoft requires access to profile photos across the organization. Only the selected colleague’s photo dimensions are returned.",
-    es: "Microsoft exige acceso a las fotos de perfil de toda la organización. Solo se devuelven las dimensiones de la foto del colega seleccionado.",
-    ja: "Microsoft は組織全体のプロフィール写真の読み取り権限を要求します。選択した同僚の写真の縦横のサイズだけを返します。",
+    en: "An administrator must approve access to user and group photos. Only the selected colleague’s photo dimensions are returned.",
+    es: "Un administrador debe aprobar el acceso a las fotos de usuarios y grupos. Solo se devuelven las dimensiones de la foto del colega seleccionado.",
+    ja: "ユーザーとグループのプロフィール写真の読み取りには管理者の同意が必要です。選択した同僚の写真の縦横のサイズだけを返します。",
   },
   "people.colleague.skills": {
     es: "Ver aptitudes y niveles de dominio del perfil de trabajo del colega seleccionado.",
@@ -575,11 +584,82 @@ for (const [key, impact] of Object.entries(profileEntries)) {
   independent(profileEntry, { [id]: impact, [id + ".visibility"]: visibility });
 }
 
+const selectors = {
+  names: ["nombres para mostrar", "表示名"],
+  emails: ["tipos de correo, sin direcciones", "メールの種類のみ（アドレスは除外）"],
+  phones: ["tipos de teléfono, sin números", "電話の種類のみ（番号は除外）"],
+  positions: ["cargos", "役職"],
+  education: ["nombres de centros educativos", "学校名"],
+  projects: ["nombres de proyectos", "プロジェクト名"],
+  certifications: ["nombres de certificaciones", "認定資格の名称"],
+  awards: ["nombres de premios", "受賞名"],
+  interests: ["nombres de intereses", "興味や関心の項目名"],
+  patents: ["títulos de patentes", "特許の名称"],
+  publications: ["títulos de publicaciones", "出版物のタイトル"],
+  skills: ["nombres de aptitudes", "スキル名"],
+  languages: ["nombres de idiomas", "言語名"],
+} as const;
+for (const [key, [es, ja]] of Object.entries(selectors)) {
+  const id = "people.profile." + key;
+  independent(profileEntry, {
+    [id + ".select"]: {
+      es: "Consultar " + es + " de tu perfil y devolver una referencia protegida por cada registro.",
+      ja: "プロフィールの" + ja + "を確認し、各項目の保護された参照を返します。",
+    },
+    [id + ".visibility"]: visibility,
+  });
+}
+independent({ en: "Check contact status", es: "Ver el estado de los contactos", ja: "連絡先の状態を確認" }, {
+  "people.contacts.followUp": {
+    es: "Ver la marca de seguimiento y la fecha de vencimiento de un contacto de la carpeta predeterminada.",
+    ja: "既定フォルダーの連絡先 1 件のフォローアップ フラグと期限を確認します。",
+  },
+  "people.contacts.folderFollowUp": {
+    es: "Ver la marca de seguimiento y la fecha de vencimiento de un contacto de la carpeta personalizada seleccionada.",
+    ja: "選択したカスタムフォルダーの連絡先 1 件のフォローアップ フラグと期限を確認します。",
+  },
+  "people.suggestions.favorites": {
+    es: "Ver nombres, tipos de buzón y marcas de favorito de personas y grupos sugeridos. Algunos favoritos pueden no aparecer.",
+    ja: "候補となる人とグループの名前、メールボックスの種類、お気に入りの設定を確認します。すべてのお気に入りが含まれるとは限りません。",
+  },
+});
+
+const deltaTime = {
+  es: " Las referencias de seguimiento solo se pueden comparar en la misma consulta, durante un máximo de 10 minutos.",
+  ja: "追跡用の印は同じ照会の続きでのみ比較でき、最長 10 分で失効します。",
+};
+independent({ en: "Track Outlook changes", es: "Seguir cambios de Outlook", ja: "Outlook の変更を確認" }, {
+  "mail.folders.delta": {
+    es: "Ver nombres, relaciones entre carpetas y eliminaciones desde la última consulta." + deltaTime.es,
+    ja: "前回の確認以降のフォルダー名、親子関係、削除を確認します。" + deltaTime.ja,
+  },
+  "mail.messages.delta": {
+    es: "Ver cambios de asunto, estado de lectura y borradores de una carpeta. Una desaparición puede deberse a un traslado." + deltaTime.es,
+    ja: "フォルダー内の件名や既読・下書き状態の変更を確認します。削除として表示されても、別のフォルダーへの移動の場合があります。" + deltaTime.ja,
+  },
+  "mail.notes.delta": {
+    es: "Ver títulos, fechas de modificación y eliminaciones de notas de Outlook desde la última consulta." + deltaTime.es,
+    ja: "前回の確認以降の Outlook メモのタイトル、更新日時と削除を確認します。" + deltaTime.ja,
+  },
+});
+
 independent({ en: "Check my Microsoft 365 groups", es: "Ver mis grupos de Microsoft 365", ja: "自分の Microsoft 365 グループを確認" }, {
+  "mail.groups.summary": {
+    es: "Ver el nombre y la visibilidad actuales de un grupo de Microsoft 365 al que perteneces directamente.",
+    ja: "自分が直接所属する Microsoft 365 グループの現在の名前と公開範囲を確認します。",
+  },
+  "mail.groups.members": {
+    es: "Ver los nombres visibles de usuarios que pertenecen directamente al grupo. Pueden faltar nombres. Se excluyen las identidades de aplicaciones.",
+    ja: "グループに直接所属するユーザーの公開されている名前を表示します。名前が取得できない場合があります。アプリの ID は除外します。",
+  },
+  "mail.groups.owners": {
+    es: "Ver los nombres visibles de los usuarios propietarios del grupo. Algunos grupos no muestran propietarios. Se excluyen las identidades de aplicaciones.",
+    ja: "グループ所有者のうち公開されているユーザー名を表示します。所有者が表示されない場合があります。アプリの ID は除外します。",
+  },
   "mail.groups.memberships": {
-    en: "List names of Microsoft 365 groups you belong to directly. Microsoft requires broader access to group memberships across your organization.",
-    es: "Ver nombres de grupos de Microsoft 365 a los que perteneces directamente. Microsoft exige acceso más amplio a la pertenencia a grupos de toda la organización.",
-    ja: "自分が直接所属する Microsoft 365 グループの名前を表示します。Microsoft は組織全体のグループ所属情報の読み取り権限を要求します。",
+    en: "List names of Microsoft 365 groups you belong to directly. An administrator must approve access to memberships and basic details for all groups you can access.",
+    es: "Ver nombres de grupos de Microsoft 365 a los que perteneces directamente. Un administrador debe aprobar el acceso a los miembros y datos básicos de todos los grupos a los que tienes acceso.",
+    ja: "自分が直接所属する Microsoft 365 グループの名前を表示します。アクセス可能な全グループの所属情報と基本情報の読み取りには管理者の同意が必要です。",
   },
 });
 
@@ -852,9 +932,9 @@ export function programLabels(right: Right): Text {
 }
 
 const groupMailAccess = {
-  en: " Microsoft requests broader group conversation access. Only selected fields from your groups are available here.",
-  es: " Microsoft solicita acceso más amplio a las conversaciones de grupo. Aquí solo se devuelven los datos seleccionados de tus grupos.",
-  ja: "Microsoft はグループの会話の幅広い読み取り権限を要求します。ここでは所属グループの選択した情報だけを取得します。",
+  en: " Administrator approval covers a broader set of group conversations. Only selected fields from your groups are available here.",
+  es: " El administrador debe aprobar un acceso más amplio a las conversaciones de grupo. Aquí solo se devuelven los datos seleccionados de tus grupos.",
+  ja: "グループの会話の幅広い読み取りには管理者の同意が必要です。ここでは所属グループの選択した情報だけを取得します。",
 };
 
 // Pass only reviewed, explicitly selected registrations. This module never imports the offline catalog.

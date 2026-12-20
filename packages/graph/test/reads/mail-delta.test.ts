@@ -164,10 +164,10 @@ test("mail continuation rejects drift, ambiguous rounds, overlapping keys and ma
   }
 });
 
-test("only offline source evidence can select the three temporary change feeds", () => {
+test("the catalog admits only the three reviewed temporary change feeds", () => {
   assert.equal(mailDeltaReads.length, 3);
   for (const read of mailDeltaReads) {
     assert.ok(evidenceReads.includes(read));
-    assert.ok(!extraReads.some(registered => registered.right.id === read.right.id));
+    assert.equal(extraReads.find(registered => registered.right.id === read.right.id), read);
   }
 });
