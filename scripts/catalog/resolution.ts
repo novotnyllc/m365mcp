@@ -16,6 +16,7 @@ import { calendarPairs } from "./resolution-calendar.ts";
 import { mentions } from "./resolution-teams.ts";
 import { eventRolePairs, rolePath } from "./resolution-roles.ts";
 import { mediaEvidence, stream, transcript } from "./resolution-media.ts";
+import { copyLookup } from "./resolution-copy.ts";
 import { actionProof } from "./resolution-actions.ts";
 import { eligibility } from "./eligibility.ts";
 import { verifyWorkbookChain, workbookEvidence, workbookTemplate } from "./resolution-workbook.ts";
@@ -372,7 +373,8 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
         if (check) assert(review.sourceId === check.sourceId && read.documentation === check.documentation,
           "unexpected action lookup");
         else assert(read.version === transport.version && read.target === transport.target, "incorrect preflight selector");
-        const get = members.get(review.sourceId);
+        const get: Binding | ReturnType<typeof copyLookup> | undefined = transport.id === "mail.copy" && check
+          ? copyLookup(review.sourceId, auxiliary) : members.get(review.sourceId);
         assert(get && get.group.status === "review" && get.group.effect === "read" && get.source.topic === binding.source.topic &&
           read.documentation === review.documentation, "unverified preflight source");
         checkRoute(get.source, read);
