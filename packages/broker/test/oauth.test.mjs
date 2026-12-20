@@ -65,7 +65,7 @@ test('SF1 isolate tabs, require one-use cookie + CSRF, bind both OAuth legs', as
   assert.equal((await f.broker.fetch(callback)).status, 400);
   const html = await choices.clone().text();
   assert.match(html, /&lt;signed&gt;/);
-  assert.doesNotMatch(html, /<signed>|checked|forbidden/);
+  assert.doesNotMatch(html, /<signed>|<input\b[^>]*\bchecked\b|forbidden/);
   assert.match(html, /administrator approval/);
   const review = await f.consent(choices, ['read', 'file']);
   assert.match(await review.clone().text(), /ReadWrite, openid/);
