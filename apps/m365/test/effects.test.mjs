@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { digest } from "@m365mcp/broker/src/clients.ts";
+import { Signals } from "@m365mcp/broker/src/signals.ts";
 import { Keyring } from "@m365mcp/broker/src/state.ts";
 import { cookie, csrf, fixture, issuer, other, post, tid } from "@m365mcp/broker/test/flow.mjs";
 import { baseScopes, rights, delegatedScopes } from "@m365mcp/graph/src/catalog.ts";
@@ -46,7 +47,8 @@ function setup(t, reads = [], changes = []) {
     const keys = new Keyring(f.env, f.options.audience);
     const pages = cursors(sql, keys);
     reader = new MailReader(grant => pages.store(grant, "mail"), sql, reads);
-    const ledger = effects(sql, keys, reader, changes);
+    f.options.signals = new Signals(f.db);
+    const ledger = effects(sql, keys, reader, changes, f.options.signals);
     Object.assign(f.options, ledger);
     f.restart();
     return ledger;
@@ -672,4 +674,23 @@ test("typed completion and clearing fields cannot reinterpret user-provided titl
       assert.ok(html.includes("<bdi>" + value.replaceAll('"', "&quot;") + "</bdi>"));
     }
   }
+});
+
+test("aggregate counters distinguish denial, acceptance, rejection and uncertain dispatch without counting retries", async t => {
+  const { f, connect, preview, sql } = setup(t);
+  const account = await connect();
+  const canceled = await account.propose();
+  await f.consent(await preview(canceled), [], "cancel");
+  const accepted = await account.propose();
+  await account.propose(send, accepted.intentId);
+  await f.consent(await preview(accepted));
+  await account.status(accepted.intentId);
+  f.graph = () => new Response(null, { status: 403 });
+  await f.consent(await preview(await account.propose()));
+  f.graph = () => { throw Error("interrupted"); };
+  await f.consent(await preview(await account.propose()));
+  const rows = sql.exec("SELECT reason,total FROM broker_signals WHERE reason LIKE 'effect_%'").toArray();
+  assert.deepEqual(Object.fromEntries(rows.map(r => [r.reason, r.total])), {
+    effect_proposed: 4, effect_denied: 1, effect_accepted: 1, effect_rejected: 1, effect_unknown: 1,
+  });
 });
