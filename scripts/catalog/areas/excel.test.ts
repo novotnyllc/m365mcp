@@ -222,7 +222,8 @@ const carried = new Set(sources.map(row => row.id));
 const driveReads = fileReads.filter(({ transport }) => carried.has(transport.version + ":" + transport.operationId) || carried.has(transport.operationId));
 // The shared root and item routes also have Teams, group and site variants.
 // Only the home-drive primaries can issue workbook inputs.
-const driveProofs = fileProofs.filter(proof => carried.has(proof.sourceId)).map(proof =>
+const driveProofs = fileProofs.filter(proof => carried.has(proof.sourceId) && proof.kind !== "excluded" &&
+  driveReads.some(read => read.transport.id === proof.transportId)).map(proof =>
   (proof.kind === "omission" || proof.kind === "selected") && ["files.drive.root.children.list", "files.drive.item.get",
     "files.drive.item.children.list"].includes(proof.transportId) ? { ...proof, siblings: undefined } : proof);
 const excelReads = trustedReads(reads);

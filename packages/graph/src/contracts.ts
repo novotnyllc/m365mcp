@@ -17,6 +17,7 @@ import { inboxSegment, mailboxProbe, memberAccount, memberDigest, memberFields, 
 import { attachmentHelpers, attachmentParent } from "./attachment-parent.ts";
 import { mediaSpec, type Media } from "./media.ts";
 import { checkDriveHit, driveLiteral, driveQuery, searchSegment, validateDriveSearch } from "./drive-search.ts";
+import { ownerPolicy, ownerRow } from "./file-owner.ts";
 import { exactRootName, namedRoot, namedSegment, rootName, rootNamePolicy } from "./root-name.ts";
 import { fileChecks, rootChecks, rootEvidence } from "./file-evidence.ts";
 import { a1, addressSegment, checkCells, validateNameProducer, workbookAsset, workbookName, workbookSelection } from "./workbook-selection.ts";
@@ -134,6 +135,7 @@ function parameters(spec: ReadSpec) {
   validateTeams(spec);
   const { args = {}, ids = {} } = spec;
   const bound = new Set<string>();
+  const ownerFile = ownerPolicy(spec, bound);
   const named = rootNamePolicy(spec, bound);
   const shared = sharedPolicy(spec, bound);
   const library = libraryPolicy(spec, bound);
@@ -193,7 +195,7 @@ function parameters(spec: ReadSpec) {
   const window = windowPath(spec);
   const sharedMailboxHelpers = sharedMailPolicy(spec, bound);
   if (spec.path === "/users") requireSpec(args.email === "smtp");
-  const binaryHelpers = spec.method === "GET" && spec.binary !== undefined ? mediaSpec(spec, bound) : undefined;
+  const binaryHelpers = spec.method === "GET" && spec.binary !== undefined && !ownerFile ? mediaSpec(spec, bound) : undefined;
   if (spec.op === "tasks.todo.attachmentText" || spec.operationId === "me.todo.lists.tasks.GetAttachmentsContent" ||
       spec.path === "/me/todo/lists/{todoTaskList-id}/tasks/{todoTask-id}/attachments/{attachmentBase-id}/$value") {
     requireSpec(spec.method === "GET" && spec.binary === "todoText");
@@ -208,7 +210,7 @@ function parameters(spec: ReadSpec) {
   }
   for (const segment of parts) {
     if (named && (segment === "root:" || segment === "{item-path}")) continue;
-    if (spec.method === "GET" && spec.ownPlanner && segment === "{user-id}") continue;
+    if ((ownerFile?.self || spec.method === "GET" && spec.ownPlanner) && segment === "{user-id}") continue;
     if (spec.method === "GET" && spec.teamsSelf && (segment === "{user-id}" || segment === accessSegment)) continue;
     if (window === "utc" && (segment === occurrenceSegment || segment === reminderSegment)) continue;
     if (sharedMailboxHelpers && segment === inboxSegment) continue;
@@ -381,7 +383,7 @@ function parameters(spec: ReadSpec) {
     shape.limit = z.int().min(1).max(10).optional();
     types.push("limit?:number");
   }
-  return { binaryHelpers, sharedMailboxHelpers, shared, groupMail, library, window, cells, schema: z.strictObject(shape), params: types.join(",") };
+  return { ownerFile, binaryHelpers, sharedMailboxHelpers, shared, groupMail, library, window, cells, schema: z.strictObject(shape), params: types.join(",") };
 }
 
 // Projection has already validated field names and bounded the depth. Include
@@ -411,7 +413,7 @@ export function defineRead(descriptor: ReadSpec) {
   requireSpec((version === "v1.0" || version === "beta") && (method === "GET" || method === "POST") &&
     (paging === "page" || paging === "single") && operationId.trim() && /^[\w.-]+$/.test(documentation) &&
     /^[a-zA-Z][\w-]*(?:\.[\w-]+)+$/.test(scope));
-  const { schema, params, binaryHelpers, sharedMailboxHelpers, shared, groupMail, library, window, cells } = parameters(spec);
+  const { ownerFile, schema, params, binaryHelpers, sharedMailboxHelpers, shared, groupMail, library, window, cells } = parameters(spec);
   const mailDelta = spec.method === "GET" && spec.mailDelta;
   if ("mailDelta" in spec || /^mail\.(?:messages|folders|notes)\.delta$/.test(op) ||
       /^\/me\/(?:notes|mailFolders(?:\/[^/]+\/messages)?)\/delta$/i.test(path)) validateMailDelta(spec);
@@ -449,7 +451,7 @@ export function defineRead(descriptor: ReadSpec) {
   if (shared?.calendarId) keys.push("calendarId");
   const workbook = spec.workbook;
   const root = spec.method === "GET" && spec.rootEvidence;
-  if (workbook && target === "me" || root) keys.unshift("driveId");
+  if (workbook && target === "me" || root || ownerFile?.implicit) keys.unshift("driveId");
   if (sharedMailboxHelpers && spec.consumes?.folderId) keys.push("folderId");
   const { produces, consumes } = spec;
   if (produces?.kind === "excel.task") requireSpec(spec.workbook && op === "excel.worksheet.tasks.list" && version === "beta");
@@ -505,7 +507,7 @@ export function defineRead(descriptor: ReadSpec) {
     },
   }) : undefined;
   const checks = Object.entries(spec.method === "GET" ? spec.matchArgs ?? {} : {});
-  const select = new Set(sharing?.select ?? deltaSelect ?? (root ? rootChecks : fields.select.split(",")));
+  const select = new Set(ownerFile?.select ?? sharing?.select ?? deltaSelect ?? (root ? rootChecks : fields.select.split(",")));
   for (const [name] of checks) select.add(name.split(".")[0] ?? "");
   if (spec.method === "GET" && spec.calendarShared !== undefined) for (const key of calendarChecks) select.add(key);
   const expandParent = spec.method === "GET" ? (termSet ? "parentGroup" : spec.expandParent) : undefined;
@@ -546,7 +548,7 @@ export function defineRead(descriptor: ReadSpec) {
         sharedMailboxMember: spec.sharedMailboxMember, sharedMailbox: spec.sharedMailbox, sharedMailboxHelpers,
         mailDelta: spec.mailDelta, mailDeltaSelect: deltaSelect, mailDeltaPrefer,
         mailDeltaMarker: mailDelta ? "series-v1" : undefined,
-        sharingSelect: sharing?.select, sharingHelper: sharing?.helper,
+        ownerFile, sharingSelect: sharing?.select, sharingHelper: sharing?.helper,
         library: spec.library, librarySelect: library?.select, libraryHelpers: library?.membership?.helpers,
         groupMail: spec.groupMail, groupMailHelpers: groupMail?.helpers, groupMailSelect: groupMail?.select,
         sharedMember: spec.sharedMember, sharedResource: spec.sharedResource, sharedSelect: shared?.adapter.select, sharedHelpers: shared?.helpers,
@@ -577,7 +579,7 @@ export function defineRead(descriptor: ReadSpec) {
     // A resource ID is derived privately from the selected page's returned HTML.
     let resolved = binary === "noteResource" ? "/me/onenote/pages/" + encodeURIComponent(String(args.pageId)) :
       path.replace(/\{([\w-]+|id\|name)\}/g, (_, slot: string) => {
-      if (spec.method === "GET" && (spec.ownPlanner || spec.teamsSelf) && slot === "user-id") {
+      if (spec.method === "GET" && (ownerFile?.self || spec.ownPlanner || spec.teamsSelf) && slot === "user-id") {
         memberAccount(identity);
         return String(identity?.oid);
       }
@@ -643,6 +645,7 @@ export function defineRead(descriptor: ReadSpec) {
         if (!series) throw new GraphError("invalid_cursor");
         return fields.project(mailDeltaRow(op, row, args, series));
       }
+      if (ownerFile && !binary) ownerRow(ownerFile, row, args, identity);
       if (op === "sharepoint.pages.part") row = pagePart(row, args.partId);
       if (spec.method === "GET" && spec.ownDrive) {
         const owner = property(row, ["owner", "user", "id"]);
@@ -724,7 +727,7 @@ export function defineRead(descriptor: ReadSpec) {
         authority: library.authority, peer: false as const } :
       groupMail && { args, adapter: groupMail, authority: "mail.groups.memberships", peer: false as const };
     return { url, method, body, single, size, project, constrain, skipTop, pagingKey, workbook, binary, taskData,
-      verifyParent, verifyMember, memberLookup, resource, library, sharing, mailDelta, mailDeltaPrefer };
+      verifyParent, verifyMember, memberLookup, resource, library, ownerFile, sharing, mailDelta, mailDeltaPrefer };
   }
 
   const contract = Object.freeze({ operation: Object.freeze(operation), right, transport: Object.freeze(transport), plan, references });

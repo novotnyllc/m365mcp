@@ -11,6 +11,7 @@ import { memberDigest } from "./shared-mail.ts";
 import { tagUser } from "./teams-text.ts";
 import { sharingStamp } from "./file-sharing.ts";
 import { libraryInput, libraryReceipts } from "./file-locations.ts";
+import { ownerRequest } from "./file-owner.ts";
 import { namedRoot } from "./root-name.ts";
 import { checkNamedFile, listedEvidence, namedFile, rootChecks, rootEvidence } from "./file-evidence.ts";
 import { calculationResult, readWorkbook, workbookDigest, type WorkbookCall } from "./workbook.ts";
@@ -434,8 +435,12 @@ export class MailReader {
     const selectedUser = op === "teams.tagMember" && proof?.tagUsers.get("memberId");
     if (op === "teams.tagMember" && !selectedUser) throw new GraphError("invalid_arguments");
     const location = library && libraryInput(library, proof);
+    // Implicit drive URLs omit the selected drive. Keep the cursor tied
+    // to the exact original receipts, including their parent context.
+    const owner = "ownerFile" in step && step.ownerFile;
     const binding = JSON.stringify([grant.lineage, grant.generation, grant.revision, grant.rev, grant.policyVersion,
       tid, oid, grant.clientId, right.id, right.revision, extra ? transportRevision : read.revision, op, step.url.href,
+      ...(owner && input ? [createHash("sha256").update(JSON.stringify(input)).digest("base64url")] : []),
       ...(extra ? [extra.right.limits] : []), ...(mail ? [mail.parent, mail.thread] : []), ...(proof ? [proof.ancestors] : []), ...(location ? [location.entry ? location : location.location] : [])]);
     const series: string | undefined = deltaRead === "mail" && cursor === undefined ? crypto.randomUUID() : undefined;
     let page = { url: step.url.href, expiresAt: Infinity, seen: 0, series };
@@ -491,6 +496,7 @@ export class MailReader {
     if (verifyParent) await verifyParent(sendBoundGet);
     const data = verifyParent || member || verifyResource ? await sendBoundGet(page.url) : "binary" in step && step.binary ?
       await readMedia(step.binary, step.url, tid, resolved ?? args, proof, sendBoundGet, call => sendBoundGet(call.url, call)) :
+      owner ? await ownerRequest(owner, page.url, proof, tid, oid, sendBoundGet) :
       workbook ? await readWorkbook(step.url.href, proof, call => {
       recheck();
       if (Date.now() >= call.deadline) throw new GraphError("provider_error");

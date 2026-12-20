@@ -1,0 +1,199 @@
+import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import test, { type TestContext } from "node:test";
+import { defineRead } from "../../src/contracts.ts";
+import { ownerSpecs } from "../../src/file-owner.ts";
+import { ownerReads } from "../../src/reads/file-owner.ts";
+import { itemChildren, itemVersions, listDrives, rootChildren } from "../../src/reads/files.ts";
+import { MailReader, type GraphGrant, type Page } from "../../src/transport.ts";
+
+const identity = { tid: crypto.randomUUID(), oid: crypto.randomUUID() };
+const drive = { id: "b!drive", name: "Work", driveType: "business", owner: { user: { id: identity.oid } } };
+const realm = { tenantId: identity.tid, siteId: crypto.randomUUID(), webId: crypto.randomUUID(), listId: crypto.randomUUID() };
+const parent = { driveId: drive.id, siteId: realm.siteId, path: "/drives/" + drive.id + "/root:", id: "root" };
+const file = { id: "Selected", name: "Plan.txt", size: 4, eTag: "privateVersion", cTag: "privateContent",
+  file: { mimeType: "text/plain" }, parentReference: parent, sharepointIds: realm };
+const folder = { ...file, id: "Folder", name: "Reports", file: undefined, folder: {} };
+const version = { id: "2.0", size: 35, lastModifiedDateTime: "2026-01-31T18:04:05Z", lastModifiedBy: "privateEditor" };
+const reads = [listDrives, rootChildren, itemChildren, itemVersions, ...ownerReads];
+const graph = "https://graph.microsoft.com";
+const anonymous = "https://a1.files.1drv.com/opaque";
+const redirect = (location: string) => new Response(null, { status: 302, headers: { location } });
+const bytes = () => new Response("ab", { status: 206, headers: {
+  "Content-Range": "bytes 1-2/4", "Content-Length": "2", "Content-Type": "text/plain",
+} });
+
+function ref(page: Page, index = 0) {
+  const id = page.items[index]?.id;
+  assert(typeof id === "string" && id.startsWith("ref_"));
+  return id;
+}
+
+function fixture(t: TestContext) {
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  const saved = new Map<string, string>();
+  const reader = new MailReader(() => ({
+    async get(_, key) { return saved.get(key); },
+    async put(_, data, _expires, check) {
+      check();
+      assert.doesNotMatch(data, /private|files\.1drv\.com/);
+      const key = crypto.randomUUID();
+      saved.set(key, data);
+      return key;
+    },
+  }), { exec(query, ...params) { return db.prepare(query).all(...params); } }, reads);
+  const requests: Request[] = [], replies: object[] = [], trace: string[] = [];
+  const grant: GraphGrant = {
+    identity, clientId: "app", lineage: "first", generation: 1, revision: 1, rev: "r", policyVersion: "v1",
+    rights: reads.map(r => r.right), recheck() {}, dispatch(op, prepare) { trace.push(op); return prepare("synthetic")(); },
+  };
+  t.mock.method(globalThis, "fetch", async (request: Request) => {
+    requests.push(request);
+    assert.equal(request.method, "GET");
+    assert.equal(request.redirect, "manual");
+    assert.equal(request.headers.has("authorization"), request.url !== anonymous);
+    const row = replies.shift();
+    assert(row);
+    return row instanceof Response ? row : Response.json(row);
+  });
+  const read = (op: string, input: unknown, cursor?: string) => reader.read(grant, op, input, cursor);
+  async function select(row: object = file, owner = drive) {
+    replies.push({ value: [owner] }, { value: [row] });
+    const driveId = ref(await read(listDrives.right.id, {}));
+    const driveItemId = ref(await read(rootChildren.right.id, { driveId }));
+    return { driveId, driveItemId };
+  }
+  return { requests, replies, trace, grant, reader, select, read, saved };
+}
+
+test("owner selectors never fetch a bare default drive or substitute a supplied user id", async t => {
+  const f = fixture(t);
+  const { driveId } = await f.select();
+  const root = { id: "root", folder: {}, root: {}, name: "Work", size: 2, sharepointIds: realm, parentReference: { driveId: drive.id } };
+  f.replies.push({ value: [drive] }, drive, root);
+  assert.deepEqual((await f.read("files.owner.users.list", {})).items, [{ name: "Work", driveType: "business" }]);
+  const current = await f.read("files.owner.drives.metadata", { driveId });
+  assert.deepEqual(current.items, [{ id: driveId, name: "Work", driveType: "business" }]);
+  assert.deepEqual((await f.read("files.owner.drives.root", { driveId })).items, [{ name: "Work", size: 2 }]);
+  assert.deepEqual(f.requests.slice(-3).map(r => new URL(r.url).pathname),
+    ["/beta/users/" + identity.oid + "/drives", "/beta/drives/b!drive", "/beta/drives/b!drive/root"]);
+  const before = f.requests.length;
+  await assert.rejects(f.read("files.owner.users.list", { userId: crypto.randomUUID() }));
+  await assert.rejects(f.read("files.owner.drives.root", { driveId: drive.id }));
+  assert.equal(f.requests.length, before);
+  f.replies.push({ ...drive, owner: { user: { id: crypto.randomUUID() } } },
+    { ...root, sharepointIds: { ...realm, tenantId: crypto.randomUUID() } });
+  await assert.rejects(f.read("files.owner.drives.metadata", { driveId }));
+  await assert.rejects(f.read("files.owner.drives.root", { driveId }));
+});
+
+for (const subject of ["me", "users"]) {
+  const prefix = "files.owner." + subject + ".";
+  const path = (subject === "me" ? "/me" : "/users/" + identity.oid) + "/drive/items/";
+  test(subject + " binds both content requests to an unchanged owner text file and strips download credentials", async t => {
+    const f = fixture(t);
+    const args = await f.select();
+    const range = { ...args, offset: 1, length: 2 };
+    f.replies.push(file);
+    assert.deepEqual((await f.read(prefix + "item", args)).items, [{ id: args.driveItemId, name: file.name, size: 4 }]);
+    for (const method of ["textRange", "textDownload"]) {
+      const redirecting = method === "textDownload";
+      f.replies.push(file, ...(redirecting ? [redirect(anonymous)] : []), bytes(), file);
+      const before = f.requests.length;
+      const page = await f.read(prefix + method, range);
+      assert.deepEqual(page, { complete: true, items: [{ mediaType: "text/plain", base64: "YWI=", offset: 1, total: 4 }] });
+      const calls = f.requests.slice(before);
+      assert(calls.every((_, i) => f.trace[before + i] === prefix + method));
+      const check = "/v1.0" + path + file.id;
+      assert.deepEqual(calls.map(r => new URL(r.url).pathname), [check, "/beta" + path + file.id +
+        (redirecting ? "/content" : "/contentStream"), ...(redirecting ? ["/opaque"] : []), check]);
+      assert.equal(calls.at(-2)?.headers.get("range"), "bytes=1-2");
+      if (redirecting) {
+        assert.equal(calls[1]?.headers.get("range"), null);
+        assert.equal(calls[2]?.headers.get("authorization"), null);
+      }
+    }
+    const moved = { ...file, parentReference: { ...parent, driveId: "b!other" } };
+    f.replies.push(moved, file, bytes(), { ...file, eTag: "changed" }, file, redirect("https://wrong.invalid/path"),
+      file, redirect(anonymous), redirect(anonymous));
+    await assert.rejects(f.read(prefix + "textRange", range));
+    await assert.rejects(f.read(prefix + "textRange", range));
+    await assert.rejects(f.read(prefix + "textDownload", range));
+    await assert.rejects(f.read(prefix + "textDownload", range));
+    assert.equal(f.replies.length, 0);
+    const before = f.requests.length;
+    await assert.rejects(f.read(prefix + "textRange", { ...range, userId: identity.oid }));
+    await assert.rejects(f.read(prefix + "textDownload", { ...range, length: 10 }));
+    await assert.rejects(f.reader.read({ ...f.grant, rights: f.grant.rights.filter(r => r.id !== rootChildren.right.id) },
+      prefix + "textRange", range));
+    assert.equal(f.requests.length, before);
+  });
+
+  test(subject + " authenticates the selected folder before and after every page", async t => {
+    const f = fixture(t);
+    const args = await f.select(folder);
+    const child = { ...file, parentReference: { ...parent, id: folder.id, path: parent.path + "/" + folder.name } };
+    const url = graph + "/beta" + path + folder.id + "/children?%24select=name%2Csize%2CparentReference%2CremoteItem%2Cdeleted&%24top=5";
+    const next = url + "&%24skipToken=token";
+    f.replies.push(folder, { value: [child], "@odata.nextLink": next }, folder, folder, { value: [] }, folder);
+    const op = prefix + "children";
+    const page = await f.read(op, args);
+    assert.equal(f.requests.at(-2)?.url, url);
+    assert(!page.complete && page.cursor);
+    assert.deepEqual(page.items, [{ name: file.name, size: file.size }]);
+    assert.deepEqual(await f.read(op, args, page.cursor), { items: [], complete: true });
+    assert.equal(f.requests.at(-2)?.url, next);
+    const replacement = await f.select(folder);
+    const count = f.requests.length;
+    await assert.rejects(f.read(op, replacement, page.cursor), { code: "invalid_cursor" });
+    assert.equal(f.requests.length, count);
+    for (const row of [{ ...child, parentReference: parent }, { ...child, remoteItem: {} }]) {
+      f.replies.push(folder, { value: [row] }, folder);
+      await assert.rejects(f.read(op, args));
+    }
+    f.replies.push(folder, { value: [child] }, { ...folder, name: "Moved" });
+    await assert.rejects(f.read(op, args));
+    assert.equal(f.replies.length, 0);
+  });
+}
+
+test("each version metadata selector binds its own issuer, parent item and grant, without content or editor disclosure", async t => {
+  const f = fixture(t);
+  const args = await f.select();
+  let prior;
+  for (const subject of ["me", "users", "drives"]) {
+    const prefix = "files.owner." + subject + ".";
+    const direct = subject === "drives";
+    const source = direct ? itemVersions.right.id : prefix + "versions";
+    const history = { value: [version] };
+    f.replies.push(...(direct ? [history] : [file, history, file]), file, version, file);
+    const versionId = ref(await f.read(source, args));
+    const selected = { ...args, versionId };
+    const op = prefix + "version";
+    const detail = await f.read(op, selected);
+    assert.deepEqual(detail.items, [{ id: versionId, size: version.size, lastModifiedDateTime: version.lastModifiedDateTime }]);
+    assert(f.requests.at(-2)?.url.endsWith("/versions/2.0"));
+    const before = f.requests.length;
+    await assert.rejects(f.read(op, { ...args, versionId: "2.0" }));
+    if (prior) await assert.rejects(f.read(op, { ...args, versionId: prior }));
+    await assert.rejects(f.reader.read({ ...f.grant, lineage: "other" }, op, selected));
+    assert.equal(f.requests.length, before);
+    f.replies.push(file, { ...version, id: "3.0" }, file);
+    await assert.rejects(f.read(op, selected));
+    prior = versionId;
+  }
+});
+
+test("every owner descriptor rejects a different issuer, projection, selector, version or scope", () => {
+  for (const spec of ownerSpecs()) {
+    const base = { ...spec, label: ownerReads[0]!.operation.label, description: "Example", terms: "files",
+      example: Object.fromEntries(Object.keys(spec.args ?? {}).map(k =>
+        [k, ({ driveId: drive.id, driveItemId: file.id, versionId: version.id, offset: 0, length: 1 } as Record<string, unknown>)[k]])) };
+    assert.equal(defineRead(base).right.id, spec.op);
+    for (const patch of [{ path: spec.path + "/content" }, { version: "v1.0" as const }, { consumes: {} },
+      { fields: { ...spec.fields, webUrl: "string" as const } }, { scope: "Files.Read.All" }]) {
+      assert.throws(() => defineRead({ ...base, ...patch }));
+    }
+  }
+});
