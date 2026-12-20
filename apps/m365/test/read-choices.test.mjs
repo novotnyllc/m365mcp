@@ -1053,6 +1053,10 @@ test("Teams participant consent distinguishes an issued reference from current c
       assert.match(description, tenant);
       assert.match(description, timing);
       assert.match(description, duration);
+      if (id === "teams.participantTeams" || id === "teams.participantStatus") {
+        const qualifier = { en: /verified chat participant/, es: /participante verificado del chat/, ja: /確認済みのチャット参加者/ };
+        assert.match(description.split(/[.。]/)[0], qualifier[language]);
+      }
       if (id === "teams.participantTeams") assert.match(description, /haven’t joined|no formas parte|参加していない/);
       if (right.scopes.includes("Presence.Read.All")) assert.match(description, /organization|organización|組織全体/);
       if (id !== "teams.chatMember") assert.deepEqual(right.requiresAny, [["teams.chatMember"]]);

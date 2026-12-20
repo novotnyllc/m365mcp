@@ -224,13 +224,13 @@ participants("TeamMember.Read.All", ["teams.member"], [
   "参加中のチームで選択したメンバーの名前と役割を確認します。Microsoft の権限は組織全体のチームのメンバー情報に及びます。",
 ]);
 participants("Team.ReadBasic.All", ["teams.participantTeams"], [
-  "See team names and archive status for a verified participant in your organization. This can reveal membership in teams you haven’t joined.",
-  "Ver nombres y estado de archivo de los equipos de un participante verificado de tu organización. Puede revelar pertenencia a equipos de los que no formas parte.",
-  "組織内の確認済みの参加者が所属するチームの名前とアーカイブ状態を確認します。自分が参加していないチームへの所属も分かる場合があります。",
+  "See team names and archive status for a verified chat participant in your organization. This can reveal membership in teams you haven’t joined.",
+  "Ver los nombres de los equipos de un participante verificado del chat que pertenece a tu organización y saber si están archivados. Puedes descubrir si pertenece a equipos de los que no formas parte.",
+  "組織内の確認済みのチャット参加者が所属するチームの名前とアーカイブ状態を確認します。自分が参加していないチームへの所属も分かる場合があります。",
 ]);
 participants("Presence.Read.All", ["teams.participantStatus"], [
   "Check one verified chat participant’s availability and activity through Communications. Microsoft grants access to presence across the organization.",
-  "Consultar disponibilidad y actividad de un participante verificado mediante Comunicaciones. Microsoft concede acceso a la presencia de toda la organización.",
+  "Consultar en Comunicaciones la disponibilidad y la actividad de un participante verificado del chat. Microsoft concede acceso a la presencia de toda la organización.",
   "通信 API で確認済みのチャット参加者 1 人の応答可否と活動状況を確認します。Microsoft の権限は組織全体の在席情報に及びます。",
 ]);
 const chats = section("teams.byUser", ["Chats by signed-in user ID", "Chats por ID de usuario de la sesión", "サインイン中のユーザー ID によるチャット"]);
