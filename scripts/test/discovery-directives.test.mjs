@@ -66,6 +66,8 @@ test("a request to communicate attendance retains the intended polarity", async 
       ["mail.send", "Send an email saying 'RSVP yes to the webinar'", "Envía un correo que diga «confirma la asistencia al seminario web»", "「ウェビナーに参加と回答して」とメールを送って"],
       ["calendar.appointment", "Schedule a personal appointment with no guests", "Crea una cita sin invitados", "参加者なしで個人の予定を入れて"],
       ["calendar.invite", "Schedule a meeting and invite Pat", "Convoca una reunión con Ana", "会議を設定して山田さんを招待して"],
+      ["calendar.accept", "Reply yes to the meeting host", "Di que sí al organizador de la reunión", "会議の主催者へ出席と返信して"],
+      ["calendar.decline", "Reply no to the host of the meeting", "Di que no a la anfitriona de la reunión", "会議の主催者へ欠席と回答して"],
       ["calendar.accept", "Answer the organizer that I'll attend the meeting", "Di al organizador que asistiré a la reunión", "主催者へ会議に出席と連絡して"],
       ["calendar.accept", "Reply that I will attend the meeting", "Confirma mi asistencia a la reunión", "会議に出席で回答して"],
       ["calendar.decline", "Tell the organizer I cannot attend", "Dile al organizador que no asistiré", "会議の招待に欠席で返信して"],
@@ -178,6 +180,25 @@ test("time adjuncts do not turn an indirect object into the meeting host", async
       ["Reply yes to the team after the meeting invitation arrives", "Envía un sí a mi equipo después de la reunión", "会議の後で上司に出席と返信して"],
     ]) for (const [i, locale] of locales.entries()) {
       const task = examples[i];
+      assert.equal(await session.call(tool, { task, locale }), header + clarify[i], task);
+    }
+  }
+});
+
+for (const [kind, examples] of [
+  ["a role modifying a different recipient", [
+    ["Send a no to the host committee about the meeting", "Di que no al anfitrión suplente sobre la reunión", "会議の主催者代理に欠席と返信して"],
+    ["Reply yes to the organizer team about this invitation", "Di que sí a la organizadora adjunta sobre la reunión", "会議の主催者チームに出席と返信して"],
+  ]],
+  ["a second communication alongside an RSVP", [
+    ["Decline the meeting and tell Alice why", "Rechaza la reunión y dile a Ana por qué", "会議を辞退して田中さんに理由を伝えて"],
+    ["Accept the invitation then notify my team", "Acepta la invitación y avisa a mi equipo", "招待を承諾して同僚へ連絡して"],
+  ]],
+]) test("an RSVP cannot stand in for " + kind, async () => {
+  for (const mode of ["on", "off", "hidden"]) {
+    const session = discovery(mode);
+    for (const tasks of examples) for (const [i, locale] of locales.entries()) {
+      const task = tasks[i];
       assert.equal(await session.call(tool, { task, locale }), header + clarify[i], task);
     }
   }
