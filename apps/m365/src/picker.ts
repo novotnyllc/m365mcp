@@ -5,7 +5,7 @@ const js = `(() => {
   if (!picker) return;
   const inputs = block => Array.from(block.querySelectorAll('input[name="right"]'));
   const choices = new Map(inputs(picker).map(box => [box.value, box]));
-  const needs = new Map(Array.from(choices.values(), box => [box, JSON.parse(box.dataset.needs || "[]")]));
+  const needs = new Map(Array.from(choices.values(), box => [box, JSON.parse(box.dataset.needs || box.closest("[data-series-needs]")?.dataset.seriesNeeds || "[]")]));
   function dependencies() {
     const ready = new Set();
     const allowed = groups => groups.every(group => group.some(id => ready.has(id)));
@@ -15,12 +15,22 @@ const js = `(() => {
       previous = ready.size;
       for (const [box, groups] of needs) if (box.checked && allowed(groups)) ready.add(box.value);
     } while (ready.size !== previous);
+    const updated = new Set();
     for (const [box, groups] of needs) {
       if (!groups.length) continue;
       const missing = !allowed(groups);
       box.disabled = missing && !box.checked;
       box.setAttribute("aria-invalid", String(missing && box.checked));
-      box.closest("label").toggleAttribute("data-missing", missing);
+      const label = box.closest("label");
+      label.toggleAttribute("data-missing", missing);
+      const hints = label.closest(".pick-series")?.querySelector("p") || label;
+      if (updated.has(hints)) continue;
+      updated.add(hints);
+      for (const hint of hints.querySelectorAll("[data-group]")) {
+        hint.hidden = groups[Number(hint.dataset.group)].some(id => ready.has(id));
+      }
+      const options = label.nextElementSibling;
+      if (options?.matches(".pick-needs")) options.hidden = !missing;
     }
   }
   const blocks = picker.querySelectorAll("[data-block]");
@@ -33,6 +43,67 @@ const js = `(() => {
     document.getElementById(button.getAttribute("aria-controls")).hidden = !open;
     button.setAttribute("aria-expanded", String(open));
   }
+  const search = picker.querySelector("[data-search]");
+  const normalize = value => value.normalize("NFKC").toLowerCase().trim();
+  const index = new Map();
+  if (search) for (const box of choices.values()) {
+    const row = box.closest("label");
+    index.set(row, normalize([row.closest("[data-workload]").getAttribute("aria-label"),
+      row.dataset.topic, row.querySelector("strong").textContent, box.value,
+      row.querySelector("code")?.textContent || row.closest(".pick-series")?.querySelector("code")?.textContent].join(" ")));
+  }
+  // Never index prerequisite text, which can contain many unrelated action names.
+  let previous;
+  function filter() {
+    const terms = normalize(search.value).split(/\\s+/).filter(Boolean);
+    const active = !!terms.length;
+    if (active && !previous) {
+      previous = new Map();
+      for (const node of picker.querySelectorAll("[data-expand], .pick-topic, .pick-series")) {
+        previous.set(node, node.matches("details") ? node.open : node.getAttribute("aria-expanded") === "true");
+      }
+    }
+    let visible = 0;
+    for (const [row, key] of index) {
+      row.hidden = !terms.every(term => key.includes(term));
+      if (!row.hidden) visible++;
+    }
+    for (const node of picker.querySelectorAll("[data-workload], .pick-section, .pick-topic, .pick-series")) {
+      node.hidden = active && !node.querySelector(".pick-row:not([hidden])");
+    }
+    picker.toggleAttribute("data-filtered", active);
+    picker.querySelector("[data-clear]").hidden = !search.value;
+    picker.querySelector("[data-empty]").hidden = !active || visible > 0;
+    if (!previous) return;
+    for (const [node, open] of previous) {
+      if (node.matches("details")) node.open = active || open;
+      else expand(node, active || open);
+    }
+    if (!active) previous = null;
+  }
+  function clearSearch() {
+    if (!search) return;
+    search.value = "";
+    filter();
+  }
+  function reveal(box) {
+    clearSearch();
+    expand(box.closest("[data-workload]").querySelector("[data-expand]"), true);
+    for (let node = box.parentElement; node && node !== picker; node = node.parentElement) {
+      if (node.matches("details")) node.open = true;
+    }
+    box.focus({preventScroll:true});
+    box.scrollIntoView({block:"center"});
+  }
+  search?.addEventListener("input", filter);
+  search?.addEventListener("keydown", event => {
+    if (event.key === "Enter" || event.key === "Escape") event.preventDefault();
+    if (event.key === "Escape") clearSearch();
+  });
+  picker.querySelector("[data-clear]")?.addEventListener("click", () => {
+    clearSearch();
+    search.focus();
+  });
   function refresh() {
     dependencies();
     for (const status of picker.querySelectorAll("[data-requires]")) {
@@ -98,6 +169,7 @@ const js = `(() => {
     picker.querySelector("[data-tally]").textContent = counts.join(" · ");
   }
   function apply(control, preset) {
+    if (picker.hasAttribute("data-filtered")) return;
     for (const box of inputs(control.closest("[data-block]"))) {
       box.checked = matches(box, preset);
     }
@@ -108,11 +180,16 @@ const js = `(() => {
     const invalid = picker.querySelector('[aria-invalid="true"]');
     if (!invalid) return;
     event.preventDefault();
-    expand(invalid.closest("[data-workload]").querySelector("[data-expand]"), true);
-    invalid.closest("details")?.setAttribute("open", "");
-    invalid.focus();
+    reveal(invalid);
   });
   picker.addEventListener("click", event => {
+    if (event.target.closest("[data-go]")) {
+      const targets = ["files.drives.list", "files.drive.root.children.list", "files.drive.item.children.list"]
+        .map(id => choices.get(id)).filter(Boolean);
+      const box = targets.find(item => !item.checked && !item.disabled) || targets[0];
+      if (box) reveal(box);
+      return;
+    }
     const toggle = event.target.closest("[data-expand]");
     if (toggle) return expand(toggle, toggle.getAttribute("aria-expanded") !== "true");
     const button = event.target.closest("[data-preset]");
@@ -122,7 +199,7 @@ const js = `(() => {
     if (event.target.matches("[data-level]")) apply(event.target, event.target.value);
     else refresh();
   });
-  window.addEventListener("pageshow", refresh);
+  window.addEventListener("pageshow", () => { refresh(); if (search) filter(); });
   picker.querySelectorAll("[data-enhance]").forEach(el => el.hidden = false);
   refresh();
   picker.querySelectorAll("[data-expand]").forEach(button => {
@@ -138,7 +215,14 @@ const css = `
   overflow-wrap: anywhere;
   --pick-space: clamp(12px, 3vw, 20px);
 }
-.access-picker [hidden] { display: none !important }
+.access-picker [hidden], .access-picker[data-filtered] :is(.pick-options,[data-level],[data-reset],[data-separate]) { display: none !important }
+.access-picker .pick-find { display:flex; gap:8px; align-items:center; margin: 12px 0 }
+.access-picker .pick-find :is(input,button) { border:1px solid var(--muted); border-radius:8px; padding:8px 12px; background:var(--surface); color:var(--ink); min-height:44px }
+.access-picker .pick-find input { flex:1; min-width:0; font-size:1rem }
+.access-picker .pick-find input::placeholder { color:var(--muted); opacity:1 }
+.access-picker [data-go] { margin:8px var(--pick-space) 0; padding: 8px; border:0; border-radius:6px; background:var(--subtle); color:var(--accent); cursor:pointer }
+.access-picker .pick-find button { color:var(--accent); font-weight:600; cursor:pointer }
+.access-picker [data-empty] { margin-block: 8px }
 .access-picker .pick-intro { color: var(--muted); margin: 0 0 16px }
 .access-picker .pick-head, .access-picker .pick-sub, .access-picker .pick-caption {
   display: flex; align-items: center; gap: 10px; min-width: 0; flex-wrap: wrap;
@@ -224,6 +308,8 @@ const css = `
 .access-picker [data-separate] { padding-block: 10px; font-size: .875rem }
 .access-picker .pick-head:has([aria-expanded=true]) + [data-separate] { display: none }
 .access-picker .pick-note { margin: 4px var(--pick-space); font-size: .875rem; color: var(--muted) }
+.access-picker .pick-needs { margin: 0 var(--pick-space) 8px }
+.access-picker .pick-row[hidden] + .pick-needs { display: none }
 .access-picker [data-picked][data-missing] { color: var(--warn) }
 .access-picker :is(.pick-topic,.pick-series) { margin: 12px var(--pick-space) var(--pick-space) }
 .access-picker .pick-series > div { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)) }
@@ -234,7 +320,7 @@ const css = `
 .access-picker .pick-pending { padding: 14px var(--pick-space); font-size: .875rem }
 .access-picker .pick-pending li { margin-block: 4px }
 .access-picker .pick-pending ul { margin: 6px 0 0; padding-inline-start: 1.2em }
-.access-picker [data-tally] { margin: 16px 0 0; font-variant-numeric: tabular-nums }
+.access-picker [data-tally] { margin: 8px 0; font-variant-numeric: tabular-nums }
 .access-picker :is(select,input,button) { scroll-margin-block: 10px }
 .access-picker :is(select,input,button):focus-visible { outline: 3px solid var(--focus); outline-offset: 2px }
 .access-picker .pick-options button:focus-visible { position: relative; outline-offset: 1px }
