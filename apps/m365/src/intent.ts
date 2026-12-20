@@ -548,11 +548,20 @@ export function intent(text: string, tokens: string[]) {
   if (keys.has('notebook') && !keys.has('sharepoint') && !/共有(?:する|したい|して)/.test(normalized)) acts.delete('share');
   // A content predicate binds a channel name to the mail being searched.
   // Keep both targets for unresolved alternatives and all change requests.
-  if (readOnly && keys.has('mail') && keys.has('channel') &&
-      /\b(?:emails?|mail) (?:mentioning|containing)\b|\bcorreos? que (?:mencion[ae]n?|contienen?)\b|(?:チャネル|チャンネル)を含むメール/u.test(normalized)) {
-    keys.delete('channel');
-    keys.delete('teams');
-    keys.delete('team');
+  if (readOnly && keys.has('mail') && keys.has('channel')) {
+    const residual = normalized.replace(
+      /\b(?:emails?|mail) (?:mentioning|containing) (?:the |a )?(?:teams )?channel[?]?$|\bcorreos? que (?:mencion[ae]n?|contienen?) (?:el |un )?canal(?: de teams)?[?]?$|(?:teamsの?)?(?:チャネル|チャンネル)を含むメール(?=(?:を)?(?:検索|探|見せ|表示|調べ|確認|一覧)?(?:し|っ)?(?:て|る)?(?:ください)?[?？]?$)/u,
+      ' ',
+    );
+    // Remove only the bound object. A second target still needs clarification.
+    if (residual !== normalized) {
+      const remaining = dimensions(residual);
+      if (!remaining.has('channel') && !remaining.has('team') && !remaining.has('teams')) {
+        keys.delete('channel');
+        keys.delete('teams');
+        keys.delete('team');
+      }
+    }
   }
   if (readOnly && !(acts.has('unhide') && /^show\b/.test(normalized) && !inquiry)) acts.clear();
   // A request for a specific change should never fall back to a nearby read.

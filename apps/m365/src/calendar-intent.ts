@@ -4,10 +4,12 @@ export const shortResponse = /^(?:(?:reply|respond|answer|say|rsvp)(?: with an?)
 
 function calendarTarget(recipient: string) {
   // A meeting named in a later topic clause does not identify the addressee.
-  const [target = ''] = recipient.split(/\s+(?:about|regarding|for|concerning|sobre|acerca de|para)\s+/u, 1);
+  const [target = ''] = recipient.split(/\s+(?:about|regarding|for|concerning|before|after|during|until|at|in|on|from|to|with|sobre|acerca de|para)\s+/u, 1);
   if (/\b(?:and|or|y|o|u)\b/u.test(target)) return false;
   return /^(?:(?:the|this|that|my|la|el|esta|esa|mi) )?(?:(?:meeting|calendar) )?(?:organi[sz]er|host|organizador[a]?|anfitrion[a]?|invitacion|reunion)\b/u.test(target) ||
-    /^(?:(?:the|this|that|my|our|an?) (?:[a-z]+ )*)?(?:invitation|invite|meeting)\b/u.test(target);
+    /^(?:(?:the|this|that|my|our|an?) )?(?:(?:meeting|calendar) )?(?:invitation|invite|meeting)$/u.test(target) ||
+    // Only the invitation noun can carry a short, directly attached title.
+    /^the (?:[a-z]+ ){1,2}(?:invitation|invite)$/u.test(target);
 }
 
 // A calendar response goes to the organizer. An explicitly addressed
