@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
+import { rights } from "../src/mail.ts";
+import { issueMail } from "../src/mail-references.ts";
+import { referencePattern } from "../src/reference-format.ts";
 import { removalRight } from "../src/mail-effect-contracts.ts";
 import { editBody } from "../src/draft-body.ts";
 import { effectOperations, effectRights, mailEffect } from "../src/mail-effects.ts";
-import { MailReader, type GraphGrant } from "../src/transport.ts";
+import { MailReader, type CursorStore, type GraphGrant } from "../src/transport.ts";
 
 const recipient = (address: string) => ({ emailAddress: { address } });
 const message = {
@@ -26,15 +29,25 @@ const compose = { subject: "Hello", body: "Hi", to: ["reply@example.test"] };
 const changed = { ...draft, "@odata.etag": nextTag, changeKey: "V2", subject: "New" };
 const origin = "https://graph.microsoft.com/v1.0/me/";
 
-function fixture(t: TestContext, ...responses: (Response | Error)[]) {
+async function fixture(t: TestContext, ...responses: (Response | Error)[]) {
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
-  const reader = new MailReader(() => { throw Error("No cursors"); }, {
+  const records = new Map<string, string>();
+  const store: CursorStore = {
+    async get(_, handle) { return records.get(handle); },
+    async put(_, value, _expires, recheck) {
+      recheck();
+      const handle = crypto.randomUUID();
+      records.set(handle, value);
+      return handle;
+    },
+  };
+  const reader = new MailReader(() => store, {
     exec(query, ...args) { return db.prepare(query).all(...args); },
   });
   const calls: Request[] = [];
   const grant: GraphGrant = {
-    rights: effectRights, lineage: "test", identity: { tid: "t", oid: "o" }, rev: "r", revision: 1,
+    rights: [...effectRights, ...rights], lineage: "test", identity: { tid: "t", oid: "o" }, rev: "r", revision: 1,
     generation: 1, policyVersion: "p", clientId: "client", recheck() {},
     async dispatch(id, prepare) {
       assert.ok(this.rights.some(right => right.id === id));
@@ -55,22 +68,34 @@ function fixture(t: TestContext, ...responses: (Response | Error)[]) {
     if (!next) throw Error("Unexpected request");
     return next;
   });
+  const src = { ...message };
+  const edit = { ...draft };
+  const dir = { id: "F" };
+  const files = { id: "F=" };
+  const expiresAt = Date.now() + 600_000;
+  await issueMail(grant, store, "mail.list", [src, edit], expiresAt, grant.recheck);
+  await issueMail(grant, store, "mail.folders", [dir, files], expiresAt, grant.recheck);
+  const refs = { draft: edit.id, message: src.id, folder: dir.id, files: files.id, thread: src.conversationId };
   function effect(op: string, args: unknown) { return mailEffect(grant, op, args, reader); }
   async function run(op: string, args: unknown) {
     const action = effect(op, args);
     const review = await action.review();
     const result = await grant.dispatch(action.right, bearer => action.prepare(review, bearer));
-    return { result, review };
+    if (!result.id) return { result, review };
+    assert.match(result.id, referencePattern);
+    const proof = await reader.resolveMail(grant, result.id, "message");
+    assert.equal(result.referenceExpiresAt, proof.expiresAt);
+    return { result: { status: result.status, id: proof.id }, review };
   }
-  return { calls, grant, reader, effect, run };
+  return { calls, grant, reader, effect, run, refs, store };
 }
 
-test("every write requires its own exact grant, even with the same upstream permission", t => {
-  const { grant, calls, effect } = fixture(t);
+test("every write requires its own exact grant, even with the same upstream permission", async t => {
+  const { grant, calls, effect } = await fixture(t);
   for (const { op, args, example, effect: kind } of effectOperations) {
     assert.equal(args.additionalProperties, false);
     assert.equal(kind, op === "mail.send" ? "send" : "write");
-    grant.rights = effectRights;
+    grant.rights = [...effectRights, ...rights];
     assert.deepEqual(effect(op, example).args, example);
     for (const extra of ["account", "from", "sender", "headers", "url", "saveToSentItems", "attachments", "isDraft"]) {
       assert.throws(() => effect(op, { ...example, [extra]: true }), { message: "invalid_arguments" });
@@ -85,8 +110,8 @@ test("every write requires its own exact grant, even with the same upstream perm
   assert.equal(calls.length, 0);
 });
 
-test("no arbitrary target, delivery of a draft, ambiguous recipient or unbounded message", t => {
-  const { calls, effect } = fixture(t);
+test("no arbitrary target, delivery of a draft, ambiguous recipient or unbounded message", async t => {
+  const { calls, effect } = await fixture(t);
   for (const bad of [{ id: "D" }, { to: [] }, { cc: ["Pat <p@example.test>"] }, { bcc: ["a@example.test\nb@example.test"] },
     { subject: "Hi\r\nBcc: a@example.test" }, { body: "\ud800" }, { body: "日".repeat(12000) }]) {
     assert.throws(() => effect("mail.send", { ...compose, ...bad }));
@@ -104,21 +129,24 @@ test("no arbitrary target, delivery of a draft, ambiguous recipient or unbounded
 });
 
 test("subject-only PATCH checks the draft, never loads or rewrites the body, and consumes preparation once", async t => {
-  const { effect, calls } = fixture(t, Response.json(draft), Response.json(changed));
-  const input = { id: draft.id, subject: "New" };
+  const { refs, effect, calls } = await fixture(t, Response.json(draft), Response.json(changed));
+  const input = { id: refs.draft, subject: "New" };
   const action = effect("mail.editDraft", input);
   input.subject = "Changed";
-  assert.equal(action.lock, draft.id);
+  assert.equal(action.lock, refs.draft);
   const review = await action.review();
   assert.equal(review.changeKey, "V1");
   assert.equal(review.etag, tag);
   assert.match(JSON.stringify(review), /unsynced/);
   assert.doesNotMatch(JSON.stringify(review), /PRIVATE|Signature/);
   assert.equal(calls[0]?.headers.has("Prefer"), false);
-  assert.equal(calls[0]?.url, origin + "messages/D%3D?%24select=id%2CchangeKey%2CisDraft%2Csubject%2CtoRecipients%2CccRecipients%2CbccRecipients");
+  assert.equal(calls[0]?.url, origin + "messages/D%3D?%24select=id%2CchangeKey%2CisDraft%2Csubject%2CtoRecipients%2CccRecipients%2CbccRecipients%2CconversationId");
   const start = action.prepare(review, "synthetic");
   assert.throws(() => action.prepare(review, "synthetic"));
-  assert.deepEqual(await start(), { status: "Completed", id: "D=" });
+  const completed = await start();
+  assert.equal(completed.status, "Completed");
+  assert.match(String(completed.id), referencePattern);
+  assert.notEqual(completed.id, refs.draft);
   await assert.rejects(start());
   assert.equal(calls.length, 2);
   assert.equal(calls[1]?.method, "PATCH");
@@ -130,11 +158,11 @@ test("subject-only PATCH checks the draft, never loads or rewrites the body, and
 test("body and recipient edits preserve original markup, inline IDs, quote, signature, subject and attachment fields", async t => {
   const bcc = "copy@example.test";
   const body = { contentType: "html", content: source.replace("Dear Pat", "Hello &lt;Pat&gt; &amp; Co") };
-  const { calls, run } = fixture(t, Response.json(draft), Response.json({
+  const { refs, calls, run } = await fixture(t, Response.json(draft), Response.json({
     ...draft, "@odata.etag": nextTag, changeKey: "V2", body, toRecipients: [], bccRecipients: [recipient(bcc)],
   }));
   const { review, result } = await run("mail.editDraft", {
-    id: draft.id, body: { find: "Dear Pat", replace: "Hello <Pat> & Co" }, to: [], bcc: [bcc],
+    id: refs.draft, body: { find: "Dear Pat", replace: "Hello <Pat> & Co" }, to: [], bcc: [bcc],
   });
   assert.equal(result.status, "Completed");
   assert.equal(calls[0]?.headers.get("Prefer"), "outlook.allow-unsafe-html");
@@ -165,8 +193,8 @@ function filing(id: string, displayName: string, deleted = "D") {
 }
 
 test("move verifies folder name and message version and returns the new ID", async t => {
-  const { calls, run } = fixture(t, ...filing("F=", "Files"), Response.json({ ...message, id: "MOVED", parentFolderId: "F=" }, { status: 201 }));
-  const { result, review } = await run("mail.move", { id: message.id, destinationId: "F=" });
+  const { refs, calls, run } = await fixture(t, ...filing("F=", "Files"), Response.json({ ...message, id: "MOVED", parentFolderId: "F=" }, { status: 201 }));
+  const { result, review } = await run("mail.move", { id: refs.message, destinationId: refs.files });
   assert.deepEqual(result, { status: "Completed", id: "MOVED" });
   assert.match(JSON.stringify(review), /Files/);
   assert.equal(calls[1]?.url, origin + "mailFolders/msgfolderroot?%24select=id");
@@ -178,9 +206,9 @@ test("move verifies folder name and message version and returns the new ID", asy
 });
 
 test("createReply keeps the original conversation, honors replyTo and cannot send", async t => {
-  const { calls, run } = fixture(t, Response.json(message),
+  const { refs, calls, run } = await fixture(t, Response.json(message),
     Response.json({ ...createdDraft, body: { contentType: "text", content: "Thanks" } }, { status: 201 }));
-  const { result, review } = await run("mail.createReply", { id: message.id, body: "Thanks" });
+  const { result, review } = await run("mail.createReply", { id: refs.message, body: "Thanks" });
   assert.deepEqual(result, { status: "Completed", id: draft.id });
   const fields = Object.fromEntries(review.fields.map(f => [f.label, f.value]));
   assert.equal(fields["Original sender"], "sender@example.test");
@@ -201,7 +229,7 @@ test("createReply keeps the original conversation, honors replyTo and cannot sen
 });
 
 test("draft creation and send are separate POSTs with fixed JSON and independent rights", async t => {
-  const { calls, run, grant } = fixture(t, Response.json({
+  const { calls, run, grant } = await fixture(t, Response.json({
     ...createdDraft, body: { contentType: "Text", content: compose.body },
   }, { status: 201 }), new Response(null, { status: 202 }));
   grant.rights = effectRights.filter(r => r.id === "mail.createDraft");
@@ -229,8 +257,8 @@ test("stale versions, tampered review fields, sent or unverifiable drafts stop b
     Response.json({ ...draft, bccRecipients: null }), Response.json({ ...draft, "@odata.nextLink": "https://example.test/" }),
     new Response('{"id":"bad","id":"D="}', { headers: { "Content-Type": "application/json" } }),
   ];
-  const { calls, effect } = fixture(t, Response.json(draft), Response.json(changed), Response.json(draft), ...failures);
-  const action = effect("mail.editDraft", { id: draft.id, subject: "New" });
+  const { refs, calls, effect } = await fixture(t, Response.json(draft), Response.json(changed), Response.json(draft), ...failures);
+  const action = effect("mail.editDraft", { id: refs.draft, subject: "New" });
   const stale = await action.review();
   await action.review();
   assert.throws(() => action.prepare(stale, "synthetic"));
@@ -265,9 +293,9 @@ test("a racing external save produces a conflict or unknown outcome without a se
     [Response.json({ ...changed, "@odata.etag": undefined }), { status: "Completed", id: draft.id }],
     [Response.json({ ...changed, changeKey: "V3" }), { status: "Completed", id: draft.id }],
   ];
-  const { calls, run } = fixture(t, ...cases.flatMap(([response]) => [Response.json(draft), response]));
+  const { refs, calls, run } = await fixture(t, ...cases.flatMap(([response]) => [Response.json(draft), response]));
   for (const [, expected] of cases) {
-    const { result, review } = await run("mail.editDraft", { id: draft.id, subject: "New" });
+    const { result, review } = await run("mail.editDraft", { id: refs.draft, subject: "New" });
     assert.match(JSON.stringify(review), /stale subject changes.*Body and recipient changes remain unverified.*unsynced/);
     assert.deepEqual(result, expected);
   }
@@ -280,37 +308,37 @@ test("redirects, loss, nonempty 202 and unexpected successes never authorize ret
   const replies = [Response.redirect("https://example.test/other", 307), new Error("lost"),
     new Response(null, { status: 204 }), new Response(null, { status: 408 }),
     new Response("private", { status: 202 }), new Response(null, { status: 503 })];
-  const { calls, run } = fixture(t, ...replies);
+  const { calls, run } = await fixture(t, ...replies);
   for (const _ of replies) assert.deepEqual((await run("mail.send", compose)).result, { status: "Unknown" });
   assert.equal(calls.length, replies.length);
   assert.ok(calls.every(r => r.url === origin + "sendMail" && r.redirect === "manual"));
 });
 
 test("write throttling blocks further prepare calls and reads across connections before dispatch", async t => {
-  const { calls, run, reader, grant } = fixture(t, new Response(null, {
+  const { calls, run, reader, grant } = await fixture(t, new Response(null, {
     status: 429, headers: { "Retry-After": "60" },
   }));
   assert.deepEqual((await run("mail.send", compose)).result, { status: "Rejected" });
   const action = mailEffect({ ...grant, lineage: "other" }, "mail.send", compose, reader);
   const review = await action.review();
   assert.throws(() => action.prepare(review, "synthetic"), { code: "throttled" });
-  const read = { id: "mail.read", revision: "1", effect: "read", scopes: ["Mail.Read"] };
+  const read = { id: "mail.read", revision: "2", effect: "read", scopes: ["Mail.Read"] };
   await assert.rejects(reader.read({ ...grant, rights: [read] }, "mail.list", {}), { code: "throttled" });
   assert.equal(calls.length, 1);
 });
 
 test("a mismatched destination, reply thread or extra draft recipient never yields a usable ID", async t => {
-  const { run } = fixture(t, ...filing("F", "Files"), Response.json(message, { status: 201 }), Response.json(message),
+  const { refs, run } = await fixture(t, ...filing("F", "Files"), Response.json(message, { status: 201 }), Response.json(message),
     Response.json({ ...draft, conversationId: "different" }, { status: 201 }),
     Response.json({ ...draft, ccRecipients: [recipient("other@example.test")] }, { status: 201 }));
-  assert.deepEqual((await run("mail.move", { id: message.id, destinationId: "F" })).result, { status: "Unknown" });
-  assert.deepEqual((await run("mail.createReply", { id: message.id, body: "hello" })).result, { status: "Unknown" });
+  assert.deepEqual((await run("mail.move", { id: refs.message, destinationId: refs.folder })).result, { status: "Unknown" });
+  assert.deepEqual((await run("mail.createReply", { id: refs.message, body: "hello" })).result, { status: "Unknown" });
   assert.deepEqual((await run("mail.createDraft", compose)).result, { status: "Unknown" });
 });
 
 test("a provider success with a different body is uncertain, with no fallback to a new draft", async t => {
-  const { calls, run } = fixture(t, Response.json(draft), Response.json({ ...draft, "@odata.etag": nextTag, changeKey: "V2" }));
-  const { result } = await run("mail.editDraft", { id: draft.id, body: { find: "Dear Pat", replace: "Hi" } });
+  const { refs, calls, run } = await fixture(t, Response.json(draft), Response.json({ ...draft, "@odata.etag": nextTag, changeKey: "V2" }));
+  const { result } = await run("mail.editDraft", { id: refs.draft, body: { find: "Dear Pat", replace: "Hi" } });
   assert.deepEqual(result, { status: "Unknown" });
   assert.deepEqual(calls.map(r => r.method), ["GET", "PATCH"]);
 });
@@ -321,10 +349,10 @@ test("created drafts and replies need the exact reviewed text and format before 
     { contentType: "text", content: compose.body + " unexpected text" }, { contentType: "text", content: null },
   ];
   const created = (body: unknown) => Response.json({ ...createdDraft, body }, { status: 201 });
-  const { calls, run } = fixture(t, ...bodies.flatMap(body => [created(body), Response.json(message), created(body)]));
+  const { refs, calls, run } = await fixture(t, ...bodies.flatMap(body => [created(body), Response.json(message), created(body)]));
   for (const _ of bodies) {
     assert.deepEqual((await run("mail.createDraft", compose)).result, { status: "Unknown" });
-    assert.deepEqual((await run("mail.createReply", { id: message.id, body: compose.body })).result, { status: "Unknown" });
+    assert.deepEqual((await run("mail.createReply", { id: refs.message, body: compose.body })).result, { status: "Unknown" });
   }
   assert.equal(calls.length, bodies.length * 3);
 });
@@ -353,10 +381,10 @@ test("HTML opening edits preserve CRLF and simple Outlook typography byte for by
 
 test("reply preview binds the sender, original recipients and attachment status even when Reply-To is present", async t => {
   const invalid = ["sender", "from", "replyTo", "toRecipients", "ccRecipients", "bccRecipients", "hasAttachments"];
-  const { effect, calls } = fixture(t, ...invalid.map(key => Response.json({ ...message, [key]: null })),
+  const { refs, effect, calls } = await fixture(t, ...invalid.map(key => Response.json({ ...message, [key]: null })),
     Response.json(message), Response.json({ ...message, sender: recipient("different@example.test") }),
     Response.json({ ...message, replyTo: [], hasAttachments: false }));
-  const plan = effect("mail.createReply", { id: message.id, body: "Thanks" });
+  const plan = effect("mail.createReply", { id: refs.message, body: "Thanks" });
   for (const _ of invalid) await assert.rejects(plan.review(), { code: "provider_error" });
   const old = await plan.review();
   assert.notDeepEqual(await plan.review(), old);
@@ -374,10 +402,10 @@ test("new drafts and replies with unverifiable or contradictory attachments stay
     const value = { ...createdDraft, body: { contentType: "text", content: compose.body }, ...variant };
     return [Response.json(value, { status: 201 }), Response.json(message), Response.json(value, { status: 201 })];
   });
-  const { run, calls } = fixture(t, ...responses);
+  const { refs, run, calls } = await fixture(t, ...responses);
   for (const _ of variants) {
     assert.deepEqual((await run("mail.createDraft", compose)).result, { status: "Unknown" });
-    assert.deepEqual((await run("mail.createReply", { id: message.id, body: compose.body })).result, { status: "Unknown" });
+    assert.deepEqual((await run("mail.createReply", { id: refs.message, body: compose.body })).result, { status: "Unknown" });
   }
   assert.equal(calls.length, variants.length * 3);
   assert.ok(calls.every(request => !new URL(request.url).pathname.includes("send")));
@@ -385,22 +413,22 @@ test("new drafts and replies with unverifiable or contradictory attachments stay
 
 test("filing uses the canonical Deleted Items ID and keeps explicit removal permission live until dispatch", async t => {
   const removal = () => filing("F", "Papierkorb", "F");
-  const { effect, calls, grant, run } = fixture(t, ...removal(), ...removal(), ...removal(), ...removal(),
+  const { refs, effect, calls, grant, run } = await fixture(t, ...removal(), ...removal(), ...removal(), ...removal(),
     Response.json({ ...message, id: "NEW", parentFolderId: "F" }, { status: 201 }));
-  const args = { id: message.id, destinationId: "F" };
-  const allowed = [...effectRights, removalRight];
+  const args = { id: refs.message, destinationId: refs.folder };
+  const allowed = [...effectRights, ...rights, removalRight];
   await assert.rejects(effect("mail.move", args).review(), { code: "unavailable" });
   grant.rights = allowed;
   const revoked = effect("mail.move", args);
   const first = await revoked.review();
   assert.equal(first.removal, true);
   assert.match(JSON.stringify(first), /Deleted Items/);
-  grant.rights = effectRights;
+  grant.rights = [...effectRights, ...rights];
   assert.throws(() => revoked.prepare(first, "synthetic"), { code: "unavailable" });
   grant.rights = allowed;
   const changed = effect("mail.move", args);
   const send = changed.prepare(await changed.review(), "synthetic");
-  grant.rights = effectRights;
+  grant.rights = [...effectRights, ...rights];
   await assert.rejects(async () => send(), { code: "unavailable" });
   assert.ok(calls.every(r => r.method === "GET"));
   grant.rights = allowed;
@@ -409,10 +437,10 @@ test("filing uses the canonical Deleted Items ID and keeps explicit removal perm
 });
 
 test("an ordinary folder called Deleted Items remains a filing target, and an unresolved special folder stops the move", async t => {
-  const { run, effect, calls } = fixture(t, Response.json(message), Response.json({ id: "root" }), Response.json({}),
+  const { refs, run, effect, calls } = await fixture(t, Response.json(message), Response.json({ id: "root" }), Response.json({}),
     ...filing("F", "Deleted Items"),
     Response.json({ ...message, id: "NEW", parentFolderId: "F" }, { status: 201 }));
-  const args = { id: message.id, destinationId: "F" };
+  const args = { id: refs.message, destinationId: refs.folder };
   await assert.rejects(effect("mail.move", args).review(), { code: "provider_error" });
   const { result, review } = await run("mail.move", args);
   assert.equal(review.removal, undefined);
@@ -427,8 +455,8 @@ test("duplicate folder names show both verified paths and bind every ancestor ac
     response(message.parentFolderId, "Archive", "A"), response("A", "Client", "root"),
     response("F", "Archive", destinationParent), response(destinationParent, "Family", "root"),
   ];
-  const { calls, effect } = fixture(t, ...review("B"), ...review("C"));
-  const move = effect("mail.move", { id: message.id, destinationId: "F" });
+  const { refs, calls, effect } = await fixture(t, ...review("B"), ...review("C"));
+  const move = effect("mail.move", { id: refs.message, destinationId: refs.folder });
   const approved = await move.review();
   const fields = Object.fromEntries(approved.fields.map(f => [f.label, f.value]));
   assert.equal(fields["Source folder"], '"Client" / "Archive"');
@@ -444,9 +472,9 @@ test("duplicate folder names show both verified paths and bind every ancestor ac
 test("filing refuses cycles, unreadable ancestors and a hidden removal through a child of Deleted Items", async t => {
   const start = (parentFolderId: string) => [...filing("F", "New").slice(0, 4),
     Response.json({ id: "F", displayName: "New", parentFolderId })];
-  const { calls, effect } = fixture(t, ...start("F"), ...start("A"), new Response(null, { status: 403 }),
+  const { refs, calls, effect } = await fixture(t, ...start("F"), ...start("A"), new Response(null, { status: 403 }),
     ...start("D"), Response.json({ id: "D", displayName: "Bin", parentFolderId: "root" }));
-  const move = effect("mail.move", { id: message.id, destinationId: "F" });
+  const move = effect("mail.move", { id: refs.message, destinationId: refs.folder });
   for (let i = 0; i < 3; i++) await assert.rejects(move.review());
   assert.ok(calls.every(call => call.method === "GET"));
 });
@@ -454,10 +482,10 @@ test("filing refuses cycles, unreadable ancestors and a hidden removal through a
 test("one move review reuses common ancestors and stops before a sixteenth preflight", async t => {
   const folder = (id: string, parentFolderId: string) => Response.json({ id, displayName: id, parentFolderId });
   const start = () => [...filing("F", "Filed").slice(0, 3), folder(message.parentFolderId, "shared")];
-  const { effect, calls } = fixture(t, ...start(), folder("shared", "root"), folder("F", "shared"),
+  const { refs, effect, calls } = await fixture(t, ...start(), folder("shared", "root"), folder("F", "shared"),
     ...start(), folder("shared", "root"), folder("F", "p0"),
     ...Array.from({ length: 9 }, (_, i) => folder("p" + i, "p" + (i + 1))));
-  const move = effect("mail.move", { id: message.id, destinationId: "F" });
+  const move = effect("mail.move", { id: refs.message, destinationId: refs.folder });
   const first = await move.review();
   assert.equal(calls.length, 6);
   assert.deepEqual(first.preconditions?.source, ["shared", message.parentFolderId]);
@@ -476,9 +504,9 @@ test("draft edits fail closed on absent, malformed, duplicate or conflicting pro
     Response.json({ ...draft, "@odata.etag": null }, { headers: { ETag: tag } }),
     Response.json(draft, { headers: { ETag: nextTag } }),
   ];
-  const { effect, calls } = fixture(t, ...failures);
+  const { refs, effect, calls } = await fixture(t, ...failures);
   for (const _ of failures) {
-    const step = effect("mail.editDraft", { id: draft.id, subject: "New" });
+    const step = effect("mail.editDraft", { id: refs.draft, subject: "New" });
     await assert.rejects(step.review(), { code: "provider_error" });
     assert.throws(() => step.prepare({ title: "Edit", fields: [], etag: tag }, "synthetic"), { code: "unavailable" });
   }
@@ -489,9 +517,9 @@ test("draft edits fail closed on absent, malformed, duplicate or conflicting pro
 test("only the exact draft validator from the current review reaches the single conditional PATCH", async t => {
   const strong = '"strong-opaque-tag"';
   const headerOnly = () => Response.json({ ...draft, "@odata.etag": undefined }, { headers: { ETag: strong } });
-  const { calls, effect, grant } = fixture(t, Response.json(draft), headerOnly(), headerOnly(),
+  const { refs, calls, effect, grant } = await fixture(t, Response.json(draft), headerOnly(), headerOnly(),
     Response.json(draft, { headers: { ETag: tag } }), headerOnly(), new Response(null, { status: 412 }));
-  const step = effect("mail.editDraft", { id: draft.id, subject: "New" });
+  const step = effect("mail.editDraft", { id: refs.draft, subject: "New" });
   const old = await step.review();
   const fresh = await step.review();
   assert.equal(fresh.changeKey, old.changeKey);
@@ -502,11 +530,90 @@ test("only the exact draft validator from the current review reaches the single 
   const revoked = step.prepare(await step.review(), "synthetic");
   grant.rights = effectRights.filter(right => right.id !== "mail.editDraft");
   await assert.rejects(revoked(), { code: "unavailable" });
-  grant.rights = effectRights;
+  grant.rights = [...effectRights, ...rights];
   const run = step.prepare(await step.review(), "synthetic");
   assert.deepEqual(await run(), { status: "Rejected", conflict: true });
   await assert.rejects(run(), { code: "unavailable" });
   assert.deepEqual(calls.map(r => r.method), ["GET", "GET", "GET", "GET", "GET", "PATCH"]);
   assert.equal(calls.at(-1)?.headers.get("If-Match"), strong);
   assert.deepEqual(await calls.at(-1)?.json(), { subject: "New" });
+});
+
+test("raw or mismatched selectors and stale producer grants cannot reach preview", async t => {
+  const { calls, grant, refs, effect } = await fixture(t);
+  for (const [op, args] of [
+    ["mail.editDraft", { id: draft.id, subject: "New" }],
+    ["mail.createReply", { id: message.id, body: "Hello" }],
+    ["mail.move", { id: message.id, destinationId: refs.folder }],
+    ["mail.move", { id: refs.message, destinationId: "F" }],
+  ] as const) assert.throws(() => effect(op, args), { code: "invalid_arguments" });
+  for (const [op, args] of [
+    ["mail.editDraft", { id: refs.thread, subject: "New" }],
+    ["mail.createReply", { id: refs.folder, body: "Hello" }],
+    ["mail.move", { id: refs.message, destinationId: refs.draft }],
+  ] as const) await assert.rejects(effect(op, args).review(), { code: "invalid_arguments" });
+  for (const revision of ["1", "stale"]) {
+    grant.rights = [...effectRights, { ...rights[0], revision }];
+    await assert.rejects(effect("mail.editDraft", { id: refs.draft, subject: "New" }).review(), { code: "unavailable" });
+  }
+  for (const [op, revision] of [["mail.move", "1"], ["mail.createDraft", "1"], ["mail.createReply", "2"], ["mail.editDraft", "2"]] as const) {
+    grant.rights = effectRights.map(right => right.id === op ? { ...right, revision } : right);
+    assert.throws(() => effect(op, effectOperations.find(item => item.op === op)!.example), { code: "unavailable" });
+  }
+  assert.equal(calls.length, 0);
+});
+
+test("an approved draft receipt enables conditional editing with no mailbox read, only while its issuer remains active", async t => {
+  const { calls, grant, reader, effect } = await fixture(t,
+    Response.json({ ...createdDraft, body: { contentType: "Text", content: compose.body } }, { status: 201 }),
+    Response.json(draft), Response.json(draft), Response.json(changed));
+  const narrow = effectRights.filter(r => r.id === "mail.createDraft" || r.id === "mail.editDraft");
+  grant.rights = narrow;
+  const create = effect("mail.createDraft", compose);
+  const completed = await create.prepare(await create.review(), "synthetic")();
+  assert.equal(completed.status, "Completed");
+  assert.match(String(completed.id), referencePattern);
+  const edit = effect("mail.editDraft", { id: completed.id, subject: "New" });
+  await assert.rejects(reader.read(grant, "mail.get", { id: completed.id }), { code: "unavailable" });
+  const first = await edit.review();
+  assert.equal(first.expiresAt, completed.referenceExpiresAt);
+  const start = edit.prepare(first, "synthetic");
+  grant.rights = narrow.filter(r => r.id === "mail.editDraft");
+  await assert.rejects(start(), { code: "unavailable" });
+  await assert.rejects(edit.review(), { code: "unavailable" });
+  grant.rights = narrow;
+  const result = await edit.prepare(await edit.review(), "synthetic")();
+  assert.equal(result.status, "Completed");
+  assert.match(String(result.id), referencePattern);
+  assert.notEqual(result.id, completed.id);
+  assert.deepEqual(calls.map(r => r.method), ["POST", "GET", "GET", "PATCH"]);
+  assert.equal(calls.at(-1)!.headers.get("If-Match"), tag);
+  assert.equal(calls.at(-1)!.url, origin + "messages/D%3D");
+});
+
+test("approved writes stay completed without an ID if protected receipt storage fails", async t => {
+  const { calls, store, effect, refs } = await fixture(t, Response.json(draft), Response.json(changed));
+  const edit = effect("mail.editDraft", { id: refs.draft, subject: "New" });
+  const start = edit.prepare(await edit.review(), "synthetic");
+  store.put = async () => { throw Error("storage failed"); };
+  assert.deepEqual(await start(), { status: "Completed" });
+  await assert.rejects(start());
+  assert.deepEqual(calls.map(r => r.method), ["GET", "PATCH"]);
+});
+
+test("folder and conversation drift block preview, including re-parented destination folders", async t => {
+  const { grant, store, calls, effect, refs } = await fixture(t,
+    Response.json({ ...draft, parentFolderId: "other" }), Response.json({ ...draft, conversationId: "other" }),
+    ...filing("F", "Files"));
+  const target = { ...draft };
+  const child = { id: "F" };
+  await issueMail(grant, store, "mail.folderMessages", [target], Date.now() + 60_000, grant.recheck, message.parentFolderId);
+  await issueMail(grant, store, "mail.children", [child], Date.now() + 60_000, grant.recheck, "priorParent");
+  const edit = effect("mail.editDraft", { id: target.id, subject: "New" });
+  await assert.rejects(edit.review(), { code: "provider_error" });
+  await assert.rejects(edit.review(), { code: "provider_error" });
+  const move = effect("mail.move", { id: refs.message, destinationId: child.id });
+  await assert.rejects(move.review(), { code: "provider_error" });
+  assert.ok(calls.every(call => call.method === "GET"));
+  assert.match(new URL(calls[0]!.url).searchParams.get("$select")!, /conversationId,parentFolderId/);
 });

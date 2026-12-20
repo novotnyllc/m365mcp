@@ -7,12 +7,17 @@ const message = {
   subject: "Review <proposal>", body: "First line\n<img src=x> & text\n" + "LongField".repeat(35),
 };
 const draft = {
-  id: "draft", changeKey: "initial", isDraft: true, subject: "Original",
+  id: "draft", conversationId: "draftThread", "@odata.etag": 'W/"EQA+1=="', changeKey: "initial", isDraft: true, subject: "Original",
   toRecipients: message.to.map(recipient), ccRecipients: message.cc.map(recipient), bccRecipients: message.bcc.map(recipient),
   body: { contentType: "html", content: '<p>Dear Alex</p><img src="cid:sig"><blockquote>Quoted history</blockquote>' },
 };
 const draftPath = "/v1.0/me/messages/draft";
 const sendPath = "/v1.0/me/sendMail";
+
+export function assertMailReferences({ id, conversationId }) {
+  for (const value of [id, conversationId]) assert.match(value, /^ref_[\w-]+\.[\w-]+$/);
+  assert.notEqual(id, conversationId);
+}
 
 export function mailbox() {
   const writes = [];
@@ -34,7 +39,8 @@ export function mailbox() {
       if (pathname === sendPath) return new Response(null, { status: this.sendStatus });
       assert.equal(pathname, draftPath);
       assert.equal(method, "PATCH");
-      Object.assign(current, body, { changeKey: crypto.randomUUID() });
+      assert.equal(request.headers.get("If-Match"), current["@odata.etag"]);
+      Object.assign(current, body, { changeKey: crypto.randomUUID(), "@odata.etag": 'W/"' + crypto.randomUUID() + '"' });
       return Response.json(current);
     },
   };
@@ -56,7 +62,7 @@ async function fields(page) {
   return Object.fromEntries(labels.map((label, index) => [label, values[index]]));
 }
 
-export async function approvalChecks({ mail, call, sender, sibling, editor, reader, review, evict }) {
+export async function approvalChecks({ mail, call, sender, sibling, editor, reader, foreignId, review, evict }) {
   async function input(tokens, op, args) {
     const result = await call(tokens, "microsoft365_discover", { op });
     assert.equal(result.isError, false);
@@ -85,10 +91,18 @@ export async function approvalChecks({ mail, call, sender, sibling, editor, read
   }
 
   const send = await input(sender, "mail.send", message);
-  const edit = await input(editor, "mail.editDraft", { id: draft.id, subject: "Revised" });
+  const listed = await execute(editor, await input(editor, "mail.list", { limit: 5 }));
+  assert.equal(listed.items.length, 1);
+  assertMailReferences(listed.items[0]);
+  const { id, conversationId } = listed.items[0];
+  const edit = await input(editor, "mail.editDraft", { id, subject: "Revised" });
+  for (const wrongId of [draft.id, conversationId, foreignId]) {
+    const invalid = await input(editor, "mail.editDraft", { id: wrongId, subject: "Invalid" });
+    await execute(editor, invalid, true);
+  }
   const read = await input(reader, "mail.search", { query: "invoice" });
   for (const [tokens, rev, forbidden] of [
-    [reader, read.rev, [send, edit]], [sender, send.rev, [edit, read]], [editor, edit.rev, [send, read]],
+    [reader, read.rev, [send, edit]], [sender, send.rev, [edit, read]], [editor, edit.rev, [send]],
   ]) {
     for (const request of forbidden) await execute(tokens, { ...request, rev }, true);
   }
@@ -139,15 +153,17 @@ export async function approvalChecks({ mail, call, sender, sibling, editor, read
   const subject = await execute(editor, edit);
   assert.match(await review(subject, "allow", async page => {
     const details = await fields(page);
-    await consequence(page, "Update draft", /Simultaneous edits.*may be lost/);
+    await consequence(page, "Update draft", /If-Match.*stale subject changes.*Body and recipient changes remain unverified.*Unsynced saves/);
     assert.equal(details["New subject"], edit.args.subject);
     assert.equal(details["Resulting BCC"], message.bcc[0]);
-    assert.match(details["Concurrent edits"], /Outlook cannot be locked/);
+    assert.match(details["Concurrent edits"], /checks the reviewed version.*unsynced Outlook save/);
   }), /Completed/);
-  assert.equal((await status(editor, edit, "Completed")).id, draft.id);
+  const updatedDraft = await status(editor, edit, "Completed");
+  assert.match(updatedDraft.id, /^ref_[\w-]+\.[\w-]+$/);
+  assert.notEqual(updatedDraft.id, id);
   assert.deepEqual(mail.writes[1], { method: "PATCH", pathname: draftPath, body: { subject: edit.args.subject } });
 
-  const body = await input(editor, "mail.editDraft", { id: draft.id, body: { find: "Dear Alex", replace: "Hi Alex" } });
+  const body = await input(editor, "mail.editDraft", { id: updatedDraft.id, body: { find: "Dear Alex", replace: "Hi Alex" } });
   const updated = { ...draft.body, content: draft.body.content.replace("Dear Alex", "Hi Alex") };
   assert.match(await review(await execute(editor, body), "allow", async page => {
     const details = await fields(page);
@@ -157,14 +173,15 @@ export async function approvalChecks({ mail, call, sender, sibling, editor, read
   await status(editor, body, "Completed");
   assert.deepEqual(mail.writes[2], { method: "PATCH", pathname: draftPath, body: { body: updated } });
 
-  const stale = await input(editor, "mail.editDraft", { id: draft.id, subject: "Must not be applied" });
+  const stale = await input(editor, "mail.editDraft", { id, subject: "Must not be applied" });
   const waiting = await execute(editor, stale);
   assert.match(await review(waiting, "allow", async page => {
     assert.equal((await fields(page))["New subject"], stale.args.subject);
     mail.current.changeKey = "externalSave";
+    mail.current["@odata.etag"] = 'W/"EQA+3=="';
   }), /Not sent.*fresh review/);
   await status(editor, stale, "NotSent");
-  assert.deepEqual(mail.current, { ...draft, subject: edit.args.subject, body: updated, changeKey: "externalSave" });
+  assert.deepEqual(mail.current, { ...draft, subject: edit.args.subject, body: updated, changeKey: "externalSave", "@odata.etag": 'W/"EQA+3=="' });
   assert.equal(mail.writes.length, 3);
   assert.equal(mail.calls, 9); // Three writes and two version checks for each draft proposal.
 
