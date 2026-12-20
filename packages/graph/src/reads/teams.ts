@@ -63,7 +63,7 @@ const sharedFields = { id: "guid", displayName: "string", isHostTeam: "boolean" 
 // A hosted content ID can encode a download location. Seal it before returning the page.
 const hostedContent = {
   documentation: "chatmessage-list-hostedcontents", skipSelect: true, skipTop: true,
-  fields: { id: "id", contentType: textOrNull },
+  fields: { id: "id" },
 } as const;
 const messageContent = {
   topic: "teams.messageContent", documentation: "chatmessage-get", skipSelect: true, paging: "single", teamsText: true,
@@ -266,12 +266,13 @@ export const reads: readonly ReadContract[] = [
     terms: "chat details visibility hidden topic tema chat oculto チャット 非表示 件名",
     scope: "Chat.ReadBasic", path: "/chats/{chat-id}", operationId: "chats.chat.GetChat", documentation: "chat-get",
     paging: "single", skipSelect: true,
+    consumes: { chatId: { kind: "teams.chat", from: ["teams.chats", "teams.chatViews"] } },
     fields: { id: "teamsChatId", topic: textOrNull, chatType: "string", viewpoint: { isHidden: "boolean" } },
   }),
   defineRead({
     ...get, ...chatMessage, ...hostedContent, op: "teams.chatHosted", topic: "teams.chats",
     label: { en: "List inline items in a chat message", es: "Listar elementos insertados en un mensaje de chat", ja: "チャットのメッセージ内の埋め込み項目を一覧表示" },
-    description: "List inline items and available content types in one chat message without downloading them.",
+    description: "List protected references for inline items in one chat message. File bytes and links are omitted.",
     terms: "chat inline media hosted content elementos insertados chat 埋め込み チャット",
     scope: "Chat.Read", path: chatPath + "/hostedContents", operationId: "chats.messages.ListHostedContents",
     produces: { field: "id", kind: "teams.chatHosted" },
@@ -279,15 +280,15 @@ export const reads: readonly ReadContract[] = [
   defineRead({
     ...get, ...post, ...hostedContent, op: "teams.postHosted", topic: "teams.channels",
     label: { en: "List inline items in a channel post", es: "Listar elementos insertados en una publicación", ja: "チャネル投稿内の埋め込み項目を一覧表示" },
-    description: "List inline items and available content types in one channel post without downloading them.",
-    terms: "channel post inline media hosted content publicación elementos insertados  チャネル投稿 埋め込み",
+    description: "List protected references for inline items in one channel post. File bytes and links are omitted.",
+    terms: "channel post inline media hosted content publicación elementos insertados チャネル投稿 埋め込み",
     scope: "ChannelMessage.Read.All", path: postPath + "/hostedContents", operationId: "teams.channels.messages.ListHostedContents",
     produces: { field: "id", kind: "teams.postHosted" },
   }),
   defineRead({
     ...get, ...reply, ...hostedContent, op: "teams.replyHosted", topic: "teams.channels",
     label: { en: "List inline items in a channel reply", es: "Listar elementos insertados en una respuesta del canal", ja: "チャネル返信内の埋め込み項目を一覧表示" },
-    description: "List inline items and available content types in one channel reply without downloading them.",
+    description: "List protected references for inline items in one channel reply. File bytes and links are omitted.",
     terms: "channel thread reply inline media hosted content respuesta elementos insertados チャネル返信 埋め込み",
     scope: "ChannelMessage.Read.All", path: replyPath + "/hostedContents",
     operationId: "teams.channels.messages.replies.ListHostedContents", produces: { field: "id", kind: "teams.replyHosted" },
@@ -307,7 +308,7 @@ export const reads: readonly ReadContract[] = [
   defineRead({
     ...get, op: "teams.memberPresence", topic: "teams.participantPresence", target: "users",
     label: { en: "Check a chat participant's availability", es: "Consultar la disponibilidad de un participante del chat", ja: "チャット参加者のプレゼンスを確認" },
-    description: "Check availability and activity for a verified participant from your organization in one of your chats.",
+    description: "Check a verified chat participant's availability and activity. Microsoft requires access to presence across your organization.",
     terms: "presence online busy available chat participant presencia disponibilidad participante チャット参加者 在席状況",
     scope: "Presence.Read.All", path: "/users/{user-id}/presence", operationId: "users.GetPresence", documentation: "presence-get",
     paging: "single", skipSelect: true, matchArgs: { id: "userId" },
@@ -324,6 +325,9 @@ export const reads: readonly ReadContract[] = [
     description: "Read one chat message's text, mentions, timestamps and attachment names and types. Links and files are omitted.",
     terms: "chat message text mentions attachments mensaje chat menciones adjuntos チャット メッセージ 本文 メンション 添付",
     scope: "Chat.Read", path: chatPath, operationId: "chats.GetMessages", matchArgs: { chatId: "chatId" },
+    consumes: { ...chatMessage.consumes, messageId: {
+      ...chatMessage.consumes.messageId, from: ["teams.chatMessages", "teams.pinnedMessages"],
+    } },
   }),
   defineRead({
     ...get, ...post, ...messageContent, op: "teams.post",
@@ -339,5 +343,40 @@ export const reads: readonly ReadContract[] = [
     terms: "channel reply thread text mentions attachments respuesta hilo menciones adjuntos チャネル 返信 スレッド 本文 メンション 添付",
     scope: "ChannelMessage.Read.All", path: replyPath, operationId: "teams.channels.messages.GetReplies",
     matchArgs: { ...channelIdentity, replyToId: "messageId" },
+  }),
+  defineRead({
+    ...get, op: "teams.chatViews", topic: "teams.chats", target: "me",
+    label: { en: "List my chat visibility settings", es: "Listar la visibilidad de mis chats", ja: "自分のチャットの表示状態を一覧表示" },
+    description: "Show each chat's type, last update and whether it is hidden from your chat list.",
+    terms: "hidden chats visible chat list ocultos visibles lista chats 非表示 チャット 一覧",
+    scope: "Chat.ReadBasic", path: "/me/chats", operationId: "me.ListChats", documentation: "chat-list",
+    example: { limit: 5 }, skipSelect: true, pagingKey: "$skiptoken",
+    fields: { id: "teamsChatId", chatType: "string", lastUpdatedDateTime: textOrNull, viewpoint: { isHidden: "boolean" } },
+    produces: { field: "id", kind: "teams.chat" },
+  }),
+  defineRead({
+    ...get, ...chat, op: "teams.pinnedMessages", topic: "teams.chats",
+    label: { en: "List pinned chat messages", es: "Listar mensajes anclados en el chat", ja: "チャットのピン留めメッセージを一覧表示" },
+    description: "Show protected references to pinned messages in the selected chat. Reading the text requires separate permission.",
+    terms: "pinned messages chat mensajes fijados anclados chat ピン留め チャット",
+    scope: "Chat.Read", path: "/chats/{chat-id}/pinnedMessages", operationId: "chats.ListPinnedMessages",
+    documentation: "chat-list-pinnedmessages", skipSelect: true, skipTop: true, fields: { id: "id" },
+    produces: { field: "id", kind: "teams.chatMessage" },
+  }),
+  defineRead({
+    ...get, ...chat, op: "teams.chatTabs", topic: "teams.tabs",
+    label: { en: "List tab names in a chat", es: "Listar nombres de pestañas en un chat", ja: "チャットのタブ名を一覧表示" },
+    description: "Show tab names in one chat. Microsoft requires permission to read tab names and settings across Teams.",
+    terms: "chat tabs names pestañas chat nombres チャット タブ 一覧",
+    scope: "TeamsTab.Read.All", path: "/chats/{chat-id}/tabs", operationId: "chats.ListTabs",
+    documentation: "chat-list-tabs", skipTop: true, fields: { displayName: "string" },
+  }),
+  defineRead({
+    ...get, ...channel, op: "teams.channelTabs", topic: "teams.tabs",
+    label: { en: "List tab names in a channel", es: "Listar nombres de pestañas en un canal", ja: "チャネルのタブ名を一覧表示" },
+    description: "Show tab names in one channel. Microsoft requires permission to read tab names and settings across Teams.",
+    terms: "channel tabs names pestañas canal nombres チャネル タブ 一覧",
+    scope: "TeamsTab.Read.All", path: channelPath + "/tabs", operationId: "teams.channels.ListTabs",
+    documentation: "channel-list-tabs", skipTop: true, fields: { displayName: "string" },
   }),
 ];

@@ -63,7 +63,7 @@ function columns(fields: Fields, depth: number, stringLimit = 4096, cells = fals
   const types: string[] = [];
   if (!object(fields) || !Object.keys(fields).length) throw new Error("Empty projection");
   for (const [key, field] of Object.entries(fields)) {
-    if (!fieldName(key) || key === "nullable" || key === "optional") throw new Error("Invalid projection field");
+    if (!fieldName(key) || (depth > 0 && key === "id") || key === "nullable" || key === "optional") throw new Error("Invalid projection field");
     const optional = object(field) && "optional" in field;
     if (optional && Object.keys(field).length !== 1) throw new Error("Invalid optional field");
     const { schema, type } = column(optional ? field.optional : field, depth + 1, cells);
