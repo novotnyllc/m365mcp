@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import type { Consumes } from "../../packages/graph/src/references.ts";
-import { assetTemplate, workbookTask } from "./resolution-workbook-assets.ts";
+import { assetTemplate, listingOnly, workbookTask } from "./resolution-workbook-assets.ts";
 import { numericFunction } from "./provenance-functions.ts";
 import type { Transport } from "./resolution.ts";
 import type { Source } from "./families.ts";
@@ -78,10 +78,14 @@ export function verifyWorkbookChain(consumer: Transport, registry: ReadonlyMap<s
     assert.deepEqual(ref.parents, ["driveId"], "unbound workbook item");
     for (const id of ref.from) {
       if (id === named) {
-        assert(direct && snapshot === "fileEvidence" && consumer.operationId === "drives.GetItemsContentStream" &&
+        const sheetList = consumer.id === "excel.worksheets.list" && consumer.method === "GET" &&
+          consumer.version === "v1.0" && consumer.path === item + "/workbook/worksheets" &&
+          consumer.operationId === "v1.0:api/workbook-list-worksheets.md#GET /me/drive/items/{}/workbook/worksheets" &&
+          consumer.effect === "read" && consumer.scope === "Files.ReadWrite";
+        const media = snapshot === "fileEvidence" && consumer.operationId === "drives.GetItemsContentStream" &&
           consumer.version === "beta" && consumer.effect === "read" && consumer.method === "GET" &&
-          ["files.textRange", "files.document.docx", "files.document.pptx", "files.document.xlsx"].includes(consumer.id),
-        "unexpected exact-name consumer");
+          ["files.textRange", "files.document.docx", "files.document.pptx", "files.document.xlsx"].includes(consumer.id);
+        assert(direct && (sheetList || media), "unexpected exact-name consumer");
         const parent = producer("files.drive.root.get", "/me/drive/root");
         assert.deepEqual(parent, { args: { driveId: "driveId" }, produces: { field: "id", kind: "files.driveRoot" },
           consumes: { driveId: { kind: "files.drive", from: [drive] } }, rootEvidence: true, localItem: true,
@@ -141,6 +145,9 @@ export function workbookTemplate(t: Transport, registry: ReadonlyMap<string, Tra
   assert.deepEqual(ids, { "driveItem-id": "driveItemId", "id|name": name });
   const parent = JSON.parse(entry.preconditions);
   assert.deepEqual(parent.produces, { kind, field: "id" });
-  assert.deepEqual(consumes, { ...parent.consumes, [name]: { kind, from: [producer], parents: ["driveId", "driveItemId"] } });
+  const namedPreflight = "role" in t && t.role === "preflight" && t.authority === "excel.comments.create" &&
+    consumes?.driveItemId?.from?.includes("files.drive.root.byName.get");
+  const source = sheet && !namedPreflight ? listingOnly(parent.consumes) : parent.consumes;
+  assert.deepEqual(consumes, { ...source, [name]: { kind, from: [producer], parents: ["driveId", "driveItemId"] } });
   return t.path.replace("{driveItem-id}", "{}").replace("{id|name}", "{}").replace("{address}", "<address>");
 }

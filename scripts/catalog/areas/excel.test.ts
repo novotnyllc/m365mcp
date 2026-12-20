@@ -4,7 +4,7 @@ import { classify, documentationSource, review, type Source } from "../families.
 import { resolveSources, trustedChanges, trustedReads, type Resolution } from "../resolution.ts";
 import { changes } from "../../../packages/graph/src/changes/excel.ts";
 import { reads } from "../../../packages/graph/src/reads/excel.ts";
-import { reads as fileReads } from "../../../packages/graph/src/reads/files.ts";
+import { driveRootGet, reads as listedFileReads, rootByName } from "../../../packages/graph/src/reads/files.ts";
 import { numericFunctions } from "../../../packages/graph/src/numeric-functions.ts";
 import { extraChanges } from "../../../packages/graph/src/registry.ts";
 import { area, changeProofs, resolutions } from "./excel.ts";
@@ -176,6 +176,12 @@ const heldSelections = [
   ...selected.flatMap(([, , path, , twin]) => (twin ? [page("beta", twin, "GET " + path)] : [])),
   page("beta", "worksheet-usedrange", "GET " + sheetPath + "/UsedRange"), driveRange,
 ];
+// The exact root filename lookup and the root read it depends on feed the worksheet list alone.
+const fileReads = [...listedFileReads, driveRootGet, rootByName];
+const namedRows = [
+  page("v1.0", "driveitem-get", "GET /me/drive/root", ["Files.Read", "Files.ReadWrite"], "Files"),
+  page("v1.0", "driveitem-get", "GET /drives/{}/root:/{}", ["Files.Read", "Files.ReadWrite"], "Files"),
+];
 const helperRows = [
   page("v1.0", "driveitem-get", "GET /me/drive/items/{}", ["Files.Read", "Files.ReadWrite"], "Files"),
   page("v1.0", "workbook-createsession", "POST " + own + "/createSession"),
@@ -194,7 +200,7 @@ const sources = [
   page("v1.0", "workbook-list-worksheets", lists.worksheets), page("beta", "workbook-list-worksheets", lists.worksheets),
   page("v1.0", "worksheet-list", lists.worksheets), page("v1.0", "table-list", lists.tables), page("beta", "table-list", lists.tables),
   page("v1.0", "workbook-list-names", lists.names), page("beta", "workbook-list-names", lists.names),
-  page("v1.0", "nameditem-list", lists.names), ...helperRows, ...unproven, ...functionRows, ...driveFunctions, ...selectionRows,
+  page("v1.0", "nameditem-list", lists.names), ...helperRows, ...namedRows, ...unproven, ...functionRows, ...driveFunctions, ...selectionRows,
   drive("me.ListDrives", "/me/drives", "drive-list"),
   drive("drives.GetItems", "/drives/{drive-id}/items/{driveItem-id}", "driveitem-get"),
   drive("drives.items.ListChildren", "/drives/{drive-id}/items/{driveItem-id}/children", "driveitem-list-children"),
@@ -243,8 +249,8 @@ function replace(index: number, change: Partial<Resolution>) {
 
 test("Excel proofs require registered workbook reads", () => {
   assert.deepEqual(driveReads.map(read => read.transport.id), ["files.drives.list", "files.drive.root.children.list", "files.drive.item.get",
-    "files.drive.item.children.list", "files.drive.item.versions.list"]);
-  assert.equal(driveProofs.length, 6);
+    "files.drive.item.children.list", "files.drive.item.versions.list", "files.drive.root.get", "files.drive.root.byName.get"]);
+  assert.equal(driveProofs.length, 8);
   assert.throws(() => resolve(readProofs, trustedReads(driveReads)), /unregistered transport/);
   assert.equal(resolve([], trustedReads(driveReads)).filter(d => d.kind !== "pending" && !d.transportId?.startsWith("files.")).length, 0);
 });
@@ -333,6 +339,35 @@ test("the paired proof binds each read to its page, its three private steps and 
   for (const producer of ["files.drives.list", "files.drive.root.children.list", "files.drive.item.children.list"]) {
     assert.throws(() => resolve(readProofs, registered.filter(read => read.id !== producer)), /missing workbook producer/);
   }
+});
+
+test("only the worksheet list proofs accept the exact root filename lookup", () => {
+  const named = "files.drive.root.byName.get";
+  const listed = ["files.drive.root.children.list", "files.drive.item.children.list"];
+  for (const proof of readProofs) {
+    assert(proof.kind !== "excluded");
+    const sheets = proof.transportId === "excel.worksheets.list";
+    assert.deepEqual(JSON.parse(proof.preconditions).consumes.driveItemId.from, sheets ? [...listed, named] : listed, proof.sourceId);
+    assert.equal(proof.preconditions.includes(named), sheets, proof.sourceId);
+    assert.equal(proof.reason.includes("one exact filename in the root"), sheets, proof.sourceId);
+  }
+  assert.equal(readProofs.filter(proof => proof.kind !== "excluded" && proof.preconditions.includes(named)).length, 3);
+  for (const proof of changeProofs) assert.equal(JSON.stringify(proof.kind !== "excluded" && proof.reason).includes(named), false);
+  // The lookup and the root read behind it must both be registered Files reads with their own proofs.
+  for (const producer of ["files.drive.root.get", named]) {
+    assert.throws(() => resolve(readProofs, registered.filter(read => read.id !== producer)), /missing workbook producer/);
+  }
+  const [sheet, , , table] = listProofs;
+  assert(sheet && table && sheet.kind !== "excluded" && table.kind !== "excluded");
+  const widen = (text: string) => text.replace("\"files.drive.item.children.list\"]", "\"files.drive.item.children.list\",\"" + named + "\"]");
+  assert.notEqual(widen(table.preconditions), table.preconditions);
+  assert.throws(() => resolve(replace(3, { preconditions: widen(table.preconditions) })), /mismatched preconditions/);
+  assert.throws(() => resolve(replace(0, { preconditions: sheet.preconditions.replace(",\"" + named + "\"", "") })),
+    /mismatched preconditions/);
+  // A registry whose table list claimed the lookup is refused even when its proof claims the same.
+  const claimed = registered.map(read => (read.id === "excel.tables.list" ? { ...read, preconditions: widen(read.preconditions) } : read));
+  assert.throws(() => resolve(readProofs.map(proof => (proof.kind !== "excluded" && proof.transportId === "excel.tables.list"
+    ? { ...proof, preconditions: widen(proof.preconditions) } : proof)), claimed), /unexpected exact-name consumer|untrusted/);
 });
 
 function functionPage(name: string, change: Partial<{ id: string; version: string; documentation: string; path: string; method: string }> = {}): Source {
