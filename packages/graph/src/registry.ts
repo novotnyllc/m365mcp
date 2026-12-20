@@ -38,6 +38,7 @@ import { profileReads, profileSelectors, profileVisibility } from "./reads/peopl
 import { memberLookup as peopleMemberLookup, sharedPeopleReads } from "./reads/people-shared.ts";
 import { contactDetails, reads as people } from "./reads/people.ts";
 import { reads as sharepoint, heldBranchReads, pendingSiteReads } from "./reads/sharepoint.ts";
+import { boardReads } from "./reads/planner-board.ts";
 import { attachmentText, heldTaskReads, membershipPlans, plannerRequirements, personalActivity, reads as tasks } from "./reads/tasks.ts";
 import { reads as teams, pendingTeamsReads, heldTeamsReads, familyTeamsReads, channelRosterReads } from "./reads/teams.ts";
 import { driveWorkbookSpecs } from "./workbook-drive.ts";
@@ -52,6 +53,7 @@ const pendingReads: readonly ReadContract[] = [
   ...photoReads, ...personalPeopleReads,
   ...familyTeamsReads,
   ...heldTaskReads,
+  ...boardReads,
   ...calendarDeltaReads, ...selfCalendarReads,
   ...groupCalendarReads, ...availabilityReads,
   ...profileSummaries, ...facetReads,

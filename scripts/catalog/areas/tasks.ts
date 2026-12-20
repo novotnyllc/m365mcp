@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { assertReadOnlyNavigation } from "../eligibility-readonly.ts";
 import { changes } from "../../../packages/graph/src/changes/tasks.ts";
+import { boardReads } from "../../../packages/graph/src/reads/planner-board.ts";
 import { attachmentText, heldTaskReads, membershipPlans, plannerRequirements, personalActivity, reads } from "../../../packages/graph/src/reads/tasks.ts";
 import type { Resolution } from "../resolution.ts";
 import type { Area, Evidence, Family, Rule, Source } from "../families.ts";
@@ -389,7 +390,7 @@ export const area: Area = { topic: "Tasks", rules: [
   rule("planner-unified", unified), rule("rosters", roster), rule("business-scenarios", scenario),
 ] };
 
-const selections = new Map([...reads, ...heldTaskReads, attachmentText, plannerRequirements, personalActivity, membershipPlans].map(({ transport }) => [
+const selections = new Map([...reads, ...boardReads, ...heldTaskReads, attachmentText, plannerRequirements, personalActivity, membershipPlans].map(({ transport }) => [
   transport.operationId.includes(":api/") ? transport.operationId : transport.version + ":" + transport.operationId,
   transport,
 ]));
@@ -462,6 +463,10 @@ const accountPairs = [
 ] as const;
 
 export const resolutions: readonly Resolution[] = [
+  ...boardReads.flatMap(({ transport }) => [
+    selected("v1.0:" + transport.operationId, "Verify the selected Basic task. Return only order availability and any assignee order count."),
+    equivalentRead("beta:" + transport.operationId, "Same task, view, Tasks.Read and single format. Neither order hints nor assignee keys leave the service projection."),
+  ]),
   ...accountPairs.flatMap(([operation, purpose]) => [
     selected("v1.0:" + operation, "Derive the user solely from the grant. " + purpose),
     equivalentRead("beta:" + operation, "Same user path, delegated minimum, fields, bindings and pagination. " + purpose),
