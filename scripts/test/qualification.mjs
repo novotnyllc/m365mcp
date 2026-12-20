@@ -65,11 +65,16 @@ function checkModule(bytes, config) {
   const source = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   const code = source.replace(/\n\/\/# sourceMappingURL=index\.js\.map\s*$/, "");
   assert(!/sourceMappingURL|sourcesContent|["']mappings["']\s*:|data:application\/json/i.test(code), "Embedded map or source material");
-  const { metafile } = buildSync({ stdin: { contents: code }, format: "esm", bundle: true, external: ["*"], write: false, metafile: true, logLevel: "silent" });
+  const { metafile } = buildSync({
+    stdin: { contents: code }, format: "esm", bundle: true, external: ["*"], write: false, metafile: true, logLevel: "silent",
+    // Computed imports have no entry in the metafile.
+    logOverride: { "unsupported-dynamic-import": "error", "unsupported-require-call": "error" },
+  });
   const [module] = Object.values(metafile.outputs);
   assert.deepEqual(module.exports.sort(), ["default", ...Object.keys(config.exports)].sort(), "Worker export drift");
   const imports = Object.values(metafile.inputs)[0].imports;
   const allowed = ["cloudflare:workers", "node:crypto", "node:buffer"];
+  if (config === reviewed.m365) allowed.push("node:zlib");
   if (config.manifest.modules[wasmName]) {
     const path = "./" + wasmName;
     allowed.push(path);
