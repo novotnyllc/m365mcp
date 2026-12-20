@@ -90,7 +90,7 @@ const css = `
 }
 .access-picker [hidden] { display: none !important }
 .access-picker .pick-intro { color: var(--muted); margin: 0 0 16px }
-.access-picker .pick-head, .access-picker .pick-sub, .access-picker [data-expand] {
+.access-picker .pick-head, .access-picker .pick-sub, .access-picker .pick-caption {
   display: flex; align-items: center; gap: 10px; min-width: 0; flex-wrap: wrap;
 }
 .access-picker .pick-head, .access-picker .pick-sub { justify-content: space-between }
@@ -105,7 +105,8 @@ const css = `
 }
 .access-picker .pick-head h2 { flex: 1 1 150px; min-width: 0; margin: 0 }
 .access-picker [data-expand] {
-  padding: 4px 0; border: 0; background: none; text-align: start; color: var(--ink);
+  display: grid; grid-template-columns: 24px minmax(0,1fr) auto; align-items: center; gap: 10px;
+  padding: 4px 0; border: 0; border-radius: 5px; background: none; text-align: start; color: var(--ink);
   width: 100%; font: inherit; font-weight: 650; font-size: 1.125rem; min-height: 40px; cursor: pointer;
 }
 .access-picker [data-expand]:hover .pick-name { text-decoration: underline }
@@ -115,7 +116,9 @@ const css = `
   border-radius: 11px 11px 0 0; border-bottom: 1px solid var(--line);
 }
 .access-picker svg { display: block; flex: none; color: var(--accent) }
-.access-picker .pick-arrow { margin-inline-start: auto }
+.access-picker .workload-icon { width: 24px; height: 24px }
+.access-picker .pick-caption { row-gap: 4px }
+.access-picker .pick-arrow { width: 16px; height: 16px; margin-inline-end: 2px; transform-origin: center }
 .access-picker [aria-expanded=true] .pick-arrow { transform: rotate(90deg) }
 .access-picker [data-expand]:disabled .pick-arrow { display:none }
 .access-picker [data-level] {
@@ -172,7 +175,9 @@ const css = `
 .access-picker .pick-pending li { margin-block: 4px }
 .access-picker .pick-pending ul { margin: 6px 0 0; padding-inline-start: 1.2em }
 .access-picker [data-tally] { margin: 16px 0 0; font-variant-numeric: tabular-nums }
+.access-picker :is(select,input,button) { scroll-margin-block: 10px }
 .access-picker :is(select,input,button):focus-visible { outline: 3px solid var(--focus); outline-offset: 2px }
+.access-picker .pick-options button:focus-visible { position: relative; outline-offset: 1px }
 @media (max-width: 650px) {
   .access-picker .pick-head { gap: 4px; padding-block: 8px 12px }
   .access-picker [data-level] { min-height: 40px }
@@ -183,7 +188,8 @@ const css = `
 }
 @media (forced-colors: active) {
   .access-picker button[aria-pressed=true] { border-color: Highlight; text-decoration: underline }
-  .access-picker svg { color: CanvasText }
+  .access-picker svg { color: ButtonText }
+  .access-picker :is(select,input,button):focus-visible { outline-color: Highlight }
 }
 `;
 
