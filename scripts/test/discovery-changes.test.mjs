@@ -29,6 +29,11 @@ const cases = [
   ["mail.createReply", "Prepare a reply to this email without sending", "Contesta al mensaje en borrador", "メールに返事の下書きを作って"],
   ["mail.editDraft", "Rewrite the subject on my draft", "Modifica el asunto del borrador", "下書きの件名を修正して"],
   ["mail.send", "Deliver a new email to Jordan", "Manda un mensaje por correo", "新しいメールを送ってほしい"],
+  ["onenote.createNotebook", "Start a new notebook for my recipes", "Haz un bloc de notas en OneNote", "OneNoteで新しいノートブックを作って"],
+  ["onenote.createSection", "Add a section to my notebook", "Agrega una sección al bloc de OneNote", "このノートブックにセクションを追加して"],
+  ["onenote.createSectionGroup", "Make a section group in this notebook", "Crea un grupo de secciones en mi bloc", "OneNoteのノートブックにセクショングループを作って"],
+  ["teams.hideChat", "Hide this conversation from my Teams chat list", "Oculta este chat de Teams en mi lista", "Teamsのチャットを一覧から非表示にして"],
+  ["teams.unhideChat", "Bring this hidden Teams chat back to my list", "Vuelve a mostrar el chat oculto de Teams", "Teamsのチャットをもう一度表示して"],
   ["onenote.createPage", "Start a fresh page in this notebook section", "Agrega una página en esta sección de OneNote", "OneNoteのセクションに新しいページを作って"],
   ["onenote.appendPage", "Add a paragraph to the existing OneNote page", "Añade un párrafo al final de la página de OneNote", "OneNoteページの末尾に文章を追加して"],
   ["sharepoint.items.rename", "Retitle this SharePoint list row", "Modifica el título de este elemento de SharePoint", "SharePointリストの項目名を変えて"],
@@ -106,6 +111,7 @@ test("unsupported scopes, ambiguous targets and questions never trigger proposal
   const readOnly = { ...choices, rights: choices.rights.filter(r => r.effect === "read"),
     eligible: choices.eligible.map(r => r.effect === "read" ? r : { ...r, status: "off" }) };
   for (const task of [
+    "Show this Teams chat", "Which chats have I hidden?", "¿Puedo ocultar este chat?", "チャットを非表示にできますか？",
     "Delete private file", "Delete my personal calendar", "Create a personal document", "Add everyone to my group",
     "Delete my private SharePoint page", "Send this meeting invitation via email",
     "Move this spreadsheet row", "Move all messages into this folder", "Elimina todas las tareas de Planner",

@@ -110,7 +110,7 @@ const objects = {
 };
 
 const verbs = {
-  create: 'add make put put_together draw_up jot insert save set_up turn_into crear guardar apuntar incorporar つくっ 草案を 下書きに compose prepare write start agregar añadir hacer redactar preparar escribir 作成 作っ 作り 作る 新規 追加 書いて',
+  create: 'add haz make put put_together draw_up jot insert save set_up turn_into crear guardar apuntar incorporar つくっ 草案を 下書きに compose prepare write start agregar añadir hacer redactar preparar escribir 作成 作っ 作り 作る 新規 追加 書いて',
   delete: 'remove get_rid_of clear_out trash drop quitar descartar desaparecer 削除し 取り消す erase eliminate discard borrar eliminar suprimir 削除 消して 消す 取り除',
   rename: 'retitle relabel new_name new_title different_name different_title otro_nombre otro_título nuevo_título denominar 改め リネーム renombrar nuevo_nombre 名前変更 改名',
   edit: 'modify improve shorter longer polish revise proofread adjust amend tweak expand refine corregir mejorar ajustar cambiar arreglar 推敲 加筆 書き換 直し 手直し 整え update change shorten rewrite reword trim fix correct replace switch set edit editar modificar actualizar corrige acortar revisar reescribir 編集 修正 変更 直す 変え 書き直 短く',
@@ -129,6 +129,8 @@ const verbs = {
   react: 'like heart thumbs_up ハート thumbs_up me_gusta me_encanta いいね reaction emoji reaccionar reacción リアクション 反応',
   unreact: 'unlike',
   forward: 'relay reenviar transferir 転送',
+  hide: 'conceal hide_from ocultar esconder 非表示に 隠して 隠す',
+  unhide: 'restore_visibility show_again bring_back volver_a_mostrar vuelve_a_mostrar mostrar_de_nuevo restaurar 再表示 もう一度表示 表示に戻',
   share: 'compartir 共有し',
 };
 
@@ -225,6 +227,8 @@ export function intent(text: string, tokens: string[]) {
     })) acts.add(verb);
   }
   if (noDelivery) acts.delete('send');
+  if (keys.has('chat') && /\b(?:bring|put|show|make)\b.*\b(?:back|again|visible)\b|\b(?:show|restore) (?:the |my |this )?hidden\b/.test(normalized))
+    acts.add('unhide');
   if (keys.has('folder') && (keys.has('mail') || keys.has('message')) && /\b(put|place|drop|mueve|coloca|pon)\b|入れて|入れたい/.test(normalized)) {
     acts.add('move');
     acts.delete('create');
@@ -262,13 +266,13 @@ export function intent(text: string, tokens: string[]) {
   // A descriptive adjective or an object is insufficient evidence for a change.
   if (acts.has('edit') && keys.has('draft')) acts.delete('create');
   if (keys.has('event') && !keys.has('chat')) acts.delete('quote');
-  if (readOnly) acts.clear();
+  if (readOnly && !(acts.has('unhide') && /^show\b/.test(normalized) && !inquiry)) acts.clear();
   // A request for a specific change should never fall back to a nearby read.
   // Some verbs also describe state or inspection (check, complete, like).
   const calendar = calendarIntent(normalized, acts, readOnly);
   const append = /\b(?:append|appendix|paragraph|at the end|existing page|parrafo|al final|texto|page content)\b|追記|書き足|末尾|文章|段落|テキスト/u.test(normalized);
   if (append && keys.has('page') && !readOnly && /\bappend\b|追記|書き足/.test(normalized)) acts.add('create');
-  const directed = !!calendar || ['delete', 'rename', 'create', 'edit', 'move', 'unreact', 'forward', 'send',
+  const directed = !!calendar || ['hide', 'unhide', 'delete', 'rename', 'create', 'edit', 'move', 'unreact', 'forward', 'send',
     'recolor', 'quote', 'mention', 'unsubscribe', 'recall', 'organize'].some(verb => acts.has(verb)) ||
     (acts.has('complete') && keys.has('task')) || (acts.has('check') && keys.has('step')) ||
     (acts.has('reply') && (keys.has('mail') || keys.has('draft') || !acts.has('post'))) || (acts.has('post') && (keys.has('chat') || keys.has('channel') || keys.has('comment')));
@@ -358,8 +362,12 @@ export function changeIntent(query: Intent, id: string) {
   if (source === 'sharepoint') {
     return has('sharepoint') && has('item') && !has('folder') && !has('files');
   }
-  if (source === 'onenote') return (has('onenote') || has('notebook')) && !has('sharepoint') &&
-    has('page') && (query.append ? verb === 'append' : verb === 'create');
+  if (source === 'onenote') {
+    if ((!has('onenote') && !has('notebook')) || has('sharepoint') || has('shared')) return false;
+    const object = has('page') ? 'page' : has('group') && has('section') ? 'group' :
+      has('section') ? 'section' : has('notebook') && !has('group') ? 'notebook' : undefined;
+    return target === object && (query.append && object === 'page' ? verb === 'append' : verb === 'create');
+  }
   if (source === 'todo' || source === 'planner') {
     if (has('todo') && source !== 'todo' || has('planner') && source !== 'planner') return false;
     if (target === source || has('sharepoint') || has('onenote')) return false;
@@ -367,6 +375,8 @@ export function changeIntent(query: Intent, id: string) {
   }
   if (source === 'teams') {
     if (!has('chat') && !has('post') && !has('channel') && !has('reply')) return false;
+    if (acts.has('hide') || acts.has('unhide')) return has('chat') && !has('channel') && !has('message') &&
+      (acts.has('unhide') ? verb === 'unhide' : verb === 'hide');
     const object = has('reply') && verb !== 'reply' ? 'reply' : has('post') || has('channel') ?
       (['react', 'unreact', 'forward'].includes(verb) ? 'post' : 'channel') : 'chat';
     if (target !== object || !has('chat') && !has('channel') && !has('post') && !has('teams')) return false;
