@@ -198,7 +198,7 @@ test("a distinct backend accepts its own qualified and bare scopes only", async 
   assert.deepEqual((await renew(config, identity, credential, leg.scopes)).scopes, leg.scopes);
   for (const scope of [graph + "/Fixture.Read", "Fixture.Read User.Read", "Fixture.Write", undefined]) {
     provider.fields = { scope };
-    await assert.rejects(renew(config, identity, credential, leg.scopes), failure);
+    await assert.rejects(renew(config, identity, credential, leg.scopes), InteractionRequired);
     await assert.rejects(redeem(config, leg, "code", verifier), failure);
   }
 });
@@ -208,15 +208,14 @@ test("expired, partial, mismatched or malformed proof cannot renew a grant", asy
   const { credential } = await redeem(config, second, "code", verifier);
   assert.ok(credential);
   const refresh = () => renew(config, identity, credential, second.scopes);
-  for (const claims of [{ oid: other }, { nonce: first.nonce }, { sub: "different" }, { acct: 1 }]) {
+  for (const claims of [{ oid: other }, { nonce: first.nonce }, { sub: "different" }, { sub: "different", acct: 1 }]) {
     provider.claims = claims;
     await assert.rejects(refresh(), failure);
   }
   provider.claims = {};
   for (const fields of [
     { expires_in: 0 }, { expires_in: 1.2 }, { token_type: "other" }, { access_token: "token\n" },
-    { id_token: undefined }, { refresh_token: null }, { scope: undefined }, { scope: "User.Read" },
-    { scope: "Mail.Read User.Read Mail.Send" }, { scope: "User.Read " + backend + "/Mail.Read" },
+    { id_token: undefined }, { refresh_token: null },
   ]) {
     provider.fields = fields;
     await assert.rejects(refresh(), failure);
@@ -253,4 +252,45 @@ test("interaction errors are distinct from outages and never include provider de
     provider.status = status;
     await assert.rejects(refresh(), failure);
   }
+});
+
+test("only verified loss of membership or scope retires the prior authority", async t => {
+  const { config, provider } = fixture(t);
+  const { credential } = await redeem(config, second, "code", verifier);
+  assert.ok(credential);
+  const refresh = () => renew(config, identity, credential, second.scopes);
+  for (const acct of [1, "1", undefined]) {
+    provider.claims = { acct };
+    await assert.rejects(refresh(), InteractionRequired);
+  }
+  provider.claims = {};
+  for (const scope of [undefined, "User.Read", "Mail.Read User.Read Mail.Send", "User.Read " + backend + "/Mail.Read"]) {
+    provider.fields = { scope };
+    await assert.rejects(refresh(), InteractionRequired);
+  }
+  provider.claims = { acct: 1 };
+  provider.signer = worker.privateKey;
+  await assert.rejects(refresh(), failure);
+});
+
+test("the grant owner can stop refresh after the assertion arrives and before any fetch", async t => {
+  const { config, provider, calls } = fixture(t);
+  const { credential } = await redeem(config, second, "code", verifier);
+  assert.ok(credential);
+  const hold = Promise.withResolvers<void>();
+  const get = config.assertion.getToken;
+  config.assertion.getToken = async () => { await hold.promise; return get(); };
+  let checked = 0;
+  const pending = renew(config, identity, credential, second.scopes, () => {
+    checked = provider.issued;
+    throw new InteractionRequired();
+  });
+  assert.equal(checked, 0);
+  hold.resolve();
+  await assert.rejects(pending, failure);
+  assert.equal(checked, 2);
+  assert.equal(calls.length, 1);
+  await renew(config, identity, credential, second.scopes, () => { checked = provider.issued; });
+  assert.equal(checked, 3);
+  assert.equal(calls.length, 2);
 });
