@@ -4,6 +4,9 @@ import { isChangeContract } from "../../packages/graph/src/change.ts";
 import { isReadContract } from "../../packages/graph/src/contracts.ts";
 import { operations, rights } from "../../packages/graph/src/mail.ts";
 import { effectRights, removalRight } from "../../packages/graph/src/mail-effect-contracts.ts";
+import { numericFunction } from "./provenance-functions.ts";
+import { notebookPair, notebooks } from "./resolution-notebooks.ts";
+import { calendarPairs } from "./resolution-calendar.ts";
 import { mentions } from "./resolution-teams.ts";
 import { mediaEvidence, stream, transcript } from "./resolution-media.ts";
 import { actionProof } from "./resolution-actions.ts";
@@ -17,7 +20,7 @@ type Comparison = {
 export type Candidate = Comparison & {
   version: "v1.0" | "beta"; method: string; path: string; scope: string; documentation: string;
 };
-export type Transport = Candidate & { id: string; operationId: string };
+export type Transport = Candidate & { id: string; operationId: string; sideEffectFree?: string };
 export type PreflightProof = Candidate & { sourceId: string; transportId: string; consumer: string; reason: string };
 export type ChangeTransport = Transport & {
   role: "change"; preflights: readonly (Transport & { role: "preflight"; consumer: string })[];
@@ -124,7 +127,8 @@ function validateCandidate(source: Source, candidate: Candidate, pages: Readonly
   assert(candidate.target === path.split("/")[1], "source target mismatch");
   assert(text(documentation) && matchesPage(source, documentation), "unrelated documentation");
   const page = version + ":api/" + documentation + ".md";
-  const scopes = pages.get(page + "#" + source.id) ?? pages.get(page);
+  const scopes = source.id.startsWith("v1.0:resources/workbook.md#") ? pages.get(source.id) :
+    pages.get(page + "#" + source.id) ?? pages.get(page);
   assert(text(scope) && source.scopes.includes(scope) && scopes?.includes(scope), "missing delegated scope on cited page");
 }
 
@@ -185,7 +189,10 @@ function verifyBinding(binding: Binding, proof: Exclude<Resolution, { kind: "exc
   } else {
     const recording = source.id === transcript && group.effect === "read recorded content" &&
       JSON.parse(transport.preconditions).binary === "transcript" && proof.kind === "selected";
-    assert(proof.familyEffect === undefined && (recording || group.effect === "read") && transport.effect === "read",
+    const effect = numericFunction(transport)
+      ? group.topic === "Excel" && group.effect === "calculate" && proof.kind === "omission"
+      : recording || group.effect === "read";
+    assert(proof.familyEffect === undefined && effect && transport.effect === "read",
       "source effect mismatch");
   }
   for (const key of ["topic", "task", "target", "effect"] as const) {
@@ -292,7 +299,8 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
     }
     assert("role" in transport ? transport.role === "change" && (transport.effect === "write" || transport.effect === "send") :
       transport.effect === "read", "invalid primary role");
-    assert(!anchors.has(source.id) || taskEdits.has(source.id) || source.id === stream || mentions.has(source.id), "overlapping transport selections");
+    assert(!anchors.has(source.id) || taskEdits.has(source.id) || source.id === stream ||
+      notebooks.has(source.id) || calendarPairs.has(source.id) || mentions.has(source.id), "overlapping transport selections");
     anchors.add(source.id);
     registry.set(transport.id, { transport, anchor });
   }
@@ -347,6 +355,9 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
         decisions.set(proof.sourceId, proof);
         continue;
       }
+      const notebook = notebooks.get(proof.sourceId);
+      if (notebook) assert(proof.transportId === "onenote." + notebook && proof.scope === "Notes.Read",
+        "expected primary notebook owner read");
       validateSelection(binding, proof);
       if (proof.siblings) {
         assert(proof.siblings.length, "empty sibling list");
@@ -367,6 +378,10 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
             assert.deepEqual(JSON.parse(second.preconditions).consumes, JSON.parse(proof.preconditions).consumes,
               "different saved file producers");
             formats.add(format);
+          } else if (notebooks.has(proof.sourceId)) {
+            notebookPair(proof, second);
+          } else if (calendarPairs.has(proof.sourceId)) {
+            assert.deepEqual([proof.transportId, second.transportId], calendarPairs.get(proof.sourceId), "invalid calendar pair");
           } else if (mentions.has(proof.sourceId)) {
             assert.deepEqual([proof.transportId, second.transportId], mentions.get(proof.sourceId), "invalid mention pair");
           } else checkSibling(proof, second);
