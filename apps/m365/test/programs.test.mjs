@@ -40,7 +40,7 @@ async function fixture(t, activate) {
       durableObjects: { [object.name]: { className: object.class_name, useSQLite: true } },
       ...(activate && { workerLoaders: { LOADER: {} } }),
       bindings: {
-        ISSUER: issuer, ENTRA_CLIENT_ID: clientId,
+        ISSUER: issuer, ENTRA_CLIENT_ID: clientId, ...microsoft.pins,
         BROKER_KEYS: JSON.stringify({ active: "test", keys: { test: opaque() } }),
         BROKER_POLICY: JSON.stringify({ version: "test", tenants: { [tid]: tenant } }),
         ...(activate && { PROGRAMS_VERIFIED: "true", PROGRAMS_MONTHLY_LIMIT: "20" }),
