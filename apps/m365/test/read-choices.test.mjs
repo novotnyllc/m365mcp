@@ -389,7 +389,8 @@ test("a chat topic is a separate decision from chats, rosters and inline metadat
     assert.ok(html.includes(description));
     for (const row of hosted) {
       const detail = describeChoice(row, language).description;
-      assert.match(detail, /without downloading|sin descargar|ダウンロード/);
+      assert.match(detail, /links|enlaces|リンク/);
+      assert.doesNotMatch(detail, /content types|tipos de contenido|種類/);
       assert.ok(html.includes(detail));
     }
   }
@@ -423,6 +424,24 @@ test("Teams rosters and message lists do not authorize presence or any of the th
   const f = configure(t, options);
   const grant = await f.connect(ids);
   assert.deepEqual((await (await f.call(grant.access_token)).json()).rights.sort(), ids.sort());
+});
+
+test("Teams tab settings remain outside the two separate names-only options", () => {
+  const tabs = pick("teams.chatTabs", "teams.channelTabs");
+  const chatViews = pick("teams.chatViews", "teams.chat", "teams.pinnedMessages", ...tabs.map(row => row.id));
+  const viewsOnly = select(chatViews);
+  assert.ok(viewsOnly.includes('value="teams.chat"'));
+  assert.ok(!viewsOnly.includes('value="teams.pinnedMessages"') && !viewsOnly.includes('value="teams.chatTabs"'));
+  for (const language of ["en", "es", "ja"]) {
+    const html = select(registered, { language, selected: ["teams.joined", "teams.channels", "teams.chats"] });
+    for (const right of tabs) {
+      assert.ok(right.readChoice.separate && right.scopes.includes("TeamsTab.Read.All"));
+      assert.ok(html.includes(`value="${right.id}"`) && !html.includes(`value="${right.id}" checked`));
+      const { description } = describeChoice(right, language);
+      assert.match(description, /settings|configuraciones|設定/);
+      assert.ok(html.includes(description));
+    }
+  }
 });
 
 test("site terminology requires both its own selection and a visible site lookup", () => {

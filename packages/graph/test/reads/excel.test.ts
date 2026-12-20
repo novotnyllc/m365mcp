@@ -1,3 +1,4 @@
+import { exampleDriveId as drive } from "../../src/drive-example.ts";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
@@ -7,7 +8,6 @@ import { MailReader, type GraphGrant } from "../../src/transport.ts";
 import { calculations, listNames, listTables, listWorksheets, reads } from "../../src/reads/excel.ts";
 import { listDrives, rootChildren } from "../../src/reads/files.ts";
 
-const drive = "b!ISJs1WRro0y0EWgkUYcktDa0mE8zSlFEqFzqRn70Zwp1CEtDEBZgQICPkRbil_5Z";
 const book = "01ABCDEF";
 const args = { driveId: drive, driveItemId: book };
 const item = "/v1.0/me/drive/items/" + book;

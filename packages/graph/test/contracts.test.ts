@@ -9,15 +9,16 @@ import { rights } from "../src/mail.ts";
 import { MailReader, pageExpiry, type GraphGrant } from "../src/transport.ts";
 
 const args = { listId: "A=", title: "Pat's list & others" };
+const produces = { field: "id", kind: "fixture.row" };
 const template = {
   op: "fixture.list", topic: "fixture.rows", source: "Fixture", revision: "1", effect: "read",
   label: { en: "List", es: "Lista", ja: "一覧" }, terms: "rows", description: "List rows.", example: args,
   scope: "Fixture.Read", version: "beta", method: "GET", target: "me", path: "/me/lists/{list-id}/rows",
   operationId: "fixture.List", documentation: "fixture-list", paging: "page",
-  fields: { id: "id", title: "string", metadata: { nullable: { name: "string" } }, values: [{ n: "number", ok: "boolean" }] },
+  fields: { title: "string", metadata: { nullable: { name: "string" } }, values: [{ n: "number", ok: "boolean" }] },
   args: { listId: "id", title: "text" }, ids: { "list-id": "listId" }, filter: { field: "title", op: "eq", arg: "title" },
 } as const satisfies ReadSpec;
-const issuer = defineRead({ ...template, op: "fixture.issuer", args: {}, ids: {}, filter: undefined, example: {},
+const issuer = defineRead({ ...template, op: "fixture.issuer", fields: { id: "id" }, args: {}, ids: {}, filter: undefined, example: {},
   path: "/me/selection", produces: { field: "id", kind: "fixture.selected" } });
 const selected = { kind: "fixture.selected", from: [issuer.operation.op] };
 const list = { ...template, consumes: { listId: selected } };
@@ -29,7 +30,7 @@ const search = {
   args: { term: "text" }, body: { searchText: "term" }, sideEffectFree: "This fixture only counts matches.",
 } as const satisfies ReadSpec;
 const cursor = "abcdefghijklmnopqrstuvwxyz";
-const row = { id: "R", title: args.title, metadata: { name: "N" }, values: [{ n: 1, ok: true }] };
+const row = { title: args.title, metadata: { name: "N" }, values: [{ n: 1, ok: true }] };
 
 function fixture(t: TestContext, contract: ReadContract, respond: (request: Request) => Response) {
   const db = new DatabaseSync(":memory:");
@@ -101,7 +102,7 @@ test("typed beta page preserves only declared nested fields and exact bound cont
   const url = new URL(first.url);
   assert.equal(url.origin + url.pathname, "https://graph.microsoft.com/beta/me/lists/A%3D/rows");
   assert.deepEqual(Object.fromEntries(url.searchParams), {
-    $top: "5", $select: "id,title,metadata,values", $filter: "title eq 'Pat''s list & others'",
+    $top: "5", $select: "title,metadata,values", $filter: "title eq 'Pat''s list & others'",
   });
   await assert.rejects(reader.read(grant, list.op, await protect({ ...args, listId: "B" }), cursor), { code: "invalid_cursor" });
   await assert.rejects(reader.read({ ...grant, rev: "prior" }, list.op, await protect(args), cursor), { code: "invalid_arguments" });
@@ -240,7 +241,7 @@ test("typed Teams thread paths retain parent checks even with no select", async 
   const chatId = "19:meeting_A-_9@thread.v2";
   const channelId = "19:opaque@thread.tacv2";
   const chat = { ...list, path: "/chats/{chat-id}/messages", target: "chats", args: { chatId: "teamsChatId" },
-    ids: { "chat-id": "chatId" }, consumes: { chatId: selected }, example: { chatId }, fields: { id: "id", subject: { optional: { nullable: "string" } } },
+    ids: { "chat-id": "chatId" }, consumes: { chatId: selected }, example: { chatId }, fields: { subject: { optional: { nullable: "string" } } },
     skipSelect: true, filter: undefined, matchArgs: { chatId: "chatId" } } as const;
   const contract = defineRead(chat);
   let next = "https://graph.microsoft.com/beta/chats/" + chatId + "/messages?$top=5&$skiptoken=abc";
@@ -253,7 +254,7 @@ test("typed Teams thread paths retain parent checks even with no select", async 
   }
   assert.match(contract.operation.js, /subject\?:/);
   const page = await reader.read(grant, list.op, await protect({ chatId }));
-  assert.deepEqual(page, { items: [{ id: "1" }], complete: false, cursor });
+  assert.deepEqual(page, { items: [{}], complete: false, cursor });
   assert.equal(calls[0]?.url, "https://graph.microsoft.com/beta/chats/19%3Ameeting_A-_9%40thread.v2/messages?%24top=5");
   await reader.read(grant, list.op, await protect({ chatId }), cursor);
   assert.equal(calls[1]?.url, next);
@@ -265,7 +266,7 @@ test("typed Teams thread paths retain parent checks even with no select", async 
   next = valid;
   await assert.rejects(reader.read(grant, list.op, await protect({ chatId })), { code: "provider_error" });
   const channel = defineRead({ ...chat, args: { chatId: "teamsChannelId" }, skipSelect: undefined,
-    fields: { id: "teamsChannelId" }, matchArgs: { "channelIdentity.channelId": "chatId" }, example: { chatId: channelId } });
+    produces, fields: { id: "teamsChannelId" }, matchArgs: { "channelIdentity.channelId": "chatId" }, example: { chatId: channelId } });
   const step = channel.plan({ chatId: channelId });
   assert.equal(step.url.searchParams.get("$select"), "id,channelIdentity");
   assert.deepEqual(step.project({ id: channelId, channelIdentity: { channelId } }), { id: channelId });
@@ -274,7 +275,7 @@ test("typed Teams thread paths retain parent checks even with no select", async 
 });
 
 test("queryless pages have a hard row bound and can pin one continuation spelling", async t => {
-  const contract = defineRead({ ...list, fields: { id: "id" }, args: { listId: "id" }, example: { listId: "A" },
+  const contract = defineRead({ ...list, fields: { title: "string" }, args: { listId: "id" }, example: { listId: "A" },
     filter: undefined, skipTop: true, skipSelect: true, pagingKey: "$skipToken" });
   const first = "https://graph.microsoft.com/beta/me/lists/A/rows";
   let count = 11;
@@ -308,7 +309,7 @@ test("drive ownership and local parent checks run before projection or reference
   assert.doesNotMatch(JSON.stringify(page), /ab_-9876|owner|subject/);
   assert.equal(new URL(calls[0]?.url ?? "").searchParams.get("$select"), "id,driveType,owner");
   const files = { ...template, path: "/drives/{drive-id}/root/children", target: "drives", ids: { "drive-id": "driveId" },
-    args: { driveId: "driveId" }, filter: undefined, example: { driveId: id }, fields: { id: "driveItemId" },
+    args: { driveId: "driveId" }, filter: undefined, example: { driveId: id }, produces, fields: { id: "driveItemId" },
     localItem: true, consumes: { driveId: { kind: "fixture.drive", from: [list.op] } },
     matchArgs: { "parentReference.driveId": "driveId" } } as const;
   const step = defineRead(files).plan(files.example);
@@ -359,7 +360,7 @@ test("only the typed channel page accepts a canonical encoded token/range and un
   const channel = { ...template, target: "teams", path: "/teams/{team-id}/channels/{channel-id}/messages", example,
     args: { teamId: "guid", channelId: "teamsChannelId" }, ids: { "team-id": "teamId", "channel-id": "channelId" },
     consumes: { teamId: selected, channelId: selected }, filter: undefined, documentation: "channel-list-messages", skipSelect: true, pagingKey: "$skiptoken", channelToken: true,
-    fields: { id: "id" } } as const;
+    produces, fields: { id: "id" } } as const;
   const contract = defineRead(channel);
   assert.throws(() => defineRead({ ...channel, path: channel.path + "/replies" }));
   const array = [{ token: "+RID:~abc/123==#RT:1#ISV:2", range: { min: "1234ABCDEF5678", max: "5678ABCDEF1234" } }];
@@ -405,7 +406,7 @@ test("site identity requires matching tenant, site collection and web IDs before
   const tenantId = "00000000-0000-0000-0000-000000000003";
   const id = ["example.sharepoint.com", siteId, webId].join(",");
   const site = { ...template, path: "/me/followedSites", tenantSite: true, args: {}, ids: {}, filter: undefined,
-    example: {}, fields: { id: "siteId" } } as const;
+    example: {}, produces, fields: { id: "siteId" } } as const;
   const step = defineRead(site).plan({}, { tid: tenantId });
   const sharepointIds = { siteId: siteId.toLowerCase(), webId, tenantId };
   assert.equal(step.url.searchParams.get("$select"), "id,sharepointIds");
@@ -425,7 +426,7 @@ test("site identity requires matching tenant, site collection and web IDs before
 
 test("notebook ownership is checked on filtered lists and on every individual result", () => {
   const notebooks = { ...template, path: "/me/onenote/notebooks", args: {}, ids: {}, filter: undefined, example: {},
-    ownNotebook: true, fields: { id: "id" } } as const;
+    ownNotebook: true, produces, fields: { id: "id" } } as const;
   const page = defineRead(notebooks).plan({});
   const single = defineRead({ ...notebooks, path: notebooks.path + "/{notebook-id}", paging: "single",
     args: { notebookId: "id" }, ids: { "notebook-id": "notebookId" }, consumes: { notebookId: selected }, example: { notebookId: "one" } }).plan({ notebookId: "one" });
@@ -442,7 +443,7 @@ test("notebook ownership is checked on filtered lists and on every individual re
 
 test("only a declared OneNote parent may be expanded for the response check", () => {
   const sections = { ...template, path: "/me/onenote/sectionGroups/{group}/sections", ids: { group: "groupId" }, consumes: { groupId: selected },
-    args: { groupId: "id" }, filter: undefined, example: { groupId: "grp" }, fields: { id: "id" },
+    args: { groupId: "id" }, filter: undefined, example: { groupId: "grp" }, produces, fields: { id: "id" },
     expandParent: "parentSectionGroup", matchArgs: { "parentSectionGroup.id": "groupId" } } as const;
   const step = defineRead(sections).plan(sections.example);
   assert.equal(step.url.searchParams.get("$expand"), "parentSectionGroup");
@@ -455,7 +456,7 @@ test("only a declared OneNote parent may be expanded for the response check", ()
 
 const windowArgs = { startDateTime: "2026-06-01T01:30:00+01:30", endDateTime: "2026-06-01T01:00:00Z" };
 const calendarView = {
-  ...template, path: "/me/calendar/calendarView", calendarWindow: true, fields: { id: "id" }, filter: undefined,
+  ...template, path: "/me/calendar/calendarView", calendarWindow: true, produces, fields: { id: "id" }, filter: undefined,
   args: { startDateTime: "dateTime", endDateTime: "dateTime" }, example: windowArgs, ids: {},
 } as const;
 
@@ -529,7 +530,7 @@ test("fixed getSchedule sends UTC and discloses only validated half-hour slots i
 test("composite site ID continuations accept literal commas only at the same canonical ID", async t => {
   const guid = "00000000-0000-0000-0000-000000000001";
   const siteId = ["example.sharepoint.com", guid, guid].join(",");
-  const contract = defineRead({ ...template, target: "sites", path: "/sites/{site-id}/lists", fields: { id: "id" },
+  const contract = defineRead({ ...template, target: "sites", path: "/sites/{site-id}/lists", produces, fields: { id: "id" },
     args: { siteId: "siteId" }, ids: { "site-id": "siteId" }, consumes: { siteId: selected }, filter: undefined, example: { siteId } });
   let drift = false;
   const { reader, grant, protect } = fixture(t, contract, req => Response.json({ value: [],
@@ -567,7 +568,7 @@ test("custom contact folders require explicit null and never expose known defaul
 
 test("shared notebooks require an explicit Reader or Contributor role and sharing state", () => {
   const spec = { ...template, path: "/me/onenote/notebooks", args: {}, ids: {}, filter: undefined, example: {},
-    sharedNotebook: true, fields: { id: "id" } } as const;
+    sharedNotebook: true, produces, fields: { id: "id" } } as const;
   assert.throws(() => defineRead({ ...spec, ownNotebook: true }));
   const step = defineRead(spec).plan({});
   assert.equal(step.url.searchParams.get("$filter"), "userRole eq 'Reader' or userRole eq 'Contributor'");
@@ -654,4 +655,20 @@ test("every registered path selector requires a protected reference, including e
   assert.throws(() => defineRead({ ...template, path: "/me/onlineMeetings", args: { joinMeetingId: "id" }, ids: {},
     example: { joinMeetingId: "12345" }, skipSelect: true, skipTop: true, fields: { joinMeetingIdSettings: { joinMeetingId: "id" } },
     filter: { field: "joinMeetingIdSettings/joinMeetingId", op: "eq", arg: "joinMeetingId" } }));
+});
+
+test("projected IDs must be sealed or restored from the verified terminal input", () => {
+  const invalid: ReadSpec["fields"][] = [{ id: "id" }, { id: "string" }, { id: { nullable: "guid" } },
+    { nested: [{ id: "string" }] }, { nested: { optional: { nullable: { id: "guid" } } } }];
+  for (const fields of invalid) {
+    assert.throws(() => defineRead({ ...list, fields: { title: "string", ...fields } }));
+  }
+  assert.throws(() => defineRead({ ...list, fields: { id: "id", alt: "guid", title: "string" },
+    produces: { field: "alt", kind: "fixture.other" } }));
+  for (const { transport, references } of extraReads) {
+    if (Object.hasOwn(JSON.parse(transport.projection), "id")) {
+      assert.ok(references?.produces?.field === "id" ||
+        references?.itemKey && references.consumes?.[references.itemKey], transport.id);
+    }
+  }
 });
