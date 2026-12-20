@@ -551,6 +551,8 @@ export const releasePins = {
     ["teams.tag","1","RnpC2SY6Hkfl0H7xqaia-ha8SObTxCPpVuTkxLWnmSk",["TeamworkTag.Read"]],
     ["teams.tagMembers","1","vgdMfT4I2giIMWmPi_0kf6FqTza-gLb9df6O0X0mlcM",["TeamworkTag.Read"]],
     ["teams.tagMember","1","Ay6x04oKsaasxlJgzTJRwmDBx3v9L88-_3i5Clz92SE",["TeamworkTag.Read"]],
+    ["calendar.shared.view","1","DTcJF97j-wMlykFMeeHJ_83Lqkm6zPJlspVYaOPbEgs",["Calendars.Read.Shared"]],
+    ["calendar.shared.instances","1","t8anQEewrlEfqpOtqTfo9syzF6H5V1opd351-96Sc-w",["Calendars.Read.Shared"]],
   ],
   changes: [
     ["calendar.appointment","1","lamqahJLJm7YRnieEa90J4NaLTw_RDWvFcYlp4h9Xf0",["Calendars.ReadWrite"]],
@@ -878,5 +880,5 @@ export const releasePins = {
     ["teams.chats.programs","JIHjOPn5q83zJ3-I-O2WvHXuY20ST_N6Tb0qFhqCpSw",null,[]],
   ],
   search: "FaAfJZIpRXtQ91kkPnvFeXJMuKXzvrOhuiEi_m5AG6g",
-  authority: "O9IClb-acXHJibCqCqemVeW7_ZxbRZAQ5xlqatOdeZw",
+  authority: "s-UP9r6RYcQm_93cIkDNooa-yktZfCq9Mv6eiLJ6zcM",
 } as const satisfies ReleasePins;

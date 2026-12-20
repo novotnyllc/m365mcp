@@ -565,6 +565,14 @@ independent({ en: "Read a shared primary calendar", es: "Consultar un calendario
     es: "Leer asuntos y horarios de eventos y series del calendario principal compartido. Se excluyen los eventos privados, personales y confidenciales.",
     ja: "共有された既定の予定表から単発と定期の予定の件名と日時を読み取ります。非公開、個人用、社外秘の予定は除外します。",
   },
+  "calendar.shared.view": {
+    es: "Ver los asuntos y horarios del calendario principal compartido de un miembro durante un máximo de 31 días. Se excluyen eventos privados, personales y confidenciales.",
+    ja: "組織のメンバーから共有された既定の予定表で最大 31 日分の件名と日時を確認します。非公開、個人用、社外秘の予定は除外します。",
+  },
+  "calendar.shared.instances": {
+    es: "Ver los asuntos y horarios de las repeticiones y excepciones de una serie del calendario principal compartido durante un máximo de 31 días. Se excluyen eventos privados, personales y confidenciales.",
+    ja: "共有された既定の予定表で、選んだ定期的な予定と例外の件名と日時を最大 31 日分確認します。非公開、個人用、社外秘の予定は除外します。",
+  },
   "calendar.shared.event": {
     es: "Leer asunto, horario y disponibilidad de un evento del calendario principal compartido. Se excluyen los eventos privados, personales y confidenciales.",
     ja: "共有された既定の予定表から予定 1 件の件名、日時、空き状況を読み取ります。非公開、個人用、社外秘の予定は除外します。",
