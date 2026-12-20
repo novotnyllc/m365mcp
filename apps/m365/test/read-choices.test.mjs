@@ -452,6 +452,23 @@ test("Teams tab settings remain outside the two separate names-only options", ()
   }
 });
 
+test("organization places are independent of calendars, groups and event attachment metadata", () => {
+  const rooms = pick("calendar.places.rooms", "calendar.places.roomLists", "calendar.places.workspaces");
+  const attachments = pick("calendar.personal.attachments", "calendar.personal.namedAttachments", "calendar.groups.attachments");
+  const options = registered.filter(r => r.id.startsWith("calendar."));
+  assert.ok(rooms.every(r => r.readChoice.separate && r.scopes.includes("Place.Read.All")));
+  for (const language of ["en", "es", "ja"]) {
+    const html = select(options, { language, selected: options.filter(r => !r.readChoice.separate).map(r => r.id) });
+    for (const row of rooms) {
+      assert.ok(html.includes(`value="${row.id}"`) && !html.includes(`value="${row.id}" checked`));
+      const { description } = describeChoice(row, language);
+      assert.match(description, /organization|organización|組織/);
+      assert.equal(/wheelchair|silla de ruedas|車いす/.test(description), row.id !== "calendar.places.roomLists");
+    }
+    for (const row of attachments) assert.match(describeChoice(row, language).description, /contents are omitted|No se incluye el contenido|内容は取得しません/);
+  }
+});
+
 test("site terminology requires both its own selection and a visible site lookup", () => {
   const terms = registered.filter(r => r.readChoice.topic === "sharepoint.taxonomy");
   assert.ok(terms.length >= 4 && terms.every(r => r.readChoice.separate && r.scopes.includes("TermStore.Read.All")));

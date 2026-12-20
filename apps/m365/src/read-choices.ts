@@ -9,6 +9,14 @@ export type ReadChoice = Right & { readChoice: Topic & { topic: string; label: T
 
 // Titles and impact are reviewed by topic. Every action retains its own grant and localized label.
 const topics = new Map<string, Topic>([
+  ["calendar.places", {
+    separate: true,
+    title: { en: "Find rooms and workspaces", es: "Buscar salas y espacios de trabajo", ja: "会議室とワークスペースを探す" },
+    impact: {
+      es: "Ver nombres, direcciones de correo, capacidad y accesibilidad en silla de ruedas de los lugares de tu organización.",
+      ja: "組織内の施設の名前、メールアドレス、定員と車いすでの利用の可否を確認します。",
+    },
+  }],
   ["calendar.personal", {
     title: { en: "Browse calendars and events", es: "Ver calendarios y eventos", ja: "予定表とイベントを確認" },
     impact: { es: "Según la acción, se pueden ver nombres de calendarios o asuntos, horarios y repeticiones de eventos.", ja: "操作に応じて予定表の名前や予定の件名、日時、繰り返し設定を確認します。" },
@@ -325,11 +333,42 @@ const individual = new Map<string, Topic>([
   }],
 ]);
 
+const eventAttachments = {
+  es: "Ver nombres, tipos y tamaños de los adjuntos del evento y si están insertados. No se incluye el contenido.",
+  ja: "予定の添付ファイルの名前、種類、サイズと埋め込みの有無を確認します。ファイルの内容は取得しません。",
+};
 const inlineItems = {
   es: "Ver referencias protegidas de los elementos insertados. Se excluyen los archivos y enlaces.",
   ja: "埋め込み項目の保護された参照を表示します。ファイルの内容とリンクは含みません。",
 };
 const actionImpacts = new Map<string, Topic["impact"]>([
+  ["calendar.personal.attachments", eventAttachments],
+  ["calendar.personal.namedAttachments", eventAttachments],
+  ["calendar.groups.attachments", eventAttachments],
+  ["calendar.groups.calendars", {
+    es: "Ver nombres y colores de otros calendarios que has creado y puedes compartir en este grupo.",
+    ja: "このグループ内で自分が作成して共有できる追加の予定表の名前と色を確認します。",
+  }],
+  ["calendar.groups.calendar", {
+    es: "Ver el nombre y color de un calendario adicional de este grupo.",
+    ja: "このグループ内の追加の予定表 1 件の名前と色を確認します。",
+  }],
+  ["calendar.groups.events", {
+    es: "Ver asuntos y horarios de eventos individuales y series de un calendario propio del grupo.",
+    ja: "グループ内の自分の予定表にある単発の予定と定期的な予定の件名や日時を確認します。",
+  }],
+  ["calendar.groups.event", {
+    es: "Ver el asunto, horario, repetición, avisos y tu respuesta a un evento de un calendario propio del grupo.",
+    ja: "グループ内の自分の予定表にある予定 1 件の件名、日時、繰り返し、通知と自分の応答を確認します。",
+  }],
+  ["calendar.work.visibility", {
+    es: "Consultar el nivel de detalle que se puede compartir sobre tu lugar de trabajo. No se incluye la ubicación.",
+    ja: "勤務場所について共有できる情報の範囲を確認します。勤務場所自体は取得しません。",
+  }],
+  ["calendar.places.roomLists", {
+    es: "Ver nombres y direcciones de correo de las listas de salas de tu organización.",
+    ja: "組織内の会議室一覧の名前とメールアドレスを確認します。",
+  }],
   ["tasks.todo.taskDelta", {
     es: "Consultar cambios y eliminaciones de tareas de una lista de To Do, incluidos títulos, estado, importancia y última modificación.",
     ja: "To Do リスト内のタスクの変更と削除を確認します。タイトル、状態、重要度と最終更新日時が含まれます。",
