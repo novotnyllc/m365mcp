@@ -470,3 +470,51 @@ test('M1 withdrawing the invitation during profile lookup discards the result an
   assert.doesNotMatch(await response.text(), /private/);
   assert.equal(f.db.sql.exec("SELECT * FROM broker_records WHERE kind='code'").length, 0);
 });
+
+test('SF5 rotation releases the new pair under a narrower ceiling but never after replacement', async t => {
+  const f = fixture(t);
+  for (const replace of [false, true]) {
+    const grant = await f.connect(['read', 'send']);
+    const review = await f.review(['read'], grant.access_token);
+    const handle = f.options.handle;
+    let recheck;
+    f.options.handle = async (_request, context) => {
+      recheck = context.recheck;
+      return new Response(null);
+    };
+    assert.equal((await f.call(grant.access_token)).status, 200);
+    f.options.handle = handle;
+    const previous = f.db.getAlarm;
+    const started = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    f.db.getAlarm = async () => {
+      started.resolve();
+      await release.promise;
+      return previous();
+    };
+    const pending = f.refresh(grant.refresh_token);
+    await started.promise;
+    f.db.getAlarm = previous;
+    const delegated = await f.consent(review);
+    assert.equal(delegated.status, 303);
+    assert.throws(recheck);
+    if (replace) {
+      const callback = await f.broker.fetch(f.callback(delegated));
+      assert.equal((await f.exchange(new URL(location(callback)).searchParams.get('code'))).status, 200);
+    }
+    release.resolve();
+    const response = await pending;
+    if (replace) {
+      assert.equal(response.status, 400);
+      assert.doesNotMatch(await response.text(), /access_token|refresh_token/);
+    } else {
+      assert.equal(response.status, 200);
+      const pair = await response.json();
+      const next = await f.refresh(pair.refresh_token);
+      assert.equal(next.status, 200);
+      for (const token of [grant.access_token, pair.access_token, (await next.json()).access_token]) {
+        assert.deepEqual((await (await f.call(token)).json()).rights, ['read']);
+      }
+    }
+  }
+});
