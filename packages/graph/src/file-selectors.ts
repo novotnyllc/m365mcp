@@ -46,3 +46,22 @@ export function checkLookup(lookup: Lookup, row: unknown, args: Record<string, u
   }
   return { parent, path };
 }
+
+type Item = Pick<ReadSpec, "path" | "topic" | "target" | "args" | "ids" | "consumes" | "op">;
+export function roleSelectors<T extends Item>(parent: T) {
+  const prefix = parent.op.slice(0, parent.op.lastIndexOf(".") + 1);
+  const path = parent.path + "/permissions";
+  const point = path + "/{permission-id}";
+  const key = prefix + "permission";
+  const fields = { id: "id", roles: ["string"] } as const;
+  const parents = Object.keys(parent.consumes ?? {});
+  const list = { ...parent, op: prefix + "roles", path, fields, paging: "page", skipTop: true,
+    operationId: "beta:api/driveitem-list-permissions.md#GET " + path.replace(/\{[\w-]+\}/g, "{}"),
+    documentation: "driveitem-list-permissions", produces: { field: "id", kind: key } } as const;
+  const one = { ...parent, op: key, path: point, fields, paging: "single",
+    operationId: "beta:api/permission-get.md#GET " + point.replace(/\{[\w-]+\}/g, "{}"),
+    documentation: "permission-get", args: { ...parent.args, permissionId: "id" as const },
+    ids: { ...parent.ids, "permission-id": "permissionId" },
+    consumes: { ...parent.consumes, permissionId: { kind: key, parents, from: [list.op] } } } as const;
+  return [list, one] as const;
+}

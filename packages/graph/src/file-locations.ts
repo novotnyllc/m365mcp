@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { ReadSpec } from "./contracts.ts";
-import { checkLookup, lookups, lookupSelect, type Lookup } from "./file-selectors.ts";
+import { checkLookup, lookups, lookupSelect, roleSelectors, type Lookup } from "./file-selectors.ts";
 import { driveDeltaSelect } from "./file-delta.ts";
 import { groupMembershipProbe } from "./group-mail.ts";
 import { GraphError, object } from "./mail.ts";
@@ -129,6 +129,11 @@ function historySpecs(library: "shared" | "sharepoint"): HistoryWire[] {
 }
 const historyPins = [...historySpecs("shared"), ...historySpecs("sharepoint")];
 const lookupPins: HistoryWire[] = historyPins.filter(s => s.documentation === "driveitem-delta").flatMap(lookups);
+const rolePins: HistoryWire[] = (["shared", "sharepoint"] as const).flatMap(library => {
+  const { localItem: _item, matchArgs: _args, ...file } = defaultItem(library, "get");
+  return roleSelectors(file);
+});
+export function libraryRoleSpecs() { return structuredClone(rolePins); }
 export function libraryLookupSpecs() { return structuredClone(lookupPins); }
 export function libraryHistorySpecs() { return structuredClone(historyPins); }
 
@@ -136,9 +141,10 @@ function historyProbe(spec: HistoryWire) {
   const delta = spec.documentation === "driveitem-delta";
   const lookup: Lookup | undefined = spec.documentation === "driveitem-search" ? "search" :
     spec.documentation === "driveitem-get" ? "byName" : undefined;
+  const roles = spec.documentation === "driveitem-list-permissions" || spec.documentation === "permission-get";
   const parent = delta || lookup ? producer(spec.library === "shared" ? "files.shared.library" : "files.sharepoint.default") :
     defaultItem(spec.library === "shared" ? "shared" : "sharepoint", "get");
-  return { delta, lookup, ...(delta && { marker: "series-v1" }), version: parent.version, method: parent.method, path: parent.path, operationId: parent.operationId,
+  return { delta, lookup, ...(roles && { roles: true }), ...(delta && { marker: "series-v1" }), version: parent.version, method: parent.method, path: parent.path, operationId: parent.operationId,
     documentation: parent.documentation, scope: parent.scope, authority: spec.op, consumer: spec.operationId,
     select: delta || lookup ? ["id", "driveType", "sharepointIds"] : ["id", "name", "size", "folder", "parentReference", "remoteItem",
       "sharepointIds", "deleted", "malware", "file", "root", "package", "pendingOperations", "specialFolder", "bundle"] };
@@ -167,13 +173,14 @@ function joined(consumer: string) {
 }
 
 export function libraryPolicy(spec: ReadSpec, bound: Set<string>) {
-  const historical = historyPins.find(item => item.op === spec.op) ?? lookupPins.find(item => item.op === spec.op);
+  const historical = historyPins.find(item => item.op === spec.op) ?? lookupPins.find(item => item.op === spec.op) ??
+    rolePins.find(item => item.op === spec.op);
   const history = historical && historyProbe(historical);
   if (history?.lookup) bound.add(history.lookup === "search" ? "q" : "name");
   const alias = historical ?? defaults.find(item => item.op === spec.op);
   const nav = alias ?? navigationPins.find(item => item.op === spec.op);
   const pin = nav ?? pins.find(item => item.op === spec.op);
-  const kind = /^files\.(teams|shared|sharepoint)\.(library|entry|default\.version)$/;
+  const kind = /^files\.(teams|shared|sharepoint)\.(library|entry|default\.(?:version|permission))$/;
   if (!pin && !("library" in spec) && !kind.test(spec.produces?.kind ?? "") &&
       !Object.values(spec.consumes ?? {}).some(rule => kind.test(rule.kind)) &&
       !/^\/(?:sites|groups)\/[^/]+\/(?:drives?$|drive\/(?:items(?:\/|$)|root\/delta$))/i.test(spec.path)) return;
@@ -260,8 +267,9 @@ export function libraryInput(policy: Policy, proof?: Proof) {
   if (location !== proof?.libraries.get("driveItemId") || !entry || policy.action === "children" && !directory) {
     throw new GraphError("invalid_arguments");
   }
-  if (policy.history && (directory || proof?.args.versionId != null &&
-      (proof.entries.get("versionId") !== entry || proof.libraries.get("versionId") !== location))) {
+  const selected = policy.history?.roles ? "permissionId" : "versionId";
+  if (policy.history && (directory || proof?.args[selected] != null &&
+      (proof.entries.get(selected) !== entry || proof.libraries.get(selected) !== location))) {
     throw new GraphError("invalid_arguments");
   }
   return { location, entry, directory };
@@ -334,7 +342,9 @@ export function historyReceipts(policy: Policy, rows: unknown[], args: Record<st
   const { location: library, entry } = input;
   return rows.map(row => {
     if (!object(row) || row.error != null || row.remoteItem != null) throw new GraphError("provider_error");
-    if (policy.history?.lookup) {
+    if (policy.history?.roles) {
+      if (!entry) throw new GraphError("unavailable");
+    } else if (policy.history?.lookup) {
       checkLookup(policy.history.lookup, row, args);
       if (libraryStamp(policy, row, args, tid) !== library) throw new GraphError("unavailable");
     } else if (policy.history?.delta) {

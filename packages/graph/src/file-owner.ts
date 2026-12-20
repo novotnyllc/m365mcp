@@ -1,7 +1,8 @@
-import { checkLookup, lookups, lookupSelect } from "./file-selectors.ts";
+import { checkLookup, lookups, lookupSelect, roleSelectors } from "./file-selectors.ts";
 import { driveDeltaSelect } from "./file-delta.ts";
 import type { ReadSpec } from "./contracts.ts";
 import { fileChecks, fileEvidence, fileRealm, rootDigest, matchesDirectory, rootChecks, rootEvidence } from "./file-evidence.ts";
+import { sharingSelect, sharingStamp } from "./file-sharing.ts";
 import { GraphError, object } from "./mail.ts";
 import type { resolveReferences } from "./references.ts";
 
@@ -81,6 +82,21 @@ const pins: Wire[] = [
   changes("drives"), changes("me"), changes("users"),
 ];
 const lookupPins: Wire[] = [...lookups(changes("me")), ...lookups(changes("users"))];
+function defaultRoles(target: "me" | "users") {
+  const parent = selected(target).find(s => s.op.endsWith(".item"))!;
+  return roleSelectors({ ...parent, consumes: { driveId: drive, driveItemId: {
+    kind: "files.sharing.item", from: ["files.sharing.status"], parents: ["driveId"] } } });
+}
+// The existing drive-specific list returns roles only. An explicit-drive
+// point lookup can use a permission selected in the signed-in default drive
+// only when the item, business drive and sharing receipt still match.
+const meRoles = defaultRoles("me");
+const rolePins: Wire[] = [...meRoles, ...defaultRoles("users"), {
+  ...meRoles[1], op: "files.owner.drives.permission", target: "drives",
+  ids: { ...meRoles[1].ids, "drive-id": "driveId" }, operationId: "drives.items.GetPermissions",
+  path: drivePath + byId + "/permissions/{permission-id}",
+}];
+export function ownerRoleSpecs() { return structuredClone(rolePins); }
 export function ownerLookupSpecs() { return structuredClone(lookupPins); }
 export function ownerSpecs() { return structuredClone(pins); }
 
@@ -89,11 +105,11 @@ function mode(spec: Wire) { return spec.op.slice(spec.op.lastIndexOf(".") + 1); 
 // The /users selector is never an argument. Both implicit drive routes need
 // the very same owner and listing proofs as explicit /drives requests.
 export function ownerPolicy(spec: ReadSpec, bound: Set<string>) {
-  const pin = pins.find(p => p.op === spec.op) ?? lookupPins.find(p => p.op === spec.op);
+  const pin = pins.find(p => p.op === spec.op) ?? lookupPins.find(p => p.op === spec.op) ?? rolePins.find(p => p.op === spec.op);
   if (!pin && !spec.op.startsWith("files.owner.") && !spec.produces?.kind.startsWith("files.owner.") &&
       !Object.values(spec.consumes ?? {}).some(c => c.kind.startsWith("files.owner.")) &&
       !/^\/users\/[^/]+\/drives?(?:\/|$)/i.test(spec.path) &&
-      !/^\/me\/drive\/items\/[^/]+(?:$|\/(?:versions|children|content|contentStream)(?:\/|$))/i.test(spec.path)) return;
+      !/^\/me\/drive\/items\/[^/]+(?:$|\/(?:versions|children|content|contentStream|permissions)(?:\/|$))/i.test(spec.path)) return;
   const { label: _label, description: _description, example: _example, terms: _terms, ...wire } = spec;
   if (!pin || Object.keys(wire).length !== Object.keys(pin).length ||
       !Object.entries(pin).every(([key, value]) => JSON.stringify(Reflect.get(wire, key)) === JSON.stringify(value))) {
@@ -112,7 +128,8 @@ export function ownerPolicy(spec: ReadSpec, bound: Set<string>) {
         scope: pin.scope, authority: pin.op, consumer: pin.operationId, select: rootChecks } : undefined };
   }
   if (pin.binary) { bound.add("offset"); bound.add("length"); }
-  const probe = ["children", "versions", "version"].includes(action) || pin.binary;
+  const roles = action === "roles" || action === "permission";
+  const probe = ["children", "versions", "version"].includes(action) || pin.binary || roles;
   const path = pin.path.split(byId)[0] + byId;
   const select = action === "list" || action === "metadata" ? ["id", "name", "driveType", "owner"] :
     action === "root" ? rootChecks : action === "item" ? fileChecks :
@@ -120,7 +137,7 @@ export function ownerPolicy(spec: ReadSpec, bound: Set<string>) {
   return { action, implicit, self: pin.target === "users", select,
     helper: probe ? { method: "GET", version: "v1.0", path, operationId: implicit ?
       descriptor("driveitem-get", path, "v1.0") : "drives.GetItems", documentation: "driveitem-get",
-      scope: pin.scope, authority: pin.op, consumer: pin.operationId, select: fileChecks } : undefined };
+      scope: pin.scope, authority: pin.op, consumer: pin.operationId, select: roles ? sharingSelect : fileChecks } : undefined };
 }
 
 function requireFile(value: unknown): asserts value {
@@ -165,11 +182,15 @@ export async function ownerRequest(policy: Policy, url: string, proof: Proof | u
     return data;
   }
   const folder = proof.directories.get("driveItemId"), file = proof.files.get("driveItemId");
-  requireFile(typeof id === "string" && (action === "children" ? folder : file));
+  const roles = action === "roles" || action === "permission";
+  const shared = proof.sharing.get("driveItemId");
+  requireFile(typeof id === "string" && (roles ? shared && (action === "roles" || shared === proof.sharing.get("permissionId")) :
+    action === "children" ? folder : file));
   const verify = (row: Record<string, unknown>) => {
     requireFile(row.id === id && !Object.hasOwn(row, "value") && !Object.hasOwn(row, "error") &&
       object(row.parentReference) && row.parentReference.driveId === driveId);
-    if (action === "children") requireFile(matchesDirectory(row, tid, driveId, folder));
+    if (roles) requireFile(sharingStamp(row, tid, oid, driveId) === shared);
+    else if (action === "children") requireFile(matchesDirectory(row, tid, driveId, folder));
     else requireFile(file && fileEvidence(row, tid, file.parentId ? { driveId, parentId: file.parentId } : undefined)?.digest === file.digest);
   };
   if (!helper) {

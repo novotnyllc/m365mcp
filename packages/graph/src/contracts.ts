@@ -484,7 +484,8 @@ export function defineRead(descriptor: ReadSpec) {
   if (window) calendarWindow(spec.example, window === "utc");
   if (spec.method === "POST" && spec.schedule) scheduleQuery(spec.example);
   if (spec.method === "POST" && spec.meetingTimes) meetingQuery(spec.example);
-  const sharing = sharingPolicy(spec);
+  const ownerRoles = ownerFile?.action === "roles" || ownerFile?.action === "permission";
+  const sharing = ownerRoles ? undefined : sharingPolicy(spec);
   const profileSummary = profileSummaryPolicy(spec);
   const fields = projection(spec.fields, binary ? 16_000 : 4096, !!cells);
   const single = paging === "single";
@@ -802,6 +803,7 @@ export function defineRead(descriptor: ReadSpec) {
       if (spec.documentation === "chatmessage-list-hostedcontents" || spec.documentation === "chatmessagehostedcontent-get") checkHostedType(row);
       if (spec.method === "GET" && spec.teamsUser) tenantParticipant(row, identity?.tid);
       if (spec.source === "Teams") checkTeamsView(row, op, identity?.tid);
+      if (ownerRoles || library?.history?.roles) sharingRow(row, false);
       const item = fields.project(sharing ? sharingRow(row, sharing.status) : taskData ? taskRow(taskData, row, identity?.oid) :
         spec.method === "GET" && spec.teamsText ? teamsMessage(row, op) : row);
       if (op === "mail.shared.preview") checkInboxPreview(item);

@@ -576,7 +576,7 @@ export class MailReader {
       const recordPage = noteTarget && grant.rights.some(r => r.id === noteTarget + "text" || r.id === noteTarget + "resource");
       await issueReferences(grant, this.#storeFor(grant), extra.right, refs.produces, refs.parents, resolved,
         result.items, { expiresAt, recheck, ancestors: proof?.ancestors ?? [] }, selected.map((row, index) => ({
-          sharing: sharing?.status ? shareStamp :
+          sharing: owner && owner.action === "roles" ? proof?.sharing.get("driveItemId") : sharing?.status ? shareStamp :
             refs.fileEvidence && op !== namedRoot && this.#extra.has("files.sharing.status") && proof?.business.has("driveId") ?
               sharingStamp(row, tid, oid, resolved.driveId, { folder: resolved.driveItemId }) : undefined,
           channelMember: op === "teams.accessMembers" ? accessMember(row) : undefined,
