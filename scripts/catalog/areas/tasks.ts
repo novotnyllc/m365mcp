@@ -1,0 +1,269 @@
+import assert from "node:assert/strict";
+import type { Area, Family, Rule } from "../families.ts";
+
+type Routes = Map<string, Family>;
+type Writes = { create?: string; update?: string; remove?: string };
+const edit = { update: "update", remove: "delete" };
+const crud = { create: "create", ...edit };
+const taskWrites = { create: "create or assign", update: "edit, complete, move or reassign", remove: "delete" };
+
+// Expand only the reviewed resource shapes. Keep the parent selector even for nested navigation.
+function branch(routes: Routes, root: string, target: string) {
+  function add(method: string, path: string, task: string, effect: string, reason?: string) {
+    const key = method + " " + root + path;
+    assert(!routes.has(key), "duplicate Tasks route " + key);
+    routes.set(key, { task, target, effect, status: "review", reason });
+  }
+  function item(path: string, name: string, writes?: Writes) {
+    add("GET", path, "get " + name, "read");
+    if (writes?.update) add("PATCH", path, "update " + name, writes.update);
+    if (writes?.remove) add("DELETE", path, "delete " + name, writes.remove);
+  }
+  function collection(path: string, name: string, writes?: Writes, count = true) {
+    add("GET", path, "list " + name + "s", "read");
+    if (count) add("GET", path + "/$count", "count " + name + "s", "read");
+    if (writes?.create) add("POST", path, "create " + name, writes.create);
+    item(path + "/{}", name, writes);
+  }
+  function delta(path: string, name: string, suffix = "/delta()") {
+    add("GET", path + suffix, "track changes to " + name, "read", suffix === "/delta"
+      ? "Verify the documented delta path, filter, delegated scope and cursor binding."
+      : "Verify the generated delta() path independently of the documented delta form.");
+  }
+  return { add, item, collection, delta };
+}
+
+const todo = new Map<string, Family>();
+const retired = new Map<string, Family>();
+const planner = new Map<string, Family>();
+const unified = new Map<string, Family>();
+const roster = new Map<string, Family>();
+const scenario = new Map<string, Family>();
+const users = [["/me", "signed-in user"], ["/users/{}", "specified user"]] as const;
+
+for (const [user, selector] of users) {
+  const lists = "/lists";
+  const tasks = "/lists/{}/tasks";
+  for (const legacy of [false, true]) {
+    const root = user + (legacy ? "/tasks" : "/todo");
+    const target = selector + (legacy ? " retired base tasks" : " To Do (list ownership and sharing unresolved)");
+    const { add, collection, item, delta } = branch(legacy ? retired : todo, root, target);
+    collection(lists, "task list", { ...crud, remove: "delete list and tasks" }, !legacy);
+    collection(tasks, "task", { ...crud, update: "edit or complete" }, !legacy);
+    collection(tasks + "/{}/checklistItems", "task checklist item", crud, !legacy);
+    collection(tasks + "/{}/linkedResources", "task reference", crud, !legacy);
+    for (const [path, name] of [[lists, "list"], [tasks, "task"]] as const) {
+      delta(path, name + "s", "/delta");
+      if (!legacy) {
+        delta(path, name + "s");
+        collection(path + "/{}/extensions", name + " extension", crud);
+      } else if (user === "/users/{}") {
+        add("POST", path + "/{}/extensions", "create " + name + " extension", "create");
+        item(path + "/{}/extensions/{}", name + " extension", edit);
+      }
+    }
+    if (legacy) {
+      item("/alltasks/{}", "task across lists", { ...edit, update: "edit or complete" });
+      add("POST", "/alltasks/{}/move", "move task across lists", "move");
+      add("POST", tasks + "/{}/move", "move task from selected list", "move");
+      continue;
+    }
+    item("", "To Do context", edit);
+    if (user === "/users/{}") {
+      add("PATCH", tasks, "resolve conflicting list update", "unresolved write",
+        "The list update reference targets the task collection. Verify the path and bulk impact.");
+    }
+    const task = tasks + "/{}";
+    collection(task + "/attachments", "task attachment", { create: "upload", remove: "delete" });
+    collection(task + "/attachmentSessions", "attachment upload session", edit);
+    add("POST", task + "/attachments/createUploadSession", "start attachment upload", "create upload session");
+    for (const [path, name] of [["/attachments/{}/$value", "attachment"], ["/attachmentSessions/{}/content", "staged upload"]] as const) {
+      add("GET", task + path, "download " + name + " content", "read");
+      add("PUT", task + path, "replace " + name + " content", "overwrite");
+      add("DELETE", task + path, "delete " + name + " content", "delete");
+    }
+  }
+}
+
+const comments = { create: "post", update: "edit post", remove: "delete post" };
+function plannerTasks(root: string, target: string, business = false) {
+  const { add, collection, item, delta } = branch(business ? scenario : planner, root, target);
+  collection("/tasks", "task", taskWrites);
+  if (!business) delta("/tasks", "tasks");
+  item("/tasks/{}/details", "task details, checklist and references", edit);
+  item("/tasks/{}/assignedToTaskBoardFormat", "assignee board format", edit);
+  item("/tasks/{}/bucketTaskBoardFormat", "bucket board format", edit);
+  item("/tasks/{}/progressTaskBoardFormat", "progress board format", edit);
+  collection("/tasks/{}/messages", "task comment", comments);
+  add("POST", "/tasks/{}/messages/{}/setReaction", "react to task comment", "post reaction");
+  add("POST", "/tasks/{}/messages/{}/unsetReaction", "remove task comment reaction", "remove reaction");
+}
+
+function plannerBuckets(root: string, target: string) {
+  const { collection, delta } = branch(planner, root, target);
+  collection("/buckets", "bucket", crud);
+  delta("/buckets", "buckets");
+  plannerTasks(root + "/buckets/{}", target + " bucket");
+}
+
+const channels = [
+  ["/groups/{}/team", "group team"],
+  ["/teams/{}", "team"],
+  ["/teamwork/teamTemplates/{}/definitions/{}/teamDefinition", "team template definition"],
+] as const;
+const selectors = new Map<string, string>([["", "direct"], ["/groups/{}", "group"], ...users]);
+for (const [path, name] of channels) {
+  selectors.set(path + "/channels/{}", name + " channel");
+  selectors.set(path + "/primaryChannel", name + " primary channel");
+}
+for (const [path, name] of selectors) {
+  const root = path + "/planner";
+  const user = users.some(([prefix]) => path === prefix);
+  const target = name + " Planner";
+  const { item, collection, delta } = branch(planner, root, target);
+  item("", user ? "Planner preferences" : "Planner context", path ? edit : { update: "update" });
+  collection("/plans", user ? "shared plan" : "plan", { ...crud, update: "edit or label", remove: "delete plan and tasks" });
+  delta("/plans", "plans");
+  if (path === "/groups/{}") delta("/plans", "group plans", "/delta");
+  if (user || !path) {
+    const tasks = target + (user ? " assignments" : " tasks by plan filter or task ID");
+    plannerTasks(root, tasks);
+    if (path !== "/users/{}") branch(planner, root, tasks).delta("/tasks", "tasks", "/delta");
+  }
+  if (user) {
+    collection("/myDayTasks", "My Day task");
+    collection("/favoritePlans", "favorite plan");
+    collection("/recentPlans", "recent plan");
+    collection("/rosterPlans", "roster membership plan");
+    collection("/all", "subscribed change record", crud);
+    delta("/all", "subscribed Planner objects");
+    delta("/all", "subscribed Planner objects", "/delta");
+  }
+  const plan = root + "/plans/{}";
+  const parent = target + (user ? " shared plan" : " plan");
+  const nested = branch(planner, plan, parent);
+  nested.item("/details", "plan details", { ...edit, update: "edit or share" });
+  nested.collection("/historyItems", "task history record", crud);
+  nested.collection("/goals", "plan goal");
+  nested.add("GET", "/getUsageRights()", "get plan usage rights", "read");
+  nested.add("POST", "/moveToContainer", "move plan to group", "move and change access",
+    "Verify user source, group destination, access changes and write permission despite the read scope hint.");
+  nested.add("POST", "/archive", "archive plan", "archive");
+  nested.add("POST", "/unarchive", "restore archived plan", "restore");
+  nested.add("POST", "/extendExpiry", "extend plan expiry", "extend retention");
+  plannerTasks(plan, parent);
+  plannerBuckets(plan, parent);
+
+  const v2 = branch(unified, root, name + " Planner Unified");
+  v2.collection("/plans_v2", "plan", path ? undefined : {
+    create: "create or share", update: "edit, label or share", remove: "delete plan and tasks",
+  });
+  if (user || !path) {
+    v2.collection("/tasks_v2", user ? "assigned task" : "task", path ? undefined : {
+      ...taskWrites, update: "edit, complete or move",
+    });
+    const planV2 = branch(unified, root + "/plans_v2/{}", name + " Planner Unified plan");
+    planV2.collection("/contexts", "plan context", path ? undefined : crud, !path);
+    planV2.collection("/customFieldDefinitions", "custom field definition", undefined, !path);
+    planV2.collection("/dependencies", "task dependency link", undefined, !path);
+    planV2.collection("/goals", "goal", undefined, !path);
+    planV2.collection("/historyItems", "history record", undefined, !path);
+    if (!path) {
+      planV2.collection("/links", "plan reference", crud);
+      planV2.collection("/tasks", "plan task");
+      planV2.collection("/buckets", "bucket", crud);
+    } else {
+      planV2.collection("/customFieldDefinitions/{}/choiceOptions", "custom field choice", undefined, false);
+      planV2.item("/links/{}", "plan reference");
+      if (path === "/users/{}") {
+        planV2.add("GET", "/links", "list plan references", "read");
+        planV2.add("GET", "/goals/{}/tasks", "list goal tasks", "read");
+      }
+    }
+    const task = branch(unified, root + (path ? "/plans_v2/{}/tasks/{}" : "/tasks_v2/{}"),
+      name + " Planner Unified " + (path ? "plan task" : "task"));
+    for (const [suffix, label, effects] of [
+      ["/checklist", "checklist item", crud], ["/links", "task reference", crud],
+      ["/customFieldValues", "custom field value", crud], ["/messages", "task comment", comments],
+      ["/userAssignments", "task assignment", { create: "assign", update: "reassign", remove: "unassign" }],
+    ] as const) {
+      if (!path) task.collection(suffix, label, effects);
+      else {
+        task.item(suffix + "/{}", label);
+        if (path === "/users/{}" && suffix !== "/messages") task.add("GET", suffix, "list " + label + "s", "read");
+      }
+    }
+  }
+}
+
+plannerBuckets("/planner", "direct Planner");
+const direct = branch(planner, "/planner", "direct Planner");
+direct.add("GET", "/plans/{}/getUsageRights", "get plan usage rights", "read");
+direct.delta("/plans/{}/buckets", "plan buckets", "/delta");
+direct.collection("/goals", "goal", crud);
+direct.collection("/goals/{}/tasks", "goal task");
+branch(planner, "/drive/root/createdByUser/planner", "drive root creator Planner")
+  .add("GET", "/plans", "list shared plans", "read");
+
+const rosters = branch(roster, "/planner", "Planner roster");
+rosters.collection("/rosters", "roster", { ...crud, remove: "delete roster, plan and tasks" });
+rosters.collection("/rosters/{}/members", "roster member", {
+  create: "add member", update: "change membership", remove: "remove member with possible last-member cascade",
+});
+rosters.collection("/rosters/{}/plans", "roster plan");
+rosters.delta("/rosters/{}/plans", "roster plans", "/delta");
+rosters.add("POST", "/rosters/{}/assignSensitivityLabel", "label roster", "change sensitivity");
+
+const business = "/solutions/businessScenarios/{}/planner";
+const config = branch(scenario, business, "business scenario Planner by ID");
+config.item("", "scenario Planner settings", edit);
+config.item("/planConfiguration", "plan configuration", edit);
+config.item("/taskConfiguration", "task configuration", edit);
+config.collection("/planConfiguration/localizations", "plan localization", crud);
+config.add("POST", "/getPlan", "get or provision scenario plan", "create if absent",
+  "A missing plan is created even though the reference lists a read permission.");
+plannerTasks(business, "business scenario Planner tasks", true);
+const named = branch(scenario, "/solutions/businessScenarios(uniqueName='{}')/planner", "business scenario Planner by unique name");
+named.add("PATCH", "/planConfiguration", "update plan configuration", "update");
+named.add("GET", "/planConfiguration/localizations", "list plan localizations", "read");
+
+function rule(id: string, routes: Routes): Rule {
+  return { id, classify(row) {
+    if (!row.method || !row.path) return;
+    const key = row.method + " " + row.path.replace(/\{[\w-]*\}/g, "{}");
+    const family = routes.get(key);
+    if (!family) return;
+    if (routes === retired) {
+      if (row.version !== "beta" || row.kind !== "documentation") return;
+      return { ...family, status: "excluded", reason: "The retired baseTask API stopped returning data.",
+        evidence: "https://learn.microsoft.com/en-us/graph/api/resources/tasks-overview?view=graph-rest-beta&preserve-view=true" };
+    }
+    if (family.reason) return family;
+    if (routes === planner && row.version === "v1.0") {
+      const effect = row.method === "PATCH" && key.endsWith("/plans/{}") ? "rename" : family.effect;
+      return { ...family, effect, reason: "Basic plans only. Verify the exact delegated route and container access." };
+    }
+    if (routes === planner && key.includes("/historyItems") && row.method !== "GET") {
+      return { ...family, reason: "Generated history mutations lack support from the task history read reference." };
+    }
+    if (routes === unified) {
+      return { ...family, reason: "Verify plan type, premium availability and delegated support separately from Basic." };
+    }
+    if (row.kind === "documentation") return { ...family, reason: "Verify this documented path independently of generated routes." };
+    if (!row.scopes.length) return { ...family, reason: "No delegated scope verified for this operation or navigation path." };
+    if (routes === planner || routes === scenario) {
+      if ((row.method === "POST" && key.endsWith("/tasks")) || (row.method === "PATCH" && key.endsWith("/tasks/{}"))) {
+        return { ...family, reason: "Separate assignee changes and possible notifications from ordinary task edits." };
+      }
+    }
+    if (routes === todo && key.endsWith("/lists/{}") && row.method === "DELETE") {
+      return { ...family, reason: "Verify destructive list deletion independently of the Tasks.Read hint." };
+    }
+    return family;
+  } };
+}
+
+export const area: Area = { topic: "Tasks", rules: [
+  rule("todo", todo), rule("retired-base-tasks", retired), rule("planner", planner),
+  rule("planner-unified", unified), rule("rosters", roster), rule("business-scenarios", scenario),
+] };
