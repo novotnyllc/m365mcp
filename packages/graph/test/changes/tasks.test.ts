@@ -291,7 +291,7 @@ test("Planner checklist creation uses the details ETag and inserts exactly one u
   }
   await assert.rejects(change(op, { ...args, plannerTaskId: stepId }).review());
   assert.equal(calls.length, 0);
-  const existing = "d280ed1a-9f6b-4f9c-a962-fb4d00dc50ff";
+  const existing = "00000000-0000-4000-8000-000000000001";
   const details = { id: planner.id, checklist: { [existing]: { title: "PRIVATE", isChecked: true } },
     description: "PRIVATE", references: { PRIVATE: {} } };
   const tag = 'W/"details"';
