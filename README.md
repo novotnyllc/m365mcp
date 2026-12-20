@@ -1,54 +1,28 @@
 # Productivity Connector for Microsoft 365
 
-An MCP server on Cloudflare Workers that lets an MCP client call Microsoft Graph as the signed-in user. The user picks Microsoft Graph delegated scopes at sign-in, and the connector forwards each request to Graph with that user's token. The model never receives a Microsoft token.
+Connect an MCP client to Microsoft Graph through a Cloudflare Worker. At sign-in, each person chooses from the delegated scopes their organization allows. All scopes start off. The Worker keeps Microsoft tokens out of the model and uses Cloudflare OIDC to authenticate to Entra.
 
-```mermaid
-flowchart LR
-    Client["MCP client and its model"] -->|"opaque MCP bearer"| Worker["Connector Worker"]
-    Worker <-->|"sign-in and federated token exchange"| Entra["Microsoft Entra ID"]
-    Worker -->|"method, path, query, headers and body with the user's delegated token"| Graph["Microsoft Graph"]
-```
+**Writes take effect immediately.** The MCP client must ask for confirmation before sending a write. Graph enforces the selected scopes. The connector has no separate approval step.
 
-## How it works
+## Use the connector
 
-- **Three tools.** `get_me` returns the connected profile. `microsoft365_discover` lists the scopes this connection holds and suggests Graph endpoints. `microsoft365_execute` sends one Graph request.
-- **Access is a set of Graph scopes.** The sign-in page lists the scopes the operator allows for the organization. Every scope starts off, and none is added automatically. The connection can do whatever Microsoft Graph permits with the scopes the user selected.
-- **Writes happen immediately.** A scope such as `Mail.Send` or any `.ReadWrite` scope lets the client send, create, change and delete through Graph without a further prompt from the connector. The MCP client is responsible for asking the user before a write.
-- **One account for each connection.** The client's credential selects the account. No tool argument switches accounts.
-- **No stored client secret.** The Worker authenticates to Entra with a Cloudflare OIDC token and a federated credential.
+- `get_me` identifies the connected account.
+- `microsoft365_discover` lists the connection’s scopes and suggests endpoints.
+- `microsoft365_execute` sends one Graph request and returns the status, selected headers and response body.
 
-## Example
-
-Ask what the connection can do.
+For example, to list the five most recent messages, use `microsoft365_execute` with a mail read scope.
 
 ```json
-{"query": "messages list"}
+{"path": "/v1.0/me/messages", "query": {"$top": 5, "$orderby": "receivedDateTime desc", "$select": "subject,from,receivedDateTime"}}
 ```
 
-`microsoft365_discover` returns the connection's scopes and matching endpoint hints. Then send a request with `microsoft365_execute`.
+[Connect a client](docs/clients.md) · [Choose scopes](docs/consent.md) · [Review permissions](docs/permissions.md)
 
-```json
-{"path": "/v1.0/me/messages", "query": {"$top": 5, "$select": "subject,from,receivedDateTime"}}
-```
+## Install and develop
 
-The reply is `{status, headers, body}` exactly as Graph answered, including errors such as 403 when the connection lacks a scope. [Use the tools](docs/clients.md) has more examples.
+[Set up Entra](docs/setup.md), [deploy the Worker](docs/deploy.md) and [operate the connector](docs/operations.md). See the [architecture](docs/architecture.md) and [security model](docs/security.md) before granting access.
 
-## Read before enabling write scopes
-
-Microsoft defines what each scope allows. `Files.ReadWrite` covers editing Excel workbooks, replacing files and deleting them. `Mail.ReadWrite` covers deleting mail. The connector applies no read-only restriction of its own. Select a `.Read` scope when reading is all you need. See [scopes and warnings](docs/permissions.md).
-
-## Documentation
-
-| You are | Start with |
-| --- | --- |
-| Connecting a client | [Sign in and choose scopes](docs/consent.md), then [use the tools](docs/clients.md) |
-| A tenant administrator | [Scopes and warnings](docs/permissions.md) and [consent](docs/setup.md#grant-consent) |
-| An operator | [Set up Entra](docs/setup.md), [deploy](docs/deploy.md) and [operate](docs/operations.md) |
-| Reviewing the design | [Architecture](docs/architecture.md) and [security](docs/security.md) |
-
-## Develop
-
-Use Node 26 from the repository root. These commands need no tenant, cloud account or credentials.
+Use Node 26. The tests use synthetic data and the build runs locally without deploying.
 
 ```sh
 npm ci --ignore-scripts
@@ -58,17 +32,6 @@ npm test
 npm run build
 ```
 
-| Path | Contents |
-| --- | --- |
-| [apps/m365](apps/m365) | The connector Worker, sign-in pages and MCP tools |
-| [packages/graph](packages/graph) | Graph request transport, scope list and endpoint hints |
-| [packages/broker](packages/broker) | OAuth broker and grant store |
-| [scripts](scripts) | Entra setup and build |
+To reuse the broker with another API, see the optional [Entra MCP example](examples/entra-mcp/README.md).
 
-## Status and limits
-
-Tests use synthetic data. This repository publishes no hosted service, and nothing here shows that a deployment exists or that a client or tenant has been qualified.
-
-An optional [starter template](examples/entra-mcp/README.md) shows how to reuse the sign-in broker for a different API. The connector does not need it.
-
-Released under the [MIT license](LICENSE). Bundled packages and icons are listed in the [third-party notices](THIRD-PARTY-NOTICES.md). Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
+[MIT license](LICENSE) · [Third-party notices](THIRD-PARTY-NOTICES.md) · [Report a vulnerability](SECURITY.md)

@@ -24,7 +24,7 @@ Use Node 26 from the repository root. No tenant or cloud account is needed.
 
 ```sh
 npm ci --ignore-scripts
-npm test
+npm run test:example
 npm run build:example
 ```
 
