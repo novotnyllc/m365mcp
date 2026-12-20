@@ -69,7 +69,8 @@ export const reads: readonly ReadContract[] = [
   }),
   defineRead({
     ...read, op: "calendar.personal.default", path: "/me/calendar", operationId: "me.GetCalendar",
-    documentation: "calendar-get", fields: { name: "string", color: "string" }, paging: "single",
+    documentation: "calendar-get", fields: calendar, paging: "single", revision: "2",
+    produces: { field: "id", kind: "calendar.default" },
     label: { en: "Get default calendar", es: "Ver calendario predeterminado", ja: "既定の予定表を確認" },
     description: "Read the name and color of your default calendar.", terms: "primary calendar calendario principal 既定の予定表", example: {},
   }),

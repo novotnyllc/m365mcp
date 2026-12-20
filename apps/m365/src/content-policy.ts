@@ -1,0 +1,60 @@
+// Checked against the compiler's field schema, not operation names, labels or live data.
+// New string paths need an explicit metadata classification or a separate content decision.
+const metadata = new Set(`
+  activity actor.application.displayName actor.user.displayName allowedPresenters applicationName
+  assignments.assignedDateTime attendanceIntervals.joinDateTime attendanceIntervals.leaveDateTime
+  availability availabilityView businessPhones categories chatType checkedDateTime classifyAs color
+  companyName completedDateTime completedDateTime.dateTime completedDateTime.timeZone contentType
+  contentType.name createdDateTime dateFormat daysOfWeek defaultLanguageTag deletedDateTime deletedTime
+  displayName driveType dueDateTime dueDateTime.dateTime dueDateTime.timeZone emailAddresses.address
+  emphasis end.dateTime end.timeZone endDateTime endTime entityType error eventType finishDate flag.flagStatus
+  format identity.displayName importance jobTitle labels.languageTag labels.name language.locale languageTag
+  languageTags lastActionDateTime lastModifiedDateTime lastUpdatedDateTime layout list.template
+  localizedNames.languageTag localizedNames.name mail mediaType meetingEndDateTime meetingStartDateTime
+  membershipType messageType mobilePhone name newData.completedDateTime newData.dueDateTime
+  newData.startDateTime newData.title occurredDateTime oldData.completedDateTime oldData.dueDateTime
+  oldData.startDateTime oldData.title originalStart pageLayout proficiency promotionKind recurrence.pattern.daysOfWeek
+  recurrence.pattern.firstDayOfWeek recurrence.pattern.index recurrence.pattern.type recurrence.range.endDate
+  recurrence.range.recurrenceTimeZone recurrence.range.startDate recurrence.range.type references.type
+  relationship responseStatus.response role roles scheduleId scheduledEndDateTime.dateTime scheduledEndDateTime.timeZone
+  scheduledStartDateTime.dateTime scheduledStartDateTime.timeZone scope scoredEmailAddresses.address
+  senderEmailAddress.address sharingLevel showAs source start.dateTime start.timeZone startDate startDateTime
+  startDateTime.dateTime startDateTime.timeZone startTime status style subject tag timeFormat timeZone
+  timeZone.name title type visibility wellKnownName wellknownListName workLocationType
+`.trim().split(/\s+/));
+for (let i = 1; i <= 25; i++) metadata.add("categoryDescriptions.category" + i);
+
+const content = new Map<string, string[]>([
+  ["tasks.planner.details", ["description", "checklist.title", "references.alias"]],
+  ["tasks.planner.comments", ["text"]],
+  ["onenote.text", ["text"]],
+  ["meetings.transcripts.content", ["text"]],
+  ["files.document.docx", ["text"]],
+  ["files.document.pptx", ["text"]],
+  ["files.document.xlsx", ["text"]],
+  ["files.textRange", ["base64"]],
+  ["people.contacts.image", ["base64"]],
+  ["people.contacts.folderImage", ["base64"]],
+  ["people.profile.image", ["base64"]],
+]);
+
+export function contentProjection(op: string, projection: string, separate = false): boolean {
+  const expected = new Set(content.get(op));
+  const individual = expected.size > 0;
+  if (individual && !separate) throw new Error("Separate content permission required");
+  function visit(value: unknown, path: string) {
+    if (value === "string") {
+      if (!metadata.has(path) && !expected.delete(path)) throw new Error("Unreviewed content field");
+    } else if (Array.isArray(value)) {
+      for (const field of value) visit(field, path);
+    } else if (value && typeof value === "object") {
+      for (const [key, field] of Object.entries(value)) {
+        const child = key === "optional" || key === "nullable" ? path : path ? path + "." + key : key;
+        visit(field, child);
+      }
+    }
+  }
+  visit(JSON.parse(projection), "");
+  if (expected.size) throw new Error("Content projection changed");
+  return individual;
+}

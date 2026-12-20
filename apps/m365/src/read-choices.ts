@@ -1,10 +1,11 @@
 import type { Right } from "@m365mcp/broker/src/oauth.ts";
 import { isReadContract, type ReadContract } from "@m365mcp/graph/src/contracts.ts";
+import { contentProjection } from "./content-policy.ts";
 import { workload } from "./discovery.ts";
 
 type Text = ReadContract["operation"]["label"];
 type Topic = { title: Text; separate?: true; impact: Pick<Text, "es" | "ja"> & { en?: string } };
-export type ReadChoice = Right & { readChoice: Topic & { topic: string; label: Text } };
+export type ReadChoice = Right & { readChoice: Topic & { topic: string; label: Text; content: boolean } };
 
 // Titles and impact are reviewed by topic. Every action retains its own grant and localized label.
 const topics = new Map<string, Topic>([
@@ -53,6 +54,11 @@ const topics = new Map<string, Topic>([
   ["people.profile", {
     title: { en: "Check my work profile", es: "Consultar mi perfil de trabajo", ja: "職場プロフィールを確認" },
     impact: { es: "Ver los datos seleccionados de tu perfil de trabajo.", ja: "職場プロフィールの選択した項目を表示します。" },
+  }],
+  ["sharepoint.taxonomy", {
+    separate: true,
+    title: { en: "Check site terminology", es: "Consultar terminología del sitio", ja: "サイトの用語を確認" },
+    impact: { es: "Consultar idiomas, grupos o conjuntos de términos del sitio elegido. Microsoft exige TermStore.Read.All para leer los almacenes de términos de la organización.", ja: "選択したサイトの用語ストアの言語、グループ、用語セットを確認します。Microsoft は組織内の用語ストアを読み取れる TermStore.Read.All を要求します。" },
   }],
   ["sharepoint.sites", {
     title: { en: "Find sites", es: "Buscar sitios", ja: "サイトを探す" },
@@ -153,6 +159,26 @@ const topics = new Map<string, Topic>([
     title: { en: "Find transcripts", es: "Buscar transcripciones", ja: "文字起こしを探す" },
     impact: { es: "Ver información de las transcripciones sin leer el texto.", ja: "文字起こしの情報を確認します。本文は取得しません。" },
   }],
+  ["onenote.sharedNotebooks", {
+    separate: true,
+    title: { en: "Find shared notebooks", es: "Buscar blocs compartidos", ja: "共有ノートブックを探す" },
+    impact: { es: "Ver nombres, fechas y estado de blocs de notas compartidos contigo como lector o colaborador.", ja: "閲覧者または共同作成者として共有されたノートブックの名前、日付、状態を確認します。" },
+  }],
+  ["onenote.sharedGroups", {
+    separate: true,
+    title: { en: "Browse shared section groups", es: "Ver grupos de secciones compartidos", ja: "共有セクショングループを確認" },
+    impact: { es: "Ver nombres y fechas de grupos de secciones de un bloc compartido contigo.", ja: "共有されたノートブックのセクショングループ名や日付を確認します。" },
+  }],
+  ["onenote.sharedSections", {
+    separate: true,
+    title: { en: "Browse shared sections", es: "Ver secciones compartidas", ja: "共有セクションを確認" },
+    impact: { es: "Ver nombres, fechas y estado de secciones de un bloc compartido contigo.", ja: "共有されたノートブックのセクション名、日付、状態を確認します。" },
+  }],
+  ["onenote.sharedPages", {
+    separate: true,
+    title: { en: "Browse shared pages", es: "Ver páginas compartidas", ja: "共有ページを確認" },
+    impact: { es: "Ver títulos y fechas de las páginas compartidas sin leer su contenido.", ja: "共有ページのタイトルと日付を確認します。本文は取得しません。" },
+  }],
   ["onenote.notebooks", {
     title: { en: "Find notebooks", es: "Buscar blocs de notas", ja: "ノートブックを探す" },
     impact: { es: "Consultar información sobre tus propios blocs de notas.", ja: "所有するノートブックの情報を確認します。" },
@@ -197,6 +223,11 @@ const topics = new Map<string, Topic>([
 
 // Content is a separate decision even where the provider scope and topic also cover metadata.
 const content = new Map<string, Topic>([
+  ["onenote.text", {
+    separate: true,
+    title: { en: "Read page text", es: "Leer texto de página", ja: "ページ本文を読む" },
+    impact: { es: "Leer el texto de una página seleccionada sin enlaces, imágenes, adjuntos ni formato complejo.", ja: "選択した 1 ページの本文を読み取ります。リンク、画像、添付ファイル、複雑な書式は含みません。" },
+  }],
   ["meetings.transcripts.content", {
     separate: true,
     title: { en: "Read transcript text", es: "Leer transcripciones", ja: "文字起こしを読む" },
@@ -222,12 +253,24 @@ const content = new Map<string, Topic>([
     title: { en: "Read text ranges", es: "Leer fragmentos de texto", ja: "テキストの範囲を読む" },
     impact: { es: "Leer un intervalo limitado de bytes de tus archivos .txt locales.", ja: "自分のローカル .txt ファイルから指定範囲のバイトを読み取ります。" },
   }],
-  ["files.textDownload", {
+  ["tasks.planner.details", {
     separate: true,
-    title: { en: "Download text ranges", es: "Descargar fragmentos de texto", ja: "テキストの範囲をダウンロード" },
-    impact: { es: "Descargar un intervalo limitado de bytes de tus archivos .txt locales.", ja: "自分のローカル .txt ファイルから指定範囲のバイトをダウンロードします。" },
+    title: { en: "Read task details", es: "Leer detalles de tareas", ja: "タスクの詳細を読む" },
+    impact: { es: "Leer la descripción, los títulos y el estado de la lista de comprobación y las etiquetas de referencia de una tarea de Planner. No se incluyen enlaces ni identidades.", ja: "Planner タスクの説明、チェックリストの項目名と状態、参照ラベルを読み取ります。リンクや個人の識別情報は含みません。" },
+  }],
+  ["tasks.planner.comments", {
+    separate: true,
+    title: { en: "Read task comments", es: "Leer comentarios de tareas", ja: "タスクのコメントを読む" },
+    impact: { es: "Leer el texto y las horas de los comentarios de una tarea de Planner. Se oculta el texto eliminado o no compatible.", ja: "Planner タスクのコメント本文と投稿時刻を読み取ります。削除済みのメッセージや未対応の形式の本文は表示しません。" },
   }],
 ]);
+
+export function programLabels(id: string): Text {
+  const topic = id.endsWith(".programs") && topics.get(id.slice(0, -".programs".length));
+  if (!topic) throw new Error("Unreviewed program topic");
+  const { en, es, ja } = topic.title;
+  return { en: "Run JavaScript · " + en, es: "Ejecutar JavaScript · " + es, ja: "JavaScript を実行 · " + ja };
+}
 
 // Pass only reviewed, explicitly selected registrations. This module never imports the offline catalog.
 export function readChoices(reads: readonly ReadContract[]): readonly ReadChoice[] {
@@ -240,13 +283,14 @@ export function readChoices(reads: readonly ReadContract[]): readonly ReadChoice
         operation.effect !== "read" || right.effect !== "read" || seen.has(right.id)) {
       throw new Error("Missing or ambiguous read choice");
     }
+    const body = contentProjection(right.id, contract.transport.projection, section.separate);
     seen.add(right.id);
     const impact = right.id === "people.reporting.directReports" ? {
       es: "Ver los nombres y correos de quienes dependen de ti. Microsoft exige acceso a los datos básicos de los perfiles de toda la organización.",
       ja: "直属の部下の名前とメールアドレスを表示します。Microsoft は組織全体のプロフィールの基本情報を読み取る権限を要求します。",
     } : section.impact;
     return Object.freeze({
-      ...right, readChoice: Object.freeze({ ...section, impact, topic: operation.topic, label: operation.label }),
+      ...right, readChoice: Object.freeze({ ...section, impact, content: body, topic: operation.topic, label: operation.label }),
     });
   });
 }

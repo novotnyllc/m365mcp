@@ -4,7 +4,9 @@ import { GraphError, object, type Operation } from "./mail.ts";
 import { fieldName, identifier, identifiers, projection, type Fields } from "./projection.ts";
 import { calendarChecks, calendarWindow, namedCalendar, schedulePolicy, scheduleQuery, smtp, smtpList, windowDays } from "./calendar-guard.ts";
 import { taskRow, validateTaskData, type TaskData } from "./task-data.ts";
+import { attachmentHelpers, attachmentParent } from "./attachment-parent.ts";
 import { mediaSpec, type Media } from "./media.ts";
+import { checkDriveHit, driveLiteral, driveQuery, searchSegment, validateDriveSearch } from "./drive-search.ts";
 import { fileChecks } from "./file-evidence.ts";
 import { validateCalculation, workbookFields, workbookHelpers } from "./workbook.ts";
 import { referenceExample, referencePattern, validateConsumers, type ReferenceRules } from "./references.ts";
@@ -26,7 +28,7 @@ export type ReadSpec = ReferenceRules & {
   version: "v1.0" | "beta"; path: string; operationId: string; documentation: string;
   fields: Fields; paging: "single" | "page"; args?: Readonly<Record<string, Arg>>; ids?: Bindings;
 } & (
-  { method: "GET"; taskData?: TaskData; binary?: Media; skipSelect?: true; skipTop?: true; pagingKey?: "$skip" | "$skiptoken" | "$skipToken";
+  { method: "GET"; driveSearch?: true; mailAttachmentParent?: true; taskData?: TaskData; binary?: Media; skipSelect?: true; skipTop?: true; pagingKey?: "$skip" | "$skiptoken" | "$skipToken";
     calendarWindow?: true; calendarShared?: boolean;
     workbook?: true; expandParent?: "parentNotebook" | "parentSectionGroup" | "parentSection";
     tenantSite?: true; termSet?: true; ownNotebook?: true; sharedNotebook?: true; customContactFolder?: true;
@@ -88,6 +90,16 @@ function parameters(spec: ReadSpec) {
   for (const [key, type] of Object.entries(args)) {
     requireSpec(fieldName(key) && Object.hasOwn(inputs, type) &&
       !/^((account|tenant|profile|grant|client)(Id)?|revision|rev|op|url|path|method|version|scope|cursor|limit|filter)$/i.test(key));
+    // All resource IDs are opaque handles. The sole user-entered identifier is
+    // the documented join code lookup, never an online meeting resource path.
+    if (identifier(type) && !Object.hasOwn(spec.consumes ?? {}, key)) {
+      requireSpec(key === "joinMeetingId" && type === "id" && spec.method === "GET" &&
+        spec.op === "meetings.online.find" && spec.path === "/me/onlineMeetings" && spec.version === "v1.0" &&
+        spec.operationId === "me.ListOnlineMeetings" && spec.documentation === "onlinemeeting-get" &&
+        spec.scope === "OnlineMeetings.Read" && spec.paging === "page" && spec.skipSelect && spec.skipTop &&
+        spec.filter?.field === "joinMeetingIdSettings/joinMeetingId" && spec.filter.op === "eq" && spec.filter.arg === key &&
+        spec.produces?.kind === "meetings.online" && spec.produces.field === "id");
+    }
     if (type === "number") requireSpec(spec.method === "POST" && spec.workbook);
     if (type === "smtp") requireSpec(key === "email" && spec.method === "GET" && spec.path === "/users" &&
       spec.version === "v1.0" && spec.documentation === "user-list" && spec.scope === "User.ReadBasic.All" &&
@@ -96,7 +108,7 @@ function parameters(spec: ReadSpec) {
     if (type === "smtpList") requireSpec(spec.method === "POST" && spec.schedule && key === "schedules");
     const range = spec.method === "GET" && (spec.binary === "textRange" || spec.binary === "textDownload");
     shape[key] = range && key === "offset" ? z.int().nonnegative() : range && key === "length" ?
-      z.int().min(1).max(8192) : inputs[type];
+      z.int().min(1).max(8192) : spec.method === "GET" && spec.driveSearch && key === "q" ? driveQuery : inputs[type];
     const scalar = type === "integer" ? "number" : type === "boolean" || type === "number" ? type : "string";
     types.push(key + ":" + (type === "smtpList" ? "string[]" : scalar));
   }
@@ -105,18 +117,26 @@ function parameters(spec: ReadSpec) {
   const parts = spec.path.split("/");
   requireSpec(parts.shift() === "" && fieldName(spec.target) && parts[0] === spec.target);
   const binaryHelpers = spec.method === "GET" && spec.binary !== undefined ? mediaSpec(spec, bound) : undefined;
+  if (spec.method === "GET" && spec.driveSearch !== undefined) {
+    validateDriveSearch(spec);
+    bound.add("q");
+  }
   for (const segment of parts) {
+    if (spec.method === "GET" && spec.driveSearch && segment === searchSegment) continue;
     if (segment === "$value" && spec.method === "GET" && spec.binary === "photo") continue;
     if (/^[a-zA-Z][a-zA-Z0-9_.-]*$/.test(segment)) continue;
     const slot = /^\{([a-zA-Z][\w-]*|id\|name)\}$/.exec(segment)?.[1];
     requireSpec(slot && Object.hasOwn(ids, slot));
     const key = ids[slot];
-    requireSpec(key && identifier(args[key]));
+    requireSpec(key && identifier(args[key]) && spec.consumes?.[key]);
     if (slot === "id|name") requireSpec(args[key] === "bracedGuid");
     slots.add(slot);
     bound.add(key);
   }
   requireSpec(slots.size === Object.keys(ids).length);
+  if (spec.op === "mail.attachments.inFolder" || spec.path === "/me/mailFolders/{mailFolder-id}/messages/{message-id}/attachments") {
+    requireSpec(spec.method === "GET" && spec.mailAttachmentParent);
+  }
   if (spec.path === setPath || spec.op === "sharepoint.taxonomy.set") requireSpec(spec.method === "GET" && spec.termSet);
   if (spec.op.startsWith("excel.functions.")) requireSpec(spec.method === "POST" && spec.workbook);
   if (parts.some(part => part.toLowerCase() === "workbook")) requireSpec(spec.workbook);
@@ -263,6 +283,8 @@ export function defineRead(descriptor: ReadSpec) {
     (paging === "page" || paging === "single") && operationId.trim() && /^[\w.-]+$/.test(documentation) &&
     /^[a-zA-Z][\w-]*(?:\.[\w-]+)+$/.test(scope));
   const { schema, params, binaryHelpers } = parameters(spec);
+  const mailAttachmentHelpers = spec.method === "GET" && spec.mailAttachmentParent !== undefined ?
+    attachmentHelpers(spec) : undefined;
   const binary = spec.method === "GET" ? spec.binary : undefined;
   const taskData = spec.method === "GET" ? spec.taskData : undefined;
   if (taskData !== undefined) {
@@ -355,11 +377,11 @@ export function defineRead(descriptor: ReadSpec) {
     ...(spec.method === "POST" && { sideEffectFree: spec.sideEffectFree }),
     preconditions: JSON.stringify({ args: spec.args, ids: spec.ids, produces, consumes,
       ...(spec.method === "GET" ? { filter: spec.filter, skipSelect: spec.skipSelect,
-        binary, binaryHelpers, taskData, deltaExpand: taskData === "delta" ? "details" : undefined, calendarWindowDays: spec.calendarWindow && windowDays, calendarShared: spec.calendarShared,
+        binary, binaryHelpers, mailAttachmentHelpers, taskData, deltaExpand: taskData === "delta" ? "details" : undefined, calendarWindowDays: spec.calendarWindow && windowDays, calendarShared: spec.calendarShared,
         workbookHelpers: workbook ? workbookHelpers(operationId, op) : undefined,
         expandParent, tenantSite: spec.tenantSite, termSet: spec.termSet, ownNotebook: spec.ownNotebook,
         customContactFolder: spec.customContactFolder, sharedNotebook: spec.sharedNotebook,
-        ownDrive: spec.ownDrive, fileEvidence: spec.fileEvidence, workbookEvidence: spec.workbookEvidence, localItem: spec.localItem, channelToken: spec.channelToken,
+        ownDrive: spec.ownDrive, driveSearch: spec.driveSearch, fileEvidence: spec.fileEvidence, workbookEvidence: spec.workbookEvidence, localItem: spec.localItem, channelToken: spec.channelToken,
         skipTop: spec.skipTop, pagingKey: spec.pagingKey, matchArgs: spec.matchArgs } : { body: spec.body,
         workbookHelpers: workbook ? workbookHelpers(operationId, op) : undefined,
         schedule: spec.schedule && schedulePolicy }) }),
@@ -376,6 +398,7 @@ export function defineRead(descriptor: ReadSpec) {
     if (!parsed.success) throw new GraphError("invalid_arguments");
     const args = parsed.data;
     const resolved = path.replace(/\{([\w-]+|id\|name)\}/g, (_, slot: string) => {
+      if (spec.method === "GET" && spec.driveSearch && slot === "q") return driveLiteral(args.q);
       const key = spec.ids?.[slot];
       const segment = key && args[key];
       if (typeof segment !== "string") throw new GraphError("invalid_arguments");
@@ -423,6 +446,7 @@ export function defineRead(descriptor: ReadSpec) {
         if (typeof owner !== "string" || !owner || owner.toLowerCase() !== identity?.oid?.toLowerCase() ||
           (type !== "personal" && type !== "business")) throw new GraphError("provider_error");
       }
+      if (spec.method === "GET" && spec.driveSearch) checkDriveHit(row);
       if (spec.method === "GET" && spec.localItem && property(row, ["remoteItem"]) != null) {
         throw new GraphError("provider_error");
       }
@@ -441,7 +465,7 @@ export function defineRead(descriptor: ReadSpec) {
       if (spec.method === "GET" && spec.ownNotebook && property(row, ["userRole"]) !== "Owner") {
         throw new GraphError("provider_error");
       }
-      const item = fields.project(taskData ? taskRow(taskData, row) : row);
+      const item = fields.project(taskData ? taskRow(taskData, row, identity?.oid) : row);
       if (spec.method === "GET" && spec.tenantSite) {
         const ids = property(row, ["sharepointIds"]);
         const [, site, web] = String(item.id).toLowerCase().split(",");
@@ -459,7 +483,8 @@ export function defineRead(descriptor: ReadSpec) {
     }
     const pagingKey = spec.method === "GET" && spec.channelToken ? "channel" :
       spec.method === "GET" ? spec.pagingKey ?? "graph" : "graph";
-    return { url, method, body, single, size, project, constrain, skipTop, pagingKey, workbook, binary, taskData };
+    const verifyParent = mailAttachmentHelpers ? attachmentParent(args) : undefined;
+    return { url, method, body, single, size, project, constrain, skipTop, pagingKey, workbook, binary, taskData, verifyParent };
   }
 
   const contract = Object.freeze({ operation: Object.freeze(operation), right, transport: Object.freeze(transport), plan, references });

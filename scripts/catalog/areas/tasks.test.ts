@@ -108,7 +108,7 @@ test("Tasks evidence binds every read to one primary and keeps alternate version
     assert.equal(primary.transportId.split(".")[1], primary.path.startsWith("/me/todo/") ? "todo" : "planner");
     if (primary.version === "beta") {
       assert.ok(["planneruser-list-mydaytasks", "plannerplan-list-goals", "plannerplan-list-historyitems",
-        "plannertask-delta", "planneruser-list-favoriteplans", "planneruser-list-recentplans", "plannertask-list-messages"].includes(primary.documentation));
+        "plannertask-delta", "plannertask-get", "planneruser-list-favoriteplans", "planneruser-list-recentplans", "plannertask-list-messages"].includes(primary.documentation));
     }
   }
   for (const proof of resolutions) {
@@ -142,6 +142,12 @@ test("each Tasks change proves its exact field authority and preflight separatel
     assert.equal(proof.scope, "Tasks.ReadWrite");
     assert.equal(proof.authority, transport.id);
     assert.equal(proof.familyEffect, decision(transport.path, transport.method, transport.version).effect);
+    if (transport.id === "tasks.todo.createList") {
+      assert.deepEqual(proof.preflights, []);
+      assert.equal(JSON.parse(proof.preconditions).guard, "create");
+      assert.equal(proof.path, "/me/todo/lists");
+      continue;
+    }
     const [preflight] = proof.preflights ?? [];
     assert.ok(preflight);
     assert.equal(preflight.sourceId, prefix + transport.preflights[0]?.operationId);
