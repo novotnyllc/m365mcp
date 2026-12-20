@@ -408,3 +408,44 @@ test('ambiguous draft requests need clarification and action verbs distinguish t
   assert.match(await discover(off, { task: 'A draft please' }, storage()), /Clarify/);
   assert.doesNotMatch(await discover(grant(), { task: 'A draft email' }, storage()), /Clarify|reconnect/);
 });
+
+test('operation details name only currently reachable producers, including in localized examples', async () => {
+  const { extraReads, extraChanges } = await import('@m365mcp/graph/src/registry.ts');
+  const entries = [...extraReads, ...extraChanges];
+  const catalog = createDiscovery(entries.map(discoveryOption));
+  function right(id: string) {
+    const entry = entries.find(item => item.right.id === id);
+    assert.ok(entry);
+    return entry.right;
+  }
+  const producer = right('tasks.planner.assigned');
+  const alternate = right('tasks.planner.myDay');
+  const store = storage();
+  for (const op of ['tasks.planner.task', 'tasks.planner.renameTask']) {
+    const consumer = right(op);
+    for (const locale of ['en', 'es', 'ja']) {
+      const current = grant([producer, consumer], [alternate]);
+      const detail = await catalog.discover(current, { op, locale }, store);
+      assert.match(detail, /Reference from tasks\.planner\.assigned"/);
+      assert.doesNotMatch(detail, /myDay|planTasks|bucketTasks/);
+      assert.match(detail, /"plannerTaskId":"ref_/);
+      const both = await catalog.discover(grant([producer, alternate, consumer]), { op, locale }, store);
+      assert.match(both, /Reference from tasks\.planner\.assigned or tasks\.planner\.myDay"/);
+      await assert.rejects(catalog.discover(grant([consumer]), { op, locale }, store), { code: 'unavailable' });
+    }
+  }
+  const recursive = 'files.drive.item.children.list';
+  const roots = 'files.drive.root.children.list';
+  const drives = right('files.drives.list');
+  const current = grant([drives, right(roots), right(recursive)]);
+  const detail = await catalog.discover(current, { op: recursive }, store);
+  assert.match(detail, /Reference from files\.drive\.root\.children\.list"/);
+  assert.doesNotMatch(detail, /or files\.drive\.item\.children\.list/);
+  const cycle = grant([drives, right(recursive)]);
+  assert.ok(!(await catalog.discover(cycle, {}, store)).includes(recursive));
+  const move = catalogRights.find(r => r.id === 'mail.move');
+  assert.ok(move);
+  const moveOnly = await discover(grant([move]), { op: move.id }, store);
+  assert.doesNotMatch(moveOnly, /mail\.folders|mail\.children/);
+  assert.match(moveOnly, /destinationId/);
+});

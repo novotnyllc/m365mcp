@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
+import { reachable } from '@m365mcp/broker/src/grants.ts';
 import type { Grant, Right } from '@m365mcp/broker/src/oauth.ts';
 import { GraphError, type Operation } from '@m365mcp/graph/src/mail.ts';
 import { operations, rights } from '@m365mcp/graph/src/catalog.ts';
@@ -362,6 +363,24 @@ function digest(value: unknown) {
   return createHash('sha256').update(JSON.stringify(value)).digest('base64url');
 }
 
+// Keep executable examples and validation constraints intact. Only describe active producers.
+function argumentSchema(action: Option['actions'][number], choices: Choice[]) {
+  const reads = new Set(choices.flatMap(c => c.actions.filter(a => a.effect === 'read').map(a => a.op)));
+  return JSON.stringify(action.args, (key, value) => {
+    if (key !== 'description' || typeof value !== 'string') return value;
+    const match = /^(Reference|Folder ID) from (.+?)(\.?)$/i.exec(value);
+    if (!match) return value;
+    const [, kind, names, punctuation] = match;
+    const protectedRef = kind === 'Reference';
+    const producers = names!.split(' or ').filter(id => reads.has(id) && (!protectedRef || id !== action.op));
+    if (!producers.length) {
+      if (protectedRef) throw new GraphError('unavailable');
+      return kind + '.';
+    }
+    return kind + ' from ' + producers.join(' or ') + punctuation;
+  });
+}
+
 export function createDiscovery(additions: readonly Option[]) {
   const options = new Map<string, Option>();
   const operationIds = new Set<string>();
@@ -393,7 +412,10 @@ export function createDiscovery(additions: readonly Option[]) {
       const status = option === programs && current.status === 'on' && !canRun(grant) ? 'off' : current.status;
       choices.push({ ...option, status, actions: status === 'on' ? option.actions : [] });
     }
-    return choices;
+    if (!choices.some(c => c.right.requiresAny)) return choices;
+    const available = new Set(reachable(choices.map(c => c.right), 'eligible').map(r => r.id));
+    const active = new Set(reachable(choices.filter(c => c.status === 'on').map(c => c.right), 'selected').map(r => r.id));
+    return choices.filter(c => (c.status === 'on' ? active : available).has(c.right.id));
   }
 
   function localizedLabel(right: Right, locale: string) {
@@ -423,7 +445,7 @@ export function createDiscovery(additions: readonly Option[]) {
         if (action) return finish([
           signature(action, locale),
           `requires ${choice.right.id} ${choice.right.scopes.join(' ')}`,
-          `args ${JSON.stringify(action.args)}`,
+          `args ${argumentSchema(action, choices)}`,
           ...(action.effect === 'read' ? [] : [guidance[locale].intent]),
           ...(active && choice.right.id === mail.right.id && action.js ? [
             'JavaScript {rev,reads,code} — declare 1–8 distinct read op IDs. Async body ≤8192 UTF-8 bytes, no import or export keywords.',

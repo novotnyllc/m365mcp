@@ -171,9 +171,11 @@ async function boundaries() {
 
 function synthetic() {
   const groups = ["mail", "calendar", "people", "tasks", "teams", "meetings", "files", "excel", "sharepoint", "onenote"];
+  // Synthetic copies have new IDs and cannot satisfy the original reference chains.
+  const standalone = extraReads.filter(sample => !sample.right.requiresAny);
   const samples = groups.flatMap(group => Array.from({ length: 30 }, (_, i) => {
     const op = group + ".sample" + i;
-    const sample = extraReads[i % extraReads.length];
+    const sample = standalone[i % standalone.length];
     const label = { en: "Example " + i, es: "Ejemplo " + i, ja: "長い表示名".repeat(4) + i };
     return discoveryOption({
       right: { ...sample.right, id: op, label: label.en },

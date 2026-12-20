@@ -28,11 +28,13 @@ ORDER BY utc_day DESC, reason;
 | `upstream`, `timeout` | Assertion retrieval or the Entra token exchange fails, including provider rejections, unusable credentials and explicit timeouts. |
 | `scope` | Returned delegated scope evidence fails the reviewed scope checks. |
 | `renewed` | An upstream renewal passes the live checks and commits locally. Several waiting calls can share a renewal. |
+| `backend_denied` | Scope Ferry rejects an operation or arguments at the local route check before forwarding. |
+| `backend_failure` | Scope Ferry cannot obtain a usable Worker assertion, the private binding fails or the backend returns an unacceptable status or reply. |
 
 Totals reflect individual checks. Several checks can fail in a single request. Treat changes as leads for the [recovery drills](../recovery.md). Use provider metrics for startup failures and outages. A missing row or unchanged total cannot prove success. Storage errors, interruption, failed object activation and UTC rollover can lose observations. If a required signal cannot be verified, keep the affected path closed.
 
 ## Limits
 
-The broker keeps today's counters and six previous UTC days. Each reason saturates at 1,024 per day. A saturated total is a lower bound. The fixed [reason list](../../packages/broker/src/signals.ts) includes reserved application counters. Each reason uses at most seven rows and 1,024 aggregate upserts per UTC day, with no new keys for repeated events. Cleanup runs on activation and the shared alarm. The query excludes expired days even if cleanup is delayed. Cloudflare [point-in-time recovery](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/) can retain earlier database states separately.
+The broker keeps today's counters and six previous UTC days. Each reason saturates at 1,024 per day. A saturated total is a lower bound. The fixed [reason list](../../packages/broker/src/signals.ts) includes reserved application counters. Each reason uses at most seven rows and 1,024 aggregate upserts per UTC day, with no new keys for repeated events. Across 25 reasons that limits each installation to 175 rows and 25,600 successful counter upserts per UTC day. Cleanup runs on activation and the shared alarm. The query excludes expired days even if cleanup is delayed. Cloudflare [point-in-time recovery](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/) can retain earlier database states separately.
 
 The cap covers counter updates. Inspection, cleanup, alarms, restarts, requests, reads and CPU still consume resources. Apply [deployment cost controls](../operations.md) independently. See [synthetic counter tests](../../packages/broker/test/signals.test.mjs) and [local Worker inspection](../../scripts/test/signals.test.mjs).
