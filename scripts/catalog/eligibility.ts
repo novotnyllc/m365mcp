@@ -6,6 +6,7 @@ import { assertInsightTasks, insightDisposition } from "./eligibility-insights.t
 import { countReview } from "./eligibility-counts.ts";
 import { assertProjectionTasks, projectionMutation } from "./eligibility-projections.ts";
 import { assertStatusReads, statusMutation } from "./eligibility-status.ts";
+import { operationConflict, operationTasks } from "./eligibility-operation.ts";
 import { teamRecovery, recoveryTasks } from "./eligibility-team-recovery.ts";
 import { teamState, teamStateTasks } from "./eligibility-team-state.ts";
 import { templateActivity } from "./eligibility-template.ts";
@@ -381,8 +382,8 @@ function assess(row: Source, input: Evidence, documented: ReadonlySet<string>): 
   const hint = linked?.[1] && linked[2] === (version === "beta" ? version : "1.0") ? page(linked[1]) : undefined;
   const denied = (id: string) => input.unsupported?.has(id) && input.pageScopes.get(id)?.length === 0;
   if (!method || !path) return { kind: "pending", reason: "No unambiguous request template to evaluate." };
-  const account = accountDisposition(row, input, documented);
-  if (account) return account;
+  const bound = accountDisposition(row, input, documented) ?? operationConflict(row, input, documented);
+  if (bound) return bound;
   const generated = generatedMutation(row, input);
   if (generated) return generated;
   const retired = withdrawn(row, metadata);
@@ -500,7 +501,9 @@ export function eligibility(input: Evidence, inventory: readonly Source[] = inpu
 
 // Checked by the catalog after alternate selection, against all decisions.
 export function assertEligibleCounterparts(decisions: readonly { sourceId: string; kind: string; transportId?: string }[]) {
-  assertSurvivingTasks(decisions, new Map([...folderTasks, ...grantTasks, ...managementTasks, ...accountTasks, ...teamStateTasks, ...recoveryTasks]));
+  assertSurvivingTasks(decisions, new Map([
+    ...folderTasks, ...grantTasks, ...managementTasks, ...accountTasks, ...teamStateTasks, ...recoveryTasks, ...operationTasks,
+  ]));
   assertInsightTasks(decisions);
   assertGovernanceTasks(decisions);
   assertPageTasks(decisions);
