@@ -1,17 +1,19 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { auth, fixture, issuer, tid } from "@m365mcp/broker/test/flow.mjs";
-import { choiceAssets, renderChoices } from "../../apps/m365/src/consent.ts";
+import { baseScopes } from "@m365mcp/graph/src/catalog.ts";
+import { choiceAssets, describeChoice, renderChoices, review, startSummary } from "../../apps/m365/src/consent.ts";
 import { sampleRights } from "../../apps/m365/test/picker-fixture.ts";
 import { rights as ferryRights } from "../../apps/scope-ferry/src/backend.ts";
 import { ScopeFerryAuthority } from "../../apps/scope-ferry/src/index.ts";
-import { capture, intercept, launch } from "./browser-driver.mjs";
+import { capture, contrast, intercept, launch, signInButton, tabTo } from "./browser-driver.mjs";
 
 // Run node scripts/test/browser-picker.mjs with the Playwright Chromium headless shell installed.
 // Set CONSENT_SCREENSHOTS to an existing private directory for local visual inspection.
 const desktop = { width: 1360, height: 900 };
 const phone = { width: 390, height: 844 };
 const narrow = { width: 320, height: 640 };
+const mailRights = sampleRights.filter(right => right.id.startsWith("mail."));
 const product = "Productivity Connector";
 const summary = "Connect your Microsoft 365 work account.";
 const allow = 'button[value="allow"]';
@@ -19,18 +21,19 @@ const allow = 'button[value="allow"]';
 async function picker(t, browser, options = {}) {
   const {
     rights = sampleRights, viewport = desktop, colorScheme = "light", javaScriptEnabled = true,
-    name = "Alex Morgan", pending = [], ferry = false,
+    name = "Alex Morgan", pending = [], ferry = false, locale = "en-US",
   } = options;
   const f = fixture(t);
   t.after(() => f.db.db.close());
-  const scopes = [...new Set(rights.flatMap(right => right.scopes))];
+  const scopes = [...new Set([...(ferry ? [] : baseScopes), ...rights.flatMap(right => right.scopes)])];
   Object.assign(f.tenant, {
-    label: "Example Organization", rights: rights.map(right => right.id),
+    label: "Example Organization", rights: options.permitted ?? rights.map(right => right.id),
     reviewed: scopes, approved: scopes.filter(scope => !pending.includes(scope)),
   });
   if (!ferry) {
     Object.assign(f.options, {
-      rights, name: product, startSummary: summary, choiceAssets, renderChoices, audience: "https://graph.microsoft.com",
+      rights, baseScopes, name: product, startSummary, choiceAssets, describeChoice, renderChoices, review,
+      audience: "https://graph.microsoft.com",
     });
     f.restart();
   }
@@ -41,7 +44,7 @@ async function picker(t, browser, options = {}) {
   }) : f.broker;
   const prior = options.prior && (await f.connect(options.prior)).access_token;
   const page = await browser.newPage({
-    viewport, colorScheme, javaScriptEnabled, isMobile: viewport.width < 500, reducedMotion: "reduce", locale: "en-US",
+    viewport, colorScheme, javaScriptEnabled, isMobile: viewport.width < 500, reducedMotion: "reduce", locale,
   });
   page.setDefaultTimeout(4000);
   if (options.blockStorage) await page.addInitScript(() => {
@@ -59,7 +62,7 @@ async function picker(t, browser, options = {}) {
       return new Response(null, { status: 303, headers: { location } });
     }
     if (url.origin + url.pathname === auth.redirect_uri) {
-      assert.equal(url.searchParams.get("error"), "access_denied");
+      assert.deepEqual(Object.fromEntries(url.searchParams), { state: auth.state, iss: issuer, error: "access_denied" });
       return new Response("Canceled");
     }
     assert.equal(url.origin, issuer);
@@ -70,12 +73,23 @@ async function picker(t, browser, options = {}) {
   await page.goto(issuer + "/authorize?" + new URLSearchParams(auth));
   const intro = await page.locator("main").innerText();
   assert.ok(intro.includes(ferry ? "Sample Workspace" : product) && intro.includes("Codex"));
-  if (!ferry) assert.ok(intro.includes(summary));
+  if (!ferry && locale === "en-US") assert.ok(intro.includes(summary));
+  await signInButton(page, locale);
   t.after(async () => {
     await page.close();
     assert.deepEqual(errors, []);
   });
   return { page, prior, f };
+}
+
+async function removalReceipt(page, name, heading) {
+  assert.ok(await page.getByRole("heading", { name: heading }).isVisible());
+  assert.equal(new URL(page.url()).origin, issuer);
+  const back = page.getByRole("link", { name: "Return to Codex" });
+  assert.ok(await back.isVisible());
+  await capture(page, name + "-receipt");
+  await back.click();
+  assert.equal(await page.locator("body").innerText(), "Canceled");
 }
 
 async function openGroup(page, area) {
@@ -85,60 +99,8 @@ async function openGroup(page, area) {
   return group;
 }
 
-async function tabTo(page, target) {
-  for (let i = 0; i < 50; i++) {
-    await page.keyboard.press("Tab");
-    const hidden = await page.evaluate(() => {
-      const el = document.activeElement;
-      const { x, y, width, height } = el.getBoundingClientRect();
-      const visible = el.matches(":focus-visible") && parseFloat(getComputedStyle(el).outlineWidth) >= 2 &&
-        el.contains(document.elementFromPoint(x + width / 2, y + height / 2));
-      return visible ? null : [el.tagName, el.textContent.slice(0, 50), x, y];
-    });
-    assert.equal(hidden, null, "Keyboard focus must be visible and unobscured");
-    if (await target.evaluate(el => el.matches(":focus-visible"))) return;
-  }
-  assert.fail("Control not reachable by keyboard");
-}
-
 async function selected(page) {
   return page.locator('input[name="right"]:checked').evaluateAll(inputs => inputs.map(i => i.value).sort());
-}
-
-// Resolve solid and translucent CSS colors in Chromium before checking visible text.
-async function contrast(page) {
-  const issues = await page.evaluate(() => {
-    const context = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
-    function paint(css) {
-      context.fillStyle = css;
-      context.fillRect(0, 0, 1, 1);
-    }
-    function luminance() {
-      const [r, g, b] = Array.from(context.getImageData(0, 0, 1, 1).data, n =>
-        n <= 10 ? n / 3294.6 : ((n / 255 + 0.055) / 1.055) ** 2.4);
-      return 0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05;
-    }
-    const failed = [];
-    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-    for (let text = walker.nextNode(); text; text = walker.nextNode()) {
-      const el = text.parentElement;
-      if (!text.data.trim() || !el.checkVisibility() || el.closest(":disabled,option")) continue;
-      const ancestors = [];
-      for (let parent = el; parent; parent = parent.parentElement) ancestors.unshift(getComputedStyle(parent).backgroundColor);
-      context.clearRect(0, 0, 1, 1);
-      ancestors.forEach(paint);
-      const bg = luminance();
-      const style = getComputedStyle(el);
-      paint(style.color);
-      const fg = luminance();
-      const ratio = Math.max(bg, fg) / Math.min(bg, fg);
-      const size = parseFloat(style.fontSize);
-      const large = size >= 24 || (size >= 18.67 && Number(style.fontWeight) >= 700);
-      if (ratio < (large ? 3 : 4.5)) failed.push([el.tagName, el.className, ratio.toFixed(2)]);
-    }
-    return failed;
-  });
-  assert.deepEqual(issues, []);
 }
 
 async function checkAppearance(page, dark) {
@@ -161,6 +123,7 @@ test("System appearance, keyboard selection, separate sensitive rights and exact
           const dark = colorScheme === "dark";
           await checkAppearance(page, dark);
           await capture(page, tag + "-start");
+          await contrast(page);
           const appearance = page.getByRole("combobox", { name: /Appearance/ });
           assert.equal(await appearance.inputValue(), "system");
           await appearance.selectOption(dark ? "light" : "dark");
@@ -224,6 +187,10 @@ test("System appearance, keyboard selection, separate sensitive rights and exact
           await page.keyboard.press("Enter");
           await page.getByRole("button", { name: "Edit choices" }).waitFor();
           const review = await page.locator("main").innerText();
+          assert.match(review, /Codex and its model can see your results and account ID/);
+          assert.match(review, /name, email and organization/);
+          assert.match(review, /Codex can read selected data without asking again/);
+          assert.match(review, /approve each change separately/);
           assert.match(review, /Edit To Do lists/);
           assert.match(review, /Read plans/);
           assert.doesNotMatch(review, /Edit plans|Send new message/);
@@ -239,13 +206,98 @@ test("System appearance, keyboard selection, separate sensitive rights and exact
           await page.locator(allow).click();
           const revised = await page.locator("main").innerText();
           assert.match(revised, /Read To Do lists/);
-          assert.doesNotMatch(revised, /Edit To Do lists|Edit plans/);
+          assert.doesNotMatch(revised, /Edit To Do lists|Edit plans|approve each change separately/);
           await capture(page, tag + "-revised");
         });
       }
     }
   } finally {
     await browser.close();
+  }
+});
+
+test("Mail programs require eligible read access and disclose effective access changes", async t => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const dormant = ["mail.programs"];
+  const active = ["mail.programs", "mail.read"];
+  for (const [tag, prior, read, marker, warning] of [
+    ["inactive", undefined, false, "Inactive", /selected but inactive/],
+    ["resume", dormant, true, "Will turn on", /also turns on.*clear Run JavaScript on mail/],
+    ["suspend", active, false, "Inactive", /stops JavaScript programs immediately.*turn back on/],
+  ]) {
+    await t.test(tag, async t => {
+      const { page } = await picker(t, browser, { prior, rights: mailRights, viewport: phone });
+      await page.locator(allow).click();
+      const mail = await openGroup(page, "mail");
+      if (!prior) await mail.locator('input[value="mail.programs"]').check();
+      await mail.locator('input[value="mail.read"]').setChecked(read);
+      assert.equal(await mail.locator("[data-requires]:visible").innerText(), marker);
+      assert.deepEqual(await selected(page), read ? active : dormant);
+      await capture(page, tag + "-picker");
+      await mail.locator("[data-expand]").click();
+      assert.ok((await mail.innerText()).includes(marker));
+      await capture(page, tag + "-collapsed");
+      await page.locator(allow).click();
+      const text = await page.locator("main").innerText();
+      assert.match(text, warning);
+      assert.equal(text.includes("without asking again"), read);
+      assert.ok(!text.includes("approve each change separately"));
+      await capture(page, tag + "-review");
+    });
+  }
+
+  for (const options of [{ permitted: ["mail.send", "mail.programs"] }, { pending: ["Mail.Read"] }]) {
+    await t.test(options.pending ? "Read pending" : "Read ineligible", async t => {
+      const { page } = await picker(t, browser, { ...options, rights: mailRights, viewport: phone });
+      await page.locator(allow).click();
+      assert.equal(await page.locator('input[value="mail.programs"]').count(), 0);
+      const send = page.locator('input[value="mail.send"]');
+      await send.check();
+      // Submit an unavailable choice through the real form. A stale or altered client cannot grant it.
+      await send.evaluate(box => {
+        const extra = box.cloneNode();
+        extra.value = "mail.programs";
+        extra.checked = true;
+        box.after(extra);
+      });
+      const [response] = await Promise.all([page.waitForResponse(r => r.request().method() === "POST"), page.locator(allow).click()]);
+      assert.equal(response.status(), 400);
+      assert.match(await page.locator("main").innerText(), /invalid_request/);
+      assert.equal(await page.locator(allow).count(), 0);
+    });
+  }
+});
+
+test("Localized sign-in, selection, review and edit at narrow width", async t => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  for (const [locale, sample, mail, heading, shared] of [
+    ["es-ES", "Leer el ejemplo", "Leer correo", "Revisa el acceso de Codex", "comparten automáticamente"],
+    ["ja-JP", "サンプルを読み取る", "メールの読み取り", "Codex のアクセス権を確認", "自動的に共有"],
+  ]) {
+    for (const ferry of [true, false]) {
+      const tag = locale + (ferry ? "-sample" : "-mail");
+      await t.test(tag, async t => {
+        const { page } = await picker(t, browser, {
+          locale, ferry, viewport: narrow, colorScheme: ferry ? "dark" : "light", rights: ferry ? ferryRights : mailRights,
+        });
+        await capture(page, tag + "-start");
+        await page.locator(allow).click();
+        const label = ferry ? sample : mail;
+        const right = page.getByRole("checkbox", { name: new RegExp("^" + label) });
+        await right.check();
+        await capture(page, tag + "-picker");
+        await page.locator(allow).click();
+        assert.ok(await page.getByRole("heading", { name: heading }).isVisible());
+        const text = await page.locator("main").innerText();
+        assert.ok(text.includes(label));
+        if (!ferry) assert.ok(text.includes(shared));
+        await capture(page, tag + "-review");
+        await page.locator('button[value="edit"]').click();
+        assert.ok(await right.isChecked());
+      });
+    }
   }
 });
 
@@ -266,11 +318,15 @@ test("Narrow screens, pending approval, long fields, no script and Sample Worksp
         await page.locator(allow).click();
         const review = await page.locator("main").innerText();
         assert.match(review, /even if you cancel at Microsoft/);
-        assert.equal(review.includes("Keep access"), retainDraft);
+        assert.equal(review.includes("Keep selection"), retainDraft);
         assert.equal(review.includes("stop working immediately"), !retainDraft);
         await capture(page, label + "-review");
         await page.getByRole("button", { name: "Remove and continue" }).click();
-        assert.equal(await page.locator("body").innerText(), "Canceled");
+        const receipt = await page.locator("main").innerText();
+        assert.match(receipt, /File mail/);
+        assert.match(receipt, /No new access was added/);
+        assert.equal(receipt.includes("Edit existing drafts"), !retainDraft);
+        await removalReceipt(page, label, retainDraft ? "Access reduced" : "Connection revoked");
         const remaining = await f.call(prior);
         if (retainDraft) assert.deepEqual((await remaining.json()).rights, ["mail.editDraft"]);
         else assert.equal(remaining.status, 401);
@@ -290,6 +346,8 @@ test("Narrow screens, pending approval, long fields, no script and Sample Worksp
         if (prior) {
           assert.equal((await f.call(prior)).status, 200);
           await page.getByRole("button", { name: "Revoke access" }).click();
+          assert.match(await page.locator("main").innerText(), /Read mail/);
+          await removalReceipt(page, "revoke", "Connection revoked");
           assert.equal((await f.call(prior)).status, 401);
         } else {
           assert.match(await page.locator("main").innerText(), /No access selected/);
@@ -297,23 +355,44 @@ test("Narrow screens, pending approval, long fields, no script and Sample Worksp
         }
       });
     }
+    await t.test("Keyboard selection and visible focus with forced colors", async t => {
+      const { page } = await picker(t, browser, { viewport: narrow, rights: mailRights });
+      await page.emulateMedia({ forcedColors: "active" });
+      await tabTo(page, page.locator(allow));
+      await capture(page, "forced-start");
+      await page.keyboard.press("Enter");
+      const read = page.getByRole("button", { name: "Read", exact: true });
+      await read.waitFor();
+      await tabTo(page, read);
+      await page.keyboard.press("Space");
+      assert.deepEqual(await selected(page), ["mail.read"]);
+      await capture(page, "forced-picker");
+      await tabTo(page, page.locator(allow));
+      await page.keyboard.press("Enter");
+      await page.getByRole("button", { name: "Edit choices" }).waitFor();
+      await capture(page, "forced-review");
+    });
     for (const [tag, options] of [
       ["no-script", { javaScriptEnabled: false, colorScheme: "dark" }],
       ["long", { name: "Long".repeat(60) + "<b>", blockStorage: true }],
       ["pending", { pending: ["Mail.Send"] }],
       ["empty", { rights: [] }],
+      ["pending-only", { rights: mailRights, pending: ["Mail.Send", "Mail.Read", "Mail.ReadWrite"] }],
       ["sample", { ferry: true, rights: ferryRights }],
       ["sample-desktop", { ferry: true, rights: ferryRights, colorScheme: "dark", viewport: desktop }],
     ]) {
       await t.test(tag, async t => {
         const { page } = await picker(t, browser, { viewport: narrow, ...options });
-        if (options.ferry) await capture(page, tag + "-start");
+        if (options.ferry || tag === "long") await capture(page, tag + "-start");
         if (options.blockStorage) {
           await page.getByRole("combobox", { name: /Appearance/ }).selectOption("dark");
           await checkAppearance(page, true);
         }
         await page.locator(allow).click();
-        if (tag === "empty") {
+        if (tag === "empty" || tag === "pending-only") {
+          const state = await page.locator("main").innerText();
+          assert.match(state, tag === "empty" ? /No access options/ : /administrator/i);
+          assert.ok(await page.getByRole("button", { name: "Cancel" }).isVisible());
           assert.equal(await page.locator('input[name="right"]').count(), 0);
           assert.equal(await page.locator(allow + ":enabled").count(), 0);
           await capture(page, tag);
@@ -340,6 +419,7 @@ test("Narrow screens, pending approval, long fields, no script and Sample Worksp
         assert.ok(review.includes(label));
         if (options.pending) assert.doesNotMatch(review, /Mail\.Send|Send new message/);
         await capture(page, tag + "-review");
+        if (options.ferry) await contrast(page);
         if (options.javaScriptEnabled === false || options.ferry) {
           await page.getByRole("button", { name: "Edit choices" }).click();
           assert.deepEqual(await selected(page), [options.ferry ? "fixture.read" : "mail.read"]);
@@ -352,10 +432,12 @@ test("Narrow screens, pending approval, long fields, no script and Sample Worksp
           await page.emulateMedia({ forcedColors: "none" });
           const bad = await page.goto(issuer + "/oauth/callback?state=invalid");
           assert.equal(bad.status(), 400);
+          assert.doesNotMatch(await page.locator("main").textContent(), /alex@example|LongLong/);
           await capture(page, "error");
           const params = new URLSearchParams({ admin_consent: "True", state: "admin." + "a".repeat(43), tenant: tid });
           const admin = await page.goto(issuer + "/oauth/callback?" + params);
           assert.equal(admin.status(), 200);
+          assert.match(await page.locator("main").innerText(), /cannot confirm consent/);
           await capture(page, "admin-return");
         }
       });
