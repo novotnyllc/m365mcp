@@ -1,4 +1,4 @@
-import { effectReceipt } from "./effect-receipt.ts";
+import { changeResult, effectReceipt, receiptRevision } from "./effect-receipt.ts";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { sentMessage, unsubscribeMessage } from "./mail-action-review.ts";
@@ -110,13 +110,13 @@ export function compileMailAction(spec: MailActionSpec) {
   const transport = Object.freeze({
     id: op, version, method, path, operationId, documentation, scope, target, effect, authority: op, role: "change" as const,
     paging: "single", projection: JSON.stringify({ status: "Accepted" }),
-    preconditions: JSON.stringify({ revision, args, consumes, requiresRights, ownOid: op === unsubscribe, body, status: 202, preflights }),
+    preconditions: JSON.stringify({ revision, args, consumes, requiresRights, ownOid: op === unsubscribe, body, status: 202, receiptRevision, preflights }),
   });
   const limits = digest([1, transport, guidance, label.en]);
   const requiresAny = Object.freeze([Object.freeze(Object.values(consumes).flatMap(rule => rule.from))]);
   const right = Object.freeze({ id: op, revision, effect, label: label.en, description, scopes: Object.freeze([scope]), limits,
     ...(requiresRights.length && { requiresRights }), requiresAny });
-  const result = "{intentId:string,status:string,approvalUrl?:string,id?:string,guidance?:string}";
+  const result = changeResult;
   const operation = Object.freeze({ op, right: op, effect, topic: op === bulk ? "mail.folders" : "mail.messages",
     source: "Outlook", label, terms, example: Object.freeze({ [key]: referenceExample }), args, result,
     signature: op + "(" + key + ":string) -> " + result });
