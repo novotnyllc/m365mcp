@@ -63,7 +63,7 @@ export function selectionIntent(text: string, keys: ReadonlySet<string>): Reques
   if (has('excel') && /\b[a-z]{1,3}[1-9]\d{0,6}\b/.test(q) &&
       /\b(?:formulas?|values?|valores?)\b|数式|値/.test(q))
     return request('excel.worksheet', ['driveId', 'driveItemId', 'worksheetId', 'address'], 'grid');
-  if (has('mail') && has('hours') && !has('locale') && !has('message') && !has('delegatedInbox'))
+  if (has('mail') && !has('meetings') && has('hours') && !has('locale') && !has('message') && !has('delegatedInbox'))
     return request('mail.settings', [], 'hours');
   if (has('teams') || has('chat') || has('channel')) {
     const chat = has('chat');
@@ -78,7 +78,7 @@ export function selectionIntent(text: string, keys: ReadonlySet<string>): Reques
         return request('teams', selected ? [...source, 'memberId'] : source, 'role');
       }
     }
-    if (has('chat') && /\b(hidden|visibility|ocult[oa]|visible|visibilidad)\b|非表示|表示状態/.test(q))
+    if (has('chat') && !many && !/\bchats\b/.test(q) && /\b(hidden|visibility|ocult[oa]|visible|visibilidad)\b|非表示|表示状態/.test(q))
       return request('teams', source, 'hidden');
     if (/\b(archived|archiv[ao]|archivad[oa])\b|アーカイブ/.test(q))
       return request('teams', has('channel') ? source : ['teamId'], 'archived');

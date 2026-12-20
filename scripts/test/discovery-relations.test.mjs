@@ -7,6 +7,10 @@ import { operations } from "@m365mcp/graph/src/catalog.ts";
 // Contrast similar language for state inspection and mutation, and for
 // relationships in both directions. No prompt is generated from a contract.
 const relations = [
+  ["teams.chatViews", "Show my Teams chats again with their visibility", "Lista los chats ocultos en Teams", "Teamsの非表示のチャットを一覧にして"],
+  ["meetings.recordings.list", "Show the meeting recording list", "Pásame el listado de grabaciones de la reunión", "会議の録画リストを見せて"],
+  ["tasks.todo.checklist", "Check the steps of this To Do task", "¿Incluye un paso la tarea de To Do?", "To Doタスクのチェックリストを表示して"],
+  ["calendar.rescheduleMeeting", "Postpone my meeting until Monday", "Mueve la reunión al lunes", "会議を月曜日に延期して"],
   ["mail.shared.messages", "Find new mail that arrived in our shared inbox", "¿Qué mensajes recientes hay en el buzón compartido?", "共有メールボックスに届いたメールを一覧にして"],
   ["mail.search", "Which emails mention the policy?", "¿En qué mensajes se habla de la feria por correo?", "契約を含むメールを検索して"],
   ["calendar.groups.events", "Show the events on the photo group calendar", "Lista los eventos del calendario del grupo de fotografía", "画像研究会のグループ予定表のイベントを一覧にして"],
@@ -111,6 +115,9 @@ test("direction of relationships and reading state versus changing it", async ()
 test("an unsupported child operation cannot be replaced with a parent or a sibling change", async () => {
   const catalog = compileSelection({ reads: extraReads, changes: extraChanges, removal: true });
   for (const task of [
+    "Save my Teams chat for later", "Guarda una conversación de Teams", "Teamsのチャットを保存して",
+    "Create a Teams channel", "Crea un chat de Teams", "Teamsのチャットを作成して",
+    "Remove my meeting recording", "Borra la grabación de la reunión", "会議の録画を削除して",
     "Book a hotel room for two hours", "Resérvame una mesa durante dos horas", "会議室を2時間確保して",
     "Show who will attend my meeting", "¿Quién asistirá a la reunión?", "会議の参加者を教えて",
     "Is the meeting invite accepted?", "¿Puedo aceptar esta convocatoria?", "この招待は承諾済みですか？",

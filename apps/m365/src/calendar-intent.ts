@@ -36,8 +36,12 @@ function otherAddressee(text: string, tail?: string) {
   // Japanese addresses may precede the response or follow the quoted
   // attendance clause. Exclude the invitation itself and the host.
   if (/(?:さん|様|君|氏|担当者)(?:と|や)(?:主催者|開催者|オーガナイザー)[にへ]/u.test(text)) return true;
-  const remaining = text.replace(/(?:主催者|開催者|オーガナイザー|会議|ミーティング|招待|招待状|予定表|カレンダー)[にへ]/gu, ' ');
-  return /[にへ][^。!?]*(?:返信|回答|返答|返事|伝え|連絡|通知|送っ|送信)/u.test(remaining);
+  // Cancellation already notifies all invitees. That recipient set
+  // must not be treated as an organizer for an attendee's RSVP.
+  const message = /(?:中止|取消|キャンセル)して/u.test(text)
+    ? text.replace(/(?:出席依頼先|参加者全員)[にへ]通知して$/u, '') : text;
+  const remaining = message.replace(/(?:主催者|開催者|オーガナイザー|会議|ミーティング|招待|招待状|予定表|カレンダー)[にへ]/gu, ' ');
+  return /[にへ][^。!?]*(?:返信|回答|返答|返事|答え|伝え|連絡|通知|送っ|送信)/u.test(remaining);
 }
 
 // Calendar changes distinguish personal events, organizers and attendees.
@@ -47,9 +51,10 @@ export function calendarIntent(text: string, acts: ReadonlySet<string>, readOnly
   // Polite declaratives can also be parsed as current-state descriptions.
   if (/(?:参加|出席|欠席)(?:します|しません|する予定です|できません)$|(?:出欠|参加)は未定です$/u.test(text)) return 'statement';
   if (readOnly) return;
-  const privateEvent = /\b(?:personal|private|individual)\b.*\b(?:my|primary|default) calendar\b/.test(text) || /\b(?:appointment|cita|focus block|personal block|bloque de concentracion)\b|予約|集中時間|自分用の予定|一人で|自分だけ/u.test(text);
+  const privateEvent = /\b(?:personal|private|individual)\b.*\b(?:my|primary|default) calendar\b/.test(text) || /\b(?:appointment|cita|focus block|personal block|bloque de concentracion)\b|予約|集中時間|自分用の予定|一人で|自分だけ/u.test(text) ||
+    /(?:カレンダー|予定表).*(?:時間|分).*個人/u.test(text);
   const noGuests = /\b(?:without|no|sin)\s+(?:any |sending |enviar )?(?:invit\w*|guests|attendees|asistentes|participants|participantes)\b|招待(?:状)?(?:を|は)?(?:せず|なし|しない|不要|いらない)|参加者なし/u.test(text);
-  const meeting = /\b(?:meetings?|conference|call|reunion|reuniones|reunirnos|reunirse|videollamada|junta|attendees?|guests?|asistentes?|invitados?|participantes?)\b|会議|打ち合わせ|ミーティング|参加者|出席者/u.test(text);
+  const meeting = /\b(?:meetings?|conference|call|reunion|reuniones|reunirnos|reunirse|videollamada|junta|attendees?|guests?|asistentes?|invitados?|participantes?)\b|会議|打ち合わせ|ミーティング|参加者|出席者|出席依頼(?:先|者)/u.test(text);
   const invitation = /\b(?:invitation|invite|invites|invitations|invita(?:r)?|invitacion|invitaciones|convocatoria|rsvp|organizer|organiser|organizador|anfitrion)\b|招待|主催者|出欠/u.test(text);
   const single = /\b(?:occurrence|instance|session|sesion|ocurrencia|instancia)\b|今回|この回|この一回/u.test(text);
   const event = /\b(?:event|evento|booking|slot|calendar|calendario|agenda)\b|予定(?!表)|イベント|カレンダー|予定表/u.test(text);
@@ -61,8 +66,8 @@ export function calendarIntent(text: string, acts: ReadonlySet<string>, readOnly
   // affirmative request to communicate it. A prediction, explanation or
   // statement about attending must never change the attendee's response.
   const short = text.match(shortResponse);
-  const response = !!short || /^(?:accept|decline|reject|turn down|respond|reply|tell|say|send (?:(?:a|an) )?(?:yes|no|my response)|rsvp|mark|answer|confirm|count me in|put me down|acepta(?:r|la)?|rechazar?|declinar?|contesta|responde|dile|di|comunica|avisa|marca|confirma(?:r|le)?)\b/u.test(text) ||
-    /(?:承諾|受諾|辞退|回答|返答|返事|返信|通知|連絡)(?:を)?(?:して(?:ください|ほしい)?|したい)$|(?:伝えて|断って|受けて)(?:おいて)?(?:ください|ほしい)?$|(?:返事|返答|回答)を.*(?:送って|送信して)(?:ください)?$/u.test(text);
+  const response = !!short || /^(?:(?:tentatively )?accept|decline|reject|turn down|respond|reply|tell|say|send (?:(?:a|an) )?(?:yes|no|my response)|rsvp|mark|answer|confirm|count me in|put me down|acepta(?:r|la)?|rechazar?|declinar?|contesta|responde|dile|di|comunica|avisa|marca|confirma(?:r|le)?)\b/u.test(text) ||
+    /(?:承諾|受諾|辞退|回答|返答|返事|返信|通知|連絡)(?:を)?(?:して(?:ください|ほしい)?|したい)$|(?:伝えて|断って|受けて|答えて)(?:おいて)?(?:ください|ほしい)?$|(?:返事|返答|回答)を.*(?:送って|送信して)(?:ください)?$/u.test(text);
   // An RSVP verb is not evidence of a calendar invitation. Virtual
   // event registration and calendar responses require distinct targets.
   if (virtualEvent && response) return 'conflict';
