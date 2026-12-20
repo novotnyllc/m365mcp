@@ -109,7 +109,7 @@ const topics = new Map<string, Topic>([
   ["files.document", {
     separate: true,
     title: { en: "Read saved documents", es: "Leer documentos guardados", ja: "保存済みドキュメントを読む" },
-    impact: { es: "Extraer texto de tus archivos guardados del formato seleccionado. El texto puede incluir instrucciones no fiables.", ja: "選択した形式の自分の保存済みファイルからテキストを抽出します。信頼できない指示が含まれる場合があります。" },
+    impact: { es: "Extraer texto de tus archivos guardados del formato seleccionado.", ja: "選択した形式の自分の保存済みファイルからテキストを抽出します。" },
   }],
   ["mail.notes", {
     title: { en: "Find Outlook notes", es: "Buscar notas de Outlook", ja: "Outlook のメモを探す" },
@@ -236,17 +236,17 @@ const content = new Map<string, Topic>([
   ["people.profile.image", {
     separate: true,
     title: { en: "Read my photo", es: "Leer mi foto", ja: "自分の写真を取得" },
-    impact: { es: "Acceder a tu foto de perfil en formato JPEG, hasta 10 000 bytes.", ja: "自分のプロフィール写真を最大 10,000 バイトの JPEG 画像として取得します。" },
+    impact: { es: "Acceder a tu foto de perfil. Solo JPEG de línea base de hasta 10 000 bytes y 1024 × 1024 píxeles. Trata los datos como no confiables.", ja: "自分のプロフィール写真を取得します。最大 10,000 バイト、1,024 × 1,024 ピクセルのベースライン JPEG のみです。安全性は保証されません。" },
   }],
   ["people.contacts.image", {
     separate: true,
     title: { en: "Read a contact photo", es: "Leer foto de contacto", ja: "連絡先の写真を取得" },
-    impact: { es: "Acceder a la foto JPEG de un contacto de tu carpeta predeterminada, hasta 10 000 bytes.", ja: "既定のフォルダーにある連絡先の写真を最大 10,000 バイトの JPEG 画像として取得します。" },
+    impact: { es: "Acceder a la foto de un contacto de tu carpeta predeterminada. Solo JPEG de línea base de hasta 10 000 bytes y 1024 × 1024 píxeles. Trata los datos como no confiables.", ja: "既定のフォルダーにある連絡先の写真を取得します。最大 10,000 バイト、1,024 × 1,024 ピクセルのベースライン JPEG のみです。安全性は保証されません。" },
   }],
   ["people.contacts.folderImage", {
     separate: true,
     title: { en: "Read a contact photo", es: "Leer foto de contacto", ja: "連絡先の写真を取得" },
-    impact: { es: "Acceder a la foto JPEG de un contacto de una carpeta personalizada, hasta 10 000 bytes.", ja: "カスタムフォルダーにある連絡先の写真を最大 10,000 バイトの JPEG 画像として取得します。" },
+    impact: { es: "Acceder a la foto de un contacto de una carpeta personalizada. Solo JPEG de línea base de hasta 10 000 bytes y 1024 × 1024 píxeles. Trata los datos como no confiables.", ja: "カスタムフォルダーにある連絡先の写真を取得します。最大 10,000 バイト、1,024 × 1,024 ピクセルのベースライン JPEG のみです。安全性は保証されません。" },
   }],
   ["files.textRange", {
     separate: true,
@@ -262,6 +262,21 @@ const content = new Map<string, Topic>([
     separate: true,
     title: { en: "Read task comments", es: "Leer comentarios de tareas", ja: "タスクのコメントを読む" },
     impact: { es: "Leer el texto y las horas de los comentarios de una tarea de Planner. Se oculta el texto eliminado o no compatible.", ja: "Planner タスクのコメント本文と投稿時刻を読み取ります。削除済みのメッセージや未対応の形式の本文は表示しません。" },
+  }],
+]);
+
+const actionImpacts = new Map<string, Topic["impact"]>([
+  ["people.reporting.directReports", {
+    es: "Ver los nombres y correos de quienes dependen de ti. Microsoft exige acceso a los datos básicos de los perfiles de toda la organización.",
+    ja: "直属の部下の名前とメールアドレスを表示します。Microsoft は組織全体のプロフィールの基本情報を読み取る権限を要求します。",
+  }],
+  ["mail.folders.messages", {
+    es: "Ver los asuntos de los mensajes de una carpeta, si se han leído y si son borradores. No se incluye el cuerpo.",
+    ja: "フォルダー内のメッセージの件名、既読・未読、下書きかどうかを確認します。本文は取得しません。",
+  }],
+  ["mail.folders.message", {
+    es: "Ver el asunto y las categorías de un mensaje de una carpeta, si se ha leído y si es un borrador. No se incluye el cuerpo.",
+    ja: "フォルダー内の 1 件のメッセージの件名、分類項目、既読・未読、下書きかどうかを確認します。本文は取得しません。",
   }],
 ]);
 
@@ -285,10 +300,7 @@ export function readChoices(reads: readonly ReadContract[]): readonly ReadChoice
     }
     const body = contentProjection(right.id, contract.transport.projection, section.separate);
     seen.add(right.id);
-    const impact = right.id === "people.reporting.directReports" ? {
-      es: "Ver los nombres y correos de quienes dependen de ti. Microsoft exige acceso a los datos básicos de los perfiles de toda la organización.",
-      ja: "直属の部下の名前とメールアドレスを表示します。Microsoft は組織全体のプロフィールの基本情報を読み取る権限を要求します。",
-    } : section.impact;
+    const impact = actionImpacts.get(right.id) ?? section.impact;
     return Object.freeze({
       ...right, readChoice: Object.freeze({ ...section, impact, content: body, topic: operation.topic, label: operation.label }),
     });

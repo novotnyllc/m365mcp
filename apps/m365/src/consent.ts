@@ -316,8 +316,11 @@ export const renderChoices: NonNullable<BrokerOptions["renderChoices"]> = (_, ri
 
   function section(items: Choice[], multiple: boolean) {
     const first = items[0]!;
-    const impact = locale !== "en" && multiple && items.length > 1 && first.access === "read"
-      ? first.right.readChoice?.impact[locale] : undefined;
+    // Collapse only identical descriptions. Some actions expose more than their topic's general metadata.
+    const common = locale !== "en" && multiple && items.length > 1 && first.access === "read"
+      ? describeChoice(first.right, locale).description : undefined;
+    const impact = common && items.every(item => describeChoice(item.right, locale).description === common)
+      ? common : undefined;
     if (first.access === "individual") return `<div class="pick-section">
       <h3 class="pick-alert">${text.separate}</h3>
       <p data-enhance hidden class="pick-note">${text.separateHelp}</p>${individualRows(items)}</div>`;

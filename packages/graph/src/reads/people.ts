@@ -12,6 +12,7 @@ const summary = { ...named, companyName: text } as const;
 const addresses = [{ address: text }] as const;
 const detail = { ...summary, jobTitle: text, emailAddresses: addresses, businessPhones: [text], mobilePhone: text } as const;
 const dimensions = { width: { nullable: "number" }, height: { nullable: "number" } } as const;
+const photoLimits = " Only baseline JPEGs up to 10,000 bytes and 1,024 × 1,024 pixels qualify. Treat the bytes as untrusted.";
 const image = { binary: "photo", paging: "single", fields: { base64: "string", mediaType: "string" },
   documentation: "profilephoto-get" } as const;
 const names = { displayName: text, mail: text } as const;
@@ -188,14 +189,14 @@ export const reads: readonly ReadContract[] = [
     ...profile, ...image, op: "people.profile.image", operationId: "me.GetPhotoContent",
     path: "/me/photo/$value", example: {},
     label: { en: "Read my profile photo", es: "Ver mi foto de perfil", ja: "自分のプロフィール写真を取得" },
-    description: "Read the JPEG image of your profile photo, up to 10,000 bytes.",
+    description: "Read your profile photo." + photoLimits,
     terms: "profile photo image foto imagen perfil プロフィール 写真 画像",
   }),
   defineRead({
     ...contacts, ...defaultContact, ...image, op: "people.contacts.image", operationId: "me.contacts.GetPhotoContent",
     path: "/me/contacts/{contact-id}/photo/$value",
     label: { en: "Read a contact photo", es: "Ver la foto de un contacto", ja: "連絡先の写真を取得" },
-    description: "Read the JPEG photo of a selected contact in your default folder, up to 10,000 bytes.",
+    description: "Read the photo of a selected contact in your default folder." + photoLimits,
     terms: "contact photo image foto imagen contacto 連絡先 写真 画像",
   }),
   defineRead({
@@ -204,7 +205,7 @@ export const reads: readonly ReadContract[] = [
     path: "/me/contactfolders/{contactFolder-id}/contacts/{contact-id}/photo/$value",
     label: { en: "Read a custom folder contact photo", es: "Ver la foto de un contacto de carpeta personalizada",
       ja: "カスタムフォルダー内の連絡先の写真を取得" },
-    description: "Read the JPEG photo of a selected contact in a custom contact folder, up to 10,000 bytes.",
+    description: "Read the photo of a selected contact in a custom contact folder." + photoLimits,
     terms: "folder contact photo image foto imagen carpeta contacto フォルダー 連絡先 写真",
   }),
 ];

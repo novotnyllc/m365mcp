@@ -26,7 +26,7 @@ const leaves = {
   number: z.number(),
   boolean: z.boolean(),
 };
-type Field = keyof typeof leaves | Fields | readonly [Field] | { readonly nullable: Field };
+type Field = "cell" | keyof typeof leaves | Fields | readonly [Field] | { readonly nullable: Field };
 export interface Fields { readonly [name: string]: Field | { readonly optional: Field } }
 
 export function fieldName(key: string) {
@@ -34,27 +34,31 @@ export function fieldName(key: string) {
 }
 
 type Column = { schema: z.ZodType; type: string };
-function column(field: Field, depth: number): Column {
+function column(field: Field, depth: number, cells: boolean): Column {
   if (depth > 6) throw new Error("Projection too deep");
   if (typeof field === "string") {
+    if (field === "cell") {
+      if (!cells) throw new Error("Cell outside workbook selection");
+      return { schema: z.union([leaves.string, leaves.number, leaves.boolean, z.null()]), type: "string|number|boolean|null" };
+    }
     if (!Object.hasOwn(leaves, field)) throw new Error("Unknown projection type");
     return { schema: leaves[field], type: identifier(field) ? "string" : field };
   }
   if (Array.isArray(field)) {
     if (field.length !== 1) throw new Error("Expected one projected element type");
-    const item = column(field[0], depth + 1);
+    const item = column(field[0], depth + 1, cells);
     return { schema: z.array(item.schema).max(100), type: `Array<${item.type}>` };
   }
   if (!object(field)) throw new Error("Invalid projection");
   if ("nullable" in field) {
     if (Object.keys(field).length !== 1) throw new Error("Invalid nullable field");
-    const item = column(field.nullable, depth + 1);
+    const item = column(field.nullable, depth + 1, cells);
     return { schema: item.schema.nullable(), type: item.type + "|null" };
   }
   return columns(field, depth);
 }
 
-function columns(fields: Fields, depth: number, stringLimit = 4096) {
+function columns(fields: Fields, depth: number, stringLimit = 4096, cells = false) {
   const shape: Record<string, z.ZodType> = {};
   const types: string[] = [];
   if (!object(fields) || !Object.keys(fields).length) throw new Error("Empty projection");
@@ -62,7 +66,7 @@ function columns(fields: Fields, depth: number, stringLimit = 4096) {
     if (!fieldName(key) || key === "nullable" || key === "optional") throw new Error("Invalid projection field");
     const optional = object(field) && "optional" in field;
     if (optional && Object.keys(field).length !== 1) throw new Error("Invalid optional field");
-    const { schema, type } = column(optional ? field.optional : field, depth + 1);
+    const { schema, type } = column(optional ? field.optional : field, depth + 1, cells);
     shape[key] = field === "string" && stringLimit !== 4096 ? z.string().max(stringLimit).refine(value => value.isWellFormed()) :
       optional ? schema.optional() : schema;
     types.push(`${key}${optional ? "?" : ""}:${type}`);
@@ -71,8 +75,8 @@ function columns(fields: Fields, depth: number, stringLimit = 4096) {
   return { schema: z.object(shape), type: `{${types.join(",")}}` };
 }
 
-export function projection(fields: Fields, stringLimit = 4096) {
-  const { schema, type } = columns(fields, 0, stringLimit);
+export function projection(fields: Fields, stringLimit = 4096, cells = false) {
+  const { schema, type } = columns(fields, 0, stringLimit, cells);
   return {
     type,
     select: Object.keys(fields).join(","),

@@ -70,6 +70,30 @@ test("approved alternatives stay explicit and hidden roots cannot appear in inst
   assert.ok(mixed.includes("先に選択") && mixed.includes("To Do のリストとタスク") && mixed.includes("Planner のプランとタスク"));
 });
 
+test("folder-bound permissions retain message details in a group and require each protected source", () => {
+  const chain = pick("mail.folders.targets", "mail.folders.get", "mail.folders.messages", "mail.folders.message");
+  const attachments = pick("mail.attachments.inFolder")[0];
+  for (const missing of chain.slice(0, 3)) {
+    const html = select([...chain.filter(right => right !== missing), attachments]);
+    assert.ok(!html.includes('value="mail.attachments.inFolder"'));
+    assert.ok(!html.includes('value="mail.folders.message"'));
+    assert.ok(!html.includes('value="mail.folders.messages"'));
+  }
+  for (const [language, subject, draft, category] of [
+    ["en", "subject", "draft", "categories"], ["es", "asunto", "borrador", "categorías"], ["ja", "件名", "下書き", "分類項目"],
+  ]) {
+    const html = select([...chain, attachments], { language });
+    assert.ok(html.includes('value="mail.attachments.inFolder"'));
+    for (const row of chain.slice(2)) {
+      const { description } = describeChoice(row, language);
+      assert.ok(html.includes(description));
+      assert.ok(description.includes(subject) && description.includes(draft));
+      assert.equal(description.includes(category), row.id === "mail.folders.message");
+    }
+    assert.ok(!describeChoice(chain[1], language).description.includes(subject));
+  }
+});
+
 test("incomplete drafts stay editable, never grant a producer and never cross an admin gate", async t => {
   const path = pick("teams.joined", "teams.channels", "teams.posts", "teams.replies");
   const f = configure(t, registered, path);
@@ -232,7 +256,10 @@ test("directory, transcript speakers and JPEG content need individual permission
       const { description } = describeChoice(right, language);
       if (right.id === "people.directory.lookup") assert.match(description, /organization|organización|組織/);
       else if (right.id === "meetings.transcripts.content") assert.match(description, /speaker|oradores|発言者/);
-      else assert.match(description, /JPEG/);
+      else {
+        assert.match(description, /JPEG/);
+        assert.match(description, /untrusted|no confiables|安全性は保証されません/);
+      }
     }
   }
 });

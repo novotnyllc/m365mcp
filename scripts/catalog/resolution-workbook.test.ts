@@ -4,7 +4,7 @@ import { documentationSource, type Source } from "./families.ts";
 import { resolvePending, type Transport } from "./resolution.ts";
 import { defineRead } from "../../packages/graph/src/contracts.ts";
 import { reads } from "../../packages/graph/src/reads/files.ts";
-import { verifyWorkbookChain, workbookEvidence } from "./resolution-workbook.ts";
+import { verifyWorkbookChain, workbookEvidence, workbookTemplate } from "./resolution-workbook.ts";
 
 const root = "/me/drive/items/{driveItem-id}";
 const authority = "excel.worksheets";
@@ -76,5 +76,29 @@ test("the compiled helper list requires reachable drive and snapshot producers",
     const incomplete = new Map(byId);
     incomplete.delete(id);
     assert.throws(() => verifyWorkbookChain(sheet, incomplete), /missing workbook producer/);
+  }
+});
+
+test("workbook item template binds the exact list producer and treats A1 only as an address", () => {
+  for (const sheet of [true, false]) {
+    const collection = sheet ? "worksheets" : "tables";
+    const name = sheet ? "worksheetId" : "tableId";
+    const kind = sheet ? "excel.worksheet" : "excel.table";
+    const producer = "excel." + collection + ".list";
+    const parent = { ...transport, id: producer, authority: producer, path: root + "/workbook/" + collection,
+      preconditions: JSON.stringify({ produces: { kind, field: "id" } }) };
+    const registry = new Map([[producer, parent]]);
+    const binding = { args: { driveId: "driveId", driveItemId: "driveItemId", [name]: sheet ? "bracedGuid" : "id",
+      ...(sheet && { address: "a1" }) }, ids: { "driveItem-id": "driveItemId", "id|name": name },
+      consumes: { [name]: { kind, from: [producer], parents: ["driveId", "driveItemId"] } } };
+    const path = parent.path + "/{id|name}" + (sheet ? "/range(address='{address}')/format" : "/rows");
+    const entry = { ...transport, path, preconditions: JSON.stringify(binding) };
+    assert.equal(workbookTemplate(entry, registry), "/me/drive/items/{}/workbook/" + collection + "/{}" +
+      (sheet ? "/range(address='<address>')/format" : "/rows"));
+    assert.throws(() => workbookTemplate(entry, new Map()), /producer/);
+    assert.throws(() => workbookTemplate({ ...entry, path: path.replace("{id|name}", "{name}") }, registry), /selector/);
+    for (const change of [{ consumes: {} }, { args: { ...binding.args, address: "text" } }, { ids: { name } }]) {
+      assert.throws(() => workbookTemplate({ ...entry, preconditions: JSON.stringify({ ...binding, ...change }) }, registry));
+    }
   }
 });
