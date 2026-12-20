@@ -6,6 +6,7 @@ import { reads } from "../../../packages/graph/src/reads/people.ts";
 import type { Resolution } from "../resolution.ts";
 import type { Area, Family, Rule, Source } from "../families.ts";
 
+import { groupMailProofs } from "./group-mail.proofs.ts";
 import { disposition } from "./cross-workload.evidence.ts";
 export { assertEvidence } from "./cross-workload.evidence.ts";
 
@@ -230,6 +231,7 @@ export const area: Area = {
 const lookup = reads.find(read => read.operation.op === "people.directory.lookup")?.transport;
 assert(lookup && lookup.path === "/users" && lookup.operationId === "users.user.ListUser");
 export const resolutions: readonly Resolution[] = [
+  ...groupMailProofs,
   {
     ...lookup, kind: "selected", sourceId: "v1.0:users.user.ListUser", transportId: lookup.id,
     siblings: [{
