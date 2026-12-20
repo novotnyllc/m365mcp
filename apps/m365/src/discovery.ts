@@ -7,6 +7,7 @@ import { referenceExample } from '@m365mcp/graph/src/reference-format.ts';
 import { operations, rights } from '@m365mcp/graph/src/catalog.ts';
 import { selectionIntent, propertyScore } from './selection-intent.ts';
 import { scopedRead, requiresSource, readNouns } from './scoped-read-intent.ts';
+import { maskValues } from './routing-policy.ts';
 import { readDecision, readEvidence } from './read-intent.ts';
 import { calculatorDecision } from './excel-intent.ts';
 import { intent, affinity, changeIntent } from './intent.ts';
@@ -298,7 +299,7 @@ function signature(action: Option['actions'][number], lang: Language) {
   return `${line} ${guidance[lang].propose}${manual ? ' ' + guidance[lang].send : ''}`;
 }
 
-function rank(task: string, choices: Choice[], lang: Language, room: number, options: Map<string, Option>): string {
+function rank(task: string, choices: Choice[], lang: Language, room: number, options: Map<string, Option>, search?: SearchOperation): string {
   function top(lines: string[]) {
     let result = '';
     for (const line of lines.slice(0, 3)) {
@@ -347,6 +348,13 @@ function rank(task: string, choices: Choice[], lang: Language, room: number, opt
   if (request.outcome === 'compound') return guidance[lang].clarify;
   if (request.outcome === 'paused') return guidance[lang].paused;
   if (request.outcome === 'unsupported') throw new GraphError('unavailable');
+  // Natural-language search is a read like any other. A source match
+  // cannot override a withdrawal, a second command or a directed change.
+  if (searchTask(maskValues(text), search)) {
+    if (request.outcome === 'ambiguous' || request.directed || request.calendar) return guidance[lang].clarify;
+    if (!search) throw new GraphError('unavailable');
+    return searchLines(search, lang).join('\n');
+  }
   // Resolve once. Never offer a neighboring function when the requested
   // calculator is absent, or infer its availability from the shared scope.
   const phrase = '_' + words.join('_') + '_';
@@ -586,8 +594,15 @@ const searchHint = {
   ja: '各情報源の引数は操作の詳細で確認してください。選択した情報源のみが対象です。',
 };
 
-function searchTask(task: string, operation?: SearchOperation) {
-  const text = task.normalize('NFKC').trim().toLowerCase();
+function searchLines(operation: SearchOperation, locale: Language) {
+  return [
+    operation.signature + ' | read · ' + operation.label[locale],
+    searchHint[locale],
+    'sources ' + operation.sources.map(s => s.op + ':' + s.mode + ':' + s.field).join(' '),
+  ];
+}
+
+function searchTask(text: string, operation?: SearchOperation) {
   return text === 'search.permitted' || (operation && Object.values(operation.label).some(label => label.toLowerCase() === text)) ||
     /\bsearch\b.*\b(across|sources)\b|\bbusc(ar|a)\b.*\bfuentes\b|横断検索|情報源.*検索/u.test(text);
 }
@@ -651,20 +666,15 @@ export function createDiscovery(additions: readonly Option[], search?: Search, p
     const locale = language(query.locale);
     const room = browse - bytes(header);
     const operation = selectedSearch(search, grant, choices);
-    if (query.op === 'search.permitted' || (query.task && searchTask(query.task, operation))) {
+    if (query.op === 'search.permitted') {
       if (!operation) throw new GraphError('unavailable');
-      const lines = [
-        operation.signature + ' | read · ' + operation.label[locale],
-        searchHint[locale],
-        'sources ' + operation.sources.map(s => s.op + ':' + s.mode + ':' + s.field).join(' '),
-      ];
-      if (!query.op) return finish(lines.join('\n'));
+      const lines = searchLines(operation, locale);
       return finish([
         ...lines, operation.description, 'args ' + JSON.stringify(operation.args),
         'example ' + JSON.stringify({ rev: grant.rev, op: operation.op, args: operation.example }),
       ].join('\n'), detail);
     }
-    if (query.task !== undefined) return finish(rank(query.task, choices, locale, room, options));
+    if (query.task !== undefined) return finish(rank(query.task, choices, locale, room, options, operation));
     if (query.op !== undefined) {
       const active = choices.some(c => c.right.id === programRight.id && c.status === 'on');
       const proposals = choices.flatMap(c => c.status === 'on' && changes.some(option => option.right === c.right)

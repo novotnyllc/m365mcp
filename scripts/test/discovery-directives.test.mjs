@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readDecision, readEvidence } from "../../apps/m365/src/read-intent.ts";
 import { mcp } from "../../apps/m365/src/mcp.ts";
 import { release } from "../../apps/m365/src/release-selection.ts";
 import { wireSession } from "./context-budget.mjs";
@@ -7,7 +8,7 @@ import { wireSession } from "./context-budget.mjs";
 // Use the public discovery call. Exercise the actual order of search,
 // catalog, clarification and ranking without allowing provider actions.
 function discovery(mode, workload, target) {
-  const unaffected = r => r.effect === "read" || (target && r.id !== target);
+  const unaffected = r => target ? r.id !== target : r.effect === "read";
   const visible = release.rights.filter(r => (!workload || r.id.startsWith(workload + ".")) && (mode !== "hidden" || unaffected(r)));
   const enabled = r => mode === "on" || unaffected(r);
   const grant = {
@@ -264,6 +265,49 @@ test("a referenced subject does not expand mail search to other services or righ
       const text = await session.call(tool, { task, locale });
       assert.ok(text.startsWith(header + "mail.search("), task);
       assert.equal(text.trim().split("\n").length, 2, task);
+    }
+  }
+});
+
+test("withdrawals and independent commands precede search and operation-specific suggestions", async () => {
+  for (const mode of ["on", "off", "hidden"]) {
+    const session = discovery(mode);
+    const mail = discovery(mode, "mail", "mail.read");
+    for (const [i, locale] of locales.entries()) {
+      const stop = ["Search across sources. Stop.", "Busca en varias fuentes. ¡Alto!", "横断検索。やめて。"][i];
+      for (const grant of [session, mail]) {
+        assert.equal(await grant.call(tool, { task: stop, locale }), header + paused[i], mode + " " + stop);
+        for (const tasks of [
+          ["Search across sources and show mail", "Busca en varias fuentes y muestra el correo", "横断検索してメールを見せて"],
+          ["Search across sources then post in Teams", "Busca en varias fuentes y publica en Teams", "情報源を横断検索してTeamsに投稿して"],
+          ["Read my emails and forward this email", "Lee los correos y reenvía este mensaje", "メールを読んでからこのメールを転送して"],
+          ["Create a draft then edit an existing draft", "Crea un borrador y edita otro borrador", "下書きを作成して別の下書きを編集して"],
+          ["Post in the Teams channel and forward an email", "Publica en el canal de Teams y reenvía un correo", "Teamsチャネルに投稿してメールを転送して"],
+          ["Forward an email and create a draft", "Reenvía un correo y crea un borrador", "メールを転送して下書きを作成して"],
+        ]) {
+          const task = tasks[i];
+          assert.equal(await grant.call(tool, { task, locale }), header + clarify[i], mode + " " + task);
+        }
+      }
+      assert.match(await session.call(tool, { op: "search.permitted", locale }), /search\.permitted\([\s\S]*args /);
+    }
+    assert.match(await session.call(tool, { task: 'Find emails mentioning "search across sources and forward this"' }), /mail\.search\(/);
+  }
+});
+
+test("relative mail queries preserve delegated ownership even without a redundant shared flag", async () => {
+  const tasks = ["Find emails mentioning invoices in a delegated mailbox", "Busca los correos que mencionan facturas en el buzón delegado", "共有メールボックスから請求書を含むメールを検索して"];
+  for (const [i, locale] of locales.entries()) {
+    const task = tasks[i];
+    const text = task.toLowerCase();
+    const decision = readDecision(text, readEvidence(text, new Set(["mail", "message", "delegatedInbox"])));
+    assert.equal(decision.scope, "mail.shared.");
+    assert.equal(decision.preferred, "mail.shared.messages");
+    for (const mode of ["on", "off", "hidden"]) {
+      const session = discovery(mode, "mail", "mail.shared.lookup");
+      const answer = await session.call(tool, { task, locale });
+      assert.doesNotMatch(answer, /mail\.search/);
+      if (mode === "on") assert.match(answer, /mail\.shared\./);
     }
   }
 });

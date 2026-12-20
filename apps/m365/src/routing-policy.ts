@@ -10,10 +10,10 @@ export function maskValues(text: string) {
     .replace(/\s+/gu, ' ').trim();
 }
 
-export function requestClause(text: string) {
+export function requestClause(text: string, separator = ' ') {
   const parts = text.split(/[,、;]+/u);
   if (parts.length > 1 && /^(?:before|prior to|antes de)\b|前に$/u.test(parts[0]!.trim())) parts.shift();
-  return parts.join(' ').trim().replace(/[.!。]+$/u, '')
+  return parts.join(separator).trim().replace(/[.!。]+$/u, '')
     .replace(/\b(?:called|titled|named|llamad[oa]|que se llame|con el nombre|titulad[oa])\s+(?!(?:and|y)\b)[^.?!]*?(?=\s+(?:and|y|to|in|inside|within|on|under|for|en|dentro|a|de|para)\s|$)/u, ' value')
     .replace(/((?:チェックリスト|作業リスト)に)[^。?!、]{1,40}を(?=(?:追加|登録|加え|足し))/gu, '$1値を');
 }
@@ -24,13 +24,26 @@ const structural = new Set(['view', 'container', 'detail', 'count', 'member', 'h
 // arguments and naming clauses have already been masked. A description
 // inside a relative clause does not start a second imperative.
 function competingInstructions(clause: string) {
-  const inspect = /^(?:show|list|read|find|search|check|lista|muestra(?:me)?|enumera|busca|lee(?:me)?|consulta|comprueba)\b|(?:見せて|確認して|一覧にして|調べて|読んで)$/u;
-  const change = /^(?:hide|unhide|restore|delete|remove|cancel|reschedule|accept|decline|rename|send|move|oculta|restaura|vuelve a mostrar(?:l[oa])?|elimina|borra|cancela|reprograma|acepta|rechaza|renombra|envia|mueve)\b|(?:非表示にして|再表示して|削除して|移動して|中止して|承諾して|辞退して|送信して)$/u;
-  const parts = clause.split(/\s+(?:and(?: then)?|then|or|y(?: luego)?|luego|o)\s+|[.!?。]\s*|(?<=して|んで)(?:から|その後)?\s*(?=次に|それ|この|その|別の|非表示|再表示)/u);
+  const inspect = /^(?:show|list|read|find|search|check|open|lista|muestra(?:me)?|enumera|buscar?|lee(?:me)?|consulta|comprueba|abre)\b|(?:見せて|確認して|一覧にして|調べて|読んで|探して|表示して|検索(?:して)?)(?:ください)?$/u;
+  const english = /^(?:hide|unhide|restore|delete|remove|cancel|reschedule|accept|decline|rename|send|move|create|edit|update|modify|post|publish|forward)\b/u;
+  const spanish = /^(?:oculta|restaura|vuelve a mostrar|elimina|borra|cancela|reprograma|acepta|rechaza|renombra|envia|manda|mueve|crea|edita|actualiza|modifica|publica|reenvia)(?:r|(?:me|se|le)?l[oa]s?)?\b/u;
+  const japanese = /(?:(?:非表示に|再表示|削除|移動|中止|承諾|辞退|送信|転送|作成|編集|修正|投稿|更新|公開)して|作って|送って|直して)(?:ください)?$/u;
+  function change(part: string) {
+    // A coordinated field name within a read is not a new predicate.
+    if (/^(?:edit|update|post) (?:dates?|times?|history|authors?|timestamps?)\b/u.test(part)) return false;
+    return english.test(part) || spanish.test(part) || japanese.test(part);
+  }
+  // Split coordinated imperatives and Japanese connective verb forms.
+  // Only count clauses with a command at their grammatical boundary.
+  const parts = clause.split(/\s+(?:and(?: then)?|then|or|y(?: luego)?|luego|o|despues)\s+|[.!?。;、,]\s*|(?<=して|んで|って|せて)(?:から|その後)?\s*/u);
   if (parts.length === 1) return false;
-  const commands = parts.map(part => part.trim().replace(/^(?:please |por favor |次に)/u, ''));
-  return commands.filter(part => change.test(part)).length > 1 ||
-    commands.some(part => change.test(part)) && commands.some(part => inspect.test(part));
+  const commands = parts.map(part => part.trim().replace(/^(?:please |por favor |次に|そして|それから)/u, '')).filter(Boolean);
+  // A single outgoing message can express composition and delivery,
+  // and a cancellation can include its own attendee notification.
+  if (commands.length === 2 && /(?:送信して|送って)(?:ください)?$/u.test(commands[1]!) &&
+      (/メールを(?:作成して|作って)$/u.test(commands[0]!) && !/(?:別の|下書き|チャット|チャネル|メール)/u.test(commands[1]!) ||
+       /中止して$/u.test(commands[0]!) && /キャンセル通知を/u.test(commands[1]!))) return false;
+  return commands.filter(part => change(part) || inspect.test(part)).length > 1;
 }
 
 export function inspection(text: string) {
@@ -88,7 +101,7 @@ function suspended(text: string, evidence: Evidence) {
   if (/\b(?:do nothing|(?:do not|don't) (?:act|proceed|do anything)|hold (?:off|on)|wait (?:until|for)|no hagas nada|no actues|espera (?:a|hasta))\b|何もしない|何もせず|待って|保留にして/u.test(clause)) return true;
   // A later sentence can withdraw an earlier request. Respect that
   // boundary even when the first sentence was a question.
-  if (/(?:^|[.!?。]\s*)(?:wait|stop|espera|alto|un momento)$/.test(clause)) return true;
+  if (/(?:^|[.!?。;、,]\s*)[¡¿]?(?:(?:please|por favor) )?(?:wait|stop|espera|alto|un momento|(?:待って|やめて|中止して)(?:ください)?)(?=$|[.!?。])/u.test(text)) return true;
   const negative = /(?:^|[.!?。]\s*(?:(?:not yet|please|aun|todavia|por ahora) )?)(?:don't|do not|not|never|no|nunca)\b|(?:しないで|さないで|らないで|ないこと)(?:ください)?[。.!]?$/u.test(clause);
   if (!negative || evidence.noDelivery && evidence.directed && !evidence.readOnly) return false;
   // Inspection can be a separate positive clause. An object such as
@@ -128,7 +141,7 @@ export function disposition(text: string, evidence: Evidence) {
       /^(?:put|move|place|pon(?:lo|la)?|mueve(?:lo|la)?|mete(?:lo|la)?)\b|フォルダー?に(?:入れ|移)/u.test(text))
     return 'ambiguous';
   if (suspended(text, evidence)) return 'paused';
-  if (competingInstructions(requestClause(text))) return 'compound';
+  if (competingInstructions(requestClause(text, '; '))) return 'compound';
   // Resolve conflicting delivery media before consulting the available
   // rights. Conjunctions and alternatives both lack a single target.
   // An email conversation is a thread, unless chat is separately named.

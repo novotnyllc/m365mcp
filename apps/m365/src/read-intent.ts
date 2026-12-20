@@ -33,7 +33,7 @@ export function readEvidence(text: string, keys: Keys) {
   // In a mailbox search a relative clause supplies the query, not
   // another source or result type. Keep conflicting clauses and delegated
   // access separate, even when only personal mail is enabled.
-  if (facts.has('mail') && facts.has('search') && !facts.has('shared') &&
+  if (facts.has('mail') && facts.has('search') && !facts.has('shared') && !facts.has('delegatedInbox') &&
       !facts.has('channel') && !facts.has('chat') && !facts.has('folder') &&
       !/\b(?:and|or|then|y|o|luego)\b|または|さらに|その後/.test(q) &&
       (/\b(?:e-?mails?|mailbox|messages?|correos?|mensajes?) (?:that |which |que )?(?:mentions?|mentioning|contain(?:ing|s)?|mencion[ae]n?|contienen?)\b/.test(q) ||
