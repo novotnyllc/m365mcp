@@ -1,0 +1,158 @@
+import { Browser, browserSecurity } from './browser.ts';
+import { binding, client, Denied, form, metadata, parameters, required, requireValid } from './clients.ts';
+import { Authority, type BrokerOptions } from './grants.ts';
+import type { BrokerEnv } from './state.ts';
+
+export type { Identity } from './entra.ts';
+export type { BrokerOptions, Eligible, Grant, Right } from './grants.ts';
+export type { BrokerEnv } from './state.ts';
+
+const resourceMetadata = '/.well-known/oauth-protected-resource';
+const discovery = resourceMetadata + '/mcp';
+const forwarded = new Set(['content-type', 'accept', 'origin', 'mcp-protocol-version', 'mcp-method', 'mcp-name']);
+
+function protect(response: Response) {
+  const result = new Response(response.body, response);
+  result.headers.set('Cache-Control', 'private, no-store');
+  result.headers.set('Pragma', 'no-cache');
+  for (const [key, value] of Object.entries(browserSecurity)) result.headers.set(key, value);
+  return result;
+}
+
+export class Broker {
+  readonly #authority: Authority;
+  readonly #resource: string;
+
+  constructor(storage: DurableObjectStorage, env: BrokerEnv, options: BrokerOptions) {
+    this.#authority = new Authority(storage, env, options);
+    this.#resource = env.ISSUER + '/mcp';
+    options.expire?.(Date.now());
+  }
+
+  async alarm() {
+    const { vault, options } = this.#authority;
+    vault.storage.transactionSync(() => {
+      vault.cleanup();
+      options.expire?.(Date.now());
+    });
+    await vault.schedule(options.nextExpiry?.());
+  }
+
+  async #token(request: Request, revoking: boolean) {
+    const params = await form(request);
+    requireValid(!request.headers.has('Authorization'));
+    if (params.get('client_id') !== client) return Response.json({ error: 'invalid_client' }, { status: 400 });
+    if (revoking) {
+      parameters(params, ['token', 'token_type_hint', 'client_id', 'resource']);
+      requireValid(!params.has('resource') || params.get('resource') === this.#resource);
+      this.#authority.revoke(required(params, 'token'));
+      return new Response(null);
+    }
+    binding(params, this.#resource);
+    const shared = ['grant_type', 'client_id', 'resource', 'scope'];
+    switch (required(params, 'grant_type')) {
+      case 'authorization_code':
+        parameters(params, [...shared, 'code', 'redirect_uri', 'code_verifier']);
+        return Response.json(this.#authority.exchange(required(params, 'code'),
+          required(params, 'redirect_uri'), required(params, 'code_verifier')));
+      case 'refresh_token':
+        parameters(params, [...shared, 'refresh_token']);
+        return Response.json(await this.#authority.refresh(required(params, 'refresh_token')));
+      default:
+        return Response.json({ error: 'unsupported_grant_type' }, { status: 400 });
+    }
+  }
+
+  async #mcp(request: Request, browser: Browser) {
+    const { issuer, options } = this.#authority;
+    const origin = request.headers.get('Origin');
+    if (origin !== null && origin !== issuer) return new Response(null, { status: 403 });
+    const credential = /^Bearer ([\w-]{43})$/i.exec(request.headers.get('Authorization') ?? '')?.[1];
+    try {
+      requireValid(credential);
+      const grant = this.#authority.authenticate(credential);
+      browser.release = grant.recheck;
+      const headers = new Headers();
+      for (const [name, value] of request.headers) {
+        requireValid(!name.startsWith('mcp-') || forwarded.has(name));
+        if (forwarded.has(name)) headers.set(name, value);
+      }
+      return await options.handle(new Request(request, { headers }), grant);
+    } catch (error) {
+      if (!(error instanceof Denied) || browser.release) throw error;
+      return new Response(null, {
+        status: 401,
+        headers: { 'WWW-Authenticate': `Bearer resource_metadata="${issuer + discovery}", scope="mcp"` },
+      });
+    }
+  }
+
+  // Trusted integration only. No URL parameter, cookie or public route can select an existing grant.
+  authorizeReplacement(request: Request, priorAccess: string) {
+    return this.#serve(request, priorAccess);
+  }
+
+  fetch(request: Request) {
+    return this.#serve(request);
+  }
+
+  async #serve(request: Request, priorAccess?: string) {
+    const { issuer, vault, options } = this.#authority;
+    const url = new URL(request.url);
+    const path = url.pathname;
+    try {
+      requireValid(url.origin === issuer && !url.username && !url.password && !url.hash && request.url.length <= 16384);
+      requireValid(priorAccess === undefined || path === '/authorize');
+      requireValid(!url.search || ['/authorize', '/oauth/callback', '/approve'].includes(path));
+      const browser = new Browser(this.#authority, request, url);
+      let response: Response;
+      switch (path) {
+        case resourceMetadata:
+        case discovery:
+          requireValid(request.method === 'GET');
+          return protect(Response.json({
+            resource: this.#resource, authorization_servers: [issuer],
+            bearer_methods_supported: ['header'], scopes_supported: ['mcp'],
+          }));
+        case '/.well-known/oauth-authorization-server':
+          requireValid(request.method === 'GET');
+          return protect(Response.json(metadata(issuer)));
+        case '/authorize':
+          response = browser.start(priorAccess);
+          break;
+        case '/approve':
+          response = browser.approve();
+          break;
+        case '/oauth/consent':
+          response = await browser.post();
+          break;
+        case '/oauth/callback':
+          response = await browser.callback();
+          break;
+        case '/token':
+        case '/revoke':
+          response = await this.#token(request, path === '/revoke');
+          break;
+        case '/mcp':
+          response = await this.#mcp(request, browser);
+          break;
+        default:
+          return protect(new Response(null, { status: 404 }));
+      }
+      await vault.schedule(options.nextExpiry?.());
+      try {
+        browser.release?.();
+      } catch (error) {
+        if (!(error instanceof Denied) || path !== '/mcp') throw error;
+        return protect(new Response(null, { status: 401, headers: {
+          'WWW-Authenticate': `Bearer resource_metadata="${issuer + discovery}", scope="mcp"`,
+        } }));
+      }
+      return protect(response);
+    } catch (error) {
+      const status = error instanceof Denied ? 400 : 503;
+      const code = status === 503 ? 'temporarily_unavailable' : path === '/token' ? 'invalid_grant' : 'invalid_request';
+      return protect(Response.json({ error: code }, { status }));
+    }
+  }
+}

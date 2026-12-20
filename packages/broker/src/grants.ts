@@ -1,0 +1,388 @@
+import { client, Denied, digest, opaque, requireValid, type Authorization } from './clients.ts';
+import { InteractionRequired, renew, type Credential, type EntraConfig, type Identity } from './entra.ts';
+import { policy, subject, Vault, type BrokerEnv, type Policy, type RecordBinding } from './state.ts';
+
+export type Right = {
+  id: string;
+  revision: string;
+  effect: string;
+  label: string;
+  description: string;
+  scopes: readonly string[];
+  limits?: unknown;
+  mode?: string;
+};
+export type Eligible = Right & { status: 'on' | 'off' | 'admin-pending' };
+export type Grant = {
+  identity: Identity;
+  clientId: string;
+  lineage: string;
+  generation: number;
+  revision: number;
+  rev: string;
+  policyVersion: string;
+  profileId: string;
+  rights: readonly Right[];
+  eligible: readonly Eligible[];
+  recheck(): void;
+  approvalLink(ref: string): string;
+  dispatch<T>(id: string, prepare: (bearer: string) => () => Promise<T>, claim?: () => void): Promise<T>;
+};
+export type BrokerOptions = {
+  name: string;
+  audience: string;
+  rights: readonly Right[];
+  baseScopes?: readonly string[];
+  handle(request: Request, grant: Grant): Promise<Response>;
+  renderChoices?(identity: Identity, rights: readonly Right[], context: {
+    selected: readonly string[]; pending: readonly Right[]; language: string | null;
+  }): string;
+  expire?(now: number): void;
+  nextExpiry?(): number | null;
+  invalidate?(lineage: string): void;
+  approval?: {
+    preview(ref: string, grant: Grant): Promise<string>;
+    confirm(ref: string, grant: Grant): Promise<Response>;
+  };
+};
+
+export type Stamp = Pick<Grant, 'lineage' | 'generation' | 'revision' | 'rev'>;
+export type Ticket = { stamp: Stamp; ref: string; expires: number };
+type Family = RecordBinding & Stamp & {
+  identity: Identity;
+  credential: Credential;
+  absolute: number;
+  frozen: [string, string][];
+  policy: string;
+};
+export type Offer = {
+  auth: Authorization;
+  prior?: Stamp;
+  retired?: Stamp;
+  identity: Identity;
+  selected: string[];
+  policy: string;
+  expires: number;
+};
+type Code = Offer & { credential: Credential; lineage: string };
+
+const day = 86_400_000;
+export const browserLifetime = 600_000;
+
+export function stamp({ lineage, generation, revision, rev }: Stamp): Stamp {
+  return { lineage, generation, revision, rev };
+}
+
+export class Authority {
+  readonly options: BrokerOptions;
+  readonly vault: Vault;
+  readonly entra: EntraConfig;
+  readonly policy: Policy;
+  readonly version: string;
+  readonly issuer: string;
+  readonly #contracts = new Map<string, string>();
+  readonly #renewals = new Map<string, Promise<void>>();
+
+  constructor(storage: DurableObjectStorage, env: BrokerEnv, options: BrokerOptions) {
+    this.issuer = env.ISSUER;
+    this.options = options;
+    this.policy = policy(env);
+    this.entra = {
+      clientId: env.ENTRA_CLIENT_ID,
+      redirectUri: this.issuer + '/oauth/callback',
+      assertion: env.ENTRA_OIDC,
+      tenants: Object.fromEntries(Object.entries(this.policy.tenants).map(([tid, tenant]) => [tid, tenant.reviewed])),
+      audience: options.audience,
+    };
+    for (const { id, revision, effect, limits, mode, scopes } of options.rights) {
+      requireValid(id && revision && effect && !this.#contracts.has(id));
+      this.#contracts.set(id, digest(JSON.stringify([revision, effect, limits, mode, scopes, options.baseScopes])));
+    }
+    this.version = digest(JSON.stringify([this.policy, Array.from(this.#contracts)]));
+    this.vault = new Vault(storage, env, options.audience, options.invalidate);
+    this.vault.reconcile(this.policy, this.version, id => this.#reconcile(id));
+  }
+
+  invited(identity: Identity) {
+    const tenant = this.policy.tenants[identity.tid];
+    requireValid(tenant && tenant.invited.includes(identity.oid));
+    return tenant;
+  }
+
+  eligible(identity: Identity, active: readonly string[] = []): Eligible[] {
+    const tenant = this.invited(identity);
+    const permitted = new Set(tenant.rights);
+    const enabled = new Set(active);
+    return this.options.rights.filter(right => permitted.has(right.id)).map(right => ({
+      ...right, status: this.scopes([right]).every(scope => tenant.approved.includes(scope))
+        ? enabled.has(right.id) ? 'on' : 'off'
+        : 'admin-pending',
+    }));
+  }
+
+  scopes(rights: readonly Right[]) {
+    return [...new Set([...(this.options.baseScopes ?? []), ...rights.flatMap(right => right.scopes)])];
+  }
+
+  selection(identity: Identity, selected: readonly string[]) {
+    const ids = new Set(selected);
+    const rights = this.eligible(identity).filter(right => ids.has(right.id) && right.status !== 'admin-pending');
+    requireValid(rights.length === selected.length);
+    return rights;
+  }
+
+  #freeze(selected: string[]): [string, string][] {
+    return selected.map(id => {
+      const contract = this.#contracts.get(id);
+      requireValid(contract);
+      return [id, contract];
+    });
+  }
+
+  #effective(family: Family) {
+    const frozen = new Map(family.frozen);
+    const permitted = new Set(this.eligible(family.identity)
+      .filter(right => right.status !== 'admin-pending').map(right => right.id));
+    return this.options.rights.filter(right => permitted.has(right.id) && frozen.has(right.id) &&
+      frozen.get(right.id) === this.#contracts.get(right.id) &&
+      this.scopes([right]).every(scope => family.credential.scopes.includes(scope)));
+  }
+
+  #save(family: Family) {
+    this.vault.put('family', family.lineage, family, family);
+  }
+
+  #restrict(family: Family, selected: string[]) {
+    this.vault.invalidate(family.lineage, !selected.length);
+    if (!selected.length) return;
+    family.frozen = this.#freeze(selected);
+    family.policy = this.version;
+    family.revision++;
+    family.rev = opaque();
+    this.#save(family);
+    return stamp(family);
+  }
+
+  #reconcile(lineage: string) {
+    const family = this.vault.read<Family>('family', lineage);
+    if (!family) return;
+    const { tid, oid } = family.identity;
+    if (!this.policy.tenants[tid]?.invited.includes(oid)) return this.vault.invalidate(lineage, true);
+    const active = this.#effective(family);
+    if (family.policy !== this.version || active.length !== family.frozen.length) {
+      this.#restrict(family, active.map(right => right.id));
+    }
+  }
+
+  current(expected: Stamp) {
+    const family = this.vault.read<Family>('family', expected.lineage);
+    requireValid(family && family.generation === expected.generation && family.revision === expected.revision &&
+      family.rev === expected.rev && family.policy === this.version && family.absolute > Date.now() &&
+      family.frozen.length && this.#effective(family).length === family.frozen.length);
+    return family;
+  }
+
+  #fromToken(id: string, kind: 'access' | 'refresh') {
+    const token = this.vault.token(id);
+    requireValid(token?.kind === kind);
+    const family = this.vault.read<Family>('family', token.lineage);
+    requireValid(family && family.generation === token.generation);
+    return this.current(family);
+  }
+
+  predecessor(access: string): Stamp {
+    return stamp(this.#fromToken(digest(access), 'access'));
+  }
+
+  review(offer: Offer) {
+    requireValid(offer.expires > Date.now() && offer.policy === this.version);
+    if (offer.prior) requireValid(this.current(offer.prior).subject === subject(offer.identity));
+    return this.selection(offer.identity, offer.selected);
+  }
+
+  // Confirmed reductions survive cancellation, failed consent and failed code redemption.
+  save(offer: Offer): Offer | undefined {
+    return this.vault.storage.transactionSync(() => {
+      this.review(offer);
+      if (!offer.prior) return offer.selected.length ? offer : undefined;
+      const family = this.current(offer.prior);
+      const retained = family.frozen.map(([id]) => id).filter(id => offer.selected.includes(id));
+      if (retained.length === family.frozen.length) return offer;
+      const prior = this.#restrict(family, retained);
+      if (!offer.selected.length) return;
+      return prior ? { ...offer, prior } : { ...offer, prior: undefined, retired: offer.prior };
+    });
+  }
+
+  issue(offer: Offer, credential: Credential) {
+    const rights = this.review(offer);
+    requireValid(rights.length && this.scopes(rights).every(scope => credential.scopes.includes(scope)));
+    const code = opaque();
+    const lineage = offer.prior?.lineage ?? offer.retired?.lineage ?? opaque();
+    const expires = Math.min(Date.now() + 60_000, credential.expiresAt, offer.expires);
+    requireValid(expires > Date.now());
+    this.vault.admit();
+    this.vault.put('code', digest(code), {
+      lineage, generation: (offer.prior?.generation ?? offer.retired?.generation ?? 0) + 1, subject: subject(offer.identity), expires,
+    }, { ...offer, expires, credential, lineage });
+    return code;
+  }
+
+  #tokens(family: Family) {
+    const now = Date.now();
+    family.expires = Math.min(now + 30 * day, family.absolute);
+    const accessExpiry = Math.min(now + 900_000, family.expires, family.credential.expiresAt);
+    const expires_in = Math.floor((accessExpiry - now) / 1000);
+    requireValid(expires_in > 0);
+    const access_token = opaque();
+    const refresh_token = opaque();
+    this.#save(family);
+    this.vault.recordToken('access', digest(access_token), family, accessExpiry);
+    this.vault.recordToken('refresh', digest(refresh_token), family, family.expires);
+    return { token_type: 'Bearer', access_token, refresh_token, expires_in, scope: 'mcp' };
+  }
+
+  exchange(code: string, redirect: string, verifier: string) {
+    requireValid(/^[\w.~-]{43,128}$/.test(verifier));
+    const challenge = digest(verifier);
+    const proof = digest(JSON.stringify([code, redirect, challenge]));
+    const result = this.vault.storage.transactionSync(() => {
+      const used = this.vault.token(proof);
+      if (used?.kind === 'redeemed') {
+        this.vault.invalidate(used.lineage, true);
+        return;
+      }
+      const id = digest(code);
+      const offer = this.vault.read<Code>('code', id);
+      requireValid(offer && offer.auth.redirect === redirect && offer.auth.challenge === challenge);
+      this.review(offer);
+      if (offer.prior) this.vault.invalidate(offer.lineage, true);
+      this.vault.sql.exec('DELETE FROM broker_records WHERE id=?', id);
+      const family: Family = {
+        lineage: offer.lineage, generation: (offer.prior?.generation ?? offer.retired?.generation ?? 0) + 1,
+        revision: (offer.prior?.revision ?? offer.retired?.revision ?? 0) + 1, rev: opaque(), policy: this.version,
+        subject: subject(offer.identity), identity: offer.identity, credential: offer.credential,
+        frozen: this.#freeze(offer.selected), absolute: Date.now() + 90 * day, expires: 0,
+      };
+      this.vault.recordToken('redeemed', proof, family, family.absolute);
+      return this.#tokens(family);
+    });
+    requireValid(result);
+    return result;
+  }
+
+  async #renew(family: Family) {
+    const { identity, credential } = family;
+    const scopes = this.scopes(this.#effective(family));
+    try {
+      const renewed = await renew(this.entra, identity, credential, scopes);
+      this.vault.storage.transactionSync(() => {
+        const live = this.current(family);
+        requireValid(live.credential.refreshToken === credential.refreshToken && renewed.expiresAt > Date.now());
+        this.#save({ ...live, credential: renewed });
+      });
+    } catch (error) {
+      if (error instanceof InteractionRequired) {
+        this.vault.storage.transactionSync(() => this.vault.invalidate(this.current(family).lineage, true));
+        throw new Denied();
+      }
+      throw error;
+    }
+  }
+
+  async #ready(family: Family, minLife: number) {
+    if (family.credential.expiresAt > Date.now() + minLife) return;
+    const key = family.rev;
+    let pending = this.#renewals.get(key);
+    if (!pending) {
+      pending = this.#renew(family).finally(() => this.#renewals.delete(key));
+      this.#renewals.set(key, pending);
+    }
+    await pending;
+  }
+
+  #replay(id: string) {
+    const token = this.vault.token(id);
+    if (token?.kind !== 'spent') return false;
+    this.vault.invalidate(token.lineage, true);
+    return true;
+  }
+
+  async refresh(raw: string) {
+    const id = digest(raw);
+    requireValid(!this.vault.storage.transactionSync(() => this.#replay(id)));
+    const prior = this.#fromToken(id, 'refresh');
+    await this.#ready(prior, 900_000);
+    const result = this.vault.storage.transactionSync(() => {
+      if (this.#replay(id)) return;
+      const live = this.#fromToken(id, 'refresh');
+      requireValid(live.rev === prior.rev);
+      this.vault.sql.exec("UPDATE broker_tokens SET kind='spent', expires=? WHERE id=?", live.absolute, id);
+      return this.#tokens(live);
+    });
+    requireValid(result);
+    return result;
+  }
+
+  revoke(raw: string) {
+    this.vault.storage.transactionSync(() => {
+      const token = this.vault.token(digest(raw));
+      if (token && token.kind !== 'redeemed') this.vault.invalidate(token.lineage, true);
+    });
+  }
+
+  authenticate(access: string) {
+    const id = digest(access);
+    return this.#context(this.#fromToken(id, 'access'), id);
+  }
+
+  approval(ticket: Ticket) {
+    requireValid(this.options.approval && ticket.expires > Date.now());
+    return this.#context(this.current(ticket.stamp), undefined, ticket.expires);
+  }
+
+  #context(family: Family, access?: string, expires?: number): Grant {
+    const rights = this.#effective(family);
+    const live = () => {
+      const current = this.current(family);
+      if (access) {
+        const token = this.vault.token(access);
+        requireValid(token?.kind === 'access' && token.lineage === family.lineage && token.generation === family.generation);
+      } else requireValid(expires && expires > Date.now());
+      return current;
+    };
+    const recheck = () => requireValid(live().credential.expiresAt > Date.now());
+    if (access) recheck();
+    return {
+      ...stamp(family), clientId: client, policyVersion: this.policy.version,
+      identity: { ...family.identity }, profileId: this.vault.profile(family.identity), rights,
+      eligible: this.eligible(family.identity, rights.map(right => right.id)), recheck,
+      approvalLink: ref => {
+        requireValid(access && this.options.approval && ref && ref.length <= 512);
+        recheck();
+        this.vault.admit();
+        const key = opaque();
+        const expires = Date.now() + browserLifetime;
+        this.vault.put('ticket', digest(key), { ...family, expires }, { stamp: stamp(family), ref, expires });
+        return this.issuer + '/approve?ticket=' + key;
+      },
+      dispatch: async (id, prepare, claim) => {
+        requireValid(rights.some(right => right.id === id));
+        await this.#ready(live(), 30_000);
+        const credential = live().credential;
+        const start = prepare(credential.accessToken);
+        this.vault.storage.transactionSync(() => {
+          const current = live();
+          requireValid(current.credential.expiresAt > Date.now() &&
+            current.credential.accessToken === credential.accessToken &&
+            this.#effective(current).some(right => right.id === id));
+          if (claim) requireValid(claim() === undefined);
+        });
+        // Start in this turn while SQLite's output gate still orders the effect.
+        const result = await start();
+        recheck();
+        return result;
+      },
+    };
+  }
+}
