@@ -134,6 +134,7 @@ test("each selected colleague read retains its delegated permission and separate
     assert.match(proof.path, /^\/users\/\{user-id\}\//);
     const controls = JSON.parse(proof.preconditions);
     assert.equal(controls.sharedResource, "people");
+    assert.deepEqual(controls.sharedSelect, proof.path.includes("/profile/") ? ["allowedAudiences"] : undefined);
     assert.deepEqual(controls.consumes.userId, { kind: "people.member", from: ["people.directory.member"] });
     assert.equal(controls.sharedHelpers[0].authority, "people.directory.member");
     assert.equal(controls.sharedHelpers[0].scope, "User.Read.All");
