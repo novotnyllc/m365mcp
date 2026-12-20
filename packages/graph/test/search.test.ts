@@ -5,7 +5,7 @@ import { defineRead } from "../src/contracts.ts";
 import { rights } from "../src/mail.ts";
 import { extraReads } from "../src/registry.ts";
 import { referenceExample, referencePattern } from "../src/references.ts";
-import { search, searchOperation } from "../src/search.ts";
+import { search, searchCandidate, searchOperation } from "../src/search.ts";
 import { mailItemKey, MailReader, type CursorStore, type GraphGrant } from "../src/transport.ts";
 
 const mail = { op: "mail.search" };
@@ -82,7 +82,10 @@ function fixture(t: TestContext, respond: (request: Request) => Response | Promi
   function run(g: GraphGrant, args: unknown, signal?: AbortSignal) {
     return search(g, reader, extraReads, store, args, signal);
   }
-  return { reader, grant, run, store, records, calls, dispatches, db, gets: () => gets };
+  function preview(g: GraphGrant, args: unknown, signal?: AbortSignal) {
+    return searchCandidate.run(g, reader, extraReads, store, args, signal);
+  }
+  return { reader, grant, run, preview, store, records, calls, dispatches, db, gets: () => gets };
 }
 
 test("only explicitly supported registered reads with reachable producers are discoverable", t => {
@@ -771,4 +774,239 @@ test("an exact root lookup alone cannot search worksheets or list a folder", asy
   assert.deepEqual(sources?.filter(s => s.op.startsWith("excel.")), [{ op, mode: "scan", field: "name" }]);
   assert.equal(f.gets(), 0);
   assert.deepEqual(f.dispatches, []);
+});
+
+const driveSearch = "files.drive.root.search";
+const siteSearch = "sharepoint.sites.search";
+const groupPages = "onenote.groups.pages";
+const sitePages = "onenote.sites.pages";
+const myPages = "onenote.me.pages";
+const memberships = "mail.groups.memberships";
+const checkSite = "sharepoint.sites.get";
+const tid = "11111111-1111-4111-8111-111111111111";
+const collection = "33333333-3333-4333-8333-333333333333";
+const web = "44444444-4444-4444-8444-444444444444";
+const site = {
+  id: "example.sharepoint.com," + collection + "," + web, displayName: "Project", isPersonalSite: false,
+  sharepointIds: { tenantId: tid, siteId: collection, webId: web }, webUrl: "hidden",
+};
+const file = { id: "hidden", name: "Report", parentReference: { driveId: wireDrive.id, id: "hidden" },
+  file: { mimeType: "text/plain" }, size: 5, folder: null, content: "hidden" };
+
+test("offline candidates leave the pinned release selection, authority and descriptions separate", async t => {
+  const f = fixture(t, () => assert.fail("unexpected request"));
+  const added = [driveSearch, siteSearch, groupPages, sitePages, myPages];
+  const all = [...rights, ...extraReads.map(r => r.right)];
+  const grant = { ...f.grant(), rights: all };
+  const operation = searchCandidate.operation(grant, extraReads);
+  const active = searchOperation(grant, extraReads);
+  assert.ok(operation?.candidate && active);
+  assert.equal(Object.hasOwn(active, "candidate"), false);
+  assert.equal(Object.hasOwn(operation, "js"), false);
+  assert.deepEqual(operation.sources, [...active.sources,
+    { op: driveSearch, mode: "native", field: "name" },
+    { op: siteSearch, mode: "native", field: "displayName" },
+    ...[groupPages, sitePages, myPages].map(op => ({ op, mode: "scan", field: "title" }))]);
+  assert.match(operation.result, /id\?:string/);
+  assert.match(operation.description, /match beyond names/);
+  assert.doesNotMatch(active.description, /drive search|site search|accessible page titles/i);
+  for (const op of added) {
+    const right = contract(op).right;
+    assert.equal(right.revision, "1");
+    const input = { ...term, sources: [{ op }] };
+    await assert.rejects(f.run(grant, input), { code: "unavailable" });
+    await assert.rejects(f.run(grant, { ...input, candidate: true }), { code: "invalid_arguments" });
+    const others = all.filter(r => r.id !== op);
+    for (const replacement of [[], [{ ...right, revision: "2" }], [{ ...right, limits: "different" }],
+      [{ ...right, mode: "program" }], [{ ...right, scopes: [...right.scopes, "Mail.Read"] }]]) {
+      const stale = { ...grant, rights: [...others, ...replacement] };
+      assert.equal(searchCandidate.operation(stale, extraReads)?.sources.some(s => s.op === op), false);
+      await assert.rejects(f.preview(stale, input), { code: "unavailable" });
+    }
+    await assert.rejects(searchCandidate.run(grant, f.reader, extraReads.filter(r => r.right.id !== op), f.store, input),
+      { code: "unavailable" });
+  }
+  const mailOnly = f.grant(mail.op, driveSearch, groupPages, sitePages);
+  assert.deepEqual(searchCandidate.operation(mailOnly, extraReads), { ...searchOperation(mailOnly, extraReads), candidate: true });
+  const siteOnly = searchCandidate.operation(f.grant(siteSearch), extraReads);
+  assert.ok(siteOnly);
+  assert.deepEqual(siteOnly.example.sources, [{ op: siteSearch, args: {} }]);
+  assert.doesNotMatch(JSON.stringify(siteOnly), /drive|mail|notebook|page titles|\.sites\.get|javascript/i);
+  assert.equal(f.calls.length + f.gets(), 0);
+});
+
+test("candidate native terms and targets are validated for every selected source before dispatch", async t => {
+  const f = fixture(t, () => assert.fail("invalid input dispatched"));
+  const grant = f.grant(drives.op, driveSearch, siteSearch, mail.op);
+  for (const [op, query, args] of [
+    [driveSearch, "report", { driveId: wireDrive.id }],
+    [driveSearch, "report", { driveId: referenceExample, q: "other" }],
+    [driveSearch, "report", { driveId: referenceExample, account: "other" }],
+    [driveSearch, "user@example", { driveId: referenceExample }],
+    [driveSearch, " report ", { driveId: referenceExample }],
+    [siteSearch, "report", { query: "other" }], [siteSearch, "report", { tenant: "other" }],
+    [siteSearch, "x", {}], [siteSearch, "report OR all", {}], [siteSearch, "a".repeat(81), {}],
+  ]) {
+    await assert.rejects(f.preview(grant, { ...term, query, sources: [mail, { op, args }] }), { code: "invalid_arguments" });
+  }
+  assert.equal(f.calls.length + f.gets(), 0);
+});
+
+test("native drive pages preserve same-name hits and bind each cursor to its source, term, target and account", async t => {
+  const f = fixture(t, request => {
+    const url = new URL(request.url);
+    if (url.pathname.endsWith("/drives")) return Response.json({ value: [wireDrive] });
+    assert.equal(url.pathname, "/v1.0/drives/b!owner/root/search(q='proyecto%20%E6%9D%B1%E4%BA%AC')");
+    assert.equal(url.searchParams.get("$top"), "2");
+    return Response.json(url.searchParams.has("$skipToken") ? { value: [{ ...file, name: "Proyecto 東京" }] } :
+      { value: [file, { ...file, id: "hidden2", parentReference: { ...file.parentReference, id: "elsewhere" } }],
+        "@odata.nextLink": request.url + "&$skipToken=hidden" });
+  });
+  const g = f.grant(drives.op, driveSearch, siteSearch);
+  const driveId = (await f.reader.read(g, drives.op, {})).items[0]?.id;
+  const source = { op: driveSearch, args: { driveId } };
+  const input = { query: "proyecto 東京", limit: 2, sources: [source] };
+  const first = await f.preview(g, input);
+  assert.deepEqual(first.items, Array(2).fill({ op: driveSearch, title: "Report", match: "native", truncated: false }));
+  assert.equal(first.complete, false);
+  assert.equal(first.coverage[0]?.status, "more");
+  assert.doesNotMatch(JSON.stringify(first), /hidden|owner|elsewhere|text\/plain|size|parentReference/);
+  const cursor = first.coverage[0]?.cursor;
+  assert.ok(cursor);
+  const next = { ...input, sources: [{ ...source, cursor }] };
+  for (const args of [{ ...next, query: "different" }, { ...next, limit: 1 },
+    { ...next, sources: [{ op: siteSearch, cursor }] },
+    { ...next, sources: [{ op: driveSearch, args: { driveId: referenceExample }, cursor }] }]) {
+    assert.equal((await f.preview(g, args)).coverage[0]?.error, "invalid_cursor");
+  }
+  for (const sibling of [{ ...g, identity: { ...g.identity, oid: "sibling" } }, { ...g, lineage: "sibling" }]) {
+    assert.equal((await f.preview(sibling, next)).coverage[0]?.error, "invalid_cursor");
+    assert.equal((await f.preview(sibling, input)).coverage[0]?.error, "invalid_arguments");
+  }
+  assert.equal(f.calls.length, 2);
+  const last = await f.preview(g, next);
+  assert.equal(last.complete, true);
+  assert.equal(last.coverage[0]?.continued, true);
+  assert.deepEqual(last.items, [{ op: driveSearch, title: "Proyecto 東京", match: "exact", truncated: false }]);
+  assert.deepEqual(f.dispatches, [drives.op, driveSearch, driveSearch]);
+});
+
+test("a failing tenant or drive check cannot influence a permitted sibling or reveal omitted sources", async t => {
+  let wrongSite = false;
+  const f = fixture(t, request => {
+    const url = new URL(request.url);
+    if (url.pathname.endsWith("/drives")) return Response.json({ value: [wireDrive] });
+    if (url.pathname === "/v1.0/sites") {
+      assert.equal(url.searchParams.get("search"), term.query);
+      assert.equal(url.searchParams.get("$top"), "5");
+      return Response.json({ value: [wrongSite ? { ...site, displayName: "hidden", sharepointIds: {
+        ...site.sharepointIds, tenantId: web } } : site] });
+    }
+    if (url.pathname.startsWith("/v1.0/sites/")) return Response.json(site);
+    return Response.json({ value: [{ ...file, name: "Project hidden", parentReference: { driveId: "b!other", id: "hidden" } }] });
+  });
+  const g = { ...f.grant(drives.op, driveSearch, siteSearch, checkSite), identity: { tid, oid: "subject" } };
+  const driveId = (await f.reader.read(g, drives.op, {})).items[0]?.id;
+  const args = { ...term, sources: [{ op: driveSearch, args: { driveId } }, { op: siteSearch }, { op: myPages }] };
+  const page = await f.preview(g, args);
+  assert.deepEqual(page.coverage.map(c => [c.op, c.status]), [[driveSearch, "failed"], [siteSearch, "end"]]);
+  assert.equal(page.complete, false);
+  assert.equal(page.items.length, 1);
+  const siteId = page.items[0]?.id;
+  assert.match(siteId ?? "", referencePattern);
+  assert.doesNotMatch(JSON.stringify(page), /hidden|other|sharepoint\.com|onenote|tenant|driveId/);
+  await assert.rejects(f.reader.read({ ...g, identity: { tid, oid: "sibling" } }, checkSite, { siteId }));
+  assert.equal(f.calls.length, 3);
+  const verified = await f.reader.read(g, checkSite, { siteId });
+  assert.match(String(verified.items[0]?.id), referencePattern);
+  wrongSite = true;
+  const result = await f.preview(g, { ...term, sources: [{ op: siteSearch }, drives] });
+  assert.deepEqual(result.coverage.map(c => c.status), ["failed", "end"]);
+  assert.deepEqual(result.items.map(i => i.op), [drives.op]);
+  assert.equal(result.complete, false);
+  assert.doesNotMatch(JSON.stringify(result), /hidden|sharepoint\.com|tenantId/);
+});
+
+test("one-page title scans preserve each location's owner, parent and before/after checks", async t => {
+  const members = { value: [{ id: collection, displayName: "Team", "@odata.type": "#microsoft.graph.group", groupTypes: ["Unified"] }] };
+  const row = {
+    id: "hiddenPage", title: "Project", content: "hidden", lastModifiedDateTime: "2026-07-10T14:00:00Z",
+    parentNotebook: { id: "hiddenBook", displayName: "Hidden", isShared: true, userRole: "Reader" },
+    parentSection: { id: "hiddenSection", displayName: "Hidden" },
+  };
+  const titles = { value: [row, { ...row, id: "other", title: "Unrelated", content: "Project" }] };
+  const replies: object[] = [members, { value: [site] }, site];
+  const f = fixture(t, request => {
+    const url = new URL(request.url);
+    assert.equal(request.method, "GET");
+    if (url.pathname.endsWith("/onenote/pages")) {
+      assert.equal(url.searchParams.get("$top"), "2");
+      assert.equal(url.searchParams.has("$search"), false);
+    }
+    const result = replies.shift();
+    assert.ok(result);
+    return Response.json(result);
+  });
+  const g = { ...f.grant(memberships, groupPages, siteSearch, checkSite, sitePages, myPages), identity: { tid, oid: web } };
+  const groupId = (await f.reader.read(g, memberships, {})).items[0]?.id;
+  const unchecked = (await f.preview(g, { ...term, sources: [{ op: siteSearch }] })).items[0]?.id;
+  const siteId = (await f.reader.read(g, checkSite, { siteId: unchecked })).items[0]?.id;
+  const groups = { op: groupPages, args: { groupId } };
+  const sites = { op: sitePages, args: { siteId } };
+  const input = { ...term, limit: 2, sources: [groups, sites, { op: myPages }] };
+  for (const source of [groups, sites]) {
+    const sibling = { ...g, identity: { tid, oid: collection } };
+    const page = await f.preview(sibling, { ...term, sources: [source] });
+    assert.equal(page.coverage[0]?.error, "invalid_arguments");
+  }
+  const wrong = await f.preview(g, { ...term, sources: [{ op: sitePages, args: { siteId: unchecked } }] });
+  assert.equal(wrong.coverage[0]?.error, "invalid_arguments");
+  assert.equal(f.calls.length, 3);
+  replies.push(members, titles, members, site, titles, site, titles);
+  const page = await f.preview(g, input);
+  assert.equal(page.complete, true);
+  assert.deepEqual(page.items.map(hit => [hit.op, hit.title, hit.match]),
+    [groupPages, sitePages, myPages].map(op => [op, "Project", "exact"]));
+  assert.deepEqual(f.dispatches.slice(3), [memberships, groupPages, memberships, checkSite, sitePages, checkSite, myPages]);
+  assert.match(page.items[0]?.id ?? "", referencePattern);
+  assert.match(page.items[1]?.id ?? "", referencePattern);
+  assert.equal(Object.hasOwn(page.items[2]!, "id"), false);
+  assert.doesNotMatch(JSON.stringify(page), /hidden|parentNotebook|sharepoint\.com|unrelated|userRole/i);
+  replies.push(members, titles, { value: [] }, site, titles, { ...site, isPersonalSite: true }, titles);
+  const revoked = await f.preview(g, input);
+  assert.equal(revoked.complete, false);
+  assert.deepEqual(revoked.coverage.map(c => c.status), ["failed", "failed", "end"]);
+  assert.deepEqual(revoked.items, page.items.slice(2));
+  assert.equal(replies.length, 0);
+});
+
+test("candidate and release continuations are disjoint, including when both use the same typed read", async t => {
+  const f = fixture(t, request => Response.json({ value: [wireDrive], "@odata.nextLink": request.url + "&$skip=1" }));
+  const g = f.grant(drives.op);
+  const input = { ...term, sources: [drives] };
+  for (const [start, other] of [[f.run, f.preview], [f.preview, f.run]] as const) {
+    const cursor = (await start(g, input)).coverage[0]?.cursor;
+    assert.ok(cursor);
+    const result = await other(g, { ...term, sources: [{ ...drives, cursor }] });
+    assert.equal(result.coverage[0]?.error, "invalid_cursor");
+    assert.equal(result.complete, false);
+    assert.deepEqual(result.items, []);
+  }
+  assert.equal(f.calls.length, 2);
+});
+
+test("hidden candidate terms, invalid inputs and cursors never affect a permitted sibling", async t => {
+  const f = fixture(t, () => Response.json({ value: [site] }));
+  const g = { ...f.grant(siteSearch), identity: { tid, oid: "subject" } };
+  for (const op of [driveSearch, groupPages, "unknown", "mail.send"]) {
+    const hidden = { op, args: { q: "hidden", driveId: "hidden" }, cursor: "x".repeat(30) };
+    const result = await f.preview(g, { ...term, sources: [hidden, { op: siteSearch }] });
+    assert.equal(result.complete, false);
+    assert.deepEqual(result.coverage, [{ op: siteSearch, mode: "native", field: "displayName", continued: false, limit: 5, status: "end" }]);
+    assert.deepEqual(result.items.map(i => i.op), [siteSearch]);
+    assert.doesNotMatch(JSON.stringify(result), /drive|group|unknown|hidden|mail/i);
+    await assert.rejects(f.preview(g, { ...term, sources: [hidden] }), { code: "unavailable" });
+  }
+  assert.equal(f.gets(), 0);
+  assert.deepEqual(f.dispatches, Array(4).fill(siteSearch));
 });

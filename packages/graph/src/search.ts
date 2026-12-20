@@ -5,6 +5,7 @@ import { parseUniqueJSON } from "@m365mcp/broker/src/body.ts";
 import { reachable, type Right } from "@m365mcp/broker/src/grants.ts";
 import { isReadContract, type ReadContract } from "./contracts.ts";
 import { GraphError, object, operations, rights } from "./mail.ts";
+import { candidateGuidance, candidates } from "./search-candidates.ts";
 import { referencePattern } from "./references.ts";
 import { mailItemKey, pageExpiry, type CursorStore, type GraphGrant, type MailReader, type Page } from "./transport.ts";
 
@@ -109,9 +110,12 @@ type Source = {
   field: string;
   mode: "native" | "scan" | "single";
   contract?: ReadContract;
+  queryArg?: "query" | "q";
+  output?: "title" | "reference";
 };
 
-function available(grant: Pick<GraphGrant, "rights" | "recheck">, registered: readonly ReadContract[]) {
+type Authority = Pick<GraphGrant, "rights" | "recheck">;
+function available(grant: Authority, registered: readonly ReadContract[], candidate: boolean) {
   grant.recheck();
   const contracts = new Map<string, ReadContract>();
   for (const contract of registered) {
@@ -142,17 +146,31 @@ function available(grant: Pick<GraphGrant, "rights" | "recheck">, registered: re
     const mode = contract.transport.paging === "single" ? "single" : "scan";
     sources.set(op, { op, mode, field, contract, right: contract.right, topic: contract.operation.topic });
   }
+  if (candidate) for (const spec of candidates) {
+    const contract = contracts.get(spec.op);
+    if (!contract || !enabled.has(spec.op) || contract.right.revision !== spec.revision ||
+        contract.transport.method !== "GET" || contract.transport.paging !== "page") continue;
+    const queryArg = "queryArg" in spec ? spec.queryArg : undefined;
+    sources.set(spec.op, { op: spec.op, mode: queryArg ? "native" : "scan", field: spec.field,
+      output: spec.output, queryArg, contract, right: contract.right, topic: contract.operation.topic });
+  }
   return { sources, active };
 }
 
 // Use the topic for display only. There is no independent search grant or JS
 // capability. Discovery must use the same runtime registration as execution.
-export function searchOperation(grant: Pick<GraphGrant, "rights" | "recheck">, registered: readonly ReadContract[]) {
-  const { sources } = available(grant, registered);
+export function searchOperation(grant: Authority, registered: readonly ReadContract[]) {
+  return describe(grant, registered, false);
+}
+
+function describe(grant: Authority, registered: readonly ReadContract[], candidate: boolean) {
+  const { sources } = available(grant, registered, candidate);
   const first = sources.values().next().value;
   if (!first) return;
-  const { limit: _limit, ...args } = first.contract?.operation.example ?? {};
-  const result = "{items:{op:string,id:string,title:string,truncated:boolean,match:string}[]," +
+  const { limit: _limit, query: _query, q: _q, ...args } = first.contract?.operation.example ?? {};
+  const selected = [...sources.values()];
+  const id = selected.some(source => source.output === "title") ? "id?" : "id";
+  const result = "{items:{op:string," + id + ":string,title:string,truncated:boolean,match:string}[]," +
     "coverage:{op:string,mode:string,field:string,limit:number,continued:boolean,status:string,cursor?:string,error?:string}[],complete:boolean}";
   const schema = z.toJSONSchema(request);
   return {
@@ -160,18 +178,21 @@ export function searchOperation(grant: Pick<GraphGrant, "rights" | "recheck">, r
     label: { en: "Search selected sources", es: "Buscar en fuentes seleccionadas", ja: "選択した情報源を検索" },
     terms: "search across sources buscar en varias fuentes 横断検索",
     signature: "search.permitted(query:string,limit:number,sources:{op:string,args?:object,cursor?:string}[]) -> " + result,
-    description: "Select 1–4 distinct reads. Supply their usual arguments except query and limit. " +
+    description: "Select 1–4 distinct reads. Supply their usual arguments except " +
+      (sources.has("files.drive.root.search") ? "q, query and limit. " : "query and limit. ") +
       "Use 1–128 letters, digits, marks, spaces or .@_- with at least one letter or digit. " +
-      "Read one page of up to 1–5 rows per source, or one specified item. " +
-      "Scans match literal text in the listed field, ignoring case. " +
+      "Each operation covers one target. Request 1–5 rows per source on one page. " +
+      (selected.some(s => s.mode === "single") ? "Single reads check just the specified item. " : "") +
+      (selected.some(s => s.mode !== "native") ?
+        "Local matches use literal text in the listed field after NFKC normalization and lowercasing, without following links or inspecting nested content. " : "") +
       "Repeat the same query, limit and source args with that source’s cursor. " +
-      "Check each status (end, more, partial or failed). Skipped sources also make complete false. " +
-      "The search covers one specified target per operation, without following links or scanning nested content." +
+      "Check each status (end, more, partial or failed). Skipped sources also make complete false." +
+      (candidate ? candidateGuidance(sources) : "") +
       (sources.has("mail.search") ? " Native mail matches sender, subject or body up to 1,000 results. Use the returned reference for mail.get." : "") +
       ([...sources.keys()].some(op => op.startsWith("excel.")) ?
-        " Workbook name scans open temporary unsaved sessions and cannot page. A full page is partial." : ""),
+        " Excel scans match names inside the selected workbook, open temporary unsaved sessions and cannot page. A full page is partial." : ""),
     args: schema, result,
-    sources: [...sources.values()].map(({ op, mode, field }) => ({ op, mode, field })),
+    sources: selected.map(({ op, mode, field }) => ({ op, mode, field })),
     example: { query: "project", limit: 3, sources: [{ op: first.op, args }] },
   } as const;
 }
@@ -186,17 +207,19 @@ function prepare(raw: unknown, available: Map<string, Source>) {
   const reads = sources.flatMap(({ op, args = {}, cursor }) => {
     const entry = available.get(op);
     if (!entry) return [];
-    if (seen.has(op) || Object.hasOwn(args, "limit") || Object.hasOwn(args, "query")) {
+    if (seen.has(op) || Object.hasOwn(args, "limit") || Object.hasOwn(args, "query") ||
+        (entry.queryArg === "q" && Object.hasOwn(args, "q"))) {
       throw new GraphError("invalid_arguments");
     }
     seen.add(op);
-    const input = entry.mode === "single" ? args : { ...args, limit };
+    const input = entry.mode === "single" ? args : entry.queryArg ?
+      { ...args, [entry.queryArg]: query, limit } : { ...args, limit };
     if (entry.contract) {
       // Validate external references as handles. Only MailReader resolves them.
       if (entry.contract.references) entry.contract.references.parse(input);
       else entry.contract.plan(input);
     } else if (Object.keys(args).length) throw new GraphError("invalid_arguments");
-    return [{ entry, cursor, input: entry.mode === "native" ? { query, limit } : input }];
+    return [{ entry, cursor, input: entry.contract ? input : { query, limit } }];
   });
   if (!reads.length) throw new GraphError("unavailable");
   return { query, limit, reads, allSelected: reads.length === sources.length };
@@ -204,9 +227,9 @@ function prepare(raw: unknown, available: Map<string, Source>) {
 
 // The underlying Graph cursor binds the request URL. A local scan also needs
 // to bind its search term and the caller's exact protected arguments.
-function binding(grant: GraphGrant, entry: Source, query: string, limit: number, input: object) {
+function binding(grant: GraphGrant, entry: Source, query: string, limit: number, input: object, candidate: boolean) {
   return createHash("sha256").update(JSON.stringify([
-    revision, grant.identity.tid, grant.identity.oid, grant.clientId, grant.lineage, grant.generation,
+    candidate ? "candidate-" + revision : revision, grant.identity.tid, grant.identity.oid, grant.clientId, grant.lineage, grant.generation,
     grant.revision, grant.rev, grant.policyVersion, entry.op, entry.right.revision, entry.right.limits,
     entry.mode, entry.field, query, limit, Object.entries(input).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0),
   ])).digest("base64url");
@@ -225,7 +248,7 @@ function resume(raw: string | undefined, binding: string) {
 }
 
 const ranks = { exact: 0, prefix: 1, contains: 2, native: 3 };
-type Hit = { op: string; id: string; title: string; truncated: boolean; match: keyof typeof ranks };
+type Hit = { op: string; id?: string; title: string; truncated: boolean; match: keyof typeof ranks };
 type Coverage = {
   op: string; mode: Source["mode"]; field: string; limit: number; continued: boolean;
   status: "end" | "more" | "partial" | "failed"; cursor?: string; error?: GraphError["code"];
@@ -235,45 +258,80 @@ function fold(value: string) {
   return value.normalize("NFKC").toLowerCase();
 }
 
+function rank(entry: Source, item: Record<string, unknown>, term: string): Hit | undefined {
+  const text = item[entry.field] ?? "";
+  if (typeof text !== "string") throw new GraphError("provider_error");
+  const title = fold(text);
+  const match = title === term ? "exact" : title.startsWith(term) ? "prefix" : title.includes(term) ? "contains" : "native";
+  if (match === "native" && entry.mode !== "native") return;
+  const prefix = Array.from(text).slice(0, 96).join("");
+  return { op: entry.op, title: prefix, truncated: prefix.length !== text.length, match };
+}
+
 function matches(entry: Source, page: Page, term: string) {
   // Repeated native mail hits have independent random references. The transport
   // gives those rows a common private key, scoped to this grant and page.
-  const hits = new Map<string, Hit>();
+  const hits = new Map<string, Hit & { id: string }>();
   for (const item of page.items) {
     const id = item.id;
-    const text = item[entry.field] ?? "";
-    if (typeof id !== "string" || typeof text !== "string") throw new GraphError("provider_error");
-    const key = entry.mode === "native" ? mailItemKey(item) : id;
-    if (!key || (entry.mode === "native" && !referencePattern.test(id))) throw new GraphError("provider_error");
-    const title = fold(text);
-    const match = title === term ? "exact" : title.startsWith(term) ? "prefix" : title.includes(term) ? "contains" : "native";
-    if (match === "native" && entry.mode !== "native") continue;
+    if (typeof id !== "string") throw new GraphError("provider_error");
+    const key = entry.contract ? id : mailItemKey(item);
+    if (!key || ((entry.mode === "native" || entry.output === "reference") && !referencePattern.test(id))) {
+      throw new GraphError("provider_error");
+    }
+    const hit = rank(entry, item, term);
+    if (!hit) continue;
     const prior = hits.get(key);
-    if (prior && ranks[prior.match] <= ranks[match]) continue;
-    const prefix = Array.from(text).slice(0, 96).join("");
-    hits.set(key, { op: entry.op, id, title: prefix, truncated: prefix.length !== text.length, match });
+    if (prior && ranks[prior.match] <= ranks[hit.match]) continue;
+    hits.set(key, { op: hit.op, id, title: hit.title, truncated: hit.truncated, match: hit.match });
   }
   return [...hits.values()];
 }
 
-export async function search(grant: GraphGrant, reader: Pick<MailReader, "read">, registered: readonly ReadContract[],
+function candidateMatches(entry: Source, page: Page, term: string): Hit[] {
+  if (entry.output !== "title") return matches(entry, page, term);
+  // Equal names can refer to different items. Keep both rows and never
+  // invent an ID or copy a field omitted from the reviewed projection.
+  return page.items.flatMap(item => rank(entry, item, term) ?? []);
+}
+
+export function search(grant: GraphGrant, reader: Pick<MailReader, "read">, registered: readonly ReadContract[],
   store: CursorStore, args: unknown, signal?: AbortSignal) {
+  return execute(false, matches, grant, reader, registered, store, args, signal);
+}
+
+// Deliberately separate from the application entry points. A request cannot
+// opt in, and candidate continuations cannot be replayed on the release path.
+export const searchCandidate = Object.freeze({
+  operation(grant: Authority, registered: readonly ReadContract[]) {
+    const operation = describe(grant, registered, true);
+    return operation && { ...operation, candidate: true as const };
+  },
+  run(grant: GraphGrant, reader: Pick<MailReader, "read">, registered: readonly ReadContract[],
+    store: CursorStore, args: unknown, signal?: AbortSignal) {
+    return execute(true, candidateMatches, grant, reader, registered, store, args, signal);
+  },
+});
+
+async function execute<T extends Hit>(candidate: boolean, project: (entry: Source, page: Page, term: string) => T[],
+  grant: GraphGrant, reader: Pick<MailReader, "read">,
+  registered: readonly ReadContract[], store: CursorStore, args: unknown, signal?: AbortSignal) {
   function check() {
     signal?.throwIfAborted();
     grant.recheck();
   }
   check();
-  const { sources, active } = available(grant, registered);
+  const { sources, active } = available(grant, registered, candidate);
   const { query, limit, reads, allSelected } = prepare(args, sources);
   const term = fold(query);
-  const items: Hit[] = [];
+  const items: T[] = [];
   const coverage: Coverage[] = [];
   const deadlines = new Map<string, number>();
   for (const { entry, cursor: prior, input } of reads) {
     check();
     const { op, mode, field } = entry;
     const info = { op, field, mode, limit: mode === "single" ? 1 : limit, continued: !!prior };
-    const key = binding(grant, entry, query, limit, input);
+    const key = binding(grant, entry, query, limit, input, candidate);
     let expiresAt = Infinity;
     function current() {
       check();
@@ -302,7 +360,7 @@ export async function search(grant: GraphGrant, reader: Pick<MailReader, "read">
       expiresAt = Math.min(expiresAt, pageExpiry(page));
       current();
       if (page.items.length > info.limit) throw new GraphError("too_large");
-      const hits = matches(entry, page, term);
+      const hits = project(entry, page, term);
       if (page.cursor) {
         expiresAt = Math.min(expiresAt, Date.now() + ttl);
         current();
