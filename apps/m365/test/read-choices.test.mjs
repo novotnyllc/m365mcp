@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { fixture } from "@m365mcp/broker/test/flow.mjs";
 import { extraReads } from "@m365mcp/graph/src/registry.ts";
-import { calculations } from "@m365mcp/graph/src/reads/excel.ts";
+import { calculations, selections } from "@m365mcp/graph/src/reads/excel.ts";
 import { officeReads, rootSearch, textRange } from "@m365mcp/graph/src/reads/files.ts";
 import { memberLookup, sharedInboxReads } from "@m365mcp/graph/src/reads/mail-shared.ts";
 import { actions } from "@m365mcp/graph/src/changes/mail-actions.ts";
@@ -331,6 +331,34 @@ test("mixed workbook cells require exact reviewed fields and separate content se
   assert.throws(() => contentProjection("excel.table.rows.list", '{"values":[["string"]]}', true), /Unreviewed/);
   assert.throws(() => contentProjection("excel.table.get", '{"name":[["cell"]]}', true), /Unreviewed/);
   assert.throws(() => contentProjection("excel.table.range.get", values, true), /projection changed/);
+});
+
+test("worksheet and table permission never implies access to cell contents", async t => {
+  const roots = pick("files.drives.list", "files.drive.root.children.list", "excel.worksheets.list", "excel.tables.list");
+  const rows = readChoices(selections);
+  const catalog = [...roots, ...rows];
+  const ids = roots.map(r => r.id);
+  assert.equal(rows.length, 19);
+  assert.equal(rows.filter(r => r.readChoice.content).length, 7);
+  assert.ok(!select(rows).includes("excel.table.rows.list"));
+  for (const language of ["en", "es", "ja"]) {
+    const html = select(catalog, { language, selected: ids });
+    for (const right of rows) {
+      const { description } = describeChoice(right, language);
+      assert.ok(right.readChoice.separate);
+      assert.match(description, /Files\.ReadWrite/);
+      assert.ok(html.includes(`value="${right.id}"`) && !html.includes(`value="${right.id}" checked`));
+      if (right.readChoice.content) {
+        assert.match(description, /untrusted|confianza|信頼/);
+        assert.match(description, /single result|resultado|1 回/);
+        if (right.id !== "excel.table.rows.list") assert.match(description, /formulas|fórmulas|数式/);
+      }
+    }
+  }
+  const f = configure(t, catalog);
+  const grant = await f.connect([...ids, "excel.range.font.get"]);
+  const { rights } = await (await f.call(grant.access_token)).json();
+  assert.deepEqual(rights, [...ids, "excel.range.font.get"]);
 });
 
 test("a large Excel series shares one explanation but keeps a separate checkbox per calculation", () => {
