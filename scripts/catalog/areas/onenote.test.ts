@@ -94,10 +94,10 @@ test("unknown owners, segments and methods stay unclassified", () => {
   assert.equal(classify(area, { ...operation("GET", "/me/onenote/notebooks"), topic: "SharePoint" }), undefined);
 });
 
-test("OneNote proofs pair only the reviewed owner hierarchy and preserve the alternate section page", () => {
+test("OneNote metadata proofs keep both role hierarchies separate and preserve the alternate section page", () => {
   const transports = trustedReads(reads);
   assert.equal(transports.length, 21);
-  assert.equal(resolutions.length, 21);
+  assert.equal(resolutions.length, 23);
   assert.equal(new Set(resolutions.map(proof => proof.sourceId)).size, resolutions.length);
   for (const transport of transports) {
     const { id, path, operationId, documentation } = transport;
@@ -139,5 +139,22 @@ test("OneNote proofs pair only the reviewed owner hierarchy and preserve the alt
         assert.equal(proof[key], transport[key]);
       }
     }
+  }
+});
+
+test("OneNote creation and append retain separate proofs, scopes and owner preflights", () => {
+  for (const [id, kind, scope, source, lookup] of [
+    ["onenote.createPage", "selected", "Notes.Create", "v1.0:me.onenote.sections.CreatePages", "v1.0:me.onenote.GetSections"],
+    ["onenote.appendPage", "omission", "Notes.ReadWrite", "v1.0:api/page-update.md#PATCH /me/onenote/pages/{}/content", "v1.0:me.onenote.GetPages"],
+  ] as const) {
+    const proof = resolutions.find(candidate => candidate.sourceId === source);
+    assert.ok(proof && proof.kind === kind);
+    assert.equal(proof.transportId, id);
+    assert.equal(proof.scope, scope);
+    assert.equal(proof.preflights?.length, 1);
+    const get = proof.preflights[0];
+    assert.ok(get && get.sourceId === lookup && get.scope === scope);
+    assert.equal(JSON.parse(get.preconditions).userRole, "Owner");
+    assert.doesNotMatch(proof.preconditions, /onenote\.shared/);
   }
 });

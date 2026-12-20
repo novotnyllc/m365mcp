@@ -254,3 +254,27 @@ test("a large Excel series shares one explanation but keeps a separate checkbox 
   }
   assert.ok(!select(rows).includes("excel.functions."));
 });
+
+test("shared notebooks and private page text require separate, matching producer chains", () => {
+  const shared = registered.filter(r => r.id.startsWith("onenote.shared"));
+  const personal = registered.filter(r => r.id.startsWith("onenote.") && !shared.includes(r));
+  const [text] = pick("onenote.text");
+  assert.ok(shared.length && shared.every(r => r.readChoice.separate && r.scopes.includes("Notes.Read.All")));
+  assert.ok(text.readChoice.separate);
+  assert.ok(!select([...shared, text]).includes('value="onenote.text"'));
+  assert.ok(!select([...personal, ...pick("onenote.sharedPage")]).includes('value="onenote.sharedPage"'));
+  for (const language of ["en", "es", "ja"]) {
+    const html = select([...personal, ...shared], { language, selected: personal.filter(r => r !== text).map(r => r.id) });
+    assert.ok(html.includes('value="onenote.text"') && !html.includes('value="onenote.text" checked'));
+    assert.ok(html.includes('value="onenote.sharedPage"') && !html.includes('value="onenote.sharedPage" checked'));
+    assert.match(describeChoice(text, language).description, /links|enlaces|リンク/i);
+  }
+});
+
+test("site terminology requires both its own selection and a visible site lookup", () => {
+  const terms = registered.filter(r => r.readChoice.topic === "sharepoint.taxonomy");
+  assert.ok(terms.length >= 4 && terms.every(r => r.readChoice.separate && r.scopes.includes("TermStore.Read.All")));
+  assert.ok(!select(terms).includes('name="right"'));
+  const html = select(registered, { selected: ["sharepoint.sites.root"] });
+  for (const term of terms) assert.ok(html.includes(`value="${term.id}"`) && !html.includes(`value="${term.id}" checked`));
+});

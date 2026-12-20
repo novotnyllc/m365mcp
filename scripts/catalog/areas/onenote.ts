@@ -1,3 +1,4 @@
+import { changes } from "../../../packages/graph/src/changes/onenote.ts";
 import { reads } from "../../../packages/graph/src/reads/onenote.ts";
 import type { Resolution } from "../resolution.ts";
 import type { Area, Family, Rule, Source } from "../families.ts";
@@ -214,7 +215,29 @@ function pageText(): Resolution {
   };
 }
 
+function pageChange(op: "onenote.createPage" | "onenote.appendPage"): Resolution {
+  const change = changes.find(entry => entry.operation.op === op);
+  const read = change?.preflights[0];
+  if (!change || !read) throw new Error("Missing OneNote preflight " + op);
+  const create = op === "onenote.createPage";
+  return {
+    ...change.transport, transportId: op, kind: create ? "selected" : "omission",
+    sourceId: create ? "v1.0:me.onenote.sections.CreatePages" : "v1.0:api/page-update.md#PATCH /me/onenote/pages/{}/content",
+    path: create ? "/me/onenote/sections/{onenoteSection-id}/pages" : "/me/onenote/pages/{}/content",
+    familyEffect: create ? "create" : "update content",
+    reason: create
+      ? "The section page POST accepts a complete HTML document. Only the approved title and paragraph enter a fixed escaped template."
+      : "The page-update PATCH and patchContentCommand document an append to body. Only an escaped paragraph is permitted.",
+    preflights: [{
+      ...read, transportId: read.id, sourceId: create ? "v1.0:me.onenote.GetSections" : "v1.0:me.onenote.GetPages",
+      reason: "Check the selected ID, parent notebook, Owner role, audience and modification time again before submission.",
+    }],
+  };
+}
+
 export const resolutions: readonly Resolution[] = [
+  pageChange("onenote.createPage"),
+  pageChange("onenote.appendPage"),
   pageText(),
   ...pair("onenote.notebooks", "v1.0:me.onenote.ListNotebooks", "beta:me.onenote.ListNotebooks",
     "Filter and verify Owner on each notebook before issuing references, regardless of the sharing flag."),

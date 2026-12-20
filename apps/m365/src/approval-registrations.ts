@@ -7,6 +7,10 @@ import { changes as calendar } from "@m365mcp/graph/src/changes/calendar.ts";
 import { calendarApproval } from "./approval-calendar.ts";
 import { changes as notes } from "@m365mcp/graph/src/changes/onenote.ts";
 import { notesApproval } from "./approval-onenote.ts";
+import { changes as sites } from "@m365mcp/graph/src/changes/sharepoint.ts";
+import { siteApproval } from "./approval-sharepoint.ts";
+import { changes as documents } from "@m365mcp/graph/src/changes/documents.ts";
+import { documentApproval } from "./approval-documents.ts";
 import type { ApprovedChange } from "./effects.ts";
 
 type Wording = {
@@ -185,6 +189,8 @@ function teamsApproval(change: ChangeContract): ApprovedChange {
 
 // Only the reviewed instance can use an action's translated instructions.
 export function approvedChange(change: ChangeContract): ApprovedChange {
+  if (documents.includes(change)) return documentApproval(change);
+  if (sites.includes(change)) return siteApproval(change);
   if (notes.includes(change)) return notesApproval(change);
   if (calendar.includes(change)) return calendarApproval(change);
   if (teams.includes(change)) return teamsApproval(change);
