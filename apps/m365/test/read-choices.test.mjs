@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { fixture } from "@m365mcp/broker/test/flow.mjs";
 import { extraReads } from "@m365mcp/graph/src/registry.ts";
-import { calculations } from "@m365mcp/graph/src/reads/excel.ts";
+import { calculations, selections } from "@m365mcp/graph/src/reads/excel.ts";
 import { officeReads, rootSearch, textRange } from "@m365mcp/graph/src/reads/files.ts";
 import { memberLookup, sharedInboxReads } from "@m365mcp/graph/src/reads/mail-shared.ts";
 import { actions } from "@m365mcp/graph/src/changes/mail-actions.ts";
@@ -316,11 +316,49 @@ test("directory, transcript speakers and JPEG content need individual permission
       else if (right.id === "meetings.transcripts.content") assert.match(description, /speaker|oradores|発言者/);
       else {
         assert.match(description, /JPEG/);
-        assert.match(description, /not decode|sin decodificar|デコードせず/);
+        assert.match(description, /not decoded|sin decodificar|デコードせず/);
         assert.match(description, /untrusted|no confiables|安全性は保証されません/);
       }
     }
   }
+});
+
+test("mixed workbook cells require exact reviewed fields and separate content selection", () => {
+  const values = JSON.stringify({ values: [["cell"]] });
+  assert.throws(() => contentProjection("excel.table.rows.list", values), /Separate/);
+  assert.equal(contentProjection("excel.table.rows.list", values, true), true);
+  assert.throws(() => contentProjection("excel.table.rows.list", "{}", true), /projection changed/);
+  assert.throws(() => contentProjection("excel.table.rows.list", '{"values":[["string"]]}', true), /Unreviewed/);
+  assert.throws(() => contentProjection("excel.table.get", '{"name":[["cell"]]}', true), /Unreviewed/);
+  assert.throws(() => contentProjection("excel.table.range.get", values, true), /projection changed/);
+});
+
+test("worksheet and table permission never implies access to cell contents", async t => {
+  const roots = pick("files.drives.list", "files.drive.root.children.list", "excel.worksheets.list", "excel.tables.list");
+  const rows = readChoices(selections);
+  const catalog = [...roots, ...rows];
+  const ids = roots.map(r => r.id);
+  assert.equal(rows.length, 19);
+  assert.equal(rows.filter(r => r.readChoice.content).length, 7);
+  assert.ok(!select(rows).includes("excel.table.rows.list"));
+  for (const language of ["en", "es", "ja"]) {
+    const html = select(catalog, { language, selected: ids });
+    for (const right of rows) {
+      const { description } = describeChoice(right, language);
+      assert.ok(right.readChoice.separate);
+      assert.match(description, /Files\.ReadWrite/);
+      assert.ok(html.includes(`value="${right.id}"`) && !html.includes(`value="${right.id}" checked`));
+      if (right.readChoice.content) {
+        assert.match(description, /untrusted|confianza|信頼/);
+        assert.match(description, /single result|resultado|1 回/);
+        if (right.id !== "excel.table.rows.list") assert.match(description, /formulas|fórmulas|数式/);
+      }
+    }
+  }
+  const f = configure(t, catalog);
+  const grant = await f.connect([...ids, "excel.range.font.get"]);
+  const { rights } = await (await f.call(grant.access_token)).json();
+  assert.deepEqual(rights, [...ids, "excel.range.font.get"]);
 });
 
 test("a large Excel series shares one explanation but keeps a separate checkbox per calculation", () => {
@@ -335,8 +373,8 @@ test("a large Excel series shares one explanation but keeps a separate checkbox 
     assert.equal(series.match(/data-series-needs=/g)?.length, 1);
     assert.equal(series.match(/class="pick-required"/g)?.length, 2);
     assert.ok(html.includes("data-go"));
-    assert.match(html, /<input type="search" data-search [^>]+>/);
-    assert.doesNotMatch(html.match(/<input type="search"[^>]+>/)[0], / name=/);
+    assert.match(html, /<input type="text" role="searchbox" inputmode="search" data-search [^>]+>/);
+    assert.doesNotMatch(html.match(/<input type="text" role="searchbox"[^>]+>/)[0], / name=/);
     assert.ok(!select(roots).includes("data-search"));
     assert.equal(series.match(/data-access="individual"/g)?.length, rows.length);
     assert.equal(series.match(/aria-describedby="pick-impact-excel.functions"/g)?.length, rows.length);
@@ -472,6 +510,63 @@ test("organization places are independent of calendars, groups and event attachm
       assert.equal(/wheelchair|silla de ruedas|車いす/.test(description), row.id !== "calendar.places.roomLists");
     }
     for (const row of attachments) assert.match(describeChoice(row, language).description, /contents are omitted|No se incluye el contenido|内容は取得しません/);
+  }
+});
+
+test("work profile browsing does not opt into personal phone numbers or email addresses", () => {
+  const contacts = pick("people.profile.phones", "people.profile.emails");
+  const profile = registered.filter(r => r.id.startsWith("people.profile."));
+  const selected = profile.filter(r => !r.readChoice.separate).map(r => r.id);
+  for (const language of ["en", "es", "ja"]) {
+    const html = select(profile, { language, selected });
+    for (const option of contacts) {
+      assert.ok(option.readChoice.separate && !html.includes(`value="${option.id}" checked`));
+      const { description } = describeChoice(option, language);
+      assert.ok(html.includes(description));
+      assert.match(description, /personal|個人用/);
+    }
+  }
+  assert.throws(() => contentProjection("people.profile.names", '{"address":"string"}'), /Unreviewed/);
+});
+
+test("site search and a list item's title remain separate from structural reads", () => {
+  const [search, title] = pick("sharepoint.sites.search", "sharepoint.items.title");
+  const site = registered.filter(r => r.id.startsWith("sharepoint."));
+  const selected = site.filter(r => !r.readChoice.separate).map(r => r.id);
+  assert.ok(search.readChoice.separate && title.readChoice.separate && title.readChoice.content);
+  assert.ok(!select([search, title]).includes('value="sharepoint.items.title"'));
+  for (const language of ["en", "es", "ja"]) {
+    const html = select(site, { language, selected });
+    for (const right of [search, title]) {
+      assert.ok(html.includes(`value="${right.id}"`) && !html.includes(`value="${right.id}" checked`));
+      assert.ok(html.includes(describeChoice(right, language).description));
+    }
+    assert.match(describeChoice(title, language).description, /untrusted|confianza|信頼/);
+  }
+});
+
+test("shared calendar flags, SharePoint column choices and web part titles require specific access", () => {
+  const [calendar] = pick("calendar.shared.calendars");
+  const columns = pick("sharepoint.columns.siteColumn", "sharepoint.columns.listColumn",
+    "sharepoint.columns.siteTypeColumn", "sharepoint.columns.listTypeColumn");
+  const parts = pick("sharepoint.pages.parts", "sharepoint.pages.part", "sharepoint.pages.columnParts", "sharepoint.pages.verticalParts");
+  const selected = registered.filter(r => !r.readChoice.separate).map(r => r.id);
+  for (const right of [calendar, ...columns]) assert.equal(right.revision, "2");
+  for (const language of ["en", "es", "ja"]) {
+    const html = select(registered, { language, selected });
+    for (const right of [calendar, ...columns, ...parts]) {
+      assert.ok(right.readChoice.separate);
+      assert.ok(html.includes(`value="${right.id}"`) && !html.includes(`value="${right.id}" checked`));
+      const { description } = describeChoice(right, language);
+      if (right === calendar) {
+        assert.match(description, /private|privados|非公開/);
+        assert.match(description, /edit|edición|編集/);
+        assert.match(description, /No events|No se leen|変更は行いません/);
+      } else {
+        assert.match(description, /untrusted|confianza|信頼/);
+        assert.match(description, columns.includes(right) ? /choices|opciones|選択肢/ : /title|títulos|タイトル/);
+      }
+    }
   }
 });
 

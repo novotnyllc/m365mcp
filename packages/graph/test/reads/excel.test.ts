@@ -5,7 +5,7 @@ import test, { type TestContext } from "node:test";
 import { trustedReads } from "../../../../scripts/catalog/resolution.ts";
 import { numericFunctions } from "../../src/numeric-functions.ts";
 import { MailReader, type GraphGrant } from "../../src/transport.ts";
-import { calculations, listNames, listTables, listWorksheets, reads } from "../../src/reads/excel.ts";
+import { calculations, listNames, listTables, listWorksheets, reads, selections } from "../../src/reads/excel.ts";
 import { listDrives, rootChildren } from "../../src/reads/files.ts";
 
 const book = "01ABCDEF";
@@ -79,14 +79,16 @@ test("projections keep sheet, table and name metadata and drop cell content, for
 });
 
 // The file references and the three private steps every workbook request carries, bound to that request alone.
-function pinned(read: (typeof reads)[number] | (typeof calculations)[number], extra: Record<string, string> = {}) {
+type Slot = readonly [arg: string, kind: string, producer: string, leaf: string];
+function pinned(read: (typeof reads)[number] | (typeof selections)[number], extra: Record<string, string> = {}, slot?: Slot) {
   const { transport } = read;
   const bound = JSON.parse(transport.preconditions);
   assert.deepEqual(bound.args, { driveId: "driveId", driveItemId: "driveItemId", ...extra });
-  assert.deepEqual(bound.ids, { "driveItem-id": "driveItemId" });
+  assert.deepEqual(bound.ids, { "driveItem-id": "driveItemId", ...(slot ? { "id|name": slot[0] } : {}) });
   assert.deepEqual(bound.consumes, {
     driveId: { kind: "files.drive", from: [listDrives.operation.op] },
     driveItemId: { kind: "files.driveItem", from: [rootChildren.operation.op, "files.drive.item.children.list"], parents: ["driveId"] },
+    ...(slot ? { [slot[0]]: { kind: slot[1], from: [slot[2]], parents: ["driveId", "driveItemId"] } } : {}),
   });
   const root = "/me/drive/items/{driveItem-id}";
   assert.deepEqual(bound.workbookHelpers.map((step: Record<string, unknown>) =>
@@ -198,7 +200,7 @@ async function fixture(t: TestContext, driveType = "business", listed: Record<st
   t.after(() => db.close());
   const saved = new Map<string, string>();
   const calls: Request[] = [];
-  const all = [listDrives, rootChildren, listWorksheets, listTables, listNames, ...calculations];
+  const all = [listDrives, rootChildren, listWorksheets, listTables, listNames, ...selections, ...calculations];
   const reader = new MailReader(() => ({
     async get(_, key) { return saved.get(key); },
     async put(_, value, _expires, verify) {
@@ -230,10 +232,11 @@ async function fixture(t: TestContext, driveType = "business", listed: Record<st
   });
   const driveId = (await reader.read(grant, listDrives.operation.op, {})).items[0]?.id;
   const driveItemId = (await reader.read(grant, rootChildren.operation.op, { driveId })).items[0]?.id;
-  const around = (read: () => Response, after: Record<string, unknown> = meta) => responses.splice(0, responses.length,
-    () => Response.json(meta), () => Response.json({ id: session, persistChanges: false }, { status: 201 }), read,
-    () => new Response(null, { status: 204 }), () => Response.json(after));
-  return { reader, grant, calls, saved, around, refs: { driveId, driveItemId } };
+  const around = (read: () => Response, after: Record<string, unknown> = meta, before: Record<string, unknown> = meta) =>
+    responses.splice(0, responses.length,
+      () => Response.json(before), () => Response.json({ id: session, persistChanges: false }, { status: 201 }), read,
+      () => new Response(null, { status: 204 }), () => Response.json(after));
+  return { reader, grant, calls, saved, around, responses, refs: { driveId, driveItemId } };
 }
 
 test("a listed business .xlsx is read inside one unsaved session bound to the same checked file", async t => {
@@ -413,5 +416,371 @@ test("a failed, oversized, continued, changed or throttled calculation returns n
   assert.equal(sent(from, "functions/abs"), 1);
   const quiet = calls.length;
   await assert.rejects(run(), { code: "throttled" });
+  assert.equal(calls.length, quiet);
+});
+// Sheet, table and range reads. Each route is its op suffix, slot, path tail, documentation page, consent group and $select.
+const sheetSlot: Slot = ["worksheetId", "excel.worksheet", "excel.worksheets.list", "bracedGuid"];
+const tableSlot: Slot = ["tableId", "excel.table", "excel.tables.list", "id"];
+const at = "/range(address='{address}')";
+const gridKeys = "address,rowCount,columnCount,cellCount,rowIndex,columnIndex,values,text,formulas,numberFormat";
+const routes = [
+  ["worksheet.get", sheetSlot, "", "worksheet-get", "excel.workbook", "id,name,position,visibility"],
+  ["worksheet.tables.list", sheetSlot, "/tables", "worksheet-list-tables", "excel.workbook", "name,showHeaders,showTotals,style"],
+  ["worksheet.charts.list", sheetSlot, "/charts", "worksheet-list-charts", "excel.workbook", "name,height,width,left,top"],
+  ["worksheet.pivotTables.list", sheetSlot, "/pivotTables", "workbookworksheet-list-pivottables", "excel.workbook", "name"],
+  ["worksheet.protection.get", sheetSlot, "/protection", "worksheetprotection-get", "excel.workbook", "protected"],
+  ["worksheet.usedRange.get", sheetSlot, "/usedRange", "worksheet-usedrange", "excel.ranges", ""],
+  ["worksheet.range.get", sheetSlot, at, "range-get", "excel.ranges", gridKeys],
+  ["range.format.get", sheetSlot, at + "/format", "rangeformat-get", "excel.ranges",
+    "columnWidth,rowHeight,horizontalAlignment,verticalAlignment,wrapText"],
+  ["range.font.get", sheetSlot, at + "/format/font", "rangefont-get", "excel.ranges", "bold,color,italic,name,size,underline"],
+  ["range.fill.get", sheetSlot, at + "/format/fill", "rangefill-get", "excel.ranges", "color"],
+  ["range.borders.list", sheetSlot, at + "/format/borders", "rangeborder-list", "excel.ranges", "sideIndex,color,style,weight"],
+  ["table.get", tableSlot, "", "table-get", "excel.workbook", "id,name,showHeaders,showTotals,style"],
+  ["table.columns.list", tableSlot, "/columns", "table-list-columns", "excel.workbook", "index,name"],
+  ["table.rows.list", tableSlot, "/rows", "table-list-rows", "excel.tables", "index,values"],
+  ["table.range.get", tableSlot, "/range", "table-range", "excel.tables", ""],
+  ["table.headerRowRange.get", tableSlot, "/headerRowRange", "table-headerrowrange", "excel.tables", ""],
+  ["table.dataBodyRange.get", tableSlot, "/dataBodyRange", "table-databodyrange", "excel.tables", ""],
+  ["table.totalRowRange.get", tableSlot, "/totalRowRange", "table-totalrowrange", "excel.tables", ""],
+  ["table.sort.get", tableSlot, "/sort", "tablesort-get", "excel.workbook", "matchCase,method"],
+] as const;
+const route = (suffix: (typeof routes)[number][0]) => routes.findIndex(([name]) => name === suffix);
+const listed = (i: number) => routes[i]![0].endsWith(".list");
+const addressed = (i: number) => routes[i]![2].startsWith(at);
+const gridded = (i: number) => /[rR]ange\.get$/.test(routes[i]![0]);
+const onSheet = (i: number) => routes[i]![1] === sheetSlot;
+const encoded = "%7BFC034FA8-F8CC-4D24-9C0A-02A81B7792A0%7D";
+
+function wire(i: number, address = "A1:B2", top = 5) {
+  const [, , tail, , , select] = routes[i]!;
+  const query = [...(select ? ["%24select=" + select.replaceAll(",", "%2C")] : []), ...(listed(i) ? ["%24top=" + top] : [])];
+  return origin + item + "/workbook/" + (onSheet(i) ? "worksheets/" + encoded : "tables/99") + tail.replace("{address}", address) +
+    (query.length ? "?" + query.join("&") : "");
+}
+function raw(i: number, patch: Record<string, unknown> = {}): Record<string, unknown> {
+  return { ...args, ...(onSheet(i) ? { worksheetId: sheetId } : { tableId: "99" }), ...(addressed(i) ? { address: "A1:B2" } : {}), ...patch };
+}
+const without = (value: Record<string, unknown>, key: string) => Object.fromEntries(Object.entries(value).filter(([name]) => name !== key));
+
+function cellsAt(address: string, rowIndex: number, columnIndex: number, rowCount: number, columnCount: number) {
+  const fill = <T>(value: T) => Array.from({ length: rowCount }, () => Array.from({ length: columnCount }, () => value));
+  return { address, rowIndex, columnIndex, rowCount, columnCount, cellCount: rowCount * columnCount,
+    values: fill(1), text: fill("1"), formulas: fill("=A1"), numberFormat: fill("General") };
+}
+const cells = {
+  address: "Sheet1!A1:B2", rowIndex: 0, columnIndex: 0, rowCount: 2, columnCount: 2, cellCount: 4,
+  values: [[1, true], ["a", null]], text: [["1", "TRUE"], ["a", ""]], formulas: [["=A2+1", true], ["a", null]],
+  numberFormat: [["General", "General"], ["0.00", "General"]],
+};
+const range = {
+  ...cells, "@odata.type": "#microsoft.graph.workbookRange", "@odata.id": "/workbook/worksheets(%27%7BFC034FA8%7D%27)/range()",
+  addressLocal: "Sheet1!A1:B2", formulasLocal: cells.formulas, formulasR1C1: [["=R[1]C+1", true], ["a", null]],
+  valueTypes: [["Double", "Boolean"], ["String", "Empty"]], hidden: false,
+};
+const shown = { name: "Table1", showHeaders: true, showTotals: false, style: "TableStyleMedium2" };
+const format = { columnWidth: 64, rowHeight: null, horizontalAlignment: "General", verticalAlignment: "Bottom", wrapText: null };
+const font = { bold: true, color: "#000000", italic: false, name: "Calibri", size: 11, underline: "None" };
+const border = { sideIndex: "EdgeTop", color: "#000000", style: "Continuous", weight: "Thin" };
+const chart = { name: "Chart 1", height: 200, width: 300.5, left: 10, top: 20 };
+const row = { index: 0, values: [["East", 12.5, true, null]] };
+// What the service returns, what is selected from it, and one wrongly typed value that must fail the whole read.
+type Row = Record<string, unknown>;
+const samples: readonly (readonly [given: Row, selected: Row, wrong: Row])[] = [
+  [sheet, { id: sheetId, name: "Sheet1", position: 0, visibility: "Visible" }, { position: "0" }],
+  [table, shown, { showTotals: "no" }],
+  [{ id: "{C1}", ...chart }, chart, { height: "200" }],
+  [{ id: "{P1}", name: "PivotTable1" }, { name: "PivotTable1" }, { name: 7 }],
+  [{ protected: true, options: { allowSort: true } }, { protected: true }, { protected: "yes" }],
+  [range, cells, { values: "x" }],
+  [range, cells, { text: [[1, 2], [3, 4]] }],
+  [{ ...format, "@odata.id": "/workbook/worksheets(%27%7BFC034FA8%7D%27)/range()/format" }, format, { wrapText: "no" }],
+  [{ ...font, "@odata.type": "#microsoft.graph.workbookRangeFont" }, font, { size: "11" }],
+  [{ color: "#FFFF00", "@odata.type": "#microsoft.graph.workbookRangeFill" }, { color: "#FFFF00" }, { color: 7 }],
+  [{ id: "EdgeTop", ...border }, border, { sideIndex: null }],
+  [table, { id: "99", ...shown }, { style: 7 }],
+  [{ id: "1", index: 0, name: "Region", values: [["Region"], ["East"]] }, { index: 0, name: "Region" }, { index: "0" }],
+  [{ id: "0", ...row }, row, { values: [[{}]] }],
+  [range, cells, { formulas: null }],
+  [range, cells, { numberFormat: [["General"]] }],
+  [range, cells, { cellCount: "4" }],
+  [range, cells, { address: 7 }],
+  [{ matchCase: false, method: "PinYin", fields: [{ key: 0, ascending: true }] }, { matchCase: false, method: "PinYin" },
+    { matchCase: "no" }],
+];
+const reply = (i: number, given: unknown) => () => Response.json(listed(i) ? { value: [given] } : given);
+const files = ["files.drive.root.children.list", "files.drive.item.children.list"];
+
+test("19 sheet, table and range reads stay outside the registered set, each a documented v1.0 GET that discloses Files.ReadWrite", () => {
+  assert.equal(selections.length, 19);
+  assert.equal(Object.isFrozen(selections), true);
+  assert.deepEqual(selections.map(read => read.operation.op), routes.map(([suffix]) => "excel." + suffix));
+  assert.ok(selections.every(read => !reads.some(known => known.operation.op === read.operation.op)));
+  assert.equal(trustedReads([...lists, ...selections]).length, 22);
+  for (const [i, read] of selections.entries()) {
+    const [suffix, slot, tail, documentation, topic, select] = routes[i]!;
+    const { transport, operation, right } = read;
+    const description = right.description;
+    const base = "/workbook/" + (onSheet(i) ? "worksheets" : "tables");
+    assert.deepEqual([transport.method, transport.version, transport.target, transport.effect, transport.paging, transport.scope],
+      ["GET", "v1.0", "me", "read", listed(i) ? "page" : "single", "Files.ReadWrite"], suffix);
+    assert.equal(transport.path, "/me/drive/items/{driveItem-id}" + base + "/{id|name}" + tail);
+    assert.equal(transport.documentation, documentation);
+    assert.equal(transport.operationId,
+      "v1.0:api/" + documentation + ".md#GET /me/drive/items/{}" + base + "/{}" + tail.replace("{address}", "<address>"));
+    assert.equal(operation.topic, topic);
+    assert.deepEqual(right.scopes, ["Files.ReadWrite"]);
+    assert.deepEqual(right.requiresAny, [["files.drives.list"], files, [slot[2]]]);
+    assert.match(description, /work or school OneDrive/);
+    assert.match(description, /Files\.ReadWrite, a permission that can also change your files/);
+    assert.match(description, /temporary session that never saves\. It is closed afterwards or left to expire\./);
+    assert.equal(/at most 100 rows, 100 columns and 2,500 cells/.test(description), gridded(i), suffix);
+    assert.equal(/does not fit in a single result/.test(description), gridded(i) || suffix === "table.rows.list", suffix);
+    assert.equal(/formulas as stored text/.test(description), gridded(i), suffix);
+    assert.equal(/plain A1 address such as A1:B2 that only selects cells and is never evaluated as a formula/.test(description),
+      addressed(i), suffix);
+    for (const text of Object.values(operation.label)) assert.ok(text.length > 0 && text.length < 40, text);
+    assert.deepEqual(operation.args.required, ["driveId", "driveItemId", slot[0], ...(addressed(i) ? ["address"] : [])]);
+    assert.equal(operation.args.additionalProperties, false);
+    assert.equal(operation.js.includes("limit?:number"), listed(i), suffix);
+    assert.doesNotMatch(operation.js, /cursor|session/i);
+    const bound = pinned(read, { [slot[0]]: slot[3], ...(addressed(i) ? { address: "a1" } : {}) }, slot);
+    assert.equal(bound.skipSelect, select ? undefined : true, suffix);
+    assert.deepEqual([bound.produces, bound.body, bound.skipTop], [undefined, undefined, undefined], suffix);
+    assert.deepEqual(Object.keys(JSON.parse(transport.projection)), (select || gridKeys).split(","), suffix);
+  }
+  assert.equal(selections[route("range.font.get")]!.transport.operationId,
+    "v1.0:api/rangefont-get.md#GET /me/drive/items/{}/workbook/worksheets/{}/range(address='<address>')/format/font");
+  assert.equal(selections[route("table.rows.list")]!.transport.operationId,
+    "v1.0:api/table-list-rows.md#GET /me/drive/items/{}/workbook/tables/{}/rows");
+  assert.match(selections[route("table.rows.list")]!.right.description, /at most 10 rows of up to 100 columns and cannot continue/);
+  assert.equal(new Set([...lists, ...selections].flatMap(read => Object.values(read.operation.label))).size, 66);
+  assert.equal(new Set([...lists, ...selections].map(read => read.right.limits)).size, 22);
+  assert.equal(new Set([...reads, ...selections].map(read => read.right.id)).size, 138);
+});
+
+const badSheets = ["Sheet1", "FC034FA8-F8CC-4D24-9C0A-02A81B7792A0", sheetId + "/range", "{FC034FA8}", "", 7, null];
+const badTables = ["99/rows", "99?$expand=rows", "Table 1", "'99'", "99)", "", 7, null];
+const goodCells = ["A1", "XFD1048576", "A1:AX50", "A1:A100", "A1:CV1", "C3:D4", "XFC1048575:XFD1048576"];
+const badCells = ["a1", "Sheet1!A1", "A1')/delete", "$A$1", "A0", "A01", "A1:A101", "A1:CW1", "B2:A1", "A1:AX51", "XFE1", "A1048577",
+  "AAAA1", "A1:ZZ1", "R1C1", "=1", "=SUM(A1)", "A:A", "1:1", "A1:B2:C3", "A1,B2", "A1 B2", "A1:", "", " A1", "A1\n", 7, null, ["A1"]];
+
+test("each sheet, table or range read plans one GET for one listed sheet or table and one bounded plain address", () => {
+  for (const [i, read] of selections.entries()) {
+    const [suffix, slot] = routes[i]!;
+    const step = read.plan(raw(i));
+    assert.equal(step.url.href, wire(i), suffix);
+    assert.deepEqual([step.method, step.single, step.body], ["GET", !listed(i), undefined], suffix);
+    assert.doesNotMatch(step.url.href, /drives|root:|users|b!|session/i);
+    if (listed(i)) assert.equal(read.plan(raw(i, { limit: 10 })).url.href, wire(i, "A1:B2", 10));
+    const other = onSheet(i) ? { tableId: "99" } : { worksheetId: sheetId };
+    for (const bad of [
+      ...(listed(i) ? [0, 11, 1.5, "5"] : [1]).map(limit => raw(i, { limit })),
+      without(raw(i), slot[0]), { ...without(raw(i), slot[0]), ...other }, raw(i, other), without(raw(i), "driveId"),
+      without(raw(i), "driveItemId"), raw(i, { driveItemId: "root:/Book.xlsx:" }), raw(i, { driveItemId: book + "/workbook" }),
+      ...["formula", "formulas", "values", "sessionId", "cursor", "persistChanges", "filter", "name", "path"].map(key => raw(i, { [key]: "x" })),
+      addressed(i) ? without(raw(i), "address") : raw(i, { address: "A1" }),
+      ...(onSheet(i) ? badSheets : badTables).map(value => raw(i, { [slot[0]]: value })),
+      ...(addressed(i) ? badCells.map(address => raw(i, { address })) : []),
+    ]) assert.throws(() => read.plan(bad), { message: "invalid_arguments" }, suffix + " " + JSON.stringify(bad));
+    if (addressed(i)) for (const address of goodCells) assert.equal(read.plan(raw(i, { address })).url.href, wire(i, address));
+  }
+});
+
+test("projections keep the selected sheet, table, range and format fields and refuse a wrong type or another item", () => {
+  for (const [i, read] of selections.entries()) {
+    const [given, selected, wrong] = samples[i]!;
+    assert.deepEqual(read.plan(raw(i)).project(given), selected, routes[i]![0]);
+    assert.throws(() => read.plan(raw(i)).project({ ...given, ...wrong }), { message: "provider_error" }, routes[i]![0]);
+  }
+  for (const id of ["{00000000-F8CC-4D24-9C0A-02A81B7792A0}", "Sheet1", 7]) {
+    assert.throws(() => selections[route("worksheet.get")]!.plan(raw(0)).project({ ...sheet, id }), { message: "provider_error" });
+  }
+  for (const id of ["100", "99/rows", 99]) {
+    assert.throws(() => selections[route("table.get")]!.plan(raw(route("table.get"))).project({ ...table, id }),
+      { message: "provider_error" });
+  }
+});
+
+// A sheet and a table reference from the workbook's own lists, as every sheet, table or range read requires.
+async function selectors(t: TestContext) {
+  const made = await fixture(t);
+  const { reader, grant, around, refs } = made;
+  around(() => Response.json({ value: [sheet] }));
+  const worksheetId = (await reader.read(grant, listWorksheets.operation.op, refs)).items[0]?.id;
+  around(() => Response.json({ value: [table] }));
+  const tableId = (await reader.read(grant, listTables.operation.op, refs)).items[0]?.id;
+  const typed = (i: number, patch: Row = {}): Row =>
+    ({ ...refs, ...(onSheet(i) ? { worksheetId } : { tableId }), ...(addressed(i) ? { address: "A1:B2" } : {}), ...patch });
+  return { ...made, worksheetId, tableId, typed };
+}
+const shape = (req: Request) => [req.method, req.url, req.headers.get("Workbook-Session-Id")];
+const framed = (read: string) => [
+  ["GET", check, null], ["POST", origin + item + "/workbook/createSession", null], ["GET", read, session],
+  ["POST", origin + item + "/workbook/closeSession", session], ["GET", check, null],
+];
+
+test("every sheet, table or range read runs inside one unsaved session and returns only its selected fields", async t => {
+  const { reader, grant, calls, saved, around, worksheetId, tableId, typed } = await selectors(t);
+  assert.notEqual(worksheetId, sheetId);
+  assert.notEqual(tableId, "99");
+  assert.equal(calls.length, 12);
+  const held = saved.size;
+  for (const [i, read] of selections.entries()) {
+    const [suffix, slot] = routes[i]!;
+    const [given, selected] = samples[i]!;
+    const from: number = calls.length;
+    around(reply(i, { "@odata.context": origin + "/v1.0/$metadata#workbook", ...given }));
+    const result = await reader.read(grant, read.operation.op, typed(i));
+    // A get returns the reference it was asked with in place of the service's ID.
+    assert.deepEqual(result, { complete: true, items: ["id" in selected ? { ...selected, id: typed(i)[slot[0]] } : selected] }, suffix);
+    assert.doesNotMatch(JSON.stringify(result),
+      /odata|opaque|c:\{1\}|01ROOT|FC034FA8|"99"|legacyId|\{C1\}|\{P1\}|EdgeTop",".*EdgeTop|allowSort|ascending|Local|R1C1|valueTypes/, suffix);
+    assert.deepEqual(calls.slice(from).map(shape), framed(wire(i)), suffix);
+    assert.equal(await calls[from + 1]?.text(), "{\"persistChanges\":false}");
+    assert.equal(await calls[from + 3]?.text(), "");
+  }
+  assert.equal(calls.length, 12 + 19 * 5);
+  assert.equal(saved.size, held);
+  assert.ok(calls.every(req => !req.headers.has("Prefer") && req.redirect === "manual"));
+  assert.doesNotMatch([...saved.values()].join(), /opaque|c:\{1\}|Budget\.xlsx|01ROOT|Sheet1|Table1/);
+});
+
+test("a sheet, table or range read needs its own right, the list rights and typed references before any session opens", async t => {
+  const { reader, grant, calls, refs, worksheetId, tableId, typed } = await selectors(t);
+  const from = calls.length;
+  const base = [listDrives.right, rootChildren.right];
+  for (const [i, read] of selections.entries()) {
+    const [suffix, slot] = routes[i]!;
+    const op = read.operation.op;
+    const list = onSheet(i) ? listWorksheets.right : listTables.right;
+    for (const bad of [
+      raw(i), typed(i, { [slot[0]]: onSheet(i) ? sheetId : "99" }), typed(i, { [slot[0]]: onSheet(i) ? "Sheet1" : "Table1" }),
+      typed(i, { [slot[0]]: onSheet(i) ? tableId : worksheetId }), typed(i, { [slot[0]]: refs.driveItemId }),
+      without(typed(i), slot[0]), typed(i, onSheet(i) ? { tableId } : { worksheetId }), typed(i, { driveItemId: book }),
+      typed(i, { driveId: drive }), typed(i, { driveItemId: refs.driveId }), typed(i, { sessionId: session }),
+      typed(i, { formula: "=1+1" }), typed(i, { values: [[1]] }), ...(listed(i) ? [typed(i, { limit: 11 })] : [typed(i, { limit: 1 })]),
+      ...(addressed(i) ? ["Sheet1!A1", "=SUM(A1)", "A1:A101", "a1", undefined].map(address => typed(i, { address }))
+        : [typed(i, { address: "A1" })]),
+    ]) await assert.rejects(reader.read(grant, op, bad), { code: "invalid_arguments" }, suffix + " " + JSON.stringify(bad));
+    for (const rights of [[...base, list], [read.right], [...base, read.right], [list, read.right]]) {
+      await assert.rejects(reader.read({ ...grant, rights }, op, typed(i)), { code: "unavailable" }, suffix);
+    }
+    await assert.rejects(reader.read(grant, op, typed(i), "x".repeat(43)), { code: "invalid_cursor" }, suffix);
+  }
+  assert.equal(calls.length, from);
+});
+
+test("a sheet or table reference from an earlier file version or past its expiry is refused until the list is read again", async t => {
+  const { reader, grant, calls, saved, around, responses, refs, worksheetId, tableId, typed } = await selectors(t);
+  const sheetGet = route("worksheet.get");
+  const tableGet = route("table.get");
+  const read = (i: number, patch: Row = {}) => reader.read(grant, selections[i]!.operation.op, typed(i, patch));
+  const changed = { ...meta, eTag: "\"{1},2\"", cTag: "\"c:{1},2\"" };
+  // The file changed after it was listed. The check before the session refuses it and nothing else is sent.
+  let from = calls.length;
+  around(reply(sheetGet, sheet), changed, changed);
+  await assert.rejects(read(sheetGet), { code: "provider_error" });
+  assert.equal(calls.length, from + 1);
+  // Listing the folder again names the new version. References listed from the old version do not carry over to it.
+  responses.splice(0, responses.length, () => Response.json({ value: [{ ...file, eTag: changed.eTag }] }));
+  const driveItemId = (await reader.read(grant, rootChildren.operation.op, { driveId: refs.driveId })).items[0]?.id;
+  assert.notEqual(driveItemId, refs.driveItemId);
+  from = calls.length;
+  await assert.rejects(read(sheetGet, { driveItemId }), { code: "invalid_arguments" });
+  await assert.rejects(read(tableGet, { driveItemId }), { code: "invalid_arguments" });
+  await assert.rejects(read(route("worksheet.range.get"), { driveItemId }), { code: "invalid_arguments" });
+  await assert.rejects(read(route("table.rows.list"), { driveItemId }), { code: "invalid_arguments" });
+  assert.equal(calls.length, from);
+  // Listing the sheets of the new version issues a reference that works for it.
+  const relist = async () => {
+    around(() => Response.json({ value: [sheet] }), changed, changed);
+    return (await reader.read(grant, listWorksheets.operation.op, { driveId: refs.driveId, driveItemId })).items[0]?.id;
+  };
+  const renewed = await relist();
+  assert.notEqual(renewed, worksheetId);
+  around(reply(sheetGet, sheet), changed, changed);
+  assert.deepEqual((await read(sheetGet, { driveItemId, worksheetId: renewed })).items,
+    [{ id: renewed, name: "Sheet1", position: 0, visibility: "Visible" }]);
+  from = calls.length;
+  await assert.rejects(read(tableGet, { driveItemId, tableId }), { code: "invalid_arguments" });
+  assert.equal(calls.length, from);
+  // The same reference stops working once its saved record has expired, and a fresh list recovers.
+  const mine = [...saved].filter(([, value]) => JSON.parse(value).kind === "excel.worksheet");
+  assert.equal(mine.length, 2);
+  for (const [key, value] of mine) saved.set(key, JSON.stringify({ ...JSON.parse(value), expiresAt: Date.now() - 1 }));
+  from = calls.length;
+  await assert.rejects(read(sheetGet, { driveItemId, worksheetId: renewed }), { code: "invalid_arguments" });
+  await assert.rejects(read(route("worksheet.usedRange.get"), { driveItemId, worksheetId: renewed }), { code: "invalid_arguments" });
+  assert.equal(calls.length, from);
+  const again = await relist();
+  assert.notEqual(again, renewed);
+  around(reply(route("worksheet.usedRange.get"), range), changed, changed);
+  assert.deepEqual((await read(route("worksheet.usedRange.get"), { driveItemId, worksheetId: again })).items, [cells]);
+});
+
+test("a range, row or list reply that differs from what was asked, is too large, continues or follows a change returns nothing", async t => {
+  const { reader, grant, calls, around, typed } = await selectors(t);
+  const close = origin + item + "/workbook/closeSession";
+  // Every refusal still closes the session once, and nothing is retried. A reply that continues stops before the file recheck.
+  async function refuse(i: number, body: unknown, code: string, patch: Row = {}, after: Row = meta, count = 5) {
+    const from = calls.length;
+    around(() => Response.json(body), after);
+    await assert.rejects(reader.read(grant, selections[i]!.operation.op, typed(i, patch)), { code }, JSON.stringify(body).slice(0, 200));
+    assert.equal(calls.length, from + count, JSON.stringify(body).slice(0, 200));
+    assert.equal(calls[from + 3]?.url, close);
+  }
+  async function accept(i: number, body: unknown, patch: Row = {}) {
+    around(() => Response.json(body));
+    return (await reader.read(grant, selections[i]!.operation.op, typed(i, patch))).items;
+  }
+  const asked = route("worksheet.range.get");
+  for (const patch of [{ cellCount: 5 }, { address: "Sheet1!A2:B3" }, { address: "Sheet1!A1:B3" }, { address: "Sheet1!A1" },
+    { columnIndex: 1 }, { rowIndex: 1 }, { rowCount: 3 }, { columnCount: 1 }, { formulas: [[]] }, { values: [[1, 2]] },
+    { values: [[{}, 3], [true, null]] }, { values: [[[1], 3], [true, null]] }, { text: [[1, 2], [3, 4]] }, { numberFormat: null },
+    { address: 7 }, { address: "Sheet1!A1:B2:C3" }, { address: "x".repeat(257) },
+  ]) await refuse(asked, { ...range, ...patch }, "provider_error");
+  await refuse(asked, { ...range, "@odata.nextLink": origin + item + "/workbook?$skip=1" }, "provider_error", {}, meta, 4);
+  await refuse(asked, cellsAt("Sheet1!A1:A101", 0, 0, 101, 1), "too_large");
+  assert.deepEqual(await accept(asked, { ...range, address: "'Q1 Plan'!A1:B2" }), [{ ...cells, address: "'Q1 Plan'!A1:B2" }]);
+  assert.deepEqual(await accept(asked, cellsAt("Sheet1!A1", 0, 0, 1, 1), { address: "A1" }), [cellsAt("Sheet1!A1", 0, 0, 1, 1)]);
+  assert.deepEqual(await accept(asked, cellsAt("Sheet1!A1:T20", 0, 0, 20, 20), { address: "A1:T20" }),
+    [cellsAt("Sheet1!A1:T20", 0, 0, 20, 20)]);
+  // A range within the cell limits can still hold more content than one result carries.
+  await refuse(asked, cellsAt("Sheet1!A1:AX50", 0, 0, 50, 50), "too_large", { address: "A1:AX50" });
+  // A range without an address is bounded by the reply alone.
+  for (const suffix of ["worksheet.usedRange.get", "table.range.get", "table.headerRowRange.get", "table.dataBodyRange.get",
+    "table.totalRowRange.get"] as const) {
+    const i = route(suffix);
+    const used = cellsAt("Sheet1!C3:E4", 2, 2, 2, 3);
+    assert.deepEqual(await accept(i, { ...used, valueTypes: used.values }), [used], suffix);
+    for (const patch of [{ rowIndex: 0 }, { columnCount: 2 }, { cellCount: 5 }, { text: [["1", "1", "1"]] }, { address: "Sheet1" }]) {
+      await refuse(i, { ...used, ...patch }, "provider_error");
+    }
+    await refuse(i, cellsAt("Sheet1!A1:A101", 0, 0, 101, 1), "too_large");
+    await refuse(i, cellsAt("Sheet1!A1:CW1", 0, 0, 1, 101), "too_large");
+    await refuse(i, cellsAt("Sheet1!A1:AY50", 0, 0, 50, 51), "too_large");
+  }
+  const rows = route("table.rows.list");
+  assert.deepEqual(await accept(rows, { value: [row, { index: 1, values: [["West", 3, false, ""]] }] }),
+    [row, { index: 1, values: [["West", 3, false, ""]] }]);
+  const six = Array.from({ length: 6 }, (_, index) => ({ index, values: [[index]] }));
+  for (const value of [[{ index: 0, values: [["East"], ["West"]] }], [{ index: 0, values: [[]] }], [{ index: 0, values: [] }],
+    [{ index: -1, values: [[1]] }], [{ index: 1.5, values: [[1]] }], [{ index: 0, values: [[{ formula: "=1" }]] }], [{ values: [[1]] }], six,
+  ]) await refuse(rows, { value }, "provider_error");
+  await refuse(rows, { value: [{ index: 0, values: [Array.from({ length: 101 }, () => 1)] }] }, "too_large");
+  for (const suffix of ["table.rows.list", "range.borders.list", "worksheet.charts.list", "table.columns.list"] as const) {
+    const i = route(suffix);
+    await refuse(i, { value: [samples[i]![0]], "@odata.nextLink": origin + item + "/workbook?$skip=5" }, "provider_error", {}, meta, 4);
+  }
+  for (const patch of [{ eTag: "\"{1},2\"" }, { cTag: "\"c:{1},2\"" }, { name: "Renamed.xlsx" }]) {
+    await refuse(asked, range, "provider_error", {}, { ...meta, ...patch });
+  }
+  const from = calls.length;
+  around(() => new Response(null, { status: 429, headers: { "Retry-After": "1" } }));
+  await assert.rejects(reader.read(grant, selections[asked]!.operation.op, typed(asked)), { code: "throttled" });
+  assert.equal(calls.slice(from).filter(req => req.url.includes("/range(address=")).length, 1);
+  const quiet = calls.length;
+  await assert.rejects(reader.read(grant, selections[asked]!.operation.op, typed(asked)), { code: "throttled" });
   assert.equal(calls.length, quiet);
 });

@@ -7,6 +7,16 @@ type Text = ReadContract["operation"]["label"];
 type Topic = { title: Text; photo?: true; separate?: true; impact: Pick<Text, "es" | "ja"> & { en?: string } };
 export type ReadChoice = Right & { readChoice: Topic & { topic: string; label: Text; content: boolean } };
 
+const workbookAccess = {
+  es: "Microsoft exige Files.ReadWrite, que permite modificar archivos. El libro de tu OneDrive del trabajo o centro educativo se abre en una sesión temporal que se cierra o caduca sin guardar los cambios.",
+  ja: "Microsoft はファイルを変更できる Files.ReadWrite を要求します。職場または学校の OneDrive のブックを一時セッションで開き、保存せずに閉じるか、セッションの期限切れを待ちます。",
+};
+
+const gridAccess = {
+  es: "Leer valores, texto visible, formatos numéricos y fórmulas como texto almacenado. Hasta 100 filas, 100 columnas y 2500 celdas en total. Si el contenido no cabe en un resultado, no se devuelve nada. " + workbookAccess.es,
+  ja: "セルの値、表示テキスト、数値の書式と、保存されている数式のテキストを取得します。最大 100 行、100 列、合計 2,500 セルまでです。1 回で返せない場合は何も返しません。" + workbookAccess.ja,
+};
+
 // Titles and impact are reviewed by topic. Every action retains its own grant and localized label.
 const topics = new Map<string, Topic>([
   ["calendar.places", {
@@ -26,8 +36,12 @@ const topics = new Map<string, Topic>([
     impact: { es: "Ver nombres de grupos de calendarios del buzón.", ja: "メールボックス内の予定表グループ名を確認します。" },
   }],
   ["calendar.shared", {
-    title: { en: "Find shared calendars", es: "Buscar calendarios compartidos", ja: "共有予定表を探す" },
-    impact: { es: "Ver calendarios compartidos y el nivel de acceso a sus eventos.", ja: "共有予定表とイベントの公開範囲を確認します。" },
+    separate: true,
+    title: { en: "Check shared calendar access", es: "Consultar permisos de calendarios compartidos", ja: "共有予定表のアクセス権を確認" },
+    impact: {
+      es: "Ver qué permite Outlook en cada calendario compartido, incluida la visibilidad de eventos, el acceso a elementos privados y la edición. No se leen ni modifican eventos.",
+      ja: "Outlook の各共有予定表で、予定の公開範囲と、非公開の予定の閲覧や編集が許可されるかを確認します。予定の取得や変更は行いません。",
+    },
   }],
   ["calendar.availability", {
     title: { en: "Check availability", es: "Consultar disponibilidad", ja: "空き時間を確認" },
@@ -104,7 +118,20 @@ const topics = new Map<string, Topic>([
   ["excel.workbook", {
     separate: true,
     title: { en: "Inspect workbook structure", es: "Consultar la estructura de un libro", ja: "ブックの構成を確認" },
-    impact: { es: "Microsoft exige Files.ReadWrite, que permite modificar archivos. El libro de tu OneDrive del trabajo o centro educativo se abre en una sesión temporal que se cierra o caduca sin guardar los cambios.", ja: "Microsoft はファイルを変更できる Files.ReadWrite を要求します。職場または学校の OneDrive のブックを一時セッションで開き、保存せずに閉じるか、セッションの期限切れを待ちます。" },
+    impact: workbookAccess,
+  }],
+  ["excel.ranges", {
+    separate: true,
+    title: { en: "Inspect cell ranges", es: "Consultar rangos de celdas", ja: "セル範囲を確認" },
+    impact: {
+      es: "Ver las propiedades de formato seleccionadas de un rango sin leer los valores de las celdas. " + workbookAccess.es,
+      ja: "指定した範囲の選択した書式を確認します。セルの値は取得しません。" + workbookAccess.ja,
+    },
+  }],
+  ["excel.tables", {
+    separate: true,
+    title: { en: "Read table contents", es: "Leer contenido de tablas", ja: "テーブルの内容を読む" },
+    impact: gridAccess,
   }],
   ["files.drives", {
     title: { en: "Find my drives", es: "Buscar mis unidades", ja: "自分のドライブを探す" },
@@ -265,6 +292,30 @@ const topics = new Map<string, Topic>([
   }],
 ]);
 
+const columnSettings: Topic = {
+  separate: true,
+  title: { en: "Inspect column choices", es: "Consultar opciones de columnas", ja: "列の選択肢を確認" },
+  impact: {
+    es: "Ver las opciones de una columna, los límites de texto y la configuración de índices y valores únicos. No se leen los valores de los elementos.",
+    ja: "列の選択肢、テキストの制限、インデックスと値の一意性の設定を確認します。項目の値は取得しません。",
+  },
+};
+const typeColumnSettings: Topic = {
+  ...columnSettings,
+  impact: {
+    es: "Ver las opciones, los límites de texto y los ajustes de etiquetas de una columna de tipo de contenido, sin abrir el conjunto de términos.",
+    ja: "コンテンツタイプの列の選択肢、テキストの制限、タグの設定を確認します。用語セットは開きません。",
+  },
+};
+const pageParts: Topic = {
+  separate: true,
+  title: { en: "Inspect web parts", es: "Consultar elementos web", ja: "Web パーツを確認" },
+  impact: {
+    es: "Ver los títulos y las versiones de datos disponibles de los elementos web sin leer el cuerpo de la página ni su configuración.",
+    ja: "Web パーツのタイトルとデータのバージョンがあれば取得します。ページの本文や設定は取得しません。",
+  },
+};
+
 // Content and broader searches are separate decisions even where the provider scope and topic also cover metadata.
 const individual = new Map<string, Topic>([
   ["teams.chat", {
@@ -273,6 +324,31 @@ const individual = new Map<string, Topic>([
     impact: {
       es: "Ver el tema, el tipo de chat y si está oculto en tu lista. No se incluye el texto de los mensajes.",
       ja: "チャットのトピック、種類と自分の一覧で非表示かどうかを確認します。メッセージ本文は取得しません。",
+    },
+  }],
+  ["sharepoint.columns.listColumn", columnSettings],
+  ["sharepoint.columns.siteColumn", columnSettings],
+  ["sharepoint.columns.listTypeColumn", typeColumnSettings],
+  ["sharepoint.columns.siteTypeColumn", typeColumnSettings],
+  ["sharepoint.pages.parts", pageParts],
+  ["sharepoint.pages.verticalParts", pageParts],
+  ["sharepoint.pages.columnParts", pageParts],
+  ["sharepoint.pages.part", pageParts],
+  ["sharepoint.pages.position", pageParts],
+  ["sharepoint.sites.search", {
+    separate: true,
+    title: { en: "Search for sites", es: "Buscar sitios", ja: "サイトを検索" },
+    impact: {
+      es: "Buscar sitios de la organización por palabra clave. Antes de consultar listas o páginas, hay que verificar el sitio seleccionado.",
+      ja: "キーワードで組織内のサイトを検索します。リストやページを取得するには先に選択したサイトの確認が必要です。",
+    },
+  }],
+  ["sharepoint.items.title", {
+    separate: true,
+    title: { en: "Read an item title", es: "Leer título de un elemento", ja: "項目のタイトルを読む" },
+    impact: {
+      es: "Leer solo el campo de título de un elemento seleccionado de la lista, sin otros campos ni adjuntos.",
+      ja: "選択したリスト項目 1 件のタイトルだけを読み取ります。他のフィールドと添付ファイルは含みません。",
     },
   }],
   ["files.drive.root.search", {
@@ -300,6 +376,22 @@ const individual = new Map<string, Topic>([
     separate: true,
     title: { en: "Read transcript text", es: "Leer transcripciones", ja: "文字起こしを読む" },
     impact: { es: "Leer texto y nombres de oradores de una transcripción de tamaño limitado para una reunión de calendario vigente que organizaste o a la que te invitaron. Depende de la configuración del administrador.", ja: "自分が開催したか招待された有効な予定表の会議について、文字起こし 1 件の本文と発言者名をサイズ制限付きで読み取ります。管理者の設定によっては利用できません。" },
+  }],
+  ["people.profile.emails", {
+    separate: true,
+    title: { en: "Read profile email addresses", es: "Ver direcciones de correo del perfil", ja: "プロフィールのメールアドレスを確認" },
+    impact: {
+      es: "Leer las direcciones de correo y sus tipos en tu perfil de trabajo. Puede incluir direcciones personales.",
+      ja: "職場のプロフィールにあるメールアドレスと種類を読み取ります。個人用アドレスが含まれる場合があります。",
+    },
+  }],
+  ["people.profile.phones", {
+    separate: true,
+    title: { en: "Read profile phone numbers", es: "Ver teléfonos del perfil", ja: "プロフィールの電話番号を確認" },
+    impact: {
+      es: "Leer números de teléfono y sus tipos en tu perfil de trabajo. Puede incluir números personales.",
+      ja: "職場のプロフィールにある電話番号と種類を読み取ります。個人用の電話番号が含まれる場合があります。",
+    },
   }],
   ["people.profile.image", {
     separate: true, photo: true,
@@ -353,6 +445,18 @@ const actionImpacts = new Map<string, Topic["impact"]>([
     es: "Ver el nombre y color de un calendario adicional de este grupo.",
     ja: "このグループ内の追加の予定表 1 件の名前と色を確認します。",
   }],
+  ["calendar.groups.view", {
+    es: "Ver asuntos y horarios de eventos y excepciones de un calendario propio del grupo durante un máximo de 31 días.",
+    ja: "グループ内の自分の予定表にある予定や例外の件名と日時を最長 31 日分確認します。",
+  }],
+  ["calendar.groups.instances", {
+    es: "Ver repeticiones y excepciones de una serie durante un máximo de 31 días. Se omiten las canceladas.",
+    ja: "定期的な予定とその例外を最長 31 日分確認します。キャンセルされた予定は含みません。",
+  }],
+  ["calendar.work.occurrences", {
+    es: "Ver horarios y tipos de lugar de trabajo durante un máximo de 31 días. Se omite el edificio y el puesto concreto.",
+    ja: "勤務時間と勤務場所の種類を最長 31 日分確認します。建物や座席は含みません。",
+  }],
   ["calendar.groups.events", {
     es: "Ver asuntos y horarios de eventos individuales y series de un calendario propio del grupo.",
     ja: "グループ内の自分の予定表にある単発の予定と定期的な予定の件名や日時を確認します。",
@@ -385,6 +489,16 @@ const actionImpacts = new Map<string, Topic["impact"]>([
     es: "Consultar el nombre, el estado, la prioridad y las fechas de un objetivo de Planner.",
     ja: "Planner の目標 1 件の名前、状態、優先度と日付を確認します。",
   }],
+  ["sharepoint.pages.position", {
+    es: "Ver en qué sección y columna de la página está un elemento web y si está en la barra lateral.",
+    ja: "Web パーツがページ内のどのセクションと列にあるか、サイドバー内にあるかを確認します。",
+  }],
+  ["excel.worksheet.usedRange.get", gridAccess],
+  ["excel.worksheet.range.get", gridAccess],
+  ["excel.table.rows.list", {
+    es: "Leer valores de las primeras 10 filas y hasta 100 columnas de una tabla. Si el contenido no cabe en un resultado, no se devuelve nada. " + workbookAccess.es,
+    ja: "テーブルの先頭から最大 10 行、100 列までのセルの値を取得します。1 回で返せない場合は何も返しません。" + workbookAccess.ja,
+  }],
   ["teams.chatViews", {
     es: "Ver el tipo, la última actualización y si cada chat está oculto en tu lista.",
     ja: "各チャットの種類、最終更新日時、自分の一覧で非表示かどうかを確認します。",
@@ -400,6 +514,34 @@ const actionImpacts = new Map<string, Topic["impact"]>([
   ["teams.chatHosted", inlineItems],
   ["teams.postHosted", inlineItems],
   ["teams.replyHosted", inlineItems],
+  ["people.profile.names", {
+    es: "Ver nombres para mostrar y etiquetas de idioma de tu perfil de trabajo.",
+    ja: "職場のプロフィールの表示名と言語タグを確認します。",
+  }],
+  ["people.profile.positions", {
+    es: "Consultar puestos, empresas y cuáles figuran como actuales en tu perfil de trabajo.",
+    ja: "職場のプロフィールにある役職、勤務先と現職かどうかを確認します。",
+  }],
+  ["people.profile.education", {
+    es: "Consultar nombres de centros de estudios y programas académicos de tu perfil de trabajo.",
+    ja: "職場のプロフィールにある学校名と教育課程名を確認します。",
+  }],
+  ["people.profile.certifications", {
+    es: "Consultar nombres, fechas y emisores de las certificaciones de tu perfil de trabajo.",
+    ja: "職場のプロフィールにある認定資格の名称、発行日と発行元を確認します。",
+  }],
+  ["people.profile.awards", {
+    es: "Consultar nombres, fechas y entidades que otorgaron los premios de tu perfil de trabajo.",
+    ja: "職場のプロフィールにある受賞歴の名称、日付と授与団体を確認します。",
+  }],
+  ["people.profile.patents", {
+    es: "Consultar títulos de patentes, fechas y si están pendientes en tu perfil de trabajo.",
+    ja: "職場のプロフィールにある特許の名称、日付と出願中かどうかを確認します。",
+  }],
+  ["people.profile.publications", {
+    es: "Consultar títulos, fechas y editoriales de las publicaciones de tu perfil de trabajo.",
+    ja: "職場のプロフィールにある出版物のタイトル、日付と出版社を確認します。",
+  }],
   ["people.reporting.directReports", {
     es: "Ver los nombres y correos de quienes dependen de ti. Microsoft exige acceso a los datos básicos de los perfiles de toda la organización.",
     ja: "直属の部下の名前とメールアドレスを表示します。Microsoft は組織全体のプロフィールの基本情報を読み取る権限を要求します。",
