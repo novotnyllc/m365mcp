@@ -1,0 +1,275 @@
+import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import test, { type TestContext } from "node:test";
+import { defineChange } from "../../src/change.ts";
+import { changes } from "../../src/changes/calendar.ts";
+import { reads } from "../../src/reads/calendar.ts";
+import { MailReader, type GraphGrant } from "../../src/transport.ts";
+
+const base = "https://graph.microsoft.com/v1.0/me/calendar";
+const calendar = {
+  id: "Calendar=", name: "Personal", color: "auto", owner: { address: "owner@example.org" }, changeKey: "Version1",
+  canEdit: true, canShare: true, isDefaultCalendar: true, isSharedWithMe: false,
+};
+const dates = { startDateTime: "2030-02-04T09:00:00Z", endDateTime: "2030-02-04T10:00:00Z" };
+const appointment = { subject: "Review", ...dates };
+const times = { start: { dateTime: "2030-02-04T09:00:00", timeZone: "UTC" },
+  end: { dateTime: "2030-02-04T10:00:00", timeZone: "UTC" } };
+const recipients = ["guest@example.org", "team@example.org"];
+const attendees = recipients.map(address => ({ emailAddress: { address }, type: "required" }));
+const occurrence = { id: "Event=", subject: "Review", ...times, attendees: [], type: "singleInstance",
+  isOrganizer: true, isCancelled: false, isAllDay: false, recurrence: null };
+const weekly = { pattern: { type: "weekly", interval: 1, daysOfWeek: ["monday"], firstDayOfWeek: "sunday" },
+  range: { type: "numbered", startDate: "2030-02-04", numberOfOccurrences: 3, recurrenceTimeZone: "UTC" } };
+
+function change(action: string) {
+  const item = changes.find(c => c.operation.op === "calendar." + action);
+  assert.ok(item);
+  return item;
+}
+
+async function fixture(t: TestContext) {
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  const store = new Map<string, string>();
+  const reader = new MailReader(() => ({
+    async get(_, key) { return store.get(key); },
+    async put(_, value, _expires, recheck) {
+      recheck();
+      const key = String(store.size).padStart(24, "0");
+      store.set(key, value);
+      return key;
+    },
+  }), { exec(query, ...args) { return db.prepare(query).all(...args); } }, reads);
+  const grant: GraphGrant = {
+    identity: { tid: "tenant", oid: "user" }, clientId: "client", lineage: "line", generation: 1,
+    revision: 1, rev: "current", policyVersion: "policy", rights: [...reads, ...changes].map(c => c.right),
+    recheck() {}, dispatch(_, prepare) { return prepare("synthetic")(); },
+  };
+  const calls: Request[] = [];
+  const replies: Response[] = [];
+  t.mock.method(globalThis, "fetch", async (request: Request) => {
+    calls.push(request);
+    const response = replies.shift();
+    assert.ok(response, "unexpected dispatch");
+    return response;
+  });
+  const queue = (...rows: (object | Response)[]) => replies.push(...rows.map(row => row instanceof Response ? row : Response.json(row)));
+  queue(calendar);
+  const calendarId = (await reader.read(grant, "calendar.personal.default", {})).items[0]?.id;
+  assert.ok(typeof calendarId === "string" && calendarId.startsWith("ref_"));
+  calls.length = 0;
+  function plan(action: string, input: object, authorization = grant) {
+    return change(action).plan(authorization, { calendarId, ...input }, reader);
+  }
+  return { queue, calls, plan, grant, reader, calendarId };
+}
+
+test("appointment, single invitation and weekly invitation have distinct exact approved payloads", async t => {
+  const { queue, calls, plan } = await fixture(t);
+  for (const kind of ["appointment", "invite", "weekly"]) {
+    const send = kind !== "appointment";
+    const series = kind === "weekly";
+    const action = send ? "invite" : "appointment";
+    assert.equal(change(action).right.effect, send ? "send" : "write");
+    const effect = plan(action, { ...appointment, ...(send && { attendees: recipients }), ...(series && { weeklyCount: 3 }) });
+    const expected = { subject: "Review", ...times, attendees: send ? attendees : [], ...(series && { recurrence: weekly }) };
+    queue(calendar, calendar, Response.json({ ...occurrence, ...expected, type: series ? "seriesMaster" : "singleInstance" }, { status: 201 }));
+    const review = await effect.review();
+    assert.equal(review.fields.filter(field => field.label === "Required attendee").length, send ? 2 : 0);
+    assert.match(JSON.stringify(review.fields), series ? /3 occurrences/ : /Once/);
+    assert.deepEqual(await effect.review(), review);
+    const preflight = new URL(calls.at(-1)?.url ?? "");
+    assert.equal(preflight.origin + preflight.pathname, base);
+    assert.equal(preflight.searchParams.get("$select"), "id,name,owner,canEdit,canShare,isDefaultCalendar,isSharedWithMe,changeKey");
+    const start = effect.prepare(review, "synthetic");
+    assert.deepEqual(await start(), { status: "Completed" });
+    const request = calls.at(-1);
+    assert.ok(request);
+    assert.equal(request.method, "POST");
+    assert.equal(request.url, base + "/events");
+    assert.equal(request.redirect, "manual");
+    assert.deepEqual(await request.json(), expected);
+    await assert.rejects(start());
+    assert.throws(() => effect.prepare(review, "synthetic"));
+  }
+  assert.equal(calls.length, 9);
+});
+
+test("calendar send rights and recipients cannot be supplied through an appointment", async t => {
+  const { plan, calls, grant, queue } = await fixture(t);
+  const fake = { calendarAction: "appointment", path: "/me/events" } as const;
+  assert.throws(() => defineChange(fake));
+  assert.throws(() => plan("invite", { ...appointment, attendees: recipients },
+    { ...grant, rights: grant.rights.filter(r => r.id !== "calendar.invite") }), { code: "unavailable" });
+  for (const overrides of [{ attendees: recipients }, { weeklyCount: 1 }, { weeklyCount: 13 },
+    { subject: "a\u202Eb" }, { calendarId: calendar.id }, { onlineMeeting: true }, { endDateTime: dates.startDateTime }])
+    assert.throws(() => plan("appointment", { ...appointment, ...overrides }), { code: "invalid_arguments" });
+  for (const invalid of [[], ["other"], ["x@example.org", "X@example.org"], ["a@example.org,b@example.org"]])
+    assert.throws(() => plan("invite", { ...appointment, attendees: invalid }), { code: "invalid_arguments" });
+  await assert.rejects(plan("appointment", appointment, { ...grant, generation: 2 }).review());
+  assert.equal(calls.length, 0);
+  for (const overrides of [{ id: "Other" }, { canShare: false }, { isSharedWithMe: true }, { isDefaultCalendar: false },
+    { canEdit: false }, { changeKey: "" }, { owner: null }, { "@odata.nextLink": "extra" }]) {
+    queue({ ...calendar, ...overrides });
+    await assert.rejects(plan("appointment", appointment).review(), { code: "unavailable" });
+  }
+  queue(calendar);
+  await assert.rejects(plan("invite", { ...appointment, attendees: [calendar.owner.address] }).review());
+  assert.ok(calls.every(call => call.method === "GET"));
+});
+
+test("calendar changes, substituted invitation addresses and revoked proofs invalidate approval", async t => {
+  const { plan, queue, grant, calls } = await fixture(t);
+  const original = plan("invite", { ...appointment, attendees: recipients });
+  queue(calendar, { ...calendar, changeKey: "new" }, calendar, calendar);
+  const first = await original.review();
+  await original.review();
+  assert.throws(() => original.prepare(first, "synthetic"));
+  const swapped = plan("invite", { ...appointment, attendees: ["elsewhere@example.org"] });
+  await swapped.review();
+  assert.throws(() => swapped.prepare(first, "synthetic"));
+  const fresh = plan("invite", { ...appointment, attendees: recipients });
+  const start = fresh.prepare(await fresh.review(), "synthetic");
+  grant.rights = grant.rights.filter(r => r.id !== "calendar.personal.default");
+  await assert.rejects(start());
+  assert.equal(calls.length, 4);
+});
+
+test("ambiguous creation never confirms success or dispatches twice", async t => {
+  const { plan, calls, queue } = await fixture(t);
+  for (const reply of [Response.json({ ...occurrence, attendees }, { status: 201 }), new Response(null, { status: 302 }),
+    new Response(null, { status: 503 })]) {
+    queue(calendar, reply);
+    const effect = plan("appointment", appointment);
+    assert.deepEqual(await effect.prepare(await effect.review(), "synthetic")(), { status: "Unknown" });
+  }
+  assert.equal(calls.filter(call => call.method === "POST").length, 3);
+});
+
+const personal = { ...occurrence, changeKey: "event-version", "@odata.etag": 'W/"EventVersion"', organizer: { emailAddress: calendar.owner },
+  hideAttendees: false, isDraft: false, responseStatus: { response: "organizer" }, location: { displayName: "Garden" } };
+const meeting = { ...personal, attendees: [
+  { emailAddress: { address: recipients[0] }, type: "required" }, { emailAddress: { address: recipients[1] }, type: "optional" },
+] };
+const invitation = { ...meeting, isOrganizer: false, organizer: { emailAddress: { address: "host@example.org" } },
+  responseStatus: { response: "notResponded" }, attendees: [{ emailAddress: calendar.owner, type: "required" }] };
+const newDates = { startDateTime: "2030-02-04T11:00:00Z", endDateTime: "2030-02-04T12:00:00Z" };
+const newTimes = { start: { dateTime: "2030-02-04T11:00:00", timeZone: "UTC" },
+  end: { dateTime: "2030-02-04T12:00:00", timeZone: "UTC" } };
+const exact = base + "/events/Event%3D";
+
+async function existing(t: TestContext, source = "events") {
+  const f = await fixture(t);
+  f.queue({ value: [occurrence] });
+  const page = await f.reader.read(f.grant, "calendar.personal." + source, source === "events" ? {} : dates);
+  const eventId = page.items[0]?.id;
+  assert.ok(typeof eventId === "string" && eventId.startsWith("ref_"));
+  f.calls.length = 0;
+  return { ...f, eventId };
+}
+
+test("attendee responses always notify the verified organizer and only acknowledge acceptance", async t => {
+  const { queue, plan, calls, eventId } = await existing(t);
+  for (const action of ["accept", "tentativelyAccept", "decline"]) {
+    queue(calendar, invitation, new Response(null, { status: 202 }));
+    const effect = plan(action, { eventId });
+    const review = await effect.review();
+    assert.equal(change(action).right.effect, "send");
+    assert.deepEqual(review.fields.filter(row => row.label === "Notify"), [{ label: "Notify", value: "host@example.org" }]);
+    assert.equal(review.fields.find(row => row.label === "Your role")?.value, "Attendee");
+    assert.deepEqual(await effect.prepare(review, "synthetic")(), { status: "Accepted" });
+    const request = calls.at(-1);
+    assert.ok(request);
+    assert.equal(request.method, "POST");
+    assert.equal(request.url, exact + "/" + action);
+    assert.equal(request.headers.get("If-Match"), personal["@odata.etag"]);
+    assert.deepEqual(await request.json(), { sendResponse: true });
+    assert.throws(() => plan(action, { eventId, sendResponse: false }));
+  }
+});
+
+test("meeting updates and cancellation preserve the full audience for just the selected occurrence", async t => {
+  const { queue, plan, calls, eventId } = await existing(t, "view");
+  const instance = { ...meeting, type: "occurrence", seriesMasterId: "Series=", originalStart: dates.startDateTime };
+  const exception = { ...instance, ...newTimes, type: "exception" };
+  queue(calendar, instance, exception, calendar, exception, new Response(null, { status: 202 }));
+  const effect = plan("rescheduleMeeting", { eventId, ...newDates });
+  const first = await effect.review();
+  const preflight = new URL(calls.at(-1)?.url ?? "");
+  assert.equal(preflight.origin + preflight.pathname, exact);
+  assert.equal(preflight.searchParams.get("$select"), "id,changeKey,subject,start,end,type,isAllDay,isCancelled,isDraft," +
+    "hideAttendees,isOrganizer,organizer,attendees,responseStatus,location,seriesMasterId,originalStart,recurrence");
+  assert.deepEqual(first.fields.filter(field => field.label === "Notify").map(f => f.value), recipients);
+  assert.match(JSON.stringify(first.fields), /optional/);
+  assert.match(JSON.stringify(first.fields), /Only this occurrence/);
+  assert.deepEqual(await effect.prepare(first, "synthetic")(), { status: "Completed" });
+  const update = calls.at(-1);
+  assert.ok(update);
+  assert.equal(update.method, "PATCH");
+  assert.equal(update.url, exact);
+  assert.equal(update.headers.get("If-Match"), personal["@odata.etag"]);
+  assert.deepEqual(await update.json(), newTimes);
+  const cancel = plan("cancel", { eventId });
+  const second = await cancel.review();
+  assert.equal(second.target, first.target);
+  assert.match(JSON.stringify(second.fields), /Only this exception/);
+  assert.deepEqual(second.fields.filter(field => field.label === "Notify").map(f => f.value), recipients);
+  assert.deepEqual(await cancel.prepare(second, "synthetic")(), { status: "Accepted" });
+  const request = calls.at(-1);
+  assert.ok(request);
+  assert.equal(request.url, exact + "/cancel");
+  assert.deepEqual(await request.json(), {});
+});
+
+test("appointment edits require no recipients and delete never falls back to meeting cancellation", async t => {
+  const { queue, plan, calls, eventId } = await existing(t);
+  queue(calendar, personal, { ...personal, ...newTimes }, calendar, personal, new Response(null, { status: 204 }));
+  const patch = plan("rescheduleAppointment", { eventId, ...newDates });
+  const preview = await patch.review();
+  assert.equal(preview.fields.find(f => f.label === "Notices")?.value, "None");
+  assert.deepEqual(await patch.prepare(preview, "synthetic")(), { status: "Completed" });
+  const remove = plan("deleteAppointment", { eventId });
+  assert.deepEqual(await remove.prepare(await remove.review(), "synthetic")(), { status: "Completed" });
+  const request = calls.at(-1);
+  assert.ok(request);
+  assert.equal(request.url, exact);
+  assert.equal(request.method, "DELETE");
+  assert.equal(request.body, null);
+  assert.equal(request.headers.get("If-Match"), personal["@odata.etag"]);
+});
+
+test("neither a role mismatch nor a hidden, incomplete or ambiguous audience permits dispatch", async t => {
+  const { queue, plan, calls, eventId } = await existing(t);
+  for (const [action, row] of [
+    ["accept", meeting], ["cancel", invitation], ["deleteAppointment", meeting], ["rescheduleAppointment", meeting],
+    ["rescheduleMeeting", personal], ["rescheduleMeeting", invitation], ["decline", { ...invitation, attendees }],
+    ["tentativelyAccept", { ...invitation, isOrganizer: true }], ["cancel", { ...meeting, organizer: invitation.organizer }],
+  ] as const) {
+    queue(calendar, row);
+    await assert.rejects(plan(action, { eventId, ...(action.startsWith("reschedule") && newDates) }).review());
+  }
+  for (const override of [{ id: "Other" }, { type: "seriesMaster" }, { type: "occurrence" }, { type: "exception" },
+    { hideAttendees: true }, { isCancelled: true }, { isDraft: true }, { changeKey: null }, { "@odata.etag": "*" },
+    { "attendees@odata.nextLink": "other" }, { "attendees@odata.count": 3 }, { attendees: [...attendees, ...attendees] }]) {
+    queue(calendar, { ...meeting, ...override });
+    await assert.rejects(plan("cancel", { eventId }).review());
+  }
+  assert.ok(calls.every(req => req.method === "GET"));
+});
+
+test("changed recipient, timing or version invalidates approval and a provider conflict stops the operation", async t => {
+  const { queue, plan, calls, eventId } = await existing(t);
+  for (const delta of [{ attendees: [attendees[0]] }, { ...newTimes }, { changeKey: "changed" }, { "@odata.etag": '"new"' }]) {
+    queue(calendar, meeting, calendar, { ...meeting, ...delta });
+    const edit = plan("cancel", { eventId });
+    const initial = await edit.review();
+    assert.notDeepEqual(await edit.review(), initial);
+    assert.throws(() => edit.prepare(initial, "synthetic"));
+  }
+  assert.ok(calls.every(req => req.method === "GET"));
+  queue(calendar, meeting, new Response(null, { status: 412 }));
+  const effect = plan("cancel", { eventId });
+  assert.deepEqual(await effect.prepare(await effect.review(), "synthetic")(), { status: "Rejected", conflict: true });
+  assert.equal(calls.filter(req => req.method === "POST").length, 1);
+});

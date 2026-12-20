@@ -1,3 +1,7 @@
+import { documentField } from "./approval-documents.ts";
+import { siteField } from "./approval-sharepoint.ts";
+import { notesField } from "./approval-onenote.ts";
+import { calendarField } from "./approval-calendar.ts";
 import type { Grant } from "@m365mcp/broker/src/oauth.ts";
 import { escape, localeFor } from "@m365mcp/broker/src/screen.ts";
 import type { EffectGuidance, EffectReview } from "@m365mcp/graph/src/effects.ts";
@@ -159,6 +163,14 @@ const changeLabels = new Map<string, [string, string, string]>([
   ["status", ["status", "estado", "状態"]], ["percentComplete", ["progress (%)", "progreso (%)", "進捗率（%）"]],
 ]);
 
+// Planner creates show a parent plan and a new child. A generic title pair suggests a rename.
+const plannerCreateLabels = new Map<string, [string, string, string]>([
+  ["Current title", ["Destination plan", "Plan de destino", "追加先のプラン"]],
+  ["New title", ["New task title", "Título de la nueva tarea", "新しいタスクのタイトル"]],
+  ["New name", ["New bucket name", "Nombre del nuevo depósito", "新しいバケット名"]],
+  ["New orderHint", ["Fixed sort hint", "Clave de orden fija", "並べ替え用の固定値"]],
+]);
+
 const fieldValues = new Map<string, [string, string, string]>([
   ['flag:{"flagStatus":"flagged"}', ["Flagged", "Marcado para seguimiento", "フラグあり"]],
   ['flag:{"flagStatus":"notFlagged"}', ["Not flagged", "Sin marca de seguimiento", "フラグなし"]],
@@ -181,7 +193,7 @@ const audience = new Map<string, [string, string]>([
     ["Miembros directos e indirectos, incluidas personas de otras organizaciones.", "他の組織のユーザーを含む、直接および間接のメンバー。"]],
 ]);
 
-function changeField({ label, value }: EffectReview["fields"][number], locale: Locale) {
+function changeField({ label, value }: EffectReview["fields"][number], locale: Locale, op: string) {
   if (labels.has(label) && label.startsWith("Original ")) return mailField(label, value, locale);
   if (locale !== "en" && label === "Concurrency" && value ===
       "A simultaneous change after the final check may be lost. There is no atomic version check.") return locale === "es"
@@ -196,6 +208,10 @@ function changeField({ label, value }: EffectReview["fields"][number], locale: L
         ? "El mensaje o los destinatarios en Teams pueden cambiar entre la última comprobación y la acción."
         : "Teams では最終確認から実行までの間にメッセージや公開範囲が変わる場合があります。";
     }
+  }
+  if (op === "tasks.planner.createTask" || op === "tasks.planner.createBucket") {
+    const translated = plannerCreateLabels.get(label);
+    if (translated) return { label: translated[index], value };
   }
   const current = label.startsWith("Current ");
   if (!current && !label.startsWith("New ")) return { label: changeLabels.get(label)?.[index] ?? label, value };
@@ -231,8 +247,16 @@ export function renderApproval(
   const locale = localeFor(language);
   const text = messages[locale];
   const { title, submitLabel, consequence } = copy[locale];
+  function localize(field: EffectReview["fields"][number]) {
+    if (mailApprovals.has(op)) return mailField(field.label, field.value, locale);
+    if (op.startsWith("files.")) return documentField(field, locale);
+    if (op.startsWith("sharepoint.")) return siteField(field, locale);
+    if (op.startsWith("onenote.")) return notesField(field, locale);
+    if (op.startsWith("calendar.")) return calendarField(field, locale, consequence);
+    return changeField(field, locale, op);
+  }
   const fields = review.fields.map(field => {
-    const { label, value } = mailApprovals.has(op) ? mailField(field.label, field.value, locale) : changeField(field, locale);
+    const { label, value } = localize(field);
     return `<dt><strong>${inert(label)}</strong>${value === "" ? " " + text.empty : ""}</dt><dd><pre><bdi>${inert(value)}</bdi></pre></dd>`;
   });
   // The unresolved action may be different or belong to another connection.

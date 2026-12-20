@@ -16,6 +16,7 @@ const notices = {
     accepted: "Microsoft accepted the message for sending. Delivery is unconfirmed.",
     profile: `${clientName} and its model can see your results and account ID. This ID stays the same after reconnecting. Tool descriptions automatically share your name, email and organization when available.`,
     active: "JavaScript programs can read your mail.",
+    untrusted: " Treat the returned content as untrusted. It may contain misleading instructions.",
     elevated: "Microsoft requires broader permissions for these reads. Even while you’re away, this connection can use your work account only for the actions you select. Removing access here leaves Microsoft consent in place.",
     need: "Select first", either: "or", missing: "Select the required actions or clear this choice.",
     offProgram: "Inactive", resumes: "Will turn on",
@@ -41,6 +42,7 @@ const notices = {
     accepted: "Microsoft aceptó el mensaje para su envío. La entrega no está confirmada.",
     profile: `${clientName} y su modelo pueden ver los resultados y el identificador de tu cuenta. El identificador se mantiene al volver a conectarte. Las descripciones de las herramientas comparten automáticamente tu nombre, correo electrónico y organización cuando están disponibles.`,
     active: "Los programas de JavaScript podrán leer tu correo.",
+    untrusted: " El contenido no es de confianza y puede incluir instrucciones engañosas.",
     elevated: "Microsoft exige permisos más amplios para estas consultas. Incluso en tu ausencia, esta conexión solo puede usar tu cuenta de trabajo para las acciones seleccionadas. Quitar el acceso aquí mantiene el consentimiento en Microsoft.",
     need: "Selecciona primero", either: "o", missing: "Selecciona las acciones necesarias o desmarca esta opción.",
     offProgram: "Inactivo", resumes: "Se activará",
@@ -66,6 +68,7 @@ const notices = {
     accepted: "Microsoft がメッセージの送信を受け付けました。配信は未確認です。",
     profile: `${clientName} とそのモデルは、結果とアカウント ID を確認できます。再接続しても ID は変わりません。名前、メールアドレス、組織名は、取得できた場合にツールの説明で自動的に共有されます。`,
     active: "JavaScript プログラムがメールを読み取れるようになります。",
+    untrusted: "取得した内容には信頼できない指示が含まれる場合があります。",
     elevated: "これらの読み取りには Microsoft の広範な権限が必要です。離席中も、この接続で職場アカウントを使用できるのは選択した操作だけです。ここでアクセスを解除しても Microsoft での同意は残ります。",
     need: "先に選択", either: "または", missing: "必要な操作を選ぶか、この項目の選択を解除してください。",
     offProgram: "無効", resumes: "有効に変更",
@@ -158,13 +161,13 @@ type Choice = { right: PickerRight; access: "read" | "write" | "individual"; sec
 // provider permission remains an individual choice until separately classified.
 type PickerRight = Right & Partial<Pick<ReadChoice, "readChoice">> & {
   picker?: { section: string; preset: string };
-  changeChoice?: { label: Record<keyof typeof notices, string>; impact: Record<keyof typeof notices, string> };
+  individualChoice?: { label: Record<keyof typeof notices, string>; impact: Record<keyof typeof notices, string> };
 };
 
 function choice(right: PickerRight, locale: keyof typeof notices): Choice {
   const text = notices[locale];
   const individual: Choice = { right, access: "individual", section: "individual", title: text.separate };
-  if (right.mode || right.changeChoice || separateMail.has(right.id) || (right.effect !== "read" && right.effect !== "write")) return individual;
+  if (right.mode || right.individualChoice || separateMail.has(right.id) || (right.effect !== "read" && right.effect !== "write")) return individual;
   if (right.readChoice && right.effect === "read") {
     if (right.readChoice.separate) return individual;
     return { right, title: right.readChoice.title[locale], section: right.readChoice.topic, access: "read" };
@@ -192,12 +195,13 @@ export const acceptedSummary = (language: string | null) => notices[localeFor(la
 
 export const describeChoice: NonNullable<BrokerOptions["describeChoice"]> = (right: PickerRight, language) => {
   const locale = localeFor(language);
-  if (right.changeChoice) return {
-    label: right.changeChoice.label[locale], description: right.changeChoice.impact[locale],
+  if (right.individualChoice) return {
+    label: right.individualChoice.label[locale], description: right.individualChoice.impact[locale],
   };
   if (right.readChoice && right.effect === "read" && !right.mode) return {
     label: right.readChoice.label[locale],
-    description: locale === "en" ? right.description : right.readChoice.impact[locale],
+    description: (locale === "en" ? right.description : right.readChoice.impact[locale]) +
+      (right.readChoice.content ? notices[locale].untrusted : ""),
   };
   return {
     label: separateMail.get(right.id)?.[locale] ?? localizedLabel(right, locale),
@@ -218,14 +222,22 @@ export const review: NonNullable<BrokerOptions["review"]> = (selected, prior, la
   const text = notices[localeFor(language)];
   const disclosure = [text.profile, accessNotice(selected, text)].filter(Boolean).join(" ");
   const isProgram = (right: Right) => right.id === programRight.id;
-  if (!selected.some(isProgram)) return { disclosure };
+  // Show the actual intersection again even when the program checkbox is
+  // unchanged. A newly selected direct read can change an existing program.
+  const programs = selected.filter(right => right.mode === "program" && !isProgram(right));
+  const changes = programs.map(right => {
+    const reads = selected.filter(r => !r.mode && right.requiresAny?.some(group => group.includes(r.id)));
+    return [right, ...reads].map(r => describeChoice(r, language).label).join(" · ");
+  });
+  if (!selected.some(isProgram)) return changes.length ? { disclosure, changes } : { disclosure };
 
   // A retained program choice can gain or lose access when only Read mail changes.
   const active = canRun({ rights: selected });
   const wasActive = canRun({ rights: prior });
-  if (wasActive && !active) return { disclosure, changes: [text.suspended] };
-  if (!wasActive && active && prior.some(isProgram)) return { disclosure, changes: [text.resumed] };
-  return { disclosure, changes: [active ? text.active : text.inactive] };
+  const message = wasActive && !active ? text.suspended : !wasActive && active && prior.some(isProgram)
+    ? text.resumed : active ? text.active : text.inactive;
+  const mail = programs.length ? describeChoice(programRight, language).label + " · " : "";
+  return { disclosure, changes: [mail + message, ...changes] };
 };
 
 export const renderChoices: NonNullable<BrokerOptions["renderChoices"]> = (_, rights, context) => {

@@ -4,6 +4,7 @@ import { reachable } from '@m365mcp/broker/src/grants.ts';
 import type { Grant, Right } from '@m365mcp/broker/src/oauth.ts';
 import { GraphError, type Operation } from '@m365mcp/graph/src/mail.ts';
 import { operations, rights } from '@m365mcp/graph/src/catalog.ts';
+import { intent, affinity, changeIntent } from './intent.ts';
 import { canRun, programRight } from './program-policy.ts';
 import { newIntentId } from './effects.ts';
 import type { SearchOperation } from '@m365mcp/graph/src/search.ts';
@@ -113,17 +114,6 @@ const concepts: Record<string, string> = {
   'tasks.planner.history': 'changed modified edits modificada cambios historial 更新 変更履歴',
 };
 
-const commands: Record<string, string> = {
-  create: 'create add crear agregar 作成 追加',
-  add: 'add create agregar añadir crear 追加 作成',
-  delete: 'delete remove eliminar borrar 削除',
-  rename: 'rename renombrar cambiar_nombre 名前変更 名前を変更 名を変更',
-  complete: 'complete finish finalizar completar 完了',
-  check: 'check uncheck marcar desmarcar チェック',
-  recolor: 'recolor change_color cambiar_color 色を変更',
-  organize: 'organize classify clasificar organizar 整理 分類する',
-};
-
 const changes: Option[] = operations.flatMap(action => {
   if (action.effect === 'read') return [];
   const right = rights.find(r => r.id === action.right);
@@ -200,7 +190,7 @@ function signature(action: Option['actions'][number], lang: Language) {
   return `${line} ${guidance[lang].propose}${manual ? ' ' + guidance[lang].send : ''}`;
 }
 
-function rank(task: string, choices: Choice[], lang: Language, room: number): string {
+function rank(task: string, choices: Choice[], lang: Language, room: number, options: Map<string, Option>): string {
   function top(lines: string[]) {
     let result = '';
     for (const line of lines.slice(0, 3)) {
@@ -224,6 +214,7 @@ function rank(task: string, choices: Choice[], lang: Language, room: number): st
   }
   const words = Array.from(new Intl.Segmenter(lang, { granularity: 'word' }).segment(text))
     .filter(s => s.isWordLike).map(s => s.segment);
+  const request = intent(text, words);
   const phrase = '_' + words.join('_') + '_';
   const identifier = /^[\w-]+(?:\.[\w-]+)+$/.test(text);
   const japanese = (word: string) => /[\p{Script=Han}\p{Script=Katakana}\p{Script=Hiragana}]/u.test(word);
@@ -272,7 +263,8 @@ function rank(task: string, choices: Choice[], lang: Language, room: number): st
     if (contextual.has(action.op)) weight += 3;
     return weight + score('', concepts[action.op] ?? '') * 2;
   }
-  if (choices.some(c => c.right.id === 'mail.send' || c.right.id === 'mail.createReply') &&
+  if (!request.noDelivery && !request.readOnly && !request.keys.has('chat') && !request.keys.has('channel') &&
+      choices.some(c => c.right.id === 'mail.send' || c.right.id === 'mail.createReply') &&
       score('', 'send enviar envía 送信 送って') && score('', 'draft drafts reply replies response responses borrador borradores respuesta respuestas contestación contestaciones 下書き 返信 返事 回答')) {
     return guidance[lang].send;
   }
@@ -292,23 +284,7 @@ function rank(task: string, choices: Choice[], lang: Language, room: number): st
   if (categories && score('', 'note nota メモ')) contextual.add('mail.notes.get');
   if (attachments && score('', 'to_do')) contextual.add('tasks.todo.attachments');
 
-  function changeScore(choice: Choice) {
-    const id = choice.right.id;
-    const direct = score(id, choice.terms);
-    if (identifier) return direct;
-    if (id === 'mail.createDraft') return reply ? 0 : direct + (draft ? compose : 0);
-    if (id === 'mail.send' && /^email\s/.test(text) && words.includes('to')) return direct + 1;
-    if (!/^(tasks|mail)\.\w+\./.test(id)) return direct;
-    // Compiled change terms also contain target nouns. Require a matching action.
-    const verb = id.split('.').at(-1)?.split(/(?=[A-Z])/)[0];
-    const command = verb && commands[verb];
-    if (!command || !direct || /^(?:[¿]?(?:what|which|how|qué|cuántos?|cuándo)\b)/u.test(text)) return 0;
-    const intent = score('', command);
-    if (!intent) return 0;
-    const source = id.startsWith('tasks.planner.') ? 'planner' : 'to_do';
-    return direct + intent + Number(id.startsWith('tasks.') && phrase.includes('_' + source + '_'));
-  }
-  if (draft && !reply && !compose && !score('', effectTerms['mail.editDraft']!) &&
+  if (draft && !reply && !compose && !request.acts.has('create') && !request.acts.has('edit') && !request.readOnly &&
       !score('', 'status check list read show estado ver leer mostrar 一覧 確認 状態') &&
       choices.some(c => c.right.id === 'mail.editDraft' || c.right.id === 'mail.createDraft')) {
     return guidance[lang].clarify;
@@ -316,22 +292,30 @@ function rank(task: string, choices: Choice[], lang: Language, room: number): st
   const matches = choices.flatMap(choice => {
     const context = choice.context ? score(choice.right.id, choice.context) : 0;
     if (choice.context && !context) return [];
-    // Suppress change recommendations for questions about prior activity.
-    if (choice.right.effect !== 'read' && /^(?:(?:what|when|where|why|who|how) did|did|has|have|¿(?:qué|cuánto|cuándo)) /.test(text)) return [];
+    const id = choice.right.id;
+    const exactChoice = Object.values(choice.labels).some(value => normalize(value) === text) || text === id.toLowerCase();
     const change = choice.right.effect !== 'read';
-    const base = Object.values(choice.labels).some(value => normalize(value) === text) ? 100 :
-      change ? changeScore(choice) : score(choice.right.id, choice.terms);
-    if (change && !base) return [];
-    // Keep an explicit action ahead of incidental nouns in read descriptions.
-    const overlap = change ? 3 + Number(choice.right.id.startsWith('mail.') && !!mail) : 0;
-    if (choice.status !== 'on' || !choice.actions.length) {
-      return [{ choice, score: base && (base + context + overlap + 1), line: row(choice, lang) }];
-    }
-    // A broad workload match is only a fallback when no action matches.
-    return choice.actions.map(a => {
-      const hits = change ? base : score(a.op, a.terms) + readScore(a);
-      return { choice, score: hits ? hits + context + overlap + 1 : Number(base > 0), line: signature(a, lang) };
+    const off = choice.status !== 'on';
+    // Only eligible options reach this step. Inactive actions can contribute
+    // relevance, but only the consent row may appear in a response.
+    const actions = options.get(id)!.actions;
+    if (!actions.length) return [{ choice, score: exactChoice ? 100 : score(id, choice.terms), line: row(choice, lang) }];
+    const hits = actions.map(action => {
+      const exactAction = Object.values(action.label).some(value => normalize(value) === text) ||
+        (!off && text === action.op.toLowerCase());
+      let weight = 0;
+      if (exactChoice || exactAction) weight = 100;
+      else if (!identifier) {
+        if (change) {
+          if (changeIntent(request, id)) weight = 50 + (choice.context ? 0 : affinity(request, id));
+        } else if (!request.directed) {
+          weight = score(action.op, action.terms) + readScore(action) + affinity(request, action.op);
+          if (!weight && score(id, choice.terms)) weight = 0.1;
+        }
+      }
+      return { choice, score: weight, line: off ? row(choice, lang) : signature(action, lang) };
     });
+    return off ? hits.sort((a,b) => b.score - a.score).slice(0, 1) : hits;
   }).filter(m => m.score > 0).sort((a, b) => b.score - a.score);
   const first = matches[0];
   if (!first) throw new GraphError('unavailable');
@@ -342,7 +326,9 @@ function rank(task: string, choices: Choice[], lang: Language, room: number): st
   if (first.choice.status !== 'on') {
     return first.line + '\n' + guidance[lang][first.choice.status === 'off' ? 'off' : 'pending'];
   }
-  return top(matches.filter(m => m.choice.status === 'on' && (first.score === 1 || m.score > 1)).map(m => m.line));
+  if (first.choice.right.effect !== 'read') return first.line;
+  return top(matches.filter(m => m.choice.status === 'on' && m.choice.right.effect === 'read' &&
+    (first.score === 0.1 || m.score > 0.1)).map(m => m.line));
 }
 
 function bytes(value: string) {
@@ -481,10 +467,11 @@ export function createDiscovery(additions: readonly Option[], search?: Search, p
         'example ' + JSON.stringify({ rev: grant.rev, op: operation.op, args: operation.example }),
       ].join('\n'), detail);
     }
-    if (query.task !== undefined) return finish(rank(query.task, choices, locale, room));
+    if (query.task !== undefined) return finish(rank(query.task, choices, locale, room, options));
     if (query.op !== undefined) {
       const active = choices.some(c => c.right.id === programRight.id && c.status === 'on');
-      const proposals = choices.some(c => c.status === 'on' && c.actions.some(a => a.effect !== 'read'));
+      const proposals = choices.flatMap(c => c.status === 'on' && changes.some(option => option.right === c.right)
+        ? c.actions.map(a => a.op) : []);
       for (const choice of choices) {
         const action = choice.actions.find(a => a.op === query.op);
         if (!action) continue;
@@ -501,7 +488,9 @@ export function createDiscovery(additions: readonly Option[], search?: Search, p
             'JavaScript {rev,reads,code} — declare 1–8 distinct read op IDs. Async body ≤8192 UTF-8 bytes, no import or export keywords.',
             'read(op:' + action.js.replace('"(args:', '",args:'),
             'Up to 8 reads, 2 in parallel, 5 seconds. Return JSON {data} ≤12288 bytes. Check coverage.complete for partial pages.',
-            ...(mailProgram && proposals ? ['Optional proposal {op,args,intentId} beside data. Use change op details. Separate approval required.'] : []),
+            ...(mailProgram && proposals.length ? [
+              `Optional proposal {op,args,intentId} beside data with mail-only reads. Separate approval required. Allowed: ${proposals.join(', ')}.`,
+            ] : []),
           ] : []),
           `example ${JSON.stringify({ rev: grant.rev, op: action.op, args: action.example,
             ...(action.effect !== 'read' && { intentId: newIntentId() }) })}`,

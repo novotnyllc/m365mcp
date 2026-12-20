@@ -1,0 +1,319 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
+import test, { type TestContext } from "node:test";
+import { defineChange, isChangeContract } from "../../src/change.ts";
+import { changes } from "../../src/changes/documents.ts";
+import type { Format } from "../../src/changes/documents-target.ts";
+import { createDocument, documentMime, readDocument, updateDocument } from "../../src/documents.ts";
+import { listDrives, rootChildren, reads, officeReads } from "../../src/reads/files.ts";
+import { MailReader, type GraphGrant } from "../../src/transport.ts";
+
+const tid = "00000000-0000-0000-0000-000000000001";
+const siteId = "00000000-0000-0000-0000-000000000002";
+const webId = "00000000-0000-0000-0000-000000000003";
+const listId = "00000000-0000-0000-0000-000000000004";
+const driveId = "b!drive";
+const metadata = { sharepointIds: { tenantId: tid, siteId, webId, listId }, eTag: '"v1"' };
+const folder = { ...metadata, id: "folder", name: "Notes", folder: {}, size: 0, parentReference: { id: "root", driveId, path: "/drive/root:" } };
+const mime = { text: "text/plain", ...documentMime };
+const formats = ["text", "docx", "pptx"] as const;
+const resource = "https://graph.microsoft.com/v1.0/drives/b!drive/items/";
+const find = "Draft", replacement = "Final & $1", text = "Draft note";
+
+function hash(bytes: Uint8Array) {
+  return createHash("sha256").update(bytes).digest("base64url");
+}
+
+async function setup(t: TestContext, format: Format, create: boolean, driveType = "business") {
+  const action = changes.find(c => c.right.id === "files." + format + (create ? ".create" : ".replace"));
+  assert.ok(action);
+  const name = "First note." + (format === "text" ? "txt" : format);
+  const before = format === "text" ? new TextEncoder().encode("\ufeffDraft note\r\n") : createDocument(format, text);
+  const expected = create ? format === "text" ? new TextEncoder().encode(text) : createDocument(format, text) :
+    format === "text" ? new TextEncoder().encode("\ufeffFinal & $1 note\r\n") : updateDocument(format, before, find, replacement);
+  const file = { ...metadata, id: "file", name, file: { mimeType: mime[format] }, cTag: "content",
+    parentReference: { id: "folder", driveId, path: "/drives/b!drive/root:/Notes" }, size: before.length };
+  const item = create ? folder : file;
+  const result = { ...file, size: expected.length, eTag: '"v2"', cTag: "saved", "@microsoft.graph.downloadUrl": "hidden" };
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  const records = new Map<string, string>();
+  const available = [...reads, ...officeReads];
+  const reader = new MailReader(() => ({
+    async put(_, value, _expiry, check) {
+      check();
+      const key = String(records.size + 1).padStart(43, "x");
+      records.set(key, value);
+      return key;
+    },
+    async get(_, key) { return records.get(key); },
+  }), { exec(q, ...args) { return db.prepare(q).all(...args); } }, available);
+  const grant: GraphGrant = {
+    identity: { tid, oid: "subject" }, clientId: "app", lineage: "first", generation: 1,
+    revision: 1, rev: "current", policyVersion: "v1", rights: [action.right, ...available.map(read => read.right)],
+    recheck() {},
+    async dispatch(_, prepare) { return prepare("fixture")(); },
+  };
+  const calls: Request[] = [];
+  const responses = [
+    () => Response.json({ value: [{ id: driveId, driveType, name: "Local", owner: { user: { id: "subject" } } }] }),
+    () => Response.json({ value: [item] }),
+  ];
+  t.mock.method(globalThis, "fetch", async (request: Request) => {
+    calls.push(request);
+    return responses.shift()?.() ?? new Response(null, { status: 500 });
+  });
+  const drive = (await reader.read(grant, listDrives.right.id, {})).items[0]?.id;
+  const ref = (await reader.read(grant, rootChildren.right.id, { driveId: drive })).items[0]?.id;
+  const args = { driveId: drive, driveItemId: ref, ...(create ? { name, text } : { find, replacement }) };
+  const meta = () => Response.json(item);
+  const content = () => new Response(before, { status: format === "text" ? 206 : 200,
+    headers: { "Content-Type": mime[format], ...(format === "text" &&
+      { "Content-Range": "bytes 0-" + (before.length - 1) + "/" + before.length }) } });
+  const checks = create ? [meta] : [meta, content, meta];
+  return { grant, calls, responses, checks, result, args, item, before, expected, name, action,
+    plan: (input: unknown = args) => action.plan(grant, input, reader) };
+}
+
+test("closed candidates pin the two distinct PUT sources and each selected read authority", () => {
+  assert.equal(changes.length, 6);
+  const injected = { documentAction: "docx.create", path: "/me" } as const;
+  assert.throws(() => defineChange(injected));
+  for (const c of changes) {
+    assert.ok(isChangeContract(c));
+    assert.ok(c.requiresProof);
+    assert.equal(c.right.revision, "2");
+    const { version, operationId, path, method, scope, documentation, preconditions } = c.transport;
+    const create = c.right.id.endsWith(".create");
+    assert.deepEqual([version, method, scope, documentation], ["v1.0", "PUT", "Files.ReadWrite", "driveitem-put-content"]);
+    assert.equal(path, "/drives/{drive-id}/items/{driveItem-id}" + (create ? ":/{name}:/content" : "/content"));
+    assert.equal(operationId, create ? "v1.0:api/driveitem-put-content.md#PUT /drives/{}/items/{}:/{}:/content" : "drives.UpdateItemsContent");
+    const transport = JSON.parse(preconditions);
+    assert.equal(transport.condition, create ? "@microsoft.graph.conflictBehavior=fail" : "If-Match");
+    assert.deepEqual(transport.preflights, c.preflights);
+    assert.deepEqual(c.preflights.map(p => [p.version, p.method, p.operationId, p.scope, p.consumer]), [
+      ["v1.0", "GET", "drives.GetItems", "Files.Read", operationId],
+      ...(!create ? [["beta", "GET", "drives.GetItemsContentStream", "Files.Read", operationId]] : []),
+    ]);
+    assert.deepEqual(c.requiresRights, ["files.drive.item.get",
+      ...(!create ? [transport.format === "text" ? "files.textRange" : "files.document." + transport.format] : [])]);
+  }
+});
+
+for (const format of formats) for (const create of [true, false]) {
+  test(format + (create ? " fail-if-exists create" : " conditional file replacement") + " sends only the reviewed bytes", async t => {
+    const { plan, args, responses, checks, result, expected, before, name, calls, item } = await setup(t, format, create);
+    const proposal = plan();
+    responses.push(...checks, ...checks, () => Response.json(result, { status: create ? 201 : 200 }));
+    const approved = await proposal.review();
+    assert.ok(approved.expiresAt && approved.expiresAt > Date.now());
+    assert.equal(approved.target, hash(new TextEncoder().encode(JSON.stringify(["files.drive", driveId]))));
+    assert.ok(approved.fields.some(f => f.value === hash(expected)));
+    assert.equal(approved.fields.find(f => f.label === "Folder path")?.value, "/Notes");
+    if (!create) assert.ok(approved.fields.some(f => f.value === hash(before)));
+    assert.doesNotMatch(JSON.stringify(approved), /ref_|fixture|downloadUrl/);
+    const dispatch = plan(JSON.parse(JSON.stringify(args)));
+    assert.deepEqual(await dispatch.review(), approved);
+    const start = dispatch.prepare(approved, "fixture");
+    const count = calls.length;
+    const pending = start();
+    assert.equal(calls.length, count + 1);
+    assert.deepEqual(await pending, { status: "Completed" });
+    assert.throws(() => dispatch.prepare(approved, "fixture"));
+    await assert.rejects(start());
+    await assert.rejects(dispatch.review());
+    const uploads = calls.filter(c => c.method === "PUT");
+    assert.equal(uploads.length, 1);
+    const [put] = uploads;
+    assert.ok(put);
+    assert.ok(calls.every(req => req.redirect === "manual" && req.headers.get("Authorization") === "Bearer fixture"));
+    assert.equal(put.url, resource + (create ? "folder:/" + encodeURIComponent(name) + ":/content?@microsoft.graph.conflictBehavior=fail" : "file/content"));
+    assert.equal(put.headers.get("If-Match"), create ? null : item.eTag);
+    assert.equal(put.headers.get("Content-Type"), "text/plain");
+    const bytes = new Uint8Array(await put.arrayBuffer());
+    assert.deepEqual(bytes, expected);
+    if (format !== "text") assert.equal(readDocument(format, bytes).text, create ? text : replacement + " note");
+    const gets = calls.slice(2, -1);
+    assert.equal(gets.length, create ? 2 : 6);
+    if (!create) {
+      assert.equal(gets[1]?.url, "https://graph.microsoft.com/beta/drives/b!drive/items/file/contentStream");
+      assert.equal(gets[1]?.headers.get("Range"), format === "text" ? "bytes=0-" + (before.length - 1) : null);
+      assert.equal(gets[0]?.url, gets[2]?.url);
+    }
+  });
+}
+
+test("only simple new names and plain text are accepted, before any provider check", async t => {
+  const { plan, args, calls } = await setup(t, "docx", true);
+  for (const name of ["a.txt", "../a.docx", "a%2fb.docx", "a#b.docx", "a:b.docx", "b?.docx", ".a.docx", "a .docx",
+    "CON.docx", "lPt2.docx", "a_vti_b.docx", "x.exe.docx", "a.docx\n", "a\\b.docx", "a ".repeat(80) + "b.docx"]) {
+    assert.throws(() => plan({ ...args, name }), { code: "invalid_arguments" });
+  }
+  for (const extra of [{ text: "a\u202eb" }, { text: "a\n" }, { text: "x".repeat(4001) }, { text: "" },
+    { url: "https://example.invalid" }, { bytes: "arbitrary" }, { driveItemId: "folder" }, { driveId }]) {
+    assert.throws(() => plan({ ...args, ...extra }), { code: "invalid_arguments" });
+  }
+  assert.equal(calls.length, 2);
+});
+
+test("foreign, shared, stale and misclassified targets stop before an upload", async t => {
+  for (const create of [true, false]) await t.test(create ? "folder" : "file", async t => {
+    const { plan, responses, calls, item } = await setup(t, "docx", create);
+    for (const delta of [{ id: "other" }, { shared: {} }, { package: {} }, { pendingOperations: {} }, { deleted: {} },
+      { remoteItem: {} }, { malware: {} }, { eTag: 'W/"weak"' }, { eTag: "*" }, { sharepointIds: { ...metadata.sharepointIds, tenantId: webId } },
+      { parentReference: { id: "root", driveId: "b!other" } }, create ? { folder: undefined } : { eTag: '"changed"' }]) {
+      responses.push(() => Response.json({ ...item, ...delta }));
+      await assert.rejects(plan().review());
+    }
+    assert.equal(calls.filter(req => req.method !== "GET" || req.url.endsWith("contentStream")).length, 0);
+  });
+});
+
+test("personal drives and stale prerequisite contracts cannot authorize an upload", async t => {
+  const { grant, plan, calls } = await setup(t, "docx", false, "personal");
+  await assert.rejects(plan().review());
+  grant.rights = grant.rights.map(r => r.id === "files.document.docx" ? { ...r, limits: "older" } : r);
+  assert.throws(() => plan(), { code: "unavailable" });
+  assert.equal(calls.length, 2);
+});
+
+test("the content preflight rejects redirects, changed metadata and unapproved replacement bytes", async t => {
+  const { plan, responses, checks, calls, item, before } = await setup(t, "text", false);
+  responses.push(() => Response.json(item), () => Response.redirect("https://example.invalid/forbidden"));
+  await assert.rejects(plan().review());
+  responses.push(...checks.slice(0, 2), () => Response.json({ ...item, cTag: "new" }));
+  await assert.rejects(plan().review());
+  responses.push(...checks, ...checks);
+  const p = plan();
+  const review = await p.review();
+  before[before.length - 3] = 97;
+  await p.review();
+  assert.throws(() => p.prepare(review, "fixture"));
+  assert.ok(calls.every(c => c.method === "GET" && new URL(c.url).hostname === "graph.microsoft.com"));
+});
+
+test("ambiguous and missing edits cannot produce a prepared request", async t => {
+  const { plan, args, responses, checks } = await setup(t, "text", false);
+  for (const find of ["t", "not present"]) {
+    responses.push(...checks);
+    await assert.rejects(plan({ ...args, find }).review(), { code: "invalid_arguments" });
+  }
+});
+
+test("proof withdrawal before dispatch prevents the PUT even after preparation", async t => {
+  const { grant, plan, responses, checks, calls } = await setup(t, "pptx", false);
+  responses.push(...checks);
+  const p = plan();
+  const start = p.prepare(await p.review(), "fixture");
+  grant.rights = grant.rights.filter(r => r.id !== "files.drive.root.children.list");
+  await assert.rejects(start(), { code: "unavailable" });
+  assert.ok(calls.every(c => c.method === "GET"));
+});
+
+test("conflicts, ambiguous successes, throttling and lost responses never retry", async t => {
+  for (const status of [409, 412, 423, 429, 503, 302, 200, 201, 0]) await t.test(String(status), async t => {
+    const { plan, responses, checks, result, calls } = await setup(t, "docx", false);
+    responses.push(...checks, () => {
+      if (!status) throw new Error("response lost");
+      return Response.json({ ...result, id: "different" }, { status });
+    });
+    const p = plan();
+    const start = p.prepare(await p.review(), "fixture");
+    assert.deepEqual(await start(), [409, 412, 423].includes(status) ? { status: "Rejected", conflict: true } :
+      status === 429 ? { status: "Rejected" } : { status: "Unknown" });
+    assert.equal(calls.filter(c => c.method === "PUT").length, 1);
+  });
+});
+
+test("an approval object cannot mutate the prepared version or redirect a later upload", async t => {
+  const { plan, responses, checks, calls, result } = await setup(t, "text", false);
+  responses.push(...checks, () => Response.json(result));
+  const p = plan();
+  const review = await p.review();
+  const approved = structuredClone(review);
+  const guard = review.preconditions;
+  assert.ok(guard && typeof guard === "object" && "item" in guard && guard.item && typeof guard.item === "object");
+  Object.assign(guard.item, { eTag: '"substitute"', id: "other" });
+  assert.deepEqual(await p.prepare(approved, "fixture")(), { status: "Completed" });
+  const put = calls.at(-1);
+  assert.equal(put?.headers.get("If-Match"), '"v1"');
+  assert.equal(put?.url, resource + "file/content");
+});
+
+test("a destination change requires a new review even when the same bytes would be created", async t => {
+  const { plan, item, responses, checks, calls } = await setup(t, "docx", true);
+  responses.push(...checks, () => Response.json({ ...item, eTag: '"v2"', name: "Moved" }));
+  const p = plan();
+  const before = await p.review();
+  await p.review();
+  assert.throws(() => p.prepare(before, "fixture"));
+  assert.ok(calls.every(c => c.method === "GET"));
+});
+
+test("a mismatched saved name or format cannot confirm success or trigger a second try", async t => {
+  for (const delta of [{ name: "renamed.docx" }, { file: { mimeType: "text/plain" } }, { size: 0 }, { shared: {} }]) {
+    await t.test(Object.keys(delta)[0] ?? "", async t => {
+      const { plan, responses, checks, result, calls } = await setup(t, "docx", true);
+      responses.push(...checks, () => Response.json({ ...result, ...delta }, { status: 201 }));
+      const p = plan();
+      assert.deepEqual(await p.prepare(await p.review(), "fixture")(), { status: "Unknown" });
+      assert.equal(calls.filter(c => c.method === "PUT").length, 1);
+    });
+  }
+});
+
+test("an authenticated, decoded folder path distinguishes same-name targets without disclosing provider URLs", async t => {
+  for (const create of [true, false]) await t.test(create ? "folder" : "file", async t => {
+    const { plan, responses, checks, item, calls } = await setup(t, "text", create);
+    const row = (ancestor: string) => () => Response.json({ ...item, webUrl: "https://example.invalid/hidden",
+      parentReference: { ...item.parentReference, path: "/drives/b!drive/root:/" + ancestor + (create ? "" : "/Notes") } });
+    const content = checks[1];
+    for (const ancestor of ["My%20files/%E6%97%A5%E6%9C%AC", "Moved"]) {
+      const meta = row(ancestor);
+      responses.push(meta, ...(!create && content ? [content, meta] : []));
+    }
+    const p = plan();
+    const approved = await p.review();
+    assert.equal(approved.fields.find(f => f.label === "Folder path")?.value, "/My files/日本/Notes");
+    assert.doesNotMatch(JSON.stringify(approved), /https:|\/drives\/b!|\/drive\/root:|%20|hidden/);
+    const current = await p.review();
+    assert.equal(current.fields.find(f => f.label === "Folder path")?.value, "/Moved/Notes");
+    assert.throws(() => p.prepare(approved, "fixture"));
+    assert.ok(calls.every(req => req.method === "GET" && !req.url.includes("Moved")));
+  });
+});
+
+test("missing, foreign, ambiguous and malformed paths cannot reach approval or content", async t => {
+  const { plan, item, responses, calls } = await setup(t, "text", false);
+  for (const path of [undefined, "", "/drives/b!other/root:/Notes", "https://example.invalid/drive/root:/Notes",
+    "/drive/root:Notes", "/drive/root://Notes", "/drive/root:/Notes/", "/drive/root:/Unsafe%2FNotes",
+    "/drive/root:/%5CNotes", "/drive/root:/%252e%252e", "/drive/root:/%FF", "/drive/root:/%2E%2E",
+    "/drive/root:/%00", "/drive/root:/a%20", "/drive/root:/%E2%80%AE", "/drive/root:/a?token=x",
+    "/drive/root:/a#url", "/drive/root:/a%3A", "/drive/root:/" + "a".repeat(256)]) {
+    responses.push(() => Response.json({ ...item, parentReference: { ...item.parentReference, path } }));
+    await assert.rejects(plan().review(), { code: "unavailable" });
+  }
+  for (const patch of [{ name: "Another" }, { driveType: "personal" }, { shareId: "private" }]) {
+    responses.push(() => Response.json({ ...item, parentReference: { ...item.parentReference, ...patch } }));
+    await assert.rejects(plan().review(), { code: "unavailable" });
+  }
+  assert.ok(calls.every(req => req.method === "GET" && !req.url.includes("contentStream")));
+});
+
+test("path drift during a read prevents upload, and path drift on the saved item cannot confirm success", async t => {
+  const { plan, responses, checks, item, result } = await setup(t, "docx", false);
+  const parentReference = { ...item.parentReference, path: "/drive/root:/Another/Notes" };
+  responses.push(...checks.slice(0, 2), () => Response.json({ ...item, parentReference }));
+  await assert.rejects(plan().review(), { code: "unavailable" });
+  responses.push(...checks, () => Response.json({ ...result, parentReference }));
+  const p = plan();
+  assert.deepEqual(await p.prepare(await p.review(), "fixture")(), { status: "Unknown" });
+});
+
+test("an earlier approval contract cannot authorize the path-aware operation", async t => {
+  const { plan, grant, action, calls } = await setup(t, "docx", true);
+  grant.rights = grant.rights.map(r => r.id === action.right.id ? { ...r, revision: "1" } : r);
+  assert.throws(() => plan(), { code: "unavailable" });
+  assert.equal(calls.length, 2);
+});

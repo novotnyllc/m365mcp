@@ -2,6 +2,10 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { defineRead, type ReadSpec } from "./contracts.ts";
 import type { EffectGuidance, EffectOutcome, EffectPlan, EffectReview } from "./effects.ts";
+import { defineCalendarChange, type CalendarChangeSpec } from "./change-calendar.ts";
+import { defineDocumentChange, type DocumentChangeSpec } from "./changes/documents-wire.ts";
+import { defineOneNoteChange, type OneNoteChangeSpec } from "./change-onenote.ts";
+import { defineSharePointChange, type SharePointChangeSpec } from "./change-sharepoint.ts";
 import { defineTeamsChange, type TeamsChangeSpec } from "./change-teams.ts";
 import { compileMailAction, type MailActionSpec } from "./mail-action.ts";
 import { GraphError, id, object } from "./mail.ts";
@@ -30,7 +34,7 @@ export type ChangeSpec = Pick<ReadSpec, "op" | "topic" | "source" | "label" | "d
     | { method: "POST"; status: 201; guard: "create"; fields: readonly Key[]; preflight?: never }
     | ({ preflight: Pin & { display: "title" | "displayName" | "name" | "subject"; scope?: string; skipSelect?: true } } & (
     | { method: "PATCH"; status: 200 | 204; guard: "etag" | "reread"; fields: readonly Key[]; complete?: "status" | "percentComplete" }
-    | { method: "POST"; status: 201; guard: "reread"; fields: readonly Key[]; parentField?: "parentFolderId" | "parentEntityId" }
+    | { method: "POST"; status: 201; guard: "reread"; fields: readonly Key[]; parentField?: "parentFolderId" | "parentEntityId" | "planId" }
     | { method: "DELETE"; status: 204; guard: "etag"; fields: readonly [] }
   )));
 
@@ -54,9 +58,29 @@ function compileChange(descriptor: ChangeSpec) {
   const { op, revision, scope, target, version, path, method, fields, ids, consumes, preflight, guard,
     status, operationId, documentation, topic, source, terms, label, description } = spec;
   const guidance = Object.freeze(spec.guidance);
-  checkMail(spec);
+  if (op === "tasks.todo.createList" || path === "/me/todo/lists") {
+    check(op === "tasks.todo.createList" && target === "me" && path === "/me/todo/lists" &&
+      operationId === "me.todo.CreateLists" && documentation === "todo-post-lists" && version === "v1.0" &&
+      method === "POST" && status === 201 && guard === "create" && scope === "Tasks.ReadWrite" &&
+      !preflight && fields.join() === "displayName" && !Object.keys(ids).length && !Object.keys(consumes).length);
+  } else checkMail(spec);
   const partial = op === "mail.messages.organize";
   const parentField = "parentField" in spec ? spec.parentField : undefined;
+  const inPlan = parentField === "planId";
+  const bucket = op === "tasks.planner.createBucket";
+  const bucketBody = bucket ? { orderHint: " !" } : undefined;
+  if (inPlan || bucket || op === "tasks.planner.createTask" || path === "/planner/tasks" || path === "/planner/buckets") {
+    const plan = consumes.plannerPlanId;
+    check(inPlan && version === "v1.0" && method === "POST" && guard === "reread" && status === 201 &&
+      scope === "Tasks.ReadWrite" && ids["plannerPlan-id"] === "plannerPlanId" &&
+      plan?.kind === "tasks.planner.plan" && !plan.global && plan.from.length === 1 && plan.from[0] === "tasks.planner.plans" &&
+      preflight.path === "/planner/plans/{plannerPlan-id}" && preflight.display === "title" &&
+      preflight.operationId === "planner.GetPlans" && preflight.documentation === "plannerplan-get" &&
+      (bucket ? path === "/planner/buckets" && operationId === "planner.CreateBuckets" &&
+          documentation === "planner-post-buckets" && fields.join() === "name" :
+        op === "tasks.planner.createTask" && path === "/planner/tasks" && operationId === "planner.CreateTasks" &&
+          documentation === "planner-post-tasks" && fields.join() === "title"));
+  }
   const postComment = op === "tasks.planner.postComment";
   if (postComment || fields.some(key => key === "content") || parentField === "parentEntityId" ||
       path === "/planner/tasks/{plannerTask-id}/messages") {
@@ -73,8 +97,8 @@ function compileChange(descriptor: ChangeSpec) {
   const suffix = preflight ? path.slice(preflight.path.length) : "";
   if (preflight) {
     check(/\/\{[\w-]+\}$/.test(preflight.path) && ["title", "displayName", "name", "subject"].includes(preflight.display));
-    check(method === "POST" ? path.startsWith(preflight.path) && /^\/[A-Za-z]+$/.test(suffix) &&
-    status === 201 && guard === "reread" : path === preflight.path && (
+    check(method === "POST" ? (inPlan || path.startsWith(preflight.path) && /^\/[A-Za-z]+$/.test(suffix)) &&
+      status === 201 && guard === "reread" : path === preflight.path && (
       method === "DELETE" ? status === 204 && guard === "etag" :
         method === "PATCH" && (status === 200 || status === 204) && (guard === "reread" || guard === "etag")));
   }
@@ -113,7 +137,7 @@ function compileChange(descriptor: ChangeSpec) {
   check(schema.safeParse(example).success && (!partial || fields.some(key => key in example)));
   const read = preflight && defineRead({
     op, revision, scope: preflight.scope ?? scope, target, version, topic, source, terms, label, description,
-    method: "GET", effect: "read", paging: "single", ids, fields: projected,
+    method: "GET", effect: "read", paging: "single", ids, consumes, fields: projected,
     path: preflight.path, operationId: preflight.operationId, documentation: preflight.documentation,
     skipSelect: preflight.skipSelect, args: Object.fromEntries(keys.map(key => [key, "id"])),
     example: Object.fromEntries(keys.map(key => [key, spec.example[key]])),
@@ -125,7 +149,8 @@ function compileChange(descriptor: ChangeSpec) {
     id: op, version, method, path, operationId, documentation, scope, target, effect: "write" as const, authority: op,
     role: "change" as const, paging: "single", projection: JSON.stringify(status === 204 ? {} :
       { id: "id", ...(parentField && { [parentField]: "id" }), ...(postComment && { mentions: [] }), ...Object.fromEntries(fields.map(key => [key, scalar(key)])), ...(complete && { [complete]: projected[complete] }) }),
-    preconditions: JSON.stringify({ args, ids, consumes, fields, fixed, parentField, guard, status, preflights }),
+    preconditions: JSON.stringify({ args, ids, consumes, fields, fixed: bucketBody ?? fixed,
+      parentField, planIdFrom: inPlan ? "plannerPlanId" : undefined, guard, status, preflights }),
   });
   const limits = digest([1, transport, guidance, label.en]);
   const right = Object.freeze({ id: op, revision, effect: transport.effect, label: label.en,
@@ -147,7 +172,7 @@ function compileChange(descriptor: ChangeSpec) {
     const refs = Object.fromEntries(keys.map(key => [key, parsed.data[key]]));
     const body = fixed ?? Object.fromEntries(fields.filter(key => parsed.data[key] !== undefined).map(key => [key, parsed.data[key]]));
     let prepared = false;
-    let state: { json: string; url: URL; tag?: string; currentId: unknown; recheck(): void } | undefined;
+    let state: { json: string; url: URL; payload: string; tag?: string; currentId: unknown; recheck(): void } | undefined;
 
     async function inspect() {
       if (!read) {
@@ -167,7 +192,7 @@ function compileChange(descriptor: ChangeSpec) {
           check(!Object.hasOwn(data, "@odata.nextLink"));
           const current = step.project(data);
           checkMailState(path, data, body);
-          if (postComment) check(text.safeParse(current.title).success && String(current.title).trim());
+          if (postComment || inPlan) check(text.safeParse(current.title).success && String(current.title).trim());
           if (complete) {
             const before = current[complete];
             check(text.safeParse(current.title).success && String(current.title).trim() &&
@@ -196,7 +221,9 @@ function compileChange(descriptor: ChangeSpec) {
       authorize();
       proof.recheck();
       const target = digest(url.pathname.slice(version.length + 1));
-      if (method === "POST") url.pathname += suffix;
+      if (inPlan) url.pathname = "/" + version + path;
+      else if (method === "POST") url.pathname += suffix;
+      const payload = inPlan ? { planId: current.id, ...body, ...bucketBody } : body;
       const review = {
         title: label.en, target, expiresAt: proof.expiresAt,
         fields: [
@@ -205,12 +232,13 @@ function compileChange(descriptor: ChangeSpec) {
           ...Object.entries(current).filter(([key]) => key !== "id")
             .map(([key, value]) => ({ label: "Current " + key, value: JSON.stringify(value) })),
           ...Object.entries(body).map(([key, value]) => ({ label: "New " + key, value: JSON.stringify(value) })),
+          ...(bucketBody ? [{ label: "New orderHint", value: JSON.stringify(bucketBody.orderHint) }] : []),
           ...(guard === "reread" ? [{ label: "Concurrency", value:
             "A simultaneous change after the final check may be lost. There is no atomic version check." }] : []),
         ],
-        preconditions: { ids: proof.args, current, tag, body, version, operationId },
+        preconditions: { ids: proof.args, current, tag, body: payload, version, operationId },
       };
-      state = { json: JSON.stringify(review), url, tag, currentId: current.id, recheck: proof.recheck };
+      state = { json: JSON.stringify(review), url, payload: JSON.stringify(payload), tag, currentId: current.id, recheck: proof.recheck };
       return structuredClone(review);
     }
 
@@ -223,7 +251,7 @@ function compileChange(descriptor: ChangeSpec) {
       step.recheck();
       const controller = new AbortController();
       const wire = request(step.url, controller, bearer, method,
-        method === "DELETE" ? undefined : JSON.stringify(body), guard === "etag" ? step.tag : undefined);
+        method === "DELETE" ? undefined : step.payload, guard === "etag" ? step.tag : undefined);
       return reader.prepareMail(grant, controller, async (throttle): Promise<EffectOutcome> => {
         authorize();
         step.recheck();
@@ -258,8 +286,12 @@ function compileChange(descriptor: ChangeSpec) {
     requiresProof: guard !== "create", requiresRights: Object.freeze<string[]>([]) });
 }
 
-export function defineChange(descriptor: ChangeSpec | MailActionSpec | TeamsChangeSpec) {
-  const contract = "teamsAction" in descriptor ? defineTeamsChange(descriptor) :
+export function defineChange(descriptor: ChangeSpec | MailActionSpec | TeamsChangeSpec | CalendarChangeSpec | DocumentChangeSpec | OneNoteChangeSpec | SharePointChangeSpec) {
+  const contract = "calendarAction" in descriptor ? defineCalendarChange(descriptor) :
+    "documentAction" in descriptor ? defineDocumentChange(descriptor) :
+    "notesAction" in descriptor ? defineOneNoteChange(descriptor) :
+    "sharepointAction" in descriptor ? defineSharePointChange(descriptor) :
+    "teamsAction" in descriptor ? defineTeamsChange(descriptor) :
     "mailAction" in descriptor ? compileMailAction(descriptor) : compileChange(descriptor);
   const { right, operation, transport, guidance } = contract;
   check(transport.authority === operation.op && operation.op === right.id && operation.right === right.id &&

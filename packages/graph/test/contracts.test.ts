@@ -3,12 +3,13 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { defineRead, type ReadSpec, type ReadContract } from "../src/contracts.ts";
+import { issueReferences } from "../src/references.ts";
 import { extraReads } from "../src/registry.ts";
 import { rights } from "../src/mail.ts";
 import { MailReader, pageExpiry, type GraphGrant } from "../src/transport.ts";
 
 const args = { listId: "A=", title: "Pat's list & others" };
-const list = {
+const template = {
   op: "fixture.list", topic: "fixture.rows", source: "Fixture", revision: "1", effect: "read",
   label: { en: "List", es: "Lista", ja: "一覧" }, terms: "rows", description: "List rows.", example: args,
   scope: "Fixture.Read", version: "beta", method: "GET", target: "me", path: "/me/lists/{list-id}/rows",
@@ -16,6 +17,10 @@ const list = {
   fields: { id: "id", title: "string", metadata: { nullable: { name: "string" } }, values: [{ n: "number", ok: "boolean" }] },
   args: { listId: "id", title: "text" }, ids: { "list-id": "listId" }, filter: { field: "title", op: "eq", arg: "title" },
 } as const satisfies ReadSpec;
+const issuer = defineRead({ ...template, op: "fixture.issuer", args: {}, ids: {}, filter: undefined, example: {},
+  path: "/me/selection", produces: { field: "id", kind: "fixture.selected" } });
+const selected = { kind: "fixture.selected", from: [issuer.operation.op] };
+const list = { ...template, consumes: { listId: selected } };
 const search = {
   op: "fixture.find", topic: list.topic, source: list.source, revision: "1", effect: "read",
   label: list.label, terms: "find", description: "Find matches.", example: { term: "a" },
@@ -32,13 +37,14 @@ function fixture(t: TestContext, contract: ReadContract, respond: (request: Requ
   const sql = { exec(query: string, ...params: (string | number)[]) { return db.prepare(query).all(...params); } };
   const calls: Request[] = [];
   let record: string | undefined;
+  const records = new Map<string, string>();
   const store = {
-    async get() { return record; },
+    async get(_: string, key: string) { return key === cursor ? record : records.get(key); },
     async put(_: string, value: string) { record = value; return cursor; },
   };
   const grant: GraphGrant = {
     identity: { tid: "tenant", oid: "subject" }, clientId: "app", lineage: "first",
-    generation: 1, revision: 1, rev: "current", policyVersion: "v1", rights: [contract.right],
+    generation: 1, revision: 1, rev: "current", policyVersion: "v1", rights: [contract.right, issuer.right],
     recheck() {},
     async dispatch(id, prepare) {
       assert.equal(id, contract.operation.op);
@@ -54,12 +60,27 @@ function fixture(t: TestContext, contract: ReadContract, respond: (request: Requ
   };
   t.mock.method(globalThis, "fetch", async (request: Request) => { calls.push(request); return respond(request); });
   const open = (reads?: readonly ReadContract[]) => new MailReader(() => store, sql, reads);
-  return { open, grant, calls, reader: open([contract]) };
+  async function protect(raw: Record<string, unknown>) {
+    const input = { ...raw };
+    for (const key of Object.keys(contract.references?.consumes ?? {})) {
+      const item = { id: input[key] };
+      await issueReferences(grant, { ...store, async put(_, value, _expires, check) {
+        check();
+        const token = crypto.randomUUID();
+        records.set(token, value);
+        return token;
+      } }, issuer.right, { field: "id", kind: selected.kind }, [], {}, [item],
+        { ancestors: [], expiresAt: Date.now() + 600_000, recheck: grant.recheck });
+      input[key] = item.id;
+    }
+    return input;
+  }
+  return { open, grant, calls, reader: open([contract, issuer]), protect };
 }
 
 test("typed beta page preserves only declared nested fields and exact bound continuation", async t => {
   const contract = defineRead(list);
-  const { grant, reader, calls } = fixture(t, contract, request => Response.json(
+  const { grant, reader, calls, protect } = fixture(t, contract, request => Response.json(
     request.url.includes("$skip") ? { value: [{ ...row, metadata: null }] } : {
       value: [{ ...row, extra: "PRIVATE", metadata: { ...row.metadata, extra: "PRIVATE" },
         values: [{ ...row.values[0], extra: "PRIVATE" }] }],
@@ -70,7 +91,7 @@ test("typed beta page preserves only declared nested fields and exact bound cont
   assert.match(contract.operation.js, /Array<\{n:number,ok:boolean\}>/);
   assert.equal(contract.transport.operationId, list.operationId);
   assert.equal(contract.transport.authority, list.op);
-  const page = await reader.read(grant, list.op, args);
+  const page = await reader.read(grant, list.op, await protect(args));
   assert.deepEqual(page, { items: [row], complete: false, cursor });
   const first = calls[0];
   assert.ok(first);
@@ -82,10 +103,10 @@ test("typed beta page preserves only declared nested fields and exact bound cont
   assert.deepEqual(Object.fromEntries(url.searchParams), {
     $top: "5", $select: "id,title,metadata,values", $filter: "title eq 'Pat''s list & others'",
   });
-  await assert.rejects(reader.read(grant, list.op, { ...args, listId: "B" }, cursor), { code: "invalid_cursor" });
-  await assert.rejects(reader.read({ ...grant, rev: "prior" }, list.op, args, cursor), { code: "invalid_cursor" });
+  await assert.rejects(reader.read(grant, list.op, await protect({ ...args, listId: "B" }), cursor), { code: "invalid_cursor" });
+  await assert.rejects(reader.read({ ...grant, rev: "prior" }, list.op, await protect(args), cursor), { code: "invalid_arguments" });
   assert.equal(calls.length, 1);
-  assert.deepEqual(await reader.read(grant, list.op, args, cursor), { items: [{ ...row, metadata: null }], complete: true });
+  assert.deepEqual(await reader.read(grant, list.op, await protect(args), cursor), { items: [{ ...row, metadata: null }], complete: true });
   assert.equal(calls[1]?.url, first.url + "&$skip=3");
 });
 
@@ -121,7 +142,7 @@ test("offline catalog entries do not enable dispatch on the default reader", asy
 
 test("contract evidence, effect, local revision, target and scope are checked before dispatch", async t => {
   const contract = defineRead(list);
-  const { open, grant, reader, calls } = fixture(t, contract, () => Response.json({}));
+  const { open, grant, reader, calls, protect } = fixture(t, contract, () => Response.json({}));
   assert.throws(() => open([contract, contract]), /Duplicate/);
   assert.throws(() => open([{ ...contract }]), /Untrusted/);
   assert.throws(() => open([defineRead({ ...list, op: "mail.list" })]), /Duplicate/);
@@ -132,12 +153,13 @@ test("contract evidence, effect, local revision, target and scope are checked be
     [{ ...right, effect: "write" }], [{ ...right, limits: undefined }], [otherTarget.right]]) {
     await assert.rejects(reader.read({ ...grant, rights: allowed }, list.op, args), { code: "unavailable" });
   }
+  const input = await protect(args);
   for (const change of [{ listId: ".." }, { listId: "a/b" }, { listId: "%2f" }, { version: "v1.0" }, { path: "/me" },
     { account: "other" }, { $filter: "raw" }, { $expand: "*" }, { title: null }, { limit: 11 }]) {
-    await assert.rejects(reader.read(grant, list.op, { ...args, ...change }), { code: "invalid_arguments" });
+    await assert.rejects(reader.read(grant, list.op, { ...input, ...change }), { code: "invalid_arguments" });
   }
   const aborted = AbortSignal.abort();
-  await assert.rejects(reader.read(grant, list.op, args, undefined, aborted), { name: "AbortError" });
+  await assert.rejects(reader.read(grant, list.op, input, undefined, aborted), { name: "AbortError" });
   assert.equal(calls.length, 0);
 });
 
@@ -149,9 +171,9 @@ test("unsafe descriptors fail at registration and changed response types cannot 
     assert.throws(() => defineRead(JSON.parse(JSON.stringify({ ...list, ...change }))));
   }
   assert.throws(() => defineRead({ ...search, sideEffectFree: "" }));
-  const { reader, grant, calls } = fixture(t, defineRead(list), () =>
+  const { reader, grant, calls, protect } = fixture(t, defineRead(list), () =>
     Response.json({ value: [{ ...row, values: [{ n: "PRIVATE", ok: true }] }] }));
-  await assert.rejects(reader.read(grant, list.op, args), { code: "provider_error" });
+  await assert.rejects(reader.read(grant, list.op, await protect(args)), { code: "provider_error" });
   assert.equal(calls.length, 1);
 });
 
@@ -162,13 +184,14 @@ test("single reads verify the requested ID and never expose a continuation", asy
   } as const;
   assert.throws(() => defineRead({ ...single, fields: { title: "string" } }));
   let response = { id: "other" };
-  const { grant, reader, calls } = fixture(t, defineRead(single), () => Response.json(response));
-  await assert.rejects(reader.read(grant, single.op, single.example), { code: "provider_error" });
+  const { grant, reader, calls, protect } = fixture(t, defineRead(single), () => Response.json(response));
+  const input = await protect(single.example);
+  await assert.rejects(reader.read(grant, single.op, input), { code: "provider_error" });
   response = { id: "A=" };
-  assert.deepEqual(await reader.read(grant, single.op, single.example), { items: [response], complete: true });
+  assert.deepEqual(await reader.read(grant, single.op, input), { items: [{ id: input.listId }], complete: true });
   assert.equal(calls[1]?.headers.get("Prefer"), null);
   assert.equal(new URL(calls[1]?.url ?? "").searchParams.has("$top"), false);
-  await assert.rejects(reader.read(grant, single.op, single.example, cursor), { code: "invalid_cursor" });
+  await assert.rejects(reader.read(grant, single.op, input, cursor), { code: "invalid_cursor" });
   assert.equal(calls.length, 2);
 });
 
@@ -180,10 +203,10 @@ test("filtered pages reject unrelated results and unsafe comparator types", asyn
     fields: { score: "number" }, filter: { field: "score", op: "ge", arg: "minimum" },
   } as const;
   let score = 3;
-  const { grant, reader, calls } = fixture(t, defineRead(numeric), () => Response.json({ value: [{ score }] }));
-  await assert.rejects(reader.read(grant, list.op, numeric.example), { code: "provider_error" });
+  const { grant, reader, calls, protect } = fixture(t, defineRead(numeric), () => Response.json({ value: [{ score }] }));
+  await assert.rejects(reader.read(grant, list.op, await protect(numeric.example)), { code: "provider_error" });
   score = 4;
-  const result = await reader.read(grant, list.op, numeric.example);
+  const result = await reader.read(grant, list.op, await protect(numeric.example));
   assert.deepEqual(result.items, [{ score }]);
   assert.equal(new URL(calls[0]?.url ?? "").searchParams.get("$filter"), "score ge 4");
 });
@@ -205,42 +228,42 @@ test("timestamp predicates require ISO values and compare instants across offset
   const date = defineRead({ ...list, args: { listId: "guid", before: "dateTime" },
     example: { listId: "00000000-0000-0000-0000-000000000001", before: "2026-01-01T00:00:00Z" },
     fields: { created: "string" }, filter: { field: "created", op: "le", arg: "before" } });
-  const step = date.plan(date.operation.example);
+  const step = date.plan({ ...date.operation.example, listId: "00000000-0000-0000-0000-000000000001" });
   assert.equal(step.url.searchParams.get("$filter"), "created le 2026-01-01T00:00:00Z");
   assert.deepEqual(step.project({ created: "2026-01-01T01:00:00+01:00" }), { created: "2026-01-01T01:00:00+01:00" });
   assert.throws(() => step.project({ created: "1" }), { code: "provider_error" });
   assert.throws(() => step.project({ created: "2026-01-02T00:00:00Z" }), { code: "provider_error" });
-  assert.throws(() => date.plan({ ...date.operation.example, before: "today" }), { code: "invalid_arguments" });
+  assert.throws(() => date.plan({ listId: "00000000-0000-0000-0000-000000000001", before: "today" }), { code: "invalid_arguments" });
 });
 
 test("typed Teams thread paths retain parent checks even with no select", async t => {
   const chatId = "19:meeting_A-_9@thread.v2";
   const channelId = "19:opaque@thread.tacv2";
   const chat = { ...list, path: "/chats/{chat-id}/messages", target: "chats", args: { chatId: "teamsChatId" },
-    ids: { "chat-id": "chatId" }, example: { chatId }, fields: { id: "id", subject: { optional: { nullable: "string" } } },
+    ids: { "chat-id": "chatId" }, consumes: { chatId: selected }, example: { chatId }, fields: { id: "id", subject: { optional: { nullable: "string" } } },
     skipSelect: true, filter: undefined, matchArgs: { chatId: "chatId" } } as const;
   const contract = defineRead(chat);
   let next = "https://graph.microsoft.com/beta/chats/" + chatId + "/messages?$top=5&$skiptoken=abc";
   let actual = chatId;
-  const { reader, grant, calls } = fixture(t, contract, req => Response.json({
+  const { reader, grant, calls, protect } = fixture(t, contract, req => Response.json({
     value: [{ id: "1", chatId: actual, private: "PRIVATE" }], "@odata.nextLink": req.url === next ? undefined : next,
   }));
   for (const bad of [channelId, "19:../../@thread.v2", "19:%2f@thread.v2", chatId + "?x", "opaque"]) {
     await assert.rejects(reader.read(grant, list.op, { chatId: bad }), { code: "invalid_arguments" });
   }
   assert.match(contract.operation.js, /subject\?:/);
-  const page = await reader.read(grant, list.op, { chatId });
+  const page = await reader.read(grant, list.op, await protect({ chatId }));
   assert.deepEqual(page, { items: [{ id: "1" }], complete: false, cursor });
   assert.equal(calls[0]?.url, "https://graph.microsoft.com/beta/chats/19%3Ameeting_A-_9%40thread.v2/messages?%24top=5");
-  await reader.read(grant, list.op, { chatId }, cursor);
+  await reader.read(grant, list.op, await protect({ chatId }), cursor);
   assert.equal(calls[1]?.url, next);
   const valid = next;
   for (next of [valid.replace(":", "%3a"), valid.replace(chatId, channelId), valid.replace("$top=5&", "")]) {
-    await assert.rejects(reader.read(grant, list.op, { chatId }), { code: "provider_error" });
+    await assert.rejects(reader.read(grant, list.op, await protect({ chatId })), { code: "provider_error" });
   }
   actual = "19:other@thread.v2";
   next = valid;
-  await assert.rejects(reader.read(grant, list.op, { chatId }), { code: "provider_error" });
+  await assert.rejects(reader.read(grant, list.op, await protect({ chatId })), { code: "provider_error" });
   const channel = defineRead({ ...chat, args: { chatId: "teamsChannelId" }, skipSelect: undefined,
     fields: { id: "teamsChannelId" }, matchArgs: { "channelIdentity.channelId": "chatId" }, example: { chatId: channelId } });
   const step = channel.plan({ chatId: channelId });
@@ -256,20 +279,20 @@ test("queryless pages have a hard row bound and can pin one continuation spellin
   const first = "https://graph.microsoft.com/beta/me/lists/A/rows";
   let count = 11;
   let key = "$skipToken";
-  const { reader, grant, calls } = fixture(t, contract, () => Response.json({
+  const { reader, grant, calls, protect } = fixture(t, contract, () => Response.json({
     value: Array(count).fill(row), "@odata.nextLink": first + "?" + key + "=abc",
   }));
-  await assert.rejects(reader.read(grant, list.op, { listId: "A", limit: 1 }), { code: "invalid_arguments" });
-  await assert.rejects(reader.read(grant, list.op, { listId: "A" }), { code: "too_large" });
+  await assert.rejects(reader.read(grant, list.op, { ...await protect({ listId: "A" }), limit: 1 }), { code: "invalid_arguments" });
+  await assert.rejects(reader.read(grant, list.op, await protect({ listId: "A" })), { code: "too_large" });
   assert.equal(calls[0]?.url, first);
   count = 10;
-  assert.equal((await reader.read(grant, list.op, { listId: "A" })).cursor, cursor);
+  assert.equal((await reader.read(grant, list.op, await protect({ listId: "A" }))).cursor, cursor);
   key = "$skiptoken";
-  await assert.rejects(reader.read(grant, list.op, { listId: "A" }), { code: "provider_error" });
+  await assert.rejects(reader.read(grant, list.op, await protect({ listId: "A" })), { code: "provider_error" });
 });
 
 test("drive ownership and local parent checks run before projection or reference issuance", async t => {
-  const drive = defineRead({ ...list, path: "/me/drives", args: {}, ids: {}, filter: undefined, example: {},
+  const drive = defineRead({ ...template, path: "/me/drives", args: {}, ids: {}, filter: undefined, example: {},
     ownDrive: true, fields: { id: "driveId", driveType: "string" }, produces: { field: "id", kind: "fixture.drive" } });
   const id = "b!ab_-9876";
   let owner = "other";
@@ -284,7 +307,7 @@ test("drive ownership and local parent checks run before projection or reference
   const page = await reader.read(grant, list.op, {});
   assert.doesNotMatch(JSON.stringify(page), /ab_-9876|owner|subject/);
   assert.equal(new URL(calls[0]?.url ?? "").searchParams.get("$select"), "id,driveType,owner");
-  const files = { ...list, path: "/drives/{drive-id}/root/children", target: "drives", ids: { "drive-id": "driveId" },
+  const files = { ...template, path: "/drives/{drive-id}/root/children", target: "drives", ids: { "drive-id": "driveId" },
     args: { driveId: "driveId" }, filter: undefined, example: { driveId: id }, fields: { id: "driveItemId" },
     localItem: true, consumes: { driveId: { kind: "fixture.drive", from: [list.op] } },
     matchArgs: { "parentReference.driveId": "driveId" } } as const;
@@ -303,8 +326,8 @@ test("drive ownership and local parent checks run before projection or reference
 
 test("braced worksheet GUIDs stay on one path segment and cannot switch to names", () => {
   const sheetId = "{AAAAAAAA-0000-0000-0000-000000000001}";
-  const sheet = defineRead({ ...list, path: "/me/worksheets/{id|name}", paging: "single",
-    fields: { id: "bracedGuid" }, args: { sheetId: "bracedGuid" }, ids: { "id|name": "sheetId" },
+  const sheet = defineRead({ ...template, path: "/me/worksheets/{id|name}", paging: "single",
+    fields: { id: "bracedGuid" }, args: { sheetId: "bracedGuid" }, ids: { "id|name": "sheetId" }, consumes: { sheetId: selected },
     example: { sheetId }, filter: undefined });
   const step = sheet.plan({ sheetId });
   assert.equal(step.url.pathname, "/beta/me/worksheets/" + encodeURIComponent(sheetId));
@@ -315,10 +338,12 @@ test("braced worksheet GUIDs stay on one path segment and cannot switch to names
 });
 
 test("nested meeting ID filters verify the returned scalar and strip the passcode", () => {
-  const find = { ...list, path: "/me/onlineMeetings", args: { meetingId: "id" }, ids: {},
+  const find = { ...template, path: "/me/onlineMeetings", args: { joinMeetingId: "id" }, ids: {},
+    version: "v1.0", scope: "OnlineMeetings.Read", op: "meetings.online.find", documentation: "onlinemeeting-get",
+    operationId: "me.ListOnlineMeetings", produces: { field: "id", kind: "meetings.online" },
     fields: { id: "id", joinMeetingIdSettings: { joinMeetingId: "id" } },
-    example: { meetingId: "1234567890" }, skipSelect: true, skipTop: true,
-    filter: { field: "joinMeetingIdSettings/joinMeetingId", op: "eq", arg: "meetingId" } } as const;
+    example: { joinMeetingId: "1234567890" }, skipSelect: true, skipTop: true,
+    filter: { field: "joinMeetingIdSettings/joinMeetingId", op: "eq", arg: "joinMeetingId" } } as const;
   const step = defineRead(find).plan(find.example);
   assert.deepEqual(Object.fromEntries(step.url.searchParams), { $filter: "joinMeetingIdSettings/joinMeetingId eq '1234567890'" });
   const row = { id: "y", joinMeetingIdSettings: { joinMeetingId: "1234567890" } };
@@ -331,9 +356,9 @@ test("nested meeting ID filters verify the returned scalar and strip the passcod
 
 test("only the typed channel page accepts a canonical encoded token/range and unchanged query", async t => {
   const example = { teamId: "00000000-0000-0000-0000-000000000001", channelId: "19:abc@thread.tacv2" };
-  const channel = { ...list, target: "teams", path: "/teams/{team-id}/channels/{channel-id}/messages", example,
+  const channel = { ...template, target: "teams", path: "/teams/{team-id}/channels/{channel-id}/messages", example,
     args: { teamId: "guid", channelId: "teamsChannelId" }, ids: { "team-id": "teamId", "channel-id": "channelId" },
-    filter: undefined, documentation: "channel-list-messages", skipSelect: true, pagingKey: "$skiptoken", channelToken: true,
+    consumes: { teamId: selected, channelId: selected }, filter: undefined, documentation: "channel-list-messages", skipSelect: true, pagingKey: "$skiptoken", channelToken: true,
     fields: { id: "id" } } as const;
   const contract = defineRead(channel);
   assert.throws(() => defineRead({ ...channel, path: channel.path + "/replies" }));
@@ -342,22 +367,22 @@ test("only the typed channel page accepts a canonical encoded token/range and un
   const first = contract.plan(example).url.href.replace("%3A", ":").replace("%40", "@");
   const next = first + "&$skiptoken=" + encodeURIComponent(raw).replaceAll("%3A", "%3a");
   let link = next;
-  const { reader, grant, calls } = fixture(t, contract, req => Response.json({
+  const { reader, grant, calls, protect } = fixture(t, contract, req => Response.json({
     value: [], "@odata.nextLink": req.url === next ? undefined : link,
   }));
-  await reader.read(grant, list.op, example);
-  await reader.read(grant, list.op, example, cursor);
+  await reader.read(grant, list.op, await protect(example));
+  await reader.read(grant, list.op, await protect(example), cursor);
   assert.equal(calls[1]?.url, next);
   for (link of [next.replace("%24top=5&", ""), next + "&$expand=x", next.replace("abc@", "else@"),
     next.replace("%5B", "["), next.replace("%2B", "%252B"), next.replace("min", "max"),
     next.replace("RID", "URL"), next.replace("1234AB", "123"), next.replace("range", "url"),
     first + "&$skiptoken=" + encodeURIComponent(JSON.stringify([...array, ...array]))]) {
-    await assert.rejects(reader.read(grant, list.op, example), { code: "provider_error" });
+    await assert.rejects(reader.read(grant, list.op, await protect(example)), { code: "provider_error" });
   }
 });
 
 test("nested local item issuance checks the immediate folder and keeps the drive as ID namespace", () => {
-  const folder = { ...list, path: "/drives/{drive-id}/items/{driveItem-id}/children", target: "drives",
+  const folder = { ...template, path: "/drives/{drive-id}/items/{driveItem-id}/children", target: "drives",
     ids: { "drive-id": "driveId", "driveItem-id": "driveItemId" }, args: { driveId: "driveId", driveItemId: "driveItemId" },
     filter: undefined, example: { driveId: "b!drive", driveItemId: "parent" }, fields: { id: "driveItemId" },
     localItem: true, consumes: { driveId: { kind: "files.drive", from: ["files.drives.list"] },
@@ -379,7 +404,7 @@ test("site identity requires matching tenant, site collection and web IDs before
   const webId = "00000000-0000-0000-0000-000000000002";
   const tenantId = "00000000-0000-0000-0000-000000000003";
   const id = ["example.sharepoint.com", siteId, webId].join(",");
-  const site = { ...list, path: "/me/followedSites", tenantSite: true, args: {}, ids: {}, filter: undefined,
+  const site = { ...template, path: "/me/followedSites", tenantSite: true, args: {}, ids: {}, filter: undefined,
     example: {}, fields: { id: "siteId" } } as const;
   const step = defineRead(site).plan({}, { tid: tenantId });
   const sharepointIds = { siteId: siteId.toLowerCase(), webId, tenantId };
@@ -399,11 +424,11 @@ test("site identity requires matching tenant, site collection and web IDs before
 });
 
 test("notebook ownership is checked on filtered lists and on every individual result", () => {
-  const notebooks = { ...list, path: "/me/onenote/notebooks", args: {}, ids: {}, filter: undefined, example: {},
+  const notebooks = { ...template, path: "/me/onenote/notebooks", args: {}, ids: {}, filter: undefined, example: {},
     ownNotebook: true, fields: { id: "id" } } as const;
   const page = defineRead(notebooks).plan({});
   const single = defineRead({ ...notebooks, path: notebooks.path + "/{notebook-id}", paging: "single",
-    args: { notebookId: "id" }, ids: { "notebook-id": "notebookId" }, example: { notebookId: "one" } }).plan({ notebookId: "one" });
+    args: { notebookId: "id" }, ids: { "notebook-id": "notebookId" }, consumes: { notebookId: selected }, example: { notebookId: "one" } }).plan({ notebookId: "one" });
   assert.equal(page.url.searchParams.get("$filter"), "userRole eq 'Owner'");
   assert.equal(single.url.searchParams.has("$filter"), false);
   for (const step of [page, single]) {
@@ -416,7 +441,7 @@ test("notebook ownership is checked on filtered lists and on every individual re
 });
 
 test("only a declared OneNote parent may be expanded for the response check", () => {
-  const sections = { ...list, path: "/me/onenote/sectionGroups/{group}/sections", ids: { group: "groupId" },
+  const sections = { ...template, path: "/me/onenote/sectionGroups/{group}/sections", ids: { group: "groupId" }, consumes: { groupId: selected },
     args: { groupId: "id" }, filter: undefined, example: { groupId: "grp" }, fields: { id: "id" },
     expandParent: "parentSectionGroup", matchArgs: { "parentSectionGroup.id": "groupId" } } as const;
   const step = defineRead(sections).plan(sections.example);
@@ -430,7 +455,7 @@ test("only a declared OneNote parent may be expanded for the response check", ()
 
 const windowArgs = { startDateTime: "2026-06-01T01:30:00+01:30", endDateTime: "2026-06-01T01:00:00Z" };
 const calendarView = {
-  ...list, path: "/me/calendar/calendarView", calendarWindow: true, fields: { id: "id" }, filter: undefined,
+  ...template, path: "/me/calendar/calendarView", calendarWindow: true, fields: { id: "id" }, filter: undefined,
   args: { startDateTime: "dateTime", endDateTime: "dateTime" }, example: windowArgs, ids: {},
 } as const;
 
@@ -452,7 +477,7 @@ test("calendar windows are ordered, bounded instants preserved on every cursor r
 });
 
 test("calendar list references cannot cross creator, shared or default-calendar boundaries", async t => {
-  const named = { ...list, path: "/me/calendars", args: {}, example: {}, ids: {}, fields: { id: "id", name: "string" },
+  const named = { ...template, path: "/me/calendars", args: {}, example: {}, ids: {}, fields: { id: "id", name: "string" },
     filter: undefined, calendarShared: false, produces: { kind: "calendar.created", field: "id" } } as const;
   const contract = defineRead(named);
   const own = { id: "a", name: "own", canShare: true, isSharedWithMe: false, isDefaultCalendar: false };
@@ -504,18 +529,18 @@ test("fixed getSchedule sends UTC and discloses only validated half-hour slots i
 test("composite site ID continuations accept literal commas only at the same canonical ID", async t => {
   const guid = "00000000-0000-0000-0000-000000000001";
   const siteId = ["example.sharepoint.com", guid, guid].join(",");
-  const contract = defineRead({ ...list, target: "sites", path: "/sites/{site-id}/lists", fields: { id: "id" },
-    args: { siteId: "siteId" }, ids: { "site-id": "siteId" }, filter: undefined, example: { siteId } });
+  const contract = defineRead({ ...template, target: "sites", path: "/sites/{site-id}/lists", fields: { id: "id" },
+    args: { siteId: "siteId" }, ids: { "site-id": "siteId" }, consumes: { siteId: selected }, filter: undefined, example: { siteId } });
   let drift = false;
-  const { reader, grant } = fixture(t, contract, req => Response.json({ value: [],
+  const { reader, grant, protect } = fixture(t, contract, req => Response.json({ value: [],
     "@odata.nextLink": req.url.replaceAll("%2C", drift ? "%2F" : ",") + "&$skip=1" }));
-  assert.equal((await reader.read(grant, list.op, { siteId })).cursor, cursor);
+  assert.equal((await reader.read(grant, list.op, await protect({ siteId }))).cursor, cursor);
   drift = true;
-  await assert.rejects(reader.read(grant, list.op, { siteId }), { code: "provider_error" });
+  await assert.rejects(reader.read(grant, list.op, await protect({ siteId })), { code: "provider_error" });
 });
 
 test("directory lookups use one exact SMTP value, including case-sensitive response checks", () => {
-  const lookup = { ...list, version: "v1.0", target: "users", path: "/users", args: { email: "smtp" }, ids: {},
+  const lookup = { ...template, version: "v1.0", target: "users", path: "/users", args: { email: "smtp" }, ids: {},
     scope: "User.ReadBasic.All", documentation: "user-list", example: { email: "a@example.org" },
     filter: { field: "mail", op: "eq", arg: "email" }, fields: { mail: "string" } } as const;
   const read = defineRead(lookup);
@@ -528,7 +553,7 @@ test("directory lookups use one exact SMTP value, including case-sensitive respo
 });
 
 test("custom contact folders require explicit null and never expose known default IDs", async t => {
-  const contract = defineRead({ ...list, path: "/me/contactFolders", args: {}, ids: {}, filter: undefined, example: {},
+  const contract = defineRead({ ...template, path: "/me/contactFolders", args: {}, ids: {}, filter: undefined, example: {},
     customContactFolder: true, fields: { id: "id" }, scope: "Contacts.Read", produces: { field: "id", kind: "people.folder" } });
   const rows: unknown[] = [{ id: "default", wellKnownName: "contacts" }, { id: "custom", wellKnownName: null }];
   const { reader, grant, calls } = fixture(t, contract, () => Response.json({ value: rows }));
@@ -541,7 +566,7 @@ test("custom contact folders require explicit null and never expose known defaul
 });
 
 test("shared notebooks require an explicit Reader or Contributor role and sharing state", () => {
-  const spec = { ...list, path: "/me/onenote/notebooks", args: {}, ids: {}, filter: undefined, example: {},
+  const spec = { ...template, path: "/me/onenote/notebooks", args: {}, ids: {}, filter: undefined, example: {},
     sharedNotebook: true, fields: { id: "id" } } as const;
   assert.throws(() => defineRead({ ...spec, ownNotebook: true }));
   const step = defineRead(spec).plan({});
@@ -557,7 +582,7 @@ test("shared notebooks require an explicit Reader or Contributor role and sharin
 
 const deltaPath = "/me/planner/tasks/delta";
 const delta = {
-  ...list, path: deltaPath, version: "beta", source: "Planner", scope: "Tasks.Read", op: "tasks.planner.assignedDelta",
+  ...template, path: deltaPath, version: "beta", source: "Planner", scope: "Tasks.Read", op: "tasks.planner.assignedDelta",
   target: "me", documentation: "plannertask-delta", operationId: "beta:api/plannertask-delta.md#GET " + deltaPath,
   args: undefined, ids: undefined, filter: undefined, example: {}, fields: taskFields("delta"),
   taskData: "delta", paging: "page", skipSelect: true, skipTop: true, pagingKey: "$skipToken",
@@ -610,7 +635,23 @@ test("delta links cannot enter ordinary reads, disclose expanded data or mix wit
 });
 
 test("read-only lists never accept an unsolicited delta state", async t => {
-  const { reader, grant } = fixture(t, defineRead(list), req =>
+  const { reader, grant, protect } = fixture(t, defineRead(list), req =>
     Response.json({ value: [], "@odata.deltaLink": req.url + "&$deltaToken=secret" }));
-  await assert.rejects(reader.read(grant, list.op, args), { code: "provider_error" });
+  await assert.rejects(reader.read(grant, list.op, await protect(args)), { code: "provider_error" });
+});
+
+test("every registered path selector requires a protected reference, including each part of a nested path", () => {
+  for (const contract of extraReads) {
+    const { args, ids } = JSON.parse(contract.transport.preconditions);
+    for (const selector of Object.values<string>(ids ?? {})) {
+      assert.ok(args[selector] && contract.references?.consumes?.[selector], contract.transport.id + " " + selector);
+    }
+  }
+  assert.throws(() => defineRead(template));
+  assert.throws(() => defineRead({ ...list, args: { ...list.args, itemId: "id" }, ids: { ...list.ids, item: "itemId" },
+    path: list.path + "/{item}", example: { ...args, itemId: "item" } }));
+  assert.throws(() => defineRead({ ...search, args: { term: "id" } }));
+  assert.throws(() => defineRead({ ...template, path: "/me/onlineMeetings", args: { joinMeetingId: "id" }, ids: {},
+    example: { joinMeetingId: "12345" }, skipSelect: true, skipTop: true, fields: { joinMeetingIdSettings: { joinMeetingId: "id" } },
+    filter: { field: "joinMeetingIdSettings/joinMeetingId", op: "eq", arg: "joinMeetingId" } }));
 });

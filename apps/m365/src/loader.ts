@@ -6,7 +6,7 @@ import type { GraphGrant, MailReader } from "@m365mcp/graph/src/transport.ts";
 import { bridge, program } from "./bridge.ts";
 import { PROGRAM_SEAL } from "./program-version.ts";
 import { disposeRPC } from "./program-rpc.ts";
-import { canRun } from "./program-policy.ts";
+import { programAccess, type ProgramSelection } from "./program-policy.ts";
 
 export type ProgramEnv = { LOADER?: WorkerLoader; PROGRAMS_VERIFIED?: string; PROGRAMS_MONTHLY_LIMIT?: string };
 export type ProgramInput = z.infer<typeof program>;
@@ -22,8 +22,9 @@ interface Guest extends WorkerEntrypoint {
   run(read: (value: string) => Promise<string>, source: string): Promise<string>;
 }
 
-export function programs(storage: Pick<DurableObjectStorage, "sql" | "sync">, env: ProgramEnv, mail: Pick<MailReader, "read">,
-  guestModules: () => WorkerLoaderWorkerCode["modules"], signals?: Pick<Signals, "count">) {
+export function programs(storage: Pick<DurableObjectStorage, "sql" | "sync">, env: ProgramEnv, mail: Pick<MailReader, "read" | "pageExpiry">,
+  guestModules: () => WorkerLoaderWorkerCode["modules"], signals?: Pick<Signals, "count">, selected?: ProgramSelection) {
+  const access = programAccess(selected?.programReads, selected?.reads);
   const { sql } = storage;
   const { LOADER, PROGRAMS_VERIFIED, PROGRAMS_MONTHLY_LIMIT } = env;
   const enabled = !!LOADER && PROGRAMS_VERIFIED === PROGRAM_SEAL && typeof PROGRAMS_MONTHLY_LIMIT === "string" &&
@@ -37,12 +38,13 @@ export function programs(storage: Pick<DurableObjectStorage, "sql" | "sync">, en
       if (active?.lineage === lineage) active.controller.abort();
     },
     async run(grant: GraphGrant, input: ProgramInput, signal: AbortSignal): Promise<ProgramResult> {
-      if (!enabled || !canRun(grant) || signal.aborted) {
+      const allowed = access(grant);
+      if (!enabled || !allowed.size || signal.aborted) {
         signals?.count("guest_denied");
         throw new GraphError("unavailable");
       }
       const parsed = program.safeParse(input);
-      if (!parsed.success || parsed.data.rev !== grant.rev) {
+      if (!parsed.success || parsed.data.rev !== grant.rev || !parsed.data.reads.every(op => allowed.has(op))) {
         signals?.count("guest_denied");
         throw new GraphError("invalid_arguments");
       }
@@ -54,7 +56,7 @@ export function programs(storage: Pick<DurableObjectStorage, "sql" | "sync">, en
       }
       const controller = new AbortController();
       const deadline = Date.now() + 5000;
-      const run = bridge(grant, mail, reads, controller, deadline);
+      const run = bridge(grant, mail, reads, controller, deadline, access);
       run.recheck();
       // One deployment-wide UTC allowance. Never refund failed launches or reset on clock rollback.
       const [reserved] = sql.exec(`INSERT INTO program_budget VALUES (1, ?, 1)

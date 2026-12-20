@@ -288,15 +288,16 @@ function equivalentRead(sourceId: string, reason: string): Resolution {
   return { ...transport, version: "beta", sourceId, transportId: transport.id, kind: "alternate", reason };
 }
 
-function change(sourceId: string, familyEffect: string, preflightId: string, op: string, reason: string) {
+function change(sourceId: string, familyEffect: string, preflightId: string | null, op: string, reason: string) {
   const contract = changes.find(entry => entry.right.id === op);
   assert(contract, "missing reviewed Tasks change " + op);
   const { transport, preflights: [read] } = contract;
-  assert(read);
+  if (!preflightId) assert(op === "tasks.todo.createList" && !read);
+  else assert(read);
   return {
     ...transport, kind: "selected" as const, sourceId, familyEffect, transportId: op, reason,
-    preflights: [{ ...read, sourceId: preflightId, transportId: read.id,
-      reason: "Verify the selected " + read.documentation + " ID, display fields and available version before " + op + "." }],
+    preflights: read && preflightId ? [{ ...read, sourceId: preflightId, transportId: read.id,
+      reason: "Verify the selected " + read.documentation + " ID, display fields and available version before " + op + "." }] : [],
   };
 }
 
@@ -312,6 +313,12 @@ export const resolutions: readonly Resolution[] = [
   selected("v1.0:me.todo.lists.tasks.ListChecklistItems", "The checklist page forbids OData options. Bound and project steps locally."),
   selected("v1.0:me.todo.lists.tasks.ListLinkedResources", "Return names and apps for the selected task without links or external IDs."),
   selected("v1.0:me.todo.lists.tasks.ListAttachments", "Read selected task attachment metadata without content or download paths."),
+  selected("v1.0:me.todo.lists.tasks.GetChecklistItems", "Check timing and completion on the exact step under its original list and task."),
+  selected("v1.0:me.todo.lists.tasks.GetLinkedResources", "Require the original list, task and reference. Omit destination and external ID."),
+  selected("v1.0:me.todo.lists.tasks.GetAttachments", "Bind the file to its task and list. Read only metadata, never the content route."),
+  equivalentRead("beta:me.todo.lists.tasks.GetChecklistItems", "Same nested To Do step ID and completion timestamps under Tasks.Read."),
+  equivalentRead("beta:me.todo.lists.tasks.GetLinkedResources", "Same reference path, parent bindings, display fields and Tasks.Read."),
+  equivalentRead("beta:me.todo.lists.tasks.GetAttachments", "Same To Do attachment metadata path, timestamp, file properties and Tasks.Read."),
   equivalentRead("beta:me.todo.ListLists", "Same mailbox, Tasks.Read, list flags, selection and page controls."),
   equivalentRead("beta:me.todo.GetLists", "Same mailbox and list ID, Tasks.Read, flags and single response."),
   equivalentRead("beta:me.todo.lists.ListTasks", "Same list ID, Tasks.Read, task schedule fields and page controls."),
@@ -332,15 +339,28 @@ export const resolutions: readonly Resolution[] = [
   equivalentRead("beta:planner.GetPlans", "Same direct plan read with its original shared plan ID, title and creation time."),
   equivalentRead("beta:planner.GetBuckets", "Same direct bucket read and name with the original bucket reference."),
   equivalentRead("beta:planner.plans.ListBuckets", "Same plan-bound collection, bucket ID, name, plan ID check and page controls."),
+  equivalentRead("beta:me.planner.ListTasks",
+    "planneruser-list-tasks returns the same signed-in assignments. Progress and due time wording changes preserve 100% completion and UTC."),
+  equivalentRead("beta:planner.plans.ListTasks",
+    "plannerplan-list-tasks keeps the same plan selector and planId check, progress semantics, UTC due times and paging."),
+  equivalentRead("beta:planner.buckets.ListTasks",
+    "plannerbucket-list-tasks keeps the same bucketId check, including case, and the same task summary fields and paging."),
+  equivalentRead("beta:planner.plans.GetDetails",
+    "plannerplandetails-get keeps the same plan ID and all 25 category labels. The projection omits sharedWith and context details."),
+  equivalentRead("beta:planner.tasks.GetDetails",
+    "plannertaskdetails-get keeps the plain description, checklist title and check mark, and reference alias and type. Rich notes stay hidden."),
   selected("v1.0:planner.plans.ListTasks", "Use the plan-specific collection and verify each task's plan ID."),
   selected("v1.0:planner.buckets.ListTasks", "A Planner bucket ID identifies the bucket directly. Verify it on every task."),
   selected("v1.0:planner.GetTasks", "A Planner task ID directly addresses its summary, completion and checklist counts."),
+  selected("beta:planner.GetTasks", "Read only assignment counts, matching the signed-in user and assignment times. Suppress all user IDs."),
   selected("beta:planner.plans.ListGoals", "Plan goals expose status and dates independently of task progress."),
   selected("beta:planner.plans.ListHistoryItems", "Bind plan history to its plan. Project task changes and actor names without identity keys or raw records."),
   selected("beta:api/plannertask-delta.md#GET /me/planner/tasks/delta",
     "Follow only the documented signed-in assignment route. Keep state private and discard details even when the service expands them."),
   selected("v1.0:planner.tasks.GetDetails", "Verify the task ID and project bounded checklist and reference values without exposing map keys."),
   selected("beta:planner.tasks.ListMessages", "Check the parent, restrict skipToken paging and display plain text only from live messages."),
+  change("v1.0:me.todo.CreateLists", "create", null, "tasks.todo.createList",
+    "Create only a named list in the signed-in account. Require a new ID and matching display name without accepting a parent."),
   change("v1.0:me.todo.UpdateLists", "update", "v1.0:me.todo.GetLists", "tasks.todo.renameList",
     "Update only displayName on the signed-in list route after checking the current name."),
   change("v1.0:me.todo.lists.CreateTasks", "create", "v1.0:me.todo.GetLists", "tasks.todo.createTask",
@@ -357,6 +377,10 @@ export const resolutions: readonly Resolution[] = [
     "tasks.todo.deleteStep", "The delete metadata exposes If-Match. Reject any step without its own ETag."),
   change("v1.0:planner.UpdatePlans", "rename", "v1.0:planner.GetPlans", "tasks.planner.renamePlan",
     "The plan update reference requires If-Match even though the generated header list omits it. Send title only."),
+  change("v1.0:planner.CreateTasks", "create or assign", "v1.0:planner.GetPlans", "tasks.planner.createTask",
+    "Bind planId to the verified plan and add only the title. No assignee or bucket input is accepted."),
+  change("v1.0:planner.CreateBuckets", "create", "v1.0:planner.GetPlans", "tasks.planner.createBucket",
+    "Add a named bucket to the verified plan with the documented fixed order hint. Require the matching plan ID in the receipt."),
   change("v1.0:planner.UpdateBuckets", "update", "v1.0:planner.GetBuckets", "tasks.planner.renameBucket",
     "Check the bucket's own name and ETag and update only name."),
   { ...change(...plannerEdit, "tasks.planner.renameTask", "Send only title against the verified Planner task ETag."),

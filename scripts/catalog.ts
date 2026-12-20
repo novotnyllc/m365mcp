@@ -7,10 +7,10 @@ import { join } from "node:path";
 import { projectionIndex, type ProjectionIndex } from "./catalog/provenance-projection.ts";
 import { functionSchema, functionEvidence } from "./catalog/provenance-functions.ts";
 import { documentationSource, families, type Area, type Evidence, type Source } from "./catalog/families.ts";
-import { extraChanges, extraReads } from "../packages/graph/src/registry.ts";
+import { extraChanges, evidenceReads } from "../packages/graph/src/registry.ts";
 import { resolvePending, resolveSources, trustedChanges, trustedReads, verifyCoverage, verifyPrerequisites, type Resolution } from "./catalog/resolution.ts";
 import { calendarEvidence, noteEvidence, resourceEvidence, siteEvidence } from "./catalog/provenance-resources.ts";
-import { comparisons, reviewGroups } from "./catalog/resolution-groups.ts";
+import { comparisons, entryPoints, reviewGroups } from "./catalog/resolution-groups.ts";
 import { provenance } from "./catalog/provenance.ts";
 import { scope } from "./catalog/scope.ts";
 import { reference, reconcile, template, verbs, type Omission } from "./catalog/docs.ts";
@@ -293,7 +293,7 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
   const reviewed = { ...evidence, resourcePages, sources: sources.map(s => linked.get(s.id) ?? s) };
   const groups = families(areas, [...reviewed.sources, ...resourceSources]);
 
-  const reads = trustedReads(extraReads);
+  const reads = trustedReads(evidenceReads);
   const transports = [...reads, ...trustedChanges(extraChanges, reads)];
   verifyPrerequisites(transports);
   const available = new Set(resourcePages.keys());
@@ -306,6 +306,7 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
   assert.equal(decisions.length, sources.length, "incomplete source accounting");
   if (mode === "--groups") return {
     ...pins, groups: reviewGroups(groups, [...decisions, ...resourceDecisions], evidence), reuses,
+    entryPoints: entryPoints(groups, [...decisions, ...resourceDecisions], evidence, transports),
     comparisons: comparisons(groups, [...decisions, ...resourceDecisions], evidence, transports, projections),
   };
   if (mode === "--coverage") verifyCoverage([...decisions, ...resourceDecisions]);
@@ -334,7 +335,7 @@ async function check(stable: string, beta: string, archive: string, mode?: strin
     const evidence: Evidence | undefined = mode && ["--families", "--coverage", "--resolutions", "--groups", "--provenance"].includes(mode)
       ? { sources: [], pageScopes: new Map(), unsupported: new Set(), auxiliary: [], operationEvidence: new Map(), groupSchemas: new Map(), functionNames: new Set() } : undefined;
     const gaps: Gap[] = [];
-    const projections = mode === "--groups" ? projectionIndex(trustedReads(extraReads)) : undefined;
+    const projections = mode === "--groups" ? projectionIndex(trustedReads(evidenceReads)) : undefined;
     const results = versions.map(version => {
       const tableDir = join(dir, tables(version));
       const includes = new Map(readdirSync(tableDir).filter(name => name.endsWith(".md")).map(name =>

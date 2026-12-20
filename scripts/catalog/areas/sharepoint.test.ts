@@ -119,7 +119,7 @@ test("each SharePoint read has a distinct right, an exact source and a complete 
   assert.equal(new Set(resolutions.map(r => r.sourceId)).size, resolutions.length);
   for (const transport of contracts) {
     assert.equal(transport.method, "GET");
-    assert.equal(transport.scope, "Sites.Read.All");
+    assert.equal(transport.scope, transport.path.includes("/termStore") ? "TermStore.Read.All" : "Sites.Read.All");
     const { path, version, operationId } = transport;
     const sourceId = operationId.startsWith(version + ":api/") ? operationId : version + ":" + operationId;
     const selected = resolutions.find(r => r.sourceId === sourceId);
@@ -130,8 +130,13 @@ test("each SharePoint read has a distinct right, an exact source and a complete 
     const read = byId.get(transport.id);
     assert(read);
     const rules = read.references?.consumes ?? {};
-    const { ids = {} } = JSON.parse(transport.preconditions);
-    assert.deepEqual(Object.keys(rules).sort(), Object.values(ids).sort());
+    const { ids = {}, termSet } = JSON.parse(transport.preconditions);
+    const bound = Object.values(ids);
+    if (termSet) {
+      assert.equal(transport.id, "sharepoint.taxonomy.set");
+      bound.push("groupId");
+    }
+    assert.deepEqual(Object.keys(rules).sort(), bound.sort());
     for (const rule of Object.values(rules)) {
       for (const from of rule.from) {
         const producer = byId.get(from)?.references;

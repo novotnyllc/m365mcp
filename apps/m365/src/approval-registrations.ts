@@ -3,6 +3,14 @@ import { changes as mail } from "@m365mcp/graph/src/changes/mail.ts";
 import { actions } from "@m365mcp/graph/src/changes/mail-actions.ts";
 import { changes as tasks } from "@m365mcp/graph/src/changes/tasks.ts";
 import { changes as teams } from "@m365mcp/graph/src/changes/teams.ts";
+import { changes as calendar } from "@m365mcp/graph/src/changes/calendar.ts";
+import { calendarApproval } from "./approval-calendar.ts";
+import { changes as notes } from "@m365mcp/graph/src/changes/onenote.ts";
+import { notesApproval } from "./approval-onenote.ts";
+import { changes as sites } from "@m365mcp/graph/src/changes/sharepoint.ts";
+import { siteApproval } from "./approval-sharepoint.ts";
+import { changes as documents } from "@m365mcp/graph/src/changes/documents.ts";
+import { documentApproval } from "./approval-documents.ts";
 import type { ApprovedChange } from "./effects.ts";
 
 type Wording = {
@@ -88,6 +96,12 @@ const text = new Map<string, Wording>([
       "指定した分類項目やフラグを置き換えます。メッセージにアクセスできる人に表示されます。同時に行われた変更が失われる場合があります。"],
     verify: ["las categorías y la marca del mensaje", "メッセージの分類項目とフラグ"],
   }],
+  ["tasks.todo.createList", {
+    button: ["Create list", "Crear lista", "リストを作成"],
+    consequence: ["Se creará una lista en tu cuenta de To Do. No se añadirán tareas ni se enviarán invitaciones para compartirla.",
+      "自分の To Do アカウントにリストを 1 件作成します。タスクは追加せず、共有の招待も送信しません。"],
+    verify: ["si ya hay una lista con este nombre", "同じ名前のリストがあるか"],
+  }],
   ["tasks.todo.renameList", {
     button: ["Rename list", "Cambiar nombre de lista", "リスト名を変更"],
     consequence: ["Se cambiará el nombre de esta lista.", "このリストの名前を変更します。"],
@@ -124,6 +138,16 @@ const text = new Map<string, Wording>([
     button: ["Delete step", "Eliminar paso", "ステップを削除"],
     consequence: ["Se eliminará el paso para toda la lista.", "リストの全員に対してこのステップを削除します。"],
     verify: ["si la tarea original aún contiene el paso", "元のタスクにステップが残っているか"],
+  }],
+  ["tasks.planner.createTask", {
+    button: ["Add task", "Agregar tarea", "タスクを追加"],
+    consequence: ["Se agregará una tarea a este plan sin asignarla a nadie.", "このプランにタスクを 1 件追加します。担当者は指定しません。"],
+    verify: ["si ya hay una tarea con este título en el plan elegido", "対象のプランに同じタイトルのタスクがあるか"],
+  }],
+  ["tasks.planner.createBucket", {
+    button: ["Add bucket", "Agregar depósito", "バケットを追加"],
+    consequence: ["Se agregará un depósito a este plan sin mover ninguna tarea.", "このプランにバケットを 1 件追加します。タスクは移動しません。"],
+    verify: ["si ya hay un depósito con este nombre en el plan elegido", "対象のプランに同じ名前のバケットがあるか"],
   }],
   ["tasks.planner.renamePlan", {
     button: ["Rename plan", "Cambiar nombre del plan", "プラン名を変更"],
@@ -181,9 +205,14 @@ function teamsApproval(change: ChangeContract): ApprovedChange {
 
 // Only the reviewed instance can use an action's translated instructions.
 export function approvedChange(change: ChangeContract): ApprovedChange {
+  if (documents.includes(change)) return documentApproval(change);
+  if (sites.includes(change)) return siteApproval(change);
+  if (notes.includes(change)) return notesApproval(change);
+  if (calendar.includes(change)) return calendarApproval(change);
   if (teams.includes(change)) return teamsApproval(change);
-  const shared = tasks.includes(change);
-  if (!shared && !mail.includes(change) && !actions.some(action => action === change)) throw new Error("Unreviewed change");
+  const task = tasks.includes(change);
+  const shared = task && change.operation.op !== "tasks.todo.createList";
+  if (!task && !mail.includes(change) && !actions.some(action => action === change)) throw new Error("Unreviewed change");
   const wording = text.get(change.operation.op);
   if (!wording) throw new Error("Missing approval text");
   const { button: [en, es, ja], consequence, verify } = wording;
