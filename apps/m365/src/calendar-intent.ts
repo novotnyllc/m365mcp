@@ -2,8 +2,10 @@
 // This classifier supplies retrieval evidence only for an already registered
 // choice. It cannot create rights or substitute for event-state validation.
 export function calendarIntent(text: string, acts: ReadonlySet<string>, readOnly: boolean) {
+  // Polite declaratives can also be parsed as current-state descriptions.
+  if (/(?:参加|出席|欠席)(?:します|しません|する予定です|できません)$|(?:出欠|参加)は未定です$/u.test(text)) return 'statement';
   if (readOnly) return;
-  const privateEvent = /\b(?:appointment|cita|focus block|personal block|bloque de concentracion)\b|予約|集中時間|自分用の予定|一人で|自分だけ/u.test(text);
+  const privateEvent = /\b(?:personal|private|individual)\b.*\b(?:my|primary|default) calendar\b/.test(text) || /\b(?:appointment|cita|focus block|personal block|bloque de concentracion)\b|予約|集中時間|自分用の予定|一人で|自分だけ/u.test(text);
   const noGuests = /\b(?:without|no|sin)\s+(?:any |sending |enviar )?(?:invit\w*|guests|attendees|asistentes|participants|participantes)\b|招待(?:状)?(?:を|は)?(?:せず|なし|しない|不要|いらない)|参加者なし/u.test(text);
   const meeting = /\b(?:meetings?|conference|call|reunion|reuniones|reunirnos|reunirse|videollamada|junta|attendees?|guests?|asistentes?|invitados?|participantes?)\b|会議|打ち合わせ|ミーティング|参加者|出席者/u.test(text);
   const invitation = /\b(?:invitation|invite|invites|invitations|invita(?:r)?|invitacion|invitaciones|convocatoria|rsvp|organizer|organiser|organizador|anfitrion)\b|招待|主催者|出欠/u.test(text);
@@ -42,17 +44,23 @@ export function calendarIntent(text: string, acts: ReadonlySet<string>, readOnly
   // An inability to attend is negative even though it contains “attend”.
   const inability = /\b(?:cannot|can't|won't|unable to|will not) (?:make|attend|join|come|be there)|\bno (?:puedo |voy a )?(?:asistir|ir)\b|参加(?:できない|しません)/u.test(text);
   const tentative = /\b(?:tentative(?:ly)?|maybe|provisiona(?:l|lmente)|quiza[s]?|tal vez|might attend|may be able|may attend|might make|not sure|possibly)\b|仮(?:の)?(?:出席|承諾|参加)|仮で|未定|暫定/u.test(text);
-  const yes = !inability && /\b(?:accept|(?:rsvp|reply|respond|say|send (?:a|an)) yes|confirm attendance|accepting|(?:i am|i'm) attending|(?:will|i'll) (?:attend|be there|join)|voy a asistir|count me in|acepta(?:r|la)?|(?<!no )asistire|confirmar? asistencia|si asistire)\b|承諾|出席(?:で|する|します)|参加(?:で|と回答|する|します)|受諾/u.test(text);
+  const yes = !inability && /\b(?:accept|(?:rsvp|reply|respond|say|send (?:a|an)) yes|confirm (?:my )?attendance|accepting|(?:i am|i'm) attending|(?:will|i'll) (?:attend|be there|join)|voy a asistir|count me in|acepta(?:r|la)?|(?<!no )asistire|confirmar? (?:mi )?asistencia|si asistire)\b|承諾|出席(?:で|する|します)|参加(?:で|の返事|と回答|する|します)|受諾/u.test(text);
   const no = inability || /\b(?:decline|reject|turn down|(?:rsvp|reply|respond|say|send (?:a|an)) no|cannot attend|can't attend|won't attend|declina(?:r)?|rechaza(?:r)?|no asistire|no puedo asistir)\b|辞退|欠席|不参加|断って|断る/u.test(text);
   const recipient = meeting || invitation || single || privateEvent;
-  const response = /\b(?:respond|reply|tell|send|rsvp|mark|answer|put me down|contesta|responde|dile|avisa|marca|confirma|confirmar)\b|回答|返事|返信|通知|伝え|連絡|受けて/u.test(text);
-  if (recipient && (yes || no || declineReply || (tentative && response))) {
+  // Polarity describes *what* to communicate. Require a separate,
+  // affirmative request to communicate it. A prediction, explanation or
+  // statement about attending must never change the attendee's response.
+  const response = /^(?:accept|decline|reject|turn down|respond|reply|tell|say|send (?:(?:a|an) )?(?:yes|no|my response)|rsvp|mark|answer|confirm|count me in|put me down|acepta(?:r|la)?|rechazar?|declinar?|contesta|responde|dile|di|comunica|avisa|marca|confirmar?)\b/u.test(text) ||
+    /(?:承諾|受諾|辞退|回答|返答|返事|返信|通知|連絡)(?:を)?(?:して(?:ください|ほしい)?|したい)$|(?:伝えて|断って|受けて)(?:おいて)?(?:ください|ほしい)?$/u.test(text);
+  if (recipient && (yes || no || declineReply || tentative)) {
+    if (!response) return 'statement';
     if (scope || (yes && no)) return 'unsupported';
     return no || declineReply ? 'decline' : tentative ? 'tentativelyAccept' : 'accept';
   }
 
   const reschedule = acts.has('move') ||
     /\b(?:reschedule|postpone|shift|delay|bring forward|push|move|reprograma(?:r)?|pospon(?:er)?|aplaza(?:r)?|adelanta(?:r)?|retrasa(?:r)?|mueve|mover|cambia(?:r)? (?:la |el )?(?:hora|fecha))\b|延期|早め|遅らせ|ずら|変更|移して|移動|リスケ|振り替え/u.test(text) ||
+    (privateEvent && acts.has('edit') && /\b(?:al?|para el) (?:lunes|martes|miercoles|jueves|viernes|sabado|domingo)\b/.test(text)) ||
     (acts.has('edit') && /\b(?:time|hour|date|start|end|hora|fecha|inicio|fin|dia|semana|tarde)\b/u.test(text)) ||
     /(?:時間|日時|開始|終了).*(?:遅く|早く|後ろ|ずら|変え)/u.test(text);
   const cancel = acts.has('delete') ||

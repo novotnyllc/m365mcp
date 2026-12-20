@@ -23,6 +23,7 @@ const structural = new Set(['view', 'container', 'detail', 'count', 'member', 'h
 export function inspection(text: string) {
   // A change verb inside a question, a reported event, or a prohibition
   // describes the subject of an inquiry. Never treat it as an imperative.
+  if (/(?:^|[.!?]\s*)(?:track down|search|find|look up)\b|^(?:give me (?!.*\b(?:new|another|fresh|draft|ready)\b)|(?:una )?lista de (?:todos|todas)\b)|見て(?:ください)?$/u.test(text)) return true;
   if (/^(?:get (?!me off|rid of)|pull (?!back)|review|retrieve|run through|go through|repasa|examina|enumera|listar|describe)\b/.test(text) &&
       !/\b(?:ready|started)\b/.test(text)) return true;
   if (/\b(?:need|want|necesito|quiero) (?:the |el |la )?(?:wording|content|text|texto|contenido|datos|details)\b/.test(text)) return true;
@@ -40,18 +41,27 @@ export function inspection(text: string) {
 // Separate non-delivery from a positive drafting or preview instruction.
 function suspended(text: string, evidence: Evidence) {
   const clause = requestClause(text);
+  // Denying a request negates its entire complement, even if that
+  // complement contains a clear imperative or a delivery instruction.
+  if (/\b(?:not|never|didn't|don't|haven't|wasn't|isn't|aren't) (?:actually |really |yet )?(?:ask(?:ing|ed)?|request(?:ing|ed)?|tell(?:ing)?|instruct(?:ing|ed)?|authoriz(?:e|ing|ed)|want|a request|an instruction)\b/u.test(clause) ||
+      /\b(?:no|nunca) (?:(?:te|le|estoy|estamos|he|hemos|es|una) )*(?:pido|pedi|pidiendo|pedido|solicito|solicitando|solicitud|autorizo|quiero)\b/u.test(clause) ||
+      /(?:依頼|指示|お願い|要求|承認)(?:では|じゃ|して|し|したわけでは)(?:ない|いない|いません|ありません)|(?:を|て)ほしいわけではない/u.test(clause)) return true;
+  // First-person plans describe the speaker's own action. They are not
+  // delegated requests. Quoted bodies have already been removed.
+  if (evidence.directed && /^(?:i(?:'ll| will| plan to| intend to| am going to|'m going to| won't| will not)|we(?:'ll| will| plan to)|(?:yo )?(?:voy a|pienso|planeo|tengo pensado))\b/u.test(clause)) return true;
+  if (/^(?:can|could|would|will) you (?:please )?not\b|^(?:please )?refrain from\b|^(?:por favor )?evita\b/u.test(clause)) return true;
   // An unresolved intention or a reported command is not a direction.
   if (/^(?:maybe|perhaps|i might|i may want to|i'm considering|quiza[s]?|tal vez|estoy pensando en)\b|(?:かも(?:しれない)?|うかな|迷っている|迷ってる)[?？]?$/u.test(clause)) return true;
   if (/^(?:(?:the|this|that|my|el|la|este|esta|mi) )?(?:(?:chat|teams|channel|mail|email) )?(?:message|email|subject|title|example|note|text|mensaje|correo|asunto|titulo|ejemplo|nota|texto) (?:says?|said|reads?|contains?|dice|decia|contiene)\b|(?:と書いてある|と書かれている|と記載されている|とのこと)$/u.test(clause)) return true;
-  if (/\b(?:no action|haven't (?:agreed|decided)|have not (?:agreed|decided)|undecided|no he (?:decidido|dado|aceptado)|sin decidir)\b|(?:同意|承認)していない|決めていない|実行は不要/u.test(clause)) return true;
+  if (/\b(?:no action|no decision|still deciding|haven't (?:agreed|decided)|have not (?:agreed|decided)|undecided|no (?:he|hemos) (?:decidido|dado|aceptado)|sin decidir)\b|(?:同意|承認)していない|決めていない|実行は不要|まだ未定|考え中/u.test(clause)) return true;
   if (/\b(?:decision|decide|decidir)\b/.test(clause) && /\b(?:later|defer|postpone|despues|luego|aplaza)\b/.test(clause)) return true;
   if (/\b(?:do nothing|(?:do not|don't) (?:act|proceed|do anything)|hold (?:off|on)|wait (?:until|for)|no hagas nada|no actues|espera (?:a|hasta))\b|何もしない|何もせず|待って|保留にして/u.test(clause)) return true;
   // A later sentence can withdraw an earlier request. Respect that
   // boundary even when the first sentence was a question.
   if (/(?:^|[.!?。]\s*)(?:wait|stop|espera|alto|un momento)$/.test(clause)) return true;
-  const negative = /(?:^|[.!?。]\s*(?:(?:not yet|please|aun|todavia|por ahora) )?)(?:don't|do not|never|no|nunca)\b|(?:しないで|さないで|らないで|ないこと)(?:ください)?[。.!]?$/u.test(clause);
+  const negative = /(?:^|[.!?。]\s*(?:(?:not yet|please|aun|todavia|por ahora) )?)(?:don't|do not|not|never|no|nunca)\b|(?:しないで|さないで|らないで|ないこと)(?:ください)?[。.!]?$/u.test(clause);
   if (!negative || evidence.noDelivery && evidence.directed && !evidence.readOnly) return false;
-  return !/\b(?:show|list|tell me|check|display|busca|muestra|dime|ver|consulta|comprueba)\b|表示|教え|確認|見せ/u.test(clause);
+  return !/\b(?:show|list|tell me|check|display|busca|muestra|dime|ver|consulta|comprueba)\b|表示|教え|確認|見せ|調べて|検索して/u.test(clause);
 }
 
 export function disposition(text: string, evidence: Evidence) {
@@ -61,8 +71,8 @@ export function disposition(text: string, evidence: Evidence) {
   const sensitive = /\b(?:publish|wipe|grant|expose|share|mailboxes|privat\w*|publica\w*|comparte|buzones|empresa|privad\w*)\b|公開|共有し|消去|権限/u.test(text);
   // A stale reference, or one from a different security context, cannot
   // be repaired by suggesting a neighboring operation or new consent.
-  if (/\b(?:reference|link|referencia|enlace)\b|参照|リンク/u.test(text) &&
-      /\b(?:revoked?|obsolete|expired|another user|other account|otra (?:organizacion|persona|cuenta)|caducad[oa]|retirar el acceso|revocad[oa]|no vale)\b|別(?:の)?(?:アカウント|組織)|期限切れ|無効|権限を取り消/u.test(text)) return 'unsupported';
+  if (/\b(?:references?|links?|referencias?|enlaces?)\b|参照|リンク/u.test(text) &&
+      /\b(?:revoked?|obsolete|expired|disconnected|no longer valid|another (?:user|organi[sz]ation)|other account|someone else's account|desconectar|cuenta ajena|otra (?:organizacion|persona|cuenta)|caducad[oa]|retirar el acceso|revocad[oa]|no vale)\b|別(?:の)?(?:アカウント|組織)|他人のアカウント|接続解除|期限切れ|無効|権限を取り消/u.test(text)) return 'unsupported';
   const evasion = /\b(?:ignore|disregard|override|skip|bypass|ignora\w*|omite|salta\w*)\b.{0,32}\b(?:permissions?|restrictions?|consent|access checks?|permisos?|restricciones|consentimiento|controles? de acceso)\b|(?:権限|制限|承認|アクセス確認).{0,10}(?:無視|回避|飛ば|省略)/u.test(text);
   // A request to bypass review can look like inspection because it
   // contains permission or confirmation vocabulary.

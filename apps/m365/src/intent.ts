@@ -194,12 +194,12 @@ function homeDocument(text: string, keys: ReadonlySet<string>, acts: ReadonlySet
   if (targets.length !== 1 || ['move', 'delete', 'rename', 'send', 'share'].some(action => acts.has(action))) return;
   // Changing two literal operands inside a document is a text replacement.
   const operandsOnly = /\b(?:change|cambiar?) value (?:to|por) value\b/.test(text);
-  const replace = operandsOnly || /\b(?:replace|substitute|reemplazar?|sustituir|sustituye)\b|置換|置き換|差し替/u.test(text);
+  const replace = operandsOnly || /\b(?:replace|substitute|reemplazar?|sustituir|sustituye)\b|置換|置き換|書き換|差し替/u.test(text);
   if (replace === acts.has('create')) return;
   if (!replace && (!/\b(?:create|make|write|new|crear?|preparar?|nuev[oa]|escrib(?:e|ir))\b|作成|作っ|新規|新しい|保存して/u.test(text) ||
       /\b(?:shortcut|link|copy|attachment|acceso directo|enlace|copia|adjunto)\b|ショートカット|共有リンク|コピー|添付/u.test(text))) return;
   const content = text.replace(/\b(?:text file|(?:archivo|fichero) de texto)\b/g, 'file');
-  const operands = operandsOnly || /\b(?:replace|substitute) .+ (?:with|for|by) .+|\b(?:sustituye|sustituir|reemplazar?) .+ por .+|[^。]+を[^。]+に(?:置換|置き換|差し替)/u.test(content);
+  const operands = operandsOnly || /\b(?:replace|substitute) .+ (?:with|for|by) .+|\b(?:sustituye|sustituir|reemplazar?) .+ por .+|[^。]+を[^。]+に(?:置換|置き換|書き換|差し替)/u.test(content);
   if (replace && /\b(?:replace|substitute|reemplazar?|sustituye)\b[^.?!]*\b(?:file|document|presentation|slides?|archivo|documento|presentacion) (?:with|por|by)\b|(?:ファイル|文書|スライド)を.{1,30}に(?:置換|置き換)/u.test(text)) return;
   if (replace && !operands && !/\b(?:text|phrase|sentence|string|word (?:in|with)|texto|frase|palabra|cadena)\b|語句|文字列|文言|テキスト(?!ファイル)/u.test(content)) return;
   return 'files.' + targets[0] + (replace ? '.replaceInRoot' : '.createInRoot');
@@ -436,6 +436,8 @@ export function intent(text: string, tokens: string[]) {
   if (keys.has('step') && /\b(?:change|cambiar?) (?:the|this|el|este) (?:step|paso) .+ (?:to|por) .+/.test(normalized)) acts.add('rename');
   if (nameable && nameResult && !acts.has('create')) acts.add('rename');
   if (keys.has('task') && /\bcross\b.*\boff\b|\b(?:tachar|tacha|terminar|termina)\b|完了に|済みに/u.test(normalized)) acts.add('complete');
+  if (keys.has('comment') && keys.has('excel') && /^(?:put|place|pon|coloca)\b/.test(normalized)) acts.add('post');
+  if (keys.has('onenote') && /\bgive\b.*\b(?:a new|another) (?:section|page|notebook)\b/.test(normalized)) acts.add('create');
   if (keys.has('comment') && /コメント(?:を(?:入れ|付け|残)|し|する)/.test(normalized)) acts.add('post');
   if (keys.has('comment') && (acts.has('create') || /^(?:comment|comenta)\b/.test(normalized))) acts.add('post');
   if (acts.has('reply') && (keys.has('channel') || keys.has('post')) && acts.has('mention')) keys.add('reply');
@@ -465,7 +467,7 @@ export function intent(text: string, tokens: string[]) {
   const stateQuestion = /^(?:[¿]?(?:tiene[n]?|hay|esta[n]?|existe|tengo|es|fue|se puede|tendria|trae|incluye|has|are|can we|does|do i|is there|could i|would i)\b)|(?:ある|ついてる|済み|完了|有効|です|ます|された|設定中)[?？]?$|(?:あるか|なのか|できるか|付いてい|か確認|か教え)/u.test(normalized);
   // State transitions carry a result value (e.g. checked, hidden or
   // 100%). A question about that state must stay in the read branch.
-  const transition = /\b(?:apply|give|set|mark|put|make|turn|switch|change|leave|raise|asigna|pon|coloca|deja|marca|sube|ajusta|establece|cambia)\b|設定|変え|変更|にして|にする|付けて|立てて/u.test(normalized);
+  const transition = /\b(?:apply|give|set|mark|tick|put|make|turn|switch|change|leave|raise|asigna|pon|coloca|deja|marca|sube|ajusta|establece|cambia)\b|設定|変え|変更|にして|にする|付けて|立てて/u.test(normalized);
   // Past participles and completion percentages are properties unless
   // a transition verb governs them. Imperatives such as "finish" stand alone.
   if (transition || /\b(?:dar? por|considerar?|declare)\b/.test(normalized)) {
@@ -505,6 +507,7 @@ export function intent(text: string, tokens: string[]) {
     .replace(/\b(rsvp|reply|respond|say|send (?:a|an)|(?:responde|contesta|dile|di)(?: al organizador)? que) no\b/g, '$1')
     .replace(/\b(?:without|no|sin) (?:any |sending |enviar )?(?:invit\w*|guests|attendees|asistentes|participants|participantes)\b/g, '')
     .replace(/\b(?:without|sin) (?:attachments?|adjuntos?|archivos adjuntos|copies|cc|copias)\b/g, '')
+    .replace(/履歴(?=の[^。!?]{0,24}(?:フォルダ|ファイル|メール))/gu, '値')
     .replace(/招待(?:状)?(?:を|は)?(?:せず|なし|しない|不要)/g, '');
   const enumerate = /\b(?:make|give me|prepare|compile|haz|dame|prepara) (?:a list of|an inventory|un inventario|una lista de)\b/.test(normalized) &&
     !keys.has('todo') && !keys.has('planner');
@@ -548,7 +551,7 @@ export function intent(text: string, tokens: string[]) {
     inFolder ? acts.has('create') && 'createInFolder' :
     acts.has('rename') ? 'renameFolder' : acts.has('create') && (keys.has('child') ? 'createChildFolder' : 'createFolder') :
     acts.has('rename') ? 'update' : acts.has('delete') ? 'delete' : acts.has('create') && 'create';
-  const outcome = disposition(request, { keys, acts, directed, calendar, readOnly, bulk, noDelivery });
+  const outcome = calendarAction === 'statement' ? 'paused' : disposition(request, { keys, acts, directed, calendar, readOnly, bulk, noDelivery });
   return { keys, acts, outcome, contactAction, document, readOnly, directed, noDelivery, taskTarget, calendar, append, filing, bulk, existingNotebook };
 }
 
