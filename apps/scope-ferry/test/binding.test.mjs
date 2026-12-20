@@ -1,0 +1,169 @@
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import test from "node:test";
+import { build } from "esbuild";
+import { exportJWK, generateKeyPair, SignJWT } from "jose";
+import { convertV4MiniflareOptions, Miniflare, Response } from "miniflare";
+
+import { provider } from "@m365mcp/broker/test/provider.mjs";
+import { digest, opaque } from "@m365mcp/broker/src/clients.ts";
+
+const app = dirname(import.meta.dirname);
+const fixture = resolve(app, "../../scripts/fixtures/backend");
+const config = path => JSON.parse(readFileSync(resolve(path, "wrangler.jsonc"), "utf8"));
+const gateway = config(app);
+const backend = config(fixture);
+const { ISSUER, ENTRA_CLIENT_ID, BACKEND_APP_ID } = gateway.vars;
+const client_id = "https://chatgpt.com/oauth/codex/client.json";
+const resource = ISSUER + "/mcp";
+const redirect_uri = "http://localhost:3000/callback";
+const scopes = ["Fixture.Read", "Fixture.Write"];
+
+async function bundle(entry) {
+  const { outputFiles, metafile } = await build({
+    entryPoints: [entry], bundle: true, write: false, format: "esm", external: ["node:*"], metafile: true,
+  });
+  assert.ok(!Object.keys(metafile.inputs).some(path => /packages\/graph\/|apps\/m365\//.test(path)));
+  return outputFiles[0].text;
+}
+
+async function connect(send, microsoft, choices) {
+  const code_verifier = opaque();
+  const params = new URLSearchParams({
+    resource, client_id, redirect_uri, state: "client-state", scope: "mcp", response_type: "code",
+    code_challenge_method: "S256", code_challenge: digest(code_verifier),
+  });
+  const cookie = res => res.headers.getSetCookie()[0].split(";")[0];
+  async function allow(page, rights = []) {
+    assert.equal(page.status, 200);
+    const csrf = (await page.text()).match(/name="csrf" value="([^"]+)"/)[1];
+    const body = new URLSearchParams({ csrf, decision: "allow" });
+    for (const right of rights) body.append("right", right);
+    return send("/oauth/consent", { method: "POST", headers: { Cookie: cookie(page), Origin: ISSUER }, body });
+  }
+  async function callback(response) {
+    assert.equal(response.status, 303);
+    const url = new URL(microsoft.callback(response.headers.get("location")));
+    assert.equal(url.origin, ISSUER);
+    return send(url.pathname + url.search, { headers: { Cookie: cookie(response) } });
+  }
+  const start = await send("/authorize?" + params);
+  const selection = await callback(await allow(start));
+  const review = await allow(selection, choices);
+  const finish = await callback(await allow(review));
+  assert.equal(finish.status, 303);
+  const code = new URL(finish.headers.get("location")).searchParams.get("code");
+  const body = new URLSearchParams({ grant_type: "authorization_code", code, code_verifier, resource, client_id, redirect_uri });
+  const exchange = await send("/token", { method: "POST", body });
+  assert.equal(exchange.status, 200);
+  return exchange.json();
+}
+
+test("workerd orders standalone SQLite grants and dispatches through the private binding", async () => {
+  const [service] = gateway.services;
+  const [object] = gateway.durable_objects.bindings;
+  const [oidc] = gateway.oidc_tokens;
+  assert.equal(gateway.workers_dev, false);
+  assert.equal(gateway.preview_urls, false);
+  assert.equal(service.service, backend.name);
+  assert.deepEqual(oidc, { binding: "ENTRA_OIDC", alg: "RS256", audience: "api://AzureADTokenExchange" });
+  assert.deepEqual(gateway.migrations[0].new_sqlite_classes, [object.class_name]);
+  const { privateKey, publicKey } = await generateKeyPair("RS256");
+  const jwk = await exportJWK(publicKey);
+  const tenant = crypto.randomUUID();
+  const oid = crypto.randomUUID();
+  const authority = "https://login.microsoftonline.com/" + tenant;
+  const now = Math.floor(Date.now() / 1000);
+  const token = await new SignJWT({
+    iss: authority + "/v2.0", azp: ENTRA_CLIENT_ID, sub: "test", oid, tid: tenant, acct: 0, ver: "2.0",
+    iat: now, nbf: now, exp: now + 600, aud: BACKEND_APP_ID, scp: scopes.join(" "),
+  }).setProtectedHeader({ alg: "RS256", kid: "fixture" }).sign(privateKey);
+  const policy = { invited: [oid], approved: scopes, reviewed: scopes, rights: ["fixture.read", "fixture.write"] };
+  const microsoft = provider(null, { tid: tenant, oid, clientId: ENTRA_CLIENT_ID });
+  microsoft.fields = { access_token: token, scope: scopes.join(" "), expires_in: 600 };
+  const runtime = new Miniflare(convertV4MiniflareOptions({
+    cf: false, host: "127.0.0.1",
+    workers: [{
+      name: gateway.name, compatibilityDate: gateway.compatibility_date, modules: true,
+      compatibilityFlags: gateway.compatibility_flags,
+      script: await bundle(resolve(app, gateway.main)),
+      bindings: {
+        ...gateway.vars,
+        BROKER_POLICY: JSON.stringify({ version: "test", tenants: { [tenant]: policy } }),
+        BROKER_KEYS: JSON.stringify({ active: "test", keys: { test: randomBytes(32).toString("base64url") } }),
+      },
+      durableObjects: { [object.name]: { className: object.class_name, useSQLite: true } },
+      serviceBindings: {
+        [service.binding]: { name: service.service, props: service.props },
+        [oidc.binding]: "oidc",
+      },
+      async outboundService(request) {
+        const response = await microsoft.fetch(request);
+        return new Response(await response.text(), { status: response.status });
+      },
+    }, {
+      name: "oidc", compatibilityDate: gateway.compatibility_date, modules: true,
+      script: `import { WorkerEntrypoint } from "cloudflare:workers";
+        export default class extends WorkerEntrypoint {
+          async getToken() { return (await this.env.ISSUE.fetch("https://fixture.invalid/")).text(); }
+        }`,
+      serviceBindings: { ISSUE: async () => new Response(await microsoft.assertion.getToken()) },
+    }, {
+      name: "sibling", compatibilityDate: gateway.compatibility_date, modules: true,
+      script: "export default { fetch(request, env) { return env.OTHER.fetch(request); } }",
+      serviceBindings: { OTHER: { name: backend.name, props: { gateway: "sibling" } } },
+    }, {
+      name: backend.name, compatibilityDate: backend.compatibility_date, modules: true,
+      script: await bundle(resolve(fixture, backend.main)),
+      bindings: { TENANT_ID: tenant, INVITED_OID: oid, BROKER_APP_ID: ENTRA_CLIENT_ID, BACKEND_APP_ID },
+      outboundService(request) {
+        assert.equal(request.url, authority + "/discovery/v2.0/keys");
+        return Response.json({ keys: [{ ...jwk, kid: "fixture" }] });
+      },
+    }],
+  }));
+  try {
+    const send = (path, init) => runtime.dispatchFetch(ISSUER + path, { ...init, redirect: "manual" });
+    const call = (grant, name, args) => send("/mcp", {
+      method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + grant.access_token },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 57, method: "tools/call", params: { name, arguments: args } }),
+    });
+    const read = grant => call(grant, "fixture_read", { target: "sample" });
+    const write = grant => call(grant, "fixture_write", { target: "sample", value: "probe" });
+    const metadata = await send("/.well-known/oauth-protected-resource/mcp");
+    assert.equal((await metadata.json()).resource, resource);
+    assert.equal((await read({ access_token: token })).status, 401);
+    const reader = await connect(send, microsoft, ["fixture.read"]);
+    const writer = await connect(send, microsoft, policy.rights);
+    assert.deepEqual((await (await read(reader)).json()).result.content, [{ type: "text", text: "sample" }]);
+    assert.equal((await (await write(reader)).json()).error.code, -32602);
+    assert.deepEqual((await (await write(writer)).json()).result.content, [{ type: "text", text: "simulated" }]);
+    const refresh = new URLSearchParams({ client_id, resource, grant_type: "refresh_token", refresh_token: reader.refresh_token });
+    const renewed = await (await send("/token", { method: "POST", body: refresh })).json();
+    assert.equal(microsoft.calls.at(-1).get("grant_type"), "refresh_token");
+    assert.equal(microsoft.calls.at(-1).get("scope"), "api://" + BACKEND_APP_ID + "/Fixture.Read openid profile offline_access");
+    assert.deepEqual((await (await read(renewed)).json()).result.content, [{ type: "text", text: "sample" }]);
+    assert.equal((await (await write(renewed)).json()).error.code, -32602);
+    const revoke = new URLSearchParams({ client_id, token: writer.refresh_token });
+    assert.equal((await send("/revoke", { method: "POST", body: revoke })).status, 200);
+    assert.equal((await write(writer)).status, 401);
+    for (const name of [backend.name, "sibling"]) {
+      const worker = await runtime.getWorker(name);
+      const denied = await worker.fetch("https://backend.invalid/mcp", {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer " + token, "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream", "MCP-Protocol-Version": "2025-11-25",
+          "X-Scope-Ferry-Contract": "fixture-v1",
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call",
+          params: { name: "fixture_read", arguments: { target: "sample" } } }),
+      });
+      assert.equal(denied.status, 403);
+    }
+  } finally {
+    await runtime.dispose();
+  }
+});
