@@ -257,3 +257,24 @@ test("guest counters start after durable admission and never receive request dat
     ["guest_start"], ["guest_failed"], ["guest_limit"],
   ]);
 });
+
+for (const limit of [12, 300]) {
+  test("failed launches spend the last of " + limit + " shared reservations until UTC rollover", async t => {
+    t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-31T23:59:59.900Z") });
+    const { runner, loads, sql } = fixture(t, async () => {
+      if (loads.length === 1) throw new Error("synthetic startup failure");
+      return result;
+    });
+    const env = { ...enabled, PROGRAMS_MONTHLY_LIMIT: String(limit) };
+    const run = lineage => runner(env).run({ ...grant, lineage }, input, new AbortController().signal);
+    runner(env);
+    sql.exec("INSERT INTO program_budget VALUES(1, ?, ?)", "2026-12", limit - 1);
+    await assert.rejects(run("prior"), { code: "unavailable" });
+    await assert.rejects(run("new"), { code: "throttled" });
+    assert.deepEqual(loads.map(load => load.used), [limit]);
+    t.mock.timers.tick(100);
+    await run("new");
+    assert.deepEqual(loads.map(load => load.used), [limit, 1]);
+    assert.equal(sql.exec("SELECT month FROM program_budget")[0].month, "2027-01");
+  });
+}
