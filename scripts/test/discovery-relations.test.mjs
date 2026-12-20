@@ -7,6 +7,20 @@ import { operations } from "@m365mcp/graph/src/catalog.ts";
 // Contrast similar language for state inspection and mutation, and for
 // relationships in both directions. No prompt is generated from a contract.
 const relations = [
+  ["files.drive.root.search", "Search my OneDrive for files named report", "Encuentra archivos en mi unidad de OneDrive", "OneDriveでファイル名を検索して"],
+  ["onenote.sharedText", "Read the body of a page in a shared notebook", "Lee el texto de una página del bloc compartido", "共有ノートブックのページの本文を読んで"],
+  ["mail.attachments.get", "When did this email attachment last change?", "¿Cuál es la fecha de modificación de este adjunto del mensaje?", "このメールの添付ファイルの更新日時は？"],
+  ["mail.folders.operation", "Is this folder operation finished in Outlook?", "¿En qué estado está esta operación de carpeta de correo?", "メールフォルダーのこの操作は完了した？"],
+  ["mail.folders.messages", "Get the message subjects in the mail folder", "Muestra los asuntos de los correos de la carpeta", "このフォルダ内のメールの件名を並べて"],
+  ["mail.rules.get", "Is this rule switched on in Outlook?", "¿Esta regla de correo está activa?", "この受信ルールは有効ですか？"],
+  ["mail.rules.disable", "Deactivate the Outlook inbox rule for now", "Apaga la regla seleccionada de Outlook", "この受信トレイルールを無効にして"],
+  ["mail.settings.locale", "Which date format is set for my inbox?", "¿Qué zona horaria usa mi buzón?", "受信メールでのタイムゾーンを確認したい"],
+  ["calendar.personal.namedInstances", "Which dates belong to this repeating event on my other calendar?", "¿Qué días se repite la cita de mi calendario secundario?", "別のカレンダーの定期予定の各回を確認したい"],
+  ["calendar.personal.namedEvent", "Read the reminder for this event on my other calendar", "Mira el recordatorio de esta cita del calendario secundario", "別のカレンダーの予定の通知設定は？"],
+  ["tasks.todo.reference", "Which URL does this To Do reference point to?", "¿Qué dirección tiene este enlace de To Do?", "このTo Do参照のリンク先は？"],
+  ["tasks.planner.assignedDelta", "Which Planner assignments have changed since last time?", "¿Qué asignaciones de Planner cambiaron desde la última vez?", "前回からのPlanner担当タスクの差分は？"],
+  ["teams.channelMembers", "Who was directly added to the Teams channel?", "¿Quién pertenece directamente al canal de Teams?", "Teamsチャネルの直接メンバーは誰？"],
+  ["teams.allChannelMembers", "Who can see this channel through another team?", "¿Qué personas acceden al canal a través de otro equipo?", "他のチーム経由でチャネルに参加している人を知りたい"],
   ["mail.messages.status", "Check whether this email is still a draft", "Averigua si el correo sigue siendo un borrador", "メールがまだ下書きかどうか調べたい"],
   ["mail.messages.status", "Is there a way to opt out of this mailing?", "¿Tiene este mensaje la opción de darme de baja?", "このメールには購読解除の機能がある？"],
   ["mail.unsubscribe", "Get me off this mailing list", "Deja de recibir estos correos de la lista", "このメールの配信を停止してほしい"],

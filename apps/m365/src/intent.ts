@@ -60,7 +60,7 @@ const objects = {
   named: 'another other secondary named otro otra otros otras secundario 別の 他の セカンダリ',
   instances: 'series recurring repeat repeating serie repite recurrente periódica 繰り返し 定期',
   schedule: 'slots free_time availability free busy free_busy available disponibilidad libre libres ocupado ocupados hueco 空き 空い 空く 都合 予定あり',
-  shared: 'compartido compartida compartidos compartidas 共有',
+  shared: 'shared_with_me shared_by compartido compartida compartidos compartidas 共有',
   group: 'groups grupo grupos グループ',
   worksheet: 'worksheets sheet sheets tab tabs hoja hojas pestaña pestañas シート タブ',
   table: 'tables tabla tablas テーブル',
@@ -106,7 +106,7 @@ const objects = {
   post: 'posts publication publications publicación publicaciones 投稿',
   reaction: 'reactions emoji emojis reacción reacciones リアクション 絵文字',
   reply: 'answers answering replying responding replying_to respuesta contestación 返事 replies response responses respuesta respuestas contestaciones 返信 返答',
-  all: 'inherited indirect heredado indirectos indirecto 経由 継承 間接',
+  all: 'through_another_team via_another_team a_través_de otro_equipo inherited indirect heredado indirectos indirecto 経由 継承 間接',
   incoming: 'external other_teams externos entrantes 他チーム 外部',
   presence: 'online away status available busy estado conectado disponible ocupado ausente オンライン プレゼンス 退席 連絡可能',
 };
@@ -181,6 +181,13 @@ export function intent(text: string, tokens: string[]) {
   const normalized = withoutDelivery(request);
   const noDelivery = normalized !== request;
   const keys = dimensions(normalized);
+  // Japanese compounds may include an unrelated shorter noun. Resolve
+  // nested names before comparing workload, operation and object.
+  if (keys.has('notebook') && !/excel|xlsx|ワークブック/i.test(normalized)) {
+    keys.delete('excel');
+    keys.delete('xlsx');
+  }
+  if (keys.has('attachment') && !/onedrive|drive|ドライブ|sharepoint/.test(normalized)) keys.delete('files');
   const filing = /\bfile (?:this|that|mail|the|selected)\b/.test(normalized);
   if (filing) keys.delete('files');
   if (keys.has('todo') && keys.has('item') && !keys.has('step')) keys.add('task');
@@ -192,6 +199,7 @@ export function intent(text: string, tokens: string[]) {
   // The direction of a reporting relationship matters more than the word
   // 'report'. A manager's own reports are not the signed-in user's team.
   if (keys.has('manager') && !/\b(subordinates?|direct reports?)\b|部下/.test(normalized)) keys.delete('direct');
+  if (keys.has('files') && !keys.has('meetings')) keys.delete('report');
   if (keys.has('manager') && !keys.has('meetings')) keys.delete('report');
   if (keys.has('duration') || keys.has('meetings')) keys.delete('joined');
   if (keys.has('bucket') && /\bin\b|\ben\b|内/.test(normalized)) keys.add('container');
@@ -292,6 +300,7 @@ export function intent(text: string, tokens: string[]) {
   const existingNotebook = keys.has('notebook') && keys.has('note') && !keys.has('page') && !keys.has('section') &&
       /\b(?:existing|already|into|in|to|al|en)\b|既存/.test(normalized) && !/bloc de notas/.test(normalized);
   if (keys.has('event') && !keys.has('chat')) acts.delete('quote');
+  if (keys.has('notebook') && !keys.has('sharepoint') && !/共有(?:する|したい|して)/.test(normalized)) acts.delete('share');
   if (readOnly && !(acts.has('unhide') && /^show\b/.test(normalized) && !inquiry)) acts.clear();
   // A request for a specific change should never fall back to a nearby read.
   // Some verbs also describe state or inspection (check, complete, like).
