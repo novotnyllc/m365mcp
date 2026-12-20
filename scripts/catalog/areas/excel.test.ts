@@ -160,8 +160,12 @@ const sources = [
 const pages = new Map<string, readonly string[]>(sources.map(row => [
   row.version + ":api/" + [row.documentation].flat()[0] + ".md", row.topic === "Files" ? ["Files.Read", "Files.ReadWrite"] : row.scopes,
 ]));
+// Only the file reads and proofs whose source rows the fixture carries are loaded.
+const carried = new Set(sources.map(row => row.id));
+const driveReads = fileReads.filter(({ transport }) => carried.has(transport.version + ":" + transport.operationId) || carried.has(transport.operationId));
+const driveProofs = fileProofs.filter(proof => carried.has(proof.sourceId));
 const excelReads = trustedReads(reads);
-const registered = trustedReads([...fileReads, ...reads]);
+const registered = trustedReads([...driveReads, ...reads]);
 const compared = ["method", "scope", "target", "effect", "authority", "projection", "paging", "preconditions"] as const;
 
 // One group per row keeps every row under its own classified family without needing a row for every rule.
@@ -173,7 +177,7 @@ function resolve(proofs: readonly Resolution[], transports = registered, rows: r
     return { topic: source.topic, task, target, effect, status: "review" as const,
       members: [{ source, rule: "fixture", reason: family.reason, evidence: undefined }] };
   });
-  return resolveSources(groups, pages, transports, new Map([["Excel", proofs], ["Files", fileProofs]]));
+  return resolveSources(groups, pages, transports, new Map([["Excel", proofs], ["Files", driveProofs]]));
 }
 
 function replace(index: number, change: Partial<Resolution>) {
@@ -181,8 +185,11 @@ function replace(index: number, change: Partial<Resolution>) {
 }
 
 test("Excel proofs require registered workbook reads", () => {
-  assert.throws(() => resolve(resolutions, trustedReads(fileReads)), /unregistered transport/);
-  assert.equal(resolve([], trustedReads(fileReads)).filter(d => d.kind !== "pending" && !d.transportId?.startsWith("files.")).length, 0);
+  assert.deepEqual(driveReads.map(read => read.transport.id), ["files.drives.list", "files.drive.root.children.list", "files.drive.item.get",
+    "files.drive.item.children.list", "files.drive.item.versions.list"]);
+  assert.equal(driveProofs.length, 6);
+  assert.throws(() => resolve(resolutions, trustedReads(driveReads)), /unregistered transport/);
+  assert.equal(resolve([], trustedReads(driveReads)).filter(d => d.kind !== "pending" && !d.transportId?.startsWith("files.")).length, 0);
 });
 
 test("registered proofs name only the eight list pages that carry their own Files.ReadWrite evidence", () => {
