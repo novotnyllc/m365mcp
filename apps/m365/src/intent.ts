@@ -26,13 +26,16 @@ const objects = {
   speech: 'spoken speaker speakers dialogue conversation_text who_said said_what discussion spoke orador oradores dijo hablaron palabras 発言 発話 喋 話した 誰が何 音声',
   locale: 'timezone time_zone language regional settings idioma región zona_horaria 言語 地域 タイムゾーン',
   distribution: 'distribution mailing_list listas_de_distribución distribución 配布リスト 配信リスト',
-  joined: 'belong member_of part_of pertenezco participo 参加している',
+  colleague: 'coworker co_worker companero companera 同僚',
+  webinar: 'webinars seminario_web seminarios_web ウェビナー',
+  townhall: 'townhalls town_hall town_halls asamblea_general reunion_general タウンホール',
+  joined: 'me_he_unido me_uni belong member_of part_of pertenezco participo 参加している',
   detail: 'metadata properties info information selected chosen specific details metadatos datos propiedades información seleccionado seleccionada 選択した プロパティ 情報 single individual detalle detalles concreta concreto 個別 詳細',
   container: 'inside within under contents in_this in_the in_a inside_of dentro contiene dentro_de en_esta en_la en_este en_el 中身 中の 内の フォルダの フォルダーの',
   duration: 'how_long length minutes duración cuanto_tiempo minutos 滞在 時間帯 入退室',
   download: 'download full whole entire complete descargar completo entero 全文 全体 ダウンロード',
   delta: 'incremental difference since desde diferencia 差分 増分 前回',
-  favorites: 'favorite starred pinned favorito favoritos destacados お気に入り ピン留め',
+  favorites: 'anclados ancladas fijados fijadas favorite starred pinned favorito favoritos destacados お気に入り ピン留め',
   goal: 'goals objective objectives objetivo objetivos meta metas ゴール 目標',
   label: 'labels tags etiquetas etiqueta ラベル',
   room: 'rooms meeting_room meeting_rooms workspace workspaces espacio_de_trabajo espacios_de_trabajo sala salas salones 会議室 作業スペース',
@@ -246,6 +249,8 @@ export function intent(text: string, tokens: string[]) {
   if (keys.has('files') && !keys.has('meetings')) keys.delete('report');
   if (keys.has('manager') && !keys.has('meetings')) keys.delete('report');
   if (keys.has('duration') || keys.has('meetings')) keys.delete('joined');
+  else if (keys.has('team') && keys.has('joined')) keys.delete('records');
+  if (keys.has('calendar') && /\b(?:shares|comparten?)\b/.test(normalized)) keys.add('shared');
   if (keys.has('bucket') && /\bin\b|\ben\b|内/.test(normalized)) keys.add('container');
   // 予定表 denotes the whole calendar. Only a separate event reference
   // supplies an item target for a change.

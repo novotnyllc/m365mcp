@@ -147,6 +147,7 @@ const guidance = {
     intent: 'Use this intentId within 10 minutes for one change only. Check {status:intentId} for its receipt. Never retry an uncertain change.',
     off: 'For the requested option only, reconnect Microsoft 365 in this client and select it. On fresh sign-in reselect any access to keep. Refresh tools and ask again. Enabling alone runs nothing.',
     pending: 'Wait for administrator approval.',
+    paused: 'No action requested.',
     clarify: 'Clarify which option is needed before changing access.',
   },
   es: {
@@ -155,6 +156,7 @@ const guidance = {
     intent: 'Usa este intentId en 10 minutos para un solo cambio. Consulta {status:intentId} para ver el resultado. No repitas un cambio con resultado incierto.',
     off: 'Solo para la opción solicitada, vuelve a conectar Microsoft 365 en este cliente y selecciónala. Al iniciar sesión de nuevo, vuelve a elegir los permisos que quieras conservar. Actualiza las herramientas y pregunta otra vez. Activarla no ejecuta nada.',
     pending: 'Espera la aprobación del administrador.',
+    paused: 'No se ha solicitado ninguna acción.',
     clarify: 'Aclara qué opción necesitas antes de cambiar el acceso.',
   },
   ja: {
@@ -163,6 +165,7 @@ const guidance = {
     intent: 'この intentId は10分以内に1つの変更にのみ使用してください。結果は {status:intentId} で確認してください。結果が不明な変更を再試行しないでください。',
     off: '必要な場合のみ、このクライアントで Microsoft 365 に再接続し、該当項目を選択してください。新規サインイン時は維持する権限も再選択し、ツールを更新して再度質問してください。有効にしただけでは実行されません。',
     pending: '管理者の承認をお待ちください。',
+    paused: '操作は要求されていません。',
     clarify: 'アクセスを変更する前に必要な項目を確認してください。',
   },
 };
@@ -280,6 +283,7 @@ function rank(task: string, choices: Choice[], lang: Language, room: number, opt
   const words = Array.from(new Intl.Segmenter(lang, { granularity: 'word' }).segment(text))
     .filter(s => s.isWordLike).map(s => s.segment);
   const request = intent(text, words);
+  if (request.outcome === 'paused') return guidance[lang].paused;
   if (request.outcome === 'unsupported') throw new GraphError('unavailable');
   // Resolve once. Never offer a neighboring function when the requested
   // calculator is absent, or infer its availability from the shared scope.

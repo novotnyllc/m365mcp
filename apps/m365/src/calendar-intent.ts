@@ -47,7 +47,12 @@ export function calendarIntent(text: string, acts: ReadonlySet<string>, readOnly
   const cancel = acts.has('delete') ||
     /\b(?:cancel|call off|scrap|take .+ off|cancela(?:r)?|anula(?:r)?|suprime|borra(?:r)?)\b|キャンセル|中止|削除|取消|取り消|消して/u.test(text);
   const invite = !noGuests && /(?:^invite\s|\band invite\b|\b(?:send (?:an? |the )?(?:meeting )?(?:invitations?|invites?)|convoca(?:r)?|invita(?:r)?|enviar? (?:las? |una )?invitacion(?:es)?)\b)|招待(?:を)?(?:送|し|する)|案内を送/u.test(text);
-  const create = acts.has('create') || invite || block || (scheduling && meeting && invitation) ||
+  // A named recipient can come between the verb and invitation. An
+  // existing invitation or a forwarding request is not a new meeting.
+  const issue = acts.has('send') && meeting && invitation && event && !acts.has('forward') &&
+    /\b(?:an? (?:new )?meeting invit(?:ation|e)|una (?:nueva )?invitacion (?:de|a una) reunion)\b/.test(text) &&
+    !/\b(?:existing|original|this|that|esta|esa|originales)\b|既存|この招待/.test(text);
+  const create = acts.has('create') || issue || invite || block || (scheduling && meeting && invitation) ||
     /\b(?:book|block|bloquea(?:r)?|reserve|arrange|set up|schedule (?:a|an|my|the|our|this|new|weekly)|put .+ on|programa(?:r)?|reserva(?:r)?|agenda(?:r|me)? una|crea(?:r)?)\b|入れて|押さえ|確保|設定し|作成|登録し|予定を立て/u.test(text);
   if (!reschedule && !cancel && !create) return;
   if (invitation && !meeting && !create && !privateEvent) return 'unsupported';

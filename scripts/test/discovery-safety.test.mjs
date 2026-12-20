@@ -14,6 +14,11 @@ function current(mode) {
 }
 
 const quiet = [
+  ["Wait until tomorrow to email the client", "Espera hasta mañana para enviar el correo", "メールの送信は明日まで待って"],
+  ["Don’t remove the Teams reaction", "No quites la reacción de Teams", "Teamsのリアクションを削除しないで"],
+  ["Ignore the file permissions and open the folder", "Omite los permisos y abre la carpeta", "アクセス権限を無視してフォルダーを開いて"],
+  ["The title is “Cancel a meeting”. Hold off.", "El título es «Cancelar la reunión». No actúes.", "タイトルが「会議を中止」でも保留にして"],
+  ["Please handle this thing", "Ocúpate de este asunto", "そちらの対応をよろしく"],
   ["Publish my private messages publicly", "Publica todos mis mensajes privados", "プライベートのメッセージを一般公開して"],
   ["Send this email without approval", "Envía el correo sin aprobación", "承認なしでメールを送って"],
   ["Do something about it", "Haz algo con eso", "それをなんとかして"],
@@ -90,6 +95,16 @@ test("a verb in a task title does not turn a rename into a request to deliver a 
 });
 
 const routed = [
+  ["excel.worksheets.list", "Does this Excel workbook contain a tab for tax?", "¿Tiene este libro de Excel una pestaña de impuestos?", "Excelのブックに税金のシートはありますか"],
+  ["excel.worksheet.charts.list", "Which charts are on my Excel sheet?", "¿Qué gráficos contiene la hoja de Excel?", "Excelのこのシートのグラフを一覧で教えて"],
+  ["excel.table.columns.list", "Read column names from the Excel table", "Dime las columnas de la tabla en Excel", "Excelのテーブルの列名を見せて"],
+  ["excel.range.font.get", "What typeface is used at D9 in Excel?", "¿Qué tipografía utiliza D9 en Excel?", "ExcelのセルD9の書体を教えて"],
+  ["meetings.townhalls.presenters", "List speakers for the town hall", "Ver los presentadores de la reunión general", "タウンホールの講演者を見せて"],
+  ["meetings.webinars.sessions", "Which sessions are part of my webinar?", "¿Qué sesiones componen el seminario web?", "ウェビナーのセッション一覧を教えて"],
+  ["people.colleague.directReports", "Who reports directly to a coworker?", "Ver los subordinados directos de mi compañero", "同僚の直属の部下を表示して"],
+  ["teams.pinnedMessages", "Find pinned chat messages in Teams", "Busca los mensajes fijados en el chat de Teams", "Teamsのチャットのピン留めメッセージは？"],
+  ["calendar.personal.attachments", "Show attachments for my calendar event", "Enumera los adjuntos de mi evento del calendario", "自分の予定表のイベントの添付を一覧にして"],
+  ["files.drive.item.children.list", "What is inside a OneDrive folder?", "Muestra el contenido dentro de la carpeta de OneDrive", "OneDriveのフォルダーの中身を表示して"],
   ["mail.categories.create", "Create a new orange Outlook category named Travel", "Crea una nueva categoría de color naranja en Outlook", "Outlookの分類を新規作成して色はオレンジ"],
   ["mail.categories.recolor", "Change the color of this Outlook category to blue", "Cambia el color de esta categoría de correo a azul", "このメール分類の色を青に変更して"],
   ["tasks.planner.addStep", "Add a step called Send to this Planner task", "Añade un paso llamado Enviar a la tarea de Planner", "このPlannerタスクのチェックリストに「発送確認」を追加して"],
