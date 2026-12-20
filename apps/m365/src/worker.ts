@@ -6,9 +6,9 @@ import type { Registration } from "./registration.ts";
 export class WorkerBroker extends DurableObject<Env> {
   readonly #broker: ReturnType<typeof createApplication>;
 
-  constructor(ctx: DurableObjectState, env: Env, selected?: Registration) {
+  constructor(ctx: DurableObjectState, env: Env, selected?: Registration, expandedPolicy?: string) {
     super(ctx, env);
-    this.#broker = createApplication(ctx.storage, env, guestModules, selected);
+    this.#broker = createApplication(ctx.storage, env, guestModules, selected, expandedPolicy);
   }
 
   fetch(request: Request) {

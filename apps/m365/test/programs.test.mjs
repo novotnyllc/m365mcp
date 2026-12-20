@@ -11,6 +11,7 @@ import { auth, cookie, csrf, fixture as brokerFixture, issuer, location, oid, re
 import { provider } from "@m365mcp/broker/test/provider.mjs";
 import { baseScopes, delegatedScopes, rights } from "@m365mcp/graph/src/catalog.ts";
 import { newIntentId } from "../src/effects.ts";
+import { packPolicy } from "../src/deployed-policy.ts";
 import { release } from "../src/release-selection.ts";
 import { tools } from "../src/tools.ts";
 import { canRun, programRight } from "../src/program-policy.ts";
@@ -33,6 +34,12 @@ async function fixture(t, activate, staged = false, limit = "12") {
   const catalog = staged ? [...release.rights, ...release.programRights] : rights;
   const union = staged ? release.delegatedScopes : delegatedScopes;
   const tenant = { invited: [oid], rights: [...catalog, programRight].map(r => r.id), approved: union, reviewed: union };
+  function deployed(policy) {
+    const text = JSON.stringify(policy);
+    const value = staged ? packPolicy(text) : text;
+    assert.ok(Buffer.byteLength(value) < 5000);
+    return value;
+  }
   const main = staged ? "src/release.ts" : config.main;
   const { modules, metafile } = await buildWorker({ entryPoints: [resolve(app, main)] });
   for (const path of ["/graph/src/registry.ts", "/m365/src/release-selection.ts", "/graph/src/search.ts"]) {
@@ -50,7 +57,7 @@ async function fixture(t, activate, staged = false, limit = "12") {
       bindings: {
         ISSUER: issuer, ENTRA_CLIENT_ID: clientId, ...microsoft.pins,
         BROKER_KEYS: JSON.stringify({ active: "test", keys: { test: opaque() } }),
-        BROKER_POLICY: JSON.stringify({ version: "test", tenants: { [tid]: tenant } }),
+        BROKER_POLICY: deployed({ version: "test", tenants: { [tid]: tenant } }),
         ...(activate && { PROGRAMS_VERIFIED: PROGRAM_SEAL, PROGRAMS_MONTHLY_LIMIT: limit }),
       },
       serviceBindings: { ENTRA_OIDC: "oidc" },
@@ -92,10 +99,10 @@ async function fixture(t, activate, staged = false, limit = "12") {
   t.after(() => runtime.dispose());
 
   // Reuse the same Durable Object and encryption keys across configuration changes.
-  async function restart({ loader = true, seal = PROGRAM_SEAL, version = "test", permitted = tenant.rights } = {}) {
+  async function restart({ loader = true, seal = PROGRAM_SEAL, version = "test", permitted = tenant.rights, close = false } = {}) {
     const [app, oidc] = options.workers;
     const bindings = { ...app.bindings, PROGRAMS_VERIFIED: seal, PROGRAMS_MONTHLY_LIMIT: limit,
-      BROKER_POLICY: JSON.stringify({ version, tenants: { [tid]: { ...tenant, rights: permitted } } }) };
+      BROKER_POLICY: deployed({ version, tenants: close ? {} : { [tid]: { ...tenant, rights: permitted } } }) };
     if (seal === null) delete bindings.PROGRAMS_VERIFIED;
     if (loader === "text") bindings.LOADER = "misconfigured";
     await runtime.setOptions(convertV4MiniflareOptions({ ...options, workers: [
@@ -444,3 +451,14 @@ for (const limit of ["12", "300"]) {
     assert.deepEqual(calls, []);
   });
 }
+
+test("packed expanded Worker retires grants permanently when the tenant closes", async t => {
+  const { connect, restart } = await fixture(t, false, true);
+  const prior = await connect([taskList], checkClient);
+  await restart({ loader: false, close: true });
+  await prior.rpc(undefined, undefined, false, 401);
+  await restart({ loader: false });
+  await prior.rpc(undefined, undefined, false, 401);
+  const fresh = await connect([taskList], checkClient);
+  assert.doesNotMatch(JSON.stringify(await fresh.rpc()), /JavaScript|"code"|"reads"/);
+});
