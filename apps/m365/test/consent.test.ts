@@ -8,13 +8,19 @@ const identity = { tid:"fixture", oid:"account", name:"<untrusted>" };
 test("every delegated permission starts unchecked, including User.Read", () => {
   assert.equal(scopes.length, 54);
   assert.deepEqual(scopes.map(s => s.id), delegatedScopes);
-  for (const language of ["en", "es", "ja"]) {
+  const warnings = {
+    en: /permissions to request.*Microsoft.*previously approved.*unchecked.*changing data and sending messages.*without a second confirmation/,
+    es: /solicita los permisos.*Microsoft.*aprobados anteriormente.*aunque no los marques.*modificar datos y enviar mensajes.*sin otra confirmación/,
+    ja: /チェックした権限を要求.*チェックしていなくても.*以前承認された権限.*Microsoft.*データの変更やメッセージの送信.*再確認せず/,
+  };
+  for (const [language, warning] of Object.entries(warnings)) {
     const html = renderChoices(identity, scopes, { clientName: "Codex", language });
     assert.ok(subtitle(language).includes("Microsoft 365"));
     assert.doesNotMatch(html, /<untrusted>|\schecked\b|\sdisabled\b|<script|name="right"/);
     const values = [...html.matchAll(/<input type="checkbox" name="scope" value="([^"]+)"/g)].map(m => m[1]);
     assert.deepEqual(values.sort(), [...delegatedScopes].sort());
-    assert.match(html, /without a second confirmation|sin otra confirmación|再確認せず/);
+    const beforeChoices = html.slice(0, html.indexOf('<input type="checkbox"'));
+    assert.match(beforeChoices.match(/<p class="warning">(.+?)<\/p>/)?.[1] ?? "", warning);
     assert.equal((html.match(/class="workload-icon"/g) ?? []).length, 9);
     for (const id of delegatedScopes) {
       assert.ok(html.includes("<code>" + id + "</code>"), id);

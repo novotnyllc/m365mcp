@@ -10,21 +10,27 @@ const copy = {
   en: {
     subtitle: "For Microsoft 365", search: "Filter permissions", empty: "No matching permissions", selected: "Selected",
     read: "Read", shared: "Broader read", write: "Change", send: "Send",
-    notice: "Choose only what you need. Access continues until you disconnect or it expires. Changes and messages go through immediately, without a second confirmation here.",
+    request: "Your selections tell the connector which permissions to request.",
+    notice: "Microsoft may also grant previously approved permissions, even if unchecked. The client can use all granted permissions, including changing data and sending messages, without a second confirmation here.",
+    duration: "Access continues until you disconnect or it expires.",
     profile: "can see your results and stable account ID. Tool descriptions include your available name, email and organization.",
     model: "and its model",
   },
   es: {
     subtitle: "Para Microsoft 365", search: "Filtrar permisos", empty: "No hay permisos que coincidan", selected: "Selección",
     read: "Lectura", shared: "Lectura amplia", write: "Cambios", send: "Envío",
-    notice: "Elige solo lo necesario. El acceso continúa hasta que desconectes la cuenta o caduque. Los cambios y envíos se realizan de inmediato, sin otra confirmación aquí.",
+    request: "El conector solicita los permisos que marques.",
+    notice: "Microsoft también puede conceder permisos aprobados anteriormente, aunque no los marques. El cliente puede usar todos los permisos concedidos, incluso para modificar datos y enviar mensajes, sin otra confirmación aquí.",
+    duration: "El acceso continúa hasta que desconectes la cuenta o caduque.",
     profile: "tiene acceso a los resultados y al identificador estable de tu cuenta. Las descripciones de las herramientas incluyen tu nombre, correo y organización cuando están disponibles.",
     model: "junto con su modelo",
   },
   ja: {
     subtitle: "Microsoft 365 向け", search: "権限を絞り込む", empty: "一致する権限はありません", selected: "選択済み",
     read: "読み取り", shared: "広範な読み取り", write: "変更", send: "送信",
-    notice: "必要な権限だけを選んでください。接続を解除するか期限が切れるまでアクセスが続きます。変更や送信はここで再確認せずにすぐ実行されます。",
+    request: "コネクタはチェックした権限を要求します。",
+    notice: "チェックしていなくても、以前承認された権限が Microsoft から付与される場合があります。クライアントは、データの変更やメッセージの送信を含め、付与されたすべての権限をここで再確認せずに使用できます。",
+    duration: "接続を解除するか期限が切れるまでアクセスが続きます。",
     profile: "は結果と固定のアカウント ID を確認できます。ツールの説明には、取得できた名前、メールアドレス、組織名が含まれます。",
     model: "とそのモデル",
   },
@@ -58,7 +64,8 @@ export const renderChoices: NonNullable<BrokerOptions["renderChoices"]> = (_, sc
       ${rows.join("")}</details>`;
   });
   return `<section class="scope-picker">
-    <p>${text.notice}</p><p class="scope-audience">${audience}</p>
+    <p class="warning"><strong>${text.request}</strong> ${text.notice}</p>
+    <p class="scope-audience">${audience} ${text.duration}</p>
     <div class="scope-filter" hidden>
       <input type="search" placeholder="${text.search}" aria-label="${text.search}" autocomplete="off">
       <span role="status" aria-atomic="true">${text.selected} <b></b></span>
