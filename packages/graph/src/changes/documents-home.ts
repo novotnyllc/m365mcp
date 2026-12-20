@@ -7,7 +7,7 @@ import { check, inspectItem, responseTag, select, uploadReceipt, type Expected }
 
 export const homeSelect = Object.freeze([...select, "createdBy", "lastModifiedBy"]);
 
-function owner(value: unknown, subject: string) {
+export function homeActor(value: unknown, subject: string) {
   return object(value) && object(value.user) && value.user.id === subject;
 }
 
@@ -24,7 +24,7 @@ export function homeFile(data: Record<string, unknown>, tenant: string, drive: s
     (data.parentReference.name == null || data.parentReference.name === root.name) &&
     item.siteId === root.siteId && item.webId === root.webId && item.listId === root.listId &&
     (root.site === null || item.site === null || root.site === item.site) &&
-    owner(data.createdBy, subject) && owner(data.lastModifiedBy, subject));
+    homeActor(data.createdBy, subject) && homeActor(data.lastModifiedBy, subject));
   return { item, stamp };
 }
 
@@ -41,7 +41,7 @@ export async function homeOutcome(response: Response, url: string, expected: Exp
   const id = uploadReceipt(receipt, expected);
   check(!("@odata.deltaLink" in receipt) && (item.root || tag !== item.eTag));
   for (const actor of ["createdBy", "lastModifiedBy"]) {
-    if (actor in receipt) check(owner(receipt[actor], home.subject));
+    if (actor in receipt) check(homeActor(receipt[actor], home.subject));
   }
   const parent = receipt.parentReference;
   if ("sharepointIds" in receipt) {

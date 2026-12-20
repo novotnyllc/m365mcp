@@ -37,3 +37,11 @@ Review the name, root path, proposed text or exact substitution, size and SHA-25
 ### Evidence and limits
 
 The pinned Graph upload documentation describes the v1.0 small-file PUT routes. The conditional behavior was checked separately on synthetic files in one member’s unshared business drive root. Each format returned 201 for a fresh name. For TXT, DOCX and PPTX, writes with a current, stale and then current ETag returned 200, 412 and 200. Independent metadata and byte reads confirmed that the newer edit survived the rejected stale request. The checks used the beta authenticated content stream and did not follow download links. These observations cover that environment only. They do not establish how another provider handles a stale tag or a duplicate name. If a provider ignores a condition, a concurrent edit may be lost.
+
+## Live Excel changes
+
+When enabled, adding a blank worksheet and posting a plain comment each require separate access and approval. The approval shows the folder, exact workbook name, a short version fingerprint and the sheet. A comment also shows the cell and text. The service checks the full version and location internally. The fingerprint is for comparison only.
+
+The drive must belong to the signed-in user and be a business OneDrive. A local XLSX file must match the protected drive, parent, tenant, site, web, list and file snapshot. The service rejects a sharing marker and requires the signed-in user as creator and last editor on both file checks. Those checks cannot establish that nobody else can access the workbook. People with current or future access can see the result.
+
+Excel does not provide a conditional version check on these requests. The workbook can change after the final read. Comments use a sheet name, so a rename or replacement can redirect a post. The service checks the returned address and text and looks up the sheet by ID again. These checks cannot rule out a temporary rename. For a new worksheet, the service compares complete lists of up to 32 sheets and verifies that the new sheet has the requested name and a new ID. It does not verify cell contents or prevent recalculation. If a response is lost or the evidence is inconclusive, check the workbook in Excel before requesting another change. The service does not retry the write.
