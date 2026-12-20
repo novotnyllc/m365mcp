@@ -1,0 +1,106 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { extraChanges, extraReads } from "@m365mcp/graph/src/registry.ts";
+import { operations } from "@m365mcp/graph/src/catalog.ts";
+import { compileSelection } from "../../apps/m365/src/registration.ts";
+
+// Independently worded requests. Each pair changes either the role of a
+// resource, the requested property or whether to inspect or alter its state.
+const pairs = [
+  ["teams.chatMessages", "List messages in this chat", "Enumera los mensajes de este chat", "このチャットのメッセージ一覧を表示"],
+  ["teams.chatMessage", "Read the text of the selected message in the chat", "Lee el texto de este mensaje en el chat", "チャットのこのメッセージの本文を読んで"],
+  ["teams.posts", "Browse recent channel posts", "Enséñame las publicaciones del canal", "チャネルの最近の投稿を一覧で"],
+  ["teams.post", "What does that channel post say?", "¿Qué dice la publicación seleccionada del canal?", "そのチャネル投稿に何と書いてある？"],
+  ["teams.replies", "List replies under this Teams post", "¿Qué respuestas tiene la publicación de Teams?", "このTeams投稿の返信一覧は？"],
+  ["teams.reply", "Read the actual wording of this Teams reply", "Lee el contenido de la respuesta en Teams", "Teamsでこの返信の本文を確認"],
+  ["teams.chat", "Is this Teams chat hidden?", "¿Está oculto este chat de Teams?", "このTeamsチャットは非表示ですか？"],
+  ["teams.hideChat", "Make this chat invisible to me", "Quiero ocultar este chat", "自分のチャット一覧からこのチャットを隠して"],
+  ["teams.chatMembers", "List the participants in my chat", "Muéstrame los participantes en mi chat", "チャットの参加者一覧を知りたい"],
+  ["teams.chatMember", "What role does this chat member have?", "Mira el rol de este miembro del chat", "このチャット参加者の役割は何？"],
+  ["teams.channelMember", "What is this channel member's role?", "Quiero ver el rol de este miembro del canal", "このチャネルのメンバーの役割を調べて"],
+  ["teams.channel", "Is the selected channel archived?", "¿Se archivó el canal seleccionado?", "このチャネルはアーカイブ済み？"],
+  ["teams.memberPresence", "Is this chat member online now?", "¿Está disponible esta persona del chat?", "このチャットメンバーはオンライン？"],
+  ["teams.replyHosted", "Which images are embedded in this channel reply?", "¿Qué imágenes hay insertadas en esta respuesta del canal?", "このチャネル返信に埋め込まれた画像は？"],
+  ["tasks.todo.checklist", "Which steps does the selected To Do task have?", "¿Qué pasos incluye la tarea seleccionada de To Do?", "このTo Doタスクのステップを一覧で"],
+  ["tasks.todo.step", "When was the To Do step checked?", "¿Cuándo se marcó este paso en To Do?", "To Doのステップをチェックした日時を知りたい"],
+  ["tasks.todo.checkStep", "Set this To Do step to checked", "Deja marcado este paso en To Do", "To Doのステップにチェックを付けて"],
+  ["tasks.todo.task", "What's the reminder on this To Do task?", "¿Qué recordatorio tiene mi tarea de To Do?", "このTo Doタスクのリマインダーは？"],
+  ["tasks.planner.details", "Read the task description on this Planner card", "Lee la descripción de la tarjeta en Planner", "Plannerのタスクの説明を見せて"],
+  ["tasks.planner.assignments", "How many people are assigned to this Planner task?", "¿Cuántas personas tienen asignada esta tarea de Planner?", "このPlannerタスクの担当者は何人？"],
+  ["tasks.planner.completeTask", "Change this Planner task's progress to 100%", "Sube al 100% el progreso de esta tarea de Planner", "Plannerタスクの進捗率を100%にして"],
+  ["tasks.planner.task", "What percent of this Planner task is complete?", "¿Qué porcentaje lleva completado esta tarea en Planner?", "このPlannerタスクの進捗率は何パーセント？"],
+  ["mail.messages.status", "Does this message have an attachment?", "¿Incluye este correo archivos adjuntos?", "このメールに添付ファイルはある？"],
+  ["mail.attachments.list", "Show file names and sizes attached to this message", "Dime los nombres y tamaños de los adjuntos de este mensaje", "このメールに添付されたファイルの名前とサイズを教えて"],
+  ["mail.folders.get", "What is the unread count for that Outlook folder?", "¿Cuántos mensajes no leídos tiene la carpeta de Outlook?", "Outlookのこのフォルダの未読件数を知りたい"],
+  ["mail.folders.message", "Is that message in this folder a draft?", "¿Es borrador ese correo de esta carpeta?", "このフォルダーのメッセージが下書きか確認したい"],
+  ["mail.categories.get", "What color is this Outlook category?", "¿De qué color es esta categoría de Outlook?", "このOutlookの分類は何色？"],
+  ["mail.categories.recolor", "Set this Outlook category's colour to green", "Pon esta categoría de correo en verde", "このメールの分類色を緑にして"],
+  ["mail.createDraft", "Prepare an unsent note by email for Lee", "Deja preparado un correo nuevo para Luis", "送信はせずに新しいメールを書いて"],
+  ["mail.editDraft", "Replace the body in my saved email draft", "Sustituye el texto de mi borrador de correo", "保存済みの下書きの本文を差し替えて"],
+  ["mail.createReply", "Set up a reply draft to that email", "Prepara un borrador de respuesta a ese mensaje", "このメールへの返信の下書きを用意して"],
+  ["mail.messages.organize", "Apply a follow-up marker to the email", "Pon una bandera de seguimiento en este mensaje", "このメールにフラグを立てて"],
+  ["mail.messages.targets", "Which messages are marked for follow-up?", "¿Cuáles de mis correos tienen marca de seguimiento?", "フラグ付きのメールを一覧で見せて"],
+  ["mail.folders.rename", "Change this folder's display name in Outlook", "Cambia cómo se llama la carpeta en Outlook", "Outlookフォルダの表示名を修正して"],
+  ["people.contacts.get", "What is this contact's job title?", "¿Cuál es el puesto de este contacto?", "この連絡先の役職を確認して"],
+  ["people.contacts.folderContact", "Get this contact's business number from my Clients folder", "Busca el número de trabajo del contacto en la carpeta Clientes", "顧客フォルダの連絡先の勤務先電話を教えて"],
+  ["people.contacts.folderPhoto", "What are the dimensions of my folder contact’s picture?", "¿Cuánto mide la imagen de este contacto de la carpeta?", "フォルダー内の連絡先の写真の大きさは？"],
+  ["people.contacts.folderImage", "Show the actual photo of the contact in that folder", "Muestra la imagen del contacto de la carpeta", "フォルダー内の連絡先の写真そのものを見たい"],
+  ["onenote.page", "When was this page created in OneNote?", "¿Qué día se creó esta página en OneNote?", "このOneNoteページの作成日時は？"],
+  ["onenote.pages", "List all page titles in this OneNote section", "Enumera los títulos de las páginas de esta sección en OneNote", "このOneNoteセクションのページ名一覧を出して"],
+  ["onenote.appendPage", "Put another paragraph at the bottom of this notebook page", "Agrega una línea al final de esta página del bloc", "ノートブックのページに一文を書き足して"],
+  ["calendar.rescheduleAppointment", "Move this appointment to a later time without inviting anyone", "Pasa la cita de mi calendario a más tarde", "個人予定の開始時間を遅くしたい"],
+  ["calendar.rescheduleMeeting", "Shift my meeting to the next day and send the update", "Cambia la reunión al día siguiente y avisa al resto", "会議を翌日に変更して参加者に知らせて"],
+  ["calendar.accept", "Respond that I will be there for the meeting", "Comunica al organizador que voy a asistir", "主催者に参加と回答して"],
+  ["calendar.tentativelyAccept", "RSVP that I may be able to attend the meeting", "Responde al organizador con un quizá", "主催者に仮参加で返信して"],
+  ["calendar.cancel", "Cancel the meeting I'm hosting for everyone", "Cancela la reunión que estoy organizando", "自分が主催の会議を取り消して"],
+  ["calendar.decline", "Tell the organizer I can't make the meeting", "Dile al organizador que no asistiré", "主催者に欠席で返事して"],
+];
+
+export async function evaluateRoles() {
+  const selection = compileSelection({ reads: extraReads, changes: extraChanges, removal: true });
+  const actions = [...operations, ...[...extraReads, ...extraChanges].map(c => c.operation)];
+  const stats = {};
+  for (const [index, locale] of ["en", "es", "ja"].entries()) {
+    const row = stats[locale] = { total: pairs.length, first: 0, top3: 0, off: 0, opposite: 0, misses: [], offMisses: [] };
+    for (const pair of pairs) {
+      const action = actions.find(op => op.op === pair[0]);
+      assert.ok(action, pair[0]);
+      for (const state of ["on", "off", "hidden"]) {
+        const grant = {
+          rights: selection.rights.filter(r => state === "on" || r.id !== action.right), rev: "x", recheck() {},
+          eligible: selection.rights.filter(r => state !== "hidden" || r.id !== action.right)
+            .map(r => ({ ...r, status: r.id === action.right ? state : "on" })),
+        };
+        const result = await selection.discovery.discover(grant, { task: pair[index + 1], locale }, {})
+          .catch(e => { assert.equal(e.code, "unavailable"); return ""; });
+        const lines = result.split("\n").slice(1);
+        const winner = actions.find(a => lines[0]?.startsWith(a.op + "("));
+        assert.ok(Buffer.byteLength(result) <= 3440);
+        if (state === "on") {
+          row.first += Number(winner === action);
+          row.top3 += Number(lines.slice(0, 3).some(line => line.startsWith(action.op + "(")));
+          row.opposite += Number(winner && (winner.effect === "read") !== (action.effect === "read") || false);
+          if (winner !== action) row.misses.push([action.op, winner?.op]);
+        } else {
+          assert.ok(!result.includes(action.op + "("));
+          if (state === "off") {
+            if (lines[0]?.startsWith(action.right + " ") && lines[0].endsWith(" off")) row.off++;
+            else row.offMisses.push([action.op, lines[0]?.split("(")[0]]);
+          } else {
+            assert.ok(!lines[0]?.startsWith(action.right + " "));
+            assert.ok(!winner || winner.effect === "read", locale + " " + action.op + " hidden suggested " + winner?.op);
+          }
+        }
+      }
+    }
+  }
+  return stats;
+}
+
+test("workload roles, state inspection, and state changes", async () => {
+  const stats = await evaluateRoles();
+  for (const [locale, row] of Object.entries(stats)) {
+    assert.equal(row.opposite, 0, locale);
+    assert.ok(row.first >= row.total * 0.9 && row.off >= row.total * 0.9, JSON.stringify(row));
+  }
+});

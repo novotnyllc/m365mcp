@@ -4,6 +4,7 @@ import { reachable } from '@m365mcp/broker/src/grants.ts';
 import type { Grant, Right } from '@m365mcp/broker/src/oauth.ts';
 import { GraphError, type Operation } from '@m365mcp/graph/src/mail.ts';
 import { operations, rights } from '@m365mcp/graph/src/catalog.ts';
+import { selectionIntent, propertyScore } from './selection-intent.ts';
 import { readIntent } from './read-intent.ts';
 import { excelIntent } from './excel-intent.ts';
 import { intent, affinity, changeIntent } from './intent.ts';
@@ -222,7 +223,9 @@ function rank(task: string, choices: Choice[], lang: Language, room: number, opt
   const formula = excelIntent(task);
   const phrase = '_' + words.join('_') + '_';
   const identifier = /^[\w-]+(?:\.[\w-]+)+$/.test(text);
-  const preferred = !identifier && !request.directed && !formula ? readIntent(text, request.keys) : undefined;
+  const read = !identifier && !request.directed && !formula;
+  const property = read ? selectionIntent(text, request.keys) : undefined;
+  const preferred = read ? readIntent(text, request.keys) : undefined;
   const japanese = (word: string) => /[\p{Script=Han}\p{Script=Katakana}\p{Script=Hiragana}]/u.test(word);
   const fold = (word: string) => word.normalize('NFD').replace(/\p{M}/gu, '');
   const latin = words.filter(word => /\p{Script=Latin}/u.test(word)).map(fold);
@@ -318,7 +321,10 @@ function rank(task: string, choices: Choice[], lang: Language, room: number, opt
           if (changeIntent(request, id)) weight = 50 + (choice.context ? 0 : affinity(request, id));
         } else if (!request.directed) {
           weight = score(action.op, action.terms) + readScore(action) + affinity(request, action.op);
-          if (action.op === preferred) weight += 30;
+          // Property/owner evidence outranks a label, which in turn
+          // outranks matching a word in a field or source description.
+          weight = Math.min(24, weight) + propertyScore(property, action);
+          if (action.op === preferred) weight += 20;
           if (!weight && score(id, choice.terms)) weight = 0.1;
         }
       }
@@ -338,7 +344,7 @@ function rank(task: string, choices: Choice[], lang: Language, room: number, opt
     // consent choice may legitimately cover multiple operations.
     const right = first.choice.right;
     const fallback = preferred && right.effect === 'read' && first.score < 100 &&
-      right.id !== preferred && options.get(right.id)!.actions.some(a => a.op === right.id);
+      right.id !== preferred && options.get(right.id)!.actions.some(a => a.op === right.id && propertyScore(property, a) < 48);
     if (fallback || first.score < 1 || (!request.keys.size && first.score < 4)) return guidance[lang].clarify;
     return first.line + '\n' + guidance[lang][first.choice.status === 'off' ? 'off' : 'pending'];
   }
