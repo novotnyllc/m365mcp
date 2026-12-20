@@ -4,6 +4,8 @@ import type { Right } from "@m365mcp/broker/src/oauth.ts";
 import { rights } from "@m365mcp/graph/src/catalog.ts";
 import { renderChoices, choiceAssets } from "../src/consent.ts";
 import { renderApproval } from "../src/approval.ts";
+import { localizedGroup } from "../src/discovery.ts";
+import { pickerChevron, workloadIcon } from "../src/workload-icons.ts";
 import { sampleRights } from "./picker-fixture.ts";
 
 const identity = { tid: "tenant", oid: "subject", name: "Example" };
@@ -86,4 +88,25 @@ test("approval consequences come from the operation, even with misleading messag
   assert.doesNotMatch(html, /Approving sends|<script>/);
   assert.match(html, /Replace with<\/strong> \(empty\)<\/dt><dd><pre><bdi><\/bdi>/);
   assert.throws(() => renderApproval(grant, { op: "unknown", intentId: "synthetic", review }));
+});
+
+test("workload heading, disclosure and Fluent glyph stay aligned for every eligible key", () => {
+  for (const language of ["en", "es", "ja"]) {
+    const html = renderChoices(identity, sampleRights, { ...defaults, language });
+    const groups = html.split('<section class="pick-group"').slice(1);
+    const keys = Map.groupBy(sampleRights, right => right.id.split(".")[0]!);
+    assert.equal(groups.length, keys.size);
+    for (const [key, actions] of keys) {
+      const group = groups.find(row => row.includes(`data-workload="${key}"`));
+      assert.ok(group);
+      const header = group.split("</h2>")[0]!;
+      assert.equal(header.match(/class="workload-icon"/g)?.length, 1);
+      assert.ok(header.includes(pickerChevron));
+      assert.ok(!header.includes(workloadIcon("generic")));
+      for (const action of actions) {
+        assert.ok(header.includes(workloadIcon(action.id)));
+        assert.ok(header.includes(localizedGroup(action, language)));
+      }
+    }
+  }
 });
