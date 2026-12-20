@@ -1,0 +1,131 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { eligibility } from "./eligibility.ts";
+import { documentationSource, type Source } from "./families.ts";
+
+function operation(path: string, method = "GET", version = "v1.0"): Extract<Source, { kind: "operation" }> {
+  return {
+    id: version + ":operation", kind: "operation", version, operationId: "operation", method, path,
+    topic: "Tasks", subgroup: "lists", documentation: [], grouped: [], scopes: [],
+    selector: "me", unusual: false, parameters: [], body: false,
+  };
+}
+
+function result(source: Source, options: Partial<Parameters<typeof eligibility>[0]> = {}) {
+  const [decision] = eligibility({ pageScopes: new Map(), ...options, sources: [source] });
+  assert(decision && decision.sourceId === source.id && decision.reason);
+  if (decision.kind === "excluded") assert(decision.evidence);
+  return decision;
+}
+
+test("only unanimous explicit work account denials on the exact version exclude a request", () => {
+  const page = "beta:api/plan-get.md";
+  const input = { pageScopes: new Map([[page, []]]), unsupported: new Set([page]) };
+  const doc = documentationSource("beta", "plan-get", [], {
+    topic: "Tasks", subgroup: "plans", request: "GET /planner/plans_v2/{}",
+  });
+  assert(doc.kind === "documentation");
+  const row = { ...operation("/planner/plans_v2/{plan-id}", "GET", "beta"), documentation: ["plan-get"] };
+  const decisions = eligibility({ ...input, sources: [doc, row] });
+  assert.deepEqual(decisions.map(d => [d.sourceId, d.kind, d.evidence]), [
+    [doc.id, "excluded", page], [row.id, "excluded", page],
+  ]);
+  assert.equal(result(row, { pageScopes: input.pageScopes }).kind, "pending");
+  assert.equal(result(row, { unsupported: input.unsupported }).kind, "pending");
+  assert.equal(result(row, { ...input, pageScopes: new Map([[page, ["Tasks.Read"]]]) }).kind, "pending");
+  assert.equal(result({ ...row, scopes: ["Tasks.Read"] }, input).kind, "pending");
+  assert.equal(result({ ...row, documentation: ["plan-get", "other"] }, input).kind, "pending");
+  assert.equal(result({ ...row, version: "v1.0", id: "v1.0:operation" }, input).kind, "pending");
+  assert.equal(result({ ...doc, method: null, path: null }, input).kind, "pending");
+  assert.throws(() => eligibility({ ...input, sources: [doc, doc] }), /duplicate/);
+  assert.throws(() => result({ ...row, version: "v1.0" }), /version/);
+});
+
+test("a metadata link, grouped path or missing documentation never establishes eligibility or exclusion", () => {
+  const page = "v1.0:api/channel-getallmessages.md";
+  const row = operation("/teams/{team-id}/channels/getAllMessages()");
+  const input = {
+    pageScopes: new Map([[page, []]]), unsupported: new Set([page]),
+    operationEvidence: new Map([[row.id, { url: "https://learn.microsoft.com/graph/api/channel-getallmessages?view=graph-rest-1.0" }]]),
+  };
+  assert.equal(result(row, input).kind, "excluded");
+  assert.equal(result(row).kind, "pending");
+  assert.equal(result({ ...row, method: "POST" }, input).kind, "pending");
+  assert.equal(result({ ...row, path: row.path + "/delta()" }, input).kind, "pending");
+  assert.equal(result({ ...row, path: "/groups/{group-id}/team/channels/getAllMessages()", grouped: [row.path] }, input).kind, "pending");
+  const candidate = result(row, { ...input, pageScopes: new Map([[page, ["ChannelMessage.Read.All"]]]) });
+  assert.equal(candidate.kind, "pending");
+  assert.equal(candidate.evidence, page);
+  for (const url of [
+    "https://learn.microsoft.com/graph/api/channel-getallmessages?view=graph-rest-beta",
+    "https://other.invalid/graph/api/channel-getallmessages?view=graph-rest-1.0",
+  ]) {
+    assert.equal(result(operation("/me/chats"), { ...input, operationEvidence: new Map([[row.id, { url }]]) }).evidence, undefined);
+  }
+});
+
+test("explicit collection restrictions preserve item, count, binary content and nested list review", () => {
+  for (const [collection, allowed] of [
+    ["/drives/{drive-id}/items/{driveItem-id}/workbook/operations", "/{workbookOperation-id}"],
+    ["/me/onenote/operations", "/{onenoteOperation-id}"],
+    ["/groups/{group-id}/sites/{site-id}/onenote/resources", "/{onenoteResource-id}/content"],
+    ["/shares/{sharedDriveItem-id}/items", "/{driveItem-id}"],
+    ["/sites/{site-id}/items", "/{baseItem-id}"],
+    ["/external/connections/{externalConnection-id}/items/{externalItem-id}/activities", "/$count"],
+  ] as const) {
+    assert.equal(result(operation(collection)).kind, "excluded");
+    assert.equal(result(operation(collection + allowed)).kind, "pending");
+    assert.equal(result(operation(collection + "/$count")).kind, "pending");
+    assert.equal(result(operation(collection, "POST")).kind, "pending");
+  }
+  for (const version of ["v1.0", "beta"]) {
+    const row = operation("/me/onenote/resources/{onenoteResource-id}", "GET", version);
+    const decision = result(row);
+    assert.equal(decision.kind, "excluded");
+    assert.equal(decision.evidence, version + ":resources/" + (version === "beta" ? "onenoteresource" : "resource") + ".md");
+    assert.equal(result({ ...row, path: row.path + "/content" }).kind, "pending");
+  }
+  assert.equal(result(operation("/sites/{site-id}/lists/{list-id}/items")).kind, "pending");
+});
+
+test("group calendar and beta Planner restrictions stay within their exact actions", () => {
+  for (const action of ["accept", "snoozeReminder", "attachments", "attachments/createUploadSession"]) {
+    const suffix = "/events/{event-id}/" + action;
+    assert.equal(result(operation("/groups/{group-id}/calendar" + suffix, "POST")).kind, "excluded");
+    assert.equal(result(operation("/me/calendar" + suffix, "POST")).kind, "pending");
+    assert.equal(result(operation("/groups/{group-id}" + suffix)).kind, "pending");
+  }
+  assert.equal(result(operation("/planner/goals", "POST", "beta")).kind, "excluded");
+  assert.equal(result(operation("/planner/goals/{plannerGoal-id}/tasks", "GET", "beta")).kind, "excluded");
+  assert.equal(result(operation("/planner/goals", "GET", "beta")).kind, "pending");
+  assert.equal(result(operation("/planner/goals", "POST")).kind, "pending");
+  assert.equal(result(operation("/planner/plans_v2/{plan-id}/goals", "POST", "beta")).kind, "pending");
+});
+
+test("target exclusions keep adjacent productivity routes pending", () => {
+  for (const path of ["/communications/calls", "/communications/callRecords", "/agreements", "/security/rules",
+    "/groups/{group-id}/membersWithLicenseErrors", "/external/connections/{externalConnection-id}/schema"]) {
+    assert.equal(result(operation(path)).kind, "excluded");
+  }
+  for (const path of ["/communications/onlineMeetings", "/me/adhocCalls", "/communications/callRecordings",
+    "/groups/{group-id}/members", "/search/query", "/external/connections/{externalConnection-id}/items",
+    "/users/{user-id}/settings", "/me/onenote", "/teams/{team-id}/schedule", "/teamwork/teamTemplates"]) {
+    assert.equal(result(operation(path)).kind, "pending");
+  }
+  assert.equal(result(operation("/me/onPremisesSyncBehavior")).kind, "pending");
+  assert.equal(result(operation("/me/onPremisesSyncBehavior", "GET", "beta")).kind, "excluded");
+});
+
+test("withdrawal requires the exact beta operation, bulletin, date and explicit statement", () => {
+  const row = operation("/me/notifications", "GET", "beta");
+  const notice = {
+    retirement: "2023-03/Notification_Deprecation", removalDate: "2023-03-20",
+    description: "The Graph Notification API is deprecated and will stop returning data on March 20, 2023.",
+  };
+  const operationEvidence = new Map([[row.id, notice]]);
+  assert.equal(result(row, { operationEvidence }).kind, "excluded");
+  assert.equal(result({ ...row, path: "/me/todo/lists" }, { operationEvidence }).kind, "pending");
+  for (const change of [{ retirement: "private preview" }, { removalDate: "2028-01-01" }, { description: "Deprecated" }]) {
+    assert.equal(result(row, { operationEvidence: new Map([[row.id, { ...notice, ...change }]]) }).kind, "pending");
+  }
+});
