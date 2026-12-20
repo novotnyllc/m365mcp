@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { GraphError, object, type Operation } from "./mail.ts";
 import { fieldName, identifier, identifiers, projection, type Fields } from "./projection.ts";
+import { workbookFields } from "./workbook.ts";
 import { referenceExample, referencePattern, validateConsumers, type ReferenceRules } from "./references.ts";
 
 const inputs = {
@@ -20,7 +21,9 @@ export type ReadSpec = ReferenceRules & {
   fields: Fields; paging: "single" | "page"; args?: Readonly<Record<string, Arg>>; ids?: Bindings;
 } & (
   { method: "GET"; skipSelect?: true; skipTop?: true; pagingKey?: "$skip" | "$skiptoken" | "$skipToken";
-    ownDrive?: true; localItem?: true; matchArgs?: Bindings; filter?: { field: string; op: "eq" | "ge" | "le"; arg: string } } |
+    expandParent?: "parentNotebook" | "parentSectionGroup" | "parentSection";
+    tenantSite?: true; ownNotebook?: true; channelToken?: true; ownDrive?: true; localItem?: true; workbookEvidence?: true;
+    matchArgs?: Bindings; filter?: { field: string; op: "eq" | "ge" | "le"; arg: string } } |
   { method: "POST"; sideEffectFree: string; body: Bindings }
 );
 
@@ -84,9 +87,38 @@ function parameters(spec: ReadSpec) {
     requireSpec(spec.skipTop === undefined || (spec.skipTop === true && spec.paging === "page"));
     requireSpec(spec.pagingKey === undefined || (spec.paging === "page" &&
       ["$skip", "$skiptoken", "$skipToken"].includes(spec.pagingKey)));
+    if (spec.channelToken !== undefined) {
+      requireSpec(spec.channelToken === true && spec.pagingKey === "$skiptoken" &&
+        spec.path === "/teams/{team-id}/channels/{channel-id}/messages" &&
+        spec.documentation === "channel-list-messages" && args[ids["team-id"] ?? ""] === "guid" &&
+        args[ids["channel-id"] ?? ""] === "teamsChannelId");
+    }
+    if (spec.tenantSite !== undefined) {
+      requireSpec(spec.tenantSite === true && spec.fields.id === "siteId" && !spec.fields.sharepointIds &&
+        ["/me/followedSites", "/sites/root", "/sites/{site-id}", "/sites/{site-id}/sites"].includes(spec.path));
+    }
+    if (spec.expandParent !== undefined) {
+      const parent = spec.expandParent;
+      const pattern = /^\/me\/onenote\/(notebooks|sectionGroups|sections)\/\{([\w-]+)\}\/(sectionGroups|sections|pages)$/;
+      const [, group, slot, child] = pattern.exec(spec.path) ?? [];
+      requireSpec(group && slot && (group === "sections") === (child === "pages") &&
+        parent === (group === "notebooks" ? "parentNotebook" : group === "sections" ? "parentSection" : "parentSectionGroup") &&
+        spec.matchArgs?.[parent + ".id"] === ids[slot] && !spec.fields[parent]);
+    }
+    if (spec.ownNotebook !== undefined) {
+      requireSpec(spec.ownNotebook === true && !spec.filter && !spec.fields.userRole &&
+        (spec.paging === "page" ? spec.path === "/me/onenote/notebooks" :
+          /^\/me\/onenote\/notebooks\/\{[\w-]+\}$/.test(spec.path)));
+    }
     if (spec.ownDrive !== undefined) {
       requireSpec(spec.ownDrive === true && spec.path === "/me/drives" && spec.fields.id === "driveId" &&
         spec.produces?.field === "id" && !spec.fields.owner);
+    }
+    if (spec.workbookEvidence !== undefined) {
+      requireSpec(spec.workbookEvidence === true && spec.localItem && !spec.skipSelect &&
+        spec.produces?.kind === "files.driveItem" && spec.produces.field === "id" && spec.fields.id === "driveItemId" &&
+        !spec.fields.eTag && !spec.fields.file && spec.consumes?.driveId?.kind === "files.drive" &&
+        spec.matchArgs?.["parentReference.driveId"] === "driveId");
     }
     if (spec.localItem !== undefined) {
       const drive = spec.matchArgs?.["parentReference.driveId"];
@@ -155,8 +187,18 @@ export function defineRead(descriptor: ReadSpec) {
     Object.freeze(consumes);
   }
   const external = consumes ? z.strictObject(shape) : schema;
+  // Drive item IDs are unique within their drive, even when the listing is nested.
+  // Verify the listing's immediate folder on receipt and bind the ID to its drive.
+  let folder: string | undefined;
+  if (spec.method === "GET" && spec.localItem && produces &&
+    path === "/drives/{drive-id}/items/{driveItem-id}/children") {
+    folder = spec.ids?.["driveItem-id"];
+    requireSpec(folder && spec.matchArgs?.["parentReference.id"] === folder && spec.consumes?.[folder] &&
+      spec.args?.[folder] === "driveItemId" && produces.field === "id" && spec.fields.id === "driveItemId");
+  }
   const references = produces || consumes ? Object.freeze({
-    produces, consumes, itemKey, parents: Object.freeze(keys.filter(key => key !== itemKey)),
+    workbookEvidence: spec.method === "GET" && spec.workbookEvidence,
+    produces, consumes, itemKey, parents: Object.freeze(keys.filter(key => key !== itemKey && key !== folder)),
     parse(value: unknown) {
       const result = external.safeParse(value);
       if (!result.success) throw new GraphError("invalid_arguments");
@@ -166,11 +208,15 @@ export function defineRead(descriptor: ReadSpec) {
   const checks = Object.entries(spec.method === "GET" ? spec.matchArgs ?? {} : {});
   const select = new Set(fields.select.split(","));
   for (const [name] of checks) select.add(name.split(".")[0] ?? "");
+  if (spec.method === "GET" && spec.expandParent) select.delete(spec.expandParent);
+  if (spec.method === "GET" && spec.tenantSite) select.add("sharepointIds");
+  if (spec.method === "GET" && spec.ownNotebook) select.add("userRole");
   if (spec.method === "GET" && spec.ownDrive) {
     select.add("owner");
     select.add("driveType");
   }
   if (spec.method === "GET" && spec.localItem) select.add("remoteItem");
+  if (spec.method === "GET" && spec.workbookEvidence) for (const key of workbookFields) select.add(key);
   const continuation = !single && method === "GET";
   const result = `{items:${fields.type}[],complete:boolean${continuation ? ",cursor?:string" : ""}}`;
   const operation: Operation & { terms: string; example: Record<string, unknown> } = {
@@ -184,14 +230,16 @@ export function defineRead(descriptor: ReadSpec) {
     ...(spec.method === "POST" && { sideEffectFree: spec.sideEffectFree }),
     preconditions: JSON.stringify({ args: spec.args, ids: spec.ids, produces, consumes,
       ...(spec.method === "GET" ? { filter: spec.filter, skipSelect: spec.skipSelect,
-        ownDrive: spec.ownDrive, localItem: spec.localItem, skipTop: spec.skipTop, pagingKey: spec.pagingKey, matchArgs: spec.matchArgs } : { body: spec.body }) }),
+        expandParent: spec.expandParent, tenantSite: spec.tenantSite, ownNotebook: spec.ownNotebook,
+        ownDrive: spec.ownDrive, workbookEvidence: spec.workbookEvidence, localItem: spec.localItem, channelToken: spec.channelToken,
+        skipTop: spec.skipTop, pagingKey: spec.pagingKey, matchArgs: spec.matchArgs } : { body: spec.body }) }),
   };
   const limits = createHash("sha256").update(JSON.stringify(transport)).digest("base64url");
   const right = Object.freeze({
     id: op, revision, effect, label: spec.label.en, description: spec.description, scopes: Object.freeze([scope]), limits,
   });
 
-  function plan(value: unknown, identity?: { oid: string }) {
+  function plan(value: unknown, identity?: { oid?: string; tid?: string }) {
     if (!object(value)) throw new GraphError("invalid_arguments");
     const parsed = schema.safeParse(value);
     if (!parsed.success) throw new GraphError("invalid_arguments");
@@ -209,6 +257,8 @@ export function defineRead(descriptor: ReadSpec) {
     if (spec.method === "GET") {
       if (!spec.skipSelect) url.searchParams.set("$select", [...select].join(","));
       if (!single && !skipTop) url.searchParams.set("$top", String(size));
+      if (spec.expandParent) url.searchParams.set("$expand", spec.expandParent);
+      if (spec.ownNotebook && !single) url.searchParams.set("$filter", "userRole eq 'Owner'");
       if (spec.filter) {
         const { field, op, arg } = spec.filter;
         url.searchParams.set("$filter", `${field} ${op} ${literal(args[arg], spec.args?.[arg])}`);
@@ -222,7 +272,7 @@ export function defineRead(descriptor: ReadSpec) {
       if (spec.method === "GET" && spec.ownDrive) {
         const owner = property(row, ["owner", "user", "id"]);
         const type = property(row, ["driveType"]);
-        if (typeof owner !== "string" || !owner || owner.toLowerCase() !== identity?.oid.toLowerCase() ||
+        if (typeof owner !== "string" || !owner || owner.toLowerCase() !== identity?.oid?.toLowerCase() ||
           (type !== "personal" && type !== "business")) throw new GraphError("provider_error");
       }
       if (spec.method === "GET" && spec.localItem && property(row, ["remoteItem"]) != null) {
@@ -231,7 +281,18 @@ export function defineRead(descriptor: ReadSpec) {
       for (const [name, key] of checks) {
         if (property(row, name.split(".")) !== args[key]) throw new GraphError("provider_error");
       }
+      if (spec.method === "GET" && spec.ownNotebook && property(row, ["userRole"]) !== "Owner") {
+        throw new GraphError("provider_error");
+      }
       const item = fields.project(row);
+      if (spec.method === "GET" && spec.tenantSite) {
+        const ids = property(row, ["sharepointIds"]);
+        const [, site, web] = String(item.id).toLowerCase().split(",");
+        if (!object(ids) || typeof ids.siteId !== "string" || ids.siteId.toLowerCase() !== site ||
+          typeof ids.webId !== "string" || ids.webId.toLowerCase() !== web ||
+          typeof ids.tenantId !== "string" || !identifiers.guid.safeParse(ids.tenantId).success ||
+          ids.tenantId.toLowerCase() !== identity?.tid?.toLowerCase()) throw new GraphError("provider_error");
+      }
       if (itemKey && item.id !== args[itemKey]) throw new GraphError("provider_error");
       if (spec.method === "GET" && spec.filter) {
         const { field, arg, op } = spec.filter;
@@ -239,7 +300,8 @@ export function defineRead(descriptor: ReadSpec) {
       }
       return item;
     }
-    const pagingKey = spec.method === "GET" ? spec.pagingKey ?? "graph" : "graph";
+    const pagingKey = spec.method === "GET" && spec.channelToken ? "channel" :
+      spec.method === "GET" ? spec.pagingKey ?? "graph" : "graph";
     return { url, method, body, single, size, project, skipTop, pagingKey };
   }
 

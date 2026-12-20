@@ -327,3 +327,102 @@ test("nested meeting ID filters verify the returned scalar and strip the passcod
     assert.throws(() => defineRead({ ...find, filter: { ...find.filter, field } }));
   }
 });
+
+test("only the typed channel page accepts a canonical encoded token/range and unchanged query", async t => {
+  const example = { teamId: "00000000-0000-0000-0000-000000000001", channelId: "19:abc@thread.tacv2" };
+  const channel = { ...list, target: "teams", path: "/teams/{team-id}/channels/{channel-id}/messages", example,
+    args: { teamId: "guid", channelId: "teamsChannelId" }, ids: { "team-id": "teamId", "channel-id": "channelId" },
+    filter: undefined, documentation: "channel-list-messages", skipSelect: true, pagingKey: "$skiptoken", channelToken: true,
+    fields: { id: "id" } } as const;
+  const contract = defineRead(channel);
+  assert.throws(() => defineRead({ ...channel, path: channel.path + "/replies" }));
+  const array = [{ token: "+RID:~abc/123==#RT:1#ISV:2", range: { min: "1234ABCDEF5678", max: "5678ABCDEF1234" } }];
+  const raw = JSON.stringify(array);
+  const first = contract.plan(example).url.href.replace("%3A", ":").replace("%40", "@");
+  const next = first + "&$skiptoken=" + encodeURIComponent(raw).replaceAll("%3A", "%3a");
+  let link = next;
+  const { reader, grant, calls } = fixture(t, contract, req => Response.json({
+    value: [], "@odata.nextLink": req.url === next ? undefined : link,
+  }));
+  await reader.read(grant, list.op, example);
+  await reader.read(grant, list.op, example, cursor);
+  assert.equal(calls[1]?.url, next);
+  for (link of [next.replace("%24top=5&", ""), next + "&$expand=x", next.replace("abc@", "else@"),
+    next.replace("%5B", "["), next.replace("%2B", "%252B"), next.replace("min", "max"),
+    next.replace("RID", "URL"), next.replace("1234AB", "123"), next.replace("range", "url"),
+    first + "&$skiptoken=" + encodeURIComponent(JSON.stringify([...array, ...array]))]) {
+    await assert.rejects(reader.read(grant, list.op, example), { code: "provider_error" });
+  }
+});
+
+test("nested local item issuance checks the immediate folder and keeps the drive as ID namespace", () => {
+  const folder = { ...list, path: "/drives/{drive-id}/items/{driveItem-id}/children", target: "drives",
+    ids: { "drive-id": "driveId", "driveItem-id": "driveItemId" }, args: { driveId: "driveId", driveItemId: "driveItemId" },
+    filter: undefined, example: { driveId: "b!drive", driveItemId: "parent" }, fields: { id: "driveItemId" },
+    localItem: true, consumes: { driveId: { kind: "files.drive", from: ["files.drives.list"] },
+      driveItemId: { kind: "files.driveItem", from: ["files.children"], parents: ["driveId"] } },
+    produces: { field: "id", kind: "files.driveItem" },
+    matchArgs: { "parentReference.driveId": "driveId", "parentReference.id": "driveItemId" } } as const;
+  assert.throws(() => defineRead({ ...folder, matchArgs: { "parentReference.driveId": "driveId" } }));
+  const contract = defineRead(folder);
+  assert.deepEqual(contract.references?.parents, ["driveId"]);
+  const step = contract.plan(folder.example);
+  const row = { id: "child", parentReference: { driveId: "b!drive", id: "parent" } };
+  assert.deepEqual(step.project(row), { id: "child" });
+  assert.throws(() => step.project({ ...row, parentReference: { ...row.parentReference, id: "wrong" } }),
+    { code: "provider_error" });
+});
+
+test("site identity requires matching tenant, site collection and web IDs before release", () => {
+  const siteId = "AAAAA000-0000-0000-0000-000000000001";
+  const webId = "00000000-0000-0000-0000-000000000002";
+  const tenantId = "00000000-0000-0000-0000-000000000003";
+  const id = ["example.sharepoint.com", siteId, webId].join(",");
+  const site = { ...list, path: "/me/followedSites", tenantSite: true, args: {}, ids: {}, filter: undefined,
+    example: {}, fields: { id: "siteId" } } as const;
+  const step = defineRead(site).plan({}, { tid: tenantId });
+  const sharepointIds = { siteId: siteId.toLowerCase(), webId, tenantId };
+  assert.equal(step.url.searchParams.get("$select"), "id,sharepointIds");
+  assert.deepEqual(step.project({ id, sharepointIds }), { id });
+  for (const bad of [{ siteId: webId }, { webId: siteId }, { tenantId: siteId }, { tenantId: undefined }]) {
+    assert.throws(() => step.project({ id, sharepointIds: { ...sharepointIds, ...bad } }), { code: "provider_error" });
+  }
+  for (const host of ["a.b.sharepoint.com", "example.test", "-a.sharepoint.com", "name@a.sharepoint.com"]) {
+    assert.throws(() => step.project({ id: [host, siteId, webId].join(","), sharepointIds }), { code: "provider_error" });
+  }
+  const version = defineRead({ ...site, tenantSite: undefined, fields: { id: "versionId", item: "listItemId" } }).plan({});
+  assert.deepEqual(version.project({ id: "3.0", item: "1" }), { id: "3.0", item: "1" });
+  for (const bad of [{ id: ".." }, { id: "2" }, { item: "01" }, { item: "0" }]) {
+    assert.throws(() => version.project({ id: "1.0", item: "1", ...bad }), { code: "provider_error" });
+  }
+});
+
+test("notebook ownership is checked on filtered lists and on every individual result", () => {
+  const notebooks = { ...list, path: "/me/onenote/notebooks", args: {}, ids: {}, filter: undefined, example: {},
+    ownNotebook: true, fields: { id: "id" } } as const;
+  const page = defineRead(notebooks).plan({});
+  const single = defineRead({ ...notebooks, path: notebooks.path + "/{notebook-id}", paging: "single",
+    args: { notebookId: "id" }, ids: { "notebook-id": "notebookId" }, example: { notebookId: "one" } }).plan({ notebookId: "one" });
+  assert.equal(page.url.searchParams.get("$filter"), "userRole eq 'Owner'");
+  assert.equal(single.url.searchParams.has("$filter"), false);
+  for (const step of [page, single]) {
+    assert.equal(step.url.searchParams.get("$select"), "id,userRole");
+    assert.deepEqual(step.project({ id: "one", userRole: "Owner" }), { id: "one" });
+    for (const userRole of ["Contributor", "Reader", "None", undefined]) {
+      assert.throws(() => step.project({ id: "one", userRole }), { code: "provider_error" });
+    }
+  }
+});
+
+test("only a declared OneNote parent may be expanded for the response check", () => {
+  const sections = { ...list, path: "/me/onenote/sectionGroups/{group}/sections", ids: { group: "groupId" },
+    args: { groupId: "id" }, filter: undefined, example: { groupId: "grp" }, fields: { id: "id" },
+    expandParent: "parentSectionGroup", matchArgs: { "parentSectionGroup.id": "groupId" } } as const;
+  const step = defineRead(sections).plan(sections.example);
+  assert.equal(step.url.searchParams.get("$expand"), "parentSectionGroup");
+  assert.equal(step.url.searchParams.get("$select"), "id");
+  assert.deepEqual(step.project({ id: "one", parentSectionGroup: { id: "grp", extra: "hidden" } }), { id: "one" });
+  assert.throws(() => step.project({ id: "one", parentSectionGroup: { id: "other" } }), { code: "provider_error" });
+  assert.throws(() => defineRead({ ...sections, expandParent: "parentNotebook" }));
+  assert.throws(() => defineRead({ ...sections, matchArgs: undefined }));
+});
