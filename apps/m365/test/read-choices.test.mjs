@@ -216,3 +216,21 @@ test("file browsing never opts into byte ranges, downloads or any saved Office f
   assert.ok(page.includes('data-stage="review"') && page.includes("Read Word document"));
   assert.ok(!page.includes("PowerPoint") && !page.includes("Excel") && !page.includes("Download text range"));
 });
+
+test("directory, transcript speakers and JPEG content need individual permission beyond metadata", () => {
+  const choices = pick("people.directory.lookup", "people.profile.image", "people.contacts.image",
+    "people.contacts.folderImage", "meetings.transcripts.content");
+  const metadata = registered.filter(r => !r.readChoice.separate);
+  assert.ok(!select(choices).includes('value="meetings.transcripts.content"'));
+  for (const language of ["en", "es", "ja"]) {
+    const html = select(registered, { language, selected: metadata.map(r => r.id) });
+    for (const right of choices) {
+      assert.ok(right.readChoice.separate);
+      assert.ok(html.includes(`value="${right.id}"`) && !html.includes(`value="${right.id}" checked`));
+      const { description } = describeChoice(right, language);
+      if (right.id === "people.directory.lookup") assert.match(description, /organization|organización|組織/);
+      else if (right.id === "meetings.transcripts.content") assert.match(description, /speaker|oradores|発言者/);
+      else assert.match(description, /JPEG/);
+    }
+  }
+});
