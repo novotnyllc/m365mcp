@@ -30,7 +30,7 @@ export const rootChildren = defineRead({
   operationId: "v1.0:resources/onedrive.md#GET /drives/{}/root/children", documentation: "driveitem-list-children",
   paging: "page", args: { driveId: "driveId" }, ids: { "drive-id": "driveId" },
   consumes: { driveId: itemRefs.driveId },
-  localItem: true, matchArgs: { "parentReference.driveId": "driveId" }, workbookEvidence: true,
+  localItem: true, matchArgs: { "parentReference.driveId": "driveId" }, workbookEvidence: true, fileEvidence: true,
   produces: { field: "id", kind: "files.driveItem" },
   fields: { id: "driveItemId", name: "string", size: "number" },
 });
@@ -65,7 +65,7 @@ export const itemChildren = defineRead({
   paging: "page", args: { driveId: "driveId", driveItemId: "driveItemId" },
   ids: { "drive-id": "driveId", "driveItem-id": "driveItemId" },
   consumes: itemRefs,
-  localItem: true, matchArgs: { "parentReference.driveId": "driveId", "parentReference.id": "driveItemId" }, workbookEvidence: true,
+  localItem: true, matchArgs: { "parentReference.driveId": "driveId", "parentReference.id": "driveItemId" }, workbookEvidence: true, fileEvidence: true,
   produces: { field: "id", kind: "files.driveItem" },
   fields: { id: "driveItemId", name: "string", size: "number" },
 });
