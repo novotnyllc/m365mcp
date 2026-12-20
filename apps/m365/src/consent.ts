@@ -156,12 +156,15 @@ type Choice = { right: PickerRight; access: "read" | "write" | "individual"; sec
 
 // Presets require an explicit, reviewed mapping. A new effect sharing the same
 // provider permission remains an individual choice until separately classified.
-type PickerRight = Right & Partial<Pick<ReadChoice, "readChoice">> & { picker?: { section: string; preset: string } };
+type PickerRight = Right & Partial<Pick<ReadChoice, "readChoice">> & {
+  picker?: { section: string; preset: string };
+  changeChoice?: { label: Record<keyof typeof notices, string>; impact: Record<keyof typeof notices, string> };
+};
 
 function choice(right: PickerRight, locale: keyof typeof notices): Choice {
   const text = notices[locale];
   const individual: Choice = { right, access: "individual", section: "individual", title: text.separate };
-  if (right.mode || separateMail.has(right.id) || (right.effect !== "read" && right.effect !== "write")) return individual;
+  if (right.mode || right.changeChoice || separateMail.has(right.id) || (right.effect !== "read" && right.effect !== "write")) return individual;
   if (right.readChoice && right.effect === "read") {
     if (right.readChoice.separate) return individual;
     return { right, title: right.readChoice.title[locale], section: right.readChoice.topic, access: "read" };
@@ -189,6 +192,9 @@ export const acceptedSummary = (language: string | null) => notices[localeFor(la
 
 export const describeChoice: NonNullable<BrokerOptions["describeChoice"]> = (right: PickerRight, language) => {
   const locale = localeFor(language);
+  if (right.changeChoice) return {
+    label: right.changeChoice.label[locale], description: right.changeChoice.impact[locale],
+  };
   if (right.readChoice && right.effect === "read" && !right.mode) return {
     label: right.readChoice.label[locale],
     description: locale === "en" ? right.description : right.readChoice.impact[locale],

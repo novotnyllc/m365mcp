@@ -4,11 +4,13 @@ import { z } from "zod";
 import { parseUniqueJSON } from "@m365mcp/broker/src/body.ts";
 import { reachable, type Right } from "@m365mcp/broker/src/grants.ts";
 import { isReadContract, type ReadContract } from "./contracts.ts";
-import { GraphError, operations, plan, rights } from "./mail.ts";
+import { GraphError, object, operations, rights } from "./mail.ts";
 import type { CursorStore, GraphGrant, MailReader, Page } from "./transport.ts";
 
 // Search composes existing typed reads. Only these columns participate in local
 // matches. Adding a read to the registry alone never adds a search source.
+// A new source revision requires reviewing its target and projection here.
+const sourceRevision = "1";
 const columns = new Map([
   ["calendar.personal.events", "subject"],
   ["calendar.personal.namedEvents", "subject"],
@@ -45,8 +47,14 @@ const source = z.strictObject({
   args: z.record(z.string().regex(/^[a-zA-Z][a-zA-Z0-9_]*$/), z.string().max(514)).optional(),
   cursor: cursor.optional(),
 });
+// Share the native grammar without planning a mail read for a scan-only grant.
+const mail = operations.find(o => o.op === "mail.search");
+const properties = mail?.args.properties;
+const nativeQuery = object(properties) && object(properties.query) ? properties.query : {};
+if (typeof nativeQuery.pattern !== "string" || nativeQuery.maxLength !== 128) throw Error("Invalid search grammar");
 const request = z.strictObject({
-  query: z.string().min(1).max(256).meta({ maxLength: 128 }),
+  query: z.string().min(1).max(256).regex(new RegExp(nativeQuery.pattern, "u"))
+    .refine(text => Array.from(text).length <= 128).meta({ maxLength: 128 }),
   limit: z.int().min(1).max(5),
   sources: z.array(source).min(1).max(4),
 });
@@ -82,13 +90,13 @@ function available(grant: GraphGrant, registered: readonly ReadContract[]) {
   }), "selected");
   const enabled = new Set(active.map(right => right.id));
   const sources = new Map<string, Source>();
-  const mail = operations.find(o => o.op === "mail.search");
-  if (mail && enabled.has(mail.right)) {
+  if (mail && rights[0].revision === sourceRevision && enabled.has(mail.right)) {
     sources.set(mail.op, { op: mail.op, topic: mail.topic, field: "subject", right: rights[0], mode: "native" });
   }
   for (const [op, field] of columns) {
     const contract = contracts.get(op);
-    if (!contract || !enabled.has(op) || contract.transport.method !== "GET") continue;
+    if (!contract || !enabled.has(op) || contract.right.revision !== sourceRevision ||
+        contract.transport.method !== "GET") continue;
     const mode = contract.transport.paging === "single" ? "single" : "scan";
     sources.set(op, { op, mode, field, contract, right: contract.right, topic: contract.operation.topic });
   }
@@ -113,7 +121,7 @@ export function searchOperation(grant: GraphGrant, registered: readonly ReadCont
     description: "Select 1–4 distinct reads. Supply their usual arguments except query and limit. " +
       "Use 1–128 letters, digits, marks, spaces or .@_- with at least one letter or digit. " +
       "Read one page of up to 1–5 rows per source, or one specified item. " +
-      "Scans match literal text in the listed field. Native search may match other permitted fields. " +
+      "Scans match literal text in the listed field, ignoring case. " +
       "Repeat the same query, limit and source args with that source’s cursor. " +
       "Check each status (end, more, partial or failed). Only listed sources are covered. " +
       "The search covers one specified target per operation, without following links or scanning nested content." +
@@ -132,8 +140,6 @@ function prepare(raw: unknown, available: Map<string, Source>) {
   const parsed = request.safeParse(raw);
   if (!parsed.success) throw new GraphError("invalid_arguments");
   const { query, limit, sources } = parsed.data;
-  // Share the native grammar, including the Unicode code point bound.
-  plan("mail.search", { query, limit });
   const seen = new Set<string>();
   const reads = sources.flatMap(({ op, args = {}, cursor }) => {
     const entry = available.get(op);

@@ -1,0 +1,159 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { client, digest, opaque } from "@m365mcp/broker/src/clients.ts";
+import { auth, cookie, csrf, fixture, issuer, location, oid, post, resource, tid } from "@m365mcp/broker/test/flow.mjs";
+import { baseScopes, delegatedScopes, rights } from "@m365mcp/graph/src/catalog.ts";
+import { actions } from "@m365mcp/graph/src/changes/mail-actions.ts";
+import { extraChanges as changes, extraReads as reads } from "@m365mcp/graph/src/registry.ts";
+import { createApplication } from "../src/application.ts";
+import { describeChoice } from "../src/consent.ts";
+import { newIntentId } from "../src/effects.ts";
+import { compileSelection } from "../src/registration.ts";
+
+const staged = compileSelection({ reads, changes, removal: true });
+const all = staged.rights.map(r => r.id);
+const lists = "tasks.todo.lists";
+const tasks = "tasks.todo.tasks";
+const folder = "mail.folders.create";
+
+// Exercise the production broker, graph pipeline, and approval ledger. Only the
+// identity provider, network and Durable Object storage are local fixtures.
+async function connection(t, selection, ids) {
+  const f = fixture(t);
+  t.after(() => f.db.db.close());
+  const provider = f.upstream.fetch;
+  const calls = [];
+  f.upstream.fetch = async request => {
+    const { origin, pathname } = new URL(request.url);
+    if (origin !== "https://graph.microsoft.com") return provider(request);
+    if (pathname === "/v1.0/me") return Response.json({ id: oid });
+    if (pathname === "/v1.0/organization") return Response.json({ value: [{ id: tid }] });
+    calls.push(request.method + " " + pathname);
+    if (pathname === "/v1.0/me/todo/lists") return Response.json({ value: [
+      { id: "ListA=", displayName: "Travel", isOwner: true, isShared: false, wellknownListName: "none" },
+    ] });
+    if (pathname === "/v1.0/me/todo/lists/ListA%3D/tasks") return Response.json({ value: [] });
+    if (pathname === "/v1.0/me/mailFolders" && request.method === "POST") {
+      return Response.json({ ...await request.json(), id: "created" }, { status: 201 });
+    }
+    assert.fail("Unexpected fixture request");
+  };
+  Object.assign(f.tenant, { rights: all, approved: staged.delegatedScopes, reviewed: staged.delegatedScopes });
+  const env = { ...f.env, BROKER_POLICY: JSON.stringify(f.policy) };
+  const app = createApplication(f.db, env, () => assert.fail("Guest disabled"), selection);
+  async function submit(page, selected = []) {
+    return app.fetch(post(issuer + "/oauth/consent", [
+      ["csrf", await csrf(page)], ["decision", "allow"], ...selected.map(id => ["right", id]),
+    ], { Cookie: cookie(page), Origin: issuer }));
+  }
+  const verifier = opaque();
+  const query = new URLSearchParams({ ...auth, code_challenge: digest(verifier) });
+  const login = await app.fetch(new Request(issuer + "/authorize?" + query));
+  const choices = await app.fetch(f.callback(await submit(login)));
+  const html = await choices.clone().text();
+  assert.equal(html.match(/name="right" value="/g)?.length, (selection?.rights ?? rights).length);
+  assert.ok(!html.includes(" checked") && !html.includes('value="mail.programs"'));
+  const review = await submit(choices, ids);
+  assert.ok((await review.clone().text()).includes('data-stage="review"'));
+  const forward = await app.fetch(f.callback(await submit(review)));
+  assert.equal(forward.status, 303);
+  const code = new URL(location(forward)).searchParams.get("code");
+  const exchange = await app.fetch(post(issuer + "/token", {
+    grant_type: "authorization_code", client_id: client, redirect_uri: auth.redirect_uri, resource,
+    code, code_verifier: verifier,
+  }));
+  assert.equal(exchange.status, 200);
+  const { access_token } = await exchange.json();
+  async function rpc(method, params) {
+    const result = await app.fetch(new Request(resource, {
+      method: "POST", headers: {
+        Accept: "application/json, text/event-stream", "Content-Type": "application/json",
+        "MCP-Protocol-Version": "2025-06-18", Authorization: "Bearer " + access_token,
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+    }));
+    assert.equal(result.status, 200);
+    return (await result.json()).result;
+  }
+  const { tools } = await rpc("tools/list", {});
+  assert.equal(tools.length, 3);
+  assert.ok(Buffer.byteLength(JSON.stringify(tools)) <= 5000);
+  const discover = async args => (await rpc("tools/call", { name: "microsoft365_discover", arguments: args })).content[0].text;
+  const summary = await discover({});
+  const rev = /^rev (\S+)/.exec(summary)?.[1];
+  assert.ok(rev);
+  const execute = async (data, readOnly) => (await rpc("tools/call", {
+    name: "microsoft365_execute", arguments: { rev, ...data }, _meta: { "openai/readOnly": readOnly },
+  })).content[0].text;
+  async function approve(url) {
+    const first = await app.fetch(new Request(url));
+    const page = await app.fetch(f.callback(await submit(first)));
+    assert.ok((await page.clone().text()).includes("Travel"));
+    return submit(page);
+  }
+  return { calls, tools, discover, summary, execute, approve };
+}
+
+test("selection preflight rejects duplicates, missing producers, clones and unreviewed or incomplete changes", () => {
+  const none = compileSelection({ reads: [], changes: [] });
+  assert.deepEqual(none.rights, rights);
+  assert.deepEqual(none.delegatedScopes, delegatedScopes);
+  assert.deepEqual(staged.delegatedScopes, [...new Set([...baseScopes, ...staged.rights.flatMap(r => r.scopes)])]);
+  assert.equal(new Set(all.map(id => id.split(".")[0])).size, 10);
+  for (const locale of ["en", "es", "ja"]) {
+    for (const choice of staged.rights) {
+      const { label, description } = describeChoice(choice, locale);
+      assert.ok(label.trim() && description.trim());
+    }
+  }
+  for (const candidates of [[reads[0], reads[0]], [{ ...reads[0] }], [reads.find(c => c.right.id === tasks)]]) {
+    assert.throws(() => compileSelection({ reads: candidates, changes: [] }));
+  }
+  assert.throws(() => compileSelection({ reads, changes }), /Removal/);
+  assert.throws(() => compileSelection({ reads, changes: [], removal: true }), /Removal/);
+  for (const candidates of [[changes[0], changes[0]], [{ ...changes[0] }], actions]) {
+    assert.throws(() => compileSelection({ reads, changes: candidates }));
+  }
+});
+
+test("wide policy alone cannot expose a staged read, change or programmability", async t => {
+  const { tools, execute, discover, calls } = await connection(t, undefined, ["mail.read"]);
+  assert.ok(!("intentId" in tools[2].inputSchema.properties));
+  assert.ok(!(await discover({ op: lists })).includes(lists));
+  assert.equal(await execute({ op: lists, args: {} }), "unavailable");
+  assert.equal(await execute({ op: folder, args: {}, intentId: newIntentId() }), "unavailable");
+  assert.deepEqual(calls, []);
+});
+
+test("ten workloads fit consent and MCP framing, with authority preserved through every stage", async t => {
+  const { summary, discover, execute, approve, calls } = await connection(t, staged, all);
+  const cursor = /cursor ([\w-]+)/.exec(summary)?.[1];
+  assert.ok(cursor && (await discover({ cursor })).startsWith("rev "));
+  for (const { operation } of [...reads, ...changes]) {
+    assert.ok((await discover({ op: operation.op })).includes(operation.op), operation.op);
+  }
+  assert.match(await execute({ op: lists, rev: "old", args: {} }), /Stale revision/);
+  const request = { op: folder, args: { displayName: "Travel" }, intentId: newIntentId() };
+  assert.equal(await execute(request, true), "unavailable");
+  assert.deepEqual(calls, []);
+  const page = JSON.parse(await execute({ op: lists, args: {} }));
+  const todoListId = page.items[0].id;
+  assert.match(todoListId, /^ref_/);
+  assert.equal(await execute({ op: tasks, args: { todoListId: "ListA=" } }), "invalid_arguments");
+  assert.deepEqual(JSON.parse(await execute({ op: tasks, args: { todoListId } })).items, []);
+  const preview = JSON.parse(await execute(request));
+  assert.equal(preview.status, "Proposed");
+  assert.deepEqual(calls, ["GET /v1.0/me/todo/lists", "GET /v1.0/me/todo/lists/ListA%3D/tasks"]);
+  assert.match(await (await approve(preview.approvalUrl)).text(), /Completed/);
+  assert.equal(JSON.parse(await execute(request)).status, "Completed");
+  assert.equal(calls.length, 3);
+  assert.equal(calls[2], "POST /v1.0/me/mailFolders");
+});
+
+test("shared provider scopes cannot substitute for local actions or protected producers", async t => {
+  const { execute, tools, calls } = await connection(t, staged, [lists]);
+  assert.ok(!("intentId" in tools[2].inputSchema.properties));
+  assert.equal(await execute({ op: tasks, args: {} }), "unavailable");
+  assert.equal(await execute({ op: folder, args: {}, intentId: newIntentId() }), "unavailable");
+  assert.deepEqual(calls, []);
+});

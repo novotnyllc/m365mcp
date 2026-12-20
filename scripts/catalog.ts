@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { functionSchema, functionEvidence } from "./catalog/provenance-functions.ts";
 import { documentationSource, families, type Area, type Evidence, type Source } from "./catalog/families.ts";
 import { extraChanges, extraReads } from "../packages/graph/src/registry.ts";
 import { resolvePending, resolveSources, trustedChanges, trustedReads, verifyCoverage, verifyPrerequisites, type Resolution } from "./catalog/resolution.ts";
@@ -165,6 +166,10 @@ export function inventory(
       if (sink) {
         assert(parameters.every(p => typeof p === "string"), "invalid parameter evidence");
         const detail = object(operation);
+        if (version === "v1.0" && method === "POST" && pendingSources?.functionNames) {
+          const name = functionSchema(operationId, detail);
+          if (name) pendingSources.functionNames.add(name);
+        }
         if (grouped.length) pendingSources?.groupSchemas?.set(version + ":" + operationId,
           sha256(JSON.stringify([detail.requestBody, detail.responses], canonical)));
         const url = object(detail.externalDocs ?? {}).url;
@@ -244,7 +249,11 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
   assert.equal(digest, "901aefaa71ac765b6c8dba8302ccc931ef6ecf46ad7493e7733483db32d3c424",
     "pending sources changed, review family membership");
   const resources = versions.map(version => resourceEvidence(version, readFileSync(join(resourceDir(version), "onedrive.md"), "utf8"), evidence));
-  const resourceSources = resources.map(row => row.source);
+  const file = (name: string) => readFileSync(join(resourceDir("v1.0"), name), "utf8");
+  const functionLinks = functionEvidence(evidence, file("excel.md"), file("workbook.md"),
+    file("../../../concepts/excel-use-functions.md"), file("../../../concepts/workbook-best-practice.md"));
+  for (const { source } of functionLinks) pageScopes.set(source.id, source.scopes);
+  const resourceSources = [...resources, ...functionLinks].map(row => row.source);
   const siteLinks = versions.map(v => siteEvidence(v, readFileSync(join(resourceDir(v), "site.md"), "utf8"),
     readFileSync(join(resourceDir(v), "../api/site-get.md"), "utf8"), evidence));
   const noteLinks = versions.map(v => noteEvidence(v, readFileSync(join(resourceDir(v), "../api/page-get.md"), "utf8"), evidence));
@@ -252,7 +261,7 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
     calendarEvidence(v, slug, readFileSync(join(resourceDir(v), "../api/" + slug + ".md"), "utf8"), evidence)));
   assert.equal(calendarLinks.length, 28, "changed calendar evidence set");
   for (const link of calendarLinks) pageScopes.set(link.page, link.scopes);
-  const pins = { metadata: lock.metadata.commit, docs: lock.docs.commit, digest, resources, siteLinks, calendarLinks, noteLinks };
+  const pins = { metadata: lock.metadata.commit, docs: lock.docs.commit, digest, resources, siteLinks, calendarLinks, noteLinks, functionLinks };
   if (mode === "--provenance") return {
     ...pins, candidates: provenance(evidence),
     locked: lock.selected.map(s => ({
@@ -308,7 +317,8 @@ async function check(stable: string, beta: string, archive: string, mode?: strin
     const tables = (v: string) => root + "/api-reference/" + v + "/includes/permissions";
     const resources = (v: string) => root + "/api-reference/" + v + "/resources";
     const permissions = root + "/" + lock.docs.permissions;
-    execFileSync("tar", ["-xzf", "-", "-C", dir, permissions, ...versions.map(api), ...versions.map(tables), ...versions.map(resources)], {
+    execFileSync("tar", ["-xzf", "-", "-C", dir, permissions, ...versions.map(api), ...versions.map(tables), ...versions.map(resources),
+      root + "/concepts/excel-use-functions.md", root + "/concepts/workbook-best-practice.md"], {
       input: verify(readFileSync(archive), lock.docs),
     });
     assert.equal(blob(readFileSync(join(dir, permissions))), lock.docs.permissionsBlob);
@@ -319,7 +329,7 @@ async function check(stable: string, beta: string, archive: string, mode?: strin
     const rows: Row[] = [];
     const listing: object[] = [];
     const evidence: Evidence | undefined = mode && ["--families", "--coverage", "--resolutions", "--groups", "--provenance"].includes(mode)
-      ? { sources: [], pageScopes: new Map(), unsupported: new Set(), auxiliary: [], operationEvidence: new Map(), groupSchemas: new Map() } : undefined;
+      ? { sources: [], pageScopes: new Map(), unsupported: new Set(), auxiliary: [], operationEvidence: new Map(), groupSchemas: new Map(), functionNames: new Set() } : undefined;
     const gaps: Gap[] = [];
     const results = versions.map(version => {
       const tableDir = join(dir, tables(version));

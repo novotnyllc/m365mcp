@@ -172,3 +172,84 @@ test("directory provisioning errors do not exclude item authors or their mailbox
     assert.equal(result(operation(path + suffix, "GET", "beta"), { resourcePages }).evidence, page);
   }
 });
+
+test("workload boundaries distinguish app history and catalogs from personal workflows", () => {
+  const resourcePages = new Map([
+    ["v1.0:resources/projectrome-activity.md", "a single activity within an app"],
+    ["v1.0:resources/teamsapp.md", "an app in the Microsoft Teams app catalog"],
+    ["v1.0:resources/learningcourseactivity.md", "activities that are part of an employee learning course"],
+  ]);
+  for (const path of ["/me/activities/{userActivity-id}/historyItems", "/me/employeeExperience/learningCourseActivities"]) {
+    assert.equal(result(operation(path), { resourcePages }).kind, "excluded");
+  }
+  assert.equal(result(operation("/appCatalogs/teamsApps", "POST"), { resourcePages }).kind, "excluded");
+  for (const path of ["/planner/plans/{plan-id}/historyItems", "/me/approvals", "/me/settings/workHoursAndLocations",
+    "/appCatalogs/teamsApps", "/teams/{team-id}/installedApps", "/employeeExperience/communities/{community-id}/group",
+    "/solutions/bookingBusinesses/{bookingBusiness-id}/appointments", "/drives/{drive-id}/items/{driveItem-id}/activities"]) {
+    assert.equal(result(operation(path), { resourcePages }).kind, "pending");
+  }
+});
+
+test("taxonomy restrictions preserve individual terms, site collection groups, and beta list review", () => {
+  const store = "/sites/{site-id}/termStore";
+  const key = "v1.0:resources/termstore-store.md";
+  const resourcePages = new Map([[key, "Default language of the term store. This relationship can only be used to load a specific term set."]]);
+  assert.equal(result(operation(store, "PATCH"), { resourcePages }).kind, "excluded");
+  assert.equal(result(operation(store + "/sets"), { resourcePages }).kind, "excluded");
+  assert.equal(result(operation(store + "/sets", "GET", "beta"), { resourcePages }).kind, "pending");
+  assert.equal(result(operation(store + "/groups/{group-id}/sets"), { resourcePages }).kind, "pending");
+  assert.equal(result(operation(store + "/sets/{set-id}"), { resourcePages }).kind, "pending");
+  assert.equal(result(operation(store + "/sets/{set-id}/terms", "POST"), { resourcePages }).kind, "pending");
+  resourcePages.set(key, "Default language of the term store.");
+  assert.throws(() => result(operation(store + "/sets"), { resourcePages }), /term set/);
+});
+
+test("reciprocal navigation hints require the same leaf, parameters, body and response definitions", () => {
+  const short = "/planner/tasks/{task-id}/details";
+  const long = "/me/planner/tasks/{task-id}/details";
+  const a = { ...operation(short), grouped: [long], parameters: ["task-id", "$select"] };
+  const b = { ...operation(long), id: "v1.0:other", operationId: "other", grouped: [short],
+    parameters: ["$select", "task-id"] };
+  const schema = "ab".repeat(32);
+  const groupSchemas = new Map([[a.id, schema], [b.id, schema]]);
+  const page = "v1.0:api/plannertaskdetails-get.md";
+  const input = {
+    pageScopes: new Map([[page, ["Tasks.Read"]]]), groupSchemas,
+    operationEvidence: new Map([[b.id, { url: "https://learn.microsoft.com/graph/api/plannertaskdetails-get?view=graph-rest-1.0" }]]),
+  };
+  const decisions = eligibility({ ...input, sources: [a, b] });
+  assert.deepEqual(decisions.map(row => row.kind), ["pending", "pending"]);
+  assert.equal(decisions[1]?.evidence, page + ", " + a.id);
+  assert.equal(decisions[0]?.evidence, undefined);
+  assert.deepEqual(eligibility({ ...input, sources: [b, a] }).reverse(), decisions);
+  for (const change of [{ grouped: [] }, { method: "PATCH" }, { body: true }, { parameters: ["$expand"] },
+    { topic: "Teams" }, { version: "beta", id: "beta:operation" }]) {
+    assert.equal(eligibility({ ...input, sources: [{ ...a, ...change }, b] })[1]?.evidence, page);
+  }
+  const path = "/planner/tasks/{task-id}/messages";
+  assert.equal(eligibility({ ...input, sources: [{ ...a, path }, { ...b, grouped: [path] }] })[1]?.evidence, page);
+  groupSchemas.set(a.id, "de".repeat(32));
+  assert.equal(eligibility({ ...input, sources: [a, b] })[1]?.evidence, page);
+  groupSchemas.delete(a.id);
+  assert.equal(eligibility({ ...input, sources: [a, b] })[1]?.evidence, page);
+  assert.equal(eligibility({ ...input, sources: [b] })[0]?.evidence, page);
+});
+
+test("sponsorship and connector administration preserve user membership, content reads and label evaluation", () => {
+  const resourcePages = new Map([
+    ["beta:resources/user.md", "Directory objects that this user sponsors. [Attest](../api/user-attest.md)"],
+    ["beta:resources/security-sensitivitylabel.md", "The admin-defined description for the label."],
+    ["beta:resources/externalconnectors-externalitem.md", "An item added to a Microsoft Graph connection."],
+  ]);
+  const labels = "/me/security/informationProtection/sensitivityLabels";
+  const item = "/external/connections/{externalConnection-id}/items/{externalItem-id}";
+  assert.equal(result(operation("/me/sponsorOf", "GET", "beta"), { resourcePages }).kind, "excluded");
+  assert.equal(result(operation("/me/microsoft.graph.identityGovernance.attest", "POST", "beta"), { resourcePages }).kind, "excluded");
+  for (const path of [item, labels]) {
+    assert.equal(result(operation(path, "PATCH", "beta"), { resourcePages }).kind, "excluded");
+    assert.equal(result(operation(path, "GET", "beta"), { resourcePages }).kind, "pending");
+  }
+  for (const path of [labels + "/evaluateApplication", "/me/memberOf", "/search/query", "/me/approvals"]) {
+    assert.equal(result(operation(path, "POST", "beta"), { resourcePages }).kind, "pending");
+  }
+});
