@@ -143,3 +143,32 @@ test("Intune administration follows versioned method evidence and leaves user lo
     assert.equal(result(operation(path)).kind, "pending");
   }
 });
+
+test("typed directory targets preserve user lookup and require same-version resource evidence", () => {
+  const path = "/groups/{group-id}/members/graph.";
+  const source = operation(path + "servicePrincipal/$count");
+  const page = "v1.0:resources/serviceprincipal.md";
+  const statement = "Represents an instance of an application in a directory.";
+  const resourcePages = new Map([[page, statement]]);
+  assert.equal(result(source, { resourcePages }).evidence, page);
+  assert.equal(result(source).kind, "pending");
+  for (const suffix of ["user", "group", "servicePrincipal/contacts", "servicePrincipalOther"]) {
+    assert.equal(result(operation(path + suffix), { resourcePages }).kind, "pending");
+  }
+  assert.throws(() => result(source, { resourcePages: new Map([[page, "changed"]]) }), /resource evidence/);
+  resourcePages.delete(page);
+  resourcePages.set("beta:resources/serviceprincipal.md", statement);
+  assert.throws(() => result(source, { resourcePages }), /resource evidence/);
+});
+
+test("directory provisioning errors do not exclude item authors or their mailbox settings", () => {
+  const path = "/drives/{drive-id}/items/{driveItem-id}/createdByUser";
+  const page = "beta:resources/serviceprovisioningerror.md";
+  const resourcePages = new Map([[page, "An abstract base type for service provisioning errors."]]);
+  for (const suffix of ["", "/mailboxSettings", "/serviceProvisioningErrors/subscriptions"]) {
+    assert.equal(result(operation(path + suffix, "GET", "beta"), { resourcePages }).kind, "pending");
+  }
+  for (const suffix of ["/serviceProvisioningErrors", "/serviceProvisioningErrors/$count"]) {
+    assert.equal(result(operation(path + suffix, "GET", "beta"), { resourcePages }).evidence, page);
+  }
+});

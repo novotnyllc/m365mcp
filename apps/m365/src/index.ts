@@ -7,6 +7,7 @@ import { MailReader } from "@m365mcp/graph/src/transport.ts";
 import { acceptedSummary, choiceAssets, describeChoice, renderChoices, review, startSummary, subtitle } from "./consent.ts";
 import { cursors } from "./cursors.ts";
 import { effects } from "./effects.ts";
+import { guestModules } from "./guest-modules.ts";
 import { programs, type ProgramEnv } from "./loader.ts";
 import { programRight } from "./program-policy.ts";
 import { mcp, serverInfo } from "./mcp.ts";
@@ -24,7 +25,7 @@ export class M365Broker extends DurableObject<Env> {
     const pages = cursors(sql, keys);
     const mail = new MailReader(grant => pages.store(grant, "mail"), sql);
     const changes = effects(sql, keys, mail);
-    const runtime = programs(sql, env, mail);
+    const runtime = programs(sql, env, mail, guestModules);
     this.#broker = new Broker(ctx.storage, env, {
       name: serverInfo.title, subtitle, startSummary,
       audience, baseScopes, renderChoices, choiceAssets, describeChoice, review,

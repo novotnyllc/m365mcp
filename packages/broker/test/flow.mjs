@@ -26,7 +26,7 @@ export function fixture(t) {
   const db = storage();
   const upstream = provider(t, { tid, oid, clientId, name: '<signed>' });
   const env = {
-    ISSUER: issuer, ENTRA_CLIENT_ID: clientId, ENTRA_OIDC: upstream.assertion,
+    ISSUER: issuer, ENTRA_CLIENT_ID: clientId, ENTRA_OIDC: upstream.assertion, ...upstream.pins,
     BROKER_KEYS: JSON.stringify({ active: 'a', keys: { a: opaque() } }),
   };
   const tenant = {

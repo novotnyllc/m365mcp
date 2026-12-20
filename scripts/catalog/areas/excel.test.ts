@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { classify, review, type Source } from "../families.ts";
-import { area } from "./excel.ts";
+import { classify, documentationSource, review, type Source } from "../families.ts";
+import { resolveSources, trustedReads, type Resolution } from "../resolution.ts";
+import { reads } from "../../../packages/graph/src/reads/excel.ts";
+import { reads as fileReads } from "../../../packages/graph/src/reads/files.ts";
+import { area, resolutions } from "./excel.ts";
+import { area as fileArea, resolutions as fileProofs } from "./files.ts";
 
 const drives = "/drives/{drive-id}/items/{driveItem-id}/workbook";
 const own = "/me/drive/items/{}/workbook";
@@ -115,4 +119,140 @@ test("unknown segments, methods and prefixes stay unclassified", () => {
   for (const row of unknown) assert.equal(classify(area, row), undefined, row.id);
   assert.throws(() => review(area, [operation("GET", "/unknown")]), /unclassified/);
   assert.equal(classify(area, { ...operation("GET", "/worksheets"), topic: "Files" }), undefined);
+});
+
+function page(version: string, slug: string, request: string, scopes = ["Files.ReadWrite"], topic = "Excel"): Source {
+  return documentationSource(version, slug, scopes, { topic, subgroup: "workbook", request });
+}
+
+function drive(operationId: string, path: string, slug: string): Source {
+  return {
+    kind: "operation", id: "v1.0:" + operationId, version: "v1.0", topic: "Files", subgroup: "drives", method: "GET", path,
+    operationId, documentation: [slug], scopes: ["Files.Read", "Files.ReadWrite"], body: false, parameters: [], grouped: [],
+    selector: path.startsWith("/me") ? "me" : "drives", unusual: false,
+  };
+}
+
+const lists = { worksheets: "GET " + own + "/worksheets", tables: "GET " + own + "/tables", names: "GET " + own + "/names" };
+const helperRows = [
+  page("v1.0", "driveitem-get", "GET /me/drive/items/{}", ["Files.Read", "Files.ReadWrite"], "Files"),
+  page("v1.0", "workbook-createsession", "POST " + own + "/createSession"),
+  page("v1.0", "workbook-closesession", "POST " + own + "/closeSession"),
+];
+const unproven = [
+  page("v1.0", "workbook-list-tables", lists.tables, ["Files.Read"]), page("beta", "table-list", lists.tables),
+  page("beta", "worksheet-list", lists.worksheets), operation("GET", "/worksheets"),
+];
+const rootChildren = "GET /drives/{}/root/children";
+const sources = [
+  page("v1.0", "workbook-list-worksheets", lists.worksheets), page("beta", "workbook-list-worksheets", lists.worksheets),
+  page("v1.0", "worksheet-list", lists.worksheets), page("v1.0", "table-list", lists.tables),
+  page("v1.0", "workbook-list-names", lists.names), page("beta", "workbook-list-names", lists.names),
+  page("v1.0", "nameditem-list", lists.names), ...helperRows, ...unproven,
+  drive("me.ListDrives", "/me/drives", "drive-list"),
+  drive("drives.GetItems", "/drives/{drive-id}/items/{driveItem-id}", "driveitem-get"),
+  drive("drives.items.ListChildren", "/drives/{drive-id}/items/{driveItem-id}/children", "driveitem-list-children"),
+  drive("drives.items.ListVersions", "/drives/{drive-id}/items/{driveItem-id}/versions", "driveitem-list-versions"),
+  ...["v1.0", "beta"].map(version => ({
+    ...page(version, "driveitem-list-children", rootChildren, ["Files.Read"], "Files"), id: version + ":resources/onedrive.md#" + rootChildren,
+  })),
+];
+const pages = new Map<string, readonly string[]>(sources.map(row => [
+  row.version + ":api/" + [row.documentation].flat()[0] + ".md", row.topic === "Files" ? ["Files.Read", "Files.ReadWrite"] : row.scopes,
+]));
+const excelReads = trustedReads(reads);
+const registered = trustedReads([...fileReads, ...reads]);
+const compared = ["method", "scope", "target", "effect", "authority", "projection", "paging", "preconditions"] as const;
+
+// One group per row keeps every row under its own classified family without needing a row for every rule.
+function resolve(proofs: readonly Resolution[], transports = registered, rows: readonly Source[] = sources) {
+  const groups = rows.map(source => {
+    const family = classify(source.topic === "Files" ? fileArea : area, source);
+    assert(family && family.status !== "excluded", "unclassified " + source.id);
+    const { task, target, effect } = family;
+    return { topic: source.topic, task, target, effect, status: "review" as const,
+      members: [{ source, rule: "fixture", reason: family.reason, evidence: undefined }] };
+  });
+  return resolveSources(groups, pages, transports, new Map([["Excel", proofs], ["Files", fileProofs]]));
+}
+
+function replace(index: number, change: Partial<Resolution>) {
+  return resolutions.map((proof, at) => (at === index ? { ...proof, ...change } as Resolution : proof));
+}
+
+test("Excel proofs require registered workbook reads", () => {
+  assert.throws(() => resolve(resolutions, trustedReads(fileReads)), /unregistered transport/);
+  assert.equal(resolve([], trustedReads(fileReads)).filter(d => d.kind !== "pending" && !d.transportId?.startsWith("files.")).length, 0);
+});
+
+test("registered proofs name only the seven list pages that carry their own Files.ReadWrite evidence", () => {
+  assert.equal(Object.isFrozen(resolutions), true);
+  assert.deepEqual(resolutions.map(proof => [proof.kind, proof.sourceId]), [
+    ["omission", "v1.0:api/workbook-list-worksheets.md#" + lists.worksheets],
+    ["alternate", "beta:api/workbook-list-worksheets.md#" + lists.worksheets],
+    ["twin", "v1.0:api/worksheet-list.md#" + lists.worksheets],
+    ["omission", "v1.0:api/table-list.md#" + lists.tables],
+    ["omission", "v1.0:api/workbook-list-names.md#" + lists.names],
+    ["alternate", "beta:api/workbook-list-names.md#" + lists.names],
+    ["twin", "v1.0:api/nameditem-list.md#" + lists.names],
+  ]);
+  for (const proof of resolutions) {
+    assert(proof.kind !== "excluded");
+    assert.deepEqual([proof.scope, proof.method, proof.target, proof.effect, proof.paging],
+      ["Files.ReadWrite", "GET", "me", "read", "page"], proof.sourceId);
+    assert.equal(proof.sourceId, proof.version + ":api/" + proof.documentation + ".md#GET " + proof.path);
+    assert.match(proof.path, /^\/me\/drive\/items\/\{\}\/workbook\/(worksheets|tables|names)$/);
+    assert.doesNotMatch(proof.preconditions, /"persistChanges":true|Files\.Read"|\/drives\/|root:/);
+  }
+});
+
+test("each registered proof equals the compiled read it names", () => {
+  assert.deepEqual(excelReads.map(read => read.id), ["excel.worksheets.list", "excel.tables.list", "excel.names.list"]);
+  for (const read of excelReads) {
+    const proofs = resolutions.filter(proof => proof.kind !== "excluded" && proof.transportId === read.id);
+    const [primary] = proofs;
+    assert(primary && primary.kind === "omission" && primary.sourceId === read.operationId, read.id);
+    assert.deepEqual([primary.version, primary.documentation, primary.path],
+      [read.version, read.documentation, read.path.replace("{driveItem-id}", "{}")]);
+    for (const proof of proofs) {
+      assert(proof.kind !== "excluded");
+      for (const key of compared) assert.equal(proof[key], read[key], proof.sourceId + " " + key);
+    }
+    const steps = JSON.parse(read.preconditions).workbookHelpers;
+    assert.deepEqual(steps.map((step: { operationId: string }) => step.operationId), helperRows.map(row => row.id));
+    assert.deepEqual(steps.map((step: { body: unknown }) => step.body), [null, { persistChanges: false }, null]);
+  }
+});
+
+test("the paired proof binds each read to its page, its three private steps and the registered file producers", () => {
+  const decisions = new Map(resolve(resolutions).map(decision => [decision.sourceId, decision]));
+  for (const proof of resolutions) {
+    const decision = decisions.get(proof.sourceId);
+    assert(proof.kind !== "excluded" && decision);
+    assert.deepEqual([decision.kind, decision.transportId, decision.evidence], [proof.kind, proof.transportId, proof.documentation]);
+    assert.deepEqual(decision.preflights, proof.kind === "omission" ? helperRows.map(row => row.id) : undefined);
+  }
+  for (const row of [...helperRows, ...unproven]) assert.equal(decisions.get(row.id)?.kind, "pending", row.id);
+  const [sheet, , , table] = resolutions;
+  assert(sheet && table && sheet.kind !== "excluded" && table.kind !== "excluded");
+  assert.throws(() => resolve([]), /lacks primary proof/);
+  assert.throws(() => resolve(resolutions.filter(proof => proof.kind !== "omission")), /lacks primary proof/);
+  assert.throws(() => resolve(replace(0, { scope: "Files.Read" })), /missing delegated scope/);
+  for (const [found, changed] of [["\"persistChanges\":false", "\"persistChanges\":true"], ["files.drives.list", "files.other"]] as const) {
+    assert.throws(() => resolve(replace(0, { preconditions: sheet.preconditions.replace(found, changed) })), /mismatched preconditions/);
+  }
+  assert.throws(() => resolve(replace(0, { paging: "single" })), /mismatched paging/);
+  assert.throws(() => resolve(replace(3, { projection: sheet.projection })), /mismatched projection/);
+  assert.throws(() => resolve([...resolutions, { ...table, kind: "twin", documentation: "workbook-list-tables",
+    sourceId: "v1.0:api/workbook-list-tables.md#" + lists.tables }]), /missing delegated scope/);
+  assert.throws(() => resolve([...resolutions, { ...sheet, kind: "alternate", version: "beta", documentation: "worksheet-list",
+    sourceId: "beta:api/worksheet-list.md#" + lists.worksheets }]), /invalid alternate/);
+  assert.throws(() => resolve([...resolutions, { ...sheet, kind: "alias", target: "drives", path: drives + "/worksheets",
+    sourceId: "v1.0:GET /worksheets" }]), /unrelated documentation/);
+  for (const missing of helperRows) {
+    assert.throws(() => resolve(resolutions, registered, sources.filter(row => row !== missing)), /unverified workbook helper/);
+  }
+  for (const producer of ["files.drives.list", "files.drive.root.children.list", "files.drive.item.children.list"]) {
+    assert.throws(() => resolve(resolutions, registered.filter(read => read.id !== producer)), /missing workbook producer/);
+  }
 });
