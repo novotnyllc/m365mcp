@@ -1,3 +1,4 @@
+import { draftAction, draftIdentity, identityLookup } from "./resolution-mail-drafts.ts";
 import { libraryPair, libraryRoot } from "./resolution-libraries.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -397,9 +398,13 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
         if (check) assert(review.sourceId === check.sourceId && read.documentation === check.documentation,
           "unexpected action lookup");
         else assert(read.version === transport.version && read.target === transport.target, "incorrect preflight selector");
-        const get: Binding | ReturnType<typeof copyLookup> | undefined = transport.id === "mail.copy" && check
-          ? copyLookup(review.sourceId, auxiliary) : members.get(review.sourceId);
-        assert(get && get.group.status === "review" && get.group.effect === "read" && get.source.topic === binding.source.topic &&
+        const draft: boolean = draftAction(transport.id) && !!check;
+        const identity: boolean = draft && review.sourceId === draftIdentity;
+        const locked: boolean = transport.id === "mail.copy" && !!check || draft && !check?.paging;
+        const get: Binding | ReturnType<typeof copyLookup> | undefined = identity ? identityLookup(auxiliary) :
+          locked ? copyLookup(review.sourceId, auxiliary) : members.get(review.sourceId);
+        assert(get && get.group.status === "review" && get.group.effect === "read" &&
+          get.source.topic === (identity ? "Sign-in" : binding.source.topic) &&
           read.documentation === review.documentation, "unverified preflight source");
         checkRoute(get.source, read, transport.id === "excel.comments.create" ? workbookTemplate(read, byId) : undefined);
         validateCandidate(get.source, review, pages);

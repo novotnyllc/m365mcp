@@ -7,6 +7,7 @@ import { modelIndex } from "./catalog/provenance-models.ts";
 import assert from "node:assert/strict";
 import { assertAdministrativeModels } from "./catalog/areas/cross-workload.metadata.ts";
 import { callDelegationNotice } from "./catalog/areas/cross-workload.evidence.ts";
+import { draftReferences } from "./catalog/resolution-mail-drafts.ts";
 import { copyAliases } from "./catalog/resolution-copy.ts";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -175,6 +176,7 @@ export function inventory(
       const body = Boolean(object(operation).requestBody);
       emit({ ...row, purpose: allow?.purpose, documentation: evidence, parameters, body });
       const auxiliary = version === "v1.0" && method === "GET" && (
+        (allow?.purpose === "sign-in" && operationId === "me.user.GetUser") ||
         (allow?.purpose === "mail-effect" && operationId === "me.GetMailFolders") ||
         (allow?.purpose === "mail" && operationId === "me.GetMessages"));
       const sink = status === "review" ? pendingSources?.sources : auxiliary ? pendingSources?.auxiliary : undefined;
@@ -272,6 +274,7 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
   const driveApi = (slug: string) => readFileSync(join(resourceDir("beta"), "../api/" + slug + ".md"), "utf8");
   librarySources(file("team.md"), driveApi("drive-list"), driveApi("drive-get"));
   copyAliases(file("mailfolder.md"));
+  draftReferences(slug => file("../api/" + slug + ".md"), file("mailfolder.md"));
   callDelegationNotice(file("../../includes/call-delegation-deprecation.md"));
   const sharedMailLinks = sharedInboxEvidence(file("../../../concepts/outlook-share-messages-folders.md"));
   const sharedContactLinks = contactDelegation(file("../../../concepts/" + sharedContacts + ".md"));

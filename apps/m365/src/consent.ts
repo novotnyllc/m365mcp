@@ -115,6 +115,8 @@ const notices = copy(codex);
 const checkNotices = copy(checkName);
 
 const separateMail = new Map([
+  ["mail.createReplyAll", { en: "Draft a reply to all", es: "Preparar un borrador de respuesta a todos", ja: "全員への返信の下書きを作成" }],
+  ["mail.createForward", { en: "Draft a forward", es: "Preparar un borrador de reenvío", ja: "転送の下書きを作成" }],
   ["mail.remove", { en: "Move mail to Deleted Items", es: "Mover correo a Elementos eliminados", ja: "削除済みアイテムにメールを移動" }],
   ["mail.unsubscribe", { en: "Unsubscribe and move to Deleted Items", es: "Cancelar suscripción y mover a Elementos eliminados", ja: "配信停止を依頼して削除済みアイテムに移動" }],
   ["mail.recall", { en: "Request message recall", es: "Solicitar la recuperación del mensaje", ja: "送信済みメッセージの取り消しを依頼" }],
@@ -122,6 +124,16 @@ const separateMail = new Map([
 ]);
 
 const descriptions = new Map([
+  ["mail.createReplyAll", {
+    en: "After approval, save an unsent reply to all verified addresses with the quoted original. No attachments or Bcc.",
+    es: "Tras la aprobación, guardar una respuesta sin enviar a todos los destinatarios verificados con el texto original citado. Sin adjuntos ni Cco.",
+    ja: "承認後、確認した全員への返信を元のメールの引用とともに未送信の下書きとして保存します。添付ファイルや Bcc は含めません。",
+  }],
+  ["mail.createForward", {
+    en: "After approval, save an unsent forward to the listed addresses with the quoted original. No attachments, Cc or Bcc.",
+    es: "Tras la aprobación, guardar un reenvío sin enviar a las direcciones indicadas con el texto original citado. Sin adjuntos, Cc ni Cco.",
+    ja: "承認後、指定した宛先への転送を元のメールの引用とともに未送信の下書きとして保存します。添付ファイル、Cc、Bcc は含めません。",
+  }],
   ["mail.remove", {
     en: "Allow a move to Deleted Items only as part of a separately approved action. This never permanently deletes mail.",
     es: "Permitir mover mensajes a Elementos eliminados solo como parte de otra acción aprobada. Nunca se eliminan definitivamente.",

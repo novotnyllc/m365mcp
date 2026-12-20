@@ -357,7 +357,14 @@ export function defineChange(descriptor: ChangeSpec | MailActionSpec | TeamsChan
       return id;
     }));
   });
-  check(contract.requiresProof === (producers.length > 0));
+  const baseline = right.id === "mail.createReplyAll" || right.id === "mail.createForward";
+  const reference = JSON.parse(transport.preconditions).mailReference;
+  if (baseline) {
+    check("mailAction" in descriptor && descriptor.mailAction === right.id && !producers.length &&
+      JSON.stringify(requiresRights) === '["mail.read"]' &&
+      JSON.stringify(reference) === '{"arg":"id","kind":"message","thread":true,"revision":"2"}');
+  } else check(reference === undefined);
+  check(contract.requiresProof === (baseline || producers.length > 0));
   const authority = Object.freeze({ ...right,
     ...(producers.length && { requiresAny: Object.freeze(producers) }),
     ...(contract.requiresRights.length && { requiresRights: contract.requiresRights }),

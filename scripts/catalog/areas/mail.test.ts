@@ -1,10 +1,11 @@
+import { draftProof, identityLookup } from "../resolution-mail-drafts.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { actions, copy, reviewedActions } from "../../../packages/graph/src/changes/mail-actions.ts";
+import { actions, copy, draftActions, reviewedActions } from "../../../packages/graph/src/changes/mail-actions.ts";
 import { reads } from "../../../packages/graph/src/reads/mail.ts";
 import { resolveSources, trustedChanges, trustedReads, verifyPrerequisites, type Resolution } from "../resolution.ts";
 import { classify, documentationSource, families, type Source } from "../families.ts";
-import { actionResolutions, area, copyResolution, deltaResolutions, groupResolutions, resolutions, ruleResolution, sharedResolutions } from "./mail.ts";
+import { actionResolutions, area, copyResolution, deltaResolutions, draftResolutions, groupResolutions, resolutions, ruleResolution, sharedResolutions } from "./mail.ts";
 
 function operation(method: string, path: string, pages: string[] = [], version = "beta") {
   const row: Source = {
@@ -145,7 +146,7 @@ test("Mail changes require an independent item check except for the two fixed ro
   const seen: string[] = [];
   for (const proof of resolutions) {
     if (proof.kind === "excluded" || proof.effect === "read" || actionResolutions.includes(proof) ||
-        proof === ruleResolution || proof === copyResolution) continue;
+        proof === ruleResolution || proof === copyResolution || draftResolutions.includes(proof)) continue;
     assert.equal(proof.effect, "write");
     assert.equal(proof.familyEffect, "write");
     assert.equal(proof.target, "me");
@@ -326,4 +327,33 @@ test("copy requires one own-mailbox action with independent source, alias, ances
   assert.equal(checks[3].bound, 12);
   assert.equal(checks[4].after, 201);
   assert.equal(checks[4].unchanged, true);
+});
+
+test("draft actions prove every auxiliary check and never alias an immediate reply or forward", () => {
+  const selected = trustedChanges(draftActions, []);
+  assert.equal(selected.length, 2);
+  verifyPrerequisites(selected);
+  for (const transport of selected) {
+    const action = draftProof(transport);
+    const proof = draftResolutions.find(r => r.sourceId === action.sourceId);
+    assert.ok(proof && resolutions.includes(proof) && proof.kind === "selected");
+    assert.equal(proof.familyEffect, "draft");
+    assert.equal(operation(proof.method, proof.path, [proof.documentation], proof.version)?.effect, "draft");
+    assert.deepEqual(proof.preflights?.map(p => p.sourceId), action.checks.map(c => c.sourceId));
+    assert.throws(() => draftProof({ ...transport, path: transport.path.replace("createForward", "forward")
+      .replace("createReplyAll", "replyAll") }));
+    for (const index of transport.preflights.keys()) {
+      const preflights = transport.preflights.map((entry, i) => i !== index ? entry : { ...entry, preconditions: "{}" });
+      const preconditions = JSON.stringify({ ...JSON.parse(transport.preconditions), preflights });
+      assert.throws(() => draftProof({ ...transport, preconditions, preflights }));
+    }
+  }
+  const identity: Source = { id: "v1.0:me.user.GetUser", version: "v1.0", kind: "operation", method: "GET", path: "/me",
+    operationId: "me.user.GetUser", topic: "Sign-in", subgroup: "/me", documentation: ["user-get"],
+    scopes: ["User.Read"], body: false, selector: "me", grouped: [], parameters: [], unusual: false };
+  assert.equal(identityLookup([identity]).source, identity);
+  assert.throws(() => identityLookup([identity, identity]));
+  for (const patch of [{ path: "/users/{user-id}" }, { topic: "Mail" }, { scopes: ["User.Read.All"] }, { body: true }]) {
+    assert.throws(() => identityLookup([{ ...identity, ...patch }]));
+  }
 });
