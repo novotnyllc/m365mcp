@@ -5,7 +5,7 @@ import { defineChange } from "../src/change.ts";
 import { changes } from "../src/changes/excel.ts";
 import { exampleDriveId as drive } from "../src/drive-example.ts";
 import { listWorksheets } from "../src/reads/excel.ts";
-import { listDrives, rootChildren } from "../src/reads/files.ts";
+import { itemChildren, listDrives, rootChildren } from "../src/reads/files.ts";
 import { MailReader, type GraphGrant } from "../src/transport.ts";
 
 const change = changes[0]!;
@@ -23,10 +23,10 @@ const content = "Please review this total.";
 const payload = { cellAddress: cell.address, content, contentType: "plain" };
 const receipt = { ...payload, id: "{" + tid + "}", mentions: [], richContent: "" };
 
-async function fixture(t: TestContext, listed = book, action = change) {
+async function fixture(t: TestContext, listed = book, action = change, nested = false, owner = oid) {
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
-  const reads = [listDrives, rootChildren, listWorksheets];
+  const reads = [listDrives, rootChildren, listWorksheets, ...(nested ? [itemChildren] : [])];
   const saved = new Map<string, string>();
   const reader = new MailReader(() => ({
     async get(_, key) { return saved.get(key); },
@@ -43,14 +43,17 @@ async function fixture(t: TestContext, listed = book, action = change) {
     policyVersion: "v1", rights: [...reads.map(r => r.right), action.right],
     recheck() {},
     async dispatch(id, prepare) {
-      if (calls.length >= 7) assert.equal(id, action.right.id);
+      if (calls.length >= (nested ? 8 : 7)) assert.equal(id, action.right.id);
       const start = prepare("synthetic");
       this.recheck();
       return start();
     },
   };
-  const pending = [
-    Response.json({ value: [{ id: drive, name: "OneDrive", driveType: "business", owner: { user: { id: oid } } }] }),
+  const pending: (Response | Error)[] = [
+    Response.json({ value: [{ id: drive, name: "OneDrive", driveType: "business", owner: { user: { id: owner } } }] }),
+    ...(nested ? [Response.json({ value: [{ id: "01FOLDER", name: "Finance", size: 100, folder: {},
+      sharepointIds: book.sharepointIds, parentReference: { driveId: drive, id: "01ROOT", siteId: tid,
+        path: "/drives/" + drive + "/root:" } }] })] : []),
     Response.json({ value: [listed] }), Response.json(listed),
     Response.json({ id: "session-token", persistChanges: false }, { status: 201 }),
     Response.json({ value: [{ ...sheet, position: 0 }] }), new Response(null, { status: 204 }), Response.json(listed),
@@ -59,14 +62,16 @@ async function fixture(t: TestContext, listed = book, action = change) {
     calls.push(wire);
     const next = pending.shift();
     assert(next);
+    if (next instanceof Error) throw next;
     return next;
   });
   const driveId = (await reader.read(grant, listDrives.operation.op, {})).items[0]?.id;
-  const driveItemId = (await reader.read(grant, rootChildren.operation.op, { driveId })).items[0]?.id;
+  const child = (await reader.read(grant, rootChildren.operation.op, { driveId })).items[0]?.id;
+  const driveItemId = nested ? (await reader.read(grant, itemChildren.operation.op, { driveId, driveItemId: child })).items[0]?.id : child;
   const worksheetId = (await reader.read(grant, listWorksheets.operation.op, { driveId, driveItemId })).items[0]?.id;
   const input = { driveId, driveItemId, worksheetId, address: "B2", content };
   const plan = () => change.plan(grant, input, reader);
-  const preflight = () => pending.push(...[book, sheet, cell, book].map(row => Response.json(row)));
+  const preflight = () => pending.push(...[listed, sheet, cell, listed].map(row => Response.json(row)));
   return { plan, preflight, input, reader, grant, pending, calls };
 }
 
@@ -206,4 +211,58 @@ test("refuse incomplete or conflicting inventory and treat unconfirmed worksheet
   const repeat = await prepare();
   pending.push(Response.json({ ...added, id: existing.id }, { status: 201 }));
   assert.deepEqual(await repeat(), { status: "Unknown" });
+});
+
+for (const action of ["worksheet", "comment"]) {
+  for (const code of [200, 307, 409, 423, 429, 503, "lost"] as const) {
+    test(action + " sends exactly once on " + code, async t => {
+      const state = action === "comment" ? await fixture(t) : await sheetFixture(t);
+      const { pending, calls } = state;
+      async function prepare() {
+        if ("prepare" in state) return state.prepare();
+        state.preflight();
+        const step = state.plan();
+        return step.prepare(await step.review(), "synthetic");
+      }
+      const start = await prepare();
+      pending.push(code === "lost" ? new Error("connection lost") : code === 307 ?
+        Response.redirect("https://example.invalid/other", code) :
+        Response.json(action === "comment" ? receipt : added, { status: code }));
+      assert.deepEqual(await start(), code === 409 ? { status: "Rejected", conflict: true } :
+        { status: code === 429 ? "Rejected" : "Unknown" });
+      await assert.rejects(start());
+      assert.equal(calls.slice(7).filter(r => r.method === "POST").length, 1);
+      assert.equal(calls.at(-1)?.method, "POST");
+      assert.equal(calls.at(-1)?.redirect, "manual");
+    });
+  }
+}
+
+test("a nested workbook with a bare site GUID must match its sealed folder and exact filename", async t => {
+  const nested = { ...book, parentReference: { driveId: drive, id: "01FOLDER", name: "Finance", siteId: tid,
+    path: "/drives/" + drive + "/root:/Finance" } };
+  const { plan, preflight, pending, calls } = await fixture(t, nested, change, true);
+  preflight();
+  const review = await plan().review();
+  assert.deepEqual(review.fields.filter(f => f.label === "Folder" || f.label === "Workbook"),
+    [{ label: "Folder", value: "/Finance" }, { label: "Workbook", value: "Budget.xlsx" }]);
+  for (const change of [{ name: "budget.xlsx" }, { shared: {} },
+    { parentReference: { ...nested.parentReference, id: "01OTHER" } },
+    { parentReference: { ...nested.parentReference, siteId: oid } },
+    { parentReference: { ...nested.parentReference, path: "/drives/" + drive + "/root:/Other" } }]) {
+    pending.push(Response.json({ ...nested, ...change }));
+    await assert.rejects(plan().review());
+  }
+  assert(calls.slice(8).every(r => r.method === "GET"));
+});
+
+test("shared items cannot issue a file stamp for Excel writes", async t => {
+  const listed = { ...book, shared: { scope: "users" } };
+  const { plan, calls } = await fixture(t, listed);
+  await assert.rejects(plan().review());
+  assert.equal(calls.length, 7);
+});
+
+test("another owner's business drive cannot issue an Excel target", async t => {
+  await assert.rejects(fixture(t, book, change, false, tid), { code: "provider_error" });
 });
