@@ -6,6 +6,7 @@ import { operations, rights } from "../../packages/graph/src/mail.ts";
 import { effectRights, removalRight } from "../../packages/graph/src/mail-effect-contracts.ts";
 import { workPlans } from "./provenance-self.ts";
 import { numericFunction } from "./provenance-functions.ts";
+import { peerEvidence } from "./resolution-peer.ts";
 import { directory, directoryPair, sharedMailEvidence } from "./resolution-shared-mail.ts";
 import { notebookPair, notebooks } from "./resolution-notebooks.ts";
 import { itemSource, titlePair } from "./resolution-content.ts";
@@ -133,6 +134,7 @@ function validateCandidate(source: Source, candidate: Candidate, pages: Readonly
   assert(text(documentation) && matchesPage(source, documentation), "unrelated documentation");
   const page = version + ":api/" + documentation + ".md";
   const scopes = source.id.startsWith("v1.0:resources/workbook.md#") ||
+    source.id.startsWith("v1.0:concepts/outlook-get-shared-contacts-folders.md#") ||
     source.id.startsWith("v1.0:concepts/outlook-share-messages-folders.md#") ? pages.get(source.id) :
     pages.get(page + "#" + source.id) ?? pages.get(page);
   assert(text(scope) && source.scopes.includes(scope) && scopes?.includes(scope), "missing delegated scope on cited page");
@@ -299,6 +301,8 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
     const { source } = anchor;
     checkRoute(source, transport, workbookTemplate(transport, byId));
     const shared = sharedMailEvidence(transport, source, byId, id => members.get(id), pages);
+    const peer = peerEvidence(transport, source, byId, id => members.get(id), pages);
+    if (peer) helpers.set(source.id, peer);
     if (shared) helpers.set(source.id, shared);
     const media = mediaEvidence(transport, source, byId, id => members.get(id), pages);
     if (media) helpers.set(source.id, media);
@@ -400,7 +404,8 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
         if (proof.sourceId === stream) {
           assert(proof.kind === "selected" && JSON.parse(proof.preconditions).binary === "textRange",
             "expected text range primary");
-        } else assert(proof.siblings.length === 1, "expected exactly one sibling");
+        } else if (proof.sourceId === directory) assert(proof.siblings.length <= 3);
+        else assert(proof.siblings.length === 1, "expected exactly one sibling");
         for (const second of proof.siblings) {
           assert(second.sourceId === proof.sourceId && second.kind === proof.kind && !("siblings" in second) &&
             text(second.reason) && !authorities.has(second.transportId), "invalid sibling authorization");

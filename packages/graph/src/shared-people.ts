@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { ReadSpec } from "./contracts.ts";
-import { GraphError } from "./mail.ts";
+import { GraphError, object } from "./mail.ts";
 import { identifiers, type Fields } from "./projection.ts";
 
 const user = "/users/{user-id}";
@@ -85,6 +85,7 @@ export function peopleRoute(op: keyof typeof routes) {
 
 type Row = Record<string, unknown>;
 type Guard = {
+  select?: readonly string[];
   helpers?: readonly unknown[];
   probe?(args: Row, mail: string, get: (url: string) => Promise<Row>): Promise<string>;
   check?(data: Row, args: Row, mail: string): void;
@@ -107,6 +108,17 @@ export function sharedPeople(spec: ReadSpec): Guard {
     throw new Error("Invalid shared People contract");
   }
   if (spec.op === "people.shared.folder") return { check(row, args) { checkedFolder(row, args.knownFolder); } };
+  if (route.version === "beta") return {
+    select: ["allowedAudiences"],
+    check(data) {
+      // The member lookup establishes an organization relationship only.
+      // Do not infer a narrower relationship or silently drop restricted rows.
+      if (!Array.isArray(data.value) || data.value.some(row => !object(row) ||
+          (row.allowedAudiences !== "organization" && row.allowedAudiences !== "everyone"))) {
+        throw new GraphError("unavailable");
+      }
+    },
+  };
   if (route.scope !== shared.scope) return {};
 
   // Delegation is checked by Exchange for this user and folder before and

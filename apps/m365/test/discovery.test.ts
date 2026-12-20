@@ -112,7 +112,11 @@ test('mail reference guidance uses only enabled sources and distinguishes guest 
       assert.ok(detail.includes(field) && detail.includes('10'));
       const { args } = JSON.parse(detail.split('example ')[1]!);
       assert.equal(args.id, referenceExample);
-      if (op === 'mail.move') assert.equal(args.destinationId, referenceExample);
+      if (op === 'mail.move') {
+        assert.equal(args.destinationId, referenceExample);
+        assert.match(detail, /Internet message ID, even for drafts|Internet estable, incluso en borradores|下書きでも、Outlook/);
+        assert.match(detail, /before submission.*manually|antes de enviar.*manualmente|要求前.*手動/);
+      }
       const reading = catalogRights.every(r => r.id !== op);
       assert.equal(detail.includes(guest), reading);
       const ordinary = await discover(grant([...catalogRights]), { op, locale }, store);

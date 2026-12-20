@@ -4,19 +4,18 @@ import { baseScopes } from "@m365mcp/graph/src/catalog.ts";
 import { operations as mailReads } from "@m365mcp/graph/src/mail.ts";
 import { localizedGroup, workload } from "../src/discovery.ts";
 import { programRight } from "../src/program-policy.ts";
+import { releasePins } from "../src/release-pins.ts";
+import { limitsFingerprint } from "../src/release-snapshot.ts";
 import { locales, release } from "../src/release-selection.ts";
 
-const digest = (value, format = "hex") => createHash("sha256").update(JSON.stringify(value)).digest(format);
+const digest = value => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
 const byId = (a, b) => compare(a.id, b.id);
 
-function describe({ id, revision, effect, scopes, limits, requiresAny, requiresRights, requiresEligible }) {
-  // Compiled contracts already carry a SHA-256/base64url digest. The original
-  // mail actions carry their JSON schemas. A missing limit is distinct from {}.
-  const limitsFingerprint = typeof limits === "string" ? limits :
-    limits === undefined ? null : digest(limits, "base64url");
+function describe(right) {
+  const { id, revision, effect, scopes, requiresAny, requiresRights, requiresEligible } = right;
   return {
-    id, revision, effect, scopes: scopes.toSorted(), limitsFingerprint,
+    id, revision, effect, scopes: scopes.toSorted(), limitsFingerprint: limitsFingerprint(right),
     ...(requiresEligible && { requiresEligible }),
     ...(requiresRights && { requiresRights: requiresRights.toSorted() }),
     ...(requiresAny && { requiresAny: requiresAny.map(g => g.toSorted())
@@ -36,7 +35,7 @@ export function releasePolicy() {
   })).sort(byId);
   const policy = {
     version: 1, selection: "release", locales, baseScopes: baseScopes.toSorted(), identityScopes, delegatedScopes,
-    scopeUnion: scopes, scopeFingerprint: digest(scopes), rights, programs, permittedSearch: !!release.search,
+    scopeUnion: scopes, scopeFingerprint: digest(scopes), snapshotFingerprint: digest(releasePins), rights, programs, permittedSearch: !!release.search,
   };
   return { ...policy, policyFingerprint: digest(policy) };
 }
@@ -67,6 +66,7 @@ export function markdown(policy) {
     "The consent interface supports " + policy.locales.map(code).join(", ") + ".", "",
     "| SHA-256 fingerprint | Value |", "| --- | --- |",
     "| Installer scope union | " + code(policy.scopeFingerprint) + " |",
+    "| Reviewed selection and transports | " + code(policy.snapshotFingerprint) + " |",
     "| Release policy | " + code(policy.policyFingerprint) + " |", "",
   ].join("\n");
 }
