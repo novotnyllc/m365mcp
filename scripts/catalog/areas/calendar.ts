@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { sharedCalendarReads } from "../../../packages/graph/src/reads/calendar-shared.ts";
+import { sharedCalendarReads, pendingSharedCalendarReads } from "../../../packages/graph/src/reads/calendar-shared.ts";
 import { reads, reminderView } from "../../../packages/graph/src/reads/calendar.ts";
 import { changes, reminderChanges } from "../../../packages/graph/src/changes/calendar.ts";
 import type { Resolution, SiblingProof } from "../resolution.ts";
@@ -208,7 +208,7 @@ export const area: Area = {
   rules: [{ id: "mailbox", classify: mailbox }, { id: "places", classify: places }],
 };
 
-const transports = new Map([...reads, ...sharedCalendarReads].map(({ transport }) => [transport.version + ":" + transport.operationId, transport]));
+const transports = new Map([...reads, ...sharedCalendarReads, ...pendingSharedCalendarReads].map(({ transport }) => [transport.version + ":" + transport.operationId, transport]));
 
 function selected(sourceId: string, reason: string): Resolution {
   const transport = transports.get(sourceId);
@@ -315,6 +315,8 @@ export const resolutions: readonly Resolution[] = [
   ...calendarActions(true),
   selected("v1.0:users.GetCalendar", "Read the directly delegated primary calendar for one verified member. Check its owner and report private item permission separately."),
   selected("v1.0:users.calendar.ListEvents", "Recheck the member and primary calendar on each page. Return only normal-sensitivity summaries and protected event references."),
+  selected("v1.0:users.calendar.ListCalendarView", "List normal-sensitivity items on a verified member’s shared primary calendar for at most 31 days. Issue no event references."),
+  selected("v1.0:users.calendar.events.ListInstances", "Read normal-sensitivity exceptions and occurrences only for the listed series with the same member, calendar and series ID."),
   selected("v1.0:users.calendar.GetEvents", "Match one listed event under the same member and primary calendar. Recheck sensitivity before returning details."),
   selected("v1.0:me.ListCalendarGroups", "Return group names and protected references in the signed-in mailbox."),
   selected("v1.0:me.GetCalendarGroups", "Check a listed group by ID under the same mailbox."),

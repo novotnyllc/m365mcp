@@ -59,3 +59,32 @@ export const sharedCalendarReads: readonly ReadContract[] = [
     description: "Read one listed event’s subject, times and availability on a member’s shared primary calendar. Private, personal and confidential events are excluded.",
   }),
 ];
+
+const dates = { startDateTime: "dateTime", endDateTime: "dateTime" } as const;
+const day = { startDateTime: "2030-02-04T00:00:00Z", endDateTime: "2030-02-05T00:00:00Z" };
+const range = {
+  ...events, paging: "page", calendarWindow: true,
+  fields: { subject: { nullable: "string" }, start: time, end: time, type: "string", isAllDay: "boolean",
+    isCancelled: "boolean", originalStart: { optional: { nullable: "string" } } },
+} as const;
+
+// These summary views cannot issue references for detail reads or writes.
+export const pendingSharedCalendarReads: readonly ReadContract[] = [
+  defineRead({
+    ...range, op: "calendar.shared.view", path: path + "/calendarView", operationId: "users.calendar.ListCalendarView",
+    documentation: "calendar-list-calendarview", args: { ...events.args, ...dates }, example: { ...events.example, ...day },
+    label: { en: "View a shared primary calendar by date", es: "Ver por fecha el calendario principal compartido", ja: "共有された既定の予定表を期間で表示" },
+    terms: "shared calendar by date range occurrences calendario compartido por fecha período 共有予定表 期間 日付",
+    description: "View subjects and times for up to 31 days on a member’s shared primary calendar. Private, personal and confidential events are omitted.",
+  }),
+  defineRead({
+    ...range, op: "calendar.shared.instances", path: path + "/events/{event-id}/instances",
+    operationId: "users.calendar.events.ListInstances", documentation: "event-list-instances",
+    ids: { ...events.ids, "event-id": "eventId" }, args: { ...events.args, eventId: "id", ...dates },
+    consumes: { ...events.consumes, eventId: { kind: "calendar.sharedEvent", from: ["calendar.shared.events"], parents: ["userId", "calendarId"] } },
+    example: { ...events.example, eventId: "Event=", ...day },
+    label: { en: "List occurrences of a shared calendar series", es: "Ver las instancias de una serie del calendario compartido", ja: "共有予定表の定期的な予定を一覧表示" },
+    terms: "shared calendar series occurrences exceptions series del calendario compartido excepciones 共有予定表 繰り返し 例外",
+    description: "View occurrences and exceptions for one listed series on a member’s shared primary calendar for up to 31 days. Private, personal and confidential events are omitted.",
+  }),
+];

@@ -56,7 +56,8 @@ function organizer(row: Record<string, unknown>) {
   const lead = object(people) && object(people.organizer) ? people.organizer : undefined;
   const user = lead && object(lead.identity) && object(lead.identity.user) ? lead.identity.user : undefined;
   return { id: typeof user?.id === "string" ? user.id.toLowerCase() : undefined,
-    attendees: object(people) && Array.isArray(people.attendees) ? people.attendees.length : -1 };
+    // Only an explicit, present attendee list counts as evidence. A missing or malformed list is unknown.
+    attendees: object(people) && Array.isArray(people.attendees) ? people.attendees.length : undefined };
 }
 
 function sameInstant(raw: unknown, expected: string) {
@@ -190,6 +191,7 @@ export function defineMeetingChange(spec: MeetingChangeSpec) {
           { label: "Organizer", value: "You" },
           { label: "Action", value: consequence },
           ...Object.entries(changes).map(([key, value]) => ({ label: key, value: JSON.stringify(before[key]) + " → " + JSON.stringify(value) })),
+          { label: "Concurrency", value: "A simultaneous change after the final check may be lost. There is no atomic version check." },
         ],
         preconditions: { ids: proof.args, operationId, current: before, payload: body },
       };
@@ -217,7 +219,7 @@ export function defineMeetingChange(spec: MeetingChangeSpec) {
           if (create) {
             if (row.subject === body.subject && sameInstant(row.startDateTime, String(body.startDateTime)) &&
                 sameInstant(row.endDateTime, String(body.endDateTime)) && lead.id === grant.identity.oid.toLowerCase() &&
-                lead.attendees <= 0) return { status: "Completed" };
+                lead.attendees === 0) return { status: "Completed" };
           } else if (row.id === step.meetingId && Object.entries(changes).every(([key, value]) => row[key] === value)) {
             return { status: "Completed" };
           }

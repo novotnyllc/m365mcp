@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { fixture } from "@m365mcp/broker/test/flow.mjs";
 import { extraReads } from "@m365mcp/graph/src/registry.ts";
-import { calendarMemberLookup, sharedCalendarReads } from "@m365mcp/graph/src/reads/calendar-shared.ts";
+import { calendarMemberLookup, pendingSharedCalendarReads, sharedCalendarReads } from "@m365mcp/graph/src/reads/calendar-shared.ts";
 import { memberLookup as peopleMemberLookup, sharedPeopleReads } from "@m365mcp/graph/src/reads/people-shared.ts";
 import { programSupported } from "../src/program-policy.ts";
 import { calculations, selections } from "@m365mcp/graph/src/reads/excel.ts";
@@ -678,7 +678,7 @@ test("adding new Planner sources retires all four old descendant grants, includi
 });
 
 test("delegated calendar and people permissions require their own member and resource checks", async t => {
-  const contracts = [calendarMemberLookup, ...sharedCalendarReads, peopleMemberLookup, ...sharedPeopleReads];
+  const contracts = [calendarMemberLookup, ...sharedCalendarReads, ...pendingSharedCalendarReads, peopleMemberLookup, ...sharedPeopleReads];
   assert.ok(!contracts.some(programSupported));
   const choices = readChoices(contracts);
   const ids = [calendarMemberLookup.right.id, peopleMemberLookup.right.id];
@@ -692,6 +692,10 @@ test("delegated calendar and people permissions require their own member and res
       if (language !== "en") assert.notEqual(description, row.description);
       if (ids.includes(row.id)) assert.match(description, /all user profiles|todos los perfiles|全員のプロフィール/);
       if (row.id.startsWith("calendar.shared.event")) assert.match(description, /confidential|confidenciales|社外秘/);
+      if (pendingSharedCalendarReads.some(r => r.right.id === row.id)) {
+        assert.match(description, /31.*(?:confidential|confidenciales|社外秘)/);
+        assert.deepEqual(row.scopes, ["Calendars.Read.Shared"]);
+      }
       if (row.id === "people.colleague.photo") {
         assert.match(description, /dimensions|dimensiones|縦横/);
         assert.match(description, /administrator|administrador|管理者/i);
@@ -702,6 +706,7 @@ test("delegated calendar and people permissions require their own member and res
   for (const denied of [
     [ids[0], "people.colleague.manager"], [ids[1], "calendar.shared.primary"],
     [...ids, "calendar.shared.event"], [...ids, "people.shared.contact"],
+    [ids[0], "calendar.shared.view"], [ids[0], "calendar.shared.primary", "calendar.shared.instances"],
   ]) {
     const draft = await f.review(denied);
     assert.ok((await draft.text()).includes('role="alert"'));

@@ -1,5 +1,5 @@
 import { assertEligibleCounterparts } from "./catalog/eligibility.ts";
-import { calendarDelegation, contactDelegation, sharedCalendar, sharedContacts } from "./catalog/provenance-delegated.ts";
+import { calendarDelegation, calendarWindowDelegation, contactDelegation, sharedCalendar, sharedContacts } from "./catalog/provenance-delegated.ts";
 import { reviewedVersions } from "./catalog/resolution-versions.ts";
 import { chatSelfEvidence, selfEvidence } from "./catalog/provenance-self.ts";
 import { modelIndex } from "./catalog/provenance-models.ts";
@@ -293,8 +293,10 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
   assert.equal(calendarLinks.length, 28, "changed calendar evidence set");
   for (const link of calendarLinks) pageScopes.set(link.page, link.scopes);
   const matrix = new Map(calendarLinks.map(link => [link.source.id, link.source]));
-  const sharedCalendarLinks = calendarDelegation(file("../../../concepts/" + sharedCalendar + ".md"),
-    { pageScopes, sources: sources.map(s => matrix.get(s.id) ?? s) });
+  const guide = file("../../../concepts/" + sharedCalendar + ".md");
+  const owners = { pageScopes, sources: sources.map(s => matrix.get(s.id) ?? s) };
+  const sharedCalendarLinks = [...calendarDelegation(guide, owners),
+    ...calendarWindowDelegation(guide, slug => file("../api/" + slug + ".md"), owners)];
   for (const link of sharedCalendarLinks) pageScopes.set(link.page, link.scopes);
   const pins = { metadata: lock.metadata.commit, docs: lock.docs.commit, digest, resources, siteLinks, calendarLinks, noteLinks, functionLinks, attachmentLinks, sharedMailLinks, placeLinks, rootLinks, reminderLinks, selfLinks, sharedContactLinks, sharedCalendarLinks };
   if (mode === "--provenance") return {

@@ -25,6 +25,11 @@ const metadata = new Set(`
 for (let i = 1; i <= 25; i++) metadata.add("categoryDescriptions.category" + i);
 
 const specificMetadata = new Map<string, string[]>([
+  ["teams.myChat", ["viewpoint.lastMessageReadDateTime"]],
+  ["sharepoint.lists.activity", ["activityDateTime"]],
+  ["sharepoint.items.activity", ["activityDateTime"]],
+  ["sharepoint.sites.views", ["incompleteData.missingDataBeforeDateTime"]],
+  ["sharepoint.sites.weekViews", ["incompleteData.missingDataBeforeDateTime"]],
   ["calendar.personal.reminders", ["eventStartTime", "eventEndTime", "reminderFireTime"].flatMap(field => [field + ".dateTime", field + ".timeZone"])],
   ["tasks.planner.personalActivity", ["lastAccessedInPastDay"]],
   ["mail.folders.delta", ["marker", "parentMarker"]],
@@ -80,6 +85,7 @@ const content = new Map<string, string[]>([
   ["tasks.planner.details", ["description", "checklist.title", "references.alias"]],
   ["tasks.planner.comments", ["text"]],
   ["teams.chat", ["topic"]],
+  ["teams.myChatMessage", messageFields],
   ["teams.chatMessage", messageFields],
   ["teams.post", messageFields],
   ["teams.reply", messageFields],
@@ -92,6 +98,8 @@ const content = new Map<string, string[]>([
   ["sharepoint.pages.columnParts", partTitle],
   ["sharepoint.pages.part", partTitle],
   ["sharepoint.items.title", ["fields.Title"]],
+  ["onenote.resource", ["text", "base64"]],
+  ["onenote.sharedResource", ["text", "base64"]],
   ["onenote.text", ["text"]],
   ["onenote.sharedText", ["text"]],
   ["meetings.transcripts.content", ["text"]],
