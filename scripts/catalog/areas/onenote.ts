@@ -199,7 +199,17 @@ function pair(op: string, selected: string, alternate: string, boundary: string,
   ];
 }
 
+function pageText(): Resolution {
+  const read = reads.find(entry => entry.operation.op === "onenote.text");
+  if (!read) throw new Error("Missing page text contract");
+  return {
+    ...read.transport, transportId: "onenote.text", sourceId: "v1.0:me.onenote.GetPagesContent", kind: "selected",
+    reason: "The page-get content template documents this GET with Notes.Read. Only a listed page reference can request bounded HTML for local plain text extraction.",
+  };
+}
+
 export const resolutions: readonly Resolution[] = [
+  pageText(),
   ...pair("onenote.notebooks", "v1.0:me.onenote.ListNotebooks", "beta:me.onenote.ListNotebooks",
     "Filter and verify Owner on each notebook before issuing references, regardless of the sharing flag."),
   ...pair("onenote.notebook", "v1.0:me.onenote.GetNotebooks", "beta:me.onenote.GetNotebooks",

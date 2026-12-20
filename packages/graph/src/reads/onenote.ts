@@ -37,6 +37,11 @@ const bySection = {
   } },
   example: { sectionId: "1-00000000-0000-4000-8000-000000000003" },
 } as const;
+const byPage = {
+  args: { pageId: "id" }, ids: { "onenotePage-id": "pageId" },
+  consumes: { pageId: { kind: "onenote.page", from: ["onenote.pages"], global: true } },
+  example: { pageId: "1-00000000-0000-4000-8000-000000000004" },
+} as const;
 const inNotebook = {
   ...byNotebook, expandParent: "parentNotebook", matchArgs: { "parentNotebook.id": "notebookId" },
 } as const;
@@ -128,8 +133,14 @@ export const reads: readonly ReadContract[] = [
     terms: "page metadata title metadatos de página título ページ 情報 タイトル",
     path: "/me/onenote/pages/{onenotePage-id}", fields: { ...page, createdDateTime: date },
     operationId: "me.onenote.GetPages", documentation: "page-get",
-    args: { pageId: "id" }, ids: { "onenotePage-id": "pageId" },
-    consumes: { pageId: { kind: "onenote.page", from: ["onenote.pages"], global: true } },
-    example: { pageId: "1-00000000-0000-4000-8000-000000000004" },
+    ...byPage,
+  }),
+  defineRead({
+    ...item, ...byPage, op: "onenote.text", topic: "onenote.pages",
+    label: { en: "Read OneNote page text", es: "Leer el texto de una página de OneNote", ja: "OneNote ページの本文を読む" },
+    description: "Read plain text from one selected page. Links, images, attachments and complex formatting are excluded.",
+    terms: "page body text contenido texto de página ページ 本文 テキスト",
+    path: "/me/onenote/pages/{onenotePage-id}/content", operationId: "me.onenote.GetPagesContent", documentation: "page-get",
+    binary: "noteText", fields: { text: "string" },
   }),
 ];

@@ -46,7 +46,7 @@ function fixture(t: TestContext) {
   const calls: Request[] = [];
   t.mock.method(globalThis, "fetch", async (request: Request) => {
     calls.push(request);
-    return Response.json(reply);
+    return reply instanceof Response ? reply : Response.json(reply);
   });
   async function request(op: string, args: object, path: string, query: Record<string, string>,
     row: object, expected: object, next?: string, cursor?: string) {
@@ -84,7 +84,22 @@ function fixture(t: TestContext) {
       { displayName: "Travel", isShared: true, isDefault: true });
     return { notebookId: id };
   }
-  return { request, root, denied, reject, grant };
+  async function text(pageId: string, response: Response) {
+    reply = response;
+    const before = calls.length;
+    try {
+      return await reader.read(grant, "onenote.text", { pageId });
+    } finally {
+      assert.equal(calls.length, before + 1);
+      const call = calls[before];
+      assert.ok(call);
+      assert.equal(call.method, "GET");
+      assert.equal(call.redirect, "manual");
+      assert.equal(call.url, "https://graph.microsoft.com/v1.0/me/onenote/pages/1-page/content");
+      assert.equal(call.headers.get("accept"), "text/html");
+    }
+  }
+  return { request, root, denied, reject, grant, text };
 }
 
 test("OneNote owner access follows nested groups to page metadata with sealed IDs and explicit parent checks", async t => {
@@ -165,4 +180,26 @@ test("OneNote pages use bounded skip continuations with the same section and sel
     await reject("pages", args, { value: [row], "@odata.nextLink": link });
   }
   await reject("pages", args, { value: [row, row] });
+});
+
+test("OneNote text requires its own right and an owner-derived page, with strict HTML transport", async t => {
+  const { root, request, denied, grant, text } = fixture(t);
+  const { id: sectionId } = await request("notebookSections", await root(), book + sections, sectionQuery,
+    { ...section, parentNotebook: notebook }, { displayName: "Madrid", isDefault: false });
+  const { id: pageId } = await request("pages", { sectionId }, sections + "/1-section" + pages, pageQuery,
+    { ...page, parentSection: section }, { title: page.title, lastModifiedDateTime: page.lastModifiedDateTime });
+  const html = "<html><body><p>First</p><img src='https://example.test'><p>Second</p></body></html>";
+  const headers = { "Content-Type": "text/html; charset=UTF-8" };
+  assert.deepEqual(await text(pageId, new Response(html, { headers })), { items: [{ text: "First\nSecond" }], complete: true });
+  for (const type of ["text/plain", "application/octet-stream", "text/html; charset=iso-8859-1", "text/html; x=1"]) {
+    await assert.rejects(text(pageId, new Response(html, { headers: { "Content-Type": type } })), { code: "provider_error" });
+  }
+  await assert.rejects(text(pageId, new Response(new Uint8Array([0xff]), { headers })), { code: "provider_error" });
+  await assert.rejects(text(pageId, new Response("x".repeat(65_537), { headers })), { code: "too_large" });
+  await denied("text", { pageId: page.id });
+  await denied("text", { pageId: sectionId });
+  await denied("text", { pageId, includeIDs: true });
+  for (const missing of ["notebooks", "notebookSections", "pages", "text"]) {
+    await denied("text", { pageId }, { ...grant, rights: grant.rights.filter(r => r.id !== "onenote." + missing) });
+  }
 });

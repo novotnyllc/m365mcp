@@ -96,8 +96,8 @@ test("unknown owners, segments and methods stay unclassified", () => {
 
 test("OneNote proofs pair only the reviewed owner hierarchy and preserve the alternate section page", () => {
   const transports = trustedReads(reads);
-  assert.equal(transports.length, 10);
-  assert.equal(resolutions.length, 20);
+  assert.equal(transports.length, 11);
+  assert.equal(resolutions.length, 21);
   assert.equal(new Set(resolutions.map(proof => proof.sourceId)).size, resolutions.length);
   for (const transport of transports) {
     const { id, path, operationId, documentation } = transport;
@@ -105,6 +105,14 @@ test("OneNote proofs pair only the reviewed owner hierarchy and preserve the alt
     assert.equal(transport.method, "GET");
     assert.equal(transport.scope, "Notes.Read");
     assert.match(path, /^\/me\/onenote\//);
+    if (id === "onenote.text") {
+      assert.equal(path, "/me/onenote/pages/{onenotePage-id}/content");
+      assert.equal(JSON.parse(transport.preconditions).binary, "noteText");
+      assert.deepEqual(JSON.parse(transport.projection), { text: "string" });
+      const proof = resolutions.find(row => row.sourceId === "v1.0:me.onenote.GetPagesContent");
+      assert.ok(proof?.kind === "selected" && proof.transportId === id && proof.documentation === "page-get");
+      continue;
+    }
     assert.doesNotMatch(path, /\/(?:content|resources)|^\/me\/onenote\/(?:sectionGroups|sections|pages)$/);
     const family = decide(operation("GET", path));
     assert.equal(family.effect, "read");
