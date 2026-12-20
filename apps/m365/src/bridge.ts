@@ -12,9 +12,9 @@ const output = z.strictObject({
   proposal: z.strictObject({ op: id, args, intentId: id }).optional(),
 });
 export const program = z.strictObject({
-  // Reject the keyword even inside comments and strings. Built-in modules can exist without Node compatibility.
+  // Reject module keywords even inside comments and strings. Built-in modules can exist without Node compatibility.
   rev: id, code: z.string().min(1).max(8192).refine(code =>
-    code.isWellFormed() && /\S/.test(code) && !/\bimport\b/.test(code) && Buffer.byteLength(code) <= 8192),
+    code.isWellFormed() && /\S/.test(code) && !/\b(?:import|export)\b/.test(code) && Buffer.byteLength(code) <= 8192),
   reads: z.array(id).min(1).max(8).refine(ids =>
     new Set(ids).size === ids.length && ids.every(op => operations.some(action => action.op === op))),
 });

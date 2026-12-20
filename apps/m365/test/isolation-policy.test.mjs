@@ -1,0 +1,147 @@
+import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import test from "node:test";
+import { MailReader } from "@m365mcp/graph/src/transport.ts";
+import { rights } from "@m365mcp/graph/src/mail.ts";
+import { programs } from "../src/loader.ts";
+import { programRight } from "../src/program-policy.ts";
+
+const grant = {
+  identity: { tid: "test", oid: "test" }, lineage: "one", rev: "revision", rights: [...rights, programRight],
+  recheck() {},
+  dispatch(id, prepare) {
+    assert.equal(id, "mail.read");
+    return prepare("fixture")();
+  },
+};
+const input = { rev: grant.rev, code: "return {data:null}", reads: ["mail.list"] };
+const request = JSON.stringify({ op: "mail.list", args: {} });
+const result = '{"data":null}';
+const enabled = { PROGRAMS_VERIFIED: "true", PROGRAMS_MONTHLY_LIMIT: "5" };
+
+function fixture(t, execute, reader) {
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  const sql = { exec: (q, ...args) => db.prepare(q).all(...args) };
+  const loads = [], disposed = [];
+  const LOADER = {
+    load(config) {
+      loads.push({ config, ...sql.exec("SELECT used FROM program_budget")[0] });
+      return { getEntrypoint: () => ({
+        run: read => Object.assign(execute(read), { [Symbol.dispose]() { disposed.push(true); } }),
+      }) };
+    },
+  };
+  const mail = reader ?? new MailReader(() => assert.fail("unexpected cursor"), sql);
+  const runner = (env = enabled) => programs(sql, { LOADER, ...env }, mail);
+  return { loads, disposed, runner, mail, sql };
+}
+
+test("operator and grant gates precede reservation, admission survives restart", async t => {
+  const { runner, loads, disposed, sql } = fixture(t, async () => result);
+  const signal = new AbortController().signal;
+  for (const env of [
+    {}, { ...enabled, LOADER: undefined }, { ...enabled, PROGRAMS_VERIFIED: "1" },
+    ...["", "0", "-1", "001", "1001", "1e1", 5].map(n => ({ ...enabled, PROGRAMS_MONTHLY_LIMIT: n })),
+  ]) {
+    const host = runner(env);
+    assert.equal(host.enabled, false);
+    await assert.rejects(host.run(grant, input, signal), { code: "unavailable" });
+  }
+  const host = runner();
+  for (const limited of [rights, [programRight], [...rights, { ...programRight, mode: "direct" }]]) {
+    await assert.rejects(host.run({ ...grant, rights: limited }, input, signal), { code: "unavailable" });
+  }
+  await assert.rejects(host.run(grant, input, AbortSignal.abort()), { code: "unavailable" });
+  assert.equal(loads.length, 0);
+  await host.run(grant, input, signal);
+  assert.equal(loads[0].used, 1);
+  const { config } = loads[0];
+  assert.equal(config.globalOutbound, null);
+  assert.deepEqual(config.env, {});
+  assert.deepEqual(config.limits, { cpuMs: 50, subRequests: 10 });
+  assert.ok(config.compatibilityFlags.includes("disallow_importable_env"));
+  assert.ok(config.compatibilityFlags.includes("no_nodejs_compat_v2"));
+  await assert.rejects(runner({ ...enabled, PROGRAMS_MONTHLY_LIMIT: "1" }).run(grant, input, signal),
+    { code: "throttled" });
+  sql.exec("UPDATE program_budget SET month='9999-12'");
+  await assert.rejects(host.run(grant, input, signal), { code: "throttled" });
+  sql.exec("UPDATE program_budget SET month='2000-01'");
+  await host.run(grant, input, signal);
+  assert.deepEqual(loads.map(load => load.used), [1, 1]);
+  assert.equal(disposed.length, 2);
+});
+
+test("the host rejects non-string RPC, duplicate keys, oversized pages and transport retries", async t => {
+  for (const bad of [null, () => {}, {}, '{"op":"mail.list","args":{},"args":{}}', request + " ".repeat(4096)]) {
+    let starts = 0;
+    const { runner } = fixture(t, async read => {
+      await read(bad).catch(() => {});
+      return result;
+    }, { read() { starts++; } });
+    await assert.rejects(runner().run(grant, input, new AbortController().signal), { code: "unavailable" });
+    assert.equal(starts, 0);
+  }
+  for (const kind of ["bytes", "attempts"]) {
+    let starts = 0;
+    const { runner } = fixture(t, async read => {
+      for (let i = 0; i < 8; i++) await read(request);
+      return result;
+    }, {
+      async read(scoped) {
+        const size = kind === "bytes" ? 33000 : 0;
+        for (let attempt = 0; attempt < (size ? 1 : 3); attempt++) {
+          await scoped.dispatch("mail.read", () => async () => { starts++; });
+        }
+        return { items: [{ subject: "x".repeat(size) }], complete: true };
+      },
+    });
+    await assert.rejects(runner().run(grant, input, new AbortController().signal), { code: "unavailable" });
+    assert.equal(starts, kind === "bytes" ? 4 : 8);
+  }
+});
+
+test("disconnect aborts only this program's live request and disposes the RPC promise", async t => {
+  const started = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  const signals = [];
+  t.mock.method(globalThis, "fetch", async req => {
+    signals.push(req.signal);
+    if (signals.length === 2) started.resolve();
+    await finish.promise;
+    return Response.json({ value: [] });
+  });
+  let retained;
+  const { runner, disposed, mail } = fixture(t, async read => {
+    retained = read;
+    await read(request);
+    return result;
+  });
+  const controller = new AbortController();
+  const direct = mail.read(grant, "mail.list", {});
+  const host = runner();
+  const program = host.run(grant, input, controller.signal);
+  await started.promise;
+  host.invalidate("unrelated");
+  assert.deepEqual(signals.map(s => s.aborted), [false, false]);
+  controller.abort();
+  await assert.rejects(program, { code: "unavailable" });
+  assert.deepEqual(signals.map(s => s.aborted), [false, true]);
+  assert.equal(disposed.length, 1);
+  finish.resolve();
+  assert.deepEqual(await direct, { complete: true, items: [] });
+  await assert.rejects(retained(request), { code: "unavailable" });
+  assert.equal(signals.length, 2);
+});
+
+test("untrusted RPC results are disposed and a revoked grant cannot release guest output", async t => {
+  let closed = false;
+  const { runner } = fixture(t, async () => ({ [Symbol.dispose]() { closed = true; } }));
+  await assert.rejects(runner().run(grant, input, new AbortController().signal), { code: "invalid_arguments" });
+  assert.ok(closed);
+
+  let valid = true;
+  const live = { ...grant, recheck() { if (!valid) throw Error("withdrawn"); } };
+  const late = fixture(t, async () => { valid = false; return result; });
+  await assert.rejects(late.runner().run(live, input, new AbortController().signal), { code: "unavailable" });
+});

@@ -27,12 +27,13 @@ export class Authority extends DurableObject {
       identity: { tid: "synthetic", oid: "test" }, clientId: "fixture", lineage: "one",
       generation: 1, revision: 1, rev: "rev", policyVersion: "v1", rights: [...rights, programRight],
       recheck() {},
-      dispatch(id, prepare) {
+      async dispatch(id, prepare) {
+        if (renewal) await new Promise(r => setTimeout(r, 100));
         if (id !== "mail.read") throw Error();
         return prepare("fixture")();
       },
     };
-    const {input, direct, disconnect, revoke} = await request.json();
+    const {input, direct, disconnect, revoke, renewal} = await request.json();
     if (direct) return Response.json(await this.reader.read(grant, "mail.unread", {}, direct.cursor));
     if (revoke) setTimeout(() => this.runner.invalidate(grant.lineage), 25);
     try {
@@ -142,7 +143,8 @@ test("workerd reserves before launch, counts failures, and preserves direct read
   const input = { code: count, reads: ["mail.unread"], rev: "rev" };
   for (const patch of [
     { rev: "old" }, { account: "other" }, { code: " " }, { code: "😀".repeat(3000) },
-    { code: 'await import("node:process")' }, { reads: ["mail.send"] }, { reads: [] },
+    { code: 'await import("node:process")' }, { code: '} export * from "node:process"; {' },
+    { reads: ["mail.send"] }, { reads: [] },
     { reads: ["mail.unread", "mail.unread"] },
   ]) {
     assert.deepEqual(await send("", { input: { ...input, ...patch } }), { error: "invalid_arguments" });
@@ -171,5 +173,18 @@ test("workerd closes disconnected, revoked and overdue guests before delayed rea
   assert.ok(Date.now() - started >= 4900);
   await new Promise(resolve => setTimeout(resolve, 400));
   assert.equal(requests.length, 1);
+  assert.equal((await send(count)).data, 2);
+});
+
+test("workerd suppresses abandoned and excessive concurrent requests awaiting renewal", async t => {
+  const { requests, send } = await setup(t);
+  for (const code of [
+    'void read("mail.unread", {}).catch(()=>{}); await new Promise(r=>setTimeout(r,20)); return {data:1}',
+    'await Promise.all([1,2,3].map(()=>read("mail.unread",{})));return {data:1}',
+  ]) {
+    assert.deepEqual(await send(code, { renewal: true }), { error: "unavailable" });
+  }
+  await new Promise(resolve => setTimeout(resolve, 150));
+  assert.equal(requests.length, 0);
   assert.equal((await send(count)).data, 2);
 });
