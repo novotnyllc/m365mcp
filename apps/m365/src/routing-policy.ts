@@ -72,7 +72,7 @@ function sameOperation(first: string, second: string, left: Set<string>, right: 
   }
   if (left.has('create') && /\b(?:email|mail|correo|borrador|respuesta)\b|メール/u.test(first) &&
       !/\b(?:email|mail|correo|chat|channel|teams|canal|file|archivo)\b|下書き|チャット|チャネル|メール/u.test(second)) {
-    if (right.has('send') && !/\b(?:this|that|new|another|attachment|invitation|link)\b|添付|招待|リンク/u.test(second)) return true;
+    if (right.has('send') && !/^\w+ (?:this|that|another|a new)\b|\b(?:attachment|invitation|link)\b|添付|招待|リンク/u.test(second)) return true;
     if (/\b(?:as a draft|en borradores|como borrador)\b/.test(second) && (right.has('create') || right.has('post'))) return true;
   }
   return left.has('create') && /\b(?:page|pagina)\b|ページ/u.test(first) &&
