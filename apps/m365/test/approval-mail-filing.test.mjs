@@ -173,6 +173,8 @@ for (const [change, label, alter] of [
   [folderFlag, "contradictory ETag", state => { state.after = (_, saved) => { saved["@odata.etag"] = '"other"'; }; }],
   [folderFlag, "saved in wrong folder", state => { state.after = (_, saved) => { saved.parentFolderId = "Z="; }; }],
   [categoryRule, "lost receipt", state => { state.lost = true; }],
+  [categoryRule, "null extra action in 201", state => { state.after = result => { result.actions.forwardTo = null; }; }],
+  [categoryRule, "null extra predicate on readback", state => { state.after = (_, saved) => { saved.conditions.fromAddresses = null; }; }],
   [categoryRule, "additional forwarding", state => { state.after = result => { result.actions.forwardTo = ["x@example.test"]; }; }],
   [categoryRule, "new exception", state => { state.after = (_, saved) => { saved.exceptions = { subjectContains: ["Order"] }; }; }],
   [categoryRule, "activated after creation", state => { state.after = (_, saved) => { saved.isEnabled = true; }; }],
@@ -206,4 +208,30 @@ test("filing contracts fail closed on missing or obsolete authority, identity an
     assert.throws(() => change.plan({ ...grant, identity: { ...grant.identity, oid: "foreign" } }, args));
     assert.equal(calls.length, 0);
   }
+});
+
+test("folder categorization requires the category producer scope independently of Mail.ReadWrite", async t => {
+  const { account, f, args, op, calls } = await scenario(t, folderCategory);
+  const selected = account.grant.rights.map(r => r.id);
+  assert.deepEqual(folderCategory.right.scopes, ["Mail.ReadWrite"]);
+  assert.deepEqual(account.grant.rights.find(r => r.id === "mail.categories.get").scopes, ["MailboxSettings.Read"]);
+  // Simulate a narrower delegated response. Keep all other required scopes
+  // in the second case so only the category issuer is missing.
+  for (const scope of ["Mail.ReadWrite", "User.Read Mail.ReadBasic Mail.ReadWrite"]) {
+    const page = await f.consent(await f.review(selected));
+    f.upstream.fields.scope = scope;
+    const rejection = await f.broker.fetch(f.callback(page));
+    delete f.upstream.fields.scope;
+    const requested = f.upstream.calls.at(-1).get("scope").split(" ")
+      .filter(s => s.startsWith(f.options.audience + "/")).map(s => s.slice(f.options.audience.length + 1));
+    assert.deepEqual(requested.sort(), ["Mail.ReadBasic", "Mail.ReadWrite", "MailboxSettings.Read", "User.Read"]);
+    assert.equal(rejection.status, 503);
+    assert.equal(rejection.headers.get("Location"), null);
+  }
+  assert.equal(f.db.sql.exec("SELECT sum(total) AS count FROM broker_signals WHERE reason='scope'").one().count, 2);
+  // Even valid sealed references cannot rescue a substituted issuer scope.
+  const { grant } = account;
+  grant.rights = grant.rights.map(r => r.id === "mail.categories.get" ? { ...r, scopes: ["Mail.ReadWrite"] } : r);
+  await assert.rejects(account.propose({ op, args }));
+  assert.equal(calls.length, 0);
 });

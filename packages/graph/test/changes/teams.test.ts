@@ -649,3 +649,26 @@ test("unread approval binds private roster IDs, positions and rights and never r
   await assert.rejects(start(), { code: "unavailable" });
   assert.equal(f.writes.length, 1);
 });
+
+test("unread review is tied to the exact selected instant without adding sender or message content", async t => {
+  const f = await fixture(t);
+  f.data.set(chat, unreadChat);
+  const selector = unreadAfter.preflights.find(read => read.documentation === "chatmessage-get");
+  assert.ok(selector);
+  assert.deepEqual(JSON.parse(selector.projection), [
+    "id", "chatId", "channelIdentity", "replyToId", "messageType", "deletedDateTime", "createdDateTime", "policyViolation", "eventDetail",
+  ]);
+  const plan = f.plan(marker, f.inMessage);
+  const original = await plan.review();
+  f.data.set(messages + "/100", { ...message, chatId, createdDateTime: "2026-01-01T00:00:00.001Z" });
+  const updated = await plan.review();
+  assert.notDeepEqual(updated.fields, original.fields);
+  assert.notDeepEqual(updated.preconditions, original.preconditions);
+  assert.throws(() => plan.prepare(original, "fixture"), { code: "unavailable" });
+  assert.equal(f.writes.length, 0);
+  f.respond(() => new Response(null, { status: 200 }));
+  const start = plan.prepare(await plan.review(), "fixture");
+  assert.deepEqual(await start(), { status: "Unknown" });
+  await assert.rejects(start(), { code: "unavailable" });
+  assert.equal(f.writes.length, 1);
+});
