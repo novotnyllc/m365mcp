@@ -1,7 +1,7 @@
 import { filingApproval, filingAction } from "./approval-mail-filing.ts";
 import type { ChangeContract } from "@m365mcp/graph/src/change.ts";
 import { changes as mail, disableRule } from "@m365mcp/graph/src/changes/mail.ts";
-import { actions, draftActions } from "@m365mcp/graph/src/changes/mail-actions.ts";
+import { actions, copy, draftActions } from "@m365mcp/graph/src/changes/mail-actions.ts";
 import { changes as tasks } from "@m365mcp/graph/src/changes/tasks.ts";
 import { teamsApproval } from "./approval-teams.ts";
 import { changes as teams } from "@m365mcp/graph/src/changes/teams.ts";
@@ -52,6 +52,12 @@ const unsent = {
 const text = new Map<string, Wording>([
   ["mail.createReplyAll", { ...unsent, button: ["Save reply-all draft", "Guardar borrador de respuesta a todos", "全員への返信の下書きを保存"] }],
   ["mail.createForward", { ...unsent, button: ["Save forward draft", "Guardar borrador de reenvío", "転送の下書きを保存"] }],
+  ["mail.copy", {
+    button: ["Copy message", "Copiar mensaje", "メッセージをコピー"],
+    consequence: ["Se conservará el original y se copiará el mensaje con todos los adjuntos, incluidas las imágenes insertadas. Quienes tengan acceso a la carpeta de destino podrán ver la copia. Es posible que se copien cambios posteriores a la última comprobación.",
+      "元のメッセージを残して、本文内の画像を含むすべての添付ファイルと一緒にコピーします。コピー先のフォルダーにアクセスできる人が閲覧できます。最終確認後の変更もコピーされる場合があります。"],
+    verify: ["ambas carpetas para evitar una copia duplicada", "重複を避けるために両方のフォルダー"],
+  }],
   ["mail.rules.disable", {
     button: ["Disable rule", "Desactivar regla", "ルールを無効にする"],
     consequence: ["Esta regla de la bandeja de entrada dejará de aplicarse a los mensajes nuevos. Esto puede interrumpir la clasificación automática, las alertas o el reenvío. Las acciones anteriores se conservarán.",
@@ -219,7 +225,7 @@ export function approvedChange(change: ChangeContract): ApprovedChange {
   if (teams.includes(change)) return teamsApproval(change);
   const task = tasks.includes(change);
   const shared = task && change.operation.op !== "tasks.todo.createList";
-  if (!task && change !== disableRule && !mail.includes(change) && !draftActions.includes(change) && !actions.some(action => action === change)) throw new Error("Unreviewed change");
+  if (!task && change !== copy && change !== disableRule && !mail.includes(change) && !draftActions.includes(change) && !actions.some(action => action === change)) throw new Error("Unreviewed change");
   const wording = text.get(change.operation.op);
   if (!wording) throw new Error("Missing approval text");
   const { button: [en, es, ja], consequence, verify } = wording;

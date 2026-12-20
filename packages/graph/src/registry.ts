@@ -103,11 +103,11 @@ export const extraReads = Object.freeze(evidenceReads.filter(read =>
   read !== textDownload && !pendingReads.includes(read) && !awaitingProof.includes(read)));
 export const extraChanges: readonly ChangeContract[] = Object.freeze([
   ...calendarChanges, ...mailChanges, disableRule, ...reviewedActions, ...noteChanges, ...peopleChanges, ...siteChanges, ...taskChanges, ...teamChanges,
-  ...homeChanges, ...workbookChanges, ...draftActions, ...filingChanges, ...reminderChanges,
+  ...homeChanges, ...workbookChanges, ...draftActions, ...filingChanges, ...reminderChanges, copy,
 ]);
 
 // Additional contracts here are for source verification only.
 export const evidenceChanges: readonly ChangeContract[] = Object.freeze([
   ...plannerChanges,
-  ...extraChanges, unreadAfter, createRootWorkbook, copy, ...meetingChanges,
+  ...extraChanges, unreadAfter, createRootWorkbook, ...meetingChanges,
 ]);

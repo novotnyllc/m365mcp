@@ -81,7 +81,7 @@ async function setup(t: TestContext) {
 test("copy binds the verified destination, both paths and senders and verifies preservation after the sole POST", async t => {
   const { plan, calls, responses } = await setup(t);
   assert.ok(evidenceChanges.includes(copy));
-  assert.ok(!extraChanges.some(change => change.right.id === copy.right.id));
+  assert.equal(extraChanges.find(change => change.right.id === copy.right.id), copy);
   assert.deepEqual(copy.right.requiresRights, ["mail.read"]);
   assert.deepEqual(copy.right.requiresAny, [["mail.messages.targets"], ["mail.folders.get"]]);
   assert.equal(copy.operation.right, "mail.copy");
@@ -91,7 +91,8 @@ test("copy binds the verified destination, both paths and senders and verifies p
   const review = await p.review();
   assert.deepEqual(await p.review(), review);
   assert.doesNotMatch(JSON.stringify(review), /PRIVATE|private@example|SOURCE=|THREAD=|TO=|V1/);
-  assert.deepEqual(review.fields.map(f => f.value),
+  assert.match(review.fields.at(-1)!.value, /^[A-Za-z0-9_-]{12}$/);
+  assert.deepEqual(review.fields.slice(0, -1).map(f => f.value),
     ['"Paper"', "sender@example.test", "author@example.test", '"Personal" / "Archive"', '"Work" / "Archive"', "Yes"]);
   assert.deepEqual(calls.slice(0, 7).map(c => new URL(c.url).pathname.split("/").at(-1)),
     ["SOURCE%3D", "msgfolderroot", "deleteditems", "FROM%3D", "PERSONAL%3D", "TO%3D", "WORK%3D"]);

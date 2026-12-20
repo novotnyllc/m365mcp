@@ -200,6 +200,7 @@ function plan(grant: GraphGrant, input: unknown, reader: MailReader): EffectPlan
           { label: "Source folder", value: paths.from },
           { label: "Destination folder", value: paths.to },
           { label: "Non-inline attachments", value: data.hasAttachments ? "Yes" : "No" },
+          { label: "Message version fingerprint", value: digest(data).slice(0, 12) },
         ],
         preconditions: { actor, source: digest(data), folders: paths.evidence, payload: digest(body) },
       };
