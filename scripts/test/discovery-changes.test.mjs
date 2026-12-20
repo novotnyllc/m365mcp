@@ -106,6 +106,7 @@ test("unsupported scopes, ambiguous targets and questions never trigger proposal
   const readOnly = { ...choices, rights: choices.rights.filter(r => r.effect === "read"),
     eligible: choices.eligible.map(r => r.effect === "read" ? r : { ...r, status: "off" }) };
   for (const task of [
+    "Move this spreadsheet row", "Move all messages into this folder", "Elimina todas las tareas de Planner",
     "Cancel all meetings in this series", "Cancela toda la serie de reuniones", "会議シリーズ全体をキャンセルして",
     "Create a calendar", "Crea otro calendario", "予定表を追加して",
     "Book a daily meeting", "Cancel the meeting without notifying anyone", "Cancel the meeting series",
@@ -119,4 +120,29 @@ test("unsupported scopes, ambiguous targets and questions never trigger proposal
       assert.doesNotMatch(result, /intentId| off\n|reconnect/, task);
     }
   }
+});
+
+test("generic terms alone cannot justify requesting access", async () => {
+  const current = { ...grant(), rights: [], eligible: selection.rights.map(r => ({ ...r, status: "off" })) };
+  for (const task of ["Find a hotel", "Look up a dinosaur", "Busca un restaurante"]) {
+    const result = await selection.discovery.discover(current, { task }, {})
+      .catch(e => { assert.equal(e.code, "unavailable"); return ""; });
+    assert.doesNotMatch(result, / off\n|reconnect/, task);
+  }
+});
+
+test("numeric requests admit only the recognized function on the current grant", async () => {
+  for (const [task, name] of [
+    ["NORM.S.INV", "norm_S_Inv"], ["REDONDEAR.MENOS en Microsoft Excel", "roundDown"],
+    ["Excelで小数点以下を四捨五入して", "round"], ["Calculate the square root of 144", "sqrt"],
+  ]) {
+    const op = "excel.functions." + name;
+    const run = current => selection.discovery.discover(current, { task }, {});
+    assert.ok((await run(grant())).split("\n")[1].startsWith(op + "("), task);
+    assert.ok((await run(grant(op))).split("\n")[1].startsWith(op + " "), task);
+    await assert.rejects(run(grant(undefined, op)), { code: "unavailable" });
+  }
+  const spanish = await selection.discovery.discover(grant(), { task: "CORREOS SIN LEER", locale: "es" }, {});
+  assert.match(spanish, /mail\.unread\(/);
+  assert.doesNotMatch(spanish, /excel\.functions/);
 });

@@ -176,7 +176,8 @@ export function intent(text: string, tokens: string[]) {
   const normalized = withoutDelivery(request);
   const noDelivery = normalized !== request;
   const keys = dimensions(normalized);
-  if (/\bfile (?:this|that|mail|the|selected)\b/.test(normalized)) keys.delete('files');
+  const filing = /\bfile (?:this|that|mail|the|selected)\b/.test(normalized);
+  if (filing) keys.delete('files');
   if (keys.has('link') && /\battached\b/.test(normalized) && !/\battachments?\b/.test(normalized)) keys.delete('attachment');
   if (keys.has('child') && /subfolder|subcarpeta|サブフォルダ/.test(normalized)) keys.add('folder');
   if (keys.has('manager') && !keys.has('meetings')) keys.delete('report');
@@ -265,7 +266,8 @@ export function intent(text: string, tokens: string[]) {
   const containerTarget = /\b(list|lista|bucket|deposito|cubo) (of|for|de|para) (tasks?|tareas?)\b|タスク(?:用の?|の)?(?:リスト|バケット)/.test(normalized);
   const taskTarget = (containerTarget ? ['list', 'bucket'] : ['step', 'comment', 'task', 'bucket', 'list', 'plan'])
     .find(key => keys.has(key));
-  return { keys, acts, readOnly, directed, noDelivery, taskTarget, calendar, append };
+  const bulk = /\b(?:mass|all|every|multiple|todos|todas|cada|varios|varias)\s+(?:my |the |mis |los |las )?(?:emails?|messages?|tasks?|correos?|mensajes?|tareas?)\b|一括|すべての(?:メール|タスク)|全件/u.test(normalized);
+  return { keys, acts, readOnly, directed, noDelivery, taskTarget, calendar, append, filing, bulk };
 }
 
 type Intent = ReturnType<typeof intent>;
@@ -336,6 +338,7 @@ export function affinity(query: Intent, op: string) {
 export function changeIntent(query: Intent, id: string) {
   const { source, verb, target, keys } = profile(id);
   const { keys: nouns, acts } = query;
+  if (query.bulk) return false;
   if (query.calendar) return source === 'calendar' && id.slice('calendar.'.length) === query.calendar;
   if (source === 'calendar' || !acts.size) return false;
   const has = (key: string) => nouns.has(key);
@@ -371,8 +374,10 @@ export function changeIntent(query: Intent, id: string) {
     if (keys.has('note')) return has('note') && !has('onenote');
     if (command === 'organize') return has('message') || has('mail') || has('flag');
     if (command === 'recall' || command === 'unsubscribe') return has('mail') || has('message') || command === 'unsubscribe';
-    if (command === 'move' && (has('files') || has('contact') || has('folder') && !has('message') && !has('mail'))) return false;
+    if (command === 'move') return !has('files') && !has('contact') && !has('excel') &&
+      (has('mail') || has('message') || query.filing);
     if (command === 'send') return !acts.has('recall') && (has('mail') || has('message'));
+    return false;
   }
   return true;
 }

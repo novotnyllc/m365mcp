@@ -4,6 +4,7 @@ import { reachable } from '@m365mcp/broker/src/grants.ts';
 import type { Grant, Right } from '@m365mcp/broker/src/oauth.ts';
 import { GraphError, type Operation } from '@m365mcp/graph/src/mail.ts';
 import { operations, rights } from '@m365mcp/graph/src/catalog.ts';
+import { excelIntent } from './excel-intent.ts';
 import { intent, affinity, changeIntent } from './intent.ts';
 import { canRun, programRight } from './program-policy.ts';
 import { newIntentId } from './effects.ts';
@@ -215,6 +216,9 @@ function rank(task: string, choices: Choice[], lang: Language, room: number, opt
   const words = Array.from(new Intl.Segmenter(lang, { granularity: 'word' }).segment(text))
     .filter(s => s.isWordLike).map(s => s.segment);
   const request = intent(text, words);
+  // Resolve once. Never offer a neighboring function when the requested
+  // calculator is absent, or infer its availability from the shared scope.
+  const formula = excelIntent(task);
   const phrase = '_' + words.join('_') + '_';
   const identifier = /^[\w-]+(?:\.[\w-]+)+$/.test(text);
   const japanese = (word: string) => /[\p{Script=Han}\p{Script=Katakana}\p{Script=Hiragana}]/u.test(word);
@@ -305,7 +309,9 @@ function rank(task: string, choices: Choice[], lang: Language, room: number, opt
         (!off && text === action.op.toLowerCase());
       let weight = 0;
       if (exactChoice || exactAction) weight = 100;
-      else if (!identifier) {
+      else if (formula || action.topic === 'excel.functions') {
+        if (formula && !change && action.op === 'excel.functions.' + formula.name) weight = formula.score;
+      } else if (!identifier) {
         if (change) {
           if (changeIntent(request, id)) weight = 50 + (choice.context ? 0 : affinity(request, id));
         } else if (!request.directed) {
@@ -324,6 +330,8 @@ function rank(task: string, choices: Choice[], lang: Language, room: number, opt
     return guidance[lang].clarify;
   }
   if (first.choice.status !== 'on') {
+    // A single generic word such as “find” cannot justify reconnecting.
+    if (first.score < 1 || (!request.keys.size && first.score < 4)) return guidance[lang].clarify;
     return first.line + '\n' + guidance[lang][first.choice.status === 'off' ? 'off' : 'pending'];
   }
   if (first.choice.right.effect !== 'read') return first.line;
