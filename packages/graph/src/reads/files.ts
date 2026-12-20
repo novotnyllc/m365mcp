@@ -30,7 +30,7 @@ export const rootChildren = defineRead({
   operationId: "v1.0:resources/onedrive.md#GET /drives/{}/root/children", documentation: "driveitem-list-children",
   paging: "page", args: { driveId: "driveId" }, ids: { "drive-id": "driveId" },
   consumes: { driveId: itemRefs.driveId },
-  localItem: true, matchArgs: { "parentReference.driveId": "driveId" }, workbookEvidence: true,
+  localItem: true, matchArgs: { "parentReference.driveId": "driveId" }, workbookEvidence: true, fileEvidence: true,
   produces: { field: "id", kind: "files.driveItem" },
   fields: { id: "driveItemId", name: "string", size: "number" },
 });
@@ -65,7 +65,7 @@ export const itemChildren = defineRead({
   paging: "page", args: { driveId: "driveId", driveItemId: "driveItemId" },
   ids: { "drive-id": "driveId", "driveItem-id": "driveItemId" },
   consumes: itemRefs,
-  localItem: true, matchArgs: { "parentReference.driveId": "driveId", "parentReference.id": "driveItemId" }, workbookEvidence: true,
+  localItem: true, matchArgs: { "parentReference.driveId": "driveId", "parentReference.id": "driveItemId" }, workbookEvidence: true, fileEvidence: true,
   produces: { field: "id", kind: "files.driveItem" },
   fields: { id: "driveItemId", name: "string", size: "number" },
 });
@@ -86,4 +86,37 @@ export const itemVersions = defineRead({
   fields: { id: "versionId", size: "number" },
 });
 
-export const reads = Object.freeze([listDrives, rootChildren, itemGet, itemChildren, itemVersions]);
+
+// Bounded text range of a local .txt file through the beta contentStream route. Range is a request header, not a query.
+export const textRange = defineRead({
+  op: "files.textRange", topic: "files.drive", source: "Files",
+  label: { en: "Read text range", es: "Leer rango de texto", ja: "テキストの範囲を読む" },
+  description: "Read a bounded byte range of a local .txt file you own.",
+  terms: "text read range txt texto archivo", example: { driveId: drive, driveItemId: "01ABCDEF", offset: 1, length: 4 },
+  revision: "1", scope: "Files.Read", target: "drives", effect: "read",
+  version: "beta", method: "GET", path: "/drives/{drive-id}/items/{driveItem-id}/contentStream",
+  operationId: "drives.GetItemsContentStream", documentation: "driveitem-get-contentstream",
+  paging: "single", binary: "textRange",
+  args: { driveId: "driveId", driveItemId: "driveItemId", offset: "integer", length: "integer" },
+  ids: { "drive-id": "driveId", "driveItem-id": "driveItemId" },
+  consumes: itemRefs,
+  fields: { base64: "string", mediaType: "string", offset: "number", total: "number" },
+});
+
+// Same bounded text range through the v1.0 content route, a distinct authority that follows only the documented redirect.
+export const textDownload = defineRead({
+  op: "files.textDownload", topic: "files.drive", source: "Files",
+  label: { en: "Download text range", es: "Descargar rango de texto", ja: "テキストの範囲をダウンロード" },
+  description: "Download a bounded byte range of a local .txt file you own.",
+  terms: "text download range txt texto archivo", example: { driveId: drive, driveItemId: "01ABCDEF", offset: 1, length: 4 },
+  revision: "1", scope: "Files.Read", target: "drives", effect: "read",
+  version: "v1.0", method: "GET", path: "/drives/{drive-id}/items/{driveItem-id}/content",
+  operationId: "drives.GetItemsContent", documentation: "driveitem-get-content",
+  paging: "single", binary: "textDownload",
+  args: { driveId: "driveId", driveItemId: "driveItemId", offset: "integer", length: "integer" },
+  ids: { "drive-id": "driveId", "driveItem-id": "driveItemId" },
+  consumes: itemRefs,
+  fields: { base64: "string", mediaType: "string", offset: "number", total: "number" },
+});
+
+export const reads = Object.freeze([listDrives, rootChildren, itemGet, itemChildren, itemVersions, textRange, textDownload]);
