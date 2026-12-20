@@ -62,6 +62,12 @@ The fingerprints support comparison only. They do not show that a Worker is depl
 - **Search uses selected sources only.** `search.permitted` has no permission of its own. It reads through the reads the user already selected and reports which sources it covered.
 - **Saved Office files are a partial text extract.** See [saved Office files](office-files.md) for what the reader includes and rejects.
 
+### Tracking changes in an owned business drive
+
+Each change feed requires its own read choice and a current drive reference from `files.drives.list`. The list checks the signed-in owner. `files.owner.drives.delta` sends the selected drive ID in every request, including continuations. The `me` and `users` feeds address the account’s default drive, so they also require a root reference and verify that root before and after each page.
+
+A change can omit its parent. If a parent appears, its drive ID must match the selection. A share pointer or conflicting drive type stops the page. A temporary change marker cannot open a file.
+
 ## Default mail choices
 
 The [catalog](../packages/graph/src/catalog.ts) uses delegated permissions for the signed-in user’s own mailbox. Every connection uses `User.Read` for profile information. All six choices start off.

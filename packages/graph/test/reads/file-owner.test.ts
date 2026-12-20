@@ -285,3 +285,45 @@ test("drive feeds reject ambiguous envelopes, external selectors and malformed c
   }
   assert.equal(f.replies.length, 0);
 });
+
+test("explicit delta uses only the selected business drive and its own read grant, including on resume", async t => {
+  const f = fixture(t);
+  const op = "files.owner.drives.delta";
+  const another = { ...drive, id: "b!other" };
+  f.replies.push({ value: [drive, another, { ...drive, id: "b!personal", driveType: "personal" }] });
+  const drives = await f.read("files.drives.list", {});
+  const rights = f.grant.rights.filter(r => r.id === op || r.id === "files.drives.list");
+  const grant = { ...f.grant, rights };
+  const driveId = ref(drives);
+  const read = (id: string, cursor?: string) => f.reader.read(grant, op, { driveId: id }, cursor);
+  await assert.rejects(read(drive.id));
+  await assert.rejects(read(ref(drives, 2)));
+  await assert.rejects(f.reader.read({ ...grant, rights: rights.filter(r => r.id !== op) }, op, { driveId }));
+  await assert.rejects(f.reader.read(grant, "files.owner.me.delta", { driveId }));
+  await assert.rejects(f.reader.read(grant, "files.owner.users.delta", { driveId }));
+  assert.deepEqual(f.trace, ["files.drives.list"]);
+  const path = graph + "/beta/drives/b!drive/root/delta";
+  // Both pinned driveitem-delta examples omit parentReference on live rows.
+  const next = path + "?token=FirstPage";
+  f.replies.push({ value: [{ id: "file", name: "Report" }], "@odata.nextLink": next });
+  const page = await read(driveId);
+  assert.ok(page.cursor);
+  assert.equal(page.items[0]?.name, "Report");
+  await assert.rejects(read(ref(drives, 1), page.cursor), { code: "invalid_cursor" });
+  f.replies.push({ value: [drive] });
+  const relisted = await f.read("files.drives.list", {});
+  await assert.rejects(read(ref(relisted), page.cursor), { code: "invalid_cursor" });
+  assert.deepEqual(f.trace, ["files.drives.list", op, "files.drives.list"]);
+  for (const parentReference of [{}, { driveId: another.id }, { driveId: drive.id, driveType: "personal" },
+    { driveId: drive.id, shareId: "share" }]) {
+    f.replies.push({ value: [{ ...markerRow, parentReference }], "@odata.deltaLink": path + "?token=NextSet" });
+    await assert.rejects(read(driveId, page.cursor), { code: "unavailable" });
+    assert.equal(f.requests.at(-1)?.url, next);
+  }
+  const ordinary = { ...markerRow, parentReference: { driveId: drive.id, driveType: "business" } };
+  f.replies.push({ value: [ordinary], "@odata.deltaLink": path + "?token=NextSet" });
+  assert.ok((await read(driveId, page.cursor)).deltaCursor);
+  assert.ok(f.requests.slice(3).every(request => request.url === next));
+  assert.ok(f.trace.slice(3).every(authority => authority === op));
+  assert.equal(f.requests.length, 8);
+});
