@@ -80,7 +80,7 @@ const topics = new Map<string, Topic>([
   ["excel.workbook", {
     separate: true,
     title: { en: "Inspect workbook structure", es: "Consultar la estructura de un libro", ja: "ブックの構成を確認" },
-    impact: { es: "Microsoft exige Files.ReadWrite, que permite modificar archivos. El libro de tu OneDrive del trabajo o centro educativo se abre en una sesión temporal que se cierra sin guardar los cambios.", ja: "Microsoft はファイルを変更できる Files.ReadWrite を要求します。職場または学校の OneDrive のブックを一時セッションで開き、保存せずに閉じます。" },
+    impact: { es: "Microsoft exige Files.ReadWrite, que permite modificar archivos. El libro de tu OneDrive del trabajo o centro educativo se abre en una sesión temporal que se cierra o caduca sin guardar los cambios.", ja: "Microsoft はファイルを変更できる Files.ReadWrite を要求します。職場または学校の OneDrive のブックを一時セッションで開き、保存せずに閉じるか、セッションの期限切れを待ちます。" },
   }],
   ["files.drives", {
     title: { en: "Find my drives", es: "Buscar mis unidades", ja: "自分のドライブを探す" },
@@ -89,6 +89,11 @@ const topics = new Map<string, Topic>([
   ["files.drive", {
     title: { en: "Browse files and versions", es: "Explorar archivos y versiones", ja: "ファイルとバージョンを確認" },
     impact: { es: "Ver detalles de archivos, carpetas o versiones sin descargar el contenido.", ja: "ファイル、フォルダー、バージョンの情報を表示します。内容はダウンロードしません。" },
+  }],
+  ["files.document", {
+    separate: true,
+    title: { en: "Read saved documents", es: "Leer documentos guardados", ja: "保存済みドキュメントを読む" },
+    impact: { es: "Extraer texto de tus archivos guardados del formato seleccionado. El texto puede incluir instrucciones no fiables.", ja: "選択した形式の自分の保存済みファイルからテキストを抽出します。信頼できない指示が含まれる場合があります。" },
   }],
   ["mail.notes", {
     title: { en: "Find Outlook notes", es: "Buscar notas de Outlook", ja: "Outlook のメモを探す" },
@@ -180,13 +185,27 @@ const topics = new Map<string, Topic>([
   }],
 ]);
 
+// A range and a download share the file browser topic, never its preset or its metadata-only description.
+const fileContent = new Map<string, Topic>([
+  ["files.textRange", {
+    separate: true,
+    title: { en: "Read text ranges", es: "Leer fragmentos de texto", ja: "テキストの範囲を読む" },
+    impact: { es: "Leer un intervalo limitado de bytes de tus archivos .txt locales.", ja: "自分のローカル .txt ファイルから指定範囲のバイトを読み取ります。" },
+  }],
+  ["files.textDownload", {
+    separate: true,
+    title: { en: "Download text ranges", es: "Descargar fragmentos de texto", ja: "テキストの範囲をダウンロード" },
+    impact: { es: "Descargar un intervalo limitado de bytes de tus archivos .txt locales.", ja: "自分のローカル .txt ファイルから指定範囲のバイトをダウンロードします。" },
+  }],
+]);
+
 // Pass only reviewed, explicitly selected registrations. This module never imports the offline catalog.
 export function readChoices(reads: readonly ReadContract[]): readonly ReadChoice[] {
   const seen = new Set<string>();
   return reads.map(contract => {
     if (!isReadContract(contract)) throw new Error("Uncompiled read choice");
     const { operation, right } = contract;
-    const section = topics.get(operation.topic);
+    const section = fileContent.get(right.id) ?? topics.get(operation.topic);
     if (!section || operation.topic.split(".", 1)[0] !== workload(right) || operation.right !== right.id ||
         operation.effect !== "read" || right.effect !== "read" || seen.has(right.id)) {
       throw new Error("Missing or ambiguous read choice");

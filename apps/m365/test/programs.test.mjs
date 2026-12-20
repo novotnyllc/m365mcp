@@ -1,3 +1,4 @@
+import { PROGRAM_WASM_SHA256 } from "../src/program-version.ts";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -40,7 +41,7 @@ async function fixture(t, activate) {
         ISSUER: issuer, ENTRA_CLIENT_ID: clientId, ...microsoft.pins,
         BROKER_KEYS: JSON.stringify({ active: "test", keys: { test: opaque() } }),
         BROKER_POLICY: JSON.stringify({ version: "test", tenants: { [tid]: tenant } }),
-        ...(activate && { PROGRAMS_VERIFIED: "true", PROGRAMS_MONTHLY_LIMIT: "20" }),
+        ...(activate && { PROGRAMS_VERIFIED: PROGRAM_WASM_SHA256, PROGRAMS_MONTHLY_LIMIT: "20" }),
       },
       serviceBindings: { ENTRA_OIDC: "oidc" },
       async outboundService(request) {

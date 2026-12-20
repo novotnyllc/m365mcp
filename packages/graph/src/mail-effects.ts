@@ -1,7 +1,7 @@
 import { boundedText } from "@m365mcp/broker/src/body.ts";
 import { editBody } from "./draft-body.ts";
 import { detail, GraphError, id, object } from "./mail.ts";
-import { address, effectRights, normalize } from "./mail-effect-contracts.ts";
+import { address, effectRights, normalize, removalRight } from "./mail-effect-contracts.ts";
 import { backoff, graphObject, type GraphGrant, type MailReader } from "./transport.ts";
 
 export { effectOperations, effectRights } from "./mail-effect-contracts.ts";
@@ -19,10 +19,14 @@ const base64Id = /^[A-Za-z0-9+/_-]{1,512}={0,2}$/;
 const groups = ["to", "cc", "bcc"] as const;
 type People = Record<typeof groups[number], string[]>;
 type Field = { label: string; value: string };
-export type MailReview = { title: string; fields: readonly Field[]; changeKey?: string };
+type FolderContext = { root: string; deleted: string; source: string[]; destination: string[] };
+export type MailReview = {
+  title: string; fields: readonly Field[]; changeKey?: string; removal?: true; preconditions?: FolderContext;
+};
 export type MailOutcome = { status: "Completed" | "Accepted" | "Rejected" | "Unknown"; id?: string; conflict?: boolean };
 type State = {
   review: string;
+  removal: boolean;
   route: Exclude<typeof effectRoutes[number], typeof folder>;
   body: string;
   validate?: (data: Record<string, unknown>) => boolean;
@@ -30,6 +34,14 @@ type State = {
 
 function verified(ok: unknown): asserts ok {
   if (!ok) throw new GraphError("provider_error");
+}
+
+function requireRemoval(grant: GraphGrant) {
+  grant.recheck();
+  if (!grant.rights.some(r => r.id === removalRight.id && r.revision === removalRight.revision &&
+    r.effect === removalRight.effect && r.scopes.length === 1 && r.scopes[0] === removalRight.scopes[0])) {
+    throw new GraphError("unavailable");
+  }
 }
 
 function recipients(value: unknown) {
@@ -139,10 +151,51 @@ export function mailEffect(grant: GraphGrant, op: string, args: unknown, reader:
       const wire = request(resource, bearer, controller, undefined, select.split(",").includes("body"));
       return reader.prepareMail(grant, controller, async throttle => {
         const data = await graphObject(await once(wire, throttle), 200);
-        verified(data.id === target && !Object.hasOwn(data, "@odata.nextLink"));
+        const lookup = route === folder && (target === "deleteditems" || target === "msgfolderroot") && select === "id";
+        verified((lookup ? typeof data.id === "string" && id.test(data.id) : data.id === target) &&
+          !Object.hasOwn(data, "@odata.nextLink"));
         return data;
       });
     });
+  }
+
+  // Resolve aliases independently of localized folder names. Share ancestor
+  // reads within one review only and reject partial paths or parent cycles.
+  async function folderPaths(source: string, destination: string) {
+    const root = (await inspect(folder, "msgfolderroot", "id")).id;
+    const deleted = (await inspect(folder, "deleteditems", "id")).id;
+    verified(typeof root === "string" && typeof deleted === "string" && root !== deleted);
+    const seen = new Map<string, { name: string; parent: string }>();
+    async function path(start: string) {
+      const ids: string[] = [];
+      const names: string[] = [];
+      for (let cursor = start; cursor !== root;) {
+        verified(!ids.includes(cursor));
+        let item = seen.get(cursor);
+        if (!item) {
+          // Up to 15 GETs per review including message and special folders.
+          verified(seen.size < 12);
+          const { displayName, parentFolderId } = await inspect(folder, cursor, "id,displayName,parentFolderId");
+          verified(typeof displayName === "string" && displayName.isWellFormed() && displayName.trim() &&
+            displayName.length <= 1024 && !/[\p{Cc}\p{Cf}]/u.test(displayName) &&
+            typeof parentFolderId === "string" && id.test(parentFolderId));
+          item = { name: displayName, parent: parentFolderId };
+          seen.set(cursor, item);
+        }
+        ids.unshift(cursor);
+        names.unshift(JSON.stringify(item.name));
+        cursor = item.parent;
+      }
+      verified(names.length);
+      return { ids, label: names.join(" / ") };
+    }
+    const from = await path(source);
+    const to = await path(destination);
+    verified(from.label !== to.label);
+    return {
+      from: from.label, to: to.label, removal: to.ids.includes(deleted),
+      preconditions: { root, deleted, source: from.ids, destination: to.ids },
+    };
   }
 
   async function review(): Promise<MailReview> {
@@ -150,10 +203,12 @@ export function mailEffect(grant: GraphGrant, op: string, args: unknown, reader:
     state = undefined;
     const fields: Field[] = [];
     let changeKey: string | undefined;
+    let removal = false;
+    let preconditions: FolderContext | undefined;
     function finish(title: string, route: State["route"], body: object, validate?: State["validate"]) {
-      const review = { title, fields, changeKey };
+      const review: MailReview = { title, fields, changeKey, ...(removal && { removal: true }), ...(preconditions && { preconditions }) };
       grant.recheck();
-      state = { review: JSON.stringify(review), route, body: JSON.stringify(body), validate };
+      state = { review: JSON.stringify(review), removal, route, body: JSON.stringify(body), validate };
       return review;
     }
     if (action.op === "mail.send" || action.op === "mail.createDraft") {
@@ -176,16 +231,21 @@ export function mailEffect(grant: GraphGrant, op: string, args: unknown, reader:
       typeof current.isDraft === "boolean" && (current.subject === null ||
       typeof current.subject === "string" && current.subject.isWellFormed()));
     changeKey = current.changeKey;
-    fields.push({ label: "Message ID", value: target }, { label: "Current subject", value: current.subject ?? "" });
+    const messageId = { label: "Message ID", value: target };
+    if (action.op !== "mail.move") fields.push(messageId);
+    fields.push({ label: "Current subject", value: current.subject ?? "" });
 
     if (action.op === "mail.move") {
       const { destinationId } = action.args;
       verified(typeof current.parentFolderId === "string" && id.test(current.parentFolderId) && current.parentFolderId !== destinationId);
-      const destination = await inspect(folder, destinationId, "id,displayName");
-      verified(typeof destination.displayName === "string" && destination.displayName.isWellFormed() && destination.displayName.trim());
+      const paths = await folderPaths(current.parentFolderId, destinationId);
+      preconditions = paths.preconditions;
+      removal = paths.removal;
+      if (removal) requireRemoval(grant);
       fields.push({ label: "Draft", value: current.isDraft ? "Yes" : "No" },
-        { label: "Source folder ID", value: current.parentFolderId },
-        { label: "Destination folder", value: destination.displayName }, { label: "Destination ID", value: destinationId });
+        { label: "Source folder", value: paths.from }, { label: "Destination folder", value: paths.to });
+      if (removal) fields.push({ label: "Removal", value: "Move to Deleted Items. This does not permanently delete the message." });
+      fields.push(messageId, { label: "Source folder ID", value: current.parentFolderId }, { label: "Destination ID", value: destinationId });
       return finish("Move message", move, { destinationId }, data =>
         data.id !== target && data.parentFolderId === destinationId && data.isDraft === current.isDraft);
     }
@@ -238,13 +298,19 @@ export function mailEffect(grant: GraphGrant, op: string, args: unknown, reader:
     state = undefined;
     grant.recheck();
     if (!step || JSON.stringify(approved) !== step.review) throw new GraphError("unavailable");
+    const { removal } = step;
+    if (removal) requireRemoval(grant);
     const controller = new AbortController();
     const wire = request(url(step.route, lock), bearer, controller, step);
-    return reader.prepareMail(grant, controller, throttle => outcome(wire, step, throttle));
+    return reader.prepareMail(grant, controller, throttle => {
+      if (removal) requireRemoval(grant);
+      return outcome(wire, step, throttle);
+    });
   }
 
   return {
-    right: op, transportRevision: JSON.stringify([op === "mail.createReply" || op === "mail.createDraft" ? 3 : 2, effectRoutes, detail]),
+    right: op, transportRevision: JSON.stringify(op === "mail.move" ? [4, effectRoutes, detail, "msgfolderroot", "deleteditems", removalRight] :
+      [op === "mail.createReply" || op === "mail.createDraft" ? 3 : 2, effectRoutes, detail]),
     args: structuredClone(action.args), lock, review, prepare,
   };
 }

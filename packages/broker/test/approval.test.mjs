@@ -118,3 +118,46 @@ test('M3 cancellation records only the one authenticated, current confirmation. 
   assert.equal((await f.consent(stale, [], 'cancel')).status, 400);
   assert.deepEqual(canceled, [{ ref: 'specific', rev }]);
 });
+
+test('SF8 a disjoint replacement retires authority before callback, even when adding tokens fails', async t => {
+  const { f } = effects(t);
+  for (const failure of ['provider', 'mint']) {
+    const prior = await f.connect(['read']);
+    const { lineage, generation } = await (await f.call(prior.access_token)).json();
+    const interim = await f.consent(await f.review(['send'], prior.access_token));
+    async function assertRevokeOnly() {
+      const row = f.db.sql.exec('SELECT kind, generation FROM broker_records WHERE id=?', lineage).one();
+      assert.equal(row.kind, 'replacement');
+      assert.equal(row.generation, generation);
+      assert.equal(f.db.sql.exec("SELECT * FROM broker_records WHERE kind='family' AND lineage=?", lineage).length, 0);
+      const calls = f.upstream.calls.length;
+      assert.equal((await f.call(prior.access_token)).status, 401);
+      assert.equal((await f.refresh(prior.refresh_token)).status, 400);
+      assert.equal(f.upstream.calls.length, calls);
+    }
+    await assertRevokeOnly();
+    f.restart();
+    await assertRevokeOnly();
+    let code;
+    if (failure === 'provider') {
+      f.upstream.status = 503;
+      assert.equal((await f.broker.fetch(f.callback(interim))).status, 503);
+      f.upstream.status = 200;
+    } else {
+      const result = await f.broker.fetch(f.callback(interim));
+      code = new URL(location(result)).searchParams.get('code');
+      f.db.db.exec(`CREATE TRIGGER fail_mint BEFORE INSERT ON broker_tokens
+        WHEN new.kind='refresh' BEGIN SELECT RAISE(ABORT, 'synthetic mint failure'); END`);
+      assert.equal((await f.exchange(code)).status, 503);
+      f.db.db.exec('DROP TRIGGER fail_mint');
+    }
+    await assertRevokeOnly();
+    f.restart();
+    await assertRevokeOnly();
+    assert.equal((await f.revoke(failure === 'provider' ? prior.access_token : prior.refresh_token)).status, 200);
+    assert.equal(f.db.sql.exec('SELECT * FROM broker_records WHERE lineage=?', lineage).length, 0);
+    f.restart();
+    if (code) assert.equal((await f.exchange(code)).status, 400);
+    assert.equal((await f.call(prior.access_token)).status, 401);
+  }
+});

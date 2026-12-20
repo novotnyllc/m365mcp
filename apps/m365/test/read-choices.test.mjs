@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { fixture } from "@m365mcp/broker/test/flow.mjs";
 import { extraReads } from "@m365mcp/graph/src/registry.ts";
+import { officeReads, textDownload, textRange } from "@m365mcp/graph/src/reads/files.ts";
+import { actions } from "@m365mcp/graph/src/changes/mail-actions.ts";
+import { removalRight } from "@m365mcp/graph/src/mail-effect-contracts.ts";
 import { rights } from "@m365mcp/graph/src/catalog.ts";
 import { choiceAssets, describeChoice, renderChoices, review } from "../src/consent.ts";
 import { readChoices } from "../src/read-choices.ts";
@@ -123,4 +126,93 @@ test("organization-wide permissions require separate consent even beside ordinar
   const grant = await f.connect([separate[0].id]);
   const { rights } = await (await f.call(grant.access_token)).json();
   assert.deepEqual(rights, [separate[0].id]);
+});
+
+test("workbook sessions require an explicit choice and independently selected file access", async t => {
+  const workbook = pick("excel.worksheets.list", "excel.tables.list", "excel.names.list");
+  const files = pick("files.drives.list", "files.drive.root.children.list");
+  const catalog = [...files, ...workbook];
+  assert.ok(!select(workbook).includes("excel.worksheets.list"));
+  assert.ok(!select([files[0], ...workbook]).includes("excel.worksheets.list"));
+  for (const [language, impact] of [["en", "never saves"], ["es", "sin guardar"], ["ja", "保存せず"]]) {
+    const html = select(catalog, { language });
+    assert.ok(html.includes(impact) && html.includes("Files.ReadWrite"));
+    for (const right of workbook) {
+      const input = html.split(`value="${right.id}"`)[0].split("<input").at(-1);
+      assert.ok(input.includes('data-access="individual" data-needs='));
+      const row = describeChoice(right, language);
+      assert.ok(row.description.includes(impact) && row.description.includes("Files.ReadWrite"));
+    }
+    assert.ok(!html.includes("files.drive.item.children.list"));
+  }
+  const f = configure(t, catalog);
+  const incomplete = await f.review([workbook[0].id]);
+  assert.ok((await incomplete.text()).includes('data-stage="choices"'));
+  const ids = [...files, workbook[0]].map(r => r.id);
+  const grant = await f.connect(ids);
+  const { rights } = await (await f.call(grant.access_token)).json();
+  assert.deepEqual(rights, ids);
+});
+test("unsubscribe needs a message reference, reading, sending and removal as four distinct selections", async t => {
+  const [recall, unsubscribe, bulk] = actions.map(action => action.right);
+  const [target, folder] = pick("mail.messages.targets", "mail.folders.targets");
+  const required = [target, ...rights.filter(r => ["mail.read", "mail.send"].includes(r.id)), removalRight];
+  const catalog = [...rights, target, folder, removalRight, unsubscribe, recall, bulk];
+  const f = configure(t, catalog);
+  for (const language of ["en", "es", "ja"]) {
+    const html = select(catalog, { language });
+    const row = html.split('value="mail.unsubscribe"')[1].split("</label>")[0];
+    for (const prerequisite of required) assert.ok(row.includes(describeChoice(prerequisite, language).label));
+    for (const right of [recall, unsubscribe, bulk, removalRight]) {
+      const input = html.split(`value="${right.id}"`)[0].split("<input").at(-1);
+      assert.ok(input.includes('data-access="individual"'));
+      assert.ok(html.includes(describeChoice(right, language).description));
+      if (language !== "en") assert.notEqual(describeChoice(right, language).description, describeChoice(right, "en").description);
+    }
+  }
+  const ids = [...required.map(r => r.id), unsubscribe.id];
+  for (const right of required) {
+    const hidden = select(catalog.filter(r => r !== right));
+    assert.ok(!hidden.includes('value="mail.unsubscribe"'));
+    const incomplete = await f.review([...ids.filter(id => id !== right.id), "mail.move"]);
+    assert.equal(incomplete.status, 200);
+    const draft = await incomplete.text();
+    assert.ok(draft.includes('data-stage="choices"') && draft.includes('role="alert"'));
+    assert.ok(draft.includes('value="mail.unsubscribe" checked') && !draft.includes(`value="${right.id}" checked`));
+  }
+  const grant = await f.connect(ids);
+  const result = await (await f.call(grant.access_token)).json();
+  assert.deepEqual(result.rights.sort(), ids.sort());
+});
+
+test("file browsing never opts into byte ranges, downloads or any saved Office format", async t => {
+  const roots = pick("files.drives.list", "files.drive.root.children.list");
+  const contracts = [textRange, textDownload, ...officeReads];
+  const individual = readChoices(contracts);
+  assert.deepEqual(individual.map(r => r.id), [
+    "files.textRange", "files.textDownload", "files.document.docx", "files.document.pptx", "files.document.xlsx",
+  ]);
+  assert.ok(!select(individual).includes('name="right"'));
+  const options = [...roots, ...individual];
+  for (const language of ["en", "es", "ja"]) {
+    const html = select(options, { language, selected: roots.map(r => r.id) });
+    for (const [i, row] of individual.entries()) {
+      const { operation } = contracts[i];
+      assert.ok(row.readChoice.separate);
+      assert.ok(html.split("<input").some(input => input.startsWith(' type="checkbox"') &&
+        input.includes(`name="right" value="${row.id}"`) && input.includes('data-access="individual"')));
+      assert.ok(!html.includes(`value="${row.id}" checked`));
+      const { label, description } = describeChoice(row, language);
+      assert.equal(label, operation.label[language]);
+      assert.notEqual(description, describeChoice(roots[1], language).description);
+      assert.deepEqual(Object.keys(operation.args.properties).sort(),
+        i < 2 ? ["driveId", "driveItemId", "length", "offset"] : ["driveId", "driveItemId"]);
+      assert.match(operation.result, i < 2 ? /base64/ : /truncated/);
+    }
+  }
+  const f = configure(t, options);
+  const one = await f.review([...roots, individual[2]].map(r => r.id));
+  const page = await one.text();
+  assert.ok(page.includes('data-stage="review"') && page.includes("Read Word document"));
+  assert.ok(!page.includes("PowerPoint") && !page.includes("Excel") && !page.includes("Download text range"));
 });

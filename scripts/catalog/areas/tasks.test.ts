@@ -89,10 +89,16 @@ test("unknown actions, parent navigation and methods do not inherit a family", (
 test("Tasks evidence binds every read to one primary and keeps alternate versions within To Do", () => {
   const transports = trustedReads(reads);
   assert.equal(new Set(resolutions.map(proof => proof.sourceId)).size, resolutions.length);
-  assert.equal(resolutions.filter(proof => proof.kind === "selected" && proof.effect === "read").length, transports.length);
+  assert.equal(resolutions.filter(proof => (proof.kind === "selected" || proof.kind === "omission") && proof.effect === "read").length, transports.length);
   for (const transport of transports) {
-    const primary = resolutions.find(proof => proof.sourceId === transport.version + ":" + transport.operationId);
-    assert.equal(primary?.kind, "selected");
+    const delta = transport.id === "tasks.planner.assignedDelta";
+    const primary = resolutions.find(proof => proof.sourceId === (delta ? transport.operationId : transport.version + ":" + transport.operationId));
+    assert.ok(primary && (primary.kind === "selected" || primary.kind === "omission"));
+    assert.equal(primary.kind, delta ? "omission" : "selected");
+    if (delta) {
+      assert.equal(primary.sourceId, "beta:api/plannertask-delta.md#GET /me/planner/tasks/delta");
+      assert.equal(JSON.parse(primary.preconditions).deltaExpand, "details");
+    }
     assert.equal(primary.transportId, transport.id);
     assert.equal(primary.authority, transport.id);
     assert.equal(primary.scope, "Tasks.Read");
@@ -102,11 +108,11 @@ test("Tasks evidence binds every read to one primary and keeps alternate version
     assert.equal(primary.transportId.split(".")[1], primary.path.startsWith("/me/todo/") ? "todo" : "planner");
     if (primary.version === "beta") {
       assert.ok(["planneruser-list-mydaytasks", "plannerplan-list-goals", "plannerplan-list-historyitems",
-        "plannertask-list-messages"].includes(primary.documentation));
+        "plannertask-delta", "planneruser-list-favoriteplans", "planneruser-list-recentplans", "plannertask-list-messages"].includes(primary.documentation));
     }
   }
   for (const proof of resolutions) {
-    if (proof.kind === "selected") continue;
+    if (proof.kind === "selected" || proof.kind === "omission") continue;
     assert.equal(proof.kind, "alternate");
     assert.match(proof.sourceId, /^beta:me\.todo\./);
     assert.match(proof.transportId, /^tasks\.todo\./);
@@ -122,13 +128,14 @@ test("each Tasks change proves its exact field authority and preflight separatel
   for (const transport of transports) {
     const proof = proofs.find(item => item.transportId === transport.id);
     assert.ok(proof);
-    assert.equal(proof.sourceId, "v1.0:" + transport.operationId);
+    const prefix = transport.id === "tasks.planner.postComment" ? "beta:" : "v1.0:";
+    assert.equal(proof.sourceId, prefix + transport.operationId);
     assert.equal(proof.scope, "Tasks.ReadWrite");
     assert.equal(proof.authority, transport.id);
     assert.equal(proof.familyEffect, decision(transport.path, transport.method, transport.version).effect);
     const [preflight] = proof.preflights ?? [];
     assert.ok(preflight);
-    assert.equal(preflight.sourceId, "v1.0:" + transport.preflights[0]?.operationId);
+    assert.equal(preflight.sourceId, prefix + transport.preflights[0]?.operationId);
     assert.equal(preflight.consumer, transport.operationId);
     assert.equal(preflight.authority, proof.authority);
     assert.equal(preflight.effect, "read");

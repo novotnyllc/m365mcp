@@ -1,3 +1,4 @@
+import { PROGRAM_WASM_SHA256 } from "../src/program-version.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { buildWorker } from "../../../scripts/guest.mjs";
@@ -22,7 +23,7 @@ export class Authority extends DurableObject {
       return id;
     }
   }), this.ctx.storage.sql);
-  runner = programs(this.ctx.storage.sql, this.env, this.reader, guestModules);
+  runner = programs(this.ctx.storage, this.env, this.reader, guestModules);
   async fetch(request) {
     const grant = {
       identity: { tid: "synthetic", oid: "test" }, clientId: "fixture", lineage: "one",
@@ -47,19 +48,21 @@ export class Authority extends DurableObject {
 }
 export default { fetch(request, env) { return env.DO.getByName("test").fetch(request); } };`;
 
-async function setup(t, limit = "100") {
-  const { modules } = await buildWorker({ stdin: { contents: fixture, resolveDir: import.meta.dirname } });
+async function setup(t, limit = "100", { page, modulesSource } = {}) {
+  const contents = modulesSource ? fixture.replace("this.reader, guestModules", "this.reader, " + modulesSource) : fixture;
+  const { modules } = await buildWorker({ stdin: { contents, resolveDir: import.meta.dirname } });
   const requests = [];
   const runtime = new Miniflare(convertV4MiniflareOptions({
     cf: false, host: "127.0.0.1", workers: [{
       name: "fixture", modules, compatibilityDate: "2026-12-17",
       compatibilityFlags: ["nodejs_compat", "fetch_redirect_error", "rpc_dispose_cancels_call", "enable_abortsignal_rpc", "request_signal_passthrough"],
       workerLoaders: { LOADER: {} }, durableObjects: { DO: { className: "Authority", useSQLite: true } },
-      bindings: { PROGRAMS_VERIFIED: "true", PROGRAMS_MONTHLY_LIMIT: limit, CANARY: "private" },
+      bindings: { PROGRAMS_VERIFIED: PROGRAM_WASM_SHA256, PROGRAMS_MONTHLY_LIMIT: limit, CANARY: "private" },
       outboundService(request) {
         requests.push(request);
         const url = new URL(request.url);
         if (url.origin !== "https://graph.microsoft.com") return new Response("unexpected", { status: 403 });
+        if (page) return page(url);
         const last = url.searchParams.has("$skip");
         const message = (id, receivedDateTime) => ({
           id, conversationId: "TH", from: null, subject: "Mail", isRead: false, receivedDateTime,
@@ -230,4 +233,67 @@ test("workerd rejects stranded jobs and allocation failures without reporting a 
   assert.deepEqual(await send(`return {data:(await Promise.all([read("mail.unread",{}),read("mail.unread",{})])).length}`),
     { data: 2, coverage: { calls: 2, complete: false } });
   assert.equal(requests.length, 2);
+});
+
+test("trusted Worker canaries are fresh, null egress fails locally and failed compilation burns the isolate", async t => {
+  // The fixed local wrapper uses the application's loader, options and actual guest entrypoint.
+  // The parent Miniflare outboundService is also closed and counts any attempted fallback.
+  const wrapper = `
+    import Guest from "./trusted.js";
+    export default class extends Guest {
+      async run() {
+        const fresh = !globalThis.nativeMarker;
+        globalThis.nativeMarker = true;
+        let blocked = false;
+        try { await fetch("https://fixture.invalid/never"); }
+        catch (error) { blocked = error.message.includes("not permitted to access the internet"); }
+        let disposed = 0;
+        const stub = () => Object.assign(async () => { throw Error(); }, {
+          [Symbol.dispose]() { disposed++; }
+        });
+        const failed = await super.run(stub(), "return {");
+        const retry = await super.run(stub(), "return {data:1}");
+        return JSON.stringify({data:[fresh,blocked,failed === "",retry === "",disposed === 2]});
+      }
+    }`;
+  const modulesSource = `() => {
+    const trusted = guestModules();
+    return {...trusted, "trusted.js": trusted["main.js"], "main.js": ${JSON.stringify(wrapper)}};
+  }`;
+  const { send, requests } = await setup(t, "2", { modulesSource });
+  for (let i = 0; i < 2; i++) {
+    assert.deepEqual((await send("return {data:1}")).data, [true, true, true, true, true]);
+  }
+  assert.equal(requests.length, 0);
+});
+
+test("four realistic unread pages fit one budget and match independently filtered messages", async t => {
+  const messages = Array.from({ length: 40 }, (_, i) => ({
+    id: "A".repeat(151) + i, conversationId: "B".repeat(44) + (i % 5),
+    subject: "Review the weekly project plan, release schedule and outstanding items – " + i,
+    from: { emailAddress: { address: "person" + (i % 3) + "@fixture.invalid" } },
+    receivedDateTime: "2026-12-" + (10 + i % 14) + "T19:04:21Z", isRead: false,
+  }));
+  assert.ok(JSON.stringify(messages).length > 16000);
+  const { send, requests } = await setup(t, "1", { page(url) {
+    const start = Number(url.searchParams.get("$skip"));
+    const value = messages.slice(start, start + 10);
+    url.searchParams.set("$skip", String(start + 10));
+    return Response.json(start === 30 ? { value } : { value, "@odata.nextLink": url.href });
+  } });
+  const expected = messages.filter(message => {
+    const date = Date.parse(message.receivedDateTime);
+    return date >= Date.UTC(2026, 11, 14) && date < Date.UTC(2026, 11, 21);
+  }).map(message => message.subject);
+  const result = await send(`const selected = []; let cursor;
+    do {
+      const page = await read("mail.unread", {limit:10}, cursor);
+      for (const item of page.items) {
+        if (item.receivedDateTime >= "2026-12-14" && item.receivedDateTime < "2026-12-21") selected.push(item.subject);
+      }
+      cursor = page.cursor;
+    } while(cursor);
+    return {data:selected}`);
+  assert.deepEqual(result, { data: expected, coverage: { calls: 4, complete: true } });
+  assert.equal(requests.length, 4);
 });
