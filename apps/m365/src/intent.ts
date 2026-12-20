@@ -1,6 +1,6 @@
+import { actionsIn, plain } from './action-terms.ts';
 import { withdrawn, maskValues, requestClause, disposition, inspection as describesAction } from './routing-policy.ts';
 import { calendarIntent, shortResponse } from './calendar-intent.ts';
-import { actionsIn, plain } from './action-terms.ts';
 
 // Concepts are retrieval evidence only. Effects and access always come from
 // the registered operation and the broker, never from translated text.
