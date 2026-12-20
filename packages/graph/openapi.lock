@@ -29,7 +29,13 @@
     {"purpose":"mail","version":"v1.0","method":"GET","path":"/me/messages/{message-id}","operationId":"me.GetMessages","documentation":"message-get","reason":"Stable message detail supports the required projection. The metadata links to eventMessage."},
     {"purpose":"mail","version":"v1.0","method":"GET","path":"/me/mailFolders","operationId":"me.ListMailFolders","documentation":"user-list-mailfolders","reason":"Stable root listing returns the required folder identifiers."},
     {"purpose":"mail","version":"v1.0","method":"GET","path":"/me/mailFolders/{mailFolder-id}/childFolders","operationId":"me.mailFolders.ListChildFolders","documentation":"mailfolder-list-childfolders","reason":"Stable traversal supports direct child listing with the same mail grant."},
-    {"purpose":"mail","version":"v1.0","method":"GET","path":"/me/mailFolders/{mailFolder-id}/messages","operationId":"me.mailFolders.ListMessages","documentation":"mailfolder-list-messages","reason":"Stable folder-scoped summaries need no additional preview fields."}
+    {"purpose":"mail","version":"v1.0","method":"GET","path":"/me/mailFolders/{mailFolder-id}/messages","operationId":"me.mailFolders.ListMessages","documentation":"mailfolder-list-messages","reason":"Stable folder-scoped summaries need no additional preview fields."},
+    {"purpose":"mail-effect","version":"v1.0","method":"POST","path":"/me/messages/{message-id}/move","operationId":"me.messages.message.move","documentation":"message-move","scope":"Mail.ReadWrite","reason":"Stable move returns the newly created destination message. Beta adds no required result."},
+    {"purpose":"mail-effect","version":"v1.0","method":"POST","path":"/me/messages","operationId":"me.CreateMessages","documentation":"user-post-messages","scope":"Mail.ReadWrite","reason":"Stable JSON draft creation returns the draft. Both metadata versions link to an unrelated extension operation."},
+    {"purpose":"mail-effect","version":"v1.0","method":"POST","path":"/me/messages/{message-id}/createReply","operationId":"me.messages.message.createReply","documentation":"message-createreply","scope":"Mail.ReadWrite","reason":"Stable creation preserves the reply thread without sending. Beta requires the same grant."},
+    {"purpose":"mail-effect","version":"v1.0","method":"PATCH","path":"/me/messages/{message-id}","operationId":"me.UpdateMessages","documentation":"message-update","scope":"Mail.ReadWrite","reason":"Stable draft editing supports the reviewed fields. Both metadata versions link to eventMessage."},
+    {"purpose":"mail-effect","version":"v1.0","method":"POST","path":"/me/sendMail","operationId":"me.sendMail","documentation":"user-sendmail","scope":"Mail.Send","reason":"Both references document 202 acceptance without proof of delivery despite the metadata listing 204. Prefer stable."},
+    {"purpose":"mail-effect","version":"v1.0","method":"GET","path":"/me/mailFolders/{mailFolder-id}","operationId":"me.GetMailFolders","documentation":"mailfolder-get","scope":"Mail.ReadWrite","reason":"Stable lookup verifies the destination under the existing move grant. No separate folder browsing grant is needed."}
   ],
   "excluded": [
     {"method":"POST","suffix":"/importMime","reason":"MIME import is out of scope and must not add Mail-Advanced.ReadWrite."}
@@ -46,8 +52,8 @@
       "reference": "9259939bc5b1e1d3b3b00c2dcb57d83e3334c5cc0376e393b183962b1978592f",
       "paths": 11806,
       "operations": 18243,
-      "allow": 7,
-      "review": 10308,
+      "allow": 13,
+      "review": 10302,
       "excluded": 7928,
       "pages": 3975,
       "pagesForReview": 447,

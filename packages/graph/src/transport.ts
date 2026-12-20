@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { boundedText, parseUniqueJSON } from "@m365mcp/broker/src/body.ts";
 import { GraphError, object, plan, rights } from "./mail.ts";
 
@@ -69,27 +70,23 @@ function resume(raw: string | undefined, binding: string, first: URL) {
   throw new GraphError("invalid_cursor");
 }
 
-function backoff(value: string | null, attempt: number) {
+export function backoff(value: string | null, attempt: number) {
   const fallback = 250 * 2 ** attempt;
   if (!value) return fallback;
   const ms = /^\d+$/.test(value) ? Number(value) * 1000 : Date.parse(value) - Date.now();
   return Number.isSafeInteger(ms) ? Math.max(fallback, ms) : fallback;
 }
 
-async function requestJson(request: Request, attempt: number) {
+export async function graphObject(response: Response, status: number) {
   try {
-    const response = await fetch(request);
-    if (response.status !== 200 || response.redirected ||
+    if (response.status !== status || response.redirected ||
         response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
       void response.body?.cancel().catch(() => {});
-      if (response.status === 429 || response.status === 503) {
-        return { wait: backoff(response.headers.get("Retry-After"), attempt) };
-      }
       throw new GraphError("provider_error");
     }
     const parsed = parseUniqueJSON(await boundedText(response, 1_048_576));
     if (!object(parsed) || Object.hasOwn(parsed, "error")) throw new GraphError("provider_error");
-    return { parsed };
+    return parsed;
   } catch (error) {
     throw new GraphError(error instanceof Error && error.message === "Body too large" ? "too_large" : "provider_error");
   }
@@ -145,7 +142,29 @@ export class MailReader {
     return minute;
   }
 
-  async #fetch(grant: GraphGrant, step: ReturnType<typeof plan>, page: { url: string; expiresAt: number }, mailbox: string) {
+  // Reserve before a write claim. The broker calls start in the same turn or discards it.
+  prepareMail<T>(grant: GraphGrant, controller: AbortController,
+    start: (throttle: (wait: number) => void) => Promise<T>) {
+    const { tid, oid } = grant.identity;
+    const mailbox = createHash("sha256").update(JSON.stringify([tid, oid])).digest("base64");
+    const minute = this.#reserve(mailbox);
+    let used = false;
+    return async () => {
+      if (used) throw new GraphError("unavailable");
+      used = true;
+      this.#active.set(controller, { mailbox, lineage: grant.lineage });
+      try {
+        return await start(wait => {
+          this.#sql.exec("UPDATE mail_quota SET blocked=max(blocked,?) WHERE mailbox=? AND minute=?",
+            Date.now() + wait, mailbox, minute);
+        });
+      } finally {
+        this.#active.delete(controller);
+      }
+    };
+  }
+
+  async #fetch(grant: GraphGrant, step: ReturnType<typeof plan>, page: { url: string; expiresAt: number }) {
     const deadline = Date.now() + 12_000;
     for (let attempt = 0; ; attempt++) {
       const result = await grant.dispatch(read.id, bearer => {
@@ -156,28 +175,33 @@ export class MailReader {
           method: step.method, headers, redirect: "manual",
           signal: AbortSignal.any([controller.signal, AbortSignal.timeout(Math.max(1, deadline - Date.now()))]),
         });
-        return async () => {
+        return this.prepareMail(grant, controller, async throttle => {
           if (Date.now() >= page.expiresAt) throw new GraphError("invalid_cursor");
           if (Date.now() >= deadline) throw new GraphError("provider_error");
-          const minute = this.#reserve(mailbox);
-          this.#active.set(controller, { mailbox, lineage: grant.lineage });
           try {
-            const response = await requestJson(request, attempt);
-            if (response.wait !== undefined) {
-              this.#sql.exec("UPDATE mail_quota SET blocked=max(blocked,?) WHERE mailbox=? AND minute=?",
-                Date.now() + response.wait, mailbox, minute);
+            const response = await fetch(request);
+            if (response.status === 429 || response.status === 503) {
+              void response.body?.cancel().catch(() => {});
+              const wait = backoff(response.headers.get("Retry-After"), attempt);
+              throttle(wait);
+              return { wait };
             }
-            return response;
-          } finally {
-            this.#active.delete(controller);
+            return { parsed: await graphObject(response, 200) };
+          } catch (error) {
+            if (error instanceof GraphError) throw error;
+            throw new GraphError("provider_error");
           }
-        };
+        });
       });
       if (result.wait === undefined) return result.parsed;
-      if (attempt >= 2 || result.wait > 2000 || Date.now() + result.wait >= deadline) {
+      const retryAt = Date.now() + result.wait;
+      if (attempt >= 2 || result.wait > 2000 || retryAt >= deadline) {
         throw new GraphError("throttled", Math.ceil(result.wait / 1000));
       }
-      await new Promise(resolve => setTimeout(resolve, result.wait));
+      // A timer may wake just before the shared mailbox block expires.
+      for (let delay = retryAt - Date.now(); delay > 0; delay = retryAt - Date.now()) {
+        await new Promise(resolve => setTimeout(resolve, delay));
+      }
     }
   }
 
@@ -194,9 +218,7 @@ export class MailReader {
       if (step.single || typeof cursor !== "string" || !cursorPattern.test(cursor)) throw new GraphError("invalid_cursor");
       page = resume(await this.#storeFor(grant).get(grant.lineage, cursor), binding, step.url);
     }
-    const digest = await crypto.subtle.digest("SHA-256", encoder.encode(JSON.stringify([tid, oid])));
-    const mailbox = btoa(String.fromCharCode(...new Uint8Array(digest)));
-    const data = await this.#fetch(grant, step, page, mailbox);
+    const data = await this.#fetch(grant, step, page);
     const rows = step.single ? [data] : data.value;
     const link = data["@odata.nextLink"];
     if (!Array.isArray(rows) || rows.length > step.size || (step.single && link !== undefined)) {

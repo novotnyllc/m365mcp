@@ -41,10 +41,11 @@ export type BrokerOptions = {
   nextExpiry?(): number | null;
   profile?(identity: Identity, dispatch: <T>(prepare: (bearer: string) => () => Promise<T>) => Promise<T>):
     Promise<Pick<Identity, 'name' | 'email' | 'nickname'>>;
-  invalidate?(lineage: string): void;
+  invalidate?(lineage: string, retire: boolean): void;
   approval?: {
     preview(ref: string, grant: Grant): Promise<string>;
-    confirm(ref: string, grant: Grant): Promise<Response>;
+    confirm(ref: string, grant: Grant, acknowledgment?: string): Promise<Response>;
+    cancel?(ref: string, grant: Grant): void;
   };
 };
 
@@ -66,6 +67,7 @@ export type Offer = {
   policy: string;
   expires: number;
 };
+type Replacement = { prior: Stamp; subject: string };
 type Code = Offer & { credential: Credential; lineage: string };
 
 const day = 86_400_000;
@@ -155,7 +157,7 @@ export class Authority {
   }
 
   #restrict(family: Family, selected: string[]) {
-    this.vault.invalidate(family.lineage, !selected.length);
+    this.vault.invalidate(family.lineage, selected.length ? 'reduce' : 'retire');
     if (!selected.length) return;
     family.frozen = this.#freeze(selected);
     family.policy = this.version;
@@ -169,7 +171,7 @@ export class Authority {
     const family = this.vault.read<Family>('family', lineage);
     if (!family) return;
     const { tid, oid } = family.identity;
-    if (!this.policy.tenants[tid]?.invited.includes(oid)) return this.vault.invalidate(lineage, true);
+    if (!this.policy.tenants[tid]?.invited.includes(oid)) return this.vault.invalidate(lineage, 'retire');
     const active = this.#effective(family);
     if (family.policy !== this.version || active.length !== family.frozen.length) {
       this.#restrict(family, active.map(right => right.id));
@@ -201,6 +203,10 @@ export class Authority {
     this.vault.checkPolicy(this.version);
     requireValid(offer.expires > Date.now() && offer.policy === this.version);
     if (offer.prior) requireValid(this.current(offer.prior).subject === subject(offer.identity));
+    if (offer.retired) {
+      const pending = this.vault.read<Replacement>('replacement', offer.retired.lineage);
+      requireValid(pending && pending.prior.rev === offer.retired.rev && pending.subject === subject(offer.identity));
+    }
     return this.selection(offer.identity, offer.selected);
   }
 
@@ -212,9 +218,24 @@ export class Authority {
       const family = this.current(offer.prior);
       const retained = family.frozen.map(([id]) => id).filter(id => offer.selected.includes(id));
       if (retained.length === family.frozen.length) return offer;
+      if (offer.selected.length && !retained.length) {
+        // No common rights. Remove the family now, keeping revocation-only digests until redemption or timeout.
+        this.vault.invalidate(family.lineage, 'reduce');
+        const expires = Math.min(family.expires, offer.expires);
+        this.vault.put('replacement', family.lineage, { ...family, expires }, {
+          prior: offer.prior, subject: family.subject,
+        });
+        return { ...offer, expires, prior: undefined, retired: offer.prior };
+      }
       const prior = this.#restrict(family, retained);
-      if (!offer.selected.length) return;
-      return prior ? { ...offer, prior } : { ...offer, prior: undefined, retired: offer.prior };
+      return prior && { ...offer, prior };
+    });
+  }
+
+  cancelReplacement(stamp: Stamp) {
+    this.vault.storage.transactionSync(() => {
+      const pending = this.vault.read<Replacement>('replacement', stamp.lineage);
+      if (pending?.prior.rev === stamp.rev) this.vault.invalidate(stamp.lineage, 'retire');
     });
   }
 
@@ -265,9 +286,15 @@ export class Authority {
     const expires = Math.min(Date.now() + 60_000, credential.expiresAt, offer.expires);
     requireValid(expires > Date.now());
     this.vault.admit();
-    this.vault.put('code', digest(code), {
-      lineage, generation: (offer.prior?.generation ?? offer.retired?.generation ?? 0) + 1, subject: subject(offer.identity), expires,
-    }, { ...offer, expires, credential, lineage });
+    this.vault.storage.transactionSync(() => {
+      const binding = { lineage, generation: offer.prior?.generation ?? offer.retired?.generation ?? 0,
+        subject: subject(offer.identity), expires };
+      if (offer.retired) {
+        this.vault.put('replacement', lineage, binding, { prior: offer.retired, subject: binding.subject });
+      }
+      this.vault.put('code', digest(code), { ...binding, generation: binding.generation + 1 },
+        { ...offer, expires, credential, lineage });
+    });
     return code;
   }
 
@@ -300,14 +327,14 @@ export class Authority {
     const result = this.vault.storage.transactionSync(() => {
       const used = this.vault.token(proof);
       if (used?.kind === 'redeemed') {
-        this.vault.invalidate(used.lineage, true);
+        this.vault.invalidate(used.lineage, 'retire');
         return;
       }
       const id = digest(code);
       const offer = this.vault.read<Code>('code', id);
       requireValid(offer && offer.auth.redirect === redirect && offer.auth.challenge === challenge);
       this.review(offer);
-      if (offer.prior) this.vault.invalidate(offer.lineage, true);
+      if (offer.prior || offer.retired) this.vault.invalidate(offer.lineage, 'replace');
       this.vault.sql.exec('DELETE FROM broker_records WHERE id=?', id);
       const family: Family = {
         lineage: offer.lineage, generation: (offer.prior?.generation ?? offer.retired?.generation ?? 0) + 1,
@@ -345,7 +372,7 @@ export class Authority {
       });
     } catch (error) {
       if (error instanceof InteractionRequired) {
-        this.vault.storage.transactionSync(() => this.vault.invalidate(this.#renewing(family).lineage, true));
+        this.vault.storage.transactionSync(() => this.vault.invalidate(this.#renewing(family).lineage, 'retire'));
         throw new Denied();
       }
       throw error;
@@ -366,7 +393,7 @@ export class Authority {
   #replay(id: string) {
     const token = this.vault.token(id);
     if (token?.kind !== 'spent') return false;
-    this.vault.invalidate(token.lineage, true);
+    this.vault.invalidate(token.lineage, 'retire');
     return true;
   }
 
@@ -389,7 +416,7 @@ export class Authority {
   revoke(raw: string) {
     this.vault.storage.transactionSync(() => {
       const token = this.vault.token(digest(raw));
-      if (token && token.kind !== 'redeemed') this.vault.invalidate(token.lineage, true);
+      if (token && token.kind !== 'redeemed') this.vault.invalidate(token.lineage, 'retire');
     });
   }
 

@@ -293,8 +293,16 @@ test("a long Retry-After on a later page blocks the mailbox across restart witho
 });
 
 test("transient read retries re-enter dispatch with the same typed request and a finite budget", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_800_000_000_000 });
+  const delays: number[] = [];
+  t.mock.method(globalThis, "setTimeout", (wake: () => void, delay: number) => {
+    delays.push(delay);
+    t.mock.timers.tick(delays.length === 1 ? delay - 1 : delay);
+    wake();
+  });
   const { reader, grant, calls, dispatches } = fixture(t, () => new Response(null, { status: 503 }));
   await assert.rejects(reader.read(grant, "mail.list", {}), { code: "throttled" });
+  assert.deepEqual(delays, [250, 1, 500]);
   assert.equal(dispatches(), 3);
   assert.equal(calls.length, 3);
   assert.equal(new Set(calls.map(call => call.url)).size, 1);
