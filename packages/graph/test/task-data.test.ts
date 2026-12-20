@@ -24,7 +24,7 @@ test("Planner open maps release labels and checks without keys, destinations or 
 });
 
 test("Planner comments use bounded plain text and suppress deleted, unsupported or linked text", () => {
-  const base = { messageType: "richTextHtml", createdDateTime: "2026-01-01", from: "SECRET" };
+  const base = { messageType: "richTextHtml", createdDateTime: "2026-01-01", deletedTime: null, from: "SECRET" };
   const render = (content: string, other = {}) => project("comments", { ...base, content, ...other });
   assert.deepEqual(render('<p>Hello <a href="SECRET">Team</a> &amp; <b>friends</b></p>'), {
     messageType: base.messageType, createdDateTime: base.createdDateTime, deletedTime: null, text: "Hello Team & friends",
@@ -32,6 +32,9 @@ test("Planner comments use bounded plain text and suppress deleted, unsupported 
   for (const content of ["<script>SECRET</script>", "<span hidden>SECRET</span>", "https:&#47;&#47;SECRET",
     "&lt;script&gt;SECRET", "h<b>ttp</b>s://SECRET"]) assert.equal(render(content).text, null);
   assert.equal(render("SECRET", { deletedTime: "2026-01-02" }).text, null);
+  assert.equal(render("SECRET", { deletedDateTime: "2026-01-02" }).text, null);
+  assert.equal(render("SECRET", { deletedTime: undefined }).text, null);
+  assert.equal(render("Hello", { deletedTime: undefined, deletedDateTime: null }).text, "Hello");
   assert.equal(render("SECRET", { messageType: "unknownFutureValue" }).text, null);
   assert.throws(() => render("x".repeat(4097)), { code: "too_large" });
 });
