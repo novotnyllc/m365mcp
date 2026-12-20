@@ -1,3 +1,4 @@
+import { taskFields } from "../src/task-data.ts";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
@@ -511,4 +512,99 @@ test("composite site ID continuations accept literal commas only at the same can
   assert.equal((await reader.read(grant, list.op, { siteId })).cursor, cursor);
   drift = true;
   await assert.rejects(reader.read(grant, list.op, { siteId }), { code: "provider_error" });
+});
+
+test("directory lookups use one exact SMTP value, including case-sensitive response checks", () => {
+  const lookup = { ...list, version: "v1.0", target: "users", path: "/users", args: { email: "smtp" }, ids: {},
+    scope: "User.ReadBasic.All", documentation: "user-list", example: { email: "a@example.org" },
+    filter: { field: "mail", op: "eq", arg: "email" }, fields: { mail: "string" } } as const;
+  const read = defineRead(lookup);
+  const step = read.plan(lookup.example);
+  assert.equal(step.url.searchParams.get("$filter"), "mail eq 'a@example.org'");
+  assert.deepEqual(step.project({ mail: "a@example.org", id: "other" }), { mail: "a@example.org" });
+  assert.throws(() => step.project({ mail: "A@example.org" }), { code: "provider_error" });
+  assert.throws(() => read.plan({ email: "a@example.org' or true" }), { code: "invalid_arguments" });
+  assert.throws(() => defineRead({ ...lookup, fields: { ...lookup.fields, id: "id" } }));
+});
+
+test("custom contact folders require explicit null and never expose known default IDs", async t => {
+  const contract = defineRead({ ...list, path: "/me/contactFolders", args: {}, ids: {}, filter: undefined, example: {},
+    customContactFolder: true, fields: { id: "id" }, scope: "Contacts.Read", produces: { field: "id", kind: "people.folder" } });
+  const rows: unknown[] = [{ id: "default", wellKnownName: "contacts" }, { id: "custom", wellKnownName: null }];
+  const { reader, grant, calls } = fixture(t, contract, () => Response.json({ value: rows }));
+  const page = await reader.read(grant, list.op, {});
+  assert.equal(page.items.length, 1);
+  assert.match(String(page.items[0]?.id), /^ref_/);
+  assert.equal(new URL(calls[0]?.url ?? "").searchParams.get("$select"), "id,wellKnownName");
+  rows.push({ id: "unknown" });
+  await assert.rejects(reader.read(grant, list.op, {}), { code: "provider_error" });
+});
+
+test("shared notebooks require an explicit Reader or Contributor role and sharing state", () => {
+  const spec = { ...list, path: "/me/onenote/notebooks", args: {}, ids: {}, filter: undefined, example: {},
+    sharedNotebook: true, fields: { id: "id" } } as const;
+  assert.throws(() => defineRead({ ...spec, ownNotebook: true }));
+  const step = defineRead(spec).plan({});
+  assert.equal(step.url.searchParams.get("$filter"), "userRole eq 'Reader' or userRole eq 'Contributor'");
+  assert.equal(step.url.searchParams.get("$select"), "id,userRole,isShared");
+  for (const userRole of ["Reader", "Contributor"]) {
+    assert.deepEqual(step.project({ id: "one", userRole, isShared: true }), { id: "one" });
+  }
+  for (const bad of [{ userRole: "Owner" }, { isShared: false }, { userRole: "None" }, { isShared: null }]) {
+    assert.throws(() => step.project({ id: "one", userRole: "Reader", isShared: true, ...bad }), { code: "provider_error" });
+  }
+});
+
+const deltaPath = "/me/planner/tasks/delta";
+const delta = {
+  ...list, path: deltaPath, version: "beta", source: "Planner", scope: "Tasks.Read", op: "tasks.planner.assignedDelta",
+  target: "me", documentation: "plannertask-delta", operationId: "beta:api/plannertask-delta.md#GET " + deltaPath,
+  args: undefined, ids: undefined, filter: undefined, example: {}, fields: taskFields("delta"),
+  taskData: "delta", paging: "page", skipSelect: true, skipTop: true, pagingKey: "$skipToken",
+  produces: { field: "id", kind: "tasks.planner.deltaTask" },
+} as const;
+
+test("Planner delta cursors are separate from pages, expire locally and cannot change the provider query", async t => {
+  const root = "https://graph.microsoft.com/beta" + deltaPath;
+  const next = root + "?$skipToken=page";
+  const state = root + "?%24expand=details&%24deltatoken=0%257eabcd";
+  const contract = defineRead(delta);
+  const { reader, grant, calls } = fixture(t, contract, req => Response.json(req.url === root ?
+    { value: [], "@odata.nextLink": next } :
+    { value: [], "@odata.deltaLink": state }));
+  assert.match(contract.operation.js, /deltaCursor\?:string/);
+  const page = await reader.read(grant, delta.op, {});
+  assert.deepEqual(page, { items: [], complete: false, cursor });
+  const final = await reader.read(grant, delta.op, {}, page.cursor);
+  assert.deepEqual(final, { items: [], complete: true, deltaCursor: cursor });
+  await assert.rejects(reader.read({ ...grant, rev: "changed" }, delta.op, {}, final.deltaCursor), { code: "invalid_cursor" });
+  await reader.read(grant, delta.op, {}, final.deltaCursor);
+  assert.deepEqual(calls.map(req => req.url), [root, next, state]);
+  t.mock.method(Date, "now", () => Number.MAX_SAFE_INTEGER);
+  await assert.rejects(reader.read(grant, delta.op, {}, final.deltaCursor), { code: "invalid_cursor" });
+  assert.equal(calls.length, 3);
+});
+
+test("delta links cannot enter ordinary reads, disclose expanded data or mix with pagination", async t => {
+  const root = "https://graph.microsoft.com/beta" + deltaPath;
+  const state = root + "?$deltaToken=abc";
+  let data: Record<string, string> = {};
+  const { reader, grant } = fixture(t, defineRead(delta), () =>
+    Response.json({ ...data, value: [{ id: "private", "@removed": { reason: "deleted" }, details: { private: "hidden" } }] }));
+  for (data of [{}, { "@odata.deltaLink": state, "@odata.nextLink": root + "?$skipToken=a" },
+    { "@odata.deltaLink": state.replace("graph.microsoft.com", "example.invalid") },
+    { "@odata.deltaLink": state + "&$expand=secret" }, { "@odata.nextLink": state }]) {
+    await assert.rejects(reader.read(grant, delta.op, {}), { code: "provider_error" });
+  }
+  data = { "@odata.deltaLink": state };
+  const final = await reader.read(grant, delta.op, {});
+  assert.equal(final.items[0]?.removed, true);
+  assert.doesNotMatch(JSON.stringify(final), /private|hidden|graph.microsoft/);
+  assert.throws(() => defineRead({ ...delta, path: "/me/messages" }));
+});
+
+test("read-only lists never accept an unsolicited delta state", async t => {
+  const { reader, grant } = fixture(t, defineRead(list), req =>
+    Response.json({ value: [], "@odata.deltaLink": req.url + "&$deltaToken=secret" }));
+  await assert.rejects(reader.read(grant, list.op, args), { code: "provider_error" });
 });

@@ -9,7 +9,7 @@ import type { EffectGuidance, EffectOutcome, EffectPlan, EffectReview } from "@m
 import { effectRegistry } from "@m365mcp/graph/src/effect-registry.ts";
 import type { MailReader } from "@m365mcp/graph/src/transport.ts";
 import { localeFor } from "@m365mcp/broker/src/screen.ts";
-import { accepted, mailApprovals, renderApproval, type ApprovalText } from "./approval.ts";
+import { accepted, mailApprovals, removalApproval, renderApproval, type ApprovalText } from "./approval.ts";
 
 const lifetime = 600_000;
 const retention = 30 * 86_400_000;
@@ -31,7 +31,7 @@ export type ApprovedChange = {
   translations: Record<"es" | "ja", EffectGuidance>;
 };
 type Proposal = Input & { ref: string; review: EffectReview; contract: string };
-type Receipt = { hash: string; right: string } & (EffectOutcome | { status: "NotSent" } | { status: "Dispatching" });
+type Receipt = { hash: string; right: string; removal?: true } & (EffectOutcome | { status: "NotSent" } | { status: "Dispatching" });
 type Row = {
   id: string; lineage: string; mailbox: string; expires: number; deadline: number | null;
   ref: string | null; proposal: string | null; receipt: string | null;
@@ -67,7 +67,9 @@ export function effects(sql: SqlStorage, keys: Keyring, reader: MailReader, sele
       requiresProof.add(op);
     }
     if (scope === "shared" && !op.startsWith("mail.")) shared.add(op);
-    else if (scope !== "personal" || change.transport.target !== "me") throw new Error("Invalid change scope");
+    else if (scope !== "personal" || change.transport.target !== (op === "mail.unsubscribe" ? "users" : "me")) {
+      throw new Error("Invalid change scope");
+    }
     const copy: ApprovalText = {
       en: { ...change.guidance, title: label.en, submitLabel: submitLabel.en },
       es: { ...translations.es, title: label.es, submitLabel: submitLabel.es },
@@ -82,17 +84,18 @@ export function effects(sql: SqlStorage, keys: Keyring, reader: MailReader, sele
   }
 
   // Additional local choices are conjunctive. Shared provider scopes never stand in for them.
-  function authority(grant: Grant, op: string) {
-    const copy = copyFor.get(op);
+  function authority(grant: Grant, op: string, removal?: true) {
+    if (removal && op !== "mail.move") return;
+    const copy = removal ? removalApproval : copyFor.get(op);
     const right = grant.rights.find(r => r.id === op);
     if (!right || !copy) return;
-    const required = (dependencies.get(op) ?? []).map(id => grant.rights.find(r => r.id === id));
+    const required = (removal ? ["mail.remove"] : dependencies.get(op) ?? []).map(id => grant.rights.find(r => r.id === id));
     if (required.includes(undefined)) return;
     return { right, copy, required };
   }
 
-  function contract(grant: Grant, effect: EffectPlan) {
-    const current = authority(grant, effect.right);
+  function contract(grant: Grant, effect: EffectPlan, removal?: true) {
+    const current = authority(grant, effect.right, removal);
     if (!current) throw new GraphError("unavailable");
     const { right, copy, required } = current;
     return digest(JSON.stringify([right, effect.transportRevision, effect.lock, copy, shared.has(effect.right), ...required]));
@@ -101,7 +104,8 @@ export function effects(sql: SqlStorage, keys: Keyring, reader: MailReader, sele
   // The original mailbox column also holds a digest of each resolved, non-mail target.
   function lockKey(grant: Grant, op: string, review: EffectReview) {
     const owner = subject(grant.identity);
-    if (mailApprovals.has(op) || op === "mail.messages.organize") return owner;
+    if (mailApprovals.has(op) || op === "mail.messages.organize" || op === "mail.recall" ||
+        op === "mail.unsubscribe" || op === "mail.folders.markRead") return owner;
     if (!review.target || !/^[A-Za-z0-9_-]{43}$/.test(review.target)) throw new GraphError("unavailable");
     return digest(JSON.stringify(["m365:target:v1", shared.has(op) ? null : owner, review.target]));
   }
@@ -128,7 +132,7 @@ export function effects(sql: SqlStorage, keys: Keyring, reader: MailReader, sele
     if (!row) return;
     const receipt = row.lineage === grant.lineage && row.receipt
       ? keys.open<Receipt>(binding(row, grant), row.receipt) : undefined;
-    const current = receipt && authority(grant, receipt.right);
+    const current = receipt && authority(grant, receipt.right, receipt.removal);
     if (!receipt || !current) {
       if (effect) throw new GraphError("unavailable");
       return;
@@ -136,7 +140,7 @@ export function effects(sql: SqlStorage, keys: Keyring, reader: MailReader, sele
     if (effect && hash !== receipt.hash) throw new GraphError("invalid_arguments");
     if (row.proposal && row.deadline && row.deadline > Date.now()) {
       const proposal = keys.open<Proposal>(approvalBinding(row, grant), row.proposal);
-      if (effect && contract(grant, effect) !== proposal.contract) throw new GraphError("unavailable");
+      if (effect && contract(grant, effect, receipt.removal) !== proposal.contract) throw new GraphError("unavailable");
       const approvalUrl = effect ? grant.approvalLink(proposal.ref) : undefined;
       return { intentId, status: "Proposed", approvalUrl };
     }
@@ -155,13 +159,14 @@ export function effects(sql: SqlStorage, keys: Keyring, reader: MailReader, sele
     const { intentId, op, rev } = input;
     if (rev !== grant.rev) throw new GraphError("unavailable");
     const effect = plan(grant, op, input.args, reader);
-    const policy = contract(grant, effect);
+    if (!authority(grant, op)) throw new GraphError("unavailable");
     const hash = digest(JSON.stringify([op, effect.args]));
     const prior = lookup(grant, intentId, effect, hash);
     if (prior) return prior;
     const created = Number.parseInt(intentId.slice(0, 13).replace("-", ""), 16);
     if (created > Date.now() || created + lifetime <= Date.now()) throw new GraphError("unavailable");
     const review = await effect.review();
+    const policy = contract(grant, effect, review.removal);
     const raced = lookup(grant, intentId, effect, hash);
     if (raced) return raced;
     const now = Date.now();
@@ -181,7 +186,7 @@ export function effects(sql: SqlStorage, keys: Keyring, reader: MailReader, sele
       id: digest(intentId), mailbox: lockKey(grant, op, review), lineage: grant.lineage,
       ref: digest(ref), expires: now + retention, deadline, proposal: null, receipt: null,
     };
-    const receipt: Receipt = { hash, right: effect.right, status: "NotSent" };
+    const receipt: Receipt = { hash, right: effect.right, removal: review.removal, status: "NotSent" };
     sql.exec(`INSERT INTO m365_effects(id,lineage,mailbox,expires,deadline,ref,proposal,receipt)
       VALUES (?,?,?,?,?,?,?,?)`, row.id, row.lineage, row.mailbox, row.expires, row.deadline, row.ref,
       keys.seal(approvalBinding(row, grant), proposal), keys.seal(binding(row, grant), receipt));
@@ -198,11 +203,13 @@ export function effects(sql: SqlStorage, keys: Keyring, reader: MailReader, sele
     const effect = plan(grant, proposal.op, proposal.args, reader);
     const receipt = keys.open<Receipt>(binding(row, grant), row.receipt);
     requireValid(proposal.ref === ref && digest(proposal.intentId) === row.id &&
-      proposal.contract === contract(grant, effect) && proposal.rev === grant.rev &&
+      receipt.removal === proposal.review.removal && proposal.contract === contract(grant, effect, receipt.removal) &&
+      proposal.rev === grant.rev &&
       row.mailbox === lockKey(grant, proposal.op, proposal.review) &&
       receipt.status === "NotSent" && receipt.right === effect.right &&
       receipt.hash === digest(JSON.stringify([proposal.op, effect.args])));
-    return { row, proposal, effect, hash: receipt.hash };
+    return { row, proposal, effect, hash: receipt.hash, removal: receipt.removal,
+      copy: receipt.removal ? removalApproval : copyFor.get(proposal.op) };
   }
 
   function acknowledgment(mailbox: string, ref: string) {
@@ -216,8 +223,7 @@ export function effects(sql: SqlStorage, keys: Keyring, reader: MailReader, sele
   }
 
   async function confirm(ref: string, grant: Grant, checked?: string, language?: string | null) {
-    const { row, proposal, effect, hash } = pending(ref, grant);
-    const copy = copyFor.get(proposal.op);
+    const { row, proposal, effect, hash, removal, copy } = pending(ref, grant);
     requireValid(copy);
     const { changed, reconcile } = copy[localeFor(language)];
     const { mailbox, id } = row;
@@ -235,16 +241,16 @@ export function effects(sql: SqlStorage, keys: Keyring, reader: MailReader, sele
         return () => { dispatched = true; return send(); };
       }, () => {
         // Broker invokes this synchronously in its last authority transaction, before starting fetch.
-        requireValid(acknowledgment(mailbox, ref) === checked && contract(grant, effect) === proposal.contract);
+        requireValid(acknowledgment(mailbox, ref) === checked && contract(grant, effect, removal) === proposal.contract);
         const now = Date.now();
         expires = now + retention;
-        const claim: Receipt = { hash, right, status: "Dispatching" };
+        const claim: Receipt = { hash, right, removal, status: "Dispatching" };
         sql.exec("UPDATE m365_effects SET unresolved=0 WHERE mailbox=? AND unresolved=1", mailbox);
         sql.exec(`UPDATE m365_effects SET deadline=NULL,ref=NULL,proposal=NULL,receipt=?,expires=?,unresolved=1
           WHERE id=? AND ref=? AND deadline>? AND proposal=? AND receipt=? RETURNING id`,
           keys.seal(binding({ ...row, expires }, grant), claim), expires, id, row.ref, now, row.proposal, row.receipt).one();
       });
-      const receipt: Receipt = { hash, right, ...outcome };
+      const receipt: Receipt = { hash, right, removal, ...outcome };
       sql.exec(`UPDATE m365_effects SET receipt=?,unresolved=?
         WHERE id=? AND expires=? AND receipt IS NOT NULL AND unresolved=1 RETURNING id`,
         keys.seal(binding({ ...row, expires }, grant), receipt), outcome.status === "Unknown" ? 1 : 0, id, expires).one();
@@ -276,9 +282,9 @@ export function effects(sql: SqlStorage, keys: Keyring, reader: MailReader, sele
     },
     approval: {
       async preview(ref: string, grant: Grant, language?: string | null) {
-        const { proposal, row } = pending(ref, grant);
+        const { proposal, row, copy } = pending(ref, grant);
         requireValid(!active.has(row.mailbox));
-        return renderApproval(grant, proposal, acknowledgment(row.mailbox, ref), language, copyFor.get(proposal.op));
+        return renderApproval(grant, proposal, acknowledgment(row.mailbox, ref), language, copy);
       },
       confirm,
       cancel(ref: string, grant: Grant) {

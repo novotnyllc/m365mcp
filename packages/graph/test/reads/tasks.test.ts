@@ -28,7 +28,7 @@ function fixture(t: TestContext) {
     return Response.json(response);
   });
   async function read(op: string, args: object, path: string, row: object, select?: string, single = false) {
-    const injected = { ...row, body: "PRIVATE", content: "PRIVATE", createdBy: { id: "PRIVATE" },
+    const injected = { content: "PRIVATE", ...row, body: "PRIVATE", createdBy: { id: "PRIVATE" },
       "@odata.id": "PRIVATE", webUrl: "PRIVATE", notes: "PRIVATE", assignments: { PRIVATE: {} } };
     response = single ? injected : { value: [injected] };
     const before = calls.length;
@@ -111,8 +111,8 @@ test("My Day includes selected future work and cannot substitute for a To Do ref
   assert.deepEqual(myDay.items, [{ ...assigned, id: args.plannerTaskId, isOnMyDay: true }]);
   const comments = { messageType: "richTextHtml", createdDateTime: "2026-01-01T00:00:00Z" };
   const activity = await read("planner.comments", args, "beta/planner/tasks/" + assigned.id + "/messages",
-    { ...comments, parentEntityId: assigned.id });
-  assert.deepEqual(activity.items, [comments]);
+    { ...comments, parentEntityId: assigned.id, deletedTime: null, content: "<b>Reviewed</b>" });
+  assert.deepEqual(activity.items, [{ ...comments, deletedTime: null, text: "Reviewed" }]);
   const next = "https://graph.microsoft.com/beta/planner/tasks/" + assigned.id + "/messages?$skipToken=abc";
   respond({ value: [], "@odata.nextLink": next });
   const first = await reader.read(grant, "tasks.planner.comments", args);
@@ -145,11 +145,19 @@ test("Planner verifies plan and bucket membership and keeps history distinct fro
     "displayName,status,priority,startDate,finishDate,planId");
   assert.deepEqual(goalPage.items, [goals]);
   const event = { entityType: "task", eventType: "updated", occurredDateTime: "2026-01-12T14:16:26Z" };
+  const snapshot = { title: "First", priority: 3, percentComplete: 0 };
+  const actor = { user: { displayName: "Reviewer" } };
   const history = await read("planner.history", args, "beta" + path + "/historyItems",
-    { ...event, planId: plan.id, oldData: "PRIVATE", newData: "PRIVATE", actor: { id: "PRIVATE" } });
-  assert.deepEqual(history.items, [event]);
+    { ...event, planId: plan.id, oldData: null, newData: { ...snapshot, bucketId: "PRIVATE", details: "PRIVATE" },
+      actor: { user: { ...actor.user, id: "PRIVATE" } } });
+  assert.deepEqual(history.items, [{ ...event, oldData: null, newData: snapshot, actor }]);
+  respond({ value: [{ ...event, planId: "Other" }] });
+  await assert.rejects(reader.read(grant, "tasks.planner.history", args), { code: "provider_error" });
   await read("planner.planTasks", args, "v1.0" + path + "/tasks", { ...assigned, planId: plan.id }, taskFields + ",planId");
   const plannerBucketId = ref(await read("planner.buckets", args, "v1.0" + path + "/buckets", bucket, "name,id,planId"));
+  const current = await read("planner.bucket", { plannerBucketId }, "v1.0/planner/buckets/" + bucket.id,
+    bucket, "id,name", true);
+  assert.deepEqual(current.items, [{ id: plannerBucketId, name: bucket.name }]);
   const tasks = await read("planner.bucketTasks", { plannerBucketId }, "v1.0/planner/buckets/" + bucket.id + "/tasks",
     { ...assigned, bucketId: bucket.id }, taskFields + ",bucketId");
   const plannerTaskId = ref(tasks);
@@ -159,10 +167,71 @@ test("Planner verifies plan and bucket membership and keeps history distinct fro
     taskFields + ",priority,completedDateTime,checklistItemCount,activeChecklistItemCount,referenceCount,hasDescription", true);
   assert.equal(result.items[0]?.id, plannerTaskId);
   assert.equal(result.items[0]?.activeChecklistItemCount, 1);
+  const details = { id: assigned.id, description: "Check the brief",
+    checklist: { "d280ed1a-9f6b-4f9c-a962-fb4d00dc50ff": { title: "Review", isChecked: false, actor: "PRIVATE" } },
+    references: { "https%3A//PRIVATE": { type: "Other", alias: "Brief" } } };
+  const page = await read("planner.details", { plannerTaskId }, "v1.0/planner/tasks/" + assigned.id + "/details", details, undefined, true);
+  assert.deepEqual(page.items, [{ description: details.description, checklist: [{ title: "Review", isChecked: false }],
+    references: [{ type: "Other", alias: "Brief" }] }]);
+  respond({ ...details, id: "Other" });
+  await assert.rejects(reader.read(grant, "tasks.planner.details", { plannerTaskId }), { code: "provider_error" });
   respond({ value: [{ ...bucket, planId: "Other" }] });
   await assert.rejects(reader.read(grant, "tasks.planner.buckets", args), { code: "provider_error" });
   const before = calls.length;
   const revoked = { ...grant, rights: grant.rights.filter(r => r.id !== "tasks.planner.plans") };
   await assert.rejects(reader.read(revoked, "tasks.planner.task", { plannerTaskId }));
   assert.equal(calls.length, before);
+});
+
+test("recent and favorite plans cannot supply targets and category labels omit sharing keys", async t => {
+  const { grant, reader, calls, read, respond } = fixture(t);
+  for (const [op, suffix] of [["favorites", "favoritePlans"], ["recentPlans", "recentPlans"]]) {
+    const page = await read("planner." + op, {}, "beta/me/planner/" + suffix, plan, "title,createdDateTime");
+    assert.deepEqual(page.items, [{ title: plan.title, createdDateTime: null }]);
+  }
+  const plannerPlanId = ref(await read("planner.plans", {}, "v1.0/me/planner/plans", plan, "id,title,createdDateTime"));
+  const args = { plannerPlanId };
+  const path = "v1.0/planner/plans/" + plan.id;
+  const current = await read("planner.plan", args, path, plan, "id,title,createdDateTime", true);
+  assert.equal(current.items[0]?.id, plannerPlanId);
+  const categoryDescriptions = { category1: "Now", category25: null };
+  const row = { id: plan.id, categoryDescriptions: { ...categoryDescriptions, category26: "PRIVATE" }, sharedWith: { PRIVATE: true } };
+  const labels = await read("planner.labels", args, path + "/details", row, "id,categoryDescriptions", true);
+  assert.deepEqual(labels.items, [{ categoryDescriptions }]);
+  respond({ ...row, id: "Other" });
+  await assert.rejects(reader.read(grant, "tasks.planner.labels", args), { code: "provider_error" });
+  const before = calls.length;
+  await assert.rejects(reader.read(grant, "tasks.planner.plan", { plannerPlanId: plan.id }));
+  assert.equal(calls.length, before);
+});
+
+test("assignment changes bind state to the exact route and never confer task authority", async t => {
+  const { grant, reader, calls, respond } = fixture(t);
+  const op = "tasks.planner.assignedDelta";
+  const root = "https://graph.microsoft.com/beta/me/planner/tasks/delta";
+  const state = root + "?%24expand=details&%24deltatoken=0%257eaa6c4c81-656f-40e8-a2c5-60f4116fa9a4";
+  const next = root + "?$skipToken=PRIVATE";
+  respond({ value: [{ ...assigned, details: { description: "PRIVATE" } }], "@odata.nextLink": next });
+  const page = await reader.read(grant, op, {});
+  assert.equal(calls[0]?.url, root);
+  assert.ok(page.cursor && !page.deltaCursor && !page.complete);
+  assert.deepEqual(page.items, [{ ...assigned, id: ref(page), removed: false }]);
+  respond({ value: [{ id: assigned.id, "@removed": { reason: "deleted" } }], "@odata.deltaLink": state });
+  const final = await reader.read(grant, op, {}, page.cursor);
+  assert.equal(calls[1]?.url, next);
+  assert.ok(!final.cursor && final.deltaCursor && final.complete);
+  assert.deepEqual(final.items, [{ id: ref(final), removed: true }]);
+  assert.doesNotMatch(JSON.stringify([page, final]), /PRIVATE|graph[.]microsoft|257e|Task0123/);
+  for (const changed of [{ generation: 2 }, { lineage: "changed" }, { identity: { ...grant.identity, oid: "other" } }]) {
+    await assert.rejects(reader.read({ ...grant, ...changed }, op, {}, final.deltaCursor), { code: "invalid_cursor" });
+  }
+  await assert.rejects(reader.read(grant, "tasks.planner.assigned", {}, final.deltaCursor), { code: "invalid_cursor" });
+  for (const result of [page, final]) {
+    await assert.rejects(reader.read(grant, "tasks.planner.details", { plannerTaskId: ref(result) }));
+  }
+  await assert.rejects(reader.read(grant, op, { limit: 10 }), { code: "invalid_arguments" });
+  assert.equal(calls.length, 2);
+  respond({ value: [], "@odata.deltaLink": root + "?$deltaToken=next" });
+  await reader.read(grant, op, {}, final.deltaCursor);
+  assert.equal(calls[2]?.url, state);
 });

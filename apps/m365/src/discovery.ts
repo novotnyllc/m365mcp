@@ -6,6 +6,7 @@ import { GraphError, type Operation } from '@m365mcp/graph/src/mail.ts';
 import { operations, rights } from '@m365mcp/graph/src/catalog.ts';
 import { canRun, programRight } from './program-policy.ts';
 import { newIntentId } from './effects.ts';
+import type { SearchOperation } from '@m365mcp/graph/src/search.ts';
 import type { CursorStore } from '@m365mcp/graph/src/transport.ts';
 
 export type DiscoveryQuery = { topic?: string; op?: string; cursor?: string; task?: string; locale?: string };
@@ -381,7 +382,34 @@ function argumentSchema(action: Option['actions'][number], choices: Choice[]) {
   });
 }
 
-export function createDiscovery(additions: readonly Option[]) {
+type Search = (grant: Grant) => SearchOperation | undefined;
+
+function selectedSearch(search: Search | undefined, grant: Grant, choices: Choice[]) {
+  if (!search) return;
+  const active = choices.filter(c => c.status === 'on' && c.right.effect === 'read');
+  const ids = new Set(active.map(c => c.right.id));
+  const operation = search({ ...grant, rights: grant.rights.filter(r => ids.has(r.id)) });
+  grant.recheck();
+  if (!operation?.sources.length) return;
+  const allowed = new Set(active.flatMap(c => c.actions.map(a => a.op)));
+  if (operation.sources.some(s => !allowed.has(s.op)) ||
+      operation.example.sources.some(s => !operation.sources.some(source => source.op === s.op))) return;
+  return operation;
+}
+
+const searchHint = {
+  en: 'Use op details for each source’s arguments. Only selected sources are covered.',
+  es: 'Consulta los argumentos de cada fuente en los detalles de la operación. Solo se cubren las fuentes seleccionadas.',
+  ja: '各情報源の引数は操作の詳細で確認してください。選択した情報源のみが対象です。',
+};
+
+function searchTask(task: string, operation?: SearchOperation) {
+  const text = task.normalize('NFKC').trim().toLowerCase();
+  return text === 'search.permitted' || (operation && Object.values(operation.label).some(label => label.toLowerCase() === text)) ||
+    /\bsearch\b.*\b(across|sources)\b|\bbusc(ar|a)\b.*\bfuentes\b|横断検索|情報源.*検索/u.test(text);
+}
+
+export function createDiscovery(additions: readonly Option[], search?: Search) {
   const options = new Map<string, Option>();
   const operationIds = new Set<string>();
   const revisions = new Map<string, string>();
@@ -389,7 +417,7 @@ export function createDiscovery(additions: readonly Option[]) {
     const { right, actions } = option;
     if (options.has(right.id)) throw new Error('Duplicate discovery right');
     for (const a of actions) {
-      if (!a.op || operationIds.has(a.op) || a.right !== right.id || a.effect !== right.effect) {
+      if (!a.op || a.op === 'search.permitted' || operationIds.has(a.op) || a.right !== right.id || a.effect !== right.effect) {
         throw new Error('Ambiguous discovery contract');
       }
       operationIds.add(a.op);
@@ -412,7 +440,7 @@ export function createDiscovery(additions: readonly Option[]) {
       const status = option === programs && current.status === 'on' && !canRun(grant) ? 'off' : current.status;
       choices.push({ ...option, status, actions: status === 'on' ? option.actions : [] });
     }
-    if (!choices.some(c => c.right.requiresAny)) return choices;
+    if (!choices.some(c => c.right.requiresAny || c.right.requiresRights)) return choices;
     const available = new Set(reachable(choices.map(c => c.right), 'eligible').map(r => r.id));
     const active = new Set(reachable(choices.filter(c => c.status === 'on').map(c => c.right), 'selected').map(r => r.id));
     return choices.filter(c => (c.status === 'on' ? active : available).has(c.right.id));
@@ -436,6 +464,20 @@ export function createDiscovery(additions: readonly Option[]) {
     }
     const locale = language(query.locale);
     const room = browse - bytes(header);
+    const operation = selectedSearch(search, grant, choices);
+    if (query.op === 'search.permitted' || (query.task && searchTask(query.task, operation))) {
+      if (!operation) throw new GraphError('unavailable');
+      const lines = [
+        operation.signature + ' | read · ' + operation.label[locale],
+        searchHint[locale],
+        'sources ' + operation.sources.map(s => s.op + ':' + s.mode + ':' + s.field).join(' '),
+      ];
+      if (!query.op) return finish(lines.join('\n'));
+      return finish([
+        ...lines, operation.description, 'args ' + JSON.stringify(operation.args),
+        'example ' + JSON.stringify({ rev: grant.rev, op: operation.op, args: operation.example }),
+      ].join('\n'), detail);
+    }
     if (query.task !== undefined) return finish(rank(query.task, choices, locale, room));
     if (query.op !== undefined) {
       const active = choices.some(c => c.right.id === programRight.id && c.status === 'on');
@@ -444,7 +486,7 @@ export function createDiscovery(additions: readonly Option[]) {
         const action = choice.actions.find(a => a.op === query.op);
         if (action) return finish([
           signature(action, locale),
-          `requires ${choice.right.id} ${choice.right.scopes.join(' ')}`,
+          `requires ${choice.right.id} ${[...choice.right.scopes, ...(choice.right.requiresRights ?? [])].join(' ')}`,
           `args ${argumentSchema(action, choices)}`,
           ...(action.effect === 'read' ? [] : [guidance[locale].intent]),
           ...(active && choice.right.id === mail.right.id && action.js ? [
@@ -462,7 +504,7 @@ export function createDiscovery(additions: readonly Option[]) {
 
     const version = digest([
       grant.lineage, grant.clientId, grant.identity.tid, grant.identity.oid, grant.generation,
-      grant.revision, grant.rev, grant.policyVersion, guidance,
+      grant.revision, grant.rev, grant.policyVersion, guidance, operation,
       choices.map(c => [c.right.id, c.status, c.status === 'on'
         ? revisions.get(c.right.id) : [c.right.revision, c.labels, c.terms, c.context]]),
     ]);
@@ -499,6 +541,10 @@ export function createDiscovery(additions: readonly Option[]) {
     if (topic !== undefined) {
       const lines = choices.flatMap(c => c.actions.filter(a => a.topic === topic).map(a => signature(a, lang)));
       if (!lines.length) throw new GraphError('unavailable');
+      if (operation && choices.some(c => c.actions.some(a => a.topic === topic &&
+          operation.sources.some(s => s.op === a.op)))) {
+        lines.push(operation.signature + ' | read · ' + operation.label[lang]);
+      }
       return finish(await chunk(lines, { topic }, room));
     }
     if (!choices.length) return finish('');
@@ -510,6 +556,7 @@ export function createDiscovery(additions: readonly Option[]) {
       groups.set(group, selected);
     }
     const sections: string[] = [];
+    if (!group && operation) sections.push(operation.op + ' ' + operation.label[lang]);
     const entries = [...groups.values()].flat();
     if (entries.some(c => c.status === 'off')) sections.push(guidance[lang].off);
     if (entries.some(c => c.status === 'admin-pending')) sections.push(guidance[lang].pending);
@@ -528,8 +575,8 @@ export function createDiscovery(additions: readonly Option[]) {
   return { discover, topics, localizedLabel };
 }
 
-export function createWorkloadDiscovery(additions: readonly Option[]) {
-  return createDiscovery([...changes, programs, ...additions]);
+export function createWorkloadDiscovery(additions: readonly Option[], search?: Search) {
+  return createDiscovery([...changes, programs, ...additions], search);
 }
 
 export const { discover, topics, localizedLabel } = createWorkloadDiscovery([]);

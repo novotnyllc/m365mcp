@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { GraphError, object, type Operation } from "./mail.ts";
 import { fieldName, identifier, identifiers, projection, type Fields } from "./projection.ts";
-import { calendarChecks, calendarWindow, namedCalendar, schedulePolicy, scheduleQuery, smtpList, windowDays } from "./calendar-guard.ts";
+import { calendarChecks, calendarWindow, namedCalendar, schedulePolicy, scheduleQuery, smtp, smtpList, windowDays } from "./calendar-guard.ts";
+import { taskRow, validateTaskData, type TaskData } from "./task-data.ts";
 import { mediaSpec, type Media } from "./media.ts";
 import { fileChecks } from "./file-evidence.ts";
 import { workbookFields, workbookHelpers } from "./workbook.ts";
@@ -10,7 +11,7 @@ import { referenceExample, referencePattern, validateConsumers, type ReferenceRu
 
 const inputs = {
   ...identifiers,
-  smtpList,
+  smtp, smtpList,
   text: z.string().min(1).max(256).regex(/^[^\p{Cc}\p{Cs}]+$/u),
   boolean: z.boolean(),
   integer: z.int(),
@@ -24,10 +25,11 @@ export type ReadSpec = ReferenceRules & {
   version: "v1.0" | "beta"; path: string; operationId: string; documentation: string;
   fields: Fields; paging: "single" | "page"; args?: Readonly<Record<string, Arg>>; ids?: Bindings;
 } & (
-  { method: "GET"; binary?: Media; skipSelect?: true; skipTop?: true; pagingKey?: "$skip" | "$skiptoken" | "$skipToken";
+  { method: "GET"; taskData?: TaskData; binary?: Media; skipSelect?: true; skipTop?: true; pagingKey?: "$skip" | "$skiptoken" | "$skipToken";
     calendarWindow?: true; calendarShared?: boolean;
     workbook?: true; expandParent?: "parentNotebook" | "parentSectionGroup" | "parentSection";
-    tenantSite?: true; ownNotebook?: true; channelToken?: true; ownDrive?: true; localItem?: true; workbookEvidence?: true; fileEvidence?: true;
+    tenantSite?: true; ownNotebook?: true; sharedNotebook?: true; customContactFolder?: true;
+    channelToken?: true; ownDrive?: true; localItem?: true; workbookEvidence?: true; fileEvidence?: true;
     matchArgs?: Bindings; filter?: { field: string; op: "eq" | "ge" | "le"; arg: string } } |
   { method: "POST"; schedule?: true; sideEffectFree: string; body: Bindings }
 );
@@ -63,6 +65,10 @@ function parameters(spec: ReadSpec) {
   for (const [key, type] of Object.entries(args)) {
     requireSpec(fieldName(key) && Object.hasOwn(inputs, type) &&
       !/^((account|tenant|profile|grant|client)(Id)?|revision|rev|op|url|path|method|version|scope|cursor|limit|filter)$/i.test(key));
+    if (type === "smtp") requireSpec(key === "email" && spec.method === "GET" && spec.path === "/users" &&
+      spec.version === "v1.0" && spec.documentation === "user-list" && spec.scope === "User.ReadBasic.All" &&
+      spec.filter?.field === "mail" && spec.filter.arg === key && spec.filter.op === "eq" &&
+      spec.fields.mail === "string" && !spec.skipSelect && Object.keys(spec.fields).every(k => k === "mail" || k === "displayName"));
     if (type === "smtpList") requireSpec(spec.method === "POST" && spec.schedule && key === "schedules");
     const range = spec.method === "GET" && (spec.binary === "textRange" || spec.binary === "textDownload");
     shape[key] = range && key === "offset" ? z.int().nonnegative() : range && key === "length" ?
@@ -148,6 +154,17 @@ function parameters(spec: ReadSpec) {
         parent === (group === "notebooks" ? "parentNotebook" : group === "sections" ? "parentSection" : "parentSectionGroup") &&
         spec.matchArgs?.[parent + ".id"] === ids[slot] && !spec.fields[parent]);
     }
+    if (spec.customContactFolder !== undefined) {
+      requireSpec(spec.customContactFolder === true && spec.version === "beta" && !spec.fields.wellKnownName &&
+        !spec.skipSelect && spec.scope === "Contacts.Read" && spec.fields.id === "id" &&
+        (spec.paging === "page" ? spec.path === "/me/contactFolders" && spec.produces?.kind === "people.folder" :
+          spec.path === "/me/contactFolders/{contactFolder-id}" && spec.consumes?.folderId?.kind === "people.folder"));
+    }
+    if (spec.sharedNotebook !== undefined) {
+      requireSpec(spec.sharedNotebook === true && !spec.ownNotebook && !spec.filter && !spec.fields.userRole &&
+        (spec.paging === "page" ? spec.path === "/me/onenote/notebooks" :
+          /^\/me\/onenote\/notebooks\/\{[\w-]+\}$/.test(spec.path)));
+    }
     if (spec.ownNotebook !== undefined) {
       requireSpec(spec.ownNotebook === true && !spec.filter && !spec.fields.userRole &&
         (spec.paging === "page" ? spec.path === "/me/onenote/notebooks" :
@@ -210,6 +227,12 @@ export function defineRead(descriptor: ReadSpec) {
     /^[a-zA-Z][\w-]*(?:\.[\w-]+)+$/.test(scope));
   const { schema, params, binaryHelpers } = parameters(spec);
   const binary = spec.method === "GET" ? spec.binary : undefined;
+  const taskData = spec.method === "GET" ? spec.taskData : undefined;
+  if (taskData !== undefined) {
+    requireSpec(spec.method === "GET" && spec.skipSelect && !binary && !spec.filter &&
+      (taskData !== "delta" || spec.skipTop && spec.pagingKey === "$skipToken"));
+    validateTaskData(spec);
+  }
   requireSpec(schema.safeParse(spec.example).success);
   if (spec.method === "GET" && spec.calendarWindow) calendarWindow(spec.example);
   if (spec.method === "POST" && spec.schedule) scheduleQuery(spec.example);
@@ -267,7 +290,9 @@ export function defineRead(descriptor: ReadSpec) {
   if (spec.method === "GET" && spec.calendarShared !== undefined) for (const key of calendarChecks) select.add(key);
   if (spec.method === "GET" && spec.expandParent) select.delete(spec.expandParent);
   if (spec.method === "GET" && spec.tenantSite) select.add("sharepointIds");
-  if (spec.method === "GET" && spec.ownNotebook) select.add("userRole");
+  if (spec.method === "GET" && (spec.ownNotebook || spec.sharedNotebook)) select.add("userRole");
+  if (spec.method === "GET" && spec.sharedNotebook) select.add("isShared");
+  if (spec.method === "GET" && spec.customContactFolder) select.add("wellKnownName");
   if (spec.method === "GET" && spec.ownDrive) {
     select.add("owner");
     select.add("driveType");
@@ -276,7 +301,8 @@ export function defineRead(descriptor: ReadSpec) {
   if (spec.method === "GET" && spec.workbookEvidence) for (const key of workbookFields) select.add(key);
   if (spec.method === "GET" && spec.fileEvidence) for (const key of fileChecks) select.add(key);
   const continuation = !single && method === "GET" && !workbook;
-  const result = `{items:${fields.type}[],complete:boolean${continuation ? ",cursor?:string" : ""}}`;
+  const cursors = continuation ? ",cursor?:string" + (taskData === "delta" ? ",deltaCursor?:string" : "") : "";
+  const result = `{items:${fields.type}[],complete:boolean${cursors}}`;
   const operation: Operation & { terms: string; example: Record<string, unknown> } = {
     op, right: op, effect, topic: spec.topic, source: spec.source, label: spec.label, terms: spec.terms,
     example, args: z.toJSONSchema(external), result, signature: `${op}(${params}) -> ${result}`,
@@ -288,9 +314,10 @@ export function defineRead(descriptor: ReadSpec) {
     ...(spec.method === "POST" && { sideEffectFree: spec.sideEffectFree }),
     preconditions: JSON.stringify({ args: spec.args, ids: spec.ids, produces, consumes,
       ...(spec.method === "GET" ? { filter: spec.filter, skipSelect: spec.skipSelect,
-        binary, binaryHelpers, calendarWindowDays: spec.calendarWindow && windowDays, calendarShared: spec.calendarShared,
+        binary, binaryHelpers, taskData, deltaExpand: taskData === "delta" ? "details" : undefined, calendarWindowDays: spec.calendarWindow && windowDays, calendarShared: spec.calendarShared,
         workbookHelpers: workbook ? workbookHelpers(operationId, op) : undefined,
         expandParent: spec.expandParent, tenantSite: spec.tenantSite, ownNotebook: spec.ownNotebook,
+        customContactFolder: spec.customContactFolder, sharedNotebook: spec.sharedNotebook,
         ownDrive: spec.ownDrive, fileEvidence: spec.fileEvidence, workbookEvidence: spec.workbookEvidence, localItem: spec.localItem, channelToken: spec.channelToken,
         skipTop: spec.skipTop, pagingKey: spec.pagingKey, matchArgs: spec.matchArgs } : { body: spec.body,
         schedule: spec.schedule && schedulePolicy }) }),
@@ -325,6 +352,7 @@ export function defineRead(descriptor: ReadSpec) {
       if (!spec.skipSelect && !binary) url.searchParams.set("$select", [...select].join(","));
       if (!single && !skipTop) url.searchParams.set("$top", String(size));
       if (spec.expandParent) url.searchParams.set("$expand", spec.expandParent);
+      if (spec.sharedNotebook && !single) url.searchParams.set("$filter", "userRole eq 'Reader' or userRole eq 'Contributor'");
       if (spec.ownNotebook && !single) url.searchParams.set("$filter", "userRole eq 'Owner'");
       if (spec.filter) {
         const { field, op, arg } = spec.filter;
@@ -338,6 +366,11 @@ export function defineRead(descriptor: ReadSpec) {
     const shared = spec.method === "GET" ? spec.calendarShared : undefined;
     function constrain(rows: unknown[]) {
       if (scheduled) return scheduled.order(rows);
+      if (spec.method === "GET" && spec.customContactFolder && !single) return rows.filter(row => {
+        const role = property(row, ["wellKnownName"]);
+        if (role !== null && typeof role !== "string") throw new GraphError("provider_error");
+        return role === null;
+      });
       if (shared !== undefined) return rows.filter(row => namedCalendar(row, shared));
       return rows;
     }
@@ -354,10 +387,19 @@ export function defineRead(descriptor: ReadSpec) {
       for (const [name, key] of checks) {
         if (property(row, name.split(".")) !== args[key]) throw new GraphError("provider_error");
       }
+      if (spec.method === "GET" && spec.customContactFolder && property(row, ["wellKnownName"]) !== null) {
+        throw new GraphError("provider_error");
+      }
+      if (spec.method === "GET" && spec.sharedNotebook) {
+        const role = property(row, ["userRole"]);
+        if (property(row, ["isShared"]) !== true || (role !== "Reader" && role !== "Contributor")) {
+          throw new GraphError("provider_error");
+        }
+      }
       if (spec.method === "GET" && spec.ownNotebook && property(row, ["userRole"]) !== "Owner") {
         throw new GraphError("provider_error");
       }
-      const item = fields.project(row);
+      const item = fields.project(taskData ? taskRow(taskData, row) : row);
       if (spec.method === "GET" && spec.tenantSite) {
         const ids = property(row, ["sharepointIds"]);
         const [, site, web] = String(item.id).toLowerCase().split(",");
@@ -375,7 +417,7 @@ export function defineRead(descriptor: ReadSpec) {
     }
     const pagingKey = spec.method === "GET" && spec.channelToken ? "channel" :
       spec.method === "GET" ? spec.pagingKey ?? "graph" : "graph";
-    return { url, method, body, single, size, project, constrain, skipTop, pagingKey, workbook, binary };
+    return { url, method, body, single, size, project, constrain, skipTop, pagingKey, workbook, binary, taskData };
   }
 
   const contract = Object.freeze({ operation: Object.freeze(operation), right, transport: Object.freeze(transport), plan, references });
