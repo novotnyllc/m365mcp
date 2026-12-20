@@ -21,7 +21,7 @@ export const releasePins = {
     null,
     ["Mail.ReadWrite"],
   ],
-  readTransport: "1",
+  readTransport: "2",
   reads: [
     ["calendar.groups.list","1","7eseZYz-JEiOO5qPYGyqSAWmsgWO7sE-Y0HMAQKtyvg",["Calendars.ReadBasic"]],
     ["calendar.groups.get","1","sy33kJXsQeQTCrbjLLghuuN3Lk9fV8B3-kduB2EUOEU",["Calendars.ReadBasic"]],
