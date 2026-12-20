@@ -25,6 +25,8 @@ function task(text: string, keys: Keys) {
     if (keys.has('plan') && /\b(recent|recently|recientes|ultimos)\b|最近/.test(text)) return 'tasks.planner.recentPlans';
     if (/\b(descriptions?|checklists?|references?|descripcion|referencias?|lista de comprobacion)\b|説明|チェックリスト|参照/.test(text) && !keys.has('count'))
       return 'tasks.planner.details';
+    if (keys.has('bucket') && /\b(what(?:['’]s| is) (?:in|inside)|contents of|que hay (?:en|dentro de)|contenido del)\b|バケット(?:の中身|内に何)/.test(text))
+      return 'tasks.planner.bucketTasks';
     if (keys.has('task')) {
       if (keys.has('bucket') && keys.has('container')) return 'tasks.planner.bucketTasks';
       if (keys.has('plan') && /\b(tasks|tareas|across|del plan)\b|プラン内|プランのタスク/.test(text)) return 'tasks.planner.planTasks';
@@ -65,7 +67,7 @@ function notes(text: string, keys: Keys) {
   }
   if (keys.has('group')) {
     if (keys.has('child') || /\b(subgroups?|subgrupos?)\b|入れ子|サブグループ/.test(text)) return pick('childGroups');
-    if (/\b(sections (?:inside|in|under|of)|secciones (?:dentro|en|del))\b|グループ(内|の).*セクション/.test(text)) return pick('groupSections');
+    if (/\b(sections (?:inside|in|under|of|belong to)|secciones (?:hay )?(?:dentro|en|del))\b|グループ(内|の).*セクション/.test(text)) return pick('groupSections');
     if (keys.has('detail') && !/\b(groups|grupos)\b/.test(text)) return pick('group');
     return pick('notebookGroups');
   }
@@ -150,7 +152,7 @@ function meeting(text: string, keys: Keys) {
 }
 
 function teams(text: string, keys: Keys) {
-  const member = keys.has('member') || /\b(who|participants|quienes?|participantes)\b|誰|参加者/.test(text);
+  const member = keys.has('member') || /\b(who|participants|quien(?:es)?|participantes)\b|誰|参加者/.test(text);
   if (keys.has('channel') && keys.has('chat')) return;
   if (keys.has('chat')) {
     if (keys.has('post') || keys.has('reply')) return;
@@ -184,7 +186,7 @@ function people(text: string, keys: Keys) {
     if (contact) return 'people.contacts.' + (folder ? (keys.has('sizes') ? 'folderPhoto' : 'folderImage') :
       keys.has('sizes') ? 'photo' : 'image');
     if (!/\b(my|mi|mis|profile|perfil)\b|自分|私の|プロフィール/.test(text)) return;
-    if (/\b(sizes|available|resolutions|disponibles|tamanos)\b|一覧|利用可能/.test(text)) return 'people.profile.sizes';
+    if (/\b(sizes|available|resolutions|disponibles|tamanos)\b|一覧|利用可能|利用できる|選べるサイズ/.test(text)) return 'people.profile.sizes';
     return keys.has('sizes') ? 'people.profile.photo' : 'people.profile.image';
   }
   if (contact) {
