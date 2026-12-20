@@ -114,9 +114,10 @@ test("unexpected verbs, parents, actions and documentation-only paths fail close
 });
 
 test("reviewed read pairs preserve authority, projection and request shape across versions", () => {
-  const selected = resolutions.filter(r => r.kind === "selected");
+  const reads = resolutions.filter(r => r.kind !== "excluded" && r.effect === "read");
+  const selected = reads.filter(r => r.kind === "selected");
   assert.equal(selected.length, 13);
-  assert.equal(resolutions.length, selected.length * 2);
+  assert.equal(reads.length, selected.length * 2);
   for (const route of selected) {
     assert.ok(route.kind === "selected");
     const { kind, version, sourceId, reason, ...proof } = route;
@@ -144,4 +145,41 @@ test("reviewed read pairs preserve authority, projection and request shape acros
   check(channel + "/messages", "ChannelMessage.Read.All", "channel-list-messages");
   check("/chats", "Chat.ReadBasic", "chat-list");
   check(chat + "/messages", "Chat.Read", "chat-list-messages");
+});
+
+test("selected actions prove separate mention authorities and one explicit forward destination", () => {
+  const actions = resolutions.flatMap(r => r.kind === "selected" && r.effect === "write" ? [r] : []);
+  assert.equal(actions.length, 13);
+  const all = actions.flatMap(r => [r, ...r.siblings ?? []]);
+  assert.equal(all.length, 16);
+  assert.equal(new Set(all.map(a => a.authority)).size, 16);
+  for (const proof of all) {
+    assert.equal(proof.method, "POST");
+    assert.equal(proof.authority, proof.transportId);
+    assert.equal(proof.version, proof.familyEffect === "forward" ? "beta" : "v1.0");
+    assert.doesNotMatch(proof.path, /users|groups|incomingChannels|deletedTeams|teamDefinition/);
+    assert.ok(proof.preflights && proof.preflights.length >= 2);
+    for (const [i, check] of proof.preflights.entries()) {
+      assert.equal(check.method, "GET");
+      assert.equal(check.version, "v1.0");
+      assert.equal(check.consumer, proof.sourceId.slice(proof.version.length + 1));
+      assert.equal(check.authority, proof.transportId);
+      assert.equal(check.transportId, proof.transportId + ".preflight" + (i ? i + 1 : ""));
+    }
+    const pre = JSON.parse(proof.preconditions);
+    if (proof.familyEffect === "forward") {
+      assert.equal(proof.scope, "ChatMessage.Send");
+      assert.equal(proof.preflights.length, 5);
+      assert.ok(pre.requiresRights.includes("teams.postChat"));
+      assert.deepEqual(proof.preflights.map(t => JSON.parse(t.preconditions).destination), [false, false, false, true, true]);
+      assert.deepEqual(proof.preflights.slice(-2).map(t => t.sourceId), ["v1.0:chats.chat.GetChat", "v1.0:chats.ListMembers"]);
+    }
+  }
+  for (const parent of actions.filter(a => a.siblings)) {
+    const mention = parent.siblings?.[0];
+    assert.ok(mention && mention.preflights);
+    assert.equal(mention.sourceId, parent.sourceId);
+    assert.ok(JSON.parse(mention.preconditions).requiresRights.includes(parent.authority));
+    assert.match(mention.preflights.at(-1)?.path ?? "", /\/members\/\{conversationMember-id\}$/);
+  }
 });

@@ -68,6 +68,15 @@ export const mailApprovals: ReadonlyMap<string, ApprovalText> = new Map([
   }],
 ]);
 
+export const removalApproval: ApprovalText = {
+  en: mailText("en", "Move this message to Deleted Items", "Move to Deleted Items",
+    "This moves the message to Deleted Items. It does not permanently delete the message."),
+  es: mailText("es", "Mover este mensaje a Elementos eliminados", "Mover a Elementos eliminados",
+    "Se moverá el mensaje a Elementos eliminados. No se eliminará de forma permanente."),
+  ja: mailText("ja", "このメッセージを削除済みアイテムに移動", "削除済みアイテムに移動",
+    "このメッセージを削除済みアイテムに移動します。完全には削除されません。"),
+};
+
 const labels = new Map<string, [string, string]>([
   ["TO", ["Para", "宛先"]], ["CC", ["Cc", "Cc"]], ["BCC", ["Cco", "Bcc"]],
   ["Original sender", ["Remitente original", "元の送信者"]],
@@ -81,19 +90,22 @@ const labels = new Map<string, [string, string]>([
   ["Resulting TO", ["Para final", "変更後の宛先"]], ["Resulting CC", ["Cc final", "変更後の Cc"]], ["Resulting BCC", ["Cco final", "変更後の Bcc"]],
   ["Subject", ["Asunto", "件名"]], ["Plain text", ["Texto sin formato", "プレーンテキスト"]],
   ["Message ID", ["Id. del mensaje", "メッセージ ID"]], ["Current subject", ["Asunto actual", "現在の件名"]],
-  ["Draft", ["Borrador", "下書き"]], ["Source folder ID", ["Id. de la carpeta de origen", "移動元フォルダー ID"]],
+  ["Draft", ["Borrador", "下書き"]], ["Source folder", ["Carpeta de origen", "移動元フォルダー"]], ["Source folder ID", ["Id. de la carpeta de origen", "移動元フォルダー ID"]],
   ["Destination folder", ["Carpeta de destino", "移動先フォルダー"]], ["Destination ID", ["Id. del destino", "移動先 ID"]],
   ["Conversation ID", ["Id. de la conversación", "会話 ID"]], ["Reply text", ["Texto de la respuesta", "返信本文"]],
   ["New subject", ["Asunto nuevo", "新しい件名"]], ["Find", ["Buscar", "検索"]], ["Replace with", ["Reemplazar por", "置換後"]],
   ["Current text", ["Texto actual", "現在のテキスト"]], ["New text", ["Texto nuevo", "新しいテキスト"]],
   ["Current html", ["HTML actual", "現在の HTML"]], ["New html", ["HTML nuevo", "新しい HTML"]],
+  ["Removal", ["Eliminación", "削除"]],
   ["Concurrent edits", ["Ediciones simultáneas", "同時編集"]],
 ]);
 
 function mailField(label: string, value: string, locale: Locale) {
   if (locale === "en") return { label, value };
   const index = locale === "es" ? 0 : 1;
-  if (label === "Concurrent edits") {
+  if (label === "Removal" && value === "Move to Deleted Items. This does not permanently delete the message.") {
+    value = removalApproval[locale].consequence;
+  } else if (label === "Concurrent edits") {
     value = index === 0
       ? "No se puede bloquear Outlook. Después de comprobar la versión podrían perderse cambios simultáneos o sin sincronizar en el mismo campo."
       : "Outlook はロックできません。最終確認の後に同じ項目への同時編集や未同期の変更が失われる場合があります。";
@@ -123,7 +135,21 @@ const changeLabels = new Map<string, [string, string, string]>([
   ["messageId", ["Message ID", "Id. de mensaje", "メッセージ ID"]],
   ["subject", ["subject", "asunto", "件名"]], ["categories", ["categories", "categorías", "分類項目"]],
   ["flag", ["flag", "marca de seguimiento", "フラグ"]],
-  ["Destination", ["Destination", "Destino", "作成先"]],
+  ["Destination", ["Destination", "Destino", "対象"]],
+  ["Sent time", ["Sent time", "Fecha y hora de envío", "送信日時"]],
+  ["Internet message ID", ["Internet message ID", "Id. del mensaje de Internet", "インターネット メッセージ ID"]],
+  ["Unsubscribe destination", ["Unsubscribe destination", "Destino de la solicitud de baja", "配信停止依頼の宛先"]],
+  ["Unsubscribe command", ["Unsubscribe command", "Instrucción de baja", "配信停止コマンド"]],
+  ["unreadItemCount", ["unread count", "mensajes sin leer", "未読件数"]],
+  ["totalItemCount", ["total count", "total de elementos", "合計件数"]],
+  ["Participants", ["Participants", "Participantes", "参加者"]],
+  ["Source", ["Source", "Origen", "転送元"]],
+  ["Audience", ["Audience", "Destinatarios", "公開範囲"]],
+  ["Message", ["Message", "Mensaje", "メッセージ"]],
+  ["Mention", ["Mention", "Persona mencionada", "メンションする相手"]],
+  ["Reaction", ["Reaction", "Reacción", "リアクション"]],
+  ["text", ["text", "texto", "テキスト"]], ["content", ["comment", "comentario", "コメント"]],
+  ["Concurrency", ["Concurrency", "Ediciones simultáneas", "同時編集"]],
   ["title", ["title", "título", "タイトル"]], ["name", ["name", "nombre", "名前"]],
   ["displayName", ["display name", "nombre para mostrar", "表示名"]],
   ["color", ["color", "color", "色"]], ["isChecked", ["check mark", "marca de verificación", "チェック状態"]],
@@ -144,12 +170,30 @@ const fieldValues = new Map<string, [string, string, string]>([
   ['status:"completed"', ["Completed", "Completada", "完了"]],
 ]);
 
+// Only exact compiler-authored advisories are translated. Message content always remains data.
+const audience = new Map<string, [string, string]>([
+  ['"All members of this team."', ["Todos los miembros de este equipo.", "このチームの全メンバー。"]],
+  ['"Members of this private channel."', ["Miembros de este canal privado.", "このプライベート チャネルのメンバー。"]],
+  ['"Direct and indirect members, including people from other organizations."',
+    ["Miembros directos e indirectos, incluidas personas de otras organizaciones.", "他の組織のユーザーを含む、直接および間接のメンバー。"]],
+]);
+
 function changeField({ label, value }: EffectReview["fields"][number], locale: Locale) {
+  if (labels.has(label) && label.startsWith("Original ")) return mailField(label, value, locale);
   if (locale !== "en" && label === "Concurrency" && value ===
       "A simultaneous change after the final check may be lost. There is no atomic version check.") return locale === "es"
     ? { label: "Ediciones simultáneas", value: "El servicio no puede comprobar la versión y guardar a la vez. Los cambios realizados justo después de la comprobación podrían perderse." }
     : { label: "同時編集", value: "バージョンの確認と保存は同時には行えません。最終確認の直後に行われた変更が失われる場合があります。" };
   const index = locale === "en" ? 0 : locale === "es" ? 1 : 2;
+  if (locale !== "en") {
+    if (label === "Audience") value = audience.get(value)?.[locale === "es" ? 0 : 1] ?? value;
+    if (label === "Concurrency" && value ===
+        '"Teams can change the message or audience after the last check. This action has no atomic version check."') {
+      value = locale === "es"
+        ? "El mensaje o los destinatarios en Teams pueden cambiar entre la última comprobación y la acción."
+        : "Teams では最終確認から実行までの間にメッセージや公開範囲が変わる場合があります。";
+    }
+  }
   const current = label.startsWith("Current ");
   if (!current && !label.startsWith("New ")) return { label: changeLabels.get(label)?.[index] ?? label, value };
   const key = label.slice(current ? 8 : 4);
@@ -170,8 +214,10 @@ function inert(text: string) {
     c === "\n" || c === "\t" ? c : "U+" + c.codePointAt(0)?.toString(16).padStart(4, "0"));
 }
 
-export function accepted(language?: string | null) {
-  return messages[localeFor(language)].accepted;
+export function accepted(right: string, reconcile: string, language?: string | null) {
+  // The send confirmation page has a separate localized delivery notice.
+  if (right === "mail.send") return "Microsoft accepted the message for sending. Delivery is unconfirmed.";
+  return messages[localeFor(language)].accepted + " " + reconcile;
 }
 
 export function renderApproval(
