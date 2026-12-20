@@ -746,3 +746,30 @@ export const familyTeamsReads: readonly ReadContract[] = [
     documentation: "teamworksection-list-items", fields: { itemType: "string", createdDateTime: "string", lastModifiedDateTime: "string" },
   }),
 ];
+
+// The beta allMembers picker and detail use the same membership namespace.
+// Even an entry that also appears on /members carries no direct-member right.
+const accessMembers = {
+  ...get, ...channel, version: "beta", topic: "teams.membership", scope: "ChannelMember.Read.All", skipSelect: true,
+} as const;
+export const channelRosterReads: readonly ReadContract[] = [
+  defineRead({
+    ...accessMembers, op: "teams.accessMembers", skipTop: true,
+    label: { en: "Select a direct or indirect channel member", es: "Seleccionar un miembro directo o indirecto del canal", ja: "チャネルの直接または間接メンバーを選択" },
+    description: "List names of people with channel access, including people from other organizations and members of teams sharing the channel.",
+    terms: "channel access shared indirect members acceso canal compartido miembros indirectos 共有チャネル 間接メンバー",
+    path: channelPath + "/allMembers", operationId: "teams.channels.ListAllMembers", documentation: "channel-list-allmembers",
+    fields: { id: "id", displayName: textOrNull }, produces: { field: "id", kind: "teams.accessMember" },
+  }),
+  defineRead({
+    ...accessMembers, op: "teams.accessMember", paging: "single",
+    label: { en: "Check a direct or indirect channel member’s roles", es: "Consultar los roles de un miembro directo o indirecto del canal", ja: "チャネルの直接または間接メンバーの役割を確認" },
+    description: "Check one person’s name and roles in a hosted channel. Membership may come through a shared team in another organization.",
+    terms: "channel membership roles shared access roles canal compartido チャネル メンバー 役割 共有",
+    path: channelPath + "/allMembers/{conversationMember-id}", operationId: "teams.channels.GetAllMembers",
+    documentation: "channel-get-allmembers", args: { ...channel.args, memberId: "id" },
+    ids: { ...channel.ids, "conversationMember-id": "memberId" }, example: { ...channel.example, memberId: "selected" },
+    consumes: { ...channel.consumes, memberId: { kind: "teams.accessMember", from: ["teams.accessMembers"], parents: ["teamId", "channelId"] } },
+    fields: { id: "id", ...memberFields },
+  }),
+];

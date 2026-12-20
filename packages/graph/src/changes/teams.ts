@@ -20,3 +20,6 @@ export const changes: readonly ChangeContract[] = [
   defineChange({ teamsAction: "hideChat" }),
   defineChange({ teamsAction: "unhideChat" }),
 ];
+
+// Offline evidence only. No runtime registration or delegated grant.
+export const unreadAfter = defineChange({ teamsAction: "markUnreadAfter" });

@@ -22,13 +22,13 @@ const reaction = "teams.team.channels.channel.messages.chatMessage";
 const chatSend = "ChatMessage.Send";
 const channelSend = "ChannelMessage.Send";
 type Source = "chat" | "channel" | "chatMessage" | "post" | "reply";
-type Action = "post" | "reply" | "mention" | "quote" | "react" | "unreact" | "forward" | "hide" | "unhide";
+type Action = "post" | "reply" | "mention" | "quote" | "react" | "unreact" | "forward" | "hide" | "unhide" | "unread";
 
 function route(source: Source, action: Action, path: string, operationId: string, documentation: string) {
   const chatSource = source === "chat" || source === "chatMessage";
   return { source, action, path, operationId, documentation, chatSource,
     visibility: action === "hide" || action === "unhide",
-    scope: action === "hide" || action === "unhide" ? "Chat.ReadWrite" : chatSource || action === "forward" ? chatSend : channelSend };
+    scope: action === "hide" || action === "unhide" || action === "unread" ? "Chat.ReadWrite" : chatSource || action === "forward" ? chatSend : channelSend };
 }
 function react(source: "chatMessage" | "post" | "reply", remove: boolean) {
   const name = remove ? "unsetReaction" : "setReaction";
@@ -38,6 +38,8 @@ function react(source: "chatMessage" | "post" | "reply", remove: boolean) {
   return route(source, remove ? "unreact" : "react", path + "/" + name, parent + "." + name, "chatmessage-" + name.toLowerCase());
 }
 const routes = {
+  markUnreadAfter: route("chatMessage", "unread", chat + "/markChatUnreadForUser",
+    "chats.chat.markChatUnreadForUser", "chat-markchatunreadforuser"),
   hideChat: route("chat", "hide", chat + "/hideForUser", "chats.chat.hideForUser", "chat-hideforuser"),
   unhideChat: route("chat", "unhide", chat + "/unhideForUser", "chats.chat.unhideForUser", "chat-unhideforuser"),
   postChat: route("chat", "post", chatMessages, "chats.CreateMessages", "chat-post-messages"),
@@ -57,6 +59,7 @@ type Route = ReturnType<typeof route>;
 export type TeamsChangeSpec = { teamsAction: keyof typeof routes };
 
 const copy: Record<keyof typeof routes, [string, string, string]> = {
+  markUnreadAfter: ["Mark messages after this one unread for me", "Marcar como no leídos los mensajes posteriores a este", "このメッセージより後を自分のチャットで未読にする"],
   hideChat: ["Hide this chat for me", "Ocultar este chat para mí", "自分の一覧でこのチャットを非表示にする"],
   unhideChat: ["Unhide this chat for me", "Volver a mostrar este chat para mí", "自分の一覧にこのチャットを再表示する"],
   postChat: ["Send a message to this chat", "Enviar mensaje al chat", "チャットに送信"],
@@ -131,6 +134,7 @@ function inspectRoutes(op: string, r: Route) {
   function conversation(destination: boolean) {
     return [
       get(chat, "chats.chat.GetChat", "chat-get", "Chat.ReadBasic",
+        r.action === "unread" ? "id,chatType,topic,isHiddenForAllMembers,viewpoint.isHidden,viewpoint.lastMessageReadDateTime" :
         r.visibility ? "id,chatType,topic,viewpoint.isHidden" : "id,chatType,topic", false, destination),
       get(chat + "/members", "chats.ListMembers", "chat-list-members", "Chat.ReadBasic", "@odata.type,userId,tenantId,displayName", false, destination),
     ];
@@ -139,7 +143,9 @@ function inspectRoutes(op: string, r: Route) {
     get(team, "teams.team.GetTeam", "team-get", "Team.ReadBasic.All", "id,displayName,isArchived", true),
     get(channel, "teams.GetChannels", "channel-get", "Channel.ReadBasic.All", "id,displayName,membershipType,isArchived", true),
   ];
-  const fields = "id,chatId,channelIdentity,replyToId,messageType,deletedDateTime,lastModifiedDateTime,etag," +
+  const fields = r.action === "unread"
+    ? "id,chatId,channelIdentity,replyToId,messageType,deletedDateTime,createdDateTime,policyViolation,eventDetail"
+    : "id,chatId,channelIdentity,replyToId,messageType,deletedDateTime,lastModifiedDateTime,etag," +
     "body,from,subject,summary,attachments,mentions,onBehalfOf,policyViolation,eventDetail,hostedContents";
   if (r.source === "chatMessage") list.push(get(chatMessage, "chats.GetMessages", "chatmessage-get", "Chat.Read", fields));
   if (r.source === "post" || r.source === "reply") list.push(get(r.source === "post" ? post : reply,
@@ -174,7 +180,55 @@ type Snapshot = Record<string, unknown>;
 type Quote = { text: string; authorId: string; author: string; tenant: string };
 type VerifyCreated = (row: Snapshot) => void;
 
+// Graph also supports an omitted timestamp, which marks a moving last
+// message. Only approve an exact position from one selected message.
+function unreadPosition(value: unknown) {
+  check(typeof value === "string" && z.iso.datetime().safeParse(value).success &&
+    /T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(value) && Number.isFinite(Date.parse(value)));
+  return value;
+}
+
+function unreadPreview(ids: Snapshot, snapshots: Snapshot[], grant: GraphGrant) {
+  const [current, members, selected] = snapshots;
+  check(snapshots.length === 3 && current && members && selected &&
+    snapshots.every(row => !Object.hasOwn(row, "@odata.nextLink") && !Object.hasOwn(row, "@removed")));
+  check(current.id === ids.chatId && (current.chatType === "oneOnOne" || current.chatType === "group" || current.chatType === "meeting") &&
+    object(current.viewpoint) && current.viewpoint.isHidden === false &&
+    (current.isHiddenForAllMembers === undefined || current.isHiddenForAllMembers === false));
+  const { oid, tid } = grant.identity;
+  const value = members.value;
+  check(Array.isArray(value) && value.length > 0 && value.length <= 10 &&
+    value.every(row => object(row) && !Object.hasOwn(row, "@removed")));
+  const roster = value.map(user).sort((a, b) => a.id.localeCompare(b.id));
+  check(roster.some(person => person.id === oid && person.tenant === tid) &&
+    new Set(roster.map(person => person.id.toLowerCase())).size === roster.length);
+  check(selected.id === ids.messageId && selected.chatId === ids.chatId && selected.channelIdentity == null &&
+    selected.replyToId === null && selected.messageType === "message" && selected.deletedDateTime === null &&
+    selected.eventDetail == null && selected.policyViolation == null);
+  const currentRead = unreadPosition(current.viewpoint.lastMessageReadDateTime);
+  const position = unreadPosition(selected.createdDateTime);
+  check(Date.parse(position) < Date.parse(currentRead) && Date.parse(currentRead) <= Date.now());
+  const fields: { label: string; value: string }[] = [];
+  const show = (label: string, value: unknown) => fields.push({ label, value: JSON.stringify(value) });
+  const name = (input: unknown) => {
+    const text = safe(input);
+    check(!/[<>\\]|\/\/|(?:https?|mailto|javascript|data|file|ftp|msteams):|www\.|(?:authkey|access_token|token|code|sig|signature)\s*=/i.test(text.normalize("NFKC")));
+    return text;
+  };
+  show("Chat", { type: current.chatType, topic: current.topic == null ? null : name(current.topic) });
+  show("Participants", roster.map(person => name(person.name)));
+  show("Current read position (UTC)", currentRead);
+  show("Mark messages after this time unread (UTC)", position);
+  show("Concurrency", "Your read position can change after the last check. There is no atomic version check.");
+  return {
+    fields, payload: { user: { id: oid, tenantId: tid }, lastMessageReadDateTime: position },
+    target: hash(["chats", ids.chatId]), quoteTenant: undefined, roster: hash(roster),
+    verifyCreated: () => { throw new GraphError("unavailable"); },
+  };
+}
+
 function preview(r: Route, ids: Snapshot, args: Snapshot, snapshots: Snapshot[], grant: GraphGrant) {
+  if (r.action === "unread") return unreadPreview(ids, snapshots, grant);
   const fields: { label: string; value: string }[] = [];
   const show = (label: string, value: unknown) => fields.push({ label, value: JSON.stringify(value) });
   const forward = r.action === "forward";
@@ -277,7 +331,7 @@ function preview(r: Route, ids: Snapshot, args: Snapshot, snapshots: Snapshot[],
     check(receiptUser(row.from, tid).id === oid);
     checkCreated(row, ids, payload, quote, mentionTenant);
   };
-  return { fields, payload, verifyCreated, quoteTenant: quote?.tenant,
+  return { fields, payload, verifyCreated, quoteTenant: quote?.tenant, roster: undefined,
     target: hash(target ? ["chats", target] : ["teams", ids.teamId, "channels", ids.channelId]) };
 }
 
@@ -370,7 +424,8 @@ function compile(teamsAction: TeamsChangeSpec["teamsAction"]) {
   const [en, es, ja] = copy[teamsAction];
   const forward = r.action === "forward";
   const reactionAction = r.action === "react" || r.action === "unreact";
-  const status = forward ? 200 : reactionAction || r.visibility ? 204 : 201;
+  const personal = r.visibility || r.action === "unread";
+  const status = forward ? 200 : reactionAction || personal ? 204 : 201;
   const version = forward ? "beta" as const : "v1.0" as const;
   const target = r.chatSource ? "chats" : "teams";
   const consumes = consumers(r);
@@ -390,11 +445,11 @@ function compile(teamsAction: TeamsChangeSpec["teamsAction"]) {
   if (reactionAction) {
     shape.reactionType = emojis;
     example.reactionType = "👍";
-  } else if (!forward && !r.visibility) {
+  } else if (!forward && !personal) {
     shape.text = r.action === "quote" ? quoteReply : plain;
     example.text = "Thanks for the update.";
   }
-  const fields = forward || r.visibility ? [] : reactionAction ? ["reactionType"] : r.action === "mention" ? ["text", "mentionId"] : ["text"];
+  const fields = forward || personal ? [] : reactionAction ? ["reactionType"] : r.action === "mention" ? ["text", "mentionId"] : ["text"];
   const schema = z.strictObject(shape);
   const args = z.toJSONSchema(schema);
   const params = Object.keys(shape).map(key => key + ":string").join(",");
@@ -416,9 +471,14 @@ function compile(teamsAction: TeamsChangeSpec["teamsAction"]) {
         "eventDetail", "hostedContents"]),
     preconditions: JSON.stringify({ guard: "teams", teamsAction, args, ids, consumes, destination, fields, status,
       ...(status === 204 && { receiptRevision }),
+      ...(r.action === "unread" && { viewer: "self", requireHidden: false, lastMessageReadDateTime: "earlierSelectedMessage.createdDateTime" }),
       ...(r.visibility && { viewer: "self", requireHidden: r.action === "unhide" }), requiresRights, preflights }),
   });
-  const guidance = Object.freeze(r.visibility ? {
+  const guidance = Object.freeze(r.action === "unread" ? {
+    consequence: "Move your read position back to the selected message’s creation time. Later messages will be marked unread for you. Do not rely on this to retract read receipts.",
+    changed: "Check your current read position and the selected message in Teams before requesting fresh approval.",
+    reconcile: "Check your unread marker in Teams. Microsoft’s empty response cannot confirm the resulting position. Do not retry while the outcome is uncertain.",
+  } : r.visibility ? {
     consequence: r.action === "hide" ? "Hide this chat from your chat list. New activity can make it visible again."
       : "Show this chat in your chat list again.",
     changed: "Check the chat and its current visibility in Teams before requesting fresh approval.",
@@ -433,7 +493,7 @@ function compile(teamsAction: TeamsChangeSpec["teamsAction"]) {
       : "Check the destination in Teams. Do not repeat this action while its outcome is uncertain.",
   });
   const limits = hash([1, transport, guidance, en]);
-  const right = Object.freeze({ id: op, revision: "1", label: en, description: r.visibility ? guidance.consequence : en +
+  const right = Object.freeze({ id: op, revision: "1", label: en, description: personal ? guidance.consequence : en +
     ". Review the conversation, audience and any selected message text before approval.",
     scopes: Object.freeze([r.scope]), effect: "write" as const, limits });
   return { r, schema, ids, consumes, destination, status, operation, preflights, transport, guidance, right, requiresRights };
@@ -500,10 +560,10 @@ export function defineTeamsChange(spec: TeamsChangeSpec) {
         recheck();
         snapshots.push(current);
       }
-      const { fields, payload, target, verifyCreated, quoteTenant } = preview(r, values, args, snapshots, grant);
+      const { fields, payload, target, verifyCreated, quoteTenant, roster } = preview(r, values, args, snapshots, grant);
       const review = { title: operation.label.en, fields, target,
         expiresAt: Math.min(source.expiresAt, dest?.expiresAt ?? Infinity),
-        preconditions: { ids: values, payload, ...(quoteTenant && { quoteTenant }), version: transport.version, operationId: transport.operationId } };
+        preconditions: { ids: values, payload, ...(roster && { roster }), ...(quoteTenant && { quoteTenant }), version: transport.version, operationId: transport.operationId } };
       state = { approved: JSON.stringify(review), url: url(transport.version, r.path, ids, values),
         json: JSON.stringify(payload), verifyCreated, recheck };
       return structuredClone(review);

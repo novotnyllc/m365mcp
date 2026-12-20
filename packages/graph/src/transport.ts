@@ -11,7 +11,7 @@ import { mailDeltaLink, mailNextLink } from "./mail-delta.ts";
 import { isTaskDelta, taskDeltaLink } from "./task-data.ts";
 import { readMedia, type MediaCall } from "./media.ts";
 import { memberDigest } from "./shared-mail.ts";
-import { tagUser } from "./teams-text.ts";
+import { accessMember, tagUser } from "./teams-text.ts";
 import { sharingStamp } from "./file-sharing.ts";
 import { historyReceipts, libraryInput, libraryReceipts, verifyLibraryHistory } from "./file-locations.ts";
 import { ownerRequest } from "./file-owner.ts";
@@ -449,6 +449,8 @@ export class MailReader {
     if (sharing && (!shareStamp || !proof?.business.has("driveId"))) throw new GraphError("invalid_arguments");
     const library = "library" in step ? step.library : undefined;
     const tagMember = op === "teams.tagMember" || op === "teams.channelTagMember";
+    const channelMember = op === "teams.accessMember" && proof?.channelMembers.get("memberId");
+    if (op === "teams.accessMember" && !channelMember) throw new GraphError("invalid_arguments");
     const selectedUser = tagMember && proof?.tagUsers.get("memberId");
     if (tagMember && !selectedUser) throw new GraphError("invalid_arguments");
     const location = library && libraryInput(library, proof);
@@ -554,6 +556,7 @@ export class MailReader {
     const seen = page.seen + rows.length;
     const capped = op === "mail.search" && seen >= 1000;
     const selected = "constrain" in step ? step.constrain(rows) : rows;
+    if (channelMember && accessMember(data) !== channelMember) throw new GraphError("provider_error");
     if (selectedUser && tagUser(data, tid) !== selectedUser) throw new GraphError("provider_error");
     const libraries = library && (library.history ? historyReceipts : libraryReceipts)(library, selected, resolved ?? {}, tid, location);
     const result: Page = { items: selected.map(row => step.project(row, page.series)), complete: link === undefined && !capped };
@@ -572,6 +575,7 @@ export class MailReader {
           sharing: sharing?.status ? shareStamp :
             refs.fileEvidence && op !== namedRoot && this.#extra.has("files.sharing.status") && proof?.business.has("driveId") ?
               sharingStamp(row, tid, oid, resolved.driveId, { folder: resolved.driveItemId }) : undefined,
+          channelMember: op === "teams.accessMembers" ? accessMember(row) : undefined,
           tagUser: op === "teams.tagMembers" || op === "teams.channelTagMembers" ? tagUser(row, tid) : undefined,
           ...libraries?.[index],
           root: refs.rootEvidence ? rootEvidence(row, tid, String(resolved.driveId)) : undefined,

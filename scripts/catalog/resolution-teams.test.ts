@@ -12,7 +12,7 @@ function action(teamsAction: TeamsChangeSpec["teamsAction"]) {
 
 test("every Teams action must prove its reviewed sources and destinations in order", () => {
   for (const name of [
-    "hideChat", "unhideChat", "postChat", "mentionChat", "postChannel", "mentionChannel", "replyChannel", "mentionReply", "quoteChat",
+    "markUnreadAfter", "hideChat", "unhideChat", "postChat", "mentionChat", "postChannel", "mentionChannel", "replyChannel", "mentionReply", "quoteChat",
     "reactChat", "reactPost", "reactReply", "unreactChat", "unreactPost", "unreactReply",
     "forwardChat", "forwardPost", "forwardReply",
   ] as const) {
@@ -64,4 +64,19 @@ test("the direct team roster and picker prove separate projections and an exact 
     { projection: picker.projection }, { path: child.path + "/user" }, { scope: "User.Read.All" }]) {
     assert.throws(() => teamRosterPair(primary, picker, new Map([[child.id, { ...child, ...change }]])));
   }
+});
+
+test("mark unread requires the caller, exact protected message and earlier timestamp", () => {
+  const contract = action("markUnreadAfter");
+  const data = JSON.parse(contract.preconditions);
+  for (const change of [{ viewer: "other" }, { fields: ["lastMessageReadDateTime"] },
+    { lastMessageReadDateTime: undefined }, { requireHidden: true }, { requiresRights: [] },
+    { consumes: { chatId: data.consumes.chatId } }, { receiptRevision: undefined }]) {
+    assert.throws(() => teamsProof({ ...contract, preconditions: JSON.stringify({ ...data, ...change }) }));
+  }
+  assert.throws(() => teamsProof({ ...contract, scope: "ChatMessage.Send" }));
+  assert.throws(() => teamsProof({ ...contract, preflights: contract.preflights.slice(0, 2) }));
+  assert.throws(() => teamsProof({ ...contract, preflights: contract.preflights.map(t => ({
+    ...t, projection: t.projection.replace("createdDateTime", "lastModifiedDateTime"),
+  })) }));
 });

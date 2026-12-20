@@ -116,10 +116,10 @@ test("unexpected verbs, parents, actions and documentation-only paths fail close
 test("reviewed read pairs preserve authority, projection and request shape across versions", () => {
   const reads = resolutions.filter(r => r.kind !== "excluded" && r.kind !== "alias" && r.effect === "read");
   const selected = reads.filter(r => r.kind === "selected");
-  assert.equal(selected.length, 66);
+  assert.equal(selected.length, 68);
   const betaOnly = ["teams.channelTags", "teams.channelTag", "teams.channelTagMembers", "teams.channelTagMember",
-    "teams.sections", "teams.section", "teams.sectionItems"];
-  const stableOnly = ["teams.tags", "teams.tagMembers"];
+    "teams.sections", "teams.section", "teams.sectionItems", "teams.accessMembers", "teams.accessMember"];
+  const stableOnly = ["teams.tags", "teams.tagMembers", "teams.allChannelMembers"];
   assert.equal(reads.length, selected.length * 2 - stableOnly.length - betaOnly.length);
   for (const route of selected) {
     assert.ok(route.kind === "selected");
@@ -129,10 +129,23 @@ test("reviewed read pairs preserve authority, projection and request shape acros
     assert.equal(kind, "selected");
     if (betaOnly.includes(proof.transportId)) {
       assert.equal(version, "beta");
-      assert.equal(resolutions.find(r => r.sourceId === sourceId.replace(/^beta:/, "v1.0:")), undefined);
+      const stable = resolutions.find(r => r.sourceId === sourceId.replace(/^beta:/, "v1.0:"));
+      if (proof.transportId === "teams.accessMembers") assert.ok(stable?.kind === "selected" && stable.transportId === "teams.allChannelMembers");
+      else assert.equal(stable, undefined);
       assert.equal(proof.method, "GET");
       const pre = JSON.parse(proof.preconditions);
-      if (proof.transportId.startsWith("teams.section")) {
+      if (proof.transportId.startsWith("teams.access")) {
+        assert.equal(proof.scope, "ChannelMember.Read.All");
+        assert.deepEqual(pre.consumes.channelId.parents, ["teamId"]);
+        assert.equal(pre.skipSelect, true);
+        if (proof.paging === "page") {
+          assert.equal(pre.skipTop, true);
+          assert.deepEqual(pre.produces, { field: "id", kind: "teams.accessMember" });
+        } else {
+          assert.deepEqual(pre.consumes.memberId,
+            { kind: "teams.accessMember", from: ["teams.accessMembers"], parents: ["teamId", "channelId"] });
+        }
+      } else if (proof.transportId.startsWith("teams.section")) {
         assert.equal(pre.teamsSelf, true);
         assert.equal(proof.scope, "TeamworkSection.Read");
         if (proof.transportId !== "teams.sectionItems") assert.equal(pre.sectionType, "userDefined");
@@ -172,6 +185,11 @@ test("reviewed read pairs preserve authority, projection and request shape acros
     } else assert.doesNotMatch(proof.path, /users|groups|filesFolder|deletedTeams|targetedMessages/);
     const other = resolutions.find(r => r.sourceId === sourceId.replace(/^v1\.0:/, "beta:"));
     if (stableOnly.includes(proof.transportId)) {
+      if (proof.transportId === "teams.allChannelMembers") {
+        assert.ok(other?.kind === "selected" && other.transportId === "teams.accessMembers");
+        assert.equal(JSON.parse(proof.preconditions).produces, undefined);
+        continue;
+      }
       assert.equal(other, undefined);
       assert.equal(proof.paging, "page");
       assert.equal(JSON.parse(proof.preconditions).skipTop, undefined);
@@ -223,10 +241,10 @@ test("only delegated chat listing aliases the signed-in user's chat visibility l
 
 test("selected actions prove separate mention authorities and one explicit forward destination", () => {
   const actions = resolutions.flatMap(r => r.kind === "selected" && r.effect === "write" ? [r] : []);
-  assert.equal(actions.length, 15);
+  assert.equal(actions.length, 16);
   const all = actions.flatMap(r => [r, ...r.siblings ?? []]);
-  assert.equal(all.length, 18);
-  assert.equal(new Set(all.map(a => a.authority)).size, 18);
+  assert.equal(all.length, 19);
+  assert.equal(new Set(all.map(a => a.authority)).size, 19);
   for (const proof of all) {
     assert.equal(proof.method, "POST");
     assert.equal(proof.authority, proof.transportId);
