@@ -140,7 +140,7 @@ for (const [id, ...phrase] of [
   ["teams.members.select", "Pick a team member", "Elegir un miembro del equipo", "チームメンバーを選択"],
   ["teams.member", "Roles for one team member", "Roles de un miembro del equipo", "チームメンバーの役割"],
   ["teams.participantTeams", "Teams of a chat participant", "Equipos de un participante en el chat", "チャット参加者の所属チーム"],
-  ["teams.participantStatus", "Communications presence of this chat participant", "Presencia del participante en comunicaciones", "チャット参加者のコミュニケーションプレゼンス"],
+  ["teams.participantStatus", "Communications presence of this chat participant", "Presencia del participante del chat en Comunicaciones", "チャット参加者のコミュニケーションプレゼンス"],
   ["teams.channelTags", "All channel mention tags", "Etiquetas del canal", "チャネルタグ一覧"],
   ["teams.channelTag", "One channel tag", "Una etiqueta del canal", "チャネルタグの詳細"],
   ["teams.channelTagMembers", "Members of this channel tag", "Miembros de la etiqueta de canal", "チャネルタグのメンバー一覧"],
@@ -227,5 +227,36 @@ test("an otherwise selected direct read never substitutes another producer", asy
     if (parents?.length !== 1) continue;
     const output = await run(prompts[0], "en", parents[0], "hidden");
     assert.doesNotMatch(output, /\w+\.\w+| -> |intentId|JavaScript/, id);
+  }
+});
+
+test("Communications presence requires an unambiguous chat participant in every grant state", async () => {
+  const id = "teams.participantStatus";
+  const queries = [
+    // Earlier labels did not identify the producer.
+    ["Check a participant’s communications presence", "Consultar la presencia de un participante en Comunicaciones", "参加者のコミュニケーションのプレゼンスを確認"],
+    ["Communications presence of a meeting participant", "Presencia de un participante de la reunión en Comunicaciones", "会議参加者のコミュニケーションプレゼンス"],
+    ["Channel participant presence in Communications", "Presencia del participante del canal en Comunicaciones", "チャネル参加者のコミュニケーションのプレゼンス"],
+    ["Communications presence of the participant in the webinar chat", "Presencia en Comunicaciones del participante del chat del seminario web", "ウェビナーのチャット参加者のコミュニケーションプレゼンス"],
+    ["Communications presence of a participant named “Chat”", "Presencia del participante «Chat» en Comunicaciones", "「チャット」という参加者のコミュニケーションプレゼンス"],
+  ];
+  for (const [i, locale] of locales.entries()) {
+    for (const tasks of queries) {
+      for (const state of ["on", "off", "admin-pending", "hidden"]) {
+        const result = await run(tasks[i], locale, id, state);
+        assert.equal(result, "", state + " " + tasks[i]);
+      }
+    }
+  }
+});
+
+test("ordinary presence reads remain distinct from Communications presence", async () => {
+  for (const id of ["teams.presence", "teams.memberPresence"]) {
+    const { operation } = candidates.find(r => r.right.id === id);
+    for (const locale of locales) {
+      const result = await run(operation.label[locale], locale, "teams.participantStatus", "on");
+      assert.equal(result.split("\n")[1]?.split("(")[0], id);
+      assert.doesNotMatch(result, /teams\.participantStatus/);
+    }
   }
 });

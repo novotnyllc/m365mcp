@@ -675,7 +675,7 @@ export const familyTeamsReads: readonly ReadContract[] = [
   }),
   defineRead({
     ...get, op: "teams.participantStatus", topic: "teams.presence", target: "communications",
-    label: { en: "Check a participant’s communications presence", es: "Consultar la presencia de un participante en Comunicaciones", ja: "参加者のコミュニケーションのプレゼンスを確認" },
+    label: { en: "Check a chat participant’s presence through Communications", es: "Consultar la presencia de un participante del chat mediante Comunicaciones", ja: "コミュニケーションでチャット参加者のプレゼンスを確認" },
     description: "Check the availability and activity of a verified chat participant through Communications. Microsoft requires access to presence across your organization.",
     terms: "communications participant presence availability comunicaciones presencia participante プレゼンス 参加者 在席",
     scope: "Presence.Read.All", path: "/communications/presences/{presence-id}", operationId: "communications.GetPresences",
