@@ -12,6 +12,8 @@ import { changes as siteChanges } from "./changes/sharepoint.ts";
 import { changes as taskChanges } from "./changes/tasks.ts";
 import { changes as teamChanges } from "./changes/teams.ts";
 import { defineRead, type ReadContract } from "./contracts.ts";
+import { availabilityReads } from "./reads/calendar-availability.ts";
+import { groupCalendarReads } from "./reads/calendar-group.ts";
 import { selfCalendarReads } from "./reads/calendar-self.ts";
 import { calendarDeltaReads } from "./reads/calendar-delta.ts";
 import { calendarMemberLookup, pendingSharedCalendarReads, sharedCalendarReads } from "./reads/calendar-shared.ts";
@@ -49,6 +51,7 @@ const pendingReads: readonly ReadContract[] = [
   ...familyTeamsReads,
   ...heldTaskReads,
   ...calendarDeltaReads, ...selfCalendarReads,
+  ...groupCalendarReads, ...availabilityReads,
 ];
 
 // Eligible for separate consent and review in the application release snapshot.

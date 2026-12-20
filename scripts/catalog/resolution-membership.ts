@@ -2,6 +2,7 @@ import { noteLocationEvidence } from "./resolution-onenote-locations.ts";
 import { libraryEvidence } from "./resolution-libraries.ts";
 import assert from "node:assert/strict";
 import { photoSpecs, photoSize } from "../../packages/graph/src/people-photo.ts";
+import { groupCalendarSpecs } from "../../packages/graph/src/calendar-group.ts";
 import { groupDirectorySpecs, groupMailSpecs } from "../../packages/graph/src/group-mail.ts";
 import type { sharedMailEvidence } from "./resolution-shared-mail.ts";
 
@@ -16,7 +17,7 @@ const planner = {
   fields: { title: "string", createdDateTime: { nullable: "string" } },
   consumes: { groupId: { kind: "mail.group", from: [authority] } }, matchArgs: { "container.containerId": "groupId" },
 };
-const consumers = [...mail, ...groupDirectorySpecs(), planner, ...photoSpecs().filter(route => route.topic === "people.groups")];
+const consumers = [...mail, ...groupDirectorySpecs(), ...groupCalendarSpecs(), planner, ...photoSpecs().filter(route => route.topic === "people.groups")];
 
 // Direct membership can establish the group selector only. Each child still
 // needs an independent source, grant, parent chain and projection.
@@ -57,6 +58,8 @@ export const membershipEvidence: typeof sharedMailEvidence = (t, source, registr
   assert.deepEqual(p, { args: route.args, ids: route.ids, consumes: route.consumes, groupMail: true,
     ...("produces" in route && { produces: route.produces }), ...("skipTop" in route && { skipTop: route.skipTop }),
     ...(t.id === "mail.groups.summary" && { groupMailSelect: ["groupTypes"] }),
+    ...(t.id.startsWith("calendar.membership.") && t.id !== "calendar.membership.primary" && { groupMailSelect: ["sensitivity"] }),
+    ...("calendarWindow" in route && { calendarWindowDays: 31 }),
     ...(route === planner && { taskContainer: "basicGroup" }),
     ...(joined && { ownPeople: true }), ...("binary" in route && { binary: route.binary }),
     ...("size" in route.args && { photoSizes: photoSize.options }),

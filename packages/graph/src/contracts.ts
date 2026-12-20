@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { GraphError, object, type Operation } from "./mail.ts";
 import { fieldName, identifier, identifiers, projection, type Fields } from "./projection.ts";
+import { validateAvailability, meetingPolicy, meetingQuery } from "./calendar-availability.ts";
 import { calendarChecks, calendarWindow, namedCalendar, schedulePolicy, scheduleQuery, smtp, smtpList, windowDays, occurrenceSegment, reminderLiteral, reminderSegment, windowPath } from "./calendar-guard.ts";
 import { accessSegment, checkHostedType, checkTeamsView, customSection, teamsMessage, tenantParticipant, validateTeams } from "./teams-text.ts";
 import { checkTaskSelf, projectTaskSelf } from "./task-self.ts";
@@ -62,7 +63,7 @@ export type ReadSpec = ReferenceRules & {
     tenantSite?: true; termSet?: true; ownNotebook?: true; sharedNotebook?: true; customContactFolder?: true;
     channelToken?: true; rootEvidence?: true; ownDrive?: true; localItem?: true; workbookEvidence?: true; fileEvidence?: true;
     matchArgs?: Bindings; filter?: { field: string; op: "eq" | "ge" | "le"; arg: string } } |
-  { method: "POST"; workbook?: true; schedule?: true; sideEffectFree: string; body: Bindings }
+  { method: "POST"; workbook?: true; schedule?: true; ownAvailability?: true; meetingTimes?: true; sideEffectFree: string; body: Bindings }
 );
 
 function requireSpec(valid: unknown): asserts valid {
@@ -157,9 +158,9 @@ function parameters(spec: ReadSpec) {
   const notes = noteLocation(spec);
   if (notes?.recent) bound.add("includePersonalNotebooks");
   const groupMail = spec.method === "GET" && spec.groupMail === true ? groupMailPolicy(spec) : undefined;
-  if ("groupMail" in spec || spec.op.startsWith("mail.groups.") || spec.op === "tasks.planner.membershipPlans" ||
-      spec.produces?.kind.startsWith("mail.group") ||
-      Object.values(spec.consumes ?? {}).some(rule => rule.kind.startsWith("mail.group")) ||
+  if ("groupMail" in spec || spec.op.startsWith("mail.groups.") || spec.op.startsWith("calendar.membership.") || spec.op === "tasks.planner.membershipPlans" ||
+      spec.produces?.kind.startsWith("mail.group") || spec.produces?.kind.startsWith("calendar.membership.") ||
+      Object.values(spec.consumes ?? {}).some(rule => rule.kind.startsWith("mail.group") || rule.kind.startsWith("calendar.membership.")) ||
       /^\/me\/memberOf(?:\/|$)|^\/groups\/[^/]+(?:$|\/(?:members|owners|conversations|threads|posts)(?:\/|$))/i.test(spec.path)) {
     requireSpec(groupMail || library?.library === "shared" || notes?.boundary?.authority === "mail.groups.memberships");
   }
@@ -185,7 +186,8 @@ function parameters(spec: ReadSpec) {
       spec.version === "v1.0" && spec.documentation === "user-list" && spec.scope === "User.ReadBasic.All" &&
       spec.filter?.field === "mail" && spec.filter.arg === key && spec.filter.op === "eq" &&
       spec.fields.mail === "string" && !spec.skipSelect && Object.keys(spec.fields).every(k => k === "mail" || k === "displayName"));
-    if (type === "smtpList") requireSpec(spec.method === "POST" && spec.schedule && key === "schedules");
+    if (type === "smtpList") requireSpec(spec.method === "POST" &&
+      (spec.schedule && key === "schedules" || spec.meetingTimes && key === "attendees"));
     const range = spec.method === "GET" && (spec.binary === "textRange" || spec.binary === "textDownload");
     shape[key] = named && key === "name" ? rootName :
       spec.method === "GET" && spec.binary === "noteResource" && key === "index" ? z.int().min(1).max(10) :
@@ -238,7 +240,7 @@ function parameters(spec: ReadSpec) {
       continue;
     }
     if (named && (segment === "root:" || segment === "{item-path}")) continue;
-    if ((ownerFile?.self || spec.method === "GET" && (spec.ownPlanner || spec.ownPeople || spec.taskSelf || spec.ownCalendar)) && segment === "{user-id}") continue;
+    if ((spec.method === "GET" ? ownerFile?.self || spec.taskSelf || spec.ownPlanner || spec.ownPeople || spec.ownCalendar : spec.ownAvailability) && segment === "{user-id}") continue;
     if (spec.method === "GET" && spec.teamsSelf && (segment === "{user-id}" || segment === accessSegment)) continue;
     if (window === "utc" && (segment === occurrenceSegment || segment === reminderSegment)) continue;
     if (sharedMailboxHelpers && segment === inboxSegment) continue;
@@ -283,7 +285,7 @@ function parameters(spec: ReadSpec) {
     requireSpec(!("filter" in spec) && spec.sideEffectFree?.trim() && object(spec.body));
     if (spec.workbook) validateCalculation(spec);
     if (spec.schedule !== undefined || spec.path.endsWith("/getSchedule")) {
-      requireSpec(spec.schedule === true && spec.path === "/me/calendar/getSchedule" && spec.documentation === "calendar-getschedule" &&
+      requireSpec(spec.schedule === true && (spec.ownAvailability || spec.path === "/me/calendar/getSchedule") && spec.documentation === "calendar-getschedule" &&
         spec.paging === "page" && args.schedules === "smtpList" && args.startDateTime === "dateTime" &&
         args.endDateTime === "dateTime" && Object.keys(spec.body).length === 3 && spec.body.schedules === "schedules" &&
         spec.body.startTime === "startDateTime" && spec.body.endTime === "endDateTime" &&
@@ -436,6 +438,7 @@ function checkIdentifierOutputs(spec: ReadSpec, terminal: boolean) {
 // Only trusted, statically reviewed specs enter this compiler. No MCP arguments can supply a descriptor.
 export function defineRead(descriptor: ReadSpec) {
   const spec = structuredClone(descriptor);
+  validateAvailability(spec);
   const { op, revision, effect, target, scope, version, method, path, operationId, documentation, paging } = spec;
   requireSpec(/^[a-z][\w]*(?:\.[a-zA-Z][\w]*)+$/.test(op) && revision.trim() && effect === "read");
   requireSpec((version === "v1.0" || version === "beta") && (method === "GET" || method === "POST") &&
@@ -473,6 +476,7 @@ export function defineRead(descriptor: ReadSpec) {
   requireSpec(schema.safeParse(spec.example).success);
   if (window) calendarWindow(spec.example, window === "utc");
   if (spec.method === "POST" && spec.schedule) scheduleQuery(spec.example);
+  if (spec.method === "POST" && spec.meetingTimes) meetingQuery(spec.example);
   const sharing = sharingPolicy(spec);
   const fields = projection(spec.fields, binary ? 16_000 : 4096, !!cells);
   const single = paging === "single";
@@ -621,6 +625,7 @@ export function defineRead(descriptor: ReadSpec) {
         skipTop: spec.skipTop, pagingKey: spec.pagingKey, matchArgs: spec.matchArgs } : { body: spec.body,
         workbookHelpers: workbook && target === "drives" ? driveHelpers(operationId, op) :
           workbook ? workbookHelpers(operationId, op, version) : undefined,
+        ownAvailability: spec.ownAvailability, meetingTimes: spec.meetingTimes && meetingPolicy,
         schedule: spec.schedule && schedulePolicy }) }),
   };
   const limits = createHash("sha256").update(JSON.stringify(transport)).digest("base64url");
@@ -638,7 +643,7 @@ export function defineRead(descriptor: ReadSpec) {
     // A resource ID is derived privately from the selected page's returned HTML.
     let resolved = binary === "noteResource" ? "/me/onenote/pages/" + encodeURIComponent(String(args.pageId)) :
       path.replace(/\{([\w-]+|id\|name)\}/g, (_, slot: string) => {
-      if (spec.method === "GET" && (ownerFile?.self || spec.ownPlanner || spec.teamsSelf || spec.ownPeople || spec.taskSelf || spec.ownCalendar) && slot === "user-id") {
+      if ((spec.method === "GET" ? ownerFile?.self || spec.taskSelf || spec.ownPlanner || spec.teamsSelf || spec.ownPeople || spec.ownCalendar : spec.ownAvailability) && slot === "user-id") {
         memberAccount(identity);
         return String(identity?.oid);
       }
@@ -665,6 +670,7 @@ export function defineRead(descriptor: ReadSpec) {
     }
     const url = new URL(`https://graph.microsoft.com/${version}${resolved}`);
     const skipTop = spec.method === "GET" && spec.skipTop;
+    const suggestions = spec.method === "POST" && spec.meetingTimes ? meetingQuery(args) : undefined;
     const scheduled = spec.method === "POST" && spec.schedule ? scheduleQuery(args) : undefined;
     if (memberLookup) memberAccount(identity);
     const size = memberLookup ? 2 : scheduled?.size ?? (skipTop ? 10 : typeof args.limit === "number" ? args.limit : 5);
@@ -688,7 +694,7 @@ export function defineRead(descriptor: ReadSpec) {
       }
       url.search = url.search.replaceAll("+", "%20");
     } else {
-      body = scheduled?.body ?? JSON.stringify(Object.fromEntries(Object.entries(spec.body).map(([name, key]) => [name, args[key]])));
+      body = scheduled?.body ?? suggestions?.body ?? JSON.stringify(Object.fromEntries(Object.entries(spec.body).map(([name, key]) => [name, args[key]])));
       if (new TextEncoder().encode(body).length > 16_384) throw new GraphError("too_large");
     }
     const sharedCalendar = spec.method === "GET" ? spec.calendarShared : undefined;
@@ -708,6 +714,7 @@ export function defineRead(descriptor: ReadSpec) {
       return rows;
     }
     function project(row: unknown, series?: string) {
+      if (suggestions) return fields.project(suggestions.project(row));
       if (outlookDelta) {
         if (!series) throw new GraphError("invalid_cursor");
         return fields.project(outlookDelta === "calendar" ? calendarDeltaRow(op, row, series) : contactsDeltaRow(op, row, args, series));

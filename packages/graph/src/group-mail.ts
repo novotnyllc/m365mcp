@@ -1,3 +1,4 @@
+import { groupCalendarPolicy } from "./calendar-group.ts";
 import { createHash } from "node:crypto";
 import type { ReadSpec } from "./contracts.ts";
 import { photoPolicy } from "./people-photo.ts";
@@ -136,6 +137,7 @@ export function groupMailPolicy(spec: ReadSpec): Policy {
     ...groupMembershipProbe(spec.operationId),
     check(data) { validate(!Object.hasOwn(data, "error") && !Object.hasOwn(data, "@removed")); },
   };
+  if (spec.op.startsWith("calendar.membership.")) return { ...groupMembershipProbe(spec.operationId), ...groupCalendarPolicy(spec) };
   const expected = [...selected, ...directoryReads, planner].find(candidate => candidate.op === spec.op);
   const { label: _label, description: _desc, example: _example, terms: _terms, topic, source: _source, ...wire } = spec;
   if (!expected || topic !== (expected === planner ? "tasks.planner" : "mail.groups") ||

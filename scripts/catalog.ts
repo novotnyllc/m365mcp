@@ -25,6 +25,7 @@ import { functionSchema, functionEvidence } from "./catalog/provenance-functions
 import { documentationSource, families, type Area, type Evidence, type Source } from "./catalog/families.ts";
 import { evidenceChanges, evidenceReads } from "../packages/graph/src/registry.ts";
 import { resolvePending, resolveSources, trustedChanges, trustedReads, verifyCoverage, verifyPrerequisites, type Resolution } from "./catalog/resolution.ts";
+import { calendarViewEvidence, groupDeltaEvidence } from "./catalog/provenance-calendar.ts";
 import { calendarEvidence, reminderEvidence, ownRootEvidence, placeEvidence, messageAttachmentEvidence, sharedInboxEvidence, noteEvidence, resourceEvidence, siteEvidence } from "./catalog/provenance-resources.ts";
 import { comparisons, entryPoints, reviewGroups } from "./catalog/resolution-groups.ts";
 import { provenance } from "./catalog/provenance.ts";
@@ -313,6 +314,8 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
   const calendarLinks = versions.flatMap(v => (["calendar-get", "calendar-list-events"] as const).flatMap(slug =>
     calendarEvidence(v, slug, readFileSync(join(resourceDir(v), "../api/" + slug + ".md"), "utf8"), evidence)));
   assert.equal(calendarLinks.length, 28, "changed calendar evidence set");
+  calendarLinks.push(calendarViewEvidence(file("../api/user-list-calendarview.md"), evidence));
+  calendarLinks.push(...groupDeltaEvidence(driveApi("event-delta"), evidence));
   for (const link of calendarLinks) pageScopes.set(link.page, link.scopes);
   const matrix = new Map(calendarLinks.map(link => [link.source.id, link.source]));
   const guide = file("../../../concepts/" + sharedCalendar + ".md");

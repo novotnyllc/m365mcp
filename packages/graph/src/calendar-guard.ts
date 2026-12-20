@@ -83,6 +83,8 @@ export function windowPath(spec: ReadSpec) {
   const reserved = ["calendar.groups.view", "calendar.groups.instances", "calendar.work.occurrences"].includes(spec.op);
   if (!groupView && !instances && !hours && !reminders && !reserved && !("calendarWindow" in spec)) return;
   const fail = () => { throw new Error("Invalid calendar window"); };
+  // groupCalendarPolicy requires this exact scope, protected group and bounded query.
+  if (spec.method === "GET" && spec.groupMail && spec.op === "calendar.membership.view") return "query";
   // sharedCalendar separately closes the paths, fields and protected parent chain.
   if (spec.method === "GET" && spec.sharedResource === "calendar" && spec.calendarWindow === true &&
       spec.paging === "page" && spec.args?.startDateTime === "dateTime" && spec.args.endDateTime === "dateTime" &&
@@ -91,7 +93,7 @@ export function windowPath(spec: ReadSpec) {
   if (spec.method !== "GET" || spec.calendarWindow !== true || spec.paging !== "page" ||
       spec.args?.startDateTime !== "dateTime" || spec.args.endDateTime !== "dateTime" ||
       !Object.values(spec.ids ?? {}).every(key => spec.args?.[key] === "id" && spec.consumes?.[key])) return fail();
-  if (spec.ownCalendar || spec.op === "calendar.mailbox.instances") return "query";
+  if (spec.ownCalendar || spec.op === "calendar.mailbox.instances" || spec.op === "calendar.mailbox.view") return "query";
   if (spec.outlookDelta === "calendar" && spec.path.endsWith("/calendarView/delta")) return "query";
   if (reminders) {
     const time = { dateTime: "string", timeZone: "string" };

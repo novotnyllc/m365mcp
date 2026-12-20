@@ -1,0 +1,58 @@
+import assert from "node:assert/strict";
+import type { Evidence } from "./families.ts";
+
+// The unqualified /me/calendarView URL appears in an absolute interactive
+// request. Both pages show v1.0, so the example supports only the stable URL.
+export function calendarViewEvidence(page: string, input: Evidence) {
+  const key = "v1.0:api/user-list-calendarview.md";
+  const route = "v1.0:me.ListCalendarView";
+  const row = input.sources.find(r => r.id === route);
+  const sample = ['# [HTTP](#tab/http)', '<!-- {', '  "blockType": "request",', '  "name": "user_get_calendarview_e1"',
+    '}-->', '```msgraph-interactive', 'GET https://graph.microsoft.com/v1.0/me/calendarView?' +
+    'startDateTime=2020-01-01T19:00:00-08:00&endDateTime=2020-01-02T19:00:00-08:00', '```'].join("\n");
+  assert(row?.kind === "operation" && row.method === "GET" && row.path === "/me/calendarView" &&
+    row.topic === "Calendar" && row.selector === "me" && row.version === "v1.0" && row.operationId === "me.ListCalendarView" &&
+    !row.body && !row.scopes.length && !row.documentation.length && input.operationEvidence?.get(route)?.url ===
+      "https://learn.microsoft.com/graph/api/user-list-calendarview?view=graph-rest-1.0" &&
+    input.pageScopes.get(key)?.includes("Calendars.ReadBasic") && !input.unsupported?.has(key) &&
+    page.split(sample).length === 2 && page.includes("provide the following required query parameters") &&
+    ["startDateTime", "endDateTime"].every(k => page.split("\n").some(line =>
+      line.startsWith("| " + k + " ") && line.includes("| String |") && line.includes("ISO 8601 format"))) &&
+    page.includes("collection of [event](../resources/event.md) objects"), "unverified /me/calendarView example");
+  const scopes = ["Calendars.ReadBasic"];
+  return { page: key + "#" + route, scopes, source: { ...row, scopes, documentation: ["user-list-calendarview"] } };
+}
+
+// This restriction concerns the event collection. The comparison explicitly
+// permits change tracking on a group calendarView. Never extend it to views,
+// series instances, user calendars or an unreviewed release.
+const groupDelta = [
+  { operation: "groups.group.events.delta", root: "/events" },
+  { operation: "groups.group.calendar.events.delta", root: "/calendar/events" },
+];
+export const unsupportedGroupEvents = groupDelta.flatMap(({ operation, root }) => [
+  "beta:" + operation, "beta:api/event-delta.md#GET /groups/{}" + root + "/delta",
+]);
+
+export function groupDeltaEvidence(page: string, input: Evidence) {
+  const key = "beta:api/event-delta.md";
+  const table = "| Applies to events in user calendars but not group calendars. | Applies to events in user and group calendars. |";
+  const hidden = page.split("<!-- Add back and fix html when group calendars are supported")[1]?.split("-->")[0];
+  assert(input.pageScopes.has(key) && hidden && page.split(table).length === 2 &&
+    page.indexOf("| Delta function on events  | Delta function on calendarView  |") >= 0,
+  "review group event delta support");
+  return groupDelta.map(({ operation, root }) => {
+    const request = "GET /groups/{}" + root + "/delta";
+    const line = "GET /groups/{id}" + root + "/delta";
+    const doc = input.sources.find(s => s.id === key + "#" + request);
+    const row = input.sources.find(s => s.id === "beta:" + operation);
+    assert(hidden.split("\n").some(s => s.trim() === line) && page.split("\n").filter(s => s.trim() === line).length === 1 &&
+      doc?.kind === "documentation" && doc.topic === "Calendar" && doc.method === "GET" && doc.version === "beta" &&
+      doc.documentation === "event-delta" && doc.request === request && doc.path === request.slice(4) &&
+      row?.kind === "operation" && row.version === "beta" && row.topic === "Calendar" && row.selector === "groups" &&
+      row.method === "GET" && row.path === "/groups/{group-id}" + root + "/delta()" && row.operationId === operation &&
+      !row.body && !row.documentation.length && !row.scopes.length && input.operationEvidence?.get(row.id)?.url ===
+      "https://learn.microsoft.com/graph/api/event-delta?view=graph-rest-beta", "review exact group event delta selectors");
+    return { page: key + "#" + row.id, scopes: [] as string[], source: { ...row, documentation: ["event-delta"], scopes: [] as string[] } };
+  });
+}

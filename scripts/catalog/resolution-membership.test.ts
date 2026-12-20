@@ -59,3 +59,16 @@ test("direct group summaries and user names cannot become directory inventory", 
     assert.throws(() => verify({ ...transport, preconditions: JSON.stringify(p) }));
   }
 });
+
+test("group calendars require independent rights, event sensitivity and bounded view evidence", async () => {
+  const { groupCalendarReads } = await import("../../packages/graph/src/reads/calendar-group.ts");
+  for (const { transport } of groupCalendarReads) {
+    assert.deepEqual(verify(transport), [source.id]);
+    assert.throws(() => verify({ ...transport, scope: "Calendars.ReadBasic" }));
+    const p = JSON.parse(transport.preconditions);
+    for (const patch of [{ groupMailHelpers: [] }, { groupMailSelect: ["attendees"] }, { calendarWindowDays: 180 },
+      { consumes: { groupId: { kind: "mail.group", from: ["mail.groups.summary"] } } }]) {
+      assert.throws(() => verify({ ...transport, preconditions: JSON.stringify({ ...p, ...patch }) }));
+    }
+  }
+});

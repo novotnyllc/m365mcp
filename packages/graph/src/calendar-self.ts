@@ -31,7 +31,10 @@ const dates = { startDateTime: "dateTime", endDateTime: "dateTime" } as const;
 const window = { calendarWindow: true, fields: occurrence } as const;
 const files = { documentation: "event-list-attachments", scope: "Calendars.Read",
   fields: { name: "string", contentType: { nullable: "string" }, size: "number", isInline: "boolean" } } as const;
+const { id: _id, ...viewSummary } = occurrence;
 const owners = [
+  { ...base, target: "me", calendarWindow: true, op: "calendar.mailbox.view", path: "/me/calendarView",
+    operationId: "me.ListCalendarView", documentation: "user-list-calendarview", args: dates, fields: viewSummary },
   { ...groupBase, op: "calendar.self.groups", path: groups, operationId: "users.ListCalendarGroups",
     documentation: "user-list-calendargroups", fields: groupFields, produces: produce("calendar.self.groups") },
   { ...groupBase, ...inGroup, op: "calendar.self.group", path: group, operationId: "users.GetCalendarGroups",

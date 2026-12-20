@@ -2,13 +2,15 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { classify, documentationSource, families, type Source } from "../families.ts";
 import { reminderChanges } from "../../../packages/graph/src/changes/calendar.ts";
+import { groupCalendarReads } from "../../../packages/graph/src/reads/calendar-group.ts";
+import { groupMembership } from "../../../packages/graph/src/reads/mail-groups.ts";
 import { selfCalendarReads } from "../../../packages/graph/src/reads/calendar-self.ts";
 import { calendarDeltaReads } from "../../../packages/graph/src/reads/calendar-delta.ts";
 import { reads, reminderView } from "../../../packages/graph/src/reads/calendar.ts";
 import { calendarMemberLookup, sharedCalendarReads, pendingSharedCalendarReads } from "../../../packages/graph/src/reads/calendar-shared.ts";
 import { eligibility } from "../eligibility.ts";
 import { resolveSources, trustedChanges, trustedReads, verifyPrerequisites } from "../resolution.ts";
-import { area, assertSelfEvidence, assertDeltaEvidence, resolutions } from "./calendar.ts";
+import { area, assertAvailabilityEvidence, assertCalendarOperations, assertDeltaEvidence, resolutions } from "./calendar.ts";
 
 function lookup(request: string, slug = "example") {
   return classify(area, documentationSource("v1.0", slug, [], { request, topic: "Calendar", subgroup: "calendar" }));
@@ -305,9 +307,10 @@ test("delta proof requires the exact API request and scope on each version, with
   }
 });
 
-test("signed-in Calendar version matches require the same request, delegated scope, parameters and protected ancestry", () => {
-  const reads = trustedReads(selfCalendarReads);
+test("signed-in and group Calendar version matches require the same request, delegated scope, parameters and protected ancestry", () => {
+  const reads = trustedReads([...selfCalendarReads, ...groupCalendarReads, groupMembership]);
   verifyPrerequisites(reads);
+  assert.throws(() => verifyPrerequisites(reads.filter(r => r.id !== groupMembership.right.id)), /incompatible producer/);
   assert.throws(() => verifyPrerequisites(reads.filter(r => r.id !== "calendar.self.groups")), /incompatible producer/);
   const sources: Source[] = [];
   const pageScopes = new Map<string, string[]>();
@@ -320,7 +323,7 @@ test("signed-in Calendar version matches require the same request, delegated sco
     const requests = apiRequests.get(page) ?? new Set<string>();
     requests.add(request);
     apiRequests.set(page, requests);
-    pageScopes.set(page, [proof.scope]);
+    pageScopes.set(proof.documentation === "calendar-get" || proof.sourceId === "v1.0:me.ListCalendarView" ? page + "#" + proof.sourceId : page, [proof.scope]);
     const preconditions = JSON.parse(proof.preconditions);
     assert.equal(preconditions.ownCalendar, proof.target === "users" ? true : undefined);
     assert.equal(preconditions.args?.userId, undefined);
@@ -332,17 +335,69 @@ test("signed-in Calendar version matches require the same request, delegated sco
       selector: proof.target, id: proof.sourceId, operationId: proof.sourceId.split(":").slice(1).join(":"), version: proof.version,
       documentation: [proof.documentation], method: "GET", path: proof.path, scopes: [proof.scope] });
   }
-  assert.equal(sources.length, 52);
+  assert.equal(sources.length, 65);
   const input = { sources, pageScopes, apiRequests };
-  assertSelfEvidence(input);
+  assertCalendarOperations(input);
+  assert.throws(() => assertCalendarOperations({ ...input, pageScopes: new Map(pageScopes)
+    .set("beta:api/group-list-calendarview.md", ["Calendars.ReadBasic"]) }));
+  const unbound = new Map(pageScopes);
+  unbound.delete("beta:api/calendar-get.md#beta:groups.GetCalendar");
+  unbound.set("beta:api/calendar-get.md", ["Group.Read.All"]);
+  assert.throws(() => assertCalendarOperations({ ...input, pageScopes: unbound }));
   const row = sources.find(r => r.id === "beta:users.calendarGroups.calendars.events.ListInstances");
   assert(row?.kind === "operation");
   const page = "beta:api/event-list-instances.md";
   for (const patch of [{ scope: "Calendars.Read.Shared", scopes: ["Calendars.Read.Shared"] }, { selector: "me" }, { body: true },
     { path: "/users/{user-id}/events/{event-id}/instances" }, { parameters: row.parameters.filter(key => key !== "startDateTime") }]) {
-    assert.throws(() => assertSelfEvidence({ ...input, sources: sources.map(s => s === row ? { ...row, ...patch } : s) }));
+    assert.throws(() => assertCalendarOperations({ ...input, sources: sources.map(s => s === row ? { ...row, ...patch } : s) }));
   }
-  assert.throws(() => assertSelfEvidence({ ...input, unsupported: new Set([page]) }));
-  assert.throws(() => assertSelfEvidence({ ...input, apiRequests: new Map(apiRequests).set(page, new Set(["GET /me/events/{}/instances"])) }));
-  assert.throws(() => assertSelfEvidence({ ...input, pageScopes: new Map(pageScopes).set(page + "#" + row.id, ["Calendars.Read.Shared"]) }));
+  assert.throws(() => assertCalendarOperations({ ...input, unsupported: new Set([page]) }));
+  assert.throws(() => assertCalendarOperations({ ...input, apiRequests: new Map(apiRequests).set(page, new Set(["GET /me/events/{}/instances"])) }));
+  assert.throws(() => assertCalendarOperations({ ...input, pageScopes: new Map(pageScopes).set(page + "#" + row.id, ["Calendars.Read.Shared"]) }));
+});
+
+test("availability POST proofs keep exact paths, versioned bodies and operation-specific scopes", () => {
+  const sources: Source[] = [];
+  const pageScopes = new Map<string, string[]>();
+  const apiRequests = new Map<string, Set<string>>();
+  const groupSchemas = new Map<string, string>();
+  for (const version of ["v1.0", "beta"]) {
+    for (const [operationId, path, slug, scope] of [
+      ["me.findMeetingTimes", "/me/findMeetingTimes", "user-findmeetingtimes", "Calendars.Read.Shared"],
+      ["users.user.findMeetingTimes", "/users/{user-id}/findMeetingTimes", "user-findmeetingtimes", "Calendars.Read.Shared"],
+      ["users.user.calendar.getSchedule", "/users/{user-id}/calendar/getSchedule", "calendar-getschedule", "Calendars.ReadBasic"],
+    ] as const) {
+      const page = version + ":api/" + slug + ".md";
+      const id = version + ":" + operationId;
+      const requests = apiRequests.get(page) ?? new Set<string>();
+      requests.add("POST " + path.replace("{user-id}", "{}"));
+      apiRequests.set(page, requests);
+      pageScopes.set(page, [scope]);
+      groupSchemas.set(id, slug);
+      const self = path.startsWith("/users/");
+      const selector = self ? "users" : "me";
+      sources.push({ kind: "operation", topic: "Calendar", subgroup: "calendar", id, operationId, path, version, selector,
+        method: "POST", documentation: [slug], scopes: [scope], grouped: [], unusual: false, body: true, parameters: self ? ["user-id"] : [] });
+      const proof = resolutions.find(r => r.sourceId === id);
+      assert(proof && proof.kind === (version === "beta" ? "alternate" : "selected"));
+      assert.equal(proof.scope, scope);
+      assert.equal(proof.effect, "read");
+      const controls = JSON.parse(proof.preconditions);
+      assert.equal(controls.ownAvailability, self || undefined);
+      if (slug === "calendar-getschedule") assert.equal(controls.schedule.availabilityViewInterval, 30);
+      else {
+        assert.equal(controls.meetingTimes.requireFree, true);
+        assert.equal(controls.meetingTimes.minimumAttendeePercentage, 100);
+      }
+    }
+  }
+  const input = { sources, pageScopes, apiRequests, groupSchemas };
+  assertAvailabilityEvidence(input);
+  for (const row of sources) {
+    const page = row.version + ":api/" + row.documentation[0] + ".md";
+    assert.throws(() => assertAvailabilityEvidence({ ...input, sources: sources.map(s => s === row ? { ...s, body: false } : s) }));
+    assert.throws(() => assertAvailabilityEvidence({ ...input, groupSchemas: new Map(groupSchemas).set(row.id, "changed") }));
+    assert.throws(() => assertAvailabilityEvidence({ ...input, pageScopes: new Map(pageScopes).set(page, ["Calendars.ReadWrite"]) }));
+    assert.throws(() => assertAvailabilityEvidence({ ...input, apiRequests: new Map(apiRequests).set(page, new Set(["GET /me"])) }));
+  }
 });
