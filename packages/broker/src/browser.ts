@@ -273,7 +273,7 @@ export class Browser {
       response = this.#choices(intent, identity, expires);
     } else {
       requireValid(credential && page.identity && subject(page.identity) === subject(identity));
-      const code = this.authority.issue(offer(page), credential);
+      const code = this.authority.issue({ ...offer(page), identity }, credential);
       response = this.#finish(intent, code);
     }
     response.headers.append('Set-Cookie', cookie(key, '', 0));
