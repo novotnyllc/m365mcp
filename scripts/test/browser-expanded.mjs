@@ -227,12 +227,12 @@ test("Changes to retained program access are visible without expanding unchanged
   await snapshot(page, "retained-confirm", page.locator(allow));
 });
 
-test("A full unchanged grant can be inspected by service and submitted intact", async t => {
+test("A full grant can be inspected, renewed intact and then revoked by service group", async t => {
   const browser = await launch();
   t.after(() => browser.close());
   for (const [size, viewport] of [["desktop", desktop], ["phone", narrow]]) {
     await t.test(size, async t => {
-      const { page, connected } = await start(t, browser, { viewport, prior: ids });
+      const { page, connected, reconnect, disconnected } = await start(t, browser, { viewport, prior: ids });
       assert.deepEqual(await selected(page), ids);
       assert.equal(await page.locator('input[aria-invalid="true"]').count(), 0);
       await measure(t, page, size + " all selected");
@@ -255,6 +255,26 @@ test("A full unchanged grant can be inspected by service and submitted intact", 
       await page.keyboard.press("Enter");
       await page.getByText("Connected", { exact: true }).waitFor();
       assert.deepEqual((await connected()).rights.sort(), ids);
+
+      await reconnect();
+      await page.locator(allow).click();
+      for (const group of await page.locator("[data-workload]").all()) {
+        await group.locator('[data-preset="off"], [data-clear-group]').click();
+      }
+      assert.deepEqual(await selected(page), []);
+      await page.locator(allow).click();
+      const removal = page.locator('[data-review="remove"]');
+      assert.equal(await removal.locator(".permissions > li").count(), ids.length);
+      assert.equal(await removal.locator("details.service-group:not([open])").count(), 10);
+      await measure(t, page, size + " full revocation");
+      await snapshot(page, size + "-all-revoke");
+      const revoke = page.getByRole("button", { name: "Revoke access", exact: true });
+      await tabTo(page, revoke);
+      await revoke.press("Enter");
+      await page.getByRole("link", { name: "Return to Codex" }).waitFor();
+      assert.equal(await page.locator(".permissions > li").count(), ids.length);
+      await snapshot(page, size + "-all-receipt");
+      await disconnected();
     });
   }
 });
@@ -358,6 +378,30 @@ test("Delegated Inbox, directory lookup, sending and programs are independent ch
   assert.ok(![...allowed].some(op => op.startsWith("mail.shared.") || op === "mail.send"));
 });
 
+async function checkHeader(t, page) {
+  const sizing = await page.locator("header select").evaluate(select => {
+    const styles = getComputedStyle(select);
+    const canvas = document.createElement("canvas").getContext("2d");
+    canvas.font = styles.font;
+    const longest = Math.ceil(Math.max(...Array.from(select.options, option => canvas.measureText(option.text).width)));
+    const space = select.clientWidth - parseFloat(styles.paddingLeft) - parseFloat(styles.paddingRight);
+    const text = document.createTreeWalker(select.closest("header"), NodeFilter.SHOW_TEXT);
+    while (text.nextNode() && !text.currentNode.textContent.includes("Productivity Connector")) { /* find the product */ }
+    const title = text.currentNode;
+    const split = ["Productivity", "Connector"].filter(word => {
+      const range = document.createRange();
+      const start = title.textContent.indexOf(word);
+      range.setStart(title, start);
+      range.setEnd(title, start + word.length);
+      return new Set([...range.getClientRects()].map(r => r.top)).size !== 1;
+    });
+    return { longest, space, split };
+  });
+  t.diagnostic("Theme control " + sizing.space + " CSS px after padding, widest label " + sizing.longest + " CSS px");
+  assert.ok(sizing.space >= sizing.longest + 12, "Theme label needs room for the dropdown arrow");
+  assert.deepEqual(sizing.split, [], "Keep the product name readable at increased font sizes");
+}
+
 test("Connection check identifies the client, reviews explicit changes and revokes only that connection", async t => {
   const browser = await launch();
   t.after(() => browser.close());
@@ -367,6 +411,11 @@ test("Connection check identifies the client, reviews explicit changes and revok
   const producers = ["files.drives.list", "files.drive.root.children.list", "files.drive.root.get", "files.drive.item.get",
     "files.textRange", "files.document.docx", "files.document.pptx", "excel.worksheets.list"];
   const exact = [...producers, ...root, ...workbook].sort();
+  const notices = {
+    "en-US": [/local client.*up to two hours/, /Renewal cannot extend the two-hour limit/, "Clear Excel selections"],
+    "es-ES": [/cliente local.*máximo de dos horas/, /renovación no amplía el límite de dos horas/, "Borrar selección de Excel"],
+    "ja-JP": [/ローカルクライアント.*最長 2 時間/, /更新しても最長 2 時間の制限は延長されません/, "Excel の選択をすべて解除"],
+  };
   for (const [locale, viewport, colorScheme, fontSize, version, revoke, receipt, back] of [
     ["en-US", desktop, "light", 16, /no version condition/, "Revoke access", "Connection revoked", "Return to Connection check"],
     ["es-ES", phone, "dark", 20, /sin condición de versión/, "Revocar acceso", "Conexión revocada", "Volver a Connection check"],
@@ -386,7 +435,10 @@ test("Connection check identifies the client, reviews explicit changes and revok
       }
       await identify();
       await checkAppearance(page, colorScheme === "dark");
+      const [notice, limit, clear] = notices[locale];
+      assert.match(await page.locator("p.warning").innerText(), notice);
       await snapshot(page, tag + "start");
+      await checkHeader(t, page);
       await tabTo(page, page.locator(allow));
       await page.locator(allow).press("Enter");
       await page.locator("[data-workload]").first().waitFor();
@@ -417,9 +469,13 @@ test("Connection check identifies the client, reviews explicit changes and revok
       const choices = page.locator('[data-review="selected"] .permissions > li:visible > strong');
       assert.deepEqual((await choices.allTextContents()).sort(), exact.map(id => label(id, locale)).sort());
       assert.match(await page.locator("main").innerText(), version);
+      const renewal = page.getByText(limit);
+      assert.ok(await renewal.isVisible());
+      await snapshot(page, tag + "limit", renewal);
       await measure(t, page, locale + " 16-choice review");
       await snapshot(page, tag + "review", choices.filter({ hasText: label(workbook[0], locale) }));
       await tabTo(page, page.locator(allow));
+      await snapshot(page, tag + "confirm");
       await page.locator(allow).press("Enter");
       await page.getByText("Connected", { exact: true }).waitFor();
       assert.deepEqual((await connected()).rights.sort(), exact);
@@ -427,13 +483,35 @@ test("Connection check identifies the client, reviews explicit changes and revok
       await reconnect();
       await page.locator(allow).click();
       assert.deepEqual(await selected(page), exact);
-      // Excel offers only individual choices. Clear its dependents before turning Files off.
-      for (const id of [...workbook, "excel.worksheets.list"]) await box(page, id).uncheck();
+      const clearExcel = excel.getByRole("button", { name: clear, exact: true });
+      assert.ok(await clearExcel.isEnabled());
+      const search = page.getByRole("searchbox");
+      await search.fill("Files.ReadWrite");
+      assert.ok(await box(page, workbook[0]).isVisible());
+      assert.ok(!await clearExcel.isVisible());
+      await search.press("Escape");
+      await excel.locator("[data-expand]").focus();
+      await tabTo(page, clearExcel);
+      await snapshot(page, tag + "clear");
+      await page.keyboard.press("Space");
+      assert.ok(await clearExcel.isDisabled());
+      assert.ok(await clearExcel.evaluate(el => el === document.activeElement));
+      const remaining = exact.filter(id => id.startsWith("files."));
+      assert.deepEqual(await selected(page), remaining);
+      const tally = page.locator("[data-tally]");
+      assert.equal(await tally.getAttribute("role"), "status");
+      assert.equal(await tally.getAttribute("aria-atomic"), "true");
+      assert.match(await tally.innerText(), /Excel.*13/s);
+      await snapshot(page, tag + "tally", tally);
       await files.locator('[data-preset="off"]').click();
       assert.deepEqual(await selected(page), []);
       await page.locator(allow).click();
       await identify();
       const remove = page.getByRole("button", { name: revoke, exact: true });
+      const removed = page.locator('[data-review="remove"]');
+      assert.equal(await removed.locator(".permissions > li").count(), exact.length);
+      assert.equal(await removed.locator("details.service-group:not([open])").count(), 2);
+      await snapshot(page, tag + "summary", removed);
       await tabTo(page, remove);
       await snapshot(page, tag + "revoke");
       await remove.press("Enter");
@@ -442,6 +520,9 @@ test("Connection check identifies the client, reviews explicit changes and revok
       await identify();
       assert.ok(await page.getByRole("heading", { name: receipt }).isVisible());
       await snapshot(page, tag + "receipt");
+      assert.ok(await link.evaluate(el => !!(el.compareDocumentPosition(document.querySelector("main ul")) &
+        Node.DOCUMENT_POSITION_FOLLOWING)));
+      await snapshot(page, tag + "return", link);
       await disconnected();
       assert.equal((await f.call(other.access_token)).status, 200);
       await link.click();
