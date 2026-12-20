@@ -38,7 +38,7 @@ function task(text: string, keys: Keys) {
     return;
   }
   if (keys.has('step')) {
-    const step = /\b(step|subtask|paso|subtarea)\b|このステップ|このサブタスク/.test(text);
+    const step = /\b(step|subtask|paso|subtarea)\b|この(?:to do\s*)?ステップ|このサブタスク/.test(text);
     return step && (item || keys.has('status') || /\b(checked|done|complete|marked|marcado|completado)\b|完了|チェック済/.test(text))
       ? 'tasks.todo.step' : 'tasks.todo.checklist';
   }
@@ -60,14 +60,20 @@ function notes(text: string, keys: Keys) {
   const shared = keys.has('shared');
   const pick = (name: string) => shared ? 'onenote.shared' + name.charAt(0).toUpperCase() + name.slice(1) : 'onenote.' + name;
   if (keys.has('page')) {
-    if (/\b(plain text|text|body|contents?|written|says|texto|contenido|cuerpo|dice)\b|本文|テキスト|書いてある|内容/.test(text)) return pick('text');
+    if (/\b(plain text|text|body|contents?|written|says|texto|contenido|cuerpo|dice|pone)\b|本文|テキスト|書いてある|書かれ|内容/.test(text)) return pick('text');
     if (/\b(pages|paginas|titles|titulos)\b|一覧|ページ名/.test(text)) return pick('pages');
     if (keys.has('detail') || /\b(title|modified|created|titulo|modifico|creacion)\b|作成日|更新日|タイトル/.test(text)) return pick('page');
     return;
   }
   if (keys.has('group')) {
+    // A group within a group is a child group. A section group in a
+    // notebook is a container, distinct from its member sections.
+    if (/\b(?:groups?|grupos?)\b.*\b(?:inside|in|under|within|dentro|de|en)\b.*\b(?:groups?|grupos?)\b|グループ.*グループ/.test(text))
+      return pick('childGroups');
+    if (/\b(?:section groups?|grupos? de secciones)\b/.test(text) && keys.has('notebook') &&
+        !/\b(?:nested|subgroups?|anidados?)\b/.test(text) || /ノートブック.*セクショングループ/.test(text)) return pick('notebookGroups');
     if (keys.has('child') || /\b(subgroups?|subgrupos?)\b|入れ子|サブグループ/.test(text)) return pick('childGroups');
-    if (/\b(sections (?:inside|in|under|of|belong to)|secciones (?:hay )?(?:dentro|en|del))\b|グループ(内|の).*セクション/.test(text)) return pick('groupSections');
+    if (/\b(sections (?:inside|in|under|of|belong to|does|are in)|secciones (?:hay )?(?:dentro|en|del|contiene))\b|グループ(内|の|配下).*セクション/.test(text)) return pick('groupSections');
     if (keys.has('detail') && !/\b(groups|grupos)\b/.test(text)) return pick('group');
     return pick('notebookGroups');
   }
@@ -179,7 +185,7 @@ function people(text: string, keys: Keys) {
     /\b(reports? to (?:my|the)|reportan a mi)\b|上司の部下/.test(text))) return;
   if (keys.has('direct')) return 'people.reporting.directReports';
   if (keys.has('manager')) return 'people.reporting.manager';
-  if (keys.has('lookup') && /\b(e-?mail|address|correo|direccion)\b|メール/.test(text)) return 'people.directory.lookup';
+  if (keys.has('lookup') && /\b(e-?mail|address|correo|direccion)\b|メール|アドレス/.test(text)) return 'people.directory.lookup';
   if (keys.has('suggestions')) return 'people.suggestions.list';
   if (keys.has('distribution')) return keys.has('detail') ? 'people.lists.get' : 'people.lists.list';
   if (keys.has('photo')) {
@@ -250,7 +256,7 @@ function mail(text: string, keys: Keys) {
     if (keys.has('child')) return 'mail.children';
     if (keys.has('message')) return 'mail.folderMessages';
   }
-  if (keys.has('subscription') || keys.has('draft') && single || keys.has('message') && (keys.has('status') || keys.has('attachment')))
+  if (keys.has('subscription') || keys.has('draft') && (single || keys.has('status') || /\b(still|sigue|es|si|whether)\b|かどうか/.test(text)) || keys.has('message') && (keys.has('status') || keys.has('attachment')))
     return 'mail.messages.status';
   if (keys.has('flag') || keys.has('category')) return 'mail.messages.targets';
   if (keys.has('thread')) return 'mail.thread';
