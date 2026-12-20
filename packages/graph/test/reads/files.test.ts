@@ -68,6 +68,7 @@ test("versions are exported with a dotted version id leaf and the parent chain b
   const version = itemVersions.plan({ driveId: drive, driveItemId: "01ABCDEF" });
   assert.equal(version.url.pathname, "/v1.0/drives/" + drive + "/items/01ABCDEF/versions");
   assert.deepEqual(version.project({ id: "2.0", size: 9 }), { id: "2.0", size: 9 });
+  assert.equal(JSON.parse(itemVersions.transport.preconditions).produces.kind, "files.version");
   assert.throws(() => version.project({ id: "2.0.1", size: 9 }), { message: "provider_error" });
 });
 test("workbook evidence selects the hidden evidence fields without projecting them", () => {
