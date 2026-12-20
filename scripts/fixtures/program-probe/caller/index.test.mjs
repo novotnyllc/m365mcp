@@ -65,13 +65,10 @@ test("the exported Workflow has only its private target and native secret", () =
 
 test("native Workflow invokes the closed synthetic Worker and returns only the report", { timeout: 30000 }, async t => {
   const run = await setup(t);
-  const { nativeWall250, nativeWall1000, ...result } = await run({ id });
-  assert.equal(typeof nativeWall250, "boolean");
-  assert.equal(typeof nativeWall1000, "boolean");
-  assert.ok(!nativeWall1000 || nativeWall250);
+  const result = await run({ id });
   assert.deepEqual(result, {
     status: 200, disabled: true, first: true, second: true, cancellation: true, deadline: true,
-    appRejectedEarly: false, cpuEnforced: false, cpuCompleted: true, control: true, recovery: true, attempts: true, reads: true,
+    fuel: true, asyncFuel: true, control: true, recovery: true, attempts: true, reads: true,
   });
 });
 

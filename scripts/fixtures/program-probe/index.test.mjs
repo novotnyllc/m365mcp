@@ -5,7 +5,6 @@ import { resolve } from "node:path";
 import test from "node:test";
 import { buildWorker } from "../../guest.mjs";
 import { convertV4MiniflareOptions, Miniflare, Response } from "miniflare";
-import { cpu } from "./cpu.ts";
 import { simulatedReads } from "./reads.ts";
 
 const config = JSON.parse(readFileSync(new URL("./wrangler.example.jsonc", import.meta.url), "utf8"));
@@ -65,13 +64,10 @@ test("only one authenticated empty POST can run the fixed native suite", async t
   assert.deepEqual(responses.map(response => response.status).sort(), [200, 409]);
   const response = responses.find(r => r.status === 200);
   assert.equal(response.headers.get("cache-control"), "no-store");
-  const { nativeWall250, nativeWall1000, ...result } = await response.json();
-  assert.equal(typeof nativeWall250, "boolean");
-  assert.equal(typeof nativeWall1000, "boolean");
-  assert.ok(!nativeWall1000 || nativeWall250);
+  const result = await response.json();
   assert.deepEqual(result, {
     disabled: true, first: true, second: true, cancellation: true, deadline: true,
-    appRejectedEarly: false, cpuEnforced: false, cpuCompleted: true, control: true, recovery: true, attempts: true, reads: true,
+    fuel: true, asyncFuel: true, control: true, recovery: true, attempts: true, reads: true,
   });
   assert.equal((await send()).status, 409);
 });
@@ -84,36 +80,6 @@ test("a missing loader consumes the one shot without a retry or diagnostics", as
   assert.equal(response.status, 503);
   assert.equal(await response.text(), "");
   assert.equal((await send()).status, 409);
-});
-
-test("only an early CPU-specific RPC rejection counts as native CPU evidence", async t => {
-  let now = 0;
-  t.mock.method(Date, "now", () => now);
-  for (const [message, elapsed, cpuEnforced] of [
-    ["Worker exceeded CPU time limit.", 60, true], ["Worker exceeded CPU time limit.", 2500, false],
-    ["Worker exceeded resource limits", 1000, false], ["exceededCpu", 250, false],
-    ["Script startup exceeded CPU time limit", 5, false], ["timeout", 5, false], ["internal error", 5, false],
-  ]) {
-    let disposed = false;
-    const code = { mainModule: "fixture.js", limits: { cpuMs: 50, subRequests: 10 } };
-    const loader = {
-      load(value) {
-        assert.equal(value, code);
-        return { getEntrypoint(name, options) {
-          assert.equal(name, undefined);
-          assert.deepEqual(options, { limits: code.limits });
-          return { run() {
-            now += elapsed;
-            return Object.assign(Promise.reject(Error(message)), { [Symbol.dispose]() { disposed = true; } });
-          } };
-        } };
-      },
-    };
-    assert.deepEqual(await cpu(loader, code), {
-      cpuEnforced, cpuCompleted: false, nativeWall250: elapsed >= 250, nativeWall1000: elapsed >= 1000,
-    });
-    assert.equal(disposed, true);
-  }
 });
 
 test("a delayed observer cannot make a late first guest read timely or hide missing signals", async t => {

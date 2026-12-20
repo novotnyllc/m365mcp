@@ -5,7 +5,8 @@ import { Miniflare, convertV4MiniflareOptions, Response } from "miniflare";
 
 const fixture = `
 import { DurableObject } from "cloudflare:workers";
-import { programs } from "../src/loader.ts";
+import { guestModules } from "../src/guest-modules.ts";
+import { programs, ProgramFuelExhausted } from "../src/loader.ts";
 import { programRight } from "../src/program-policy.ts";
 import { rights } from "@m365mcp/graph/src/mail.ts";
 import { MailReader } from "@m365mcp/graph/src/transport.ts";
@@ -21,14 +22,14 @@ export class Authority extends DurableObject {
       return id;
     }
   }), this.ctx.storage.sql);
-  runner = programs(this.ctx.storage.sql, this.env, this.reader);
+  runner = programs(this.ctx.storage.sql, this.env, this.reader, guestModules);
   async fetch(request) {
     const grant = {
       identity: { tid: "synthetic", oid: "test" }, clientId: "fixture", lineage: "one",
       generation: 1, revision: 1, rev: "rev", policyVersion: "v1", rights: [...rights, programRight],
       recheck() {},
       async dispatch(id, prepare) {
-        if (renewal) await new Promise(r => setTimeout(r, 100));
+        if (renewal) await new Promise(r => setTimeout(r, renewal));
         if (id !== "mail.read") throw Error();
         return prepare("fixture")();
       },
@@ -40,7 +41,7 @@ export class Authority extends DurableObject {
       const result = await this.runner.run(grant, input, disconnect ? AbortSignal.timeout(25) : request.signal);
       return Response.json(result);
     } catch (e) {
-      return Response.json({ error: e.code ?? "unknown" });
+      return Response.json({ error: e instanceof ProgramFuelExhausted ? "fuel" : e.code ?? "unknown" });
     }
   }
 }
@@ -165,12 +166,12 @@ test("workerd reserves before launch, counts failures, and preserves direct read
 
 test("workerd closes disconnected, revoked and overdue guests before delayed reads", async t => {
   const { requests, send } = await setup(t);
-  const delayed = 'await new Promise(r=>setTimeout(r,100)); return {data:await read("mail.unread",{})}';
+  const delayed = 'return {data:await read("mail.unread",{})}';
   for (const trigger of [{ disconnect: true }, { revoke: true }]) {
-    assert.deepEqual(await send(delayed, trigger), { error: "unavailable" });
+    assert.deepEqual(await send(delayed, { ...trigger, renewal: 100 }), { error: "unavailable" });
   }
   const started = Date.now();
-  const pending = send(delayed.replace("100", "5300"));
+  const pending = send(delayed, { renewal: 5300 });
   await new Promise(resolve => setTimeout(resolve, 175));
   assert.equal(requests.length, 0);
   assert.deepEqual(await send(count), { error: "throttled" });
@@ -185,12 +186,48 @@ test("workerd closes disconnected, revoked and overdue guests before delayed rea
 test("workerd suppresses abandoned and excessive concurrent requests awaiting renewal", async t => {
   const { requests, send } = await setup(t);
   for (const code of [
-    'void read("mail.unread", {}).catch(()=>{}); await new Promise(r=>setTimeout(r,20)); return {data:1}',
+    'void read("mail.unread", {}).catch(()=>{}); return {data:1}',
     'await Promise.all([1,2,3].map(()=>read("mail.unread",{})));return {data:1}',
   ]) {
-    assert.deepEqual(await send(code, { renewal: true }), { error: "unavailable" });
+    assert.deepEqual(await send(code, { renewal: 100 }), { error: "unavailable" });
   }
   await new Promise(resolve => setTimeout(resolve, 150));
   assert.equal(requests.length, 0);
   assert.equal((await send(count)).data, 2);
+});
+
+test("workerd uses one terminal WASM budget for built-ins, serialization and async resumes", async t => {
+  const { send, requests } = await setup(t);
+  const part = "for (let i = 0; i < 6000; i++) n = (n + i) | 0;";
+  const read = 'await read("mail.unread", {});';
+  for (const code of [
+    'return {data:"a".repeat(100000).toUpperCase().length}',
+    'return {data:{get x(){let n=0;for(let i=0;i<20000;i++)n+=i;return n}}}',
+    'try { let n=0; for(let i=0;i<20000;i++) n+=i; } catch {} ' + read + 'return {data:true}',
+  ]) assert.deepEqual(await send(code), { error: "fuel" });
+  assert.equal(requests.length, 0);
+  assert.deepEqual(await send("let n=0;" + part + read + part + read + "return {data:n}"), { error: "fuel" });
+  assert.equal(requests.length, 1);
+  assert.equal((await send("let n=0;" + part + read + "return {data:n}")).data, 17997000);
+  assert.equal(requests.length, 2);
+});
+
+test("workerd rejects stranded jobs and allocation failures without reporting a fuel trap", async t => {
+  const { send, requests } = await setup(t);
+  for (const code of [
+    "await new Promise(()=>{}); return {data:1}",
+    "for(let i=0;i<300;i++) await 1; return {data:1}",
+    "return {data:new ArrayBuffer(5242880).byteLength}",
+    'throw "fuel"', 'return "fuel"', 'return {data:eval("1")}',
+    "return {data:read.constructor('return true')()}",
+    "return {data:(async()=>{}).constructor('return true')()}",
+    "return {data:(function*(){}).constructor('return true')()}",
+    "return {data:(async function*(){}).constructor('return true')()}",
+  ]) assert.deepEqual(await send(code), { error: "unavailable" }, code);
+  assert.equal(requests.length, 0);
+  assert.deepEqual((await send(`return {data:[typeof fetch,typeof setTimeout,typeof WebAssembly,
+    typeof globalThis.eval,typeof Function,typeof navigator,typeof source,typeof queue]}`)).data, Array(8).fill("undefined"));
+  assert.deepEqual(await send(`return {data:(await Promise.all([read("mail.unread",{}),read("mail.unread",{})])).length}`),
+    { data: 2, coverage: { calls: 2, complete: false } });
+  assert.equal(requests.length, 2);
 });

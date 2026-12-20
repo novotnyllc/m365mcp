@@ -7,11 +7,12 @@ This fixture tests the [program loader](../../../apps/m365/src/loader.ts) agains
 Run from the repository root with the locked dependencies on Node 26.
 
 ```sh
-node --test scripts/fixtures/program-probe/index.test.mjs
+node scripts/guest.mjs
+node --test scripts/fixtures/program-probe/index.test.mjs scripts/fixtures/program-probe/caller/index.test.mjs
 node_modules/.bin/wrangler deploy --dry-run --name closed-local-check --config scripts/fixtures/program-probe/wrangler.example.jsonc --outdir "$PWD/dist/program-probe"
 ```
 
-Local workerd can complete both CPU calculations. The local test expects this behavior. A local pass cannot qualify deployed CPU limits.
+The first command builds the trusted entrypoint and metered interpreter for Wrangler. The tests assemble the same assets in memory and require the interpreter budget to stop both finite workloads in local workerd. A local pass cannot qualify deployed isolation or native CPU enforcement.
 
 ## Run once through a private service binding
 
@@ -24,13 +25,13 @@ Use a fresh, separately approved disposable Worker and a trusted caller in the s
 
 ## Limits and interpretation
 
-The suite can call native `load()` at most seven times, including failures. Six calls use the application loader, each with a five-second host deadline, 50 ms guest CPU and ten subrequests. One additional launch reuses the application's exact CPU test modules, flags and limits in a fresh isolate. It calls the same RPC entrypoint directly with a 2.5-second deadline. Every launch sets the limits on both the code and the entrypoint. Cloudflare documents that [the lower limits apply](https://developers.cloudflare.com/dynamic-workers/usage/limits/). This check cannot distinguish which placement enforced them.
+All seven attempts use the application loader. Every launch gets one new Dynamic Worker, null egress, a five-second host deadline and native limits of 50 ms CPU and ten subrequests on both code and entrypoint. [Cloudflare allows some CPU overruns](https://developers.cloudflare.com/workers/platform/limits/#cpu-time). The native limit alone did not reliably stop a prior finite synthetic workload. This probe qualifies the independent interpreter budget. It cannot establish an exact native CPU cutoff.
 
-- `disabled` checks the missing Loader, missing or false verification and zero allowance. `first` and `second` check fresh globals, explicit denial of a fixed fetch to a reserved invalid domain, blocked dynamic code generation and absence of console, caches, environment and process globals.
-- `cancellation` and `deadline` require the first synthetic read to start within 200 ms, a successful direct read while the guest is active, an aborted signal and no second read. The guest waits 400 ms or 5,300 ms before retrying. Cancellation must finish before 400 ms and the deadline between 4,900 and 5,300 ms. Each observation continues for 700 ms after rejection.
-- The two stress runs each execute up to 384 million dependent integer iterations. Completion produces 963836711. The recovery run adds one million iterations of the same calculation with expected result −657812715. The total cannot exceed 769 million iterations even if the runtime ignores its limits. `appRejectedEarly` only reports that the application rejected in under 2.5 seconds. The application hides the cause. Qualification also requires `cpuEnforced`, a CPU-specific native RPC rejection in under 2.5 seconds. Generic errors and timeouts never establish this. `cpuCompleted` records the expected final integer. If both native booleans are false, the outcome is inconclusive.
-- `control` requires the short calculation's expected result. `recovery` checks a fresh guest read after the limits. `attempts` requires exactly seven launches attempted and `reads` requires exactly three guest reads, each with a live cancellation signal on arrival and an aborted signal after cleanup. Direct checks run separately.
+[The build](../../meter-quickjs.mjs) checks SHA-256 digests of both the pinned QuickJS binary and the metered output. It inserts a nonrenewable 24,000,000-unit counter in WebAssembly. Each function entry, loop iteration and metered block continuation prepays work. Bulk memory operations also pay per byte. This includes startup, parsing, built-ins, asynchronous resumes, serialization and normal cleanup. Units are specific to this build and cannot be converted to CPU milliseconds. Each invocation gets 16 MiB fixed linear memory, a 4 MiB QuickJS heap, a 128 KiB QuickJS stack, at most 1,024 host date helper calls and 256 job or bridge turns. Source enters QuickJS as a string. The Worker executes only trusted modules.
 
-The diagnostic flags `nativeWall250` and `nativeWall1000` indicate whether the native RPC took at least 250 ms or 1,000 ms of wall time. Neither measures CPU time. Cloudflare documents [some flexibility for occasional CPU overruns](https://developers.cloudflare.com/workers/platform/limits/#cpu-time). Completion alone cannot establish the reason a configured threshold failed to stop the calculation.
+- `disabled` checks the missing Loader, missing or false verification and zero allowance. `first` and `second` check fresh globals and absence of fetch, WebAssembly, dynamic code generation, console, caches, environment and process globals.
+- `cancellation` and `deadline` require the first synthetic read to start within 200 ms, a successful direct read while the guest is active, an aborted signal and no second read. The fixture delays that first reply for 400 ms or 5,300 ms. Cancellation must finish before 400 ms and the deadline between 4,900 and 5,300 ms. Observation continues for 700 ms after rejection.
+- `fuel` requires a trap while summing up to 20,000 integers. `asyncFuel` sums up to 6,000 integers on each side of a read and requires exactly one read. Both programs attempt to catch failures and continue with another read. Only a negative counter in the trusted Worker before the deadline qualifies. A timeout, generic error, result or thrown guest string cannot qualify.
+- `control` requires a new guest to sum 6,000 integers to 17,997,000. `recovery` requires its single complete read. Across all scenarios the fixed calculations total at most 38,000 loop iterations. `attempts` requires seven launches, including failures. `reads` requires four guest reads, each with a live signal on arrival and an aborted signal after cleanup. Direct checks run separately.
 
-Require HTTP 200, `cpuCompleted` false and all remaining checks true. Ignore both diagnostic wall flags when deciding qualification. The probe does not test live client disconnection, provider permissions, billing, erasure or platform log retention.
+Require HTTP 200 and every boolean true. The probe does not test live client disconnection, provider permissions, billing, erasure or platform log retention.
