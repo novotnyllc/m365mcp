@@ -19,7 +19,7 @@ import { reads as calendar, pendingCalendarReads } from "./reads/calendar.ts";
 import { reads as excel, booleanCalculations, dateCalculations, textCalculations } from "./reads/excel.ts";
 import { generalTermReads } from "./reads/general-terms.ts";
 import { ownerReads } from "./reads/file-owner.ts";
-import { locationReads, navigationReads } from "./reads/file-locations.ts";
+import { defaultItemReads, libraryHistoryReads, locationReads, navigationReads } from "./reads/file-locations.ts";
 import { sharingReads } from "./reads/file-sharing.ts";
 import { reads as files, driveRootGet, rootByName, officeReads, textDownload } from "./reads/files.ts";
 import { mailDeltaReads } from "./reads/mail-delta.ts";
@@ -44,7 +44,7 @@ const typedCalculations = [...booleanCalculations, ...dateCalculations, ...textC
 const membershipChecks = new Set(["teams.associatedTeams", "teams.myChatMembers", "teams.myChannelAccess"]);
 const pendingReads: readonly ReadContract[] = [
   ...heldTeamsReads.filter(read => !membershipChecks.has(read.right.id)),
-  ...ownerReads,
+  ...ownerReads, ...defaultItemReads, ...libraryHistoryReads,
   ...photoReads, ...personalPeopleReads,
   ...familyTeamsReads,
   ...heldTaskReads,

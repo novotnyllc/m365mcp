@@ -384,14 +384,14 @@ function parameters(spec: ReadSpec) {
     if (spec.localItem !== undefined && !spec.rootEvidence && spec.op !== libraryItem) {
       const drive = spec.matchArgs?.["parentReference.driveId"];
       const slot = /^\/drives\/\{([\w-]+)\}\//.exec(spec.path)?.[1];
-      requireSpec(spec.localItem === true && slot && drive && ids[slot] === drive && args[drive] === "driveId" &&
+      requireSpec(spec.localItem === true && drive && (slot && ids[slot] === drive || library?.implicit && drive === "driveId") && args[drive] === "driveId" &&
         spec.consumes?.[drive] && !spec.fields.remoteItem && !spec.fields.parentReference);
     }
     for (const [path, key] of Object.entries(spec.matchArgs ?? {})) {
       const parts = path.split(".");
       requireSpec(parts.length <= 6 && parts.every(fieldName) &&
         (Object.values(ids).includes(key) || spec.termSet && key === "groupId" || named && key === "driveItemId" ||
-          sharedMailboxHelpers && key === "folderId" || spec.rootEvidence && key === "driveId"));
+          sharedMailboxHelpers && key === "folderId" || (spec.rootEvidence || library?.implicit) && key === "driveId"));
     }
     if (spec.filter) {
       const { field, op, arg } = spec.filter;
@@ -485,7 +485,7 @@ export function defineRead(descriptor: ReadSpec) {
   const keys = [...new Set(Object.values(spec.ids ?? {}))].filter(key => !(shared?.knownFolder && key === "knownFolder"));
   if (planner) keys.push(planner.key);
   if (binary === "noteResource") keys.push("notebookId", "sectionId", "pageId");
-  if (library?.root) keys.unshift(library.key);
+  if (library?.root) keys.unshift(library.implicit ? "driveId" : library.key);
   // Unlike site taxonomy, the general store keeps its named group as an
   // explicit parent even after that selector drops out of the wire route.
   if (target === "termStore" && spec.consumes?.groupId && !keys.includes("groupId")) keys.unshift("groupId");
@@ -553,7 +553,7 @@ export function defineRead(descriptor: ReadSpec) {
   }) : undefined;
   const checks = Object.entries(spec.method === "GET" ? spec.matchArgs ?? {} : {});
   const instance = spec.method === "GET" && spec.matchArgs?.seriesMasterId === "eventId";
-  const select = new Set(ownerFile?.select ?? sharing?.select ?? deltaSelect ?? (root ? rootChecks : fields.select.split(",")));
+  const select = new Set((library?.history?.delta ? library.select : undefined) ?? ownerFile?.select ?? sharing?.select ?? deltaSelect ?? (root ? rootChecks : fields.select.split(",")));
   if (op === "tasks.planner.self.rosterPlans") {
     select.delete("rosterId");
     select.add("container");
@@ -583,7 +583,7 @@ export function defineRead(descriptor: ReadSpec) {
   for (const field of shared?.adapter.select ?? []) select.add(field);
   for (const field of groupMail?.select ?? []) select.add(field);
   const continuation = !single && method === "GET" && !workbook && !memberLookup;
-  const cursors = continuation ? ",cursor?:string" + (mailDelta || outlookDelta || ownerFile?.action === "delta" || isTaskDelta(taskData) ? ",deltaCursor?:string" : "") : "";
+  const cursors = continuation ? ",cursor?:string" + (mailDelta || outlookDelta || ownerFile?.action === "delta" || library?.history?.delta || isTaskDelta(taskData) ? ",deltaCursor?:string" : "") : "";
   const itemType = produces?.as ? fields.type.slice(0, -1) + "," + produces.as + ":string}" : fields.type;
   const result = `{items:${itemType}[],complete:boolean${cursors}}`;
   const operation: Operation & { terms: string; example: Record<string, unknown> } = {
@@ -603,7 +603,7 @@ export function defineRead(descriptor: ReadSpec) {
         outlookDelta, outlookDeltaSelect: outlookDelta ? deltaSelect : undefined, outlookDeltaMarker: outlookDelta && "series-v1",
         mailDeltaMarker: mailDelta ? "series-v1" : undefined,
         ownerFile, sharingSelect: sharing?.select, sharingHelper: sharing?.helper,
-        library: spec.library, librarySelect: library?.select, libraryHelpers: library?.membership?.helpers,
+        library: spec.library, libraryHistory: library?.history, librarySelect: library?.select, libraryHelpers: library?.membership?.helpers,
         noteLocation: notes && { query: notes.query, expand: notes.expand, recent: notes.recent, helpers: notes.helpers },
         groupMail: spec.groupMail, groupMailHelpers: groupMail?.helpers, groupMailSelect: groupMail?.select,
         sharedMember: spec.sharedMember, sharedResource: spec.sharedResource, sharedSelect: shared?.adapter.select, sharedHelpers: shared?.helpers,
@@ -719,6 +719,7 @@ export function defineRead(descriptor: ReadSpec) {
       if (notes) verifyNoteLocation(row, notes);
       if (target === "termStore") checkGeneralTerm(op, row, args);
       if (target === "sites") checkSiteBranch(op, row, args.termId);
+      if (library?.history?.delta) return fields.project(driveDeltaRow(row, args, series, "documentLibrary"));
       if (ownerFile?.action === "delta") return fields.project(driveDeltaRow(row, args, series));
       if (ownerFile && !binary) ownerRow(ownerFile, row, args, identity);
       if (op === "sharepoint.pages.part") row = pagePart(row, args.partId);
