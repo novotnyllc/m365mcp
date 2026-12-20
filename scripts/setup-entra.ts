@@ -64,7 +64,7 @@ export async function setup(args: string[], { run, send }: { run: typeof azure; 
   const str = { type: "string" } as const;
   const { values: v, tokens } = parseArgs({ args, tokens: true, options: {
     subscription: str, tenant: str, operator: str, kind: str, name: str, origin: str, issuer: str, subject: str,
-    "client-id": str, "backend-app-id": str, apply: str, "verify-consent": { type: "boolean" },
+    "client-id": str, "backend-app-id": str, "upgrade-from": str, apply: str, "verify-consent": { type: "boolean" },
   } });
   check(tokens.length === Object.keys(v).length, "Duplicate or invalid options");
   const subscription = guid(v.subscription), tenant = guid(v.tenant), operator = guid(v.operator);
@@ -73,6 +73,9 @@ export async function setup(args: string[], { run, send }: { run: typeof azure; 
   const { kind, name, origin, issuer, subject, apply } = v;
   const verify = v["verify-consent"];
   const api = kind === "backend";
+  const upgrade = v["upgrade-from"];
+  check(upgrade === undefined || (upgrade === "mail-read" && kind === "m365" && client && !verify),
+    "Use --upgrade-from mail-read only on a pinned M365 registration");
   check(api || kind === "m365" || kind === "ferry", "Expected --kind backend, ferry or m365");
   check((kind === "ferry") === !!backend && backend !== graph && client !== graph && (!client || client !== backend),
     "Only ferry needs a separate --backend-app-id");
@@ -127,8 +130,12 @@ export async function setup(args: string[], { run, send }: { run: typeof azure; 
     return items[0];
   }
 
-  const scopes = ["openid", "profile", "offline_access"];
-  if (kind === "m365") scopes.push(...(await import("@m365mcp/graph/src/mail.ts")).delegatedScopes);
+  const identity = ["openid", "profile", "offline_access"];
+  const scopes = [...identity];
+  if (kind === "m365") scopes.push(...(await import("@m365mcp/graph/src/catalog.ts")).delegatedScopes);
+  const previous = upgrade ? [...identity, ...(await import("@m365mcp/graph/src/mail.ts")).delegatedScopes] : undefined;
+  const additions = previous && scopes.filter(scope => !previous.includes(scope));
+  if (previous) check(matches(scopes, [...previous, "Mail.ReadWrite", "Mail.Send"]), "Unexpected mail upgrade delta");
   const resources = api ? [] : [{ appId: graph, scopes }];
   if (backend) resources.push({ appId: backend, scopes: fixture.map(s => s.value) });
   const consent = new Map<string, string[]>();
@@ -138,7 +145,7 @@ export async function setup(args: string[], { run, send }: { run: typeof azure; 
     const exposed = rows(sp.oauth2PermissionScopes);
     if (appId === backend) check((verify || sp.appOwnerOrganizationId === tenant) && matches(exposed, fixture),
       "Unexpected backend owner or scope definitions");
-    consent.set(guid(sp.id), scopes);
+    consent.set(guid(sp.id), previous ?? scopes);
     const resourceAccess = scopes.map(scope => {
       const found = exposed.filter(s => s.value === scope && s.isEnabled === true);
       check(found.length === 1, "Missing or ambiguous delegated scope " + scope);
@@ -147,6 +154,9 @@ export async function setup(args: string[], { run, send }: { run: typeof azure; 
     return { resourceAppId: appId, resourceAccess };
   }));
 
+  const priorAccess = previous && requiredResourceAccess.map(({ resourceAppId, resourceAccess }) => ({
+    resourceAppId, resourceAccess: resourceAccess.filter((_, i) => previous.some(scope => scope === scopes[i])),
+  }));
   const redirectUris = api ? [] : [origin + "/oauth/callback"];
   async function principal(appId: string) {
     const sp = await find("servicePrincipals", `appId eq '${appId}'`,
@@ -171,16 +181,17 @@ export async function setup(args: string[], { run, send }: { run: typeof azure; 
       } else {
         check(grant.consentType === "AllPrincipals" && grant.principalId === null && !approved.has(resource),
           "Ambiguous tenant consent");
-        if (verify) check(matches(names, allowed), "Incomplete tenant consent");
+        if (verify || upgrade) check(matches(names, allowed), "Incomplete tenant consent");
         approved.add(resource);
       }
       grants.push(fingerprint([grant.id, resource, grant.consentType, grant.principalId, names.sort()]));
     }
-    if (verify) check(approved.size === resources.length, "Missing tenant consent");
+    if (verify || upgrade) check(approved.size === resources.length, "Missing tenant consent");
     return { grantCount: grants.length, consentFingerprint: fingerprint(grants.sort()) };
   }
 
-  const target = { tenant, subscription, operator, kind, name, client, origin, issuer, subject, resources };
+  const target = { tenant, subscription, operator, kind, name, client, origin, issuer, subject, resources,
+    ...(upgrade && { upgradeFrom: upgrade, previous, additions }) };
   if (verify) {
     const current = client && await principal(client);
     check(current, "Missing client service principal");
@@ -213,8 +224,12 @@ export async function setup(args: string[], { run, send }: { run: typeof azure; 
     }
     check(app?.appId === id && matches(app, { keyCredentials: [], passwordCredentials: [], appRoles: [] }),
       "Missing app or unexpected credentials or roles");
-    for (const [key, value] of Object.entries(registration)) check(matches(app[key], value), "Registration drift in " + key);
     const path = "applications/" + guid(app.id);
+    for (const [key, value] of Object.entries(registration)) {
+      if (matches(app[key], value)) continue;
+      check(key === "requiredResourceAccess" && priorAccess && matches(app[key], priorAccess), "Registration drift in " + key);
+      changes.push({ method: "PATCH", path, body: { requiredResourceAccess } });
+    }
     check((await list(path + "/owners?$select=id")).every(o => o.id === operator), "Unexpected app owner");
     const identifierUris = api ? ["api://" + id] : [];
     if (!matches(app.identifierUris, identifierUris)) {
@@ -224,6 +239,7 @@ export async function setup(args: string[], { run, send }: { run: typeof azure; 
     const current = await principal(id);
     if (!current) changes.push({ method: "POST", path: "servicePrincipals", body: { appId: id } });
     const credentials = await list(path + "/federatedIdentityCredentials");
+    if (upgrade) check(current && credentials.length === 1, "Upgrade requires existing service principal and trust");
     if (api || !issuer) check(!credentials.length, "Unexpected federated credential");
     else {
       const trust = { name: "cloudflare-worker", issuer, subject, audiences: ["api://AzureADTokenExchange"] };
@@ -240,10 +256,10 @@ export async function setup(args: string[], { run, send }: { run: typeof azure; 
   check(changes.length && apply === digest, "No changes or review digest mismatch");
   let id = client;
   for (const change of changes) {
-    if (client && change.path.endsWith("/federatedIdentityCredentials")) {
+    if (client && (upgrade || change.path.endsWith("/federatedIdentityCredentials"))) {
       const latest = await inspect(client);
       check(latest.consentFingerprint === consentFingerprint && matches(latest.changes, [change]),
-        "Service principal or consent changed before attaching trust. Review again without --apply");
+        "Registration or consent changed before write. Review again without --apply");
     }
     const result = await rest(change.path, change.method, change.body);
     if (change.path === "applications") id = guid(record(result).appId);
