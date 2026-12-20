@@ -25,13 +25,13 @@ function route(path: string, operationId: string) {
 }
 
 const messages = route("/me/messages", "me.ListMessages");
-const detail = route("/me/messages/{message-id}", "me.GetMessages");
+export const detail = route("/me/messages/{message-id}", "me.GetMessages");
 const root = route("/me/mailFolders", "me.ListMailFolders");
 const children = route("/me/mailFolders/{mailFolder-id}/childFolders", "me.mailFolders.ListChildFolders");
 const folder = route("/me/mailFolders/{mailFolder-id}/messages", "me.mailFolders.ListMessages");
 export const routes = [messages, detail, root, children, folder] as const;
 
-const id = /^[A-Za-z0-9_-]{1,512}={0,2}$/;
+export const id = /^[A-Za-z0-9_-]{1,512}={0,2}$/;
 const conversation = /^[A-Za-z0-9_+/-]{1,512}={0,2}$/;
 const query = /^(?=.*[\p{L}\p{N}])[\p{L}\p{M}\p{N} .@_-]+$/u;
 const limit = { type: "integer", minimum: 1, maximum: 10, default: 5 } as const;
