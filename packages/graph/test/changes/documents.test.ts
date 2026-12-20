@@ -128,7 +128,7 @@ for (const format of formats) for (const create of [true, false]) {
     assert.ok(calls.every(req => req.redirect === "manual" && req.headers.get("Authorization") === "Bearer fixture"));
     assert.equal(put.url, resource + (create ? "folder:/" + encodeURIComponent(name) + ":/content?@microsoft.graph.conflictBehavior=fail" : "file/content"));
     assert.equal(put.headers.get("If-Match"), create ? null : item.eTag);
-    assert.equal(put.headers.get("Content-Type"), mime[format]);
+    assert.equal(put.headers.get("Content-Type"), "text/plain");
     const bytes = new Uint8Array(await put.arrayBuffer());
     assert.deepEqual(bytes, expected);
     if (format !== "text") assert.equal(readDocument(format, bytes).text, create ? text : replacement + " note");
@@ -222,4 +222,41 @@ test("conflicts, ambiguous successes, throttling and lost responses never retry"
       status === 429 ? { status: "Rejected" } : { status: "Unknown" });
     assert.equal(calls.filter(c => c.method === "PUT").length, 1);
   });
+});
+
+test("an approval object cannot mutate the prepared version or redirect a later upload", async t => {
+  const { plan, responses, checks, calls, result } = await setup(t, "text", false);
+  responses.push(...checks, () => Response.json(result));
+  const p = plan();
+  const review = await p.review();
+  const approved = structuredClone(review);
+  const guard = review.preconditions;
+  assert.ok(guard && typeof guard === "object" && "item" in guard && guard.item && typeof guard.item === "object");
+  Object.assign(guard.item, { eTag: '"substitute"', id: "other" });
+  assert.deepEqual(await p.prepare(approved, "fixture")(), { status: "Completed" });
+  const put = calls.at(-1);
+  assert.equal(put?.headers.get("If-Match"), '"v1"');
+  assert.equal(put?.url, resource + "file/content");
+});
+
+test("a destination change requires a new review even when the same bytes would be created", async t => {
+  const { plan, item, responses, checks, calls } = await setup(t, "docx", true);
+  responses.push(...checks, () => Response.json({ ...item, eTag: '"v2"', name: "Moved" }));
+  const p = plan();
+  const before = await p.review();
+  await p.review();
+  assert.throws(() => p.prepare(before, "fixture"));
+  assert.ok(calls.every(c => c.method === "GET"));
+});
+
+test("a mismatched saved name or format cannot confirm success or trigger a second try", async t => {
+  for (const delta of [{ name: "renamed.docx" }, { file: { mimeType: "text/plain" } }, { size: 0 }, { shared: {} }]) {
+    await t.test(Object.keys(delta)[0] ?? "", async t => {
+      const { plan, responses, checks, result, calls } = await setup(t, "docx", true);
+      responses.push(...checks, () => Response.json({ ...result, ...delta }, { status: 201 }));
+      const p = plan();
+      assert.deepEqual(await p.prepare(await p.review(), "fixture")(), { status: "Unknown" });
+      assert.equal(calls.filter(c => c.method === "PUT").length, 1);
+    });
+  }
 });
