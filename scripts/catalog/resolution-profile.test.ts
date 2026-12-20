@@ -29,3 +29,32 @@ test("profile selectors are narrower, independently authorized and bound to a si
   child.preconditions = child.preconditions.replace("emails", "phones");
   assert.throws(() => profilePair(first, second, registry));
 });
+
+test("the resolver records one primary list plus its protected selector and visibility item", async () => {
+  const { resolveSources } = await import("./resolution.ts");
+  const list = "people.profile.names";
+  const select = list + ".select";
+  const visibility = list + ".visibility";
+  const first: Transport = { id: list, authority: list, version: "beta", target: "me", effect: "read", scope: "User.Read",
+    method: "GET", path: "/me/profile/names", operationId: "me.profile.ListNames", documentation: "profile-list-names",
+    projection: '{"displayName":{"nullable":"string"},"languageTag":{"nullable":"string"}}', paging: "page", preconditions: "{}" };
+  const second = { ...first, id: select, authority: select, projection: '{"id":"id","displayName":{"nullable":"string"}}',
+    preconditions: JSON.stringify({ produces: { field: "id", kind: select } }) };
+  const item = { ...first, id: visibility, authority: visibility, path: first.path + "/{personName-id}",
+    operationId: "me.profile.GetNames", documentation: "personname-get", paging: "single",
+    preconditions: JSON.stringify({ args: { entryId: "id" }, ids: { "personName-id": "entryId" },
+      consumes: { entryId: { kind: select, from: [select] } } }),
+    projection: '{"id":"id","allowedAudiences":{"nullable":"string"},"lastModifiedDateTime":{"nullable":"string"}}' };
+  const proof = (t: Transport): SiblingProof => ({ ...t, transportId: t.id, kind: "selected",
+    sourceId: "beta:" + t.operationId, reason: "Check the same signed-in profile." });
+  const rows = [first, item].map(t => ({ topic: "People", task: t.id, target: "me", effect: "read", status: "review" as const,
+    members: [{ reason: undefined, evidence: undefined, rule: "profile", source: { id: proof(t).sourceId, version: "beta",
+      topic: "People", subgroup: "profile", method: "GET", path: t.path, kind: "operation" as const, selector: "me",
+      scopes: [t.scope], documentation: [t.documentation], operationId: t.operationId, grouped: [], unusual: false,
+      parameters: [], body: false } }] }));
+  const scopes = new Map([first, item].map(t => ["beta:api/" + t.documentation + ".md", [t.scope]]));
+  const approvals = new Map([["People", [{ ...proof(first), siblings: [proof(second)] }, proof(item)]]]);
+  const decisions = resolveSources(rows, scopes, [first, second, item], approvals);
+  assert.equal(decisions.length, 2);
+  assert.deepEqual(decisions[0]?.siblings, [select]);
+});
