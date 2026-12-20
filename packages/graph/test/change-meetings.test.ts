@@ -60,7 +60,11 @@ test("creating a standalone meeting sends only subject and UTC times and verifie
     body: JSON.stringify({ subject: "Plan", ...when }) });
   for (const reply of [Response.json({ ...meeting, subject: "Other" }, { status: 201 }),
     Response.json({ ...meeting, participants: { ...organizer, attendees: [{ upn: "x" }] } }, { status: 201 }),
-    Response.json({ ...meeting, participants: { organizer: { identity: { user: { id: "someone" } } } } }, { status: 201 })]) {
+    Response.json({ ...meeting, participants: { organizer: { identity: { user: { id: "someone" } } }, attendees: [] } }, { status: 201 }),
+    Response.json({ ...meeting, participants: { organizer: organizer.organizer } }, { status: 201 }),
+    Response.json({ ...meeting, participants: { ...organizer, attendees: null } }, { status: 201 }),
+    Response.json({ ...meeting, participants: { ...organizer, attendees: {} } }, { status: 201 }),
+    Response.json({ ...meeting, participants: undefined }, { status: 201 })]) {
     const again = create.plan(grant, { subject: "Plan", ...when }, reader);
     set(() => reply);
     assert.deepEqual(await again.prepare(await again.review(), "token")(), { status: "Unknown" });
@@ -89,8 +93,9 @@ test("meeting options change only for the verified organizer and only the approv
   assert.equal(get.pathname, "/v1.0/me/onlineMeetings/" + encodeURIComponent(meetingId));
   assert.equal(get.searchParams.get("$select"),
     "id,subject,startDateTime,endDateTime,participants,allowRecording,allowTranscription,recordAutomatically,allowedPresenters");
-  assert.deepEqual(review.fields.slice(-2), [{ label: "allowRecording", value: "true → false" },
-    { label: "allowedPresenters", value: "\"everyone\" → \"organizer\"" }]);
+  assert.deepEqual(review.fields.slice(-3), [{ label: "allowRecording", value: "true → false" },
+    { label: "allowedPresenters", value: "\"everyone\" → \"organizer\"" },
+    { label: "Concurrency", value: "A simultaneous change after the final check may be lost. There is no atomic version check." }]);
   assert.doesNotMatch(JSON.stringify(review), /teams\.example/);
   set(() => Response.json({ ...meeting, allowRecording: false, allowedPresenters: "organizer" }));
   assert.deepEqual(await plan.prepare(review, "token")(), { status: "Completed" });
