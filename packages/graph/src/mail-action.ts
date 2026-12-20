@@ -39,7 +39,7 @@ const descriptors = {
     description: "Email the reviewed unsubscribe command and move this message to Deleted Items.",
     guidance: {
       consequence: "Send the unsubscribe email from your account and move this message to Deleted Items. The sender controls future delivery.",
-      reconcile: "Check Sent Items and Deleted Items and confirm subscription status with the sender before another request.",
+      reconcile: "Check Sent Items and Deleted Items in Outlook and confirm subscription status with the sender before another request.",
       changed: "Review the current message, email destination and unsubscribe command again.",
     },
   },
@@ -110,7 +110,9 @@ export function compileMailAction(spec: MailActionSpec) {
     preconditions: JSON.stringify({ args, consumes, requiresRights, ownOid: op === unsubscribe, body, status: 202, preflights }),
   });
   const limits = digest([1, transport, guidance, label.en]);
-  const right = Object.freeze({ id: op, revision, effect, label: label.en, description, scopes: Object.freeze([scope]), limits });
+  const requiresAny = Object.freeze([Object.freeze(Object.values(consumes).flatMap(rule => rule.from))]);
+  const right = Object.freeze({ id: op, revision, effect, label: label.en, description, scopes: Object.freeze([scope]), limits,
+    ...(requiresRights.length && { requiresRights }), requiresAny });
   const result = "{intentId:string,status:string,approvalUrl?:string,id?:string,guidance?:string}";
   const operation = Object.freeze({ op, right: op, effect, topic: op === bulk ? "mail.folders" : "mail.messages",
     source: "Outlook", label, terms, example: Object.freeze({ [key]: referenceExample }), args, result,

@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { documentationSource, families, type Area, type Evidence, type Source } from "./catalog/families.ts";
 import { extraChanges, extraReads } from "../packages/graph/src/registry.ts";
-import { resolvePending, resolveSources, trustedChanges, trustedReads, verifyCoverage, type Resolution } from "./catalog/resolution.ts";
+import { resolvePending, resolveSources, trustedChanges, trustedReads, verifyCoverage, verifyPrerequisites, type Resolution } from "./catalog/resolution.ts";
 import { calendarEvidence, noteEvidence, resourceEvidence, siteEvidence } from "./catalog/provenance-resources.ts";
 import { reviewGroups } from "./catalog/resolution-groups.ts";
 import { provenance } from "./catalog/provenance.ts";
@@ -284,6 +284,7 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
 
   const reads = trustedReads(extraReads);
   const transports = [...reads, ...trustedChanges(extraChanges, reads)];
+  verifyPrerequisites(transports);
   const available = new Set(resourcePages.keys());
   const all = resolveSources(groups, pageScopes, transports, proofs, evidence.auxiliary);
   const resourceIds = new Set(resourceSources.map(s => s.id));

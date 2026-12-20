@@ -24,8 +24,8 @@ const entra = await generateKeyPair("RS256");
 const worker = await generateKeyPair("RS256");
 const jwk = await exportJWK(entra.publicKey);
 const federation = {
-  iss: "https://oidc.cloudflare.com/accounts/account",
-  sub: "worker:production",
+  iss: "https://oidc.cloudflare.com/accounts/" + "a".repeat(32),
+  sub: "worker:production", execution: "deployed", iat: now, nbf: now,
   aud: "api://AzureADTokenExchange",
   exp: now + 300,
 };
@@ -48,8 +48,12 @@ function fixture(t: TestContext, audience = graph) {
   const config: EntraConfig = {
     audience, clientId, redirectUri: "https://server.example/oauth/callback",
     tenants: { [tid]: reviewed, [other]: reviewed },
-    assertion: { getToken: () => new SignJWT(provider.assertion).setProtectedHeader({ alg: "RS256" })
-      .setJti(String(++provider.issued)).sign(worker.privateKey) },
+    assertionIssuer: federation.iss, assertionSubject: federation.sub,
+    assertion: { getToken() {
+      provider.issued++;
+      return new SignJWT(provider.assertion).setProtectedHeader({ alg: "RS256", kid: "worker" })
+        .setJti(crypto.randomUUID()).sign(worker.privateKey);
+    } },
   };
   t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
     if (init.method === "GET") {
@@ -222,21 +226,45 @@ test("expired, partial, mismatched or malformed proof cannot renew a grant", asy
   }
 });
 
-test("binding failures and preview, sibling or foreign assertions never trigger fallback", async t => {
-  const { config, calls, provider } = fixture(t);
-  const exchange = () => redeem(config, second, "code", verifier);
-  for (const change of [{ sub: "worker:preview" }, { sub: "worker:sibling" }, { iss: federation.iss + "2" },
-    { aud: "other" }, { exp: now }]) {
-    provider.assertion = { ...federation, ...change };
-    await assert.rejects(exchange(), failure);
-  }
-  const ec = await generateKeyPair("ES256");
-  config.assertion = { getToken: () => new SignJWT(federation).setProtectedHeader({ alg: "ES256" }).sign(ec.privateKey) };
-  await assert.rejects(exchange(), failure);
-  config.assertion = { getToken: () => Promise.reject(new Error("private")) };
-  await assert.rejects(exchange(), failure);
-  assert.equal(calls.length, 3);
-});
+for (const audience of [graph, backend]) {
+  test("SF3 blocks unpinned or invalid Worker identities before every token POST for " + audience, async t => {
+    const { config, calls, provider } = fixture(t, audience);
+    const scopes = audience === graph ? second.scopes : ["Fixture.Read"];
+    const leg = { ...second, scopes };
+    const { credential } = await redeem(config, leg, "code", verifier);
+    assert.ok(credential);
+    calls.length = 0;
+    const denied = async (settings: EntraConfig) => {
+      await assert.rejects(redeem(settings, first, "code", verifier), failure);
+      await assert.rejects(redeem(settings, leg, "code", verifier), failure);
+      await assert.rejects(renew(settings, identity, credential, scopes), failure);
+      assert.equal(calls.length, 0);
+    };
+    for (const pins of [
+      { assertionIssuer: undefined }, { assertionSubject: undefined },
+      { assertionIssuer: federation.iss + "/" }, { assertionSubject: federation.sub + ":preview:id" },
+      { assertionIssuer: "https://other.example" }, { assertionSubject: "*" },
+    ]) await denied({ ...config, ...pins });
+    assert.equal(provider.issued, 1);
+    for (const change of [
+      { sub: "worker:sibling" }, { sub: federation.sub + ":preview:id" }, { execution: "preview" },
+      { iss: "https://oidc.cloudflare.com/accounts/" + "b".repeat(32) },
+      { aud: "other" }, { exp: now, iat: now - 300, nbf: now - 300 }, { nbf: now + 600 },
+    ]) {
+      provider.assertion = { ...federation, ...change };
+      await denied(config);
+    }
+    const ec = await generateKeyPair("ES256");
+    const wrong = await new SignJWT(federation).setJti(crypto.randomUUID())
+      .setProtectedHeader({ alg: "ES256", kid: "worker" }).sign(ec.privateKey);
+    provider.assertion = { ...federation };
+    const truncated = (await config.assertion.getToken()).replace(/\.[^.]+$/, ".short");
+    for (const token of ["", "malformed", wrong, truncated]) {
+      await denied({ ...config, assertion: { getToken: async () => token } });
+    }
+    await denied({ ...config, assertion: { getToken: () => Promise.reject(new Error("private")) } });
+  });
+}
 
 test("interaction errors are distinct from outages and never include provider details", async t => {
   const { config, provider } = fixture(t);

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { reachable } from "@m365mcp/broker/src/grants.ts";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { defineChange, isChangeContract, type ChangeSpec } from "../src/change.ts";
@@ -435,5 +436,30 @@ test("only closed mail actions receive the compiler brand and fixed 202 approval
     for (const extra of [{ url: "https://example.test" }, { userId: "other" }, { method: "GET" }, { requiresRights: [] }]) {
       assert.throws(() => defineChange({ mailAction, ...extra }));
     }
+  }
+});
+
+test("compiled prerequisites require every protected source and destination plus explicit actions", () => {
+  const root = defineChange(rootFolder);
+  assert.ok(!("requiresAny" in root.right) && !("requiresRights" in root.right));
+  const change = defineChange({ ...patch, consumes: { task: { kind: "task", from: ["tasks.assigned", "tasks.project"] } } });
+  assert.deepEqual(change.right.requiresAny, [["tasks.assigned", "tasks.project"]]);
+  assert.ok(Object.isFrozen(change.right.requiresAny) && Object.isFrozen(change.right.requiresAny?.[0]));
+  const forward = defineChange({ teamsAction: "forwardReply" });
+  assert.ok(isChangeContract(forward));
+  assert.deepEqual(forward.right.requiresAny, [["teams.joined"], ["teams.channels"], ["teams.posts"], ["teams.replies"], ["teams.chats"]]);
+  assert.deepEqual(forward.right.requiresRights, forward.requiresRights);
+  assert.ok(forward.right.requiresRights?.some(id => id === "teams.postChat"));
+  const unsubscribe = defineChange({ mailAction: "mail.unsubscribe" });
+  assert.deepEqual(unsubscribe.right.requiresRights, ["mail.read", "mail.send", "mail.remove"]);
+  assert.deepEqual(unsubscribe.right.requiresAny, [["mail.messages.targets"]]);
+  const rights = ["mail.messages.targets", "mail.read", "mail.send", "mail.remove"].map(id => ({
+    id, effect: id === "mail.send" ? "send" : id === "mail.remove" ? "write" : "read",
+    revision: "1", scopes: [], label: id, description: id,
+  }));
+  const all = [...rights, unsubscribe.right];
+  for (const mode of ["selected", "eligible"] as const) {
+    assert.ok(reachable(all, mode).includes(unsubscribe.right));
+    for (const missing of rights) assert.ok(!reachable(all.filter(item => item !== missing), mode).includes(unsubscribe.right));
   }
 });

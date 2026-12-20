@@ -3,7 +3,7 @@ import test from "node:test";
 import { defineChange } from "../../packages/graph/src/change.ts";
 import { families, type Source } from "./families.ts";
 import { actionProof } from "./resolution-actions.ts";
-import { resolveSources, trustedChanges, type Resolution } from "./resolution.ts";
+import { resolveSources, trustedChanges, verifyPrerequisites, type Resolution } from "./resolution.ts";
 
 test("the documented sent-items omission requires both separately bound GETs in order", () => {
   const [entry] = trustedChanges([defineChange({ mailAction: "mail.recall" })], []);
@@ -41,4 +41,20 @@ test("unsubscribe binds the own-user selector, send and remove authority and sin
   for (const change of [{ ownOid: false }, { requiresRights: ["mail.read", "mail.send"] }, { body: {} }]) {
     assert.throws(() => actionProof({ ...entry, preconditions: JSON.stringify({ ...JSON.parse(entry.preconditions), ...change }) }));
   }
+});
+
+test("registry closure rejects missing rights, wrong issuer types and unseeded navigation cycles", () => {
+  const [entry] = trustedChanges([defineChange({ mailAction: "mail.unsubscribe" })], []);
+  assert(entry);
+  const producer = { ...entry, id: "mail.messages.targets", preconditions: JSON.stringify({ produces: { kind: "mail.message" } }) };
+  verifyPrerequisites([producer, entry]);
+  assert.throws(() => verifyPrerequisites([entry]), /producer/);
+  assert.throws(() => verifyPrerequisites([producer, { ...entry,
+    preconditions: JSON.stringify({ requiresRights: ["mail.other"] }) }]), /unreachable/);
+  function recursive(kind: string, from: string[]) {
+    return { ...producer, id: "tree", preconditions: JSON.stringify({ produces: { kind }, consumes: { parent: { kind, from } } }) };
+  }
+  assert.throws(() => verifyPrerequisites([recursive("mail.message", ["tree"])]), /unreachable/);
+  assert.throws(() => verifyPrerequisites([producer, recursive("mail.folder", ["tree", producer.id])]), /producer/);
+  verifyPrerequisites([producer, recursive("mail.message", ["tree", producer.id])]);
 });
