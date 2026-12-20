@@ -135,8 +135,10 @@ test("links and markup cannot introduce another Graph selector, host, query, hid
 test("JPEG validation, byte bounds, media type, UTF-8, redirects and text exclusions apply before release", async t => {
   const { run, calls, page, replies } = await fixture(t);
   const sample = photoBytes();
-  replies.push(Response.json(page), document(image), photo(sample), Response.json(page));
+  const optimized = image.replace(ref, ref.replace("0-abc", "thumbnail"));
+  replies.push(Response.json(page), document(optimized), photo(sample), Response.json(page));
   assert.deepEqual((await run({ image: true })).items, [{ mediaType: "image/jpeg", base64: Buffer.from(sample).toString("base64"), text: "" }]);
+  assert.equal(calls[2]?.url, root + "resources/0-abc!1-book!456/content");
   calls.length = 0;
   for (const bad of [plain("x".repeat(4097)), plain("https://example.test"), plain("<script>"), plain("a\u202eb"),
     new Response(Uint8Array.of(255), { headers: { "Content-Type": "text/plain" } }), photo(sample),
@@ -163,3 +165,17 @@ function photoBytes() {
     0xff, 0xda, 0, 12, 3, 1, 0, 2, 0, 3, 0, 0, 63, 0, 3, 0xff, 0xd9,
   );
 }
+
+test("a reference to another notebook or a revoked page producer cannot authorize a resource", async t => {
+  const { grant, page, notebook, list, calls, replies, run } = await fixture(t);
+  const notebookId = await list("onenote.notebooks", {}, { ...notebook, id: "other" });
+  calls.length = 0;
+  await assert.rejects(run({ notebookId }));
+  assert.equal(calls.length, 0);
+  replies.push(Response.json(page), document(attachment), plain(), Response.json(page));
+  grant.recheck = () => {
+    if (calls.length === 2) grant.rights = grant.rights.filter(r => r.id !== "onenote.pages");
+  };
+  await assert.rejects(run());
+  assert.equal(calls.length, 2);
+});

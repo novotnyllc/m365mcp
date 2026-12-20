@@ -15,8 +15,8 @@ const page = "/me/onenote/pages/{onenotePage-id}";
 const operation = "me.onenote.GetResourcesContent";
 const selected = "id,lastModifiedDateTime";
 const expanded = "parentNotebook,parentSection";
-const fields = { mediaType: "string", text: "string", base64: "string" } as const;
-const args = { notebookId: "id", sectionId: "id", pageId: "id", index: "integer", image: "boolean" } as const;
+const fields = Object.freeze({ mediaType: "string", text: "string", base64: "string" } as const);
+const args = Object.freeze({ notebookId: "id", sectionId: "id", pageId: "id", index: "integer", image: "boolean" } as const);
 
 export function noteResourceSpec(shared: boolean) {
   const op = shared ? "onenote.sharedResource" : "onenote.resource";
@@ -36,7 +36,9 @@ export function noteResourceSpec(shared: boolean) {
 export function noteResourceHelpers(spec: ReadSpec, bound: Set<string>) {
   const expected = noteResourceSpec(spec.op === "onenote.sharedResource");
   if (spec.method !== "GET" || spec.version !== "v1.0" || spec.target !== "me" || spec.source !== "OneNote" ||
-      spec.ids || spec.skipSelect || spec.skipTop || spec.pagingKey ||
+      Object.keys(spec).some(key => !Object.hasOwn(expected, key) && ![
+        "method", "version", "target", "source", "revision", "effect", "paging", "topic", "label", "description", "terms", "example",
+      ].includes(key)) ||
       Object.entries(expected).some(([key, value]) => JSON.stringify(Reflect.get(spec, key)) !== JSON.stringify(value))) {
     throw new Error("Invalid OneNote resource reader");
   }
@@ -91,11 +93,13 @@ function linkedResource(html: string, index: number, image: boolean) {
     if ((name === "object" || name === "img") && ++count === index) {
       if (stack[1] !== "body" || stack.slice(2).some(tag => !["div", "p", "span"].includes(tag))) invalid();
       if (name === "img") {
-        if (!image || attrs["data-src-type"] !== "image/jpeg" ||
-            !["image/jpeg", "image/png"].includes(attrs["data-fullres-src-type"] ?? "") ||
+        // src is also accepted as user input. Fetch only the original
+        // resource identified by the output-only data-fullres-src.
+        if (!image || attrs["data-fullres-src-type"] !== "image/jpeg" ||
+            !["image/jpeg", "image/png"].includes(attrs["data-src-type"] ?? "") ||
             attrs.srcset || attrs["data-render-src"]) invalid();
-        resourceId(attrs["data-fullres-src"]);
-        found = resourceId(attrs.src);
+        resourceId(attrs.src);
+        found = resourceId(attrs["data-fullres-src"]);
       } else {
         const filename = attrs["data-attachment"] ?? "";
         if (attrs.classid || attrs.codebase || attrs.archive || attrs.type !== (image ? "image/jpeg" : "text/plain") ||
@@ -132,6 +136,8 @@ export async function readNoteResource(url: URL, values: unknown, proof: Awaited
     if (row.id !== pageId || Object.hasOwn(row, "@odata.nextLink") || Object.hasOwn(row, "@odata.deltaLink") ||
         !object(book) || book.id !== notebookId ||
         typeof book.isShared !== "boolean" || !object(row.parentSection) || row.parentSection.id !== sectionId ||
+        row.parentSection.parentNotebook !== undefined && (!object(row.parentSection.parentNotebook) ||
+          row.parentSection.parentNotebook.id !== notebookId) ||
         !z.iso.datetime({ offset: true }).safeParse(row.lastModifiedDateTime).success ||
         (shared ? !book.isShared || book.userRole !== "Reader" && book.userRole !== "Contributor" : book.userRole !== "Owner")) invalid();
     return JSON.stringify([row.lastModifiedDateTime, book.userRole, book.isShared]);
