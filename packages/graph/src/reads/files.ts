@@ -84,7 +84,7 @@ export const itemVersions = defineRead({
   paging: "page", args: { driveId: "driveId", driveItemId: "driveItemId" },
   ids: { "drive-id": "driveId", "driveItem-id": "driveItemId" },
   consumes: itemRefs,
-  fields: { id: "versionId", size: "number" },
+  fields: { id: "versionId", size: "number" }, produces: { field: "id", kind: "files.version" },
 });
 
 
