@@ -12,15 +12,14 @@ The [M365 catalog](../packages/graph/src/mail.ts) supplies the Graph workload un
 
 ## Pin the operator
 
-Use a human operator authorized to manage these dedicated applications and read their service principals, owners, permissions and grants. The Workers need no setup privileges. Use lowercase GUIDs. Verify the account, subscription and tenant against an independent record before querying the signed-in user. Compare its object ID with the expected operator in this tenant.
+Use a human operator authorized to manage these dedicated applications and read their service principals, owners, permissions and grants. The Workers need no setup privileges. Use lowercase GUIDs. Verify the account, subscription, tenant and operator object ID against an independent record for this organization.
 
 ```sh
 az account list -o table
 az account show --subscription "$SUBSCRIPTION" --query '{account:user.name,subscription:id,tenant:tenantId,cloud:environmentName}'
-az rest --subscription "$SUBSCRIPTION" --method get --url 'https://graph.microsoft.com/v1.0/me?$select=id'
 ```
 
-Use these shell functions in the project root. Set the referenced variables privately. The script checks the active user, enabled subscription and tenant on every invocation. It never switches accounts.
+Use these shell functions in the project root. Set the referenced variables privately. The script checks the enabled subscription, then [requests a Graph token](https://learn.microsoft.com/en-us/cli/azure/account#az-account-get-access-token) for that subscription and validates the tenant and subscription returned by Azure CLI. It uses that one token in memory for the operator check and every directory request, without redirects or account switches. Keep CLI and HTTP tracing off.
 
 ```sh
 setup_entra() {
@@ -35,10 +34,10 @@ setup_m365() { setup_entra --kind m365 --name "$M365_NAME" --origin "$M365_ORIGI
 
 ## Register and review
 
-Use unique display names and distinct canonical HTTPS origins, without paths or trailing slashes. Skip the fixture and Ferry steps for M365 alone. For **each** command below first read the JSON diff. Check the target, permissions, callback and any trust against the deployment inventory. Only after approval, repeat that exact command with `--apply "$REVIEWED_DIGEST"`, using its displayed digest. Never pipe a fresh digest into apply. The digest detects a changed plan and does not authenticate the reviewer.
+Use unique display names and distinct canonical HTTPS origins, without paths or trailing slashes. Skip the fixture and Ferry steps for M365 alone. For **each** command below first read the JSON diff. Check the target, permissions, callback and any trust against the deployment inventory. Only after approval, repeat that exact command with `--apply "$REVIEWED_DIGEST"`, using its displayed digest. Never pipe a fresh digest into apply. The digest covers the plan and a fingerprint of current consent. Review the grant count and reconcile existing grants independently before enabling federation. The script checks consent again immediately before attaching trust and on readback. Graph offers no atomic transaction across these objects.
 
 1. Run `setup_backend` to create only the API registration. Save the returned `client` as `BACKEND_ID`. Run `setup_backend --client-id "$BACKEND_ID"` to set its identifier URI and create its service principal. Verify v2 access tokens with the optional [acct claim](https://learn.microsoft.com/en-us/entra/identity-platform/optional-claims-reference).
-2. Run `setup_ferry` and `setup_m365` separately. Save each returned `client` as `FERRY_ID` or `M365_ID`. Check that all application IDs differ. Expect organizational multitenant confidential Web clients, `acct` in ID tokens, one callback each, no implicit grant, public client, app roles, passwords or certificates.
+2. Run `setup_ferry` and `setup_m365` separately. Save each returned `client` as `FERRY_ID` or `M365_ID`. Check that all application IDs differ. Expect organizational multitenant confidential Web clients, `acct` in ID tokens, one matching callback each on the app and its [service principal](https://learn.microsoft.com/en-us/graph/api/resources/serviceprincipal), no implicit grant, public client, app roles, passwords or certificates.
 3. Deploy each broker inert with no invitations, routes, previews or workers.dev access. Use different Workers, SQLite Durable Objects, key rings and policies. Pin `ENTRA_CLIENT_ID` to its client ID and `ISSUER` to its own HTTPS origin. Configure the [Workers OIDC binding](https://developers.cloudflare.com/workers/configuration/federated-credentials/oidc-tokens/) as `ENTRA_OIDC`, algorithm `RS256`, audience `api://AzureADTokenExchange`. Record the **deployed** issuer and subject printed at deployment. Independently compare the account and Worker IDs with the intended resources. Never paste a token. The issuer must be `https://oidc.cloudflare.com/accounts/<account-id>` and subject exactly `worker:<worker-id>`. Reject preview suffixes, copied subjects and guessed names.
 4. Review and apply each finalization separately. Expect only creation of the corresponding service principal and one [federated credential](https://learn.microsoft.com/en-us/graph/api/resources/federatedidentitycredential). Repeat all finalization commands without `--apply` and require `changes: []` on each.
 
@@ -53,7 +52,13 @@ Directory replication can delay readback. On any failure stop and inspect the ex
 
 For each organization, the administrator independently confirms the publisher, tenant, client ID and the entire static union above. For an external fixture installation first provision the enterprise application for the reviewed API in that tenant. Recheck the tenant and operator there. No approval is needed for the API as a client.
 
-Use Microsoft's [tenant-wide admin consent procedure](https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/grant-admin-consent) separately for each Web application. In the home tenant, after an empty finalization diff, the administrator can instead explicitly run [Azure CLI admin consent](https://learn.microsoft.com/en-us/cli/azure/ad/app/permission#az-ad-app-permission-admin-consent) once per approved client. This grants **all** configured permissions. Stop for any extra permission, resource or application role.
+Use Microsoft's [tenant-wide admin consent procedure](https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/grant-admin-consent) separately for each Web application. In the home tenant, after an empty finalization diff, first check that the Azure CLI default account, subscription and tenant also match the approved target. If they differ use the Entra portal. Only with a matching default can the administrator instead explicitly run [Azure CLI admin consent](https://learn.microsoft.com/en-us/cli/azure/ad/app/permission#az-ad-app-permission-admin-consent) once per approved client. This grants **all** configured permissions. Stop for any extra permission, resource or application role.
+
+```sh
+az account show --query '{account:user.name,subscription:id,tenant:tenantId,cloud:environmentName}'
+```
+
+Only after comparing the default account with the approved target, run this separate authorization command.
 
 ```sh
 az ad app permission admin-consent --subscription "$SUBSCRIPTION" --id "$APPROVED_CLIENT_ID"
@@ -62,8 +67,8 @@ az ad app permission admin-consent --subscription "$SUBSCRIPTION" --id "$APPROVE
 Repeat the operator checks in the consenting tenant, set its subscription, tenant and operator variables, then verify the applicable grants read-only.
 
 ```sh
-setup_entra --kind m365 --client-id "$M365_ID" --verify-consent
-setup_entra --kind ferry --client-id "$FERRY_ID" --backend-app-id "$BACKEND_ID" --verify-consent
+setup_entra --kind m365 --origin "$M365_ORIGIN" --client-id "$M365_ID" --verify-consent
+setup_entra --kind ferry --origin "$FERRY_ORIGIN" --client-id "$FERRY_ID" --backend-app-id "$BACKEND_ID" --verify-consent
 ```
 
 Require exact tenant-wide grants for every listed resource. Individual grants cannot substitute. Record the approved catalog revision and ceiling privately. A missing or refused addition stays pending. Preserve existing choices within the last verified ceiling. For a withdrawal reduce the policy immediately and recheck existing grants. Before expanding permissions, review the new static manifest and serving and rollback builds, approve registration changes independently, then repeat consent verification. A broader token grants no extra local operations.

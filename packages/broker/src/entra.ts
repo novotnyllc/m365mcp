@@ -144,17 +144,19 @@ async function verify(config: EntraConfig, raw: unknown, expected?: Identity) {
   check(token(protectedHeader.kid) && payload.tid === tid && payload.aud === config.clientId);
   check(typeof iat === "number" && Number.isSafeInteger(iat) && iat <= Date.now() / 1000);
   check(token(sub) && typeof oid === "string" && guid.test(oid) && (!expected || expected.oid === oid));
-  check(payload.acct === 0 || payload.acct === "0");
   check(payload.idtyp === undefined || payload.idtyp === "user");
   check(payload.azp === undefined || payload.azp === config.clientId);
   const identity: Identity = { tid, oid, name: label(payload.name) };
   const email = label(payload.email);
   if (/^[^@\s]+@[^@\s]+$/.test(email)) identity.email = email;
-  return { identity, subject: sub, nonce: payload.nonce, issuer: payload.iss };
+  return { identity, subject: sub, nonce: payload.nonce, issuer: payload.iss, member: payload.acct === 0 || payload.acct === "0" };
 }
 
 async function request(config: EntraConfig, scopes: readonly string[], expected: Identity | undefined,
-  grant: Record<string, string>) {
+  grant: Record<string, string>, beforeFetch?: () => void) {
+  let data: unknown;
+  let status: number;
+  let started: number;
   try {
     const { authority, scope } = parameters(config, scopes, expected);
     const assertion = await config.assertion.getToken();
@@ -163,7 +165,8 @@ async function request(config: EntraConfig, scopes: readonly string[], expected:
     check(decodeProtectedHeader(assertion).alg === "RS256" && aud === "api://AzureADTokenExchange");
     check(iss && /^https:\/\/oidc\.cloudflare\.com\/accounts\/[\w-]+$/.test(iss) && sub && /^worker:[\w-]+$/.test(sub));
     check(typeof exp === "number" && Number.isSafeInteger(exp) && exp > Date.now() / 1000);
-    const started = Date.now();
+    started = Date.now();
+    check(beforeFetch?.() === undefined);
     const response = await fetch(authority + "token", {
       method: "POST",
       redirect: "error",
@@ -176,17 +179,17 @@ async function request(config: EntraConfig, scopes: readonly string[], expected:
         client_assertion_type: "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
       }),
     });
-    const data: unknown = await response.json();
-    check(record(data));
-    if (response.status === 400 && typeof data.error === "string" && [
-      "invalid_grant", "interaction_required", "login_required", "account_selection_required", "consent_required",
-    ].includes(data.error)) throw new InteractionRequired();
-    check(response.status === 200 && !("error" in data));
-    return { ...await verify(config, data.id_token, expected), data, started };
-  } catch (error) {
-    if (error instanceof InteractionRequired) throw error;
+    status = response.status;
+    data = await response.json();
+  } catch {
     denied();
   }
+  check(record(data));
+  if (status === 400 && typeof data.error === "string" && [
+    "invalid_grant", "interaction_required", "login_required", "account_selection_required", "consent_required",
+  ].includes(data.error)) throw new InteractionRequired();
+  check(status === 200 && !("error" in data));
+  return { ...await verify(config, data.id_token, expected).catch(denied), data, started };
 }
 
 function credential(config: EntraConfig, scopes: readonly string[], result: Awaited<ReturnType<typeof request>>,
@@ -198,16 +201,21 @@ function credential(config: EntraConfig, scopes: readonly string[], result: Awai
   check(token(access_token) && token(refreshToken) && typeof expires_in === "number" && Number.isSafeInteger(expires_in));
   const expiresAt = started + expires_in * 1000;
   check(Number.isSafeInteger(expiresAt) && expiresAt > Date.now());
-  check(typeof scope === "string");
+  // A verified renewal that no longer proves authority must retire the existing grant.
+  function requireScope(condition: unknown): asserts condition {
+    if (!condition && prior) throw new InteractionRequired();
+    check(condition);
+  }
+  requireScope(typeof scope === "string");
   const granted = new Set<string>();
   const prefix = config.audience + "/";
   for (const raw of scope.split(" ")) {
     if (oidc.has(raw)) continue;
     const name = raw.startsWith(prefix) ? raw.slice(prefix.length) : raw;
-    check(bareScope.test(name) && config.tenants[identity.tid]?.includes(name));
+    requireScope(bareScope.test(name) && config.tenants[identity.tid]?.includes(name));
     granted.add(name);
   }
-  check(scopes.every(scope => granted.has(scope)));
+  requireScope(scopes.every(scope => granted.has(scope)));
   // Previously consented extras never become renewable rights.
   return { accessToken: access_token, refreshToken, expiresAt, scopes, subject, nonceHash };
 }
@@ -227,20 +235,21 @@ export async function redeem(config: EntraConfig, leg: Leg, code: string, verifi
     code_verifier: verifier,
     redirect_uri: config.redirectUri,
   });
-  check(result.nonce === leg.nonce && (issuer === null || issuer === result.issuer));
+  check(result.member && result.nonce === leg.nonce && (issuer === null || issuer === result.issuer));
   const identity = result.identity;
   if (!leg.identity) return { identity };
   return { identity, credential: credential(config, leg.scopes, result, await hash(leg.nonce)) };
 }
 
 export async function renew(config: EntraConfig, identity: Identity, prior: Credential,
-  scopes: readonly string[]): Promise<Credential> {
+  scopes: readonly string[], beforeFetch?: () => void): Promise<Credential> {
   check(token(prior.refreshToken) && scopes.every(scope => prior.scopes.includes(scope)));
   const result = await request(config, scopes, identity, {
     grant_type: "refresh_token",
     refresh_token: prior.refreshToken,
-  });
+  }, beforeFetch);
   check(result.subject === prior.subject);
   if (result.nonce !== undefined) check(token(result.nonce) && await hash(result.nonce) === prior.nonceHash);
+  if (!result.member) throw new InteractionRequired();
   return credential(config, scopes, result, prior.nonceHash, prior);
 }

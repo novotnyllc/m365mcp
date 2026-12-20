@@ -77,7 +77,10 @@ const examples = [
   { op: "mail.folderMessages", args: { id: folder.id }, path: "mailFolders/F%3D/messages" },
 ];
 
-test("every operation has an allow and a deny fixture", () => {
+test("mail.read revision 1 grants only the eight reviewed operations with allow and deny fixtures", () => {
+  assert.equal(rights[0].id, "mail.read");
+  assert.equal(rights[0].revision, "1");
+  assert.deepEqual(rights[0].scopes, ["Mail.Read"]);
   assert.deepEqual(examples.map(x => x.op).sort(), operations.map(x => x.op).sort());
 });
 
@@ -102,6 +105,7 @@ for (const { op, args, path, params, single, folders } of examples) {
     assert.equal(call.headers.get("authorization"), "Bearer synthetic");
     assert.equal(call.headers.get("prefer"), single ? 'outlook.body-content-type="text"' : null);
     const url = new URL(call.url);
+    assert.ok(!url.search.includes("+"));
     assert.equal(url.origin + url.pathname, "https://graph.microsoft.com/v1.0/me/" + path);
     assert.deepEqual(Object.fromEntries(url.searchParams), single ? { $select: summary + ",body" } : {
       $select: folders ? metadata : summary, $top: String(args.limit ?? 5), ...params,
@@ -117,7 +121,7 @@ test("unknown operations, selectors, path escapes and free-form queries fail bef
   for (const id of ["", ".", "..", "m/f", "m\\f", "%2F", "%252F", "a?x", "a#x", "x' or true", "a".repeat(513)]) {
     await assert.rejects(reader.read(grant, "mail.get", { id }), { code: "invalid_arguments" });
   }
-  for (const query of ["", " ", "a".repeat(129), '"&$expand=x', "from:someone", "q\nX", null]) {
+  for (const query of ["", " ", "---", "a".repeat(129), '"&$expand=x', "from:someone", "q\nX", null]) {
     await assert.rejects(reader.read(grant, "mail.search", { query }), { code: "invalid_arguments" });
   }
   for (const args of [null, [], "x", { $select: "*" }, { version: "beta" }, { limit: 11 }, { limit: 0 },
@@ -198,7 +202,7 @@ test("detail returns bounded plain text without splitting a surrogate pair", asy
   await assert.rejects(reader.read(grant, "mail.get", { id: message.id }), { code: "provider_error" });
 });
 
-test("withdrawal before dispatch, during I/O or at cursor commit suppresses every late result", async t => {
+test("withdrawal during I/O suppresses the result and prevents the next dispatch", async t => {
   const started = Promise.withResolvers<void>();
   const release = Promise.withResolvers<Response>();
   const { reader, grant, calls, revoke, records } = fixture(t, () => {
@@ -294,4 +298,44 @@ test("transient read retries re-enter dispatch with the same typed request and a
   assert.equal(dispatches(), 3);
   assert.equal(calls.length, 3);
   assert.equal(new Set(calls.map(call => call.url)).size, 1);
+});
+
+test("a continuation expiring during renewal cannot reach Graph", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_800_000_000_000 });
+  const { reader, grant, calls } = fixture(t, () => Response.json({ value: [], "@odata.nextLink": next }));
+  const page = await reader.read(grant, "mail.list", {});
+  const renewing: GraphGrant = {
+    ...grant,
+    async dispatch(id, prepare) {
+      t.mock.timers.tick(600_000);
+      return grant.dispatch(id, prepare);
+    },
+  };
+  await assert.rejects(reader.read(renewing, "mail.list", {}, page.cursor), { code: "invalid_cursor" });
+  assert.equal(calls.length, 1);
+});
+
+test("a matching search continuation preserves its query and reports the provider cap", async t => {
+  const { reader, grant, calls, records } = fixture(t, request => Response.json({
+    value: [wire], "@odata.nextLink": request.url.includes("$skiptoken") ? undefined : request.url + "&$skiptoken=opaque%3D",
+  }));
+  const args = { query: "line item", limit: 1 };
+  const page = await reader.read(grant, "mail.search", args);
+  await assert.rejects(reader.read(grant, "mail.search", { ...args, query: "other" }, page.cursor), { code: "invalid_cursor" });
+  const raw = records.get(cursorKey);
+  assert.ok(raw);
+  records.set(cursorKey, JSON.stringify({ ...JSON.parse(raw), seen: 999 }));
+  const last = await reader.read(grant, "mail.search", { limit: 1, query: "line item" }, page.cursor);
+  assert.deepEqual(last, { items: [message], complete: false });
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1]?.url, calls[0]?.url + "&$skiptoken=opaque%3D");
+});
+
+test("wrong message, conversation and read status are rejected even on the correct route", async t => {
+  const { reader, grant } = fixture(t, request => Response.json(
+    request.url.includes("/messages/") ? wire : { value: [{ ...wire, isRead: true }] },
+  ));
+  await assert.rejects(reader.read(grant, "mail.get", { id: "other" }), { code: "provider_error" });
+  await assert.rejects(reader.read(grant, "mail.thread", { id: "other" }), { code: "provider_error" });
+  await assert.rejects(reader.read(grant, "mail.unread", {}), { code: "provider_error" });
 });

@@ -150,3 +150,22 @@ test("closed inputs and matching revision precede all workload reads", async () 
     async read() { active = false; return { items: [{ body: "late" }], complete: true }; },
   }), /withdrawn/);
 });
+
+test("display snapshots change independently of profile identity and never route a request", async () => {
+  const revised = {
+    ...account, generation: 2, rev: "new-revision",
+    identity: { ...account.identity, name: "新".repeat(80), nickname: "組".repeat(80), email: "a@b.example" },
+  };
+  const result = await json(post(tool("get_me", {}), {}, revised));
+  assert.deepEqual(result.result.structuredContent, {
+    id: account.profileId, name: revised.identity.name, nickname: revised.identity.nickname, email: revised.identity.email,
+  });
+  const list = await json(post(request("tools/list"), {}, revised));
+  assert.ok(Buffer.byteLength(JSON.stringify(list)) < 5000);
+  assert.ok(list.result.tools[1].description.includes(revised.identity.nickname));
+  assert.doesNotMatch(JSON.stringify(list), /sam@|pr_first|new-revision/);
+  const stale = await json(post(tool("microsoft365_execute", {
+    op: "mail.list", args: {}, rev: account.rev,
+  }), {}, revised));
+  assert.equal(stale.result.isError, true);
+});

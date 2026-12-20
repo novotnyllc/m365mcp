@@ -3,15 +3,15 @@ import { language, localizedLabel } from "./discovery.ts";
 
 const notices = {
   en: {
-    profile: "The client and its model can see your account identifier, available display details and requested mail results. Account identifiers remain the same after reconnecting.",
+    profile: "The client and its model can see your account identifier, name, email, organization and requested mail results when available. Account identifiers remain the same after reconnecting.",
     pending: "Requires administrator approval",
   },
   es: {
-    profile: "El cliente y su modelo pueden ver el identificador de tu cuenta, los datos de perfil disponibles y los resultados de correo solicitados. El identificador se mantiene al volver a conectarte.",
+    profile: "El cliente y su modelo pueden ver el identificador de tu cuenta, tu nombre, correo electrónico, organización y resultados de correo solicitados si están disponibles. El identificador se mantiene al volver a conectarte.",
     pending: "Requiere aprobación del administrador",
   },
   ja: {
-    profile: "クライアントとそのモデルには、アカウント識別子、利用可能なプロフィール情報、要求されたメールの結果が表示されます。再接続しても識別子は変わりません。",
+    profile: "クライアントとそのモデルには、アカウント識別子、利用可能な名前、メールアドレス、組織名、要求されたメールの結果が表示されます。再接続しても識別子は変わりません。",
     pending: "管理者の承認が必要です",
   },
 };

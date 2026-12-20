@@ -14,27 +14,39 @@ function directory() {
   const writes: string[] = [], applications: Row[] = [], principals: Row[] = [];
   const credentials: Row[] = [], grants: Row[] = [], roles: Row[] = [];
   const account = { id: subscription, tenantId: tenant, environmentName: "AzureCloud", user: { type: "user" }, state: "Enabled" };
+  const token = { subscription, tenant, tokenType: "Bearer", accessToken: "synthetic-credential" };
   const exposed = graphScopes.map((value, i) => ({ value, id: id(i + 100), isEnabled: true }));
   function run(args: string[]): unknown {
     assert.deepEqual(args.slice(-5), ["--subscription", subscription, "--only-show-errors", "-o", "json"]);
-    if (args[0] === "account") return account;
-    assert.equal(args[0], "rest");
-    const url = new URL(args[4]!);
+    if (args[1] === "show") return account;
+    assert.deepEqual(args.slice(0, -5), ["account", "get-access-token", "--resource-type", "ms-graph"]);
+    return token;
+  }
+  async function send(input: string, init: RequestInit) {
+    assert.equal(init.redirect, "error");
+    assert.equal(new Headers(init.headers).get("Authorization"), "Bearer synthetic-credential");
+    const data = graphRequest(new URL(input), init);
+    return data === null ? new Response(null, { status: 204 }) : Response.json(data);
+  }
+  function graphRequest(url: URL, init: RequestInit) {
     assert.equal(url.origin, "https://graph.microsoft.com");
     const path = url.pathname.slice("/v1.0/".length);
-    if (args[2] !== "GET") {
+    if (init.method !== "GET") {
       writes.push(path);
-      const body = JSON.parse(args[6]!);
+      assert.equal(typeof init.body, "string");
+      const body = JSON.parse(String(init.body));
       if (path === "applications") {
         const app = { id: id(10), appId: id(11), keyCredentials: [], passwordCredentials: [], appRoles: [], identifierUris: [], ...body };
         applications.push(app);
         return app;
       }
       if (path === "servicePrincipals") {
-        principals.push({ ...body, id: id(21), appOwnerOrganizationId: tenant, servicePrincipalType: "Application",
+        const web = applications[0]!.web;
+        assert.ok(web && typeof web === "object" && "redirectUris" in web);
+        principals.push({ ...body, id: id(21), replyUrls: web.redirectUris, appOwnerOrganizationId: tenant, servicePrincipalType: "Application",
           accountEnabled: true, keyCredentials: [], passwordCredentials: [], appRoles: [] });
       } else if (path === "applications/" + id(10)) {
-        assert.equal(args[2], "PATCH");
+        assert.equal(init.method, "PATCH");
         Object.assign(applications[0]!, body);
       } else {
         assert.equal(path, "applications/" + id(10) + "/federatedIdentityCredentials");
@@ -44,7 +56,10 @@ function directory() {
     }
     if (path === "me") return { id: operator };
     if (path === "applications") return { value: applications };
-    if (path === "servicePrincipals") return { value: principals };
+    if (path === "servicePrincipals") {
+      assert.ok(url.searchParams.get("$select")?.split(",").includes("replyUrls"));
+      return { value: principals };
+    }
     if (path === `servicePrincipals(appId='${graph}')`) {
       return { id: id(4), appId: graph, accountEnabled: true, oauth2PermissionScopes: exposed };
     }
@@ -62,7 +77,7 @@ function directory() {
     if (path.endsWith("/oauth2PermissionGrants")) return { value: grants };
     assert.fail(path);
   }
-  return { run, account, exposed, applications, principals, credentials, grants, roles, writes };
+  return { run, send, account, token, exposed, applications, principals, credentials, grants, roles, writes };
 }
 
 async function provision(kind: string) {
@@ -73,19 +88,19 @@ async function provision(kind: string) {
   const finalize = [...create, ...client, ...(kind === "backend" ? [] : worker)];
   for (const args of [create, finalize]) {
     const before = d.writes.length;
-    const plan = await setup(args, d.run);
+    const plan = await setup(args, d);
     assert.ok("digest" in plan);
-    await assert.rejects(setup([...args, "--apply", "wrong"], d.run), /digest mismatch/);
+    await assert.rejects(setup([...args, "--apply", "wrong"], d), /digest mismatch/);
     assert.equal(d.writes.length, before);
-    const result = await setup([...args, "--apply", plan.digest], d.run);
+    const result = await setup([...args, "--apply", plan.digest], d);
     assert.equal(result.client, id(11));
   }
   const before = d.writes.length;
-  const plan = await setup(finalize, d.run);
+  const plan = await setup(finalize, d);
   assert.ok("changes" in plan);
   assert.deepEqual(plan.changes, []);
   assert.equal(d.writes.length, before);
-  return { ...d, create, finalize, verify: [...base, ...client, "--verify-consent"], resources: plan.resources };
+  return { ...d, create, finalize, verify: [...base, ...client, "--origin", "https://mcp.example.org", "--verify-consent"], resources: plan.resources };
 }
 
 test("M365 pins the catalog, confidential Web client and only the observed Worker", async () => {
@@ -100,21 +115,21 @@ test("M365 pins the catalog, confidential Web client and only the observed Worke
     requiredResourceAccess: [{ resourceAppId: graph, resourceAccess: graphScopes.map((_, i) => ({ id: id(i + 100), type: "Scope" })) }],
   });
   assert.equal(d.writes.length, 3);
-  await assert.rejects(setup(d.create, d.run), /Name already/);
+  await assert.rejects(setup(d.create, d), /Name already/);
   const app = d.applications[0]!;
   for (const drift of [{ keyCredentials: [{}] }, { passwordCredentials: [{}] }, { appRoles: [{}] },
     { isFallbackPublicClient: true }, { spa: { redirectUris: ["https://evil.example"] } }, { requiredResourceAccess: [] }]) {
     d.applications[0] = { ...app, ...drift };
-    await assert.rejects(setup(d.finalize, d.run), /drift|credentials/);
+    await assert.rejects(setup(d.finalize, d), /drift|credentials/);
   }
   d.applications[0] = app;
   d.credentials.push(d.credentials[0]!);
-  await assert.rejects(setup(d.finalize, d.run), /trust/);
+  await assert.rejects(setup(d.finalize, d), /trust/);
   d.credentials.pop();
   d.credentials[0]!.audiences = ["api://AzureADTokenExchange", "another"];
-  await assert.rejects(setup(d.finalize, d.run), /trust/);
+  await assert.rejects(setup(d.finalize, d), /trust/);
   d.roles.push({});
-  await assert.rejects(setup(d.finalize, d.run), /Application permissions/);
+  await assert.rejects(setup(d.finalize, d), /Application permissions/);
   assert.equal(d.writes.length, 3);
 });
 
@@ -135,40 +150,115 @@ test("Ferry consent is read-only, exact per resource and independent of Graph wo
   assert.deepEqual(d.resources, [{ appId: graph, scopes: oidc }, { appId: id(40), scopes: fixtureScopes }]);
   const grant = { clientId: id(21), consentType: "AllPrincipals", principalId: null };
   d.grants.push({ ...grant, resourceId: id(4), scope: oidc.join(" ") });
-  await assert.rejects(setup(d.verify, d.run), /Missing tenant/);
+  await assert.rejects(setup(d.verify, d), /Missing tenant/);
   const fixture = { ...grant, resourceId: id(41), scope: "Fixture.Read" };
   d.grants.push(fixture);
-  await assert.rejects(setup(d.verify, d.run), /Incomplete/);
+  await assert.rejects(setup(d.verify, d), /Incomplete/);
   fixture.scope = "Fixture.Write Fixture.Read";
-  assert.ok("verifiedConsent" in await setup(d.verify, d.run));
+  assert.ok("verifiedConsent" in await setup(d.verify, d));
   fixture.scope += " User.Read";
-  await assert.rejects(setup(d.verify, d.run), /Unexpected delegated scope/);
-  await assert.rejects(setup([...d.verify, "--apply", "x"], d.run), /read-only/);
+  await assert.rejects(setup(d.verify, d), /Unexpected delegated scope/);
+  await assert.rejects(setup([...d.verify, "--apply", "x"], d), /read-only/);
   assert.equal(d.writes.length, 3);
 });
 
 test("reject account, operator, callback, preview and scope drift before writes", async () => {
   const d = directory();
   const args = [...flags, "--kind", "m365", "--name", "Sample", "--origin"];
-  await assert.rejects(setup([...args, "http://mcp.example.org"], d.run), /HTTPS/);
+  await assert.rejects(setup([...args, "http://mcp.example.org"], d), /HTTPS/);
   args.push("https://mcp.example.org");
-  await assert.rejects(setup([...args, "--client-id", id(11), ...worker.slice(0, 3), "worker:x:preview:y"], d.run), /Worker/);
-  await assert.rejects(setup(args.map(s => s === operator ? id(90) : s), d.run), /Wrong Azure/);
+  await assert.rejects(setup([...args, "--client-id", id(11), ...worker.slice(0, 3), "worker:x:preview:y"], d), /Worker/);
+  await assert.rejects(setup(args.map(s => s === operator ? id(90) : s), d), /Wrong Azure/);
   d.account.tenantId = id(42);
-  await assert.rejects(setup(args, d.run), /Wrong Azure/);
+  await assert.rejects(setup(args, d), /Wrong Azure/);
   d.account.tenantId = tenant;
   d.exposed[4]!.isEnabled = false;
-  await assert.rejects(setup(args, d.run), /Mail.Read/);
+  await assert.rejects(setup(args, d), /Mail.Read/);
   assert.deepEqual(d.writes, []);
 });
 
 test("require complete discovery and fresh readback after a reported write", async () => {
   const d = await provision("m365");
-  const partial = (args: string[]) => args[4]?.includes("/owners?") ? { value: [], "@odata.nextLink": "more" } : d.run(args);
-  await assert.rejects(setup(d.finalize, partial), /Incomplete directory/);
+  const partial = async (url: string, init: RequestInit) =>
+    url.includes("/owners?") ? Response.json({ value: [], "@odata.nextLink": "more" }) : d.send(url, init);
+  await assert.rejects(setup(d.finalize, { ...d, send: partial }), /Incomplete directory/);
   d.credentials.pop();
-  const plan = await setup(d.finalize, d.run);
+  const plan = await setup(d.finalize, d);
   assert.ok("digest" in plan);
-  const unchanged = (args: string[]) => args[2] === "POST" ? null : d.run(args);
-  await assert.rejects(setup([...d.finalize, "--apply", plan.digest], unchanged), /Incomplete readback/);
+  const unchanged = async (url: string, init: RequestInit) =>
+    init.method === "POST" ? new Response(null, { status: 204 }) : d.send(url, init);
+  await assert.rejects(setup([...d.finalize, "--apply", plan.digest], { ...d, send: unchanged }), /Incomplete readback/);
+});
+
+test("bind one in-memory token to the chosen non-default subscription and redact failures", async () => {
+  const args = [...flags, "--kind", "backend", "--name", "Sample"];
+  const d = directory();
+  Object.assign(d.account, { isDefault: false });
+  let sent = 0;
+  const send = async () => { sent++; throw new Error(d.token.accessToken); };
+  for (const mismatch of [{ tenant: id(90) }, { subscription: id(90) }]) {
+    const run = (argv: string[]) => argv[1] === "show" ? d.run(argv) : { ...d.token, ...mismatch };
+    await assert.rejects(setup(args, { run, send }), /Wrong Azure token context/);
+  }
+  assert.equal(sent, 0);
+  await assert.rejects(setup(args, { ...d, send }), error =>
+    error instanceof Error && error.message.startsWith("Graph GET failed") && !error.message.includes(d.token.accessToken));
+  assert.equal(sent, 1);
+  let acquired = 0;
+  const plan = await setup(args, { ...d, run(argv) {
+    if (argv[1] === "get-access-token") acquired++;
+    return d.run(argv);
+  } });
+  assert.equal(acquired, 1);
+  assert.ok(!JSON.stringify(plan).includes(d.token.accessToken));
+});
+
+test("service principal reply URLs must match during trust and consent checks", async () => {
+  const d = await provision("m365");
+  d.credentials.pop();
+  const plan = await setup(d.finalize, d);
+  assert.ok("digest" in plan);
+  d.principals[0]!.replyUrls = ["https://mcp.example.org/oauth/callback", "https://extra.example.org/oauth/callback"];
+  await assert.rejects(setup([...d.finalize, "--apply", plan.digest], d), /reply URLs/);
+  await assert.rejects(setup(d.verify, d), /reply URLs/);
+  assert.equal(d.credentials.length, 0);
+  const api = await provision("backend");
+  api.principals[0]!.replyUrls = ["https://extra.example.org/oauth/callback"];
+  await assert.rejects(setup(api.finalize, api), /reply URLs/);
+});
+
+test("grant changes invalidate approval without exposing principal IDs or depending on order", async () => {
+  const d = await provision("m365");
+  d.credentials.pop();
+  const plan = await setup(d.finalize, d);
+  assert.ok("digest" in plan);
+  const grant = { clientId: id(21), consentType: "AllPrincipals", principalId: null, resourceId: id(4), scope: graphScopes.join(" ") };
+  d.grants.push(grant);
+  await assert.rejects(setup([...d.finalize, "--apply", plan.digest], d), /digest mismatch/);
+  d.grants.push({ ...grant, consentType: "Principal", principalId: id(91) });
+  const next = await setup(d.finalize, d);
+  assert.ok("digest" in next && next.grantCount === 2 && !JSON.stringify(next).includes(id(91)));
+  d.grants.reverse();
+  grant.scope = graphScopes.toReversed().join(" ");
+  assert.deepEqual(await setup(d.finalize, d), next);
+  d.grants[0]!.principalId = id(92);
+  await assert.rejects(setup([...d.finalize, "--apply", next.digest], d), /digest mismatch/);
+  assert.equal(d.credentials.length, 0);
+});
+
+test("recheck grants between service principal creation and attaching trust", async () => {
+  const d = await provision("m365");
+  d.credentials.pop();
+  d.principals.pop();
+  const plan = await setup(d.finalize, d);
+  assert.ok("digest" in plan);
+  const send = async (url: string, init: RequestInit) => {
+    const response = await d.send(url, init);
+    if (init.method === "POST" && url.endsWith("/servicePrincipals")) {
+      d.grants.push({ clientId: id(21), consentType: "AllPrincipals", principalId: null, resourceId: id(4), scope: "User.Read" });
+    }
+    return response;
+  };
+  await assert.rejects(setup([...d.finalize, "--apply", plan.digest], { ...d, send }), /before attaching trust/);
+  assert.equal(d.credentials.length, 0);
 });

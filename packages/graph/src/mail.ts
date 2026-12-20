@@ -33,7 +33,7 @@ export const routes = [messages, detail, root, children, folder] as const;
 
 const id = /^[A-Za-z0-9_-]{1,512}={0,2}$/;
 const conversation = /^[A-Za-z0-9_+/-]{1,512}={0,2}$/;
-const query = /^[\p{L}\p{M}\p{N} .@_-]+$/u;
+const query = /^(?=.*[\p{L}\p{N}])[\p{L}\p{M}\p{N} .@_-]+$/u;
 const limit = { type: "integer", minimum: 1, maximum: 10, default: 5 } as const;
 const search = { type: "string", minLength: 1, maxLength: 128, pattern: query.source, description: "Search words in sender, subject or body. Outlook returns at most 1,000 matches." } as const;
 const messageId = { type: "string", pattern: id.source, description: "Message id from a message summary." } as const;
@@ -48,6 +48,7 @@ type Entry = {
   label: Label;
 };
 
+// Revision 1 is a closed set. Additional capabilities need a separate opt-in.
 const catalog: readonly Entry[] = [
   { op: "mail.search", route: messages, input: { query: search, limit },
     label: { en: "Search messages", es: "Buscar mensajes", ja: "メールを検索" } },
@@ -111,19 +112,20 @@ function body(value: unknown) {
 }
 
 const summary = {
-  id: (value: unknown) => text(value, id),
-  conversationId: (value: unknown) => text(value, conversation),
-  subject: (value: unknown) => value === null ? null : text(value),
-  from: sender,
-  receivedDateTime: (value: unknown) => text(value, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/),
-  isRead: (value: unknown) => {
+  id: ["string", (value: unknown) => text(value, id)],
+  conversationId: ["string", (value: unknown) => text(value, conversation)],
+  subject: ["string|null", (value: unknown) => value === null ? null : text(value)],
+  from: ["string|null", sender],
+  receivedDateTime: ["string", (value: unknown) => text(value, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/)],
+  isRead: ["boolean", (value: unknown) => {
     if (typeof value !== "boolean") throw new GraphError("provider_error");
     return value;
-  },
-};
-const folders = { id: summary.id, displayName: (value: unknown) => text(value), childFolderCount: count, unreadItemCount: count };
-const summaryType = "id:string,conversationId:string,subject:string|null,from:string|null,receivedDateTime:string,isRead:boolean";
-const folderType = "id:string,displayName:string,childFolderCount:number,unreadItemCount:number";
+  }],
+} as const;
+const folders = {
+  id: summary.id, displayName: ["string", (value: unknown) => text(value)],
+  childFolderCount: ["number", count], unreadItemCount: ["number", count],
+} as const;
 
 function isFolderList(entry: Entry) {
   return entry.route === root || entry.route === children;
@@ -134,7 +136,9 @@ export const operations: readonly Operation[] = catalog.map(entry => {
   const fields = Object.entries(input);
   const required = fields.filter(([, f]) => f.type !== "integer").map(([key]) => key);
   const params = fields.map(([key, f]) => f.type === "integer" ? `${key}?:number` : `${key}:string`).join(",");
-  const item = isFolderList(entry) ? folderType : entry.route === detail ? summaryType + ",body:string,truncated:boolean" : summaryType;
+  const columns = Object.entries(isFolderList(entry) ? folders : summary);
+  const item = columns.map(([name, [type]]) => `${name}:${type}`).join(",") +
+    (entry.route === detail ? ",body:string,truncated:boolean" : "");
   const result = `{items:{${item}}[],complete:boolean${input.limit ? ",cursor?:string" : ""}}`;
   return {
     op, right: read.id, topic: isFolderList(entry) || entry.route === folder ? "mail.folders" : "mail.messages",
@@ -154,7 +158,8 @@ export function plan(op: string, args: unknown) {
   const term = args.query;
   const size = Object.hasOwn(args, "limit") ? args.limit : limit.default;
   if ((input.id && (typeof target !== "string" || !(input.id === threadId ? conversation : id).test(target))) ||
-    (input.query && (typeof term !== "string" || !term.trim() || term.length > search.maxLength || !query.test(term))) ||
+    (input.query && (typeof term !== "string" || term.length > search.maxLength * 2 ||
+      Array.from(term).length > search.maxLength || !query.test(term))) ||
     typeof size !== "number" || !Number.isInteger(size) || size < limit.minimum || size > limit.maximum) {
     throw new GraphError("invalid_arguments");
   }
@@ -170,10 +175,12 @@ export function plan(op: string, args: unknown) {
   if (op === "mail.unread") url.searchParams.set("$filter", "isRead eq false");
   if (op === "mail.thread") url.searchParams.set("$filter", `conversationId eq '${target}'`);
 
+  url.search = url.search.replaceAll("+", "%20");
+
   function project(value: unknown): Record<string, unknown> {
     if (!object(value)) throw new GraphError("provider_error");
     const item: Record<string, unknown> = {};
-    for (const [key, parse] of Object.entries(fields)) item[key] = parse(value[key]);
+    for (const [key, [, parse]] of Object.entries(fields)) item[key] = parse(value[key]);
     if ((route === detail && item.id !== target) || (op === "mail.thread" && item.conversationId !== target) ||
         (op === "mail.unread" && item.isRead !== false)) throw new GraphError("provider_error");
     return route === detail ? { ...item, ...body(value.body) } : item;
