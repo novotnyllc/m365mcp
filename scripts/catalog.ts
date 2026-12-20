@@ -25,6 +25,7 @@ import { functionSchema, functionEvidence } from "./catalog/provenance-functions
 import { documentationSource, families, type Area, type Evidence, type Source } from "./catalog/families.ts";
 import { evidenceChanges, evidenceReads } from "../packages/graph/src/registry.ts";
 import { resolvePending, resolveSources, trustedChanges, trustedReads, verifyCoverage, verifyPrerequisites, type Resolution } from "./catalog/resolution.ts";
+import { noteLocationLinks } from "./catalog/provenance-note-location.ts";
 import { calendarEvidence, reminderEvidence, ownRootEvidence, placeEvidence, messageAttachmentEvidence, sharedInboxEvidence, noteEvidence, resourceEvidence, siteEvidence } from "./catalog/provenance-resources.ts";
 import { comparisons, entryPoints, reviewGroups } from "./catalog/resolution-groups.ts";
 import { provenance } from "./catalog/provenance.ts";
@@ -306,7 +307,8 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
   const resourceSources = [...resources, ...functionLinks, ...sharedMailLinks, ...sharedContactLinks, ...placeLinks, ...rootLinks, ...reminderLinks].map(row => row.source);
   const siteLinks = versions.map(v => siteEvidence(v, readFileSync(join(resourceDir(v), "site.md"), "utf8"),
     readFileSync(join(resourceDir(v), "../api/site-get.md"), "utf8"), evidence));
-  const noteLinks = versions.map(v => noteEvidence(v, readFileSync(join(resourceDir(v), "../api/page-get.md"), "utf8"), evidence));
+  const noteLinks = [...versions.map(v => noteEvidence(v, readFileSync(join(resourceDir(v), "../api/page-get.md"), "utf8"), evidence)),
+    ...noteLocationLinks(file, evidence)];
   const attachmentLinks = versions.map(v => messageAttachmentEvidence(v,
     readFileSync(join(resourceDir(v), "../api/attachment-get.md"), "utf8"), evidence));
   for (const link of attachmentLinks) pageScopes.set(link.page, link.scopes);
@@ -423,6 +425,7 @@ async function check(stable: string, beta: string, archive: string, mode?: strin
       ...driveSamples.map(sample => root + "/api-reference/v1.0/" + sample),
       ...versions.flatMap(v => sdkReadSamples(v).map(sample => root + "/api-reference/" + v + "/" + sample)),
       root + "/api-reference/includes/call-delegation-deprecation.md",
+      root + "/concepts/onenote-get-content.md", root + "/concepts/onenote-input-output-html.md",
       ...[sharedCalendar, sharedContacts].map(slug => root + "/concepts/" + slug + ".md"),
       root + "/concepts/outlook-share-messages-folders.md", root + "/concepts/excel-use-functions.md", root + "/concepts/workbook-best-practice.md"], {
       input: verify(readFileSync(archive), lock.docs),

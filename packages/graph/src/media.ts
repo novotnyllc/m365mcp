@@ -7,12 +7,13 @@ import { checkNamedFile, fileChecks, rootChecks, fileEvidence, type FileStamp } 
 import { memberAccount } from "./shared-mail.ts";
 import { checkTaskSelf } from "./task-self.ts";
 import { GraphError, id, object } from "./mail.ts";
+import { locationMediaHelpers, readLocationMedia, type LocationMedia } from "./onenote-location-media.ts";
 import { noteResourceHelpers, readNoteResource } from "./onenote-resource.ts";
 import { extractNoteText } from "./reads/onenote-text.ts";
 import type { ReadSpec } from "./contracts.ts";
 import type { resolveReferences } from "./references.ts";
 
-export type Media = "textRange" | "textDownload" | DocumentKind | "todoText" | "photo" | "noteText" | "noteResource" | "transcript";
+export type Media = LocationMedia | "textRange" | "textDownload" | DocumentKind | "todoText" | "photo" | "noteText" | "noteResource" | "transcript";
 const item = "/drives/{drive-id}/items/{driveItem-id}";
 const output = { base64: "string", mediaType: "string" };
 const text = { text: "string" };
@@ -86,6 +87,7 @@ export function mediaSpec(spec: ReadSpec, bound: Set<string>) {
       source("transcriptId", "meetings.transcript", ["meetings.transcripts.list"], "meetingId"));
     return;
   }
+  if (binary === "noteLocationText" || binary === "noteLocationResource") return locationMediaHelpers(spec, bound);
   if (binary === "noteResource") return noteResourceHelpers(spec, bound);
   if (binary === "noteText") {
     reviewed(version === "v1.0" && documentation === "page-get" && spec.operationId === "me.onenote.GetPagesContent" &&
@@ -211,6 +213,9 @@ export async function readMedia(binary: Media, url: URL, tid: string, args: unkn
   proof: Awaited<ReturnType<typeof resolveReferences>> | undefined,
   metadata: (url: string) => Promise<Data>, send: (call: MediaCall) => Promise<Data>, oid?: string) {
   if (binary === "todoText") return send(todoAttachment(url, args, tid, oid, proof));
+  if (binary === "noteLocationText" || binary === "noteLocationResource") {
+    return readLocationMedia(binary, url, args, proof, metadata, send, simpleMedia("noteText", url.href));
+  }
   if (binary === "noteResource") return readNoteResource(url, args, proof, metadata, send);
   if (binary === "photo" || binary === "noteText" || binary === "transcript") return send(simpleMedia(binary, url.href));
   const stamp = proof?.files.get("driveItemId");

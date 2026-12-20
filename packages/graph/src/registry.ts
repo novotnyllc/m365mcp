@@ -27,7 +27,7 @@ import { groupDirectoryReads, groupMailReads, groupMembership } from "./reads/ma
 import { memberLookup, sharedInboxReads } from "./reads/mail-shared.ts";
 import { reads as mail } from "./reads/mail.ts";
 import { eventReadContracts, reads as meetings } from "./reads/meetings.ts";
-import { locationReads as noteLocations } from "./reads/onenote-locations.ts";
+import { locationReads as noteLocations, locationMediaReads } from "./reads/onenote-locations.ts";
 import { reads as onenote, resourceReads } from "./reads/onenote.ts";
 import { photoReads } from "./reads/people-photo.ts";
 import { personalPeopleReads } from "./reads/people-personal.ts";
@@ -44,7 +44,7 @@ const typedCalculations = [...booleanCalculations, ...dateCalculations, ...textC
 const membershipChecks = new Set(["teams.associatedTeams", "teams.myChatMembers", "teams.myChannelAccess"]);
 const pendingReads: readonly ReadContract[] = [
   ...heldTeamsReads.filter(read => !membershipChecks.has(read.right.id)),
-  ...ownerReads,
+  ...ownerReads, ...locationMediaReads,
   ...photoReads, ...personalPeopleReads,
   ...familyTeamsReads,
   ...heldTaskReads,

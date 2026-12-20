@@ -188,7 +188,7 @@ function parameters(spec: ReadSpec) {
     if (type === "smtpList") requireSpec(spec.method === "POST" && spec.schedule && key === "schedules");
     const range = spec.method === "GET" && (spec.binary === "textRange" || spec.binary === "textDownload");
     shape[key] = named && key === "name" ? rootName :
-      spec.method === "GET" && spec.binary === "noteResource" && key === "index" ? z.int().min(1).max(10) :
+      spec.method === "GET" && (spec.binary === "noteResource" || spec.binary === "noteLocationResource") && key === "index" ? z.int().min(1).max(10) :
       range && key === "offset" ? z.int().nonnegative() : range && key === "length" ?
       z.int().min(1).max(8192) : spec.method === "GET" && spec.driveSearch && key === "q" ? driveQuery :
       spec.method === "GET" && spec.siteSearch && key === "query" ? siteQuery : inputs[type];
@@ -244,7 +244,7 @@ function parameters(spec: ReadSpec) {
     if (sharedMailboxHelpers && segment === inboxSegment) continue;
     if (spec.method === "GET" && spec.driveSearch && segment === searchSegment) continue;
     if (spec.method === "GET" && spec.workbook && segment === addressSegment) continue;
-    if (segment === "{onenoteResource-id}" && spec.method === "GET" && spec.binary === "noteResource") continue;
+    if (segment === "{onenoteResource-id}" && spec.method === "GET" && (spec.binary === "noteResource" || spec.binary === "noteLocationResource")) continue;
     if (segment === "$value" && spec.method === "GET" && (spec.binary === "photo" || spec.binary === "todoText")) continue;
     if (roleLookup && segment === roleLookup && segment === parts.at(-1)) continue;
     if (/^[a-zA-Z][a-zA-Z0-9_.-]*$/.test(segment)) continue;
@@ -484,6 +484,7 @@ export function defineRead(descriptor: ReadSpec) {
   const termSet = spec.method === "GET" && spec.termSet;
   const keys = [...new Set(Object.values(spec.ids ?? {}))].filter(key => !(shared?.knownFolder && key === "knownFolder"));
   if (planner) keys.push(planner.key);
+  if (binary === "noteLocationResource") keys.push("pageId");
   if (binary === "noteResource") keys.push("notebookId", "sectionId", "pageId");
   if (library?.root) keys.unshift(library.key);
   // Unlike site taxonomy, the general store keeps its named group as an
@@ -636,8 +637,10 @@ export function defineRead(descriptor: ReadSpec) {
     const args = parsed.data;
     if (window) calendarWindow(args, window === "utc");
     // A resource ID is derived privately from the selected page's returned HTML.
+    const locationPath = binary === "noteLocationResource" ?
+      path.replace("resources/{onenoteResource-id}/content", "pages/{onenotePage-id}/content") : path;
     let resolved = binary === "noteResource" ? "/me/onenote/pages/" + encodeURIComponent(String(args.pageId)) :
-      path.replace(/\{([\w-]+|id\|name)\}/g, (_, slot: string) => {
+      locationPath.replace(/\{([\w-]+|id\|name)\}/g, (_, slot: string) => {
       if (spec.method === "GET" && (ownerFile?.self || spec.ownPlanner || spec.teamsSelf || spec.ownPeople || spec.taskSelf || spec.ownCalendar) && slot === "user-id") {
         memberAccount(identity);
         return String(identity?.oid);
@@ -650,7 +653,7 @@ export function defineRead(descriptor: ReadSpec) {
       if (spec.method === "GET" && spec.driveSearch && slot === "q") return driveLiteral(args.q);
       if (spec.workbook && slot === "address" && typeof args.address === "string") return args.address;
       if (notes?.recent && slot === "includePersonalNotebooks") return String(args[slot]);
-      const key = spec.ids?.[slot];
+      const key = binary === "noteLocationResource" && slot === "onenotePage-id" ? "pageId" : spec.ids?.[slot];
       const segment = key && args[key];
       if (typeof segment !== "string") throw new GraphError("invalid_arguments");
       return encodeURIComponent(segment);
@@ -716,7 +719,7 @@ export function defineRead(descriptor: ReadSpec) {
         if (!series) throw new GraphError("invalid_cursor");
         return fields.project(mailDeltaRow(op, row, args, series));
       }
-      if (notes) verifyNoteLocation(row, notes);
+      if (notes && !binary) verifyNoteLocation(row, notes);
       if (target === "termStore") checkGeneralTerm(op, row, args);
       if (target === "sites") checkSiteBranch(op, row, args.termId);
       if (ownerFile?.action === "delta") return fields.project(driveDeltaRow(row, args, series));

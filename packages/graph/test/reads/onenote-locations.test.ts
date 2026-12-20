@@ -2,9 +2,10 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { defineRead } from "../../src/contracts.ts";
-import { locationSpecs, topics } from "../../src/onenote-locations.ts";
+import { photoBytes } from "./onenote-jpeg.ts";
+import { locationMediaSpecs, locationSpecs, topics } from "../../src/onenote-locations.ts";
 import { groupMembership } from "../../src/reads/mail-groups.ts";
-import { locationReads } from "../../src/reads/onenote-locations.ts";
+import { locationMediaReads, locationReads } from "../../src/reads/onenote-locations.ts";
 import { reads } from "../../src/reads/onenote.ts";
 import { reads as sites } from "../../src/reads/sharepoint.ts";
 import { evidenceReads, extraReads } from "../../src/registry.ts";
@@ -29,7 +30,7 @@ const page = { ...dates, id: "1-page", title: "Plan", parentNotebook: notebook, 
 function fixture(t: TestContext) {
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
-  const all = [groupMembership, ...sites, ...reads, ...locationReads];
+  const all = [groupMembership, ...sites, ...reads, ...locationReads, ...locationMediaReads];
   const records = new Map<string, string>();
   const reader = new MailReader(() => ({
     async put(_, data) { const key = crypto.randomUUID(); records.set(key, data); return key; },
@@ -48,7 +49,7 @@ function fixture(t: TestContext) {
     calls.push(new URL(request.url));
     const row = replies.shift();
     assert.ok(row);
-    return Response.json(row);
+    return row instanceof Response ? row : Response.json(row);
   });
   async function groups() {
     replies.push(memberships);
@@ -215,4 +216,148 @@ test("provider roles, timestamps, plain names, parent identifiers and result lim
   }
   replies.push({ value: [page, page] });
   await assert.rejects(reader.read(grant, "onenote.me.pages", { limit: 1 }), { code: "provider_error" });
+});
+
+const document = (body: string) => new Response("<!DOCTYPE html><html><head><title>Private</title></head><body><div>" +
+  body + "</div></body></html>", { headers: { "Content-Type": "text/html; charset=utf-8" } });
+const attachment = (link: string) => '<object data="' + link + '" data-attachment="Plan.txt" type="text/plain" />';
+
+test("location content choices are held and pin exact target, page issuer and read permission", () => {
+  assert.equal(locationMediaReads.length, 4);
+  for (const contract of locationMediaReads) {
+    assert.ok(evidenceReads.includes(contract) && !extraReads.includes(contract));
+    assert.deepEqual(contract.right.scopes, ["Notes.Read.All"]);
+    const spec = locationMediaSpecs().find(s => s.op === contract.right.id);
+    assert.ok(spec);
+    const { en, es, ja } = contract.operation.label;
+    assert.ok(en && es && ja);
+    const base = { ...spec, label: contract.operation.label, topic: topics[spec.target], description: en, terms: en };
+    for (const change of [
+      { scope: "Notes.Read" }, { version: "beta" as const }, { op: "onenote.text" }, { target: "users" },
+      { path: "/me/onenote/pages/{onenotePage-id}/content" }, { fields: { html: "string" as const } },
+      { consumes: { ...spec.consumes, pageId: { kind: spec.consumes.pageId.kind, from: ["onenote.pages"], global: true as const } } },
+    ]) assert.throws(() => defineRead({ ...base, ...change }));
+  }
+});
+
+async function listed(t: TestContext, target: "sites" | "groups") {
+  const state = fixture(t);
+  const { reader, grant, calls, replies, authorities } = state;
+  const groups = target === "groups" ? await state.groups() : undefined;
+  const selector = groups ? { groupId: groups.groupId } : { siteId: (await state.selectedSite()).siteId };
+  const check = groups ? memberships : site;
+  const authority = groups ? "mail.groups.memberships" : "sharepoint.sites.get";
+  const base = "https://graph.microsoft.com/v1.0/" + target + "/" + (groups ? group.id : encodeURIComponent(site.id)) + "/onenote/";
+  const op = "onenote." + target + ".";
+  replies.push(check, { value: [page] }, check);
+  const pageId = (await reader.read(grant, op + "pages", selector)).items[0]?.id;
+  assert.match(String(pageId), /^ref_/);
+  calls.length = authorities.length = 0;
+  const input = { ...selector, pageId };
+  const text = (args = {}, actor = grant) => reader.read(actor, op + "text", { ...input, ...args });
+  const resource = (args = {}, actor = grant) => reader.read(actor, op + "resource", { ...input, index: 1, image: false, ...args });
+  return { ...state, check, authority, base, op, text, resource, input, other: groups?.other };
+}
+
+for (const target of ["groups", "sites"] as const) {
+  test(target + " text rechecks the listing and location and returns sanitized text only", async t => {
+    const { calls, replies, text, authorities, check, authority, base, op, grant } = await listed(t, target);
+    grant.rights = grant.rights.filter(r => r.id !== op + "resource" && r.id !== op + "page");
+    replies.push(check, page, document('<p>Hello &amp; 旅</p><a href="' + hidden + '">hidden</a><img src="' + hidden + '" />'), page, check);
+    assert.deepEqual((await text()).items, [{ text: "Hello & 旅" }]);
+    assert.deepEqual(authorities, [authority, op + "text", op + "text", op + "text", authority]);
+    assert.equal(calls[1]?.href, calls[3]?.href);
+    assert.equal(calls[1]?.searchParams.get("$select"), "id,title,lastModifiedDateTime");
+    assert.equal(calls[1]?.searchParams.get("$expand"), "parentNotebook(select=id,displayName,userRole,isShared),parentSection(select=id,displayName)");
+    assert.equal(calls[2]?.href, base + "pages/" + page.id + "/content");
+    assert.equal(replies.length, 0);
+  });
+
+  test(target + " resources use only output IDs inside the selected location under separate authority", async t => {
+    const { calls, replies, resource, text, authorities, check, authority, base, op, grant } = await listed(t, target);
+    grant.rights = grant.rights.filter(r => r.id !== op + "text");
+    await assert.rejects(text(), { code: "unavailable" });
+    const link = base.replaceAll("%2C", ",") + "resources/0-item!1-book!456/$value";
+    const image = '<img src="' + link + '" data-src-type="image/jpeg" data-fullres-src="' + link + '" data-fullres-src-type="image/jpeg" />';
+    replies.push(check, page, document(image + attachment(link)), new Response("Trip notes"), page, check);
+    assert.deepEqual((await resource({ index: 2 })).items, [{ mediaType: "text/plain", text: "Trip notes", base64: "" }]);
+    assert.deepEqual(authorities, [authority, ...Array<string>(4).fill(op + "resource"), authority]);
+    assert.equal(calls[2]?.href, base + "pages/" + page.id + "/content");
+    assert.equal(calls[3]?.href, base + "resources/0-item!1-book!456/content");
+    const bytes = photoBytes();
+    replies.push(check, page, document(image), new Response(bytes, { headers: { "Content-Type": "image/jpeg" } }), page, check);
+    assert.deepEqual((await resource({ image: true })).items, [{ mediaType: "image/jpeg", text: "", base64: Buffer.from(bytes).toString("base64") }]);
+    for (const bad of [hidden, link.replace("/" + target + "/", "/users/"), link.replace(collection, tid),
+      link.replace("v1.0", "beta"), link + "?q=1", link.replace("0-item", "0-item%2F"), link.replace("/$value", "/content"),
+      "https://graph.microsoft.com/v1.0/me/onenote/resources/0-item/$value"]) {
+      replies.push(check, page, document(attachment(bad)));
+      const before = calls.length;
+      await assert.rejects(resource());
+      assert.equal(calls.length, before + 3);
+    }
+  });
+
+  test(target + " content requires an unchanged receipt from the same page list and issuer", async t => {
+    const { replies, text, resource, calls, check, grant, op, authority, input, other, reader } = await listed(t, target);
+    for (const right of [op + "pages", authority, op + "text"]) {
+      await assert.rejects(text({}, { ...grant, rights: grant.rights.filter(r => r.id !== right) }));
+    }
+    if (other) await assert.rejects(text({ groupId: other }));
+    await assert.rejects(text({ pageId: page.id }));
+    await assert.rejects(text({ url: hidden }));
+    await assert.rejects(resource({ index: 11 }));
+    await assert.rejects(reader.read(grant, "onenote.sharedText", { pageId: input.pageId }));
+    assert.equal(calls.length, 0);
+    for (const changed of [
+      { id: "1-other" }, { title: "Different" }, { lastModifiedDateTime: "2026-08-01T01:00:00Z" },
+      { parentSection: { ...section, id: "1-other" } }, { parentNotebook: { ...notebook, userRole: "Contributor" } },
+      { parentNotebook: { ...notebook, id: "1-other" } }, { parentNotebook: { ...notebook, isShared: false } },
+      { parentSection: undefined }, { "@removed": {} },
+    ]) {
+      const bad = { ...page, ...changed };
+      replies.push(check, bad, check, page, document("safe"), bad);
+      await assert.rejects(text());
+      await assert.rejects(text());
+      assert.equal(replies.length, 0);
+    }
+    replies.push(check, page, document("safe"), page, target === "groups" ? { value: [] } : { ...site, isPersonalSite: true });
+    await assert.rejects(text());
+    assert.equal(replies.length, 0);
+  });
+}
+
+test("location content obeys exact media, markup, redirect and byte restrictions", async t => {
+  const { replies, text, resource, check, base } = await listed(t, "groups");
+  for (const response of [document("a".repeat(4097)), document("a".repeat(65536)), document(hidden), document("<p hidden>bad</p>"),
+    new Response("text"), new Response(null, { status: 302, headers: { location: hidden } }),
+    new Response(Uint8Array.of(255), { headers: { "Content-Type": "text/html" } })]) {
+    replies.push(check, page, response);
+    await assert.rejects(text());
+    assert.equal(replies.length, 0);
+  }
+  for (const value of ["[link](path)", "www.example.invalid", "example.invalid", "**markup**"]) {
+    replies.push(check, page, document(value), ...(value.startsWith("www.") ? [] : [page]));
+    await assert.rejects(text());
+    assert.equal(replies.length, 0);
+  }
+  for (const response of [new Response("x".repeat(4097)), new Response("binary", { headers: { "Content-Type": "image/jpeg" } }),
+    new Response(null, { status: 302, headers: { location: hidden } })]) {
+    replies.push(check, page, document(attachment(base + "resources/0-file/$value")), response);
+    await assert.rejects(resource());
+    assert.equal(replies.length, 0);
+  }
+});
+
+test("a page listed under a metadata-only grant cannot be upgraded to a content receipt", async t => {
+  const { grant, calls, replies, groups, reader } = fixture(t);
+  const { groupId } = await groups();
+  const original = grant.rights.filter(r => !locationMediaReads.some(read => read.right.id === r.id));
+  replies.push(memberships, { value: [page] }, memberships);
+  const pageId = (await reader.read({ ...grant, rights: original }, "onenote.groups.pages", { groupId })).items[0]?.id;
+  const before = calls.length;
+  await assert.rejects(reader.read({ ...grant, rights: original }, "onenote.groups.text", { groupId, pageId }), { code: "unavailable" });
+  assert.equal(calls.length, before);
+  replies.push(memberships);
+  await assert.rejects(reader.read(grant, "onenote.groups.text", { groupId, pageId }));
+  assert.equal(calls.length, before + 1);
 });
