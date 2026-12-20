@@ -96,7 +96,7 @@ test("unknown owners, segments and methods stay unclassified", () => {
 
 test("OneNote metadata proofs keep both role hierarchies separate and preserve the alternate section page", () => {
   const transports = trustedReads(reads);
-  assert.equal(transports.length, 21);
+  assert.equal(transports.length, 22);
   assert.equal(resolutions.length, 23);
   assert.equal(new Set(resolutions.map(proof => proof.sourceId)).size, resolutions.length);
   for (const transport of transports) {
