@@ -92,6 +92,7 @@ function mailbox(row: Source) {
     case "POST/findMeetingLocations": return task(owner, "suggest meeting locations", "unverified",
       "Verify location suggestion behavior and delegated scope before treating the undocumented POST as a read.");
     case "GET/reminderView(StartDateTime='{}',EndDateTime='{}')":
+    case "GET/reminderView(startDateTime='{}',endDateTime='{}')":
     case "GET/reminderView(startDateTime={},endDateTime={})": return task(owner, "view reminders in a time range");
     case "GET/calendar": return task(owner, "get default calendar");
     case "PATCH/calendar": return task(owner, "update default calendar", "update");
