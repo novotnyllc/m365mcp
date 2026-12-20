@@ -135,6 +135,7 @@ async function graphResponse(response: Response, status: number, calculation: bo
 }
 
 export class MailReader {
+  readonly pageExpiry = pageExpiry;
   readonly #storeFor: (grant: GraphGrant) => CursorStore;
   readonly #sql: Sql;
   readonly #active = new Map<AbortController, { mailbox: string; lineage: string }>();

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { defineRead, type ReadSpec } from "./contracts.ts";
 import type { EffectGuidance, EffectOutcome, EffectPlan, EffectReview } from "./effects.ts";
+import { defineSharePointChange, type SharePointChangeSpec } from "./change-sharepoint.ts";
 import { defineTeamsChange, type TeamsChangeSpec } from "./change-teams.ts";
 import { compileMailAction, type MailActionSpec } from "./mail-action.ts";
 import { GraphError, id, object } from "./mail.ts";
@@ -258,8 +259,9 @@ function compileChange(descriptor: ChangeSpec) {
     requiresProof: guard !== "create", requiresRights: Object.freeze<string[]>([]) });
 }
 
-export function defineChange(descriptor: ChangeSpec | MailActionSpec | TeamsChangeSpec) {
-  const contract = "teamsAction" in descriptor ? defineTeamsChange(descriptor) :
+export function defineChange(descriptor: ChangeSpec | MailActionSpec | TeamsChangeSpec | SharePointChangeSpec) {
+  const contract = "sharepointAction" in descriptor ? defineSharePointChange(descriptor) :
+    "teamsAction" in descriptor ? defineTeamsChange(descriptor) :
     "mailAction" in descriptor ? compileMailAction(descriptor) : compileChange(descriptor);
   const { right, operation, transport, guidance } = contract;
   check(transport.authority === operation.op && operation.op === right.id && operation.right === right.id &&
