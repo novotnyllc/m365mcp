@@ -1,0 +1,89 @@
+import assert from "node:assert/strict";
+import { numericFunctions } from "../../packages/graph/src/numeric-functions.ts";
+import { documentationSource, type Evidence } from "./families.ts";
+import type { Transport } from "./resolution.ts";
+
+// Names and wire keys come from the pinned v1.0 POST definitions. Graph's
+// schema leaves argument values unconstrained. Only reviewed scalar inputs
+// qualify in a non-persistent session on the signed-in user's own file.
+const numeric = new Map(Object.entries(numericFunctions));
+const own = "/me/drive/items/{}/workbook/functions/";
+const resource = "v1.0:resources/workbook.md";
+const metadata = "drives.drive.items.driveItem.workbook.functions.";
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function record(value: unknown) {
+  assert(isRecord(value), "missing function schema");
+  return value;
+}
+
+function jsonSchema(value: unknown) {
+  const content = record(record(value).content);
+  return record(record(content["application/json"]).schema);
+}
+
+export function functionSchema(operationId: string, detail: Record<string, unknown>) {
+  if (!operationId.startsWith(metadata)) return;
+  const name = operationId.slice(metadata.length);
+  const keys = numeric.get(name);
+  if (!keys) return;
+  const body = record(detail.requestBody);
+  const schema = jsonSchema(body);
+  const choices = jsonSchema(record(detail.responses)["2XX"]).anyOf;
+  assert(body.required === true && schema.type === "object" && detail["x-ms-docs-operation-type"] === "action" &&
+    Array.isArray(choices) && choices.some(r => record(r).$ref === "#/components/schemas/microsoft.graph.workbookFunctionResult"),
+  "changed workbook function signature");
+  assert.deepEqual(Object.keys(record(schema.properties)), keys, "changed workbook argument names");
+  return name;
+}
+
+export function functionEvidence({ sources, functionNames, pageScopes }: Evidence,
+  excel: string, workbook: string, usage: string, practice: string) {
+  const syntax = "POST /me/drive/root/workbook/functions/{function-name}";
+  assert(excel.includes("https://graph.microsoft.com/v1.0/me/drive/items/{id}/workbook/") &&
+    excel.includes("https://graph.microsoft.com/v1.0/me/drive/root:/{item-path}:/workbook/") &&
+    excel.includes("* Files.ReadWrite (for read and write actions)") &&
+    workbook.includes(syntax) && workbook.includes("function argument(s) in the body using a JSON object") &&
+    usage.includes("invoke any workbook function") && usage.includes(syntax) &&
+    usage.includes("function arguments in the body using a JSON object") &&
+    practice.includes("POST https://graph.microsoft.com/v1.0/me/drive/items/{id}/workbook/functions/vlookup\n" +
+      "Content-type: application/json\nworkbook-session-id: {session-id}") &&
+    pageScopes.get("v1.0:api/workbook-createsession.md")?.includes("Files.ReadWrite"), "incomplete workbook location or session evidence");
+  assert.equal(numeric.size, 116, "review changes to numeric workbook functions");
+  const operations = new Map(sources.map(s => [s.id, s]));
+  return Array.from(numeric, ([name, keys]) => {
+    const operation = operations.get("v1.0:" + metadata + name);
+    assert(functionNames?.has(name) && operation?.kind === "operation" && operation.method === "POST" &&
+      operation.path === "/drives/{drive-id}/items/{driveItem-id}/workbook/functions/" + name &&
+      operation.operationId === metadata + name && operation.version === "v1.0" && operation.topic === "Excel" && operation.body,
+    "missing exact workbook signature " + name);
+    const request = "POST " + own + name;
+    const source = documentationSource("v1.0", "workbook", ["Files.ReadWrite"], { request, topic: "Excel", subgroup: "functions" });
+    return { source: { ...source, id: resource + "#" + request }, signature: operation.id, keys,
+      references: [resource, "v1.0:resources/excel.md", "concepts/excel-use-functions.md", "concepts/workbook-best-practice.md",
+        "v1.0:api/workbook-createsession.md"] };
+  });
+}
+
+export function numericFunction(t: Transport) {
+  if (!t.operationId.startsWith(resource + "#POST " + own)) return false;
+  const name = t.operationId.slice((resource + "#POST " + own).length);
+  const keys = numeric.get(name);
+  assert(keys && t.id === "excel.functions." + name && t.authority === t.id &&
+    t.path === "/me/drive/items/{driveItem-id}/workbook/functions/" + name && t.method === "POST" &&
+    t.version === "v1.0" && t.documentation === "workbook" && t.scope === "Files.ReadWrite" &&
+    t.target === "me" && t.effect === "read" && t.paging === "single" &&
+    t.sideEffectFree === "Evaluate only explicit scalar arguments in a non-persistent workbook session.",
+  "unreviewed workbook function");
+  const binding = JSON.parse(t.preconditions);
+  assert.deepEqual(Object.keys(binding).sort(), ["args", "body", "consumes", "ids", "workbookHelpers"]);
+  const { body, args, ids } = binding;
+  assert.deepEqual(ids, { "driveItem-id": "driveItemId" });
+  assert.deepEqual(body, Object.fromEntries(keys.map(k => [k, k])), "unreviewed function argument binding");
+  assert.deepEqual(args, { driveId: "driveId", driveItemId: "driveItemId", ...Object.fromEntries(keys.map(k => [k, "number"])) });
+  assert.deepEqual(JSON.parse(t.projection), { value: { nullable: "number" }, error: { nullable: "string" } });
+  return true;
+}

@@ -33,7 +33,15 @@ async function setup(t, target) {
       workflowExports: { ProbeCaller: { name } },
     }, ...(target ? [] : [{
       ...local, name: "probe", modules: await bundle("../index.ts"), compatibilityFlags: probe.compatibility_flags,
-      bindings: { PROBE_ORIGIN: "https://fixture.invalid", PROBE_SHA256: createHash("sha256").update(token).digest("hex") },
+      bindings: {
+        PROBE_ORIGIN: "https://fixture.invalid", PROBE_METADATA_ORIGIN: "https://metadata.invalid",
+        PROBE_SHA256: createHash("sha256").update(token).digest("hex"),
+      },
+      outboundService(request) {
+        assert.equal(request.method, "GET");
+        assert.equal(request.url, "https://metadata.invalid/.well-known/oauth-protected-resource/mcp");
+        return Response.json({ resource: "https://metadata.invalid/mcp" });
+      },
       workerLoaders: { LOADER: {} }, durableObjects: { PROBE: { className: "ProgramProbe", useSQLite: true } },
     }])],
   }));
@@ -67,7 +75,7 @@ test("native Workflow invokes the closed synthetic Worker and returns only the r
   const run = await setup(t);
   const result = await run({ id });
   assert.deepEqual(result, {
-    status: 200, disabled: true, first: true, second: true, cancellation: true, deadline: true,
+    status: 200, disabled: true, first: true, second: true, metadataReachable: true, egressDenied: true, cancellation: true, deadline: true,
     fuel: true, asyncFuel: true, fuelTimely: true, control: true, recovery: true, attempts: true, reads: true,
   });
 });

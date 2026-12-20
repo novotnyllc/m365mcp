@@ -3,7 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { defineRead, type ReadContract } from "../src/contracts.ts";
 import { referencePattern } from "../src/references.ts";
-import { MailReader, type GraphGrant, type CursorStore } from "../src/transport.ts";
+import { MailReader, pageExpiry, type GraphGrant, type CursorStore } from "../src/transport.ts";
 
 const spec = {
   op: "fixture.lists", topic: "fixture.rows", source: "Fixture", revision: "1", effect: "read",
@@ -59,13 +59,13 @@ function fixture(t: TestContext, contracts: readonly ReadContract[] = [lists, ro
     const { pathname } = new URL(request.url);
     if (pathname.endsWith("/lists")) return Response.json({
       value: [{ id: "rawA", name: "content" }, { id: "rawB", name: "content" }],
-      "@odata.nextLink": request.url + "&$skip=2",
+      "@odata.nextLink": request.url.includes("&$skip=2") ? request.url.replace("&$skip=2", "&$skip=4") : request.url + "&$skip=2",
     });
     if (pathname.endsWith("/rows")) return Response.json({ value: [item] });
     return Response.json(item);
   });
   const reader = new MailReader(() => store, sql, contracts);
-  return { reader, grant, saved, urls, count: () => dispatches };
+  return { reader, grant, saved, urls, store, count: () => dispatches };
 }
 
 test("a protected page stores one ID set and a distinct continuation, never row content", async t => {
@@ -149,4 +149,66 @@ test("producer prerequisites are frozen and derive only from the sealed input co
   assert.deepEqual(fixed.right.requiresAny, detail.right.requiresAny);
   assert.equal(fixed.right.limits, detail.right.limits);
   assert.notEqual(defineRead({ ...single, consumes: { listId, rowId: input } }).right.limits, fixed.right.limits);
+});
+
+test("continued pages, protected IDs and derived child references share the original deadline", async t => {
+  const { grant, reader, saved } = fixture(t);
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const deadline = now + 600_000;
+  const first = await reader.read(grant, spec.op, {});
+  now = deadline - 100;
+  const second = await reader.read(grant, spec.op, {}, first.cursor);
+  assert.equal(pageExpiry(second), deadline);
+  const child = await reader.read(grant, "fixture.rows", { listId: second.items[0]?.id });
+  assert.equal(pageExpiry(child), deadline);
+  assert.equal(saved.size, 5);
+  for (const item of saved.values()) assert.equal(JSON.parse(item).expiresAt, deadline);
+  now = deadline;
+  await assert.rejects(reader.read(grant, spec.op, {}, second.cursor), { code: "invalid_cursor" });
+  await assert.rejects(reader.read(grant, "fixture.global", { rowId: child.items[0]?.id }), { code: "invalid_arguments" });
+});
+
+for (const kind of ["reference", "cursor"]) {
+  for (const when of ["before", "after"]) {
+    test("expiry " + when + " asynchronous " + kind + " commit suppresses further issuance and release", async t => {
+      const { grant, reader, saved, store } = fixture(t);
+      let now = Date.now();
+      t.mock.method(Date, "now", () => now);
+      const deadline = now + 600_000;
+      const page = await reader.read(grant, spec.op, {});
+      now = deadline - 100;
+      const put = store.put;
+      store.put = async (lineage, value, expiresAt, check) => {
+        assert.equal(expiresAt, deadline);
+        assert.equal(JSON.parse(value).expiresAt, deadline);
+        const target = (JSON.parse(value).type === "graph-reference-v1") === (kind === "reference");
+        if (target && when === "before") now = deadline;
+        const key = await put(lineage, value, expiresAt, check);
+        if (target && when === "after") now = deadline;
+        return key;
+      };
+      await assert.rejects(reader.read(grant, spec.op, {}, page.cursor), { code: "invalid_cursor" });
+      assert.equal(saved.size, 2 + Number(kind === "cursor") + Number(when === "after"));
+    });
+  }
+}
+
+test("an outer search cursor may shorten but never extend all inner capabilities", async t => {
+  const { grant, reader, saved, urls } = fixture(t);
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const deadline = now + 1000;
+  for (const invalid of [now, NaN, -Infinity, deadline + 0.5]) {
+    await assert.rejects(reader.read(grant, spec.op, {}, undefined, undefined, invalid), { code: "invalid_cursor" });
+  }
+  assert.equal(urls.length, 0);
+  const original = await reader.read(grant, spec.op, {});
+  const page = await reader.read(grant, spec.op, {}, original.cursor, undefined, deadline);
+  assert.equal(pageExpiry(page), deadline);
+  for (const value of [...saved.values()].slice(2)) assert.equal(JSON.parse(value).expiresAt, deadline);
+  now = deadline;
+  await assert.rejects(reader.read(grant, spec.op, {}, page.cursor, undefined, now + 600_000), { code: "invalid_cursor" });
+  await assert.rejects(reader.read(grant, "fixture.rows", { listId: page.items[0]?.id }), { code: "invalid_arguments" });
+  assert.equal(urls.length, 2);
 });
