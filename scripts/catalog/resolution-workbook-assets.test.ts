@@ -75,9 +75,26 @@ test("beta task lists require own-drive beta helpers and a non-saving session", 
   const binding = { args: { ...base.args, worksheetId: "bracedGuid" }, ids: { ...base.ids, "worksheet-id": "worksheetId" },
     consumes: { ...base.consumes, worksheetId: { kind: "excel.worksheet", from: [sheet.id], parents: Object.keys(base.args) } },
     produces: { field: "id", kind: "excel.task" }, workbookHelpers: helpers };
-  const t = { ...sheet, id, authority: id, operationId, version: "beta" as const, documentation: "workbookworksheet-list-tasks",
+  const fields = { title: "string", createdDateTime: { nullable: "string" }, completedDateTime: { nullable: "string" },
+    percentComplete: { nullable: "number" }, priority: { nullable: "number" } };
+  const t = { ...sheet, id, authority: id, operationId, projection: JSON.stringify({ id: "guid", ...fields }),
+    version: "beta" as const, documentation: "workbookworksheet-list-tasks",
     path: root + "worksheets/{worksheet-id}/tasks", preconditions: JSON.stringify(binding) };
-  assert(workbookTemplate(t, new Map([[sheet.id, sheet]])));
+  const registry = new Map<string, Transport>([[sheet.id, sheet], [t.id, t]]);
+  assert(workbookTemplate(t, registry));
+  const task = child(t, "excel.worksheet.task.get", "workbookdocumenttask-get", "/{task-id}", "taskId", "task-id", "guid");
+  const get = { ...task, operationId: task.operationId.replace("v1.0:", "beta:") };
+  assert(workbookTemplate(get, registry));
+  assert.throws(() => workbookTemplate({ ...get, projection: JSON.stringify(fields) }, registry));
+  const comments = { ...sheet, id: "excel.comments.list", authority: "excel.comments.list", path: root + "comments",
+    preconditions: JSON.stringify({ ...base, produces: { kind: "excel.comment", field: "id" } }) };
+  registry.set(comments.id, comments);
+  const related = child(comments, "excel.comment.task.get", "workbookdocumenttask-get", "/{comment-id}/task",
+    "commentId", "comment-id", "bracedGuid");
+  const commentTask = { ...related, operationId: related.operationId.replace("v1.0:", "beta:"), version: "beta" as const,
+    projection: JSON.stringify(fields) };
+  assert(workbookTemplate(commentTask, registry));
+  assert.throws(() => workbookTemplate({ ...commentTask, projection: get.projection }, registry));
   const verify = (entry: Transport) => workbookEvidence(entry, "Excel", key => rows.get(key), pages);
   assert.deepEqual(verify(t), [...rows.keys()]);
   for (const drift of [{ version: "v1.0" }, { body: { persistChanges: true } }]) {

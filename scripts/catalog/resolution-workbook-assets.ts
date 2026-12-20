@@ -91,7 +91,14 @@ export function assetTemplate(t: Transport, tail: string, registry: ReadonlyMap<
   assert.deepEqual(binding.ids, ids);
   assert.deepEqual(binding.produces, tail === tasks ? { field: "id", kind: "excel.task" } :
     tail === "comments" ? { field: "id", kind: "excel.comment" } : undefined);
-  if (!beta && tail.startsWith("comments")) {
+  if (beta) {
+    assert(binding.skipSelect === undefined && binding.skipTop === undefined, "unexpected workbook task query");
+    assert.deepEqual(JSON.parse(t.projection), {
+      ...(tail.startsWith("worksheets/") && { id: "guid" }), title: "string",
+      createdDateTime: { nullable: "string" }, completedDateTime: { nullable: "string" },
+      percentComplete: { nullable: "number" }, priority: { nullable: "number" },
+    });
+  } else if (tail.startsWith("comments")) {
     assert(binding.skipSelect === true && binding.skipTop === (t.paging === "page" ? true : undefined));
     assert.deepEqual(JSON.parse(t.projection), { ...(!tail.endsWith("replies") && { id: "bracedGuid" }),
       content: "string", contentType: "string" });
