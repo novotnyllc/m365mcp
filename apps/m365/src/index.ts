@@ -9,7 +9,7 @@ import { cursors } from "./cursors.ts";
 import { effects } from "./effects.ts";
 import { programs, type ProgramEnv } from "./loader.ts";
 import { programRight } from "./program-policy.ts";
-import { mcp } from "./mcp.ts";
+import { mcp, serverInfo } from "./mcp.ts";
 
 type Env = BrokerEnv & ProgramEnv;
 const audience = "https://graph.microsoft.com";
@@ -26,7 +26,8 @@ export class M365Broker extends DurableObject<Env> {
     const changes = effects(sql, keys, mail);
     const runtime = programs(sql, env, mail);
     this.#broker = new Broker(ctx.storage, env, {
-      name: "Microsoft 365", audience, baseScopes, renderChoices, choiceAssets,
+      name: serverInfo.title, startSummary: serverInfo.description,
+      audience, baseScopes, renderChoices, choiceAssets,
       rights: runtime.enabled ? [...rights, programRight] : rights,
       profile: signInProfile, approval: changes.approval,
       expire(now) {

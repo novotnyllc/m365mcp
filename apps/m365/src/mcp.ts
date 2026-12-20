@@ -13,7 +13,10 @@ import { call, message, tools, type Changes } from "./tools.ts";
 const current = "2026-07-28";
 const legacy = ["2025-11-25", "2025-06-18"];
 const supported = [current, ...legacy];
-const serverInfo = { name: "m365mcp", version: "1.0.0" };
+export const serverInfo = {
+  name: "m365mcp", version: "1.0.0",
+  title: "Productivity Connector", description: "Connect your Microsoft 365 work account.",
+} satisfies z.infer<typeof ImplementationSchema>;
 const capabilities = { tools: {}, experimental: { "codex/tool-catalog-cache": { cacheable: false } } };
 const instructions = "Ask if the account is unclear. Check get_me when needed. Discover with {} for missing tasks. Explain reconnect only for the requested option. Never switch accounts or retry changes.";
 const cache = { cacheScope: "private", ttlMs: 0 };
