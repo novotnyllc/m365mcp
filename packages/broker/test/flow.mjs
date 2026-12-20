@@ -29,23 +29,15 @@ export function fixture(t) {
     ISSUER: issuer, ENTRA_CLIENT_ID: clientId, ENTRA_OIDC: upstream.assertion, ...upstream.pins,
     BROKER_KEYS: JSON.stringify({ active: 'a', keys: { a: opaque() } }),
   };
-  const tenant = {
-    invited: [oid, other], rights: ['read', 'file', 'send', 'pending'],
-    approved: ['ReadWrite', 'Send'], reviewed: ['ReadWrite', 'Send', 'Calendar'],
-  };
+  const tenant = { invited: [oid, other], scopes: ['Mail.Read', 'Files.Read', 'Mail.Send', 'User.Read'] };
   const policy = { version: 'v1', tenants: { [tid]: tenant } };
-  const rights = ['read', 'file', 'send', 'pending', 'forbidden'].map((id, index) => ({
-    id, revision: 'r1', label: id, description: 'Enable ' + id, effect: index === 0 ? 'read' : 'write',
-    scopes: [index === 2 ? 'Send' : index === 3 ? 'Calendar' : 'ReadWrite'], limits: { target: 'sample' },
-  }));
+  const scopes = [...tenant.scopes, 'Calendars.Read'].map(id => ({ id, label: id, description: 'Enable ' + id }));
   const options = {
-    audience: 'api://' + crypto.randomUUID(), name: 'Fixture', rights,
+    audience: 'api://' + crypto.randomUUID(), name: 'Fixture', scopes,
     async handle(request, grant) {
       assert.ok(!request.headers.has('Authorization') && !request.headers.has('Cookie'));
       return Response.json({
-        profile: grant.profileId, rev: grant.rev, revision: grant.revision, generation: grant.generation,
-        lineage: grant.lineage, rights: grant.rights.map(right => right.id),
-        eligible: Object.fromEntries(grant.eligible.map(r => [r.id, r.status])),
+        profile: grant.profileId, generation: grant.generation, lineage: grant.lineage, scopes: grant.scopes,
       });
     },
   };
@@ -56,7 +48,7 @@ export function fixture(t) {
   }
   async function consent(page, selected = [], decision = 'allow', headers) {
     return broker.fetch(post(issuer + '/oauth/consent', [
-      ['csrf', await csrf(page)], ['decision', decision], ...selected.map(id => ['right', id]),
+      ['csrf', await csrf(page)], ['decision', decision], ...selected.map(id => ['scope', id]),
     ], { Cookie: cookie(page), Origin: issuer, ...headers }));
   }
   function callback(page, claims = {}) {
@@ -64,14 +56,14 @@ export function fixture(t) {
     return new Request(upstream.callback(location(page), claims), { headers: { Cookie: cookie(page) } });
   }
   async function choices(prior, claims) {
-    const login = await consent(await start({}, prior));
+    const login = await start({}, prior);
     return broker.fetch(callback(login, claims));
   }
-  async function review(selected, prior) {
+  async function select(selected, prior) {
     return consent(await choices(prior), selected);
   }
-  async function code(selected = ['read'], prior) {
-    const page = await consent(await review(selected, prior));
+  async function code(selected = ['Mail.Read'], prior) {
+    const page = await select(selected, prior);
     const result = await broker.fetch(callback(page));
     assert.equal(result.status, 303);
     const url = new URL(location(result));
@@ -109,6 +101,6 @@ export function fixture(t) {
     broker = new Broker(db, { ...env, BROKER_POLICY: JSON.stringify(policy) }, options);
   }
   restart();
-  return { db, env, upstream, tenant, policy, options, restart, rights, start, consent, callback,
-    choices, review, code, exchange, connect, refresh, revoke, call, get broker() { return broker; } };
+  return { db, env, upstream, tenant, policy, options, restart, scopes, start, consent, callback,
+    choices, select, code, exchange, connect, refresh, revoke, call, get broker() { return broker; } };
 }

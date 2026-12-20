@@ -32,10 +32,10 @@ async function bundle(entry) {
 async function connect(dispatch, microsoft, choices, locale, pin = client_id) {
   const redirect_uri = pin === check ? "http://127.0.0.1:3000/callback" : "http://localhost:3000/callback";
   const send = (path, init) => dispatch(path, { ...init, headers: { ...init?.headers, "Accept-Language": locale } });
-  const [startText, readLabel, writeLabel, warning] = {
-    en: ["sample data", "Read the sample", "Simulate a write", "No data is changed."],
-    es: ["datos de ejemplo", "Leer el ejemplo", "Simular una escritura", "No se modifica ningún dato."],
-    ja: ["サンプルデータ", "サンプルを読み取る", "書き込みをシミュレートする", "データは変更されません。"],
+  const [readLabel, writeLabel, warning] = {
+    en: ["Read the sample", "Simulate a write", "No data is changed."],
+    es: ["Leer el ejemplo", "Simular una escritura", "No se modifica ningún dato."],
+    ja: ["サンプルを読み取る", "書き込みをシミュレートする", "データは変更されません。"],
   }[locale];
   const code_verifier = opaque();
   const params = new URLSearchParams({
@@ -43,24 +43,18 @@ async function connect(dispatch, microsoft, choices, locale, pin = client_id) {
     code_challenge_method: "S256", code_challenge: digest(code_verifier),
   });
   const cookie = res => res.headers.getSetCookie()[0].split(";")[0];
-  async function allow(page, rights = []) {
+  async function allow(page) {
     assert.equal(page.status, 200);
     const html = await page.text();
     assert.ok(html.includes(" · Sample Workspace</title>"));
     assert.equal(html.includes("Connection check"), pin === check);
     assert.equal(html.includes("Codex"), pin === client_id);
     assert.ok(html.includes(`<html lang="${locale}"`));
-    if (page === start) {
-      assert.ok(html.includes(startText));
-    } else {
-      assert.ok(html.includes("Example Cooperative") && html.includes(readLabel));
-      const showWrite = page === selection || choices.includes("fixture.write");
-      assert.equal(html.includes(writeLabel), showWrite);
-      assert.equal(html.includes(warning), showWrite);
-    }
+    assert.ok(html.includes("Example Cooperative") && html.includes(readLabel));
+    assert.ok(html.includes(writeLabel) && html.includes(warning));
     const csrf = html.match(/name="csrf" value="([^"]+)"/)[1];
     const body = new URLSearchParams({ csrf, decision: "allow" });
-    for (const right of rights) body.append("right", right);
+    for (const scope of choices) body.append("scope", scope);
     return send("/oauth/consent", { method: "POST", headers: { Cookie: cookie(page), Origin: ISSUER }, body });
   }
   async function callback(response) {
@@ -70,9 +64,8 @@ async function connect(dispatch, microsoft, choices, locale, pin = client_id) {
     return send(url.pathname + url.search, { headers: { Cookie: cookie(response) } });
   }
   const start = await send("/authorize?" + params);
-  const selection = await callback(await allow(start));
-  const review = await allow(selection, choices);
-  const finish = await callback(await allow(review));
+  const selection = await callback(start);
+  const finish = await callback(await allow(selection));
   assert.equal(finish.status, 303);
   const code = new URL(finish.headers.get("location")).searchParams.get("code");
   const body = new URLSearchParams({ grant_type: "authorization_code", code, code_verifier, resource, client_id: pin, redirect_uri });
@@ -97,10 +90,11 @@ test("workerd orders standalone SQLite grants and dispatches through the private
   const oid = crypto.randomUUID();
   const authority = "https://login.microsoftonline.com/" + tenant;
   const now = Math.floor(Date.now() / 1000);
-  const token = await new SignJWT({
+  const mint = (scp) => new SignJWT({
     iss: authority + "/v2.0", azp: ENTRA_CLIENT_ID, sub: "test", oid, tid: tenant, acct: 0, ver: "2.0",
-    iat: now, nbf: now, exp: now + 600, aud: BACKEND_APP_ID, scp: scopes.join(" "),
+    iat: now, nbf: now, exp: now + 600, aud: BACKEND_APP_ID, scp,
   }).setProtectedHeader({ alg: "RS256", kid: "fixture" }).sign(privateKey);
+  const token = await mint("Fixture.Read");
   const signing = await generateKeyPair("RS256", { modulusLength: 3072 });
   const workerKey = { ...await exportJWK(signing.publicKey), kid: "worker" };
   const microsoft = provider(null, { tid: tenant, oid, clientId: ENTRA_CLIENT_ID });
@@ -109,10 +103,12 @@ test("workerd orders standalone SQLite grants and dispatches through the private
     iss: issuer, sub, execution, aud: proof.audience, jti: crypto.randomUUID(), iat: now, nbf: now, exp: now + 300,
   }).setProtectedHeader({ alg: "RS256", kid: workerKey.kid }).sign(signing.privateKey);
   const policy = {
-    label: "Example Cooperative", invited: [oid], approved: scopes, reviewed: scopes,
-    rights: ["fixture.read", "fixture.write"],
+    label: "Example Cooperative", invited: [oid], scopes,
   };
-  microsoft.fields = { access_token: token, scope: scopes.join(" "), expires_in: 600 };
+  microsoft.beforeToken = async body => {
+    const scope = body.get("scope").split(" ").filter(s => s.startsWith("api://")).map(s => s.split("/").at(-1)).join(" ");
+    microsoft.fields = { access_token: await mint(scope || "Fixture.Read"), scope, expires_in: 600 };
+  };
   const issuerWorker = (name, issue) => ({
     name, compatibilityDate: gateway.compatibility_date, modules: true,
     script: `import { WorkerEntrypoint } from "cloudflare:workers";
@@ -190,11 +186,11 @@ test("workerd orders standalone SQLite grants and dispatches through the private
     const metadata = await send("/.well-known/oauth-protected-resource/mcp");
     assert.equal((await metadata.json()).resource, resource);
     assert.equal((await read({ access_token: token })).status, 401);
-    const reader = await connect(send, microsoft, ["fixture.read"], "en");
-    const writer = await connect(send, microsoft, policy.rights, "es");
-    await connect(send, microsoft, policy.rights, "ja");
+    const reader = await connect(send, microsoft, ["Fixture.Read"], "en");
+    const writer = await connect(send, microsoft, policy.scopes, "es");
+    await connect(send, microsoft, policy.scopes, "ja");
     assert.equal((await (await send("/clients/connection-check.json")).json()).client_id, check);
-    const operator = await connect(send, microsoft, ["fixture.read"], "ja", check);
+    const operator = await connect(send, microsoft, ["Fixture.Read"], "ja", check);
     const wrongClient = new URLSearchParams({ client_id, token: operator.refresh_token });
     assert.equal((await send("/revoke", { method: "POST", body: wrongClient })).status, 200);
     assert.deepEqual((await (await read(operator)).json()).result.content, [{ type: "text", text: "sample" }]);

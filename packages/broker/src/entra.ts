@@ -82,9 +82,9 @@ function parameters(config: EntraConfig, scopes: readonly string[], identity?: I
   tenant(config, identity.tid);
   check(guid.test(identity.oid) && scopes.length > 0);
   check(/^(?:api|https):\/\/[\w.-]+(?::\d+)?(?:\/[\w.-]+)*$/.test(config.audience));
-  const reviewed = config.tenants[identity.tid];
+  const allowed = config.tenants[identity.tid];
   const qualified = scopes.map(scope => {
-    check(bareScope.test(scope) && !oidc.has(scope) && reviewed?.includes(scope));
+    check(bareScope.test(scope) && !oidc.has(scope) && allowed?.includes(scope));
     return config.audience + "/" + scope;
   });
   return { authority, scope: [...qualified, "openid", "profile", "offline_access"].join(" ") };
@@ -240,13 +240,14 @@ function credential(config: EntraConfig, scopes: readonly string[], result: Awai
   const granted = new Set<string>();
   const prefix = config.audience + "/";
   for (const raw of scope.split(" ")) {
-    if (oidc.has(raw)) continue;
     const name = raw.startsWith(prefix) ? raw.slice(prefix.length) : raw;
-    requireScope(bareScope.test(name) && config.tenants[identity.tid]?.includes(name));
+    if (oidc.has(name)) continue;
+    requireScope(bareScope.test(name) && !granted.has(name) && config.tenants[identity.tid]?.includes(name));
     granted.add(name);
   }
-  requireScope(scopes.every(scope => granted.has(scope)));
-  // Previously consented extras never become renewable rights.
+  // Access tokens are opaque. Never dispatch a token with additional workload
+  // scopes, even when that permission was approved for a different connection.
+  requireScope(granted.size === scopes.length && scopes.every(scope => granted.has(scope)));
   return { accessToken: access_token, refreshToken, expiresAt, scopes, subject, nonceHash };
 }
 

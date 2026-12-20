@@ -1,4 +1,4 @@
-import type { Grant, Right } from "@m365mcp/broker/src/oauth.ts";
+import type { Grant } from "@m365mcp/broker/src/oauth.ts";
 import type { Signals } from "@m365mcp/broker/src/signals.ts";
 import { boundedText, parseUniqueJSON } from "@m365mcp/broker/src/body.ts";
 
@@ -6,7 +6,7 @@ export type BackendBindings = {
   BACKEND: { fetch(request: Request): Promise<Response> };
   BACKEND_OIDC: Pick<OidcTokenBinding, "getToken">;
 };
-type Access = Pick<Grant, "rights" | "dispatch" | "recheck">;
+type Access = Pick<Grant, "scopes" | "dispatch" | "recheck">;
 type Fields = Record<string, unknown>;
 
 export const serverInfo = { name: "scope-ferry", title: "Sample Workspace", version: "1.0.0" } as const;
@@ -17,19 +17,19 @@ const method = "tools/call";
 const uuid = /^(?:[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}|0{8}-0{4}-0{4}-0{4}-0{12}|f{8}-f{4}-f{4}-f{4}-f{12})$/i;
 
 // Only reviewed, literal inputs and outputs cross this private binding. Change the contract at both ends together.
-export const rights = [
+export const scopes = [
   {
-    id: "fixture.read", revision: contract, effect: "read", scopes: ["Fixture.Read"],
+    id: "Fixture.Read", readOnly: true,
     label: "Read the sample", description: "Read a single example that always returns “sample”.",
     limits: { method, name: "fixture_read", arguments: { target: "sample" }, text: "sample" },
   },
   {
-    id: "fixture.write", revision: contract, effect: "write", scopes: ["Fixture.Write"],
+    id: "Fixture.Write", readOnly: false,
     label: "Simulate a write", description: "Send the test value “probe” to the sample. No data is changed.",
     limits: { method, name: "fixture_write", arguments: { target: "sample", value: "probe" }, text: "simulated" },
   },
-] as const satisfies readonly Right[];
-type Route = typeof rights[number];
+] as const;
+type Route = typeof scopes[number];
 
 function object(value: unknown): value is Fields {
   return !!value && typeof value === "object" && !Array.isArray(value);
@@ -44,7 +44,7 @@ function matches(args: unknown, expected: Fields) {
     && Object.entries(expected).every(([key, value]) => args[key] === value);
 }
 
-function describe({ limits, effect, description }: Route) {
+function describe({ limits, readOnly, description }: Route) {
   return {
     name: limits.name,
     description,
@@ -55,7 +55,7 @@ function describe({ limits, effect, description }: Route) {
       required: Object.keys(limits.arguments),
       additionalProperties: false,
     },
-    annotations: { readOnlyHint: effect === "read", destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    annotations: { readOnlyHint: readOnly, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   };
 }
 
@@ -72,13 +72,13 @@ async function forward({ BACKEND, BACKEND_OIDC }: BackendBindings, access: Acces
   const envelope = { jsonrpc: "2.0", id: 1 };
   const result = { content: [{ type: "text", text }] };
   const expected = JSON.stringify({ ...envelope, result });
-  const accepted = await access.dispatch(route.id, bearer => {
+  const accepted = await access.dispatch(bearer => {
     const request = new Request("https://backend.invalid/mcp", {
       method: "POST", redirect: "manual", signal: AbortSignal.timeout(10_000),
       headers: {
         Authorization: "Bearer " + bearer, "Content-Type": "application/json",
         Accept: "application/json, text/event-stream", "MCP-Protocol-Version": protocolVersion,
-        "X-Scope-Ferry-Contract": route.revision, "X-Scope-Ferry-Identity": identity,
+        "X-Scope-Ferry-Contract": contract, "X-Scope-Ferry-Identity": identity,
       },
       body: JSON.stringify({ ...envelope, method, params: { name, arguments: args } }),
     });
@@ -154,12 +154,8 @@ export async function handle(request: Request, access: Access, backend: BackendB
   if (rpc.method === "notifications/initialized") return new Response(null, { status: only(fields) ? 202 : 400 });
   if (rpc.method === "ping") return only(fields) ? done({}) : invalid();
 
-  // The broker intersects each frozen right with live policy and proven delegated scopes before dispatch.
-  const allowed = rights.filter(route => (_meta["openai/readOnly"] !== true || route.effect === "read")
-    && access.rights.some(right => right.id === route.id && right.revision === route.revision
-      && right.mode === undefined && right.effect === route.effect
-      && right.scopes.length === 1 && right.scopes[0] === route.scopes[0]
-      && JSON.stringify(right.limits) === JSON.stringify(route.limits)));
+  const allowed = scopes.filter(route => (_meta["openai/readOnly"] !== true || route.readOnly)
+    && access.scopes.includes(route.id));
   if (rpc.method === "tools/list") return only(fields) ? done({ tools: allowed.map(describe) }) : invalid();
   if (rpc.method !== method) return failure(id, -32601, "Method not found");
   const route = allowed.find(({ limits }) => limits.name === fields.name);

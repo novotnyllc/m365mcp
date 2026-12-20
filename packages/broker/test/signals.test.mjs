@@ -20,7 +20,7 @@ function counts(db, expected) {
 
 test('SF1–3 count synthetic callback, identity and assertion denials without surfacing reasons', async t => {
   const f = fixture(t);
-  const callback = f.callback(await f.consent(await f.start()));
+  const callback = f.callback(await f.start());
   const unbound = await f.broker.fetch(new Request(callback.url));
   assert.equal(unbound.status, 400);
   assert.deepEqual(await unbound.json(), { error: 'invalid_request' });
@@ -30,7 +30,7 @@ test('SF1–3 count synthetic callback, identity and assertion denials without s
   counts(f.db, { callback_binding: 2 });
   assert.equal((await f.choices(undefined, { acct: 1 })).status, 503);
   assert.equal((await f.choices(undefined, { oid: crypto.randomUUID() })).status, 400);
-  const delegated = await f.consent(await f.review(['read']));
+  const delegated = await f.select(['Mail.Read']);
   assert.equal((await f.broker.fetch(f.callback(delegated, { oid: other }))).status, 503);
   const calls = f.upstream.calls.length;
   f.env.ENTRA_OIDC_SUBJECT = 'worker:sibling';
@@ -72,8 +72,8 @@ test('SF5 only proven reuse counts and stale credentials never dispatch', async 
 test('SF8 count a competing replacement when the winning exchange retires its sibling', async t => {
   const f = fixture(t);
   const first = await f.connect();
-  const a = await f.code(['read', 'send'], first.access_token);
-  const b = await f.code(['read', 'file'], first.access_token);
+  const a = await f.code(['Mail.Read', 'Mail.Send'], first.access_token);
+  const b = await f.code(['Mail.Read', 'Files.Read'], first.access_token);
   assert.equal((await f.exchange(a)).status, 200);
   counts(f.db, { replacement: 1 });
   assert.equal((await f.exchange(b)).status, 400);
@@ -105,7 +105,7 @@ test('SF5–7 count Entra failures and a committed renewal once each', async t =
   delete f.upstream.beforeToken;
   const rotated = await (await f.refresh(grant.refresh_token)).json();
   assert.ok(rotated.refresh_token);
-  f.upstream.fields.scope = 'Send';
+  f.upstream.fields.scope = 'Mail.Send';
   assert.equal((await f.refresh(rotated.refresh_token)).status, 400);
   counts(f.db, { upstream: 1, timeout: 1, renewed: 1, scope: 1 });
 });
@@ -117,7 +117,7 @@ test('Counter write failure cannot change dispatch, reuse cutoff, challenge or p
   f.db.sql.exec(`CREATE TRIGGER broken BEFORE INSERT ON broker_signals
     BEGIN SELECT RAISE(ABORT, 'private'); END`);
   let sent = 0;
-  f.options.handle = async (_request, grant) => grant.dispatch('read', () => async () => {
+  f.options.handle = async (_request, grant) => grant.dispatch(() => async () => {
     sent++;
     return new Response('released');
   });

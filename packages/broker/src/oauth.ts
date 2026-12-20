@@ -6,8 +6,8 @@ import { Authority, type BrokerOptions } from './grants.ts';
 import type { BrokerEnv } from './state.ts';
 
 export type { Identity } from './entra.ts';
-export type { BrokerOptions, Eligible, Grant, Right } from './grants.ts';
-export type { BrokerEnv } from './state.ts';
+export type { BrokerOptions, Grant, Scope } from './grants.ts';
+export type { BrokerEnv, Policy, Tenant } from './state.ts';
 
 const resourceMetadata = '/.well-known/oauth-protected-resource';
 const discovery = resourceMetadata + '/mcp';
@@ -61,16 +61,12 @@ export class Broker {
   constructor(storage: DurableObjectStorage, env: BrokerEnv, options: BrokerOptions) {
     this.#authority = new Authority(storage, env, options);
     this.#resource = env.ISSUER + '/mcp';
-    options.expire?.(Date.now());
   }
 
   async alarm() {
-    const { vault, options } = this.#authority;
-    vault.storage.transactionSync(() => {
-      vault.cleanup();
-      options.expire?.(Date.now());
-    });
-    await vault.schedule(options.nextExpiry?.());
+    const { vault } = this.#authority;
+    vault.storage.transactionSync(() => vault.cleanup());
+    await vault.schedule();
     await this.#authority.signals.alarm();
   }
 
@@ -145,7 +141,7 @@ export class Broker {
     try {
       requireValid(url.origin === issuer && !url.username && !url.password && !url.hash && request.url.length <= 16384);
       requireValid(priorAccess === undefined || path === '/authorize');
-      requireValid(!url.search || ['/authorize', '/oauth/callback', '/approve'].includes(path));
+      requireValid(!url.search || ['/authorize', '/oauth/callback'].includes(path));
       browser = new Browser(this.#authority, request, url);
       let response: Response;
       switch (path) {
@@ -165,9 +161,6 @@ export class Broker {
         case '/authorize':
           response = browser.start(priorAccess);
           break;
-        case '/approve':
-          response = browser.approve();
-          break;
         case '/oauth/consent':
           response = await browser.post();
           break;
@@ -186,7 +179,7 @@ export class Broker {
           return protect(new Response(null, { status: 404 }));
       }
       await signals.flush();
-      await vault.schedule(options.nextExpiry?.());
+      await vault.schedule();
       try {
         browser.release?.();
       } catch (error) {
@@ -199,7 +192,7 @@ export class Broker {
       if (path === '/oauth/callback' && !url.searchParams.has('admin_consent') &&
         !browser?.expiredCallbackCookie && error instanceof Denied) signals.count('callback_binding');
       await signals.flush();
-      if (['/authorize', '/approve', '/oauth/consent', '/oauth/callback'].includes(path) && wantsHTML(request)) {
+      if (['/authorize', '/oauth/consent', '/oauth/callback'].includes(path) && wantsHTML(request)) {
         const denied = error instanceof Denied;
         const language = request.headers.get('Accept-Language');
         const text = messages(language);
