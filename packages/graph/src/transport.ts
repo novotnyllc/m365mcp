@@ -36,6 +36,16 @@ const encoder = new TextEncoder();
 const [read] = rights;
 type ReadStep = ReturnType<typeof plan> | ReturnType<ReadContract["plan"]>;
 
+// channel-list-messages also uses a single, percent-encoded token/range array.
+// Keep the provider's bytes verbatim. Reject extra fields, escapes and alternate encodings.
+function channelToken(url: string, part: string) {
+  if (!/^\[\{"token":"\+RID:~[A-Za-z0-9+/=~#:]{1,4096}","range":\{"min":"[0-9A-F]{14}","max":"[0-9A-F]{14}"\}\}\]$/.test(part)) {
+    return false;
+  }
+  const raw = /[?&](?:\$|%24)skiptoken=([^&]+)/.exec(url)?.[1];
+  return raw?.replace(/%[0-9a-f]{2}/gi, escape => escape.toUpperCase()) === encodeURIComponent(part);
+}
+
 function nextLink(value: unknown, first: URL, code: "invalid_cursor" | "provider_error", pagingKey: string) {
   if (typeof value !== "string" || value.length > 8192 || /[^!-~]|[#;\\]|%(?![0-9a-f]{2})/i.test(value)) {
     throw new GraphError(code);
@@ -53,10 +63,13 @@ function nextLink(value: unknown, first: URL, code: "invalid_cursor" | "provider
   for (const [key, part] of params) {
     if (params.getAll(key).length !== 1) throw new GraphError(code);
     if (first.searchParams.has(key)) continue;
-    if (pagingKey !== "legacy" && pagingKey !== "graph" && key !== pagingKey) throw new GraphError(code);
+    const expected = pagingKey === "channel" ? "$skiptoken" : pagingKey;
+    if (expected !== "legacy" && expected !== "graph" && key !== expected) throw new GraphError(code);
     if (page || !(key === "$skip" && /^[1-9]\d{0,14}$/.test(part) ||
       (key === "$skiptoken" || (key === "$skipToken" && pagingKey !== "legacy")) &&
-      /^[A-Za-z0-9._~+/-]+={0,2}$/.test(part))) throw new GraphError(code);
+      (/^[A-Za-z0-9._~+/-]+={0,2}$/.test(part) || pagingKey === "channel" && channelToken(value, part)))) {
+      throw new GraphError(code);
+    }
     page = true;
   }
   if (!page) throw new GraphError(code);
@@ -243,7 +256,7 @@ export class MailReader {
   async resolveChange(grant: GraphGrant, consumes: Consumes, args: Record<string, unknown>, ids: readonly string[] = Object.keys(args)) {
     validateConsumers(consumes, ids);
     const proof = await this.#resolve(grant, consumes, args);
-    return { args: proof.args, recheck: proof.recheck };
+    return { args: proof.args, expiresAt: proof.expiresAt, recheck: proof.recheck };
   }
 
   async read(grant: GraphGrant, op: string, args: unknown, cursor?: string, signal?: AbortSignal): Promise<Page> {
