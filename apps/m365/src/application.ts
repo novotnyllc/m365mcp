@@ -16,7 +16,7 @@ export type Env = BrokerEnv & ProgramEnv;
 const audience = "https://graph.microsoft.com";
 
 export function createApplication(storage: DurableObjectStorage, env: Env,
-  guestModules: Parameters<typeof programs>[3], selected?: Registration) {
+  guestModules: Parameters<typeof programs>[3], selected?: Registration, expandedPolicy?: string) {
   const { sql } = storage;
   const signals = new Signals(storage);
   const keys = new Keyring(env, audience);
@@ -25,7 +25,14 @@ export function createApplication(storage: DurableObjectStorage, env: Env,
   const changes = effects(sql, keys, mail, selected?.changes, signals);
   const runtime = programs(storage, env, mail, guestModules, signals, selected);
   const choices = selected?.rights ?? rights;
-  return new Broker(storage, env, {
+  // Keep the original Worker env and its binding receivers intact. Only the
+  // broker needs the expanded policy, never the Loader or a request handler.
+  const brokerEnv: BrokerEnv = expandedPolicy === undefined ? env : {
+    ISSUER: env.ISSUER, ENTRA_CLIENT_ID: env.ENTRA_CLIENT_ID, ENTRA_OIDC: env.ENTRA_OIDC,
+    ENTRA_OIDC_ISSUER: env.ENTRA_OIDC_ISSUER, ENTRA_OIDC_SUBJECT: env.ENTRA_OIDC_SUBJECT,
+    BROKER_KEYS: env.BROKER_KEYS, BROKER_POLICY: expandedPolicy,
+  };
+  return new Broker(storage, brokerEnv, {
     signals, name: serverInfo.title, subtitle, startSummary,
     audience, baseScopes, renderChoices, choiceAssets, describeChoice, groupChoice, review,
     rights: runtime.enabled ? [...choices, programRight, ...(selected?.programRights ?? [])] : choices,
