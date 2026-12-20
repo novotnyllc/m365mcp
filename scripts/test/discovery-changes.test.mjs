@@ -169,3 +169,18 @@ test("reply polarity and implicit destinations do not select an unrelated mail o
     }
   }
 });
+
+test("a missing specific read does not prompt consent to a different disabled right", async () => {
+  for (const [hidden, task] of [
+    ["teams.chatMembers", "Who's in this Teams chat?"],
+    ["mail.messages.status", "Can I unsubscribe from this message?"],
+    ["tasks.planner.history", "Show changes to my Planner task"],
+    ["people.profile.sizes", "What resolutions are available for my profile picture?"],
+  ]) {
+    const current = grant(undefined, hidden);
+    const result = await selection.discovery.discover({
+      ...current, rights: [], eligible: current.eligible.map(r => ({ ...r, status: "off" })),
+    }, { task }, {}).catch(e => { assert.equal(e.code, "unavailable"); return ""; });
+    assert.doesNotMatch(result, / off\n|reconnect/, task);
+  }
+});

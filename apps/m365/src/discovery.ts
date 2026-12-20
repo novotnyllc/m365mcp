@@ -4,6 +4,7 @@ import { reachable } from '@m365mcp/broker/src/grants.ts';
 import type { Grant, Right } from '@m365mcp/broker/src/oauth.ts';
 import { GraphError, type Operation } from '@m365mcp/graph/src/mail.ts';
 import { operations, rights } from '@m365mcp/graph/src/catalog.ts';
+import { readIntent } from './read-intent.ts';
 import { excelIntent } from './excel-intent.ts';
 import { intent, affinity, changeIntent } from './intent.ts';
 import { canRun, programRight } from './program-policy.ts';
@@ -221,6 +222,7 @@ function rank(task: string, choices: Choice[], lang: Language, room: number, opt
   const formula = excelIntent(task);
   const phrase = '_' + words.join('_') + '_';
   const identifier = /^[\w-]+(?:\.[\w-]+)+$/.test(text);
+  const preferred = !identifier && !request.directed && !formula ? readIntent(text, request.keys) : undefined;
   const japanese = (word: string) => /[\p{Script=Han}\p{Script=Katakana}\p{Script=Hiragana}]/u.test(word);
   const fold = (word: string) => word.normalize('NFD').replace(/\p{M}/gu, '');
   const latin = words.filter(word => /\p{Script=Latin}/u.test(word)).map(fold);
@@ -267,7 +269,7 @@ function rank(task: string, choices: Choice[], lang: Language, room: number, opt
     if (contextual.has(action.op)) weight += 3;
     return weight + score('', concepts[action.op] ?? '') * 2;
   }
-  if (!request.noDelivery && !request.readOnly && !request.keys.has('chat') && !request.keys.has('channel') &&
+  if (!request.calendar && !request.noDelivery && !request.readOnly && !request.keys.has('chat') && !request.keys.has('channel') &&
       choices.some(c => c.right.id === 'mail.send' || c.right.id === 'mail.createReply') &&
       score('', 'send enviar envía 送信 送って') && score('', 'draft drafts reply replies response responses borrador borradores respuesta respuestas contestación contestaciones 下書き 返信 返事 回答')) {
     return guidance[lang].send;
@@ -316,6 +318,7 @@ function rank(task: string, choices: Choice[], lang: Language, room: number, opt
           if (changeIntent(request, id)) weight = 50 + (choice.context ? 0 : affinity(request, id));
         } else if (!request.directed) {
           weight = score(action.op, action.terms) + readScore(action) + affinity(request, action.op);
+          if (action.op === preferred) weight += 30;
           if (!weight && score(id, choice.terms)) weight = 0.1;
         }
       }
@@ -331,7 +334,12 @@ function rank(task: string, choices: Choice[], lang: Language, room: number, opt
   }
   if (first.choice.status !== 'on') {
     // A single generic word such as “find” cannot justify reconnecting.
-    if (first.score < 1 || (!request.keys.size && first.score < 4)) return guidance[lang].clarify;
+    // Granular read rights must match the identified object. A broader
+    // consent choice may legitimately cover multiple operations.
+    const right = first.choice.right;
+    const fallback = preferred && right.effect === 'read' && first.score < 100 &&
+      right.id !== preferred && options.get(right.id)!.actions.some(a => a.op === right.id);
+    if (fallback || first.score < 1 || (!request.keys.size && first.score < 4)) return guidance[lang].clarify;
     return first.line + '\n' + guidance[lang][first.choice.status === 'off' ? 'off' : 'pending'];
   }
   if (first.choice.right.effect !== 'read') return first.line;
