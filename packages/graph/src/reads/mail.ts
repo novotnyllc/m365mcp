@@ -112,6 +112,21 @@ export const reads: readonly ReadContract[] = [
     paging: "page", fields: attachment,
   }),
   defineRead({
+    ...own, op: "mail.attachments.get", topic: "mail.attachments", scope: "Mail.Read",
+    path: "/me/messages/{message-id}/attachments/{attachment-id}",
+    operationId: "me.messages.GetAttachments", documentation: "attachment-get",
+    args: { ...message.args, attachmentId: "id" }, ids: { ...message.ids, "attachment-id": "attachmentId" },
+    example: { ...message.example, attachmentId: "attachmentId" },
+    consumes: {
+      ...message.consumes,
+      attachmentId: { kind: "mail.attachment", from: ["mail.attachments.list"], parents: ["messageId"] },
+    },
+    paging: "single", fields: { ...attachment, lastModifiedDateTime: text }, produces: { field: "id", kind: "mail.attachment" },
+    label: { en: "Check a message attachment", es: "Consultar un adjunto de un mensaje", ja: "メッセージの添付ファイルの詳細を確認" },
+    terms: "attachment modified date adjunto fecha modificación 添付 更新日時",
+    description: "Read the name, type, size, inline status and last change time of one message attachment without its contents.",
+  }),
+  defineRead({
     ...own, ...inFolder, op: "mail.attachments.inFolder", topic: "mail.attachments", scope: "Mail.Read",
     revision: "2", produces: { field: "id", kind: "mail.attachment" }, mailAttachmentParent: true,
     path: "/me/mailFolders/{mailFolder-id}/messages/{message-id}/attachments",

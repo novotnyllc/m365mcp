@@ -368,6 +368,9 @@ const mailboxResolutions: readonly Resolution[] = [
   ...select("mail.attachments.list", "v1.0:me.messages.ListAttachments",
     "Both versions page the same base attachment metadata for one message under Mail.Read without content or expansion.",
     "beta:me.messages.ListAttachments"),
+  ...select("mail.attachments.get", "v1.0:me.messages.GetAttachments",
+    "The delegated message row grants Mail.Read for both versions. Bind one listed attachment to its message and select metadata only.",
+    "beta:me.messages.GetAttachments"),
   ...select("mail.attachments.inFolder", "v1.0:me.mailFolders.messages.ListAttachments",
     "Both Mail.Read routes support the same folder and message, $top and id, name, contentType, size and isInline. " +
     "Keep the v1.0 message ID and parentFolderId checks around every page.",

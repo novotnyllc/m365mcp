@@ -26,6 +26,8 @@ const cases: Example[] = [
   ["mail.rules.get", settings, "v1.0/me/mailFolders/inbox/messageRules/AQAAAJ5dZp8%3D", { ruleId: rule.id },
     { ...rule, hasError: false, isReadOnly: false }],
   ["mail.attachments.list", "Mail.Read", "v1.0/me/messages/M%3D/attachments", { messageId }, attachment, true],
+  ["mail.attachments.get", "Mail.Read", "v1.0/me/messages/M%3D/attachments/A%3D", { messageId, attachmentId: attachment.id },
+    { ...attachment, lastModifiedDateTime: note.lastModifiedDateTime }],
   ["mail.attachments.inFolder", "Mail.Read", "v1.0/me/mailFolders/F%3D/messages/M%3D/attachments", { folderId, messageId }, attachment, true],
   ["mail.folders.get", "Mail.ReadBasic", "beta/me/mailFolders/F%3D", { folderId }, {
     id: folderId, displayName: "Inbox", wellKnownName: "inbox", isHidden: false, childFolderCount: 2, totalItemCount: 12, unreadItemCount: 3,
@@ -80,6 +82,7 @@ const issuers: Record<string, Record<string, string>> = {
   "mail.categories.get": { categoryId: "mail.categories.list" },
   "mail.rules.get": { ruleId: "mail.rules.list" },
   "mail.attachments.list": { messageId: "mail.messages.targets" },
+  "mail.attachments.get": { messageId: "mail.messages.targets", attachmentId: "mail.attachments.list" },
   "mail.attachments.inFolder": located,
   "mail.folders.get": { folderId: "mail.folders.targets" },
   "mail.folders.operations": { folderId: "mail.folders.targets" },
@@ -287,4 +290,21 @@ test("nested folders retain the complete issuer chain after folder detail lookup
   assert.equal(new URL(calls[0]?.url ?? "").pathname, "/beta/me/mailFolders/D%3D/messages");
   assert.match(String(result.items[0]?.id), /^ref_/);
   assert.doesNotMatch(JSON.stringify(result), /D=|M=|parentFolderId/);
+});
+
+test("an attachment lookup cannot switch messages or substitute another attachment list", async t => {
+  const { reader, grant, argumentsFor, overrides, calls } = fixture(t);
+  const op = "mail.attachments.get";
+  const input = await argumentsFor(op);
+  overrides.push({ value: [{ id: "other", subject: "Different", categories: [], flag: null }] });
+  const other = (await reader.read(grant, "mail.messages.targets", {})).items[0]?.id;
+  const noteArgs = await argumentsFor("mail.notes.attachments");
+  const noteFile = (await reader.read(grant, "mail.notes.attachments", noteArgs)).items[0]?.id;
+  const folderArgs = await argumentsFor("mail.attachments.inFolder");
+  const folderFile = (await reader.read(grant, "mail.attachments.inFolder", folderArgs)).items[0]?.id;
+  calls.length = 0;
+  for (const wrong of [{ messageId: other }, { attachmentId: noteFile }, { attachmentId: folderFile }]) {
+    await assert.rejects(reader.read(grant, op, { ...input, ...wrong }), { code: "invalid_arguments" });
+  }
+  assert.equal(calls.length, 0);
 });
