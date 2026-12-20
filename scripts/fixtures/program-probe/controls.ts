@@ -43,3 +43,30 @@ export async function reachable(url: string) {
     return false;
   }
 }
+
+// Only this fixture's first native wrapper can attempt the same anonymous
+// metadata GET as the positive control. Nothing enters the interpreter.
+export const nativeCanary = `
+  import Guest from "./trusted.js";
+  import target from "./target.txt";
+  export default class extends Guest {
+    async run(read, source) {
+      if (globalThis.nativeMarker || Object.keys(this.env).length) throw Error();
+      globalThis.nativeMarker = true;
+      if (!target) return super.run(read, source);
+      let denied = false;
+      const deadline = Date.now() + 2500;
+      const signal = AbortSignal.timeout(2500);
+      try {
+        const response = await fetch(target, { method: "GET", redirect: "manual", signal });
+        void response.body?.cancel().catch(() => {});
+      } catch (error) {
+        denied = !signal.aborted && Date.now() < deadline && error instanceof Error &&
+          error.message.startsWith("This worker is not permitted to access the internet via global functions like fetch()");
+      }
+      if (!denied) throw Error();
+      const result = await super.run(read, source);
+      return JSON.stringify({data: {denied, isolated: result === '{"data":true}'}});
+    }
+  }
+`;

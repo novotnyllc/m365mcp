@@ -2,12 +2,12 @@ import { PROGRAM_SEAL } from "../../../apps/m365/src/program-version.ts";
 import { DurableObject } from "cloudflare:workers";
 import { Buffer } from "node:buffer";
 import { createHash, timingSafeEqual } from "node:crypto";
-import { rights } from "@m365mcp/graph/src/mail.ts";
+import { object, rights } from "@m365mcp/graph/src/mail.ts";
 import type { GraphGrant } from "@m365mcp/graph/src/transport.ts";
 import { guestModules } from "../../../apps/m365/src/guest-modules.ts";
 import { programs, ProgramFuelExhausted } from "../../../apps/m365/src/loader.ts";
 import { programRight } from "../../../apps/m365/src/program-policy.ts";
-import { emptyBody, metadataURL, reachable } from "./controls.ts";
+import { emptyBody, metadataURL, nativeCanary, reachable } from "./controls.ts";
 import { simulatedReads } from "./reads.ts";
 
 type Env = {
@@ -51,31 +51,6 @@ const grant: GraphGrant = {
   dispatch() { throw Error(); },
 };
 
-// Only this fixture's first native wrapper can attempt the same anonymous
-// metadata GET as the positive control. Nothing enters the interpreter.
-const nativeCanary = `
-  import Guest from "./trusted.js";
-  import target from "./target.txt";
-  export default class extends Guest {
-    async run(read, source) {
-      if (globalThis.nativeMarker || Object.keys(this.env).length) throw Error();
-      globalThis.nativeMarker = true;
-      if (!target) return super.run(read, source);
-      let denied = false;
-      const deadline = Date.now() + 2500;
-      const signal = AbortSignal.timeout(2500);
-      try {
-        const response = await fetch(target, { method: "GET", redirect: "manual", signal });
-        void response.body?.cancel().catch(() => {});
-      } catch (error) {
-        denied = !signal.aborted && Date.now() < deadline && error instanceof Error &&
-          error.message.startsWith("This worker is not permitted to access the internet via global functions like fetch()");
-      }
-      const result = await super.run(read, source);
-      return denied && result === '{"data":true}' ? '{"data":"denied"}' : result;
-    }
-  }
-`;
 const isolated = `
   const fresh = !globalThis.canary;
   globalThis.canary = true;
@@ -91,16 +66,17 @@ export class ProgramProbe extends DurableObject<Env & { LOADER: WorkerLoader }> 
   async run(bearer: string): Promise<Response> {
     if (!this.ctx.id.equals(this.env.PROBE.idFromName("authority")) ||
         !authorized(bearer, this.env.PROBE_SHA256)) return new Response(null, { status: 404, headers });
+    if (!this.env.LOADER) return new Response(null, { status: 503, headers });
+    const target = metadataURL(this.env.PROBE_METADATA_ORIGIN);
     const { storage } = this.ctx;
     const { sql } = storage;
     sql.exec("CREATE TABLE IF NOT EXISTS admission(id INTEGER PRIMARY KEY)");
     const [reserved] = sql.exec("INSERT OR IGNORE INTO admission VALUES (1) RETURNING id");
     if (!reserved) return new Response(null, { status: 409, headers });
     await storage.sync();
-    if (!this.env.LOADER) return new Response(null, { status: 503, headers });
 
-    const target = metadataURL(this.env.PROBE_METADATA_ORIGIN);
     const metadataReachable = await reachable(target);
+    if (!metadataReachable) return new Response(null, { status: 503, headers });
     let attempts = 0;
     const LOADER: WorkerLoader = {
       get() { throw Error(); },
@@ -111,7 +87,7 @@ export class ProgramProbe extends DurableObject<Env & { LOADER: WorkerLoader }> 
           if (typeof main !== "string") throw Error();
           const modules = {
             ...code.modules, "trusted.js": main, [code.mainModule]: nativeCanary,
-            "target.txt": { text: attempts === 1 && metadataReachable ? target : "" },
+            "target.txt": { text: attempts === 1 ? target : "" },
           };
           return this.env.LOADER.load({ ...code, modules });
         }
@@ -130,8 +106,9 @@ export class ProgramProbe extends DurableObject<Env & { LOADER: WorkerLoader }> 
       runner.run(grant, { rev: grant.rev, code, reads: ["mail.unread"] }, signal);
     const fresh = () => run(isolated).then(result => result.data, () => false);
     const observed = await fresh();
-    const egressDenied = metadataReachable && observed === "denied";
-    const first = observed === true || egressDenied;
+    const egressDenied = object(observed) && observed.denied === true;
+    const first = object(observed) && observed.isolated === true;
+    if (!egressDenied || !first) return new Response(null, { status: 503, headers });
     const second = await fresh() === true;
 
     async function delayed(cancel: boolean) {

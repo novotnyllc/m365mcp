@@ -2,6 +2,7 @@ import { Buffer } from "node:buffer";
 import { z } from "zod";
 import { parseUniqueJSON } from "@m365mcp/broker/src/body.ts";
 import { GraphError, object, operations } from "@m365mcp/graph/src/mail.ts";
+import { programAccess, programReadName } from "./program-policy.ts";
 import type { GraphGrant, MailReader } from "@m365mcp/graph/src/transport.ts";
 
 const id = z.string().min(1).max(128);
@@ -16,7 +17,7 @@ export const program = z.strictObject({
   rev: id, code: z.string().min(1).max(8192).refine(code =>
     code.isWellFormed() && /\S/.test(code) && !/\b(?:import|export)\b/.test(code) && Buffer.byteLength(code) <= 8192),
   reads: z.array(id).min(1).max(8).refine(ids =>
-    new Set(ids).size === ids.length && ids.every(op => operations.some(action => action.op === op))),
+    new Set(ids).size === ids.length && ids.every(programReadName)),
 });
 
 function decode(value: unknown, limit: number) {
@@ -26,7 +27,7 @@ function decode(value: unknown, limit: number) {
 }
 
 export function bridge(grant: GraphGrant, mail: Pick<MailReader, "read">, reads: string[],
-  controller: AbortController, deadline: number) {
+  controller: AbortController, deadline: number, access = programAccess()) {
   const { signal } = controller;
   const pending = new Set<string>();
   let calls = 0, attempts = 0, active = 0, bytes = 0;
@@ -35,20 +36,23 @@ export function bridge(grant: GraphGrant, mail: Pick<MailReader, "read">, reads:
   function recheck() {
     if (signal.aborted || Date.now() >= deadline) throw new GraphError("unavailable");
     grant.recheck();
+    const allowed = access(grant);
+    if (!reads.every(op => allowed.has(op))) throw new GraphError("unavailable");
   }
 
   // Count transport retries independently and check after any token renewal, before fetch.
-  const scoped: GraphGrant = {
+  const scoped = (authority: string): GraphGrant => ({
     ...grant, recheck,
     dispatch(id, prepare) {
       recheck();
+      if (id !== authority) throw new GraphError("unavailable");
       if (++attempts > 8) throw new GraphError("throttled");
       return grant.dispatch(id, bearer => {
         recheck();
         return prepare(bearer);
       });
     },
-  };
+  });
 
   return {
     recheck,
@@ -59,7 +63,8 @@ export function bridge(grant: GraphGrant, mail: Pick<MailReader, "read">, reads:
         const { op, args, cursor } = read.parse(decode(value, 4096));
         if (!reads.includes(op)) throw new GraphError("unavailable");
         active++;
-        const page = await mail.read(scoped, op, args, cursor, signal);
+        const authority = operations.find(action => action.op === op)?.right ?? op;
+        const page = await mail.read(scoped(authority), op, args, cursor, signal);
         active--;
         recheck();
         const json = JSON.stringify(page);
@@ -78,6 +83,7 @@ export function bridge(grant: GraphGrant, mail: Pick<MailReader, "read">, reads:
       recheck();
       if (active) throw new GraphError("unavailable");
       const result = output.parse(decode(value, 12288));
+      if (result.proposal && !reads.every(op => operations.some(action => action.op === op))) throw new GraphError("unavailable");
       if (!Object.hasOwn(result, "data")) throw new GraphError("invalid_arguments");
       return { ...result, coverage: { calls, complete: calls > 0 && complete && pending.size === 0 } };
     },
