@@ -4,6 +4,10 @@ import { digest } from "@m365mcp/broker/src/clients.ts";
 import { Keyring } from "@m365mcp/broker/src/state.ts";
 import { cookie, csrf, fixture, issuer, other, post, tid } from "@m365mcp/broker/test/flow.mjs";
 import { baseScopes, rights, delegatedScopes } from "@m365mcp/graph/src/catalog.ts";
+import { defineChange } from "@m365mcp/graph/src/change.ts";
+import { defineRead } from "@m365mcp/graph/src/contracts.ts";
+import { effectRegistry } from "@m365mcp/graph/src/effect-registry.ts";
+import { cursors } from "../src/cursors.ts";
 import { effectRoutes } from "@m365mcp/graph/src/mail-effects.ts";
 import { MailReader } from "@m365mcp/graph/src/transport.ts";
 import { effects, newIntentId } from "../src/effects.ts";
@@ -14,12 +18,15 @@ const send = { op: "mail.send", args: {
 } };
 const accepted = () => new Response(null, { status: 202 });
 
-function setup(t) {
+function setup(t, reads = [], changes = []) {
   const f = fixture(t);
   const { sql, db } = f.db;
   t.after(() => db.close());
-  Object.assign(f.options, { rights, baseScopes, audience: "https://graph.microsoft.com" });
-  Object.assign(f.tenant, { rights: rights.map(r => r.id), reviewed: delegatedScopes, approved: delegatedScopes });
+  const extras = [...reads.map(r => r.right), ...changes.map(r => r.change.right)];
+  const combined = [...rights, ...extras];
+  const scopes = [...new Set([...delegatedScopes, ...extras.flatMap(right => right.scopes)])];
+  Object.assign(f.options, { rights: combined, baseScopes, audience: "https://graph.microsoft.com" });
+  Object.assign(f.tenant, { rights: combined.map(r => r.id), reviewed: scopes, approved: scopes });
   const calls = [];
   const login = f.upstream.fetch;
   f.graph = accepted;
@@ -30,9 +37,12 @@ function setup(t) {
     }
     return login(request);
   };
+  let reader;
   function restart() {
-    const mail = new MailReader(() => assert.fail("unexpected cursor"), sql);
-    const ledger = effects(sql, new Keyring(f.env, f.options.audience), mail);
+    const keys = new Keyring(f.env, f.options.audience);
+    const pages = cursors(sql, keys);
+    reader = new MailReader(grant => pages.store(grant, "mail"), sql, reads);
+    const ledger = effects(sql, keys, reader, changes);
     Object.assign(f.options, ledger);
     f.restart();
     return ledger;
@@ -48,16 +58,19 @@ function setup(t) {
     assert.equal((await f.call(access)).status, 200);
     return {
       access, grant,
+      read: op => reader.read(grant, op, {}),
       propose: (request = send, intentId = newIntentId()) =>
         f.options.propose(grant, { ...request, intentId, rev: grant.rev }),
       status: id => f.options.status(grant, id),
     };
   }
-  async function preview({ approvalUrl }, claims) {
+  async function preview({ approvalUrl }, claims, language) {
     const first = await f.broker.fetch(new Request(approvalUrl));
     assert.equal(first.status, 200);
     assert.ok(!(await first.clone().text()).includes(send.args.subject));
-    return f.broker.fetch(f.callback(await f.consent(first), claims));
+    const callback = f.callback(await f.consent(first), claims);
+    if (language) callback.headers.set("Accept-Language", language);
+    return f.broker.fetch(callback);
   }
   function row(id) {
     return sql.exec("SELECT * FROM m365_effects WHERE id=?", digest(id)).one();
@@ -74,6 +87,8 @@ test("independent account and CSRF checks, inert exact preview, one durable clai
   const page = await preview(second);
   const html = await page.clone().text();
   assert.match(html, /Send new message/);
+  assert.match(html, /aria-describedby="consequence"[^>]*>Send message now/);
+  assert.match(html, /id="consequence"/);
   assert.ok(html.indexOf("Approving sends this message now") > html.indexOf("</dl>"));
   assert.match(html, /hidden@example.test/);
   assert.match(html, /&lt;img/);
@@ -367,4 +382,148 @@ test("a reduction after dispatch withholds the result and preserves the claim ac
   f.options.handle = async (_, grant) => Response.json(await ledger.status(grant, proposal.intentId));
   assert.equal((await (await f.call(account.access)).json()).status, "Unknown");
   assert.equal(calls.length, 1);
+});
+
+test("localized approval verbs and consequences stay separate from untrusted mail text", async t => {
+  const { connect, preview, calls } = setup(t);
+  const account = await connect();
+  for (const [language, subject, verb, consequence, details] of [
+    ["es-MX", "Asunto", "Enviar mensaje ahora", "el mensaje se enviará ahora", "Detalles de la solicitud"],
+    ["ja", "件名", "今すぐ送信", "全員に今すぐ送信", "リクエストの詳細"],
+  ]) {
+    const html = await (await preview(await account.propose(), {}, language)).text();
+    for (const text of [subject, verb, consequence, details, send.args.subject]) assert.ok(html.includes(text), text);
+    assert.doesNotMatch(html, /Send message now|Approving sends|<script>bad/);
+  }
+  assert.equal(calls.length, 0);
+});
+
+const label = { en: "Rename task", es: "Cambiar título", ja: "タスク名を変更" };
+const sample = {
+  source: "Planner", topic: "tasks.planner", terms: "task", label,
+  description: "Example task.", revision: "1", version: "v1.0",
+};
+const list = defineRead({
+  ...sample, op: "tasks.assigned", method: "GET", effect: "read", scope: "Tasks.Read", target: "me",
+  path: "/me/planner/tasks", operationId: "me.planner.ListTasks", documentation: "planneruser-list-tasks",
+  example: {}, paging: "page", fields: { id: "id" }, produces: { field: "id", kind: "task" },
+});
+const path = "/planner/tasks/{plannerTask-id}";
+const rename = defineChange({
+  ...sample, op: "tasks.rename", scope: "Tasks.ReadWrite", target: "planner", path,
+  operationId: "planner.UpdateTasks", documentation: "plannertask-update", ids: { "plannerTask-id": "task" },
+  guidance: { consequence: "All plan members see this change.", reconcile: "Check Planner.", changed: "Review the latest task." },
+  consumes: { task: { kind: "task", from: [list.operation.op], global: true } },
+  preflight: { path, operationId: "planner.GetTasks", documentation: "plannertask-get", display: "title" },
+  method: "PATCH", status: 204, fields: ["title"], guard: "etag", example: { task: "abc", title: "New" },
+});
+const sampleChange = {
+  change: rename, scope: "shared", submitLabel: label,
+  translations: {
+    es: { consequence: "Los miembros verán el cambio.", reconcile: "Comprueba Planner.", changed: "Revisa la tarea." },
+    ja: { consequence: "全員に反映されます。", reconcile: "Planner を確認してください。", changed: "タスクを再確認してください。" },
+  },
+};
+
+test("additional changes require deliberate registration of an intact compiled contract and approval text", t => {
+  const { sql, f } = setup(t);
+  const keys = new Keyring(f.env, f.options.audience);
+  const reader = new MailReader(() => assert.fail(), sql);
+  assert.throws(() => effectRegistry([])({}, rename.right.id, {}, reader), /unavailable/);
+  assert.throws(() => effectRegistry([{ ...rename }]), /Uncompiled/);
+  assert.throws(() => effectRegistry([rename, rename]), /Invalid change/);
+  assert.throws(() => effects(sql, keys, reader, [{ ...sampleChange, scope: "personal" }]), /Invalid change scope/);
+  assert.throws(() => effects(sql, keys, reader, [{ ...sampleChange, submitLabel: { ...label, ja: "" } }]), /Incomplete/);
+});
+
+function taskFixture(t) {
+  const state = setup(t, [list], [sampleChange]);
+  const { f, connect } = state;
+  const target = { id: "taskId", title: "Original", "@odata.etag": 'W/"1"' };
+  f.graph = request => {
+    if (request.method !== "GET") return new Response(null, { status: 204 });
+    if (new URL(request.url).pathname.endsWith("/me/planner/tasks")) return Response.json({ value: [target, { id: "otherTask" }] });
+    return Response.json(new URL(request.url).pathname.endsWith("/otherTask") ? { ...target, id: "otherTask" } : target);
+  };
+  async function connection() {
+    const account = await connect([list.right.id, rename.right.id]);
+    const { items } = await account.read(list.right.id);
+    const request = (index = 0) => ({ op: rename.right.id, args: { task: items[index].id, title: "New" } });
+    return { ...account, request };
+  }
+  return { ...state, connection, target };
+}
+
+test("shared changes use resolved targets across connections, with independent recovery and no implicit replay", async t => {
+  const { f, connection, calls, preview, restart, row } = taskFixture(t);
+  const a = await connection();
+  const b = await connection();
+  const reads = calls.length;
+  await assert.rejects(a.propose(b.request()));
+  assert.equal(calls.length, reads);
+  const first = await a.propose(a.request());
+  const other = await b.propose(b.request());
+  const unrelated = await b.propose(b.request(1));
+  assert.equal(row(first.intentId).mailbox, row(other.intentId).mailbox);
+  assert.notEqual(row(first.intentId).mailbox, row(unrelated.intentId).mailbox);
+  const page = await preview(first);
+  const html = await page.clone().text();
+  assert.match(html, /All plan members see this change/);
+  assert.doesNotMatch(html, /Outlook|ref_/);
+  const concurrent = await preview(other);
+  const started = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const get = f.graph;
+  f.graph = async request => {
+    if (request.method !== "PATCH") return get(request);
+    started.resolve();
+    await resume.promise;
+    throw Error("response dropped");
+  };
+  const pending = f.consent(page);
+  await started.promise;
+  assert.equal((await f.consent(concurrent)).status, 400);
+  resume.resolve();
+  assert.match(await (await pending).text(), /Unknown.*Check Planner/);
+  restart();
+  assert.equal((await b.status(first.intentId)).status, "Unavailable");
+  assert.equal((await a.propose(a.request(), first.intentId)).status, "Unknown");
+  assert.equal((await a.status(first.intentId)).guidance, "Check Planner.");
+  const next = await preview(await b.propose(b.request(), other.intentId), {}, "es");
+  const warning = await next.clone().text();
+  assert.match(warning, /Comprueba Planner/);
+  assert.match(warning, /Los miembros verán/);
+  assert.doesNotMatch(warning, /Outlook|Sent Items/);
+  assert.equal((await f.consent(next)).status, 400);
+  const separate = await preview(unrelated);
+  assert.doesNotMatch(await separate.clone().text(), /acknowledgment/);
+  f.graph = get;
+  assert.match(await (await f.consent(separate)).text(), /Completed/);
+  const writes = calls.filter(r => r.method === "PATCH");
+  assert.deepEqual(writes.map(r => new URL(r.url).pathname), ["/v1.0/planner/tasks/taskId", "/v1.0/planner/tasks/otherTask"]);
+  assert.ok(writes.every(r => r.headers.get("If-Match") === 'W/"1"'));
+});
+
+test("a stale precondition or expired resource proof stops a compiled change before its write", async t => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const { f, connection, calls, preview, target, row } = taskFixture(t);
+  const account = await connection();
+  const first = await account.propose(account.request());
+  const page = await preview(first);
+  target["@odata.etag"] = 'W/"2"';
+  assert.match(await (await f.consent(page)).text(), /Not sent.*Review the latest task/);
+  assert.equal((await account.status(first.intentId)).status, "NotSent");
+  now += 1_000;
+  const proposal = await account.propose(account.request());
+  const next = await preview(proposal);
+  const second = await account.propose(account.request(1));
+  const count = calls.length;
+  now += 599_000;
+  assert.equal(row(proposal.intentId).deadline, now);
+  assert.equal((await f.consent(next)).status, 400);
+  assert.equal((await preview(second)).status, 400);
+  assert.equal((await account.status(proposal.intentId)).status, "NotSent");
+  assert.equal(calls.length, count);
+  assert.ok(calls.every(r => r.method === "GET"));
 });

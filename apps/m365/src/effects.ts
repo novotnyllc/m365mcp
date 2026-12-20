@@ -3,15 +3,18 @@ import { digest, opaque, requireValid } from "@m365mcp/broker/src/clients.ts";
 import type { Grant } from "@m365mcp/broker/src/oauth.ts";
 import { subject, type Keyring } from "@m365mcp/broker/src/state.ts";
 import { GraphError } from "@m365mcp/graph/src/mail.ts";
-import { mailEffect, type MailOutcome, type MailReview } from "@m365mcp/graph/src/mail-effects.ts";
+import type { ChangeContract } from "@m365mcp/graph/src/change.ts";
+import type { EffectGuidance, EffectOutcome, EffectPlan, EffectReview } from "@m365mcp/graph/src/effects.ts";
+import { effectRegistry } from "@m365mcp/graph/src/effect-registry.ts";
 import type { MailReader } from "@m365mcp/graph/src/transport.ts";
-import { reconcile, renderApproval } from "./approval.ts";
+import { localeFor } from "@m365mcp/broker/src/screen.ts";
+import { accepted, mailApprovals, renderApproval, type ApprovalText } from "./approval.ts";
 
 const lifetime = 600_000;
 const retention = 30 * 86_400_000;
 export const intentPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-const changed = "The target changed or could not be verified. Check Outlook and request a fresh review.";
-const unconfirmed = "This change did not go out. Request a fresh review if it is still needed.";
+const unavailable = "Check the destination before taking further action. Never retry an uncertain change.";
+const unconfirmed = "No change was made. Request a fresh review if it is still needed.";
 
 // A first-use time bound prevents a replay after the last duplicate guard expires.
 export function newIntentId() {
@@ -20,26 +23,27 @@ export function newIntentId() {
 }
 
 type Input = { intentId: string; op: string; args: unknown; rev: string };
-type Effect = ReturnType<typeof mailEffect>;
-type Proposal = Input & { ref: string; review: MailReview; contract: string };
-type Receipt = { hash: string; right: string } & (MailOutcome | { status: "NotSent" } | { status: "Dispatching" });
+export type ApprovedChange = {
+  change: ChangeContract;
+  scope: "personal" | "shared";
+  submitLabel: Record<"en" | "es" | "ja", string>;
+  translations: Record<"es" | "ja", EffectGuidance>;
+};
+type Proposal = Input & { ref: string; review: EffectReview; contract: string };
+type Receipt = { hash: string; right: string } & (EffectOutcome | { status: "NotSent" } | { status: "Dispatching" });
 type Row = {
   id: string; lineage: string; mailbox: string; expires: number; deadline: number | null;
   ref: string | null; proposal: string | null; receipt: string | null;
 };
 type Result = {
-  intentId: string; status: MailOutcome["status"] | "NotSent" | "Proposed" | "Unavailable";
+  intentId: string; status: EffectOutcome["status"] | "NotSent" | "Proposed" | "Unavailable";
   approvalUrl?: string; id?: string; guidance?: string;
 };
 
-function contract(grant: Grant, effect: Effect) {
-  const right = grant.rights.find(r => r.id === effect.right);
-  if (!right) throw new GraphError("unavailable");
-  return digest(JSON.stringify([right, effect.transportRevision, effect.lock]));
-}
-
 function binding({ id, lineage, mailbox, expires }: Row, grant: Grant) {
-  return ["m365:receipt:v1", id, lineage, mailbox, expires, grant.clientId];
+  const owner = subject(grant.identity);
+  // Preserve existing mailbox receipts. Shared resource locks do not identify the approver.
+  return ["m365:receipt:v1", id, lineage, mailbox, expires, grant.clientId, ...(mailbox === owner ? [] : [owner])];
 }
 
 function approvalBinding(row: Row, grant: Grant) {
@@ -47,7 +51,42 @@ function approvalBinding(row: Row, grant: Grant) {
     grant.generation, grant.revision, grant.rev, grant.policyVersion];
 }
 
-export function effects(sql: SqlStorage, keys: Keyring, reader: MailReader) {
+export function effects(sql: SqlStorage, keys: Keyring, reader: MailReader, selected: readonly ApprovedChange[] = []) {
+  const plan = effectRegistry(selected.map(item => item.change));
+  const copyFor = new Map(mailApprovals);
+  const shared = new Set<string>();
+  for (const { change, scope, submitLabel, translations } of selected) {
+    const { op, label } = change.operation;
+    if (scope === "shared") shared.add(op);
+    else if (scope !== "personal" || change.transport.target !== "me") throw new Error("Invalid change scope");
+    const copy: ApprovalText = {
+      en: { ...change.guidance, title: label.en, submitLabel: submitLabel.en },
+      es: { ...translations.es, title: label.es, submitLabel: submitLabel.es },
+      ja: { ...translations.ja, title: label.ja, submitLabel: submitLabel.ja },
+    };
+    for (const { title, submitLabel, reconcile, changed, consequence } of Object.values(copy)) {
+      if (![title, submitLabel, reconcile, changed, consequence].every(value => value?.trim())) {
+        throw new Error("Incomplete change instructions");
+      }
+    }
+    copyFor.set(op, copy);
+  }
+
+  function contract(grant: Grant, effect: EffectPlan) {
+    const right = grant.rights.find(r => r.id === effect.right);
+    const copy = copyFor.get(effect.right);
+    if (!right || !copy) throw new GraphError("unavailable");
+    return digest(JSON.stringify([right, effect.transportRevision, effect.lock, copy, shared.has(effect.right)]));
+  }
+
+  // The original mailbox column also holds a digest of each resolved, non-mail target.
+  function lockKey(grant: Grant, op: string, review: EffectReview) {
+    const owner = subject(grant.identity);
+    if (mailApprovals.has(op)) return owner;
+    if (!review.target || !/^[A-Za-z0-9_-]{43}$/.test(review.target)) throw new GraphError("unavailable");
+    return digest(JSON.stringify(["m365:target:v1", shared.has(op) ? null : owner, review.target]));
+  }
+
   sql.exec(`CREATE TABLE IF NOT EXISTS m365_effects(
     id TEXT PRIMARY KEY, lineage TEXT NOT NULL, mailbox TEXT NOT NULL, expires INTEGER NOT NULL,
     deadline INTEGER, ref TEXT UNIQUE, proposal TEXT, receipt TEXT, unresolved INTEGER NOT NULL DEFAULT 0);
@@ -55,7 +94,7 @@ export function effects(sql: SqlStorage, keys: Keyring, reader: MailReader) {
     CREATE INDEX IF NOT EXISTS effect_deadline ON m365_effects(deadline);
     CREATE INDEX IF NOT EXISTS effect_lineage ON m365_effects(lineage);
     CREATE UNIQUE INDEX IF NOT EXISTS effect_fence ON m365_effects(mailbox) WHERE unresolved=1`);
-  // Only one final read and dispatch at a time across all grants for this mailbox.
+  // Hold through the final read and dispatch across all connections to the resource.
   const active = new Set<string>();
 
   function expire(now: number) {
@@ -63,12 +102,12 @@ export function effects(sql: SqlStorage, keys: Keyring, reader: MailReader) {
     sql.exec("UPDATE m365_effects SET deadline=NULL,ref=NULL,proposal=NULL WHERE deadline<=?", now);
   }
 
-  function lookup(grant: Grant, intentId: string, effect?: Effect, hash?: string): Result | undefined {
+  function lookup(grant: Grant, intentId: string, effect?: EffectPlan, hash?: string): Result | undefined {
     grant.recheck();
     if (!intentPattern.test(intentId)) throw new GraphError("invalid_arguments");
     const row = sql.exec<Row>("SELECT * FROM m365_effects WHERE id=? AND expires>?", digest(intentId), Date.now()).toArray()[0];
     if (!row) return;
-    const receipt = row.lineage === grant.lineage && row.mailbox === subject(grant.identity) && row.receipt
+    const receipt = row.lineage === grant.lineage && row.receipt
       ? keys.open<Receipt>(binding(row, grant), row.receipt) : undefined;
     if (!receipt || !grant.rights.some(r => r.id === receipt.right)) {
       if (effect) throw new GraphError("unavailable");
@@ -81,18 +120,19 @@ export function effects(sql: SqlStorage, keys: Keyring, reader: MailReader) {
       const approvalUrl = effect ? grant.approvalLink(proposal.ref) : undefined;
       return { intentId, status: "Proposed", approvalUrl };
     }
+    const copy = copyFor.get(receipt.right)?.en;
     if (receipt.status === "Dispatching" || receipt.status === "Unknown") {
-      return { intentId, status: "Unknown", guidance: reconcile };
+      return { intentId, status: "Unknown", guidance: copy?.reconcile ?? unavailable };
     }
     if (receipt.status === "NotSent") return { intentId, status: "NotSent", guidance: unconfirmed };
-    return { intentId, status: receipt.status, id: receipt.id, guidance: receipt.conflict ? changed : undefined };
+    return { intentId, status: receipt.status, id: receipt.id, guidance: receipt.conflict ? copy?.changed : undefined };
   }
 
   async function propose(grant: Grant, input: Input): Promise<Result> {
     grant.recheck();
     const { intentId, op, rev } = input;
     if (rev !== grant.rev) throw new GraphError("unavailable");
-    const effect = mailEffect(grant, op, input.args, reader);
+    const effect = plan(grant, op, input.args, reader);
     const policy = contract(grant, effect);
     const hash = digest(JSON.stringify([op, effect.args]));
     const prior = lookup(grant, intentId, effect, hash);
@@ -103,6 +143,10 @@ export function effects(sql: SqlStorage, keys: Keyring, reader: MailReader) {
     const raced = lookup(grant, intentId, effect, hash);
     if (raced) return raced;
     const now = Date.now();
+    const deadline = Math.min(now + lifetime, review.expiresAt ?? Infinity);
+    if (deadline <= now || (!mailApprovals.has(op) && !Number.isSafeInteger(review.expiresAt))) {
+      throw new GraphError("unavailable");
+    }
     expire(now);
     const counts = sql.exec<{ pending: number; total: number }>(
       `SELECT (SELECT count(*) FROM m365_effects WHERE deadline IS NOT NULL) AS pending,
@@ -112,8 +156,8 @@ export function effects(sql: SqlStorage, keys: Keyring, reader: MailReader) {
     const proposal: Proposal = { intentId, op, rev, args: effect.args, ref, review, contract: policy };
     if (Buffer.byteLength(JSON.stringify(proposal)) > 262144) throw new GraphError("too_large");
     const row: Row = {
-      id: digest(intentId), mailbox: subject(grant.identity), lineage: grant.lineage,
-      ref: digest(ref), expires: now + retention, deadline: now + lifetime, proposal: null, receipt: null,
+      id: digest(intentId), mailbox: lockKey(grant, op, review), lineage: grant.lineage,
+      ref: digest(ref), expires: now + retention, deadline, proposal: null, receipt: null,
     };
     const receipt: Receipt = { hash, right: effect.right, status: "NotSent" };
     sql.exec(`INSERT INTO m365_effects(id,lineage,mailbox,expires,deadline,ref,proposal,receipt)
@@ -124,14 +168,15 @@ export function effects(sql: SqlStorage, keys: Keyring, reader: MailReader) {
 
   function pending(ref: string, grant: Grant) {
     grant.recheck();
-    const row = sql.exec<Row>(`SELECT * FROM m365_effects WHERE ref=? AND lineage=? AND mailbox=? AND deadline>?`,
-      digest(ref), grant.lineage, subject(grant.identity), Date.now()).toArray()[0];
+    const row = sql.exec<Row>(`SELECT * FROM m365_effects WHERE ref=? AND lineage=? AND deadline>?`,
+      digest(ref), grant.lineage, Date.now()).toArray()[0];
     requireValid(row?.proposal && row.receipt);
     const proposal = keys.open<Proposal>(approvalBinding(row, grant), row.proposal);
-    const effect = mailEffect(grant, proposal.op, proposal.args, reader);
+    const effect = plan(grant, proposal.op, proposal.args, reader);
     const receipt = keys.open<Receipt>(binding(row, grant), row.receipt);
     requireValid(proposal.ref === ref && digest(proposal.intentId) === row.id &&
       proposal.contract === contract(grant, effect) && proposal.rev === grant.rev &&
+      row.mailbox === lockKey(grant, proposal.op, proposal.review) &&
       receipt.status === "NotSent" && receipt.right === effect.right &&
       receipt.hash === digest(JSON.stringify([proposal.op, effect.args])));
     return { row, proposal, effect, hash: receipt.hash };
@@ -147,8 +192,11 @@ export function effects(sql: SqlStorage, keys: Keyring, reader: MailReader) {
     sql.exec("UPDATE m365_effects SET deadline=NULL,ref=NULL,proposal=NULL WHERE ref=?", digest(ref));
   }
 
-  async function confirm(ref: string, grant: Grant, checked?: string) {
+  async function confirm(ref: string, grant: Grant, checked?: string, language?: string | null) {
     const { row, proposal, effect, hash } = pending(ref, grant);
+    const copy = copyFor.get(proposal.op);
+    requireValid(copy);
+    const { changed, reconcile } = copy[localeFor(language)];
     const { mailbox, id } = row;
     requireValid(!active.has(mailbox) && acknowledgment(mailbox, ref) === checked);
     active.add(mailbox);
@@ -173,7 +221,8 @@ export function effects(sql: SqlStorage, keys: Keyring, reader: MailReader) {
         WHERE id=? AND expires=? AND receipt IS NOT NULL AND unresolved=1 RETURNING id`,
         keys.seal(binding({ ...row, expires }, grant), receipt), outcome.status === "Unknown" ? 1 : 0, id, expires).one();
       grant.recheck();
-      const guidance = outcome.status === "Unknown" ? reconcile : outcome.conflict ? changed : "";
+      const guidance = outcome.status === "Unknown" ? reconcile : outcome.conflict ? changed :
+        outcome.status === "Accepted" && right !== "mail.send" ? accepted(language) : "";
       return new Response(`${outcome.status}. ${guidance}`);
     } catch {
       grant.recheck();
@@ -189,13 +238,13 @@ export function effects(sql: SqlStorage, keys: Keyring, reader: MailReader) {
   return {
     propose,
     async status(grant: Grant, intentId: string): Promise<Result> {
-      return lookup(grant, intentId) ?? { intentId, status: "Unavailable", guidance: reconcile };
+      return lookup(grant, intentId) ?? { intentId, status: "Unavailable", guidance: unavailable };
     },
     approval: {
-      async preview(ref: string, grant: Grant) {
+      async preview(ref: string, grant: Grant, language?: string | null) {
         const { proposal, row } = pending(ref, grant);
         requireValid(!active.has(row.mailbox));
-        return renderApproval(grant, proposal, acknowledgment(row.mailbox, ref));
+        return renderApproval(grant, proposal, acknowledgment(row.mailbox, ref), language, copyFor.get(proposal.op));
       },
       confirm,
       cancel(ref: string, grant: Grant) {
