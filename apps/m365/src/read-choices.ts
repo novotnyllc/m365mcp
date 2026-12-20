@@ -54,6 +54,11 @@ const topics = new Map<string, Topic>([
     title: { en: "Check my work profile", es: "Consultar mi perfil de trabajo", ja: "職場プロフィールを確認" },
     impact: { es: "Ver los datos seleccionados de tu perfil de trabajo.", ja: "職場プロフィールの選択した項目を表示します。" },
   }],
+  ["sharepoint.taxonomy", {
+    separate: true,
+    title: { en: "Check site terminology", es: "Consultar terminología del sitio", ja: "サイトの用語を確認" },
+    impact: { es: "Consultar idiomas, grupos o conjuntos de términos del sitio elegido. Microsoft exige TermStore.Read.All para leer los almacenes de términos de la organización.", ja: "選択したサイトの用語ストアの言語、グループ、用語セットを確認します。Microsoft は組織内の用語ストアを読み取れる TermStore.Read.All を要求します。" },
+  }],
   ["sharepoint.sites", {
     title: { en: "Find sites", es: "Buscar sitios", ja: "サイトを探す" },
     impact: { es: "Ver información de los sitios de tu organización a los que tienes acceso.", ja: "アクセスできる組織内のサイトの情報を表示します。" },
