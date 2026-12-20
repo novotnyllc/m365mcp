@@ -80,7 +80,9 @@ test("one protected Excel cell, reviewed again, grant-bound, echoed and checked 
   const initial = plan();
   preflight();
   const approved = await initial.review();
-  assert.deepEqual(approved.fields.map(f => f.value), [drive, "/", "Budget.xlsx", "01BOOK", '"version1"', "Sheet1", cell.address, content]);
+  assert.deepEqual(approved.fields.filter(f => f.label !== "Version").map(f => f.value),
+    ["/", "Budget.xlsx", "Sheet1", cell.address, content]);
+  assert.match(approved.fields.find(f => f.label === "Version")!.value, /^[A-Za-z0-9_-]{12}$/);
   const confirm = plan();
   preflight();
   assert.deepEqual(await confirm.review(), approved);

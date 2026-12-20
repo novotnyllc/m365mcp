@@ -206,9 +206,8 @@ function plan(action: typeof comment | typeof addition, grant: GraphGrant, input
     check(JSON.stringify(await metadata()) === JSON.stringify(item));
     const review: EffectReview = {
       title: right.label, target: digest(["files.drive", driveId]), expiresAt: proof.expiresAt,
-      fields: [{ label: "Drive", value: driveId }, { label: "Folder", value: item.parentPath },
-        { label: "Workbook", value: item.name }, { label: "Item ID", value: driveItemId },
-        { label: "Version", value: item.eTag }, { label: "Worksheet", value: sheet }, ...fields],
+      fields: [{ label: "Folder", value: item.parentPath }, { label: "Workbook", value: item.name },
+        { label: "Version", value: snapshot.slice(0, 12) }, { label: "Worksheet", value: sheet }, ...fields],
       preconditions: { ids, item, snapshot, sheet, payload, operationId, ...evidence },
     };
     state = { snapshot: JSON.stringify(review), url: endpoint(transport.version, transport.path),

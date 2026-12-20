@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { exampleDriveId } from "@m365mcp/graph/src/drive-example.ts";
 import { changes } from "@m365mcp/graph/src/changes/excel.ts";
 import { extraChanges } from "@m365mcp/graph/src/registry.ts";
 import { approvedChange } from "../src/approval-registrations.ts";
@@ -16,11 +17,11 @@ test("only the reviewed Excel comment can use these approval labels", () => {
 });
 
 for (const [lang, fields, impact, recovery] of [
-  ["en", /Workbook folder.*Workbook ID.*Current version.*Worksheet.*Target cell.*Comment to post/,
+  ["en", /Workbook folder.*Version fingerprint.*Worksheet.*Target cell.*Comment to post/,
     /current and future.*notify.*rename or replacement.*redirect.*no undo/, /workbook and cell.*Do not retry.*fresh approval/],
-  ["es", /Carpeta del libro.*Id. del libro.*Versión actual.*Hoja de cálculo.*Celda de destino.*Comentario que se publicará/,
+  ["es", /Carpeta del libro.*Huella de la versión.*Hoja de cálculo.*Celda de destino.*Comentario que se publicará/,
     /ahora o en el futuro.*notificaciones.*nombre.*reemplaza.*otra hoja.*deshacer/, /libro y la celda.*incierto.*aprobación/],
-  ["ja", /ブックのフォルダー.*ブック ID.*現在のバージョン.*ワークシート.*投稿先のセル.*投稿するコメント/,
+  ["ja", /ブックのフォルダー.*バージョンの識別用ハッシュ.*ワークシート.*投稿先のセル.*投稿するコメント/,
     /現在または今後.*通知.*シート名.*入れ替え.*別のシート.*取り消せません/, /ブックとセル.*再投稿しない.*承認/],
 ]) {
   test("Excel " + lang + " shows the exact post and an uncertain receipt blocks replay after restart", async t => {
@@ -30,8 +31,10 @@ for (const [lang, fields, impact, recovery] of [
     const html = await page.clone().text();
     assert.match(html, fields);
     assert.match(html, impact);
-    assert.match(html, /Budget\.xlsx.*01BOOK.*Summary.*Summary!B7.*Please check these totals\./);
+    assert.match(html, /Budget\.xlsx.*Summary.*Summary!B7.*Please check these totals\./);
     assert.ok(html.includes(selected.submitLabel[lang]));
+    assert.ok(!html.includes(exampleDriveId));
+    assert.doesNotMatch(html, /01BOOK|01ROOT|FC034FA8|internal-version/);
     assert.doesNotMatch(html, /ref_|workbook\/comments|@odata/);
     const result = await f.consent(page, [], "allow", { "Accept-Language": lang, Accept: "text/html" });
     assert.match(await result.text(), recovery);
@@ -72,8 +75,10 @@ for (const [lang, impact] of [
     const page = await preview(pending, {}, lang);
     const html = await page.clone().text();
     assert.match(html, impact);
-    assert.match(html, /Budget\.xlsx.*01BOOK.*Forecast/);
+    assert.match(html, /Budget\.xlsx.*Forecast/);
     assert.ok(html.includes(selected.submitLabel[lang]));
+    assert.ok(!html.includes(exampleDriveId));
+    assert.doesNotMatch(html, /01BOOK|01ROOT|FC034FA8|internal-version/);
     assert.doesNotMatch(html, /Summary|ref_|workbook\/worksheets|@odata/);
     saveWorksheet({ f, sheet, item });
     await f.consent(page, [], "allow", { "Accept-Language": lang, Accept: "text/html" });
