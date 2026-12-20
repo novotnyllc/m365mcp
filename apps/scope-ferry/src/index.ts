@@ -18,7 +18,7 @@ export class ScopeFerryAuthority implements DurableObject {
       throw Error("Invalid backend configuration");
     }
     this.broker = new Broker(ctx.storage, env, {
-      name: "Scope Ferry",
+      name: "Sample Workspace",
       audience: "api://" + env.BACKEND_APP_ID,
       rights,
       handle: (request, grant) => handle(request, grant, env),

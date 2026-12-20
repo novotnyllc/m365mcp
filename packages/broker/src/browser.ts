@@ -115,8 +115,9 @@ export class Browser {
     requireValid(stage !== 'identity' && stage !== 'delegated');
     const { name, choiceAssets } = this.authority.options;
     const csrf = opaque();
+    const identity = page.identity && { ...page.identity, nickname: this.authority.invited(page.identity).label };
     return this.#save(page, csrf, screen({
-      stage, title, name, content, identity: page.identity, approval: intent.kind === 'approval',
+      stage, title, name, content, identity, approval: intent.kind === 'approval',
       form: { csrf, label, redirect: intent.kind === 'connect' ? intent.auth.redirect : undefined },
       assets: choiceAssets,
     }));
@@ -128,8 +129,10 @@ export class Browser {
     const auth = authorization(this.url.searchParams, issuer + '/mcp');
     const prior = priorAccess === undefined ? undefined : this.authority.predecessor(priorAccess);
     const page: Page = { stage: 'start', intent: { kind: 'connect', auth, prior }, expires: Date.now() + browserLifetime };
-    return this.#form(page, prior ? 'Update your connection' : 'Connect your account',
-      `<p>Continue only if you started this in <strong>${clientName}</strong>. Sign in with your work or school account, then choose what ${clientName} can access.</p>
+    const summary = this.authority.options.startSummary ?? 'Sign in with your work or school account.';
+    return this.#form(page, prior ? 'Update your connection' : 'Sign in to continue',
+      `<p>${escape(summary)} Next, choose what <strong>${clientName}</strong> can access.</p>
+      <p>Continue only if you started this request in ${clientName}.</p>
       <details><summary>Connection details</summary><dl>
         <dt>Client ID</dt><dd><bdi>${client}</bdi></dd>
         <dt>Service</dt><dd>${escape(issuer)}/mcp</dd>
@@ -180,15 +183,16 @@ export class Browser {
     return redirect(intent.auth.redirect + '?' + params);
   }
 
-  #choices(intent: Connect, identity: Identity, expires: number) {
+  #choices(intent: Connect, identity: Identity, expires: number, draft?: string[]) {
     const prior = intent.prior && this.authority.current(intent.prior);
     requireValid(!prior || prior.subject === subject(identity));
-    const selected = prior?.frozen.map(([id]) => id) ?? [];
+    const retained = prior?.frozen.map(([id]) => id) ?? [];
+    const selected = draft ?? retained;
     const eligible = this.authority.eligible(identity, selected);
     const choices = eligible.filter(right => right.status !== 'admin-pending');
     const pending = eligible.filter(right => right.status === 'admin-pending');
     const html = this.authority.options.renderChoices?.(identity, choices, {
-      selected, pending, language: this.request.headers.get('Accept-Language'),
+      selected, prior: retained, pending, language: this.request.headers.get('Accept-Language'),
     });
     const content = html === undefined ? picker(choices, pending, selected) : `<div class="picker">${html}</div>`;
     return this.#form({ stage: 'choices', intent, identity, expires }, 'Choose access', content,
@@ -217,7 +221,7 @@ export class Browser {
         <dl class="details"><dt>Scopes</dt><dd><code>${escape(scopes.join(', '))}</code></dd>
         <dt>Service</dt><dd>${escape(this.authority.options.audience)}</dd></dl>
         <p>Offline access lets this connection renew while you’re away. Removing access here does not withdraw Microsoft consent.</p>`
-      : previous ? '<p>Revoke this connection and all of its credentials.</p>' : '<p>No permissions selected. Return to the client and start again to choose access.</p>';
+      : previous ? '<p>Revoke this connection and all of its credentials.</p>' : '<p>Edit your choices to select permissions, or cancel to return to the client.</p>';
     return this.#form({ stage: 'review', intent, identity, selected, expires: page.expires },
       rights.length ? 'Confirm access' : previous ? 'Revoke this connection?' : 'No access selected',
       changes + permissions, rights.length ? 'Confirm and continue' : previous ? 'Revoke access' : undefined);
@@ -241,11 +245,16 @@ export class Browser {
     const page = this.#take(key, false);
     const { intent, stage, expires } = page;
     const decision = required(params, 'decision');
-    requireValid(decision === 'cancel' || decision === 'allow');
+    requireValid(decision === 'cancel' || decision === 'allow' || decision === 'edit');
     const acknowledgment = params.get('acknowledgment');
     requireValid(acknowledgment === null || (stage === 'confirm' && acknowledgment.length <= 512));
     let response: Response;
-    if (stage === 'confirm') {
+    if (decision === 'edit') {
+      requireValid(stage === 'review' && intent.kind === 'connect' && !params.has('right'));
+      const draft = offer(page);
+      this.authority.review(draft);
+      response = this.#choices(intent, draft.identity, expires, draft.selected);
+    } else if (stage === 'confirm') {
       const { approval } = this.authority.options;
       requireValid(intent.kind === 'approval' && approval && page.identity && !params.has('right'));
       const grant = this.authority.approval(intent.ticket);
