@@ -27,9 +27,11 @@ function fixture(t, execute, reader) {
   const LOADER = {
     load(config) {
       loads.push({ config, ...sql.exec("SELECT used FROM program_budget")[0] });
-      return { getEntrypoint: () => ({
-        run: read => Object.assign(execute(read), { [Symbol.dispose]() { disposed.push(true); } }),
-      }) };
+      return { getEntrypoint(name, options) {
+        assert.equal(name, undefined);
+        assert.deepEqual(options, { limits: { cpuMs: 50, subRequests: 10 } });
+        return { run: read => Object.assign(execute(read), { [Symbol.dispose]() { disposed.push(true); } }) };
+      } };
     },
   };
   const mail = reader ?? new MailReader(() => assert.fail("unexpected cursor"), sql);
