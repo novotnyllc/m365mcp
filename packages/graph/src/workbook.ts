@@ -68,14 +68,15 @@ export async function readWorkbook(url: string, proof: Awaited<ReturnType<typeof
   const opened = await send({ url: endpoint(begin.path), deadline, method: begin.method,
     body: JSON.stringify(begin.body), status: 201 });
   const session = opened.id;
-  if (typeof session !== "string" || !/^[A-Za-z0-9_./~+=:-]{1,2048}$/.test(session)) throw new GraphError("provider_error");
+  if (typeof session !== "string" || !/^[A-Za-z0-9_./~+=:%&-]{1,2048}$/.test(session)) throw new GraphError("provider_error");
   let data;
   try {
     if (opened.persistChanges !== false || Object.hasOwn(opened, "@odata.nextLink")) throw new GraphError("provider_error");
     data = await send({ url, deadline, method: "GET", status: 200, session });
     if (Object.hasOwn(data, "@odata.nextLink") || JSON.stringify(data).includes(session)) throw new GraphError("provider_error");
   } finally {
-    // Closing carries the same grant, expiry, quota and cancellation checks as opening.
+    // A block, expiry, cancellation or revocation also stops close. In that case
+    // the non-persistent session expires without saving its temporary copy.
     await send({ url: endpoint(end.path), deadline, method: end.method, status: 204, session });
   }
   if (await check() !== before) throw new GraphError("provider_error");

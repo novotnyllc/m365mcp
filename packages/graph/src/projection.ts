@@ -54,7 +54,7 @@ function column(field: Field, depth: number): Column {
   return columns(field, depth);
 }
 
-function columns(fields: Fields, depth: number) {
+function columns(fields: Fields, depth: number, stringLimit = 4096) {
   const shape: Record<string, z.ZodType> = {};
   const types: string[] = [];
   if (!object(fields) || !Object.keys(fields).length) throw new Error("Empty projection");
@@ -63,15 +63,16 @@ function columns(fields: Fields, depth: number) {
     const optional = object(field) && "optional" in field;
     if (optional && Object.keys(field).length !== 1) throw new Error("Invalid optional field");
     const { schema, type } = column(optional ? field.optional : field, depth + 1);
-    shape[key] = optional ? schema.optional() : schema;
+    shape[key] = field === "string" && stringLimit !== 4096 ? z.string().max(stringLimit).refine(value => value.isWellFormed()) :
+      optional ? schema.optional() : schema;
     types.push(`${key}${optional ? "?" : ""}:${type}`);
   }
   // z.object strips undeclared properties at every depth, including objects in arrays.
   return { schema: z.object(shape), type: `{${types.join(",")}}` };
 }
 
-export function projection(fields: Fields) {
-  const { schema, type } = columns(fields, 0);
+export function projection(fields: Fields, stringLimit = 4096) {
+  const { schema, type } = columns(fields, 0, stringLimit);
   return {
     type,
     select: Object.keys(fields).join(","),

@@ -152,7 +152,7 @@ export const reads: readonly ReadContract[] = [
   defineRead({
     ...versions, op: "sharepoint.versions.list", path: item + "/versions", operationId: "sites.lists.items.ListVersions",
     documentation: "listitem-list-versions", fields: versionFields, produces: produces("sharepoint.versions.list"),
-    label: { en: "List item versions", es: "Ver versiones del elemento", ja: "項目のバージョン履歴" },
+    label: { en: "List versions of a SharePoint list item", es: "Ver versiones de un elemento de lista de SharePoint", ja: "SharePoint リスト項目のバージョン履歴" },
     description: "Read modification dates for versions of one list item without past field values.",
     terms: "item version history historial versiones elemento 項目 バージョン 履歴",
   }),
