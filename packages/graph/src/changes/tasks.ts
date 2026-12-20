@@ -182,6 +182,16 @@ export const changes: readonly ChangeContract[] = [
     guidance: planGuidance("Rename this bucket on the plan board.", "check its name on the board."),
   }),
   defineChange({
+    ...onPlannerTask, ...conditional, op: "tasks.planner.addStep", path: plannerTask + "/details",
+    operationId: "planner.tasks.UpdateDetails", documentation: "plannertaskdetails-update", fields: ["title"],
+    label: { en: "Add a Planner checklist step", es: "Agregar un paso de lista de comprobación en Planner", ja: "Planner のチェックリストに項目を追加" },
+    terms: "add checklist step subtask agregar paso lista de comprobación チェックリスト 項目 追加",
+    description: "Add one unchecked step to a selected Planner task’s checklist.",
+    example: { ...inPlannerTask.example, title: "Confirm estimates" },
+    guidance: planGuidance("Add one unchecked checklist step to this task. Planner may reorder the steps.",
+      "check the task’s checklist for the new step to avoid a duplicate."),
+  }),
+  defineChange({
     ...onPlannerTask, ...conditional, op: "tasks.planner.renameTask",
     operationId: "planner.UpdateTasks", documentation: "plannertask-update", fields: ["title"],
     label: { en: "Rename a Planner task", es: "Cambiar el título de una tarea de Planner", ja: "Planner のタスク名を変更" },

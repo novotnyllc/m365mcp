@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { unzipSync, zipSync } from "fflate";
 import { createDocument, readDocument, updateDocument } from "../src/documents.ts";
-import { documentMime, office, rels, sheet, types } from "../src/documents-parts.ts";
+import { documentMime, office, rels, sheet, types, word } from "../src/documents-parts.ts";
+import { hiddenColumns } from "../src/documents-visibility.ts";
 import { GraphError } from "../src/mail.ts";
 
 const encode = (s: string) => new TextEncoder().encode(s);
@@ -274,4 +275,62 @@ test("edits verify a unique projected change, including literal replacement synt
   const long = Array.from({ length: 2100 }, (_, i) => i.toString(36).padStart(4, "0")).join("");
   const clipped = modified(part, xml => xml.replace("Before", "Before " + long));
   assert.throws(() => updateDocument("docx", clipped, "Before", "After"), GraphError);
+});
+
+test("unknown hidden drawing owners block both text extraction and edits", () => {
+  const drawing = "http://schemas.openxmlformats.org/drawingml/2006/main";
+  for (const namespace of [drawing, "urn:other"]) {
+    const locked = modified("ppt/slides/slide1.xml", xml =>
+      xml.replace("<p:sp>", `<lc:lockedCanvas xmlns:lc="http://schemas.openxmlformats.org/drawingml/2006/lockedCanvas">
+        <x:sp xmlns:x="${namespace}"><x:nvSpPr><x:cNvPr id="8" hidden="1"/></x:nvSpPr><p:sp>`)
+        .replace("</p:sp>", "</p:sp></x:sp></lc:lockedCanvas>"), "pptx");
+    assert.throws(() => readDocument("pptx", locked), GraphError);
+    assert.throws(() => updateDocument("pptx", locked, "Before", "After"), GraphError);
+  }
+  const misplaced = modified("ppt/slides/slide1.xml", xml => xml.replace("<p:spPr>",
+    '<p:spPr><p:cNvPr id="7" hidden="true"/>'), "pptx");
+  assert.throws(() => readDocument("pptx", misplaced), GraphError);
+  assert.throws(() => updateDocument("pptx", misplaced, "Before", "After"), GraphError);
+
+  for (const property of [
+    `<a:cNvPr xmlns:a="${drawing}" id="3" hidden="1"/>`,
+    '<wp:docPr xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" hidden="1"/>',
+    '<ext xmlns="urn:ext"><w:vanish/></ext>',
+  ]) {
+    const bytes = modified("word/document.xml", xml => xml.replace("<w:r>", "<w:r>" + property));
+    denied(bytes);
+    assert.throws(() => updateDocument("docx", bytes, "Before", "After"), GraphError);
+  }
+});
+
+test("explicit hidden Word styles decline even before resolving style inheritance", () => {
+  const files = unzipSync(createDocument("docx", "Before"));
+  files["[Content_Types].xml"] = encode(new TextDecoder().decode(files["[Content_Types].xml"]).replace("</Types>",
+    '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>'));
+  files["word/_rels/document.xml.rels"] = encode(`<Relationships xmlns="${rels}">
+    <Relationship Id="styles" Type="${office}/styles" Target="styles.xml"/></Relationships>`);
+  files["word/document.xml"] = encode(new TextDecoder().decode(files["word/document.xml"]).replace("<w:r>",
+    '<w:r><w:rPr><w:rStyle w:val="Derived"/></w:rPr>'));
+  files["word/styles.xml"] = encode(`<w:styles xmlns:w="${word}">
+    <w:style w:type="character" w:styleId="Derived"><w:basedOn w:val="Base"/></w:style>
+    <w:style w:type="character" w:styleId="Base"><w:rPr><w:vanish/></w:rPr></w:style></w:styles>`);
+  const bytes = zipSync(files);
+  denied(bytes);
+  assert.throws(() => updateDocument("docx", bytes, "Before", "After"), GraphError);
+  files["word/styles.xml"] = encode(new TextDecoder().decode(files["word/styles.xml"])
+    .replace("<w:vanish/>", '<w:vanish w:val="false"/>'));
+  assert.equal(readDocument("docx", zipSync(files)).text, "Before");
+});
+
+test("column and default dimension properties require their exact worksheet ancestors", () => {
+  const columns = `<cols xmlns="${sheet}"><col min="1" max="1" hidden="1"/></cols>`;
+  assert.throws(() => hiddenColumns(`<worksheet xmlns="urn:ext">${columns}</worksheet>`), GraphError);
+  assert.throws(() => hiddenColumns(`<other xmlns="${sheet}">${columns}</other>`), GraphError);
+  for (const element of [columns, '<sheetFormatPr defaultRowHeight="15"/>']) {
+    const files = unzipSync(workbook('<c r="A1"><v>42</v></c>'));
+    const path = "xl/worksheets/sheet1.xml";
+    files[path] = encode(new TextDecoder().decode(files[path]).replace("</worksheet>",
+      `<x:ext xmlns:x="urn:ext">${element}</x:ext></worksheet>`));
+    assert.throws(() => readDocument("xlsx", zipSync(files)), GraphError);
+  }
 });
