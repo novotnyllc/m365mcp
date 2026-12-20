@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { classify, documentationSource } from "../families.ts";
 import { reads } from "../../../packages/graph/src/reads/calendar.ts";
-import { trustedReads } from "../resolution.ts";
+import { calendarMemberLookup, sharedCalendarReads } from "../../../packages/graph/src/reads/calendar-shared.ts";
+import { trustedReads, verifyPrerequisites } from "../resolution.ts";
 import { area, resolutions } from "./calendar.ts";
 
 function lookup(request: string, slug = "example") {
@@ -100,5 +101,38 @@ test("only the work plan reads have a signed-in-user alias and the wire remains 
     assert.equal(anchor.target, "me");
     for (const key of ["method", "scope", "documentation", "authority", "projection", "paging", "effect", "preconditions"] as const)
       assert.equal(row[key], anchor[key]);
+  }
+});
+
+test("delegated primary calendar operations require the independent member lookup and both protected parents", () => {
+  const delegated = trustedReads(sharedCalendarReads);
+  assert.equal(delegated.length, 3);
+  verifyPrerequisites(trustedReads([calendarMemberLookup, ...sharedCalendarReads]));
+  assert.throws(() => verifyPrerequisites(delegated));
+  for (const read of delegated) {
+    assert.equal(read.version, "v1.0");
+    assert.equal(read.authority, read.id);
+    assert.equal(read.scope, "Calendars.Read.Shared");
+    assert.equal(read.target, "users");
+    assert.equal(read.method, "GET");
+    assert.equal(lookup("GET " + read.path)?.effect, "read");
+    const proof = resolutions.find(p => p.sourceId === "v1.0:" + read.operationId);
+    assert.ok(proof?.kind === "selected");
+    assert.equal(proof.transportId, read.id);
+    assert.equal(proof.path, read.path);
+    assert.equal(proof.preconditions, read.preconditions);
+    const p = JSON.parse(read.preconditions);
+    assert.equal(p.sharedResource, "calendar");
+    assert.equal(p.sharedHelpers[0].authority, calendarMemberLookup.right.id);
+    assert.deepEqual(p.consumes.userId.from, [calendarMemberLookup.right.id]);
+    if (read.id !== "calendar.shared.primary") {
+      assert.deepEqual(p.consumes.calendarId.parents, ["userId"]);
+      assert.equal(p.sharedHelpers[1].authority, "calendar.shared.primary");
+      assert.equal(p.sharedHelpers[1].consumer, read.operationId);
+    }
+    if (read.id === "calendar.shared.event") {
+      assert.deepEqual(p.consumes.eventId.parents, ["userId", "calendarId"]);
+      assert.deepEqual(p.consumes.eventId.from, ["calendar.shared.events"]);
+    }
   }
 });
