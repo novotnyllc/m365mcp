@@ -4,6 +4,7 @@ import { reviewedVersions } from "./catalog/resolution-versions.ts";
 import { selfEvidence } from "./catalog/provenance-self.ts";
 import { modelIndex } from "./catalog/provenance-models.ts";
 import assert from "node:assert/strict";
+import { assertAdministrativeModels } from "./catalog/areas/cross-workload.metadata.ts";
 import { callDelegationNotice } from "./catalog/areas/cross-workload.evidence.ts";
 import { copyAliases } from "./catalog/resolution-copy.ts";
 import { execFileSync } from "node:child_process";
@@ -112,11 +113,12 @@ const pathProperties = new Set(["description", "summary", "parameters", "servers
 export function inventory(
   version: string, yaml: string, pages: Map<string, string>, policy: Policy,
   emit: (row: object) => void, includes = new Map<string, string>(), rows: Row[] = [], gaps: Gap[] = [],
-  pendingSources?: Evidence, projections?: ProjectionIndex,
+  pendingSources?: Evidence, projections?: ProjectionIndex, metadataRevision?: string,
 ) {
   const document = object(load(yaml, { schema: JSON_SCHEMA }));
   assert.equal(object(document.info).version, version);
   const paths = object(document.paths);
+  if (metadataRevision !== undefined) assertAdministrativeModels(version, metadataRevision, yaml, paths, object(object(document.components).schemas));
   const models = modelIndex(paths, document.components);
   const selected = policy.selected.filter(s => s.version === version);
   selected.forEach(checkPurpose);
@@ -394,7 +396,7 @@ async function check(stable: string, beta: string, archive: string, mode?: strin
       const bytes = verify(readFileSync(version === "beta" ? beta : stable), pin);
       return [version, inventory(version, bytes.toString(), pages, lock, row => {
         if (mode === "--inventory") listing.push(row);
-      }, includes, rows, gaps, evidence, projections)] as const;
+      }, includes, rows, gaps, evidence, projections, lock.metadata.commit)] as const;
     });
     const summary = Object.fromEntries(results);
     console.error(JSON.stringify(summary, null, 2));
