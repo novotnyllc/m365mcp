@@ -33,7 +33,13 @@ export function rootNameSpec() { return structuredClone(pin); }
 
 // The root reference is checked, never substituted into the name slot.
 export function rootNamePolicy(spec: ReadSpec, bound: Set<string>) {
-  if (Object.values(spec.consumes ?? {}).some(rule => rule.from.includes(namedRoot)) &&
+  const sheets = spec.op === "excel.worksheets.list" && spec.method === "GET" && spec.version === "v1.0" &&
+    spec.workbook && spec.path === "/me/drive/items/{driveItem-id}/workbook/worksheets" &&
+    spec.operationId === "v1.0:api/workbook-list-worksheets.md#GET /me/drive/items/{}/workbook/worksheets" &&
+    spec.documentation === "workbook-list-worksheets" && spec.produces?.kind === "excel.worksheet" &&
+    spec.produces.field === "id" && !spec.skipSelect && !spec.skipTop && spec.scope === "Files.ReadWrite" &&
+    JSON.stringify(spec.fields) === JSON.stringify({ id: "bracedGuid", name: "string", position: "number", visibility: "string" });
+  if (!sheets && Object.values(spec.consumes ?? {}).some(rule => rule.from.includes(namedRoot)) &&
       !["files.drive.item.get", "files.textRange", "files.document.docx", "files.document.pptx", "files.document.xlsx"].includes(spec.op)) {
     throw new Error("Invalid exact file consumer");
   }
