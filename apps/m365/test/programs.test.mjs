@@ -115,7 +115,7 @@ async function fixture(t, activate, staged = false) {
     const html = await choices.clone().text();
     assert.equal(html.includes('value="mail.programs"'), activate);
     assert.equal(html.includes('value="tasks.todo.programs"'), staged && activate);
-    assert.doesNotMatch(html, / checked/);
+    assert.doesNotMatch(html, /<input\b[^>]*\schecked(?=[\s=/>])/i);
     const review = await submit(choices, selected);
     const forwarded = await callback(await submit(review));
     assert.equal(forwarded.status, 303);

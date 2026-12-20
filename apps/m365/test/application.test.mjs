@@ -185,6 +185,26 @@ test("shared provider scopes cannot substitute for local actions or protected pr
   assert.deepEqual(calls, []);
 });
 
+test("the release keeps group, profile and organizer reads separate under an approved scope union", async t => {
+  const selected = ["mail.groups.memberships", "people.directory.member", "people.profile.addresses",
+    "meetings.webinars.organizer", "tasks.planner.personalActivity"];
+  const unselected = ["mail.groups.conversations", "tasks.planner.membershipPlans", "people.shared.folder",
+    "people.colleague.photo", "calendar.shared.lookup", "calendar.shared.events", "people.profile.addresses.visibility",
+    "people.profile.anniversaries", "meetings.webinars.coOrganizer", "meetings.townhalls.organizer"];
+  const { discover, execute, calls } = await connection(t, release, selected);
+  for (const op of [...selected, ...unselected]) {
+    assert.equal(release.rights.find(right => right.id === op)?.readChoice.separate, true, op);
+    assert.ok(!release.programReads.some(read => read.right.id === op), op);
+    const detail = await discover({ op });
+    if (selected.includes(op)) assert.ok(detail.includes(op), op);
+    else {
+      assert.equal(detail, "unavailable", op);
+      assert.equal(await execute({ op, args: {} }), "unavailable", op);
+    }
+  }
+  assert.deepEqual(calls, []);
+});
+
 const search = "search.permitted";
 const args = { query: "travel", limit: 3, sources: [{ op: lists }] };
 
