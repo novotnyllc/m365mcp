@@ -1,9 +1,12 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import type { EffectPlan } from "./effects.ts";
-import { GraphError } from "./mail.ts";
-import { referenceExample, referencePattern } from "./references.ts";
-import type { GraphGrant, MailReader } from "./transport.ts";
+import { boundedText } from "@m365mcp/broker/src/body.ts";
+import { sentMessage, unsubscribeMessage } from "./mail-action-review.ts";
+import { effectRights, removalRight } from "./mail-effect-contracts.ts";
+import type { EffectPlan, EffectReview, EffectOutcome } from "./effects.ts";
+import { GraphError, id, rights } from "./mail.ts";
+import { referenceExample, referencePattern, type Consumes } from "./references.ts";
+import { backoff, graphObject, type GraphGrant, type MailReader } from "./transport.ts";
 
 const recall = "mail.recall";
 const unsubscribe = "mail.unsubscribe";
@@ -12,7 +15,7 @@ export type MailActionSpec = { mailAction: typeof recall | typeof unsubscribe | 
 
 const version = "beta";
 const method = "POST";
-const revision = "1";
+const revision = "2";
 const folderPath = "/me/mailFolders/{mailFolder-id}";
 const messagePath = "/me/messages/{message-id}";
 const descriptors = {
@@ -79,7 +82,7 @@ export function compileMailAction(spec: MailActionSpec) {
   const guidance = Object.freeze(descriptor.guidance);
   const requiresRights = Object.freeze(descriptor.requiresRights);
   const key = op === bulk ? "folderId" : "messageId";
-  const consumes = op === bulk ? {
+  const consumes: Consumes = op === bulk ? {
     folderId: { kind: "mail.folder", from: ["mail.folders.targets", "mail.folders.childTargets"], global: true as const },
   } : { messageId: { kind: "mail.message", from: ["mail.messages.targets"] } };
   const reference = z.string().regex(referencePattern);
@@ -107,7 +110,7 @@ export function compileMailAction(spec: MailActionSpec) {
   const transport = Object.freeze({
     id: op, version, method, path, operationId, documentation, scope, target, effect, authority: op, role: "change" as const,
     paging: "single", projection: JSON.stringify({ status: "Accepted" }),
-    preconditions: JSON.stringify({ args, consumes, requiresRights, ownOid: op === unsubscribe, body, status: 202, preflights }),
+    preconditions: JSON.stringify({ revision, args, consumes, requiresRights, ownOid: op === unsubscribe, body, status: 202, preflights }),
   });
   const limits = digest([1, transport, guidance, label.en]);
   const requiresAny = Object.freeze([Object.freeze(Object.values(consumes).flatMap(rule => rule.from))]);
@@ -117,8 +120,130 @@ export function compileMailAction(spec: MailActionSpec) {
   const operation = Object.freeze({ op, right: op, effect, topic: op === bulk ? "mail.folders" : "mail.messages",
     source: "Outlook", label, terms, example: Object.freeze({ [key]: referenceExample }), args, result,
     signature: op + "(" + key + ":string) -> " + result });
-  function plan(_grant: GraphGrant, _input: unknown, _reader: MailReader): EffectPlan {
-    throw new GraphError("unavailable");
+  function plan(grant: GraphGrant, input: unknown, reader: MailReader): EffectPlan {
+    // The published folder contract conflicts with a removal marker in the
+    // pinned metadata. No proposal or dispatch until this is resolved.
+    if (op === bulk) throw new GraphError("unavailable");
+    const { tid, oid } = grant.identity;
+    const actor = digest([tid, oid]);
+    const dependencies = requiresRights.map(name => {
+      const expected = [...rights, ...effectRights, removalRight].find(r => r.id === name);
+      check(expected);
+      return expected;
+    });
+    function authorize() {
+      grant.recheck();
+      check(mailbox.test(tid) && mailbox.test(oid) && tid === grant.identity.tid && oid === grant.identity.oid);
+      for (const expected of [right, ...dependencies]) {
+        check(grant.rights.some(r => r.id === expected.id && r.revision === expected.revision &&
+          r.effect === expected.effect && r.scopes.length === 1 && r.scopes[0] === expected.scopes[0] &&
+          JSON.stringify(r.limits) === JSON.stringify("limits" in expected ? expected.limits : undefined)));
+      }
+    }
+    authorize();
+    const parsed = schema.safeParse(input);
+    if (!parsed.success) throw new GraphError("invalid_arguments");
+    const refs = parsed.data;
+    let prepared = false;
+    let state: { json: string; url: URL; recheck(): void } | undefined;
+    async function review(): Promise<EffectReview> {
+      check(!prepared);
+      state = undefined;
+      authorize();
+      const proof = await reader.resolveChange(grant, consumes, refs);
+      function recheck() { authorize(); proof.recheck(); }
+      async function inspect(index: number, value: string) {
+        const read = preflights[index];
+        check(read && id.test(value));
+        const url = endpoint(read.path, value);
+        url.searchParams.set("$select", Object.keys(JSON.parse(read.projection)).join(","));
+        recheck();
+        const row = await grant.dispatch(op, bearer => {
+          recheck();
+          const controller = new AbortController();
+          const wire = request(url, bearer, controller, "GET");
+          return reader.prepareMail(grant, controller, async throttle => {
+            recheck();
+            return graphObject(await once(wire, throttle), 200);
+          });
+        });
+        recheck();
+        check(row.id === value && !Object.keys(row).some(name => name.endsWith("@odata.nextLink")));
+        return row;
+      }
+      const value = proof.args[key];
+      check(typeof value === "string" && id.test(value));
+      const data = await inspect(0, value);
+      const preview = op === recall ? sentMessage(data) : unsubscribeMessage(data);
+      if (op === recall) {
+        check("parent" in preview && typeof preview.parent === "string");
+        const folder = await inspect(1, preview.parent);
+        check(folder.wellKnownName === "sentitems" && typeof folder.displayName === "string" &&
+          folder.displayName.trim() && folder.displayName.isWellFormed());
+        preview.fields.push({ label: "Current displayName", value: JSON.stringify(folder.displayName) });
+      }
+      const approved = {
+        title: label.en, target: digest("/me/messages/" + encodeURIComponent(value)), expiresAt: proof.expiresAt,
+        fields: preview.fields, preconditions: { actor, changeKey: preview.changeKey, version, operationId },
+      };
+      recheck();
+      state = { json: JSON.stringify(approved), url: endpoint(path.replace("{user-id}", oid), value), recheck };
+      return approved;
+    }
+    function prepare(approved: EffectReview, bearer: string) {
+      const step = state;
+      state = undefined;
+      check(!prepared && step && step.json === JSON.stringify(approved));
+      prepared = true;
+      step.recheck();
+      const controller = new AbortController();
+      const wire = request(step.url, bearer, controller, "POST");
+      return reader.prepareMail(grant, controller, async (throttle): Promise<EffectOutcome> => {
+        step.recheck();
+        try {
+          const response = await once(wire, throttle);
+          if (response.status === 202 && !response.redirected) {
+            // Recall can return server details. Never expose or act on them.
+            if (op === recall) {
+              void response.body?.cancel().catch(() => {});
+              return { status: "Accepted" };
+            }
+            if (!response.body || await boundedText(response, 1) === "") return { status: "Accepted" };
+          } else {
+            void response.body?.cancel().catch(() => {});
+            if (!response.redirected) {
+              if ([404, 409, 410, 412].includes(response.status)) return { status: "Rejected", conflict: true };
+              if ([400, 401, 403, 405, 413, 415, 422, 429].includes(response.status)) return { status: "Rejected" };
+            }
+          }
+        } catch {
+          // No fallback or replay of a possibly accepted action.
+        }
+        return { status: "Unknown" };
+      });
+    }
+    return { right: op, args: structuredClone(refs), lock: digest([path, refs]), transportRevision: limits, review, prepare };
   }
   return Object.freeze({ right, operation, transport, preflights, guidance, plan, requiresRights, requiresProof: true });
+}
+
+const mailbox = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+
+function endpoint(path: string, value: string) {
+  return new URL("https://graph.microsoft.com/beta" + path.replace(/\{[\w-]+\}/, encodeURIComponent(value)));
+}
+
+function request(url: URL, bearer: string, controller: AbortController, method: "GET" | "POST") {
+  return new Request(url, { method, headers: { Authorization: "Bearer " + bearer, Accept: "application/json" },
+    redirect: "manual", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(12_000)]) });
+}
+
+async function once(request: Request, throttle: (wait: number) => void) {
+  try {
+    const response = await fetch(request);
+    if (response.status === 429 || response.status === 503) throttle(backoff(response.headers.get("Retry-After"), 0));
+    return response;
+  } catch {
+    throw new GraphError("provider_error");
+  }
 }

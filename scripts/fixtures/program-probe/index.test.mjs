@@ -67,7 +67,7 @@ test("only one authenticated empty POST can run the fixed native suite", async t
   const result = await response.json();
   assert.deepEqual(result, {
     disabled: true, first: true, second: true, cancellation: true, deadline: true,
-    fuel: true, asyncFuel: true, control: true, recovery: true, attempts: true, reads: true,
+    fuel: true, asyncFuel: true, fuelTimely: true, control: true, recovery: true, attempts: true, reads: true,
   });
   assert.equal((await send()).status, 409);
 });

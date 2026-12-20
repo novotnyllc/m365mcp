@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { encode } from "gpt-tokenizer/encoding/o200k_base";
 import { extraReads, extraChanges } from "@m365mcp/graph/src/registry.ts";
+import { removalRight } from "@m365mcp/graph/src/mail-effect-contracts.ts";
+import { describeChoice } from "../../apps/m365/src/consent.ts";
 import { operations, rights } from "@m365mcp/graph/src/catalog.ts";
 import { operations as reads, rights as readRights } from "@m365mcp/graph/src/mail.ts";
 import { createDiscovery, createWorkloadDiscovery, discoveryOption, discover, topics } from "../../apps/m365/src/discovery.ts";
@@ -218,9 +220,13 @@ async function cost(fixture) {
 
 async function registry() {
   const additions = [...extraReads, ...extraChanges];
+  // Unsubscribe requires independent removal permission. It has no standalone action.
+  const labelsByLocale = Object.fromEntries(["en", "es", "ja"].map(locale =>
+    [locale, describeChoice(removalRight, locale).label]));
+  const removal = { right: removalRight, labels: labelsByLocale, terms: "", actions: [] };
   const fixture = {
-    directory: createWorkloadDiscovery(additions.map(discoveryOption)),
-    current: grant("registry", [...rights, ...additions.map(entry => entry.right)]),
+    directory: createWorkloadDiscovery([removal, ...additions.map(discoveryOption)]),
+    current: grant("registry", [...rights, removalRight, ...additions.map(entry => entry.right)]),
     actions: [...operations, ...additions.map(entry => entry.operation)],
   };
   const labels = {};

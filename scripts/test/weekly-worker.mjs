@@ -30,7 +30,7 @@ export class Authority extends DurableObject {
       return id;
     },
   }), this.ctx.storage.sql);
-  runner = programs(this.ctx.storage.sql, this.env, this.reader, guestModules);
+  runner = programs(this.ctx.storage, this.env, this.reader, guestModules);
   fetch(request) {
     return mcp(request, grant, this.reader, {}, undefined, this.runner);
   }

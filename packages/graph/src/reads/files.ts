@@ -167,4 +167,7 @@ export const xlsxDocument = defineRead({
   fields: { format: "string", source: "string", text: "string", truncated: "boolean" },
 });
 
-export const reads = Object.freeze([listDrives, rootChildren, itemGet, itemChildren, itemVersions, textRange, textDownload, docxDocument, pptxDocument, xlsxDocument]);
+// Shared export: the runtime and other lanes import only these seven reads.
+export const reads = Object.freeze([listDrives, rootChildren, itemGet, itemChildren, itemVersions, textRange, textDownload]);
+// Offline-only export: Office text reads are kept out of the shared array so shared imports cannot register them.
+export const officeReads = Object.freeze([docxDocument, pptxDocument, xlsxDocument]);
