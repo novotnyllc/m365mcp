@@ -1,0 +1,51 @@
+import { Broker, type BrokerEnv } from "@m365mcp/broker/src/oauth.ts";
+import { Signals } from "@m365mcp/broker/src/signals.ts";
+import { Keyring } from "@m365mcp/broker/src/state.ts";
+import { baseScopes, rights } from "@m365mcp/graph/src/catalog.ts";
+import { signInProfile } from "@m365mcp/graph/src/profile.ts";
+import { MailReader } from "@m365mcp/graph/src/transport.ts";
+import { acceptedSummary, choiceAssets, describeChoice, renderChoices, review, startSummary, subtitle } from "./consent.ts";
+import { cursors } from "./cursors.ts";
+import { effects } from "./effects.ts";
+import type { Registration } from "./registration.ts";
+import { programs, type ProgramEnv } from "./loader.ts";
+import { programRight } from "./program-policy.ts";
+import { mcp, serverInfo } from "./mcp.ts";
+
+export type Env = BrokerEnv & ProgramEnv;
+const audience = "https://graph.microsoft.com";
+
+export function createApplication(storage: DurableObjectStorage, env: Env,
+  guestModules: Parameters<typeof programs>[3], selected?: Registration) {
+  const { sql } = storage;
+  const signals = new Signals(storage);
+  const keys = new Keyring(env, audience);
+  const pages = cursors(sql, keys);
+  const mail = new MailReader(grant => pages.store(grant, "mail"), sql, selected?.reads);
+  const changes = effects(sql, keys, mail, selected?.changes, signals);
+  const runtime = programs(storage, env, mail, guestModules, signals);
+  const choices = selected?.rights ?? rights;
+  return new Broker(storage, env, {
+    signals, name: serverInfo.title, subtitle, startSummary,
+    audience, baseScopes, renderChoices, choiceAssets, describeChoice, review,
+    rights: runtime.enabled ? [...choices, programRight] : choices,
+    profile: signInProfile,
+    approval: { ...changes.approval, acceptedSummary },
+    expire(now) {
+      pages.expire(now);
+      mail.expire(now);
+      changes.expire(now);
+    },
+    nextExpiry() {
+      const times = [pages.nextExpiry(), mail.nextExpiry(), changes.nextExpiry()].filter(t => t !== null);
+      return times.length ? Math.min(...times) : null;
+    },
+    invalidate(lineage, retire) {
+      runtime.invalidate(lineage);
+      mail.invalidate(lineage);
+      pages.invalidate(lineage);
+      changes.invalidate(lineage, retire);
+    },
+    handle: (request, grant) => mcp(request, grant, mail, pages.store(grant, "discovery"), changes, runtime, selected),
+  });
+}
