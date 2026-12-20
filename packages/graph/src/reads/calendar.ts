@@ -1,3 +1,4 @@
+import { time, recurrence, summary, detail, occurrence, calendar, groupFields } from "../calendar-fields.ts";
 import { reminderPath, reminderSource } from "../calendar-guard.ts";
 import { defineRead, type ReadContract } from "../contracts.ts";
 
@@ -41,27 +42,6 @@ const groupEvent = {
 } as const;
 const dates = { startDateTime: "dateTime", endDateTime: "dateTime" } as const;
 const day = { startDateTime: "2030-01-07T00:00:00Z", endDateTime: "2030-01-08T00:00:00Z" };
-const time = { dateTime: "string", timeZone: "string" } as const;
-const recurrence = {
-  pattern: {
-    type: "string", interval: "number", daysOfWeek: { optional: ["string"] }, firstDayOfWeek: { optional: "string" },
-    dayOfMonth: { optional: "number" }, month: { optional: "number" }, index: { optional: "string" },
-  },
-  range: {
-    type: "string", startDate: "string", endDate: { optional: { nullable: "string" } }, numberOfOccurrences: { optional: "number" },
-    recurrenceTimeZone: { optional: { nullable: "string" } },
-  },
-} as const;
-const summary = {
-  id: "id", subject: { nullable: "string" }, start: time, end: time, type: "string", isAllDay: "boolean", isCancelled: "boolean",
-} as const;
-const detail = {
-  ...summary, showAs: "string", responseStatus: { response: "string" }, isOrganizer: "boolean",
-  isReminderOn: "boolean", reminderMinutesBeforeStart: "number", recurrence: { nullable: recurrence },
-} as const;
-const occurrence = { ...summary, originalStart: { optional: { nullable: "string" } } } as const;
-const calendar = { id: "id", name: "string", color: "string" } as const;
-const groupFields = { id: "id", name: "string" } as const;
 const primary = { field: "id", kind: "calendar.defaultEvent" };
 const named = { field: "id", kind: "calendar.namedEvent" };
 const namedPath = "/me/calendars/{calendar-id}";

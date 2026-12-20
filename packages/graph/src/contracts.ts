@@ -7,6 +7,7 @@ import { calendarChecks, calendarWindow, namedCalendar, schedulePolicy, schedule
 import { accessSegment, checkHostedType, checkTeamsView, teamsMessage, tenantParticipant, validateTeams } from "./teams-text.ts";
 import { checkTaskContainer, isTaskDelta, taskContainerPolicy, taskRow, validateTaskData, type TaskData } from "./task-data.ts";
 import { checkLibrarySite, libraryItem, pagePart, sitePolicy, siteQuery } from "./site-guard.ts";
+import { validateSelfCalendar } from "./calendar-self.ts";
 import { calendarDeltaRow, validateCalendarDelta } from "./calendar-delta.ts";
 import { contactsDeltaRow, contactsDeltaSelect, validateContactsDelta } from "./contacts-delta.ts";
 import { mailDeltaRow, mailDeltaSelect, validateMailDelta } from "./mail-delta.ts";
@@ -279,7 +280,7 @@ function parameters(spec: ReadSpec) {
     }
     if (spec.calendarShared !== undefined) {
       requireSpec(typeof spec.calendarShared === "boolean" && spec.paging === "page" && !spec.filter &&
-        (spec.path === "/me/calendars" || /^\/me\/calendarGroups\/\{[\w-]+\}\/calendars$/.test(spec.path)) &&
+        (spec.ownCalendar || spec.path === "/me/calendars" || /^\/me\/calendarGroups\/\{[\w-]+\}\/calendars$/.test(spec.path)) &&
         Object.values(ids).every(key => args[key] === "id" && spec.consumes?.[key]) &&
         spec.produces?.field === "id" && spec.fields.id === "id");
     }
@@ -421,8 +422,9 @@ export function defineRead(descriptor: ReadSpec) {
   if ("mailDelta" in spec || /^mail\.(?:messages|folders|notes)\.delta$/.test(op) ||
       /^\/me\/(?:notes|mailFolders(?:\/[^/]+\/messages)?)\/delta$/i.test(path)) validateMailDelta(spec);
   const outlookDelta = spec.method === "GET" ? spec.outlookDelta : undefined;
-  const calendarDelta = outlookDelta === "calendar" || "ownCalendar" in spec || /^calendar\.(?:selfDelta|delta)\./.test(op) ||
+  const calendarDelta = outlookDelta === "calendar" || /^calendar\.(?:selfDelta|delta)\./.test(op) ||
     /^\/(?:me|users\/[^/]+)\/(?:calendar\/|(?:calendarGroups\/[^/]+\/)?calendars\/[^/]+\/)?(?:calendarView|events|calendars)\/delta$/i.test(path);
+  if (!calendarDelta) validateSelfCalendar(spec);
   const calendarSelect = calendarDelta ? validateCalendarDelta(spec) : undefined;
   if (!calendarDelta && "outlookDelta" in spec || /^people\.(?:contacts|personal)\.(?:folderChanges|changes)$/.test(op) ||
       /\/contactFolders(?:\/[^/]+\/contacts)?\/delta$/i.test(path)) validateContactsDelta(spec);
@@ -516,6 +518,7 @@ export function defineRead(descriptor: ReadSpec) {
     },
   }) : undefined;
   const checks = Object.entries(spec.method === "GET" ? spec.matchArgs ?? {} : {});
+  const instance = spec.method === "GET" && spec.matchArgs?.seriesMasterId === "eventId";
   const select = new Set(sharing?.select ?? deltaSelect ?? (root ? rootChecks : fields.select.split(",")));
   for (const [name] of checks) select.add(name.split(".")[0] ?? "");
   if (spec.method === "GET" && spec.calendarShared !== undefined) for (const key of calendarChecks) select.add(key);
@@ -679,6 +682,8 @@ export function defineRead(descriptor: ReadSpec) {
       for (const [name, key] of checks) {
         if (property(row, name.split(".")) !== args[key]) throw new GraphError("provider_error");
       }
+      if (instance && (property(row, ["id"]) === args.eventId ||
+          !["occurrence", "exception"].includes(String(property(row, ["type"]))))) throw new GraphError("provider_error");
       if (taskContainer) checkTaskContainer(taskContainer, row, args);
       if (spec.method === "GET" && spec.customContactFolder && property(row, ["wellKnownName"]) !== null) {
         throw new GraphError("provider_error");

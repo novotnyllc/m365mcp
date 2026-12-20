@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { classify, documentationSource, families, type Source } from "../families.ts";
 import { reminderChanges } from "../../../packages/graph/src/changes/calendar.ts";
+import { selfCalendarReads } from "../../../packages/graph/src/reads/calendar-self.ts";
 import { calendarDeltaReads } from "../../../packages/graph/src/reads/calendar-delta.ts";
 import { reads, reminderView } from "../../../packages/graph/src/reads/calendar.ts";
 import { calendarMemberLookup, sharedCalendarReads, pendingSharedCalendarReads } from "../../../packages/graph/src/reads/calendar-shared.ts";
 import { eligibility } from "../eligibility.ts";
 import { resolveSources, trustedChanges, trustedReads, verifyPrerequisites } from "../resolution.ts";
-import { area, assertEvidence, resolutions } from "./calendar.ts";
+import { area, assertSelfEvidence, assertDeltaEvidence, resolutions } from "./calendar.ts";
 
 function lookup(request: string, slug = "example") {
   return classify(area, documentationSource("v1.0", slug, [], { request, topic: "Calendar", subgroup: "calendar" }));
@@ -277,13 +278,13 @@ test("delta proof requires the exact API request and scope on each version, with
   }
   const pageScopes = new Map([...requests.keys()].map(key => [key, ["Calendars.ReadBasic"]]));
   const evidence = { apiRequests: requests, pageScopes, sources: [] };
-  assertEvidence(evidence);
+  assertDeltaEvidence(evidence);
   const delta = resolutions.filter(r => r.kind !== "excluded" && selected.some(s => s.id === r.transportId));
   assert.equal(delta.filter(d => d.kind === "omission").length, 14);
   assert.equal(delta.filter(d => d.kind === "alternate").length, 4);
   for (const [page, routes] of requests) {
-    assert.throws(() => assertEvidence({ ...evidence, unsupported: new Set([page]) }));
-    assert.throws(() => assertEvidence({ ...evidence, pageScopes: new Map(pageScopes).set(page, ["Calendars.Read.Shared"]) }));
+    assert.throws(() => assertDeltaEvidence({ ...evidence, unsupported: new Set([page]) }));
+    assert.throws(() => assertDeltaEvidence({ ...evidence, pageScopes: new Map(pageScopes).set(page, ["Calendars.Read.Shared"]) }));
     for (const request of routes) {
       const proof = delta.find(r => r.sourceId === page + "#" + request);
       assert.ok(proof && (proof.kind === "omission" || proof.kind === "alternate"));
@@ -299,7 +300,49 @@ test("delta proof requires the exact API request and scope on each version, with
       const changed = new Set(routes);
       changed.delete(request);
       changed.add(request + "()");
-      assert.throws(() => assertEvidence({ ...evidence, apiRequests: new Map(requests).set(page, changed) }));
+      assert.throws(() => assertDeltaEvidence({ ...evidence, apiRequests: new Map(requests).set(page, changed) }));
     }
   }
+});
+
+test("signed-in Calendar version matches require the same request, delegated scope, parameters and protected ancestry", () => {
+  const reads = trustedReads(selfCalendarReads);
+  verifyPrerequisites(reads);
+  assert.throws(() => verifyPrerequisites(reads.filter(r => r.id !== "calendar.self.groups")), /incompatible producer/);
+  const sources: Source[] = [];
+  const pageScopes = new Map<string, string[]>();
+  const apiRequests = new Map<string, Set<string>>();
+  for (const proof of resolutions) {
+    if (proof.kind === "excluded" || !reads.some(read => read.id === proof.transportId)) continue;
+    assert(proof.kind === "selected" || proof.kind === "alternate");
+    const page = proof.version + ":api/" + proof.documentation + ".md";
+    const request = "GET " + proof.path.replace(/\{[\w-]+\}/g, "{}");
+    const requests = apiRequests.get(page) ?? new Set<string>();
+    requests.add(request);
+    apiRequests.set(page, requests);
+    pageScopes.set(page, [proof.scope]);
+    const preconditions = JSON.parse(proof.preconditions);
+    assert.equal(preconditions.ownCalendar, proof.target === "users" ? true : undefined);
+    assert.equal(preconditions.args?.userId, undefined);
+    const parameters = [...proof.path.matchAll(/\{([\w-]+)\}/g)].map(match => String(match[1]));
+    if (preconditions.calendarWindowDays) parameters.push("startDateTime", "endDateTime");
+    if (proof.paging === "page") parameters.push(...["top", "skip", "search", "filter", "count"].map(k => "#/components/parameters/" + k), "$orderby");
+    parameters.push("$select", "$expand");
+    sources.push({ kind: "operation", topic: "Calendar", subgroup: "calendar", grouped: [], unusual: false, body: false, parameters,
+      selector: proof.target, id: proof.sourceId, operationId: proof.sourceId.split(":").slice(1).join(":"), version: proof.version,
+      documentation: [proof.documentation], method: "GET", path: proof.path, scopes: [proof.scope] });
+  }
+  assert.equal(sources.length, 52);
+  const input = { sources, pageScopes, apiRequests };
+  assertSelfEvidence(input);
+  const row = sources.find(r => r.id === "beta:users.calendarGroups.calendars.events.ListInstances");
+  assert(row?.kind === "operation");
+  const page = "beta:api/event-list-instances.md";
+  for (const patch of [{ scope: "Calendars.Read.Shared", scopes: ["Calendars.Read.Shared"] }, { selector: "me" }, { body: true },
+    { path: "/users/{user-id}/events/{event-id}/instances" }, { parameters: row.parameters.filter(key => key !== "startDateTime") }]) {
+    assert.throws(() => assertSelfEvidence({ ...input, sources: sources.map(s => s === row ? { ...row, ...patch } : s) }));
+  }
+  assert.throws(() => assertSelfEvidence({ ...input, unsupported: new Set([page]) }));
+  assert.throws(() => assertSelfEvidence({ ...input, apiRequests: new Map(apiRequests).set(page, new Set(["GET /me/events/{}/instances"])) }));
+  assert.throws(() => assertSelfEvidence({ ...input, pageScopes: new Map(pageScopes).set(page + "#" + row.id, ["Calendars.Read.Shared"]) }));
 });

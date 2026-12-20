@@ -31,7 +31,7 @@ export function sharedPolicy(spec: ReadSpec, bound: Set<string>) {
       !Object.values(spec.consumes ?? {}).some(rule => kinds.has(rule.kind)) &&
       !/^people\.(?:shared|colleague)\./.test(spec.op) && spec.op !== members.people.lookup &&
       !/^calendar\.shared\.(?:lookup|primary|events?|view|instances)$/.test(spec.op) &&
-      (spec.method === "GET" && (spec.ownPeople || spec.ownCalendar && spec.outlookDelta === "calendar") || !/^\/users\/[^/]+\/(?:calendar|events|contactFolders|contacts|manager|directReports|photo|profile)(?:\/|$)/i.test(spec.path)));
+      (spec.method === "GET" && (spec.ownPeople || spec.ownCalendar) || !/^\/users\/[^/]+\/(?:calendar|events|contactFolders|contacts|manager|directReports|photo|profile)(?:\/|$)/i.test(spec.path)));
     return;
   }
   requireSpec(spec.method === "GET" && spec.target === "users" &&
