@@ -42,7 +42,11 @@ function competingInstructions(clause: string) {
   // and a cancellation can include its own attendee notification.
   if (commands.length === 2 && /(?:送信して|送って)(?:ください)?$/u.test(commands[1]!) &&
       (/メールを(?:作成して|作って)$/u.test(commands[0]!) && !/(?:別の|下書き|チャット|チャネル|メール)/u.test(commands[1]!) ||
-       /中止して$/u.test(commands[0]!) && /キャンセル通知を/u.test(commands[1]!))) return false;
+       commands[0]!.endsWith('中止して') && /キャンセル通知を/u.test(commands[1]!))) return false;
+  // Opening and reading an item can describe the same lookup. Leave
+  // ordinary read projections to the source resolver. Search, which
+  // can span sources, must not absorb a separate instruction.
+  if (!commands.some(change) && !commands.some(part => /^(?:search|buscar?)\b|検索/u.test(part))) return false;
   return commands.filter(part => change(part) || inspect.test(part)).length > 1;
 }
 
