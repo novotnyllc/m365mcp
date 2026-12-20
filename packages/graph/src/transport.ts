@@ -387,7 +387,7 @@ export class MailReader {
       recheck();
       await issueReferences(grant, this.#storeFor(grant), extra.right, refs.produces, refs.parents, resolved,
         result.items, { expiresAt, recheck, ancestors: proof?.ancestors ?? [] }, selected.map(row => ({
-          workbook: refs.workbookEvidence ? workbookDigest(row) : undefined,
+          workbook: refs.workbookEvidence ? workbookDigest(row) : workbook ? proof?.workbooks.get("driveItemId") : undefined,
           business: refs.ownDrive && object(row) && row.driveType === "business" ? true : undefined,
           file: refs.fileEvidence ? fileEvidence(row, tid) : undefined,
         })));
