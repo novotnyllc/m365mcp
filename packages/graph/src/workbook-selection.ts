@@ -29,6 +29,26 @@ const selects = new Map<string, readonly [string, string]>([
   [table + "/sort", ["table.sort.get", "tablesort-get"]],
 ]);
 
+// A display name can be a selector only through a reference issued from the
+// checked list. This deliberately excludes formula syntax and action segments.
+export const workbookName = z.string().min(1).max(255).regex(/^[\p{L}\p{N}_][\p{L}\p{M}\p{N}_. -]*$/u)
+  .refine(name => !/[ .]$/.test(name) && !/^(?:add|itemAt|getItemAt|getItem|delete|range|count|value)$/i.test(name) &&
+    !/^(?:_xlnm|_xlfn|microsoft\.graph)\./i.test(name));
+
+export function validateNameProducer(spec: ReadSpec) {
+  const chart = spec.op === "excel.worksheet.charts.list";
+  const path = chart ? sheet + "/charts" : "names";
+  const doc = chart ? "worksheet-list-charts" : "workbook-list-names";
+  const fields = chart ? { name: "string", height: "number", width: "number", left: "number", top: "number" } :
+    { name: "string", type: "string", scope: "string", visible: "boolean" };
+  if (spec.method !== "GET" || !spec.workbook || spec.version !== "v1.0" || spec.paging !== "page" ||
+      !chart && spec.op !== "excel.names.list" || spec.path !== root + path || spec.documentation !== doc ||
+      spec.operationId !== "v1.0:api/" + doc + ".md#GET " + spec.path.replace(/\{[^}]+\}/g, "{}") ||
+      spec.skipSelect || spec.skipTop || spec.produces?.field !== "name" ||
+      spec.produces.as !== (chart ? "chartRef" : "nameRef") || spec.produces.kind !== (chart ? "excel.chart" : "excel.name") ||
+      JSON.stringify(spec.fields) !== JSON.stringify(fields)) throw new Error("Invalid workbook name producer");
+}
+
 function rectangle(address: string) {
   const [, first, top, last = first, bottom = top] =
     /^([A-Z]{1,3})([1-9]\d{0,6})(?::([A-Z]{1,3})([1-9]\d{0,6}))?$/.exec(address) ?? [];
@@ -69,7 +89,7 @@ export function workbookSelection(spec: Extract<ReadSpec, { method: "GET" }>, bo
   const rows = tail === table + "/rows";
   if (!spec.path.startsWith(root) || !pin || spec.op !== "excel." + pin[0] || spec.documentation !== pin[1] ||
       spec.operationId !== "v1.0:api/" + pin[1] + ".md#GET " + normalized ||
-      spec.paging !== (pin[0].endsWith(".list") ? "page" : "single") || spec.skipTop || spec.produces ||
+      spec.paging !== (pin[0].endsWith(".list") ? "page" : "single") || spec.skipTop || spec.produces && !spec.produces.as ||
       !!spec.skipSelect !== (area && !addressed) || spec.ids?.["id|name"] !== name ||
       !area && (spec.fields.formulas || spec.fields.formulasLocal || spec.fields.formulasR1C1 || !rows && spec.fields.values) ||
       spec.args?.[name] !== (worksheet ? "bracedGuid" : "id") || addressed !== (spec.args.address === "a1") ||
