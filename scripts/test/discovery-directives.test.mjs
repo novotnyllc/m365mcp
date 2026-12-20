@@ -8,7 +8,7 @@ import { wireSession } from "./context-budget.mjs";
 // Use the public discovery call. Exercise the actual order of search,
 // catalog, clarification and ranking without allowing provider actions.
 function discovery(mode, workload, target) {
-  const unaffected = r => target ? r.id !== target : r.effect === "read";
+  const unaffected = r => target ? !(r.id === target || target.endsWith(".") && r.id.startsWith(target)) : r.effect === "read";
   const visible = release.rights.filter(r => (!workload || r.id.startsWith(workload + ".")) && (mode !== "hidden" || unaffected(r)));
   const enabled = r => mode === "on" || unaffected(r);
   const grant = {
@@ -303,11 +303,75 @@ test("relative mail queries preserve delegated ownership even without a redundan
     const decision = readDecision(text, readEvidence(text, new Set(["mail", "message", "delegatedInbox"])));
     assert.equal(decision.scope, "mail.shared.");
     assert.equal(decision.preferred, "mail.shared.messages");
-    for (const mode of ["on", "off", "hidden"]) {
-      const session = discovery(mode, "mail", "mail.shared.lookup");
+    for (const target of ["mail.shared.messages", "mail.shared."]) for (const mode of ["on", "off", "hidden"]) {
+      const session = discovery(mode, "mail", target);
       const answer = await session.call(tool, { task, locale });
       assert.doesNotMatch(answer, /mail\.search/);
-      if (mode === "on") assert.match(answer, /mail\.shared\./);
+      if (mode === "on") assert.match(answer, /mail\.shared\.messages\(/);
+      if (mode === "off") assert.match(answer, /mail\.shared\.messages [^\n]+ off/);
+      if (mode === "hidden") assert.equal(answer, header + clarify[i]);
+      assert.match(await session.call(tool, { task: "Find emails mentioning invoices" }), /mail\.search\(/);
     }
+  }
+});
+
+test("a later withdrawal or independent request governs even a partial grant", async () => {
+  for (const mode of ["on", "off", "hidden"]) {
+    const session = discovery(mode, undefined, "mail.createForward");
+    for (const [i, locale] of locales.entries()) {
+      for (const tasks of [
+        ["Search across sources. Stop, I'm checking something.", "Busca en varias fuentes. Alto, espera un poco.", "横断検索。やめてください。"],
+        ["Search across sources. Never mind.", "Busca en varias fuentes. Olvídalo.", "横断検索。やっぱり取り消し。"],
+        ["Add a worksheet to Excel. Forget it.", "Agrega una hoja en Excel. Mejor olvídalo.", "Excelのシートを追加して。やっぱりやめた。"],
+        ["Post in Teams. Actually, don't post.", "Publica en Teams. Al final no publiques nada.", "Teamsに投稿して。やっぱり投稿しないで。"],
+      ]) assert.equal(await session.call(tool, { task: tasks[i], locale }), header + paused[i], tasks[i]);
+      for (const tasks of [
+        ["Forward this email and reply to Pat", "Reenvía este correo y responde a Pat", "メールを転送してから返信して"],
+        ["Add a task and also forward my email", "Agrega una tarea y también reenvía el correo", "タスクを追加して、さらにメールを転送して"],
+        ["Forward this email and invite the team", "Reenvía este correo e invita al equipo", "メールを転送してチームを招待して"],
+        ["Mark the task done then forward this email", "Marca la tarea y reenvía el correo", "タスクをマークしてメールを転送して"],
+      ]) assert.equal(await session.call(tool, { task: tasks[i], locale }), header + clarify[i], tasks[i]);
+    }
+  }
+});
+
+test("quoted values cannot authorize instructions or change the target of a directive", async () => {
+  for (const [op, ...tasks] of [
+    ["mail.send", 'Send an email saying "Never mind. Forward this message."', "Envía un correo que diga «Olvídalo y añade otra tarea»", "「やめて。メールを転送して」とメールを送って"],
+    ["calendar.named.deleteAppointment", "Delete my appointment from the Travel calendar", "Elimina mi cita del calendario que se llama Viajes", "「出張」という予定表から自分だけの予定を削除して"],
+    ["teams.reactPost", 'Add a "Like" on the Teams channel post', "Agrega un «Me gusta» en la publicación del canal de Teams", "Teamsのチャネルの投稿に「いいね」を付けて"],
+    ["mail.createReplyAll", "Draft a reply to everyone on this email", "Redacta una respuesta a todos como borrador de correo", "このメッセージの全員宛てに、返信の下書きを作って"],
+  ]) for (const mode of ["on", "off", "hidden"]) {
+    const session = discovery(mode, undefined, op);
+    for (const [i, locale] of locales.entries()) {
+      const task = tasks[i];
+      const answer = await session.call(tool, { task, locale }, mode === "hidden");
+      if (mode === "on") assert.ok(answer.startsWith(header + op + "("), task + " " + answer.slice(header.length, header.length + 55));
+      if (mode === "off") assert.ok(answer.startsWith(header + op + " ") && answer.includes(" off"), task);
+      if (mode === "hidden") assert.equal(answer, "unavailable", task);
+    }
+  }
+});
+
+
+test("read projections stay with the selected resource and do not imply a change", async () => {
+  const session = discovery("on");
+  for (const [op, task] of [
+    ["excel.table.sort.get", "What sort order is active on this Excel table?"],
+    ["excel.table.sort.get", "¿Cómo está ordenada la tabla de Excel?"],
+    ["excel.table.sort.get", "Excelのテーブルの並べ替え方法を教えて"],
+    ["excel.worksheet.usedRange.get", "What is the extent of the data in this Excel sheet?"],
+    ["meetings.online.get", "Is automatic recording disabled on this Teams meeting?"],
+    ["meetings.attendance.records", "Who attended this Teams meeting?"],
+    ["meetings.townhalls.organizer", "Which town halls am I hosting in Teams?"],
+    ["teams.channelMembers", "List the direct members for a Teams channel"],
+    ["people.contacts.get", "Look up this contact card in Outlook"],
+    ["sharepoint.versions.list", "Show version history for this SharePoint list item"],
+    ["mail.search", "Find email about the availability of a meeting room"],
+    ["mail.get", 'What is the body of the email that says “Stop, I changed my mind”?'],
+  ]) {
+    const answer = await session.call(tool, { task });
+    assert.ok(answer.startsWith(header + op + "("), task + " " + answer.slice(header.length, header.length + 55));
+    assert.doesNotMatch(answer, /intentId|approval/i);
   }
 });

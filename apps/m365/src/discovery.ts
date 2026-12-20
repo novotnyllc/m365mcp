@@ -342,7 +342,7 @@ function rank(task: string, choices: Choice[], lang: Language, room: number, opt
     return top([signature(action, lang)]);
   }
   if (formula?.standalone) return singleRead('excel.functions.' + formula.name);
-  const request = intent(text, words);
+  const request = intent(task.normalize('NFKC').trim(), words);
   // A precise match for one clause does not resolve a second directive.
   // Apply this before source-specific reads and draft/send suggestions.
   if (request.outcome === 'compound') return guidance[lang].clarify;
