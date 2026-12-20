@@ -3,6 +3,10 @@ import { defineRead, type ReadContract } from "../contracts.ts";
 
 type Labels = readonly [string, string, string, string];
 const labels: Record<string, Labels> = {
+  eventPermissions: ["List access to the calendar containing my event", "Ver el acceso al calendario de mi evento", "自分の予定がある予定表の共有先を一覧表示",
+    "List display names and roles on the calendar containing a selected event. Display names can include addresses. Only owners can see permissions."],
+  eventPermission: ["Check access to my event’s calendar", "Consultar un permiso del calendario de mi evento", "自分の予定がある予定表の共有権限を確認",
+    "Check one listed recipient’s role and available roles on the calendar containing the same selected event. Only owners can see permissions."],
   permissions: ["List access to my default calendar", "Ver quién tiene acceso a mi calendario predeterminado", "自分の既定の予定表の共有先を一覧表示",
     "List recipient and delegate display names, roles and organization status on your default calendar. A display name can be an email address."],
   permission: ["Check a default calendar sharing role", "Consultar un permiso de mi calendario predeterminado", "既定の予定表の共有権限を確認",

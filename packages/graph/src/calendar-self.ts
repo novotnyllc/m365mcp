@@ -39,7 +39,20 @@ const reminders = { calendarWindow: true, documentation: "user-reminderview", ar
 const permission = { ...self, topic: "calendar.permissions" } as const;
 const role = { id: "id", emailAddress: { name: { nullable: "string" } }, role: "string", isInsideOrganization: "boolean" } as const;
 const permissions = user + "/calendar/calendarPermissions";
+const eventPermission = { ...permission, args: { eventId: "id" }, ids: { "event-id": "eventId" },
+  consumes: { eventId: { kind: "calendar.self.mailbox.events", from: ["calendar.self.mailbox.events"] } } } as const;
+const eventAccess = user + "/events/{event-id}/calendar/calendarPermissions";
 const owners = [
+  { ...eventPermission, op: "calendar.self.eventPermissions", documentation: "calendar-list-calendarpermissions",
+    operationId: "v1.0:api/calendar-list-calendarpermissions.md#GET /users/{}/events/{}/calendar/calendarPermissions",
+    path: eventAccess, fields: role, produces: produce("calendar.self.eventPermissions") },
+  { ...eventPermission, op: "calendar.self.eventPermission", documentation: "calendarpermission-get", paging: "single",
+    operationId: "v1.0:api/calendarpermission-get.md#GET /users/{}/events/{}/calendar/calendarPermissions/{}",
+    path: eventAccess + "/{calendarPermission-id}",
+    args: { ...eventPermission.args, permissionId: "id" }, ids: { ...eventPermission.ids, "calendarPermission-id": "permissionId" },
+    consumes: { ...eventPermission.consumes, permissionId: { kind: "calendar.self.eventPermissions",
+      from: ["calendar.self.eventPermissions"], parents: ["eventId"] } },
+    fields: { ...role, isRemovable: "boolean", allowedRoles: ["string"] } },
   { ...permission, op: "calendar.self.permissions", operationId: "users.calendar.ListCalendarPermissions",
     path: permissions, documentation: "calendar-list-calendarpermissions", fields: role, produces: produce("calendar.self.permissions") },
   { ...permission, op: "calendar.self.permission", operationId: "users.calendar.GetCalendarPermissions",

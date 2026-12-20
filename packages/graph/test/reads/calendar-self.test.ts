@@ -20,7 +20,7 @@ const master = { id: "Event=", type: "seriesMaster", isAllDay: false, isCancelle
 const instance = { ...master, id: "Exception=", seriesMasterId: master.id, type: "exception", originalStart: range.startDateTime };
 
 test("all signed-in calendar routes stay held, with a closed authority and selector", () => {
-  assert.equal(selfCalendarReads.length, 36);
+  assert.equal(selfCalendarReads.length, 38);
   for (const spec of selfCalendarSpecs()) {
     const read = selfCalendarReads.find(r => r.transport.id === spec.op);
     assert.ok(read && evidenceReads.includes(read) && !extraReads.includes(read));
@@ -227,4 +227,28 @@ test("only a listed sharing entry on the signed-in primary calendar can be inspe
   assert.deepEqual(detail.items, [{ ...entry, emailAddress: { name: "My Organization" }, id: args.permissionId }]);
   replies.push(access);
   await assert.rejects(inspect(args));
+});
+
+test("an event calendar role stays bound to the exact mailbox event and cannot select primary-calendar roles", async t => {
+  const { grant, reader, replies, calls } = setup(t);
+  const entry = { id: "Role=", emailAddress: { name: "Jordan", address: "PRIVATE" }, role: "write",
+    isInsideOrganization: true, isRemovable: true, allowedRoles: ["read", "write"] };
+  const run = (op: string, args: Record<string, unknown>) => reader.read(grant, "calendar.self." + op, args);
+  replies.push({ value: [master, { ...master, id: "Other=" }] });
+  const events = await run("mailbox.events", {});
+  const eventId = events.items[0]?.id;
+  replies.push({ value: [entry] });
+  const list = await run("eventPermissions", { eventId });
+  const base = "/v1.0/users/" + identity.oid + "/events/Event%3D/calendar/calendarPermissions";
+  assert.equal(calls.at(-1)?.pathname, base);
+  const permissionId = list.items[0]?.id;
+  await assert.rejects(run("eventPermission", { permissionId, eventId: events.items[1]?.id }));
+  await assert.rejects(run("permission", { permissionId }));
+  await assert.rejects(run("eventPermissions", { eventId: master.id }));
+  assert.equal(calls.length, 2);
+  replies.push(entry);
+  const item = await run("eventPermission", { eventId, permissionId });
+  assert.equal(calls.at(-1)?.pathname, base + "/Role%3D");
+  assert.deepEqual(item.items[0], { ...entry, id: permissionId, emailAddress: { name: "Jordan" } });
+  assert.doesNotMatch(JSON.stringify(item), /PRIVATE|Role=|Event=/);
 });

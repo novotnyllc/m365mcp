@@ -89,12 +89,12 @@ export function reminderOperationEvidence(version: string, input: Evidence) {
 
 // Delegated authority varies by row on these pages. The calendarPermission
 // resource explicitly limits reads to the owner. Only review the signed-in
-// user's primary calendar, without assuming group ownership or delegation.
-export function primaryPermissions(version: string, resource: string, api: (slug: string) => string, input: Evidence) {
+// user's primary calendar or the one containing a selected user event.
+export function ownerPermissions(version: string, resource: string, api: (slug: string) => string, input: Evidence) {
   assert((version === "v1.0" || version === "beta") &&
     resource.includes("List, create, get, update, and delete of calendar permissions is supported on behalf of only the calendar owner."),
   "review permission ownership");
-  return ["calendar-list-calendarpermissions", "calendarpermission-get"].map(slug => {
+  return ["calendar-list-calendarpermissions", "calendarpermission-get"].flatMap(slug => {
     const page = api(slug);
     const key = version + ":api/" + slug + ".md";
     const listed = slug === "calendar-list-calendarpermissions";
@@ -110,7 +110,12 @@ export function primaryPermissions(version: string, resource: string, api: (slug
       row?.kind === "operation" && row.topic === "Calendar" && row.method === "GET" && row.path === path &&
       row.selector === "users" && !row.body && !row.scopes.length && row.documentation.length === 1 && row.documentation[0] === slug,
     "invalid delegated calendar permission selector " + key);
+    const viaEvent = "/users/{}/events/{}/calendar/calendarPermissions" + (listed ? "" : "/{}");
+    const doc = input.sources.find(r => r.id === key + "#GET " + viaEvent);
+    assert(page.split("\n").includes("GET " + viaEvent.replaceAll("{}", "{id}")) &&
+      doc?.kind === "documentation" && doc.topic === "Calendar" && doc.method === "GET" && doc.path === viaEvent &&
+      doc.documentation === slug && doc.version === version && !doc.scopes.length, "review event calendar permission selector " + key);
     const scopes = ["Calendars.ReadBasic"];
-    return { page: key + "#" + row.id, scopes, source: { ...row, scopes } };
+    return [row, doc].map(entry => ({ page: key + "#" + entry.id, scopes, source: { ...entry, scopes } }));
   });
 }

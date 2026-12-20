@@ -322,6 +322,14 @@ const deltaProofs = calendarDeltaReads.flatMap(({ transport: t }): Resolution[] 
 // have narrower reviewed bindings. Keep those anchors and their issuers intact.
 const selfProofs = selfCalendarReads.flatMap(({ transport: t }): Resolution[] => {
   const owner = t.target === "users" ? "Use the signed-in user’s object ID only." : "Use the signed-in mailbox.";
+  if (t.operationId.startsWith("v1.0:api/")) {
+    assert(t.id === "calendar.self.eventPermissions" || t.id === "calendar.self.eventPermission");
+    const proof = { ...t, transportId: t.id, path: t.path.replace(/\{[\w-]+\}/g, "{}") };
+    const reason = "Use only the calendar containing a protected signed-in mailbox event. Keep permission references bound to that event.";
+    return [{ ...proof, kind: "omission", sourceId: t.operationId, reason },
+      { ...proof, kind: "alternate", version: "beta", sourceId: t.operationId.replace("v1.0:", "beta:"),
+        reason: "Same documented owner restriction, path, scope, projection and paging. " + reason }];
+  }
   const select: Resolution = { ...t, kind: "selected", sourceId: t.version + ":" + t.operationId, transportId: t.id,
     reason: owner + " " + (t.documentation === "event-list-instances" ? "Match the selected series on every occurrence or exception."
       : t.documentation === "event-list-attachments" ? "List attachment metadata only under a protected event."
@@ -342,10 +350,17 @@ const groupProofs = groupCalendarReads.flatMap(({ transport: t }): Resolution[] 
 export function assertCalendarOperations(input: Evidence) {
   const sources = new Map(input.sources.map(row => [row.id, row]));
   for (const proof of [...selfProofs, ...groupProofs]) {
-    assert(proof.kind === "selected" || proof.kind === "alternate");
+    assert(proof.kind === "selected" || proof.kind === "alternate" || proof.kind === "omission");
     const row = sources.get(proof.sourceId);
     const page = proof.version + ":api/" + proof.documentation + ".md";
     const specific = input.pageScopes.get(page + "#" + proof.sourceId);
+    if (proof.sourceId.startsWith(page + "#")) {
+      assert(row?.kind === "documentation" && row.path === proof.path && row.method === "GET" &&
+        row.documentation === proof.documentation && row.version === proof.version && row.scopes.includes(proof.scope) &&
+        specific?.includes(proof.scope) && !input.unsupported?.has(page) &&
+        input.apiRequests?.get(page)?.has("GET " + proof.path), "missing event calendar permission proof");
+      continue;
+    }
     if (proof.documentation === "user-reminderview") {
       assert(specific?.includes(proof.scope) && row?.kind === "operation" && row.path === proof.path &&
         row.method === "GET" && row.selector === proof.target && row.documentation.includes(proof.documentation) &&
