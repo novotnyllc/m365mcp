@@ -224,7 +224,7 @@ test("reviewed draft edits serialize across connections and competing edits need
   const first = await connect([op]);
   const second = await connect([op]);
   const draft = {
-    id: "draftId", isDraft: true, changeKey: "v1", subject: "Draft",
+    id: "draftId", isDraft: true, changeKey: "v1", "@odata.etag": 'W/"V1"', subject: "Draft",
     toRecipients: [{ emailAddress: { address: "original@example.test" } }], ccRecipients: [], bccRecipients: [],
   };
   const started = Promise.withResolvers();
@@ -233,7 +233,7 @@ test("reviewed draft edits serialize across connections and competing edits need
     if (request.method === "GET") return Response.json(draft);
     started.resolve();
     await resume.promise;
-    Object.assign(draft, { changeKey: "v2", subject: edit.args.subject });
+    Object.assign(draft, { changeKey: "v2", "@odata.etag": 'W/"V2"', subject: edit.args.subject });
     return Response.json(draft);
   };
   const a = await first.propose(edit);
@@ -253,9 +253,49 @@ test("reviewed draft edits serialize across connections and competing edits need
   assert.equal((await second.status(b.intentId)).status, "NotSent");
   const patches = calls.filter(r => r.method === "PATCH");
   assert.equal(patches.length, 1);
+  assert.equal(patches[0].headers.get("If-Match"), 'W/"V1"');
   assert.deepEqual(await patches[0].json(), { subject: edit.args.subject });
   const updated = await preview(await second.propose(alternative));
   assert.match(await updated.text(), /New subject/);
+});
+
+test("draft updates bind the reviewed ETag, reject stale versions and never retry a failed condition", async t => {
+  const { f, connect, preview, calls, restart } = setup(t);
+  const op = "mail.editDraft";
+  const account = await connect([op]);
+  const edit = { op, args: { id: "draftId", subject: "Revised" } };
+  const draft = { id: edit.args.id, isDraft: true, subject: "Old", changeKey: "v1",
+    toRecipients: [{ emailAddress: { address: "recipient@example.test" } }], ccRecipients: [], bccRecipients: [] };
+  let tag;
+  f.graph = request => request.method === "GET" ? Response.json(draft, { headers: tag ? { ETag: tag } : {} })
+    : new Response(null, { status: 412 });
+  await assert.rejects(account.propose(edit), /provider_error/);
+  tag = 'W/"first"';
+  const old = await preview(await account.propose(edit));
+  tag = 'W/"second"';
+  assert.match(await (await f.consent(old)).text(), /Not sent/);
+  assert.ok(calls.every(r => r.method === "GET"));
+  const current = await account.propose(edit);
+  for (const [lang, subject, remaining, sync] of [
+    ["es", "rechazó cambios en el asunto", "cuerpo y los destinatarios", "sin sincronizar"],
+    ["ja", "古いバージョンの件名の変更を拒否", "本文と宛先の変更は未検証", "未同期"],
+    ["en", "rejected stale subject changes", "Body and recipient changes remain unverified", "unsynced"],
+  ]) {
+    const page = await preview(await account.propose(edit, current.intentId), {}, lang);
+    const html = await page.clone().text();
+    assert.ok(html.includes(subject) && html.includes(remaining) && html.includes(sync));
+    assert.doesNotMatch(html, /Send message now|W\/&quot;second&quot;/);
+    if (lang === "en") assert.match(await (await f.consent(page)).text(), /Rejected.*fresh review/);
+  }
+  restart();
+  const receipt = await account.propose(edit, current.intentId);
+  assert.equal(receipt.status, "Rejected");
+  assert.equal(receipt.approvalUrl, undefined);
+  const writes = calls.filter(r => r.method !== "GET");
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].method, "PATCH");
+  assert.equal(writes[0].headers.get("If-Match"), tag);
+  assert.deepEqual(await writes[0].json(), { subject: "Revised" });
 });
 
 test("successful move and rejected draft are separate receipts and cannot be substituted", async t => {
