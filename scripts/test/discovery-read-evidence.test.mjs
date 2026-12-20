@@ -6,6 +6,10 @@ import { compileSelection } from "../../apps/m365/src/registration.ts";
 const { rights, discovery } = compileSelection({ reads: extraReads, changes: extraChanges, removal: true });
 
 const examples = {
+  "meetings.townhalls.registrationQuestions": ["Which registration fields are required for the town hall?", "Campos de registro obligatorios de la asamblea virtual", "タウンホールの登録時の質問を確認"],
+  "calendar.personal.namedAttachments": ["Show attachments to this event on my secondary calendar", "Adjuntos del evento del calendario adicional", "既定以外のカレンダーの予定の添付ファイルを確認"],
+  "tasks.planner.bucketTasks": ["List the tasks in this Planner bucket", "Enumera las tareas de este depósito de Planner", "Plannerのこのバケット内のタスク一覧"],
+  "onenote.groupSections": ["Which sections belong to the selected OneNote section group?", "Secciones del grupo de secciones de OneNote", "OneNoteのセクショングループのセクション一覧"],
   "teams.channelMembers": ["List each member's role in this Teams channel", "Dime el rol de cada participante del canal de Teams", "このTeamsチャネルのメンバーそれぞれの役割は？"],
   "teams.channelMember": ["What role does this member have in the Teams channel?", "¿Qué rol tiene este miembro del canal de Teams?", "Teamsチャネルのこのメンバーの役割を教えて"],
   "teams.chatMessage": ["Who was mentioned in this Teams chat message?", "¿A quién menciona ese mensaje del chat de Teams?", "そのTeamsのチャットのメッセージのメンションを確認"],
@@ -41,7 +45,11 @@ for (const [op, tasks] of Object.entries(examples)) {
           assert.equal(first.split(" ")[0], op, task);
           assert.match(first, / off$/, task);
           assert.ok(!result.includes(op + "("), task);
-        } else assert.ok(!result.includes(op + "(") && !first.startsWith(op + " "), task);
+        } else {
+          // Neither prerequisites nor siblings are a substitute. This also
+          // covers duplicate result schemas with different access scopes.
+          assert.doesNotMatch(result, /\w+\.\w+|\(.*\) -> /, task);
+        }
       }
     }
   });
