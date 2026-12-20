@@ -559,7 +559,8 @@ export function defineRead(descriptor: ReadSpec) {
         customContactFolder: spec.customContactFolder, sharedNotebook: spec.sharedNotebook,
         rootEvidence: spec.rootEvidence, ownDrive: spec.ownDrive, driveSearch: spec.driveSearch, fileEvidence: spec.fileEvidence, workbookEvidence: spec.workbookEvidence, localItem: spec.localItem, channelToken: spec.channelToken,
         skipTop: spec.skipTop, pagingKey: spec.pagingKey, matchArgs: spec.matchArgs } : { body: spec.body,
-        workbookHelpers: workbook ? workbookHelpers(operationId, op, version) : undefined,
+        workbookHelpers: workbook && target === "drives" ? driveHelpers(operationId, op) :
+          workbook ? workbookHelpers(operationId, op, version) : undefined,
         schedule: spec.schedule && schedulePolicy }) }),
   };
   const limits = createHash("sha256").update(JSON.stringify(transport)).digest("base64url");

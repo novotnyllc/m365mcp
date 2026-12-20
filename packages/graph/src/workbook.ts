@@ -91,10 +91,14 @@ function checkArguments(body: string, pin: Signature) {
 export function validateCalculation(spec: Extract<ReadSpec, { method: "POST" }>) {
   const name = spec.path.split("/").at(-1);
   const pin = name && signature(name);
-  const path = item + "/workbook/functions/" + name;
+  // A calculator on a listed drive keeps its own route, name and source operation. Everything else is pinned alike.
+  const byDrive = spec.target === "drives";
+  const path = (byDrive ? driveItem : item) + "/workbook/functions/" + name;
   const { value, error } = spec.fields;
-  if (!pin || spec.version !== "v1.0" || spec.path !== path || spec.op !== "excel.functions." + name ||
-      spec.operationId !== "v1.0:resources/workbook.md#POST " + path.replace("{driveItem-id}", "{}") ||
+  if (!pin || spec.version !== "v1.0" || spec.path !== path ||
+      spec.op !== (byDrive ? "excel.drive.functions." : "excel.functions.") + name ||
+      spec.operationId !== (byDrive ? "drives.drive.items.driveItem.workbook.functions." + name :
+        "v1.0:resources/workbook.md#POST " + path.replace("{driveItem-id}", "{}")) ||
       spec.documentation !== "workbook" || spec.paging !== "single" || spec.produces || spec.schedule !== undefined ||
       spec.sideEffectFree !== "Evaluate only explicit scalar arguments in a non-persistent workbook session." ||
       Object.keys(spec.body).length !== pin.keys.length ||
@@ -139,7 +143,7 @@ export async function readWorkbook(url: string, proof: Awaited<ReturnType<typeof
     if (Object.hasOwn(proof.args, key) && proof.workbooks.get(key) !== snapshot) throw new GraphError("invalid_arguments");
   }
   const drive = proof.args.driveId;
-  if (byDrive && (version !== "v1.0" || body !== undefined || typeof drive !== "string" ||
+  if (byDrive && (version !== "v1.0" || typeof drive !== "string" ||
       !identifiers.driveId.safeParse(drive).success)) throw new GraphError("invalid_arguments");
   const base = byDrive ? driveItem.replace("{drive-id}", encodeURIComponent(String(drive))) : item;
   const endpoint = (path: string) => "https://graph.microsoft.com/" + version +
