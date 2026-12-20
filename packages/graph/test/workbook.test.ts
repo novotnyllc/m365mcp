@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
-import { MailReader, type GraphGrant } from "../src/transport.ts";
+import { graphObject, MailReader, type GraphGrant } from "../src/transport.ts";
 import { defineRead } from "../src/contracts.ts";
+import { numericFunctions } from "../src/numeric-functions.ts";
 import { workbookDigest } from "../src/workbook.ts";
 
 const base = {
@@ -58,12 +59,12 @@ const expected = root + "?%24select=id%2Cname%2Cfile%2Cfolder%2CremoteItem%2Cpar
 const meta = { ...file, cTag: "content-v1" };
 const session = "cluster=opaque-session&session=abc%2B123";
 
-async function fixture(t: TestContext, driveType = "business", item = file) {
+async function fixture(t: TestContext, driveType = "business", item = file, consumer = sheets) {
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
   const saved = new Map<string, string>();
   const calls: Request[] = [];
-  const reads = [drive, entries, sheets];
+  const reads = [drive, entries, consumer];
   const reader = new MailReader(() => ({
     async get(_, key) { return saved.get(key); },
     async put(_, value, _expires, check) {
@@ -80,7 +81,7 @@ async function fixture(t: TestContext, driveType = "business", item = file) {
     async dispatch(id, prepare) {
       const start = prepare("synthetic");
       this.recheck();
-      if (calls.length >= 2) assert.equal(id, worksheet.op);
+      if (calls.length >= 2) assert.equal(id, consumer.operation.op);
       const before = calls.length;
       const pending = start();
       assert.equal(calls.length, before + 1);
@@ -194,4 +195,98 @@ test("a workbook throttle cannot be bypassed to force session cleanup", async t 
   await assert.rejects(run(), { code: "throttled" });
   assert.equal(calls.length, 5);
   assert.ok(calls.at(-1)?.url.includes("/worksheets?"));
+});
+
+function calculation(name: string, keys: readonly string[]) {
+  return {
+    ...worksheet, method: "POST", paging: "single", op: "excel.functions." + name, documentation: "workbook",
+    path: "/me/drive/items/{driveItem-id}/workbook/functions/" + name,
+    operationId: "v1.0:resources/workbook.md#POST /me/drive/items/{}/workbook/functions/" + name,
+    sideEffectFree: "Evaluate only explicit scalar arguments in a non-persistent workbook session.",
+    args: { ...worksheet.args, ...Object.fromEntries(keys.map(key => [key, "number"] as const)) },
+    body: Object.fromEntries(keys.map(key => [key, key])),
+    fields: { value: { nullable: "number" }, error: { nullable: "string" } },
+    example: { driveId, driveItemId, ...Object.fromEntries(keys.map(key => [key, -3.5])) },
+  } as const;
+}
+const absolute = calculation("abs", ["number"]);
+
+test("reviewed Excel actions compile to exact full-arity POSTs with scoped helper evidence", () => {
+  assert.equal(Object.keys(numericFunctions).length, 116);
+  assert.ok(Object.isFrozen(numericFunctions));
+  for (const [name, keys] of Object.entries(numericFunctions)) {
+    assert.ok(Object.isFrozen(keys));
+    const spec = calculation(name, keys);
+    const { transport, plan, operation } = defineRead(spec);
+    const step = plan(spec.example);
+    assert.equal(step.url.href, root + "/workbook/functions/" + name);
+    assert.equal(step.method, "POST");
+    assert.equal(step.body, JSON.stringify(Object.fromEntries(keys.map(key => [key, -3.5]))));
+    const proof = JSON.parse(transport.preconditions);
+    assert.deepEqual(proof.body, spec.body);
+    assert.equal(proof.workbookHelpers.length, 3);
+    for (const helper of proof.workbookHelpers) {
+      assert.equal(helper.consumer, spec.operationId);
+      assert.equal(helper.authority, spec.op);
+    }
+    for (const key of keys) assert.ok(operation.js.includes(key + ":number"));
+  }
+});
+
+test("unreviewed functions, argument substitutions and missing workbook guards fail at compilation", () => {
+  for (const name of ["rand", "now", "vlookup", "decimal", "isOdd", "Abs", "constructor", "calculate"]) {
+    assert.throws(() => defineRead(calculation(name, ["number"])));
+  }
+  for (const change of [
+    { workbook: undefined }, { method: "GET" }, { version: "beta" }, { scope: "Files.Read" }, { paging: "page" },
+    { path: absolute.path + "/abs" }, { op: "excel.functions.cos" }, { operationId: "drives.functions.abs" },
+    { sideEffectFree: "execute" }, { documentation: "excel" }, { body: { number: "driveItemId" } },
+    { args: { ...worksheet.args, number: "text" } }, { fields: { value: "number" } },
+    { consumes: { ...absolute.consumes, driveId: { ...driveRule, from: ["other.drive"] } } },
+    { consumes: { ...absolute.consumes, driveItemId: { ...absolute.consumes.driveItemId, from: ["other.item"] } } },
+  ] as const) assert.throws(() => defineRead({ ...absolute, ...change }));
+  assert.throws(() => defineRead(calculation("pmt", ["rate"])));
+  assert.throws(() => defineRead(calculation("abs", ["number", "extra"])));
+});
+
+test("protected scalar calls reject formulas and ranges before any I/O and verify the file on release", async t => {
+  const contract = defineRead(absolute);
+  const { calls, responses, reader, grant, args } = await fixture(t, "business", file, contract);
+  const run = (values: object) => reader.read(grant, absolute.op, { ...args, ...values });
+  for (const number of [null, false, {}, [3], { address: "A1" }, "=1+1", "2", Infinity, NaN, 1e308, -1e308]) {
+    await assert.rejects(run({ number }), { code: "invalid_arguments" });
+  }
+  await assert.rejects(run({}), { code: "invalid_arguments" });
+  await assert.rejects(run({ number: 1, extra: 2 }), { code: "invalid_arguments" });
+  await assert.rejects(run({ number: 1, driveItemId }), { code: "invalid_arguments" });
+  await assert.rejects(reader.read({ ...grant, rights: [drive.right, entries.right, sheets.right] },
+    absolute.op, { ...args, number: -3.5 }), { code: "unavailable" });
+  assert.equal(calls.length, 2);
+  responses[2] = () => Response.json({ value: 3.5, error: null, "@odata.context": "hidden" });
+  assert.deepEqual(await run({ number: -3.5 }), { complete: true, items: [{ value: 3.5, error: null }] });
+  assert.deepEqual(calls.slice(2).map(req => [req.method, req.url, req.headers.get("Workbook-Session-Id")]), [
+    ["GET", expected, null], ["POST", root + "/workbook/createSession", null],
+    ["POST", root + "/workbook/functions/abs", session],
+    ["POST", root + "/workbook/closeSession", session], ["GET", expected, null],
+  ]);
+  assert.equal(await calls[3]?.text(), '{"persistChanges":false}');
+  assert.equal(await calls[4]?.text(), '{"number":-3.5}');
+});
+
+test("only a workbook function accepts the scalar error field and never returns provider text", async t => {
+  const { calls, responses, reader, grant, args } = await fixture(t, "business", file, defineRead(absolute));
+  const run = () => reader.read(grant, absolute.op, { ...args, number: -1 });
+  const normal = [...responses];
+  responses[2] = () => Response.json({ value: null, error: "provider content" });
+  assert.deepEqual(await run(), { complete: true, items: [{ value: null, error: "calculation_failed" }] });
+  await assert.rejects(graphObject(Response.json({ value: 2, error: null }), 200), { code: "provider_error" });
+  responses.push(...normal.slice(0, 2), () => Response.json({ value: 2, error: null, "@odata.context": "x".repeat(4096) }),
+    ...normal.slice(3, 4));
+  await assert.rejects(run(), { code: "too_large" });
+  for (const fields of [{ error: {} }, { value: "=1" }, { value: null }, { value: true }, { value: [1] },
+    { error: "failed" }, { value: null, error: "a".repeat(257) }, { "@odata.nextLink": "next" }, { other: true }]) {
+    responses.push(...normal.slice(0, 2), () => Response.json({ value: 1, error: null, ...fields }), ...normal.slice(3, 4));
+    await assert.rejects(run(), { code: "provider_error" });
+    assert.equal(calls.at(-1)?.url, root + "/workbook/closeSession");
+  }
 });
