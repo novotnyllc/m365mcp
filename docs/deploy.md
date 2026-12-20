@@ -4,7 +4,7 @@ Deploy either broker independently. M365 calls Microsoft Graph. Scope Ferry call
 
 ## Prepare a closed installation
 
-Use a clean, reviewed checkout on Node 26, Bash with pipefail, jq, Cloudflare CLI 1.2 and the locked Wrangler. The secret example uses the standard Unix password store (`pass`). Run from the repository root. Use a private terminal without recording, tracing, debug logging, inherited credentials or project dotenv files. Keep the installation inventory and approval records outside source control.
+Use a clean, reviewed checkout on Node 26.15.0, Bash with pipefail, jq, Cloudflare CLI 1.2 and the locked Wrangler. The secret example uses the standard Unix password store (`pass`). Run from the repository root. Use a private terminal without recording, tracing, debug logging, inherited credentials or project dotenv files. Keep the installation inventory and approval records outside source control.
 
 ```sh
 set -eo pipefail
@@ -18,7 +18,7 @@ npm run build
 W=node_modules/.bin/wrangler
 ```
 
-The build runs Wrangler dry runs. [Cloudflare CLI](https://developers.cloudflare.com/cf/projects/) and Wrangler accept different project formats. Use Wrangler for these JSON configurations and `cf` for independent inspection. Set `CF_PROFILE` and export `CLOUDFLARE_ACCOUNT_ID` from a verified inventory. Check both sessions separately.
+The build runs Wrangler dry runs for the tracked entries. It does not prove that a private configuration produces the reviewed artifact. [Cloudflare CLI](https://developers.cloudflare.com/cf/projects/) and Wrangler accept different project formats. Use Wrangler for these JSON configurations and `cf` for independent inspection. Set `CF_PROFILE` and export `CLOUDFLARE_ACCOUNT_ID` from a verified inventory. Check both sessions separately.
 
 ```sh
 cf auth whoami --profile "$CF_PROFILE" --json
@@ -43,7 +43,7 @@ mkdir -p "$DIR/private"
 ( set -C
   jq --arg name "$WORKER" --arg service "$FIXTURE" '
     .name=$name | .main=("../" + .main) | del(.vars) |
-    .observability.enabled=false |
+    .routes=[] | .observability.enabled=false | .logpush=false |
     if .services then .services[0].service=$service else . end
   ' "$DIR/wrangler.jsonc" > "$CFG"
 )
@@ -69,6 +69,30 @@ EXPANDED=apps/m365/private/expanded.jsonc
 ```
 
 The first dry run with `CFG` covers recovery. For the expanded deployment set `CFG=$EXPANDED` before upload. Preserve the original config for recovery and keep both aligned on live domain settings. A dry run proves packaging only. Compare the [policy inventory](permissions.md) with the [installer verification](setup.md#expanded-release-checks-and-rollback). Both builds must accept the same reviewed workload scope ceiling. Keep disabled rights out of policy even when the directory grant covers them.
+
+## Qualify a signed archive
+
+Work from a clean checkout at the approved full commit `SHA`. Verify the signer against an independently maintained SSH allowed-signers file at the absolute path `SIGNERS`. Use the reviewed Node and locked package versions. Seed the npm cache with the install above. Keep authentication, environment files and credentials out of the build. Record the following for **each** artifact, including the recovery build.
+
+| EDITION | Private config entry relative to its directory |
+| --- | --- |
+| `mail` | `../src/index.ts` under `apps/m365/private` |
+| `expanded` | `../src/release.ts` under `apps/m365/private` |
+| `scope-ferry` | `../src/index.ts` under `apps/scope-ferry/private` |
+| `backend` | `../index.ts` under `scripts/fixtures/backend/private` |
+
+Set `CFG` to the corresponding private config. Compare it field by field with the approved changes to the tracked template. Check name, entry, compatibility flags, observability, routing, service targets and properties, OIDC audiences, migrations, program settings and absence of extra bindings. Have the reviewer pin its SHA-256 as `CFG_SHA256` before building. Do not accept a digest computed from an unreviewed file at deployment time. Choose a new absolute output path `OUT` under an existing private directory outside the checkout for each build.
+
+```sh
+test "$(git rev-parse HEAD)" = "$SHA"
+git -c "gpg.ssh.allowedSignersFile=$SIGNERS" verify-commit "$SHA"
+node scripts/test/qualification.mjs prepare "$SHA" "$SIGNERS" "$EDITION" "$CFG" "$CFG_SHA256" "$OUT"
+node scripts/test/qualification.mjs verify "$SHA" "$SIGNERS" "$EDITION" "$CFG" "$CFG_SHA256" "$OUT"
+```
+
+Use strict JSON in `$DIR/private/*.jsonc`. The verifier covers the closed configurations above and at most one reviewed Custom Domain per broker. It does not qualify additional variables, Worker Loaders or environment overrides. Keep programs off on this path. Use the separate [program qualification](programs.md#qualify-a-private-deployment) in an isolated setup. Do not enable extra bindings without equivalent artifact and deployment verification.
+
+The [verifier](../scripts/test/qualification.mjs) rebuilds from the signed Git archive and checks the prepared output. Preserve the reviewed digests and keep output immutable through upload. Deploy with Wrangler using the exact pinned config and checkout. Wrangler rebuilds for upload, so verify the actual provider bytes below. Do not deploy the comparison tree as a substitute for Wrangler’s migration and secret handling. Keep source maps and build notes private. Reject unexpected files, links or module differences. A changed config, including a new custom domain, requires a new review, pin and output. Never reuse an earlier comparison for a different edition.
 
 ## Supply bindings once per version
 
@@ -100,17 +124,24 @@ cf --profile "$CF_PROFILE" workers deployments list --worker "$WORKER" |
   jq '.deployments[] | {id,versions}'
 ```
 
-Read the **top-level** Worker `id`. Repeat the get by that ID and require the same name and ID. Verify both subdomain flags are false even if URL fields exist. Inspect account custom domains, zone routes, DNS including wildcards and caller references. Expect no public ingress. After Ferry is installed the fixture must have exactly that one Worker caller.
+Read the **top-level** Worker `id`. Repeat the get by that ID and require the same name and ID. Verify both subdomain flags are false even if URL fields exist. Inspect account custom domains, zone routes, DNS including wildcards and caller references. Expect no public ingress during bootstrap. After cutover allow only the approved broker Custom Domain. After Ferry is installed the fixture must have exactly that one Worker caller.
 
-Set `VERSION` to the single version at 100% in the new installation. Check the active deployment against the reviewed upload and migration. A version ID differs from the Worker ID.
+Check the current deployment (`.deployments[0]`) and require exactly one version at 100%. Set `VERSION` to its `version_id` for active readback. For preactivation verification use the new upload ID instead. Check the active deployment against the reviewed upload and migration. A version ID differs from the Worker ID.
 
 ```sh
 cf --profile "$CF_PROFILE" workers versions get "$VERSION" --worker "$WORKER" |
-  jq '{id,main_module,exports,bindings:[.bindings[] |
+  jq '{id,main_module,compatibility_date,compatibility_flags,exports,bindings:[.bindings[] |
     {name,type,class_name,namespace_id,service,environment,alg,audience}]}'
 ```
 
-Compare the deployed version with the reviewed bundle, compatibility date and flags. Verify every module, including guest assets, against the corresponding build where provider download is available. If module identity cannot be established, keep the version closed. Both entries export `M365Broker`, so the class name alone cannot distinguish them. Check the exact existing SQLite namespace on updates and reject unintended migrations. Require the expected secret names, service target, OIDC settings and SQLite exports. Confirm service properties in the reviewed upload. Provider readback may omit `props.gateway`. Treat that as unresolved until an authorized positive fixture call and [SF4 denial checks](security/scope-ferry.md) prove enforcement. Restrict who can create service bindings.
+For a staged version compare the pinned version directly with the rebuilt modules before activation, and again after reading the active version from the provider. For the initial deployment, remain closed throughout. Do not write the version response to disk or print it.
+
+```sh
+cf --profile "$CF_PROFILE" workers versions get "$VERSION" --worker "$WORKER" --include modules |
+  node scripts/test/qualification.mjs verify "$SHA" "$SIGNERS" "$EDITION" "$CFG" "$CFG_SHA256" "$OUT" "$VERSION"
+```
+
+Require the exact version ID, entry, module names, types and bytes, including Microsoft 365’s metered WASM. An ETag, a class name or a matching module count is insufficient. Repeat deployment readback to exclude a traffic change during verification. Independently check the deployed compatibility date, flags and control-plane settings. If module identity cannot be established, keep the version closed. Both entries export `M365Broker`, so the class name alone cannot distinguish them. Check the exact existing SQLite namespace on updates and reject unintended migrations. Require the expected secret names, service target, OIDC settings and SQLite exports. Confirm service properties in the reviewed upload. Provider readback may omit `props.gateway`. Treat that as unresolved until an authorized positive fixture call and [SF4 denial checks](security/scope-ferry.md) prove enforcement. Restrict who can create service bindings.
 
 For each broker follow [Worker OIDC identity lookup](https://developers.cloudflare.com/workers/configuration/federated-credentials/oidc-tokens/). Compare deployment output, when present, with `https://oidc.cloudflare.com/accounts/<account-id>` and `worker:<worker-id>` from the verified account and immutable Worker ID. If output is missing use the documented ID lookup and check the account discovery document and JWKS. Stop on disagreement, suffixes or preview identities. Metadata alone cannot prove a successful exchange.
 
@@ -122,18 +153,33 @@ Add each broker’s verified issuer and subject to **that broker’s** secret-ma
    - **Tenant-wide consent** — Only with explicit organization-wide authorization, follow [tenant approval](setup.md#obtain-tenant-approval-separately). Verify with `--verify-consent --consent tenant` and the registered manifest. Use `--manifest mail-read` for the original M365 registration, `--manifest mail` for fixed full mail, `--manifest catalog` for the active catalog or Ferry, or `--manifest release` only for the explicitly reviewed expanded Microsoft 365 selection. A browser return alone cannot confirm consent.
 3. Require [both Entra checks](setup.md#verify-registration-and-grants-before-deployment) for each environment before opening invitations. Require `homeRegistrationVerified: true` from the pinned home `--verify-registration` check and `verifiedConsent: true` from the separate `--verify-consent` check in each consuming tenant. The latter cannot detect changes to the home app or federation. Require a separate review before exposing an origin.
 
+## Decide what can open
+
+Keep invitations empty during bootstrap. A deployer verifies the artifact and bindings. A directory administrator verifies the registration and consent boundary. A service operator checks recovery and monitors the rollout. The backend operator controls private ingress. Document responsibility before opening access. For a [limited installation](operations.md#single-organization-operation), one person can hold several roles. Use authorized test identities only for checks that require enrollment.
+
+| Boundary | Synthetic evidence | Required deployed evidence |
+| --- | --- | --- |
+| Build and configuration | Signed archive reproduction, offline module and config checks | Compare active provider bytes, version, traffic and bindings. Verify TLS, routing and denial of unintended ingress. |
+| Identity and scope | Simulated exchanges, grant reductions, guest and replay denial | Verify the home app, consuming tenant grant, real redemption and renewal, withdrawal and reauthorization for each enabled installation. |
+| Scope Ferry | Local verifier and simulated fixture change | Complete [SF4](security/scope-ferry.md#sf4--standalone-only--medium--direct-backend-access-or-excess-authority) with a successful authorized call and live sibling rejection. A simulated write establishes no real backend mutation. |
+| Graph and hosts | Mock responses, approval and receipt tests, client simulations | Verify each enabled host and workload against controlled resources, including destination state for permitted changes. Keep untested effects off. |
+| Optional programs | Local isolation and budget tests | Require [deployed isolation checks](programs.md#qualify-a-private-deployment) on the intended runtime and enforce the approved budget. |
+| Multiple organizations | Synthetic cross-account substitutions | Before expansion prove both tenants independently, simultaneous client routing, cross-tenant denial, refresh and recovery. |
+
+A local pass never substitutes for a required deployed check. Limit access to the scope actually qualified. A missing shared control keeps both brokers closed.
+
 ## Bind the broker origin
 
 Use a dedicated [Custom Domain](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/) matching the broker issuer exactly. Keep the fixture private. Record the prior DNS record, proxy state, TTL, TLS configuration and verified rollback destination privately. An existing CNAME blocks attachment. Prepare a maintenance window for DNS and certificate delays. Remove only the reviewed conflicting record at approved cutover. Preserve the former origin and certificate.
 
-Set only the broker's private config `routes` to an array like `[{"pattern":"broker.example.org","custom_domain":true}]` with the real hostname. Check the trigger diff before applying. Even the diff dry run reads live state. The pinned Wrangler labels this command experimental.
+Set only the broker's private config `routes` to an array like `[{"pattern":"broker.example.org","custom_domain":true}]` with the real hostname. Re-pin the config, repeat archive verification and check the trigger diff before applying. Even the diff dry run reads live state. The pinned Wrangler labels this command experimental.
 
 ```sh
 "$W" triggers deploy --config "$CFG" --dry-run --show-diff
 "$W" triggers deploy --config "$CFG" --show-diff
 ```
 
-Verify authoritative DNS, TLS hostname and chain, domain ownership by the expected Worker and no other ingress. Check both metadata documents over HTTPS without following redirects. Require the exact issuer, resource `<issuer>/mcp` and matching authorization server. An unauthenticated MCP POST must return 401 with a Bearer challenge pointing to the resource document.
+Repeat version, module and domain readback. Verify authoritative DNS, TLS hostname and chain, domain ownership by the expected Worker and no other ingress. Check both metadata documents over HTTPS without following redirects. Require the exact issuer, resource `<issuer>/mcp` and matching authorization server. An unauthenticated MCP POST must return 401 with a Bearer challenge pointing to the resource document.
 
 ```sh
 curl -qfsS "$ISSUER/.well-known/oauth-protected-resource/mcp"
