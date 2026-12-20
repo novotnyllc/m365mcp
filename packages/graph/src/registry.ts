@@ -42,9 +42,7 @@ import { driveWorkbookSpecs } from "./workbook-drive.ts";
 const driveWorkbooks = driveWorkbookSpecs().map(spec => defineRead(spec));
 const typedCalculations = [...booleanCalculations, ...dateCalculations, ...textCalculations];
 const membershipChecks = new Set(["teams.associatedTeams", "teams.myChatMembers", "teams.myChannelAccess"]);
-const pendingReads: readonly ReadContract[] = [
-  ...heldTeamsReads.filter(read => !membershipChecks.has(read.right.id)),
-];
+const pendingReads = heldTeamsReads.filter(read => !membershipChecks.has(read.right.id));
 const directReads: readonly ReadContract[] = [
   ...ownerReads,
   ...photoReads, ...personalPeopleReads,
