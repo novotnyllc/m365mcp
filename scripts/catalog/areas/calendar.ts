@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { sharedCalendarReads, pendingSharedCalendarReads } from "../../../packages/graph/src/reads/calendar-shared.ts";
+import { calendarDeltaReads } from "../../../packages/graph/src/reads/calendar-delta.ts";
 import { reads, reminderView } from "../../../packages/graph/src/reads/calendar.ts";
 import { changes, reminderChanges } from "../../../packages/graph/src/changes/calendar.ts";
 import type { Resolution, SiblingProof } from "../resolution.ts";
-import type { Area, Family, Source } from "../families.ts";
+import type { Area, Evidence, Family, Source } from "../families.ts";
 
 // Pattern normalization groups review tasks only. It never supplies a transport or scope.
 function shape(row: Source) {
@@ -294,7 +295,38 @@ const reminderProof = {
   ...reminders, transportId: reminders.id, path: reminders.path.replace(/\{[\w-]+\}/g, "{}"),
 };
 
+// calendar-delta and event-delta document unparenthesized requests. The
+// generated /delta() functions do not inherit their proofs. A /users route
+// binds the signed-in object ID and has its own authority, never a /me alias.
+const deltaProofs = calendarDeltaReads.flatMap(({ transport: t }): Resolution[] => {
+  const path = t.path.replace(/\{[\w-]+\}/g, "{}");
+  const proof = { ...t, transportId: t.id, path };
+  const owner = t.target === "users" ? "Fix the selector to the signed-in user’s object ID." : "Use the signed-in mailbox.";
+  const reason = t.documentation === "calendar-delta" ? "Track calendar names, colors and removals only."
+    : path.endsWith("/calendarView/delta") ? "Track occurrences and exceptions in a fixed 31-day maximum window. A removal need not mean deletion."
+    : "Track only event and series times on this exact collection. Do not expand instances.";
+  const rows: Resolution[] = [{ ...proof, kind: "omission", sourceId: t.operationId, reason: owner + " " + reason }];
+  if (t.version === "v1.0") {
+    assert(t.documentation === "calendar-delta" || path.endsWith("/calendarView/delta"));
+    rows.push({ ...proof, version: "beta", kind: "alternate", sourceId: t.operationId.replace(/^v1\.0:/, "beta:"),
+      reason: "Same documented owner selector, scope, projection, range and opaque token paging. " + reason });
+  }
+  return rows;
+});
+
+export function assertEvidence(input: Evidence) {
+  for (const proof of deltaProofs) {
+    assert(proof.kind === "omission" || proof.kind === "alternate");
+    const page = proof.version + ":api/" + proof.documentation + ".md";
+    const request = "GET " + proof.path;
+    assert(proof.sourceId === page + "#" + request && input.apiRequests?.get(page)?.has(request) &&
+      input.pageScopes.get(page)?.includes(proof.scope) && !input.unsupported?.has(page),
+    "unverified calendar delta request " + proof.sourceId);
+  }
+}
+
 export const resolutions: readonly Resolution[] = [
+  ...deltaProofs,
   action("dismissReminder", "update", "Dismiss one due reminder for a corroborated event in the default calendar."),
   action("snoozeReminder", "update", "Move one due reminder to an approved future UTC time before the event starts."),
   { ...reminderProof, kind: "omission", sourceId: reminders.operationId,

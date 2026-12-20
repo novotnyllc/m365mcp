@@ -91,6 +91,7 @@ export function windowPath(spec: ReadSpec) {
   if (spec.method !== "GET" || spec.calendarWindow !== true || spec.paging !== "page" ||
       spec.args?.startDateTime !== "dateTime" || spec.args.endDateTime !== "dateTime" ||
       !Object.values(spec.ids ?? {}).every(key => spec.args?.[key] === "id" && spec.consumes?.[key])) return fail();
+  if (spec.outlookDelta === "calendar" && spec.path.endsWith("/calendarView/delta")) return "query";
   if (reminders) {
     const time = { dateTime: "string", timeZone: "string" };
     const fields = { eventId: "id", eventSubject: { nullable: "string" }, eventStartTime: time, eventEndTime: time, reminderFireTime: time };

@@ -2,11 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { classify, documentationSource, families, type Source } from "../families.ts";
 import { reminderChanges } from "../../../packages/graph/src/changes/calendar.ts";
+import { calendarDeltaReads } from "../../../packages/graph/src/reads/calendar-delta.ts";
 import { reads, reminderView } from "../../../packages/graph/src/reads/calendar.ts";
 import { calendarMemberLookup, sharedCalendarReads, pendingSharedCalendarReads } from "../../../packages/graph/src/reads/calendar-shared.ts";
 import { eligibility } from "../eligibility.ts";
 import { resolveSources, trustedChanges, trustedReads, verifyPrerequisites } from "../resolution.ts";
-import { area, resolutions } from "./calendar.ts";
+import { area, assertEvidence, resolutions } from "./calendar.ts";
 
 function lookup(request: string, slug = "example") {
   return classify(area, documentationSource("v1.0", slug, [], { request, topic: "Calendar", subgroup: "calendar" }));
@@ -253,6 +254,52 @@ test("the group event reminder restriction never discharges user calendar routes
           assert.equal(decision.evidence, version + ":resources/event.md");
         } else assert.equal(decision.kind, "pending");
       }
+    }
+  }
+});
+
+test("delta proof requires the exact API request and scope on each version, with no cross-owner alias", () => {
+  const selected = trustedReads(calendarDeltaReads);
+  verifyPrerequisites([...trustedReads(reads), ...selected]);
+  assert.throws(() => verifyPrerequisites(selected), /incompatible producer/);
+  const requests = new Map<string, Set<string>>();
+  for (const version of ["v1.0", "beta"]) {
+    for (const owner of ["/me", "/users/{}"]) {
+      for (const [slug, suffix] of [["calendar-delta", "/calendars/delta"], ["event-delta", "/calendarView/delta"],
+        ...(version === "beta" ? ["/events/delta", "/calendar/events/delta", "/calendars/{}/events/delta",
+          "/calendarGroups/{}/calendars/{}/events/delta", "/calendars/{}/calendarView/delta"].map(s => ["event-delta", s]) : [])]) {
+        const page = version + ":api/" + slug + ".md";
+        const routes = requests.get(page) ?? new Set<string>();
+        routes.add("GET " + owner + suffix);
+        requests.set(page, routes);
+      }
+    }
+  }
+  const pageScopes = new Map([...requests.keys()].map(key => [key, ["Calendars.ReadBasic"]]));
+  const evidence = { apiRequests: requests, pageScopes, sources: [] };
+  assertEvidence(evidence);
+  const delta = resolutions.filter(r => r.kind !== "excluded" && selected.some(s => s.id === r.transportId));
+  assert.equal(delta.filter(d => d.kind === "omission").length, 14);
+  assert.equal(delta.filter(d => d.kind === "alternate").length, 4);
+  for (const [page, routes] of requests) {
+    assert.throws(() => assertEvidence({ ...evidence, unsupported: new Set([page]) }));
+    assert.throws(() => assertEvidence({ ...evidence, pageScopes: new Map(pageScopes).set(page, ["Calendars.Read.Shared"]) }));
+    for (const request of routes) {
+      const proof = delta.find(r => r.sourceId === page + "#" + request);
+      assert.ok(proof && (proof.kind === "omission" || proof.kind === "alternate"));
+      const t = selected.find(r => r.id === proof.transportId);
+      assert.ok(t);
+      assert.equal(proof.authority, t.authority);
+      assert.equal(proof.projection, t.projection);
+      assert.equal(proof.preconditions, t.preconditions);
+      assert.equal(proof.scope, "Calendars.ReadBasic");
+      assert.equal(proof.paging, "page");
+      assert.equal(proof.target, request.startsWith("GET /users/") ? "users" : "me");
+      assert.equal(JSON.parse(t.preconditions).ownCalendar, proof.target === "users" ? true : undefined);
+      const changed = new Set(routes);
+      changed.delete(request);
+      changed.add(request + "()");
+      assert.throws(() => assertEvidence({ ...evidence, apiRequests: new Map(requests).set(page, changed) }));
     }
   }
 });

@@ -7,6 +7,7 @@ import { calendarChecks, calendarWindow, namedCalendar, schedulePolicy, schedule
 import { accessSegment, checkHostedType, checkTeamsView, teamsMessage, tenantParticipant, validateTeams } from "./teams-text.ts";
 import { checkTaskContainer, isTaskDelta, taskContainerPolicy, taskRow, validateTaskData, type TaskData } from "./task-data.ts";
 import { checkLibrarySite, libraryItem, pagePart, sitePolicy, siteQuery } from "./site-guard.ts";
+import { calendarDeltaRow, validateCalendarDelta } from "./calendar-delta.ts";
 import { contactsDeltaRow, contactsDeltaSelect, validateContactsDelta } from "./contacts-delta.ts";
 import { mailDeltaRow, mailDeltaSelect, validateMailDelta } from "./mail-delta.ts";
 import { sharingPolicy, sharingProbe, sharingRow } from "./file-sharing.ts";
@@ -44,7 +45,7 @@ export type ReadSpec = ReferenceRules & {
   fields: Fields; paging: "single" | "page"; args?: Readonly<Record<string, Arg>>; ids?: Bindings;
 } & (
   { method: "GET"; driveSearch?: true; mailAttachmentParent?: true; taskData?: TaskData; binary?: Media; skipSelect?: true; skipTop?: true; pagingKey?: "$skip" | "$skiptoken" | "$skipToken";
-    outlookDelta?: "contacts";
+    outlookDelta?: "contacts" | "calendar"; ownCalendar?: true;
     library?: Library; mailDelta?: true; groupMail?: true; sharedMailbox?: true; sharedMailboxMember?: true; sharedMember?: Workload; sharedResource?: Workload;
     ownPlanner?: true; ownPeople?: true; teamsText?: true; teamsUser?: true; teamsSelf?: true;
     calendarWindow?: true; calendarShared?: boolean;
@@ -212,7 +213,7 @@ function parameters(spec: ReadSpec) {
   }
   for (const segment of parts) {
     if (named && (segment === "root:" || segment === "{item-path}")) continue;
-    if (spec.method === "GET" && (spec.ownPlanner || spec.ownPeople) && segment === "{user-id}") continue;
+    if (spec.method === "GET" && (spec.ownPlanner || spec.ownPeople || spec.ownCalendar) && segment === "{user-id}") continue;
     if (spec.method === "GET" && spec.teamsSelf && (segment === "{user-id}" || segment === accessSegment)) continue;
     if (window === "utc" && (segment === occurrenceSegment || segment === reminderSegment)) continue;
     if (sharedMailboxHelpers && segment === inboxSegment) continue;
@@ -420,10 +421,13 @@ export function defineRead(descriptor: ReadSpec) {
   if ("mailDelta" in spec || /^mail\.(?:messages|folders|notes)\.delta$/.test(op) ||
       /^\/me\/(?:notes|mailFolders(?:\/[^/]+\/messages)?)\/delta$/i.test(path)) validateMailDelta(spec);
   const outlookDelta = spec.method === "GET" ? spec.outlookDelta : undefined;
-  if ("outlookDelta" in spec || /^people\.(?:contacts|personal)\.(?:folderChanges|changes)$/.test(op) ||
+  const calendarDelta = outlookDelta === "calendar" || "ownCalendar" in spec || /^calendar\.(?:selfDelta|delta)\./.test(op) ||
+    /^\/(?:me|users\/[^/]+)\/(?:calendar\/|(?:calendarGroups\/[^/]+\/)?calendars\/[^/]+\/)?(?:calendarView|events|calendars)\/delta$/i.test(path);
+  const calendarSelect = calendarDelta ? validateCalendarDelta(spec) : undefined;
+  if (!calendarDelta && "outlookDelta" in spec || /^people\.(?:contacts|personal)\.(?:folderChanges|changes)$/.test(op) ||
       /\/contactFolders(?:\/[^/]+\/contacts)?\/delta$/i.test(path)) validateContactsDelta(spec);
   const mailDeltaPrefer = outlookDelta || mailDelta && op === "mail.folders.delta" ? "odata.maxpagesize=10" : undefined;
-  const deltaSelect = mailDelta ? mailDeltaSelect(op) : outlookDelta ? contactsDeltaSelect(op) : undefined;
+  const deltaSelect = mailDelta ? mailDeltaSelect(op) : outlookDelta === "contacts" ? contactsDeltaSelect(op) : calendarSelect;
   const memberLookup = spec.method === "GET" && (spec.sharedMailboxMember || !!spec.sharedMember);
   const mailAttachmentHelpers = spec.method === "GET" && spec.mailAttachmentParent !== undefined ?
     attachmentHelpers(spec) : undefined;
@@ -552,6 +556,7 @@ export function defineRead(descriptor: ReadSpec) {
       ...(spec.method === "GET" ? { filter: spec.filter, skipSelect: spec.skipSelect,
         sharedMailboxMember: spec.sharedMailboxMember, sharedMailbox: spec.sharedMailbox, sharedMailboxHelpers,
         mailDelta: spec.mailDelta, mailDeltaSelect: mailDelta ? deltaSelect : undefined, mailDeltaPrefer,
+        ownCalendar: spec.ownCalendar, calendarDeltaContentType: calendarDelta ? "application/json" : undefined,
         outlookDelta, outlookDeltaSelect: outlookDelta ? deltaSelect : undefined, outlookDeltaMarker: outlookDelta && "series-v1",
         mailDeltaMarker: mailDelta ? "series-v1" : undefined,
         sharingSelect: sharing?.select, sharingHelper: sharing?.helper,
@@ -585,7 +590,7 @@ export function defineRead(descriptor: ReadSpec) {
     // A resource ID is derived privately from the selected page's returned HTML.
     let resolved = binary === "noteResource" ? "/me/onenote/pages/" + encodeURIComponent(String(args.pageId)) :
       path.replace(/\{([\w-]+|id\|name)\}/g, (_, slot: string) => {
-      if (spec.method === "GET" && (spec.ownPlanner || spec.teamsSelf || spec.ownPeople) && slot === "user-id") {
+      if (spec.method === "GET" && (spec.ownPlanner || spec.teamsSelf || spec.ownPeople || spec.ownCalendar) && slot === "user-id") {
         memberAccount(identity);
         return String(identity?.oid);
       }
@@ -649,7 +654,7 @@ export function defineRead(descriptor: ReadSpec) {
     function project(row: unknown, series?: string) {
       if (outlookDelta) {
         if (!series) throw new GraphError("invalid_cursor");
-        return fields.project(contactsDeltaRow(op, row, args, series));
+        return fields.project(outlookDelta === "calendar" ? calendarDeltaRow(op, row, series) : contactsDeltaRow(op, row, args, series));
       }
       if (mailDelta) {
         if (!series) throw new GraphError("invalid_cursor");
