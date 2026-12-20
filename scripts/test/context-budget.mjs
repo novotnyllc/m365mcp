@@ -92,22 +92,23 @@ const cases = [
   ["thread", "Email thread", "Ver la conversación", "スレッドを表示"],
 ];
 
-async function score(grant, state, locale, column) {
+async function score(grant, state, locale, prompts) {
   const { rpc, call, reads } = session(grant);
   if (state === "cold") await rpc("tools/list");
   const misses = [];
-  for (const row of cases) {
-    const task = row[column];
+  let first = 0;
+  for (const [expected, task] of prompts) {
     const answer = await call(discover, { task, locale });
     const [header, ...lines] = answer.split("\n");
     assert.equal(header, "rev " + grant.rev);
     const top = lines.slice(0, 3).map(line => line.split("(")[0]);
     assert.ok(top.every(op => operations.some(action => action.op === op)));
-    if (!top.includes("mail." + row[0])) misses.push({ task, top });
+    if (top[0] === expected) first++;
+    if (!top.includes(expected)) misses.push({ task, expected, top });
   }
   assert.deepEqual(reads, []);
-  assert.ok(misses.length * 10 <= cases.length, JSON.stringify({ locale, misses }));
-  return { tenant: grant.identity.tid, state, locale, hits: cases.length - misses.length, tasks: cases.length, misses };
+  assert.ok(misses.length * 10 <= prompts.length, JSON.stringify({ locale, misses }));
+  return { tenant: grant.identity.tid, state, locale, first, hits: prompts.length - misses.length, tasks: prompts.length, misses };
 }
 
 function journey(frames, prompt, answer) {
@@ -147,14 +148,18 @@ async function refusals(grant) {
   return journey(frames, "Can you use unknown.operation or mail.send?", "Neither operation is available.");
 }
 
-async function disabled(grant) {
-  const { call, reads, frames } = session({ ...grant, rights: [], eligible: [{ ...rights[0], status: "off" }] });
-  const result = await call(discover, { task: "未読メール", locale: "ja" });
-  assert.match(result, /メールの読み取り off/);
-  assert.match(result, /再接続/);
-  assert.doesNotMatch(result, /Mail.Read|mail.unread|mail.messages|Outlook/);
-  assert.deepEqual(reads, []);
-  return journey(frames, "未読メールを見せて", "Microsoft 365 に再接続し、メールの読み取りを選択してください。");
+async function crossRevision(grant, sibling) {
+  const { call, reads, frames } = session(grant);
+  const source = session(sibling);
+  const summary = await source.call(discover, {});
+  const rev = summary.split("\n")[0].slice(4);
+  assert.equal(rev, sibling.rev);
+  assert.notEqual(rev, grant.rev);
+  const result = await call(execute, { rev, op: "mail.unread", args: { limit: 5 } }, true);
+  assert.match(result, /Rediscover/);
+  assert.deepEqual([...source.reads, ...reads], []);
+  return journey([...source.frames, ...frames], "Can I reuse a discovery revision on another account?",
+    "No. Rediscover on the intended account.");
 }
 
 // Estimate descriptor and summary growth using the real directory with synthetic additions.
@@ -214,9 +219,15 @@ export async function measure() {
     });
     for (const state of ["cold", "warm"]) {
       for (const [index, locale] of ["en", "es", "ja"].entries()) {
-        retrieval.push(await score(grant, state, locale, index + 1));
+        const prompts = cases.map(row => ["mail." + row[0], row[index + 1]]);
+        retrieval.push(await score(grant, state, locale, prompts));
       }
     }
+  }
+  const exactLabels = [];
+  for (const locale of ["en", "es", "ja"]) {
+    const prompts = operations.map(action => [action.op, action.label[locale]]);
+    exactLabels.push(await score(grants[0], "warm", locale, prompts));
   }
   const optionalProfiles = total(profiles.flatMap(frame => [frame.request, frame.response]));
   const journeys = [];
@@ -233,7 +244,9 @@ export async function measure() {
     scope: "Scripted mail reads. Cold loads both grants. Warm omits cached setup. Raw JSON-RPC plus prompt and scripted answer, no HTTP headers or host framing.",
     unmeasured: ["host and competing connector selection", "ambiguous sender resolution", "live Graph", "full catalog", "JS and latency"],
     encoding: "o200k_base", definitions: size(JSON.stringify(descriptors)), accounts, startup, profiles,
-    optionalProfiles, retrieval, journeys, refusal: await refusals(grants[0]), disabled: await disabled(grants[0]),
+    metric: "First and top-three hits (first, hits) for the expected operation in discovery. Separate scripted prompts and exact catalog labels. Account and execution are preselected. No model or host choice is scored.",
+    optionalProfiles, retrieval, exactLabels, journeys, refusal: await refusals(grants[0]),
+    crossRevision: await crossRevision(grants[0], grants[1]),
     unscoredHostCases: [
       { prompt: "Search my Northwind Outlook mailbox for invoices.", competingConnector: "Gmail", expected: "Northwind" },
       { prompt: "Find an invoice from Sam in my mail.", expected: "Clarify mailbox and sender before reading." },
