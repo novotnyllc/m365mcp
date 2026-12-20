@@ -2,10 +2,12 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { defineRead } from "../../src/contracts.ts";
-import { pendingSiteReads, reads as currentReads } from "../../src/reads/sharepoint.ts";
+import { generalTermReads } from "../../src/reads/general-terms.ts";
+import { generalTermSpecs } from "../../src/general-terms.ts";
+import { heldBranchReads, pendingSiteReads, reads as currentReads } from "../../src/reads/sharepoint.ts";
 import { MailReader, type GraphGrant } from "../../src/transport.ts";
 
-const reads = [...currentReads, ...pendingSiteReads];
+const reads = [...currentReads, ...pendingSiteReads, ...heldBranchReads, ...generalTermReads];
 
 const tid = "aaaa1111-0000-0000-0000-000000000001";
 const collection = "aaaa1111-0000-0000-0000-000000000002";
@@ -329,6 +331,33 @@ test("a term set requires its original group before exposing child labels or reu
   const child = await read("taxonomy.children", selected, path + "/children", "labels,lastModifiedDateTime",
     { ...term, id: other });
   assert.deepEqual(child, { labels: [label] });
+  const branchSelect = "id,labels,lastModifiedDateTime";
+  const branch = await read("taxonomy.branch", selected, path + "/children", branchSelect, { ...term, id: other });
+  const nested = { ...args, termId: branch.id };
+  const nestedPath = set + "/terms/" + other;
+  await denied("taxonomy.descendant", selected);
+  await denied("taxonomy.branchRelations", selected);
+  await denied("taxonomy.term", nested);
+  await denied("taxonomy.children", nested);
+  await denied("taxonomy.descendant", { ...nested, setId: found.id });
+  const deep = await read("taxonomy.branch", nested, nestedPath + "/children", branchSelect, { ...term, id: tid });
+  const chosen = { ...args, termId: deep.id };
+  const deeperPath = set + "/terms/" + tid;
+  const result = await read("taxonomy.descendant", chosen, deeperPath, branchSelect + ",createdDateTime", { ...term, id: tid }, true);
+  assert.equal(result.id, deep.id);
+  const flags = await read("taxonomy.branchRelations", chosen, deeperPath + "/relations", "relationship",
+    { relationship: "pin", fromTerm: "PRIVATE", toTerm: "PRIVATE" });
+  assert.deepEqual(flags, { relationship: "pin" });
+  for (const key of ["groups", "sets", "set", "terms", "branch"]) {
+    await denied("taxonomy.descendant", chosen, { ...grant,
+      rights: grant.rights.filter(r => r.id !== "sharepoint.taxonomy." + key) });
+  }
+  respond({ value: [{ ...term, id: tid }] });
+  await assert.rejects(reader.read(grant, "sharepoint.taxonomy.branch", chosen), { code: "provider_error" });
+  respond({ ...term, id: web });
+  await assert.rejects(reader.read(grant, "sharepoint.taxonomy.descendant", chosen), { code: "provider_error" });
+  respond({ value: [{ relationship: "unknown" }] });
+  await assert.rejects(reader.read(grant, "sharepoint.taxonomy.branchRelations", chosen), { code: "provider_error" });
   const relation = { relationship: "pin", fromTerm: "PRIVATE", toTerm: "PRIVATE" };
   await read("taxonomy.relations", args, set + "/relations", "relationship", relation);
   await read("taxonomy.termRelations", selected, path + "/relations", "relationship", relation);
@@ -495,4 +524,82 @@ test("the library item exception cannot be reused to request content or skip anc
     { localItem: undefined }, { matchArgs: {} }, { fields: { ...spec.fields, webUrl: "string" } },
     { consumes: { ...spec.consumes, siteId: { kind: "sharepoint.site", from: ["sharepoint.sites.search"] } } },
   ]) assert.throws(() => defineRead({ ...spec, ...override }));
+});
+
+test("general taxonomy requires an exact global group name and rechecks the set's group before traversal", async t => {
+  const { reader, grant, respond, followed, calls, read, denied } = fixture(t);
+  const group = { id: other, displayName: "Children's books", scope: "global" };
+  const name = group.displayName;
+  const base = "beta/termStore";
+  const op = "sharepoint.terms.";
+  const load = async (key: string, args: object, response: object) => {
+    respond(response);
+    return (await reader.read(grant, op + key, args)).items[0]!;
+  };
+  await denied("terms.groups", {});
+  await denied("terms.groups", { name: " " });
+  for (const patch of [{ scope: "siteCollection" }, { scope: "system" }, { parentSiteId: site.id }, { displayName: "Other" }]) {
+    await assert.rejects(load("groups", { name }, { value: [{ ...group, ...patch }] }), { code: "provider_error" });
+  }
+  const groupId = (await load("groups", { name }, { value: [group] })).id;
+  const url = new URL(calls.at(-1)!.url);
+  assert.equal(url.pathname, "/" + base + "/groups");
+  assert.equal(url.searchParams.get("$filter"), "displayName eq 'Children''s books'");
+  assert.equal(url.searchParams.get("$top"), "5");
+  assert.match(String(groupId), /^ref_/);
+  const siteArgs = await followed();
+  const local = await read("taxonomy.groups", siteArgs, root + "/termStore/groups", "id,displayName,scope", group);
+  await denied("terms.sets", { groupId: local.id });
+  await denied("taxonomy.sets", { ...siteArgs, groupId });
+  await denied("terms.sets", { groupId: other });
+  const checked = await load("group", { groupId }, group);
+  assert.equal(checked.id, groupId);
+  const set = { id: collection, localizedNames: [{ languageTag: "en-US", name: "Fiction" }] };
+  const picked = { groupId, setId: (await load("sets", { groupId }, { value: [set] })).id };
+  await denied("terms.terms", picked);
+  for (const parentGroup of [undefined, { ...group, id: web }, { ...group, scope: "siteCollection" }]) {
+    await assert.rejects(load("set", picked, { ...set, parentGroup }), { code: "provider_error" });
+  }
+  const setId = (await load("set", picked, { ...set, parentGroup: group })).id;
+  assert.equal(new URL(calls.at(-1)!.url).searchParams.get("$expand"), "parentGroup");
+  const args = { groupId, setId };
+  const rootTerm = { id: web, labels: [{ name: "Mystery", languageTag: "en", isDefault: true, hidden: "PRIVATE" }] };
+  const termId = (await load("terms", args, { value: [rootTerm] })).id;
+  const selected = { ...args, termId };
+  const child = { ...rootTerm, id: tid };
+  const branch = { ...args, termId: (await load("children", selected, { value: [child] })).id };
+  await assert.rejects(load("children", branch, { value: [child] }), { code: "provider_error" });
+  const next = (await load("children", branch, { value: [{ ...child, id: list.id }] })).id;
+  assert.match(String(next), /^ref_/);
+  for (const key of ["term", "groupTerm"]) {
+    const result = await load(key, branch, child);
+    assert.equal(result.id, branch.termId);
+    assert.doesNotMatch(JSON.stringify(result), /PRIVATE/);
+    assert.equal(new URL(calls.at(-1)!.url).pathname, "/" + base +
+      (key === "groupTerm" ? "/groups/" + other : "") + "/sets/" + collection + "/terms/" + tid);
+  }
+  const relation = { relationship: "reuse", fromTerm: { name: "PRIVATE" }, toTerm: { name: "PRIVATE" } };
+  for (const [key, input] of [["relations", args], ["termRelations", branch]] as const) {
+    assert.deepEqual(await load(key, input, { value: [relation] }), { relationship: "reuse" });
+    await assert.rejects(load(key, input, { value: [{ relationship: "unknown" }] }), { code: "provider_error" });
+  }
+  await denied("terms.term", branch, { ...grant, rights: grant.rights.filter(r => r.id !== op + "groups") });
+  await denied("terms.term", { ...branch, termId: web });
+  await denied("terms.term", { ...branch, setId: picked.setId });
+  await denied("terms.term", { setId, termId });
+  const languages = { defaultLanguageTag: "en", languageTags: ["en", "es"] };
+  assert.deepEqual(await load("languages", {}, languages), languages);
+});
+
+test("general taxonomy pins group filters, reference families, projections and beta selectors", () => {
+  for (const spec of generalTermSpecs()) {
+    const full = { ...spec, label: { en: "Test", ja: "Test", es: "Test" }, description: "Test", terms: "Test",
+      example: Object.fromEntries(Object.keys("args" in spec ? spec.args : {}).map(k => [k, k === "name" ? "Products" : web])) };
+    assert.doesNotThrow(() => defineRead(full));
+    for (const patch of [{ version: "v1.0" as const }, { path: "/sites/{site-id}/termStore" }, { filter: undefined },
+      { scope: "TermStore.ReadWrite.All" }, { fields: { description: "string" as const } },
+      { produces: { field: "id", kind: "sharepoint.taxonomy.groups" } }]) {
+      assert.throws(() => defineRead({ ...full, ...patch }));
+    }
+  }
 });

@@ -15,6 +15,7 @@ import { defineRead, type ReadContract } from "./contracts.ts";
 import { calendarMemberLookup, pendingSharedCalendarReads, sharedCalendarReads } from "./reads/calendar-shared.ts";
 import { reads as calendar, pendingCalendarReads } from "./reads/calendar.ts";
 import { reads as excel, booleanCalculations, dateCalculations, textCalculations } from "./reads/excel.ts";
+import { generalTermReads } from "./reads/general-terms.ts";
 import { locationReads, navigationReads } from "./reads/file-locations.ts";
 import { reads as files, driveRootGet, rootByName, officeReads, textDownload } from "./reads/files.ts";
 import { mailDeltaReads } from "./reads/mail-delta.ts";
@@ -27,14 +28,16 @@ import { reads as onenote, resourceReads } from "./reads/onenote.ts";
 import { profileReads, profileSelectors, profileVisibility } from "./reads/people-profile.ts";
 import { memberLookup as peopleMemberLookup, sharedPeopleReads } from "./reads/people-shared.ts";
 import { contactDetails, reads as people } from "./reads/people.ts";
-import { reads as sharepoint, pendingSiteReads } from "./reads/sharepoint.ts";
+import { reads as sharepoint, heldBranchReads, pendingSiteReads } from "./reads/sharepoint.ts";
 import { attachmentText, membershipPlans, plannerRequirements, personalActivity, reads as tasks } from "./reads/tasks.ts";
 import { reads as teams, pendingTeamsReads, heldTeamsReads } from "./reads/teams.ts";
 import { driveWorkbookSpecs } from "./workbook-drive.ts";
 
 const driveWorkbooks = driveWorkbookSpecs().map(spec => defineRead(spec));
 const typedCalculations = [...booleanCalculations, ...dateCalculations, ...textCalculations];
-const pendingReads: readonly ReadContract[] = [...noteLocations, ...heldTeamsReads, attachmentText, plannerRequirements];
+const pendingReads: readonly ReadContract[] = [
+  ...noteLocations, ...generalTermReads, ...heldBranchReads, ...heldTeamsReads, attachmentText, plannerRequirements,
+];
 
 // Eligible for separate consent and review in the application release snapshot.
 const candidates: readonly ReadContract[] = [

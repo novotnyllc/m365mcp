@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { classify, review, type Source } from "../families.ts";
-import { pendingSiteReads, reads as currentReads } from "../../../packages/graph/src/reads/sharepoint.ts";
+import { heldBranchReads, pendingSiteReads, reads as currentReads } from "../../../packages/graph/src/reads/sharepoint.ts";
 import { trustedReads } from "../resolution.ts";
 import { area, assertEvidence, resolutions } from "./sharepoint.ts";
 
-const reads = [...currentReads, ...pendingSiteReads];
+const reads = [...currentReads, ...pendingSiteReads, ...heldBranchReads];
 
 function operation(method: string, path: string, documentation: readonly string[] = [], version = "v1.0"): Source {
   return {
@@ -165,8 +165,8 @@ test("stable and beta SharePoint pairs preserve selector, scope, authority, proj
     assert(primary && (primary.kind === "selected" || primary.kind === "omission"));
     const { siblings, ...stable } = primary;
     if (siblings) {
-      assert.equal(primary.transportId, "sharepoint.items.get");
-      assert.deepEqual(siblings.map(s => s.transportId), ["sharepoint.items.title"]);
+      assert.deepEqual([primary.transportId, ...siblings.map(s => s.transportId)], primary.transportId === "sharepoint.items.get"
+        ? ["sharepoint.items.get", "sharepoint.items.title"] : ["sharepoint.taxonomy.term", "sharepoint.taxonomy.descendant"]);
     }
     assert.deepEqual(alias, { ...stable, kind: "alternate", version: "beta", sourceId: alias.sourceId, reason: alias.reason });
   }

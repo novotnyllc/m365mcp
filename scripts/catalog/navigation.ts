@@ -14,7 +14,7 @@ type Version = "v1.0" | "beta";
 type Parameter = { schema?: { type?: string; format?: string }; in?: string; name?: string; required?: boolean; "x-ms-docs-key-type"?: string };
 type Get = { operationId: string; parameters?: Parameter[]; responses: Record<string, unknown>; requestBody?: unknown;
   "x-ms-pageable"?: unknown; security?: unknown; deprecated?: boolean };
-type Path = { get?: Get; parameters?: Parameter[] };
+type Path = { get?: Get; parameters?: Parameter[]; "x-ms-docs-grouped-path"?: string[] };
 type Decision = { sourceId: string; kind: string; transportId?: string };
 type Relation = { via: "worksheet" | "group" | "parentGroup" | "setChild" | "termChild";
   path: string; remove: string; type: string; rename?: [string, string]; requirement: string };
@@ -126,8 +126,8 @@ const facts = {
   "termstore-store": ["Collection of all sets available in the term store"],
   "termstore-group": ["All sets under the group"],
   "termstore-set": ["Unique identifier.", "parent [group] that contains the set", "Children terms of set", "All the terms under the set"],
-  "termstore-term": ["Unique identifier of term", "Children of current term"],
-  "termstore-relation": ["a term can be pinned under a different term in a different term set"],
+  "termstore-term": ["Unique identifier of term", "Children of current term", "in which the term is created"],
+  "termstore-relation": ["a term can be pinned under a different term in a different term set", "in which the relation is relevant"],
 };
 const metadata = "3b4f454d217534ce29fe01d4132dd17a3ce3f415";
 const docs = "bb9ba2fd2eb76d168b667f522aeda0d3c22fadc1";
@@ -198,6 +198,9 @@ function modelFacts(xml: string) {
     ["workbook", "tables", "Collection(graph.workbookTable)"],
     ["workbookWorksheet", "tables", "Collection(graph.workbookTable)"],
     ["workbookTable", "worksheet", "graph.workbookWorksheet"],
+    ["store", "groups", "Collection(microsoft.graph.termStore.group)"],
+    ["set", "relations", "Collection(microsoft.graph.termStore.relation)"],
+    ["term", "relations", "Collection(microsoft.graph.termStore.relation)"],
     ["store", "sets", "Collection(microsoft.graph.termStore.set)"],
     ["group", "sets", "Collection(microsoft.graph.termStore.set)"],
     ["set", "parentGroup", "microsoft.graph.termStore.group"],
@@ -223,13 +226,23 @@ function modelFacts(xml: string) {
   }
 }
 
-function inputs(dir: string, version: Version) {
+export function navigationInputs(dir: string, version: Version) {
   const lock = JSON.parse(readFileSync(join(import.meta.dirname, "../../packages/graph/openapi.lock"), "utf8"));
   const yaml = readFileSync(join(dir, version + ".yaml"));
   const model = readFileSync(join(dir, version + "-Prod.csdl"));
   assert(lock.metadata.commit === metadata && digest(yaml) === lock.metadata[version].sha256 &&
     digest(model) === csdl[version], "review metadata and CSDL together");
-  modelFacts(model.toString());
+  const xml = model.toString();
+  modelFacts(xml);
+  const siteBody = xml.split('<EntityType Name="site" BaseType="graph.baseItem">')[1]?.split("</EntityType>")[0];
+  assert(siteBody?.includes('<NavigationProperty Name="termStore" Type="microsoft.graph.termStore.store" ContainsTarget="true" />'));
+  if (version === "beta") assert(xml.includes('<Singleton Name="termStore" Type="microsoft.graph.termStore.store" />'));
+  const terms = xml.split('<Schema Namespace="microsoft.graph.termStore"')[1]?.split("</Schema>")[0];
+  for (const [source, key, type] of [["relation", "fromTerm", "term"], ["relation", "toTerm", "term"],
+    ["relation", "set", "set"], ["term", "set", "set"]]) {
+    const entry = terms?.split('<EntityType Name="' + source + '" BaseType="graph.entity">')[1]?.split("</EntityType>")[0];
+    assert(entry?.includes('<NavigationProperty Name="' + key + '" Type="microsoft.graph.termStore.' + type + '" />'));
+  }
   const archive = join(dir, "docs.tar.gz");
   assert(lock.docs.commit === docs && digest(readFileSync(archive)) === lock.docs.sha256, "review navigation documentation");
   const prefix = "microsoft-graph-docs-contrib-" + docs + "/api-reference/" + version + "/resources/";
@@ -290,7 +303,7 @@ async function audit(dir: string, file: string) {
   const decisions = new Map<string, Decision>(snapshot.decisions.map((d: Decision) => [d.sourceId, d]));
   assert.equal(decisions.size, snapshot.decisions.length);
   for (const version of ["v1.0", "beta"] as const) {
-    const paths = inputs(dir, version);
+    const paths = navigationInputs(dir, version);
     for (const [path, item] of Object.entries(paths)) {
       if (!item.get || path.endsWith("/$count")) continue;
       const area = below(path, workbook) ? "Excel" :

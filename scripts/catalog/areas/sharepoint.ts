@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { changes } from "../../../packages/graph/src/changes/sharepoint.ts";
+import { assertGeneralTermRoutes, generalTermSelections } from "./sharepoint-general.proofs.ts";
 import { assertTermRoutes, termSelections } from "./sharepoint-terms.proofs.ts";
-import { pendingSiteReads, reads } from "../../../packages/graph/src/reads/sharepoint.ts";
+import { heldBranchReads, pendingSiteReads, reads } from "../../../packages/graph/src/reads/sharepoint.ts";
 import type { Resolution } from "../resolution.ts";
 import type { Area, Evidence, Family, Rule, Source } from "../families.ts";
 
@@ -431,6 +432,7 @@ function definitionChange(row: Source) {
 // definition in the same version. A similarly named method cannot stand in.
 export function assertEvidence(input: Evidence) {
   assertTermRoutes(input);
+  assertGeneralTermRoutes(input);
   const { sources, models, resourcePages } = input;
   for (const row of sources) {
     if (row.topic !== "SharePoint") continue;
@@ -564,6 +566,15 @@ function createItem(): Resolution {
   };
 }
 
+function withBranch(proof: Resolution): Resolution {
+  if (proof.kind !== "selected") return proof;
+  const sibling = heldBranchReads.find(read => proof.sourceId === "v1.0:" + read.transport.operationId);
+  if (!sibling) return proof;
+  const t = sibling.transport;
+  return { ...proof, siblings: [{ ...t, kind: "selected", sourceId: proof.sourceId, transportId: t.id,
+    reason: "Keep the selected site's verified set and the protected term from its child listing. No endpoint of a relation is followed." }] };
+}
+
 export const resolutions: readonly Resolution[] = [
   createItem(),
   titleChange(),
@@ -691,11 +702,12 @@ export const resolutions: readonly Resolution[] = [
     "Recheck the site’s term set and original group before issuing a site-scoped set reference."),
   selection("v1.0:sites.termStore.sets.ListChildren",
     "List localized labels for terms immediately under the verified set on this site."),
-  ...termSelections,
-  selection("v1.0:sites.termStore.sets.terms.ListChildren",
-    "Read child labels only within one top-level term of this site’s selected set."),
+  ...termSelections.map(withBranch),
+  ...generalTermSelections,
+  withBranch(selection("v1.0:sites.termStore.sets.terms.ListChildren",
+    "Read child labels only within one top-level term of this site’s selected set.")),
   selection("v1.0:sites.termStore.sets.ListRelations",
     "Read pin and reuse types under this site’s selected set without linked resources."),
-  selection("v1.0:sites.termStore.sets.terms.ListRelations",
-    "Read relationship types for a selected term under its verified site and set."),
+  withBranch(selection("v1.0:sites.termStore.sets.terms.ListRelations",
+    "Read relationship types for a selected term under its verified site and set.")),
 ];
