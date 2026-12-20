@@ -2,11 +2,13 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { GraphError, object, type Operation } from "./mail.ts";
 import { fieldName, identifier, identifiers, projection, type Fields } from "./projection.ts";
+import { calendarChecks, calendarWindow, namedCalendar, schedulePolicy, scheduleQuery, smtpList, windowDays } from "./calendar-guard.ts";
 import { workbookFields, workbookHelpers } from "./workbook.ts";
 import { referenceExample, referencePattern, validateConsumers, type ReferenceRules } from "./references.ts";
 
 const inputs = {
   ...identifiers,
+  smtpList,
   text: z.string().min(1).max(256).regex(/^[^\p{Cc}\p{Cs}]+$/u),
   boolean: z.boolean(),
   integer: z.int(),
@@ -21,10 +23,11 @@ export type ReadSpec = ReferenceRules & {
   fields: Fields; paging: "single" | "page"; args?: Readonly<Record<string, Arg>>; ids?: Bindings;
 } & (
   { method: "GET"; skipSelect?: true; skipTop?: true; pagingKey?: "$skip" | "$skiptoken" | "$skipToken";
+    calendarWindow?: true; calendarShared?: boolean;
     workbook?: true; expandParent?: "parentNotebook" | "parentSectionGroup" | "parentSection";
     tenantSite?: true; ownNotebook?: true; channelToken?: true; ownDrive?: true; localItem?: true; workbookEvidence?: true;
     matchArgs?: Bindings; filter?: { field: string; op: "eq" | "ge" | "le"; arg: string } } |
-  { method: "POST"; sideEffectFree: string; body: Bindings }
+  { method: "POST"; schedule?: true; sideEffectFree: string; body: Bindings }
 );
 
 function requireSpec(valid: unknown): asserts valid {
@@ -58,8 +61,9 @@ function parameters(spec: ReadSpec) {
   for (const [key, type] of Object.entries(args)) {
     requireSpec(fieldName(key) && Object.hasOwn(inputs, type) &&
       !/^((account|tenant|profile|grant|client)(Id)?|revision|rev|op|url|path|method|version|scope|cursor|limit|filter)$/i.test(key));
+    if (type === "smtpList") requireSpec(spec.method === "POST" && spec.schedule && key === "schedules");
     shape[key] = inputs[type];
-    types.push(key + ":" + (type === "integer" ? "number" : type === "boolean" ? type : "string"));
+    types.push(key + ":" + (type === "integer" ? "number" : type === "boolean" ? type : type === "smtpList" ? "string[]" : "string"));
   }
   const bound = new Set<string>();
   const slots = new Set<string>();
@@ -79,6 +83,13 @@ function parameters(spec: ReadSpec) {
   if (parts.includes("workbook")) requireSpec(spec.method === "GET" && spec.workbook);
   if (spec.method === "POST") {
     requireSpec(!("filter" in spec) && spec.sideEffectFree?.trim() && object(spec.body));
+    if (spec.schedule !== undefined || spec.path.endsWith("/getSchedule")) {
+      requireSpec(spec.schedule === true && spec.path === "/me/calendar/getSchedule" && spec.documentation === "calendar-getschedule" &&
+        spec.paging === "page" && args.schedules === "smtpList" && args.startDateTime === "dateTime" &&
+        args.endDateTime === "dateTime" && Object.keys(spec.body).length === 3 && spec.body.schedules === "schedules" &&
+        spec.body.startTime === "startDateTime" && spec.body.endTime === "endDateTime" &&
+        Object.keys(spec.fields).length === 2 && spec.fields.scheduleId === "string" && spec.fields.availabilityView === "string");
+    }
     for (const [name, key] of Object.entries(spec.body)) {
       requireSpec(fieldName(name) && Object.hasOwn(args, key));
       bound.add(key);
@@ -88,6 +99,20 @@ function parameters(spec: ReadSpec) {
     requireSpec(spec.skipTop === undefined || (spec.skipTop === true && spec.paging === "page"));
     requireSpec(spec.pagingKey === undefined || (spec.paging === "page" &&
       ["$skip", "$skiptoken", "$skipToken"].includes(spec.pagingKey)));
+    if (spec.calendarWindow !== undefined) {
+      const calendar = /^\/me\/(?:calendar|calendars\/\{([\w-]+)\})\/(?:calendarView|events\/\{([\w-]+)\}\/instances)$/;
+      requireSpec(spec.calendarWindow === true && spec.paging === "page" && calendar.test(spec.path) &&
+        args.startDateTime === "dateTime" && args.endDateTime === "dateTime" &&
+        Object.values(ids).every(key => args[key] === "id" && spec.consumes?.[key]));
+      bound.add("startDateTime");
+      bound.add("endDateTime");
+    }
+    if (spec.calendarShared !== undefined) {
+      requireSpec(typeof spec.calendarShared === "boolean" && spec.paging === "page" && !spec.filter &&
+        (spec.path === "/me/calendars" || /^\/me\/calendarGroups\/\{[\w-]+\}\/calendars$/.test(spec.path)) &&
+        Object.values(ids).every(key => args[key] === "id" && spec.consumes?.[key]) &&
+        spec.produces?.field === "id" && spec.fields.id === "id");
+    }
     if (spec.workbook !== undefined) {
       const { driveId, driveItemId } = spec.consumes ?? {};
       requireSpec(spec.workbook === true && spec.version === "v1.0" && spec.scope === "Files.ReadWrite" &&
@@ -156,7 +181,7 @@ function parameters(spec: ReadSpec) {
     }
   }
   requireSpec(bound.size === Object.keys(args).length);
-  if (spec.paging === "page" && !(spec.method === "GET" && spec.skipTop)) {
+  if (spec.paging === "page" && !(spec.method === "GET" ? spec.skipTop : spec.schedule)) {
     shape.limit = z.int().min(1).max(10).optional();
     types.push("limit?:number");
   }
@@ -173,6 +198,8 @@ export function defineRead(descriptor: ReadSpec) {
     /^[a-zA-Z][\w-]*(?:\.[\w-]+)+$/.test(scope));
   const { schema, params } = parameters(spec);
   requireSpec(schema.safeParse(spec.example).success);
+  if (spec.method === "GET" && spec.calendarWindow) calendarWindow(spec.example);
+  if (spec.method === "POST" && spec.schedule) scheduleQuery(spec.example);
   const fields = projection(spec.fields);
   const single = paging === "single";
   const last = single && method === "GET" && /\{([\w-]+|id\|name)\}$/.exec(path)?.[1];
@@ -223,6 +250,7 @@ export function defineRead(descriptor: ReadSpec) {
   const checks = Object.entries(spec.method === "GET" ? spec.matchArgs ?? {} : {});
   const select = new Set(fields.select.split(","));
   for (const [name] of checks) select.add(name.split(".")[0] ?? "");
+  if (spec.method === "GET" && spec.calendarShared !== undefined) for (const key of calendarChecks) select.add(key);
   if (spec.method === "GET" && spec.expandParent) select.delete(spec.expandParent);
   if (spec.method === "GET" && spec.tenantSite) select.add("sharepointIds");
   if (spec.method === "GET" && spec.ownNotebook) select.add("userRole");
@@ -245,10 +273,12 @@ export function defineRead(descriptor: ReadSpec) {
     ...(spec.method === "POST" && { sideEffectFree: spec.sideEffectFree }),
     preconditions: JSON.stringify({ args: spec.args, ids: spec.ids, produces, consumes,
       ...(spec.method === "GET" ? { filter: spec.filter, skipSelect: spec.skipSelect,
+        calendarWindowDays: spec.calendarWindow && windowDays, calendarShared: spec.calendarShared,
         workbookHelpers: workbook ? workbookHelpers(operationId, op) : undefined,
         expandParent: spec.expandParent, tenantSite: spec.tenantSite, ownNotebook: spec.ownNotebook,
         ownDrive: spec.ownDrive, workbookEvidence: spec.workbookEvidence, localItem: spec.localItem, channelToken: spec.channelToken,
-        skipTop: spec.skipTop, pagingKey: spec.pagingKey, matchArgs: spec.matchArgs } : { body: spec.body }) }),
+        skipTop: spec.skipTop, pagingKey: spec.pagingKey, matchArgs: spec.matchArgs } : { body: spec.body,
+        schedule: spec.schedule && schedulePolicy }) }),
   };
   const limits = createHash("sha256").update(JSON.stringify(transport)).digest("base64url");
   const right = Object.freeze({
@@ -269,9 +299,14 @@ export function defineRead(descriptor: ReadSpec) {
     });
     const url = new URL(`https://graph.microsoft.com/${version}${resolved}`);
     const skipTop = spec.method === "GET" && spec.skipTop;
-    const size = skipTop ? 10 : typeof args.limit === "number" ? args.limit : 5;
+    const scheduled = spec.method === "POST" && spec.schedule ? scheduleQuery(args) : undefined;
+    const size = scheduled?.size ?? (skipTop ? 10 : typeof args.limit === "number" ? args.limit : 5);
     let body: string | undefined;
     if (spec.method === "GET") {
+      if (spec.calendarWindow) {
+        calendarWindow(args);
+        for (const key of ["startDateTime", "endDateTime"]) url.searchParams.set(key, String(args[key]));
+      }
       if (!spec.skipSelect) url.searchParams.set("$select", [...select].join(","));
       if (!single && !skipTop) url.searchParams.set("$top", String(size));
       if (spec.expandParent) url.searchParams.set("$expand", spec.expandParent);
@@ -282,8 +317,14 @@ export function defineRead(descriptor: ReadSpec) {
       }
       url.search = url.search.replaceAll("+", "%20");
     } else {
-      body = JSON.stringify(Object.fromEntries(Object.entries(spec.body).map(([name, key]) => [name, args[key]])));
+      body = scheduled?.body ?? JSON.stringify(Object.fromEntries(Object.entries(spec.body).map(([name, key]) => [name, args[key]])));
       if (new TextEncoder().encode(body).length > 16_384) throw new GraphError("too_large");
+    }
+    const shared = spec.method === "GET" ? spec.calendarShared : undefined;
+    function constrain(rows: unknown[]) {
+      if (scheduled) return scheduled.order(rows);
+      if (shared !== undefined) return rows.filter(row => namedCalendar(row, shared));
+      return rows;
     }
     function project(row: unknown) {
       if (spec.method === "GET" && spec.ownDrive) {
@@ -319,7 +360,7 @@ export function defineRead(descriptor: ReadSpec) {
     }
     const pagingKey = spec.method === "GET" && spec.channelToken ? "channel" :
       spec.method === "GET" ? spec.pagingKey ?? "graph" : "graph";
-    return { url, method, body, single, size, project, skipTop, pagingKey, workbook };
+    return { url, method, body, single, size, project, constrain, skipTop, pagingKey, workbook };
   }
 
   const contract = Object.freeze({ operation: Object.freeze(operation), right, transport: Object.freeze(transport), plan, references });
