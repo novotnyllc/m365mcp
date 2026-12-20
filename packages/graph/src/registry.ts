@@ -10,6 +10,7 @@ import { changes as meetingChanges } from "./changes/meetings.ts";
 import { changes as noteChanges } from "./changes/onenote.ts";
 import { changes as peopleChanges } from "./changes/people.ts";
 import { changes as siteChanges } from "./changes/sharepoint.ts";
+import { plannerChanges } from "./changes/planner.ts";
 import { changes as taskChanges } from "./changes/tasks.ts";
 import { changes as teamChanges, unreadAfter } from "./changes/teams.ts";
 import { defineRead, type ReadContract } from "./contracts.ts";
@@ -103,6 +104,7 @@ export const extraChanges: readonly ChangeContract[] = Object.freeze([
 
 // Additional contracts here are for source verification only.
 export const evidenceChanges: readonly ChangeContract[] = Object.freeze([
+  ...plannerChanges,
   ...filingChanges,
   ...extraChanges, unreadAfter, createRootWorkbook, copy, ...reminderChanges, ...meetingChanges,
 ]);

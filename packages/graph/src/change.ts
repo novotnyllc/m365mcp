@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { defineRead, type ReadSpec } from "./contracts.ts";
 import type { EffectGuidance, EffectOutcome, EffectPlan, EffectReview } from "./effects.ts";
+import { definePlannerChange, type PlannerChangeSpec } from "./changes/planner-wire.ts";
 import { defineExcelChange, type ExcelChangeSpec } from "./change-excel.ts";
 import { defineCalendarChange, type CalendarChangeSpec } from "./change-calendar.ts";
 import { defineMeetingChange, type MeetingChangeSpec } from "./change-meetings.ts";
@@ -332,8 +333,9 @@ function compileChange(descriptor: ChangeSpec) {
     requiresProof: guard !== "create", requiresRights: Object.freeze<string[]>([]) });
 }
 
-export function defineChange(descriptor: ChangeSpec | MailActionSpec | TeamsChangeSpec | CalendarChangeSpec | MeetingChangeSpec | DocumentChangeSpec | OneNoteChangeSpec | SharePointChangeSpec | ExcelChangeSpec) {
-  const contract = "excelAction" in descriptor ? defineExcelChange(descriptor) :
+export function defineChange(descriptor: ChangeSpec | MailActionSpec | TeamsChangeSpec | CalendarChangeSpec | MeetingChangeSpec | DocumentChangeSpec | OneNoteChangeSpec | SharePointChangeSpec | ExcelChangeSpec | PlannerChangeSpec) {
+  const contract = "plannerAction" in descriptor ? definePlannerChange(descriptor) :
+    "excelAction" in descriptor ? defineExcelChange(descriptor) :
     "calendarAction" in descriptor ? defineCalendarChange(descriptor) :
     "meetingAction" in descriptor ? defineMeetingChange(descriptor) :
     "documentAction" in descriptor ? defineDocumentChange(descriptor) :

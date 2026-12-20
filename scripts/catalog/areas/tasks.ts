@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { assertReadOnlyNavigation } from "../eligibility-readonly.ts";
+import { plannerChanges } from "../../../packages/graph/src/changes/planner.ts";
 import { changes } from "../../../packages/graph/src/changes/tasks.ts";
 import { boardReads } from "../../../packages/graph/src/reads/planner-board.ts";
 import { attachmentText, heldTaskReads, membershipPlans, plannerRequirements, personalActivity, reads } from "../../../packages/graph/src/reads/tasks.ts";
@@ -414,7 +415,7 @@ function equivalentRead(sourceId: string, reason: string): Resolution {
 }
 
 function change(sourceId: string, familyEffect: string, preflightId: string | readonly string[] | null, op: string, reason: string) {
-  const contract = changes.find(entry => entry.right.id === op);
+  const contract = [...changes, ...plannerChanges].find(entry => entry.right.id === op);
   assert(contract, "missing reviewed Tasks change " + op);
   const { transport, preflights } = contract;
   const checks = typeof preflightId === "string" ? [preflightId] : preflightId ?? [];
@@ -595,10 +596,24 @@ export const resolutions: readonly Resolution[] = [
     "Bind planId to the verified plan and add only the title. No assignee or bucket input is accepted."),
   change("v1.0:planner.CreateBuckets", "create", "v1.0:planner.GetPlans", "tasks.planner.createBucket",
     "Add a named bucket to the verified plan with the documented fixed order hint. Require the matching plan ID in the receipt."),
-  change("v1.0:planner.UpdateBuckets", "update", "v1.0:planner.GetBuckets", "tasks.planner.renameBucket",
+  { ...change("v1.0:planner.UpdateBuckets", "update", "v1.0:planner.GetBuckets", "tasks.planner.renameBucket",
     "Check the bucket's own name and ETag and update only name."),
-  change("v1.0:planner.tasks.UpdateDetails", "update", ["v1.0:planner.GetTasks", "v1.0:planner.tasks.GetDetails"],
+    siblings: [change("v1.0:planner.UpdateBuckets", "update", ["v1.0:planner.GetBuckets", "v1.0:planner.GetBuckets"],
+      "tasks.planner.moveBucket", "Verify two buckets on one plan. Derive orderHint from the anchor and verify relative order after the conditional update.")] },
+  ...([
+    ["Bucket", "moveInBucket", "Require a matching plan and bucket."],
+    ["Progress", "moveInProgress", "Require a matching plan and progress group."],
+    ["AssignedTo", "moveUnassigned", "Require a matching plan, no assignees and no overrides."],
+  ] as const).map(([view, op, reason]) => {
+    const get = "v1.0:planner.tasks.Get" + view + "TaskBoardFormat";
+    return change("v1.0:planner.tasks.Update" + view + "TaskBoardFormat", "update",
+      ["v1.0:planner.GetTasks", get, "v1.0:planner.GetTasks", get], "tasks.planner." + op,
+      reason + " Verify both protected tasks, the target format ETag and the resulting relative order against the unchanged anchor.");
+  }),
+  { ...change("v1.0:planner.tasks.UpdateDetails", "update", ["v1.0:planner.GetTasks", "v1.0:planner.tasks.GetDetails"],
     "tasks.planner.addStep", "Verify the task title and its details ETag. Add only one fresh unchecked entry under a generated key."),
+    siblings: [change("v1.0:planner.tasks.UpdateDetails", "update", ["v1.0:planner.GetTasks", "v1.0:planner.tasks.GetDetails"],
+      "tasks.planner.checkStep", "Change only the mark of a unique, existing checklist title using the details ETag. Verify the returned and reread checklist.")] },
   { ...change(...plannerEdit, "tasks.planner.renameTask", "Send only title against the verified Planner task ETag."),
     siblings: [change(...plannerEdit, "tasks.planner.completeTask", "Set only percentComplete to 100 under that task's ETag.")] },
   change("v1.0:planner.DeleteTasks", "delete", "v1.0:planner.GetTasks", "tasks.planner.deleteTask",
@@ -613,8 +628,6 @@ export const resolutions: readonly Resolution[] = [
     "Same task and list preflight, displayName-only checklist creation and 201 step receipt."),
   equivalentChange("beta:me.todo.lists.tasks.DeleteChecklistItems", "tasks.todo.deleteStep", "delete",
     "Same To Do checklist path and parent checks, step If-Match parameter and empty 204 response."),
-  equivalentChange("beta:planner.UpdateBuckets", "tasks.planner.renameBucket", "update",
-    "Same verified bucket and name, mandatory bucket ETag and name-only 204 update."),
   equivalentChange("beta:planner.DeleteTasks", "tasks.planner.deleteTask", "delete",
     "Same basic task identifier and title preflight, mandatory task ETag and empty 204 response."),
   change("beta:planner.tasks.CreateMessages", "post", "beta:planner.GetTasks", "tasks.planner.postComment",

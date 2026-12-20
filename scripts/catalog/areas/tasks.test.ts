@@ -3,8 +3,10 @@ import test from "node:test";
 import { classify, type Source } from "../families.ts";
 import { boardReads } from "../../../packages/graph/src/reads/planner-board.ts";
 import { attachmentText, heldTaskReads, membershipPlans, plannerRequirements, personalActivity, reads } from "../../../packages/graph/src/reads/tasks.ts";
+import { plannerChanges } from "../../../packages/graph/src/changes/planner.ts";
 import { changes } from "../../../packages/graph/src/changes/tasks.ts";
 import { trustedChanges, trustedReads } from "../resolution.ts";
+import { actionProof } from "../resolution-actions.ts";
 import { mediaEvidence } from "../resolution-media.ts";
 import { area, resolutions } from "./tasks.ts";
 
@@ -184,7 +186,7 @@ test("Planner equivalents preserve plan, bucket and task bindings without granti
 });
 
 test("each Tasks change proves its exact field authority and preflight separately", () => {
-  const transports = trustedChanges(changes, trustedReads(reads));
+  const transports = trustedChanges([...changes, ...plannerChanges], trustedReads(reads));
   const proofs = resolutions.flatMap(proof => proof.kind === "selected" && proof.effect === "write"
     ? [proof, ...proof.siblings ?? []] : []);
   assert.equal(proofs.length, transports.length);
@@ -254,4 +256,24 @@ test("only reviewed generated Planner mutations are candidates for read-only nav
   assert.equal(decision("/planner/tasks/{}/details", "PATCH").status, "review");
   assert.equal(decision("/planner/tasks/{}/messages/{}", "DELETE").status, "review");
   assert.equal(decision("/planner/plans/{}/historyItems", "GET").status, "review");
+});
+
+test("Planner proof pins the details and both board lookups to independent reference inputs", () => {
+  for (const t of trustedChanges(plannerChanges, trustedReads(reads))) {
+    const p = JSON.parse(t.preconditions);
+    const proof = actionProof(t);
+    const step = t.id === "tasks.planner.checkStep";
+    const lookup = "v1.0:" + t.operationId.replace(".Update", ".Get");
+    const pair = ["v1.0:planner.GetTasks", lookup];
+    assert.deepEqual(proof?.checks.map(c => c.sourceId),
+      t.id === "tasks.planner.moveBucket" ? [lookup, lookup] : step ? pair : [...pair, ...pair]);
+    assert.equal(proof?.sourceId, "v1.0:" + t.operationId);
+    assert.throws(() => actionProof({ ...t, scope: "Group.ReadWrite.All" }));
+    assert.throws(() => actionProof({ ...t, preflights: t.preflights.slice(0, -1) }));
+    assert.throws(() => actionProof({ ...t, projection: "{}" }));
+    for (const override of [{ guard: "reread" }, { fields: ["orderHint"] }, { verifyAfter: false },
+      { status: 204 }, { consumes: {} }, { destination: {} }, { plannerAction: "deleteTask" }]) {
+      assert.throws(() => actionProof({ ...t, preconditions: JSON.stringify({ ...p, ...override }) }));
+    }
+  }
 });
