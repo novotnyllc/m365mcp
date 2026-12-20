@@ -1,8 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { defineRead } from "../../packages/graph/src/contracts.ts";
+import { extraReads } from "../../packages/graph/src/registry.ts";
 import { documentationSource, families, type Source } from "./families.ts";
 import { resolveSources, trustedReads, verifyCoverage, type Resolution, type Transport } from "./resolution.ts";
+
+test("the offline registry contains only independently validated read contracts", () => {
+  const transports = trustedReads(extraReads);
+  assert.ok(transports.some(t => t.id === "meetings.online.get"));
+});
 
 const primary: Source = {
   id: "v1.0:example.list", kind: "operation", operationId: "example.list", version: "v1.0",
