@@ -307,7 +307,10 @@ test("a racing external save produces a conflict or unknown outcome without a se
 test("redirects, loss, nonempty 202 and unexpected successes never authorize retry or infer delivery", async t => {
   const replies = [Response.redirect("https://example.test/other", 307), new Error("lost"),
     new Response(null, { status: 204 }), new Response(null, { status: 408 }),
-    new Response("private", { status: 202 }), new Response(null, { status: 503 })];
+    new Response("private", { status: 202 }),
+    new Response(null, { status: 202, headers: { "Content-Length": "7" } }),
+    Object.defineProperty(new Response(null, { status: 202 }), "url", { value: origin + "messages" }),
+    new Response(null, { status: 503 })];
   const { calls, run } = await fixture(t, ...replies);
   for (const _ of replies) assert.deepEqual((await run("mail.send", compose)).result, { status: "Unknown" });
   assert.equal(calls.length, replies.length);

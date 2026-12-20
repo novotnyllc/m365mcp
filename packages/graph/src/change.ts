@@ -1,3 +1,4 @@
+import { effectReceipt } from "./effect-receipt.ts";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { defineRead, type ReadSpec } from "./contracts.ts";
@@ -308,22 +309,14 @@ function compileChange(descriptor: ChangeSpec) {
         step.recheck();
         try {
           const response = await send(wire, throttle);
-          if (response.redirected || response.status !== status) {
-            void response.body?.cancel().catch(() => {});
-            if (!response.redirected) {
-              if ([404, 409, 410, 412].includes(response.status)) return { status: "Rejected", conflict: true };
-              if ([400, 401, 403, 405, 413, 415, 422, 429].includes(response.status)) return { status: "Rejected" };
-            }
-          } else if (status === 204) {
-            if (!response.body) return { status: "Completed" };
-          } else {
-            const data = await graphObject(response, status);
-            if (!Object.hasOwn(data, "@odata.nextLink") && typeof data.id === "string" && id.test(data.id) &&
-                (method === "POST" ? data.id !== step.currentId : data.id === step.currentId) &&
-                (!parentField || data[parentField] === step.currentId) &&
-                (!postComment || Array.isArray(data.mentions) && data.mentions.length === 0) &&
-                Object.entries(body).every(([key, value]) => JSON.stringify(data[key]) === JSON.stringify(value))) return { status: "Completed", id: data.id };
-          }
+          const receipt = await effectReceipt(response, wire.url, status);
+          if (receipt) return receipt;
+          const data = await graphObject(response, status);
+          if (!Object.hasOwn(data, "@odata.nextLink") && typeof data.id === "string" && id.test(data.id) &&
+              (method === "POST" ? data.id !== step.currentId : data.id === step.currentId) &&
+              (!parentField || data[parentField] === step.currentId) &&
+              (!postComment || Array.isArray(data.mentions) && data.mentions.length === 0) &&
+              Object.entries(body).every(([key, value]) => JSON.stringify(data[key]) === JSON.stringify(value))) return { status: "Completed", id: data.id };
         } catch {
           // A lost or unreadable response cannot disprove a committed change.
         }
