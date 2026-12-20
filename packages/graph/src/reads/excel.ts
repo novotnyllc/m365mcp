@@ -57,7 +57,7 @@ export const listTables = defineRead({
 });
 
 // A named item has no ID. Its value and comment can hold formulas or cell content and are never selected.
-export const listNames = defineRead({
+const names = {
   ...shared, op: "excel.names.list",
   label: { en: "List named items", es: "Ver nombres definidos", ja: "名前付きアイテムを表示" },
   description: "List the named items of an Excel workbook in your work or school OneDrive." + disclosure,
@@ -65,6 +65,27 @@ export const listNames = defineRead({
   path: item + "names", documentation: "workbook-list-names",
   operationId: source + "workbook-list-names.md#GET /me/drive/items/{}/workbook/names",
   fields: { name: "string", type: "string", scope: "string", visible: "boolean" },
+} as const;
+export const listNames = defineRead(names);
+// The same list with a reference for each exact name, as the named item reads require. Exported for review. It
+// replaces the registered list only together with a new revision of its right.
+export const listNameRefs = defineRead({
+  ...names, revision: "2", produces: { field: "name", kind: "excel.name", as: "nameRef" },
+});
+
+// The comments page documents no session header and no OData query, so the request sends neither $select nor $top and
+// the session rests on the workbook-wide session guidance. Only the comment ID, its text and its content type are kept.
+// Rich content, mentions and replies are dropped. Exported for review and not yet part of the registered reads.
+export const listComments = defineRead({
+  ...shared, topic: "excel.comments", op: "excel.comments.list",
+  label: { en: "List comments", es: "Ver comentarios", ja: "コメントを表示" },
+  description: "List the comments of an Excel workbook in your work or school OneDrive. The result holds the text of" +
+    " each comment." + disclosure,
+  terms: "excel workbook comments notes review comentarios notas libro コメント メモ ブック",
+  path: item + "comments", documentation: "workbook-list-comments",
+  operationId: source + "workbook-list-comments.md#GET /me/drive/items/{}/workbook/comments",
+  produces: { field: "id", kind: "excel.comment" }, skipSelect: true, skipTop: true,
+  fields: { id: "bracedGuid", content: "string", contentType: "string" },
 });
 
 // A worksheet or table is named only by a reference from the workbook's own worksheet or table list. That reference is
@@ -100,19 +121,38 @@ const grid = {
   columnIndex: "number", values: [["cell"]], text: [["string"]], formulas: [["cell"]], numberFormat: [["cell"]],
 } as const;
 const tableFields = { id: "id", name: "string", showHeaders: "boolean", showTotals: "boolean", style: "string" } as const;
+const text = { nullable: "string" } as const, flag = { nullable: "boolean" } as const;
+const number = { nullable: "number" } as const;
+const format = {
+  columnWidth: number, rowHeight: number, horizontalAlignment: text, verticalAlignment: text, wrapText: flag,
+} as const;
+const font = { bold: flag, color: text, italic: flag, name: text, size: number, underline: text } as const;
+const fill = { color: text } as const;
+const border = { sideIndex: "string", color: text, style: text, weight: text } as const;
 
 type Label = { en: string; es: string; ja: string };
-function select(parent: typeof sheet | typeof table | typeof cells, tail: string, suffix: string, documentation: string,
-  topic: string, label: Label, description: string, terms: string, fields: Fields, skipSelect?: true) {
+type Parent = Pick<Parameters<typeof defineRead>[0], "ids" | "args" | "example" | "consumes"> & { base: string };
+type Issued = { field: "name"; kind: "excel.chart"; as: "chartRef" };
+function select(parent: Parent, tail: string, suffix: string, documentation: string,
+  topic: string, label: Label, description: string, terms: string, fields: Fields, skipSelect?: true, skipTop?: true,
+  produces?: Issued) {
   const path = item + parent.base + tail;
   return defineRead({
     ...shared, topic, op: "excel." + suffix, label, description: description + disclosure,
     terms: "excel workbook libro ブック " + terms, path, documentation, paging: suffix.endsWith(".list") ? "page" : "single",
-    operationId: source + documentation + ".md#GET " +
-      path.replace("{driveItem-id}", "{}").replace("{id|name}", "{}").replace("{address}", "<address>"),
-    ids: parent.ids, args: parent.args, example: parent.example, consumes: parent.consumes, fields, skipSelect,
+    operationId: source + documentation + ".md#GET " + path.replace("{address}", "<address>").replace(/\{[^}]+\}/g, "{}"),
+    ids: parent.ids, args: parent.args, example: parent.example, consumes: parent.consumes, fields, skipSelect, skipTop,
+    ...(produces ? { revision: "2", produces } : {}),
   });
 }
+const charts = (produces?: Issued) => select(sheet, "/charts", "worksheet.charts.list", "worksheet-list-charts",
+  "excel.workbook", { en: "List charts on a worksheet", es: "Ver gráficos de una hoja", ja: "ワークシートのグラフを表示" },
+  "List the name, size and position of the charts on one worksheet" + place,
+  "worksheet charts graphs hoja gráficos ワークシート グラフ",
+  { name: "string", height: "number", width: "number", left: "number", top: "number" }, undefined, undefined, produces);
+// The chart list with a reference for each exact chart name, as the chart reads require. Exported for review. It
+// replaces the registered list only together with a new revision of its right.
+export const listChartRefs = charts({ field: "name", kind: "excel.chart", as: "chartRef" });
 
 // Sheet, table and range reads in three consent groups. Structure reads keep to names, positions and settings. Chart,
 // PivotTable and column IDs, the IDs of tables listed under a worksheet, table column values, protection options and
@@ -128,11 +168,7 @@ export const selections = Object.freeze([
     "List the name, style and header and total row settings of the tables on one worksheet" + place,
     "worksheet tables hoja tablas ワークシート テーブル",
     { name: "string", showHeaders: "boolean", showTotals: "boolean", style: "string" }),
-  select(sheet, "/charts", "worksheet.charts.list", "worksheet-list-charts", "excel.workbook",
-    { en: "List charts on a worksheet", es: "Ver gráficos de una hoja", ja: "ワークシートのグラフを表示" },
-    "List the name, size and position of the charts on one worksheet" + place,
-    "worksheet charts graphs hoja gráficos ワークシート グラフ",
-    { name: "string", height: "number", width: "number", left: "number", top: "number" }),
+  charts(),
   select(sheet, "/pivotTables", "worksheet.pivotTables.list", "workbookworksheet-list-pivottables", "excel.workbook",
     { en: "List PivotTables on a worksheet", es: "Ver tablas dinámicas de una hoja", ja: "ワークシートのピボットテーブルを表示" },
     "List the names of the PivotTables on one worksheet" + place,
@@ -153,29 +189,21 @@ export const selections = Object.freeze([
     { en: "Read cell range formatting", es: "Ver formato de un rango", ja: "セル範囲の書式を表示" },
     "Read the column width, row height, alignment and text wrapping of a cell range you name on one worksheet" + place +
       named + " A setting that differs across the range comes back empty.",
-    "range format width height alignment wrap rango formato alineación 範囲 書式 配置", {
-      columnWidth: { nullable: "number" }, rowHeight: { nullable: "number" }, horizontalAlignment: { nullable: "string" },
-      verticalAlignment: { nullable: "string" }, wrapText: { nullable: "boolean" },
-    }),
+    "range format width height alignment wrap rango formato alineación 範囲 書式 配置", format),
   select(cells, "/format/font", "range.font.get", "rangefont-get", "excel.ranges",
     { en: "Read cell range font", es: "Ver fuente de un rango", ja: "セル範囲のフォントを表示" },
     "Read the font name, size, color and style of a cell range you name on one worksheet" + place + named +
       " A setting that differs across the range comes back empty.",
-    "range font bold italic color size rango fuente negrita 範囲 フォント 太字", {
-      bold: { nullable: "boolean" }, color: { nullable: "string" }, italic: { nullable: "boolean" },
-      name: { nullable: "string" }, size: { nullable: "number" }, underline: { nullable: "string" },
-    }),
+    "range font bold italic color size rango fuente negrita 範囲 フォント 太字", font),
   select(cells, "/format/fill", "range.fill.get", "rangefill-get", "excel.ranges",
     { en: "Read cell range fill color", es: "Ver relleno de un rango", ja: "セル範囲の塗りつぶしを表示" },
     "Read the fill color of a cell range you name on one worksheet" + place + named +
       " A color that differs across the range comes back empty.",
-    "range fill background color rango relleno color fondo 範囲 塗りつぶし 背景色", { color: { nullable: "string" } }),
+    "range fill background color rango relleno color fondo 範囲 塗りつぶし 背景色", fill),
   select(cells, "/format/borders", "range.borders.list", "rangeborder-list", "excel.ranges",
     { en: "List cell range borders", es: "Ver bordes de un rango", ja: "セル範囲の罫線を表示" },
     "List the side, color, line style and weight of the borders of a cell range you name on one worksheet" + place + named,
-    "range borders lines rango bordes líneas 範囲 罫線", {
-      sideIndex: "string", color: { nullable: "string" }, style: { nullable: "string" }, weight: { nullable: "string" },
-    }),
+    "range borders lines rango bordes líneas 範囲 罫線", border),
   select(table, "", "table.get", "table-get", "excel.workbook",
     { en: "Get a table", es: "Ver una tabla", ja: "テーブルを取得" },
     "Get the name, style and header and total row settings of one table" + place, "table tabla テーブル", tableFields),
@@ -209,6 +237,168 @@ export const selections = Object.freeze([
     { en: "Check table sorting", es: "Ver orden de una tabla", ja: "テーブルの並べ替えを確認" },
     "Check the case matching and ordering method last used to sort one table" + place,
     "table sort order tabla orden ordenar テーブル 並べ替え", { matchCase: "boolean", method: "string" }),
+]);
+
+// A comment is named by a reference from the workbook's comment list. A named item or a chart is named by a reference
+// that stands for its exact name in the listing it came from, so a typed name is refused before any session opens.
+const remark = {
+  base: "comments/{id}", ids: { ...shared.ids, id: "commentId" }, args: { ...shared.args, commentId: "bracedGuid" },
+  example: { ...shared.example, commentId: "{00000000-0002-0000-0000-000000000000}" },
+  consumes: { ...shared.consumes,
+    commentId: { kind: "excel.comment", from: ["excel.comments.list"], parents: ["driveId", "driveItemId"] } },
+} as const;
+const namedItem = {
+  base: "names/{name}", ids: { ...shared.ids, name: "nameRef" }, args: { ...shared.args, nameRef: "workbookName" },
+  example: { ...shared.example, nameRef: "Sales_9" },
+  consumes: { ...shared.consumes,
+    nameRef: { kind: "excel.name", from: ["excel.names.list"], parents: ["driveId", "driveItemId"] } },
+} as const;
+const chartItem = {
+  base: sheet.base + "/charts/{name}", ids: { ...sheet.ids, name: "chartRef" },
+  args: { ...sheet.args, chartRef: "workbookName" }, example: { ...sheet.example, chartRef: "Chart 1" },
+  consumes: { ...sheet.consumes, chartRef: {
+    kind: "excel.chart", from: ["excel.worksheet.charts.list"], parents: ["driveId", "driveItemId", "worksheetId"] } },
+} as const;
+const whole = " The item must be a workbook-wide name.";
+const axes = [
+  ["valueAxis", "value axis", "eje de valores", "数値軸"], ["seriesAxis", "series axis", "eje de series", "系列軸"],
+  ["categoryAxis", "category axis", "eje de categorías", "項目軸"],
+] as const;
+const lines = [
+  ["valueAxis", "majorGridlines", "major", "principales", "目盛線"],
+  ["valueAxis", "minorGridlines", "minor", "secundarias", "補助目盛線"],
+  ["seriesAxis", "majorGridlines", "major", "principales", "目盛線"],
+] as const;
+
+// Comment, named item and chart reads. A comment read keeps plain text only and fails on any other content type. The
+// comment pages document no session header and no OData query, so those requests send neither $select nor $top. A named
+// item read never selects the item's value or comment, and its range is read under the same cell limits as any other
+// range. Chart reads keep to names, layout and visibility settings. Series values, points, fonts and line formats are
+// never selected. Exported for review and not yet part of the registered reads.
+export const assets = Object.freeze([
+  listComments,
+  select(remark, "", "comment.get", "workbookcomment-get", "excel.comments",
+    { en: "Get a comment", es: "Ver un comentario", ja: "コメントを取得" },
+    "Get the text of one comment" + place, "comment note review comentario nota コメント メモ",
+    { id: "bracedGuid", content: "string", contentType: "string" }, true),
+  select(remark, "/replies", "comment.replies.list", "workbookcomment-list-replies", "excel.comments",
+    { en: "List comment replies", es: "Ver respuestas de un comentario", ja: "コメントの返信を表示" },
+    "List the text of the replies to one comment" + place,
+    "comment replies thread comentario respuestas コメント 返信", { content: "string", contentType: "string" }, true, true),
+  select(namedItem, "", "name.get", "nameditem-get", "excel.workbook",
+    { en: "Get a named item", es: "Ver un nombre definido", ja: "名前付きアイテムを取得" },
+    "Get the name, type, scope and visibility of one named item" + place + whole,
+    "named item name nombre definido 名前 名前付き", { name: "string", type: "string", scope: "string", visible: "boolean" }),
+  select(namedItem, "/range", "name.range.get", "nameditem-range", "excel.ranges",
+    { en: "Read a named range", es: "Leer un rango con nombre", ja: "名前付き範囲を読む" },
+    "Read the cells of one named range" + place + whole + content,
+    "named range cells values formulas rango con nombre celdas valores fórmulas 名前付き範囲 セル 値 数式", grid, true),
+  select(namedItem, "/range/format", "name.range.format.get", "rangeformat-get", "excel.ranges",
+    { en: "Read named range formatting", es: "Ver formato de un rango con nombre", ja: "名前付き範囲の書式を表示" },
+    "Read the column width, row height, alignment and text wrapping of one named range" + place + whole +
+      " A setting that differs across the range comes back empty.",
+    "named range format width height alignment wrap rango con nombre formato alineación 名前付き範囲 書式 配置", format),
+  select(namedItem, "/range/format/font", "name.range.font.get", "rangefont-get", "excel.ranges",
+    { en: "Read named range font", es: "Ver fuente de un rango con nombre", ja: "名前付き範囲のフォントを表示" },
+    "Read the font name, size, color and style of one named range" + place + whole +
+      " A setting that differs across the range comes back empty.",
+    "named range font bold italic color size rango con nombre fuente negrita 名前付き範囲 フォント 太字", font),
+  select(namedItem, "/range/format/fill", "name.range.fill.get", "rangefill-get", "excel.ranges",
+    { en: "Read named range fill color", es: "Ver relleno de un rango con nombre", ja: "名前付き範囲の塗りつぶしを表示" },
+    "Read the fill color of one named range" + place + whole + " A color that differs across the range comes back empty.",
+    "named range fill background color rango con nombre relleno color fondo 名前付き範囲 塗りつぶし 背景色", fill),
+  select(namedItem, "/range/format/borders", "name.range.borders.list", "rangeborder-list", "excel.ranges",
+    { en: "List named range borders", es: "Ver bordes de un rango con nombre", ja: "名前付き範囲の罫線を表示" },
+    "List the side, color, line style and weight of the borders of one named range" + place + whole,
+    "named range borders lines rango con nombre bordes líneas 名前付き範囲 罫線", border),
+  select(chartItem, "", "chart.get", "chart-get", "excel.charts",
+    { en: "Get a chart", es: "Ver un gráfico", ja: "グラフを取得" },
+    "Get the name, size and position of one chart on a worksheet" + place, "chart graph gráfico グラフ",
+    { name: "string", height: "number", width: "number", left: "number", top: "number" }),
+  select(chartItem, "/title", "chart.title.get", "charttitle-get", "excel.charts",
+    { en: "Read a chart title", es: "Ver título de un gráfico", ja: "グラフのタイトルを表示" },
+    "Read the title text of one chart on a worksheet" + place.slice(0, -1) + " and whether the title is shown and overlaid.",
+    "chart title graph gráfico título グラフ タイトル", { text, overlay: "boolean", visible: "boolean" }),
+  select(chartItem, "/legend", "chart.legend.get", "chartlegend-get", "excel.charts",
+    { en: "Check a chart legend", es: "Ver leyenda de un gráfico", ja: "グラフの凡例を確認" },
+    "Check the position of the legend of one chart on a worksheet" + place.slice(0, -1) +
+      " and whether the legend is shown and overlaid.",
+    "chart legend graph gráfico leyenda グラフ 凡例", { position: "string", overlay: "boolean", visible: "boolean" }),
+  select(chartItem, "/dataLabels", "chart.dataLabels.get", "chartdatalabels-get", "excel.charts",
+    { en: "Check chart data labels", es: "Ver etiquetas de datos de un gráfico", ja: "グラフのデータ ラベルを確認" },
+    "Check the position, separator and display settings of the data labels of one chart on a worksheet" + place +
+      " A setting that differs across the labels comes back empty.",
+    "chart data labels graph gráfico etiquetas de datos グラフ データ ラベル", {
+      position: text, separator: text, showBubbleSize: flag, showCategoryName: flag, showLegendKey: flag,
+      showPercentage: flag, showSeriesName: flag, showValue: flag }),
+  select(chartItem, "/series", "chart.series.list", "chart-list-series", "excel.charts",
+    { en: "List chart series", es: "Ver series de un gráfico", ja: "グラフの系列を表示" },
+    "List the names of the data series of one chart on a worksheet" + place,
+    "chart series graph data gráfico series グラフ 系列", { name: "string" }),
+  ...axes.map(([axis, en, es, ja]) => select(chartItem, "/axes/" + axis + "/title", "chart." + axis + ".title.get",
+    "chartaxistitle-get", "excel.charts",
+    { en: "Read a chart " + en + " title", es: "Ver título del " + es, ja: "グラフの" + ja + "のタイトルを表示" },
+    "Read the title text of the " + en + " of one chart on a worksheet" + place.slice(0, -1) +
+      " and whether the title is shown.",
+    "chart axis title " + en + " gráfico título " + es + " グラフ 軸 タイトル " + ja, { text, visible: "boolean" })),
+  ...lines.map(([axis, line, en, es, ja]) => {
+    const [, across, eje, jiku] = axes.find(entry => entry[0] === axis)!;
+    return select(chartItem, "/axes/" + axis + "/" + line, "chart." + axis + "." + line + ".get",
+      "chartgridlines-get", "excel.charts", {
+        en: "Check chart " + across + " " + en + " gridlines", es: "Ver líneas " + es + ", " + eje,
+        ja: "グラフの" + jiku + "の" + ja + "を確認" },
+      "Check whether the " + en + " gridlines of the " + across + " of one chart on a worksheet" + place.slice(0, -1) +
+        " are shown.",
+      "chart gridlines " + en + " " + across + " gráfico líneas de cuadrícula " + eje + " グラフ " + ja + " " + jiku,
+      { visible: "boolean" });
+  }),
+]);
+
+// Task reads exist only on the beta endpoint, so each one names beta in its version, source page and session helpers.
+// A task belongs to a comment. Only its title, dates, progress and priority are kept, and assignees, changes and the
+// linked comment are never selected. A worksheet task is named by a reference from that worksheet's task list. The
+// task of a comment is reached through the comment reference and carries no ID of its own. Exported for review and
+// not yet part of the registered reads.
+const progress = {
+  title: "string", createdDateTime: text, completedDateTime: text, percentComplete: number, priority: number,
+} as const;
+const taskSheet = {
+  ...sheet, base: "worksheets/{worksheet-id}", ids: { ...shared.ids, "worksheet-id": "worksheetId" },
+} as const;
+const task = {
+  base: taskSheet.base + "/tasks/{task-id}", ids: { ...taskSheet.ids, "task-id": "taskId" },
+  args: { ...taskSheet.args, taskId: "guid" },
+  example: { ...taskSheet.example, taskId: "00000000-0003-0000-0000-000000000000" },
+  consumes: { ...taskSheet.consumes, taskId: {
+    kind: "excel.task", from: ["excel.worksheet.tasks.list"], parents: ["driveId", "driveItemId", "worksheetId"] } },
+} as const;
+const commentTask = { ...remark, base: "comments/{comment-id}", ids: { ...shared.ids, "comment-id": "commentId" } } as const;
+function preview(parent: Parent, tail: string, suffix: string, documentation: string, label: Label, description: string,
+  terms: string, fields: Fields, produces?: { field: "id"; kind: "excel.task" }) {
+  const path = item + parent.base + tail;
+  return defineRead({
+    ...shared, version: "beta", topic: "excel.comments", op: "excel." + suffix, label,
+    description: description + " This uses a Microsoft preview endpoint that can change." + disclosure,
+    terms: "excel workbook libro ブック " + terms, path, documentation, paging: suffix.endsWith(".list") ? "page" : "single",
+    operationId: "beta:api/" + documentation + ".md#GET " + path.replace(/\{[^}]+\}/g, "{}"),
+    ids: parent.ids, args: parent.args, example: parent.example, consumes: parent.consumes, fields,
+    ...(produces ? { produces } : {}),
+  });
+}
+export const tasks = Object.freeze([
+  preview(taskSheet, "/tasks", "worksheet.tasks.list", "workbookworksheet-list-tasks",
+    { en: "List tasks on a worksheet", es: "Ver tareas de una hoja", ja: "ワークシートのタスクを表示" },
+    "List the title, dates, progress and priority of the comment tasks on one worksheet" + place,
+    "worksheet tasks comments assigned hoja tareas comentarios ワークシート タスク コメント", { id: "guid", ...progress },
+    { field: "id", kind: "excel.task" }),
+  preview(task, "", "worksheet.task.get", "workbookdocumenttask-get",
+    { en: "Get a worksheet task", es: "Ver una tarea de una hoja", ja: "ワークシートのタスクを取得" },
+    "Get the title, dates, progress and priority of one comment task on a worksheet" + place,
+    "worksheet task comment assigned hoja tarea comentario ワークシート タスク コメント", { id: "guid", ...progress }),
+  preview(commentTask, "/task", "comment.task.get", "workbookdocumenttask-get",
+    { en: "Get the task of a comment", es: "Ver la tarea de un comentario", ja: "コメントのタスクを取得" },
+    "Get the title, dates, progress and priority of the task attached to one comment" + place,
+    "comment task assigned comentario tarea コメント タスク", progress),
 ]);
 
 // One calculator per listed function, at full arity. The body holds the named values and nothing else, so a call
