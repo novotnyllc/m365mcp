@@ -14,6 +14,8 @@ export type EntraConfig = {
   redirectUri: string;
   audience: string;
   assertion: Pick<OidcTokenBinding, "getToken">;
+  assertionIssuer?: string;
+  assertionSubject?: string;
   tenants: Readonly<Record<string, readonly string[]>>;
 };
 export type Leg = {
@@ -60,7 +62,13 @@ function tenant(config: EntraConfig, tid: unknown): asserts tid is string {
   check(Object.hasOwn(config.tenants, tid));
 }
 
+export function hasWorkerPins({ assertionIssuer, assertionSubject }: EntraConfig) {
+  return typeof assertionIssuer === "string" && /^https:\/\/oidc\.cloudflare\.com\/accounts\/[a-f0-9]{32}$/.test(assertionIssuer) &&
+    typeof assertionSubject === "string" && /^worker:[a-zA-Z0-9_-]{1,128}$/.test(assertionSubject);
+}
+
 function parameters(config: EntraConfig, scopes: readonly string[], identity?: Identity) {
+  check(hasWorkerPins(config));
   const callback = URL.parse(config.redirectUri);
   check(callback?.protocol === "https:" && config.redirectUri === callback.origin + "/oauth/callback");
   check(guid.test(config.clientId));
@@ -160,12 +168,16 @@ async function request(config: EntraConfig, scopes: readonly string[], expected:
   try {
     const { authority, scope } = parameters(config, scopes, expected);
     const assertion = await config.assertion.getToken();
-    // Reject binding misconfiguration here. Entra verifies the signature and exact federated issuer/subject.
-    const { aud, exp, iss, sub } = decodeJwt(assertion);
-    check(decodeProtectedHeader(assertion).alg === "RS256" && aud === "api://AzureADTokenExchange");
-    check(iss && /^https:\/\/oidc\.cloudflare\.com\/accounts\/[\w-]+$/.test(iss) && sub && /^worker:[\w-]+$/.test(sub));
-    check(typeof exp === "number" && Number.isSafeInteger(exp) && exp > Date.now() / 1000);
+    // Entra verifies the native binding signature. RS256 needs at least 342 unpadded base64url characters.
+    check(typeof assertion === "string" && assertion.length <= 16384 && /^[\w-]+\.[\w-]+\.[\w-]{342,}$/.test(assertion));
+    const { alg, kid } = decodeProtectedHeader(assertion);
+    const { aud, exp, iat, nbf, iss, sub, execution, jti } = decodeJwt(assertion);
+    check(alg === "RS256" && token(kid) && aud === "api://AzureADTokenExchange");
+    check(iss === config.assertionIssuer && sub === config.assertionSubject && execution === "deployed");
+    check(typeof jti === "string" && guid.test(jti));
     started = Date.now();
+    check(typeof iat === "number" && Number.isSafeInteger(iat) && nbf === iat && exp === iat + 300 &&
+      nbf <= started / 1000 && exp > started / 1000);
     check(beforeFetch?.() === undefined);
     const response = await fetch(authority + "token", {
       method: "POST",

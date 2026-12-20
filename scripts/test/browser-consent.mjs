@@ -56,7 +56,7 @@ async function worker(microsoft, reads, profiles, mail) {
       ...runtime, name: config.name, script: outputFiles[0].text, compatibilityFlags: config.compatibility_flags,
       durableObjects: { [object.name]: { className: object.class_name, useSQLite: true } },
       bindings: {
-        ISSUER: issuer, ENTRA_CLIENT_ID: clientId,
+        ISSUER: issuer, ENTRA_CLIENT_ID: clientId, ...microsoft.pins,
         BROKER_KEYS: JSON.stringify({ active: "test", keys: { test: opaque() } }),
         BROKER_POLICY: JSON.stringify({ version: "test", tenants: { [first]: policy, [second]: policy } }),
       },

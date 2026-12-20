@@ -83,13 +83,12 @@ test("workerd orders standalone SQLite grants and dispatches through the private
   }).setProtectedHeader({ alg: "RS256", kid: "fixture" }).sign(privateKey);
   const signing = await generateKeyPair("RS256", { modulusLength: 3072 });
   const workerKey = { ...await exportJWK(signing.publicKey), kid: "worker" };
-  const issuer = "https://oidc.cloudflare.com/accounts/" + randomBytes(16).toString("hex");
-  const subject = "worker:" + randomBytes(16).toString("hex");
+  const microsoft = provider(null, { tid: tenant, oid, clientId: ENTRA_CLIENT_ID });
+  const { ENTRA_OIDC_ISSUER: issuer, ENTRA_OIDC_SUBJECT: subject } = microsoft.pins;
   const assertion = (sub = subject, execution = "deployed") => new SignJWT({
     iss: issuer, sub, execution, aud: proof.audience, jti: crypto.randomUUID(), iat: now, nbf: now, exp: now + 300,
   }).setProtectedHeader({ alg: "RS256", kid: workerKey.kid }).sign(signing.privateKey);
   const policy = { invited: [oid], approved: scopes, reviewed: scopes, rights: ["fixture.read", "fixture.write"] };
-  const microsoft = provider(null, { tid: tenant, oid, clientId: ENTRA_CLIENT_ID });
   microsoft.fields = { access_token: token, scope: scopes.join(" "), expires_in: 600 };
   const issuerWorker = (name, issue) => ({
     name, compatibilityDate: gateway.compatibility_date, modules: true,
@@ -107,7 +106,7 @@ test("workerd orders standalone SQLite grants and dispatches through the private
       compatibilityFlags: gateway.compatibility_flags,
       script: await bundle(resolve(app, gateway.main)),
       bindings: {
-        ...gateway.vars,
+        ...gateway.vars, ...microsoft.pins,
         BROKER_POLICY: JSON.stringify({ version: "test", tenants: { [tenant]: policy } }),
         BROKER_KEYS: JSON.stringify({ active: "test", keys: { test: randomBytes(32).toString("base64url") } }),
       },
