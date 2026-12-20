@@ -1,3 +1,4 @@
+import { libraryPair, libraryRoot } from "./resolution-libraries.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { isChangeContract } from "../../packages/graph/src/change.ts";
@@ -306,7 +307,7 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
     checkRoute(source, transport, workbookTemplate(transport, byId));
     const shared = sharedMailEvidence(transport, source, byId, id => members.get(id), pages);
     const membership = membershipEvidence(transport, source, byId, id => members.get(id), pages);
-    if (membership) helpers.set(source.id, membership);
+    if (membership?.length) helpers.set(source.id, [...new Set([...(helpers.get(source.id) ?? []), ...membership])]);
     const peer = peerEvidence(transport, source, byId, id => members.get(id), pages);
     if (peer) helpers.set(source.id, peer);
     if (shared) helpers.set(source.id, shared);
@@ -320,7 +321,7 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
     }
     assert("role" in transport ? transport.role === "change" && (transport.effect === "write" || transport.effect === "send") :
       transport.effect === "read", "invalid primary role");
-    assert(!anchors.has(source.id) || taskEdits.has(source.id) || documentSources.has(source.id) || source.id === stream ||
+    assert(!anchors.has(source.id) || source.id === libraryRoot || taskEdits.has(source.id) || documentSources.has(source.id) || source.id === stream ||
       source.id === directory || source.id === itemSource || notebooks.has(source.id) || calendarPairs.has(source.id) || mentions.has(source.id) ||
       profilePairs.has(source.id) || eventRolePairs.has(source.id), "overlapping transport selections");
     anchors.add(source.id);
@@ -434,7 +435,7 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
         if (proof.sourceId === stream) {
           assert(proof.kind === "selected" && JSON.parse(proof.preconditions).binary === "textRange",
             "expected text range primary");
-        } else if (proof.sourceId === directory) assert(proof.siblings.length <= 3);
+        } else if (proof.sourceId === directory || proof.sourceId === libraryRoot) assert(proof.siblings.length <= 3);
         else if (!document) assert(proof.siblings.length === 1, "expected exactly one sibling");
         for (const second of proof.siblings) {
           assert(second.sourceId === proof.sourceId && second.kind === proof.kind && !("siblings" in second) &&
@@ -447,6 +448,8 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
             assert.deepEqual(JSON.parse(second.preconditions).consumes, JSON.parse(proof.preconditions).consumes,
               "different saved file producers");
             formats.add(format);
+          } else if (proof.sourceId === libraryRoot) {
+            libraryPair(proof, second);
           } else if (proof.sourceId === itemSource) {
             titlePair(proof, second);
           } else if (proof.sourceId === directory) {
