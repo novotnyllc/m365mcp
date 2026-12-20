@@ -347,3 +347,43 @@ test("Title has its own read grant, exact expansion and matching list item", asy
   respond({ ...row, id: "8" });
   await assert.rejects(reader.read(grant, "sharepoint.items.title", args), { code: "provider_error" });
 });
+
+test("web part titles and positions preserve page order and do not expose HTML or settings", async t => {
+  const { followed, read, denied, reader, grant, respond } = fixture(t);
+  const parent = await followed();
+  const article = await read("pages.articles", parent, root + "/pages/microsoft.graph.sitePage",
+    pageSelect + ",promotionKind,showComments", { id: other, title: "Overview" });
+  const page = { ...parent, pageId: article.id };
+  const path = root + "/pages/" + other + "/microsoft.graph.sitePage";
+  const data = { title: "Image", dataVersion: "1.9" };
+  const image = { id: web, webPartType: "PRIVATE", data: { ...data, properties: { image: "PRIVATE" },
+    serverProcessedContent: { links: ["PRIVATE"] }, audiences: ["PRIVATE"], description: "PRIVATE" } };
+  const text = { id: collection, innerHtml: "<p>PRIVATE</p>" };
+  respond({ value: [text, image] });
+  const parts = await reader.read(grant, "sharepoint.pages.parts", page);
+  assert.deepEqual(parts.items.map(part => part.data), [undefined, data]);
+  assert.doesNotMatch(JSON.stringify(parts), /PRIVATE|innerHtml|sharepoint\.com/);
+  assert.match(String(parts.items[0]?.id), /^ref_/);
+  const row = await read("pages.parts", page, path + "/webparts", "", image);
+  const selected = { ...page, partId: row.id };
+  const detail = path + "/webParts/" + web;
+  const result = await read("pages.part", selected, detail, "", image, true);
+  assert.deepEqual(result, { id: row.id, data });
+  const placement = { columnId: 1, horizontalSectionId: 2, isInVerticalSection: false };
+  assert.deepEqual(await read("pages.position", selected, detail + "/getPositionOfWebPart", "",
+    { ...placement, webpartIndex: "PRIVATE" }, true), placement);
+  const canvas = path + "/canvasLayout";
+  const vertical = await read("pages.verticalParts", page, canvas + "/verticalSection/webparts", "", text);
+  assert.deepEqual(Object.keys(vertical), ["id"]);
+  const sections = canvas + "/horizontalSections";
+  const section = await read("pages.sections", page, sections, "id,layout,emphasis", { id: "1", layout: "oneColumn" });
+  const one = { ...page, sectionId: section.id };
+  const column = await read("pages.columns", one, sections + "/1/columns", "id,width", { id: "1", width: 12 });
+  const cell = await read("pages.columnParts", { ...one, columnId: column.id }, sections + "/1/columns/1/webparts", "", image);
+  assert.deepEqual(cell.data, data);
+  for (const partId of [cell.id, vertical.id, article.id, web, "1"]) {
+    await denied("pages.position", { ...page, partId });
+  }
+  respond(text);
+  await assert.rejects(reader.read(grant, "sharepoint.pages.part", selected), { code: "provider_error" });
+});

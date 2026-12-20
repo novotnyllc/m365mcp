@@ -80,8 +80,17 @@ const listType = list + "/contentTypes/{contentType-id}";
 const layout = page + "/canvasLayout";
 const section = layout + "/horizontalSections/{section-id}";
 const inSection = child(inPage, "section-id", "sectionId", "id", "1", "sharepoint.pages.sections");
+const inColumn = child(inSection, "column-id", "columnId", "id", "1", "sharepoint.pages.columns");
 const sectionFields = { id: "id", layout: "string", emphasis: text } as const;
 const width = { id: "id", width: "number" } as const;
+// A text web part has no standard data. Keep its place in page order without
+// exposing HTML, audience settings, links, properties or processed content.
+const partFields = { id: "guid", data: { optional: { nullable: { title: text, dataVersion: text } } } } as const;
+const parts = { ...pages, ...inPage, documentation: "webpart-list", fields: partFields,
+  skipSelect: true, skipTop: true } as const;
+const inPart = child(inPage, "webpart-id", "partId", "guid", guid, "sharepoint.pages.parts");
+const part = page + "/webParts/{webpart-id}";
+const coordinate = { optional: { nullable: "number" } } as const;
 const progress = {
   status: "string", type: text, percentageComplete: { optional: { nullable: "number" } },
   createdDateTime: text, lastActionDateTime: text,
@@ -406,7 +415,7 @@ export const reads: readonly ReadContract[] = [
     terms: "page section columns widths columnas anchos sección página ページ セクション 列幅",
   }),
   defineRead({
-    ...pages, ...child(inSection, "column-id", "columnId", "id", "1", "sharepoint.pages.columns"),
+    ...pages, ...inColumn,
     op: "sharepoint.pages.column", path: section + "/columns/{column-id}", paging: "single",
     operationId: "v1.0:api/horizontalsectioncolumn-get.md#GET /sites/{}/pages/{}/microsoft.graph.sitePage/canvasLayout/horizontalSections/{}/columns/{}",
     documentation: "horizontalsectioncolumn-get", fields: width,
@@ -421,6 +430,47 @@ export const reads: readonly ReadContract[] = [
     label: { en: "Check a page side section", es: "Consultar la sección vertical", ja: "ページの垂直セクションを確認" },
     description: "Check the emphasis setting of the selected page’s vertical section.",
     terms: "vertical section emphasis sección vertical énfasis 垂直 セクション 強調",
+  }),
+  defineRead({
+    ...parts, op: "sharepoint.pages.parts", path: page + "/webparts",
+    operationId: "v1.0:api/webpart-list.md#GET /sites/{}/pages/{}/microsoft.graph.sitePage/webparts",
+    produces: produces("sharepoint.pages.parts"),
+    label: { en: "List page web parts", es: "Ver elementos web de la página", ja: "ページの Web パーツ一覧" },
+    description: "Read web parts in page order, with titles and data versions where available. Page text and settings are omitted.",
+    terms: "page web parts order title elementos web orden título ページ Web パーツ 順序 タイトル",
+  }),
+  defineRead({
+    ...parts, op: "sharepoint.pages.verticalParts", path: layout + "/verticalSection/webparts",
+    operationId: "v1.0:api/webpart-list.md#GET /sites/{}/pages/{}/microsoft.graph.sitePage/canvasLayout/verticalSection/webparts",
+    produces: produces("sharepoint.pages.verticalParts"),
+    label: { en: "List web parts in a page sidebar", es: "Ver elementos web de la sección vertical", ja: "垂直セクションの Web パーツ一覧" },
+    description: "Read the order and available titles of web parts in the selected page’s vertical section.",
+    terms: "vertical section web parts sidebar sección vertical elementos web 垂直 セクション Web パーツ",
+  }),
+  defineRead({
+    ...parts, ...inColumn, op: "sharepoint.pages.columnParts", path: section + "/columns/{column-id}/webparts",
+    operationId: "v1.0:api/webpart-list.md#GET /sites/{}/pages/{}/microsoft.graph.sitePage/canvasLayout/horizontalSections/{}/columns/{}/webparts",
+    produces: produces("sharepoint.pages.columnParts"),
+    label: { en: "List web parts in a page column", es: "Ver elementos web de una columna", ja: "ページ列の Web パーツ一覧" },
+    description: "Read the order and available titles of web parts in one column of the selected page section.",
+    terms: "column web parts section columna elementos web sección 列 Web パーツ セクション",
+  }),
+  defineRead({
+    ...pages, ...inPart, op: "sharepoint.pages.part", path: part,
+    operationId: "v1.0:api/webpart-get.md#GET /sites/{}/pages/{}/microsoft.graph.sitePage/webParts/{}",
+    documentation: "webpart-get", paging: "single", fields: partFields, skipSelect: true,
+    label: { en: "Check a page web part", es: "Consultar un elemento web de página", ja: "ページの Web パーツを確認" },
+    description: "Check one web part’s title and data version where available, without its contents or settings.",
+    terms: "web part title version elemento web título versión Web パーツ タイトル バージョン",
+  }),
+  defineRead({
+    ...pages, ...inPart, op: "sharepoint.pages.position", path: part + "/getPositionOfWebPart",
+    operationId: "v1.0:api/webpart-getposition.md#GET /sites/{}/pages/{}/microsoft.graph.sitePage/webParts/{}/getPositionOfWebPart",
+    documentation: "webpart-getposition", paging: "single", skipSelect: true,
+    fields: { isInVerticalSection: "boolean", horizontalSectionId: coordinate, columnId: coordinate },
+    label: { en: "Locate a web part on a page", es: "Localizar un elemento web en la página", ja: "ページの Web パーツの位置を確認" },
+    description: "Check whether a selected web part is in the sidebar and read its section and column numbers when available.",
+    terms: "web part position section column ubicación elemento web sección columna Web パーツ 位置 セクション 列",
   }),
   defineRead({
     ...base, ...inSite, topic: "sharepoint.sites", op: "sharepoint.sites.progress", path: site + "/operations",
