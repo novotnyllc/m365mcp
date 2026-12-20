@@ -11,12 +11,12 @@ const notices = {
     program: programRight.description,
     pending: "Requires administrator approval",
     empty: "No access options are available for this account.",
-    intro: "Choose the actions you want to allow. You’ll review each change before it happens.",
-    separate: "Choose individually", separateHelp: "These options are excluded from presets.",
-    reset: "Applying a preset clears individual overrides in that group.",
+    intro: "You’ll approve each change separately.",
+    separate: "Separate permissions", separateHelp: "Select each one yourself. Presets never enable these actions.",
+    reset: "Choosing a preset resets the individual choices in that group.",
     messages: "Messages and folders", drafts: "Drafts",
     off: "Off", read: "Read", both: "Read & write", write: "Write", mixed: "Mixed",
-    added: "Added", removed: "Removed", selected: "Selected", privacy: "Account information",
+    added: "Added", removed: "Removed", selected: "Selected", privacy: "What the client can see",
   },
   es: {
     profile: "El cliente y su modelo pueden ver el identificador de tu cuenta, tu nombre, correo electrónico, organización y resultados solicitados si están disponibles. El identificador se mantiene al volver a conectarte.",
@@ -29,7 +29,7 @@ const notices = {
     reset: "Aplicar un ajuste elimina las excepciones individuales de ese grupo.",
     messages: "Mensajes y carpetas", drafts: "Borradores",
     off: "Desactivado", read: "Lectura", both: "Lectura y escritura", write: "Escritura", mixed: "Mixto",
-    added: "Añadidas", removed: "Eliminadas", selected: "Seleccionadas", privacy: "Información de la cuenta",
+    added: "Añadidas", removed: "Eliminadas", selected: "Seleccionadas", privacy: "Información que verá el cliente",
   },
   ja: {
     profile: "クライアントとそのモデルには、アカウント識別子、利用可能な名前、メールアドレス、組織名、要求された結果が表示されます。再接続しても識別子は変わりません。",
@@ -42,9 +42,42 @@ const notices = {
     reset: "一括設定を適用すると、グループ内の個別設定が解除されます。",
     messages: "メッセージとフォルダー", drafts: "下書き",
     off: "オフ", read: "読み取り", both: "読み書き", write: "書き込み", mixed: "混在",
-    added: "追加", removed: "削除", selected: "選択済み", privacy: "アカウント情報",
+    added: "追加", removed: "削除", selected: "選択済み", privacy: "クライアントに表示される情報",
   },
 };
+
+const descriptions = new Map([
+  ["mail.read", {
+    en: "View folders, search messages and read mail in your mailbox.",
+    es: "Ver carpetas, buscar mensajes y leer correos de tu buzón.",
+    ja: "自分のメールボックス内のフォルダーを表示し、メッセージを検索して本文を読みます。",
+  }],
+  ["mail.move", {
+    en: "Move one message to another folder in your mailbox.",
+    es: "Mover un mensaje a otra carpeta de tu buzón.",
+    ja: "メッセージを自分のメールボックス内の別のフォルダーに移動します。",
+  }],
+  ["mail.createDraft", {
+    en: "Save a plain-text message in Outlook for you to send.",
+    es: "Guardar un borrador de texto sin formato para que lo envíes desde Outlook.",
+    ja: "プレーンテキストの下書きを保存します。送信は Outlook で行ってください。",
+  }],
+  ["mail.createReply", {
+    en: "Prepare a reply in the original conversation for you to send.",
+    es: "Preparar una respuesta en la conversación original para que la envíes.",
+    ja: "元の会話に返信の下書きを作成します。送信は Outlook で行ってください。",
+  }],
+  ["mail.editDraft", {
+    en: "Edit a draft without sending it. You could lose changes saved in Outlook at the same time.",
+    es: "Editar un borrador sin enviarlo. Los cambios que guardes a la vez en Outlook podrían perderse.",
+    ja: "下書きを送信せずに編集します。同時に Outlook で保存した変更が失われる場合があります。",
+  }],
+  ["mail.send", {
+    en: "Send a new plain-text message after your approval. Send existing drafts yourself in Outlook.",
+    es: "Enviar un mensaje de texto sin formato tras tu aprobación. Envía tú los borradores existentes en Outlook.",
+    ja: "承認後にプレーンテキストの新規メールを送信します。既存の下書きは Outlook で手動送信してください。",
+  }],
+]);
 
 const icons = new Map([
   ["mail", "M3 5h18v14H3z M3 6l9 7 9-7"],
@@ -102,21 +135,31 @@ export const renderChoices: NonNullable<BrokerOptions["renderChoices"]> = (_, ri
   const workload = (right: Right) => right.id.split(".", 1)[0] ?? "";
   const groups = Map.groupBy([...available, ...context.pending], workload);
   const selected = new Set(context.selected);
+  const prior = new Set(context.prior ?? context.selected);
 
   function action({ right, access }: Choice) {
     const checked = selected.has(right.id) ? " checked" : "";
-    const description = right.id === programRight.id ? text.program : right.description;
+    const description = right.id === programRight.id ? text.program : descriptions.get(right.id)?.[locale] ?? right.description;
     const scopes = right.scopes.length ? `<code>${escape(right.scopes.join(" "))}</code>` : "";
-    return `<label class="pick-row"><input type="checkbox" data-access="${access}" name="right" value="${escape(right.id)}"${checked}>
+    return `<label class="pick-row"><input type="checkbox" autocomplete="off" data-access="${access}"${prior.has(right.id) ? " data-prior" : ""} name="right" value="${escape(right.id)}"${checked}>
       <span><strong>${escape(localizedLabel(right, locale))}</strong> <span data-change></span>
       <span class="pick-description">${escape(description)}</span></span>${scopes}</label>`;
   }
 
-  function controls(choices: Choice[], title: string) {
+  function controls(choices: Choice[], title: string, subgroup = false) {
     const read = choices.some(c => c.access === "read");
     const write = choices.some(c => c.access === "write");
     const writeLabel = read ? text.both : text.write;
     const state = `<span data-enhance hidden data-state data-off="${text.off}" data-read="${text.read}" data-write="${escape(writeLabel)}"></span>`;
+    if (subgroup) {
+      const buttons = `<select hidden data-enhance data-level aria-label="${escape(title)}">
+        <option value="off">${text.off}</option>
+        ${read ? `<option value="read">${text.read}</option>` : ""}
+        ${write ? `<option value="write">${escape(writeLabel)}</option>` : ""}
+        <option disabled value="mixed">${text.mixed}</option>
+      </select>`;
+      return { state: "", buttons };
+    }
     const buttons = !read && !write ? "" : `<div data-enhance hidden class="pick-options" role="group" aria-label="${escape(title)}">
       <button type="button" data-preset="off">${text.off}</button>
       ${read ? `<button type="button" data-preset="read">${text.read}</button>` : ""}
@@ -132,40 +175,43 @@ export const renderChoices: NonNullable<BrokerOptions["renderChoices"]> = (_, ri
       <h3 class="pick-alert">${text.separate}</h3>
       <p data-enhance hidden class="pick-note">${text.separateHelp}</p>${rows}</div>`;
     if (!multiple || !first.title) return `<div class="pick-section">${rows}</div>`;
-    const { state, buttons } = controls(items, first.title);
+    const { buttons } = controls(items, first.title, true);
     return `<section class="pick-section" data-subgroup="${escape(first.section)}" data-block>
-      <div class="pick-sub"><div class="pick-title"><h3>${escape(first.title)}</h3>${state}</div>
-      ${items.length > 1 ? buttons : ""}</div>${rows}</section>`;
+      <div class="pick-sub"><h3>${escape(first.title)}</h3>
+      ${buttons}</div>${rows}</section>`;
   }
 
-  const sections = Array.from(groups, ([id, group]) => {
+  const sections = Array.from(groups, ([id, group], index) => {
     const title = localizedGroup(group[0]!, locale);
     const items = available.filter(right => workload(right) === id).map(r => choice(r, text));
     const pending = context.pending.filter(right => workload(right) === id);
     const { state, buttons } = controls(items, title);
-    const multiple = groups.size > 1;
-    const heading = `<div class="pick-title">${icon(icons.get(id) ?? "M3 3h18v18H3z")}
-      <span class="pick-name">${escape(title)}</span>${items.length ? state : text.pending}
-      ${multiple ? icon("M9 6l6 6-6 6", true) : ""}</div>`;
-    const header = multiple ? `<summary class="pick-head">${heading}</summary>
-      ${buttons ? `<div class="pick-sub">${buttons}</div>` : ""}` : `<div class="pick-head">${heading}${buttons}</div>`;
+    const expanded = groups.size === 1 || items.some(c => selected.has(c.right.id) || prior.has(c.right.id));
+    const header = `<div class="pick-head">
+      <h2><button data-expand aria-controls="pick-${index}" aria-expanded="true" type="button" disabled>
+        ${icon(icons.get(id) ?? "M3 3h18v18H3z")}
+        <span class="pick-name">${escape(title)}</span>${items.length ? state : ""}
+        ${pending.length ? `<span class="pick-wait">${text.pending}</span>` : ""}
+        ${icon("M9 6l6 6-6 6", true)}
+      </button></h2>${buttons}</div>`;
     const ordinary = Map.groupBy(items.filter(item => item.access !== "individual"), item => item.section);
     const separate = items.filter(item => item.access === "individual");
     const rows = [...ordinary.values()].map(sub => section(sub, ordinary.size > 1)).join("");
     const holds = pending.map(right => `<li>${escape(localizedLabel(right, locale))}</li>`).join("");
-    const body = `${header}${rows}${separate.length ? section(separate, false) : ""}
-      ${holds ? `<div class="pick-section pick-pending"><strong>${text.pending}</strong><ul>${holds}</ul></div>` : ""}`;
-    const attrs = `class="pick-group" data-workload="${escape(id)}" aria-label="${escape(title)}"${items.length ? " data-block" : ""}`;
-    if (!multiple) return `<section ${attrs}>${body}</section>`;
-    return `<details ${attrs}${items.some(c => selected.has(c.right.id)) ? " open" : ""}>${body}</details>`;
+    return `<section class="pick-group" data-workload="${escape(id)}" aria-label="${escape(title)}"
+        ${items.length ? "data-block" : ""}${expanded ? " data-open" : ""}>
+      ${header}
+      <div id="pick-${index}">${rows}${separate.length ? section(separate, false) : ""}
+      ${holds ? `<div class="pick-section pick-pending"><strong>${text.pending}</strong><ul>${holds}</ul></div>` : ""}
+      </div></section>`;
   });
   const shared = available.filter(r => r.scopes.includes("Mail.ReadWrite")).length > 1;
   return `<div class="access-picker" lang="${locale}" data-mixed="${text.mixed}" data-selected="${text.selected}"
-    data-added="${text.added}" data-removed="${text.removed}"${selected.size ? " data-replacing=\"yes\"" : ""}>
+    data-added="${text.added}" data-removed="${text.removed}"${prior.size ? " data-replacing=\"yes\"" : ""}>
     ${available.length ? `<p class="pick-intro">${text.intro} <span data-enhance hidden>${text.reset}</span></p>` : ""}
     ${sections.join("")}
-    <p data-enhance hidden data-tally role="status"></p>
+    <p ${available.length ? "data-enhance " : ""}hidden data-tally role="status"></p>
     ${shared ? `<p class="pick-info">${text.shared}</p>` : ""}
-    <details class="pick-info"><summary>${text.privacy}</summary><p>${text.profile}</p></details>
+    ${available.length ? `<p class="pick-info"><strong>${text.privacy}</strong> ${text.profile}</p>` : ""}
   </div>`;
 };
