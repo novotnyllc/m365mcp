@@ -1,3 +1,4 @@
+import { recall, unsubscribe } from "../../../packages/graph/src/changes/mail-actions.ts";
 import { changes } from "../../../packages/graph/src/changes/mail.ts";
 import { reads } from "../../../packages/graph/src/reads/mail.ts";
 import type { Resolution } from "../resolution.ts";
@@ -400,4 +401,33 @@ export const resolutions: readonly Resolution[] = [
   ...change("mail.messages.organize", "beta:me.UpdateMessages",
     "Keep the stable draft edit separate. The beta message update changes only supplied categories or follow-up state.",
     ["beta:me.GetMessages", "Read the subject and current message metadata using Mail.Read before the bounded update."]),
+];
+
+// The two actions have different side effects and lookup requirements. Keep
+// their evidence separate from the ordinary property changes and from bulk.
+function actionLookup(action: typeof recall, index: number, sourceId: string, reason: string) {
+  const read = action.preflights[index];
+  if (!read || sourceId !== "beta:" + read.operationId) throw new Error("Unexpected mail action lookup");
+  return { ...read, sourceId, reason, transportId: read.id };
+}
+
+export const actionResolutions: readonly Resolution[] = [
+  {
+    ...recall.transport, sourceId: "beta:api/message-recall.md#POST /me/mailFolders/sentitems/messages/{}/recall",
+    path: "/me/mailFolders/sentitems/messages/{}/recall", kind: "omission", familyEffect: "recall",
+    transportId: "mail.recall", reason: "The documented Sent Items action takes no body. A 202 only acknowledges submission.",
+    preflights: [
+      actionLookup(recall, 0, "beta:me.GetMessages", "Bind the original message, version, sender and every recipient group."),
+      actionLookup(recall, 1, "beta:me.GetMailFolders", "Resolve that parent ID to the well-known Sent Items folder."),
+    ],
+  },
+  {
+    ...unsubscribe.transport, sourceId: "beta:users.user.messages.message.unsubscribe", kind: "selected",
+    familyEffect: "send and delete", transportId: "mail.unsubscribe",
+    reason: "Only the authenticated user's object ID can bind the named user path. Require mail read, send and removal choices.",
+    preflights: [
+      actionLookup(unsubscribe, 0, "beta:me.GetMessages",
+        "Require one matching mailto command in the original header and parsed unsubscribe data on the signed-in mailbox."),
+    ],
+  },
 ];

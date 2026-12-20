@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { classify, type Source } from "../families.ts";
-import { area, resolutions } from "./mail.ts";
+import { actions, reviewedActions } from "../../../packages/graph/src/changes/mail-actions.ts";
+import { reads } from "../../../packages/graph/src/reads/mail.ts";
+import { resolveSources, trustedChanges, trustedReads, verifyPrerequisites, type Resolution } from "../resolution.ts";
+import { classify, documentationSource, families, type Source } from "../families.ts";
+import { actionResolutions, area, resolutions } from "./mail.ts";
 
 function operation(method: string, path: string, pages: string[] = [], version = "beta") {
   const row: Source = {
@@ -164,4 +167,38 @@ test("Mail changes require an independent item check except for the two fixed ro
   }
   assert.deepEqual(seen, ["mail.folders.create", "mail.folders.createChild", "mail.folders.rename",
     "mail.categories.create", "mail.categories.recolor", "mail.notes.rename", "mail.messages.organize"]);
+});
+
+test("only named recall and unsubscribe approvals pair with the exact ordered lookup proofs", () => {
+  const request = "POST /me/mailFolders/sentitems/messages/{}/recall";
+  const topic = "Mail";
+  const source: Source[] = [documentationSource("beta", "message-recall", ["Mail.ReadWrite"], {
+    topic, subgroup: "messages", request,
+  })];
+  const pages = new Map([["beta:api/message-recall.md", ["Mail.ReadWrite"]]]);
+  for (const [method, path, operationId, page, scope] of [
+    ["GET", "/me/messages/{message-id}", "me.GetMessages", "message-get", "Mail.Read"],
+    ["GET", "/me/mailFolders/{mailFolder-id}", "me.GetMailFolders", "mailfolder-get", "Mail.ReadWrite"],
+    ["POST", "/users/{user-id}/messages/{message-id}/unsubscribe", "users.user.messages.message.unsubscribe",
+      "message-unsubscribe", "Mail.Send"],
+  ] as const) {
+    source.push({ kind: "operation", id: "beta:" + operationId, topic, subgroup: "messages", scopes: [scope],
+      version: "beta", method, path, documentation: [page], operationId, grouped: [], selector: path.split("/")[1] ?? "",
+      unusual: false, body: false, parameters: [] });
+    pages.set("beta:api/" + page + ".md", [scope]);
+  }
+  const selected = trustedChanges(reviewedActions, []);
+  assert.deepEqual(selected.map(t => t.id), ["mail.recall", "mail.unsubscribe"]);
+  verifyPrerequisites([...trustedReads(reads), ...selected]);
+  const groups = families([{ ...area, rules: area.rules.filter(r =>
+    ["recall", "messages", "folders", "message-actions"].includes(r.id)) }], source);
+  const resolve = (proof: readonly Resolution[], entries = selected) =>
+    resolveSources(groups, pages, entries, new Map([[topic, proof]]));
+  const result = resolve(actionResolutions);
+  assert.deepEqual(result.map(r => r.kind), ["omission", "pending", "pending", "selected"]);
+  const [first, second] = actionResolutions;
+  assert.ok(first && first.kind === "omission" && first.preflights && second && second.kind === "selected");
+  assert.throws(() => resolve([{ ...first, preflights: first.preflights?.toReversed() }, second]));
+  assert.throws(() => resolve([{ ...first, transportId: second.transportId }, second]));
+  assert.throws(() => resolve(actionResolutions, trustedChanges(actions, [])));
 });
