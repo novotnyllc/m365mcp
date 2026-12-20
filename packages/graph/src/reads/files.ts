@@ -185,9 +185,8 @@ export const rootSearch = defineRead({
   localItem: true, matchArgs: { "parentReference.driveId": "driveId" },
   fields: { id: "driveItemId", name: "string", size: "number", file: { nullable: { mimeType: "string" } }, folder: { nullable: { childCount: "number" } } },
 });
-export const reads = Object.freeze([listDrives, rootChildren, itemGet, itemChildren, itemVersions, textRange, textDownload]);
-// Offline export: the bounded search read awaits the m365 consent and discovery pin before it joins the shared array.
-export const pendingSearchReads = Object.freeze([rootSearch]);
+export const reads = Object.freeze([listDrives, rootChildren, itemGet, itemChildren, itemVersions, textRange, textDownload, rootSearch]);
+
 // Build-only evidence: the unverified v1.0 redirect read is in the shared evidence array and is excluded from release selection by the registry.
 export const buildOnlyReads = Object.freeze([textDownload]);
 // Offline export: Office text reads are proved here but not yet registered. The integrator registers them only after the m365 choice topic and verified assembly.
