@@ -3,7 +3,7 @@
 // choice. It cannot create rights or substitute for event-state validation.
 export function calendarIntent(text: string, acts: ReadonlySet<string>, readOnly: boolean) {
   if (readOnly) return;
-  const privateEvent = /\b(?:appointment|cita|focus block|personal block|bloque de concentracion)\b|予約|集中時間|自分用の予定/u.test(text);
+  const privateEvent = /\b(?:appointment|cita|focus block|personal block|bloque de concentracion)\b|予約|集中時間|自分用の予定|一人で|自分だけ/u.test(text);
   const noGuests = /\b(?:without|no|sin)\s+(?:any |sending |enviar )?(?:invit\w*|guests|attendees|asistentes|participants|participantes)\b|招待(?:状)?(?:を|は)?(?:せず|なし|しない|不要|いらない)|参加者なし/u.test(text);
   const meeting = /\b(?:meetings?|conference|call|reunion|reuniones|reunirnos|reunirse|videollamada|junta|attendees?|guests?|asistentes?|invitados?|participantes?)\b|会議|打ち合わせ|ミーティング|参加者|出席者/u.test(text);
   const invitation = /\b(?:invitation|invite|invites|invitations|invita(?:r)?|invitacion|invitaciones|convocatoria|rsvp|organizer|organiser|organizador|anfitrion)\b|招待|主催者|出欠/u.test(text);
@@ -34,7 +34,7 @@ export function calendarIntent(text: string, acts: ReadonlySet<string>, readOnly
   if (invitation && /\b(?:e-?mail|correo)\b|メール/u.test(medium)) return 'unsupported';
   if (/\b(?:mail|email|correo|attachment|adjunto|folder|carpeta|task|tarea|planner|chat|channel|canal|post|transcript|recording|attendance)\b|メール|フォルダ|タスク|チャット|チャネル|文字起こし|録画|出席レポート/u.test(medium)) return;
   if (meeting && /\b(?:without|sin) (?:notifying|sending updates|avisar|notificar)\b|通知(?:しない|せず)/u.test(text)) return 'unsupported';
-  const declineReply = /\b(?:rsvp|reply|respond|say) no\b|\b(?:responde|contesta|dile|di) que no\b/u.test(text);
+  const declineReply = /\b(?:rsvp|reply|respond|say|send (?:a|an)) no\b|\b(?:responde|contesta|dile|di) que no\b/u.test(text);
   if (/\b(?:never|do not|don't|no quiero|no cambies|no canceles)\b|しないで|やめてください/u.test(text)) return;
 
   const scope = !single && /\b(?:entire|whole|all|every|toda|todas) (?:the |la |las )?(?:series?|occurrences|instances|sessions|sesiones|ocurrencias|meetings|reuniones)\b|\b(?:series|serie|recurring|recurrente)\b|定期|シリーズ全体|すべての回|全回|全ての予定/u.test(text);
@@ -42,8 +42,8 @@ export function calendarIntent(text: string, acts: ReadonlySet<string>, readOnly
   // An inability to attend is negative even though it contains “attend”.
   const inability = /\b(?:cannot|can't|won't|unable to|will not) (?:make|attend|join|come|be there)|\bno (?:puedo |voy a )?(?:asistir|ir)\b|参加(?:できない|しません)/u.test(text);
   const tentative = /\b(?:tentative(?:ly)?|maybe|provisiona(?:l|lmente)|quiza[s]?|tal vez|might attend|may be able|may attend|might make|not sure|possibly)\b|仮(?:の)?(?:出席|承諾|参加)|仮で|未定|暫定/u.test(text);
-  const yes = !inability && /\b(?:accept|(?:rsvp|reply|respond|say) yes|confirm attendance|accepting|(?:i am|i'm) attending|(?:will|i'll) (?:attend|be there|join)|voy a asistir|count me in|acepta(?:r|la)?|(?<!no )asistire|confirmar? asistencia|si asistire)\b|承諾|出席(?:で|する|します)|参加(?:で|と回答|する|します)|受諾/u.test(text);
-  const no = inability || /\b(?:decline|reject|turn down|(?:rsvp|reply|respond|say) no|cannot attend|can't attend|won't attend|declina(?:r)?|rechaza(?:r)?|no asistire|no puedo asistir)\b|辞退|欠席|不参加|断って|断る/u.test(text);
+  const yes = !inability && /\b(?:accept|(?:rsvp|reply|respond|say|send (?:a|an)) yes|confirm attendance|accepting|(?:i am|i'm) attending|(?:will|i'll) (?:attend|be there|join)|voy a asistir|count me in|acepta(?:r|la)?|(?<!no )asistire|confirmar? asistencia|si asistire)\b|承諾|出席(?:で|する|します)|参加(?:で|と回答|する|します)|受諾/u.test(text);
+  const no = inability || /\b(?:decline|reject|turn down|(?:rsvp|reply|respond|say|send (?:a|an)) no|cannot attend|can't attend|won't attend|declina(?:r)?|rechaza(?:r)?|no asistire|no puedo asistir)\b|辞退|欠席|不参加|断って|断る/u.test(text);
   const recipient = meeting || invitation || single || privateEvent;
   const response = /\b(?:respond|reply|tell|send|rsvp|mark|answer|put me down|contesta|responde|dile|avisa|marca|confirma|confirmar)\b|回答|返事|返信|通知|伝え|連絡|受けて/u.test(text);
   if (recipient && (yes || no || declineReply || (tentative && response))) {
@@ -57,14 +57,14 @@ export function calendarIntent(text: string, acts: ReadonlySet<string>, readOnly
     /(?:時間|日時|開始|終了).*(?:遅く|早く|後ろ|ずら|変え)/u.test(text);
   const cancel = acts.has('delete') ||
     /\b(?:cancel|call off|scrap|take .+ off|cancela(?:r)?|anula(?:r)?|suprime|borra(?:r)?)\b|キャンセル|中止|削除|取消|取り消|消して/u.test(text);
-  const invite = !noGuests && /(?:\binvite\s+(?!to\b|from\b|for\b)(?=[a-z]+\s+to\b)|^invite\s|\band invite\b|\b(?:send (?:an? |the )?(?:meeting )?(?:invitations?|invites?)|convoca(?:r)?|invita(?:r)?|enviar? (?:las? |una )?invitacion(?:es)?)\b)|招待(?:を)?(?:送|し|する|出して)|案内を送/u.test(text);
+  const invite = !noGuests && /(?:\binvite\s+(?!to\b|from\b|for\b)(?=[a-z]+\s+to\b)|^invite\s|\band invite\b|\b(?:send (?:an? |the )?(?:meeting )?(?:invitations?|invites?)|convoca(?:r)?|invita(?:r)?|enviar? (?:las? |una )?invitacion(?:es)?)\b)|招待(?:状)?(?:を)?(?:[^。!?]{1,32}に)?(?:送|し|する|出して)|案内を送/u.test(text);
   // A named recipient can come between the verb and invitation. An
   // existing invitation or a forwarding request is not a new meeting.
   const issue = acts.has('send') && meeting && invitation && event && !acts.has('forward') &&
     /\b(?:an? (?:new )?meeting invit(?:ation|e)|una (?:nueva )?invitacion)\b/.test(text) &&
     !/\b(?:existing|original|this|that|esta|esa|originales)\b|既存|この招待/.test(text);
   const create = acts.has('create') || issue || invite || block || (scheduling && meeting && invitation) ||
-    /\b(?:book|block|bloquea(?:r)?|reserve|arrange|set up|schedule (?:a|an|my|the|our|this|new|weekly)|put .+ on|programa(?:r)?|reserva(?:r)?|agenda(?:r|me)? una|pon(?:me)? (?:una |la )?cita|crea(?:r)?)\b|入れて|押さえ|確保|設定し|作成|登録し|予定を立て/u.test(text);
+    /\b(?:book|block|bloquea(?:r)?|reserve|arrange|set up|schedule (?:a|an|my|the|our|this|new|weekly)|put .+ on|programa(?:r)?|reserva(?:r)?|agenda(?:r|me)? una|pon(?:me)? (?:una |la )?cita|crea(?:r)?)\b|入れて|押さえ|確保|設定し|作成|登録し|予定を立て|予定にし/u.test(text);
   if (!reschedule && !cancel && !create) return;
   if (invitation && !meeting && !create && !privateEvent) return 'unsupported';
   const appointment = privateEvent || noGuests || block ||

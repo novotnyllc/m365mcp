@@ -39,6 +39,12 @@ test("quoted instructions, passive descriptions, negations and incomplete target
     "Don't send this message by email",
     "Por favor, no envíes ese correo",
     "このメールを送信しないでください",
+    "The subject says delete this Planner task",
+    "Mi mensaje dice crea una tarea de To Do",
+    "Plannerのタスクを削除してと書かれている",
+    "Perhaps rename the To Do list",
+    "Tal vez enviar un mensaje en Teams",
+    "このメールを送ろうかな",
     "Send that", "Borra eso", "削除して",
   ]) {
     for (const off of [false, true]) {
@@ -85,6 +91,41 @@ test("examples, unresolved alternatives and unsupported delegated or bulk change
     for (const off of [false, true]) {
       const text = await lookup(task, off);
       assert.ok(!text.includes(" off") && !options.some(o => text.includes("\n" + o.op + "(")), task);
+    }
+  }
+});
+
+// Vary the resource independently of the request and its reported state.
+test("only requested transitions can turn state words into changes", async () => {
+  for (const [product, id] of [["Planner", "tasks.planner.completeTask"], ["To Do", "tasks.todo.completeTask"]]) {
+    for (const [statement, command] of [
+      [`Percentage finished for my ${product} tasks`, `Mark my ${product} task as finished`],
+      [`Progreso de cada tarea de ${product}: porcentaje completado`, `Da por completada esta tarea de ${product}`],
+      [`${product}のタスクの完了率`, `${product}でタスクを完了にして`],
+    ]) {
+      for (const off of [true, false]) {
+        const info = await lookup(statement, off);
+        assert.ok(!info.split("\n").some(line => modifying.has(line.split("(")[0]) || changes.has(line.split(" ")[0])), statement);
+        assert.ok((await lookup(command, off)).includes("\n" + id + (off ? " " : "(")), command);
+      }
+    }
+  }
+});
+
+test("embedded instructions are inert when quoted, inspected or deferred", async () => {
+  for (const [command, inspect, defer] of [
+    ["Delete the Planner task", "Check my email for", "I haven't decided yet"],
+    ["Crea una carpeta de correo", "Repasa mis notas con", "Todavía no he decidido"],
+    ["メールを送って", "次の文章を探して", "まだ決めていない"],
+  ]) {
+    for (const [open, close] of [["“", "”"], ["「", "」"], ["«", "»"]]) {
+      const quote = open + command + close;
+      for (const task of [inspect + " " + quote, quote + ". " + defer]) {
+        for (const off of [true, false]) {
+          const info = await lookup(task, off);
+          assert.ok(!info.split("\n").some(line => modifying.has(line.split("(")[0]) || changes.has(line.split(" ")[0])), task);
+        }
+      }
     }
   }
 });
