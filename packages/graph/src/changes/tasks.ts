@@ -81,7 +81,7 @@ export const changes: readonly ChangeContract[] = [
   }),
   defineChange({
     ...onTodoTask, ...edit, op: "tasks.todo.completeTask", path: todoTask,
-    operationId: "me.todo.lists.UpdateTasks", documentation: "todotask-update", fields: [], complete: "status",
+    operationId: "me.todo.lists.UpdateTasks", documentation: "todotask-update", fields: [], complete: "status" as const,
     label: { en: "Complete a To Do task", es: "Completar una tarea de To Do", ja: "To Do タスクを完了" },
     terms: "mark complete finalizar tarea タスク完了", description: "Mark the selected To Do task completed.",
     example: inTodoTask.example,
@@ -156,7 +156,7 @@ export const changes: readonly ChangeContract[] = [
   }),
   defineChange({
     ...onPlannerTask, ...conditional, op: "tasks.planner.completeTask",
-    operationId: "planner.UpdateTasks", documentation: "plannertask-update", fields: [], complete: "percentComplete",
+    operationId: "planner.UpdateTasks", documentation: "plannertask-update", fields: [], complete: "percentComplete" as const,
     label: { en: "Complete a Planner task", es: "Completar una tarea de Planner", ja: "Planner のタスクを完了" },
     terms: "mark complete finalizar tarea タスク完了", description: "Set progress on one Planner task to 100%.",
     example: inPlannerTask.example,
