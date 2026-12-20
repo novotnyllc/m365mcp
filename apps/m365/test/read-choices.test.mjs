@@ -168,7 +168,10 @@ test("organization-wide permissions require separate consent even beside ordinar
       assert.ok(choices.includes(`data-access="individual" name="right" value="${right.id}"`));
     }
     assert.ok(!choices.includes(" checked"));
-    assert.ok(choices.includes(broader));
+    assert.ok(!choices.includes(broader));
+    assert.match(describeChoice(separate[0], language).description, /all user profiles|toda la organización|組織全体/);
+    const [photo] = pick("people.profile.image");
+    assert.ok(!review([photo], [], language).disclosure.includes(broader));
     assert.notEqual(describeChoice(separate[0], language).description, describeChoice(separate[1], language).description);
     const only = review([catalog[0]], [], language);
     assert.ok(!only.disclosure.includes(broader));
@@ -282,6 +285,10 @@ test("file browsing never opts into byte ranges or any saved Office format", asy
       const { label, description } = describeChoice(row, language);
       assert.equal(label, operation.label[language]);
       assert.notEqual(description, describeChoice(roots[1], language).description);
+      if (i !== 0) {
+        assert.match(description, /Formatting can hide|formato puede ocultar|書式によって非表示/);
+        assert.equal(description.match(/untrusted|confianza|信頼/g)?.length, 1);
+      }
       assert.deepEqual(Object.keys(operation.args.properties).sort(),
         i === 0 ? ["driveId", "driveItemId", "length", "offset"] : ["driveId", "driveItemId"]);
       assert.match(operation.result, i === 0 ? /base64/ : /truncated/);
@@ -309,6 +316,7 @@ test("directory, transcript speakers and JPEG content need individual permission
       else if (right.id === "meetings.transcripts.content") assert.match(description, /speaker|oradores|発言者/);
       else {
         assert.match(description, /JPEG/);
+        assert.match(description, /not decode|sin decodificar|デコードせず/);
         assert.match(description, /untrusted|no confiables|安全性は保証されません/);
       }
     }

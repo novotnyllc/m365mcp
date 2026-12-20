@@ -1,10 +1,10 @@
 import type { Right } from "@m365mcp/broker/src/oauth.ts";
 import { isReadContract, type ReadContract } from "@m365mcp/graph/src/contracts.ts";
 import { contentProjection } from "./content-policy.ts";
-import { workload } from "./discovery.ts";
+import { localizedGroup, workload } from "./discovery.ts";
 
 type Text = ReadContract["operation"]["label"];
-type Topic = { title: Text; separate?: true; impact: Pick<Text, "es" | "ja"> & { en?: string } };
+type Topic = { title: Text; photo?: true; separate?: true; impact: Pick<Text, "es" | "ja"> & { en?: string } };
 export type ReadChoice = Right & { readChoice: Topic & { topic: string; label: Text; content: boolean } };
 
 // Titles and impact are reviewed by topic. Every action retains its own grant and localized label.
@@ -109,7 +109,11 @@ const topics = new Map<string, Topic>([
   ["files.document", {
     separate: true,
     title: { en: "Read saved documents", es: "Leer documentos guardados", ja: "保存済みドキュメントを読む" },
-    impact: { es: "Extraer texto de tus archivos guardados del formato seleccionado.", ja: "選択した形式の自分の保存済みファイルからテキストを抽出します。" },
+    impact: {
+      en: "Extract some text or values from a file you own. Formatting can hide content that still appears in the extract.",
+      es: "Extraer parte del texto o los valores de un archivo propio. El formato puede ocultar contenido que se incluye en la extracción.",
+      ja: "自分のファイルから一部のテキストや値を抽出します。書式によって非表示になっている内容も含まれる場合があります。",
+    },
   }],
   ["mail.shared", {
     separate: true,
@@ -290,19 +294,19 @@ const individual = new Map<string, Topic>([
     impact: { es: "Leer texto y nombres de oradores de una transcripción de tamaño limitado para una reunión de calendario vigente que organizaste o a la que te invitaron. Depende de la configuración del administrador.", ja: "自分が開催したか招待された有効な予定表の会議について、文字起こし 1 件の本文と発言者名をサイズ制限付きで読み取ります。管理者の設定によっては利用できません。" },
   }],
   ["people.profile.image", {
-    separate: true,
+    separate: true, photo: true,
     title: { en: "Read my photo", es: "Leer mi foto", ja: "自分の写真を取得" },
-    impact: { es: "Acceder a tu foto de perfil. Solo JPEG de línea base de hasta 10 000 bytes y 1024 × 1024 píxeles. Trata los datos como no confiables.", ja: "自分のプロフィール写真を取得します。最大 10,000 バイト、1,024 × 1,024 ピクセルのベースライン JPEG のみです。安全性は保証されません。" },
+    impact: { es: "Acceder a tu foto de perfil. Solo JPEG de línea base de hasta 10 000 bytes y 1024 × 1024 píxeles.", ja: "自分のプロフィール写真を取得します。最大 10,000 バイト、1,024 × 1,024 ピクセルのベースライン JPEG のみです。" },
   }],
   ["people.contacts.image", {
-    separate: true,
+    separate: true, photo: true,
     title: { en: "Read a contact photo", es: "Leer foto de contacto", ja: "連絡先の写真を取得" },
-    impact: { es: "Acceder a la foto de un contacto de tu carpeta predeterminada. Solo JPEG de línea base de hasta 10 000 bytes y 1024 × 1024 píxeles. Trata los datos como no confiables.", ja: "既定のフォルダーにある連絡先の写真を取得します。最大 10,000 バイト、1,024 × 1,024 ピクセルのベースライン JPEG のみです。安全性は保証されません。" },
+    impact: { es: "Acceder a la foto de un contacto de tu carpeta predeterminada. Solo JPEG de línea base de hasta 10 000 bytes y 1024 × 1024 píxeles.", ja: "既定のフォルダーにある連絡先の写真を取得します。最大 10,000 バイト、1,024 × 1,024 ピクセルのベースライン JPEG のみです。" },
   }],
   ["people.contacts.folderImage", {
-    separate: true,
+    separate: true, photo: true,
     title: { en: "Read a contact photo", es: "Leer foto de contacto", ja: "連絡先の写真を取得" },
-    impact: { es: "Acceder a la foto de un contacto de una carpeta personalizada. Solo JPEG de línea base de hasta 10 000 bytes y 1024 × 1024 píxeles. Trata los datos como no confiables.", ja: "カスタムフォルダーにある連絡先の写真を取得します。最大 10,000 バイト、1,024 × 1,024 ピクセルのベースライン JPEG のみです。安全性は保証されません。" },
+    impact: { es: "Acceder a la foto de un contacto de una carpeta personalizada. Solo JPEG de línea base de hasta 10 000 bytes y 1024 × 1024 píxeles.", ja: "カスタムフォルダーにある連絡先の写真を取得します。最大 10,000 バイト、1,024 × 1,024 ピクセルのベースライン JPEG のみです。" },
   }],
   ["files.textRange", {
     separate: true,
@@ -375,11 +379,16 @@ const actionImpacts = new Map<string, Topic["impact"]>([
   }],
 ]);
 
-export function programLabels(id: string): Text {
+export function programLabels(right: Right): Text {
+  const { id } = right;
   const topic = id.endsWith(".programs") && topics.get(id.slice(0, -".programs".length));
   if (!topic) throw new Error("Unreviewed program topic");
   const { en, es, ja } = topic.title;
-  return { en: "Run JavaScript · " + en, es: "Ejecutar JavaScript · " + es, ja: "JavaScript を実行 · " + ja };
+  return {
+    en: "Run JavaScript · " + localizedGroup(right, "en") + " · " + en,
+    es: "Ejecutar JavaScript · " + localizedGroup(right, "es") + " · " + es,
+    ja: "JavaScript を実行 · " + localizedGroup(right, "ja") + " · " + ja,
+  };
 }
 
 // Pass only reviewed, explicitly selected registrations. This module never imports the offline catalog.
