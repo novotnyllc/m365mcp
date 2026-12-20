@@ -1,0 +1,144 @@
+import assert from "node:assert/strict";
+import { Response } from "miniflare";
+
+const recipient = address => ({ emailAddress: { address } });
+const message = {
+  to: ["alex@example.test"], cc: ["cc@example.test"], bcc: ["bcc@example.test"],
+  subject: "Review <proposal>", body: "First line\n<img src=x> & text",
+};
+const draft = {
+  id: "draft", changeKey: "initial", isDraft: true, subject: "Original",
+  toRecipients: message.to.map(recipient), ccRecipients: message.cc.map(recipient), bccRecipients: message.bcc.map(recipient),
+  body: { contentType: "html", content: '<p>Dear Alex</p><img src="cid:sig"><blockquote>Quoted history</blockquote>' },
+};
+const draftPath = "/v1.0/me/messages/draft";
+const sendPath = "/v1.0/me/sendMail";
+
+export function mailbox() {
+  const writes = [];
+  const current = structuredClone(draft);
+  return {
+    writes, current, calls: 0,
+    async fetch(request, scopes) {
+      this.calls++;
+      const { method } = request;
+      const { origin, pathname } = new URL(request.url);
+      const scope = pathname === sendPath ? "Mail.Send" : "Mail.ReadWrite";
+      assert.ok(scopes.includes(origin + "/" + scope));
+      if (method === "GET") {
+        assert.equal(pathname, draftPath);
+        return Response.json(current);
+      }
+      const body = await request.json();
+      writes.push({ method, pathname, body });
+      if (pathname === sendPath) return new Response(null, { status: 202 });
+      assert.equal(pathname, draftPath);
+      assert.equal(method, "PATCH");
+      Object.assign(current, body, { changeKey: crypto.randomUUID() });
+      return Response.json(current);
+    },
+  };
+}
+
+async function fields(page) {
+  const labels = await page.locator("dt").allTextContents();
+  const values = await page.locator("dd").allTextContents();
+  return Object.fromEntries(labels.map((label, index) => [label, values[index]]));
+}
+
+export async function approvalChecks({ mail, call, sender, sibling, editor, reader, review, evict }) {
+  async function input(tokens, op, args) {
+    const result = await call(tokens, "microsoft365_discover", { op });
+    assert.equal(result.isError, false);
+    const example = JSON.parse(result.content[0].text.split("example ")[1]);
+    assert.equal(example.op, op);
+    return { ...example, args };
+  }
+  async function execute(tokens, request, denied = false) {
+    const result = await call(tokens, "microsoft365_execute", request);
+    assert.equal(result.isError, denied);
+    if (!denied) return JSON.parse(result.content[0].text);
+  }
+  async function status(tokens, { intentId }, expected) {
+    const receipt = await execute(tokens, { status: intentId });
+    assert.equal(receipt.intentId, intentId);
+    assert.equal(receipt.status, expected);
+    assert.ok(!receipt.approvalUrl);
+    return receipt;
+  }
+  async function verifySend(page) {
+    assert.equal(await page.locator("h2").innerText(), "Send new message");
+    const details = await fields(page);
+    assert.ok(details.TO === message.to[0] && details.CC === message.cc[0] && details.BCC === message.bcc[0]);
+    assert.ok(details.Subject === message.subject && details["Plain text"] === message.body);
+  }
+
+  const send = await input(sender, "mail.send", message);
+  const edit = await input(editor, "mail.editDraft", { id: draft.id, subject: "Revised" });
+  const read = await input(reader, "mail.search", { query: "invoice" });
+  for (const [tokens, rev, forbidden] of [
+    [reader, read.rev, [send, edit]], [sender, send.rev, [edit, read]], [editor, edit.rev, [send, read]],
+  ]) {
+    for (const request of forbidden) await execute(tokens, { ...request, rev }, true);
+  }
+  // Draft creation shares Mail.ReadWrite with editing and still requires its own consent.
+  await execute(editor, { ...send, rev: edit.rev, op: "mail.createDraft" }, true);
+  const proposal = await execute(sender, send);
+  assert.equal(proposal.status, "Proposed");
+  await execute(sender, { ...send, args: { ...message, to: ["other@example.test"] } }, true);
+  await review(proposal, "switch");
+  await status(sender, send, "Proposed");
+  const reissued = await execute(sender, send);
+  assert.match(await review(reissued, "cancel", verifySend), /Canceled/);
+  await status(sender, send, "NotSent");
+  assert.equal((await execute(sender, send)).status, "NotSent");
+  assert.equal(mail.calls, 0);
+
+  const fresh = await input(sender, "mail.send", message);
+  const ready = await execute(sender, fresh);
+  assert.match(await review(ready, "allow", verifySend), /Accepted/);
+  await evict();
+  await status(sender, fresh, "Accepted");
+  await status(sibling, fresh, "Unavailable");
+  await status(editor, fresh, "Unavailable");
+  assert.equal((await execute(sender, fresh)).status, "Accepted");
+  assert.equal(mail.writes.length, 1);
+  assert.deepEqual(mail.writes[0], {
+    method: "POST", pathname: sendPath,
+    body: { message: {
+      toRecipients: draft.toRecipients, ccRecipients: draft.ccRecipients, bccRecipients: draft.bccRecipients,
+      subject: message.subject, body: { contentType: "Text", content: message.body },
+    } },
+  });
+
+  const subject = await execute(editor, edit);
+  assert.match(await review(subject, "allow", async page => {
+    const details = await fields(page);
+    assert.equal(details["New subject"], edit.args.subject);
+    assert.equal(details["Resulting BCC"], message.bcc[0]);
+    assert.match(details["Concurrent edits"], /Outlook cannot be locked/);
+  }), /Completed/);
+  assert.equal((await status(editor, edit, "Completed")).id, draft.id);
+  assert.deepEqual(mail.writes[1], { method: "PATCH", pathname: draftPath, body: { subject: edit.args.subject } });
+
+  const body = await input(editor, "mail.editDraft", { id: draft.id, body: { find: "Dear Alex", replace: "Hi Alex" } });
+  const updated = { ...draft.body, content: draft.body.content.replace("Dear Alex", "Hi Alex") };
+  assert.match(await review(await execute(editor, body), "allow", async page => {
+    const details = await fields(page);
+    assert.equal(details["Current html"], draft.body.content);
+    assert.equal(details["New html"], updated.content);
+  }), /Completed/);
+  await status(editor, body, "Completed");
+  assert.deepEqual(mail.writes[2], { method: "PATCH", pathname: draftPath, body: { body: updated } });
+
+  const stale = await input(editor, "mail.editDraft", { id: draft.id, subject: "Must not be applied" });
+  const waiting = await execute(editor, stale);
+  assert.match(await review(waiting, "allow", async page => {
+    assert.equal((await fields(page))["New subject"], stale.args.subject);
+    mail.current.changeKey = "externalSave";
+  }), /Not sent.*fresh review/);
+  await status(editor, stale, "NotSent");
+  assert.deepEqual(mail.current, { ...draft, subject: edit.args.subject, body: updated, changeKey: "externalSave" });
+  assert.equal(mail.writes.length, 3);
+  assert.equal(mail.calls, 9); // Three writes and two version checks for each draft proposal.
+}
