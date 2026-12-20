@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { fixture } from "@m365mcp/broker/test/flow.mjs";
 import { extraReads } from "@m365mcp/graph/src/registry.ts";
+import { calculations } from "@m365mcp/graph/src/reads/excel.ts";
 import { officeReads, textDownload, textRange } from "@m365mcp/graph/src/reads/files.ts";
 import { actions } from "@m365mcp/graph/src/changes/mail-actions.ts";
 import { removalRight } from "@m365mcp/graph/src/mail-effect-contracts.ts";
@@ -233,4 +234,23 @@ test("directory, transcript speakers and JPEG content need individual permission
       else assert.match(description, /JPEG/);
     }
   }
+});
+
+test("a large Excel series shares one explanation but keeps a separate checkbox per calculation", () => {
+  const roots = pick("files.drives.list", "files.drive.root.children.list");
+  const rows = readChoices(calculations);
+  const catalog = [...roots, ...rows];
+  assert.equal(rows.length, 116);
+  for (const language of ["en", "es", "ja"]) {
+    const html = select(catalog, { language });
+    const series = html.match(/<details class="pick-series">([\s\S]+?)<\/details>/)?.[1];
+    assert.ok(series?.includes("(116)") && series.includes("Files.ReadWrite"));
+    assert.equal(series.match(/data-access="individual"/g)?.length, rows.length);
+    assert.equal(series.match(/aria-describedby="pick-impact-excel.functions"/g)?.length, rows.length);
+    assert.ok(!series.includes(" checked") && !series.includes("data-preset"));
+    const restored = select(catalog, { language, selected: [...roots, rows[0]].map(r => r.id) });
+    assert.ok(restored.includes('<details class="pick-series" open>'));
+    assert.equal(restored.match(/value="excel\.functions\.[^"]+" checked/g)?.length, 1);
+  }
+  assert.ok(!select(rows).includes("excel.functions."));
 });

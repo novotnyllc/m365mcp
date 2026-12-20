@@ -3,7 +3,7 @@ import { isReadContract, type ReadContract } from "@m365mcp/graph/src/contracts.
 import { workload } from "./discovery.ts";
 
 type Text = ReadContract["operation"]["label"];
-type Topic = { title: Text; separate?: true; impact: Pick<Text, "es" | "ja"> };
+type Topic = { title: Text; separate?: true; impact: Pick<Text, "es" | "ja"> & { en?: string } };
 export type ReadChoice = Right & { readChoice: Topic & { topic: string; label: Text } };
 
 // Titles and impact are reviewed by topic. Every action retains its own grant and localized label.
@@ -85,7 +85,7 @@ const topics = new Map<string, Topic>([
   ["excel.functions", {
     separate: true,
     title: { en: "Calculate with Excel functions", es: "Calcular con funciones de Excel", ja: "Excel 関数で計算" },
-    impact: { es: "Microsoft exige Files.ReadWrite, que permite modificar archivos. Un libro de tu OneDrive del trabajo o centro educativo solo aloja el cálculo en una sesión temporal que se cierra o caduca sin guardar cambios. La solicitud solo lleva los números indicados, sin celdas, rangos ni fórmulas.", ja: "Microsoft はファイルを変更できる Files.ReadWrite を要求します。職場または学校の OneDrive のブックは一時セッションで計算を実行するだけで、保存せずに閉じるか期限切れを待ちます。リクエストには指定した数値だけを含め、セル、範囲、数式は指定しません。" },
+    impact: { en: "Microsoft requires Files.ReadWrite, which can modify files. A workbook in your work or school OneDrive hosts the calculation in a temporary session without saving changes. Only the numbers you provide are used. No cells, ranges or formulas are requested.", es: "Microsoft exige Files.ReadWrite, que permite modificar archivos. Un libro de tu OneDrive del trabajo o centro educativo solo aloja el cálculo en una sesión temporal que se cierra o caduca sin guardar cambios. La solicitud solo lleva los números indicados, sin celdas, rangos ni fórmulas.", ja: "Microsoft はファイルを変更できる Files.ReadWrite を要求します。職場または学校の OneDrive のブックは一時セッションで計算を実行するだけで、保存せずに閉じるか期限切れを待ちます。リクエストには指定した数値だけを含め、セル、範囲、数式は指定しません。" },
   }],
   ["excel.workbook", {
     separate: true,
