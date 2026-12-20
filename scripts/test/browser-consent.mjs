@@ -153,6 +153,7 @@ async function connect(browser, send, microsoft, tid, { mode, right = "mail.read
     if (mode === "cancel") {
       const startText = await page.locator("main").innerText();
       assert.ok(startText.includes("Productivity Connector") && startText.includes("Connect your Microsoft 365 work account."));
+      assert.ok(startText.includes("For Microsoft 365"));
       await capture(page, "mail-start");
     }
     const [cookie] = await page.context().cookies();
@@ -292,7 +293,7 @@ test("Chromium consent and two same-name accounts through the M365 SQLite Worker
   async function reviewApproval({ approvalUrl, intentId }, decision, verify, locale = "en-US") {
     const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, colorScheme: "dark", locale });
     const prefix = locale === "en-US" ? "" : locale + "-";
-    const foreign = await browser.newPage();
+    const foreign = await browser.newPage({ viewport: { width: 320, height: 640 }, isMobile: true, locale: "en-US" });
     let submitted;
     const writes = mail.writes.length;
     async function route(url, { method, headers, postData }) {
@@ -315,7 +316,13 @@ test("Chromium consent and two same-name accounts through the M365 SQLite Worker
         assert.ok(!(await tab.locator("main").textContent()).includes(intentId));
       }
       const signIn = await signInButton(page, locale);
-      if (decision === "cancel") await capture(page, prefix + "approval-start");
+      if (decision === "cancel") {
+        await capture(page, prefix + "approval-start");
+        if (locale === "en-US") {
+          await signInButton(foreign, locale);
+          await capture(foreign, "approval-start");
+        }
+      }
       await signIn.click();
       if (decision === "switch") {
         assert.ok(!(await page.locator("main").textContent()).includes(intentId));

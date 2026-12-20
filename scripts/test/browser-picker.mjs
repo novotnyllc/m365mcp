@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { auth, fixture, issuer, tid } from "@m365mcp/broker/test/flow.mjs";
 import { baseScopes } from "@m365mcp/graph/src/catalog.ts";
-import { choiceAssets, describeChoice, renderChoices, review, startSummary } from "../../apps/m365/src/consent.ts";
+import { choiceAssets, describeChoice, renderChoices, review, startSummary, subtitle } from "../../apps/m365/src/consent.ts";
 import { sampleRights } from "../../apps/m365/test/picker-fixture.ts";
 import { rights as ferryRights } from "../../apps/scope-ferry/src/backend.ts";
 import { ScopeFerryAuthority } from "../../apps/scope-ferry/src/index.ts";
@@ -32,7 +32,7 @@ async function picker(t, browser, options = {}) {
   });
   if (!ferry) {
     Object.assign(f.options, {
-      rights, baseScopes, name: product, startSummary, choiceAssets, describeChoice, renderChoices, review,
+      rights, baseScopes, name: product, startSummary, subtitle, choiceAssets, describeChoice, renderChoices, review,
       audience: "https://graph.microsoft.com",
     });
     f.restart();
@@ -74,6 +74,10 @@ async function picker(t, browser, options = {}) {
   const intro = await page.locator("main").innerText();
   assert.ok(intro.includes(ferry ? "Sample Workspace" : product) && intro.includes("Codex"));
   if (!ferry && locale === "en-US") assert.ok(intro.includes(summary));
+  if (!ferry) {
+    const byLocale = { "en-US": "For Microsoft 365", "es-ES": "Para Microsoft 365", "ja-JP": "Microsoft 365 向け" };
+    assert.ok(intro.includes(byLocale[locale]));
+  }
   await signInButton(page, locale);
   t.after(async () => {
     await page.close();
@@ -433,6 +437,7 @@ test("Narrow screens, pending approval, long fields, no script and Sample Worksp
           const bad = await page.goto(issuer + "/oauth/callback?state=invalid");
           assert.equal(bad.status(), 400);
           assert.doesNotMatch(await page.locator("main").textContent(), /alex@example|LongLong/);
+          assert.match(await page.locator("main").innerText(), /If you confirmed any removals, they still apply/);
           await capture(page, "error");
           const params = new URLSearchParams({ admin_consent: "True", state: "admin." + "a".repeat(43), tenant: tid });
           const admin = await page.goto(issuer + "/oauth/callback?" + params);
