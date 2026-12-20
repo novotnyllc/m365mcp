@@ -3,7 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { parseArgs } from "node:util";
 
 const graph = "00000003-0000-0000-c000-000000000000";
-// Frozen registration baselines. The upgrade target always comes from the active catalog.
+// Frozen registration baselines. Larger targets come only from a reviewed build.
 const identity = ["openid", "profile", "offline_access"];
 const mailRead = [...identity, "User.Read", "Mail.Read"];
 const mail = [...mailRead, "Mail.ReadWrite", "Mail.Send"];
@@ -66,6 +66,7 @@ function azure(args: string[]): unknown {
 }
 
 export function reviewedAdditions(previous: readonly string[], scopes: readonly string[]) {
+  check(scopes.every(scope => typeof scope === "string" && /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(scope)), "Invalid delegated scope");
   check(previous.every(scope => scopes.includes(scope)), "The catalog would remove an existing permission");
   check(new Set(scopes).size === scopes.length && scopes.length <= 400 && scopes.join(" ").length <= 3850,
     "Duplicate scopes or delegated manifest exceeds Microsoft limits");
@@ -87,6 +88,7 @@ export async function setup(args: string[], { run, send, interactive, ci }: Oper
     subscription: str, tenant: str, operator: str, kind: str, name: str, origin: str, issuer: str, subject: str,
     "client-id": str, "backend-app-id": str, "upgrade-from": str, consent: str, apply: str, "verify-consent": { type: "boolean" },
     "rename-stage": { type: "boolean" }, "application-object-id": str, "principal-object-id": str,
+    "prior-manifest-sha256": str,
     "prepare-admin-consent": { type: "boolean" }, manifest: str, "show-tenant-label": { type: "boolean" },
   } });
   check(tokens.length === Object.keys(v).length, "Duplicate or invalid options");
@@ -102,8 +104,13 @@ export async function setup(args: string[], { run, send, interactive, ci }: Oper
   const api = kind === "backend";
   check(api || kind === "m365" || kind === "ferry", "Expected --kind backend, ferry or m365");
   const upgrade = v["upgrade-from"];
-  check(upgrade === undefined || ((upgrade === "mail-read" || upgrade === "mail") && kind === "m365" && client && !verify),
-    "Use --upgrade-from mail-read or mail only on a pinned M365 registration");
+  const release = manifest === "release";
+  const priorPin = v["prior-manifest-sha256"];
+  check(upgrade === undefined || ((upgrade === "mail-read" || upgrade === "mail" || (release && upgrade === "release")) &&
+    kind === "m365" && client && !verify), "Use --upgrade-from only on a pinned M365 registration");
+  check(priorPin === undefined ? upgrade !== "release" :
+    release && (upgrade === "release" || prepare) && /^[a-f0-9]{64}$/.test(priorPin),
+    "Pin the previous verified release with --prior-manifest-sha256");
   const rename = v["rename-stage"];
   const [legacy, title] = stageNames[kind];
   const displayName = title + " (Stage)";
@@ -117,7 +124,10 @@ export async function setup(args: string[], { run, send, interactive, ci }: Oper
   }
   const mode = prepare ? "tenant" : v.consent;
   const needsManifest = prepare || (rename && !api);
-  if (needsManifest || manifest !== undefined) {
+  if (release) {
+    check(kind === "m365" && !rename && (mode === undefined || mode === "tenant"),
+      "The release manifest is for Microsoft 365 tenant consent only");
+  } else if (needsManifest || manifest !== undefined) {
     const verifyManifest = verify && (mode === "tenant" || (mode === "individual-catalog" && manifest === "mail"));
     const fixedMail = kind === "m365" && (manifest === "mail-read" || manifest === "mail");
     check((needsManifest || verifyManifest) && (manifest === "catalog" || fixedMail),
@@ -154,6 +164,16 @@ export async function setup(args: string[], { run, send, interactive, ci }: Oper
     check(issuer === undefined && subject === undefined, "Unexpected Worker identity");
   }
 
+  const previous = upgrade === "mail-read" ? mailRead : upgrade === "mail" ? mail : undefined;
+  let scopes = identity;
+  if (kind === "m365") {
+    if (release) scopes = [...identity, ...(await import("@m365mcp/m365/src/release-selection.ts")).delegatedScopes];
+    else if (manifest === "mail-read" || (verify && mode === "individual-read")) scopes = mailRead;
+    else if (manifest === "mail") scopes = mail;
+    else scopes = [...identity, ...(await import("@m365mcp/graph/src/catalog.ts")).delegatedScopes];
+  }
+  const additions = reviewedAdditions(previous ?? identity, scopes);
+
   const az = (...command: string[]) => run([...command, "--subscription", subscription, "--only-show-errors", "-o", "json"]);
   check(matches(az("account", "show"), { id: subscription, tenantId: tenant, environmentName: "AzureCloud",
     state: "Enabled", user: { type: "user" } }), "Wrong Azure account or tenant");
@@ -175,9 +195,10 @@ export async function setup(args: string[], { run, send, interactive, ci }: Oper
     }
     throw new SetupError("Graph " + method + " failed. Inspect the directory before retrying without --apply.");
   }
-  const me = record(await rest(individual || rename ? "me?$select=id,userType" : "me?$select=id"));
+  const member = individual || rename || release;
+  const me = record(await rest(member ? "me?$select=id,userType" : "me?$select=id"));
   check(me.id === operator, "Wrong Azure operator");
-  if (individual || rename) check(me.userType === "Member", "A verified member is required");
+  if (member) check(me.userType === "Member", "A verified member is required");
   async function list(path: string) {
     const page = record(await rest(path));
     check(!("error" in page) && !("@odata.nextLink" in page), "Incomplete directory result");
@@ -201,17 +222,11 @@ export async function setup(args: string[], { run, send, interactive, ci }: Oper
     tenantLabel = label;
   }
 
-  const previous = upgrade === "mail-read" ? mailRead : upgrade === "mail" ? mail : undefined;
-  let scopes = identity;
-  if (kind === "m365") {
-    if (manifest === "mail-read" || (verify && mode === "individual-read")) scopes = mailRead;
-    else if (manifest === "mail") scopes = mail;
-    else scopes = [...identity, ...(await import("@m365mcp/graph/src/catalog.ts")).delegatedScopes];
-  }
-  const additions = reviewedAdditions(previous ?? identity, scopes);
   const resources = api ? [] : [{ appId: graph, scopes }];
   if (backend) resources.push({ appId: backend, scopes: mode === "individual-read" ? ["Fixture.Read"] : fixture.map(s => s.value) });
   const consent = new Map<string, string[]>();
+  const graphPermissions = new Map<string, string>();
+  let graphPrincipal: string | undefined;
   const requiredResourceAccess = await Promise.all(resources.map(async ({ appId, scopes }) => {
     const sp = record(await rest(`servicePrincipals(appId='${appId}')?$select=id,appId,accountEnabled,appOwnerOrganizationId,oauth2PermissionScopes`));
     check(sp.appId === appId && sp.accountEnabled === true, "Wrong or disabled resource");
@@ -219,18 +234,18 @@ export async function setup(args: string[], { run, send, interactive, ci }: Oper
     if (appId === backend) check((verify || sp.appOwnerOrganizationId === tenant) && matches(exposed, fixture),
       "Unexpected backend owner or scope definitions");
     consent.set(guid(sp.id), previous ?? scopes);
+    if (appId === graph) graphPrincipal = guid(sp.id);
     const resourceAccess = scopes.map(scope => {
       const found = exposed.filter(s => s.value === scope && s.isEnabled === true);
       check(found.length === 1, "Missing or ambiguous delegated scope " + scope);
-      return { id: guid(found[0]?.id), type: "Scope" };
+      const id = guid(found[0]?.id);
+      if (appId === graph) graphPermissions.set(scope, id);
+      return { id, type: "Scope" };
     });
     check(new Set(resourceAccess.map(r => r.id)).size === scopes.length, "Ambiguous delegated permission IDs");
     return { resourceAppId: appId, resourceAccess };
   }));
 
-  const priorAccess = previous && requiredResourceAccess.map(({ resourceAppId, resourceAccess }) => ({
-    resourceAppId, resourceAccess: resourceAccess.filter((_, i) => previous.some(scope => scope === scopes[i])),
-  }));
   const redirectUris = api ? [] : [origin + "/oauth/callback"];
   async function principal(appId: string) {
     const sp = await find("servicePrincipals", `appId eq '${appId}'`,
@@ -242,6 +257,8 @@ export async function setup(args: string[], { run, send, interactive, ci }: Oper
       appRoles: [], keyCredentials: [], passwordCredentials: [] }) && (verify || sp.appOwnerOrganizationId === tenant),
       "Unexpected service principal");
     check(matches(sp.replyUrls, redirectUris), "Unexpected service principal reply URLs");
+    if (release) check(sp.id !== graphPrincipal && (verify || sp.displayName === name),
+      "Unexpected release service principal identity");
     const path = "servicePrincipals/" + guid(sp.id);
     if (!verify) check((await list(path + "/owners?$select=id")).every(o => o.id === operator), "Unexpected service principal owner");
     check(!(await list(path + "/appRoleAssignments")).length, "Application permissions are forbidden");
@@ -249,11 +266,29 @@ export async function setup(args: string[], { run, send, interactive, ci }: Oper
     const grants: string[] = [];
     const users = new Set<string>();
     let priorGrant = false;
-    for (const grant of await list(path + "/oauth2PermissionGrants")) {
+    const delegated = await list(path + "/oauth2PermissionGrants");
+    const manifestHash = (names: string[]) => fingerprint({
+      tenant, appId, origin, principal: sp.id, owner: guid(sp.appOwnerOrganizationId),
+      resource: graph, resourcePrincipal: graphPrincipal,
+      scopes: names.toSorted().map(scope => [scope, graphPermissions.get(scope)]),
+    });
+    // Recover the prior union from tenant consent, never from a caller-supplied list.
+    let prior: string[] | undefined;
+    if (priorPin) {
+      const tenantGrants = delegated.filter(grant => grant.consentType === "AllPrincipals");
+      const grant = tenantGrants[0];
+      check(tenantGrants.length === 1 && grant && typeof grant.scope === "string", "Missing unique prior tenant grant");
+      const names = grant.scope.split(" ");
+      prior = scopes.filter(scope => names.includes(scope));
+      check(prior.length === names.length && manifestHash(prior) === priorPin,
+        "Prior manifest fingerprint mismatch or removed permission");
+    }
+    for (const grant of delegated) {
       const resource = guid(grant.resourceId), allowed = consent.get(resource);
       check(grant.clientId === sp.id && allowed && typeof grant.scope === "string", "Unexpected delegated grant");
-      const names = grant.scope.trim().split(/\s+/);
-      check(names.every(s => allowed.includes(s)), "Unexpected delegated scope");
+      if (release) check(typeof grant.id === "string" && /^[!-~]+$/.test(grant.id), "Missing delegated grant ID");
+      const names = release ? grant.scope.split(" ") : grant.scope.trim().split(/\s+/);
+      check(names.every(s => (prior ?? allowed).includes(s)), "Unexpected delegated scope");
       if (!individual && grant.consentType === "Principal") {
         if (rename) check(grant.principalId === operator, "Unexpected stage member");
         const key = resource + "/" + guid(grant.principalId);
@@ -263,8 +298,8 @@ export async function setup(args: string[], { run, send, interactive, ci }: Oper
         check(individual ? grant.consentType === "Principal" && grant.principalId === operator
           : grant.consentType === "AllPrincipals" && grant.principalId === null, "Unexpected consent principal");
         check(!approved.has(resource), "Duplicate delegated grant");
-        if ((prepare || verify || upgrade || rename) && !matches(names, allowed)) {
-          check(prepare && kind === "m365" && (matches(names, mailRead) || matches(names, mail)),
+        if ((prepare || verify || upgrade || rename) && !matches(names, upgrade && prior ? prior : allowed)) {
+          check(prepare && kind === "m365" && (prior || matches(names, mailRead) || matches(names, mail)),
             individual ? "Incomplete individual consent" : "Incomplete tenant consent");
           priorGrant = true;
         }
@@ -275,6 +310,8 @@ export async function setup(args: string[], { run, send, interactive, ci }: Oper
     if (verify || upgrade) check(approved.size === resources.length, individual ? "Missing individual consent" : "Missing tenant consent");
     if (prepare || rename) check(!approved.size || approved.size === resources.length, "Partial tenant consent. Reconcile before proceeding");
     return { grantCount: grants.length, consentFingerprint: fingerprint(grants.sort()),
+      ...(release && { manifestFingerprint: manifestHash(scopes) }),
+      ...(prior && { previous: prior, additions: reviewedAdditions(prior, scopes) }),
       ...(rename && { principalName: sp.displayName }),
       ...(prepare && {
         servicePrincipalId: sp.id, verifiedConsent: approved.size === resources.length && !priorGrant,
@@ -284,7 +321,9 @@ export async function setup(args: string[], { run, send, interactive, ci }: Oper
 
   const target = { tenant, subscription, operator, kind, name, client, origin, issuer, subject, resources, consentMode: mode, manifest,
     ...(rename && { applicationId, principalId, displayName }),
-    ...(upgrade && { upgradeFrom: upgrade, previous, additions }) };
+    ...(release && { scopeFingerprint: fingerprint(scopes.toSorted()) }),
+    ...(priorPin && { priorManifestFingerprint: priorPin }),
+    ...(upgrade && { upgradeFrom: upgrade, ...(previous && { previous, additions }) }) };
   if (verify) {
     const current = client && await principal(client);
     check(current, "Missing client service principal");
@@ -323,6 +362,11 @@ export async function setup(args: string[], { run, send, interactive, ci }: Oper
         "Unexpected stage registration ID or display name");
       if (app.displayName !== displayName) changes.push({ method: "PATCH", path, body: { displayName } });
     }
+    let current = priorPin ? await principal(id) : undefined;
+    const from = previous ?? (upgrade && current?.previous);
+    const priorAccess = from && requiredResourceAccess.map(({ resourceAppId, resourceAccess }) => ({
+      resourceAppId, resourceAccess: resourceAccess.filter((_, i) => from.some(scope => scope === scopes[i])),
+    }));
     for (const [key, value] of Object.entries(registration)) {
       if ((rename && key === "displayName") || matches(app[key], value)) continue;
       check(key === "requiredResourceAccess" && priorAccess && matches(app[key], priorAccess), "Registration drift in " + key);
@@ -334,7 +378,7 @@ export async function setup(args: string[], { run, send, interactive, ci }: Oper
       check(!rename && api && matches(app.identifierUris, []), "Unexpected resource identifier");
       changes.push({ method: "PATCH", path, body: { identifierUris } });
     }
-    const current = await principal(id);
+    if (!priorPin) current = await principal(id);
     if (rename) {
       check(current, "Missing stage service principal");
       if (current.principalName !== displayName) {
@@ -355,6 +399,8 @@ export async function setup(args: string[], { run, send, interactive, ci }: Oper
 
   const plan = { ...target, ...await inspect(client) };
   const { changes, consentFingerprint } = plan;
+  const unchanged = (next: Awaited<ReturnType<typeof inspect>>) => next.consentFingerprint === consentFingerprint &&
+    (!plan.manifestFingerprint || next.manifestFingerprint === plan.manifestFingerprint);
   if (prepare) {
     check(!changes.length && "adminConsent" in plan && plan.adminConsent, "Finalize and verify the registration before admin consent");
     if (!interactive || ci || plan.adminConsent === "already-approved") return plan;
@@ -375,14 +421,14 @@ export async function setup(args: string[], { run, send, interactive, ci }: Oper
       const latest = await inspect(client);
       // Entra can synchronize the service principal after updating the application.
       if (rename && index && !latest.changes.length && latest.consentFingerprint === consentFingerprint) break;
-      check(latest.consentFingerprint === consentFingerprint && matches(latest.changes, changes.slice(index)),
+      check(unchanged(latest) && matches(latest.changes, changes.slice(index)),
         "Registration or consent changed before write. Review again without --apply");
     }
     const result = await rest(change.path, change.method, change.body);
     if (change.path === "applications") id = guid(record(result).appId);
   }
   const pending = await inspect(id);
-  check(pending.consentFingerprint === consentFingerprint && (!client || !pending.changes.length), "Incomplete readback. Review again without --apply");
+  check(unchanged(pending) && (!client || !pending.changes.length), "Incomplete readback. Review again without --apply");
   return { ...target, client: id, registered: true, needsFinalization: !client, ...pending };
 }
 

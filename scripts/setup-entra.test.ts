@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { createHash } from "node:crypto";
+import { release } from "@m365mcp/m365/src/release-selection.ts";
 import { delegatedScopes } from "@m365mcp/graph/src/catalog.ts";
 import { reviewedAdditions, setup } from "./setup-entra.ts";
 
@@ -10,6 +12,8 @@ const worker = ["--issuer", "https://oidc.cloudflare.com/accounts/" + "a".repeat
 const readScopes = ["openid", "profile", "offline_access", "User.Read", "Mail.Read"];
 const mailScopes = [...readScopes, "Mail.ReadWrite", "Mail.Send"];
 const graphScopes = [...readScopes.slice(0, 3), ...delegatedScopes];
+const releaseScopes = [...readScopes.slice(0, 3), ...release.delegatedScopes];
+const selection = ["--manifest", "release"];
 const fixtureScopes = ["Fixture.Read", "Fixture.Write"];
 type Row = Record<string, unknown>;
 
@@ -20,7 +24,7 @@ function directory() {
   const me = { id: operator, userType: "Member" };
   const organizations: Row[] = [{ id: tenant, displayName: "North Example" }];
   const token = { subscription, tenant, tokenType: "Bearer", accessToken: "synthetic-credential" };
-  const exposed = graphScopes.map((value, i) => ({ value, id: id(i + 100), isEnabled: true }));
+  const exposed = [...new Set([...graphScopes, ...releaseScopes])].map((value, i) => ({ value, id: id(i + 100), isEnabled: true }));
   function run(args: string[]): unknown {
     assert.deepEqual(args.slice(-5), ["--subscription", subscription, "--only-show-errors", "-o", "json"]);
     if (args[1] === "show") return account;
@@ -93,10 +97,10 @@ function directory() {
   return { run, send, account, me, organizations, token, exposed, applications, principals, credentials, grants, roles, writes };
 }
 
-async function provision(kind: string) {
+async function provision(kind: string, manifest: string[] = []) {
   const d = directory();
   const base = [...flags, "--kind", kind, ...(kind === "ferry" ? ["--backend-app-id", id(40)] : [])];
-  const create = [...base, "--name", "Test", ...(kind === "backend" ? [] : ["--origin", "https://mcp.example.org"])];
+  const create = [...base, ...manifest, "--name", "Test", ...(kind === "backend" ? [] : ["--origin", "https://mcp.example.org"])];
   const client = ["--client-id", id(11)];
   const finalize = [...create, ...client, ...(kind === "backend" ? [] : worker)];
   for (const args of [create, finalize]) {
@@ -706,4 +710,190 @@ test("stage rename rechecks grants between writes and accepts automatic name syn
     const pending = await setup(d.args, d);
     assert.ok("changes" in pending && pending.changes.length === (sync ? 0 : 1));
   }
+});
+
+test("release registration uses only the complete reviewed selection and requires tenant consent", async () => {
+  const d = await provision("m365", selection);
+  assert.ok(release.reads.length >= 161 && release.changes.length >= 40);
+  const union = [...new Set([...readScopes, ...release.rights.flatMap(r => r.scopes)])];
+  assert.deepEqual(d.resources, [{ appId: graph, scopes: union }]);
+  assert.deepEqual(d.applications[0]?.requiredResourceAccess, [{ resourceAppId: graph, resourceAccess: union.map(scope => ({
+    type: "Scope", id: d.exposed.find(item => item.value === scope)?.id,
+  })) }]);
+  d.writes.length = 0;
+  const prepare = [...d.finalize, "--prepare-admin-consent"];
+  const verify = [...d.verify, ...selection];
+  const pending = await setup(prepare, d);
+  assert.ok("adminConsent" in pending && pending.adminConsent === "approval-required" && !("adminConsentUrl" in pending));
+  const prompt = await setup(prepare, { ...d, interactive: true });
+  assert.ok("adminConsentUrl" in prompt);
+  const url = new URL(prompt.adminConsentUrl);
+  assert.equal(url.pathname, "/" + tenant + "/v2.0/adminconsent");
+  assert.equal(url.searchParams.get("scope"), "https://graph.microsoft.com/.default");
+  d.grants.push({ ...userGrant, id: "user", scope: union.join(" ") });
+  await assert.rejects(setup(verify, d), /Missing tenant/);
+  await assert.rejects(setup([...individual(d.verify, true), ...selection], d), /tenant consent only/);
+  d.grants.push({ ...tenantGrant, id: "tenant", scope: union.toReversed().join(" ") });
+  const consent = await setup(verify, d);
+  assert.ok("verifiedConsent" in consent && consent.verifiedConsent && consent.manifestFingerprint);
+  assert.equal(consent.manifestFingerprint, pending.manifestFingerprint);
+  const done = await setup(prepare, { ...d, interactive: true });
+  assert.ok("adminConsent" in done && done.adminConsent === "already-approved" && !("adminConsentUrl" in done));
+  assert.deepEqual(d.writes, []);
+});
+
+test("five-scope and full-mail upgrades preserve grants and never undo an expanded approval on rollback", async () => {
+  for (const baseline of [readScopes, mailScopes]) {
+    const d = await existingMail(baseline);
+    const prior = baseline === readScopes ? "mail-read" : "mail";
+    const upgrade = [...d.finalize, ...selection, "--upgrade-from", prior, "--consent", "tenant"];
+    const old = [...d.verify, "--manifest", prior];
+    const verify = [...d.verify, ...selection];
+    const prepare = [...d.finalize, ...selection, "--prepare-admin-consent"];
+    const original = structuredClone(d.grants);
+    const plan = await setup(upgrade, d);
+    assert.ok("digest" in plan && plan.scopeFingerprint && plan.manifestFingerprint);
+    assert.deepEqual(plan.previous, baseline);
+    assert.deepEqual(plan.additions, releaseScopes.filter(scope => !baseline.includes(scope)));
+    assert.equal(plan.changes.length, 1);
+    assert.deepEqual(Object.keys(plan.changes[0]!.body), ["requiredResourceAccess"]);
+    await setup([...upgrade, "--apply", plan.digest], d);
+    assert.deepEqual(original, d.grants);
+    assert.ok("verifiedConsent" in await setup(old, d));
+    await assert.rejects(setup(verify, d), /Incomplete tenant/);
+    const next = await setup(prepare, d);
+    assert.ok("adminConsent" in next && next.adminConsent === "upgrade-required");
+    d.grant.scope = releaseScopes.join(" ");
+    assert.ok("verifiedConsent" in await setup(verify, d));
+    await assert.rejects(setup(old, d), /Unexpected delegated scope/);
+    await assert.rejects(setup(upgrade, d), /Unexpected delegated scope/);
+    assert.deepEqual(d.writes, ["applications/" + id(10)]);
+  }
+});
+
+// A receipt from a prior compiled release, independent of the installer's conversion.
+function previousReceipt(names: string[], exposed: { id: string; value: string }[], directoryTenant = tenant) {
+  return createHash("sha256").update(JSON.stringify({
+    tenant: directoryTenant, appId: id(11), origin: "https://mcp.example.org", principal: id(21), owner: tenant,
+    resource: graph, resourcePrincipal: id(4),
+    scopes: names.toSorted().map(scope => [scope, exposed.find(item => item.value === scope)?.id]),
+  })).digest("hex");
+}
+
+test("expanded upgrades pin the old grant, tenant, resource and IDs before PATCH and reverify afterward", async () => {
+  const previous = releaseScopes.slice(0, -2);
+  const d = await existingMail(previous);
+  d.grants.unshift({ ...userGrant, id: "old-individual" });
+  const pin = previousReceipt(previous, d.exposed);
+  const upgrade = [...d.finalize, ...selection, "--upgrade-from", "release", "--consent", "tenant"];
+  const prepare = [...d.finalize, ...selection, "--prepare-admin-consent"];
+  const receipt = ["--prior-manifest-sha256", pin];
+  const verify = [...d.verify, ...selection];
+  const args = [...upgrade, ...receipt];
+  await assert.rejects(setup(upgrade, d), /prior-manifest/);
+  for (const value of ["", pin.slice(1), "a".repeat(64), previousReceipt(previous, d.exposed, id(20))]) {
+    await assert.rejects(setup([...upgrade, receipt[0]!, value], d), /fingerprint|prior-manifest/);
+  }
+  const plan = await setup(args, d);
+  assert.ok("digest" in plan);
+  assert.deepEqual(plan.previous, previous);
+  assert.deepEqual(plan.additions, releaseScopes.slice(-2));
+  const apply = [...args, "--apply", plan.digest];
+  d.grant.scope = previous.slice(0, -1).join(" ");
+  await assert.rejects(setup(apply, d), /fingerprint/);
+  d.grant.scope = previous.toReversed().join(" ");
+  const permission = d.exposed[0]!;
+  const saved = permission.id;
+  permission.id = id(655);
+  await assert.rejects(setup(apply, d), /fingerprint/);
+  permission.id = saved;
+  d.grants[0]!.id = "replacement";
+  await assert.rejects(setup(apply, d), /digest mismatch/);
+  d.grants[0]!.id = "old-individual";
+  assert.deepEqual(d.writes, []);
+  const before = structuredClone(d.grants);
+  await setup(apply, d);
+  assert.deepEqual(d.grants, before);
+  assert.deepEqual(d.writes, ["applications/" + id(10)]);
+  await assert.rejects(setup(prepare, d), /Incomplete tenant/);
+  const pending = await setup([...prepare, ...receipt], d);
+  assert.ok("adminConsent" in pending && pending.adminConsent === "upgrade-required" && !pending.verifiedConsent);
+  await assert.rejects(setup(verify, d), /Incomplete tenant/);
+  d.grant.scope = releaseScopes.join(" ");
+  const done = await setup(verify, d);
+  assert.ok("verifiedConsent" in done && done.verifiedConsent);
+  assert.equal(done.manifestFingerprint, previousReceipt(releaseScopes, d.exposed));
+  assert.notEqual(done.manifestFingerprint, pin);
+  await assert.rejects(setup([...prepare, ...receipt], d), /fingerprint/);
+  assert.equal(d.writes.length, 1);
+});
+
+test("release input rejects CLI scope lists, wrong clients, malformed grants and clipped conversions", async () => {
+  const d = await existingMail();
+  const args = [...d.upgrade, ...selection];
+  for (const extra of [["--scopes", "Directory.Read.All"], ["--manifest", "mail"], ["--manifest", "Directory.Read.All"],
+    ["--prior-manifest-sha256", "a".repeat(64)]]) {
+    await assert.rejects(setup([...args, ...extra], d));
+  }
+  for (const kind of ["backend", "ferry"]) {
+    await assert.rejects(setup([...d.create.map(s => s === "m365" ? kind : s), ...selection], d), /tenant consent only/);
+  }
+  const original = d.grant.scope;
+  for (const scope of [original + " Mail.Read", original + "  ", original.slice(0, -1), "", original + " Directory.Read.All"]) {
+    d.grant.scope = scope;
+    await assert.rejects(setup(args, d), /Incomplete|Unexpected/);
+  }
+  d.grant.scope = original;
+  d.grant.id = "";
+  await assert.rejects(setup(args, d), /grant ID/);
+  d.grant.id = "old-grant";
+  d.me.userType = "Guest";
+  await assert.rejects(setup(args, d), /verified member/);
+  d.me.userType = "Member";
+  const tenantChange = args.map(s => s === tenant ? id(99) : s);
+  await assert.rejects(setup(tenantChange, d), /Wrong Azure account/);
+  const last = d.exposed.pop()!;
+  await assert.rejects(setup(args, d), /Missing or ambiguous/);
+  d.exposed.push({ ...last, id: "invalid" });
+  await assert.rejects(setup(args, d), /GUID/);
+  d.exposed.push(last);
+  await assert.rejects(setup(args, d), /ambiguous/);
+  assert.deepEqual(d.writes, []);
+  for (const name of ["", ".default", "Mail.Read User.Read", "https://graph.microsoft.com/Mail.Read"]) {
+    assert.throws(() => reviewedAdditions([], [name]), /Invalid delegated scope/);
+  }
+});
+
+test("stage upgrades stay separate from Sample Workspace's individual read approval", async () => {
+  const workspace = await stage("ferry");
+  const m365 = await stage("m365");
+  async function rename(d: typeof workspace) {
+    const change = await setup(d.args, d);
+    assert.ok("digest" in change);
+    await setup([...d.args, "--apply", change.digest], d);
+    assert.equal(d.sp.displayName, d.displayName);
+    d.writes.length = 0;
+    return d.finalize.map(s => s === "Test" ? d.displayName : s);
+  }
+  const grants = structuredClone(workspace.grants);
+  const sample = await rename(workspace);
+  const registration = await setup(sample, workspace);
+  assert.ok("changes" in registration && !registration.changes.length);
+  assert.deepEqual(registration.resources, [{ appId: graph, scopes: readScopes.slice(0, 3) },
+    { appId: id(40), scopes: fixtureScopes }]);
+  const verify = individual(workspace.verify);
+  const before = await setup(verify, workspace);
+  assert.deepEqual(before.resources, [{ appId: graph, scopes: readScopes.slice(0, 3) },
+    { appId: id(40), scopes: ["Fixture.Read"] }]);
+  await assert.rejects(setup([...sample, ...selection], workspace), /tenant consent only/);
+  await assert.rejects(setup([...sample, "--upgrade-from", "mail-read", "--consent", "tenant"], workspace), /pinned M365/);
+  const upgrade = [...await rename(m365), ...selection, "--upgrade-from", "mail-read", "--consent", "tenant"];
+  const plan = await setup(upgrade, m365);
+  assert.ok("digest" in plan);
+  await setup([...upgrade, "--apply", plan.digest], m365);
+  assert.deepEqual(m365.writes, ["applications/" + id(10)]);
+  assert.deepEqual(await setup(sample, workspace), registration);
+  assert.deepEqual(await setup(verify, workspace), before);
+  assert.deepEqual(workspace.grants, grants);
+  assert.deepEqual(workspace.writes, []);
 });
