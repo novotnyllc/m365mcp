@@ -4,7 +4,7 @@ import { classify, documentationSource, review, type Source } from "../families.
 import { resolveSources, trustedReads, type Resolution } from "../resolution.ts";
 import { reads } from "../../../packages/graph/src/reads/excel.ts";
 import { reads as fileReads } from "../../../packages/graph/src/reads/files.ts";
-import { area, candidates, resolutions } from "./excel.ts";
+import { area, resolutions } from "./excel.ts";
 import { area as fileArea, resolutions as fileProofs } from "./files.ts";
 
 const drives = "/drives/{drive-id}/items/{driveItem-id}/workbook";
@@ -177,19 +177,17 @@ function resolve(proofs: readonly Resolution[], transports = registered, rows: r
 }
 
 function replace(index: number, change: Partial<Resolution>) {
-  return candidates.map((proof, at) => (at === index ? { ...proof, ...change } as Resolution : proof));
+  return resolutions.map((proof, at) => (at === index ? { ...proof, ...change } as Resolution : proof));
 }
 
-test("no source is resolved while no Excel read is registered", () => {
-  assert.equal(resolutions.length, 0);
-  assert.equal(Object.isFrozen(resolutions), true);
-  assert.throws(() => resolve(candidates, trustedReads(fileReads)), /unregistered transport/);
-  assert.equal(resolve(resolutions, trustedReads(fileReads)).filter(d => d.kind !== "pending" && !d.transportId?.startsWith("files.")).length, 0);
+test("Excel proofs require registered workbook reads", () => {
+  assert.throws(() => resolve(resolutions, trustedReads(fileReads)), /unregistered transport/);
+  assert.equal(resolve([], trustedReads(fileReads)).filter(d => d.kind !== "pending" && !d.transportId?.startsWith("files.")).length, 0);
 });
 
 test("candidate proofs name only the seven list pages that carry their own Files.ReadWrite evidence", () => {
-  assert.equal(Object.isFrozen(candidates), true);
-  assert.deepEqual(candidates.map(proof => [proof.kind, proof.sourceId]), [
+  assert.equal(Object.isFrozen(resolutions), true);
+  assert.deepEqual(resolutions.map(proof => [proof.kind, proof.sourceId]), [
     ["omission", "v1.0:api/workbook-list-worksheets.md#" + lists.worksheets],
     ["alternate", "beta:api/workbook-list-worksheets.md#" + lists.worksheets],
     ["twin", "v1.0:api/worksheet-list.md#" + lists.worksheets],
@@ -198,7 +196,7 @@ test("candidate proofs name only the seven list pages that carry their own Files
     ["alternate", "beta:api/workbook-list-names.md#" + lists.names],
     ["twin", "v1.0:api/nameditem-list.md#" + lists.names],
   ]);
-  for (const proof of candidates) {
+  for (const proof of resolutions) {
     assert(proof.kind !== "excluded");
     assert.deepEqual([proof.scope, proof.method, proof.target, proof.effect, proof.paging],
       ["Files.ReadWrite", "GET", "me", "read", "page"], proof.sourceId);
@@ -211,7 +209,7 @@ test("candidate proofs name only the seven list pages that carry their own Files
 test("each candidate proof equals the compiled read it names", () => {
   assert.deepEqual(excelReads.map(read => read.id), ["excel.worksheets.list", "excel.tables.list", "excel.names.list"]);
   for (const read of excelReads) {
-    const proofs = candidates.filter(proof => proof.kind !== "excluded" && proof.transportId === read.id);
+    const proofs = resolutions.filter(proof => proof.kind !== "excluded" && proof.transportId === read.id);
     const [primary] = proofs;
     assert(primary && primary.kind === "omission" && primary.sourceId === read.operationId, read.id);
     assert.deepEqual([primary.version, primary.documentation, primary.path],
@@ -227,34 +225,34 @@ test("each candidate proof equals the compiled read it names", () => {
 });
 
 test("the paired proof binds each read to its page, its three private steps and the registered file producers", () => {
-  const decisions = new Map(resolve(candidates).map(decision => [decision.sourceId, decision]));
-  for (const proof of candidates) {
+  const decisions = new Map(resolve(resolutions).map(decision => [decision.sourceId, decision]));
+  for (const proof of resolutions) {
     const decision = decisions.get(proof.sourceId);
     assert(proof.kind !== "excluded" && decision);
     assert.deepEqual([decision.kind, decision.transportId, decision.evidence], [proof.kind, proof.transportId, proof.documentation]);
     assert.deepEqual(decision.preflights, proof.kind === "omission" ? helperRows.map(row => row.id) : undefined);
   }
   for (const row of [...helperRows, ...unproven]) assert.equal(decisions.get(row.id)?.kind, "pending", row.id);
-  const [sheet, , , table] = candidates;
+  const [sheet, , , table] = resolutions;
   assert(sheet && table && sheet.kind !== "excluded" && table.kind !== "excluded");
   assert.throws(() => resolve([]), /lacks primary proof/);
-  assert.throws(() => resolve(candidates.filter(proof => proof.kind !== "omission")), /lacks primary proof/);
+  assert.throws(() => resolve(resolutions.filter(proof => proof.kind !== "omission")), /lacks primary proof/);
   assert.throws(() => resolve(replace(0, { scope: "Files.Read" })), /missing delegated scope/);
   for (const [found, changed] of [["\"persistChanges\":false", "\"persistChanges\":true"], ["files.drives.list", "files.other"]] as const) {
     assert.throws(() => resolve(replace(0, { preconditions: sheet.preconditions.replace(found, changed) })), /mismatched preconditions/);
   }
   assert.throws(() => resolve(replace(0, { paging: "single" })), /mismatched paging/);
   assert.throws(() => resolve(replace(3, { projection: sheet.projection })), /mismatched projection/);
-  assert.throws(() => resolve([...candidates, { ...table, kind: "twin", documentation: "workbook-list-tables",
+  assert.throws(() => resolve([...resolutions, { ...table, kind: "twin", documentation: "workbook-list-tables",
     sourceId: "v1.0:api/workbook-list-tables.md#" + lists.tables }]), /missing delegated scope/);
-  assert.throws(() => resolve([...candidates, { ...sheet, kind: "alternate", version: "beta", documentation: "worksheet-list",
+  assert.throws(() => resolve([...resolutions, { ...sheet, kind: "alternate", version: "beta", documentation: "worksheet-list",
     sourceId: "beta:api/worksheet-list.md#" + lists.worksheets }]), /invalid alternate/);
-  assert.throws(() => resolve([...candidates, { ...sheet, kind: "alias", target: "drives", path: drives + "/worksheets",
+  assert.throws(() => resolve([...resolutions, { ...sheet, kind: "alias", target: "drives", path: drives + "/worksheets",
     sourceId: "v1.0:GET /worksheets" }]), /unrelated documentation/);
   for (const missing of helperRows) {
-    assert.throws(() => resolve(candidates, registered, sources.filter(row => row !== missing)), /unverified workbook helper/);
+    assert.throws(() => resolve(resolutions, registered, sources.filter(row => row !== missing)), /unverified workbook helper/);
   }
   for (const producer of ["files.drives.list", "files.drive.root.children.list", "files.drive.item.children.list"]) {
-    assert.throws(() => resolve(candidates, registered.filter(read => read.id !== producer)), /missing workbook producer/);
+    assert.throws(() => resolve(resolutions, registered.filter(read => read.id !== producer)), /missing workbook producer/);
   }
 });
