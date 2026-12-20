@@ -170,8 +170,10 @@ function inert(text: string) {
     c === "\n" || c === "\t" ? c : "U+" + c.codePointAt(0)?.toString(16).padStart(4, "0"));
 }
 
-export function accepted(language?: string | null) {
-  return messages[localeFor(language)].accepted;
+export function accepted(right: string, reconcile: string, language?: string | null) {
+  // The send confirmation page has a separate localized delivery notice.
+  if (right === "mail.send") return "Microsoft accepted the message for sending. Delivery is unconfirmed.";
+  return messages[localeFor(language)].accepted + " " + reconcile;
 }
 
 export function renderApproval(

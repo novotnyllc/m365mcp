@@ -125,7 +125,9 @@ test("independent account and CSRF checks, inert exact preview, one durable clai
   assert.equal((await f.consent(page)).status, 400);
   restart();
   assert.equal((await account.status(intentId)).status, "Accepted");
+  assert.match((await account.status(intentId)).guidance, /Delivery is unconfirmed/);
   assert.equal((await account.propose(send, intentId)).status, "Accepted");
+  assert.equal((await account.propose(send, intentId)).approvalUrl, undefined);
   assert.equal(calls.length, 1);
 });
 

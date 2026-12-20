@@ -54,10 +54,12 @@ function approvalBinding(row: Row, grant: Grant) {
 export function effects(sql: SqlStorage, keys: Keyring, reader: MailReader, selected: readonly ApprovedChange[] = []) {
   const plan = effectRegistry(selected.map(item => item.change));
   const copyFor = new Map(mailApprovals);
+  const dependencies = new Map<string, readonly string[]>();
   const shared = new Set<string>();
   const requiresProof = new Set<string>();
   for (const { change, scope, submitLabel, translations } of selected) {
     const { op, label } = change.operation;
+    dependencies.set(op, change.requiresRights);
     // The compiler pins the scopes, verbs and paths of the two root collection creates.
     if (change.requiresProof !== false || (op !== "mail.folders.create" && op !== "mail.categories.create")) {
       requiresProof.add(op);
@@ -77,11 +79,21 @@ export function effects(sql: SqlStorage, keys: Keyring, reader: MailReader, sele
     copyFor.set(op, copy);
   }
 
+  // Additional local choices are conjunctive. Shared provider scopes never stand in for them.
+  function authority(grant: Grant, op: string) {
+    const copy = copyFor.get(op);
+    const right = grant.rights.find(r => r.id === op);
+    if (!right || !copy) return;
+    const required = (dependencies.get(op) ?? []).map(id => grant.rights.find(r => r.id === id));
+    if (required.includes(undefined)) return;
+    return { right, copy, required };
+  }
+
   function contract(grant: Grant, effect: EffectPlan) {
-    const right = grant.rights.find(r => r.id === effect.right);
-    const copy = copyFor.get(effect.right);
-    if (!right || !copy) throw new GraphError("unavailable");
-    return digest(JSON.stringify([right, effect.transportRevision, effect.lock, copy, shared.has(effect.right)]));
+    const current = authority(grant, effect.right);
+    if (!current) throw new GraphError("unavailable");
+    const { right, copy, required } = current;
+    return digest(JSON.stringify([right, effect.transportRevision, effect.lock, copy, shared.has(effect.right), ...required]));
   }
 
   // The original mailbox column also holds a digest of each resolved, non-mail target.
@@ -114,7 +126,8 @@ export function effects(sql: SqlStorage, keys: Keyring, reader: MailReader, sele
     if (!row) return;
     const receipt = row.lineage === grant.lineage && row.receipt
       ? keys.open<Receipt>(binding(row, grant), row.receipt) : undefined;
-    if (!receipt || !grant.rights.some(r => r.id === receipt.right)) {
+    const current = receipt && authority(grant, receipt.right);
+    if (!receipt || !current) {
       if (effect) throw new GraphError("unavailable");
       return;
     }
@@ -125,12 +138,14 @@ export function effects(sql: SqlStorage, keys: Keyring, reader: MailReader, sele
       const approvalUrl = effect ? grant.approvalLink(proposal.ref) : undefined;
       return { intentId, status: "Proposed", approvalUrl };
     }
-    const copy = copyFor.get(receipt.right)?.en;
+    const copy = current.copy.en;
     if (receipt.status === "Dispatching" || receipt.status === "Unknown") {
-      return { intentId, status: "Unknown", guidance: copy?.reconcile ?? unavailable };
+      return { intentId, status: "Unknown", guidance: copy.reconcile };
     }
     if (receipt.status === "NotSent") return { intentId, status: "NotSent", guidance: unconfirmed };
-    return { intentId, status: receipt.status, id: receipt.id, guidance: receipt.conflict ? copy?.changed : undefined };
+    const guidance = receipt.status === "Accepted" ? accepted(receipt.right, copy.reconcile)
+      : receipt.conflict ? copy.changed : undefined;
+    return { intentId, status: receipt.status, id: receipt.id, guidance };
   }
 
   async function propose(grant: Grant, input: Input): Promise<Result> {
@@ -227,7 +242,7 @@ export function effects(sql: SqlStorage, keys: Keyring, reader: MailReader, sele
         keys.seal(binding({ ...row, expires }, grant), receipt), outcome.status === "Unknown" ? 1 : 0, id, expires).one();
       grant.recheck();
       const guidance = outcome.status === "Unknown" ? reconcile : outcome.conflict ? changed :
-        outcome.status === "Accepted" && right !== "mail.send" ? accepted(language) : "";
+        outcome.status === "Accepted" && right !== "mail.send" ? accepted(right, reconcile, language) : "";
       return new Response(`${outcome.status}. ${guidance}`);
     } catch {
       grant.recheck();
