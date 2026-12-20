@@ -10,8 +10,9 @@ test("offline multilingual retrieval, access boundaries and scaled wire budgets"
     assert.ok(tasks.hits >= baseline[grant][locale], JSON.stringify({ grant, locale, state, tasks }));
     assert.equal(labels.first, labels.total);
     assert.equal(labels.total, grant === "mail" ? 13 : report.compiled.operations);
-    assert.equal(tasks.pass, tasks.hits / tasks.total >= 0.9);
+    assert.ok(tasks.hits / tasks.total >= 0.9, JSON.stringify({ grant, locale, state, tasks }));
   }
+  assert.equal(report.passed, true);
   assert.ok(report.compiled.operations >= 62);
   assert.equal(report.synthetic.operations, 308);
   for (const size of [report.compiled, report.synthetic]) {
