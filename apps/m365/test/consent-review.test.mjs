@@ -99,3 +99,47 @@ for (const [locale, profile, ongoing, approval, resumes, stops, delivery] of [
     }
   });
 }
+
+test("losing eligibility revokes the dependent choice even after Read mail becomes eligible again", async t => {
+  const f = fixture(t);
+  const { access_token } = await f.connect(["mail.read", "mail.programs", "mail.send"]);
+  f.tenant.approved = delegatedScopes.filter(scope => scope !== "Mail.Read");
+  f.restart();
+  const reduced = await (await f.call(access_token)).json();
+  assert.deepEqual(reduced.rights, ["mail.send"]);
+  assert.ok(!Object.hasOwn(reduced.eligible, "mail.programs"));
+  f.tenant.approved = delegatedScopes;
+  f.restart();
+  const restored = await (await f.call(access_token)).json();
+  assert.deepEqual(restored.rights, ["mail.send"]);
+  assert.equal(restored.eligible["mail.read"], "off");
+  assert.equal(restored.eligible["mail.programs"], "off");
+});
+
+for (const language of ["en-US", "es-MX", "ja-JP"]) {
+  test(`broker renders automatic sharing and effective program changes in ${language}`, async t => {
+    const f = fixture(t);
+    const headers = { "Accept-Language": language, Accept: "text/html" };
+    for (const [prior, selected] of [
+      [[], [send]],
+      [dormant, active],
+      [active, dormant],
+      [active, []],
+    ]) {
+      const previous = prior.length ? await f.connect(prior.map(r => r.id)) : undefined;
+      const choices = await f.choices(previous?.access_token);
+      const response = await f.consent(choices, selected.map(r => r.id), "allow", headers);
+      assert.equal(response.status, 200);
+      const html = await response.text();
+      assert.ok(html.includes(`lang="${language.slice(0, 2)}"`));
+      const expected = review(selected, prior, language);
+      if (selected.length) assert.ok(html.includes(expected.disclosure));
+      else assert.ok(!html.includes(review([send], [], language).disclosure));
+      for (const message of expected.changes ?? []) assert.ok(html.includes(message));
+      for (const right of new Set([...prior, ...selected])) {
+        const { label, description } = describeChoice(right, language);
+        assert.ok(html.includes(label) && html.includes(description));
+      }
+    }
+  });
+}
