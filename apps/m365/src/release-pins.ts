@@ -570,6 +570,11 @@ export const releasePins = {
     ["files.sharepoint.browse","1","yytQ8qgebc1aQYZkJ7x_YeGVkZmHbZR_WSJW4wzowYM",["Files.Read"]],
     ["files.sharepoint.children","1","uUQlCAPRNPVEd-EJxHworNoGE7VjwdnSwH1wlowAQ7M",["Files.Read"]],
     ["files.sharepoint.get","1","DB41WdaflJ5rvxI-yHQ2pqMWQ_SKdn8AgyudPlPicV8",["Files.Read"]],
+    ["excel.drive.worksheets","1","YX1IjSAKTf8Bt6cE0s3O2Efaw1Edy9ChRb7U83JTmM8",["Files.ReadWrite"]],
+    ["excel.drive.tables","1","JugpRPKUykrIr14f65cI9HZl8tW0VI8RzpDiKdotIgE",["Files.ReadWrite"]],
+    ["excel.drive.worksheet","1","CdD2fswNrEjhp7SIiAzTx3iTIW7bJ1zr8MpbPUppHV4",["Files.ReadWrite"]],
+    ["excel.drive.table","1","SROBdzCOIaV1pji0RR993GMxxr3VM7aJq_UEyjvytXw",["Files.ReadWrite"]],
+    ["excel.drive.range","1","zWyJuVXyGT47a3ylckCOLJt7AVosravKaEttzIWxolk",["Files.ReadWrite"]],
   ],
   changes: [
     ["calendar.appointment","1","lamqahJLJm7YRnieEa90J4NaLTw_RDWvFcYlp4h9Xf0",["Calendars.ReadWrite"]],
@@ -899,5 +904,5 @@ export const releasePins = {
     ["teams.chats.programs","JIHjOPn5q83zJ3-I-O2WvHXuY20ST_N6Tb0qFhqCpSw",null,[]],
   ],
   search: "FaAfJZIpRXtQ91kkPnvFeXJMuKXzvrOhuiEi_m5AG6g",
-  authority: "TQAR7MDKSo6jPvbpCA7ikl72UT9_BDGzZ4c_5gOlDXw",
+  authority: "vcQbdwCNx6VROzASFrbVp_7815Zlzfs6f9Y68zO-zJs",
 } as const satisfies ReleasePins;

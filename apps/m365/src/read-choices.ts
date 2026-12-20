@@ -17,6 +17,25 @@ const gridAccess = {
   ja: "セルの値、表示テキスト、数値の書式と、保存されている数式のテキストを取得します。最大 100 行、100 列、合計 2,500 セルまでです。1 回で返せない場合は何も返しません。" + workbookAccess.ja,
 };
 
+function listedWorkbook(en: string, es: string, ja: string): Text {
+  return {
+    en: en + " Choose a workbook from your own work OneDrive file list. The session ends without saving. Microsoft requires Files.ReadWrite, which can also modify files.",
+    es: es + " Selecciona un libro de tu lista de archivos. " + workbookAccess.es,
+    ja: ja + "自分のファイル一覧からブックを選択します。" + workbookAccess.ja,
+  };
+}
+
+const listedSheet = listedWorkbook(
+  "See sheet names, positions and visibility.",
+  "Ver los nombres, las posiciones y la visibilidad de las hojas.",
+  "シート名、位置、表示状態を確認します。",
+);
+const listedTable = listedWorkbook(
+  "See table names, styles and whether headers and totals are shown.",
+  "Ver nombres y estilos de las tablas y si se muestran los encabezados y los totales.",
+  "テーブル名、スタイル、見出しと集計行の表示状態を確認します。",
+);
+
 // Titles and impact are reviewed by topic. Every action retains its own grant and localized label.
 const topics = new Map<string, Topic>([
   ["calendar.places", {
@@ -982,6 +1001,15 @@ const actionImpacts = new Map<string, Topic["impact"]>([
   ["sharepoint.pages.position", {
     es: "Ver en qué sección y columna de la página está un elemento web y si está en la barra lateral.",
     ja: "Web パーツがページ内のどのセクションと列にあるか、サイドバー内にあるかを確認します。",
+  }],
+  ["excel.drive.worksheets", listedSheet],
+  ["excel.drive.worksheet", listedSheet],
+  ["excel.drive.tables", listedTable],
+  ["excel.drive.table", listedTable],
+  ["excel.drive.range", {
+    en: "Choose a workbook from your work OneDrive file list. Read values, displayed text, number formats and stored formulas as text. Up to 100 rows, 100 columns and 2,500 cells in total. Oversized results return nothing. Microsoft requires Files.ReadWrite, which can modify files. The session ends without saving.",
+    es: "Selecciona un libro de tu lista de archivos. " + gridAccess.es,
+    ja: "自分のファイル一覧からブックを選択します。" + gridAccess.ja,
   }],
   ["excel.worksheet.usedRange.get", gridAccess],
   ["excel.worksheet.range.get", gridAccess],
