@@ -7,7 +7,7 @@ import { fileStamp, type FileStamp } from "./file-evidence.ts";
 import { fieldName } from "./projection.ts";
 import type { GraphGrant, CursorStore } from "./transport.ts";
 
-type Producer = { field: string; kind: string };
+type Producer = { field: string; kind: string; as?: "nameRef" | "chartRef" };
 export type Consumes = Readonly<Record<string, {
   kind: string; from: readonly string[]; parents?: readonly string[]; global?: true;
 }>>;
@@ -144,5 +144,5 @@ export async function issueReferences(grant: GraphGrant, store: CursorStore, rig
   const cursor = await store.put(grant.lineage, value, expiresAt, recheck);
   recheck();
   if (!/^[A-Za-z0-9_-]{22,128}$/.test(cursor)) throw new GraphError("provider_error");
-  items.forEach((row, i) => { row[produces.field] = "ref_" + cursor + "." + refs[i]?.key; });
+  items.forEach((row, i) => { row[produces.as ?? produces.field] = "ref_" + cursor + "." + refs[i]?.key; });
 }

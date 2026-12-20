@@ -29,6 +29,25 @@ const selects = new Map<string, readonly [string, string]>([
   [table + "/sort", ["table.sort.get", "tablesort-get"]],
 ]);
 
+// A display name can be a selector only through a reference issued from the
+// checked list. This deliberately excludes formula syntax and action segments.
+export const workbookName = z.string().min(1).max(255).regex(/^[\p{L}\p{N}_][\p{L}\p{M}\p{N}_. -]*$/u)
+  .refine(name => !/[ .]$/.test(name) && !/^(?:add|itemAt|getItemAt|getItem|delete|range|count|value)$/i.test(name) &&
+    !/^(?:_xlnm|_xlfn|microsoft\.graph)\./i.test(name));
+
+export function validateNameProducer(spec: ReadSpec) {
+  const chart = spec.op === "excel.worksheet.charts.list";
+  const path = chart ? sheet + "/charts" : "names";
+  const doc = chart ? "worksheet-list-charts" : "workbook-list-names";
+  const fields = chart ? chartFields : nameFields;
+  if (spec.method !== "GET" || !spec.workbook || spec.version !== "v1.0" || spec.paging !== "page" ||
+      !chart && spec.op !== "excel.names.list" || spec.path !== root + path || spec.documentation !== doc ||
+      spec.operationId !== "v1.0:api/" + doc + ".md#GET " + spec.path.replace(/\{[^}]+\}/g, "{}") ||
+      spec.skipSelect || spec.skipTop || spec.produces?.field !== "name" ||
+      spec.produces.as !== (chart ? "chartRef" : "nameRef") || spec.produces.kind !== (chart ? "excel.chart" : "excel.name") ||
+      JSON.stringify(spec.fields) !== JSON.stringify(fields)) throw new Error("Invalid workbook name producer");
+}
+
 function rectangle(address: string) {
   const [, first, top, last = first, bottom = top] =
     /^([A-Z]{1,3})([1-9]\d{0,6})(?::([A-Z]{1,3})([1-9]\d{0,6}))?$/.exec(address) ?? [];
@@ -56,6 +75,71 @@ const grid = {
   rowIndex: "number", columnIndex: "number", values: matrix, text: [["string"]], formulas: matrix, numberFormat: matrix,
 };
 
+const nameFields = { name: "string", type: "string", scope: "string", visible: "boolean" };
+const chartFields = { name: "string", height: "number", width: "number", left: "number", top: "number" };
+const text = { nullable: "string" }, flag = { nullable: "boolean" }, number = { nullable: "number" };
+const comment = { content: "string", contentType: "string" };
+const commentFields = { id: "bracedGuid", ...comment };
+const chartPath = sheet + "/charts/{name}";
+const namedPath = "names/{name}";
+const assetReads = new Map<string, readonly [string, string, object]>([
+  ["comments", ["comments.list", "workbook-list-comments", commentFields]],
+  ["comments/{id}", ["comment.get", "workbookcomment-get", commentFields]],
+  ["comments/{id}/replies", ["comment.replies.list", "workbookcomment-list-replies", comment]],
+  [namedPath, ["name.get", "nameditem-get", nameFields]],
+  [namedPath + "/range", ["name.range.get", "nameditem-range", grid]],
+  [namedPath + "/range/format", ["name.range.format.get", "rangeformat-get", {
+    columnWidth: number, rowHeight: number, horizontalAlignment: text, verticalAlignment: text, wrapText: flag }]],
+  [namedPath + "/range/format/font", ["name.range.font.get", "rangefont-get", {
+    bold: flag, color: text, italic: flag, name: text, size: number, underline: text }]],
+  [namedPath + "/range/format/fill", ["name.range.fill.get", "rangefill-get", { color: text }]],
+  [namedPath + "/range/format/borders", ["name.range.borders.list", "rangeborder-list", {
+    sideIndex: "string", color: text, style: text, weight: text }]],
+  [chartPath, ["chart.get", "chart-get", chartFields]],
+  [chartPath + "/title", ["chart.title.get", "charttitle-get", { text, overlay: "boolean", visible: "boolean" }]],
+  [chartPath + "/legend", ["chart.legend.get", "chartlegend-get", { position: "string", overlay: "boolean", visible: "boolean" }]],
+  [chartPath + "/dataLabels", ["chart.dataLabels.get", "chartdatalabels-get", {
+    position: text, separator: text, showBubbleSize: flag, showCategoryName: flag, showLegendKey: flag,
+    showPercentage: flag, showSeriesName: flag, showValue: flag }]],
+  [chartPath + "/series", ["chart.series.list", "chart-list-series", { name: "string" }]],
+]);
+for (const axis of ["valueAxis", "seriesAxis", "categoryAxis"]) {
+  const path = chartPath + "/axes/" + axis + "/";
+  const op = "chart." + axis + ".";
+  assetReads.set(path + "title", [op + "title.get", "chartaxistitle-get", { text, visible: "boolean" }]);
+  for (const line of axis === "valueAxis" ? ["majorGridlines", "minorGridlines"] : axis === "seriesAxis" ? ["majorGridlines"] : []) {
+    assetReads.set(path + line, [op + line + ".get", "chartgridlines-get", { visible: "boolean" }]);
+  }
+}
+
+export function workbookAsset(spec: Extract<ReadSpec, { method: "GET" }>) {
+  const tail = spec.path.slice(root.length);
+  const pin = assetReads.get(tail);
+  const chart = tail.startsWith(chartPath);
+  const comments = tail.startsWith("comments");
+  const list = tail === "comments";
+  const named = tail.startsWith(namedPath);
+  const selector = (slot: string, key: string, type: string, kind: string, from: string, sheetParent = false) => {
+    const rule = spec.consumes?.[key];
+    return spec.ids?.[slot] === key && spec.args?.[key] === type && rule?.kind === "excel." + kind && !rule.global &&
+      rule.from.length === 1 && rule.from[0] === "excel." + from &&
+      rule.parents?.join() === (sheetParent ? "driveId,driveItemId,worksheetId" : "driveId,driveItemId");
+  };
+  if (!spec.path.startsWith(root) || !pin || spec.version !== "v1.0" || spec.op !== "excel." + pin[0] ||
+      spec.documentation !== pin[1] || spec.operationId !== "v1.0:api/" + pin[1] + ".md#GET " + spec.path.replace(/\{[^}]+\}/g, "{}") ||
+      spec.paging !== (pin[0].endsWith(".list") ? "page" : "single") || spec.expandParent || spec.pagingKey ||
+      !!spec.skipTop !== (comments && spec.paging === "page") || !!spec.skipSelect !== (comments || pin[2] === grid) ||
+      JSON.stringify(spec.fields) !== JSON.stringify(pin[2]) ||
+      (list ? spec.produces?.kind !== "excel.comment" || spec.produces.field !== "id" : spec.produces) ||
+      comments && !list && !selector("id", "commentId", "bracedGuid", "comment", "comments.list") ||
+      named && !selector("name", "nameRef", "workbookName", "name", "names.list") ||
+      chart && !(selector("id|name", "worksheetId", "bracedGuid", "worksheet", "worksheets.list") &&
+        selector("name", "chartRef", "workbookName", "chart", "worksheet.charts.list", true))) {
+    throw new Error("Invalid workbook asset");
+  }
+  return pin[2] === grid ? "range" : undefined;
+}
+
 export function workbookSelection(spec: Extract<ReadSpec, { method: "GET" }>, bound: Set<string>) {
   const tail = spec.path.slice(root.length);
   const pin = selects.get(tail);
@@ -69,7 +153,7 @@ export function workbookSelection(spec: Extract<ReadSpec, { method: "GET" }>, bo
   const rows = tail === table + "/rows";
   if (!spec.path.startsWith(root) || !pin || spec.op !== "excel." + pin[0] || spec.documentation !== pin[1] ||
       spec.operationId !== "v1.0:api/" + pin[1] + ".md#GET " + normalized ||
-      spec.paging !== (pin[0].endsWith(".list") ? "page" : "single") || spec.skipTop || spec.produces ||
+      spec.paging !== (pin[0].endsWith(".list") ? "page" : "single") || spec.skipTop || spec.produces && !spec.produces.as ||
       !!spec.skipSelect !== (area && !addressed) || spec.ids?.["id|name"] !== name ||
       !area && (spec.fields.formulas || spec.fields.formulasLocal || spec.fields.formulasR1C1 || !rows && spec.fields.values) ||
       spec.args?.[name] !== (worksheet ? "bracedGuid" : "id") || addressed !== (spec.args.address === "a1") ||

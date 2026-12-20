@@ -56,9 +56,9 @@ test("role, path, key, scope, version, projection and producer variants are refu
   assert.throws(() => defineRead({ ...spec, op: "meetings.other.lookup", path: "/me/onlineMeetings/getAll(role='organizer')" } as ReadSpec));
 });
 
-test("event contracts have offline evidence without changing default read permissions", () => {
+test("each event contract has independent evidence and trial eligibility", () => {
   for (const read of reads) {
     assert.ok(evidenceReads.includes(read));
-    assert.ok(!extraReads.some(selected => selected.right.id === read.right.id));
+    assert.ok(extraReads.includes(read));
   }
 });

@@ -14,7 +14,7 @@ const filter = { field: "mail", op: "eq", arg: "email" };
 
 export function directoryPair(first: Exclude<Resolution, { kind: "excluded" }>, second: SiblingProof) {
   assert(first.kind === "selected" && first.sourceId === directory && first.transportId === "people.directory.lookup" &&
-    first.scope === "User.ReadBasic.All" && second.scope === "User.Read.All" && second.transportId === issuer &&
+    first.scope === "User.ReadBasic.All" && second.scope === "User.Read.All" && [issuer, "people.directory.member", "calendar.shared.lookup"].includes(second.transportId) &&
     first.authority === first.transportId && second.authority === second.transportId &&
     first.documentation === "user-list" && second.documentation === "user-list", "invalid directory pair");
   const basic = JSON.parse(first.preconditions);

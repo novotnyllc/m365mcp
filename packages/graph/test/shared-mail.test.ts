@@ -4,6 +4,8 @@ import test, { type TestContext } from "node:test";
 import { evidenceReads, extraReads } from "../src/registry.ts";
 import { calendarMemberLookup, sharedCalendarReads } from "../src/reads/calendar-shared.ts";
 import { memberLookup as peopleMemberLookup, sharedPeopleReads } from "../src/reads/people-shared.ts";
+import { groupMembership, groupMailReads } from "../src/reads/mail-groups.ts";
+import { groupMailSpecs } from "../src/group-mail.ts";
 import { peopleRoute } from "../src/shared-people.ts";
 import { defineRead, type ReadContract } from "../src/contracts.ts";
 import { MailReader, type GraphGrant } from "../src/transport.ts";
@@ -165,9 +167,57 @@ test("a known contact folder seals only after member and access checks, and both
   assert.doesNotMatch(JSON.stringify(result), /Folder=|other|peer@example/);
 });
 
-test("delegated calendar and colleague contracts have evidence without default registration", () => {
-  for (const entry of [calendarMemberLookup, ...sharedCalendarReads, peopleMemberLookup, ...sharedPeopleReads]) {
+test("delegated calendar, colleague and group contracts have evidence without default registration", () => {
+  for (const entry of [calendarMemberLookup, ...sharedCalendarReads, peopleMemberLookup, ...sharedPeopleReads,
+    groupMembership, ...groupMailReads]) {
     assert.ok(evidenceReads.includes(entry));
     assert.ok(!extraReads.some(read => read.operation.op === entry.operation.op));
   }
+});
+
+test("the grant binds hidden delegated visibility fields without projecting them", () => {
+  for (const read of [...sharedCalendarReads, ...sharedPeopleReads.filter(r => r.transport.version === "beta")]) {
+    const { sharedSelect } = JSON.parse(read.transport.preconditions);
+    assert.ok(Array.isArray(sharedSelect) && sharedSelect.length);
+    const projected = JSON.parse(read.transport.projection);
+    assert.ok(sharedSelect.every(key => !Object.hasOwn(projected, key)));
+  }
+});
+
+test("group conversations require positive direct membership before and after each read", async t => {
+  const [source, list] = groupMailSpecs();
+  const metadata = { label: common.label, source: "Groups", topic: "mail.groups", terms: "mail", description: "Fixture" };
+  const issuer = defineRead({ ...metadata, ...source, example: {} });
+  const selection = { ...metadata, ...list, example: { groupId: peer.id } };
+  const consumer = defineRead(selection);
+  assert.throws(() => defineRead({ ...selection, groupMail: undefined }));
+  assert.throws(() => defineRead({ ...selection, scope: "Mail.Read" }));
+  const { reader, grant, authorities, records } = fixture(t, [issuer, consumer]);
+  const group = { id: peer.id, displayName: "Group", "@odata.type": "#microsoft.graph.group", groupTypes: ["Unified"] };
+  const pass = { value: [group] };
+  const fail = { value: [{ ...group, groupTypes: [] }] };
+  const responses = [{ value: [group, ...fail.value, { "@odata.type": "#microsoft.graph.directoryRole" }] }];
+  const requests: URL[] = [];
+  const page = { value: [{ id: "thread", topic: "Topic", lastDeliveredDateTime: "2026-01-01", hasAttachments: false }] };
+  const queue: unknown[] = [...responses, fail, pass, page, fail, pass, page, pass];
+  t.mock.method(globalThis, "fetch", async (req: Request) => {
+    requests.push(new URL(req.url));
+    return Response.json(queue.shift());
+  });
+  const groups = await reader.read(grant, source.op, {});
+  assert.equal(groups.items.length, 1);
+  const groupId = groups.items[0]?.id;
+  assert.match(String(groupId), /^ref_/);
+  assert.equal(requests[0]?.searchParams.get("$select"), "id,displayName,groupTypes");
+  await assert.rejects(reader.read(grant, list.op, { groupId: peer.id }), { code: "invalid_arguments" });
+  for (const length of [2, 5]) {
+    await assert.rejects(reader.read(grant, list.op, { groupId }), { code: "provider_error" });
+    assert.equal(requests.length, length);
+    assert.equal(records.size, 1);
+  }
+  const result = await reader.read(grant, list.op, { groupId });
+  assert.match(String(result.items[0]?.id), /^ref_/);
+  assert.deepEqual(authorities.slice(-3), [source.op, list.op, source.op]);
+  assert.equal(requests.at(-1)?.pathname, "/v1.0/me/memberOf");
+  assert.equal(requests.at(-1)?.searchParams.get("$top"), "999");
 });
