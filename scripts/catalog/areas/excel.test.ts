@@ -3,11 +3,14 @@ import test from "node:test";
 import { classify, documentationSource, review, type Source } from "../families.ts";
 import { resolveSources, trustedChanges, trustedReads, type Resolution } from "../resolution.ts";
 import { changes } from "../../../packages/graph/src/changes/excel.ts";
-import { reads } from "../../../packages/graph/src/reads/excel.ts";
+import { booleanFunctions } from "../../../packages/graph/src/boolean-functions.ts";
+import { dateFunctions } from "../../../packages/graph/src/date-functions.ts";
+import { booleanCalculations, dateCalculations, reads, textCalculations } from "../../../packages/graph/src/reads/excel.ts";
 import { driveRootGet, reads as listedFileReads, rootByName } from "../../../packages/graph/src/reads/files.ts";
 import { numericFunctions } from "../../../packages/graph/src/numeric-functions.ts";
-import { extraChanges } from "../../../packages/graph/src/registry.ts";
-import { area, changeProofs, resolutions } from "./excel.ts";
+import { evidenceReads, extraChanges } from "../../../packages/graph/src/registry.ts";
+import { textFunctions } from "../../../packages/graph/src/text-functions.ts";
+import { area, changeProofs, resolutions, typedProofs } from "./excel.ts";
 import { area as fileArea, resolutions as fileProofs } from "./files.ts";
 
 const drives = "/drives/{drive-id}/items/{driveItem-id}/workbook";
@@ -392,8 +395,9 @@ test("the workbook resource page covers each listed numeric function on the own 
   assert.equal(new Set(names.map(name => decide(functionPage(name)).task)).size, 116);
   assert.notEqual(decide(functionPage("pmt")).target, decide(operation("POST", "/functions/pmt")).target);
   const refused = [
-    functionPage("isEven"), functionPage("isOdd"), functionPage("decimal"), functionPage("vlookup"), functionPage("sum"),
-    functionPage("now"), functionPage("PMT"), functionPage("beta_inv"), functionPage("constructor"), functionPage("{function-name}"),
+    functionPage("vlookup"), functionPage("sum"), functionPage("now"), functionPage("today"), functionPage("rept"),
+    functionPage("substitute"), functionPage("hyperlink"), functionPage("pi"), functionPage("PMT"), functionPage("ISEVEN"),
+    functionPage("beta_inv"), functionPage("constructor"), functionPage("toString"), functionPage("{function-name}"),
     functionPage("pmt", { version: "beta" }), functionPage("pmt", { documentation: "workbook-createsession" }),
     functionPage("pmt", { documentation: "excel" }), functionPage("pmt", { method: "GET" }),
     functionPage("pmt", { id: "beta:resources/workbook.md#POST " + own + "/functions/pmt" }),
@@ -406,6 +410,133 @@ test("the workbook resource page covers each listed numeric function on the own 
     functionPage("pmt", { path: own + "/functions/abs", id: "v1.0:resources/workbook.md#POST " + own + "/functions/pmt" }),
   ];
   for (const row of refused) assert.equal(classify(area, row), undefined, row.id + " " + row.path);
+});
+
+const typedNames = [...Object.keys(booleanFunctions), ...Object.keys(dateFunctions), ...Object.keys(textFunctions)];
+const typedCalculators = [...booleanCalculations, ...dateCalculations, ...textCalculations];
+const typedRows = typedProofs.map(proof => functionPage(proof.kind === "excluded" ? "" : proof.transportId.slice("excel.functions.".length)));
+const typedSources = [...sources, ...typedRows];
+const typedPages = new Map([...pages, ...typedRows.map(row => [row.id, row.scopes] as const)]);
+const typedRegistered = trustedReads([...driveReads, ...reads, ...typedCalculators]);
+function typed(name: string) {
+  const proof = typedProofs.find(entry => entry.kind !== "excluded" && entry.transportId === "excel.functions." + name);
+  assert(proof && proof.kind === "omission", name);
+  return { proof, bound: JSON.parse(proof.preconditions) as { args: Record<string, string>; body: Record<string, string> } };
+}
+function resolveTyped(change: (proof: Resolution) => Resolution = proof => proof, transports = typedRegistered, scopes = typedPages) {
+  return resolve([...readProofs, ...typedProofs.map(change)], transports, typedSources, scopes);
+}
+
+test("the three typed tables classify by exact name while only carried calculators get a proof", () => {
+  assert.deepEqual([Object.keys(booleanFunctions).length, Object.keys(dateFunctions).length, Object.keys(textFunctions).length], [18, 44, 54]);
+  assert.equal(new Set([...functionNames, ...typedNames]).size, 116 + 116);
+  for (const name of typedNames) {
+    assert.deepEqual(classify(area, functionPage(name)), {
+      task: "evaluate worksheet function " + name, target: "own drive, item by ID: workbook > functions", effect: "calculate",
+    });
+    assert.equal(classify(area, functionPage(name, { version: "beta" })), undefined, name);
+    assert.equal(classify(area, functionPage(name, { path: byPath + "/functions/" + name })), undefined, name);
+    assert.equal(classify(area, functionPage(name, { path: drives + "/functions/" + name })), undefined, name);
+  }
+  assert(Object.isFrozen(typedProofs));
+  const carried = evidenceReads.map(read => read.operation.op).filter(op => typedNames.some(name => op === "excel.functions." + name));
+  assert.deepEqual(typedProofs.map(proof => proof.kind !== "excluded" && proof.transportId).toSorted(), carried.toSorted());
+  assert.deepEqual(typedProofs.map(proof => proof.kind !== "excluded" && proof.transportId),
+    typedNames.filter(name => carried.includes("excel.functions." + name)).map(name => "excel.functions." + name));
+  assert.deepEqual(typedCalculators.map(read => read.operation.op), typedNames.filter(name => name !== "days360").map(name => "excel.functions." + name));
+  // The day count function is listed and classified, and stays pending until its own calculator is carried.
+  assert.equal(typedProofs.some(proof => proof.kind !== "excluded" && proof.transportId === "excel.functions.days360"),
+    carried.includes("excel.functions.days360"));
+  assert.deepEqual(resolutions.slice(163, 163 + typedProofs.length), typedProofs);
+});
+
+test("each typed calculator proof restates its typed arguments and result and matches its calculator", () => {
+  assert.equal(typedProofs.length, 115);
+  for (const proof of typedProofs) {
+    assert(proof.kind === "omission");
+    const name = proof.transportId.slice("excel.functions.".length);
+    const keys = booleanFunctions[name] ?? dateFunctions[name] ?? textFunctions[name]?.keys;
+    assert(keys, name);
+    assert.deepEqual([proof.sourceId, proof.authority, proof.path],
+      ["v1.0:resources/workbook.md#POST " + own + "/functions/" + name, proof.transportId, own + "/functions/" + name]);
+    assert.deepEqual([proof.version, proof.method, proof.scope, proof.documentation, proof.target, proof.effect, proof.paging],
+      ["v1.0", "POST", "Files.ReadWrite", "workbook", "me", "read", "single"]);
+    assert.equal("familyEffect" in proof, false);
+    const shown = JSON.parse(proof.projection);
+    assert.deepEqual(Object.keys(shown), ["value", "error"]);
+    assert(["number", "boolean", "string"].includes(shown.value.nullable), name);
+    assert.deepEqual(shown.error, { nullable: "string" });
+    const bound = JSON.parse(proof.preconditions);
+    assert.deepEqual(Object.keys(bound), ["args", "ids", "consumes", "body", "workbookHelpers"]);
+    assert.deepEqual(Object.keys(bound.body), keys);
+    assert.deepEqual(Object.keys(bound.args), ["driveId", "driveItemId", ...Object.values(bound.body)]);
+    for (const kind of Object.values(bound.args).slice(2)) assert(["number", "boolean", "text"].includes(kind as string), name);
+    assert.deepEqual(bound.ids, { "driveItem-id": "driveItemId" });
+    for (const step of bound.workbookHelpers) assert.deepEqual([step.consumer, step.authority], [proof.sourceId, proof.transportId]);
+    assert.doesNotMatch(proof.preconditions, /"persistChanges":true|Files\.Read"|\/drives\/|root:|address|formula|values/);
+    assert.match(proof.reason, new RegExp("names exactly the arguments " + keys.join(", ") + "\\."));
+    assert.match(proof.reason, /and with no cell, range or formula, inside one session opened with persistChanges false/);
+    assert.match(proof.reason, new RegExp("The /drives operation row for " + name + " stays pending, and nothing was verified live\\.$"));
+  }
+  assert.deepEqual([typed("isEven").proof.projection, typed("isEven").bound.args.number], [
+    JSON.stringify({ value: { nullable: "boolean" }, error: { nullable: "string" } }), "number"]);
+  assert.deepEqual(typed("not").bound.args.logical, "boolean");
+  assert.deepEqual([typed("accrInt").bound.args.calcMethod, typed("accrInt").bound.args.basis, typed("accrInt").proof.projection], [
+    "boolean", "number", JSON.stringify({ value: { nullable: "number" }, error: { nullable: "string" } })]);
+  assert.deepEqual([typed("left").bound.args, typed("left").bound.body, typed("left").proof.projection], [
+    { driveId: "driveId", driveItemId: "driveItemId", text: "text", numChars: "number" }, { text: "text", numChars: "numChars" },
+    JSON.stringify({ value: { nullable: "string" }, error: { nullable: "string" } })]);
+  assert.deepEqual([typed("exact").bound.args.text1, typed("exact").proof.projection], [
+    "text", JSON.stringify({ value: { nullable: "boolean" }, error: { nullable: "string" } })]);
+  assert.match(typed("left").proof.reason, /typed as text text, numChars number with a string result, and with no cell/);
+
+  const decisions = new Map(resolveTyped().map(decision => [decision.sourceId, decision]));
+  for (const proof of typedProofs) {
+    const decision = decisions.get(proof.sourceId);
+    assert.deepEqual([decision?.kind, decision?.transportId, decision?.evidence],
+      ["omission", proof.kind !== "excluded" && proof.transportId, "workbook"]);
+    assert.deepEqual(decision?.preflights, helperRows.map(row => row.id));
+  }
+  assert.equal([...decisions.values()].filter(decision => decision.transportId?.startsWith("excel.functions.")).length, 116 + 115);
+});
+
+test("a typed calculator proof fails when its types, body, result, scope or transport differ from the calculator", () => {
+  const only = (name: string, change: Partial<Resolution>) => (proof: Resolution) =>
+    (proof.kind !== "excluded" && proof.transportId === "excel.functions." + name ? { ...proof, ...change } as Resolution : proof);
+  const left = typed("left").proof;
+  const even = typed("isEven").proof;
+  const accrued = typed("accrInt").proof;
+  // A typed proof cannot stand on the registered reads alone, and its row needs its own scope entry.
+  assert.throws(() => resolveTyped(proof => proof, registered), /unregistered transport/);
+  assert.throws(() => resolveTyped(proof => proof, typedRegistered.filter(read => read.id !== left.transportId)), /unregistered transport/);
+  assert.throws(() => resolveTyped(proof => proof, typedRegistered, new Map([...typedPages].filter(([key]) => key !== left.sourceId))),
+    /missing delegated scope/);
+  assert.throws(() => resolveTyped(only("left", { scope: "Files.Read" })), /missing delegated scope/);
+  for (const [name, proof, found, changed] of [
+    ["left", left, "\"text\":\"text\",\"numChars\":\"number\"", "\"text\":\"number\",\"numChars\":\"number\""],
+    ["left", left, "\"numChars\":\"number\"", "\"numChars\":\"text\""],
+    ["left", left, "\"numChars\":\"numChars\"", "\"numChars\":\"text\""],
+    ["left", left, "\"body\":{", "\"body\":{\"formula\":\"text\","],
+    ["left", left, "\"persistChanges\":false", "\"persistChanges\":true"],
+    ["isEven", even, "\"number\":\"number\"", "\"number\":\"boolean\""],
+    ["accrInt", accrued, "\"calcMethod\":\"boolean\"", "\"calcMethod\":\"number\""],
+    ["accrInt", accrued, "\"basis\":\"basis\",", ""],
+  ] as const) {
+    assert.notEqual(proof.preconditions.replace(found, changed), proof.preconditions, found);
+    assert.throws(() => resolveTyped(only(name, { preconditions: proof.preconditions.replace(found, changed) })), /mismatched preconditions/, found);
+  }
+  for (const [name, result] of [["left", "number"], ["isEven", "number"], ["exact", "string"], ["accrInt", "boolean"]] as const) {
+    assert.throws(() => resolveTyped(only(name, { projection: JSON.stringify({ value: { nullable: result }, error: { nullable: "string" } }) })),
+      /mismatched projection/, name);
+  }
+  assert.throws(() => resolveTyped(only("left", { transportId: typed("right").proof.transportId })), /mismatched authority/);
+  assert.throws(() => resolveTyped(only("left", { transportId: "excel.functions.abs" })), /mismatched authority/);
+  assert.throws(() => resolveTyped(only("left", { path: drives + "/functions/left" })), /source route mismatch/);
+  assert.throws(() => resolveTyped(only("left", { path: byPath + "/functions/left" })), /source route mismatch/);
+  assert.throws(() => resolveTyped(only("left", { effect: "write" })), /mismatched effect/);
+  assert.throws(() => resolveTyped(only("left", { paging: "page" })), /mismatched paging/);
+  assert.throws(() => resolve([...readProofs, ...typedProofs.filter(proof => proof !== left)], typedRegistered, typedSources, typedPages),
+    /lacks primary proof/);
 });
 
 test("each calculator proof is the sole decision for its function row and leaves the /drives row pending", () => {
@@ -638,7 +769,7 @@ test("each workbook change proof names its own page and the pinned reads it repe
   assert.equal(changeProofs.length, 2);
   // A change proof is active only while its change is registered.
   const active = extraChanges.filter(entry => entry.operation.op.startsWith("excel.")).map(entry => entry.operation.op);
-  assert.deepEqual(resolutions.slice(163).map(proof => proof.kind !== "excluded" && proof.transportId), active);
+  assert.deepEqual(resolutions.slice(163 + typedProofs.length).map(proof => proof.kind !== "excluded" && proof.transportId), active);
   assert.deepEqual(changeRows.map(row => decide(row)), [
     { task: "create comment", effect: "post", target: "own drive, item by ID: workbook" },
     { task: "add worksheet", effect: "create", target: "own drive, item by ID: workbook" },
