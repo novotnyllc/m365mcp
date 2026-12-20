@@ -1,3 +1,4 @@
+import type { ReadSpec } from "./contracts.ts";
 import { z } from "zod";
 import { GraphError, object } from "./mail.ts";
 
@@ -17,7 +18,9 @@ function instant(value: unknown) {
 }
 
 // Both inputs have already passed strict ISO 8601 validation with a required offset.
-export function calendarWindow(args: Record<string, unknown>) {
+export function calendarWindow(args: Record<string, unknown>, utc = false) {
+  if (utc && ![args.startDateTime, args.endDateTime].every(value => typeof value === "string" &&
+      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(value))) throw new GraphError("invalid_arguments");
   const start = instant(args.startDateTime);
   const end = instant(args.endDateTime);
   if (end <= start || end - start > windowDays * 86_400_000) throw new GraphError("invalid_arguments");
@@ -54,4 +57,46 @@ export function scheduleQuery(args: Record<string, unknown>) {
 export function namedCalendar(row: unknown, shared: boolean) {
   if (!object(row) || calendarChecks.some(key => typeof row[key] !== "boolean")) throw new GraphError("provider_error");
   return row.isSharedWithMe === shared && row.canShare === !shared && row.isDefaultCalendar === false;
+}
+
+const groupCalendar = "/me/calendarGroups/{calendarGroup-id}/calendars/{calendar-id}";
+export const occurrenceSegment = "occurrencesView(startDateTime='{startDateTime}',endDateTime='{endDateTime}')";
+const occurrencePath = "/me/settings/workHoursAndLocations/" + occurrenceSegment;
+const defaultOrNamed = /^\/me\/(?:calendar|calendars\/\{[\w-]+\})\/(?:calendarView|events\/\{[\w-]+\}\/instances)$/;
+
+export function windowPath(spec: ReadSpec) {
+  const groupView = spec.path === groupCalendar + "/calendarView";
+  const instances = spec.path === groupCalendar + "/events/{event-id}/instances";
+  const hours = spec.path === occurrencePath;
+  const reserved = ["calendar.groups.view", "calendar.groups.instances", "calendar.work.occurrences"].includes(spec.op);
+  if (!groupView && !instances && !hours && !reserved && !("calendarWindow" in spec)) return;
+  const fail = () => { throw new Error("Invalid calendar window"); };
+  if (spec.method !== "GET" || spec.calendarWindow !== true || spec.paging !== "page" ||
+      spec.args?.startDateTime !== "dateTime" || spec.args.endDateTime !== "dateTime" ||
+      !Object.values(spec.ids ?? {}).every(key => spec.args?.[key] === "id" && spec.consumes?.[key])) return fail();
+  if (!reserved && defaultOrNamed.test(spec.path)) return "query";
+  if (spec.version !== "v1.0" || spec.skipSelect || spec.skipTop || spec.filter || spec.matchArgs) return fail();
+  if (hours) {
+    const time = { dateTime: "string", timeZone: "string" };
+    if (spec.op !== "calendar.work.occurrences" || spec.scope !== "Calendars.Read" ||
+        spec.operationId !== "me.settings.workHoursAndLocations.occurrencesView" ||
+        spec.documentation !== "workhoursandlocationssetting-occurrencesview" || spec.produces || spec.consumes ||
+        JSON.stringify(spec.fields) !== JSON.stringify({ start: time, end: time, workLocationType: "string" })) return fail();
+    return "utc";
+  }
+
+  const calendarGroupId = { kind: "calendar.group", from: ["calendar.groups.list"] };
+  const calendarId = { kind: "calendar.groupOwned", from: ["calendar.groups.calendars"], parents: ["calendarGroupId"] };
+  const eventId = { kind: "calendar.groupEvent", from: ["calendar.groups.events", "calendar.groups.view"],
+    parents: ["calendarGroupId", "calendarId"] };
+  if (!(groupView || instances) || spec.scope !== "Calendars.ReadBasic" ||
+      spec.op !== (instances ? "calendar.groups.instances" : "calendar.groups.view") ||
+      spec.operationId !== "me.calendarGroups.calendars." + (instances ? "events.ListInstances" : "ListCalendarView") ||
+      spec.documentation !== (instances ? "event-list-instances" : "calendar-list-calendarview") ||
+      spec.ids?.["calendarGroup-id"] !== "calendarGroupId" || spec.ids["calendar-id"] !== "calendarId" ||
+      (instances && spec.ids["event-id"] !== "eventId") || spec.produces?.field !== "id" ||
+      spec.produces.kind !== (instances ? "calendar.groupInstance" : "calendar.groupEvent") ||
+      JSON.stringify(spec.consumes) !== JSON.stringify(instances ? { calendarGroupId, calendarId, eventId } :
+        { calendarGroupId, calendarId })) return fail();
+  return "query";
 }

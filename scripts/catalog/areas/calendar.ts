@@ -203,6 +203,16 @@ function alternate(sourceId: string, reason: string): Resolution {
   return { ...transport, version: "beta", sourceId, transportId: transport.id, reason, kind: "alternate" };
 }
 
+// These three work-plan pages explicitly limit the delegated /users ID to
+// the signed-in user. Preserve the documented selector in the evidence only.
+function ownWorkPlan(version: "v1.0" | "beta", source: string, op: string): Resolution {
+  const read = reads.find(r => r.transport.id === "calendar.work." + op)?.transport;
+  assert(read && read.path.startsWith("/me/settings/workHoursAndLocations"));
+  return { ...read, kind: "alias", version, sourceId: version + ":" + source, target: "users",
+    path: read.path.replace("/me/", "/users/{user-id}/"), transportId: read.id,
+    reason: "Delegated requests require the signed-in user's ID. The matching /me work plan read fixes that identity and keeps the same fields and scope." };
+}
+
 function action(name: string, familyEffect: string, reason: string): SiblingProof {
   const contract = changes.find(c => c.operation.op === "calendar." + name);
   assert(contract);
@@ -248,6 +258,12 @@ export const resolutions: readonly Resolution[] = [
   ...placesProof("rooms", "List room names, email addresses, capacities and wheelchair access only."),
   ...placesProof("roomLists", "List room list names and addresses without expanding membership."),
   ...placesProof("workspaces", "List workspace names, email addresses, capacities and wheelchair access only."),
+  ownWorkPlan("v1.0", "users.settings.GetWorkHoursAndLocations", "visibility"),
+  ownWorkPlan("beta", "users.settings.GetWorkHoursAndLocations", "visibility"),
+  ownWorkPlan("v1.0", "users.settings.workHoursAndLocations.ListRecurrences", "recurrences"),
+  ownWorkPlan("beta", "users.settings.workHoursAndLocations.ListRecurrences", "recurrences"),
+  ownWorkPlan("v1.0", "users.user.settings.workHoursAndLocations.occurrencesView", "occurrences"),
+  ownWorkPlan("beta", "users.user.settings.workHoursAndLocations.occurrencesView", "occurrences"),
   ...calendarActions(false),
   ...calendarActions(true),
   selected("v1.0:me.ListCalendarGroups", "Return group names and protected references in the signed-in mailbox."),
@@ -256,6 +272,9 @@ export const resolutions: readonly Resolution[] = [
   selected("v1.0:me.calendarGroups.GetCalendars", "Check one additional calendar under its listed calendar group."),
   selected("v1.0:me.calendarGroups.calendars.ListEvents", "Bind event summaries and references to both the calendar and its group."),
   selected("v1.0:me.calendarGroups.calendars.GetEvents", "Match the event and both listed parents before returning recurrence details."),
+  selected("v1.0:me.calendarGroups.calendars.ListCalendarView", "Bound the range to 31 days under the listed group and its owned calendar."),
+  selected("v1.0:me.calendarGroups.calendars.events.ListInstances", "Require the series under both protected parents and an explicit bounded date range."),
+  selected("v1.0:me.settings.workHoursAndLocations.occurrencesView", "Return only work hours and location type over a bounded UTC interval."),
   selected("v1.0:me.calendar.events.ListAttachments", "List metadata only under a protected default calendar event."),
   selected("v1.0:me.calendars.events.ListAttachments", "Require both the named calendar and its event to list attachment metadata."),
   selected("v1.0:me.calendarGroups.calendars.events.ListAttachments", "Require the group, owned calendar and event to list attachment metadata."),
@@ -279,6 +298,9 @@ export const resolutions: readonly Resolution[] = [
   alternate("beta:me.calendarGroups.GetCalendars", "Same group and owned calendar IDs, basic scope and name and color lookup."),
   alternate("beta:me.calendarGroups.calendars.ListEvents", "Same group, calendar, basic scope, event summaries and page controls."),
   alternate("beta:me.calendarGroups.calendars.GetEvents", "Same three protected references, basic scope and event detail fields."),
+  alternate("beta:me.calendarGroups.calendars.ListCalendarView", "Same group, owned calendar, basic scope, bounded range and paged occurrence fields."),
+  alternate("beta:me.calendarGroups.calendars.events.ListInstances", "Same three references, basic scope and bounded paged exception summaries."),
+  alternate("beta:me.settings.workHoursAndLocations.occurrencesView", "Same function path, UTC bounds, calendar read scope, page controls and location type."),
   alternate("beta:me.settings.GetWorkHoursAndLocations", "Same user setting, mailbox settings scope and single visibility property."),
   alternate("beta:me.GetCalendar", "Same default calendar, basic scope and single name and color projection."),
   alternate("beta:me.ListCalendars", "Same basic scope, creator and non-default flags, name, color and paging. Extra sharing properties are unnecessary here."),

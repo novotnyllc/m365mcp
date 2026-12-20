@@ -1,3 +1,5 @@
+import { selfEvidence } from "./catalog/provenance-self.ts";
+import { modelIndex } from "./catalog/provenance-models.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -9,7 +11,7 @@ import { functionSchema, functionEvidence } from "./catalog/provenance-functions
 import { documentationSource, families, type Area, type Evidence, type Source } from "./catalog/families.ts";
 import { extraChanges, evidenceReads } from "../packages/graph/src/registry.ts";
 import { resolvePending, resolveSources, trustedChanges, trustedReads, verifyCoverage, verifyPrerequisites, type Resolution } from "./catalog/resolution.ts";
-import { calendarEvidence, placeEvidence, messageAttachmentEvidence, sharedInboxEvidence, noteEvidence, resourceEvidence, siteEvidence } from "./catalog/provenance-resources.ts";
+import { calendarEvidence, ownRootEvidence, placeEvidence, messageAttachmentEvidence, sharedInboxEvidence, noteEvidence, resourceEvidence, siteEvidence } from "./catalog/provenance-resources.ts";
 import { comparisons, entryPoints, reviewGroups } from "./catalog/resolution-groups.ts";
 import { provenance } from "./catalog/provenance.ts";
 import { scope } from "./catalog/scope.ts";
@@ -110,11 +112,13 @@ export function inventory(
   const document = object(load(yaml, { schema: JSON_SCHEMA }));
   assert.equal(object(document.info).version, version);
   const paths = object(document.paths);
+  const models = modelIndex(paths, document.components);
   const selected = policy.selected.filter(s => s.version === version);
   selected.forEach(checkPurpose);
   const docs = new Map([...pages].map(([slug, page]) => [slug, reference(page, includes, version)]));
   const references = new Map<string, string[]>();
   for (const [slug, page] of docs) {
+    pendingSources?.apiRequests?.set(version + ":api/" + slug + ".md", new Set([...page.requests, ...page.examples]));
     for (const key of page.requests) {
       const matches = references.get(key) ?? [];
       matches.push(slug);
@@ -172,6 +176,7 @@ export function inventory(
           const name = functionSchema(operationId, detail);
           if (name) pendingSources.functionNames.add(name);
         }
+        pendingSources?.models?.set(version + ":" + operationId, models(path, detail));
         pendingSources?.groupSchemas?.set(version + ":" + operationId,
           sha256(JSON.stringify([detail.requestBody, detail.responses], canonical)));
         const url = object(detail.externalDocs ?? {}).url;
@@ -257,7 +262,10 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
   const sharedMailLinks = sharedInboxEvidence(file("../../../concepts/outlook-share-messages-folders.md"));
   for (const { source } of [...functionLinks, ...sharedMailLinks]) pageScopes.set(source.id, source.scopes);
   const placeLinks = versions.flatMap(v => placeEvidence(v, readFileSync(join(resourceDir(v), "../api/place-list.md"), "utf8"), evidence));
-  const resourceSources = [...resources, ...functionLinks, ...sharedMailLinks, ...placeLinks].map(row => row.source);
+  const selfLinks = versions.flatMap(v => selfEvidence(v, slug => readFileSync(join(resourceDir(v), "../api/" + slug + ".md"), "utf8"), evidence));
+  for (const link of selfLinks) pageScopes.set(link.key, [link.scope]);
+  const rootLinks = [ownRootEvidence(file("../api/driveitem-get.md"), evidence)];
+  const resourceSources = [...resources, ...functionLinks, ...sharedMailLinks, ...placeLinks, ...rootLinks].map(row => row.source);
   const siteLinks = versions.map(v => siteEvidence(v, readFileSync(join(resourceDir(v), "site.md"), "utf8"),
     readFileSync(join(resourceDir(v), "../api/site-get.md"), "utf8"), evidence));
   const noteLinks = versions.map(v => noteEvidence(v, readFileSync(join(resourceDir(v), "../api/page-get.md"), "utf8"), evidence));
@@ -268,7 +276,7 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
     calendarEvidence(v, slug, readFileSync(join(resourceDir(v), "../api/" + slug + ".md"), "utf8"), evidence)));
   assert.equal(calendarLinks.length, 28, "changed calendar evidence set");
   for (const link of calendarLinks) pageScopes.set(link.page, link.scopes);
-  const pins = { metadata: lock.metadata.commit, docs: lock.docs.commit, digest, resources, siteLinks, calendarLinks, noteLinks, functionLinks, attachmentLinks, sharedMailLinks, placeLinks };
+  const pins = { metadata: lock.metadata.commit, docs: lock.docs.commit, digest, resources, siteLinks, calendarLinks, noteLinks, functionLinks, attachmentLinks, sharedMailLinks, placeLinks, rootLinks, selfLinks };
   if (mode === "--provenance") return {
     ...pins, candidates: provenance(evidence),
     locked: lock.selected.map(s => ({
@@ -279,9 +287,13 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
   const dir = join(import.meta.dirname, "catalog/areas");
   const files = existsSync(dir) ? readdirSync(dir).filter(name => /^[a-z-]+\.ts$/.test(name)) : [];
   const areas: Area[] = [];
+  const guards: ((input: Evidence) => void)[] = [];
   const proofs = new Map<string, readonly Resolution[]>();
   for (const file of files.sort()) {
-    const { area, resolutions = [] }: { area: Area; resolutions?: readonly Resolution[] } = await import("./catalog/areas/" + file);
+    const { area, resolutions = [], assertEvidence }: {
+      area: Area; resolutions?: readonly Resolution[]; assertEvidence?: (input: Evidence) => void;
+    } = await import("./catalog/areas/" + file);
+    if (assertEvidence) guards.push(assertEvidence);
     assert.equal(file, area.topic.toLowerCase().replaceAll(" ", "-") + ".ts", "area topic mismatch");
     areas.push(area);
     proofs.set(area.topic, resolutions);
@@ -303,6 +315,7 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
     }
   }
   const reviewed = { ...evidence, resourcePages, sources: sources.map(s => linked.get(s.id) ?? s) };
+  for (const guard of guards) guard(reviewed);
   const groups = families(areas, [...reviewed.sources, ...resourceSources]);
 
   const reads = trustedReads(evidenceReads);
@@ -345,7 +358,7 @@ async function check(stable: string, beta: string, archive: string, mode?: strin
     const rows: Row[] = [];
     const listing: object[] = [];
     const evidence: Evidence | undefined = mode && ["--families", "--coverage", "--resolutions", "--groups", "--provenance"].includes(mode)
-      ? { sources: [], pageScopes: new Map(), unsupported: new Set(), auxiliary: [], operationEvidence: new Map(), groupSchemas: new Map(), functionNames: new Set() } : undefined;
+      ? { sources: [], pageScopes: new Map(), unsupported: new Set(), auxiliary: [], operationEvidence: new Map(), groupSchemas: new Map(), models: new Map(), apiRequests: new Map(), functionNames: new Set() } : undefined;
     const gaps: Gap[] = [];
     const projections = mode === "--groups" ? projectionIndex(trustedReads(evidenceReads)) : undefined;
     const results = versions.map(version => {

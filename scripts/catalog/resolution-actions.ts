@@ -37,7 +37,9 @@ export function actionProof(t: ChangeTransport): Action | undefined {
     assert.deepEqual(p.fields, ["isEnabled"]);
     assert.deepEqual(JSON.parse(t.projection), { id: "id", isEnabled: "boolean" });
     assert.deepEqual(JSON.parse(get.preconditions), { args: { ruleId: "id" }, ids: p.ids, consumes: p.consumes });
-    assert.deepEqual(JSON.parse(get.projection), { id: "id", displayName: "string", isEnabled: "boolean" });
+    assert.deepEqual(p.ruleGuard, { isReadOnly: false, hasError: false });
+    assert.deepEqual(JSON.parse(get.projection), { id: "id", displayName: "string", isEnabled: "boolean",
+      isReadOnly: "boolean", hasError: "boolean" });
     return { topic: "Mail", effect: "automate future mail", sourceId,
       checks: [{ sourceId: lookup, scope: "MailboxSettings.Read", documentation: "messagerule-get" }] };
   }
@@ -75,6 +77,31 @@ export function actionProof(t: ChangeTransport): Action | undefined {
     assert.deepEqual(JSON.parse(get.projection), { id: "id", title: "string" });
     return { topic: "Tasks", effect: bucket ? "create" : "create or assign", sourceId: "v1.0:" + operation,
       checks: [{ sourceId: "v1.0:planner.GetPlans", documentation: "plannerplan-get", scope: "Tasks.ReadWrite" }] };
+  }
+  if (t.id === "tasks.planner.addStep" || p.checklist !== undefined || t.operationId === "planner.tasks.UpdateDetails") {
+    const [task, details] = t.preflights;
+    const path = "/planner/tasks/{plannerTask-id}";
+    assert(t.id === "tasks.planner.addStep" && t.id === t.authority && t.target === "planner" && t.version === "v1.0" &&
+      t.method === "PATCH" && t.path === path + "/details" && t.operationId === "planner.tasks.UpdateDetails" &&
+      t.documentation === "plannertaskdetails-update" && t.scope === "Tasks.ReadWrite" && t.effect === "write" &&
+      p.guard === "etag" && p.status === 204 && p.fixed === undefined && p.args.additionalProperties === false &&
+      t.preflights.length === 2 && task?.path === path && details?.path === t.path, "unverified checklist addition");
+    assert.deepEqual(p.checklist, { key: "randomUUID", "@odata.type": "microsoft.graph.plannerChecklistItem", isChecked: false });
+    assert.deepEqual(p.ids, { "plannerTask-id": "plannerTaskId" });
+    assert.deepEqual(p.consumes, { plannerTaskId: { kind: "tasks.planner.task", global: true,
+      from: ["tasks.planner.assigned", "tasks.planner.myDay", "tasks.planner.planTasks", "tasks.planner.bucketTasks"] } });
+    assert.deepEqual(p.fields, ["title"]);
+    assert.deepEqual(p.args.required, ["plannerTaskId", "title"]);
+    assert.deepEqual(Object.keys(p.args.properties).sort(), ["plannerTaskId", "title"]);
+    assert.deepEqual(JSON.parse(t.projection), {});
+    assert.deepEqual(JSON.parse(task.preconditions), { args: { plannerTaskId: "id" }, ids: p.ids, consumes: p.consumes });
+    assert.deepEqual(JSON.parse(task.projection), { id: "id", title: "string" });
+    assert.deepEqual(JSON.parse(details.preconditions), { ids: p.ids, skipSelect: true });
+    assert.deepEqual(JSON.parse(details.projection), { id: "id", checklist: "guidKeys", "@odata.etag": "string" });
+    return { topic: "Tasks", effect: "update", sourceId: "v1.0:planner.tasks.UpdateDetails", checks: [
+      { sourceId: "v1.0:planner.GetTasks", documentation: "plannertask-get", scope: t.scope },
+      { sourceId: "v1.0:planner.tasks.GetDetails", documentation: "plannertaskdetails-get", scope: t.scope, suffix: ".details" },
+    ] };
   }
   if (t.id === "tasks.planner.postComment") {
     assert(t.version === "beta" && t.method === "POST" && t.effect === "write" && t.scope === "Tasks.ReadWrite" &&

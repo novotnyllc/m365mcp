@@ -71,3 +71,18 @@ test("a title-only list item creation binds the site, list and generic-list colu
   }
   assert.throws(() => actionProof({ ...t, preflights: [] }));
 });
+
+test("list titles require their own grant bound to the same item ancestry", async () => {
+  const { itemSource, titlePair } = await import("./resolution-content.ts");
+  const { reads } = await import("../../packages/graph/src/reads/sharepoint.ts");
+  const t = reads.find(r => r.transport.id === "sharepoint.items.get")?.transport;
+  assert(t);
+  const primary = { ...t, transportId: t.id, kind: "selected" as const, sourceId: itemSource, reason: "Metadata only" };
+  const title = { ...primary, authority: "sharepoint.items.title", transportId: "sharepoint.items.title",
+    preconditions: JSON.stringify({ ...JSON.parse(t.preconditions), listTitle: true }),
+    projection: JSON.stringify({ id: "listItemId", fields: { Title: { nullable: "string" } } }) };
+  titlePair(primary, title);
+  assert.throws(() => titlePair(primary, { ...title, preconditions: t.preconditions }));
+  assert.throws(() => titlePair(primary, { ...title, authority: t.id }));
+  assert.throws(() => titlePair({ ...primary, projection: title.projection }, title));
+});
