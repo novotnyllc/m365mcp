@@ -345,6 +345,27 @@ test("shared OneNote metadata and personal page text never enable shared page te
   assert.deepEqual((await (await f.call(grant.access_token)).json()).rights.sort(), ids.sort());
 });
 
+test("a chat topic is a separate decision from chats, rosters and inline metadata", () => {
+  const [topic] = pick("teams.chat");
+  const hosted = pick("teams.chatHosted", "teams.postHosted", "teams.replyHosted");
+  const metadata = registered.filter(r => r.id.startsWith("teams.") && !r.readChoice.separate);
+  assert.ok(topic.readChoice.content && topic.readChoice.separate);
+  assert.ok(!select([topic]).includes('value="teams.chat"'));
+  for (const language of ["en", "es", "ja"]) {
+    const html = select([...metadata, topic], { language, selected: metadata.map(r => r.id) });
+    assert.ok(!html.includes('value="teams.chat" checked'));
+    const { description } = describeChoice(topic, language);
+    assert.match(description, /topic|tema|トピック/);
+    assert.match(description, /untrusted|confianza|信頼/);
+    assert.ok(html.includes(description));
+    for (const row of hosted) {
+      const detail = describeChoice(row, language).description;
+      assert.match(detail, /without downloading|sin descargar|ダウンロード/);
+      assert.ok(html.includes(detail));
+    }
+  }
+});
+
 test("site terminology requires both its own selection and a visible site lookup", () => {
   const terms = registered.filter(r => r.readChoice.topic === "sharepoint.taxonomy");
   assert.ok(terms.length >= 4 && terms.every(r => r.readChoice.separate && r.scopes.includes("TermStore.Read.All")));
