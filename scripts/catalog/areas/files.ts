@@ -1,5 +1,5 @@
 import type { Area, Family, Source } from "../families.ts";
-import { homeResolutions } from "./files-home.ts";
+import { homeResolutions } from "./files-home.proofs.ts";
 
 type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 type Action = { task: string; effect: string };
