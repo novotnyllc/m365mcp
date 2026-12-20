@@ -1,3 +1,4 @@
+import { driveDeltaRow } from "./file-delta.ts";
 import { driveHelpers, driveWorkbookPolicy } from "./workbook-drive.ts";
 import { createHash } from "node:crypto";
 import { z } from "zod";
@@ -138,7 +139,7 @@ function parameters(spec: ReadSpec) {
   const { args = {}, ids = {} } = spec;
   const bound = new Set<string>();
   const ownerFile = ownerPolicy(spec, bound);
-  const named = rootNamePolicy(spec, bound);
+  const named = ownerFile?.action !== "delta" && rootNamePolicy(spec, bound);
   const shared = sharedPolicy(spec, bound);
   const library = libraryPolicy(spec, bound);
   const groupMail = spec.method === "GET" && spec.groupMail === true ? groupMailPolicy(spec) : undefined;
@@ -457,6 +458,7 @@ export function defineRead(descriptor: ReadSpec) {
   const workbook = spec.workbook;
   const root = spec.method === "GET" && spec.rootEvidence;
   if (workbook && target === "me" || root || ownerFile?.implicit) keys.unshift("driveId");
+  if (ownerFile?.action === "delta" && ownerFile.implicit) keys.push("rootId");
   if (sharedMailboxHelpers && spec.consumes?.folderId) keys.push("folderId");
   const { produces, consumes } = spec;
   if (produces?.kind === "excel.task") requireSpec(spec.workbook && op === "excel.worksheet.tasks.list" && version === "beta");
@@ -536,7 +538,7 @@ export function defineRead(descriptor: ReadSpec) {
   for (const field of shared?.adapter.select ?? []) select.add(field);
   for (const field of groupMail?.select ?? []) select.add(field);
   const continuation = !single && method === "GET" && !workbook && !memberLookup;
-  const cursors = continuation ? ",cursor?:string" + (mailDelta || outlookDelta || isTaskDelta(taskData) ? ",deltaCursor?:string" : "") : "";
+  const cursors = continuation ? ",cursor?:string" + (mailDelta || outlookDelta || ownerFile?.action === "delta" || isTaskDelta(taskData) ? ",deltaCursor?:string" : "") : "";
   const itemType = produces?.as ? fields.type.slice(0, -1) + "," + produces.as + ":string}" : fields.type;
   const result = `{items:${itemType}[],complete:boolean${cursors}}`;
   const operation: Operation & { terms: string; example: Record<string, unknown> } = {
@@ -655,6 +657,7 @@ export function defineRead(descriptor: ReadSpec) {
         if (!series) throw new GraphError("invalid_cursor");
         return fields.project(mailDeltaRow(op, row, args, series));
       }
+      if (ownerFile?.action === "delta") return fields.project(driveDeltaRow(row, args, series));
       if (ownerFile && !binary) ownerRow(ownerFile, row, args, identity);
       if (op === "sharepoint.pages.part") row = pagePart(row, args.partId);
       if (spec.method === "GET" && spec.ownDrive) {

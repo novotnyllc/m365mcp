@@ -9,7 +9,7 @@ import { verifyWorkbookChain } from "../resolution-workbook.ts";
 // chain, hidden verification fields and content path for each reviewed route.
 const wires = ownerReads.map(read => read.transport);
 assert.equal(createHash("sha256").update(JSON.stringify(wires)).digest("hex"),
-  "08eb963bb39976e79593dcf953899041c802f3c2af5889cfd8617f8fb2e50338", "review owner file evidence");
+  "374de5ebda931afc86af9e939a7472085035c4c9a54594c48fd37df9b7cea957", "review owner file evidence");
 const id = (t: Transport) => t.operationId.startsWith("beta:") ? t.operationId : "beta:" + t.operationId;
 const path = (t: Transport) => t.operationId.startsWith("beta:") ? t.path.replace(/\{[\w-]+\}/g, "{}") : t.path;
 
@@ -24,6 +24,11 @@ export const ownerEvidence: typeof sharedMailEvidence = (t, source, registry, lo
     const parent = registry.get("files.drives.list");
     assert(parent?.operationId === "me.ListDrives" && parent.scope === "Files.Read" &&
       JSON.parse(parent.preconditions).ownDrive, "missing owner drive issuer");
+  }
+  if (p.consumes?.rootId) {
+    const root = registry.get("files.drive.root.get");
+    assert(root?.operationId === "v1.0:api/driveitem-get.md#GET /me/drive/root" && root.scope === "Files.Read" &&
+      JSON.parse(root.preconditions).rootEvidence, "missing selected default drive root");
   }
   const issuer = p.consumes?.versionId?.from[0];
   if (issuer) {

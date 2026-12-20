@@ -22,7 +22,7 @@ test("owner evidence pins selectors and both metadata probes without promoting a
     id.split("#GET ")[1]! : "/drives/{drive-id}/items/{driveItem-id}", "driveitem-get") });
   const primaries = ownerProofs.filter(proof => proof.kind !== "alternate");
   assert.equal(primaries.length, ownerReads.length);
-  assert.equal(ownerProofs.length, 29);
+  assert.equal(ownerProofs.length, 35);
   for (const read of ownerReads) {
     assert(evidenceReads.includes(read) && !extraReads.includes(read));
     const t = read.transport;
@@ -35,12 +35,12 @@ test("owner evidence pins selectors and both metadata probes without promoting a
       assert.throws(() => ownerEvidence({ ...t, ...patch }, source, registry, find, scopes));
     }
     if (helpers) {
-      assert.deepEqual(helpers, [t.target === "drives" ? "v1.0:drives.GetItems" :
+      assert.deepEqual(helpers, [t.id.endsWith(".delta") ? "v1.0:api/driveitem-get.md#GET /me/drive/root" : t.target === "drives" ? "v1.0:drives.GetItems" :
         "v1.0:api/driveitem-get.md#GET " + (t.target === "me" ? "/me" : "/users/{}") + "/drive/items/{}"]);
       assert.throws(() => ownerEvidence(t, source, registry, () => undefined, scopes));
       assert.throws(() => ownerEvidence(t, source, registry, find, new Map()));
       const missing = new Map(registry);
-      missing.delete("files.drive.root.children.list");
+      missing.delete(t.id.endsWith(".delta") ? "files.drive.root.get" : "files.drive.root.children.list");
       assert.throws(() => ownerEvidence(t, source, missing, find, scopes));
     }
   }

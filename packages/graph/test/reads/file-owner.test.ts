@@ -4,7 +4,7 @@ import test, { type TestContext } from "node:test";
 import { defineRead } from "../../src/contracts.ts";
 import { ownerSpecs } from "../../src/file-owner.ts";
 import { ownerReads } from "../../src/reads/file-owner.ts";
-import { itemChildren, itemVersions, listDrives, rootChildren } from "../../src/reads/files.ts";
+import { driveRootGet, itemChildren, itemVersions, listDrives, rootChildren } from "../../src/reads/files.ts";
 import { MailReader, type GraphGrant, type Page } from "../../src/transport.ts";
 
 const identity = { tid: crypto.randomUUID(), oid: crypto.randomUUID() };
@@ -15,7 +15,7 @@ const file = { id: "Selected", name: "Plan.txt", size: 4, eTag: "privateVersion"
   file: { mimeType: "text/plain" }, parentReference: parent, sharepointIds: realm };
 const folder = { ...file, id: "Folder", name: "Reports", file: undefined, folder: {} };
 const version = { id: "2.0", size: 35, lastModifiedDateTime: "2026-01-31T18:04:05Z", lastModifiedBy: "privateEditor" };
-const reads = [listDrives, rootChildren, itemChildren, itemVersions, ...ownerReads];
+const reads = [driveRootGet, listDrives, rootChildren, itemChildren, itemVersions, ...ownerReads];
 const graph = "https://graph.microsoft.com";
 const anonymous = "https://a1.files.1drv.com/opaque";
 const redirect = (location: string) => new Response(null, { status: 302, headers: { location } });
@@ -189,11 +189,99 @@ test("every owner descriptor rejects a different issuer, projection, selector, v
   for (const spec of ownerSpecs()) {
     const base = { ...spec, label: ownerReads[0]!.operation.label, description: "Example", terms: "files",
       example: Object.fromEntries(Object.keys(spec.args ?? {}).map(k =>
-        [k, ({ driveId: drive.id, driveItemId: file.id, versionId: version.id, offset: 0, length: 1 } as Record<string, unknown>)[k]])) };
+        [k, ({ driveId: drive.id, rootId: "root", driveItemId: file.id, versionId: version.id, offset: 0, length: 1 } as Record<string, unknown>)[k]])) };
     assert.equal(defineRead(base).right.id, spec.op);
     for (const patch of [{ path: spec.path + "/content" }, { version: "v1.0" as const }, { consumes: {} },
       { fields: { ...spec.fields, webUrl: "string" as const } }, { scope: "Files.Read.All" }]) {
       assert.throws(() => defineRead({ ...base, ...patch }));
     }
   }
+});
+
+const rootRow = { id: "root", folder: {}, root: {}, name: "Work", size: 2, sharepointIds: realm,
+  parentReference: { driveId: drive.id } };
+const markerRow = { id: "Entry", name: "Plan.txt", parentReference: { driveId: drive.id }, webUrl: "privatePointer" };
+
+for (const target of ["drives", "me", "users"]) {
+  test(target + " drive changes bind the cursor to one root, account, series, version and expiry", async t => {
+    const f = fixture(t);
+    const direct = target === "drives";
+    const { driveId } = await f.select();
+    if (!direct) f.replies.push(rootRow);
+    const args = { driveId, ...(!direct && { rootId: ref(await f.read("files.drive.root.get", { driveId })) }) };
+    const op = "files.owner." + target + ".delta";
+    const path = graph + "/beta/" + (direct ? "drives/b!drive" : target === "me" ? "me/drive" :
+      "users/" + identity.oid + "/drive") + "/root/delta";
+    const next = path + "(token='FirstPage')";
+    const delta = path + "?token=NextSet";
+    function page(data: object) {
+      if (direct) f.replies.push(data);
+      else f.replies.push(rootRow, data, rootRow);
+    }
+    page({ value: [markerRow], "@odata.nextLink": next });
+    const first = await f.read(op, args);
+    assert.equal(f.requests.at(direct ? -1 : -2)?.url,
+      path + "?%24select=id%2Cname%2CparentReference%2CremoteItem%2Cdeleted%2Croot&%24top=5");
+    assert(first.cursor && !first.complete && !first.deltaCursor);
+    const marker = first.items[0]?.marker;
+    assert(typeof marker === "string" && marker.startsWith("change_"));
+    assert.deepEqual(first.items, [{ marker, name: "Plan.txt", removed: false }]);
+    const before = f.requests.length;
+    await assert.rejects(f.read(op, { ...args, limit: 6 }, first.cursor), { code: "invalid_cursor" });
+    await assert.rejects(f.reader.read({ ...f.grant, lineage: "other" }, op, args, first.cursor));
+    await assert.rejects(f.reader.read({ ...f.grant, rights: f.grant.rights.filter(r =>
+      r.id !== (direct ? "files.drives.list" : "files.drive.root.get")) }, op, args, first.cursor));
+    assert.equal(f.requests.length, before);
+    page({ value: [], "@odata.deltaLink": delta });
+    const complete = await f.read(op, args, first.cursor);
+    assert(complete.complete && !complete.cursor && complete.deltaCursor);
+    assert.equal(f.requests.at(direct ? -1 : -2)?.url, next);
+    page({ value: [{ id: markerRow.id, deleted: {}, name: "privateName" }], "@odata.deltaLink": path + "?(token='Following')" });
+    const changes = await f.read(op, args, complete.deltaCursor);
+    assert.equal(f.requests.at(direct ? -1 : -2)?.url, delta);
+    assert.deepEqual(changes.items, [{ marker, removed: true, name: null }]);
+    assert(changes.deltaCursor);
+    const original = JSON.parse(f.saved.get(first.cursor)!);
+    const final = JSON.parse(f.saved.get(changes.deltaCursor)!);
+    assert.equal(final.expiresAt, original.expiresAt);
+    assert.equal(final.series, original.series);
+    assert.doesNotMatch(JSON.stringify([first, complete, changes]), /Entry|private|FirstPage|NextSet|graph\.microsoft/);
+    page({ value: [markerRow], "@odata.deltaLink": delta });
+    assert.notEqual((await f.read(op, args)).items[0]?.marker, marker);
+    const count = f.requests.length;
+    f.saved.set(changes.deltaCursor, JSON.stringify({ ...final, delta: delta + "&extra=x" }));
+    await assert.rejects(f.read(op, args, changes.deltaCursor), { code: "invalid_cursor" });
+    f.saved.set(changes.deltaCursor, JSON.stringify({ ...final, expiresAt: Date.now() - 1 }));
+    await assert.rejects(f.read(op, args, changes.deltaCursor), { code: "invalid_cursor" });
+    assert.equal(f.requests.length, count);
+    if (!direct) {
+      const other = { ...rootRow, sharepointIds: { ...realm, listId: crypto.randomUUID() } };
+      f.replies.push(other, rootRow, { value: [markerRow], "@odata.deltaLink": delta }, other);
+      await assert.rejects(f.read(op, args));
+      await assert.rejects(f.read(op, args));
+      assert.equal(f.replies.length, 0);
+    }
+  });
+}
+
+test("drive feeds reject ambiguous envelopes, external selectors and malformed change records", async t => {
+  const f = fixture(t);
+  const { driveId } = await f.select();
+  const op = "files.owner.drives.delta";
+  const path = graph + "/beta/drives/b!drive/root/delta";
+  const delta = path + "?token=NextSet";
+  for (const link of [delta + "&extra=x", delta.replace("beta", "v1.0"), delta.replace("/root", ""),
+    delta.replace("b!drive", "b!other"), delta.replace("graph.microsoft.com", "example.invalid"),
+    path + "?token=latest", path + "(token='../other')", path + "?token=x#z"]) {
+    f.replies.push({ value: [], "@odata.nextLink": link });
+    await assert.rejects(f.read(op, { driveId }), { code: "provider_error" });
+  }
+  for (const response of [{ value: [] }, { value: [], "@odata.nextLink": delta, "@odata.deltaLink": delta },
+    ...[{ remoteItem: {} }, { parentReference: { driveId: "b!other" } }, { deleted: true }, { id: "a/b" },
+      { "@removed": {} }, { name: "https://invalid.example" }].map(patch =>
+      ({ value: [{ ...markerRow, ...patch }], "@odata.deltaLink": delta }))]) {
+    f.replies.push(response);
+    await assert.rejects(f.read(op, { driveId }));
+  }
+  assert.equal(f.replies.length, 0);
 });

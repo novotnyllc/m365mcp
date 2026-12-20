@@ -1,3 +1,4 @@
+import { driveDeltaSelect } from "./file-delta.ts";
 import type { ReadSpec } from "./contracts.ts";
 import { fileChecks, fileEvidence, matchesDirectory, rootChecks, rootEvidence } from "./file-evidence.ts";
 import { GraphError, object } from "./mail.ts";
@@ -57,6 +58,17 @@ function selected(target: Target): Wire[] {
 
 const boundDrive = { ...base, target: "drives", args: { driveId: "driveId" }, ids: { "drive-id": "driveId" },
   consumes: { driveId: drive } } as const;
+function changes(target: Target): Wire {
+  const path = (target === "drives" ? drivePath : target === "me" ? "/me/drive" : "/users/{user-id}/drive") + "/root/delta";
+  return { ...base, op: "files.owner." + target + ".delta", target, path, documentation: "driveitem-delta",
+    operationId: descriptor("driveitem-delta", path), paging: "page",
+    ...(target === "drives" ? { args: boundDrive.args, ids: boundDrive.ids, consumes: boundDrive.consumes } : {
+      args: { driveId: "driveId", rootId: "driveItemId" },
+      consumes: { driveId: drive, rootId: { kind: "files.driveRoot", from: ["files.drive.root.get"], parents: ["driveId"] } },
+    }),
+    fields: { marker: "string", removed: "boolean", name: { nullable: "string" } } };
+}
+
 const pins: Wire[] = [
   { ...base, target: "users", op: "files.owner.users.list", path: "/users/{user-id}/drives", operationId: "users.ListDrives",
     documentation: "drive-list", paging: "page", fields: { name: "string", driveType: "string" }, pagingKey: "$skipToken" },
@@ -65,6 +77,7 @@ const pins: Wire[] = [
   { ...boundDrive, op: "files.owner.drives.root", path: drivePath + "/root", operationId: "drives.GetRoot",
     documentation: "driveitem-get", fields: { name: "string", size: "number" } },
   ...selected("drives"), ...selected("me"), ...selected("users"),
+  changes("drives"), changes("me"), changes("users"),
 ];
 export function ownerSpecs() { return structuredClone(pins); }
 
@@ -86,6 +99,13 @@ export function ownerPolicy(spec: ReadSpec, bound: Set<string>) {
   const action = mode(pin);
   const implicit = pin.target !== "drives" && action !== "list";
   if (implicit) bound.add("driveId");
+  if (action === "delta") {
+    if (implicit) bound.add("rootId");
+    return { action, implicit, self: pin.target === "users", select: driveDeltaSelect, marker: "series-v1",
+      helper: implicit ? { method: "GET", version: "v1.0", path: "/me/drive/root",
+        operationId: descriptor("driveitem-get", "/me/drive/root", "v1.0"), documentation: "driveitem-get",
+        scope: pin.scope, authority: pin.op, consumer: pin.operationId, select: rootChecks } : undefined };
+  }
   if (pin.binary) { bound.add("offset"); bound.add("length"); }
   const probe = ["children", "versions", "version"].includes(action) || pin.binary;
   const path = pin.path.split(byId)[0] + byId;
@@ -111,6 +131,22 @@ export async function ownerRequest(policy: Policy, url: string, proof: Proof | u
   const driveId = proof?.args.driveId, id = proof?.args.driveItemId;
   requireFile(proof && proof.business.has("driveId") && typeof driveId === "string");
   if (action === "metadata" || action === "root") return get(url);
+  if (action === "delta") {
+    if (!helper) return get(url);
+    const root = proof.roots.get("rootId");
+    requireFile(root);
+    const checkRoot = async () => {
+      const request = new URL("https://graph.microsoft.com/v1.0/me/drive/root");
+      request.searchParams.set("$select", helper.select.join(","));
+      const row = await get(request.href);
+      requireFile(row.id === proof.args.rootId && !Object.hasOwn(row, "value") && !Object.hasOwn(row, "@odata.deltaLink") &&
+        rootEvidence(row, tid, driveId) === root);
+    };
+    await checkRoot();
+    const data = await get(url);
+    await checkRoot();
+    return data;
+  }
   const folder = proof.directories.get("driveItemId"), file = proof.files.get("driveItemId");
   requireFile(typeof id === "string" && (action === "children" ? folder : file));
   const verify = (row: Record<string, unknown>) => {
