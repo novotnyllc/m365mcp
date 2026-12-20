@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { changes } from "../../../packages/graph/src/changes/sharepoint.ts";
 import { reads } from "../../../packages/graph/src/reads/sharepoint.ts";
 import type { Resolution } from "../resolution.ts";
-import type { Area, Family, Rule, Source } from "../families.ts";
+import type { Area, Evidence, Family, Rule, Source } from "../families.ts";
 
 type Names = Readonly<{ one: string; many: string; as?: string }>;
 type Action = Readonly<{
@@ -418,11 +418,34 @@ function definitionChange(row: Source) {
     hierarchy.some(tail => row.path === object + tail + relation) ? "relation" : undefined;
   if (!kind) return;
   const view = row.version === "beta" ? "graph-rest-beta" : "graph-rest-1.0";
-  return {
+  const parent = kind === "set" ? (set ? "group" : "store") : row.path === object + relation ? "set" : "term";
+  return { kind, parent, decision: {
     evidence: "https://learn.microsoft.com/en-us/graph/api/resources/termstore-" + kind + "?view=" + view,
     reason: kind === "set" ? "Taxonomy definition management changes the term set itself." :
       "Taxonomy relationship management changes pin or reuse links between definitions.",
-  };
+  } };
+}
+
+// Verify each exact navigation against its own pinned schemas and the resource
+// definition in the same version. A similarly named method cannot stand in.
+export function assertEvidence({ sources, models, resourcePages }: Evidence) {
+  for (const row of sources) {
+    if (row.topic !== "SharePoint") continue;
+    const change = definitionChange(row);
+    if (!change) continue;
+    const { kind, parent } = change;
+    const page = resourcePages?.get(row.version + ":resources/termstore-" + kind + ".md");
+    const definition = kind === "set" ? "contains a collection of hierarchical terms" :
+      "In a pin relationship, a term can be pinned under a different term in a different term set.";
+    assert(page?.includes("Namespace: microsoft.graph.termStore") && page.includes(definition),
+      "missing taxonomy definition for " + row.id);
+    const model = models?.get(row.id);
+    const type = "microsoft.graph.termStore." + kind;
+    const body = row.method === "DELETE" ? undefined : type;
+    assert(model && model.parent === "microsoft.graph.termStore." + parent && model.request === body &&
+      model.response === body && model.target === type + (row.method === "POST" ? "CollectionResponse" : ""),
+      "unexpected taxonomy model for " + row.id);
+  }
 }
 
 function resolve(row: Source): { group: string; family: Family } | undefined {
@@ -444,7 +467,7 @@ function resolve(row: Source): { group: string; family: Family } | undefined {
   const target = [walked.owner, ...walked.chain].join(" > ");
   const pages = doc ? [row.documentation] : row.documentation;
   const tenant = walked.owner === "tenant";
-  let excluded: { reason: string; evidence: string } | undefined = group === "term store" ? definitionChange(row) : undefined;
+  let excluded: { reason: string; evidence: string } | undefined = group === "term store" ? definitionChange(row)?.decision : undefined;
   if (segs.includes("solutions")) {
     const slug = pages[0];
     if (slug) excluded = { reason: why.migration, evidence: slug };

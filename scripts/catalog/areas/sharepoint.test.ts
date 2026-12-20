@@ -3,7 +3,7 @@ import test from "node:test";
 import { classify, review, type Source } from "../families.ts";
 import { reads } from "../../../packages/graph/src/reads/sharepoint.ts";
 import { trustedReads } from "../resolution.ts";
-import { area, resolutions } from "./sharepoint.ts";
+import { area, assertEvidence, resolutions } from "./sharepoint.ts";
 
 function operation(method: string, path: string, documentation: readonly string[] = [], version = "v1.0"): Source {
   return {
@@ -206,4 +206,25 @@ test("only identified term set and pin or reuse definition mutations leave the p
     source("DELETE", "beta", nested, "groups.sites.termStores.sets.parentGroup.sets.children.DeleteRelations"),
     reference("POST", "/sites/{}/termStore/sets/{}/relations", "termstore-relation-post"),
   ]) assert.notEqual(decide(row).status, "excluded", row.id);
+});
+
+test("taxonomy decisions require the pinned resource and the exact request, response, target and parent", () => {
+  const path = site + "/termStore/groups/{group-id}/sets";
+  const operationId = "sites.termStore.groups.CreateSets";
+  const source = { ...operation("POST", path), operationId, id: "v1.0:" + operationId };
+  const set = "microsoft.graph.termStore.set";
+  const model = { request: set, response: set, target: set + "CollectionResponse", parent: "microsoft.graph.termStore.group" };
+  const page = "Namespace: microsoft.graph.termStore\nThe set contains a collection of hierarchical terms.";
+  const evidence = {
+    sources: [source], pageScopes: new Map(), models: new Map([[source.id, model]]),
+    resourcePages: new Map([["v1.0:resources/termstore-set.md", page]]),
+  };
+  assertEvidence(evidence);
+  for (const key of Object.keys(model)) {
+    const models = new Map([[source.id, { ...model, [key]: "microsoft.graph.termStore.term" }]]);
+    assert.throws(() => assertEvidence({ ...evidence, models }), /taxonomy model/);
+  }
+  assert.throws(() => assertEvidence({ ...evidence, models: new Map() }), /taxonomy model/);
+  assert.throws(() => assertEvidence({ ...evidence,
+    resourcePages: new Map([["beta:resources/termstore-set.md", page]]) }), /taxonomy definition/);
 });
