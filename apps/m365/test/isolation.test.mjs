@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { build } from "esbuild";
+import { buildWorker } from "../../../scripts/guest.mjs";
 import { Miniflare, convertV4MiniflareOptions, Response } from "miniflare";
 
 const fixture = `
@@ -47,14 +47,11 @@ export class Authority extends DurableObject {
 export default { fetch(request, env) { return env.DO.getByName("test").fetch(request); } };`;
 
 async function setup(t, limit = "100") {
-  const { outputFiles } = await build({
-    stdin: { contents: fixture, resolveDir: import.meta.dirname },
-    write: false, bundle: true, format: "esm", external: ["node:*", "cloudflare:*"],
-  });
+  const { modules } = await buildWorker({ stdin: { contents: fixture, resolveDir: import.meta.dirname } });
   const requests = [];
   const runtime = new Miniflare(convertV4MiniflareOptions({
     cf: false, host: "127.0.0.1", workers: [{
-      name: "fixture", modules: true, script: outputFiles[0].text, compatibilityDate: "2026-12-17",
+      name: "fixture", modules, compatibilityDate: "2026-12-17",
       compatibilityFlags: ["nodejs_compat", "fetch_redirect_error", "rpc_dispose_cancels_call", "enable_abortsignal_rpc", "request_signal_passthrough"],
       workerLoaders: { LOADER: {} }, durableObjects: { DO: { className: "Authority", useSQLite: true } },
       bindings: { PROGRAMS_VERIFIED: "true", PROGRAMS_MONTHLY_LIMIT: limit, CANARY: "private" },

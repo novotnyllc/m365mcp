@@ -3,7 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import test from "node:test";
-import { build } from "esbuild";
+import { buildWorker } from "../../guest.mjs";
 import { convertV4MiniflareOptions, Miniflare, Response } from "miniflare";
 import { cpu } from "./cpu.ts";
 import { simulatedReads } from "./reads.ts";
@@ -26,16 +26,13 @@ test("the closed configuration has no ingress, credentials, logs or production t
 });
 
 async function setup(t, loader) {
-  const { outputFiles, metafile } = await build({
-    entryPoints: [resolve(import.meta.dirname, config.main)], bundle: true, format: "esm",
-    write: false, metafile: true, external: ["node:*", "cloudflare:*"],
-  });
+  const { modules, metafile } = await buildWorker({ entryPoints: [resolve(import.meta.dirname, config.main)] });
   assert.ok(!Object.keys(metafile.inputs).some(path => /\/(oauth|entra|transport|effects)\.ts$/.test(path)));
   const token = randomBytes(32).toString("hex");
   let outbound = 0;
   const runtime = new Miniflare(convertV4MiniflareOptions({
     cf: false, host: "127.0.0.1", workers: [{
-      name: "fixture", modules: true, script: outputFiles[0].text,
+      name: "fixture", modules,
       compatibilityDate: config.compatibility_date, compatibilityFlags: config.compatibility_flags,
       durableObjects: { PROBE: { className: "ProgramProbe", useSQLite: true } },
       ...(loader && { workerLoaders: { LOADER: {} } }),
