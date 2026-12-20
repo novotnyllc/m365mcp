@@ -1,0 +1,218 @@
+import { Buffer } from "node:buffer";
+import { digest, opaque, requireValid } from "@m365mcp/broker/src/clients.ts";
+import type { Grant } from "@m365mcp/broker/src/oauth.ts";
+import { subject, type Keyring } from "@m365mcp/broker/src/state.ts";
+import { GraphError } from "@m365mcp/graph/src/mail.ts";
+import { mailEffect, type MailOutcome, type MailReview } from "@m365mcp/graph/src/mail-effects.ts";
+import type { MailReader } from "@m365mcp/graph/src/transport.ts";
+import { reconcile, renderApproval } from "./approval.ts";
+
+const lifetime = 600_000;
+const retention = 30 * 86_400_000;
+export const intentPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const changed = "The target changed or could not be verified. Check Outlook and request a fresh review.";
+const unconfirmed = "This change did not go out. Request a fresh review if it is still needed.";
+
+// A first-use time bound prevents a replay after the last duplicate guard expires.
+export function newIntentId() {
+  const time = Date.now().toString(16).padStart(12, "0");
+  return time.slice(0, 8) + "-" + time.slice(8) + "-7" + crypto.randomUUID().slice(15);
+}
+
+type Input = { intentId: string; op: string; args: unknown; rev: string };
+type Effect = ReturnType<typeof mailEffect>;
+type Proposal = Input & { ref: string; review: MailReview; contract: string };
+type Receipt = { hash: string; right: string } & (MailOutcome | { status: "NotSent" } | { status: "Dispatching" });
+type Row = {
+  id: string; lineage: string; mailbox: string; expires: number; deadline: number | null;
+  ref: string | null; proposal: string | null; receipt: string | null;
+};
+type Result = {
+  intentId: string; status: MailOutcome["status"] | "NotSent" | "Proposed" | "Unavailable";
+  approvalUrl?: string; id?: string; guidance?: string;
+};
+
+function contract(grant: Grant, effect: Effect) {
+  const right = grant.rights.find(r => r.id === effect.right);
+  if (!right) throw new GraphError("unavailable");
+  return digest(JSON.stringify([right, effect.transportRevision, effect.lock]));
+}
+
+function binding({ id, lineage, mailbox, expires }: Row, grant: Grant) {
+  return ["m365:receipt:v1", id, lineage, mailbox, expires, grant.clientId];
+}
+
+function approvalBinding(row: Row, grant: Grant) {
+  return ["m365:approval:v1", ...binding(row, grant), row.ref, row.deadline,
+    grant.generation, grant.revision, grant.rev, grant.policyVersion];
+}
+
+export function effects(sql: SqlStorage, keys: Keyring, reader: MailReader) {
+  sql.exec(`CREATE TABLE IF NOT EXISTS m365_effects(
+    id TEXT PRIMARY KEY, lineage TEXT NOT NULL, mailbox TEXT NOT NULL, expires INTEGER NOT NULL,
+    deadline INTEGER, ref TEXT UNIQUE, proposal TEXT, receipt TEXT, unresolved INTEGER NOT NULL DEFAULT 0);
+    CREATE INDEX IF NOT EXISTS effect_expiry ON m365_effects(expires);
+    CREATE INDEX IF NOT EXISTS effect_deadline ON m365_effects(deadline);
+    CREATE INDEX IF NOT EXISTS effect_lineage ON m365_effects(lineage);
+    CREATE UNIQUE INDEX IF NOT EXISTS effect_fence ON m365_effects(mailbox) WHERE unresolved=1`);
+  // Only one final read and dispatch at a time across all grants for this mailbox.
+  const active = new Set<string>();
+
+  function expire(now: number) {
+    sql.exec("DELETE FROM m365_effects WHERE expires<=?", now);
+    sql.exec("UPDATE m365_effects SET deadline=NULL,ref=NULL,proposal=NULL WHERE deadline<=?", now);
+  }
+
+  function lookup(grant: Grant, intentId: string, effect?: Effect, hash?: string): Result | undefined {
+    grant.recheck();
+    if (!intentPattern.test(intentId)) throw new GraphError("invalid_arguments");
+    const row = sql.exec<Row>("SELECT * FROM m365_effects WHERE id=? AND expires>?", digest(intentId), Date.now()).toArray()[0];
+    if (!row) return;
+    const receipt = row.lineage === grant.lineage && row.mailbox === subject(grant.identity) && row.receipt
+      ? keys.open<Receipt>(binding(row, grant), row.receipt) : undefined;
+    if (!receipt || !grant.rights.some(r => r.id === receipt.right)) {
+      if (effect) throw new GraphError("unavailable");
+      return;
+    }
+    if (effect && hash !== receipt.hash) throw new GraphError("invalid_arguments");
+    if (row.proposal && row.deadline && row.deadline > Date.now()) {
+      const proposal = keys.open<Proposal>(approvalBinding(row, grant), row.proposal);
+      if (effect && contract(grant, effect) !== proposal.contract) throw new GraphError("unavailable");
+      const approvalUrl = effect ? grant.approvalLink(proposal.ref) : undefined;
+      return { intentId, status: "Proposed", approvalUrl };
+    }
+    if (receipt.status === "Dispatching" || receipt.status === "Unknown") {
+      return { intentId, status: "Unknown", guidance: reconcile };
+    }
+    if (receipt.status === "NotSent") return { intentId, status: "NotSent", guidance: unconfirmed };
+    return { intentId, status: receipt.status, id: receipt.id, guidance: receipt.conflict ? changed : undefined };
+  }
+
+  async function propose(grant: Grant, input: Input): Promise<Result> {
+    grant.recheck();
+    const { intentId, op, rev } = input;
+    if (rev !== grant.rev) throw new GraphError("unavailable");
+    const effect = mailEffect(grant, op, input.args, reader);
+    const policy = contract(grant, effect);
+    const hash = digest(JSON.stringify([op, effect.args]));
+    const prior = lookup(grant, intentId, effect, hash);
+    if (prior) return prior;
+    const created = Number.parseInt(intentId.slice(0, 13).replace("-", ""), 16);
+    if (created > Date.now() || created + lifetime <= Date.now()) throw new GraphError("unavailable");
+    const review = await effect.review();
+    const raced = lookup(grant, intentId, effect, hash);
+    if (raced) return raced;
+    const now = Date.now();
+    expire(now);
+    const counts = sql.exec<{ pending: number; total: number }>(
+      `SELECT (SELECT count(*) FROM m365_effects WHERE deadline IS NOT NULL) AS pending,
+        (SELECT count(*) FROM m365_effects) AS total`).one();
+    if (counts.pending >= 128 || counts.total >= 100_000) throw new GraphError("throttled");
+    const ref = opaque();
+    const proposal: Proposal = { intentId, op, rev, args: effect.args, ref, review, contract: policy };
+    if (Buffer.byteLength(JSON.stringify(proposal)) > 262144) throw new GraphError("too_large");
+    const row: Row = {
+      id: digest(intentId), mailbox: subject(grant.identity), lineage: grant.lineage,
+      ref: digest(ref), expires: now + retention, deadline: now + lifetime, proposal: null, receipt: null,
+    };
+    const receipt: Receipt = { hash, right: effect.right, status: "NotSent" };
+    sql.exec(`INSERT INTO m365_effects(id,lineage,mailbox,expires,deadline,ref,proposal,receipt)
+      VALUES (?,?,?,?,?,?,?,?)`, row.id, row.lineage, row.mailbox, row.expires, row.deadline, row.ref,
+      keys.seal(approvalBinding(row, grant), proposal), keys.seal(binding(row, grant), receipt));
+    return { intentId, status: "Proposed", approvalUrl: grant.approvalLink(ref) };
+  }
+
+  function pending(ref: string, grant: Grant) {
+    grant.recheck();
+    const row = sql.exec<Row>(`SELECT * FROM m365_effects WHERE ref=? AND lineage=? AND mailbox=? AND deadline>?`,
+      digest(ref), grant.lineage, subject(grant.identity), Date.now()).toArray()[0];
+    requireValid(row?.proposal && row.receipt);
+    const proposal = keys.open<Proposal>(approvalBinding(row, grant), row.proposal);
+    const effect = mailEffect(grant, proposal.op, proposal.args, reader);
+    const receipt = keys.open<Receipt>(binding(row, grant), row.receipt);
+    requireValid(proposal.ref === ref && digest(proposal.intentId) === row.id &&
+      proposal.contract === contract(grant, effect) && proposal.rev === grant.rev &&
+      receipt.status === "NotSent" && receipt.right === effect.right &&
+      receipt.hash === digest(JSON.stringify([proposal.op, effect.args])));
+    return { row, proposal, effect, hash: receipt.hash };
+  }
+
+  function acknowledgment(mailbox: string, ref: string) {
+    const guard = sql.exec<{ id: string }>(
+      "SELECT id FROM m365_effects WHERE mailbox=? AND unresolved=1 AND expires>?", mailbox, Date.now()).toArray()[0];
+    return guard && digest(JSON.stringify([ref, guard.id]));
+  }
+
+  function stop(ref: string) {
+    sql.exec("UPDATE m365_effects SET deadline=NULL,ref=NULL,proposal=NULL WHERE ref=?", digest(ref));
+  }
+
+  async function confirm(ref: string, grant: Grant, checked?: string) {
+    const { row, proposal, effect, hash } = pending(ref, grant);
+    const { mailbox, id } = row;
+    requireValid(!active.has(mailbox) && acknowledgment(mailbox, ref) === checked);
+    active.add(mailbox);
+    try {
+      const current = await effect.review();
+      requireValid(JSON.stringify(current) === JSON.stringify(proposal.review));
+      const right = effect.right;
+      let expires = 0;
+      const outcome = await grant.dispatch(right, bearer => effect.prepare(proposal.review, bearer), () => {
+        // Broker invokes this synchronously in its last authority transaction, before starting fetch.
+        requireValid(acknowledgment(mailbox, ref) === checked && contract(grant, effect) === proposal.contract);
+        const now = Date.now();
+        expires = now + retention;
+        const claim: Receipt = { hash, right, status: "Dispatching" };
+        sql.exec("UPDATE m365_effects SET unresolved=0 WHERE mailbox=? AND unresolved=1", mailbox);
+        sql.exec(`UPDATE m365_effects SET deadline=NULL,ref=NULL,proposal=NULL,receipt=?,expires=?,unresolved=1
+          WHERE id=? AND ref=? AND deadline>? AND proposal=? AND receipt=? RETURNING id`,
+          keys.seal(binding({ ...row, expires }, grant), claim), expires, id, row.ref, now, row.proposal, row.receipt).one();
+      });
+      const receipt: Receipt = { hash, right, ...outcome };
+      sql.exec(`UPDATE m365_effects SET receipt=?,unresolved=?
+        WHERE id=? AND expires=? AND receipt IS NOT NULL AND unresolved=1 RETURNING id`,
+        keys.seal(binding({ ...row, expires }, grant), receipt), outcome.status === "Unknown" ? 1 : 0, id, expires).one();
+      grant.recheck();
+      const guidance = outcome.status === "Unknown" ? reconcile : outcome.conflict ? changed : "";
+      return new Response(`${outcome.status}. ${guidance}`);
+    } catch {
+      grant.recheck();
+      stop(ref);
+      const result = lookup(grant, proposal.intentId);
+      if (result?.status === "NotSent") return new Response(`Not sent. ${changed}`);
+      return new Response(`Unknown. ${reconcile}`);
+    } finally {
+      active.delete(mailbox);
+    }
+  }
+
+  return {
+    propose,
+    async status(grant: Grant, intentId: string): Promise<Result> {
+      return lookup(grant, intentId) ?? { intentId, status: "Unavailable", guidance: reconcile };
+    },
+    approval: {
+      async preview(ref: string, grant: Grant) {
+        const { proposal, row } = pending(ref, grant);
+        requireValid(!active.has(row.mailbox));
+        return renderApproval(grant, proposal.intentId, proposal.review, acknowledgment(row.mailbox, ref));
+      },
+      confirm,
+      cancel(ref: string, grant: Grant) {
+        pending(ref, grant);
+        stop(ref);
+      },
+    },
+    expire,
+    invalidate(lineage: string, retire: boolean) {
+      sql.exec(`UPDATE m365_effects SET deadline=NULL,ref=NULL,proposal=NULL,
+        receipt=CASE WHEN ? THEN NULL ELSE receipt END WHERE lineage=?`, Number(retire), lineage);
+    },
+    nextExpiry() {
+      const { next } = sql.exec<{ next: number | null }>(
+        `SELECT min(due) AS next FROM (SELECT min(deadline) AS due FROM m365_effects
+           UNION ALL SELECT min(expires) FROM m365_effects)`).one();
+      return next;
+    },
+  };
+}
