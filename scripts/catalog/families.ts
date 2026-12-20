@@ -69,6 +69,7 @@ export type Evidence = {
   pageScopes: Map<string, readonly string[]>;
   unsupported?: Set<string>;
   auxiliary?: Source[];
+  operationEvidence?: Map<string, { url?: string; retirement?: string; removalDate?: string; description?: string }>;
 };
 
 export function documentationSource(version: string, documentation: string, scopes: string[],

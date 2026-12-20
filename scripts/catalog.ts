@@ -161,6 +161,15 @@ export function inventory(
       const sink = status === "review" ? pendingSources?.sources : auxiliary ? pendingSources?.auxiliary : undefined;
       if (sink) {
         assert(parameters.every(p => typeof p === "string"), "invalid parameter evidence");
+        const detail = object(operation);
+        const url = object(detail.externalDocs ?? {}).url;
+        const { version: retirement, removalDate, description } = object(detail["x-ms-deprecation"] ?? {});
+        if (typeof url === "string" || typeof retirement === "string" || typeof removalDate === "string") {
+          pendingSources?.operationEvidence?.set(version + ":" + operationId, {
+            ...(typeof url === "string" && { url }), ...(typeof retirement === "string" && { retirement }),
+            ...(typeof removalDate === "string" && { removalDate }), ...(typeof description === "string" && { description }),
+          });
+        }
         sink.push({
           id: version + ":" + operationId, kind: "operation", version, method, path, operationId,
           topic, subgroup, grouped, selector: row.selector, unusual: row.unusual, scopes: row.scopes,
@@ -279,7 +288,7 @@ async function check(stable: string, beta: string, archive: string, mode?: strin
     const rows: Row[] = [];
     const listing: object[] = [];
     const evidence: Evidence | undefined = mode && ["--families", "--coverage", "--resolutions", "--provenance"].includes(mode)
-      ? { sources: [], pageScopes: new Map(), unsupported: new Set(), auxiliary: [] } : undefined;
+      ? { sources: [], pageScopes: new Map(), unsupported: new Set(), auxiliary: [], operationEvidence: new Map() } : undefined;
     const gaps: Gap[] = [];
     const results = versions.map(version => {
       const tableDir = join(dir, tables(version));
