@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { defaultItemReads } from "../../packages/graph/src/reads/file-locations.ts";
 import { sharingRoles, sharingStatus } from "./areas/file-sharing.proofs.ts";
 import type { Resolution, SiblingProof } from "./resolution.ts";
 import type { sharedMailEvidence } from "./resolution-shared-mail.ts";
@@ -59,6 +61,19 @@ export function navigationProofs(action: "browse" | "children" | "get"): Sibling
 }
 const navigation = [...navigationProofs("browse"), ...navigationProofs("children"), ...navigationProofs("get")];
 
+// These documented aliases omit the drive slot. Pin the complete transport,
+// including the default-only drive issuer, entry lineage and membership probe.
+const defaults = defaultItemReads.map(read => read.transport);
+assert.equal(createHash("sha256").update(JSON.stringify(defaults)).digest("hex"),
+  "458fc0d53936be99be625d372e2a351674dcb44c5cadb4be0051eb2a277fcd39", "review default library aliases");
+export const defaultProofs = defaults.flatMap((wire): Resolution[] => {
+  const proof = { ...wire, path: wire.path.replace(/\{[\w-]+\}/g, "{}"), sourceId: wire.operationId,
+    transportId: wire.id, reason: "Verify the selected default library, location and listed entry. Release metadata only." };
+  return [{ ...proof, kind: "omission" }, { ...proof, kind: "alternate", version: "v1.0",
+    sourceId: wire.operationId.replace(/^beta:/, "v1.0:"),
+    reason: "The two versions document the same default-library selector with Files.Read. Use only the beta transport." }];
+});
+
 export function libraryPair(first: Exclude<Resolution, {kind: "excluded"}>, second: SiblingProof) {
   const root = first.sourceId === libraryRoot;
   const sharing = second.transportId === sharingStatus.transportId;
@@ -90,8 +105,9 @@ export const libraryEvidence: typeof sharedMailEvidence = (t, source, registry, 
   }
   assert(!p.sharingHelper && !p.sharingSelect && p.produces?.kind !== "files.sharing.item" &&
     p.consumes?.driveItemId?.kind !== "files.sharing.item", "unexpected sharing proof");
+  const alias = defaults.find(w => w.id === t.id);
   const nav = navigation.find(n => n.authority === t.id);
-  const location = locations.find(l => nav?.authority.startsWith("files." + l.name + ".") || t.id === "files." + l.name + ".root" || l.producers.includes(t.id));
+  const location = locations.find(l => (alias ?? nav)?.authority.startsWith("files." + l.name + ".") || t.id === "files." + l.name + ".root" || l.producers.includes(t.id));
   if (!location) {
     if (source.id === libraryRoot) {
       assert(t.id === "files.drive.root.children.list" && p.fileEvidence && p.localItem, "unverified drive root");
@@ -109,7 +125,7 @@ export const libraryEvidence: typeof sharedMailEvidence = (t, source, registry, 
   const target = site ? "sites" : "groups";
   const slot = site ? "site-id" : "group-id";
   const op = root ? libraryRoot : target + (list ? ".ListDrives" : ".GetDrive");
-  if (!nav) assert(t.operationId === op && source.id === (root ? libraryRoot : "beta:" + op) && t.authority === t.id &&
+  if (!nav && !alias) assert(t.operationId === op && source.id === (root ? libraryRoot : "beta:" + op) && t.authority === t.id &&
     t.method === "GET" && t.effect === "read" && t.scope === "Files.Read" && t.version === (root ? "v1.0" : "beta") &&
     t.path === (root ? "/drives/{drive-id}/root/children" : "/" + target + "/{" + slot + "}/" + (list ? "drives" : "drive")) &&
     t.target === (root ? "drives" : target) && t.paging === (list || root ? "page" : "single") &&
@@ -126,6 +142,20 @@ export const libraryEvidence: typeof sharedMailEvidence = (t, source, registry, 
     evidence.source.documentation.includes(documentation) && evidence.source.scopes.includes(scope) &&
     (pages.get(page + "#" + parent) ?? pages.get(page))?.includes(scope), "missing library parent permission");
   const library = "files." + name + ".library";
+  if (alias) {
+    assert.deepEqual(t, alias, "unreviewed default library");
+    assert(source.kind === "documentation" && source.topic === "Files" && source.id === t.operationId &&
+      source.path === t.path.replace(/\{[\w-]+\}/g, "{}"), "incorrect default library evidence");
+    const drive = registry.get(site ? "files.sharepoint.default" : "files.shared.library");
+    assert(drive?.operationId === target + ".GetDrive" && JSON.parse(drive.preconditions).produces?.kind === library,
+      "missing default library issuer");
+    for (const id of p.consumes.driveItemId.from) {
+      const entry = registry.get(id);
+      assert(entry && entry.preconditions === navigation.find(n => n.authority === id)?.preconditions,
+        "missing listed entry issuer");
+    }
+    return site ? [] : [parent];
+  }
   if (root || nav) for (const id of producers) {
     const producer = registry.get(id);
     assert(producer && JSON.parse(producer.preconditions).produces?.kind === library, "missing location-bound drive producer");

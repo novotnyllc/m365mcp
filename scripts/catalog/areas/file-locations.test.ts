@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { locationReads, navigationReads } from "../../../packages/graph/src/reads/file-locations.ts";
+import { defaultItemReads, locationReads, navigationReads } from "../../../packages/graph/src/reads/file-locations.ts";
 import { trustedReads, type Resolution } from "../resolution.ts";
 import { libraryPair, libraryRoot } from "../resolution-libraries.ts";
 import { resolutions } from "./files.ts";
@@ -52,5 +52,24 @@ test("each library navigation sibling has its own authority and exact parent cha
     assert.throws(() => libraryPair(primary, { ...sibling, sourceId: alternate.sourceId }));
     assert.throws(() => libraryPair(primary, { ...sibling, scope: "Files.Read.All" }));
     assert.throws(() => libraryPair(primary, { ...sibling, authority: "files.drive.item.get", transportId: "files.drive.item.get" }));
+  }
+});
+
+test("held default-library reads have distinct omission and stable alternate evidence", () => {
+  assert.equal(defaultItemReads.length, 4);
+  for (const wire of trustedReads(defaultItemReads)) {
+    const p = JSON.parse(wire.preconditions);
+    const site = wire.target === "sites";
+    assert.deepEqual(p.consumes.driveId.from, [site ? "files.sharepoint.default" : "files.shared.library"]);
+    assert.deepEqual(p.consumes.driveItemId.parents, [site ? "siteId" : "groupId", "driveId"]);
+    assert.equal(p.produces, undefined);
+    for (const version of ["v1.0", "beta"]) {
+      const proof = resolutions.find(r => r.sourceId === wire.operationId.replace(/^beta:/, version + ":"));
+      assert.ok(proof && proof.kind === (version === "beta" ? "omission" : "alternate"));
+      assert.equal(proof.transportId, wire.id);
+      assert.equal(proof.path, wire.path.replace(/\{[\w-]+\}/g, "{}"));
+      for (const key of ["authority", "target", "effect", "method", "scope", "documentation",
+        "projection", "paging", "preconditions"] as const) assert.equal(proof[key], wire[key]);
+    }
   }
 });

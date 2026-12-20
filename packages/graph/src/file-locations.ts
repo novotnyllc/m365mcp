@@ -79,6 +79,26 @@ const navigationPins = (["teams", "shared", "sharepoint"] as const).flatMap(libr
   (["browse", "children", "get"] as const).map(action => navigation(library, action)));
 export function navigationSpecs() { return structuredClone(navigationPins); }
 
+// Default-library aliases omit the drive ID. Keep its sealed proof and
+// require the default issuer even when another library has the same raw ID.
+function defaultItem(library: "shared" | "sharepoint", action: "children" | "get") {
+  const { produces: _produces, ...item } = navigation(library, action);
+  const { id: _id, ...metadata } = item.fields;
+  const issuer = producer(library === "shared" ? "files.shared.library" : "files.sharepoint.default");
+  const path = issuer.path + "/items/{driveItem-id}" + (action === "children" ? "/children" : "");
+  return {
+    ...item, op: item.topic + ".default." + action, version: "beta", target: issuer.target, path,
+    ids: { ...issuer.ids, "driveItem-id": "driveItemId" },
+    operationId: "beta:api/" + item.documentation + ".md#GET " + path.replace(/\{[\w-]+\}/g, "{}"),
+    consumes: { ...item.consumes, driveId: { ...item.consumes.driveId, from: [issuer.op] } },
+    ...(action === "children" && { pagingKey: "$skipToken" as const }),
+    fields: action === "get" ? item.fields : metadata,
+  } as const;
+}
+const defaults = (["shared", "sharepoint"] as const).flatMap(library =>
+  (["children", "get"] as const).map(action => defaultItem(library, action)));
+export function defaultSpecs() { return structuredClone(defaults); }
+
 const pins = [producer("files.teams.libraries"), producer("files.shared.library"),
   producer("files.sharepoint.libraries"), producer("files.sharepoint.default"),
   children("teams"), children("shared"), children("sharepoint")] as const;
@@ -102,26 +122,27 @@ function joined(consumer: string) {
 }
 
 export function libraryPolicy(spec: ReadSpec, bound: Set<string>) {
-  const nav = navigationPins.find(item => item.op === spec.op);
+  const alias = defaults.find(item => item.op === spec.op);
+  const nav = alias ?? navigationPins.find(item => item.op === spec.op);
   const pin = nav ?? pins.find(item => item.op === spec.op);
   const kind = /^files\.(teams|shared|sharepoint)\.(library|entry)$/;
   if (!pin && !("library" in spec) && !kind.test(spec.produces?.kind ?? "") &&
       !Object.values(spec.consumes ?? {}).some(rule => kind.test(rule.kind)) &&
-      !/^\/(?:sites|groups)\/[^/]+\/drives?$/i.test(spec.path)) return;
+      !/^\/(?:sites|groups)\/[^/]+\/(?:drives?$|drive\/items(?:\/|$))/i.test(spec.path)) return;
   const { label: _label, description: _description, example: _example, terms: _terms, source: _source, ...wire } = spec;
   if (!pin || Object.keys(wire).length !== Object.keys(pin).length ||
       !Object.entries(pin).every(([key, value]) => JSON.stringify(Reflect.get(wire, key)) === JSON.stringify(value))) {
     throw new Error("Invalid library contract");
   }
   const { library, operationId } = pin;
-  const root = pin.target === "drives";
+  const root = !!alias || pin.target === "drives";
   const { key, from: [authority] } = parents[library];
-  if (root) bound.add(key);
+  if (root) bound.add(alias ? "driveId" : key);
   const membership = library === "shared" ? groupMembershipProbe(operationId) :
     library === "teams" ? joined(operationId) : undefined;
   const action = nav?.op.split(".").at(-1) as Navigation | undefined;
-  return { library, root, key, authority, membership, action, select: nav ?
-    ["sharepointIds", "deleted", "malware", "file", "root", "package", "pendingOperations", "specialFolder", "bundle"] :
+  return { library, root, implicit: !!alias, key, authority, membership, action, select: nav ?
+    [...(alias && action === "children" ? ["id"] : []), "sharepointIds", "deleted", "malware", "file", "root", "package", "pendingOperations", "specialFolder", "bundle"] :
     root ? ["sharepointIds", "deleted", "malware"] : ["sharepointIds"] };
 }
 

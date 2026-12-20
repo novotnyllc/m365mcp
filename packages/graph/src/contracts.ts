@@ -359,14 +359,14 @@ function parameters(spec: ReadSpec) {
     if (spec.localItem !== undefined && !spec.rootEvidence && spec.op !== libraryItem) {
       const drive = spec.matchArgs?.["parentReference.driveId"];
       const slot = /^\/drives\/\{([\w-]+)\}\//.exec(spec.path)?.[1];
-      requireSpec(spec.localItem === true && slot && drive && ids[slot] === drive && args[drive] === "driveId" &&
+      requireSpec(spec.localItem === true && drive && (slot && ids[slot] === drive || library?.implicit && drive === "driveId") && args[drive] === "driveId" &&
         spec.consumes?.[drive] && !spec.fields.remoteItem && !spec.fields.parentReference);
     }
     for (const [path, key] of Object.entries(spec.matchArgs ?? {})) {
       const parts = path.split(".");
       requireSpec(parts.length <= 6 && parts.every(fieldName) &&
         (Object.values(ids).includes(key) || spec.termSet && key === "groupId" || named && key === "driveItemId" ||
-          sharedMailboxHelpers && key === "folderId" || spec.rootEvidence && key === "driveId"));
+          sharedMailboxHelpers && key === "folderId" || (spec.rootEvidence || library?.implicit) && key === "driveId"));
     }
     if (spec.filter) {
       const { field, op, arg } = spec.filter;
@@ -453,7 +453,7 @@ export function defineRead(descriptor: ReadSpec) {
   const termSet = spec.method === "GET" && spec.termSet;
   const keys = [...new Set(Object.values(spec.ids ?? {}))].filter(key => !(shared?.knownFolder && key === "knownFolder"));
   if (binary === "noteResource") keys.push("notebookId", "sectionId", "pageId");
-  if (library?.root) keys.unshift(library.key);
+  if (library?.root) keys.unshift(library.implicit ? "driveId" : library.key);
   if (shared?.calendarId) keys.push("calendarId");
   const workbook = spec.workbook;
   const root = spec.method === "GET" && spec.rootEvidence;

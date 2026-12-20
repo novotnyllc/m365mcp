@@ -3,8 +3,8 @@ import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { defineRead } from "../../src/contracts.ts";
 import { exampleDriveId as drive } from "../../src/drive-example.ts";
-import { librarySpecs, navigationSpecs } from "../../src/file-locations.ts";
-import { locationReads, navigationReads } from "../../src/reads/file-locations.ts";
+import { defaultSpecs, librarySpecs, navigationSpecs } from "../../src/file-locations.ts";
+import { defaultItemReads, locationReads, navigationReads } from "../../src/reads/file-locations.ts";
 import { groupMembership } from "../../src/reads/mail-groups.ts";
 import { reads as sites } from "../../src/reads/sharepoint.ts";
 import { reads as teams } from "../../src/reads/teams.ts";
@@ -23,7 +23,7 @@ const row = { ...summary, parentReference: parent, sharepointIds, id: "hidden", 
 const team = { id, tenantId: tid, displayName: "Team", isArchived: false };
 const group = { id, "@odata.type": "#microsoft.graph.group", groupTypes: ["Unified"], displayName: "Group" };
 const pass = { value: [team] };
-const contracts = [...locationReads, ...navigationReads, rootChildren, listDrives, itemGet, textDownload, groupMembership,
+const contracts = [...defaultItemReads, ...locationReads, ...navigationReads, rootChildren, listDrives, itemGet, textDownload, groupMembership,
   ...teams.filter(r => r.operation.op === "teams.joined"),
   ...sites.filter(r => ["sharepoint.sites.root", "sharepoint.sites.get"].includes(r.operation.op))];
 
@@ -143,7 +143,7 @@ test("site libraries bind collection, web, library and tenant on both producers 
 
 test("the compiler refuses any unreviewed authority, route, location, selector or projection", () => {
   assert.equal(locationReads.length, 7);
-  for (const spec of [...librarySpecs(), ...navigationSpecs()]) {
+  for (const spec of [...librarySpecs(), ...navigationSpecs(), ...defaultSpecs()]) {
     const example = Object.fromEntries(Object.keys(spec.args).map(key => [key,
       key === "driveId" ? drive : key === "siteId" ? site.id : id]));
     const full = { ...spec, label: { en: "Test", ja: "Test", es: "Test" }, source: "Files", terms: "library",
@@ -272,4 +272,60 @@ test("matching team, group and home IDs confer no authority across locations or 
   assert.deepEqual(authorities.slice(-3), ["mail.groups.memberships", "files.shared.get", "mail.groups.memberships"]);
   assert.ok(calls.every(call => !/shares|sharedWithMe|content/.test(call.pathname)));
   assert.equal(queue.length, 0);
+});
+
+test("default site aliases check the default issuer, entry seal, parent path and every continuation", async t => {
+  const f = fixture(t);
+  const { first, queue, read, records, calls } = f;
+  const library = await siteLibrary(f);
+  queue.push({ value: [folder] }, { ...folder, createdDateTime: leaf.createdDateTime },
+    (url: URL) => ({ value: [nested], "@odata.nextLink": url.href + "&$skipToken=more" }));
+  const args = { ...library, driveItemId: await first("files.sharepoint.browse", library) };
+  const count = records.size;
+  const detail = await read("files.sharepoint.default.get", args);
+  assert.equal(detail.items[0]?.id, args.driveItemId);
+  const list = "files.sharepoint.default.children";
+  const page = await read(list, args);
+  assert.ok(page.cursor);
+  assert.deepEqual(page.items, [{ ...summary, name: nested.name, folder: { childCount: 1 } }]);
+  assert.equal(records.size, count + 1);
+  assert.equal(decodeURIComponent(calls.at(-1)!.pathname), "/beta/sites/" + site.id + "/drive/items/folder1/children");
+  assert.ok(calls.at(-1)!.searchParams.get("$select")?.split(",").includes("id"));
+  queue.push({ value: [{ ...nested, parentReference: { ...folderParent, driveId: "b!different" } }] });
+  await assert.rejects(read(list, args, page.cursor), { code: "provider_error" });
+  for (const change of [{ parentReference: { ...folderParent, path: parent.path + "/Other" } },
+    { sharepointIds: { ...nested.sharepointIds, listId: id } }, { remoteItem: {} }]) {
+    queue.push({ value: [{ ...nested, ...change }] });
+    await assert.rejects(read(list, args), { code: "provider_error" });
+  }
+  queue.push({ value: [driveRow] }, { value: [folder] });
+  const driveId = await first("files.sharepoint.libraries", { siteId: args.siteId });
+  const driveItemId = await first("files.sharepoint.browse", { siteId: args.siteId, driveId });
+  const before = calls.length;
+  await assert.rejects(read(list, { ...args, driveId, driveItemId }), { code: "invalid_arguments" });
+  await assert.rejects(read(list, { ...args, driveItemId: folder.id }), { code: "invalid_arguments" });
+  assert.equal(calls.length, before);
+});
+
+test("default group aliases retain direct membership through metadata release and emit no new selectors", async t => {
+  const { read, first, authorities, queue, calls, records } = fixture(t);
+  const m = { value: [group] };
+  queue.push(m, m, driveRow, m, m, { value: [folder] }, m);
+  const groupId = await first("mail.groups.memberships");
+  const driveId = await first("files.shared.library", { groupId });
+  const driveItemId = await first("files.shared.browse", { groupId, driveId });
+  const args = { groupId, driveId, driveItemId };
+  const item = { ...folder, createdDateTime: leaf.createdDateTime };
+  const count = records.size;
+  queue.push(m, item, m, m, { value: [nested] }, m);
+  assert.equal(await first("files.shared.default.get", args), driveItemId);
+  assert.deepEqual((await read("files.shared.default.children", args)).items,
+    [{ ...summary, name: nested.name, folder: { childCount: 1 } }]);
+  assert.equal(calls.at(-2)?.pathname, "/beta/groups/" + id + "/drive/items/folder1/children");
+  assert.deepEqual(authorities.slice(-3), ["mail.groups.memberships", "files.shared.default.children", "mail.groups.memberships"]);
+  queue.push(m, item, { value: [] });
+  await assert.rejects(read("files.shared.default.get", args), { code: "provider_error" });
+  queue.push(m, { ...item, name: "Replaced" }, m);
+  await assert.rejects(read("files.shared.default.get", args), { code: "provider_error" });
+  assert.equal(records.size, count);
 });
