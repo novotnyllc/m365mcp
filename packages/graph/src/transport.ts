@@ -230,6 +230,9 @@ export class MailReader {
           if (!page.url.startsWith("https://graph.microsoft.com/")) throw new GraphError("provider_error");
           headers.set("Authorization", "Bearer " + bearer);
         }
+        // Partial ranges and exact-length media checks apply to the original
+        // representation. A coded response still fails the byte reader.
+        if (media) headers.set("Accept-Encoding", "identity");
         if (media?.range) headers.set("Range", media.range);
         const { body } = step;
         if (workbook?.session) headers.set("Workbook-Session-Id", workbook.session);

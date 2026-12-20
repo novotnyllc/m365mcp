@@ -138,6 +138,8 @@ for (const format of formats) for (const create of [true, false]) {
     assert.equal(gets.length, create ? 2 : 6);
     if (!create) {
       assert.equal(gets[1]?.url, "https://graph.microsoft.com/beta/drives/b!drive/items/file/contentStream");
+      assert.equal(gets[1]?.headers.get("Accept-Encoding"), "identity");
+      assert.equal(gets[4]?.headers.get("Accept-Encoding"), "identity");
       assert.equal(gets[1]?.headers.get("Range"), format === "text" ? "bytes=0-" + (before.length - 1) : null);
       assert.equal(gets[0]?.url, gets[2]?.url);
     }

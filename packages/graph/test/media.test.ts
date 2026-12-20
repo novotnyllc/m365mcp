@@ -168,7 +168,8 @@ test("text ranges verify the complete interval and version on both sides of a si
   assert.equal(calls[6]?.headers.has("Range"), false);
   assert.equal(calls[7]?.url, location);
   assert.ok(calls[7]);
-  assert.deepEqual([...calls[7].headers.keys()].sort(), ["accept", "range"]);
+  assert.deepEqual([...calls[7].headers.keys()].sort(), ["accept", "accept-encoding", "range"]);
+  for (const index of [3, 6, 7]) assert.equal(calls[index]?.headers.get("Accept-Encoding"), "identity");
   for (const call of calls) {
     assert.equal(call.redirect, "manual");
     assert.equal(call.headers.has("Authorization"), call.url !== location);
@@ -228,6 +229,7 @@ test("profile photos require an unredirected JPEG and never return partial data"
   assert.deepEqual((await reader.read(grant, photo.operation.op, {})).items,
     [{ base64: Buffer.from(sample).toString("base64"), mediaType: "image/jpeg" }]);
   assert.equal(calls[0]?.url, "https://graph.microsoft.com/v1.0/me/photo/$value");
+  assert.equal(calls[0]?.headers.get("Accept-Encoding"), "identity");
   await assert.rejects(reader.read(grant, photo.operation.op, {}), { code: "provider_error" });
   await assert.rejects(reader.read(grant, photo.operation.op, {}), { code: "too_large" });
 });
@@ -274,7 +276,8 @@ test("the transcript reader preserves all 12,000 UTF-8 bytes and fails closed ab
   const unicode = "é".repeat(5996);
   responses.push(() => Response.json({ value: [meeting] }),
     () => Response.json({ value: [{ id: "transcript", createdDateTime: null, endDateTime: null }] }),
-    vtt(exact), vtt(unicode), vtt(unicode + "a"), vtt("\n".repeat(11_992)));
+    vtt(exact), vtt(unicode), vtt(unicode + "a"), vtt("\n".repeat(11_992)),
+    () => streamed([header, exact], { "Content-Type": "text/vtt", "Content-Encoding": "gzip" }));
   const meetingId = (await reader.read(grant, "meetings.online.find", { joinMeetingId })).items[0]?.id;
   const transcriptId = (await reader.read(grant, "meetings.transcripts.list", { meetingId })).items[0]?.id;
   const read = () => reader.read(grant, "meetings.transcripts.content", { meetingId, transcriptId });
@@ -284,7 +287,9 @@ test("the transcript reader preserves all 12,000 UTF-8 bytes and fails closed ab
   }
   await assert.rejects(read(), { code: "too_large" });
   await assert.rejects(read(), { code: "too_large" });
-  assert.equal(calls.length, 6);
+  await assert.rejects(read(), { code: "provider_error" });
+  assert.equal(calls.length, 7);
+  for (const req of calls.slice(2)) assert.equal(req.headers.get("Accept-Encoding"), "identity");
 });
 
 function photoBytes() {
