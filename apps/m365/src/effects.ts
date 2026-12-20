@@ -65,7 +65,7 @@ function binding({ id, lineage, mailbox, expires }: Row, grant: Grant) {
 
 // A status can outlive the grant version that issued its reference. Old mailbox
 // receipts also used id for raw provider IDs. Neither can supply a current reference.
-function referenceGrant(grant: Grant, revision: string, right: string) {
+function mailReferenceGrant(grant: Grant, revision: string, right: string) {
   // Earlier move receipts did not establish continuity across the changed ID.
   const format = right === "mail.move" ? "m365:verified-move:v1" : "m365:mail-reference:v2";
   return digest(JSON.stringify([format, revision,
@@ -80,6 +80,7 @@ function approvalBinding(row: Row, grant: Grant) {
 export function effects(sql: SqlStorage, keys: Keyring, reader: MailReader, selected: readonly ApprovedChange[] = [],
   signals?: Pick<Signals, "count">) {
   const plan = effectRegistry(selected.map(item => item.change));
+  const meetingCreate = selected.find(({ change }) => change.operation.op === "meetings.online.create")?.change.right;
   const copyFor = new Map(mailApprovals);
   const dependencies = new Map<string, readonly string[]>();
   const shared = new Set<string>();
@@ -126,6 +127,12 @@ export function effects(sql: SqlStorage, keys: Keyring, reader: MailReader, sele
     const required = (removal ? ["mail.remove"] : dependencies.get(op) ?? []).map(id => authorized(grant, id));
     if (required.includes(undefined)) return;
     return { right, copy, required };
+  }
+
+  function referenceGrant(grant: Grant, right: Grant["rights"][number]) {
+    if (mailApprovals.has(right.id)) return mailReferenceGrant(grant, right.revision, right.id);
+    if (meetingCreate && right.id === meetingCreate.id && right.revision === meetingCreate.revision &&
+        right.limits === meetingCreate.limits) return reader.meetingReferenceGrant(grant);
   }
 
   function contract(grant: Grant, effect: EffectPlan, removal?: true) {
@@ -186,11 +193,10 @@ export function effects(sql: SqlStorage, keys: Keyring, reader: MailReader, sele
     if (receipt.status === "NotSent") return { intentId, status: "NotSent", guidance: unconfirmed };
     const guidance = receipt.status === "Accepted" ? accepted(receipt.right, copy.reconcile)
       : receipt.conflict ? copy.changed : undefined;
-    if (mailApprovals.has(receipt.right)) {
-      const id = receipt.status === "Completed" && receipt.id && referencePattern.test(receipt.id) &&
-        receipt.referenceGrant === referenceGrant(grant, current.right.revision, current.right.id) &&
-        (receipt.referenceExpiresAt ?? 0) > Date.now() ? receipt.id : undefined;
-      return { intentId, status: receipt.status, id, guidance };
+    if (receipt.status === "Completed" && receipt.id && referencePattern.test(receipt.id) &&
+        receipt.referenceGrant && receipt.referenceGrant === referenceGrant(grant, current.right) &&
+        (receipt.referenceExpiresAt ?? 0) > Date.now()) {
+      return { intentId, status: receipt.status, id: receipt.id, guidance };
     }
     // Ignore any raw provider ID on receipts sealed by earlier change handlers.
     return { intentId, status: receipt.status, guidance };
@@ -292,17 +298,17 @@ export function effects(sql: SqlStorage, keys: Keyring, reader: MailReader, sele
           WHERE id=? AND ref=? AND deadline>? AND proposal=? AND receipt=? RETURNING id`,
           keys.seal(binding({ ...row, expires }, grant), claim), expires, id, row.ref, now, row.proposal, row.receipt).one();
       });
-      // Persist only evidence needed for status and conflict recovery. Only
-      // grant-bound mail references may cross the provider ID boundary.
+      // Only approved, grant-bound references may cross the provider ID boundary.
       const receipt: Receipt = { hash, right, removal, status: outcome.status,
         ...(outcome.status === "Rejected" && outcome.conflict && { conflict: true }) };
-      if (mailApprovals.has(right) && outcome.id !== undefined) {
+      if ((mailApprovals.has(right) || right === meetingCreate?.id) && outcome.id !== undefined) {
         const current = authority(grant, right, removal);
-        requireValid(current && outcome.status === "Completed" && referencePattern.test(outcome.id) &&
+        const stamp = current && referenceGrant(grant, current.right);
+        requireValid(stamp && outcome.status === "Completed" && referencePattern.test(outcome.id) &&
           Number.isSafeInteger(outcome.referenceExpiresAt) && (outcome.referenceExpiresAt ?? Infinity) <= Date.now() + lifetime);
         receipt.id = outcome.id;
         receipt.referenceExpiresAt = outcome.referenceExpiresAt;
-        receipt.referenceGrant = referenceGrant(grant, current.right.revision, current.right.id);
+        receipt.referenceGrant = stamp;
       }
       sql.exec(`UPDATE m365_effects SET receipt=?,unresolved=?
         WHERE id=? AND expires=? AND receipt IS NOT NULL AND unresolved=1 RETURNING id`,
