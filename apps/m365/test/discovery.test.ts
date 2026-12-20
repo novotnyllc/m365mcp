@@ -3,7 +3,7 @@ import test from 'node:test';
 import type { Grant, Right } from '@m365mcp/broker/src/oauth.ts';
 import { operations, rights, plan } from '@m365mcp/graph/src/mail.ts';
 import type { CursorStore } from '@m365mcp/graph/src/transport.ts';
-import { createDiscovery, discover, localizedLabel, topics } from '../src/discovery.ts';
+import { createDiscovery, discover, localizedGroup, localizedLabel, topics } from '../src/discovery.ts';
 
 type Option = Parameters<typeof createDiscovery>[0][number];
 function option(id: string, labels: Option['labels'], terms: string, effect = 'read'): Option {
@@ -268,4 +268,12 @@ test('disabled mail exposes only a consent option and incompatible revisions exp
     await assert.rejects(discover(current, { op: 'mail.unread' }, store), { code: 'unavailable' });
     await assert.rejects(discover(current, { topic: 'mail.messages' }, store), { code: 'unavailable' });
   }
+});
+
+test('workload headings share labels across task subgroups and resolve regional locales', () => {
+  assert.equal(localizedGroup(read, 'es-MX'), 'Correo');
+  assert.equal(localizedGroup(todo.right, 'ja-JP'), 'タスク');
+  assert.equal(localizedGroup(planner.right, 'ja'), localizedGroup(todo.right, 'ja'));
+  assert.equal(localizedGroup(calendar.right, 'fr'), 'Calendar');
+  assert.equal(localizedGroup(hidden.right, 'es'), 'secret');
 });
