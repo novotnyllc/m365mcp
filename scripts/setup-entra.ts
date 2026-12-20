@@ -64,7 +64,7 @@ export async function setup(args: string[], { run, send }: { run: typeof azure; 
   const str = { type: "string" } as const;
   const { values: v, tokens } = parseArgs({ args, tokens: true, options: {
     subscription: str, tenant: str, operator: str, kind: str, name: str, origin: str, issuer: str, subject: str,
-    "client-id": str, "backend-app-id": str, "upgrade-from": str, apply: str, "verify-consent": { type: "boolean" },
+    "client-id": str, "backend-app-id": str, "upgrade-from": str, consent: str, apply: str, "verify-consent": { type: "boolean" },
   } });
   check(tokens.length === Object.keys(v).length, "Duplicate or invalid options");
   const subscription = guid(v.subscription), tenant = guid(v.tenant), operator = guid(v.operator);
@@ -76,6 +76,14 @@ export async function setup(args: string[], { run, send }: { run: typeof azure; 
   const upgrade = v["upgrade-from"];
   check(upgrade === undefined || (upgrade === "mail-read" && kind === "m365" && client && !verify),
     "Use --upgrade-from mail-read only on a pinned M365 registration");
+  const mode = v.consent;
+  if (verify || upgrade) {
+    check(mode === "tenant" || mode === "individual-read" || (verify && mode === "individual-catalog"),
+      "Choose an explicit --consent mode for verification or upgrade");
+  } else {
+    check(mode === undefined, "Use --consent only for verification or upgrade");
+  }
+  const individual = mode === "individual-read" || mode === "individual-catalog";
   check(api || kind === "m365" || kind === "ferry", "Expected --kind backend, ferry or m365");
   check((kind === "ferry") === !!backend && backend !== graph && client !== graph && (!client || client !== backend),
     "Only ferry needs a separate --backend-app-id");
@@ -118,7 +126,9 @@ export async function setup(args: string[], { run, send }: { run: typeof azure; 
     }
     throw new SetupError("Graph " + method + " failed. Inspect the directory before retrying without --apply.");
   }
-  check(record(await rest("me?$select=id")).id === operator, "Wrong Azure operator");
+  const me = record(await rest(individual ? "me?$select=id,userType" : "me?$select=id"));
+  check(me.id === operator, "Wrong Azure operator");
+  if (individual) check(me.userType === "Member", "Individual consent requires a verified member");
   async function list(path: string) {
     const page = record(await rest(path));
     check(!("@odata.nextLink" in page), "Incomplete directory result");
@@ -132,12 +142,17 @@ export async function setup(args: string[], { run, send }: { run: typeof azure; 
 
   const identity = ["openid", "profile", "offline_access"];
   const scopes = [...identity];
-  if (kind === "m365") scopes.push(...(await import("@m365mcp/graph/src/catalog.ts")).delegatedScopes);
+  if (kind === "m365") {
+    const catalog = verify && mode === "individual-read"
+      ? await import("@m365mcp/graph/src/mail.ts")
+      : await import("@m365mcp/graph/src/catalog.ts");
+    scopes.push(...catalog.delegatedScopes);
+  }
   const previous = upgrade ? [...identity, ...(await import("@m365mcp/graph/src/mail.ts")).delegatedScopes] : undefined;
   const additions = previous && scopes.filter(scope => !previous.includes(scope));
   if (previous) check(matches(scopes, [...previous, "Mail.ReadWrite", "Mail.Send"]), "Unexpected mail upgrade delta");
   const resources = api ? [] : [{ appId: graph, scopes }];
-  if (backend) resources.push({ appId: backend, scopes: fixture.map(s => s.value) });
+  if (backend) resources.push({ appId: backend, scopes: mode === "individual-read" ? ["Fixture.Read"] : fixture.map(s => s.value) });
   const consent = new Map<string, string[]>();
   const requiredResourceAccess = await Promise.all(resources.map(async ({ appId, scopes }) => {
     const sp = record(await rest(`servicePrincipals(appId='${appId}')?$select=id,appId,accountEnabled,appOwnerOrganizationId,oauth2PermissionScopes`));
@@ -176,21 +191,22 @@ export async function setup(args: string[], { run, send }: { run: typeof azure; 
       check(grant.clientId === sp.id && allowed && typeof grant.scope === "string", "Unexpected delegated grant");
       const names = grant.scope.trim().split(/\s+/);
       check(names.every(s => allowed.includes(s)), "Unexpected delegated scope");
-      if (grant.consentType === "Principal") {
+      if (!individual && grant.consentType === "Principal") {
         guid(grant.principalId);
       } else {
-        check(grant.consentType === "AllPrincipals" && grant.principalId === null && !approved.has(resource),
-          "Ambiguous tenant consent");
-        if (verify || upgrade) check(matches(names, allowed), "Incomplete tenant consent");
+        check(individual ? grant.consentType === "Principal" && grant.principalId === operator
+          : grant.consentType === "AllPrincipals" && grant.principalId === null, "Unexpected consent principal");
+        check(!approved.has(resource), "Duplicate delegated grant");
+        if (verify || upgrade) check(matches(names, allowed), individual ? "Incomplete individual consent" : "Incomplete tenant consent");
         approved.add(resource);
       }
       grants.push(fingerprint([grant.id, resource, grant.consentType, grant.principalId, names.sort()]));
     }
-    if (verify || upgrade) check(approved.size === resources.length, "Missing tenant consent");
+    if (verify || upgrade) check(approved.size === resources.length, individual ? "Missing individual consent" : "Missing tenant consent");
     return { grantCount: grants.length, consentFingerprint: fingerprint(grants.sort()) };
   }
 
-  const target = { tenant, subscription, operator, kind, name, client, origin, issuer, subject, resources,
+  const target = { tenant, subscription, operator, kind, name, client, origin, issuer, subject, resources, consentMode: mode,
     ...(upgrade && { upgradeFrom: upgrade, previous, additions }) };
   if (verify) {
     const current = client && await principal(client);

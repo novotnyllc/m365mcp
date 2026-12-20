@@ -48,6 +48,10 @@ setup_m365 --client-id "$M365_ID" --issuer "$M365_CF_ISSUER" --subject "$M365_CF
 
 Directory replication can delay readback. On any failure stop and inspect the exact objects in Entra before retrying. Recover a missing client ID from the dedicated registration and audit trail. Never repeat a create blindly. The script refuses an existing name during bootstrap, ambiguous results and unexpected trust or scope drift. It cannot repair an existing registration or roll back a partial write. Freeze other writers during review and apply.
 
+## Choose the authorization boundary
+
+For a deployment restricted to one member, use [individual consent](individual-consent.md). Stop here before any organization-wide approval steps. The upgrade and consent procedures below are for an explicitly authorized **tenant-wide** deployment.
+
 ## Upgrade an existing read-only M365 registration
 
 Use this procedure only for an existing, fully configured installation of the [mail-read manifest](../packages/graph/src/mail.ts). Skip it for new registrations.
@@ -57,7 +61,7 @@ Use this procedure only for an existing, fully configured installation of the [m
 3. Review the upgrade with the same account and pins used at finalization.
 
    ```sh
-   setup_m365 --client-id "$M365_ID" --issuer "$M365_CF_ISSUER" --subject "$M365_CF_SUBJECT" --upgrade-from mail-read
+   setup_m365 --client-id "$M365_ID" --issuer "$M365_CF_ISSUER" --subject "$M365_CF_SUBJECT" --upgrade-from mail-read --consent tenant
    ```
 
    Require the exact original tenant grant (`openid profile offline_access User.Read Mail.Read`), existing trust and one [application PATCH](https://learn.microsoft.com/en-us/graph/api/application-update) to `requiredResourceAccess`. The only additions are `Mail.ReadWrite` and `Mail.Send`. Any other registration drift, missing grant or unexpected scope blocks the upgrade. Repeat with the reviewed `--apply` digest. The script compares the grant fingerprint before the update and on readback. It never writes consent. Repeat without `--apply` and require an empty diff while the original grant remains in place.
@@ -84,8 +88,8 @@ az ad app permission admin-consent --subscription "$SUBSCRIPTION" --id "$APPROVE
 Repeat the operator checks in the consenting tenant, set its subscription, tenant and operator variables, then verify the applicable grants read-only.
 
 ```sh
-setup_entra --kind m365 --origin "$M365_ORIGIN" --client-id "$M365_ID" --verify-consent
-setup_entra --kind ferry --origin "$FERRY_ORIGIN" --client-id "$FERRY_ID" --backend-app-id "$BACKEND_ID" --verify-consent
+setup_entra --kind m365 --origin "$M365_ORIGIN" --client-id "$M365_ID" --verify-consent --consent tenant
+setup_entra --kind ferry --origin "$FERRY_ORIGIN" --client-id "$FERRY_ID" --backend-app-id "$BACKEND_ID" --verify-consent --consent tenant
 ```
 
 Require exact tenant-wide grants for every listed resource. Individual grants cannot substitute. Record the approved catalog revision and ceiling privately. A missing or refused addition stays pending. Preserve existing choices within the last verified ceiling. For a withdrawal reduce the policy immediately and recheck existing grants. Before expanding permissions, review the new static manifest and serving and rollback builds, approve registration changes independently, then repeat consent verification. A broader token grants no extra local operations.
