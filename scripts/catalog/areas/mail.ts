@@ -1,5 +1,5 @@
 import { mailDeltaReads } from "../../../packages/graph/src/reads/mail-delta.ts";
-import { recall, unsubscribe } from "../../../packages/graph/src/changes/mail-actions.ts";
+import { copy, recall, unsubscribe } from "../../../packages/graph/src/changes/mail-actions.ts";
 import { changes, disableRule } from "../../../packages/graph/src/changes/mail.ts";
 import { groupMailReads } from "../../../packages/graph/src/reads/mail-groups.ts";
 import { sharedInboxReads } from "../../../packages/graph/src/reads/mail-shared.ts";
@@ -434,9 +434,22 @@ const mailboxResolutions: readonly Resolution[] = [
 // their evidence separate from the ordinary property changes and from bulk.
 function actionLookup(action: typeof recall, index: number, sourceId: string, reason: string) {
   const read = action.preflights[index];
-  if (!read || sourceId !== "beta:" + read.operationId) throw new Error("Unexpected mail action lookup");
+  if (!read || sourceId !== read.version + ":" + read.operationId) throw new Error("Unexpected mail action lookup");
   return { ...read, sourceId, reason, transportId: read.id };
 }
+
+export const copyResolution: Resolution = {
+  ...copy.transport, sourceId: "v1.0:me.messages.message.copy", kind: "selected",
+  familyEffect: "copy", transportId: "mail.copy",
+  reason: "Create one copy in another folder in the same mailbox. Verify the new item and the unchanged original independently.",
+  preflights: [
+    actionLookup(copy, 0, "v1.0:me.GetMessages", "Review the original, sender, attachment indicator and change key before copying."),
+    actionLookup(copy, 1, "v1.0:me.GetMailFolders", "Resolve the documented msgfolderroot alias for both folder paths."),
+    actionLookup(copy, 2, "v1.0:me.GetMailFolders", "Resolve deleteditems independently of localized names and exclude that subtree as a destination."),
+    actionLookup(copy, 3, "v1.0:me.GetMailFolders", "Verify both visible paths with at most twelve distinct folder lookups."),
+    actionLookup(copy, 4, "v1.0:me.GetMessages", "Only after a matching 201 receipt, verify the source remains in place at its reviewed version."),
+  ],
+};
 
 export const actionResolutions: readonly Resolution[] = [
   {

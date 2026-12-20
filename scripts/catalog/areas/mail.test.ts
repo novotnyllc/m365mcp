@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { actions, reviewedActions } from "../../../packages/graph/src/changes/mail-actions.ts";
+import { actions, copy, reviewedActions } from "../../../packages/graph/src/changes/mail-actions.ts";
 import { reads } from "../../../packages/graph/src/reads/mail.ts";
 import { resolveSources, trustedChanges, trustedReads, verifyPrerequisites, type Resolution } from "../resolution.ts";
 import { classify, documentationSource, families, type Source } from "../families.ts";
-import { actionResolutions, area, deltaResolutions, groupResolutions, resolutions, ruleResolution, sharedResolutions } from "./mail.ts";
+import { actionResolutions, area, copyResolution, deltaResolutions, groupResolutions, resolutions, ruleResolution, sharedResolutions } from "./mail.ts";
 
 function operation(method: string, path: string, pages: string[] = [], version = "beta") {
   const row: Source = {
@@ -301,4 +301,21 @@ test("every mail delta proof binds the reviewed projection and temporary marker 
       assert.deepEqual(details.consumes.folderId, { kind: "mail.folder", from: ["mail.folders.get"] });
     }
   }
+});
+
+test("copy requires one own-mailbox action with independent source, alias, ancestry and preservation proofs", () => {
+  const proof = copyResolution;
+  assert.ok(proof.kind === "selected" && proof.preflights);
+  assert.equal(proof.familyEffect, "copy");
+  assert.equal(proof.sourceId, "v1.0:me.messages.message.copy");
+  const [candidate] = trustedChanges([copy], []);
+  assert.ok(candidate);
+  assert.deepEqual(candidate.preflights.map(r => r.id), proof.preflights.map(r => r.transportId));
+  assert.deepEqual(proof.preflights.map(r => r.sourceId), ["v1.0:me.GetMessages",
+    "v1.0:me.GetMailFolders", "v1.0:me.GetMailFolders", "v1.0:me.GetMailFolders", "v1.0:me.GetMessages"]);
+  const checks = proof.preflights.map(r => JSON.parse(r.preconditions));
+  assert.deepEqual(checks.map(c => c.alias), [undefined, "msgfolderroot", "deleteditems", undefined, undefined]);
+  assert.equal(checks[3].bound, 12);
+  assert.equal(checks[4].after, 201);
+  assert.equal(checks[4].unchanged, true);
 });
