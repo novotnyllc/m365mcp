@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { classify } from "./families.ts";
 import { area } from "./areas/files.ts";
-import { resourceEvidence } from "./provenance-resources.ts";
+import { resourceEvidence, siteEvidence } from "./provenance-resources.ts";
 import type { Source } from "./families.ts";
 
 const root = "/drives/{drive-id}/root/children";
@@ -42,4 +42,24 @@ test("only the documented specific-drive root gets a separate permission-bound r
     assert.throws(() => resourceEvidence(version, page, { ...evidence, sources: evidence.sources.slice(0, -1) }));
     assert.throws(() => resourceEvidence(version, page, { ...evidence, sources: [...evidence.sources, source] }));
   }
+});
+
+test("site ID link requires the same operation, selector, documented key and delegated permission", () => {
+  const version = "v1.0";
+  const row: Source = {
+    kind: "operation", version, id: version + ":sites.site.GetSite", operationId: "sites.site.GetSite",
+    method: "GET", path: "/sites/{site-id}", topic: "SharePoint", subgroup: "sites", documentation: [],
+    scopes: [], grouped: [], parameters: [], body: false, selector: "sites", unusual: false,
+  };
+  const evidence = { sources: [row], pageScopes: new Map([["v1.0:api/site-get.md", ["Sites.Read.All"]]]) };
+  const resource = "| [Get site][] | site | Access a sharePoint site using the siteId.|\n[Get site]: ../api/site-get.md";
+  const key = "contoso.sharepoint.com" + ",00000000-0000-0000-0000-000000000000".repeat(2);
+  const api = '### Example 1: Get a site using the site ID\n"name": "get-site", "scopes": "sites.read.all", "sampleKeys": ["' +
+    key + '"]\nGET https://graph.microsoft.com/v1.0/sites/' + key;
+  assert.deepEqual(siteEvidence(version, resource, api, evidence).source.documentation, ["site-get"]);
+  assert.deepEqual(row.documentation, []);
+  assert.throws(() => siteEvidence(version, resource, api + "/pages", evidence));
+  assert.throws(() => siteEvidence(version, resource, api.replace(key, "root"), evidence));
+  assert.throws(() => siteEvidence(version, resource.replace("siteId", "path"), api, evidence));
+  assert.throws(() => siteEvidence(version, resource, api, { ...evidence, pageScopes: new Map() }));
 });

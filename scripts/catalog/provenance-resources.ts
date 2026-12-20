@@ -47,3 +47,27 @@ export function resourceEvidence(version: "v1.0" | "beta", page: string, { sourc
   const source = documentationSource(version, slug, ["Files.Read"], { request, topic: "Files", subgroup: "root/children" });
   return { pageId, aliases, operation: operation.id, source: { ...source, id: pageId + "#" + request } };
 }
+
+// Link the existing OpenAPI row only. The stable overview names the ID selector
+// in prose, so verify its same-page sample key and entire GET URL together.
+export function siteEvidence(version: "v1.0" | "beta", resource: string, api: string, { sources, pageScopes }: Evidence) {
+  const row = sources.find(s => s.id === version + ":sites.site.GetSite");
+  const page = version + ":api/site-get.md";
+  assert(row?.kind === "operation" && row.topic === "SharePoint" && row.method === "GET" &&
+    row.version === version && row.path === "/sites/{site-id}" && row.operationId === "sites.site.GetSite" &&
+    !row.documentation.length && !row.scopes.length && pageScopes.get(page)?.includes("Sites.Read.All"),
+  "review changed site ID proof");
+  if (version === "beta") {
+    assert(/^\| +\[Get\]\(\.\.\/api\/site-get\.md\) +\| GET \/sites\/\{site-id\} +\|$/m.test(resource),
+      "missing beta site ID method");
+  } else {
+    assert(/^\| \[Get site\]\[\] +\| site \| Access a sharePoint site using the siteId\.\|$/m.test(resource) &&
+      /^\[Get site\]: \.\.\/api\/site-get\.md$/m.test(resource), "missing stable site ID method");
+    const example = api.split("### Example 1: Get a site using the site ID\n")[1]?.split("# [C#]")[0];
+    const key = /"name": "get-site", "scopes": "sites.read.all", "sampleKeys": \["([^"]+)"\]/.exec(example ?? "")?.[1];
+    assert(key && /^contoso\.sharepoint\.com(?:,[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}){2}$/i.test(key) &&
+      example?.split("\n").includes("GET https://graph.microsoft.com/v1.0/sites/" + key), "invalid site ID example");
+  }
+  return { resource: version + ":resources/site.md", page,
+    source: { ...row, documentation: ["site-get"], scopes: ["Sites.Read.All"] } };
+}

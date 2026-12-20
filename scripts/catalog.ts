@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { documentationSource, families, type Area, type Evidence, type Source } from "./catalog/families.ts";
 import { extraChanges, extraReads } from "../packages/graph/src/registry.ts";
 import { resolvePending, resolveSources, trustedChanges, trustedReads, verifyCoverage, type Resolution } from "./catalog/resolution.ts";
-import { resourceEvidence } from "./catalog/provenance-resources.ts";
+import { resourceEvidence, siteEvidence } from "./catalog/provenance-resources.ts";
 import { provenance } from "./catalog/provenance.ts";
 import { scope } from "./catalog/scope.ts";
 import { reference, reconcile, template, verbs, type Omission } from "./catalog/docs.ts";
@@ -242,7 +242,9 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
     "pending sources changed, review family membership");
   const resources = versions.map(version => resourceEvidence(version, readFileSync(join(resourceDir(version), "onedrive.md"), "utf8"), evidence));
   const resourceSources = resources.map(row => row.source);
-  const pins = { metadata: lock.metadata.commit, docs: lock.docs.commit, digest, resources };
+  const siteLinks = versions.map(v => siteEvidence(v, readFileSync(join(resourceDir(v), "site.md"), "utf8"),
+    readFileSync(join(resourceDir(v), "../api/site-get.md"), "utf8"), evidence));
+  const pins = { metadata: lock.metadata.commit, docs: lock.docs.commit, digest, resources, siteLinks };
   if (mode === "--provenance") return {
     ...pins, candidates: provenance(evidence),
     locked: lock.selected.map(s => ({
@@ -261,7 +263,8 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
     proofs.set(area.topic, resolutions);
   }
   if (mode === "--families") return { ...pins, pageScopes: Object.fromEntries(pageScopes), families: families(areas, sources) };
-  const groups = families(areas, [...sources, ...resourceSources]);
+  const linked = new Map(siteLinks.map(link => [link.source.id, link.source]));
+  const groups = families(areas, [...sources.map(s => linked.get(s.id) ?? s), ...resourceSources]);
 
   const reads = trustedReads(extraReads);
   const transports = [...reads, ...trustedChanges(extraChanges, reads)];
