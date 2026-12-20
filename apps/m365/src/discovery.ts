@@ -13,6 +13,28 @@ export function language(locale = '') {
   return code === 'ja' || code === 'es' ? code : 'en';
 }
 
+const workloads = new Map<string, Operation['label']>([
+  ['mail', { en: 'Mail', es: 'Correo', ja: 'メール' }],
+  ['calendar', { en: 'Calendar', es: 'Calendario', ja: '予定表' }],
+  ['people', { en: 'People', es: 'Personas', ja: '連絡先' }],
+  ['tasks', { en: 'Tasks', es: 'Tareas', ja: 'タスク' }],
+  ['teams', { en: 'Teams', es: 'Teams', ja: 'Teams' }],
+  ['meetings', { en: 'Meetings', es: 'Reuniones', ja: '会議' }],
+  ['files', { en: 'Files', es: 'Archivos', ja: 'ファイル' }],
+  ['excel', { en: 'Excel', es: 'Excel', ja: 'Excel' }],
+  ['sharepoint', { en: 'SharePoint', es: 'SharePoint', ja: 'SharePoint' }],
+  ['onenote', { en: 'OneNote', es: 'OneNote', ja: 'OneNote' }],
+]);
+
+function workload(right: Right) {
+  return right.id.split('.', 1)[0] ?? '';
+}
+
+export function localizedGroup(right: Right, locale: string): string {
+  const id = workload(right);
+  return workloads.get(id)?.[language(locale)] ?? id;
+}
+
 type Language = keyof Operation['label'];
 type Option = {
   right: Right;
@@ -264,7 +286,7 @@ export function createDiscovery(additions: readonly Option[]) {
       return finish(await chunk(lines, { topic }, room));
     }
     if (!choices.length) return finish('');
-    const groups = Map.groupBy(choices, c => c.right.id.split('.', 1)[0] ?? '');
+    const groups = Map.groupBy(choices, c => workload(c.right));
     if (group !== undefined) {
       const selected = groups.get(group);
       if (!selected) throw new GraphError('invalid_cursor');
