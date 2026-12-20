@@ -35,7 +35,7 @@ export async function signInButton(page, locale) {
   return button;
 }
 
-export async function capture(page, name) {
+export async function capture(page, name, { viewportOnly = false } = {}) {
   assert.ok(await page.getByRole("heading", { level: 1 }).isVisible(), name + " missing heading");
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), name + " overflow");
   const directory = process.env.CONSENT_SCREENSHOTS;
@@ -45,6 +45,7 @@ export async function capture(page, name) {
   const save = suffix => page.screenshot({ path: join(directory, label + suffix + ".png"), animations: "disabled" });
   const { height, y } = await page.evaluate(() => ({ height: document.documentElement.scrollHeight, y: scrollY }));
   await save("-viewport");
+  if (viewportOnly) return;
   if (height <= viewport.height) return save("-full");
   // Full-page stitching leaves sticky footers across the middle of long forms.
   await page.setViewportSize({ width: viewport.width, height: height + 112 });
