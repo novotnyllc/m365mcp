@@ -155,3 +155,27 @@ export function sharedInboxEvidence(page: string) {
     return { page: key, source: { ...source, id: key + "#" + request } };
   });
 }
+
+// Only literal requests from the version's own examples. The generated
+// /places/graph.* casts and arbitrary substitutions for {placeType} stay separate.
+export function placeEvidence(version: string, page: string, { sources, pageScopes }: Evidence) {
+  const pageId = version + ":api/place-list.md";
+  const templateId = pageId + "#GET /places/{}";
+  const scoped = sources.find(row => row.id === templateId);
+  assert(scoped?.kind === "documentation" && scoped.documentation === "place-list" && scoped.topic === "Calendar" &&
+    scoped.scopes.includes("Place.Read.All") && pageScopes.get(pageId)?.includes("Place.Read.All") &&
+    page.includes("\nGET /places/{placeType}\n"), "missing typed place listing evidence");
+  return ["room", "roomlist", "workspace"].map(type => {
+    const path = "/places/microsoft.graph." + type;
+    const example = "get_all_" + type + "s";
+    const request = ["  \"blockType\": \"request\",", '  "name": "' + example + '"', "}-->",
+      "```msgraph-interactive", "GET https://graph.microsoft.com/" + version + path, "```"].join("\n");
+    assert(page.split(request).length === 2, "missing or duplicate typed place request " + type);
+    const source = documentationSource(version, "place-list", ["Place.Read.All"], {
+      topic: "Calendar", subgroup: "places", request: "GET " + path,
+    });
+    assert(!sources.some(row => row.method === "GET" && row.version === version && row.path === path),
+      "typed place request already inventoried");
+    return { pageId, templateId, example, source };
+  });
+}
