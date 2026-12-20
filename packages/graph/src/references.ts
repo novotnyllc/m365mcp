@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
 import { parseUniqueJSON } from "@m365mcp/broker/src/body.ts";
+import { referencePattern } from "./reference-format.ts";
 import { GraphError } from "./mail.ts";
 import { fileStamp, type FileStamp } from "./file-evidence.ts";
 import { fieldName } from "./projection.ts";
@@ -12,8 +13,7 @@ export type Consumes = Readonly<Record<string, {
 }>>;
 export type ReferenceRules = { produces?: Producer; consumes?: Consumes };
 
-export const referencePattern = /^ref_([A-Za-z0-9_-]{22,128})\.([A-Za-z0-9_-]{22})$/;
-export const referenceExample = "ref_" + "a".repeat(43) + "." + "b".repeat(22);
+export { referencePattern, referenceExample } from "./reference-format.ts";
 const ttl = 600_000;
 const stamp = z.strictObject({ id: z.string(), revision: z.string(), limits: z.string() });
 type Stamp = z.infer<typeof stamp>;
