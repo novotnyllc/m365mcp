@@ -8,6 +8,12 @@ import { resolveSources, trustedReads, verifyCoverage, type Resolution, type Tra
 test("the offline registry contains only independently validated read contracts", () => {
   const transports = trustedReads(extraReads);
   assert.ok(transports.some(t => t.id === "meetings.online.get"));
+  const producers = new Map(extraReads.map(read => [read.operation.op, read.references?.produces?.kind]));
+  for (const { references } of extraReads) {
+    for (const { kind, from } of Object.values(references?.consumes ?? {})) {
+      for (const op of from) assert.equal(producers.get(op), kind, "Missing or incompatible producer " + op);
+    }
+  }
 });
 
 const primary: Source = {

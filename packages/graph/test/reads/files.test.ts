@@ -21,7 +21,8 @@ test("files.drives.list is the registered ownDrive producer on documented GET /m
   assert.equal(list.transport.documentation, "drive-list");
   assert.equal(list.transport.projection, '{"id":"driveId","name":"string","driveType":"string"}');
   assert.equal(list.transport.preconditions, '{"produces":{"field":"id","kind":"files.drive"},"ownDrive":true}');
-  assert.deepEqual(trustedReads([{ transport: list.transport, operation: list.operation, right: list.right }]), [list.transport]);
+  assert.deepEqual(trustedReads([list]), [list.transport]);
+  assert.throws(() => trustedReads([{ ...list }]), /untrusted read contract/);
 });
 
 test("the request selects owner and driveType for the check and only projected fields for output", () => {
