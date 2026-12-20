@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { opaque } from '../src/clients.ts';
 import { auth, cookie, csrf, fixture, issuer, oid, post, resource, tid } from './flow.mjs';
@@ -13,6 +14,7 @@ async function document(response, stage) {
   assert.ok(html.includes('data-stage="' + stage + '"'));
   assert.ok(html.includes(name));
   assert.doesNotMatch(html, /Scope Ferry|<script[^>]* src=|<img |onclick=/);
+  if (stage !== 'start') assert.doesNotMatch(html, /MS-SymbolLockup|Sign in with Microsoft/);
   const csp = response.headers.get('Content-Security-Policy');
   assert.match(csp, /default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'/);
   assert.doesNotMatch(csp, /unsafe-|data:|\*/);
@@ -23,6 +25,40 @@ async function document(response, stage) {
   }
   return html;
 }
+
+test('Only sign-in uses the official Microsoft symbol and starts account selection', async t => {
+  const f = fixture(t);
+  f.options.name = name;
+  const pair = await f.connect();
+  f.options.handle = async (_request, grant) => new Response(grant.approvalLink('request'));
+  f.options.approval = {
+    async preview() { return '<h2>Review the change</h2>'; },
+    async confirm() { return new Response('Completed.'); },
+  };
+  const approve = await (await f.call(pair.access_token)).text();
+  const authorize = issuer + '/authorize?' + new URLSearchParams(auth);
+  const localized = (url, language) => f.broker.fetch(new Request(url, { headers: { 'Accept-Language': language } }));
+  for (const [start, label] of [
+    [await f.start(), 'Sign in with Microsoft'],
+    [await f.start({}, pair.access_token), 'Sign in with Microsoft'],
+    [await localized(authorize, 'es-MX'), 'Iniciar sesión con Microsoft'],
+    [await localized(approve, 'ja'), 'Microsoft でサインイン'],
+  ]) {
+    const html = await document(start, 'start');
+    const button = html.match(/<button name="decision" value="allow"[^>]*>(.*?)<\/button>/s)[1];
+    assert.ok(button.includes(label));
+    const symbol = button.match(/<span aria-hidden="true">(<svg .*?<\/svg>)<\/span>/s)[1];
+    assert.equal(createHash('sha256').update(symbol).digest('hex'),
+      '929f48f88c8ca7f3f5d294be47ec4caf51acc28ac25340c19a903125d7ecd84a');
+    assert.equal(html.split('MS-SymbolLockup').length, 2);
+    const response = await f.consent(start);
+    assert.equal(response.status, 303);
+    const url = new URL(response.headers.get('Location'));
+    assert.equal(url.origin + url.pathname, 'https://login.microsoftonline.com/organizations/oauth2/v2.0/authorize');
+    assert.equal(url.searchParams.get('prompt'), 'select_account');
+    assert.equal(url.searchParams.get('scope'), 'openid profile');
+  }
+});
 
 test('Choice assets are nonce-locked and limited to the picker. Technical fields and labels are escaped', async t => {
   const f = fixture(t);

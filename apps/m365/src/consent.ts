@@ -3,6 +3,7 @@ import type { BrokerOptions, Right } from "@m365mcp/broker/src/oauth.ts";
 import { rights as mailRights } from "@m365mcp/graph/src/catalog.ts";
 import { language, localizedGroup, localizedLabel } from "./discovery.ts";
 import { programRight } from "./program-policy.ts";
+import { pickerChevron, workloadIcon } from "./workload-icons.ts";
 export { choiceAssets } from "./picker.ts";
 
 const notices = {
@@ -85,25 +86,6 @@ const descriptions = new Map([
     ja: "承認後にプレーンテキストの新規メールを送信します。既存の下書きは Outlook で手動送信してください。",
   }],
 ]);
-
-const icons = new Map([
-  ["mail", "M3 5h18v14H3z M3 6l9 7 9-7"],
-  ["calendar", "M3 5h18v16H3z M7 3v4m10-4v4M3 10h18M7 14h2m3 0h2m-7 3h2"],
-  ["people", "M16 20v-1a6 6 0 0 0-12 0v1M14 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M18 5a3 3 0 0 1 0 6m0 3q4 1 4 6"],
-  ["tasks", "M3 6l2 2 4-5m3 3h9M3 13l2 2 4-5m3 3h9M3 20h6m3 0h9"],
-  ["teams", "M3 4h18v13h-9l-6 4v-4H3zM7 9h10M7 12h6"],
-  ["meetings", "M3 6h12v12H3z M15 10l6-3v10l-6-3"],
-  ["files", "M3 5h7l2 3h9v12H3zM3 11h18"],
-  ["excel", "M3 4h18v16H3zM3 9h18M3 14h18M9 9v11M15 9v11"],
-  ["sharepoint", "M8 3h8v6H8zM3 15h7v6H3zM14 15h7v6h-7zM12 9v3m-6 3v-3h12v3"],
-  ["onenote", "M5 3h15v18H5zM3 7h4m-4 5h4m-4 5h4M10 8h6m-6 4h6"],
-]);
-function icon(path: string, arrow = false) {
-  const size = arrow ? 18 : 23;
-  return `<svg aria-hidden="true" class="${arrow ? "pick-arrow" : "pick-icon"}" width="${size}" height="${size}"
-    viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
-    stroke-linejoin="round" stroke-linecap="round"><path d="${path}"/></svg>`;
-}
 
 function escape(value: string) {
   return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
@@ -196,10 +178,10 @@ export const renderChoices: NonNullable<BrokerOptions["renderChoices"]> = (_, ri
     const expanded = groups.size === 1 || items.some(c => selected.has(c.right.id) || prior.has(c.right.id));
     const header = `<div class="pick-head">
       <h2><button data-expand aria-controls="pick-${index}" aria-expanded="true" type="button" disabled>
-        ${icon(icons.get(id) ?? "M3 3h18v18H3z")}
-        <span class="pick-name">${escape(title)}</span>${items.length ? state : ""}
+        ${workloadIcon(id)}
+        <span class="pick-caption"><span class="pick-name">${escape(title)}</span>${items.length ? state : ""}
         ${pending.length ? `<span class="pick-wait">${items.length ? text.somePending : text.pending}</span>` : ""}
-        ${icon("M9 6l6 6-6 6", true)}
+        </span>${pickerChevron}
       </button></h2>${buttons}</div>`;
     const ordinary = Map.groupBy(items.filter(item => item.access !== "individual"), item => item.section);
     const separate = items.filter(item => item.access === "individual");

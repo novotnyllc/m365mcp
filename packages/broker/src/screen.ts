@@ -154,7 +154,7 @@ pre{font:inherit;white-space:pre-wrap;tab-size:4}
   .product{font-size:1rem;gap:7px;line-height:1.25;min-width:0}
   .product svg{width:26px}
   .appearance select{font-size:.875rem;padding-left:6px}
-  .appearance svg,.actions button svg,.account svg{display:none}
+  .appearance svg,.actions button>svg,.account svg{display:none}
   .section{padding-block:22px}
   .actions{gap:8px;padding-block:16px}
   .actions button{padding-inline:10px;font-size:.875rem}
@@ -167,12 +167,21 @@ pre{font:inherit;white-space:pre-wrap;tab-size:4}
   dl{display:block}
   dt:not(:first-child){margin-top:10px}
 }
+[data-stage=start] .actions{flex-wrap:wrap}
+[data-stage=start] .actions button[value=cancel]{border-color:transparent;color:var(--muted);padding-inline:4px}
+@media (max-width:360px){[data-stage=start] .actions{padding-inline:8px;gap:6px}}
+[data-stage=start] .actions button.signin[value=allow]{
+  flex:0 1 auto;max-width:100%;min-height:41px;padding:8px 11px 8px 10px;gap:11px;
+  font:600 .9375rem/1.3 "Segoe UI",system-ui,sans-serif;border-radius:0;
+  border:1px solid light-dark(#8c8c8c,#2f2f2f);color:light-dark(#5e5e5e,#fff);background:light-dark(#fff,#2f2f2f)}
+.signin svg{forced-color-adjust:none}
+.signin:hover:not(:focus-visible){outline:1px solid var(--muted);outline-offset:2px}
 @media (max-height:440px){[data-stage=choices] .actions{position:static}}
 @media (prefers-reduced-motion:reduce){*{scroll-behavior:auto!important;transition:none!important;animation:none!important}}
 @media (forced-colors:active){
   main,.actions button,.appearance select,.option,details,.warning{border:1px solid CanvasText}
   :focus-visible{outline-color:Highlight}
-  .actions button[value=allow]{border:2px solid Highlight}
+  .actions button[value=allow],[data-stage=start] .actions button.signin[value=allow]{border:2px solid Highlight}
 }`;
 
 function icon(path: string, size = 18) {
@@ -201,9 +210,25 @@ const accountText = {
     missing: '組織名を取得できません', details: 'アカウントの詳細', tenant: 'テナント ID', id: 'アカウント ID' },
 };
 
-function account(identity: Identity, language?: string | null) {
+export function localeFor(language?: string | null) {
   const primary = language?.split(/[-,;]/)[0]?.trim().toLowerCase();
-  const locale = primary === 'es' || primary === 'ja' ? primary : 'en';
+  return primary === 'es' || primary === 'ja' ? primary : 'en';
+}
+
+// Official Microsoft symbol and sign-in redlines. Keep the SVG unchanged and the label accessible.
+// https://learn.microsoft.com/en-us/entra/identity-platform/howto-add-branding-in-apps
+// https://learn.microsoft.com/en-us/entra/identity-platform/media/howto-add-branding-in-apps/ms-symbollockup_mssymbol_19.svg
+const microsoftSymbol = `<svg xmlns="http://www.w3.org/2000/svg" width="21" height="21" viewBox="0 0 21 21"><title>MS-SymbolLockup</title><rect x="1" y="1" width="9" height="9" fill="#f25022"/><rect x="1" y="11" width="9" height="9" fill="#00a4ef"/><rect x="11" y="1" width="9" height="9" fill="#7fba00"/><rect x="11" y="11" width="9" height="9" fill="#ffb900"/></svg>`;
+
+function signIn(language?: string | null) {
+  const locale = localeFor(language);
+  const label = { en: 'Sign in with Microsoft', es: 'Iniciar sesión con Microsoft', ja: 'Microsoft でサインイン' };
+  return `<button name="decision" value="allow" class="signin" lang="${locale}">
+    <span aria-hidden="true">${microsoftSymbol}</span><span>${label[locale]}</span></button>`;
+}
+
+function account(identity: Identity, language?: string | null) {
+  const locale = localeFor(language);
   const text = accountText[locale];
   const { email, oid, tid } = identity;
   const label = (value?: string) => value && !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value) ? value : '';
@@ -228,7 +253,7 @@ type Screen = {
   identity?: Identity;
   language?: string | null;
   approval?: boolean;
-  form?: { csrf: string; label?: string; destructive?: boolean; redirect?: string };
+  form?: { csrf: string; label?: string; destructive?: boolean; consequence?: string; redirect?: string };
   assets?: BrokerOptions['choiceAssets'];
   status?: number;
 };
@@ -248,8 +273,10 @@ export function screen(options: Screen) {
   const assets = stage === 'choices' ? options.assets : undefined;
   requireValid(!assets || (!/<\/style/i.test(assets.css) && !/<\/script/i.test(assets.js)));
   const nonce = opaque();
-  const allow = form?.label ? `<button name="decision" value="allow"${form.destructive ? ' class="destructive"' : ''}>${escape(form.label)}
-    ${stage === 'start' || stage === 'choices' ? icon('M4 12h16m-7-7 7 7-7 7') : ''}</button>` : '';
+  const described = form?.consequence ? ' aria-describedby="consequence"' : '';
+  const allow = stage === 'start' ? signIn(options.language) : form?.label ?
+    `<button name="decision" value="allow"${described}${form.destructive ? ' class="destructive"' : ''}>${escape(form.label)}
+      ${stage === 'choices' ? icon('M4 12h16m-7-7 7 7-7 7') : ''}</button>` : '';
   const html = `<!doctype html><html lang="en" data-theme="system"><head><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">
     <title>${escape(title)} · ${escape(name)}</title><script nonce="${nonce}">${theme}</script>
@@ -257,7 +284,9 @@ export function screen(options: Screen) {
     <body data-stage="${stage}"><main>${brand(name)}
     ${form ? `<form method="post" action="/oauth/consent"><input type="hidden" name="csrf" value="${escape(form.csrf)}">` : ''}
     <div class="section"><div class="progress">${progress(options)}</div><h1>${escape(title)}</h1>
-    ${identity ? account(identity, options.language) : ''}<div class="content">${content}</div></div>
+    ${identity ? account(identity, options.language) : ''}<div class="content">${content}
+      ${form?.consequence ? `<aside class="warning" id="consequence"><strong>${escape(form.consequence)}</strong></aside>` : ''}
+    </div></div>
     ${form ? `<footer class="actions">
       ${stage === 'review' ? '<button name="decision" value="edit" formnovalidate>Edit choices</button>' : ''}
       <button name="decision" value="cancel" formnovalidate>Cancel</button>

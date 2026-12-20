@@ -61,12 +61,14 @@ function offer(page: Pending): Offer {
 export class Browser {
   readonly authority: Authority;
   readonly request: Request;
+  readonly language: string | null;
   readonly url: URL;
   release?: () => void;
 
   constructor(authority: Authority, request: Request, url: URL) {
     this.authority = authority;
     this.request = request;
+    this.language = request.headers.get('Accept-Language');
     this.url = url;
   }
 
@@ -110,7 +112,7 @@ export class Browser {
     return page;
   }
 
-  #form(page: Page, title: string, content: string, label?: string) {
+  #form(page: Page, title: string, content: string, label?: string, consequence?: string) {
     const { stage, intent } = page;
     requireValid(stage !== 'identity' && stage !== 'delegated');
     const { name, choiceAssets } = this.authority.options;
@@ -126,10 +128,10 @@ export class Browser {
     return this.#save(page, csrf, screen({
       stage, title, name, content, identity, approval: intent.kind === 'approval',
       form: {
-        csrf, label, destructive: stage === 'review' && !page.selected?.length && !!bound,
+        csrf, label, consequence, destructive: stage === 'review' && !page.selected?.length && !!bound,
         redirect: intent.kind === 'connect' ? intent.auth.redirect : undefined,
       },
-      assets: choiceAssets, language: this.request.headers.get('Accept-Language'),
+      assets: choiceAssets, language: this.language,
     }));
   }
 
@@ -139,7 +141,8 @@ export class Browser {
     const auth = authorization(this.url.searchParams, issuer + '/mcp');
     const prior = priorAccess === undefined ? undefined : this.authority.predecessor(priorAccess);
     const page: Page = { stage: 'start', intent: { kind: 'connect', auth, prior }, expires: Date.now() + browserLifetime };
-    const summary = this.authority.options.startSummary ?? 'Sign in with your work or school account.';
+    const start = this.authority.options.startSummary ?? 'Sign in with your work or school account.';
+    const summary = typeof start === 'string' ? start : start(this.language);
     return this.#form(page, prior ? 'Update your connection' : 'Sign in to continue',
       `<p>${escape(summary)} You’ll choose what <strong>${clientName}</strong> can access.</p>
       <p>Continue only if you started this request in ${clientName}.</p>
@@ -152,8 +155,7 @@ export class Browser {
         <dt>Client scope</dt><dd>mcp</dd>
         <dt>Sign-in scopes</dt><dd>openid, profile</dd>
       </dl></details>
-      ${prior ? '' : '<details><summary>Replacing an existing connection?</summary><p>Revoke it first. Removing it locally may leave access active. If you cancel after revoking, you’ll need to sign in again.</p></details>'}`,
-      'Continue to Microsoft');
+      ${prior ? '' : '<details><summary>Replacing an existing connection?</summary><p>Revoke it first. Removing it locally may leave access active. If you cancel after revoking, you’ll need to sign in again.</p></details>'}`);
   }
 
   approve() {
@@ -165,8 +167,7 @@ export class Browser {
     return this.#form({ stage: 'start', intent: { kind: 'approval', ticket, id }, expires: ticket.expires },
       'Review a requested change', `<p>Continue only if you requested this change in <strong>${clientName}</strong>. Sign in with the connected account to review it.</p>
       <details><summary>Sign-in details</summary><dl><dt>Client ID</dt><dd>${client}</dd>
-      <dt>Sign-in scopes</dt><dd>openid, profile</dd></dl></details>`,
-      'Continue to Microsoft');
+      <dt>Sign-in scopes</dt><dd>openid, profile</dd></dl></details>`);
   }
 
   #login(page: Page, scopes?: readonly string[]) {
@@ -203,7 +204,7 @@ export class Browser {
     const choices = eligible.filter(right => right.status !== 'admin-pending');
     const pending = eligible.filter(right => right.status === 'admin-pending');
     const html = this.authority.options.renderChoices?.(identity, choices, {
-      selected, prior: retained, pending, language: this.request.headers.get('Accept-Language'),
+      selected, prior: retained, pending, language: this.language,
     });
     const content = html === undefined ? picker(choices, pending, selected) : `<div class="picker">${html}</div>`;
     return this.#form({ stage: 'choices', intent, identity, expires }, `Choose access for ${clientName}`, content,
@@ -246,7 +247,8 @@ export class Browser {
     if (!wantsHTML(this.request) || !response.ok || !response.body ||
       !/^text\/plain(?:;|$)/i.test(response.headers.get('Content-Type') ?? '')) return response;
     const message = await boundedText(response, 8192);
-    const summary = message.trim() === 'Accepted.' && this.authority.options.approval?.acceptedSummary;
+    const accepted = message.trim() === 'Accepted.' && this.authority.options.approval?.acceptedSummary;
+    const summary = typeof accepted === 'function' ? accepted(this.language) : accepted;
     const warning = /^(Unknown|Not sent|Rejected)\b/i.test(message);
     return screen({
       stage: 'outcome', name: this.authority.options.name, title: 'Change status', status: response.status,
@@ -286,7 +288,8 @@ export class Browser {
         });
         response = this.#finish(intent);
       } else {
-        response = await this.#outcome(await approval.confirm(intent.ticket.ref, grant, acknowledgment ?? undefined));
+        response = await this.#outcome(await approval.confirm(intent.ticket.ref, grant, acknowledgment ?? undefined,
+          wantsHTML(this.request) ? this.language : null));
       }
     } else if (decision === 'cancel') {
       response = this.#finish(intent);
@@ -334,10 +337,12 @@ export class Browser {
       requireValid(approval && page.stage === 'identity');
       const grant = this.authority.approval(intent.ticket);
       requireValid(subject(grant.identity) === subject(identity));
-      const preview = await approval.preview(intent.ticket.ref, grant);
+      const preview = await approval.preview(intent.ticket.ref, grant, this.language);
+      const { html, submitLabel, consequence } = typeof preview === 'string'
+        ? { html: preview, submitLabel: 'Approve change', consequence: undefined } : preview;
       this.release = grant.recheck;
       response = this.#form({ stage: 'confirm', intent, identity, expires },
-        'Approve this exact change?', `<div class="preview">${preview}</div>`, 'Approve change');
+        'Approve this exact change?', `<div class="preview">${html}</div>`, submitLabel, consequence);
     } else if (page.stage === 'identity') {
       response = this.#choices(intent, identity, expires);
     } else {
