@@ -19,7 +19,7 @@ export async function gatewayIdentity(token: string | null, env: GatewayPins) {
     keys = createRemoteJWKSet(new URL(`${issuer}/.well-known/jwks.json`));
     keySets.set(issuer, keys);
   }
-  const audience = "urn:scope-ferry:fixture";
+  const audience = "urn:entra-mcp-example:fixture";
   const { payload, protectedHeader } = await jwtVerify(token, keys, {
     algorithms: ["RS256"], issuer, subject, audience, requiredClaims: ["iat", "nbf", "exp", "jti"],
   });

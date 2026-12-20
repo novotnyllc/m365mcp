@@ -10,7 +10,6 @@ const worker = ["--issuer", "https://oidc.cloudflare.com/accounts/" + "a".repeat
 const graphScopes = ["openid", "profile", "offline_access", ...delegatedScopes];
 const admin = ["--prepare-admin-consent"];
 const tenantGrant = { id: "grant", clientId: id(21), resourceId: id(4), consentType: "AllPrincipals", principalId: null };
-const fixtureScopes = ["Fixture.Read", "Fixture.Write"];
 type Row = Record<string, unknown>;
 
 function directory() {
@@ -50,9 +49,6 @@ function directory() {
         assert.ok(web && typeof web === "object" && "redirectUris" in web);
         principals.push({ ...body, displayName: applications[0]!.displayName, id: id(21), replyUrls: web.redirectUris, appOwnerOrganizationId: tenant, servicePrincipalType: "Application",
           accountEnabled: true, keyCredentials: [], passwordCredentials: [], appRoles: [] });
-      } else if (path === "applications/" + id(10)) {
-        assert.equal(init.method, "PATCH");
-        Object.assign(applications[0]!, body);
       } else {
         assert.equal(path, "applications/" + id(10) + "/federatedIdentityCredentials");
         credentials.push(body);
@@ -72,14 +68,6 @@ function directory() {
     if (path === `servicePrincipals(appId='${graph}')`) {
       return { id: id(4), appId: graph, accountEnabled: true, oauth2PermissionScopes: exposed };
     }
-    if (path === `servicePrincipals(appId='${id(40)}')`) {
-      return { id: id(41), appId: id(40), appOwnerOrganizationId: tenant, accountEnabled: true, oauth2PermissionScopes: [
-        { id: "061c7265-eab2-4e0b-901f-c524346818e3", value: "Fixture.Read", type: "Admin", isEnabled: true,
-          adminConsentDisplayName: "Read the synthetic sample", adminConsentDescription: "Read the synthetic sample" },
-        { id: "38528185-1ad9-4441-8a77-ac66e1165e34", value: "Fixture.Write", type: "Admin", isEnabled: true,
-          adminConsentDisplayName: "Simulate a write to the synthetic sample", adminConsentDescription: "Simulate a write to the synthetic sample" },
-      ] };
-    }
     if (path.endsWith("/federatedIdentityCredentials")) return { value: credentials };
     if (path.endsWith("/owners")) return { value: [{ id: operator }] };
     if (path.endsWith("/appRoleAssignments")) return { value: roles };
@@ -89,12 +77,11 @@ function directory() {
   return { run, send, account, me, organizations, token, exposed, applications, principals, credentials, grants, roles, writes };
 }
 
-async function provision(kind: string) {
+async function provision() {
   const d = directory();
-  const base = [...flags, "--kind", kind, ...(kind === "ferry" ? ["--backend-app-id", id(40)] : [])];
-  const create = [...base, "--name", "Test", ...(kind === "backend" ? [] : ["--origin", "https://mcp.example.org"])];
+  const create = [...flags, "--name", "Test", "--origin", "https://mcp.example.org"];
   const client = ["--client-id", id(11)];
-  const finalize = [...create, ...client, ...(kind === "backend" ? [] : worker)];
+  const finalize = [...create, ...client, ...worker];
   for (const args of [create, finalize]) {
     const before = d.writes.length;
     const plan = await setup(args, d);
@@ -109,11 +96,11 @@ async function provision(kind: string) {
   assert.ok("changes" in plan);
   assert.deepEqual(plan.changes, []);
   assert.equal(d.writes.length, before);
-  return { ...d, create, finalize, verify: [...base, ...client, "--origin", "https://mcp.example.org", "--verify-consent", "--consent", "tenant"], resources: plan.resources };
+  return { ...d, create, finalize, verify: [...flags, ...client, "--origin", "https://mcp.example.org", "--verify-consent", "--consent", "tenant"], resources: plan.resources };
 }
 
 test("M365 pins the catalog, confidential Web client and only the observed Worker", async () => {
-  const d = await provision("m365");
+  const d = await provision();
   assert.deepEqual(d.resources, [{ appId: graph, scopes: graphScopes }]);
   assert.deepEqual(d.credentials, [{ name: "cloudflare-worker", issuer: worker[1], subject: worker[3],
     audiences: ["api://AzureADTokenExchange"] }]);
@@ -142,38 +129,9 @@ test("M365 pins the catalog, confidential Web client and only the observed Worke
   assert.equal(d.writes.length, 3);
 });
 
-test("backend exposes v2 delegated scopes without client credentials or requested permissions", async () => {
-  const d = await provision("backend");
-  assert.deepEqual(d.resources, []);
-  assert.deepEqual(d.credentials, []);
-  assert.deepEqual(d.applications[0]?.requiredResourceAccess, []);
-  assert.partialDeepStrictEqual(d.applications[0], {
-    identifierUris: ["api://" + id(11)], optionalClaims: { accessToken: [{ name: "acct" }] },
-    api: { requestedAccessTokenVersion: 2, oauth2PermissionScopes: fixtureScopes.map(value => ({ value, type: "Admin" })) },
-  });
-});
-
-test("Ferry consent is read-only, exact per resource and independent of Graph workload scopes", async () => {
-  const d = await provision("ferry");
-  const oidc = graphScopes.slice(0, 3);
-  assert.deepEqual(d.resources, [{ appId: graph, scopes: oidc }, { appId: id(40), scopes: fixtureScopes }]);
-  const grant = { id: "test", clientId: id(21), consentType: "AllPrincipals", principalId: null };
-  d.grants.push({ ...grant, resourceId: id(4), scope: oidc.join(" ") });
-  await assert.rejects(setup(d.verify, d), /Missing tenant/);
-  const fixture = { ...grant, resourceId: id(41), scope: "Fixture.Read" };
-  d.grants.push(fixture);
-  await assert.rejects(setup(d.verify, d), /Incomplete/);
-  fixture.scope = "Fixture.Write Fixture.Read";
-  assert.ok("verifiedConsent" in await setup(d.verify, d));
-  fixture.scope += " User.Read";
-  await assert.rejects(setup(d.verify, d), /Unexpected delegated scope/);
-  await assert.rejects(setup([...d.verify, "--apply", "x"], d), /read-only/);
-  assert.equal(d.writes.length, 3);
-});
-
 test("reject account, operator, callback, preview and scope drift before writes", async () => {
   const d = directory();
-  const args = [...flags, "--kind", "m365", "--name", "Sample", "--origin"];
+  const args = [...flags, "--name", "Sample", "--origin"];
   await assert.rejects(setup([...args, "http://mcp.example.org"], d), /HTTPS/);
   args.push("https://mcp.example.org");
   await assert.rejects(setup([...args, "--client-id", id(11), ...worker.slice(0, 3), "worker:x:preview:y"], d), /Worker/);
@@ -187,7 +145,7 @@ test("reject account, operator, callback, preview and scope drift before writes"
 });
 
 test("require complete discovery and fresh readback after a reported write", async () => {
-  const d = await provision("m365");
+  const d = await provision();
   const partial = async (url: string, init: RequestInit) =>
     url.includes("/owners?") ? Response.json({ value: [], "@odata.nextLink": "more" }) : d.send(url, init);
   await assert.rejects(setup(d.finalize, { ...d, send: partial }), /Incomplete directory/);
@@ -200,7 +158,7 @@ test("require complete discovery and fresh readback after a reported write", asy
 });
 
 test("bind one in-memory token to the chosen non-default subscription and redact failures", async () => {
-  const args = [...flags, "--kind", "backend", "--name", "Sample"];
+  const args = [...flags, "--name", "Test", "--origin", "https://mcp.example.org"];
   const d = directory();
   Object.assign(d.account, { isDefault: false });
   let sent = 0;
@@ -223,7 +181,7 @@ test("bind one in-memory token to the chosen non-default subscription and redact
 });
 
 test("service principal reply URLs must match during trust and consent checks", async () => {
-  const d = await provision("m365");
+  const d = await provision();
   d.credentials.pop();
   const plan = await setup(d.finalize, d);
   assert.ok("digest" in plan);
@@ -231,13 +189,10 @@ test("service principal reply URLs must match during trust and consent checks", 
   await assert.rejects(setup([...d.finalize, "--apply", plan.digest], d), /reply URLs/);
   await assert.rejects(setup(d.verify, d), /reply URLs/);
   assert.equal(d.credentials.length, 0);
-  const api = await provision("backend");
-  api.principals[0]!.replyUrls = ["https://extra.example.org/oauth/callback"];
-  await assert.rejects(setup(api.finalize, api), /reply URLs/);
 });
 
 test("grant changes invalidate approval without exposing principal IDs or depending on order", async () => {
-  const d = await provision("m365");
+  const d = await provision();
   d.credentials.pop();
   const plan = await setup(d.finalize, d);
   assert.ok("digest" in plan);
@@ -256,7 +211,7 @@ test("grant changes invalidate approval without exposing principal IDs or depend
 });
 
 test("recheck grants between service principal creation and attaching trust", async () => {
-  const d = await provision("m365");
+  const d = await provision();
   d.credentials.pop();
   d.principals.pop();
   const plan = await setup(d.finalize, d);
@@ -273,51 +228,44 @@ test("recheck grants between service principal creation and attaching trust", as
 });
 
 test("prepare only in private for an exact unapproved app, and read back matching tenant consent", async () => {
-  for (const kind of ["m365", "ferry"]) {
-    const d = await provision(kind);
-    d.writes.length = 0;
-    const args = [...d.finalize, ...admin];
-    const terminal = { ...d, interactive: true };
-    const pending = await setup(args, terminal);
-    assert.ok("adminConsentUrl" in pending);
-    assert.equal(pending.adminConsent, "approval-required");
-    assert.equal(pending.verifiedConsent, false);
-    assert.equal(pending.servicePrincipalId, id(21));
-    const url = new URL(pending.adminConsentUrl);
-    assert.equal(url.origin + url.pathname, `https://login.microsoftonline.com/${tenant}/v2.0/adminconsent`);
-    assert.equal(url.searchParams.size, 4);
-    assert.equal(url.searchParams.get("client_id"), id(11));
-    assert.equal(url.searchParams.get("scope"), "https://graph.microsoft.com/.default");
-    assert.equal(url.searchParams.get("redirect_uri"), "https://mcp.example.org/oauth/callback");
-    assert.match(url.searchParams.get("state")!, /^admin\.[a-zA-Z0-9_-]{43}$/);
-    const repeated = await setup(args, terminal);
-    assert.ok("adminConsentUrl" in repeated && repeated.adminConsentUrl !== pending.adminConsentUrl);
-    assert.ok(!("adminConsentUrl" in await setup(args, d)));
-    assert.ok(!("adminConsentUrl" in await setup(args, { ...terminal, ci: true })));
-    await assert.rejects(setup([...args, "--apply", "forbidden"], terminal), /read-only/);
-    await assert.rejects(setup([...args, "--verify-consent"], terminal), /read-only/);
-    await assert.rejects(setup(d.verify, d), /Missing tenant consent/);
-    d.grants.push({ ...tenantGrant, scope: (kind === "ferry" ? graphScopes.slice(0, 3) : graphScopes).join(" ") });
-    if (kind === "ferry") {
-      await assert.rejects(setup(args, terminal), /Partial tenant consent/);
-      d.grants.push({ ...tenantGrant, resourceId: id(41), scope: fixtureScopes.join(" ") });
-    }
-    const approved = await setup(args, terminal);
-    assert.ok("adminConsent" in approved && approved.adminConsent === "already-approved" && approved.verifiedConsent);
-    assert.ok(!("adminConsentUrl" in approved));
-    assert.ok("verifiedConsent" in await setup(d.verify, d));
-    assert.deepEqual(d.writes, []);
-  }
+  const d = await provision();
+  d.writes.length = 0;
+  const args = [...d.finalize, ...admin];
+  const terminal = { ...d, interactive: true };
+  const pending = await setup(args, terminal);
+  assert.ok("adminConsentUrl" in pending);
+  assert.equal(pending.adminConsent, "approval-required");
+  assert.equal(pending.verifiedConsent, false);
+  assert.equal(pending.servicePrincipalId, id(21));
+  const url = new URL(pending.adminConsentUrl);
+  assert.equal(url.origin + url.pathname, `https://login.microsoftonline.com/${tenant}/v2.0/adminconsent`);
+  assert.equal(url.searchParams.size, 4);
+  assert.equal(url.searchParams.get("client_id"), id(11));
+  assert.equal(url.searchParams.get("scope"), "https://graph.microsoft.com/.default");
+  assert.equal(url.searchParams.get("redirect_uri"), "https://mcp.example.org/oauth/callback");
+  assert.match(url.searchParams.get("state")!, /^admin\.[a-zA-Z0-9_-]{43}$/);
+  const repeated = await setup(args, terminal);
+  assert.ok("adminConsentUrl" in repeated && repeated.adminConsentUrl !== pending.adminConsentUrl);
+  assert.ok(!("adminConsentUrl" in await setup(args, d)));
+  assert.ok(!("adminConsentUrl" in await setup(args, { ...terminal, ci: true })));
+  await assert.rejects(setup([...args, "--apply", "forbidden"], terminal), /read-only/);
+  await assert.rejects(setup([...args, "--verify-consent"], terminal), /read-only/);
+  await assert.rejects(setup(d.verify, d), /Missing tenant consent/);
+  d.grants.push({ ...tenantGrant, scope: graphScopes.join(" ") });
+  const approved = await setup(args, terminal);
+  assert.ok("adminConsent" in approved && approved.adminConsent === "already-approved" && approved.verifiedConsent);
+  assert.ok(!("adminConsentUrl" in approved));
+  assert.ok("verifiedConsent" in await setup(d.verify, d));
+  assert.deepEqual(d.writes, []);
 });
 
-test("no admin link for wrong tenant, app, fixture, trust, roles or nonfinal registration", async () => {
-  const d = await provision("ferry");
+test("no admin link for wrong tenant, app, trust, roles or nonfinal registration", async () => {
+  const d = await provision();
   d.writes.length = 0;
   const args = [...d.finalize, ...admin];
   const terminal = { ...d, interactive: true };
   await assert.rejects(setup(args.map(s => s === tenant ? id(80) : s), terminal), /Wrong Azure/);
   await assert.rejects(setup(args.map(s => s === id(11) ? id(81) : s), terminal), /Missing app/);
-  await assert.rejects(setup(args.map(s => s === id(40) ? id(82) : s), terminal), /Graph GET failed/);
   await assert.rejects(setup(args.map(s => s === worker[3] ? "worker:another" : s), terminal), /trust/);
   d.roles.push({});
   await assert.rejects(setup(args, terminal), /Application permissions/);
@@ -331,31 +279,26 @@ test("no admin link for wrong tenant, app, fixture, trust, roles or nonfinal reg
 
 test("enroll client display names only with one safe directory name and leave the label out of plans", async () => {
   const d = directory();
-  for (const [kind, name, extra] of [
-    ["m365", "Productivity Connector (Stage)", []],
-    ["ferry", "Sample Workspace (Stage)", ["--backend-app-id", id(40)]],
-  ] as const) {
-    const args = [...flags, "--kind", kind, "--name", name, "--origin", "https://broker.example.org", ...extra];
-    const plan = await setup(args, d);
-    assert.ok("digest" in plan);
-    assert.equal(plan.name, name);
-    assert.ok(!JSON.stringify(plan).includes("North Example"));
-    for (const displayName of [undefined, "", " ", "...", "x".repeat(129), tenant, id(77).toUpperCase(),
-      "x\u0000y", "x\u202ey", "x\u2066y", "x\u2028y", "x\u2029y", "x\ud800"]) {
-      d.organizations[0] = { id: tenant, displayName };
-      await assert.rejects(setup([...args, "--apply", plan.digest], d), { message: "Missing or unsafe tenant display name" });
-    }
-    d.organizations[0] = { id: id(91), displayName: "Wrong Example" };
-    await assert.rejects(setup(args, d), /Wrong or ambiguous tenant/);
-    d.organizations.unshift({ id: tenant, displayName: "North Example" });
-    await assert.rejects(setup(args, d), /Wrong or ambiguous tenant/);
-    d.organizations.pop();
+  const name = "Productivity Connector (Stage)";
+  const args = [...flags, "--name", name, "--origin", "https://broker.example.org"];
+  const plan = await setup(args, d);
+  assert.ok("digest" in plan);
+  assert.equal(plan.name, name);
+  assert.ok(!JSON.stringify(plan).includes("North Example"));
+  for (const displayName of [undefined, "", " ", "...", "x".repeat(129), tenant, id(77).toUpperCase(),
+    "x\u0000y", "x\u202ey", "x\u2066y", "x\u2028y", "x\u2029y", "x\ud800"]) {
+    d.organizations[0] = { id: tenant, displayName };
+    await assert.rejects(setup([...args, "--apply", plan.digest], d), { message: "Missing or unsafe tenant display name" });
   }
+  d.organizations[0] = { id: id(91), displayName: "Wrong Example" };
+  await assert.rejects(setup(args, d), /Wrong or ambiguous tenant/);
+  d.organizations.unshift({ id: tenant, displayName: "North Example" });
+  await assert.rejects(setup(args, d), /Wrong or ambiguous tenant/);
   assert.deepEqual(d.writes, []);
 });
 
 test("reveal the pinned directory label only in an explicit private readback after approval", async () => {
-  const d = await provision("m365");
+  const d = await provision();
   d.writes.length = 0;
   const args = [...d.verify, "--show-tenant-label"];
   const terminal = { ...d, interactive: true };
@@ -382,7 +325,7 @@ test("reveal the pinned directory label only in an explicit private readback aft
 });
 
 test("grant verification is independent of home registration, callback and Worker trust drift", async () => {
-  const d = await provision("m365");
+  const d = await provision();
   d.grants.push({ ...tenantGrant, scope: graphScopes.join(" ") });
   d.writes.length = 0;
   const verify = d.verify;
@@ -413,7 +356,7 @@ test("grant verification is independent of home registration, callback and Worke
 });
 
 test("a customer can verify grants without reading home objects but cannot attest the registration", async () => {
-  const d = await provision("m365");
+  const d = await provision();
   const customer = id(88);
   d.account.tenantId = d.token.tenant = customer;
   d.organizations[0] = { id: customer, displayName: "Example Consumer" };
@@ -441,7 +384,7 @@ test("a customer can verify grants without reading home objects but cannot attes
 });
 
 test("pinned home verification never writes, prompts for consent or substitutes for a missing grant", async () => {
-  const d = await provision("ferry");
+  const d = await provision();
   const args = [...d.finalize, "--verify-registration"];
   const terminal = { ...d, interactive: true };
   d.writes.length = 0;
@@ -462,7 +405,7 @@ test("pinned home verification never writes, prompts for consent or substitutes 
 test("only the full delegated tenant grant is accepted, including all identity scopes", async () => {
   assert.equal(delegatedScopes.length, 54);
   assert.ok(delegatedScopes.includes("User.Read"));
-  const d = await provision("m365");
+  const d = await provision();
   d.writes.length = 0;
   const grant = { ...tenantGrant, scope: graphScopes.join(" ") };
   d.grants.push(grant);

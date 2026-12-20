@@ -92,14 +92,14 @@ function deny(status: number) {
 export default {
   async fetch(request: Request, env: Env, ctx: { props?: { gateway?: string } }) {
     // Restrict binding creation at account level. Props distinguish configured bindings, not principals.
-    if (ctx.props?.gateway !== "scope-ferry") return deny(403);
+    if (ctx.props?.gateway !== "entra-mcp-example") return deny(403);
     if (request.url !== "https://backend.invalid/mcp") return deny(404);
     if (request.method !== "POST") return deny(405);
     const headers = request.headers;
     if (headers.get("content-type") !== "application/json" ||
         headers.get("accept") !== "application/json, text/event-stream" ||
         headers.get("mcp-protocol-version") !== "2025-11-25" ||
-        headers.get("x-scope-ferry-contract") !== "fixture-v2" ||
+        headers.get("x-entra-mcp-contract") !== "fixture-v2" ||
         headers.has("content-encoding")) return deny(400);
 
     if (![env.TENANT_ID, env.INVITED_OID, env.BROKER_APP_ID, env.BACKEND_APP_ID]
@@ -112,7 +112,7 @@ export default {
     const call = calls.find(c => headers.get("content-length") === String(c.body.length));
     if (!call || !request.body || !await matchesBody(request.body, call.body)) return deny(400);
     try {
-      if (!await gatewayIdentity(headers.get("x-scope-ferry-identity"), env)) return deny(403);
+      if (!await gatewayIdentity(headers.get("x-entra-mcp-identity"), env)) return deny(403);
     } catch {
       return deny(403);
     }

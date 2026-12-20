@@ -29,7 +29,7 @@ const gateway = await generateKeyPair("RS256");
 const gatewayKeys = { keys: [{ ...await exportJWK(gateway.publicKey), kid: "gateway" }] };
 const gatewayUrl = env.BACKEND_OIDC_ISSUER + "/.well-known/jwks.json";
 const gatewayClaims = {
-  iss: env.BACKEND_OIDC_ISSUER, sub: env.BACKEND_OIDC_SUBJECT, aud: "urn:scope-ferry:fixture",
+  iss: env.BACKEND_OIDC_ISSUER, sub: env.BACKEND_OIDC_SUBJECT, aud: "urn:entra-mcp-example:fixture",
   iat: now, nbf: now, exp: now + 300, jti: crypto.randomUUID(), execution: "deployed",
 };
 function assertion(changes = {}, key = gateway.privateKey) {
@@ -40,15 +40,15 @@ const identity = await assertion();
 const read = '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"fixture_read","arguments":{"target":"sample"}}}';
 const write = read.replace("fixture_read", "fixture_write").replace('"sample"', '"sample","value":"probe"');
 const url = "https://backend.invalid/mcp";
-const binding = { props: { gateway: "scope-ferry" } };
+const binding = { props: { gateway: "entra-mcp-example" } };
 function post(token: string, body = read, destination = url) {
   return new Request(destination, {
     method: "POST", body,
     headers: {
-      "x-scope-ferry-identity": identity,
+      "x-entra-mcp-identity": identity,
       "content-type": "application/json", "content-length": String(body.length),
       accept: "application/json, text/event-stream", authorization: `Bearer ${token}`,
-      "mcp-protocol-version": "2025-11-25", "x-scope-ferry-contract": "fixture-v2",
+      "mcp-protocol-version": "2025-11-25", "x-entra-mcp-contract": "fixture-v2",
     },
   });
 }
@@ -73,9 +73,9 @@ test("only the private binding serves the pinned fixture contract", async t => {
     post(token, read.replace('"sample"', '"other","target":"sample"')),
   ]) assert.ok((await worker.fetch(request, env, binding)).status >= 400);
   const legacy = post(token);
-  legacy.headers.set("x-scope-ferry-contract", "fixture-v1");
+  legacy.headers.set("x-entra-mcp-contract", "fixture-v1");
   assert.equal((await worker.fetch(legacy, env, binding)).status, 400);
-  for (const header of ["x-scope-ferry-contract", "mcp-protocol-version", "accept", "content-type", "authorization"]) {
+  for (const header of ["x-entra-mcp-contract", "mcp-protocol-version", "accept", "content-type", "authorization"]) {
     const request = post(token);
     request.headers.delete(header);
     assert.ok((await worker.fetch(request, env, binding)).status >= 400);
@@ -189,8 +189,8 @@ test("a valid delegated token and matching props still require a deployed gatewa
   const token = await sign();
   async function denied(value?: string, config: Partial<typeof env> = {}) {
     const request = post(token);
-    if (value) request.headers.set("x-scope-ferry-identity", value);
-    else request.headers.delete("x-scope-ferry-identity");
+    if (value) request.headers.set("x-entra-mcp-identity", value);
+    else request.headers.delete("x-entra-mcp-identity");
     const response = await worker.fetch(request, { ...pins, ...config }, binding);
     assert.equal(response.status, 403);
     assert.equal(await response.text(), "");

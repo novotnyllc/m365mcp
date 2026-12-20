@@ -24,12 +24,12 @@ function harness(selected: readonly Scope[], respond = () => Response.json(wire(
     },
   };
   async function send(body: unknown, headers = {}) {
-    const request = new Request("https://ferry.example.invalid/mcp", {
+    const request = new Request("https://gateway.example.invalid/mcp", {
       method: "POST", body: typeof body === "string" ? body : JSON.stringify(body),
       headers: {
         "Content-Type": "application/json", Authorization: "Bearer caller-secret", Cookie: "session=caller-secret",
-        "X-Scope-Ferry-Contract": "caller-secret", "X-Forwarded-Host": "caller-secret",
-        "X-Scope-Ferry-Identity": "caller-secret", ...headers,
+        "X-Entra-Mcp-Contract": "caller-secret", "X-Forwarded-Host": "caller-secret",
+        "X-Entra-Mcp-Identity": "caller-secret", ...headers,
       },
     });
     return handle(request, access, {
@@ -53,7 +53,7 @@ test("initialize, ping and filtered listings are local and use the same contract
   for (const protocolVersion of ["2025-06-18", "2025-11-25"]) {
     const init = await json(rpc("initialize", { protocolVersion, capabilities: {}, clientInfo: { name: "test", version: "1" } }));
     assert.equal(init.result.protocolVersion, protocolVersion);
-    assert.equal(init.result.serverInfo.name, "scope-ferry");
+    assert.equal(init.result.serverInfo.name, "entra-mcp-example");
     assert.equal(init.result.serverInfo.title, "Sample Workspace");
     const headers = { "MCP-Protocol-Version": protocolVersion };
     assert.equal((await send({ jsonrpc: "2.0", method: "notifications/initialized" }, headers)).status, 202);
@@ -85,9 +85,9 @@ test("reconstructs the exact private request and projects the result without cal
   assert.equal(request.method, "POST");
   assert.equal(request.redirect, "manual");
   assert.deepEqual(Object.fromEntries(request.headers), {
-    "x-scope-ferry-identity": "gateway.proof.signature",
+    "x-entra-mcp-identity": "gateway.proof.signature",
     accept: "application/json, text/event-stream", authorization: "Bearer opaque-delegated-token",
-    "content-type": "application/json", "mcp-protocol-version": "2025-11-25", "x-scope-ferry-contract": "fixture-v2",
+    "content-type": "application/json", "mcp-protocol-version": "2025-11-25", "x-entra-mcp-contract": "fixture-v2",
   });
   assert.equal(await request.text(), JSON.stringify({ ...readCall, id: 1 }));
 });
@@ -180,7 +180,7 @@ test("only an authorized call obtains a fresh internal assertion and rechecks be
   assert.deepEqual(reasons, ["backend_denied"]);
   await send(readCall);
   await send(readCall);
-  assert.deepEqual(calls.map(call => call.headers.get("X-Scope-Ferry-Identity")), ["gateway.proof.1", "gateway.proof.2"]);
+  assert.deepEqual(calls.map(call => call.headers.get("X-Entra-Mcp-Identity")), ["gateway.proof.1", "gateway.proof.2"]);
   identity.getToken = async () => { throw Error("private-claim"); };
   const failed = await json(readCall);
   assert.equal(failed.error.code, -32603);

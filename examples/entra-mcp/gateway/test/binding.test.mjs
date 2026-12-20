@@ -11,7 +11,7 @@ import { provider } from "@m365mcp/broker/test/provider.mjs";
 import { digest, opaque } from "@m365mcp/broker/src/clients.ts";
 
 const app = dirname(import.meta.dirname);
-const fixture = resolve(app, "../../scripts/fixtures/backend");
+const fixture = resolve(app, "../backend");
 const config = path => JSON.parse(readFileSync(resolve(path, "wrangler.jsonc"), "utf8"));
 const gateway = config(app);
 const backend = config(fixture);
@@ -82,7 +82,7 @@ test("workerd orders standalone SQLite grants and dispatches through the private
   assert.equal(gateway.preview_urls, false);
   assert.equal(service.service, backend.name);
   assert.deepEqual(oidc, { binding: "ENTRA_OIDC", alg: "RS256", audience: "api://AzureADTokenExchange" });
-  assert.deepEqual(proof, { binding: "BACKEND_OIDC", alg: "RS256", audience: "urn:scope-ferry:fixture" });
+  assert.deepEqual(proof, { binding: "BACKEND_OIDC", alg: "RS256", audience: "urn:entra-mcp-example:fixture" });
   assert.deepEqual(gateway.migrations[0].new_sqlite_classes, [object.class_name]);
   const { privateKey, publicKey } = await generateKeyPair("RS256");
   const jwk = await exportJWK(publicKey);
@@ -148,10 +148,10 @@ test("workerd orders standalone SQLite grants and dispatches through the private
           const headers = new Headers({
             "Authorization": request.headers.get("Authorization"), "Content-Type": "application/json",
             "Accept": "application/json, text/event-stream", "MCP-Protocol-Version": "2025-11-25",
-            "X-Scope-Ferry-Contract": "fixture-v2",
+            "X-Entra-Mcp-Contract": "fixture-v2",
           });
-          const proof = request.headers.get("X-Scope-Ferry-Identity");
-          if (proof) headers.set("X-Scope-Ferry-Identity", proof);
+          const proof = request.headers.get("X-Entra-Mcp-Identity");
+          if (proof) headers.set("X-Entra-Mcp-Identity", proof);
           return env.OTHER.fetch(new Request("https://backend.invalid/mcp", {
             method: "POST", headers, body: await request.text(), redirect: "manual",
           }));
@@ -177,7 +177,7 @@ test("workerd orders standalone SQLite grants and dispatches through the private
     const call = (grant, name, args) => send("/mcp", {
       method: "POST", headers: {
         "Content-Type": "application/json", Authorization: "Bearer " + grant.access_token,
-        "X-Scope-Ferry-Identity": "untrusted.caller.marker",
+        "X-Entra-Mcp-Identity": "untrusted.caller.marker",
       },
       body: JSON.stringify({ jsonrpc: "2.0", id: 57, method: "tools/call", params: { name, arguments: args } }),
     });
@@ -222,8 +222,8 @@ test("workerd orders standalone SQLite grants and dispatches through the private
         headers: {
           Authorization: "Bearer " + token, "Content-Type": "application/json",
           Accept: "application/json, text/event-stream", "MCP-Protocol-Version": "2025-11-25",
-          "X-Scope-Ferry-Contract": "fixture-v2",
-          ...(identity ? { "X-Scope-Ferry-Identity": identity } : {}),
+          "X-Entra-Mcp-Contract": "fixture-v2",
+          ...(identity ? { "X-Entra-Mcp-Identity": identity } : {}),
         },
         body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call",
           params: { name: "fixture_read", arguments: { target: "sample" } } }),

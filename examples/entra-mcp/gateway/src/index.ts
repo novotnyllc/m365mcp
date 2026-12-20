@@ -21,7 +21,7 @@ interface Env extends BrokerEnv, BackendBindings {
   BACKEND_APP_ID: string;
 }
 
-export class ScopeFerryAuthority implements DurableObject {
+export class ExampleAuthority implements DurableObject {
   private readonly broker: Broker;
 
   constructor(ctx: DurableObjectState, env: Env) {

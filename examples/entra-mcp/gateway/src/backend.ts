@@ -9,7 +9,7 @@ export type BackendBindings = {
 type Access = Pick<Grant, "scopes" | "dispatch" | "recheck">;
 type Fields = Record<string, unknown>;
 
-export const serverInfo = { name: "scope-ferry", title: "Sample Workspace", version: "1.0.0" } as const;
+export const serverInfo = { name: "entra-mcp-example", title: "Sample Workspace", version: "1.0.0" } as const;
 const protocolVersion = "2025-11-25";
 const legacy = "2025-06-18";
 const contract = "fixture-v2";
@@ -78,7 +78,7 @@ async function forward({ BACKEND, BACKEND_OIDC }: BackendBindings, access: Acces
       headers: {
         Authorization: "Bearer " + bearer, "Content-Type": "application/json",
         Accept: "application/json, text/event-stream", "MCP-Protocol-Version": protocolVersion,
-        "X-Scope-Ferry-Contract": contract, "X-Scope-Ferry-Identity": identity,
+        "X-Entra-Mcp-Contract": contract, "X-Entra-Mcp-Identity": identity,
       },
       body: JSON.stringify({ ...envelope, method, params: { name, arguments: args } }),
     });

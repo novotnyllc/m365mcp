@@ -5,12 +5,6 @@ import { delegatedScopes } from "@m365mcp/graph/src/catalog.ts";
 
 const graph = "00000003-0000-0000-c000-000000000000";
 const identity = ["openid", "profile", "offline_access"];
-const fixture = [
-  { id: "061c7265-eab2-4e0b-901f-c524346818e3", value: "Fixture.Read", label: "Read the synthetic sample" },
-  { id: "38528185-1ad9-4441-8a77-ac66e1165e34", value: "Fixture.Write", label: "Simulate a write to the synthetic sample" },
-].map(({ id, value, label }) => ({
-  id, value, type: "Admin", isEnabled: true, adminConsentDisplayName: label, adminConsentDescription: label,
-}));
 
 class SetupError extends Error {}
 function check(ok: unknown, message: string): asserts ok {
@@ -79,49 +73,41 @@ export async function setup(args: string[], { run, send, interactive, ci }: Oper
 }) {
   const str = { type: "string" } as const;
   const { values: v, tokens } = parseArgs({ args, tokens: true, options: {
-    subscription: str, tenant: str, operator: str, kind: str, name: str, origin: str, issuer: str, subject: str,
-    "client-id": str, "backend-app-id": str, consent: str, apply: str, "verify-consent": { type: "boolean" },
+    subscription: str, tenant: str, operator: str, name: str, origin: str, issuer: str, subject: str,
+    "client-id": str, consent: str, apply: str, "verify-consent": { type: "boolean" },
     "verify-registration": { type: "boolean" }, "prepare-admin-consent": { type: "boolean" },
     "show-tenant-label": { type: "boolean" },
   } });
   check(tokens.length === Object.keys(v).length, "Duplicate or invalid options");
   const subscription = guid(v.subscription), tenant = guid(v.tenant), operator = guid(v.operator);
   const client = v["client-id"] === undefined ? undefined : guid(v["client-id"]);
-  const backend = v["backend-app-id"] === undefined ? undefined : guid(v["backend-app-id"]);
-  const { kind, name, origin, issuer, subject, apply } = v;
+  const { name, origin, issuer, subject, apply } = v;
   const verify = v["verify-consent"];
   const showLabel = v["show-tenant-label"];
   check(!showLabel || (verify && interactive && !ci), "Show a tenant label only with --verify-consent in a private terminal");
   const prepare = v["prepare-admin-consent"];
-  const api = kind === "backend";
-  check(api || kind === "m365" || kind === "ferry", "Expected --kind backend, ferry or m365");
   const verifyRegistration = v["verify-registration"];
   if (prepare || verifyRegistration) {
-    check(client && !api && !verify && !(prepare && verifyRegistration) && apply === undefined && v.consent === undefined,
+    check(client && !verify && !(prepare && verifyRegistration) && apply === undefined && v.consent === undefined,
       "Use one read-only registration or admin check with a pinned Web client");
   }
   check(verify ? v.consent === "tenant" : v.consent === undefined, "Use --consent tenant only with --verify-consent");
-  check((kind === "ferry") === !!backend && backend !== graph && client !== graph && (!client || client !== backend),
-    "Only ferry needs a separate --backend-app-id");
+  check(client !== graph, "The client must be separate from Microsoft Graph");
   if (verify) {
-    check(!api && client && apply === undefined && name === undefined, "Consent verification requires a client and is read-only");
+    check(client && apply === undefined && name === undefined, "Consent verification requires a client and is read-only");
   } else {
     check(name && /^[a-zA-Z0-9][a-zA-Z0-9 ._()-]{0,99}$/.test(name), "Expected a dedicated --name");
   }
-  if (api) {
-    check(origin === undefined, "Unexpected --origin");
-  } else {
-    check(origin && URL.parse(origin)?.origin === origin && /^https:\/\/(?:[a-z0-9-]+\.)+[a-z]+$/.test(origin),
-      "Expected a canonical HTTPS --origin");
-  }
-  if (!verify && !api && client) {
+  check(origin && URL.parse(origin)?.origin === origin && /^https:\/\/(?:[a-z0-9-]+\.)+[a-z]+$/.test(origin),
+    "Expected a canonical HTTPS --origin");
+  if (!verify && client) {
     check(issuer && /^https:\/\/oidc\.cloudflare\.com\/accounts\/[a-f0-9]{32}$/.test(issuer) &&
       subject && /^worker:[a-zA-Z0-9_-]{1,128}$/.test(subject), "Pin the deployed Worker --issuer and --subject");
   } else {
     check(issuer === undefined && subject === undefined, "Unexpected Worker identity");
   }
 
-  const scopes = kind === "m365" ? [...identity, ...delegatedScopes] : identity;
+  const scopes = [...identity, ...delegatedScopes];
   check(scopes.every(scope => scopeName.test(scope)) && new Set(scopes).size === scopes.length &&
     scopes.length <= 400 && scopes.join(" ").length <= 3850, "Invalid delegated scopes");
 
@@ -161,7 +147,7 @@ export async function setup(args: string[], { run, send, interactive, ci }: Oper
   }
 
   let tenantLabel: string | undefined;
-  if (!api && (!verify || showLabel)) {
+  if (!verify || showLabel) {
     const organizations = await list("organization?$select=id,displayName");
     const org = organizations[0];
     check(organizations.length === 1 && org?.id === tenant, "Wrong or ambiguous tenant directory");
@@ -172,31 +158,23 @@ export async function setup(args: string[], { run, send, interactive, ci }: Oper
     tenantLabel = label;
   }
 
-  const resources = api ? [] : [{ appId: graph, scopes }];
-  if (backend) resources.push({ appId: backend, scopes: fixture.map(s => s.value) });
-  const consent = new Map<string, string[]>();
+  const resources = [{ appId: graph, scopes }];
   const graphPermissions = new Map<string, string>();
-  let graphPrincipal: string | undefined;
-  const requiredResourceAccess = await Promise.all(resources.map(async ({ appId, scopes }) => {
-    const sp = record(await rest(`servicePrincipals(appId='${appId}')?$select=id,appId,accountEnabled,appOwnerOrganizationId,oauth2PermissionScopes`));
-    check(sp.appId === appId && sp.accountEnabled === true, "Wrong or disabled resource");
-    const exposed = rows(sp.oauth2PermissionScopes);
-    if (appId === backend) check((verify || sp.appOwnerOrganizationId === tenant) && matches(exposed, fixture),
-      "Unexpected backend owner or scope definitions");
-    consent.set(guid(sp.id), scopes);
-    if (appId === graph) graphPrincipal = guid(sp.id);
-    const resourceAccess = scopes.map(scope => {
-      const found = exposed.filter(s => s.value === scope && s.isEnabled === true);
-      check(found.length === 1, "Missing or ambiguous delegated scope " + scope);
-      const id = guid(found[0]?.id);
-      if (appId === graph) graphPermissions.set(scope, id);
-      return { id, type: "Scope" };
-    });
-    check(new Set(resourceAccess.map(r => r.id)).size === scopes.length, "Ambiguous delegated permission IDs");
-    return { resourceAppId: appId, resourceAccess };
-  }));
+  const resource = record(await rest(`servicePrincipals(appId='${graph}')?$select=id,appId,accountEnabled,oauth2PermissionScopes`));
+  check(resource.appId === graph && resource.accountEnabled === true, "Wrong or disabled resource");
+  const graphPrincipal = guid(resource.id);
+  const exposed = rows(resource.oauth2PermissionScopes);
+  const resourceAccess = scopes.map(scope => {
+    const found = exposed.filter(s => s.value === scope && s.isEnabled === true);
+    check(found.length === 1, "Missing or ambiguous delegated scope " + scope);
+    const id = guid(found[0]?.id);
+    graphPermissions.set(scope, id);
+    return { id, type: "Scope" };
+  });
+  check(new Set(resourceAccess.map(r => r.id)).size === scopes.length, "Ambiguous delegated permission IDs");
+  const requiredResourceAccess = [{ resourceAppId: graph, resourceAccess }];
 
-  const redirectUris = api ? [] : [origin + "/oauth/callback"];
+  const redirectUris = [origin + "/oauth/callback"];
   async function principal(appId: string) {
     const sp = await find("servicePrincipals", `appId eq '${appId}'`,
       "id,appId,displayName,appOwnerOrganizationId,servicePrincipalType,accountEnabled,appRoles,keyCredentials,passwordCredentials,replyUrls");
@@ -205,12 +183,12 @@ export async function setup(args: string[], { run, send, interactive, ci }: Oper
       appRoles: [], keyCredentials: [], passwordCredentials: [] }) && (verify || sp.appOwnerOrganizationId === tenant),
       "Unexpected service principal");
     check(matches(sp.replyUrls, redirectUris), "Unexpected service principal reply URLs");
-    if (kind === "m365") check(sp.id !== graphPrincipal && (verify || sp.displayName === name),
+    check(sp.id !== graphPrincipal && (verify || sp.displayName === name),
       "Unexpected service principal identity");
     const path = "servicePrincipals/" + guid(sp.id);
     if (!verify) check((await list(path + "/owners?$select=id")).every(o => o.id === operator), "Unexpected service principal owner");
     check(!(await list(path + "/appRoleAssignments")).length, "Application permissions are forbidden");
-    const approved = new Set<string>();
+    let approved = false;
     const grants: string[] = [];
     const users = new Set<string>();
     const delegated = (await list(path + "/oauth2PermissionGrants")).map(grant => ({ grant, names: grantScopes(grant.scope) }));
@@ -220,34 +198,33 @@ export async function setup(args: string[], { run, send, interactive, ci }: Oper
       scopes: names.toSorted().map(scope => [scope, graphPermissions.get(scope)]),
     });
     for (const { grant, names } of delegated) {
-      const resource = guid(grant.resourceId), allowed = consent.get(resource);
-      check(grant.clientId === sp.id && allowed, "Unexpected delegated grant");
+      const resource = guid(grant.resourceId);
+      check(grant.clientId === sp.id && resource === graphPrincipal, "Unexpected delegated grant");
       check(typeof grant.id === "string" && /^[!-~]+$/.test(grant.id), "Missing delegated grant ID");
-      check(names.every(s => allowed.includes(s)), "Unexpected delegated scope");
+      check(names.every(s => scopes.includes(s)), "Unexpected delegated scope");
       if (grant.consentType === "Principal") {
         const key = resource + "/" + guid(grant.principalId);
         check(!users.has(key), "Duplicate individual consent");
         users.add(key);
       } else {
         check(grant.consentType === "AllPrincipals" && grant.principalId === null, "Unexpected consent principal");
-        check(!approved.has(resource), "Duplicate delegated grant");
-        if (prepare || verify) check(matches(names, allowed), "Incomplete tenant consent");
-        approved.add(resource);
+        check(!approved, "Duplicate delegated grant");
+        if (prepare || verify) check(matches(names, scopes), "Incomplete tenant consent");
+        approved = true;
       }
       grants.push(fingerprint([grant.id, resource, grant.consentType, grant.principalId, names.sort()]));
     }
-    if (verify) check(approved.size === resources.length, "Missing tenant consent");
-    if (prepare) check(!approved.size || approved.size === resources.length, "Partial tenant consent. Reconcile before proceeding");
+    if (verify) check(approved, "Missing tenant consent");
     return { grantCount: grants.length, consentFingerprint: fingerprint(grants.sort()),
-      ...(kind === "m365" && { manifestFingerprint: manifestHash(scopes) }),
+      manifestFingerprint: manifestHash(scopes),
       ...((verify || verifyRegistration || prepare) && { servicePrincipalId: sp.id, homeTenant: guid(sp.appOwnerOrganizationId) }),
       ...(prepare && {
-        verifiedConsent: approved.size === resources.length,
-        adminConsent: approved.size ? "already-approved" : "approval-required",
+        verifiedConsent: approved,
+        adminConsent: approved ? "already-approved" : "approval-required",
       }) };
   }
 
-  const target = { tenant, subscription, operator, kind, name, client, origin, issuer, subject, resources,
+  const target = { tenant, subscription, operator, name, client, origin, issuer, subject, resources,
     consentMode: prepare ? "tenant" : v.consent, scopeFingerprint: fingerprint(scopes.toSorted()) };
   if (verify) {
     const current = client && await principal(client);
@@ -259,17 +236,17 @@ export async function setup(args: string[], { run, send, interactive, ci }: Oper
 
   const acct = [{ name: "acct", essential: false, source: null, additionalProperties: [] }];
   const registration = {
-    displayName: name, tags: ["m365mcp-setup-" + kind], signInAudience: "AzureADMultipleOrgs",
+    displayName: name, tags: ["m365mcp-setup-m365"], signInAudience: "AzureADMultipleOrgs",
     isFallbackPublicClient: false, servicePrincipalLockConfiguration: { isEnabled: true, allProperties: true },
     web: { redirectUris,
       implicitGrantSettings: { enableAccessTokenIssuance: false, enableIdTokenIssuance: false } },
     publicClient: { redirectUris: [] }, spa: { redirectUris: [] },
-    optionalClaims: { idToken: api ? [] : acct, accessToken: api ? acct : [], saml2Token: [] },
-    api: { acceptMappedClaims: false, requestedAccessTokenVersion: 2, oauth2PermissionScopes: api ? fixture : [],
+    optionalClaims: { idToken: acct, accessToken: [], saml2Token: [] },
+    api: { acceptMappedClaims: false, requestedAccessTokenVersion: 2, oauth2PermissionScopes: [],
       knownClientApplications: [], preAuthorizedApplications: [] },
     requiredResourceAccess,
   };
-  type Change = { method: "POST" | "PATCH"; path: string; body: object };
+  type Change = { method: "POST"; path: string; body: object };
   const empty: Awaited<ReturnType<typeof principal>> = { grantCount: 0, consentFingerprint: fingerprint([]) };
   async function inspect(id?: string) {
     const filter = id ? `appId eq '${id}'` : `displayName eq '${name}'`;
@@ -288,15 +265,11 @@ export async function setup(args: string[], { run, send, interactive, ci }: Oper
       check(matches(app[key], value), "Registration drift in " + key);
     }
     check((await list(path + "/owners?$select=id")).every(o => o.id === operator), "Unexpected app owner");
-    const identifierUris = api ? ["api://" + id] : [];
-    if (!matches(app.identifierUris, identifierUris)) {
-      check(api && matches(app.identifierUris, []), "Unexpected resource identifier");
-      changes.push({ method: "PATCH", path, body: { identifierUris } });
-    }
+    check(matches(app.identifierUris, []), "Unexpected resource identifier");
     const current = await principal(id);
     if (!current) changes.push({ method: "POST", path: "servicePrincipals", body: { appId: id } });
     const credentials = await list(path + "/federatedIdentityCredentials");
-    if (api || !issuer) check(!credentials.length, "Unexpected federated credential");
+    if (!issuer) check(!credentials.length, "Unexpected federated credential");
     else {
       const trust = { name: "cloudflare-worker", issuer, subject, audiences: ["api://AzureADTokenExchange"] };
       if (credentials.length) check(matches(credentials, [trust]), "Unexpected federated trust");
