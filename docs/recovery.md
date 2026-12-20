@@ -21,6 +21,8 @@ Use two separate installations, two invited test accounts and two independent gr
 
 Check unresolved receipts on the original connection before switching builds when safe. Keep the [reviewed response ceiling](setup.md#expanded-release-checks-and-rollback) on the mail recovery entry. Reapply current restrictions and verify the deployed version. Switching entries drops unavailable choices. Changing a contract revision can retire a choice even under the same Microsoft scopes.
 
+Receipt revision `graph:change-receipt:v2` binds the acknowledgment and result checks to affected approvals. Updated change contracts can require fresh consent. The existing mail send permission still applies, but a pending send on the older transport needs fresh review. An older receipt retains its recorded outcome. Status checks suppress raw provider IDs, including those on older receipts.
+
 The [mail revision test](../apps/m365/test/mail-revision.test.mjs) covers both directions. A connection holding only obsolete mail read access loses access and refresh. A mixed grant can retain an unchanged right under a new revision. Restoring the previous code never restores a removed right. Full policy suspension retires all grants. Reconnect with the correct account, select the necessary rights again, refresh discovery and obtain fresh references. Never transfer an approval or retry an uncertain effect.
 
 ## Provider and file checks
@@ -43,7 +45,9 @@ On the original authorized connection, call `microsoft365_execute` with only `{"
 | `Unknown` | Dispatch may be in progress or the final result could not be verified. Stop dependent work. |
 | `Unavailable` | The connection cannot retrieve the receipt. The effect may still have happened. |
 
-An expected empty 204 response means `Accepted`. For a OneNote append, check the end of the selected page for the exact paragraph. For a deletion or update, check the affected item. A redirect, mismatched response URL or contradictory body or headers leave the result `Unknown`. Keep uncertain work stopped. Never use another intent to retry it.
+A verified 200 or 201 response can establish completion. The service checks provider identifiers against the approved target without returning or storing them in new change receipts. The original mail operations can still return a short-lived, grant-bound message reference. Use an authorized read for any other follow-up.
+
+An expected empty 204 response means `Accepted`. For a OneNote append, check the end of the selected page for the exact paragraph. For a new page, section, section group or notebook, inspect the selected destination for the proposed name. Do not retry while the result is uncertain. Any new request requires fresh approval. For a deletion or update, check the affected item. A redirect, mismatched response URL or contradictory body or headers leave the result `Unknown`. Keep uncertain work stopped. Never use another intent to retry it.
 
 **After an outage**, check status on the original connection before reconnecting. A completed change can outlast its [message reference](permissions.md#using-mail-references). The reference expires within ten minutes even when the receipt remains available. If the reference is missing or expired, locate the item in Outlook or repeat an authorized read. Never repeat the change to obtain a new reference.
 

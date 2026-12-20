@@ -1,6 +1,11 @@
 import { boundedText } from "@m365mcp/broker/src/body.ts";
 import type { EffectOutcome } from "./effects.ts";
 
+// Bound into the affected transports and their approval seals. An empty
+// acknowledgment is Accepted. Verified changes return no provider identifiers.
+export const receiptRevision = "graph:change-receipt:v2";
+export const changeResult = "{intentId:string,status:string,approvalUrl?:string,guidance?:string}";
+
 // Only a correctly addressed 200/201 may proceed to the operation's evidence
 // checks. A matching empty acknowledgment never establishes the resulting state.
 export function effectReceipt(response: Response, url: string, expected: 202 | 204 | "recall"): Promise<EffectOutcome>;
