@@ -86,13 +86,31 @@ Set `CFG` to the corresponding private config. Compare it field by field with th
 Set `APPROVAL=-` for mail, Scope Ferry and the backend. For the expanded edition, take **three independently approved values** from the reviewed [policy record](permissions.md). Join `snapshotFingerprint.scopeFingerprint.policyFingerprint` in exactly that order, using one literal period between the 64-character lowercase hex digests. These bind the reviewed selection and transports, the Microsoft scope union and the full policy. The verifier compares them to the signed rebuild. It cannot establish who approved them. Never substitute an installer apply digest or generate approval automatically from the build under test.
 
 ```sh
-test "$(git rev-parse HEAD)" = "$SHA"
-git -c "gpg.ssh.allowedSignersFile=$SIGNERS" verify-commit "$SHA"
-node scripts/test/qualification.mjs prepare "$SHA" "$SIGNERS" "$EDITION" "$CFG" "$CFG_SHA256" "$OUT" "$APPROVAL"
-node scripts/test/qualification.mjs verify "$SHA" "$SIGNERS" "$EDITION" "$CFG" "$CFG_SHA256" "$OUT" "$APPROVAL"
+PROGRAM_ARGS=()
 ```
 
-Use strict JSON in `$DIR/private/*.jsonc`. The verifier covers the closed configurations above and at most one reviewed Custom Domain per broker. It does not qualify additional variables, Worker Loaders or environment overrides. Keep programs off on this path. Use the separate [program qualification](programs.md#qualify-a-private-deployment) in an isolated setup. Do not enable extra bindings without equivalent artifact and deployment verification.
+Use strict JSON in `$DIR/private/*.jsonc` and at most one reviewed Custom Domain per broker. Leave the array empty for bootstrap, ordinary deployments and mail recovery. No environment overrides are allowed.
+
+### Optional expanded JavaScript profile
+
+Enable this profile only for `EDITION=expanded` on an already pinned broker. Require separate approval for [deployed program isolation](programs.md#qualify-a-private-deployment) and [cost](operations.md#cost-and-capacity). Keep the private installation restricted to one organization and one invited member. Follow the [manual monitoring schedule](operations.md#single-organization-operation) without external on-call coverage. Do not infer program authorization from Graph consent.
+
+Use the approved `PROGRAM_SEAL` (metered WASM digest, period, guest source digest) and independently compare it with [the signed build](../apps/m365/src/program-version.ts). Set `MONTHLY_LIMIT` to the reviewed UTC allowance for this authority, a decimal string from `1` to `1000` without padding. Include failed launches and the combined cost of all authorities in the review. Starting with the expanded config, add exactly one `worker_loaders` entry for `LOADER` and the two plain string variables from the [program example](programs.md#qualify-a-private-deployment). Require `vars.PROGRAMS_VERIFIED` to match the seal and `vars.PROGRAMS_MONTHLY_LIMIT` to match the allowance. Keep these values out of the secret pipe. Review and pin this new config and use a fresh output directory.
+
+```sh
+PROGRAM_ARGS=(--programs "$PROGRAM_SEAL" "$MONTHLY_LIMIT")
+```
+
+### Prepare and verify
+
+Use the same argument array on every call for the selected configuration. Run from a clean checkout. Reject an untrusted signer, any tracked drift, a digest mismatch or a changed budget.
+
+```sh
+test "$(git rev-parse HEAD)" = "$SHA"
+git -c "gpg.ssh.allowedSignersFile=$SIGNERS" verify-commit "$SHA"
+node scripts/test/qualification.mjs prepare "$SHA" "$SIGNERS" "$EDITION" "$CFG" "$CFG_SHA256" "$OUT" "$APPROVAL" "${PROGRAM_ARGS[@]}"
+node scripts/test/qualification.mjs verify "$SHA" "$SIGNERS" "$EDITION" "$CFG" "$CFG_SHA256" "$OUT" "$APPROVAL" "${PROGRAM_ARGS[@]}"
+```
 
 The [verifier](../scripts/test/qualification.mjs) rebuilds from the signed Git archive and checks the prepared output. Preserve the reviewed digests and keep output immutable through upload. Deploy with Wrangler using the exact pinned config and checkout. Wrangler rebuilds for upload, so verify the actual provider bytes below. Do not deploy the comparison tree as a substitute for Wrangler’s migration and secret handling. Keep source maps and build notes private. Reject unexpected files, links or module differences. A changed config, including a new custom domain, requires a new review, pin and output. Never reuse an earlier comparison for a different edition.
 
@@ -136,21 +154,42 @@ cf --profile "$CF_PROFILE" workers versions get "$VERSION" --worker "$WORKER" |
     {name,type,class_name,namespace_id,service,environment,alg,audience}]}'
 ```
 
-For a staged version compare the pinned version directly with the rebuilt modules before activation, and again after reading the active version from the provider. Set both readback arguments explicitly.
+For a staged version compare the pinned version directly with the rebuilt modules before activation, and again after reading the active version from the provider. Set the readback arguments explicitly.
 
 - `PHASE=bootstrap` expects the initial closed installation without the two Worker identity pin secrets. Use `PHASE=pinned` once the broker has both `ENTRA_OIDC_ISSUER` and `ENTRA_OIDC_SUBJECT`, or the fixture has both `BACKEND_OIDC_ISSUER` and `BACKEND_OIDC_SUBJECT`.
 - Set `NAMESPACE_SHA256=-` for the backend. For either broker, independently confirm its SQLite namespace in the intended Cloudflare account and record the lowercase SHA-256 of the exact 32-character lowercase hexadecimal namespace ID without a newline. During initial creation keep access closed until this first pin is reviewed. Use the approved pin for updates and recovery. Never learn the expected ID solely from the version being checked.
 
-For the initial deployment, remain closed throughout. Do not write the version response to disk or print it.
+For activation, independently verify the immutable Worker ID in the intended account. Set `WORKER_ID_SHA256` to the approved lowercase SHA-256 of the exact ID bytes without a newline. This is a separate pin from the SQLite namespace. Use the raw CLI responses directly. Never print the combined response, save it to disk or filter fields through a JSON processor.
 
 ```sh
-cf --profile "$CF_PROFILE" workers versions get "$VERSION" --worker "$WORKER" --include modules |
-  node scripts/test/qualification.mjs verify "$SHA" "$SIGNERS" "$EDITION" "$CFG" "$CFG_SHA256" "$OUT" "$APPROVAL" "$VERSION" "$PHASE" "$NAMESPACE_SHA256"
+CHECK_ARGS=()
+if [[ "$PHASE" == pinned ]]; then
+  CHECK_ARGS=(--activation "${WORKER_ID_SHA256:?Missing Worker ID pin}")
+fi
+provider_readback() {
+  if [[ "$PHASE" == pinned ]]; then
+    printf '%s' '{"worker":'
+    cf --profile "$CF_PROFILE" workers get "$WORKER" || return 1
+    printf '%s' ',"version":'
+  fi
+  cf --profile "$CF_PROFILE" workers versions get "$VERSION" --worker "$WORKER" --include modules || return 1
+  if [[ "$PHASE" == pinned ]]; then printf '%s' '}'; fi
+}
+provider_readback |
+  node scripts/test/qualification.mjs verify "$SHA" "$SIGNERS" "$EDITION" "$CFG" "$CFG_SHA256" "$OUT" "$APPROVAL" "$VERSION" "$PHASE" "$NAMESPACE_SHA256" \
+    "${PROGRAM_ARGS[@]}" "${CHECK_ARGS[@]}"
 ```
 
-**Automated comparison.** Require the exact version ID, entry, module names, types and bytes, including Microsoft 365’s metered WASM. The verifier also checks the empty version URL list and normalized settings for compatibility date and flags, SQLite exports, class and namespace pin, binding names and types, OIDC algorithms and audiences, and the Ferry service target and environment. It checks returned service properties when present. Secret names and types reveal nothing about the correctness of secret values.
+**Activation gate.** A bootstrap check permits closed identity discovery only. Require a successful verification with `PHASE=pinned`, `--activation "$WORKER_ID_SHA256"` last and `purpose: activation` for the exact version before admitting traffic. Repeat against the version serving 100%. Preserve the verifier output privately alongside the reviewed commit, edition and configuration pin. Neither the prepared artifact nor a `bootstrap` or `pinned-readback` result qualifies. Compare `readback.workerIdSHA256` with the Worker pin. For programs also match `programs.seal` and `programs.monthlyLimit` to the approved values. A receipt cannot prove actual isolation or enforce an account budget. Stop on missing evidence and [suspend programs](operations.md#suspend-programs) on drift.
 
-**Manual checks.** Confirm the account and immutable Worker ID own this version. Re-read current traffic and require the reviewed version alone at 100% after activation. Inspect Worker subdomain and preview switches, DNS, domain and zone routing, caller references, observability, Logpush and migration history. Confirm TLS, endpoint metadata and unauthenticated denial after the domain switch. Compare the secret manager’s approved revisions and broker policy with the intended installation. Verify behavior without exporting values. An empty version URL list cannot prove closed ingress. If `props.gateway` is omitted, keep the result unresolved until the authorized live [SF4 checks](security/scope-ferry.md) succeed. Require those runtime checks even when the property is present. Keep the affected path closed on any mismatch.
+**Automated comparison.** Require the exact version ID, entry, module names, types and bytes, including Microsoft 365’s metered WASM. The verifier also checks the empty version URL list and normalized settings for compatibility date and flags, SQLite exports, class and namespace pin, binding names and types, OIDC algorithms and audiences, and the Ferry service target and environment. For the program profile it requires the Worker Loader and exact plain-text seal and limit. It checks returned service properties when present. Activation compares the pinned Worker ID, name and domain list. It requires Standard usage, matching environment bindings, disabled workers.dev and previews, disabled logs and traces with no destinations, no Logpush, tail consumers, queues, dispatch outbounds or placement override. A broker must reference its own pinned SQLite namespace and have no Worker callers. The fixture can have zero or one caller during setup. The count cannot establish the caller’s identity. Reject unrecognized Worker or version settings and repeat qualification after review. Secret names and types reveal nothing about the correctness of secret values.
+
+**Manual checks.** Complete these even after a successful version comparison.
+
+- Confirm the account and immutable Worker ID own this version. Re-read current traffic and require the reviewed version alone at 100% after activation.
+- Review effective Worker settings independently, including on fallback. Require only approved caller references and no tail consumers, placement overrides, schedules, extra event triggers or telemetry destinations. Check every effective trigger against the approved inventory. Verify observability, invocation logging, Logpush, previews and workers.dev are off. Inspect DNS, Custom Domains, zone routes and migration history. Treat missing evidence and unknown metadata as unresolved until independently reviewed. Never discard fields from provider output to make verification pass.
+- Confirm TLS, endpoint metadata and unauthenticated denial after the domain switch. Compare the secret manager’s approved revisions and broker policy with the intended installation. Verify behavior without exporting values. An empty version URL list cannot prove closed ingress.
+- Verify that the fixture’s sole caller after setup is the intended Ferry Worker. If `readback.gatewayProps` is `unreported`, keep the result unresolved until the authorized live [SF4 checks](security/scope-ferry.md) succeed. Require those runtime checks even when the property is present. Keep the affected path closed on any mismatch.
 
 For each broker follow [Worker OIDC identity lookup](https://developers.cloudflare.com/workers/configuration/federated-credentials/oidc-tokens/). Compare deployment output, when present, with `https://oidc.cloudflare.com/accounts/<account-id>` and `worker:<worker-id>` from the verified account and immutable Worker ID. If output is missing use the documented ID lookup and check the account discovery document and JWKS. Stop on disagreement, suffixes or preview identities. Metadata alone cannot prove a successful exchange.
 
@@ -188,7 +227,7 @@ Set only the broker's private config `routes` to an array like `[{"pattern":"bro
 "$W" triggers deploy --config "$CFG" --show-diff
 ```
 
-Repeat version, module and domain readback. Verify authoritative DNS, TLS hostname and chain, domain ownership by the expected Worker and no other ingress. Check both metadata documents over HTTPS without following redirects. Require the exact issuer, resource `<issuer>/mcp` and matching authorization server. An unauthenticated MCP POST must return 401 with a Bearer challenge pointing to the resource document.
+Keep invitations closed during the switch. Repeat pinned activation verification against the new domain configuration, then check effective routing. Verify authoritative DNS, TLS hostname and chain, domain ownership by the expected Worker and no other ingress. Check both metadata documents over HTTPS without following redirects. Require the exact issuer, resource `<issuer>/mcp` and matching authorization server. An unauthenticated MCP POST must return 401 with a Bearer challenge pointing to the resource document.
 
 ```sh
 curl -qfsS "$ISSUER/.well-known/oauth-protected-resource/mcp"

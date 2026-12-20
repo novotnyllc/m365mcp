@@ -1,6 +1,13 @@
 # Qualifying a Microsoft 365 MCP client
 
-Codex CLI 0.179.0 passed a loopback routing check with two named entries, one URL and distinct synthetic bearer credentials. Live OAuth and cross-tenant qualification are pending. Test each plugin, manual server, connector and host version separately. A successful login or a direct protocol test alone cannot establish which credential a host sends.
+The Productivity Connector for Microsoft 365 accepts two pinned clients, Codex for ordinary use and Connection check for operator checks. The [architecture overview](architecture.md#clients) compares them.
+
+Current evidence is limited to the following.
+
+- Codex CLI 0.179.0 passed a loopback routing check with two named entries, one URL and distinct synthetic bearer credentials.
+- On an earlier closed, invitation-only build, Codex CLI 0.179.0 was used for one organization. The Productivity Connector grant was renewed, and a mail search for a randomized synthetic marker returned an empty result marked complete. No marker was returned, so this shows a completed search with no match and nothing about message content. A Scope Ferry grant limited to `Fixture.Read` was also renewed.
+
+That build is a predecessor of the current one. Its results do not qualify the current build, Connection check, any other host or any other organization. Live OAuth on the current build and cross-tenant qualification are pending. Test each plugin, manual server, connector and host version separately. A successful login or a direct protocol test alone cannot establish which credential a host sends.
 
 ## Public preflight
 
@@ -14,6 +21,29 @@ Review the [Codex client document](https://chatgpt.com/oauth/codex/client.json) 
 
 - [Codex registration](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/rmcp-client/src/oauth_client_registration.rs#L51-L124) needs advertised CIMD, public authentication and issuer identification. Return the metadata issuer as `iss` with the original `state` on authorization responses. Without issuer binding Codex chooses a different client identifier and path.
 - [The pinned SDK](https://github.com/modelcontextprotocol/rust-sdk/blob/3a03a8418e431cea9329c0956e4f680c99e6047b/crates/rmcp/src/transport/auth.rs#L2139) sends the resource at authorization, code exchange and refresh. Require exactly the advertised MCP URL each time. Omit [oauth_resource](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/rmcp-client/src/perform_oauth_login.rs#L837-L841) to avoid a duplicate. Omit explicit client credentials to use CIMD. Request only `mcp`. The exchange omits scope and [refresh can repeat the grant](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/rmcp-client/src/oauth/refresh_transaction.rs#L361-L368). Missing scope must never expand rights.
+
+## Two pinned clients
+
+The preflight reads the authorization metadata and each client document. Check both pins before sign-in.
+
+| Check | Codex | Connection check |
+| --- | --- | --- |
+| Identifier | `https://chatgpt.com/oauth/codex/client.json` | The staging origin followed by `/clients/connection-check.json` |
+| Document | Published by the client vendor. Review it out of band | Served by the broker. A GET returns the identifier, the name Connection check, `application_type` `native`, token authentication `none` and scope `mcp` |
+| Redirect host | `127.0.0.1` or `localhost` | `127.0.0.1` only |
+| Consent page | Names Codex | Names Connection check |
+| Grant life | Up to 90 days | 2 hours from the code exchange, with no extension on refresh |
+
+Add these checks on a closed staging build with synthetic data.
+
+1. Present an identifier that differs from both pins by one character. Expect rejection before any sign-in page.
+2. Redeem a Connection check code as Codex, and present a Connection check access or refresh token under the Codex identifier. Expect denial each time and no change to the other client's grants.
+3. Use Connection check with a `localhost` redirect. Expect rejection.
+4. Refresh a Connection check grant repeatedly. Expect each new token to stop at the original 2-hour limit.
+5. Revoke the Connection check grant and confirm a Codex grant for the same person still works.
+6. On a rollback rehearsal to a build that knows only Codex, confirm Connection check grants stop working during activation and Codex grants follow current policy.
+
+A matching identifier does not show which program sent the request. Continue a sign-in only when you started it, and treat the consent page as the authorization step. [Setup](setup.md#operator-connection-check) describes how an operator runs the check.
 
 ## Two named connections
 

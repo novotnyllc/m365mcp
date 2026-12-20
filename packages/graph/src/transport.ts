@@ -331,6 +331,7 @@ export class MailReader {
     const proof = await this.#resolve(grant, consumes, args);
     return { args: proof.args, expiresAt: proof.expiresAt, recheck: proof.recheck,
       workbooks: proof.workbooks as ReadonlyMap<string, string>,
+      namedRoot: proof.ancestors.some(issuer => issuer.id === namedRoot),
       files: proof.files, business: proof.business, roots: proof.roots as ReadonlyMap<string, string> };
   }
 
@@ -430,7 +431,7 @@ export class MailReader {
       if (Date.now() >= call.deadline) throw new GraphError("provider_error");
       return this.#fetch(grant, right.id, { method: call.method, body: call.body, single: true },
         { url: call.url, expiresAt: page.expiresAt }, signal, recheck, call);
-    }, "body" in step ? step.body : undefined, extra?.transport.version) :
+    }, tid, "body" in step ? step.body : undefined, extra?.transport.version) :
       await this.#fetch(grant, right.id, step, page, signal, recheck);
     if (verifyParent) await verifyParent(sendBoundGet);
     if (verifyResource && await verifyResource() !== before) throw new GraphError("unavailable");
@@ -481,7 +482,7 @@ export class MailReader {
           library: libraries?.[index],
           root: refs.rootEvidence ? rootEvidence(row, tid, String(resolved.driveId)) : undefined,
           peer: memberLookup ? memberDigest(row, grant.identity) : undefined,
-          workbook: refs.workbookEvidence ? workbookDigest(row) : workbook ? proof?.workbooks.get("driveItemId") : undefined,
+          workbook: refs.workbookEvidence || op === namedRoot ? workbookDigest(row) : workbook ? proof?.workbooks.get("driveItemId") : undefined,
           business: refs.ownDrive && object(row) && row.driveType === "business" ? true : undefined,
           ...op === namedRoot ? namedFile(row, tid, resolved, rootStamp) :
             refs.fileEvidence && proof?.business.has("driveId") && typeof resolved.driveId === "string" &&

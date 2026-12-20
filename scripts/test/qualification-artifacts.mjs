@@ -6,6 +6,7 @@ import { cpSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync 
 import { basename, dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { buildSync } from "esbuild";
+import { PROGRAM_SEAL } from "../../apps/m365/src/program-version.ts";
 import { parseUniqueJSON } from "../../packages/broker/src/body.ts";
 
 const oidc = audience => ({ type: "oidc-token", audience, alg: "RS256" });
@@ -63,7 +64,7 @@ function checkModule(bytes, config) {
   const source = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   const suffix = "\n//# sourceMappingURL=" + config.manifest.mainModule + ".map";
   const code = source.trimEnd().endsWith(suffix) ? source.trimEnd().slice(0, -suffix.length) : source;
-  assert(!/sourceMappingURL|sourcesContent|["']mappings["']\s*:|data:application\/json/i.test(code), "Embedded map or source material");
+  assert(!/sourceMappingURL|\bsourcesContent\b|["']mappings["']\s*:|data:application\/json/i.test(code), "Embedded map or source material");
   const { metafile } = buildSync({
     stdin: { contents: code }, format: "esm", bundle: true, external: ["*"], write: false, metafile: true, logLevel: "silent",
     // Computed imports have no entry in the metafile.
@@ -150,7 +151,7 @@ function templateFor(name) {
   return template;
 }
 
-export function privateDescriptor(name, expanded, input) {
+export function privateDescriptor(name, expanded, input, programs) {
   const template = templateFor(name);
   const config = structuredClone(reviewed[name]);
   assert(validName(input.name));
@@ -163,6 +164,15 @@ export function privateDescriptor(name, expanded, input) {
     template.main = "../src/release.ts";
     config.manifest.mainModule = "release.js";
     config.manifest.modules = { "release.js": { type: "esm" }, [wasmName]: { type: "wasm" } };
+  }
+  if (programs !== undefined) {
+    const { seal, monthlyLimit } = programs;
+    assert(expanded && name === "m365" && seal === PROGRAM_SEAL);
+    assert(typeof monthlyLimit === "string" && /^(?:[1-9]\d{0,2}|1000)$/.test(monthlyLimit));
+    template.worker_loaders = [{ binding: "LOADER" }];
+    template.vars = { PROGRAMS_VERIFIED: seal, PROGRAMS_MONTHLY_LIMIT: monthlyLimit };
+    config.env.LOADER = { type: "worker-loader" };
+    for (const [key, value] of Object.entries(template.vars)) config.env[key] = text(value);
   }
   if (template.services) {
     const target = input.services[0].service;
@@ -208,7 +218,10 @@ export function compare(output, rebuilt, config, preparing = false) {
 export function checkSettings(version, config, phase, namespace) {
   assert(["bootstrap", "pinned"].includes(phase));
   const script = version.resources?.script;
-  if (script) assert(!["bindings", "exports", "modules"].some(key => key in script), "Ambiguous version metadata");
+  if (version.resources !== undefined) {
+    assert(isDeepStrictEqual(Object.keys(version.resources), ["script"]));
+    onlyKeys(script, ["compatibility_date", "compatibility_flags"]);
+  }
   const metadata = [version, script].filter(v => v && ("compatibility_date" in v || "compatibility_flags" in v));
   assert(metadata.length);
   // The fixture response omits empty flags and exports. Brokers require both.
@@ -241,6 +254,17 @@ export function checkSettings(version, config, phase, namespace) {
       expected.push({ name, type: "oidc_token", audience, alg });
     }
   } else assert(namespace === "-");
+  if (config.env.LOADER || config.env.PROGRAMS_VERIFIED || config.env.PROGRAMS_MONTHLY_LIMIT) {
+    assert(phase === "pinned" && config.manifest.mainModule === "release.js" && BROKER.exportName === "M365Broker");
+    assert(isDeepStrictEqual(config.env.LOADER, { type: "worker-loader" }));
+    assert(isDeepStrictEqual(config.env.PROGRAMS_VERIFIED, text(PROGRAM_SEAL)));
+    const limit = config.env.PROGRAMS_MONTHLY_LIMIT;
+    assert(limit.type === "text" && typeof limit.value === "string" && /^(?:[1-9]\d{0,2}|1000)$/.test(limit.value));
+    expected.push({ name: "LOADER", type: "worker_loader" });
+    for (const name of ["PROGRAMS_VERIFIED", "PROGRAMS_MONTHLY_LIMIT"]) {
+      expected.push({ name, type: "plain_text", text: config.env[name].value });
+    }
+  }
   const summary = { secretCount: secrets.length, ...(BROKER && { namespaceSHA256: namespace }) };
   if (BACKEND) {
     const { environment, props } = find("BACKEND");
@@ -260,19 +284,77 @@ export function checkSettings(version, config, phase, namespace) {
   return summary;
 }
 
-export function checkVersion(data, id, rebuilt, config, phase, namespace) {
-  const version = parse(data);
+function onlyKeys(object, keys) {
+  assert(object && typeof object === "object" && !Array.isArray(object));
+  assert(Object.keys(object).every(key => keys.includes(key)), "Unexpected provider setting");
+}
+
+// Worker and version IDs are separately reviewed. Traffic, zone routing,
+// ownership of the fixture caller and secret values need independent checks.
+function checkWorker(worker, config, workerIdSHA256, namespace) {
+  onlyKeys(worker, ["created_on", "deployed_on", "id", "logpush", "name", "observability", "references",
+    "subdomain", "tags", "tail_consumers", "updated_on"]);
+  assert(typeof worker.id === "string" && worker.id && hash(worker.id) === workerIdSHA256 && worker.name === config.name);
+  assert(worker.logpush === false && isDeepStrictEqual(worker.tail_consumers, []));
+  const { subdomain, observability, references } = worker;
+  onlyKeys(subdomain, ["enabled", "previews_enabled", "url", "preview_url_suffix"]);
+  assert(subdomain.enabled === false && subdomain.previews_enabled === false);
+  onlyKeys(observability, ["enabled", "head_sampling_rate", "redact_query_string", "logs", "traces"]);
+  assert(observability.enabled === false);
+  for (const key of ["logs", "traces"]) {
+    const options = observability[key];
+    onlyKeys(options, ["enabled", "head_sampling_rate", "persist", "destinations", ...(key === "logs" ? ["invocation_logs"] : [])]);
+    assert(options.enabled === false && isDeepStrictEqual(options.destinations, []));
+  }
+  onlyKeys(references, ["domains", "workers", "durable_objects", "dispatch_namespace_outbounds", "queues"]);
+  assert(isDeepStrictEqual(references.dispatch_namespace_outbounds, []) && isDeepStrictEqual(references.queues, []));
+  for (const domain of references.domains) onlyKeys(domain, ["id", "hostname", "zone_id", "zone_name"]);
+  assert(isDeepStrictEqual(references.domains.map(d => d.hostname), config.domains.map(d => d.hostname)));
+  if (config.env.BROKER) {
+    assert(isDeepStrictEqual(references.workers, []) && references.durable_objects.length === 1);
+    const [broker] = references.durable_objects;
+    onlyKeys(broker, ["worker_id", "worker_name", "namespace_id", "namespace_name"]);
+    assert(broker.worker_id === worker.id && broker.worker_name === worker.name && hash(broker.namespace_id) === namespace);
+  } else {
+    assert(isDeepStrictEqual(references.durable_objects, []) && Array.isArray(references.workers) && references.workers.length <= 1);
+    for (const caller of references.workers) {
+      onlyKeys(caller, ["id", "name"]);
+      assert(typeof caller.id === "string" && caller.id && validName(caller.name));
+    }
+  }
+}
+
+// Reject newly exposed settings until reviewed. These are the fields returned
+// by the supported CLI with --include modules, plus the older script metadata.
+const versionKeys = [
+  "id", "number", "startup_time_ms", "compatibility_date", "compatibility_flags", "main_module",
+  "annotations", "exports", "usage_model", "urls", "source", "created_on", "modules", "bindings",
+  "env", "author_id", "author_email", "resources",
+];
+
+export function checkVersion(data, id, rebuilt, config, phase, namespace, workerIdSHA256) {
+  const input = parse(data);
+  if (workerIdSHA256 !== undefined) {
+    assert(phase === "pinned" && isDeepStrictEqual(Object.keys(input).sort(), ["version", "worker"]));
+    checkWorker(input.worker, config, workerIdSHA256, namespace);
+    assert(input.version.env && input.version.usage_model === "standard");
+  }
+  const version = workerIdSHA256 === undefined ? input : input.version;
+  if ("usage_model" in version) assert(version.usage_model === "standard");
+  onlyKeys(version, versionKeys);
   assert(version.id === id && version.main_module === config.manifest.mainModule);
   assert(isDeepStrictEqual(version.urls, []));
   assert(Array.isArray(version.modules));
   assert(isDeepStrictEqual(version.modules.map(m => m.name).sort(), Object.keys(config.manifest.modules).sort()));
-  for (const { name, content_type, content_base64 } of version.modules) {
+  for (const module of version.modules) {
+    assert(isDeepStrictEqual(Object.keys(module).sort(), ["content_base64", "content_type", "name"]));
+    const { name, content_type, content_base64 } = module;
     const mime = name === wasmName ? "application/wasm" : "application/javascript+module";
     assert(content_type === mime && typeof content_base64 === "string");
     const bytes = readFileSync(join(rebuilt, name));
     assert(bytes.toString("base64") === content_base64, "Version module mismatch");
   }
-  return checkSettings(version, config, phase, namespace);
+  return { ...checkSettings(version, config, phase, namespace), ...(workerIdSHA256 && { workerIdSHA256 }) };
 }
 
 export async function approvedPolicy(edition, approval) {
@@ -286,12 +368,13 @@ export async function approvedPolicy(edition, approval) {
   return { snapshotFingerprint, scopeFingerprint, policyFingerprint };
 }
 
-async function rebuild([mode, edition, file, pin, output, approval, version, phase, namespace]) {
+async function rebuild([mode, edition, file, pin, output, approval, review]) {
+  const { version, phase, namespace, programs, workerIdSHA256 } = JSON.parse(review);
   assert(mode === "prepare" || mode === "verify");
   const name = ["mail", "expanded"].includes(edition) ? "m365" : edition;
   const bytes = readFileSync(file);
   assert.equal(hash(bytes), pin);
-  const config = privateDescriptor(name, edition === "expanded", parse(bytes));
+  const config = privateDescriptor(name, edition === "expanded", parse(bytes), programs);
   const policy = await approvedPolicy(edition, approval);
   const path = resolve(projects[name], "private", basename(file));
   mkdirSync(dirname(path));
@@ -308,8 +391,8 @@ async function rebuild([mode, edition, file, pin, output, approval, version, pha
     assemble(join(output, "upload"), built, config);
   }
   const digests = compare(output, built, config, mode === "prepare");
-  const readback = version ? checkVersion(readFileSync(0), version, built, config, phase, namespace) : undefined;
-  return { main: config.manifest.mainModule, ...digests, ...policy, readback };
+  const readback = version ? checkVersion(readFileSync(0), version, built, config, phase, namespace, workerIdSHA256) : undefined;
+  return { main: config.manifest.mainModule, ...digests, ...policy, programs, readback };
 }
 
 if (import.meta.main) {

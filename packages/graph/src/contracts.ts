@@ -232,7 +232,8 @@ function parameters(spec: ReadSpec) {
       ids["driveItem-id"] === "driveItemId" && args.driveId === "driveId" && args.driveItemId === "driveItemId" &&
       driveId?.kind === "files.drive" && driveId.from.length === 1 && driveId.from[0] === "files.drives.list" &&
       !driveId.parents?.length && driveItemId?.kind === "files.driveItem" &&
-      driveItemId.from.every(op => op === "files.drive.root.children.list" || op === "files.drive.item.children.list") &&
+      driveItemId.from.every(op => op === "files.drive.root.children.list" || op === "files.drive.item.children.list" ||
+        op === namedRoot && spec.op === "excel.worksheets.list") &&
       driveItemId.parents?.length === 1 && driveItemId.parents[0] === "driveId");
     bound.add("driveId");
   }

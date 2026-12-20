@@ -27,8 +27,8 @@ export function programs(storage: Pick<DurableObjectStorage, "sql" | "sync">, en
   const access = programAccess(selected?.programReads, selected?.reads);
   const { sql } = storage;
   const { LOADER, PROGRAMS_VERIFIED, PROGRAMS_MONTHLY_LIMIT } = env;
-  const enabled = !!LOADER && PROGRAMS_VERIFIED === PROGRAM_SEAL && typeof PROGRAMS_MONTHLY_LIMIT === "string" &&
-    /^(?:[1-9]\d{0,2}|1000)$/.test(PROGRAMS_MONTHLY_LIMIT);
+  const enabled = typeof LOADER?.load === "function" && PROGRAMS_VERIFIED === PROGRAM_SEAL &&
+    typeof PROGRAMS_MONTHLY_LIMIT === "string" && /^(?:[1-9]\d{0,2}|1000)$/.test(PROGRAMS_MONTHLY_LIMIT);
   if (enabled) sql.exec("CREATE TABLE IF NOT EXISTS program_budget(id INTEGER PRIMARY KEY, month TEXT, used INTEGER)");
   let active: { lineage: string; controller: AbortController; deadline: number } | undefined;
 

@@ -39,6 +39,15 @@ export function workbookTask(t: Transport) {
     (id === "worksheet.tasks.list" || id === "worksheet.task.get" || id === "comment.task.get");
 }
 
+// The worksheet list can use an explicitly selected workbook lookup. Its
+// downstream read consumers still require a separately listed file.
+export function listingOnly(rules: Record<string, { from: string[]; kind: string }> | undefined) {
+  const item = rules?.driveItemId;
+  if (!item?.from.includes("files.drive.root.byName.get")) return rules;
+  assert.deepEqual(item.from, ["files.drive.root.children.list", "files.drive.item.children.list", "files.drive.root.byName.get"]);
+  return { ...rules, driveItemId: { ...item, from: item.from.slice(0, 2) } };
+}
+
 // A chart also depends on the worksheet that produced it. Build the expected
 // parent chain in order. No display name can replace a sealed reference.
 export function assetTemplate(t: Transport, tail: string, registry: ReadonlyMap<string, Transport>) {
@@ -69,7 +78,7 @@ export function assetTemplate(t: Transport, tail: string, registry: ReadonlyMap<
     "missing workbook asset producer");
     const proof = JSON.parse(parent.preconditions);
     assert.deepEqual(proof.produces, type === "workbookName" ? { field: "name", kind, as: key } : { field: "id", kind });
-    assert.deepEqual(proof.consumes, consumes);
+    assert.deepEqual(path === "worksheets" ? listingOnly(proof.consumes) : proof.consumes, consumes);
     assert.deepEqual(proof.args, args);
     assert.deepEqual(proof.ids, ids);
     consumes[key] = { kind, from: [from], parents: Object.keys(args) };

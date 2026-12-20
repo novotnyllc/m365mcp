@@ -4,6 +4,8 @@ import { booleanFunctions } from "./boolean-functions.ts";
 import { numericFunctions } from "./numeric-functions.ts";
 import type { resolveReferences } from "./references.ts";
 import { GraphError, object } from "./mail.ts";
+import { checkNamedFile, rootChecks } from "./file-evidence.ts";
+import { namedRoot } from "./root-name.ts";
 import { identifiers } from "./projection.ts";
 
 const mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
@@ -91,7 +93,7 @@ export type WorkbookCall = {
 // The default-drive item GET is only attempted with a reference from an existing
 // owned business drive and an item snapshot. Never look up a bare /me/drive.
 export async function readWorkbook(url: string, proof: Awaited<ReturnType<typeof resolveReferences>> | undefined,
-  send: (call: WorkbookCall) => Promise<Record<string, unknown>>, body?: string, version: Version = "v1.0") {
+  send: (call: WorkbookCall) => Promise<Record<string, unknown>>, tenant: string, body?: string, version: Version = "v1.0") {
   const snapshot = proof?.workbooks.get("driveItemId");
   const id = proof?.args.driveItemId;
   if (!snapshot || !proof?.business.has("driveId") || typeof id !== "string" ||
@@ -103,12 +105,18 @@ export async function readWorkbook(url: string, proof: Awaited<ReturnType<typeof
   }
   const endpoint = (path: string) => "https://graph.microsoft.com/" + version +
     path.replace("{driveItem-id}", encodeURIComponent(id));
+  // A sheet from a name lookup cannot broaden any other workbook read,
+  // even when paired with an independently listed handle for the same file.
+  const named = proof.ancestors.some(issuer => issuer.id === namedRoot);
+  if (named && (version !== "v1.0" || url.split("?")[0] !== endpoint(item + "/workbook/worksheets") ||
+      proof.files.get("driveItemId")?.kind !== "xlsx")) throw new GraphError("invalid_arguments");
   const [metadata, begin, end] = routes;
   const deadline = Date.now() + 12_000;
   const check = async () => {
     const target = new URL(endpoint(metadata.path));
-    target.searchParams.set("$select", [...workbookFields, "cTag"].join(","));
+    target.searchParams.set("$select", (named ? rootChecks : [...workbookFields, "cTag"]).join(","));
     const current = await send({ url: target.href, deadline, method: metadata.method, status: 200 });
+    if (named) checkNamedFile(current, tenant, proof.args, proof.files.get("driveItemId"));
     if (current.id !== id || !object(current.parentReference) || current.parentReference.driveId !== proof.args.driveId ||
       workbookDigest(current) !== snapshot || typeof current.cTag !== "string" || !current.cTag || current.cTag.length > 512 ||
       Object.hasOwn(current, "@odata.nextLink")) throw new GraphError("provider_error");
