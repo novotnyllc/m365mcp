@@ -3,7 +3,7 @@ const families: [string, string, string][] = [
   ["Identity governance", "Access reviews, role assignment and authentication policy administration",
     "identityGovernance roleManagement identity privilegedAccess identityProtection trustFramework accessReviews accessReviewDecisions privilegedRoleAssignments privilegedApproval privilegedRoleAssignmentRequests privilegedRoles privilegedSignupStatus privilegedOperationEvents governanceRoleAssignmentRequests governanceRoleAssignments governanceRoleSettings governanceRoleDefinitions governanceSubjects governanceResources riskDetections riskyUsers authenticationMethodDevices authenticationMethodsPolicy authenticationMethodConfigurations identityProviders certificateAuthorities certificateBasedAuthConfiguration"],
   ["Tenant configuration", "Organization, subscription, network and domain administration",
-    "admin policies tenantRelationships administrativeUnits domains domainDnsRecords organization subscribedSkus onPremisesPublishingProfiles networkAccess allowedDataLocations mobilityManagementPolicies filteringPolicies contracts"],
+    "admin policies tenantRelationships backupRestore administrativeUnits domains domainDnsRecords organization subscribedSkus onPremisesPublishingProfiles networkAccess networkAccessRoot allowedDataLocations mobilityManagementPolicies filteringPolicies contracts"],
   ["Directory administration", "Directory management and generic object inventory, outside user-context colleague lookup",
     "directory directoryRoles directoryObjects directoryRoleTemplates directorySettingTemplates groupLifecyclePolicies groupSettings groupSettingTemplates scopedRoleMemberships invitations"],
   ["Application administration", "Application registration, enterprise principals and consent grants",
@@ -24,6 +24,17 @@ const workloadAdmin = new Set([
   "security/alerts", "security/alerts_v2", "security/tiIndicators", "security/incidentTasks",
 ]);
 
+const administration = new Map([
+  ["teamwork/devices", "Teams device fleet management"],
+  ["teamwork/teamsAppSettings", "Organization-wide Teams app configuration"],
+  ["external/authorizationSystems", "Cloud authorization system inventory"],
+  ["external/industryData", "Industry data connector provisioning"],
+  ["security/labels", "Tenant retention labels and records management file plans"],
+  ["security/secureScores", "Organization security posture reporting"],
+  ["security/secureScoreControlProfiles", "Organization security score controls"],
+  ["copilot/reports", "Organization-wide Copilot usage reporting"],
+]);
+
 const accountAdmin = new Set([
   "authentication", "managedDevices", "pendingAccessReviewInstances", "devices", "cloudPCs",
   "ownedDevices", "registeredDevices", "appConsentRequestsForApproval", "appRoleAssignments",
@@ -41,7 +52,7 @@ const topics: [string, string][] = [
   ["SharePoint", "sites followedSites sharePoint termStore"],
   ["Teams", "teams team joinedTeams teamwork chats presence presences teamTemplateDefinition teamsTemplates"],
   ["Calendar", "calendar calendars calendarGroups events calendarView findMeetingTimes reminderView findRooms findRoomLists places findMeetingLocations"],
-  ["People", "contactFolders contacts people photos photo manager directReports transitiveReports profile"],
+  ["People", "contactFolders contactfolders contacts people photos photo manager directReports transitiveReports profile"],
   ["Mail", "mailFolders messages sendMail getMailTips inferenceClassification mailboxSettings conversations threads translateExchangeIds notes outlook"],
 ];
 
@@ -53,18 +64,37 @@ export function scope(path: string) {
   const parts = segments(path);
   const root = parts[0] ?? "";
   const account = root === "me" || root === "users" || root === "groups";
-  const selector = account && root !== "me" && parts[1]?.startsWith("{") ? 2 : 1;
+  const identifier = parts[1] ?? "";
+  const byId = /^\{[^/]*\}$|^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(identifier);
+  const selector = account && root !== "me" && byId ? 2 : 1;
   const navigation = parts.slice(selector).filter(p => !p.startsWith("{"));
   const first = parts[selector] ?? "";
   for (const [topic, reason, roots] of families) {
-    if (roots.split(" ").includes(root)) return { topic, subgroup: root, reason };
+    if (roots.toLowerCase().split(" ").includes(root.toLowerCase())) return { topic, subgroup: root, reason };
   }
   const family = root + "/" + first;
+  const justification = administration.get(family);
+  if (justification) return { topic: "Workload administration", subgroup: family, reason: justification };
   if (workloadAdmin.has(family)) {
     return { topic: "Workload administration", subgroup: family, reason: "Tenant recovery, migration, billing or security operations" };
   }
   if (account && accountAdmin.has(first)) {
     return { topic: "Account administration", subgroup: first, reason: "Device, credential, role or license management" };
+  }
+  // A nested planner or mailbox path can refer to a template or a different service.
+  if (root === "teamTemplateDefinition" || family === "teamwork/deletedTeams") {
+    return { topic: "Teams", subgroup: root === "teamwork" ? first : root };
+  }
+  if (family === "copilot/conversations" || root === "messageRecipients" ||
+      root === "employeeExperience" || first === "employeeExperience" ||
+      root === "bookingBusinesses" || family.toLowerCase() === "solutions/bookingbusinesses") {
+    return { topic: "Cross-workload review", subgroup: account ? first : root };
+  }
+  if (family === "communications/getPresencesByUserId") return { topic: "Teams", subgroup: "presence" };
+  if (account && first === "tasks") return { topic: "Tasks", subgroup: "tasks" };
+  if (account && first === "distributionLists") return { topic: "People", subgroup: first };
+  if (account && first === "settings" && navigation[1] === "workHoursAndLocations") {
+    return { topic: "Calendar", subgroup: "workHoursAndLocations" };
   }
   // Use the owning workload before interpreting overloaded nouns like messages and attachments.
   const resources = account ? navigation : [root, ...navigation];

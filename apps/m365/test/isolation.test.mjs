@@ -63,10 +63,14 @@ async function setup(t, limit = "100") {
         const url = new URL(request.url);
         if (url.origin !== "https://graph.microsoft.com") return new Response("unexpected", { status: 403 });
         const last = url.searchParams.has("$skip");
-        return Response.json({ value: [{
-          id: last ? "M2" : "M1", conversationId: "TH", from: null, subject: "Mail", isRead: false,
-          receivedDateTime: last ? "2026-12-17T00:00:00Z" : "2026-12-18T00:00:00Z",
-        }], ...(!last && { "@odata.nextLink": url.href + "&$skip=1" }) });
+        const message = (id, receivedDateTime) => ({
+          id, conversationId: "TH", from: null, subject: "Mail", isRead: false, receivedDateTime,
+        });
+        return Response.json(last ? {
+          value: [message("M2", "2026-12-14T00:00:00Z"), message("M3", "2026-12-13T23:59:59Z")],
+        } : {
+          value: [message("M1", "2026-12-18T00:00:00Z")], "@odata.nextLink": url.href + "&$skip=1",
+        });
       },
     }],
   }));
@@ -85,7 +89,7 @@ async function setup(t, limit = "100") {
 const count = `let cursor, n = 0;
 do {
   const page = await read("mail.unread", {}, cursor);
-  n += page.items.filter(m => m.receivedDateTime >= "2026-12-14").length;
+  n += page.items.filter(m => m.receivedDateTime >= "2026-12-14" && m.receivedDateTime < "2026-12-21").length;
   cursor = page.cursor;
 } while (cursor);
 return { data: n };`;
@@ -106,8 +110,13 @@ test("workerd isolates guest globals and reports actual page coverage", async t 
   assert.equal(requests.length, 0);
   const first = await send("", { direct: {} });
   const last = await send("", { direct: { cursor: first.cursor } });
+  const week = [...first.items, ...last.items].filter(item => {
+    const time = Date.parse(item.receivedDateTime);
+    return Date.UTC(2026, 11, 14) <= time && time < Date.UTC(2026, 11, 21);
+  });
+  assert.deepEqual(week.map(item => item.id), ["M1", "M2"]);
   assert.deepEqual(await send(count), {
-    data: first.items.length + last.items.length, coverage: { calls: 2, complete: true },
+    data: week.length, coverage: { calls: 2, complete: true },
   });
   assert.deepEqual(await send('return {data:(await read("mail.unread", {})).items.length}'),
     { data: 1, coverage: { calls: 1, complete: false } });

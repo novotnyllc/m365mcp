@@ -103,7 +103,7 @@ export function inventory(
   const paths = object(document.paths);
   const selected = policy.selected.filter(s => s.version === version);
   selected.forEach(checkPurpose);
-  const docs = new Map([...pages].map(([slug, page]) => [slug, reference(page, includes)]));
+  const docs = new Map([...pages].map(([slug, page]) => [slug, reference(page, includes, version)]));
   const references = new Map<string, string[]>();
   for (const [slug, page] of docs) {
     for (const key of page.requests) {

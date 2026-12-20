@@ -41,9 +41,7 @@ function permitted(grant) {
   return operations.filter(action => grant.rights.some(right => right.id === action.right));
 }
 
-// Measure raw JSON-RPC bodies, including compatibility text, before parsing.
 function session(grant, changes) {
-  const frames = [];
   const reads = [];
   const mail = {
     read(current, op, args) {
@@ -57,6 +55,13 @@ function session(grant, changes) {
       })] };
     },
   };
+  return { reads, ...wireSession(request => mcp(request, grant, mail, {}, changes)) };
+}
+
+// Measure raw JSON-RPC bodies, including compatibility text, before parsing.
+export function wireSession(send) {
+  const frames = [];
+  let elapsed = 0;
   async function rpc(method, name, input, error = false) {
     const id = frames.length + 1;
     const params = { _meta: {
@@ -71,9 +76,11 @@ function session(grant, changes) {
         "MCP-Protocol-Version": version, "MCP-Method": method, ...(name && { "MCP-Name": name }),
       },
     });
-    const response = await mcp(request, grant, mail, {}, changes);
+    const start = performance.now();
+    const response = await send(request);
     assert.equal(response.status, 200);
     const raw = await response.text();
+    elapsed += performance.now() - start;
     const frame = { method: name ?? method, selector: input?.op ?? input?.topic, request: size(body), response: size(raw) };
     frames.push(frame);
     const limit = method === "tools/list" ? 4999 : name === discover ? input.op ? 12288 : 4096 : 32768;
@@ -85,7 +92,7 @@ function session(grant, changes) {
     return reply.result;
   }
   return {
-    frames, reads, rpc,
+    frames, rpc, elapsedMs: () => elapsed,
     async call(name, args, error) {
       return (await rpc("tools/call", name, args, error)).content[0].text;
     },
@@ -133,7 +140,7 @@ async function score(grant, state, locale, prompts) {
   return { tenant: grant.identity.tid, state, locale, first, hits: prompts.length - misses.length, tasks: prompts.length, misses };
 }
 
-function journey(frames, prompt, answer) {
+export function journey(frames, prompt, answer) {
   const wire = total(frames.flatMap(frame => [frame.request, frame.response]));
   return { frames, wire, throughAnswer: total([wire, size(prompt), size(answer)]) };
 }
@@ -316,7 +323,7 @@ export async function measure() {
   }
   return {
     scope: "Scripted mail reads and local proposal only. No approval or dispatch. Fresh intent IDs and synthetic tickets vary in token count. Cold loads both grants. Warm omits cached setup. Raw JSON-RPC plus prompt and scripted answer, no HTTP headers or host framing.",
-    unmeasured: ["host and competing connector selection", "ambiguous sender resolution", "live Graph", "full catalog", "JS and latency"],
+    unmeasured: ["host and competing connector selection", "ambiguous sender resolution", "live Graph", "full catalog", "JS and latency (see weekly-unread.mjs)"],
     encoding: "o200k_base", definitions: size(JSON.stringify(descriptors)), accounts, startup, profiles,
     metric: "First and top-three hits (first, hits) for the expected operation in discovery. Separate scripted prompts and exact catalog labels. Account and execution are preselected. No model or host choice is scored.",
     optionalProfiles, retrieval, exactLabels, journeys, refusal: await refusals(grants[1]), proposal: await proposal(),
