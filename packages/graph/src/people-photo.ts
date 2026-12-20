@@ -54,10 +54,13 @@ export function photoPolicy(spec: ReadSpec) {
   return expected;
 }
 
-export function checkPhoto(row: unknown, size: unknown) {
+export function checkPhoto(row: unknown, size: unknown, folderId?: unknown) {
   const bound = size === undefined ? 0x7fffffff : Number(photoSize.parse(size).split("x")[0]);
   const dimension = (n: unknown) => typeof n === "number" && Number.isInteger(n) && n > 0 && n <= bound;
+  // A profilePhoto has its own ID and no required parent field. Folder reads
+  // use the contact's move-sensitive ID, sealed under the selected folder.
   if (!object(row) || !dimension(row.width) || !dimension(row.height) ||
+      (folderId !== undefined && Object.hasOwn(row, "parentFolderId") && row.parentFolderId !== folderId) ||
       (row["@odata.type"] !== undefined && row["@odata.type"] !== "#microsoft.graph.profilePhoto")) {
     throw new GraphError("provider_error");
   }

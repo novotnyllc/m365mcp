@@ -780,7 +780,9 @@ export function defineRead(descriptor: ReadSpec) {
         if (property(row, name.split(".")) !== args[key]) throw new GraphError("provider_error");
       }
       if (profileSummary) checkProfileSummary(row, profileSummary);
-      if (photo && !binary) checkPhoto(row, args.size);
+      if (!binary && (photo || (scope === "Contacts.Read" && documentation === "profilephoto-get"))) {
+        checkPhoto(row, args.size, args.folderId);
+      }
       if (planner) checkPlannerParent(planner, row, args);
       if (instance && (property(row, ["id"]) === args.eventId ||
           !["occurrence", "exception"].includes(String(property(row, ["type"]))))) throw new GraphError("provider_error");
