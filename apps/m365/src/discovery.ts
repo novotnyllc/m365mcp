@@ -6,7 +6,7 @@ import { GraphError, type Operation } from '@m365mcp/graph/src/mail.ts';
 import { referenceExample } from '@m365mcp/graph/src/reference-format.ts';
 import { operations, rights } from '@m365mcp/graph/src/catalog.ts';
 import { selectionIntent, propertyScore } from './selection-intent.ts';
-import { readIntent, readScope } from './read-intent.ts';
+import { libraryIntent, readIntent, readScope } from './read-intent.ts';
 import { excelIntent } from './excel-intent.ts';
 import { intent, affinity, changeIntent } from './intent.ts';
 import { canRun, programRight } from './program-policy.ts';
@@ -291,9 +291,11 @@ function rank(task: string, choices: Choice[], lang: Language, room: number, opt
   const phrase = '_' + words.join('_') + '_';
   const identifier = !request.keys.has('exactRoot') && /^[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}\p{M}_-]+)+$/u.test(text);
   const read = !identifier && !request.directed && !formula;
+  const library = read ? libraryIntent(text) : undefined;
+  if (library === null) return guidance[lang].clarify;
   const scope = read ? readScope(request.keys) : undefined;
   const property = read ? selectionIntent(text, request.keys) : undefined;
-  const preferred = read ? readIntent(text, request.keys) : undefined;
+  const preferred = read ? library ?? readIntent(text, request.keys) : undefined;
   const japanese = (word: string) => /[\p{Script=Han}\p{Script=Katakana}\p{Script=Hiragana}]/u.test(word);
   const fold = (word: string) => word.normalize('NFD').replace(/\p{M}/gu, '');
   const latin = words.filter(word => /\p{Script=Latin}/u.test(word)).map(fold);
@@ -375,10 +377,13 @@ function rank(task: string, choices: Choice[], lang: Language, room: number, opt
     return guidance[lang].clarify;
   }
   const matches = choices.flatMap(choice => {
+    if (library && choice.right.id !== library) return [];
     const context = choice.context ? score(choice.right.id, choice.context) : 0;
     if (choice.context && !context) return [];
     const id = choice.right.id;
     const exactChoice = Object.values(choice.labels).some(value => normalize(value) === text) || text === id.toLowerCase();
+    // Location names alone (e.g. "my Teams") are not requests for file access.
+    if (!library && !exactChoice && /^files\.(teams|shared|sharepoint)\./.test(id)) return [];
     const change = choice.right.effect !== 'read';
     const off = choice.status !== 'on';
     // Only eligible options reach this step. Inactive actions can contribute
@@ -413,7 +418,7 @@ function rank(task: string, choices: Choice[], lang: Language, room: number, opt
   // recommendation, even when the permission happens to be on.
   if (first && read && !request.keys.size && !preferred && !property && first.score < 2)
     return guidance[lang].clarify;
-  if (!first && scope) return guidance[lang].clarify;
+  if (!first && (scope || library)) return guidance[lang].clarify;
   if (!first) throw new GraphError('unavailable');
   // A lexical advantage cannot choose between different mutations.
   if (first.score < 100 && matches.filter(m => m.choice.right.effect !== 'read').length > 1)
