@@ -646,7 +646,7 @@ test("shared changes use resolved targets across connections, with independent r
   const separate = await preview(unrelated);
   assert.doesNotMatch(await separate.clone().text(), /acknowledgment/);
   f.graph = get;
-  assert.match(await (await f.consent(separate)).text(), /Completed/);
+  assert.match(await (await f.consent(separate)).text(), /Accepted.*Completion is unconfirmed.*Check Planner/);
   const writes = calls.filter(r => r.method === "PATCH");
   assert.deepEqual(writes.map(r => new URL(r.url).pathname), ["/v1.0/planner/tasks/taskId", "/v1.0/planner/tasks/otherTask"]);
   assert.ok(writes.every(r => r.headers.get("If-Match") === 'W/"1"'));
@@ -871,7 +871,7 @@ test("a Planner step shows the parent task, fixed unchecked value and order warn
     assert.match(html, /reorder|cambiar el orden|順序を変更/);
     if (lang === "en") {
       assert.ok(calls.every(r => r.method === "GET"));
-      assert.match(await (await f.consent(page)).text(), /Completed/);
+      assert.match(await (await f.consent(page)).text(), /Accepted.*Completion is unconfirmed.*Planner/);
     } else {
       if (lang === "es") details["@odata.etag"] = 'W/"v2"';
       else task.title = "Release update";

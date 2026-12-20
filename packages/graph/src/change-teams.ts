@@ -1,3 +1,4 @@
+import { effectReceipt } from "./effect-receipt.ts";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { parseUniqueJSON } from "@m365mcp/broker/src/body.ts";
@@ -346,20 +347,8 @@ function checkCreated(row: Snapshot, ids: Snapshot, payload: Snapshot, quote?: Q
 }
 
 async function outcome(response: Response, url: string, status: number, verifyCreated: VerifyCreated): Promise<EffectOutcome> {
-  const misdirected = response.redirected || (response.url !== "" && response.url !== url);
-  if (misdirected || response.status !== status) {
-    void response.body?.cancel().catch(() => {});
-    if (!misdirected && [404, 409, 410, 412].includes(response.status)) return { status: "Rejected", conflict: true };
-    if (!misdirected && [400, 401, 403, 405, 413, 415, 422, 429].includes(response.status)) return { status: "Rejected" };
-    return { status: "Unknown" };
-  }
-  if (status === 204) {
-    // Reactions and visibility return no evidence of the resulting state.
-    const length = response.headers.get("Content-Length");
-    check(!response.body && (length === null || length === "0") &&
-      !response.headers.has("Transfer-Encoding") && !response.headers.has("Content-Range"));
-    return { status: "Accepted" };
-  }
+  const receipt = await effectReceipt(response, url, status);
+  if (receipt) return receipt;
   if (status === 200) {
     // forwardToChatResult identifies neither the source nor the actor. The
     // approved action does not authorize reading the new destination message.

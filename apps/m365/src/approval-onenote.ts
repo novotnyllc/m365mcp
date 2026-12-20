@@ -66,14 +66,14 @@ export function notesApproval(change: ChangeContract): ApprovedChange {
           : "Se añadirá un párrafo al final de esta página. Quienes tengan acceso al bloc de notas podrán ver el texto añadido.",
         changed: "El destino ha cambiado. Comprueba el bloc de notas y la sección en OneNote antes de solicitar otra aprobación.",
         reconcile: create ? "Busca la nueva página en la sección de OneNote. No vuelvas a crearla si el resultado sigue siendo incierto."
-          : "Comprueba el final de la página en OneNote. No vuelvas a añadir el texto si el resultado sigue siendo incierto.",
+          : "Busca el nuevo párrafo al final de la página en OneNote. No repitas la solicitud.",
       },
       ja: {
         consequence: create ? "このセクションにページを作成します。ノートブックにアクセスできる人にタイトルと本文が表示されます。"
           : "このページの末尾に段落を追加します。ノートブックにアクセスできる人に追加したテキストが表示されます。",
         changed: "変更先が変わりました。OneNote でノートブックとセクションを確認し、改めて承認を依頼してください。",
         reconcile: create ? "OneNote のセクションで新しいページを確認してください。結果が不明な間は作成を繰り返さないでください。"
-          : "OneNote でページ末尾を確認してください。結果が不明な間は追記を繰り返さないでください。",
+          : "OneNote でページ末尾に新しい段落があるか確認してください。同じ操作を繰り返さないでください。",
       },
     },
   };

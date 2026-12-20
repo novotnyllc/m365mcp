@@ -1,4 +1,4 @@
-import { boundedText } from "@m365mcp/broker/src/body.ts";
+import { effectReceipt } from "./effect-receipt.ts";
 import type { MailProof } from "./mail-references.ts";
 import { editBody } from "./draft-body.ts";
 import { detail, GraphError, id, object } from "./mail.ts";
@@ -130,24 +130,15 @@ async function once(wire: Request, throttle: (wait: number) => void) {
 async function outcome(wire: Request, state: State, throttle: (wait: number) => void): Promise<MailOutcome> {
   try {
     const response = await once(wire, throttle);
-    const { status } = response;
-    if (response.redirected || status >= 300) {
-      void response.body?.cancel().catch(() => {});
-      if (!response.redirected) {
-        if ([404, 409, 410, 412].includes(status)) return { status: "Rejected", conflict: true };
-        if ([400, 401, 403, 405, 413, 415, 422, 429].includes(status)) return { status: "Rejected" };
-      }
-    } else if (state.route === send) {
-      const empty = !response.body || await boundedText(response, 1) === "";
-      if (status === 202 && empty) return { status: "Accepted" };
-    } else {
-      const data = await graphObject(response, state.route === edit ? 200 : 201);
-      if (state.route === edit && (Object.hasOwn(data, "@odata.etag") || response.headers.has("ETag"))) {
-        verified(draftTag(data, response.headers) !== state.etag);
-      }
-      if (!Object.hasOwn(data, "@odata.nextLink") && typeof data.id === "string" && id.test(data.id) && state.validate?.(data)) {
-        return { status: "Completed", id: data.id };
-      }
+    const status = state.route === send ? 202 : state.route === edit ? 200 : 201;
+    const receipt = await effectReceipt(response, wire.url, status);
+    if (receipt) return receipt;
+    const data = await graphObject(response, status);
+    if (state.route === edit && (Object.hasOwn(data, "@odata.etag") || response.headers.has("ETag"))) {
+      verified(draftTag(data, response.headers) !== state.etag);
+    }
+    if (!Object.hasOwn(data, "@odata.nextLink") && typeof data.id === "string" && id.test(data.id) && state.validate?.(data)) {
+      return { status: "Completed", id: data.id };
     }
   } catch {
     // The provider may have committed before an interrupted or unreadable response.
