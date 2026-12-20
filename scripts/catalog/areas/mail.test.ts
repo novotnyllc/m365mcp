@@ -203,3 +203,22 @@ test("only named recall and unsubscribe approvals pair with the exact ordered lo
   assert.throws(() => resolve([{ ...first, transportId: second.transportId }, second]));
   assert.throws(() => resolve(actionResolutions, trustedChanges(actions, [])));
 });
+
+test("only the three documented, separately delegated Inbox requests have shared mailbox evidence", () => {
+  for (const suffix of ["", "/messages", "/messages/{}"]) {
+    const path = "/users/{}/mailfolders('Inbox')" + suffix;
+    const request = "GET " + path;
+    const source: Source = {
+      kind: "documentation", topic: "Mail", subgroup: "shared-inbox", version: "v1.0",
+      id: "v1.0:concepts/outlook-share-messages-folders.md#" + request, method: "GET", request, path,
+      documentation: "outlook-share-messages-folders", scopes: ["Mail.Read.Shared"],
+    };
+    const family = classify(area, source);
+    assert.equal(family?.target, "named user mailbox / shared Inbox");
+    assert.equal(family?.effect, "read");
+    for (const changed of [{ scopes: ["Mail.Read"] }, { scopes: ["Calendars.Read.Shared"] }, { version: "beta" },
+      { id: "unverified" }, { request: "GET /me/messages" }, { method: "POST" }]) {
+      assert.equal(classify(area, { ...source, ...changed }), undefined);
+    }
+  }
+});

@@ -32,6 +32,8 @@ const cases: Example[] = [
   }],
   ["mail.folders.operations", "Mail.Read", "beta/me/mailFolders/F%3D/operations", { folderId },
     { id: "4a9c8bee-4771-4a30-aafe-ea4221cab9e9", status: "running" }, "provider"],
+  ["mail.folders.operation", "Mail.Read", "beta/me/mailFolders/F%3D/operations/" + category.id,
+    { folderId, operationId: category.id }, { id: category.id, status: "succeeded" }],
   ["mail.folders.messages", "Mail.ReadBasic", "beta/me/mailFolders/F%3D/messages", { folderId },
     { id: messageId, subject: null, isRead: false, isDraft: false }, true],
   ["mail.folders.message", "Mail.ReadBasic", "v1.0/me/mailFolders/F%3D/messages/M%3D", { folderId, messageId },
@@ -81,6 +83,7 @@ const issuers: Record<string, Record<string, string>> = {
   "mail.attachments.inFolder": located,
   "mail.folders.get": { folderId: "mail.folders.targets" },
   "mail.folders.operations": { folderId: "mail.folders.targets" },
+  "mail.folders.operation": { folderId: "mail.folders.get", operationId: "mail.folders.operations" },
   "mail.folders.messages": { folderId: "mail.folders.get" },
   "mail.folders.message": located,
   "mail.messages.status": { messageId: "mail.messages.targets" },
@@ -213,7 +216,7 @@ for (const [op, scope, path, args, expected, page] of cases) {
       assert.throws(() => entry.plan(args).project({ ...row, parentFolderId: "OTHER" }), { code: "provider_error" });
     }
     if (page === "provider") assert.throws(() => entry.plan({ ...args, limit: 1 }), { code: "invalid_arguments" });
-    const queryless = ["mail.folders.operations", "mail.settings.hours", "mail.settings.replies"].includes(op);
+    const queryless = ["mail.folders.operations", "mail.folders.operation", "mail.settings.hours", "mail.settings.replies"].includes(op);
     assert.deepEqual(Object.fromEntries(url.searchParams), queryless ? {} : {
       $select: selected.join(","), ...(page === true && { $top: "3" }),
     });
@@ -232,7 +235,10 @@ test("folder references require matching issuers and a verified message location
   const sibling = (await reader.read(grant, "mail.folders.targets", {})).items[0]?.id;
   const elsewhere = (await reader.read(grant, "mail.folders.get", { folderId: sibling })).items[0]?.id;
   const global = (await reader.read(grant, "mail.messages.targets", {})).items[0]?.id;
+  const operation = await argumentsFor("mail.folders.operation");
   calls.length = 0;
+  await assert.rejects(reader.read(grant, "mail.folders.operation", { ...operation, folderId: elsewhere }),
+    { code: "invalid_arguments" });
   for (const consumer of [op, "mail.folders.message"]) {
     for (const wrong of [{ folderId: elsewhere }, { folderId: refs.get("mail.folders.targets") }, { messageId: global }]) {
       await assert.rejects(reader.read(grant, consumer, { ...input, ...wrong }), { code: "invalid_arguments" });
