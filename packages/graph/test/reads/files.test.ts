@@ -2,7 +2,7 @@ import { exampleDriveId as drive } from "../../src/drive-example.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { trustedReads } from "../../../../scripts/catalog/resolution.ts";
-import { buildOnlyReads, itemVersions, officeReads, reads } from "../../src/reads/files.ts";
+import { buildOnlyReads, itemVersions, officeReads, pendingRootReads, reads } from "../../src/reads/files.ts";
 
 function at(index: number) {
   const read = reads[index];
@@ -100,4 +100,11 @@ test("the redirect read is build-only evidence inside the shared evidence array"
   assert.equal(buildOnlyReads.length, 1);
   assert.equal(reads.includes(buildOnlyReads[0]!), true);
   assert.equal(trustedReads(buildOnlyReads).length, 1);
+});
+
+test("the own business root read is pending and offline, with a protected root producer", () => {
+  assert.equal(pendingRootReads.length, 1);
+  assert.equal(reads.includes(pendingRootReads[0]!), false);
+  assert.equal(pendingRootReads[0]!.operation.op, "files.drive.root.get");
+  assert.equal(JSON.parse(pendingRootReads[0]!.transport.preconditions).produces.kind, "files.driveRoot");
 });

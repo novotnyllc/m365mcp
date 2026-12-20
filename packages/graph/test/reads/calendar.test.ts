@@ -240,6 +240,16 @@ test("a calendar group, owned calendar and event form one protected chain", asyn
     { ...attachment, sourceUrl: "PRIVATE", id: "PRIVATE" });
   assert.deepEqual(files.items, [attachment]);
   const other = reference(await get("groups.calendars", { calendarGroupId }, collection, ownQuery, { ...own, id: "Other" }));
+  const instances = await get("groups.instances", { ...args, ...interval }, single + "/instances", windowQuery, exception);
+  assert.deepEqual(instances.items, [{ ...exception, id: reference(instances) }]);
+  const view = await get("groups.view", { ...parent, ...interval }, path + "/calendarView", windowQuery, exception);
+  const fromView = { ...parent, eventId: reference(view) };
+  await get("groups.event", fromView, path + "/events/Exception%3D", { $select: detailFields },
+    { ...detail, ...exception, recurrence: null });
+  await deny("groups.view", { ...parent, ...interval, calendarGroupId: otherGroup });
+  await deny("groups.view", { ...parent, ...interval, endDateTime: interval.startDateTime });
+  await deny("groups.instances", { ...args, ...interval, calendarId: other });
+  await deny("groups.event", { ...args, eventId: reference(instances) });
   await deny("groups.attachments", { ...args, calendarId: other });
   await deny("groups.event", { ...args, calendarGroupId: otherGroup });
   await deny("groups.events", { ...parent, calendarGroupId: otherGroup });
@@ -267,4 +277,17 @@ test("organization places use documented literal casts with independent rights a
     assert.deepEqual(result.items, [fields]);
     await deny("places." + name, { type: "desk" });
   }
+});
+
+test("a bounded UTC work plan view uses only the pinned function arguments and omits location IDs", async t => {
+  const { get, deny } = fixture(t);
+  const dates = { startDateTime: "2030-02-04T00:00:00Z", endDateTime: "2030-02-05T00:00:00Z" };
+  const row = { start: event.start, end: event.end, workLocationType: "office" };
+  const path = "v1.0/me/settings/workHoursAndLocations/occurrencesView(startDateTime='2030-02-04T00:00:00Z',endDateTime='2030-02-05T00:00:00Z')";
+  const page = await get("work.occurrences", dates, path, { $select: "start,end,workLocationType", $top: "5" },
+    { ...row, id: "PRIVATE", recurrenceId: "PRIVATE", placeId: "PRIVATE", place: { address: "PRIVATE" } });
+  assert.deepEqual(page.items, [row]);
+  await deny("work.occurrences", interval);
+  await deny("work.occurrences", { ...dates, endDateTime: "2030-03-08T00:00:00Z" });
+  await deny("work.occurrences", { ...dates, endDateTime: dates.startDateTime });
 });
