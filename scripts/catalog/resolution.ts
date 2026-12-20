@@ -305,6 +305,7 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
     const ids = workbookEvidence(transport, source.topic, id => members.get(id), pages);
     if (ids) {
       verifyWorkbookChain(transport, byId);
+      if (transport.effect === "write") verifyWorkbookChain(transport, byId, "fileEvidence");
       helpers.set(source.id, ids);
     }
     assert("role" in transport ? transport.role === "change" && (transport.effect === "write" || transport.effect === "send") :
@@ -367,7 +368,7 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
         const get = members.get(review.sourceId);
         assert(get && get.group.status === "review" && get.group.effect === "read" && get.source.topic === binding.source.topic &&
           read.documentation === review.documentation, "unverified preflight source");
-        checkRoute(get.source, read);
+        checkRoute(get.source, read, transport.id === "excel.comments.create" ? workbookTemplate(read, byId) : undefined);
         validateCandidate(get.source, review, pages);
         compare(get.source, review, read);
       }
@@ -431,8 +432,9 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
         reason: proof.reason, evidence: proof.documentation,
         ...(helpers.has(proof.sourceId) && { preflights: helpers.get(proof.sourceId) }),
         ...(proof.siblings && { siblings: proof.siblings.map(p => p.transportId) }),
-        ...(proof.preflights && { preflights: [...new Set([...proof.preflights,
-          ...(proof.siblings ?? []).flatMap(s => s.preflights ?? [])].map(p => p.sourceId))] }) });
+        ...(proof.preflights && { preflights: [...new Set([...(helpers.get(proof.sourceId) ?? []),
+          ...proof.preflights.map(p => p.sourceId),
+          ...(proof.siblings ?? []).flatMap(s => (s.preflights ?? []).map(p => p.sourceId))])] }) });
     }
   }
   for (const { transport, anchor } of registry.values()) {
