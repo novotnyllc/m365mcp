@@ -52,6 +52,12 @@ const picker = (rights, language) => renderChoices({}, rights, { language, selec
 
 test("scoped additions preserve exact authorized selectors and never imply write, search or program access", async () => {
   assert.equal(rows.size, 138);
+  const revised = new Set([
+    "calendar.self.groupCalendar", "calendar.self.calendar",
+    "calendar.mailbox.attachments", "calendar.self.mailbox.attachments",
+    "calendar.self.default.attachments", "calendar.self.named.attachments", "calendar.self.grouped.attachments",
+  ]);
+  for (const id of revised) assert.ok(rows.has(id), id);
   const all = grant(catalog);
   const allowed = release.allowedPrograms(all);
   const sources = searchOperation(all, release.reads).sources.map(s => s.op);
@@ -59,10 +65,12 @@ test("scoped additions preserve exact authorized selectors and never imply write
     const contract = release.reads.find(c => c.right.id === id);
     assert.ok(contract, id);
     const { right, transport } = contract;
-    assert.deepEqual([right.revision, right.scopes, right.effect, transport.method, transport.scope], ["1", [scope], "read", "GET", scope], id);
+    assert.deepEqual([right.revision, right.scopes, right.effect, transport.method, transport.scope],
+      [revised.has(id) ? "2" : "1", [scope], "read", "GET", scope], id);
     assert.ok(release.canRead(all, id), id);
     assert.ok(!release.canPropose(all, id) && !allowed.has(id) && !programSupported(contract) && !sources.includes(id), id);
     const others = catalog.filter(r => r.id !== id);
+    if (revised.has(id)) assert.equal(release.canRead(grant([...others, { ...right, revision: "1" }]), id), false, id);
     for (const change of [{ revision: "other" }, { limits: "other" }, { scopes: [] }]) {
       assert.equal(release.canRead(grant([...others, { ...right, ...change }]), id), false, id);
     }
