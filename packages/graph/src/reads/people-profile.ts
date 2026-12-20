@@ -32,7 +32,7 @@ export const profileReads: readonly ReadContract[] = [
   collection("people.profile.account", "account", "me.profile.ListAccount", "profile-list-accounts",
     { countryCode: text, userPersona: text }, {
       label: { en: "List my profile account regions and types", es: "Ver regiones y tipos de cuenta de mi perfil",
-        ja: "プロフィールのアカウント地域と種別一覧" },
+        ja: "自分のプロフィールの国コードと利用者区分を一覧表示" },
       description: "Read the country code and account category shown on your work profile.",
       terms: "my account country region category país región tipo cuenta perfil アカウント 地域 種別",
     }),
