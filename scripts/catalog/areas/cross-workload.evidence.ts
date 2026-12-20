@@ -118,6 +118,45 @@ add("/groups/{}/validateProperties", "POST", { resource: "group", statement: "gr
 collection("/groups/{}/settings", { resource: "groupsetting", statement: "tenant-wide and object-specific restrictions",
   reason: "Configures directory policy restrictions on a group, separate from group membership." });
 
+const warning = "call-delegation-deprecation](../../includes/call-delegation-deprecation.md)";
+export function callDelegationNotice(body: string) {
+  assert(body.includes("The call delegation APIs in Microsoft Graph beta are deprecated and will stop returning data on December 31, 2026.") &&
+    body.includes("Don't use these APIs in new applications.") && body.includes("Get-CsUserCallingSettings") &&
+    body.includes("isn't a drop-in replacement for applications that require a Microsoft Graph REST API"),
+  "review call delegation service guidance");
+}
+const calls = { resource: "usercloudcommunication", statement: warning,
+  reason: "Microsoft advises against new Graph beta call delegation integrations before the December 31, 2026 cutoff. Get-CsUserCallingSettings is an administrative PowerShell alternative only." };
+for (const root of ["/me/communications", "/users/{}/communications"]) {
+  add(root, "GET PATCH DELETE", calls);
+  add(root + "/callSettings", "GET PATCH DELETE", { ...calls, resource: "callsettings" });
+  for (const relation of ["delegates", "delegators"]) {
+    collection(root + "/callSettings/" + relation, { ...calls, resource: "delegationsettings" });
+  }
+}
+
+const app = "/appCatalogs/teamsApps/{}/appDefinitions/{}";
+add(app + "/bot", "GET", { ...catalog, resource: "teamsappdefinition", statement: "bot specified in the Teams app manifest" });
+for (const color of ["colorIcon", "outlineIcon"]) {
+  for (const tail of ["", "/hostedContent", "/hostedContent/", "/hostedContent/$value"]) {
+    add(app + "/" + color + tail, "GET", { ...catalog, resource: "teamsappicon", statement: "an icon associated with an app on Microsoft Teams" });
+  }
+}
+for (const tail of ["", "/$count", "/{}"]) {
+  add(app + "/dashboardCards" + tail, "GET", { ...catalog, resource: "teamsappdashboardcarddefinition",
+    statement: "dashboard cards details of a teamsApp" });
+}
+// The collection GET already has a separate exclusion on the pinned API page.
+collection("/businessFlowTemplates", { resource: "businessflowtemplate", statement: "Microsoft Entra access reviews feature",
+  reason: "These templates configure Microsoft Entra access reviews." });
+reviewed.delete("GET /businessFlowTemplates");
+const windows = { resource: "windowssetting", statement: "settings from the Windows operating system",
+  reason: "Managing Windows operating system preferences is device configuration." };
+add("/users/{}@{}/settings/windows", "GET DELETE", windows);
+for (const tail of ["/{}", "/{}/instances", "/{}/instances/{}"]) add("/users/{}@{}/settings/windows" + tail, "GET", windows);
+add("/me/print/recentPrinterShares", "GET", { resource: "print", statement: "Universal Print subscription",
+  reason: "Universal Print discovery targets printer shares, separate from file and document sharing." });
+
 export function disposition(source: Source) {
   if (source.topic !== "Cross-workload review" || !source.path || !source.method ||
       (source.version !== "v1.0" && source.version !== "beta")) return;
@@ -126,7 +165,7 @@ export function disposition(source: Source) {
   if (source.version === "beta" && source.method !== "GET" &&
       (path === "/solutions/bookingCurrencies" || path === "/solutions/bookingCurrencies/{}")) return;
   const fact = reviewed.get(source.method + " " + path);
-  if (!fact) return;
+  if (!fact || (fact.statement === warning && source.version !== "beta")) return;
   if (source.version === "beta" && fact.resource === "groupsetting") {
     if (path === "/groups/{}/settings/{}") return; // Existing API-page exclusion.
     return { ...fact, resource: "directorysetting", statement: "available directorySettingTemplates",
@@ -148,7 +187,7 @@ export function assertEvidence({ sources, resourcePages, models }: Evidence) {
     rows.push(JSON.stringify([source.id, source.version, source.method, source.path, source.documentation, source.scopes,
       model?.request, model?.response, model?.collection, model?.target, model?.parent, key]));
   }
-  assert.equal(rows.length, 351, "review cross-workload request inventory");
+  assert.equal(rows.length, 412, "review cross-workload request inventory");
   assert.equal(createHash("sha256").update(JSON.stringify(rows.sort())).digest("hex"),
-    "2dfbab4d707b09ed25b1759775fe75f313134eaa3ea9f9c5af7c3bbac593b8e4", "review cross-workload method, target, model, or scope changes");
+    "68079b57c23e3dbb348a9d97be798bacfe7577488e8f18fc5c90cc3433e6ff37", "review cross-workload method, target, model, or scope changes");
 }
