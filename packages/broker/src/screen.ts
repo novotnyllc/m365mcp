@@ -86,7 +86,7 @@ button,input,select{font:inherit;color:inherit}
 input[type=checkbox]{accent-color:var(--accent);width:20px;height:20px;flex:none;margin:2px 0;cursor:pointer}
 :focus-visible{outline:3px solid var(--focus);outline-offset:4px}
 h1,h2,h3,p,ul,dl,dd,pre{margin:0}
-h1{font-size:clamp(1.5rem,4vw,1.875rem);line-height:1.2;letter-spacing:-.035em;font-weight:670}
+h1{text-wrap:balance;font-size:clamp(1.5rem,4vw,1.875rem);line-height:1.2;letter-spacing:-.035em;font-weight:670}
 h2{font-size:1.125rem;line-height:1.35;font-weight:650;letter-spacing:-.012em}
 strong{font-weight:625}
 .section{padding:28px var(--gutter)}
@@ -140,6 +140,28 @@ pre{font:inherit;white-space:pre-wrap;tab-size:4}
 .option span span,.permissions span,.option code{display:block;font-size:.875rem;color:var(--muted);margin-top:3px}
 .option code{font-size:.8125rem}
 .option:has(input:checked) strong{color:var(--accent)}
+.review-section{--inset:16px}
+.review-section>p{margin:12px 0 4px;font-weight:600;font-size:.9375rem}
+.service-group{border:1px solid var(--line);border-radius:10px;margin-top:10px;font-size:1rem}
+.service-group h3,.service-group summary{font-size:1rem;line-height:1.35;padding:12px var(--inset)}
+.service-group h3,.service-group[open] summary{background:var(--subtle);border-radius:10px 10px 0 0}
+.service-name{display:flex;align-items:center;gap:10px;font-weight:650}
+.service-name svg{color:var(--accent)}
+.service-group summary{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:10px;list-style:none}
+.service-group summary::-webkit-details-marker{display:none}
+.service-group summary::after{content:"";grid-area:1/2;margin:5px 4px 0 0;width:9px;height:9px;
+  border-right:2px solid;border-bottom:2px solid;transform:rotate(45deg)}
+.service-group[open] summary::after{margin-top:9px;transform:rotate(225deg)}
+.breakdown{margin-top:4px;color:var(--muted);font-weight:450;font-size:.875rem;line-height:1.5}
+.service-group summary:has(svg) .breakdown{margin-left:32px}
+.service-group h4{margin:0;padding:10px var(--inset) 0;font-size:.875rem;font-weight:600;color:var(--muted)}
+.service-group ul+h4{border-top:1px solid var(--line)}
+.service-group .permissions{border:none}
+.service-group .permissions>li{padding:9px var(--inset) 12px;line-height:1.4}
+.coverage{margin-top:10px;padding:8px 12px;background:var(--subtle);border-radius:6px;font-size:.875rem}
+.coverage ul{padding-left:18px}
+.coverage li{padding:3px 0 0}
+.coverage em{color:var(--accent);font-style:normal;font-weight:600}
 .permission-note{font-size:.9375rem}
 .actions{justify-content:flex-end;gap:12px;padding:20px var(--gutter);border-top:1px solid var(--line);background:var(--surface);border-radius:0 0 16px 16px}
 .actions button{min-height:44px;justify-content:center;padding:10px 18px;gap:10px;line-height:1.3;font-weight:600;
@@ -174,6 +196,15 @@ pre{font:inherit;white-space:pre-wrap;tab-size:4}
   [data-stage=review] .actions button[value=edit]{margin-right:0}
   .account details>dl,.member{display:block}
   .member>div+div{margin-top:8px}
+  .review-section{--inset:12px}
+  body:is([data-stage=choices],[data-stage=review]){padding:6px;--gutter:14px}
+  :is([data-stage=choices],[data-stage=review]) .brand{padding-block:9px}
+  :is([data-stage=choices],[data-stage=review]) .section{padding-block:14px}
+  :is([data-stage=choices],[data-stage=review]) .progress{margin-bottom:6px}
+  :is([data-stage=choices],[data-stage=review]) .account{padding:10px 12px;margin-top:10px}
+  :is([data-stage=choices],[data-stage=review]) .member>div+div{margin-top:4px}
+  :is([data-stage=choices],[data-stage=review]) .content{margin-top:12px}
+  [data-stage=choices] .actions{padding-block:10px}
   dl{display:block}
   dt:not(:first-child){margin-top:10px}
 }
@@ -189,7 +220,7 @@ pre{font:inherit;white-space:pre-wrap;tab-size:4}
 @media (max-height:440px){[data-stage=choices] .actions{position:static}}
 @media (prefers-reduced-motion:reduce){*{scroll-behavior:auto!important;transition:none!important;animation:none!important}}
 @media (forced-colors:active){
-  main,.actions button,.appearance select,.option,details,.warning{border:1px solid CanvasText}
+  main,.actions button,.appearance select,.option,details,.warning,.service-group,.coverage{border:1px solid CanvasText}
   :focus-visible{outline-color:Highlight}
   .actions button[value=allow],[data-stage=start] .actions button.signin[value=allow]{border:2px solid Highlight}
 }`;
