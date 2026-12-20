@@ -46,3 +46,16 @@ test("each direct group mail read pins its own consumer and protected group chai
     assert.throws(() => verify({ ...transport, preconditions: JSON.stringify(p) }));
   }
 });
+
+test("direct group summaries and user names cannot become directory inventory", async () => {
+  const { groupDirectoryReads } = await import("../../packages/graph/src/reads/mail-groups.ts");
+  assert.equal(groupDirectoryReads.length, 3);
+  for (const { transport } of groupDirectoryReads) {
+    assert.deepEqual(verify(transport), [source.id]);
+    assert.throws(() => verify({ ...transport, scope: "Directory.Read.All" }));
+    assert.throws(() => verify({ ...transport, projection: '{"mail":"string"}' }));
+    const p = JSON.parse(transport.preconditions);
+    p.groupMailSelect = ["mail"];
+    assert.throws(() => verify({ ...transport, preconditions: JSON.stringify(p) }));
+  }
+});
