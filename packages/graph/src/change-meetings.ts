@@ -16,7 +16,7 @@ const copy = {
   createOrGet: ["Create or reuse a standalone meeting by external ID", "Crear o reutilizar una reunión independiente por ID externo", "外部 ID で独立した会議を作成または再利用",
     "Create a standalone Teams online meeting for an external ID you choose, or return your existing one with that ID unchanged. It is not added to any calendar and no one is invited."],
   options: ["Change online meeting options", "Cambiar las opciones de la reunión en línea", "オンライン会議のオプションを変更",
-    "Change recording, transcription or presenter options of an online meeting you organize. No one is notified."],
+    "Change recording, transcription or presenter options of an online meeting you organize. Who can present, recording and transcription also change for a meeting already in progress; automatic recording does not. The documentation does not say whether participants are notified."],
 } as const;
 type Action = keyof typeof copy;
 export type MeetingChangeSpec = { meetingAction: Action };
@@ -31,6 +31,10 @@ const options = { allowRecording: z.boolean(), allowTranscription: z.boolean(), 
   allowedPresenters: presenters } as const;
 type Option = keyof typeof options;
 const optionKeys = Object.keys(options) as Option[];
+// The pinned update table lists which properties take effect for an in-progress meeting.
+export const inProgress: Readonly<Record<Option, boolean>> = Object.freeze({
+  allowRecording: true, allowTranscription: true, allowedPresenters: true, recordAutomatically: false,
+});
 const meetingRule = { kind: "meetings.online", from: ["meetings.online.find"] };
 // A verified creation may return one short-lived sealed reference usable only by meetings.online.get.
 export const sealedResult = Object.freeze({ kind: "meetings.online", consumer: "meetings.online.get", lifetime: 600_000 });
@@ -114,7 +118,7 @@ export function defineMeetingChange(spec: MeetingChangeSpec) {
       " Do not repeat the action while its outcome is uncertain.",
   });
   const limits = digest([1, transport, guidance, en]);
-  const right = Object.freeze({ id: op, revision: "1", effect: "write" as const, label: en, description: consequence,
+  const right = Object.freeze({ id: op, revision: fresh ? "1" : "2", effect: "write" as const, label: en, description: consequence,
     scopes: Object.freeze([scope]), limits });
   const params = fresh ? (reuse ? "externalId:string," : "") + "subject:string,startDateTime:string,endDateTime:string"
     : "meetingId:string," + optionKeys.map(key => key + "?:" + (key === "allowedPresenters" ? "string" : "boolean")).join(",");
@@ -158,6 +162,7 @@ export function defineMeetingChange(spec: MeetingChangeSpec) {
               { label: "If it exists", value: "Your existing meeting with this external ID is returned unchanged" }] : []),
             { label: "Subject", value: String(data.subject) },
             { label: "Time in UTC", value: data.startDateTime + " – " + data.endDateTime },
+            { label: "Other options", value: "Not set by this request" },
             { label: "Calendar", value: "Not added to any calendar" },
             { label: "Invitations", value: "None" },
           ],
@@ -200,7 +205,10 @@ export function defineMeetingChange(spec: MeetingChangeSpec) {
           { label: "Time in UTC", value: row.startDateTime + " – " + row.endDateTime },
           { label: "Organizer", value: "You" },
           { label: "Action", value: consequence },
-          ...Object.entries(changes).map(([key, value]) => ({ label: key, value: JSON.stringify(before[key]) + " → " + JSON.stringify(value) })),
+          ...Object.entries(changes).flatMap(([key, value]) => [
+            { label: key, value: JSON.stringify(before[key]) + " → " + JSON.stringify(value) },
+            { label: key + " in progress", value: inProgress[key as Option] ? "Applies" : "Does not apply" },
+          ]),
           { label: "Concurrency", value: "A simultaneous change after the final check may be lost. There is no atomic version check." },
         ],
         preconditions: { ids: proof.args, operationId, current: before, payload: body },
