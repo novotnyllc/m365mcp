@@ -54,7 +54,7 @@ export function compileSelection(selection: Selection) {
   const programReads = Object.freeze([...(selection.programReads ?? [])]);
   const allowedPrograms = programAccess(programReads, reads);
   const programRights = Object.freeze(programPermissions(programReads).map(right => {
-    const label = programLabels(right.id);
+    const label = programLabels(right);
     return Object.freeze({ ...right, label: label.en, description: programImpact.en,
       individualChoice: { label, impact: programImpact } });
   }));

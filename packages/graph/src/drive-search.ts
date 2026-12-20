@@ -15,7 +15,7 @@ export function driveLiteral(q: unknown) {
 
 export function validateDriveSearch(spec: Extract<ReadSpec, { method: "GET" }>) {
   const drive = spec.consumes?.driveId;
-  const { file, folder, id, name, size } = spec.fields;
+  const { file, folder, name, size } = spec.fields;
   if (spec.driveSearch !== true || spec.version !== "v1.0" || spec.op !== "files.drive.root.search" ||
       spec.path !== "/drives/{drive-id}/root/" + searchSegment || spec.documentation !== "driveitem-search" ||
       spec.operationId !== "v1.0:api/driveitem-search.md#GET /drives/{}/root/search(q='{}')" ||
@@ -24,8 +24,8 @@ export function validateDriveSearch(spec: Extract<ReadSpec, { method: "GET" }>) 
       spec.args?.q !== "text" || spec.ids?.["drive-id"] !== "driveId" ||
       spec.matchArgs?.["parentReference.driveId"] !== "driveId" || Object.keys(spec.matchArgs).length !== 1 ||
       drive?.kind !== "files.drive" || drive.from.length !== 1 || drive.from[0] !== "files.drives.list" ||
-      drive.global || drive.parents?.length || id !== "driveItemId" || name !== "string" || size !== "number" ||
-      Object.keys(spec.fields).length !== 5 || JSON.stringify(file) !== '{"nullable":{"mimeType":"string"}}' ||
+      drive.global || drive.parents?.length || name !== "string" || size !== "number" ||
+      Object.keys(spec.fields).length !== 4 || JSON.stringify(file) !== '{"nullable":{"mimeType":"string"}}' ||
       JSON.stringify(folder) !== '{"nullable":{"childCount":"number"}}') throw new Error("Invalid drive search");
 }
 

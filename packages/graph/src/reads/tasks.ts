@@ -24,6 +24,7 @@ const snapshot = { optional: { nullable: {
   startDateTime: { optional: text }, dueDateTime: { optional: text }, completedDateTime: { optional: text },
 } } } as const;
 const actorName = { optional: { nullable: { displayName: { optional: text } } } } as const;
+const goal = { id: "id", displayName: "string", status: "string", priority: nullableNumber, startDate: text, finishDate: text } as const;
 const task = { id: "id", title: "string", percentComplete: nullableNumber, dueDateTime: text } as const;
 
 const listRef = { kind: "tasks.todo.list", from: ["tasks.todo.lists"] } as const;
@@ -93,6 +94,15 @@ export const reads: readonly ReadContract[] = [
     label: { en: "List To Do tasks", es: "Ver tareas de To Do", ja: "To Do のタスク一覧" },
     description: "Read titles, status, importance and due dates in a selected To Do list, including a shared list.",
     terms: "tasks due priority tareas vencimiento prioridad タスク 期限 重要度",
+  }),
+  defineRead({
+    ...todo, ...inList, ...noQuery, op: "tasks.todo.taskDelta", documentation: "todotask-delta",
+    operationId: "v1.0:api/todotask-delta.md#GET /me/todo/lists/{}/tasks/delta",
+    path: "/me/todo/lists/{todoTaskList-id}/tasks/delta", pagingKey: "$skiptoken",
+    fields: taskFields("todoDelta"), taskData: "todoDelta", produces: { field: "id", kind: "tasks.todo.deltaTask" },
+    label: { en: "Track To Do task changes", es: "Ver cambios de tareas de To Do", ja: "To Do タスクの変更を確認" },
+    description: "Read changes to tasks in one To Do list. Use cursor for more pages and deltaCursor for a later round. IDs are temporary.",
+    terms: "changed tasks removals updates delta cambios tareas eliminadas タスク 変更 削除 差分",
   }),
   defineRead({
     ...todo, ...inTodoTask, op: "tasks.todo.task", paging: "single",
@@ -225,6 +235,26 @@ export const reads: readonly ReadContract[] = [
     terms: "buckets board depósitos tablero バケット ボード",
   }),
   defineRead({
+    ...planner, ...inPlan, ...noQuery, version: "beta", op: "tasks.planner.bucketDelta", documentation: "plannerbucket-delta",
+    operationId: "beta:api/plannerbucket-delta.md#GET /planner/plans/{}/buckets/delta",
+    path: "/planner/plans/{plannerPlan-id}/buckets/delta", pagingKey: "$skipToken",
+    fields: taskFields("bucketDelta"), taskData: "bucketDelta", produces: { field: "id", kind: "tasks.planner.deltaBucket" },
+    label: { en: "Track Planner bucket changes", es: "Ver cambios en depósitos de Planner", ja: "Planner バケットの変更を確認" },
+    description: "Read bucket changes in one Planner plan. Use cursor for more pages and deltaCursor for a later round. IDs are temporary.",
+    terms: "bucket board changes delta cambios depósitos tablero バケット 変更 差分",
+  }),
+  defineRead({
+    ...planner, ...inPlan, version: "beta", op: "tasks.planner.usageRights", documentation: "plannerplan-getusagerights",
+    operationId: "beta:api/plannerplan-getusagerights.md#GET /planner/plans/{}/getUsageRights",
+    path: "/planner/plans/{plannerPlan-id}/getUsageRights", skipSelect: true, paging: "single",
+    fields: { hasSensitivityLabel: "boolean", usageRights: { nullable: {
+      allowView: "boolean", allowEdit: "boolean", allowPrint: "boolean", allowCopy: "boolean", allowExport: "boolean",
+    } } },
+    label: { en: "Check Planner usage rights", es: "Consultar derechos de uso de Planner", ja: "Planner の使用権限を確認" },
+    description: "Read the selected plan’s sensitivity label status and reported usage rights. This grants no access or additional permissions.",
+    terms: "sensitivity label rights copy print export derechos uso etiqueta confidencialidad 秘密度ラベル 使用権限",
+  }),
+  defineRead({
     ...planner, ...inPlan, op: "tasks.planner.planTasks", operationId: "planner.plans.ListTasks",
     documentation: "plannerplan-list-tasks", path: "/planner/plans/{plannerPlan-id}/tasks", fields: task,
     produces: taskReference,
@@ -250,12 +280,21 @@ export const reads: readonly ReadContract[] = [
     terms: "task details priority checklist detalles prioridad lista de comprobación タスク詳細 優先度 チェックリスト",
   }),
   defineRead({
-    ...planner, ...inPlan, version: "beta", op: "tasks.planner.goals", operationId: "planner.plans.ListGoals",
+    ...planner, ...inPlan, version: "beta", revision: "2", op: "tasks.planner.goals", operationId: "planner.plans.ListGoals",
     documentation: "plannerplan-list-goals", path: "/planner/plans/{plannerPlan-id}/goals",
-    fields: { displayName: "string", status: "string", priority: nullableNumber, startDate: text, finishDate: text },
+    fields: goal, produces: { field: "id", kind: "tasks.planner.goal" },
     label: { en: "List Planner goals", es: "Ver objetivos de Planner", ja: "Planner の目標一覧" },
     description: "Read goal names, status, priority and dates in a selected Planner plan.",
     terms: "goals objectives objetivos metas 目標 ゴール",
+  }),
+  defineRead({
+    ...planner, version: "beta", op: "tasks.planner.goal", paging: "single", operationId: "planner.GetGoals",
+    documentation: "plannergoal-get", path: "/planner/goals/{plannerGoal-id}", fields: goal,
+    args: { plannerGoalId: "id" }, ids: { "plannerGoal-id": "plannerGoalId" },
+    consumes: { plannerGoalId: { kind: "tasks.planner.goal", from: ["tasks.planner.goals"], global: true } },
+    label: { en: "Check a Planner goal", es: "Consultar un objetivo de Planner", ja: "Planner の目標を確認" },
+    description: "Check the current name, status, priority and dates of a selected Planner goal.",
+    terms: "goal objective progress status objetivo progreso estado 目標 進捗 状態", example: { plannerGoalId: "Goal012345678901234567890123" },
   }),
   defineRead({
     ...planner, ...inPlan, ...noQuery, version: "beta", revision: "2", op: "tasks.planner.history",

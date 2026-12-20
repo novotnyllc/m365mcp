@@ -103,11 +103,11 @@ test("meeting reads chain from a join meeting ID through protected meeting and a
   const both = { meetingId: meetingRef, reportId: reportRef };
   same(await request("meetings.attendance.report", both, base + "/attendanceReports/" + reportId,
     { $select: reportSelect }, { ...report, ...leaks }), report);
-  const record = { id: "r1", role: "Presenter", totalAttendanceInSeconds: 60, identity: { displayName: "Pat" },
+  const record = { role: "Presenter", totalAttendanceInSeconds: 60, identity: { displayName: "Pat" },
     attendanceIntervals: [{ joinDateTime: time, leaveDateTime: time, durationInSeconds: 60 }] };
   assert.deepEqual((await request("meetings.attendance.records", both, base + "/attendanceReports/" + reportId + "/attendanceRecords",
-    { $select: "id,role,totalAttendanceInSeconds,identity,attendanceIntervals", $top: "5" },
-    { value: [{ ...record, ...leaks, identity: { "@odata.type": "#x", id: "dir", tenantId: "t", displayName: "Pat" } }] })).items, [record]);
+    { $select: "role,totalAttendanceInSeconds,identity,attendanceIntervals", $top: "5" },
+    { value: [{ ...record, ...leaks, id: "hidden", identity: { "@odata.type": "#x", id: "dir", tenantId: "t", displayName: "Pat" } }] })).items, [record]);
   for (const [kind, id, arg] of [["recordings", recordingId, "recordingId"], ["transcripts", transcriptId, "transcriptId"]] as const) {
     const listed = await request("meetings." + kind + ".list", { meetingId: meetingRef }, base + "/" + kind,
       { $select: "id,createdDateTime,endDateTime", $top: "5" }, { value: [{ ...artifact(id), ...leaks }] });

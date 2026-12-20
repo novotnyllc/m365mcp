@@ -47,3 +47,17 @@ test("scoped review keeps the exact issuing collection separate from child permi
   assert.equal(entryPoints(families([area], inputs), status, scope, [{ ...producer, version: "beta" }]).length, 1);
   assert.equal(entryPoints(families([area], inputs), status, evidence, [producer]).length, 0);
 });
+
+test("an Inbox-only member reference cannot seed unrelated user-context reviews", () => {
+  const source = documentationSource("v1.0", "user-get", ["User.Read.All"], {
+    request: "GET /users/{}", topic: "Items", subgroup: "items",
+  });
+  const lookup = { id: "mail.shared.lookup", operationId: "users.user.ListUser", authority: "mail.shared.lookup",
+    version: "v1.0" as const, path: "/users", method: "GET", scope: "User.Read.All", documentation: "user-list",
+    paging: "page", target: "users", effect: "read", projection: '{"id":"guid"}',
+    preconditions: '{"sharedMailboxMember":true,"produces":{"field":"id","kind":"mail.sharedPeer"}}' };
+  const status = [{ sourceId: source.id, kind: "pending" as const },
+    { sourceId: "v1.0:users.user.ListUser", kind: "selected" as const, transportId: "people.directory.lookup", siblings: [lookup.id] }];
+  const scope = { sources: [source], pageScopes: new Map([["v1.0:api/user-get.md", ["User.Read.All"]]]) };
+  assert.deepEqual(entryPoints(families([area], [source]), status, scope, [lookup]), []);
+});

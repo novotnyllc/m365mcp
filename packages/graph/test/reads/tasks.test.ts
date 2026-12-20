@@ -160,9 +160,21 @@ test("Planner verifies plan and bucket membership and keeps history distinct fro
   const args = { plannerPlanId };
   const path = "/planner/plans/" + plan.id;
   const goals = { displayName: "Launch", status: "onTrack", priority: 1, startDate: null, finishDate: null };
-  const goalPage = await read("planner.goals", args, "beta" + path + "/goals", { ...goals, planId: plan.id },
-    "displayName,status,priority,startDate,finishDate,planId");
-  assert.deepEqual(goalPage.items, [goals]);
+  const goalPage = await read("planner.goals", args, "beta" + path + "/goals", { ...goals, id: "GoalA", planId: plan.id },
+    "id,displayName,status,priority,startDate,finishDate,planId");
+  const plannerGoalId = ref(goalPage);
+  assert.deepEqual(goalPage.items, [{ ...goals, id: plannerGoalId }]);
+  const currentGoal = await read("planner.goal", { plannerGoalId }, "beta/planner/goals/GoalA",
+    { ...goals, id: "GoalA", planId: plan.id }, "id,displayName,status,priority,startDate,finishDate", true);
+  assert.deepEqual(currentGoal.items, goalPage.items);
+  respond({ ...goals, id: "Other" });
+  await assert.rejects(reader.read(grant, "tasks.planner.goal", { plannerGoalId }), { code: "provider_error" });
+  const callCount = calls.length;
+  await assert.rejects(reader.read(grant, "tasks.planner.goal", { plannerGoalId: "GoalA" }));
+  await assert.rejects(reader.read(grant, "tasks.planner.goal", { plannerGoalId: plannerPlanId }));
+  await assert.rejects(reader.read({ ...grant, rights: grant.rights.filter(r => r.id !== "tasks.planner.plans") },
+    "tasks.planner.goal", { plannerGoalId }));
+  assert.equal(calls.length, callCount);
   const event = { entityType: "task", eventType: "updated", occurredDateTime: "2026-01-12T14:16:26Z" };
   const snapshot = { title: "First", priority: 3, percentComplete: 0 };
   const actor = { user: { displayName: "Reviewer" } };
@@ -286,4 +298,68 @@ test("assignment summaries compare the signed-in identity without disclosing use
   await assert.rejects(reader.read(grant, op, { ...args, oid: other }), { code: "invalid_arguments" });
   await assert.rejects(reader.read({ ...grant, rights: grant.rights.filter(r => r.id !== op) }, op, args), { code: "unavailable" });
   assert.equal(calls.length, before);
+});
+
+test("To Do changes use only the sealed list, including the documented unescaped ID padding", async t => {
+  const { grant, reader, calls, read, respond } = fixture(t);
+  const lists = async (id: string) => ref(await read("todo.lists", {}, "v1.0/me/todo/lists", { ...list, id }, listFields));
+  const args = { todoListId: await lists(list.id) };
+  const other = await lists("ListB=");
+  const op = "tasks.todo.taskDelta";
+  const root = "https://graph.microsoft.com/v1.0/me/todo/lists/ListA%3D/tasks/delta";
+  const next = root + "?$skiptoken=page";
+  const final = root.replace("%3D", "=") + "?$deltatoken=PRIVATE";
+  respond({ value: [{ ...todo, body: "PRIVATE" }], "@odata.nextLink": next });
+  const page = await reader.read(grant, op, args);
+  assert.equal(calls.at(-1)?.url, root);
+  assert.ok(page.cursor && !page.complete && !page.deltaCursor);
+  assert.doesNotMatch(JSON.stringify(page), /PRIVATE|TaskA|ListA|graph[.]microsoft/);
+  assert.equal(page.items[0]?.title, todo.title);
+  respond({ value: [{ id: todo.id, "@removed": { reason: "deleted" } }], "@odata.deltaLink": final });
+  const end = await reader.read(grant, op, args, page.cursor);
+  assert.equal(calls.at(-1)?.url, next);
+  assert.ok(end.complete && end.deltaCursor && !end.cursor);
+  assert.deepEqual(end.items, [{ id: ref(end), removed: true }]);
+  const before = calls.length;
+  await assert.rejects(reader.read(grant, op, { todoListId: other }, end.deltaCursor), { code: "invalid_cursor" });
+  await assert.rejects(reader.read(grant, op, { todoListId: list.id }));
+  await assert.rejects(reader.read(grant, "tasks.todo.task", { ...args, todoTaskId: ref(page) }));
+  assert.equal(calls.length, before);
+  respond({ value: [], "@odata.deltaLink": final });
+  await reader.read(grant, op, args, end.deltaCursor);
+  assert.equal(calls.at(-1)?.url, final);
+  respond({ value: [], "@odata.deltaLink": final.replace("ListA", "ListB") });
+  await assert.rejects(reader.read(grant, op, args), { code: "provider_error" });
+});
+
+test("plan rights report flags only and bucket changes cannot escape the plan", async t => {
+  const { grant, reader, calls, read, respond } = fixture(t);
+  const plannerPlanId = ref(await read("planner.plans", {}, "v1.0/me/planner/plans", plan, "id,title,createdDateTime"));
+  const args = { plannerPlanId };
+  const path = "beta/planner/plans/" + plan.id;
+  const usageRights = { allowView: true, allowEdit: false, allowPrint: false, allowCopy: false, allowExport: false };
+  for (const flags of [usageRights, null]) {
+    const data = { hasSensitivityLabel: !!flags, usageRights: flags };
+    const page = await read("planner.usageRights", args, path + "/getUsageRights", { planId: plan.id, ...data }, undefined, true);
+    assert.deepEqual(page.items, [data]);
+  }
+  respond({ planId: "Other", hasSensitivityLabel: true, usageRights });
+  await assert.rejects(reader.read(grant, "tasks.planner.usageRights", args), { code: "provider_error" });
+  const op = "tasks.planner.bucketDelta";
+  const state = "https://graph.microsoft.com/beta/planner/plans('" + plan.id + "')/buckets?deltatoken=0%257eabc";
+  respond({ value: [bucket], "@odata.deltaLink": state });
+  const page = await reader.read(grant, op, args);
+  assert.equal(calls.at(-1)?.url, "https://graph.microsoft.com/" + path + "/buckets/delta");
+  assert.ok(page.deltaCursor);
+  assert.deepEqual(page.items, [{ id: ref(page), name: bucket.name, removed: false }]);
+  const before = calls.length;
+  await assert.rejects(reader.read(grant, "tasks.planner.bucket", { plannerBucketId: ref(page) }));
+  await assert.rejects(reader.read({ ...grant, rights: grant.rights.filter(r => r.id !== "tasks.planner.plans") },
+    op, args, page.deltaCursor));
+  assert.equal(calls.length, before);
+  respond({ value: [], "@odata.deltaLink": state });
+  await reader.read(grant, op, args, page.deltaCursor);
+  assert.equal(calls.at(-1)?.url, state);
+  respond({ value: [{ ...bucket, planId: "Other" }], "@odata.deltaLink": state });
+  await assert.rejects(reader.read(grant, op, args), { code: "provider_error" });
 });

@@ -66,3 +66,26 @@ test("direction of relationships and reading state versus changing it", async ()
   }
   assert.equal(misses.length, 0, JSON.stringify(misses));
 });
+
+test("an unsupported child operation cannot be replaced with a parent or a sibling change", async () => {
+  const catalog = compileSelection({ reads: extraReads, changes: extraChanges, removal: true });
+  for (const task of [
+    "Create a OneNote folder", "Añade una carpeta en OneNote", "OneNoteのフォルダを追加して",
+    "Add a reminder to my To Do task", "Add an attachment to my Planner task", "Create an Outlook contact",
+    "Set up a new Outlook inbox rule", "Add a forwarding rule to my mail", "Create a calendar in Outlook",
+    "Email this draft", "Hide a message in my chat", "Send a reaction by email", "Add a new OneNote note to my existing notebook",
+    "Set a due date on my Planner task", "Disable this Outlook account", "Delete a mailbox rule",
+  ]) {
+    for (const state of ["on", "off"]) {
+      const grant = {
+        rights: catalog.rights.filter(r => state === "on" || r.effect === "read"), rev: "x", recheck() {},
+        eligible: catalog.rights.map(r => ({ ...r, status: r.effect === "read" ? "on" : state })),
+      };
+      const result = await catalog.discovery.discover(grant, { task }, {}).catch(e => {
+        assert.equal(e.code, "unavailable");
+        return "";
+      });
+      assert.doesNotMatch(result, /intentId| off\n|reconnect/, task);
+    }
+  }
+});

@@ -18,6 +18,7 @@ const task = "tasks.todo.task";
 
 test("each topic needs its exact program opt-in, selected reads and reachable producers", () => {
   assert.equal(selected.length, 190);
+  assert.equal(programSupported(extraReads.find(c => c.right.id === "files.drive.root.search")), false);
   const offline = evidenceReads.find(c => c.right.id === "files.textDownload");
   assert.ok(offline);
   assert.equal(extraReads.includes(offline), false);
@@ -219,6 +220,16 @@ const rows = {
   "/drives": [{ id: "b!drive", driveType: "business", owner: { user: { id: "test" } }, name: "Drive" }],
   "/drives/b!drive/root/children": [file],
   "/drives/b!drive/items/item": file,
+  "/planner/plans": [{ id: "HiddenPlan", title: "Plan", createdDateTime: null }],
+  "/planner/plans/HiddenPlan/goals": [{ id: "HiddenGoal", planId: "HiddenPlan", displayName: "Goal",
+    status: "inProgress", priority: null, startDate: null, finishDate: null }],
+  "/drives/b!drive/items/item/versions": [{ id: "2.0", size: 4 }],
+  "/onlineMeetings/HiddenMeeting/attendanceReports": [{ id: "HiddenReport", meetingStartDateTime: null,
+    meetingEndDateTime: null, totalParticipantCount: 1 }],
+  "/onlineMeetings/HiddenMeeting/attendanceReports/HiddenReport/attendanceRecords": [{
+    id: "HiddenAttendance", role: "Attendee", identity: { displayName: "Guest" },
+    totalAttendanceInSeconds: 60, attendanceIntervals: [],
+  }],
   "/calendarGroups": [group], "/calendarGroups/HiddenGroup": group,
   "/calendar": { id: "HiddenCalendar", name: "Default", color: "auto" },
   "/calendar/events": [{ id: "HiddenEvent", subject: "Breakfast", start: event, end: event, type: "singleInstance",
@@ -328,6 +339,48 @@ test("the disposable interpreter matches direct projected pages, including seale
     assert.ok((await run(reads, 'return {data:1,proposal:{op:"mail.send",args:{},intentId:"intent"}}')).error);
   }
   assert.equal(requests.length, before);
+});
+
+test("Planner goal references are opaque and never enable guest goal detail", async t => {
+  const { run, direct, requests } = await setup(t);
+  const plannerPlanId = (await direct("tasks.planner.plans", {})).items[0].id;
+  const op = "tasks.planner.goals";
+  const call = 'return {data:await read("tasks.planner.goals",' + JSON.stringify({ plannerPlanId }) + ')}';
+  const result = await run([op], call);
+  const goal = result.data.items[0];
+  assert.match(goal.id, /^ref_/);
+  assert.equal(goal.displayName, "Goal");
+  const before = requests.length;
+  assert.ok((await run([op], call, { denied: "tasks.planner.plans" })).error);
+  assert.ok((await run(["tasks.planner.goal"],
+    'return {data:await read("tasks.planner.goal",' + JSON.stringify({ plannerGoalId: goal.id }) + ')}')).error);
+  assert.equal(requests.length, before);
+});
+
+test("programs receive protected version references and no attendance record IDs", async t => {
+  const { direct, run, requests } = await setup(t);
+  const driveId = (await direct("files.drives.list", {})).items[0].id;
+  const driveItemId = (await direct("files.drive.root.children.list", { driveId })).items[0].id;
+  const meetingId = (await direct("meetings.online.find", { joinMeetingId: "12345678" })).items[0].id;
+  const reportId = (await direct("meetings.attendance.reports", { meetingId })).items[0].id;
+  for (const [op, args, producer] of [
+    ["files.drive.item.versions.list", { driveId, driveItemId }, "files.drives.list"],
+    ["meetings.attendance.records", { meetingId, reportId }, "meetings.attendance.reports"],
+  ]) {
+    const code = "return {data:await read(" + JSON.stringify(op) + "," + JSON.stringify(args) + ")}";
+    const before = requests.length;
+    assert.ok((await run([op], code, { denied: producer })).error);
+    assert.equal(requests.length, before);
+    const { data } = await run([op], code);
+    assert.equal(data.items.length, 1);
+    if (op === "meetings.attendance.records") {
+      assert.deepEqual(data.items[0], { role: "Attendee", identity: { displayName: "Guest" },
+        totalAttendanceInSeconds: 60, attendanceIntervals: [] });
+    } else {
+      assert.equal(data.items[0].size, 4);
+      assert.match(data.items[0].id, /^ref_/);
+    }
+  }
 });
 
 test("bounded file helpers share all attempts and partial ranges cannot establish complete coverage", async t => {
