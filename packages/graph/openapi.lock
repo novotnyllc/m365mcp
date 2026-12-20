@@ -33,30 +33,42 @@
   "excluded": [
     {"method":"POST","suffix":"/importMime","reason":"MIME import is out of scope and must not add Mail-Advanced.ReadWrite."}
   ],
+  "omissions": [
+    {"version":"beta","documentation":"message-recall","request":"POST /me/mailFolders/sentitems/messages/{}/recall","status":"review","reason":"Documented Sent Items recall needs an explicit action contract and approval."},
+    {"version":"beta","documentation":"message-recall","request":"POST /users/{}/mailFolders/sentitems/messages/{}/recall","status":"review","reason":"Verify mailbox target and delegated authority separately from self recall."},
+    {"version":"beta","documentation":"user-list-notes","request":"GET /me/notes","status":"review","reason":"Outlook Notes is documented separately from OneNote. Check the stable alternative."},
+    {"version":"beta","documentation":"user-list-notes","request":"GET /users/{}/notes","status":"review","reason":"Outlook Notes requires its own shared-target and permission review."}
+  ],
   "inventory": {
     "v1.0": {
       "contract": "b641535ea97e1e212d26f19f3082c1955c6cd7e08adbf00479f5596d43f11a57",
+      "reference": "9259939bc5b1e1d3b3b00c2dcb57d83e3334c5cc0376e393b183962b1978592f",
       "paths": 11806,
       "operations": 18243,
       "allow": 6,
-      "review": 18233,
-      "excluded": 4,
+      "review": 10308,
+      "excluded": 7929,
       "pages": 3975,
-      "pagesForReview": 3975,
-      "unmatched": 1783,
-      "unparsed": 19
+      "pagesForReview": 447,
+      "unmatched": 1771,
+      "unparsed": 19,
+      "advisory": 12,
+      "pendingDocs": 1160
     },
     "beta": {
       "contract": "756cdcf82f7daf47f12f1062a59eaa673ee703a5c8e4c313a11e277bc829af05",
+      "reference": "157a7722736f46e71e3082723e6a2f113d3ff31d8e35f1524be09f25e2fc18ff",
       "paths": 19232,
       "operations": 30524,
       "allow": 0,
-      "review": 30520,
-      "excluded": 4,
+      "review": 14485,
+      "excluded": 16039,
       "pages": 8446,
-      "pagesForReview": 8446,
-      "unmatched": 4915,
-      "unparsed": 89
+      "pagesForReview": 860,
+      "unmatched": 4905,
+      "unparsed": 89,
+      "advisory": 10,
+      "pendingDocs": 1790
     }
   }
 }

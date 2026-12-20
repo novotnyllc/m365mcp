@@ -4,6 +4,9 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { scope } from "./catalog/scope.ts";
+import { reference, reconcile, template, verbs, type Omission } from "./catalog/docs.ts";
+import { report, type Row, type Gap } from "./catalog/report.ts";
 import { JSON_SCHEMA, load } from "js-yaml";
 
 const versions = ["v1.0", "beta"];
@@ -17,6 +20,7 @@ type Selection = {
 };
 type Policy = {
   selected: Selection[];
+  omissions?: Omission[];
   excluded: { method: string; suffix: string; reason: string }[];
 };
 type Pin = { sha256: string; blob?: string };
@@ -55,21 +59,25 @@ function canonical(_key: string, value: unknown) {
   return Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]));
 }
 
-const verbs = new Set(["get", "put", "post", "delete", "options", "head", "patch", "trace"]);
 const pathProperties = new Set(["description", "summary", "parameters", "servers"]);
-
-function template(method: string, path: string) {
-  return method + " " + path.replace(/\{[^{}]+\}/g, "{}");
-}
 
 export function inventory(
   version: string, yaml: string, pages: Map<string, string>, policy: Policy,
-  emit: (row: object) => void,
+  emit: (row: object) => void, includes = new Map<string, string>(), rows: Row[] = [], gaps: Gap[] = [],
 ) {
   const document = object(load(yaml, { schema: JSON_SCHEMA }));
   assert.equal(object(document.info).version, version);
   const paths = object(document.paths);
   const selected = policy.selected.filter(s => s.version === version);
+  const docs = new Map([...pages].map(([slug, page]) => [slug, reference(page, includes)]));
+  const references = new Map<string, string[]>();
+  for (const [slug, page] of docs) {
+    for (const key of page.requests) {
+      const matches = references.get(key) ?? [];
+      matches.push(slug);
+      references.set(key, matches);
+    }
+  }
   const ids = new Set<string>();
   const templates = new Set<string>();
   const counts = { allow: 0, review: 0, excluded: 0 };
@@ -84,7 +92,8 @@ export function inventory(
       ids.add(operationId);
       templates.add(template(method, path));
       const allow = selected.find(s => s.method === method && s.path === path);
-      const deny = policy.excluded.find(s => s.method === method && path.endsWith(s.suffix));
+      const { topic, subgroup, reason } = scope(path);
+      const deny = policy.excluded.find(s => s.method === method && path.endsWith(s.suffix))?.reason ?? reason;
       if (allow) {
         assert(!deny, "excluded route selected");
         assert.equal(operationId, allow.operationId);
@@ -92,7 +101,18 @@ export function inventory(
       }
       const status = allow ? "allow" : deny ? "excluded" : "review";
       counts[status]++;
-      emit({ version, method, path, operationId, status, reason: allow?.reason ?? deny?.reason ?? "No reviewed mapping" });
+      const evidence = references.get(template(method, path)) ?? [];
+      const row: Row = {
+        version, method, path, operationId, status, topic, subgroup,
+        reason: allow?.reason ?? deny ?? "No reviewed mapping",
+        scopes: [...new Set(evidence.flatMap(slug => docs.get(slug)?.scopes ?? []))].sort(),
+        selector: path.split("/")[1] ?? "",
+        unusual: path.includes("(") || path.includes("$") || path.includes(":") || !["GET","POST","DELETE","PATCH","PUT"].includes(method),
+      };
+      rows.push(row);
+      const parameters = [object(item).parameters, object(operation).parameters].flatMap(value =>
+        Array.isArray(value) ? value.map(p => object(p).name ?? object(p).$ref) : []);
+      emit({ ...row, documentation: evidence, parameters, body: Boolean(object(operation).requestBody) });
     }
   }
   assert.equal(counts.allow, selected.length, "missing or duplicate selected route");
@@ -101,33 +121,41 @@ export function inventory(
   let unmatched = 0;
   let unparsed = 0;
   let pagesForReview = 0;
-  for (const [slug, page] of pages) {
-    const requests = new Set<string>();
-    for (const [, block] of page.matchAll(/^[ \t]*```[ \t]*http[ \t]*\r?\n([\s\S]*?)^[ \t]*```/gim)) {
-      if (!block) continue;
-      for (const line of block.replace(/\{[^{}\n]+\}/g, "{}").split(/\r?\n/)) {
-        const [method, path] = line.trim().split(/\s+/, 2);
-        if (!method || !path || !verbs.has(method.toLowerCase()) || !path.startsWith("/")) continue;
-        requests.add(template(method.toUpperCase(), path.replace(/\?.*/, "")));
-      }
-    }
-    const missing = [...requests].filter(key => !templates.has(key));
-    if (requests.size === 0) unparsed++;
-    unmatched += missing.length;
-    const bindings = selected.filter(s => s.documentation === slug);
-    for (const s of bindings) {
+  let advisory = 0;
+  let pendingDocs = 0;
+  const omissions = policy.omissions ?? [];
+  for (const decision of omissions.filter(d => d.version === version)) {
+    assert(docs.has(decision.documentation), "missing exception page");
+  }
+  for (const [slug, { requests, examples, scopes }] of docs) {
+    const missing = reconcile(version, slug, requests, templates, omissions);
+    const pending = missing.filter(m => m.status === "review");
+    const hints = [...examples].filter(key => !templates.has(key) && !requests.has(key));
+    if (!requests.size) unparsed++;
+    if (requests.size) unmatched += missing.length;
+    advisory += hints.length;
+    pendingDocs += pending.length;
+    for (const gap of pending) gaps.push({ topic: gap.topic, subgroup: gap.subgroup, scopes });
+    for (const s of selected.filter(s => s.documentation === slug)) {
       assert(requests.has(template(s.method, s.path)), "missing documented request in " + slug);
     }
-    const linked = bindings.length > 0 && requests.size === bindings.length;
-    if (!linked) pagesForReview++;
-    emit({ version, documentation: slug, status: linked ? "linked" : "review", missing, unparsed: requests.size === 0 });
+    const unresolved = pending.length > 0;
+    if (unresolved) pagesForReview++;
+    emit({ version, documentation: slug, status: unresolved ? "review" : "accounted",
+      missing, advisory: hints, scopes, unparsed: requests.size === 0 });
   }
   for (const s of selected) assert(pages.has(s.documentation), "missing page " + s.documentation);
   return {
     contract: sha256(JSON.stringify(document, canonical)),
+    reference: sha256(JSON.stringify([pages, includes].map(files =>
+      [...files.keys()].sort().map(name => [name, sha256(files.get(name) ?? "")])))),
     paths: Object.keys(paths).length, operations: ids.size, ...counts,
-    pages: pages.size, pagesForReview, unmatched, unparsed,
+    pages: pages.size, pagesForReview, unmatched, unparsed, advisory, pendingDocs,
   };
+}
+
+export function requireCoverage(summaries: { review: number; pendingDocs: number }[]) {
+  assert(summaries.length && summaries.every(s => s.review === 0 && s.pendingDocs === 0), "coverage review incomplete");
 }
 
 function check(stable: string, beta: string, archive: string, mode?: string) {
@@ -135,13 +163,21 @@ function check(stable: string, beta: string, archive: string, mode?: string) {
   try {
     const root = "microsoft-graph-docs-contrib-" + lock.docs.commit;
     const api = (v: string) => root + "/api-reference/" + v + "/api";
+    const tables = (v: string) => root + "/api-reference/" + v + "/includes/permissions";
     const permissions = root + "/" + lock.docs.permissions;
-    execFileSync("tar", ["-xzf", "-", "-C", dir, permissions, ...versions.map(api)], {
+    execFileSync("tar", ["-xzf", "-", "-C", dir, permissions, ...versions.map(api), ...versions.map(tables)], {
       input: verify(readFileSync(archive), lock.docs),
     });
     assert.equal(blob(readFileSync(join(dir, permissions))), lock.docs.permissionsBlob);
     assert(lock.selected.every(s => versions.includes(s.version)), "unrecognized selection version");
+    assert(lock.omissions?.every(s => versions.includes(s.version)), "unrecognized exception version");
+    const rows: Row[] = [];
+    const listing: object[] = [];
+    const gaps: Gap[] = [];
     const results = versions.map(version => {
+      const tableDir = join(dir, tables(version));
+      const includes = new Map(readdirSync(tableDir).filter(name => name.endsWith(".md")).map(name =>
+        [name, readFileSync(join(tableDir, name), "utf8")]));
       const docs = join(dir, api(version));
       const pages = new Map(readdirSync(docs).filter(name => name.endsWith(".md")).map(name =>
         [name.slice(0, -3), readFileSync(join(docs, name), "utf8")]));
@@ -149,15 +185,15 @@ function check(stable: string, beta: string, archive: string, mode?: string) {
       assert(pin?.blob, "missing metadata pin");
       const bytes = verify(readFileSync(version === "beta" ? beta : stable), pin);
       return [version, inventory(version, bytes.toString(), pages, lock, row => {
-        if (mode === "--inventory") console.log(JSON.stringify(row));
-      })] as const;
+        if (mode === "--inventory") listing.push(row);
+      }, includes, rows, gaps)] as const;
     });
     const summary = Object.fromEntries(results);
     console.error(JSON.stringify(summary, null, 2));
     assert.deepEqual(summary, lock.inventory, "catalog drift requires review");
-    if (mode === "--coverage") {
-      assert(results.every(([, s]) => !s.review && !s.pagesForReview && !s.unmatched && !s.unparsed), "coverage review incomplete");
-    }
+    for (const row of listing) console.log(JSON.stringify(row));
+    if (mode === "--summary") console.log(JSON.stringify(report(rows, gaps), null, 2));
+    if (mode === "--coverage") requireCoverage(Object.values(summary));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -165,7 +201,7 @@ function check(stable: string, beta: string, archive: string, mode?: string) {
 
 if (import.meta.main) {
   const [stable, beta, archive, mode, ...extra] = process.argv.slice(2);
-  assert(stable && beta && archive && !extra.length && (!mode || mode === "--inventory" || mode === "--coverage"),
-    "node scripts/catalog.ts <v1.0.yaml> <beta.yaml> <docs.tar.gz> [--inventory|--coverage]");
+  assert(stable && beta && archive && !extra.length && (!mode || mode === "--inventory" || mode === "--summary" || mode === "--coverage"),
+    "node scripts/catalog.ts <v1.0.yaml> <beta.yaml> <docs.tar.gz> [--inventory|--summary|--coverage]");
   check(stable, beta, archive, mode);
 }
