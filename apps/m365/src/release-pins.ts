@@ -554,6 +554,13 @@ export const releasePins = {
     ["calendar.shared.view","1","DTcJF97j-wMlykFMeeHJ_83Lqkm6zPJlspVYaOPbEgs",["Calendars.Read.Shared"]],
     ["calendar.shared.instances","1","t8anQEewrlEfqpOtqTfo9syzF6H5V1opd351-96Sc-w",["Calendars.Read.Shared"]],
     ["files.drive.root.byName.get","1","-Uovztj031_8O98vN318LbXPOrCv-3TBB2cSIXpJHD8",["Files.Read"]],
+    ["files.teams.libraries","1","bwU-haaXfKdSJMpFVXCuIkqwEEQyeunxlr1SwtPHreg",["Files.Read"]],
+    ["files.shared.library","1","lQIOGrO5jlz0DsEK6xvJHRMkTT8vvSljM-B38cNfvmE",["Files.Read"]],
+    ["files.sharepoint.libraries","1","3u928sXGqyrEWt_DWFmPTKACOQnG2neZe91xkIifhlE",["Files.Read"]],
+    ["files.sharepoint.default","1","yERk3zl3u85CAQIYw699YNy-5mBNdS2lT4QeqdEdz8I",["Files.Read"]],
+    ["files.teams.root","1","IlJoH0AxVZGjkhLWU8ipxEGNFCGTSMIpreV2t8nd1ak",["Files.Read"]],
+    ["files.shared.root","1","qntyIza3aUu_awTCTKndBypNp9b59SB8TyjSSoke7P0",["Files.Read"]],
+    ["files.sharepoint.root","1","SLFjWe3SJ-O7RPykVeo-rTFVd86Op-oB-lLiq3jCT74",["Files.Read"]],
   ],
   changes: [
     ["calendar.appointment","1","lamqahJLJm7YRnieEa90J4NaLTw_RDWvFcYlp4h9Xf0",["Calendars.ReadWrite"]],
@@ -881,5 +888,5 @@ export const releasePins = {
     ["teams.chats.programs","JIHjOPn5q83zJ3-I-O2WvHXuY20ST_N6Tb0qFhqCpSw",null,[]],
   ],
   search: "FaAfJZIpRXtQ91kkPnvFeXJMuKXzvrOhuiEi_m5AG6g",
-  authority: "BapX3VUq7t5pUCF4xeelunO99XI889otUL-d9joGRqE",
+  authority: "slWIDRpP6t1gIV4OGQHGXRtqh7_DVxaKswXnfQ_Zmpk",
 } as const satisfies ReleasePins;
