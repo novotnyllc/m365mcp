@@ -23,6 +23,9 @@ test('all scalar operations accept service IDs and Excel dotted names without ma
 
 test('rounding, division, logarithms and unit direction remain distinct', () => {
   for (const [task, name] of [
+    ['Round to the nearest integer', 'round'],
+    ['Round -2.14 toward zero', 'roundDown'],
+    ['Calculate the bitwise OR of 5 and 3', 'bitor'],
     ['In Excel round 7.99 down to one decimal place', 'roundDown'],
     ['Round 38 to the nearest multiple of five', 'mround'],
     ['Quiero redondear hacia arriba al siguiente múltiplo de 3', 'ceiling_Math'],
@@ -62,7 +65,8 @@ test('distribution tails, repetition, bit operations and loan terms', () => {
 test('generic documents and ordinary words do not nominate a calculator', () => {
   for (const task of ['List worksheets in the Excel workbook', 'Sign the document', 'Show my activity log',
     'Lista los correos sin leer', 'SIN LEER', 'VER MIS MENSAJES SIN LEER', 'Excel sin leer', 'Excel でワークシートを一覧表示', 'excel.functions.unknown',
-    'Get the delivery rate of my messages', 'Let me know even if the event is canceled', 'SUM', '日程を計算']) check(task);
+    'Get the delivery rate of my messages', 'List files in the third floor office', 'What are my effective permissions?',
+    'SHOW ME THE ACTIVITY LOG', 'OneDrive のルートフォルダーを開く', 'サインインしているユーザー', 'GET FILES SIN ETIQUETA', 'Let me know even if the event is canceled', 'SUM', '日程を計算']) check(task);
 });
 
 test('each registered function has a distinct concept query independent of its identifier', () => {

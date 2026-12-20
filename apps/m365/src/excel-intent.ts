@@ -18,7 +18,7 @@ const spanish: Record<string, string> = {
   'multiplo.superior.exacto': 'ceiling_Precise', 'multiplo.inferior.exacto': 'floor_Precise',
   'iso.multiplo.superior': 'iso_Ceiling', 'bit.y': 'bitand', 'bit.o': 'bitor', 'bit.xo': 'bitxor',
   'bit.desplizq': 'bitlshift', 'bit.desplder': 'bitrshift', 'fact.doble': 'factDouble',
-  combinat: 'combin', 'combina': 'combina', permutaciones: 'permut', 'permutaciones.a': 'permutationa',
+  combinat: 'combin', permutaciones: 'permut', 'permutaciones.a': 'permutationa',
   'inv.norm': 'norm_Inv', 'inv.norm.estand': 'norm_S_Inv', 'inv.lognorm': 'logNorm_Inv',
   'inv.beta': 'beta_Inv', 'inv.gamma': 'gamma_Inv', 'inv.binom': 'binom_Inv',
   'inv.chicuad': 'chiSq_Inv', 'inv.chicuad.cd': 'chiSq_Inv_RT', 'distr.chicuad.cd': 'chiSq_Dist_RT',
@@ -38,10 +38,10 @@ const trig = [
   [/\b(?:cotangent|cotangente|arccotangent|arcocotangente)\b|余接|コタンジェント/, 'cot'],
   [/\b(?:tangent|tangente|arctan(?:gente?)?|arcotangente)\b|正接|タンジェント/, 'tan'],
   [/\b(?:cosine|coseno|arccos(?:ine)?|arcocoseno)\b|余弦|コサイン/, 'cos'],
-  [/\b(?:sine|seno|arcsin(?:e)?|arcoseno)\b|正弦|サイン/, 'sin'],
+  [/\b(?:sine|seno|arcsin(?:e)?|arcoseno)\b|正弦|サイン(?!イン|アウト|アップ|する|して)/, 'sin'],
 ] as const;
 
-function concept(text: string): string | undefined {
+function specialFunctions(text: string): string | undefined {
   const inverse = /\b(?:invers\w*|arc(?:o)?(?:sin|sen|cos|tan|cot)\w*|quantile|percentile|cuantil|percentil)\b|逆|分位|パーセンタイル|アーク/.test(text);
   const precise = /\b(?:precis\w*|exact\w*)\b|高精度|正確/.test(text);
   const right = /\b(?:right|upper|derech\w*|superior)\b|右側|右裾|上側/.test(text);
@@ -59,7 +59,7 @@ function concept(text: string): string | undefined {
     if (inverse) return right ? 'f_Inv_RT' : 'f_Inv';
     if (right) return 'f_Dist_RT';
   }
-  if (/\b(?:student\w*|t[ -](?:distribution|test|statistic|quantile)|distribucion t)\b|t分布|t 分布|スチューデント/.test(text)) {
+  if (/\b(?:student(?:'s)? t|t[ -](?:distribution|test|statistic|quantile)|distribucion t)\b|t分布|t 分布|スチューデント/.test(text)) {
     if (inverse) return two ? 't_Inv_2T' : 't_Inv';
     if (right || two) return two ? 't_Dist_2T' : 't_Dist_RT';
   }
@@ -74,9 +74,10 @@ function concept(text: string): string | undefined {
   }
   if (/\bgamma\b|ガンマ/.test(text)) {
     if (inverse) return 'gamma_Inv';
+    if (/distribution|distribucion|分布/.test(text)) return;
     return /log|対数/.test(text) ? precise ? 'gammaLn_Precise' : 'gammaLn' : 'gamma';
   }
-  if (/\bfisher\b|フィッシャー/.test(text)) return inverse ? 'fisherInv' : 'fisher';
+  if (/\bfisher\b|フィッシャー/.test(text) && /transform|invers|変換|逆/.test(text)) return inverse ? 'fisherInv' : 'fisher';
   if (/\b(?:standardiz\w*|standardis\w*|z[ -]?score|estandariz\w*|normalizar|puntuacion z)\b|標準化|zスコア/.test(text)) return 'standardize';
   if (/standard normal|normal estandar|標準正規/.test(text)) {
     if (/density|densidad|密度/.test(text)) return 'phi';
@@ -88,7 +89,7 @@ function concept(text: string): string | undefined {
   }
   const bessel = /(?:bessel|ベッセル関数)(?:[ -](?:function|of|modified|type|de|tipo|kind))*[ (]*([ijky])\b/.exec(text);
   if (bessel?.[1]) return 'bessel' + bessel[1].toUpperCase();
-  if (/bessel|ベッセル/.test(text)) {
+  if (/bessel|ベッセル/.test(text) && /first|second|primer|segund|第[12一二]種/.test(text)) {
     const second = /second|segunda|第[2二]種/.test(text);
     if (/modified|modificad|変形/.test(text)) return second ? 'besselK' : 'besselI';
     return second ? 'besselY' : 'besselJ';
@@ -97,8 +98,8 @@ function concept(text: string): string | undefined {
     if (/\bxor\b|exclusive or|exclusiv|排他的/.test(text)) return 'bitxor';
     if (/left|izquierd|左/.test(text)) return 'bitlshift';
     if (/right|derech|右/.test(text)) return 'bitrshift';
-    if (/\b(?:and|y)\b|論理積/.test(text)) return 'bitand';
     if (/\b(?:or|o)\b|論理和/.test(text)) return 'bitor';
+    if (/\b(?:and|y)\b|論理積/.test(text)) return 'bitand';
   }
   if (/factorial|階乗/.test(text)) return /double|doble|二重/.test(text) ? 'factDouble' : 'fact';
   if (/\b(?:combination\w*|permutation\w*|combinacion\w*|permutacion\w*|n choose k)\b|組み合わせ|組合せ|順列/.test(text)) {
@@ -106,7 +107,9 @@ function concept(text: string): string | undefined {
     if (/permut|順列/.test(text)) return repeat ? 'permutationa' : 'permut';
     return repeat ? 'combina' : 'combin';
   }
+}
 
+function finance(text: string) {
   if (/\b(?:future value|valor futuro|valor final)\b|将来価値|将来額/.test(text)) return 'fv';
   if (/\b(?:present value|valor presente|valor actual)\b|現在価値|現在額/.test(text)) return 'pv';
   if (/\b(?:depreciation|depreciacion|amortizacion)\b|減価償却/.test(text)) {
@@ -127,13 +130,18 @@ function concept(text: string): string | undefined {
   if (/\b(?:number of (?:payment|period)|payment periods|numero de (?:pago|periodo))|支払回数|支払期間|返済回数/.test(text)) return 'nper';
   if (/\b(?:investment|inversion)\b|投資/.test(text) && /duration|periods|duracion|periodos|期間/.test(text)) return 'pduration';
   if (/\b(?:growth rate|equivalent rate|tasa de crecimiento|tasa equivalente|cagr)\b|成長率|等価利率/.test(text)) return 'rri';
-  if (/\b(?:nominal|effective|efectiv[ao])\b|実効金利|名目金利/.test(text)) {
-    return /to nominal|a nominal|nominal .*from|名目金利に/.test(text) ? 'nominal' :
+  if (/実効金利|名目金利|実効年率|名目年率/.test(text) ||
+      (/\b(?:nominal|effective|efectiv[ao])\b/.test(text) && /rate|tasa|interes/.test(text))) {
+    return /to (?:a |the )?nominal|a (?:una |la )?(?:tasa )?nominal|nominal .*from|名目(?:金利|年率)に/.test(text) ? 'nominal' :
       /effective|efectiv|実効/.test(text) ? 'effect' : 'nominal';
   }
   if (/interest rate|rate per period|loan rate|tasa de interes|tasa por periodo|利率|借入金利/.test(text)) return 'rate';
   if (/loan payment|monthly payment|annuity payment|mortgage payment|cuota mensual|pago periodico|pago de un prestamo|毎月の返済|返済額|定期支払/.test(text)) return 'pmt';
+}
 
+function arithmetic(text: string) {
+  const inverse = /\b(?:invers\w*|arc(?:o)?(?:sin|sen|cos|tan|cot)\w*)\b|逆|アーク/.test(text);
+  const precise = /\b(?:precis\w*|exact\w*)\b|高精度|正確/.test(text);
   if (/\b(?:to|a) (?:degrees|grados)\b|ラジアン.*度に|度数法/.test(text)) return 'degrees';
   if (/\b(?:to|a) (?:radians|radianes)\b|度.*ラジアン|弧度法/.test(text)) return 'radians';
   if (/angle .*coordinates|angulo .*coordenadas|座標.*角度/.test(text)) return 'atan2';
@@ -144,7 +152,7 @@ function concept(text: string): string | undefined {
     if (inverse && (name === 'csc' || name === 'sec')) return;
     return (inverse ? 'a' : '') + name + (hyperbolic ? 'h' : '');
   }
-  if (/square root|raiz cuadrada|平方根|ルート|√/.test(text)) return /\bpi\b|π|円周率/.test(text) ? 'sqrtPi' : 'sqrt';
+  if (/square root|raiz cuadrada|平方根|ルート *[0-9]|√/.test(text)) return /\bpi\b|π|円周率/.test(text) ? 'sqrtPi' : 'sqrt';
   if (/absolute value|valor absoluto|絶対値/.test(text)) return 'abs';
   if (/\b(?:logarithm|logaritmo|log)\b|対数/.test(text)) {
     if (/natural|neperian|自然対数/.test(text)) return 'ln';
@@ -159,18 +167,19 @@ function concept(text: string): string | undefined {
   if (/numbers? (?:are )?equal|equal numbers|test equality|numeros (?:son )?iguales|2数.*等し|数値.*等し/.test(text)) return 'delta';
   if (/sign of|signo de|符号/.test(text)) return 'sign';
   if (/truncat|truncar|切り捨てて整数部|整数部分/.test(text)) return 'trunc';
-  if (/nearest (?:lower )?integer|round down to an integer|entero inferior|整数に切り下げ/.test(text)) return 'int';
-  if (/round|redonde|ceiling|floor|multiple|multiplo|丸め|切り上げ|切り下げ|切り捨て|四捨五入/.test(text)) {
+  if (/nearest lower integer|round down to (?:an |the nearest )?integer|entero inferior|整数に切り下げ/.test(text)) return 'int';
+  if (/\bround(?:ing|ed)?\b|redonde|ceiling|floor|multiplo|\b(?:nearest|closest) multiple|丸め|切り上げ|切り下げ|切り捨て|四捨五入/.test(text)) {
     if (/\beven\b|\bpar\b|偶数/.test(text)) return 'even';
     if (/\bodd\b|impar|奇数/.test(text)) return 'odd';
-    const up = /\bup\b|ceiling|hacia arriba|por exceso|al alza|切り上げ/.test(text);
-    const down = /\bdown\b|floor|hacia abajo|por defecto|a la baja|切り下げ|切り捨て/.test(text);
+    if (/ceiling|floor/.test(text) && !/excel|precis|math|multip|iso|ecma|round|integer|function|formula/.test(text)) return;
+    const up = /\bup\b|away from zero|alejandose de cero|ceiling|hacia arriba|por exceso|al alza|切り上げ/.test(text);
+    const down = /\bdown\b|towards? zero|hacia cero|floor|hacia abajo|por defecto|a la baja|切り下げ|切り捨て/.test(text);
     if (/ceiling|floor|\bmultiple\b|multiplo|倍数/.test(text)) {
       if (/\biso\b/.test(text)) return 'iso_Ceiling';
       if (/\becma\b/.test(text)) return 'ecma_Ceiling';
       if (up) return precise ? 'ceiling_Precise' : 'ceiling_Math';
       if (down) return precise ? 'floor_Precise' : 'floor_Math';
-      if (/nearest|cercano|近い|四捨五入/.test(text)) return 'mround';
+      if (/nearest|closest|cercano|近い|四捨五入/.test(text)) return 'mround';
     }
     if (up) return 'roundUp';
     if (down) return 'roundDown';
@@ -189,24 +198,28 @@ export function excelIntent(raw: string) {
   if (/^[\w]+(?:\.[\w]+)+$/.test(text)) return;
   const tokens = input.match(/[a-z0-9_]+(?:\.[a-z0-9_]+)*/gi) ?? [];
   const excel = /\b(?:excel|spreadsheet|workbook|worksheet|function|formula|funcion|calcular?|calculate|compute)\b|エクセル|関数|計算/.test(text);
+  // In Spanish 'sin' is a preposition. Only promote it in clear function notation,
+  // before a numeric argument or when explicitly requested as a function name.
+  const sine = /\bsin *(?:[(0-9]|関数|$)|\bsin +(?:of|function)\b|\b(?:funcion|function) sin\b/.test(text);
   let named: string | undefined;
   for (const token of tokens) {
     const key = token.toLowerCase();
-    if (key === 'sin' && /\bsin +(?!\d)(?:leer|abrir|respuesta|enviar|asunto|archivos?|adjuntos?|tareas?|repeticion|conexion|cambios?)\b/.test(text)) continue;
+    if (key === 'sin' && !sine) continue;
     const name = names.get(key.replace(/^excel\.functions\./, ''));
     if (!name) continue;
     if (key.startsWith('excel.functions.') || /[._]/.test(key)) return { name, score: 96 };
-    if (token === token.toUpperCase() || text.includes(key + '(')) return { name, score: 92 };
-    if (excel && !/^(?:sin|va|pago|tasa|even|odd|sign|log|effect|rate|fact|tan|sec|power|round)$/.test(key)) named = name;
+    const common = /^(?:va|pago|tasa|even|odd|sign|log|effect|rate|fact|tan|sec|power|round)$/.test(key);
+    if (text.includes(key + '(') || (token === token.toUpperCase() && !common)) return { name, score: 92 };
+    if (excel && (!common || token === token.toUpperCase())) named = name;
   }
-  const meaning = concept(text);
+  const meaning = specialFunctions(text) ?? finance(text) ?? arithmetic(text);
   if (meaning && Object.hasOwn(numericFunctions, meaning)) return { name: meaning, score: 80 };
   if (named) return { name: named, score: 88 };
   if (excel) {
-    if (/\bsin +(leer|abrir|enviar|respuesta|asunto|adjuntos?)\b/.test(text)) return;
     const match = /(?:\b(?:function|funcion|formula|calculate|calcular|excel) +([a-z0-9]+)\b|([a-z0-9]+) *関数)/.exec(text);
-    const name = names.get(match?.[1] ?? match?.[2] ?? '');
-    if (name) return { name, score: 88 };
+    const key = match?.[1] ?? match?.[2] ?? '';
+    const name = names.get(key);
+    if (name && (key !== 'sin' || sine)) return { name, score: 88 };
   }
 }
 
