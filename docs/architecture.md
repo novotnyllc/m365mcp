@@ -108,6 +108,12 @@ Both use S256 PKCE, an exact redirect match, a code valid for at most 60 seconds
 
 A client identifier is a public, self-declared name. Matching one authenticates nothing. Access comes from the invited user signing in and confirming scopes on a page that names the client.
 
+## Discovery metadata
+
+The discovery index pairs Microsoft Graph OpenAPI methods and paths with delegated work account permissions (`DelegatedWork`). A route must appear in both inputs. Discovery filters the index by the scopes Microsoft returned for the connection. Execution goes directly to Graph.
+
+To refresh the index offline, put `devx-permissions.json`, `v1.0.yaml` and `beta.yaml` from the [Microsoft sources](../THIRD-PARTY-NOTICES.md) in one directory. When updating an input, review its revision and SHA-256 pin in the [generator](../packages/graph/generate.mjs). Run `node packages/graph/generate.mjs <directory>` from the repository root, review the changes and run `npm test`. Normal builds use the checked-in index.
+
 ## Optional JavaScript reads
 
 A build can include an isolated interpreter that runs a short program making GET requests through the same request path. The default build leaves it out entirely. See [JavaScript reads](programs.md).

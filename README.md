@@ -7,7 +7,7 @@ Connect an MCP client to Microsoft Graph through a Cloudflare Worker. At sign-in
 ## Use the connector
 
 - `get_me` identifies the connected account.
-- `microsoft365_discover` lists the connection’s scopes and suggests endpoints.
+- `microsoft365_discover` lists the scopes Microsoft granted and filters [endpoint suggestions](docs/clients.md#discover) by those scopes.
 - `microsoft365_execute` sends one Graph request and returns the status, selected headers and response body.
 
 For example, to list the five most recent messages, use `microsoft365_execute` with a mail read scope.

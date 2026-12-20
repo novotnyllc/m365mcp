@@ -53,6 +53,6 @@ Microsoft must have consent on record for each scope before it issues a token. M
 
 ## Limits
 
-- The endpoint hints from `microsoft365_discover` are suggestions. They do not restrict what a request can reach, and they do not cover all of Graph.
+- [Discovery](clients.md#discover) matches the HTTP method and path against delegated permissions. Its results do not restrict execution or guarantee access.
 - Some Graph APIs need licenses, roles or policies that a scope alone does not provide.
 - Beta endpoints can change without notice.

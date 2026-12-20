@@ -10,13 +10,19 @@ A connected client sees three tools. No tool returns a Microsoft token or accept
 
 ## Discover
 
-Call with `{}` to check the connection's scopes. An omitted or blank query returns an empty `endpoints` list. Supply keywords when you want examples. Each hint matches every word of the query and includes an area, method, path, summary and suggested scopes. Hints cover Graph v1.0 and beta.
+Call with `{}` to see the scopes Microsoft granted, including any previously approved permissions. A missing or blank query returns an empty `endpoints` list.
+
+To look up an API, give the HTTP method and Graph path.
 
 ```json
-{"query": "calendar events"}
+{"query": "GET /v1.0/me/messages"}
 ```
 
-A hint is guidance only. Any Graph path can be sent, and Graph decides the outcome.
+Use up to 256 characters. Each word must match the method, path or a matching scope, ignoring case. Include `beta` or `/beta/` to search beta routes. Otherwise discovery prefers v1.0 when both versions match.
+
+Each result gives the `method`, versioned `path` and matching `scopes`. Discovery returns up to 12 results without paging. Use a more specific path to narrow the results.
+
+Discovery filters suggestions using Microsoft’s delegated permission metadata and the connection’s current scopes. An empty result can mean the metadata lacks a match. A suggested API may still require a license, role or access to the specific resource. You can send a request directly with `microsoft365_execute` whether or not it appears in discovery. Graph decides whether to allow it.
 
 ## Execute
 
@@ -58,7 +64,7 @@ Graph errors come back as results. A request without the needed scope looks like
 {"status": 403, "headers": {"content-type": "application/json"}, "body": {"error": {"code": "ErrorAccessDenied", "message": "Access is denied. Check credentials and try again."}}}
 ```
 
-For a 403, call `microsoft365_discover` and compare the connection's scopes with the ones the endpoint needs. If one is missing, this connection cannot make the request. Tell the user which scope is needed and let them decide whether to create a connection that has it. Do not start a new sign-in on your own.
+For a 403, call `microsoft365_discover` with `{}` and compare the returned scopes with the endpoint’s documented permission options. If access is missing, explain what the request needs. Let the user decide whether to reconnect. Do not start a new sign-in on your own.
 
 ## Limits
 
