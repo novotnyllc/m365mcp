@@ -170,7 +170,21 @@ function person(row: Source) {
     return resource(row, owner, "distribution lists", suffix);
   }
   if (tail === "/joinedgroups/{}/photos") return photo(row, target + " joined group", "/photos");
-  return mailbox(row, owner, tail) ?? reporting(row, target, tail) ?? photo(row, target, tail);
+  const contacts = mailbox(row, owner, tail);
+  if (!self && contacts && row.method === "GET" && row.version === "v1.0") {
+    // outlook-get-shared-contacts-folders documents three reads with a known folder ID.
+    // A directory match cannot establish which folder was shared with this user.
+    if (tail === "/contactfolders") return {
+      ...contacts, reason: "No verified shared-folder discovery route or owner-bound folder reference.",
+    };
+    if (["/contactfolders/{}", "/contactfolders/{}/contacts", "/contactfolders/{}/contacts/{}"].includes(tail)) {
+      return {
+        ...contacts,
+        reason: "Shared or delegated access needs Contacts.Read.Shared, a verified owner and a folder reference bound to that owner.",
+      };
+    }
+  }
+  return contacts ?? reporting(row, target, tail) ?? photo(row, target, tail);
 }
 
 export const area: Area = {
@@ -220,8 +234,8 @@ export const resolutions: readonly Resolution[] = [
   primary("v1.0:me.ListContacts", "List names and companies in the default folder and issue contact references."),
   primary("v1.0:me.GetContacts", "Use a default-folder reference and the stable contact business and mobile phone fields."),
   primary("v1.0:me.contacts.GetPhoto", "Use the contact-specific Contacts.Read row for dimensions only."),
-  primary("beta:me.ListContactFolders", "Only the preview folder resource identifies the default folder with wellKnownName."),
-  primary("beta:me.GetContactFolders", "Check the selected folder’s default marker without relying on its localized name."),
+  primary("beta:me.ListContactFolders", "Only the preview resource identifies the default folder. Issue custom folder references only for explicit null wellKnownName."),
+  primary("beta:me.GetContactFolders", "Recheck the custom folder marker independently of the localized display name."),
   primary("v1.0:me.contactFolders.ListChildFolders", "Verify each immediate child’s parent before returning its name."),
   primary("v1.0:me.contactFolders.ListContacts", "Check each parent folder and bind issued contacts to that folder."),
   primary("v1.0:api/contact-get.md#GET /me/contactfolders/{}/contacts/{}",
@@ -233,6 +247,10 @@ export const resolutions: readonly Resolution[] = [
   primary("v1.0:me.ListPeople", "People.Read returns relevant people with job titles and scored email addresses on this version."),
   primary("v1.0:me.GetManager", "Use User.Read.All for the current user’s immediate manager without expansion."),
   primary("v1.0:me.ListDirectReports", "Pair User.ReadBasic.All with mandatory User.Read. Select names and mail without undocumented top."),
+  primary("v1.0:me.GetPhotoContent", "Use the signed-in profile route and User.Read for bounded JPEG content."),
+  primary("v1.0:me.contacts.GetPhotoContent", "Use Contacts.Read and a default-folder reference for bounded JPEG content."),
+  primary("v1.0:api/profilephoto-get.md#GET /me/contactfolders/{}/contacts/{}/photo/$value",
+    "Use the documented lowercase route and Contacts.Read for a JPEG bound to the original custom folder and contact."),
   primary("v1.0:me.GetPhoto", "Use the signed-in user’s existing User.Read scope for profile photo dimensions."),
   primary("v1.0:me.ListPhotos", "List sizes on the signed-in user’s profile with User.Read."),
   primary("beta:me.profile.ListSkills", "The skills collection is only documented on the preview work profile."),

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { classify, documentationSource } from "../families.ts";
-import { area } from "./people.ts";
+import { area, resolutions } from "./people.ts";
 
 function decide(request: string, page = "fixture") {
   return classify(area, documentationSource("v1.0", page, [], { topic: "People", subgroup: "fixtures", request }));
@@ -43,4 +43,17 @@ test("membership checks, membership changes and administration are separate", ()
     "POST /contacts/{}/notify", "POST /me/contacts/{}/send", "GET /groups/{}/contacts"]) {
     assert.equal(decide(request), undefined);
   }
+});
+
+test("a selected user cannot stand in for a shared folder grant", () => {
+  const folder = "/users/{}/contactFolders/{}";
+  assert.match(decide("GET /users/{}/contactFolders")?.reason ?? "", /discovery/);
+  for (const suffix of ["", "/contacts", "/contacts/{}"]) {
+    const decision = decide("GET " + folder + suffix);
+    assert.notEqual(decision?.status, "excluded");
+    assert.match(decision?.reason ?? "", /Contacts\.Read\.Shared.*owner/);
+  }
+  assert.equal(decide("GET /me/contactFolders/{}/contacts")?.reason, undefined);
+  assert.equal(decide("GET " + folder + "/contacts/{}/photo")?.reason, undefined);
+  assert(!resolutions.some(proof => proof.kind !== "excluded" && proof.path.startsWith("/users/")));
 });
