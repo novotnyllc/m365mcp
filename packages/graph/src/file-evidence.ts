@@ -93,12 +93,12 @@ function localEntry(row: Record<string, unknown>, parent: Record<string, unknown
 }
 
 // Breadcrumbs corroborate location only. Never use a returned path to make a request.
-function folderName(value: unknown): value is string {
+export function folderName(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 && value.length <= 255 && value === value.trim() &&
     !value.endsWith(".") && !/[/\\%:?#\p{Cc}\p{Cs}]/u.test(value);
 }
 
-function breadcrumb(path: unknown, driveId: string): string[] | undefined {
+export function breadcrumb(path: unknown, driveId: string): string[] | undefined {
   const root = "/drives/" + driveId + "/root:";
   if (path === root) return [];
   if (typeof path !== "string" || path.length > 4096 || !path.startsWith(root + "/")) return;

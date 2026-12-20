@@ -6,7 +6,7 @@ import { GraphError, type Operation } from '@m365mcp/graph/src/mail.ts';
 import { referenceExample } from '@m365mcp/graph/src/reference-format.ts';
 import { operations, rights } from '@m365mcp/graph/src/catalog.ts';
 import { selectionIntent, propertyScore } from './selection-intent.ts';
-import { libraryIntent, readIntent, readScope } from './read-intent.ts';
+import { libraryIntent, readEvidence, readIntent, readScope } from './read-intent.ts';
 import { excelIntent } from './excel-intent.ts';
 import { intent, affinity, changeIntent } from './intent.ts';
 import { canRun, programRight } from './program-policy.ts';
@@ -293,9 +293,10 @@ function rank(task: string, choices: Choice[], lang: Language, room: number, opt
   const read = !identifier && !request.directed && !formula;
   const library = read ? libraryIntent(text) : undefined;
   if (library === null) return guidance[lang].clarify;
-  const scope = read ? readScope(request.keys) : undefined;
-  const property = read ? selectionIntent(text, request.keys) : undefined;
-  const preferred = read ? library ?? readIntent(text, request.keys) : undefined;
+  const readKeys = read ? readEvidence(text, request.keys) : request.keys;
+  const scope = read ? readScope(readKeys) : undefined;
+  const property = read ? selectionIntent(text, readKeys) : undefined;
+  const preferred = read ? library ?? readIntent(text, readKeys) : undefined;
   const japanese = (word: string) => /[\p{Script=Han}\p{Script=Katakana}\p{Script=Hiragana}]/u.test(word);
   const fold = (word: string) => word.normalize('NFD').replace(/\p{M}/gu, '');
   const latin = words.filter(word => /\p{Script=Latin}/u.test(word)).map(fold);
@@ -371,7 +372,7 @@ function rank(task: string, choices: Choice[], lang: Language, room: number, opt
   if (categories && score('', 'note nota メモ')) contextual.add('mail.notes.get');
   if (attachments && score('', 'to_do')) contextual.add('tasks.todo.attachments');
 
-  if (draft && !reply && !compose && !request.acts.has('create') && !request.acts.has('edit') && !request.readOnly &&
+  if (draft && !request.keys.has('folder') && !reply && !compose && !request.acts.has('create') && !request.acts.has('edit') && !request.readOnly &&
       !score('', 'status check list read show estado ver leer mostrar 一覧 確認 状態') &&
       choices.some(c => c.right.id === 'mail.editDraft' || c.right.id === 'mail.createDraft')) {
     return guidance[lang].clarify;
@@ -401,12 +402,20 @@ function rank(task: string, choices: Choice[], lang: Language, room: number, opt
         if (change) {
           if (changeIntent(request, id, context > 0)) weight = 50 + (choice.context ? 0 : affinity(request, id));
         } else if (!request.directed && (!scope || action.op.startsWith(scope))) {
-          weight = score(action.op, action.terms) + readScore(action) + affinity(request, action.op);
-          // Property/owner evidence outranks a label, which in turn
-          // outranks matching a word in a field or source description.
-          weight = Math.min(24, weight) + propertyScore(property, action);
-          if (action.op === preferred) weight += 20;
-          if (!weight && score(id, choice.terms)) weight = 0.1;
+          // A requested entity or exact return shape is positive evidence.
+          // An unavailable entity cannot transfer its relevance to siblings
+          // sharing the same workload, parent, or descriptive vocabulary.
+          const fields = propertyScore(property, action);
+          const target = action.op === preferred;
+          // A grouped catalog can represent a workload through one broad
+          // read option. An individual right cannot stand in for a neighbor.
+          const group = id !== action.op && choice.terms === action.terms && !property &&
+            preferred?.split('.')[0] === id.split('.')[0] && score(id, choice.terms) > 0;
+          if (property ? fields > 0 : target || group || !preferred) {
+            const lexical = score(action.op, action.terms) + readScore(action) + affinity(request, action.op);
+            weight = Math.min(20, lexical) + fields + (target ? 24 : 0);
+            if (!weight && score(id, choice.terms)) weight = 0.1;
+          }
         }
       }
       return { choice, score: weight, line: off ? row(choice, lang) : signature(action, lang) };
@@ -416,9 +425,10 @@ function rank(task: string, choices: Choice[], lang: Language, room: number, opt
   const first = matches[0];
   // An incidental match in a description is insufficient for a
   // recommendation, even when the permission happens to be on.
-  if (first?.choice.actions.length && read && !request.keys.size && !preferred && !property && first.score < 2)
+  if (first && first.choice.right.mode !== 'program' && read && !request.keys.size && !preferred && !property && first.score < 4 && !readKeys.has('search'))
     return guidance[lang].clarify;
   if (!first && (scope || library)) return guidance[lang].clarify;
+  if (!first && draft && !request.directed && !request.readOnly && !compose && !reply) return guidance[lang].paused;
   if (!first) throw new GraphError('unavailable');
   // A lexical advantage cannot choose between different mutations.
   if (first.score < 100 && matches.filter(m => m.choice.right.effect !== 'read').length > 1)

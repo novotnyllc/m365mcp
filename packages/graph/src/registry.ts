@@ -2,7 +2,7 @@ import type { ChangeContract } from "./change.ts";
 import { changes as calendarChanges, reminderChanges } from "./changes/calendar.ts";
 import { homeChanges } from "./changes/documents.ts";
 import { changes as workbookChanges } from "./changes/excel.ts";
-import { copy, reviewedActions } from "./changes/mail-actions.ts";
+import { copy, draftActions, reviewedActions } from "./changes/mail-actions.ts";
 import { changes as mailChanges, disableRule } from "./changes/mail.ts";
 import { changes as meetingChanges } from "./changes/meetings.ts";
 import { changes as noteChanges } from "./changes/onenote.ts";
@@ -14,7 +14,7 @@ import type { ReadContract } from "./contracts.ts";
 import { calendarMemberLookup, pendingSharedCalendarReads, sharedCalendarReads } from "./reads/calendar-shared.ts";
 import { reads as calendar, pendingCalendarReads } from "./reads/calendar.ts";
 import { reads as excel } from "./reads/excel.ts";
-import { locationReads } from "./reads/file-locations.ts";
+import { locationReads, navigationReads } from "./reads/file-locations.ts";
 import { reads as files, driveRootGet, rootByName, officeReads, textDownload } from "./reads/files.ts";
 import { mailDeltaReads } from "./reads/mail-delta.ts";
 import { groupDirectoryReads, groupMailReads, groupMembership } from "./reads/mail-groups.ts";
@@ -29,7 +29,7 @@ import { reads as sharepoint, pendingSiteReads } from "./reads/sharepoint.ts";
 import { membershipPlans, personalActivity, reads as tasks } from "./reads/tasks.ts";
 import { reads as teams, pendingTeamsReads } from "./reads/teams.ts";
 
-const pendingReads: readonly ReadContract[] = [];
+const pendingReads: readonly ReadContract[] = [...navigationReads];
 
 // Eligible for separate consent and review in the application release snapshot.
 const candidates: readonly ReadContract[] = [
@@ -57,5 +57,5 @@ export const extraChanges: readonly ChangeContract[] = Object.freeze([
 
 // Additional contracts here are for source verification only.
 export const evidenceChanges: readonly ChangeContract[] = Object.freeze([
-  ...extraChanges, copy, ...reminderChanges, ...meetingChanges,
+  ...extraChanges, copy, ...draftActions, ...reminderChanges, ...meetingChanges,
 ]);

@@ -4,7 +4,7 @@ import { rights } from "@m365mcp/graph/src/catalog.ts";
 import { setup } from "./effect-fixture.mjs";
 
 const previous = new Map([
-  ["mail.read", "1"], ["mail.move", "1"], ["mail.createDraft", "1"],
+  ["mail.read", "1"], ["mail.move", "1"], ["mail.createDraft", "2"],
   ["mail.createReply", "2"], ["mail.editDraft", "2"],
 ]);
 

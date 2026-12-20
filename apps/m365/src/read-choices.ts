@@ -516,6 +516,17 @@ const libraryItems = {
   ja: "組織内で選んだライブラリの最上位にある項目の名前、サイズ、更新日時を確認します。ファイルの内容や共有リンクは取得しません。",
 };
 
+const libraryBrowse = {
+  en: "See names, sizes, modification times and folder counts, with protected references for further browsing. No file contents or sharing links are returned.",
+  es: "Ver nombres, tamaños, fechas de modificación y cantidades de elementos por carpeta, con referencias protegidas para seguir explorando. No se incluyen contenidos ni enlaces para compartir.",
+  ja: "名前、サイズ、更新日時、フォルダー内の項目数と、さらに参照するための保護された参照を取得します。ファイルの内容や共有リンクは取得しません。",
+};
+const libraryDetail = {
+  en: "See one listed item’s name, size, creation and modification times and folder count. No file contents or sharing links are returned.",
+  es: "Ver el nombre, tamaño, fechas de creación y modificación y cantidad de elementos de una carpeta o archivo de la lista. No se incluyen contenidos ni enlaces para compartir.",
+  ja: "一覧から選んだ項目の名前、サイズ、作成日時、更新日時、フォルダー内の項目数を確認します。ファイルの内容や共有リンクは取得しません。",
+};
+
 independent({ en: "Find team files", es: "Buscar archivos de un equipo", ja: "チームのファイルを探す" }, {
   "files.teams.libraries": {
     en: "List library names, types and protected references for a team you directly joined in your organization. No file contents or sharing links are returned.",
@@ -523,6 +534,9 @@ independent({ en: "Find team files", es: "Buscar archivos de un equipo", ja: "�
     ja: "組織内で直接参加しているチームのライブラリ名、種類、保護された参照を取得します。ファイルやリンクは含みません。",
   },
   "files.teams.root": libraryItems,
+  "files.teams.browse": libraryBrowse,
+  "files.teams.children": libraryBrowse,
+  "files.teams.get": libraryDetail,
 });
 independent({ en: "Find group files", es: "Buscar archivos de un grupo", ja: "グループのファイルを探す" }, {
   "files.shared.library": {
@@ -531,6 +545,9 @@ independent({ en: "Find group files", es: "Buscar archivos de un grupo", ja: "�
     ja: "直接所属している Microsoft 365 グループの既定ライブラリの名前、種類、保護された参照を取得します。ファイルやリンクは含みません。",
   },
   "files.shared.root": libraryItems,
+  "files.shared.browse": libraryBrowse,
+  "files.shared.children": libraryBrowse,
+  "files.shared.get": libraryDetail,
 });
 independent({ en: "Find SharePoint files", es: "Buscar archivos de SharePoint", ja: "SharePoint のファイルを探す" }, {
   "files.sharepoint.libraries": {
@@ -544,6 +561,9 @@ independent({ en: "Find SharePoint files", es: "Buscar archivos de SharePoint", 
     ja: "組織内の確認済み SharePoint サイトの既定ライブラリの名前、種類、保護された参照を取得します。ファイルやリンクは含みません。",
   },
   "files.sharepoint.root": libraryItems,
+  "files.sharepoint.browse": libraryBrowse,
+  "files.sharepoint.children": libraryBrowse,
+  "files.sharepoint.get": libraryDetail,
 });
 
 independent({ en: "Inspect library files", es: "Consultar archivos de biblioteca", ja: "ライブラリのファイルを確認" }, {

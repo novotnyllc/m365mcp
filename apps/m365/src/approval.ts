@@ -90,6 +90,8 @@ export const removalApproval: ApprovalText = {
 
 const labels = new Map<string, [string, string]>([
   ["TO", ["Para", "宛先"]], ["CC", ["Cc", "Cc"]], ["BCC", ["Cco", "Bcc"]],
+  ["Draft sender", ["Remitente del borrador", "下書きの差出人"]],
+  ["Full draft including quote", ["Borrador completo con el texto citado", "引用を含む下書き全文"]],
   ["Original sender", ["Remitente original", "元の送信者"]],
   ["Original FROM", ["Campo «De» original", "元の差出人（From）"]],
   ["Original Reply-To", ["Dirección de respuesta original", "元の返信先（Reply-To）"]],
@@ -269,7 +271,7 @@ export function renderApproval(
   const text = messages[locale];
   const { title, submitLabel, consequence } = copy[locale];
   function localize(field: EffectReview["fields"][number]) {
-    if (mailApprovals.has(op)) return mailField(field.label, field.value, locale);
+    if (mailApprovals.has(op) || op === "mail.createReplyAll" || op === "mail.createForward") return mailField(field.label, field.value, locale);
     if (chatVisibility(op)) return visibilityField(field, locale);
     if (op === "excel.comments.create" || op === "excel.worksheets.add") return excelField(field, locale);
     if (op.startsWith("files.")) return documentField(field, locale);

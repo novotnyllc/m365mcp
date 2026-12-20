@@ -13,7 +13,7 @@ const sends = new Set([
   "calendar.named.accept", "calendar.named.tentativelyAccept", "calendar.named.decline",
 ]);
 const compiledMail = new Set([
-  "mail.recall", "mail.unsubscribe", "mail.folders.markRead",
+  "mail.createReplyAll", "mail.createForward", "mail.recall", "mail.unsubscribe", "mail.folders.markRead",
   "mail.folders.create", "mail.folders.createChild", "mail.folders.rename",
   "mail.categories.create", "mail.categories.recolor", "mail.notes.rename", "mail.messages.organize", "mail.rules.disable",
 ]);

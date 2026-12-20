@@ -1,3 +1,6 @@
+import { sdkReadEvidence, sdkReadSamples } from "./catalog/provenance-sdk-reads.ts";
+import { heldDriveWorkbooks } from "./catalog/resolution-drive-workbook.ts";
+import { driveSamples, driveWorkbookEvidence } from "./catalog/provenance-drive-workbook.ts";
 import { librarySources } from "./catalog/resolution-libraries.ts";
 import { assertEligibleCounterparts } from "./catalog/eligibility.ts";
 import { calendarDelegation, calendarWindowDelegation, contactDelegation, sharedCalendar, sharedContacts } from "./catalog/provenance-delegated.ts";
@@ -7,6 +10,7 @@ import { modelIndex } from "./catalog/provenance-models.ts";
 import assert from "node:assert/strict";
 import { assertAdministrativeModels } from "./catalog/areas/cross-workload.metadata.ts";
 import { callDelegationNotice } from "./catalog/areas/cross-workload.evidence.ts";
+import { draftReferences } from "./catalog/resolution-mail-drafts.ts";
 import { copyAliases } from "./catalog/resolution-copy.ts";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -175,6 +179,7 @@ export function inventory(
       const body = Boolean(object(operation).requestBody);
       emit({ ...row, purpose: allow?.purpose, documentation: evidence, parameters, body });
       const auxiliary = version === "v1.0" && method === "GET" && (
+        (allow?.purpose === "sign-in" && operationId === "me.user.GetUser") ||
         (allow?.purpose === "mail-effect" && operationId === "me.GetMailFolders") ||
         (allow?.purpose === "mail" && operationId === "me.GetMessages"));
       const sink = status === "review" ? pendingSources?.sources : auxiliary ? pendingSources?.auxiliary : undefined;
@@ -267,11 +272,16 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
     "pending sources changed, review family membership");
   const resources = versions.map(version => resourceEvidence(version, readFileSync(join(resourceDir(version), "onedrive.md"), "utf8"), evidence));
   const file = (name: string) => readFileSync(join(resourceDir("v1.0"), name), "utf8");
+  const driveWorkbookLinks = driveWorkbookEvidence(file, evidence);
+  const sdkReadLinks = versions.flatMap(v => sdkReadEvidence(v,
+    (version, path) => readFileSync(join(resourceDir(version), "..", path), "utf8"), evidence));
+  for (const link of [...driveWorkbookLinks, ...sdkReadLinks]) pageScopes.set(link.page, link.scopes);
   const functionLinks = functionEvidence(evidence, file("excel.md"), file("workbook.md"),
     file("../../../concepts/excel-use-functions.md"), file("../../../concepts/workbook-best-practice.md"));
   const driveApi = (slug: string) => readFileSync(join(resourceDir("beta"), "../api/" + slug + ".md"), "utf8");
   librarySources(file("team.md"), driveApi("drive-list"), driveApi("drive-get"));
   copyAliases(file("mailfolder.md"));
+  draftReferences(slug => file("../api/" + slug + ".md"), file("mailfolder.md"));
   callDelegationNotice(file("../../includes/call-delegation-deprecation.md"));
   const sharedMailLinks = sharedInboxEvidence(file("../../../concepts/outlook-share-messages-folders.md"));
   const sharedContactLinks = contactDelegation(file("../../../concepts/" + sharedContacts + ".md"));
@@ -301,7 +311,7 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
   const sharedCalendarLinks = [...calendarDelegation(guide, owners),
     ...calendarWindowDelegation(guide, slug => file("../api/" + slug + ".md"), owners)];
   for (const link of sharedCalendarLinks) pageScopes.set(link.page, link.scopes);
-  const pins = { metadata: lock.metadata.commit, docs: lock.docs.commit, digest, resources, siteLinks, calendarLinks, noteLinks, functionLinks, attachmentLinks, sharedMailLinks, placeLinks, rootLinks, reminderLinks, selfLinks, sharedContactLinks, sharedCalendarLinks };
+  const pins = { metadata: lock.metadata.commit, docs: lock.docs.commit, digest, resources, driveWorkbookLinks, sdkReadLinks, siteLinks, calendarLinks, noteLinks, functionLinks, attachmentLinks, sharedMailLinks, placeLinks, rootLinks, reminderLinks, selfLinks, sharedContactLinks, sharedCalendarLinks };
   if (mode === "--provenance") return {
     ...pins, candidates: provenance(evidence),
     locked: lock.selected.map(s => ({
@@ -323,7 +333,7 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
     areas.push(area);
     proofs.set(area.topic, resolutions);
   }
-  const linked = new Map([...siteLinks, ...calendarLinks, ...noteLinks, ...attachmentLinks, ...sharedCalendarLinks].map(link => [link.source.id, link.source]));
+  const linked = new Map([...driveWorkbookLinks, ...sdkReadLinks, ...siteLinks, ...calendarLinks, ...noteLinks, ...attachmentLinks, ...sharedCalendarLinks].map(link => [link.source.id, link.source]));
   const resourcePages = new Map<string, string>();
   for (const version of versions) {
     const folder = resourceDir(version);
@@ -348,6 +358,20 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
   verifyPrerequisites(transports);
   const available = new Set(resourcePages.keys());
   const all = resolveSources(groups, pageScopes, transports, proofs, evidence.auxiliary);
+  if (mode === "--resolutions") {
+    // Rehearse detached selections without feeding the results into coverage.
+    const held = heldDriveWorkbooks();
+    const shadow = [...transports, ...trustedReads(held.reads)];
+    verifyPrerequisites(shadow);
+    const claims = new Map(proofs);
+    claims.set("Excel", [...(claims.get("Excel") ?? []), ...held.resolutions]);
+    const rehearsal = resolveSources(groups, pageScopes, shadow, claims, evidence.auxiliary);
+    for (const { sourceId } of held.resolutions) {
+      const row = rehearsal.find(r => r.sourceId === sourceId);
+      assert(row?.kind === "selected" && row.preflights?.length === 3 &&
+        all.find(r => r.sourceId === sourceId)?.kind === "pending", "detached workbook review drift");
+    }
+  }
   const resourceIds = new Set(resourceSources.map(s => s.id));
   const resourceDecisions = all.filter(d => resourceIds.has(d.sourceId));
   assert.equal(resourceDecisions.length, resourceSources.length, "incomplete resource accounting");
@@ -377,6 +401,8 @@ async function check(stable: string, beta: string, archive: string, mode?: strin
     const resources = (v: string) => root + "/api-reference/" + v + "/resources";
     const permissions = root + "/" + lock.docs.permissions;
     execFileSync("tar", ["-xzf", "-", "-C", dir, permissions, ...versions.map(api), ...versions.map(tables), ...versions.map(resources),
+      ...driveSamples.map(sample => root + "/api-reference/v1.0/" + sample),
+      ...versions.flatMap(v => sdkReadSamples(v).map(sample => root + "/api-reference/" + v + "/" + sample)),
       root + "/api-reference/includes/call-delegation-deprecation.md",
       ...[sharedCalendar, sharedContacts].map(slug => root + "/concepts/" + slug + ".md"),
       root + "/concepts/outlook-share-messages-folders.md", root + "/concepts/excel-use-functions.md", root + "/concepts/workbook-best-practice.md"], {

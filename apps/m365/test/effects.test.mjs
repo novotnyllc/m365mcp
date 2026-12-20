@@ -1235,3 +1235,55 @@ test("a substituted move response never exposes the new item or dispatches again
   assert.deepEqual(await account.propose(request, approved.intentId), result);
   assert.equal(calls.filter(r => r.method === "POST").length, 1);
 });
+
+for (const [lang, labels, none, consequence] of [
+  ["en", ["TO", "CC", "BCC"], "(none)", "It stays unsent."],
+  ["es", ["Para", "Cc", "Cco"], "(ninguno)", "No se enviará."],
+  ["ja", ["宛先", "Cc", "Bcc"], "（なし）", "送信はされません。"],
+]) {
+  test("recipient-free draft in " + lang + " can be addressed later by a separately approved edit", async t => {
+    const { f, connect, preview, calls, restart } = setup(t);
+    const create = { op: "mail.createDraft", args: { to: [], subject: "Outline", body: "First draft" } };
+    const account = await connect([create.op, "mail.editDraft"]);
+    const pending = await account.propose(create);
+    const page = await preview(pending, {}, lang);
+    const html = await page.clone().text();
+    for (const label of labels) assert.ok(html.includes(`<strong>${label}</strong></dt><dd><pre><bdi>${none}</bdi>`));
+    assert.ok(html.includes(consequence));
+    assert.equal(calls.length, 0);
+    const saved = { id: "UnsentId", isDraft: true, hasAttachments: false, changeKey: "first", "@odata.etag": 'W/"first"' };
+    f.graph = async wire => {
+      if (wire.method === "POST") {
+        Object.assign(saved, await wire.clone().json());
+        return Response.json(saved, { status: 201 });
+      }
+      if (wire.method === "PATCH") Object.assign(saved, await wire.clone().json(),
+        { changeKey: "second", "@odata.etag": 'W/"second"' });
+      return Response.json(saved);
+    };
+    await f.consent(page);
+    restart();
+    const original = await account.status(pending.intentId);
+    assert.equal(original.status, "Completed");
+    assert.match(original.id, referencePattern);
+    assert.equal(new URL(calls[0].url).pathname, "/v1.0/me/messages");
+    assert.deepEqual(await calls[0].json(), { subject: create.args.subject, body: { contentType: "Text", content: create.args.body },
+      toRecipients: [], ccRecipients: [], bccRecipients: [] });
+    await assert.rejects(account.propose(send), /unavailable/);
+    const address = "chosen@example.test";
+    const edit = await account.propose({ op: "mail.editDraft", args: { id: original.id, to: [address] } });
+    const review = await preview(edit, {}, lang);
+    assert.ok((await review.clone().text()).includes(address));
+    assert.deepEqual(calls.map(c => c.method), ["POST", "GET"]);
+    await f.consent(review);
+    const result = await account.status(edit.intentId);
+    assert.equal(result.status, "Completed");
+    assert.match(result.id, referencePattern);
+    assert.notEqual(result.id, original.id);
+    assert.deepEqual(calls.map(c => c.method), ["POST", "GET", "GET", "PATCH"]);
+    for (const wire of calls.slice(1)) assert.equal(new URL(wire.url).pathname, "/v1.0/me/messages/UnsentId");
+    assert.equal(calls[3].headers.get("If-Match"), 'W/"first"');
+    assert.deepEqual(await calls[3].json(), { toRecipients: [{ emailAddress: { address } }] });
+    assert.equal(saved.isDraft, true);
+  });
+}

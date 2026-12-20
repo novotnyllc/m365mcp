@@ -1,5 +1,5 @@
 import { mailDeltaReads } from "../../../packages/graph/src/reads/mail-delta.ts";
-import { copy, recall, unsubscribe } from "../../../packages/graph/src/changes/mail-actions.ts";
+import { copy, draftActions, recall, unsubscribe } from "../../../packages/graph/src/changes/mail-actions.ts";
 import { changes, disableRule } from "../../../packages/graph/src/changes/mail.ts";
 import { groupMailReads } from "../../../packages/graph/src/reads/mail-groups.ts";
 import { sharedInboxReads } from "../../../packages/graph/src/reads/mail-shared.ts";
@@ -438,6 +438,21 @@ function actionLookup(action: typeof recall, index: number, sourceId: string, re
   return { ...read, sourceId, reason, transportId: read.id };
 }
 
+export const draftResolutions: readonly Resolution[] = draftActions.map(action => ({
+  ...action.transport, kind: "selected", sourceId: "v1.0:" + action.transport.operationId,
+  familyEffect: "draft", transportId: action.transport.id,
+  reason: "One native draft action with explicit addresses and full quoted text. No send, attachment transfer or fallback.",
+  preflights: [
+    actionLookup(action, 0, "v1.0:me.user.GetUser", "Verify the signed-in object ID and primary mail address for this review only."),
+    actionLookup(action, 1, "v1.0:me.GetMailFolders", "Resolve the documented Drafts folder independently of its display name."),
+    actionLookup(action, 2, "v1.0:me.GetMessages", "Verify the current conversation, sender, reply address, visible recipients and text."),
+    actionLookup(action, 3, "v1.0:me.messages.ListAttachments", "Require no source attachments, including inline content."),
+    actionLookup(action, 4, "v1.0:me.GetMessages", "Verify the new draft, thread, version, addresses and exact plain text after creation."),
+    actionLookup(action, 5, "v1.0:me.messages.ListAttachments", "Require an empty attachment collection on the saved draft."),
+    actionLookup(action, 6, "v1.0:me.GetMessages", "Check the reviewed original did not change during creation."),
+  ],
+}));
+
 export const copyResolution: Resolution = {
   ...copy.transport, sourceId: "v1.0:me.messages.message.copy", kind: "selected",
   familyEffect: "copy", transportId: "mail.copy",
@@ -535,5 +550,5 @@ export const deltaResolutions = [
 
 export const resolutions: readonly Resolution[] = [
   ...mailboxResolutions, ...actionResolutions, ruleResolution, ...sharedResolutions, ...groupResolutions,
-  ...deltaResolutions, copyResolution,
+  ...deltaResolutions, copyResolution, ...draftResolutions,
 ];

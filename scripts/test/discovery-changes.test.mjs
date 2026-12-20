@@ -115,6 +115,7 @@ function grant(off, hidden) {
 test("change families keep the requested operation and right across languages", async () => {
   const ids = new Set(cases.map(([op]) => op));
   assert.deepEqual(ids, new Set(effects.map(o => o.op)));
+  const options = new Set([...operations, ...extraReads.map(c => c.operation), ...extraChanges.map(c => c.operation)].map(o => o.op));
   const misses = [];
   for (const [op, ...prompts] of cases) {
     const right = effects.find(o => o.op === op).right;
@@ -124,15 +125,32 @@ test("change families keep the requested operation and right across languages", 
         const response = await selection.discovery.discover(current, { task: prompts[index], locale }, {})
           .catch(e => { assert.equal(e.code, "unavailable"); return ""; });
         const first = response.split("\n")[1] ?? "";
+        // Hidden changes cannot be replaced by a read, a sibling change or an access prompt.
+        const offered = response.split("\n").some(line => options.has(line.split("(")[0]) || / (?:off|pending)$/.test(line));
         if (state === "active" ? !first.startsWith(op + "(") :
           state === "off" ? !(first.startsWith(right + " ") && first.endsWith(" off")) :
-            effects.some(o => response.includes("\n" + o.op + "("))) {
+            offered) {
           misses.push([locale, op, state, first.split("(")[0].slice(0, 35)]);
         }
       }
     }
   }
   assert.equal(misses.length, 0, JSON.stringify(misses));
+});
+
+test("hidden reactions do not redirect to consent for disabled Teams reads", async () => {
+  for (const [op, ...prompts] of cases.filter(([id]) => id.startsWith("teams.react"))) {
+    const hidden = grant(undefined, effects.find(o => o.op === op).right);
+    const current = {
+      ...hidden, rights: [],
+      eligible: hidden.eligible.map(r => ({ ...r, status: "off" })),
+    };
+    for (const [index, locale] of ["en", "es", "ja"].entries()) {
+      const result = await selection.discovery.discover(current, { task: prompts[index], locale }, {})
+        .catch(e => { assert.equal(e.code, "unavailable"); return ""; });
+      assert.doesNotMatch(result, / off$|teams\./m, locale + " " + op);
+    }
+  }
 });
 
 test("unsupported scopes, ambiguous targets and questions never trigger proposals or access guidance", async () => {

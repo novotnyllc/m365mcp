@@ -1,3 +1,4 @@
+import { driveWorkbookSpecs } from "../src/workbook-drive.ts";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
@@ -635,3 +636,44 @@ for (const [name, input, value] of [
     }
   });
 }
+
+test("drive workbooks bind the complete session and bounded range to the same owner, file and worksheet", async t => {
+  const [list, tables, sheet, table, range] = driveWorkbookSpecs().map(defineRead);
+  assert(list && tables && sheet && table && range);
+  const { reader, grant, args, calls, responses } = await fixture(t, "business", file, list, [tables, sheet, table, range]);
+  const normal = responses.slice();
+  responses[2] = () => Response.json({ value: [{ id: sheetId, name: "Sheet1", visibility: "Visible", position: 0 }] });
+  const worksheetId = (await reader.read(grant, list.operation.op, args)).items[0]?.id;
+  assert(worksheetId && worksheetId !== sheetId);
+  const input = { ...args, worksheetId, address: "A1:B2" };
+  for (const patch of [{ worksheetId: sheetId }, { driveId }, { address: "A1:B101" }, { address: "Sheet!A1" }]) {
+    await assert.rejects(reader.read(grant, range.operation.op, { ...input, ...patch }), { code: "invalid_arguments" });
+  }
+  assert.equal(calls.length, 7);
+  responses.push(...normal.slice(0, 2), () => Response.json(grid), ...normal.slice(3));
+  assert.deepEqual((await reader.read(grant, range.operation.op, input)).items, [grid]);
+  const base = "/v1.0/drives/b!local/items/book";
+  for (const [offset, suffix] of [[2, "worksheets"], [7, "worksheets/" + encodeURIComponent(sheetId) +
+    "/range(address='A1:B2')"]] as const) {
+    assert.deepEqual(calls.slice(offset, offset + 5).map(r => new URL(r.url).pathname),
+      [base, base + "/workbook/createSession", base + "/workbook/" + suffix, base + "/workbook/closeSession", base]);
+    assert.equal(await calls[offset + 1]?.text(), '{"persistChanges":false}');
+    assert.deepEqual(calls.slice(offset, offset + 5).map(r => r.headers.get("Workbook-Session-Id")), [null, null, session, session, null]);
+  }
+  responses.push(() => Response.json({ ...meta, parentReference: { ...meta.parentReference, driveId: "b!other" } }));
+  await assert.rejects(reader.read(grant, range.operation.op, input), { code: "provider_error" });
+  assert.equal(calls.length, 13);
+});
+
+test("drive-specific workbook descriptors reject scope, selector, issuer and field substitutions", () => {
+  for (const spec of driveWorkbookSpecs()) {
+    const helpers = JSON.parse(defineRead(spec).transport.preconditions).workbookHelpers;
+    assert.deepEqual(helpers.map((h: {operationId:string}) => h.operationId), ["drives.GetItems",
+      "drives.drive.items.driveItem.workbook.createSession", "drives.drive.items.driveItem.workbook.closeSession"]);
+    for (const patch of [{ scope: "Files.Read" }, { version: "beta" as const }, { fields: { name: "string" } as const },
+      { path: spec.path.replace("/drives/{drive-id}", "/me/drive") }, { consumes: { ...spec.consumes,
+        driveId: { kind: "files.drive", from: ["files.teams.libraries"] } } }]) {
+      assert.throws(() => defineRead({ ...spec, ...patch }));
+    }
+  }
+});

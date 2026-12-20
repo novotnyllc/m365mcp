@@ -11,6 +11,16 @@ const compose = z.strictObject({
   to: recipients.min(1), cc: recipients.optional(), bcc: recipients.optional(),
   subject: line.min(1), body: text.min(1).describe("Plain text."),
 });
+// An empty To is an explicit request to save without any recipients.
+// Keep the same cross-field restriction in discovery and the right fingerprint.
+const draft = compose.extend({
+  to: recipients.describe("Use [] for an unsent draft without recipients. Then omit cc and bcc or use [] for each."),
+}).refine(({ to, cc, bcc }) => to.length > 0 || (!cc?.length && !bcc?.length)).meta({
+  anyOf: [
+    { properties: { to: { minItems: 1 } } },
+    { properties: { to: { maxItems: 0 }, cc: { maxItems: 0 }, bcc: { maxItems: 0 } } },
+  ],
+});
 const edit = z.strictObject({
   id: target, to: recipients.optional(), cc: recipients.optional(), bcc: recipients.optional(), subject: line.optional(),
   body: z.strictObject({ find: text.min(1), replace: text })
@@ -27,8 +37,8 @@ const contracts = [
     params: "id:string,destinationId:string", example: { id: referenceExample, destinationId: referenceExample },
     schema: z.strictObject({ id: target, destinationId: z.string().regex(referencePattern).describe("Temporary destination folder reference.") }) },
   { op: "mail.createDraft", topic: "mail.drafts", label: { en: "Create new drafts", es: "Crear borradores", ja: "下書きを新規作成" },
-    description: "Create a new plain-text draft in Outlook. Send it manually in Outlook.",
-    params: composeParams, example: message, schema: compose },
+    description: "Save a plain-text draft in Outlook with or without recipients. Send it manually in Outlook.",
+    params: composeParams, example: message, schema: draft },
   { op: "mail.createReply", topic: "mail.drafts", label: { en: "Draft replies", es: "Redactar respuestas", ja: "返信の下書きを作成" },
     description: "Create a reply in the original conversation. Send it manually in Outlook.",
     params: "id:string,body:string", example: { id: referenceExample, body: "Thank you!" },
@@ -43,7 +53,7 @@ const contracts = [
 ] as const;
 
 export const effectRights = contracts.map(({ op, label, description, schema }) => ({
-  id: op, revision: op === "mail.createReply" || op === "mail.editDraft" ? "3" : op === "mail.send" ? "1" : "2",
+  id: op, revision: op === "mail.send" ? "1" : op === "mail.move" ? "2" : "3",
   effect: op === "mail.send" ? "send" as const : "write" as const,
   label: label.en, description, scopes: [op === "mail.send" ? "Mail.Send" : "Mail.ReadWrite"],
   limits: z.toJSONSchema(schema, { override: ({ jsonSchema }) => { delete jsonSchema.description; } }),
@@ -73,7 +83,7 @@ export function normalize(op: string, value: unknown) {
     case "mail.move": return { op, args: parse(move.schema, value) } as const;
     case "mail.createReply": return { op, args: parse(reply.schema, value) } as const;
     case "mail.editDraft": return { op, args: parse(edit, value) } as const;
-    case "mail.createDraft": return { op, args: parse(compose, value) } as const;
+    case "mail.createDraft": return { op, args: parse(draft, value) } as const;
     case "mail.send": return { op, args: parse(compose, value) } as const;
     default: throw new GraphError("unavailable");
   }
