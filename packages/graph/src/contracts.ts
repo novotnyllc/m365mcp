@@ -252,6 +252,7 @@ export function defineRead(descriptor: ReadSpec) {
   };
   const limits = createHash("sha256").update(JSON.stringify(transport)).digest("base64url");
   const right = Object.freeze({
+    ...(consumes && { requiresAny: Object.freeze(Object.values(consumes).map(rule => rule.from)) }),
     id: op, revision, effect, label: spec.label.en, description: spec.description, scopes: Object.freeze([scope]), limits,
   });
 
