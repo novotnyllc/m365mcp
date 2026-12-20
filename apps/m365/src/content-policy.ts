@@ -28,6 +28,7 @@ const content = new Map<string, string[]>([
   ["tasks.planner.details", ["description", "checklist.title", "references.alias"]],
   ["tasks.planner.comments", ["text"]],
   ["onenote.text", ["text"]],
+  ["onenote.sharedText", ["text"]],
   ["meetings.transcripts.content", ["text"]],
   ["files.document.docx", ["text"]],
   ["files.document.pptx", ["text"]],

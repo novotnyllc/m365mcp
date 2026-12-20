@@ -321,6 +321,30 @@ test("shared notebooks and private page text require separate, matching producer
   }
 });
 
+test("shared OneNote metadata and personal page text never enable shared page text", async t => {
+  const path = pick("onenote.sharedNotebooks", "onenote.sharedNotebookSections", "onenote.sharedPages");
+  const [shared] = pick("onenote.sharedText");
+  const personal = registered.filter(r => r.id.startsWith("onenote.") && !r.id.startsWith("onenote.shared"));
+  const choices = [...path, ...personal, shared];
+  assert.deepEqual(shared.requiresAny, [["onenote.sharedPages"]]);
+  for (const missing of path) {
+    assert.ok(!select(choices.filter(r => r !== missing)).includes('value="onenote.sharedText"'));
+  }
+  const ids = choices.filter(r => r !== shared).map(r => r.id);
+  for (const language of ["en", "es", "ja"]) {
+    const html = select(choices, { language, selected: ids });
+    assert.match(html, /data-access="individual"[^>]*name="right" value="onenote\.sharedText"/);
+    assert.ok(!html.includes('value="onenote.sharedText" checked'));
+    const { description } = describeChoice(shared, language);
+    assert.match(description, /shared|compartido|共有/);
+    assert.match(description, /links|enlaces|リンク/i);
+    assert.ok(html.includes(description));
+  }
+  const f = configure(t, choices);
+  const grant = await f.connect(ids);
+  assert.deepEqual((await (await f.call(grant.access_token)).json()).rights.sort(), ids.sort());
+});
+
 test("site terminology requires both its own selection and a visible site lookup", () => {
   const terms = registered.filter(r => r.readChoice.topic === "sharepoint.taxonomy");
   assert.ok(terms.length >= 4 && terms.every(r => r.readChoice.separate && r.scopes.includes("TermStore.Read.All")));
@@ -331,7 +355,7 @@ test("site terminology requires both its own selection and a visible site lookup
 
 test("every projected string is classified and content needs an independent decision", () => {
   assert.ok(!registered.some(r => r.id === "files.textDownload"));
-  const body = pick("tasks.planner.details", "tasks.planner.comments", "onenote.text", "meetings.transcripts.content");
+  const body = pick("tasks.planner.details", "tasks.planner.comments", "onenote.text", "onenote.sharedText", "meetings.transcripts.content");
   const metadata = registered.filter(r => !r.readChoice.separate);
   for (const language of ["en", "es", "ja"]) {
     const html = select(registered, { language, selected: metadata.map(r => r.id) });

@@ -231,6 +231,14 @@ const individual = new Map<string, Topic>([
       ja: "アクセス可能なドライブのルートから検索します。名前以外も検索対象になる場合があります。取得するのは名前、サイズ、ファイルの種類、フォルダー内の項目数などのメタデータだけです。",
     },
   }],
+  ["onenote.sharedText", {
+    separate: true,
+    title: { en: "Read shared page text", es: "Leer texto de una página compartida", ja: "共有ページの本文を読む" },
+    impact: {
+      es: "Leer el texto de una página de un bloc compartido contigo, sin enlaces, imágenes, adjuntos ni formato complejo.",
+      ja: "共有されたノートブックの 1 ページの本文を読み取ります。リンク、画像、添付ファイル、複雑な書式は含みません。",
+    },
+  }],
   ["onenote.text", {
     separate: true,
     title: { en: "Read page text", es: "Leer texto de página", ja: "ページ本文を読む" },
