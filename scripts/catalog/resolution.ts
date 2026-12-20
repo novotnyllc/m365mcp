@@ -4,6 +4,8 @@ import { isChangeContract } from "../../packages/graph/src/change.ts";
 import { isReadContract } from "../../packages/graph/src/contracts.ts";
 import { operations, rights } from "../../packages/graph/src/mail.ts";
 import { effectRights } from "../../packages/graph/src/mail-effect-contracts.ts";
+import { mediaEvidence, stream, transcript } from "./resolution-media.ts";
+import { actionProof } from "./resolution-actions.ts";
 import { eligibility } from "./eligibility.ts";
 import { verifyWorkbookChain, workbookEvidence } from "./resolution-workbook.ts";
 import type { families, Source, Evidence } from "./families.ts";
@@ -20,8 +22,8 @@ export type ChangeTransport = Transport & {
   role: "change"; preflights: readonly (Transport & { role: "preflight"; consumer: string })[];
 };
 export type SiblingProof = Candidate & {
-  kind: "selected"; sourceId: string; transportId: string; reason: string;
-  familyEffect: string; preflights: readonly PreflightProof[];
+  kind: "selected" | "omission"; sourceId: string; transportId: string; reason: string;
+  familyEffect?: string; preflights?: readonly PreflightProof[];
 };
 export type Resolution = { sourceId: string; reason: string } & (
   | (Candidate & { kind: "selected" | "alternate" | "alias" | "omission" | "twin" | "reuse"; transportId: string;
@@ -60,8 +62,8 @@ export function trustedChanges(entries: readonly unknown[], reads: readonly Tran
   return entries.map(entry => {
     assert(isChangeContract(entry), "untrusted change contract");
     const { transport, right, operation, guidance, preflights } = entry;
-    assert(transport.role === "change" && transport.effect === "write" && operation.effect === "write" &&
-      right.effect === "write", "expected a registered change");
+    assert(transport.role === "change" && (transport.effect === "write" || transport.effect === "send") &&
+      operation.effect === transport.effect && right.effect === transport.effect, "expected a registered change");
     assert(transport.id === operation.op && operation.right === right.id && right.id === transport.authority &&
       right.id === transport.id, "mismatched change authority");
     for (const { id } of [transport, ...preflights]) {
@@ -70,6 +72,7 @@ export function trustedChanges(entries: readonly unknown[], reads: readonly Tran
     }
     assert.deepEqual(right.scopes, [transport.scope], "mismatched change scope");
     assert.deepEqual(JSON.parse(transport.preconditions).preflights, preflights, "preflight binding drift");
+    assert.deepEqual(JSON.parse(transport.preconditions).requiresRights ?? [], entry.requiresRights, "prerequisite drift");
     assert.equal(entry.requiresProof, preflights.length > 0, "inconsistent preflight requirement");
     const limits = JSON.stringify([1, transport, guidance, operation.label.en]);
     assert.equal(right.limits, createHash("sha256").update(limits).digest("base64url"), "change limits drift");
@@ -125,10 +128,14 @@ const routine = new Map([
 ]);
 
 function verifyBinding(binding: Binding, proof: Exclude<Resolution, { kind: "excluded" }>,
-  transport: Transport, anchor: Binding) {
+  transport: Transport | ChangeTransport, anchor: Binding) {
   const { source, group } = binding;
   compare(source, proof, transport);
-  if (transport.effect === "write") {
+  const action = "role" in transport ? actionProof(transport) : undefined;
+  if (action) {
+    assert(action.topic === group.topic && action.effect === group.effect && proof.familyEffect === group.effect &&
+      source.id === action.sourceId && proof.sourceId === anchor.source.id, "unreviewed action source");
+  } else if (transport.effect === "write") {
     const rename = source.id === "v1.0:planner.UpdatePlans" && proof.method === "PATCH" && group.effect === "rename";
     if (rename) {
       const { fields, guard, fixed } = JSON.parse(transport.preconditions);
@@ -143,7 +150,9 @@ function verifyBinding(binding: Binding, proof: Exclude<Resolution, { kind: "exc
     assert(proof.familyEffect === group.effect && eligible,
       "unreviewed change effect");
   } else {
-    assert(proof.familyEffect === undefined && group.effect === "read" && transport.effect === "read",
+    const recording = source.id === transcript && group.effect === "read recorded content" &&
+      JSON.parse(transport.preconditions).binary === "transcript" && proof.kind === "selected";
+    assert(proof.familyEffect === undefined && (recording || group.effect === "read") && transport.effect === "read",
       "source effect mismatch");
   }
   for (const key of ["topic", "task", "target", "effect"] as const) {
@@ -197,7 +206,7 @@ function checkSibling(first: Exclude<Resolution, { kind: "excluded" }>, second: 
   for (const key of ["ids", "consumes", "guard", "status"]) {
     assert.deepEqual(a[key], b[key], "sibling target or guard mismatch");
   }
-  assert(first.preflights?.[0]?.sourceId === second.preflights[0]?.sourceId, "different sibling preflight target");
+  assert(first.preflights?.[0]?.sourceId === second.preflights?.[0]?.sourceId, "different sibling preflight target");
 }
 
 const folderPreflight = "v1.0:me.GetMailFolders";
@@ -241,14 +250,16 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
     assert(anchor && anchor.group.status === "review", "untrusted or excluded transport source");
     const { source } = anchor;
     checkRoute(source, transport);
+    const media = mediaEvidence(transport, source, byId, id => members.get(id), pages);
+    if (media) helpers.set(source.id, media);
     const ids = workbookEvidence(transport, source.topic, id => members.get(id), pages);
     if (ids) {
       verifyWorkbookChain(transport, byId);
       helpers.set(source.id, ids);
     }
-    assert("role" in transport ? transport.role === "change" && transport.effect === "write" :
+    assert("role" in transport ? transport.role === "change" && (transport.effect === "write" || transport.effect === "send") :
       transport.effect === "read", "invalid primary role");
-    assert(!anchors.has(source.id) || taskEdits.has(source.id), "overlapping transport selections");
+    assert(!anchors.has(source.id) || taskEdits.has(source.id) || source.id === stream, "overlapping transport selections");
     anchors.add(source.id);
     registry.set(transport.id, { transport, anchor });
   }
@@ -266,21 +277,28 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
         "expected explicit direct creation");
         return;
       }
-      assert(proof.preflights?.length === 1 && transport.preflights.length === 1, "missing or duplicate preflight");
-      const [read] = transport.preflights;
-      const [review] = proof.preflights;
-      assert(read && review && read.role === "preflight" && read.id === transport.id + ".preflight" &&
-        read.authority === transport.id && review.transportId === read.id && text(review.reason) &&
-        review.consumer === transport.operationId && read.consumer === review.consumer &&
-        read.effect === "read" && read.method === "GET" && read.paging === "single" &&
-        read.scope === (scope ?? transport.scope) && read.version === transport.version && read.target === transport.target,
-      "incorrect preflight binding");
-      const get = members.get(review.sourceId);
-      assert(get && get.group.status === "review" && get.group.effect === "read" && get.source.topic === binding.source.topic &&
-        read.documentation === review.documentation, "unverified preflight source");
-      checkRoute(get.source, read);
-      validateCandidate(get.source, review, pages);
-      compare(get.source, review, read);
+      const checks = actionProof(transport)?.checks;
+      const count = checks?.length ?? 1;
+      assert(proof.preflights?.length === count && transport.preflights.length === count, "missing or duplicate preflight");
+      for (const [index, read] of transport.preflights.entries()) {
+        const review: PreflightProof | undefined = proof.preflights[index];
+        const check = checks?.[index];
+        const suffix = check?.suffix ?? (index ? ".preflight" + (index + 1) : ".preflight");
+        assert(review && read.role === "preflight" && read.id === transport.id + suffix &&
+          read.authority === transport.id && review.transportId === read.id && text(review.reason) &&
+          review.consumer === transport.operationId && read.consumer === review.consumer &&
+          read.effect === "read" && read.method === "GET" && read.paging === (check?.paging ?? "single") &&
+          read.scope === (check?.scope ?? scope ?? transport.scope), "incorrect preflight binding");
+        if (check) assert(review.sourceId === check.sourceId && read.documentation === check.documentation,
+          "unexpected action lookup");
+        else assert(read.version === transport.version && read.target === transport.target, "incorrect preflight selector");
+        const get = members.get(review.sourceId);
+        assert(get && get.group.status === "review" && get.group.effect === "read" && get.source.topic === binding.source.topic &&
+          read.documentation === review.documentation, "unverified preflight source");
+        checkRoute(get.source, read);
+        validateCandidate(get.source, review, pages);
+        compare(get.source, review, read);
+      }
     } else assert(proof.preflights === undefined, "unexpected preflight proof");
   }
 
@@ -298,16 +316,31 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
       }
       validateSelection(binding, proof);
       if (proof.siblings) {
-        const [second] = proof.siblings;
-        assert(second && proof.siblings.length === 1, "expected exactly one sibling");
-        checkSibling(proof, second);
-        validateSelection(binding, second);
+        assert(proof.siblings.length, "empty sibling list");
+        const authorities = new Set([proof.transportId]);
+        const formats = new Set<string>();
+        if (proof.sourceId === stream) {
+          assert(proof.kind === "selected" && JSON.parse(proof.preconditions).binary === "textRange",
+            "expected text range primary");
+        } else assert(proof.siblings.length === 1, "expected exactly one sibling");
+        for (const second of proof.siblings) {
+          assert(second.sourceId === proof.sourceId && second.kind === proof.kind && !("siblings" in second) &&
+            text(second.reason) && !authorities.has(second.transportId), "invalid sibling authorization");
+          authorities.add(second.transportId);
+          if (proof.sourceId === stream) {
+            const format = JSON.parse(second.preconditions).binary;
+            assert(["docx", "pptx", "xlsx"].includes(format) && !formats.has(format), "duplicate or invalid document format");
+            formats.add(format);
+          } else checkSibling(proof, second);
+          validateSelection(binding, second);
+        }
       }
       decisions.set(proof.sourceId, { sourceId: proof.sourceId, kind: proof.kind, transportId: proof.transportId,
         reason: proof.reason, evidence: proof.documentation,
         ...(helpers.has(proof.sourceId) && { preflights: helpers.get(proof.sourceId) }),
         ...(proof.siblings && { siblings: proof.siblings.map(p => p.transportId) }),
-        ...(proof.preflights && { preflights: proof.preflights.map(p => p.sourceId) }) });
+        ...(proof.preflights && { preflights: [...new Set([...proof.preflights,
+          ...(proof.siblings ?? []).flatMap(s => s.preflights ?? [])].map(p => p.sourceId))] }) });
     }
   }
   for (const { transport, anchor } of registry.values()) {

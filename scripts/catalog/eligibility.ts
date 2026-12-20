@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import type { Evidence, Source } from "./families.ts";
 
 type Metadata = { url?: string; retirement?: string; removalDate?: string; description?: string };
-type Inputs = Evidence & { operationEvidence?: ReadonlyMap<string, Metadata> };
+type Inputs = Evidence & {
+  operationEvidence?: ReadonlyMap<string, Metadata>;
+  resourcePages?: ReadonlyMap<string, string>;
+};
 type Finding = { kind: "excluded"; evidence: string; reason: string } |
   { kind: "pending"; evidence?: string; reason: string };
 
@@ -171,6 +174,65 @@ function resourceLimit({ path, version, method }: { path: string; version: strin
   }
 }
 
+// A typed cast changes the target. Visiting a user's directory role or the
+// service principal behind an owner is distinct from finding a colleague.
+type ResourceFact = [slug: string, statement: string, task: string];
+const casts = new Map<string, ResourceFact>([
+  ["application", ["application", "Represents an application.", "Application registration inventory"]],
+  ["servicePrincipal", ["serviceprincipal", "an instance of an application in a directory", "Enterprise application inventory"]],
+  ["directoryRole", ["directoryrole", "Microsoft Entra directory role", "Administrative role inventory"]],
+  ["administrativeUnit", ["administrativeunit", "An administrative unit provides a conceptual container", "Directory administrative unit inventory"]],
+  ["device", ["device", "Represents a device registered in the", "Directory device inventory"]],
+]);
+
+function administrativeTarget(path: string, method: string): ResourceFact | undefined {
+  if (method === "GET") {
+    const cast = /^\/(?:me|(?:groups|users|contacts)\/\{\})\/(?:createdObjects|ownedObjects|memberOf|transitiveMemberOf|members|owners|transitiveMembers)(?:\/\{\})?\/graph\.(\w+)(?:\/\$count)?$/.exec(path);
+    if (cast?.[1]) return casts.get(cast[1]);
+    // These diagnostics belong to the directory object even when reached
+    // through a document, team or community. Leave the user and group intact.
+    if (/\/(?:createdByUser|lastModifiedByUser|user|group|owners\/\{\})\/serviceProvisioningErrors(?:\/\$count)?$/.test(path)) {
+      return ["serviceprovisioningerror", "abstract base type for service provisioning errors", "Directory provisioning diagnostics"];
+    }
+  }
+  if (/^\/users\/microsoft\.graph\.[aA]gentUser(?:\/|$)/.test(path)) {
+    return ["agentuser", "user identity in Microsoft Entra ID designed for AI-powered applications", "Entra agent identity management"];
+  }
+  if (/^\/(?:me|users\/\{\})\/lifecycle(?:\/|$)/.test(path)) {
+    return ["identitygovernance-useridentitylifecycle", "user governed by lifecycle policies", "Identity lifecycle policy and compliance"];
+  }
+  if (/^\/(?:employeeExperience\/roles|(?:me|users\/\{\})\/employeeExperience\/assignedRoles)(?:\/\{\})?(?:\/members(?:\/\{\})?)?(?:\/\$count)?$/.test(path)) {
+    return ["engagementrole", "predefined Viva Engage role", "Viva Engage role assignments"];
+  }
+  if (/^\/search\/acronyms(?:\/|$)/.test(path)) {
+    return ["search-acronym", "an administrative answer in Microsoft Search", "Organization search acronym administration"];
+  }
+  if (/^\/search\/bookmarks(?:\/|$)/.test(path)) {
+    return ["search-bookmark", "an administrative answer in Microsoft Search", "Organization search bookmark administration"];
+  }
+  if (/^\/search\/qnas(?:\/|$)/.test(path)) {
+    return ["search-qna", "Q&As are administrative answer results", "Organization search answer administration"];
+  }
+  if (/^\/subscriptions(?:\/|$)/.test(path)) {
+    return ["subscription", "allows a client app to receive change notifications", "Client application notification subscriptions"];
+  }
+  if (/^\/(?:(?:me|users\/\{\})\/)?informationProtection\/bitlocker(?:\/|$)/.test(path)) {
+    return ["bitlocker", "BitLocker", "BitLocker key administration"];
+  }
+}
+
+function modelLimit(source: Source, resources: Inputs["resourcePages"]) {
+  if (!resources || !source.path || !source.method) return;
+  const { method, version } = source;
+  const path = source.path.replace(/\{[\w-]+\}/g, "{}");
+  const fact = administrativeTarget(path, method);
+  if (!fact) return;
+  const [slug, statement, task] = fact;
+  const page = version + ":resources/" + slug + ".md";
+  assert(resources.get(page)?.includes(statement), "review changed resource evidence " + page);
+  return exclude(page, "Outside delegated productivity scope (" + task + ").");
+}
+
 function assess(row: Source, input: Inputs): Finding {
   const { version, method, path, scopes } = row;
   const metadata = row.kind === "operation" ? input.operationEvidence?.get(row.id) : undefined;
@@ -191,7 +253,7 @@ function assess(row: Source, input: Inputs): Finding {
       return exclude(page(slug), "The documented GET function without trailing () explicitly denies work or school delegation.");
     }
   }
-  const limit = resourceLimit({ path, version, method });
+  const limit = resourceLimit({ path, version, method }) ?? modelLimit(row, input.resourcePages);
   if (limit) return limit;
   if (pages.length) {
     return { kind: "pending", evidence: pages.join(", "), reason: scopes.length

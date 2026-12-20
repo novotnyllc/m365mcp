@@ -98,3 +98,17 @@ export function calendarEvidence(version: string, slug: "calendar-get" | "calend
   });
   return links;
 }
+
+// The optional query marker in this introductory template is not a path
+// character. Do not widen matching to $value, a resource, or a shared page.
+export function noteEvidence(version: string, page: string, { sources, pageScopes }: Evidence) {
+  const row = sources.find(s => s.id === version + ":me.onenote.GetPagesContent");
+  const key = version + ":api/page-get.md";
+  const section = page.split("**Getting page content**")[1]?.split("## Permissions")[0];
+  assert(row?.kind === "operation" && row.topic === "OneNote" && row.method === "GET" &&
+    row.version === version && row.path === "/me/onenote/pages/{onenotePage-id}/content" &&
+    row.operationId === "me.onenote.GetPagesContent" && !row.documentation.length && !row.scopes.length &&
+    section?.split("\n").includes("GET /me/onenote/pages/{id}/content[?includeIDs=true]") &&
+    pageScopes.get(key)?.includes("Notes.Read"), "review changed OneNote content evidence");
+  return { page: key, source: { ...row, documentation: ["page-get"], scopes: ["Notes.Read"] } };
+}
