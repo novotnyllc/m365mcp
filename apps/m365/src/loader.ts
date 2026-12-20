@@ -77,7 +77,10 @@ export function programs(sql: SqlStorage, env: ProgramEnv, mail: Pick<MailReader
       const parsed = program.safeParse(input);
       if (!parsed.success || parsed.data.rev !== grant.rev) throw new GraphError("invalid_arguments");
       const { code, reads } = parsed.data;
-      if (active && Date.now() < active.deadline) throw new GraphError("throttled");
+      if (active) {
+        if (Date.now() >= active.deadline) active.controller.abort();
+        throw new GraphError("throttled");
+      }
       const controller = new AbortController();
       const deadline = Date.now() + 5000;
       const run = bridge(grant, mail, reads, controller, deadline);
@@ -118,9 +121,12 @@ export function programs(sql: SqlStorage, env: ProgramEnv, mail: Pick<MailReader
         stop();
         clearTimeout(timer);
         signal.removeEventListener("abort", stop);
-        if (active?.controller === controller) active = undefined;
-        dispose(call);
-        dispose(result);
+        try {
+          dispose(call);
+          dispose(result);
+        } finally {
+          active = undefined;
+        }
       }
     },
   };

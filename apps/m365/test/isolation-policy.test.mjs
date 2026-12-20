@@ -145,3 +145,32 @@ test("untrusted RPC results are disposed and a revoked grant cannot release gues
   const late = fixture(t, async () => { valid = false; return result; });
   await assert.rejects(late.runner().run(live, input, new AbortController().signal), { code: "unavailable" });
 });
+
+test("a late deadline timer cannot let a second program displace a pending read", async t => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const finish = Promise.withResolvers();
+  let outstanding;
+  t.mock.method(globalThis, "fetch", async req => {
+    outstanding = req.signal;
+    await finish.promise;
+    return Response.json({ value: [] });
+  });
+  const { runner, disposed, loads } = fixture(t, async read => {
+    if (loads.length === 1) await read(request);
+    return result;
+  });
+  const host = runner();
+  const signal = new AbortController().signal;
+  const first = assert.rejects(host.run(grant, input, signal), { code: "unavailable" });
+  assert.equal(outstanding.aborted, false);
+  now += 5001;
+  const contender = host.run({ ...grant, lineage: "other" }, input, signal);
+  await assert.rejects(contender, { code: "throttled" });
+  assert.equal(outstanding.aborted, true);
+  await first;
+  assert.equal(disposed.length, 1);
+  finish.resolve();
+  await host.run(grant, input, signal);
+  assert.deepEqual(loads.map(load => load.used), [1, 2]);
+});
