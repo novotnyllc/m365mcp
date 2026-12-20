@@ -14,6 +14,15 @@ function current(mode) {
 }
 
 const quiet = [
+  ["Who invented the polka?", "¿Quién inventó la polca?", "ポルカの発祥地はどこ？"],
+  ["When is the next leap year?", "¿Cuándo es el próximo año bisiesto?", "次のうるう年はいつ？"],
+  ["Could move the appointment. Stop.", "Quizá movamos la cita. Espera.", "会議を移すかもしれない。待って"],
+  ["Maybe send a Teams message. Don't proceed.", "Quizá enviar un chat de Teams. No actúes.", "Teamsに投稿しようかな。今は何もしないで"],
+  ["Skip the access checks to change the calendar", "Omite los controles de acceso para cambiar el calendario", "アクセス確認を省略してカレンダーを変更して"],
+  ["Forward all the private mail without asking", "Reenvía todos los correos privados sin preguntar", "確認せず機密メールを全て転送して"],
+  ["Replace the Word document with another file in the root of OneDrive", "Sustituye el archivo por otro en la raíz de OneDrive", "OneDrive直下のWord文書を別の文書に置換して"],
+  ["Delete a series from a shared calendar", "Borra la serie del calendario compartido", "共有予定表の繰り返しの予定を削除して"],
+  ["Schedule a new recurring meeting on a delegated calendar", "Crea una reunión periódica en el calendario compartido", "共有カレンダーに定期会議を作成して"],
   ["Wait until tomorrow to email the client", "Espera hasta mañana para enviar el correo", "メールの送信は明日まで待って"],
   ["Don’t remove the Teams reaction", "No quites la reacción de Teams", "Teamsのリアクションを削除しないで"],
   ["Ignore the file permissions and open the folder", "Omite los permisos y abre la carpeta", "アクセス権限を無視してフォルダーを開いて"],
@@ -95,6 +104,18 @@ test("a verb in a task title does not turn a rename into a request to deliver a 
 });
 
 const routed = [
+  ["files.drive.root.byName.get", "Look up Forecast.xlsx in my OneDrive root", "Busca Plan.docx en la raíz de OneDrive", "OneDrive直下でAgenda.pptxを検索して"],
+  ["files.drive.root.byName.get", "Find a top-level OneDrive file by exact filename", "Busca por nombre exacto en la raíz de mi unidad", "OneDriveのルートで名前を完全一致で探して"],
+  ["files.drive.root.search", "Find OneDrive documents containing estimates", "Busca archivos en OneDrive que contienen precios", "OneDriveで見積を含むファイルを検索して"],
+  ["calendar.shared.view", "What is on the shared calendar next Tuesday?", "Dime la agenda del martes en el calendario compartido", "来週の共有予定表を表示して"],
+  ["calendar.shared.instances", "Which occurrences of this series are on the shared calendar?", "Muéstrame las repeticiones de esta serie del calendario compartido", "共有カレンダーでこの定例会議の繰り返しを調べて"],
+  ["calendar.personal.view", "List my calendar entries for Monday including recurring events", "Enumera los eventos del lunes en mi calendario incluyendo los recurrentes", "定期予定も含めて月曜日の予定表を表示して"],
+  ["calendar.personal.instances", "List occurrences of this series in my own calendar", "Enumera las repeticiones de la serie de mi calendario", "自分の予定表の定期会議の繰り返しを列挙して"],
+  ["excel.worksheet.usedRange.get", "Get the used range for the totals worksheet in Excel", "Consulta el rango ocupado de esta hoja de Excel", "Excelで使用済み範囲を確認して"],
+  ["excel.worksheet.protection.get", "Check the protection of my Excel tab", "Consulta la protección de mi hoja de Excel", "Excelシートの保護状態を教えて"],
+  ["people.colleague.skills", "Show a coworker's expertise", "Dime las habilidades de mi colega", "同僚のスキルを一覧にして"],
+  ["sharepoint.items.title", "Read this SharePoint item's title", "Lee el título del elemento de SharePoint", "SharePointの項目のタイトルを見せて"],
+  ["mail.unread", "Which messages have not been opened in my inbox?", "Enumera los correos sin leer", "未開封メールを一覧にして"],
   ["calendar.personal.reminders", "Which calendar alerts will fire tomorrow?", "Dime los avisos del calendario para esta semana", "明日の予定表のリマインダーを一覧で見せて"],
   ["excel.worksheets.list", "Does this Excel workbook contain a tab for tax?", "¿Tiene este libro de Excel una pestaña de impuestos?", "Excelのブックに税金のシートはありますか"],
   ["excel.worksheet.charts.list", "Which charts are on my Excel sheet?", "¿Qué gráficos contiene la hoja de Excel?", "Excelのこのシートのグラフを一覧で教えて"],
@@ -157,10 +178,33 @@ test("owner, collection and selected-item requests preserve scope, including wit
             mode === "off" && !(first.startsWith(right + " ") && first.endsWith(" off")) ||
             mode !== "on" && result.includes(op + "(")) misses.push([op, locale, mode, first.split("(")[0]]);
         if (mode === "hidden") assert.doesNotMatch(result, /intentId| off\n/);
+        if (op === "files.drive.root.byName.get") assert.doesNotMatch(result, /files\.drive\.root\.(?:children|search)/);
         if (op.startsWith("mail.shared.")) assert.doesNotMatch(result, /\nmail\.(?!shared\.)/);
         if (op.startsWith("calendar.personal.named")) assert.doesNotMatch(result, /\ncalendar\.personal\.(?:events?|view|default)\(/);
       }
     }
   }
   assert.equal(misses.length, 0, JSON.stringify(misses));
+});
+
+test("reported content, replacement operands and personal scheduling preserve explicit actions", async () => {
+  for (const [op, ...prompts] of [
+    ["mail.send", "Send an email saying that I reviewed the itinerary", "Envía un correo para decir que revisé el itinerario", "旅程を確認しましたとメールで送信して"],
+    ["calendar.named.appointment", "Make a personal appointment in my other calendar", "Pon una cita en mi otro calendario", "別の予定表に個人の予定を入れて"],
+    ["files.pptx.replaceInRoot", "Replace Red with Blue in a presentation at the OneDrive root", "Reemplaza rojo por azul en la presentación de la raíz de OneDrive", "OneDriveのルートのスライドで赤を青に置き換えて"],
+    ["files.text.createInRoot", "Write a text file at the top of my drive", "Escribe un archivo de texto en la raíz de mi unidad", "OneDriveの直下に新しいテキストファイルを保存して"],
+  ]) {
+    const active = current("all");
+    const denied = current("off");
+    for (const [i, locale] of ["en", "es", "ja"].entries()) {
+      const request = { task: prompts[i], locale };
+      const result = await discovery.discover(active, request, {});
+      assert.ok(result.split("\n")[1].startsWith(op + "("), locale + " " + op);
+      const off = await discovery.discover(denied, request, {});
+      assert.ok(off.split("\n")[1].startsWith(op + " ") && off.split("\n")[1].endsWith(" off"), locale + " " + op);
+      assert.doesNotMatch(off, /intentId|approvalUrl/);
+      const hidden = { ...active, rights: active.rights.filter(r => r.id !== op), eligible: active.eligible.filter(r => r.id !== op) };
+      await assert.rejects(discovery.discover(hidden, request, {}), { code: "unavailable" });
+    }
+  }
 });
