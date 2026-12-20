@@ -78,11 +78,19 @@ export function generalTermPolicy(spec: ReadSpec) {
   }
 }
 
+// The pinned group-get example returns scope=global even for a group
+// carrying a site ID. Require explicit null on every checked general group.
+// Evidence is selected privately and never becomes a public result field.
+export function generalGroupEvidence(op: string) {
+  if (op === groups || op === "sharepoint.terms.group") return { select: "parentSiteId", parentSiteId: null };
+  if (op === checked) return { expand: "parentGroup($select=id,scope,parentSiteId)", parentSiteId: null };
+}
+
 export function checkGeneralTerm(op: string, row: unknown, args: Record<string, unknown>) {
   if (!object(row)) throw new GraphError("provider_error");
   if (op === groups || op === "sharepoint.terms.group" || op === checked) {
     const parent = op === checked ? row.parentGroup : row;
-    if (!object(parent) || parent.scope !== "global" || parent.parentSiteId != null) throw new GraphError("provider_error");
+    if (!object(parent) || parent.scope !== "global" || parent.parentSiteId !== null) throw new GraphError("provider_error");
   }
   if (op === children && row.id === args.termId) throw new GraphError("provider_error");
   if (op.endsWith("Relations") || op.endsWith(".relations")) {

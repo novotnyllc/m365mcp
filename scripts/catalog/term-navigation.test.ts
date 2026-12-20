@@ -63,7 +63,8 @@ test("general taxonomy requires an independent beta page, model and permission p
     parameters: ["set-id", "$select", "$expand"], scopes: [t.scope], body: false, grouped: [], unusual: false,
   };
   const input = { sources: [row], pageScopes: new Map([[page, [t.scope]]]),
-    resourcePages: new Map([["beta:resources/termstore-set.md", "Namespace: microsoft.graph.termStore\nparent [group] that contains the set"]]),
+    resourcePages: new Map([["beta:resources/termstore-group.md", "parentSiteId | ID of the parent site of this group."],
+      ["beta:resources/termstore-set.md", "Namespace: microsoft.graph.termStore\nparent [group] that contains the set"]]),
     apiRequests: new Map([[page, new Set(["GET /termStore/sets/{}"])]]),
     models: new Map([[row.id, { parent: "microsoft.graph.termStore.store", response: type, target: type }]]) };
   assertGeneralTermRoutes(input);
