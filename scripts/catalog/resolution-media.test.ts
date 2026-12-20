@@ -83,3 +83,32 @@ test("page text is restricted to a protected page reference and the bound v1.0 c
   assert.throws(() => verify({ version: "beta" }));
   assert.throws(() => verify({ preconditions: t.preconditions.replace("onenote.pages", "other") }));
 });
+
+test("protected mail attachments require the exact message parent and the independently cited Mail.Read permission", () => {
+  const path = "/me/mailFolders/{mailFolder-id}/messages/{message-id}";
+  const op = "me.mailFolders.messages.ListAttachments";
+  const { transport } = defineRead({
+    op: "mail.attachments.inFolder", topic: "mail.attachments", source: "Mail", revision: "1", effect: "read",
+    label: { en: "Attachments", es: "Adjuntos", ja: "添付" }, terms: "attachments", description: "List attachments.",
+    target: "me", method: "GET", version: "v1.0", paging: "page", scope: "Mail.Read", mailAttachmentParent: true,
+    operationId: op, path: path + "/attachments", documentation: "message-list-attachments",
+    consumes: { folderId: { kind: "mail.folder", from: ["mail.folders.get"] },
+      messageId: { kind: "mail.folderMessage", from: ["mail.folders.messages"], parents: ["folderId"] } },
+    produces: { field: "id", kind: "mail.attachment" }, args: { folderId: "id", messageId: "id" },
+    ids: { "mailFolder-id": "folderId", "message-id": "messageId" }, example: { folderId: "F", messageId: "M" },
+    fields: { id: "id", name: { nullable: "string" }, contentType: { nullable: "string" }, size: "number", isInline: "boolean" },
+  });
+  const row: Source = { ...metadata, id: "v1.0:" + op, path: transport.path, topic: "Mail", selector: "me",
+    operationId: op, documentation: ["message-list-attachments"], scopes: ["Mail.Read"] };
+  const parent = { ...row, id: "v1.0:me.mailFolders.GetMessages", path, operationId: "me.mailFolders.GetMessages",
+    documentation: ["message-get"] };
+  const p = JSON.parse(transport.preconditions);
+  const verify = (binding: object, scope = "Mail.Read") => mediaEvidence({ ...transport, preconditions: JSON.stringify(binding) },
+    row, new Map(), id => id === parent.id ? { source: parent, group: { status: "review", effect: "read" } } : undefined,
+    new Map([["v1.0:api/message-get.md", [scope]]]));
+  assert.deepEqual(verify(p), [parent.id]);
+  assert.throws(() => verify(p, "Mail.ReadBasic"), /parent/);
+  assert.throws(() => verify({ ...p, mailAttachmentHelpers: undefined }), /drift/);
+  assert.throws(() => verify({ ...p, mailAttachmentHelpers: [{ ...p.mailAttachmentHelpers[0], select: ["id"] }] }), /drift/);
+  assert.throws(() => verify({ ...p, consumes: {} }));
+});
