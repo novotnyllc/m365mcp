@@ -170,7 +170,21 @@ function person(row: Source) {
     return resource(row, owner, "distribution lists", suffix);
   }
   if (tail === "/joinedgroups/{}/photos") return photo(row, target + " joined group", "/photos");
-  return mailbox(row, owner, tail) ?? reporting(row, target, tail) ?? photo(row, target, tail);
+  const contacts = mailbox(row, owner, tail);
+  if (!self && contacts && row.method === "GET" && row.version === "v1.0") {
+    // outlook-get-shared-contacts-folders documents three reads with a known folder ID.
+    // A directory match cannot establish which folder was shared with this user.
+    if (tail === "/contactfolders") return {
+      ...contacts, reason: "No verified shared-folder discovery route or owner-bound folder reference.",
+    };
+    if (["/contactfolders/{}", "/contactfolders/{}/contacts", "/contactfolders/{}/contacts/{}"].includes(tail)) {
+      return {
+        ...contacts,
+        reason: "Shared or delegated access needs Contacts.Read.Shared, a verified owner and a folder reference bound to that owner.",
+      };
+    }
+  }
+  return contacts ?? reporting(row, target, tail) ?? photo(row, target, tail);
 }
 
 export const area: Area = {
