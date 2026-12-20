@@ -502,6 +502,38 @@ independent({ en: "Check team tags", es: "Consultar etiquetas del equipo", ja: "
 });
 
 
+const libraryItems = {
+  en: "See names, sizes and modification times at the top level of this library. No file contents or sharing links are returned.",
+  es: "Ver nombres, tamaños y fechas de modificación en el primer nivel de esta biblioteca. Se omiten el contenido y los enlaces para compartir.",
+  ja: "ライブラリの最上位にある項目の名前、サイズ、更新日時を確認します。ファイルの内容や共有リンクは取得しません。",
+};
+
+independent({ en: "Find team files", es: "Buscar archivos de un equipo", ja: "チームのファイルを探す" }, {
+  "files.teams.libraries": {
+    es: "Ver los nombres y tipos de las bibliotecas de un equipo al que perteneces directamente. Solo se devuelven referencias protegidas, sin archivos ni enlaces.",
+    ja: "直接参加しているチームのライブラリ名、種類、保護された参照を取得します。ファイルやリンクは含みません。",
+  },
+  "files.teams.root": libraryItems,
+});
+independent({ en: "Find group files", es: "Buscar archivos de un grupo", ja: "グループのファイルを探す" }, {
+  "files.shared.library": {
+    es: "Ver el nombre, el tipo y la referencia protegida de la biblioteca predeterminada de un grupo al que perteneces directamente. No incluye archivos ni enlaces.",
+    ja: "直接所属しているグループの既定ライブラリの名前、種類、保護された参照を取得します。ファイルやリンクは含みません。",
+  },
+  "files.shared.root": libraryItems,
+});
+independent({ en: "Find SharePoint files", es: "Buscar archivos de SharePoint", ja: "SharePoint のファイルを探す" }, {
+  "files.sharepoint.libraries": {
+    es: "Ver nombres, tipos y referencias protegidas de las bibliotecas de un sitio verificado de SharePoint, sin archivos ni enlaces.",
+    ja: "確認済みの SharePoint サイトにあるライブラリの名前、種類、保護された参照を取得します。ファイルやリンクは含みません。",
+  },
+  "files.sharepoint.default": {
+    es: "Ver el nombre, el tipo y la referencia protegida de la biblioteca predeterminada de un sitio verificado de SharePoint, sin archivos ni enlaces.",
+    ja: "確認済みの SharePoint サイトの既定ライブラリの名前、種類、保護された参照を取得します。ファイルやリンクは含みません。",
+  },
+  "files.sharepoint.root": libraryItems,
+});
+
 independent({ en: "Inspect library files", es: "Consultar archivos de biblioteca", ja: "ライブラリのファイルを確認" }, {
   "sharepoint.items.file": {
     es: "Ver el nombre, el tamaño y las fechas de un archivo de biblioteca. Se omiten el contenido y los enlaces.",
