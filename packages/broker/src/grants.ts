@@ -11,6 +11,8 @@ export type Right = {
   scopes: readonly string[];
   limits?: unknown;
   mode?: string;
+  // Gate eligibility, never select or grant the prerequisite implicitly.
+  requiresEligible?: string;
 };
 export type Eligible = Right & { status: 'on' | 'off' | 'admin-pending' };
 export type Grant = {
@@ -28,15 +30,20 @@ export type Grant = {
   approvalLink(ref: string): string;
   dispatch<T>(id: string, prepare: (bearer: string) => () => Promise<T>, claim?: () => void): Promise<T>;
 };
+type Summary = string | ((language: string | null) => string);
 export type BrokerOptions = {
   name: string;
   audience: string;
   rights: readonly Right[];
   baseScopes?: readonly string[];
   handle(request: Request, grant: Grant): Promise<Response>;
+  startSummary?: Summary;
+  describeChoice?(right: Right, language: string | null): Pick<Right, 'label' | 'description'>;
+  review?(selected: readonly Right[], prior: readonly Right[], language: string | null):
+    { disclosure: string; changes?: readonly string[] };
   choiceAssets?: { css: string; js: string };
   renderChoices?(identity: Identity, rights: readonly Right[], context: {
-    selected: readonly string[]; pending: readonly Right[]; language: string | null;
+    selected: readonly string[]; prior?: readonly string[]; pending: readonly Right[]; language: string | null;
   }): string;
   expire?(now: number): void;
   nextExpiry?(): number | null;
@@ -44,8 +51,10 @@ export type BrokerOptions = {
     Promise<Pick<Identity, 'name' | 'email' | 'nickname'>>;
   invalidate?(lineage: string, retire: boolean): void;
   approval?: {
-    preview(ref: string, grant: Grant): Promise<string>;
-    confirm(ref: string, grant: Grant, acknowledgment?: string): Promise<Response>;
+    acceptedSummary?: Summary;
+    preview(ref: string, grant: Grant, language: string | null):
+      Promise<string | { html: string; submitLabel: string; consequence: string }>;
+    confirm(ref: string, grant: Grant, acknowledgment?: string, language?: string | null): Promise<Response>;
     cancel?(ref: string, grant: Grant): void;
   };
 };
@@ -99,9 +108,14 @@ export class Authority {
       tenants: Object.fromEntries(Object.entries(this.policy.tenants).map(([tid, tenant]) => [tid, tenant.reviewed])),
       audience: options.audience,
     };
-    for (const { id, revision, effect, limits, mode, scopes } of options.rights) {
+    for (const { id, revision, effect, limits, mode, scopes, requiresEligible } of options.rights) {
       requireValid(id && revision && effect && !this.#contracts.has(id));
-      this.#contracts.set(id, digest(JSON.stringify([revision, effect, limits, mode, scopes, options.baseScopes])));
+      const contract = [revision, effect, limits, mode, scopes, options.baseScopes];
+      if (requiresEligible !== undefined) {
+        requireValid(requiresEligible && options.rights.some(r => r.id === requiresEligible && r.requiresEligible === undefined));
+        contract.push(requiresEligible);
+      }
+      this.#contracts.set(id, digest(JSON.stringify(contract)));
     }
     this.version = digest(JSON.stringify([this.policy, Array.from(this.#contracts)]));
     this.vault = new Vault(storage, env, options.audience, options.invalidate);
@@ -118,11 +132,13 @@ export class Authority {
     const tenant = this.invited(identity);
     const permitted = new Set(tenant.rights);
     const enabled = new Set(active);
-    return this.options.rights.filter(right => permitted.has(right.id)).map(right => ({
+    const eligible: Eligible[] = this.options.rights.filter(right => permitted.has(right.id)).map(right => ({
       ...right, status: this.scopes([right]).every(scope => tenant.approved.includes(scope))
         ? enabled.has(right.id) ? 'on' : 'off'
         : 'admin-pending',
     }));
+    const available = new Set(eligible.filter(right => right.status !== 'admin-pending').map(right => right.id));
+    return eligible.filter(right => !right.requiresEligible || available.has(right.requiresEligible));
   }
 
   scopes(rights: readonly Right[]) {

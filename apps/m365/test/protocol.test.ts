@@ -57,6 +57,9 @@ test("SDK Streamable HTTP initialization, list, and closed profile with no sessi
   });
   try {
     await client.connect(transport);
+    assert.equal(client.getServerVersion()?.name, "m365mcp");
+    assert.equal(client.getServerVersion()?.title, "Productivity Connector");
+    assert.equal(client.getServerVersion()?.description, "Connect your Microsoft 365 work account.");
     assert.equal(transport.protocolVersion, "2025-11-25");
     assert.equal(transport.sessionId, undefined);
     const { tools } = await client.listTools();
@@ -102,6 +105,12 @@ test("per-request negotiation and header/body consistency", async () => {
     const expected = { ...version, "Mcp-Method": method, ...(params.name && { "Mcp-Name": params.name }) };
     const { result } = await json(post(body, expected));
     assert.equal(result.resultType, "complete");
+    if (method === "server/discover") {
+      const info = result._meta["io.modelcontextprotocol/serverInfo"];
+      assert.equal(info.name, "m365mcp");
+      assert.equal(info.title, "Productivity Connector");
+      assert.equal(info.description, "Connect your Microsoft 365 work account.");
+    }
     if (!params.name) {
       assert.equal(result.cacheScope, "private");
       assert.equal(result.ttlMs, 0);
