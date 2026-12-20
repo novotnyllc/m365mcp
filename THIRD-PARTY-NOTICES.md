@@ -234,3 +234,46 @@ node --test scripts/meter-quickjs.test.mjs scripts/verify-quickjs.test.mjs scrip
 - `npm ls --omit=dev --all` lists every runtime dependency in the lockfile. Most of them support the Node server transports of the MCP SDK and are left out of the Worker bundles.
 
 Generated files under `dist` are build output. They are ignored by Git and never committed.
+
+## Microsoft Graph metadata
+
+[Discovery data](packages/graph/src/endpoints.json) combines Microsoft Graph
+delegated work permissions with versioned method and path templates. To rebuild
+offline, save the following inputs under the listed names in one directory
+and run `node packages/graph/generate.mjs <directory>`. The generator checks
+the pinned SHA-256 digests. Updating an input requires reviewing and replacing
+its digest and source link together.
+
+- [devx-permissions.json](https://raw.githubusercontent.com/microsoftgraph/microsoft-graph-devx-content/bcb5be07d6edd0a30357c0bac2cb0fe7134d8a15/permissions/new/permissions.json) ([license](https://github.com/microsoftgraph/microsoft-graph-devx-content/blob/bcb5be07d6edd0a30357c0bac2cb0fe7134d8a15/LICENSE))
+- [v1.0.yaml](https://raw.githubusercontent.com/microsoftgraph/msgraph-metadata/3b4f454d217534ce29fe01d4132dd17a3ce3f415/openapi/v1.0/openapi.yaml) and [beta.yaml](https://raw.githubusercontent.com/microsoftgraph/msgraph-metadata/3b4f454d217534ce29fe01d4132dd17a3ce3f415/openapi/beta/openapi.yaml) ([license](https://github.com/microsoftgraph/msgraph-metadata/blob/3b4f454d217534ce29fe01d4132dd17a3ce3f415/LICENSE))
+
+For default-drive items the generator keeps the selector named by the
+permissions source and matches its suffix to the versioned drive operation.
+Microsoft documents these forms for [worksheets](https://learn.microsoft.com/en-us/graph/api/worksheet-list?view=graph-rest-1.0)
+and [folder children](https://learn.microsoft.com/en-us/graph/api/driveitem-list-children?view=graph-rest-1.0),
+including the v1.0 root selector. Requests run as supplied.
+
+```text
+MIT License
+
+Copyright (c) 2018 Microsoft Graph
+Copyright (c) 2020 Microsoft Graph
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
