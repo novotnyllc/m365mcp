@@ -9,6 +9,7 @@ import { defineChange } from "@m365mcp/graph/src/change.ts";
 import { changes as mailChanges } from "@m365mcp/graph/src/changes/mail.ts";
 import { actions as mailActions } from "@m365mcp/graph/src/changes/mail-actions.ts";
 import { removalRight } from "@m365mcp/graph/src/mail-effect-contracts.ts";
+import { changes as peopleChanges } from "@m365mcp/graph/src/changes/people.ts";
 import { changes as notesChanges } from "@m365mcp/graph/src/changes/onenote.ts";
 import { changes as taskChanges } from "@m365mcp/graph/src/changes/tasks.ts";
 import { changes as teamChanges } from "@m365mcp/graph/src/changes/teams.ts";
@@ -591,15 +592,17 @@ test("a missing proof expiry fails closed on referenced targets", async t => {
   assert.ok(calls.every(request => request.method === "GET"));
 });
 
-test("only the four personal collection creates use a ten-minute review without a resource proof", async t => {
+test("only the six personal collection creates use a ten-minute review without a resource proof", async t => {
   let now = Date.now();
   t.mock.method(Date, "now", () => now);
-  const creates = [...mailChanges, ...mailActions, ...taskChanges, ...teamChanges, ...notesChanges].filter(c => !c.requiresProof);
+  const creates = [...mailChanges, ...mailActions, ...taskChanges, ...teamChanges, ...notesChanges, ...peopleChanges].filter(c => !c.requiresProof);
   assert.deepEqual(creates.map(c => [c.right.id, c.transport.method, c.transport.path, c.transport.scope]), [
     ["mail.folders.create", "POST", "/me/mailFolders", "Mail.ReadWrite"],
     ["mail.categories.create", "POST", "/me/outlook/masterCategories", "MailboxSettings.ReadWrite"],
     ["tasks.todo.createList", "POST", "/me/todo/lists", "Tasks.ReadWrite"],
     ["onenote.createNotebook", "POST", "/me/onenote/notebooks", "Notes.Create"],
+    ["people.contacts.createFolder", "POST", "/me/contactFolders", "Contacts.ReadWrite"],
+    ["people.contacts.create", "POST", "/me/contacts", "Contacts.ReadWrite"],
   ]);
   const { connect, f, calls, preview, row } = setup(t, [], creates.map(approvedChange));
   f.graph = async request => Response.json({ ...await request.clone().json(), id: "created",
@@ -623,7 +626,7 @@ test("only the four personal collection creates use a ten-minute review without 
   }
   assert.deepEqual(calls.map(r => [r.method, new URL(r.url).pathname]), [
     ["POST", "/v1.0/me/mailFolders"], ["POST", "/v1.0/me/outlook/masterCategories"], ["POST", "/v1.0/me/todo/lists"],
-    ["POST", "/v1.0/me/onenote/notebooks"],
+    ["POST", "/v1.0/me/onenote/notebooks"], ["POST", "/v1.0/me/contactFolders"], ["POST", "/v1.0/me/contacts"],
   ]);
 });
 

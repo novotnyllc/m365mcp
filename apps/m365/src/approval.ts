@@ -1,5 +1,6 @@
 import { documentField } from "./approval-documents.ts";
 import { chatVisibility, visibilityField } from "./approval-teams.ts";
+import { peopleField } from "./approval-people.ts";
 import { siteField } from "./approval-sharepoint.ts";
 import { notesField } from "./approval-onenote.ts";
 import { calendarField } from "./approval-calendar.ts";
@@ -263,6 +264,7 @@ export function renderApproval(
     if (mailApprovals.has(op)) return mailField(field.label, field.value, locale);
     if (chatVisibility(op)) return visibilityField(field, locale);
     if (op.startsWith("files.")) return documentField(field, locale);
+    if (op.startsWith("people.contacts.")) return peopleField(op, field, locale);
     if (op.startsWith("sharepoint.")) return siteField(field, locale);
     if (op.startsWith("onenote.")) return notesField(field, locale);
     if (op.startsWith("calendar.")) return calendarField(field, locale, consequence);

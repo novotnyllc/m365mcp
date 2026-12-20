@@ -18,6 +18,8 @@ const personalCreates = new Map([
   ["mail.categories.create", "/me/outlook/masterCategories"],
   ["tasks.todo.createList", "/me/todo/lists"],
   ["onenote.createNotebook", "/me/onenote/notebooks"],
+  ["people.contacts.createFolder", "/me/contactFolders"],
+  ["people.contacts.create", "/me/contacts"],
 ]);
 const lifetime = 600_000;
 const retention = 30 * 86_400_000;
