@@ -31,7 +31,10 @@
     },
     {
       "binding": "OTHER",
-      "service": "replace-with-trial-observer"
+      "service": "replace-with-trial-observer",
+      "props": {
+        "caller": "identity-trial"
+      }
     }
   ],
   "exports": {
