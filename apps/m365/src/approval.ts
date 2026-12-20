@@ -236,7 +236,7 @@ export function renderApproval(
   const fields = review.fields.map(field => {
     const { label, value } = mailApprovals.has(op) ? mailField(field.label, field.value, locale)
       : op.startsWith("onenote.") ? notesField(field, locale)
-      : op.startsWith("calendar.") ? calendarField(field, locale) : changeField(field, locale);
+      : op.startsWith("calendar.") ? calendarField(field, locale, consequence) : changeField(field, locale);
     return `<dt><strong>${inert(label)}</strong>${value === "" ? " " + text.empty : ""}</dt><dd><pre><bdi>${inert(value)}</bdi></pre></dd>`;
   });
   // The unresolved action may be different or belong to another connection.

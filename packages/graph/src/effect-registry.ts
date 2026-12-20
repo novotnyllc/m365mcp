@@ -6,7 +6,10 @@ import type { GraphGrant, MailReader } from "./transport.ts";
 
 const reserved = new Set(["mail.programs", ...reads.map(item => item.op),
   ...readRights.map(right => right.id), ...effectRights.map(right => right.id)]);
-const sends = new Set(["mail.unsubscribe", "calendar.invite"]);
+const sends = new Set([
+  "mail.unsubscribe", "calendar.invite", "calendar.rescheduleMeeting", "calendar.cancel",
+  "calendar.accept", "calendar.tentativelyAccept", "calendar.decline",
+]);
 const compiledMail = new Set([
   "mail.recall", "mail.unsubscribe", "mail.folders.markRead",
   "mail.folders.create", "mail.folders.createChild", "mail.folders.rename",

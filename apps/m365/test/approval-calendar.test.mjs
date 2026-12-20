@@ -11,8 +11,8 @@ const calendarId = "calendar.personal.default";
 const dates = { startDateTime: "2030-02-04T09:00:00Z", endDateTime: "2030-02-04T10:00:00Z" };
 
 function fixture(t) {
-  const producer = reads.find(r => r.right.id === calendarId);
-  const state = setup(t, [producer], changes.map(approvedChange));
+  const producers = reads.filter(r => [calendarId, "calendar.personal.events"].includes(r.right.id));
+  const state = setup(t, producers, changes.map(approvedChange));
   const calendar = { id: "Calendar=", name: "Personal", color: "auto", owner: { address: "owner@example.org" },
     changeKey: "Version1", canEdit: true, canShare: true, isDefaultCalendar: true, isSharedWithMe: false };
   state.f.tenant.label = "Example organization";
@@ -65,3 +65,66 @@ test("an appointment cannot send invitations even with mail send, or proceed aft
   assert.match(await (await f.consent(page)).text(), /Not sent/);
   assert.ok(calls.every(request => request.method === "GET"));
 });
+
+for (const action of ["accept", "tentativelyAccept", "decline", "cancel", "rescheduleMeeting", "rescheduleAppointment", "deleteAppointment"]) {
+  test("calendar." + action + " confirms the role, occurrence and exact notice list", async t => {
+    const { calendar, f, connect, preview, calls } = fixture(t);
+    const op = "calendar." + action;
+    const response = ["accept", "tentativelyAccept", "decline"].includes(action);
+    const appointment = action.endsWith("Appointment");
+    const update = action.startsWith("reschedule");
+    const current = {
+      id: "Event=", changeKey: "v1", "@odata.etag": 'W/"v1"', isOrganizer: !response,
+      organizer: { emailAddress: response ? { address: "host@example.org" } : calendar.owner },
+      responseStatus: { response: response ? "notResponded" : "organizer" }, location: { displayName: "North" },
+      isDraft: false, isCancelled: false, isAllDay: false, hideAttendees: false, subject: "Review",
+      type: "occurrence", recurrence: null, seriesMasterId: "Series=", originalStart: dates.startDateTime,
+      start: { dateTime: "2030-02-04T09:00:00", timeZone: "UTC" }, end: { dateTime: "2030-02-04T10:00:00", timeZone: "UTC" },
+      attendees: appointment ? [] : response ? [{ emailAddress: calendar.owner, type: "required" }] : [
+        { emailAddress: { address: "pat@example.org" }, type: "required" },
+        { emailAddress: { address: "team@example.org" }, type: "optional" },
+      ],
+    };
+    f.graph = request => {
+      const path = new URL(request.url).pathname;
+      if (request.method !== "GET") return new Response(null, { status: 202 });
+      if (path.endsWith("/calendar")) return Response.json(calendar);
+      if (path.endsWith("/events")) return Response.json({ value: [current] });
+      return Response.json(current);
+    };
+    const account = await connect([calendarId, "calendar.personal.events", op]);
+    const ref = (await account.read(calendarId)).items[0].id;
+    const eventId = (await account.read("calendar.personal.events")).items[0].id;
+    const args = { calendarId: ref, eventId, ...(update && {
+      startDateTime: "2030-02-04T11:00:00Z", endDateTime: "2030-02-04T12:00:00Z",
+    }) };
+    const request = { op, args };
+    const proposal = await account.propose(request);
+    const change = changes.find(c => c.right.id === op);
+    assert.equal(change.right.effect, appointment ? "write" : "send");
+    const copy = approvedChange(change);
+    for (const lang of ["es", "ja"]) {
+      const page = await preview(await account.propose(request, proposal.intentId), {}, lang);
+      const html = await page.clone().text();
+      assert.ok(html.includes(copy.translations[lang].consequence));
+      assert.ok(html.includes(copy.submitLabel[lang]));
+      assert.match(html, /Solo esta instancia de la serie Series=|シリーズ Series= のこの回のみ/);
+      assert.match(html, /Outlook podría ignorar|バージョン条件を無視/);
+      assert.doesNotMatch(html, /Only this occurrence|Current response|Send your response|Same attendees|After approval/);
+      const targets = Array.from(html.matchAll(/(?:Notificar a|通知先)<\/strong><\/dt><dd><pre><bdi>([^<]+)</g), m => m[1]);
+      assert.deepEqual(targets, response ? ["host@example.org"] : appointment ? [] : ["pat@example.org", "team@example.org"]);
+      if (lang === "ja") {
+        if (!response && action !== "cancel") current.changeKey = "v2";
+        const result = await (await f.consent(page)).text();
+        if (response || action === "cancel") {
+          assert.match(result, /Accepted.*Completion is unconfirmed.*Outlook/);
+          assert.equal((await account.status(proposal.intentId)).status, "Accepted");
+          assert.deepEqual(calls.filter(c => c.method === "POST").map(c => c.headers.get("If-Match")), ['W/"v1"']);
+        } else {
+          assert.match(result, /Not sent/);
+          assert.ok(calls.every(c => c.method === "GET"));
+        }
+      }
+    }
+  });
+}
