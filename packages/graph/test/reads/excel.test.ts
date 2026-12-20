@@ -180,7 +180,8 @@ test("each calculator sends its named numbers in order to its own function and r
   assert.equal(calculations[names.indexOf("pmt")]!.plan({ ...args, type: 0, fv: 0, pv: 1000, nper: 12, rate: 0.05 }).body,
     '{"rate":0.05,"nper":12,"pv":1000,"fv":0,"type":0}');
   const result = calculations[0]!.plan({ ...args, number: -3.5 });
-  assert.deepEqual(result.project({ value: 3.5, error: null, "@odata.context": "hidden" }), { value: 3.5, error: null });
+  assert.deepEqual(result.project({ value: 3.5, error: null, "@odata.context": "hidden",
+    "@odata.type": "#microsoft.graph.workbookFunctionResult", "@odata.id": "/workbook/functions/abs()" }), { value: 3.5, error: null });
 });
 
 const oid = "11111111-2222-4333-8444-555555555555";
@@ -334,9 +335,11 @@ test("every calculator posts only its numbers inside one unsaved session on the 
     const values = Object.fromEntries(numericFunctions[name]!.map((key, position) => [key, position - 3.5]));
     const from = calls.length;
     around(() => Response.json({ "@odata.context": origin + "/v1.0/$metadata#workbookFunctionResult",
-      error: null, value: index + 0.25 }));
-    assert.deepEqual(await reader.read(grant, read.operation.op, { ...refs, ...values }),
-      { complete: true, items: [{ value: index + 0.25, error: null }] }, name);
+      "@odata.type": "#microsoft.graph.workbookFunctionResult",
+      "@odata.id": "/users('" + oid + "')/drive/root/workbook/functions/" + name + "()", error: null, value: index + 0.25 }));
+    const result = await reader.read(grant, read.operation.op, { ...refs, ...values });
+    assert.deepEqual(result, { complete: true, items: [{ value: index + 0.25, error: null }] }, name);
+    assert.doesNotMatch(JSON.stringify(result), /odata|users|functions/);
     assert.deepEqual(calls.slice(from).map(req => [req.method, req.url, req.headers.get("Workbook-Session-Id")]), [
       ["GET", check, null], ["POST", origin + item + "/workbook/createSession", null],
       ["POST", origin + item + "/workbook/functions/" + name, session],
@@ -390,7 +393,9 @@ test("a failed, oversized, continued, changed or throttled calculation returns n
   await assert.rejects(run(), { code: "too_large" });
   assert.deepEqual([sent(from, "createSession"), sent(from, "functions/abs"), sent(from, "closeSession")], [1, 1, 1]);
   for (const fields of [{ "@odata.nextLink": origin + item + "/workbook/functions/abs?$skip=1" }, { value: "=1+1" }, { value: true },
-    { value: [[1]] }, { value: null }, { error: "failed" }, { error: {} }, { address: "Sheet1!A1" }, { formulas: [["=1"]] }]) {
+    { value: [[1]] }, { value: null }, { error: "failed" }, { error: {} }, { address: "Sheet1!A1" }, { formulas: [["=1"]] },
+    { "@odata.type": "#microsoft.graph.workbookRange" }, { "@odata.type": null }, { "@odata.id": "" }, { "@odata.id": 7 },
+    { "@odata.id": "/workbook/functions/abs()\n" }, { "@odata.id": "x".repeat(2049) }, { "@odata.etag": "W/\"1\"" }]) {
     from = calls.length;
     around(() => Response.json({ value: 1, error: null, ...fields }));
     await assert.rejects(run(), { code: "provider_error" }, JSON.stringify(fields));
