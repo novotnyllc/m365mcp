@@ -68,8 +68,10 @@ export function inspectItem(data: Record<string, unknown>, tenant: string, drive
 
 export function inspectRoot(data: Record<string, unknown>, tenant: string, drive: string, stamp: string) {
   const realm = fileRealm(data, tenant);
-  check(realm && typeof data.id === "string" && object(data.parentReference) && rootEvidence(data, tenant, drive) === stamp);
-  return { root: true as const, id: data.id, site: data.parentReference.siteId ?? null, ...realm };
+  check(realm && typeof data.id === "string" && object(data.parentReference) && data.parentReference.path == null &&
+    !("@odata.deltaLink" in data) && rootEvidence(data, tenant, drive) === stamp);
+  return { root: true as const, id: data.id, name: typeof data.name === "string" ? data.name : null,
+    site: data.parentReference.siteId ?? null, ...realm };
 }
 
 type Destination = ReturnType<typeof inspectItem> | ReturnType<typeof inspectRoot>;
@@ -85,9 +87,10 @@ export function folderPath(item: Destination, create: boolean) {
   return path;
 }
 
-type Expected = {
+export type Expected = {
   item: Destination; drive: string; format: Format; tenant: string;
   name: string; size: number; create: boolean; cTag?: string;
+  home?: { root: ReturnType<typeof inspectRoot>; subject: string };
 };
 
 // A successful PUT can omit sharepointIds entirely. The bare site GUID
@@ -109,9 +112,9 @@ export function checkSparseReceipt(data: Record<string, unknown>, expected: {
 // The minimum receipt identifies the exact item, name, size and file facet.
 // For a TXT update the reviewed item already pins its drive, parent, realm
 // and old versions. Check every supplied field before allowing one GET.
-function uploadReceipt(data: Record<string, unknown>, expected: Expected) {
+export function uploadReceipt(data: Record<string, unknown>, expected: Expected) {
   const { item, drive, name, size, format, create } = expected;
-  check(create || !item.root && format === "text" && data.id === item.id &&
+  check(create || !item.root && (expected.home || format === "text") && data.id === item.id &&
     data.eTag !== item.eTag && data.cTag !== expected.cTag);
   const parentId = item.root || create ? item.id : item.parentId;
   const { id, file, parentReference: parent, sharepointIds: ids } = data;
@@ -140,7 +143,7 @@ function uploadReceipt(data: Record<string, unknown>, expected: Expected) {
     if ("id" in parent) check(parent.id === parentId);
     if ("path" in parent) check(parentPath(parent, drive) === folderPath(item, create));
     if (identifiers.guid.safeParse(parent.siteId).success) {
-      if (!create) check(typeof parent.siteId === "string" && parent.siteId.toLowerCase() === item.siteId);
+      if (!create || expected.home) check(typeof parent.siteId === "string" && parent.siteId.toLowerCase() === item.siteId);
       else if ("sharepointIds" in data) check(fileRealm(data, expected.tenant, { driveId: drive, parentId }));
       else {
         check(item.root);
@@ -155,7 +158,7 @@ function uploadReceipt(data: Record<string, unknown>, expected: Expected) {
   return id;
 }
 
-function responseTag(response: Response, data: Record<string, unknown>) {
+export function responseTag(response: Response, data: Record<string, unknown>) {
   const tags = [data.eTag];
   if (response.headers.has("etag")) tags.push(response.headers.get("etag"));
   if ("@odata.etag" in data) tags.push(data["@odata.etag"]);
