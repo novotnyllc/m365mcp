@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { changes } from "../../../packages/graph/src/changes/people.ts";
+import { sharedPeopleReads } from "../../../packages/graph/src/reads/people-shared.ts";
 import { reads } from "../../../packages/graph/src/reads/people.ts";
 import type { Resolution } from "../resolution.ts";
 import type { Area, Family, Source } from "../families.ts";
@@ -118,11 +119,31 @@ const directoryQueries = new Map([
   ["/{}/getmemberobjects", "get directory memberships"],
 ]);
 
+// Generated directory methods do not all have an operation page. The
+// orgContact resource defines the collection and explicitly makes it read-only.
+const organizationOnly = new Map([
+  ["contacts.GetCount-60f9 GET /contacts/$count", family("organization directory", "count contacts")],
+  ["contacts.delta GET /contacts/delta()", family("organization directory", "track contact changes")],
+  ["contacts.orgContact.UpdateOrgContact PATCH /contacts/{orgContact-id}", family("organization directory", "edit contacts", "update")],
+  ["contacts.orgContact.DeleteOrgContact DELETE /contacts/{orgContact-id}", family("organization directory", "delete contacts", "delete")],
+  ["contacts.orgContact.restore POST /contacts/{orgContact-id}/restore", family("organizational contact", "restore contact", "restore")],
+]);
+
 function directory(row: Source) {
   const target = "organizational contact";
   const match = /^\/contacts(\/.*|)$/.exec(path(row));
   if (!match) return;
   const suffix = match[1] ?? "";
+  if (row.kind === "operation" && (row.version === "v1.0" || row.version === "beta")) {
+    const decision = organizationOnly.get([row.operationId, row.method, row.path].join(" "));
+    if (decision) return {
+      ...decision, status: "excluded" as const,
+      evidence: "https://learn.microsoft.com/en-us/graph/api/resources/orgcontact?view=graph-rest-" + row.version,
+      reason: row.method === "GET"
+        ? "This request counts or tracks the entire organizational contact directory without a selected contact."
+        : "Graph defines organizational contacts as administrator-managed and read-only. This method would change a directory record.",
+    };
+  }
   if (row.method === "GET" && ["", "/delta", "/delta()"].includes(suffix)) {
     return outside(row, family("organization directory", suffix ? "track contact changes" : "list contacts"),
       suffix ? "orgcontact-delta" : "orgcontact-list", "Organization-wide contact inventory is outside user lookups.");
@@ -210,8 +231,8 @@ export const area: Area = {
   ],
 };
 
-const selections = new Map(reads.map(({ transport }) => [
-  transport.operationId.includes(":api/") ? transport.operationId : transport.version + ":" + transport.operationId,
+const selections = new Map([...reads, ...sharedPeopleReads].map(({ transport }) => [
+  transport.operationId.includes(":") ? transport.operationId : transport.version + ":" + transport.operationId,
   transport,
 ]));
 
@@ -219,7 +240,7 @@ function primary(sourceId: string, reason: string): Resolution {
   const route = selections.get(sourceId);
   assert(route, "missing People selection " + sourceId);
   const proof = { ...route, sourceId, reason, transportId: route.id };
-  return sourceId.includes(":api/")
+  return /:(?:api|concepts)\//.test(sourceId)
     ? { ...proof, kind: "omission", path: route.path.replace(/\{[\w-]+\}/g, "{}") }
     : { ...proof, kind: "selected" };
 }
@@ -243,7 +264,27 @@ function change(sourceId: string, op: string, familyEffect: string, reason: stri
   return { ...action.transport, transportId: op, kind: "selected", preflights, sourceId, familyEffect, reason };
 }
 
+const delegated = "v1.0:concepts/outlook-get-shared-contacts-folders.md#GET /users/{}/contactFolders/{}";
+
 export const resolutions: readonly Resolution[] = [
+  primary(delegated, "Verify a single known folder under an active member with Contacts.Read.Shared. Release only a protected reference."),
+  primary(delegated + "/contacts", "Recheck the member and delegated folder, then verify parentFolderId on every shared contact."),
+  primary(delegated + "/contacts/{}", "Bind the selected shared contact to the same member and folder, checking both before and after."),
+  primary("v1.0:users.GetManager", "Read one selected member’s immediate manager name and mail with User.Read.All."),
+  primary("v1.0:users.ListDirectReports", "Use User.Read and User.ReadBasic.All for the selected member’s immediate reports only."),
+  primary("v1.0:users.GetPhoto", "ProfilePhoto.Read.All applies to the selected member’s photo dimensions, without any image content."),
+  primary("beta:users.profile.ListSkills", "Limit the selected member’s skills to their names and proficiency levels."),
+  primary("beta:users.profile.ListLanguages", "Read the selected member’s languages and tags without private notes."),
+  primary("beta:users.profile.ListPositions", "Use the selected profile’s current position flag, job title and employer only."),
+  primary("beta:users.profile.ListEducationalActivities", "Project the selected member’s school and program names only."),
+  primary("beta:users.profile.ListProjects", "Limit projects to titles without clients, participants, links or descriptions."),
+  primary("beta:users.profile.ListCertifications", "Read certificate names, dates and issuers without credential identifiers."),
+  primary("beta:users.profile.ListAwards", "Read only award names, dates and issuers for the current selected member."),
+  primary("beta:users.profile.ListPatents", "Restrict patents to titles, issue dates and pending status."),
+  primary("beta:users.profile.ListPublications", "Return the selected member’s publication titles, dates and publishers only."),
+  alternate("beta:users.GetManager", "Same member reference, rechecks, User.Read.All and single manager name and mail."),
+  alternate("beta:users.ListDirectReports", "Same member, User.Read with User.ReadBasic.All and bounded direct report names and mail."),
+  alternate("beta:users.GetPhoto", "Same member, ProfilePhoto.Read.All and single profile image dimensions."),
   change("v1.0:me.CreateContactFolders", "people.contacts.createFolder", "create",
     "Create only a named personal contact folder. The request cannot grant access."),
   change("v1.0:me.CreateContacts", "people.contacts.create", "create",

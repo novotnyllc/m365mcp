@@ -1,8 +1,13 @@
 import assert from "node:assert/strict";
+import { calendarMemberLookup } from "../../../packages/graph/src/reads/calendar-shared.ts";
+import { memberLookup as peopleMemberLookup } from "../../../packages/graph/src/reads/people-shared.ts";
 import { memberLookup } from "../../../packages/graph/src/reads/mail-shared.ts";
 import { reads } from "../../../packages/graph/src/reads/people.ts";
 import type { Resolution } from "../resolution.ts";
 import type { Area, Family, Rule, Source } from "../families.ts";
+
+import { disposition } from "./cross-workload.evidence.ts";
+export { assertEvidence } from "./cross-workload.evidence.ts";
 
 const names = (words: string) => new Set(words.trim().split(/\s+/));
 
@@ -104,6 +109,8 @@ function classifyPath(row: Source, label: string): Family | undefined {
   const resource = navigation.length ? navigation.join(" / ") : root;
   const item = /\/\{[^/]+\}\/?$/.test(row.path) ? " item" : "";
   const family = { task: label + " · " + row.method + " " + resource + item, target, effect: action };
+  const outside = disposition(row);
+  if (outside) return exclude(family, outside.evidence, outside.reason);
   const pages = row.kind === "operation" ? row.documentation : [row.documentation];
   const evidence = pages.find(p => /^(?:intune-raimportcerts-|schemaextension-|directorysetting-|workplacesensordevice-|workplace-.*sensordevices|networkaccess-filteringpolicylink-)/.test(p));
   if (evidence) return exclude(family, evidence, "Device, schema or directory configuration is outside delegated productivity tasks.");
@@ -228,6 +235,12 @@ export const resolutions: readonly Resolution[] = [
     siblings: [{
       ...memberLookup.transport, kind: "selected", sourceId: "v1.0:users.user.ListUser", transportId: memberLookup.transport.id,
       reason: "Verify one exact email match as a current member for delegated Inbox reads. Membership alone grants no mailbox access.",
+    }, {
+      ...calendarMemberLookup.transport, kind: "selected", sourceId: "v1.0:users.user.ListUser", transportId: calendarMemberLookup.transport.id,
+      reason: "Verify an active member for delegated primary calendar reads. The calendar request separately checks access.",
+    }, {
+      ...peopleMemberLookup.transport, kind: "selected", sourceId: "v1.0:users.user.ListUser", transportId: peopleMemberLookup.transport.id,
+      reason: "Verify an active member for colleague reads. Access to a known shared contact folder requires a separate check.",
     }],
     reason: "Require one exact SMTP mail match and verify every row with User.ReadBasic.All. Return name and mail only.",
   },
