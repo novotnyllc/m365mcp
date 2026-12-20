@@ -5,12 +5,12 @@ import { resolveSources, trustedChanges, trustedReads, type Resolution } from ".
 import { changes } from "../../../packages/graph/src/changes/excel.ts";
 import { booleanFunctions } from "../../../packages/graph/src/boolean-functions.ts";
 import { dateFunctions } from "../../../packages/graph/src/date-functions.ts";
-import { booleanCalculations, dateCalculations, reads, textCalculations } from "../../../packages/graph/src/reads/excel.ts";
+import { booleanCalculations, dateCalculations, dayCountCalculation, reads, textCalculations } from "../../../packages/graph/src/reads/excel.ts";
 import { driveRootGet, reads as listedFileReads, rootByName } from "../../../packages/graph/src/reads/files.ts";
 import { numericFunctions } from "../../../packages/graph/src/numeric-functions.ts";
 import { evidenceReads, extraChanges } from "../../../packages/graph/src/registry.ts";
 import { textFunctions } from "../../../packages/graph/src/text-functions.ts";
-import { area, changeProofs, resolutions, typedProofs } from "./excel.ts";
+import { area, changeProofs, resolutions, typedProof, typedProofs } from "./excel.ts";
 import { area as fileArea, resolutions as fileProofs } from "./files.ts";
 
 const drives = "/drives/{drive-id}/items/{driveItem-id}/workbook";
@@ -537,6 +537,50 @@ test("a typed calculator proof fails when its types, body, result, scope or tran
   assert.throws(() => resolveTyped(only("left", { paging: "page" })), /mismatched paging/);
   assert.throws(() => resolve([...readProofs, ...typedProofs.filter(proof => proof !== left)], typedRegistered, typedSources, typedPages),
     /lacks primary proof/);
+});
+
+test("the held days360 calculator matches the proof it carries once enrolled, with method given as european", () => {
+  const proof = typedProof("days360");
+  assert(proof && proof.kind === "omission");
+  for (const name of ["pmt", "rept", "now", "constructor", "toString", "DAYS360"]) assert.equal(typedProof(name), undefined, name);
+  for (const listed of typedProofs) {
+    assert.deepEqual(typedProof(listed.kind === "excluded" ? "" : listed.transportId.slice("excel.functions.".length)), listed);
+  }
+  assert.deepEqual([proof.sourceId, proof.transportId, proof.authority, proof.path, proof.scope, proof.effect, proof.paging], [
+    "v1.0:resources/workbook.md#POST " + own + "/functions/days360", "excel.functions.days360", "excel.functions.days360",
+    own + "/functions/days360", "Files.ReadWrite", "read", "single"]);
+  const bound = JSON.parse(proof.preconditions);
+  assert.deepEqual([bound.args, bound.body, proof.projection], [
+    { driveId: "driveId", driveItemId: "driveItemId", startDate: "number", endDate: "number", european: "boolean" },
+    { startDate: "startDate", endDate: "endDate", method: "european" },
+    JSON.stringify({ value: { nullable: "number" }, error: { nullable: "string" } })]);
+  assert.match(proof.reason, /names exactly the arguments startDate, endDate, method\./);
+  assert.match(proof.reason, /with a number result, with method given by the caller as european, and with no cell, range or formula,/);
+
+  const row = functionPage("days360");
+  const held = trustedReads([...driveReads, ...reads, dayCountCalculation]);
+  const rows = [...sources, row];
+  const scopes = new Map([...pages, [row.id, row.scopes] as const]);
+  const decision = resolve([...readProofs, proof], held, rows, scopes).find(entry => entry.sourceId === proof.sourceId);
+  assert.deepEqual([decision?.kind, decision?.transportId, decision?.evidence, decision?.preflights],
+    ["omission", "excel.functions.days360", "workbook", helperRows.map(entry => entry.id)]);
+
+  const edit = (change: (parsed: typeof bound) => void): Resolution => {
+    const parsed = JSON.parse(proof.preconditions);
+    change(parsed);
+    return { ...proof, preconditions: JSON.stringify(parsed) };
+  };
+  const identity = edit(parsed => {
+    parsed.args = { driveId: "driveId", driveItemId: "driveItemId", startDate: "number", endDate: "number", method: "boolean" };
+    parsed.body.method = "method";
+  });
+  const numbered = edit(parsed => { parsed.args.european = "number"; });
+  const unsent = edit(parsed => { delete parsed.body.method; });
+  for (const changed of [identity, numbered, unsent]) {
+    assert.throws(() => resolve([...readProofs, changed], held, rows, scopes), /mismatched preconditions/);
+  }
+  assert.throws(() => resolve([...readProofs, proof], trustedReads([...driveReads, ...reads]), rows, scopes), /unregistered transport/);
+  assert.throws(() => resolve([...readProofs, proof], held, rows, new Map(pages)), /missing delegated scope on cited page/);
 });
 
 test("each calculator proof is the sole decision for its function row and leaves the /drives row pending", () => {

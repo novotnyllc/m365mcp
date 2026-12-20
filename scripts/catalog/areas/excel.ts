@@ -424,15 +424,24 @@ function calculator(name: string, keys: readonly string[], typed?: Shape): Resol
   };
 }
 
+// The proof one listed typed function carries once its calculator is enrolled. It is built from the pinned tables
+// alone, so a held calculator can be checked against it before enrollment.
+export function typedProof(name: string): Resolution | undefined {
+  const keys = [booleanFunctions, dateFunctions].find(table => Object.hasOwn(table, name))?.[name] ??
+    (Object.hasOwn(textFunctions, name) ? textFunctions[name]?.keys : undefined);
+  const typed = keys && shape(name);
+  return keys && typed ? calculator(name, keys, typed) : undefined;
+}
+
 // A typed function gets a proof only while its calculator is carried as evidence. A listed function without one,
 // such as days360 before its calculator is enrolled, keeps its row pending.
 const carried = new Set(evidenceReads.map(read => read.operation.op));
 export const typedProofs: readonly Resolution[] = Object.freeze(
-  [booleanFunctions, dateFunctions, Object.fromEntries(Object.entries(textFunctions).map(([name, pin]) => [name, pin.keys]))]
-    .flatMap(table => Object.entries(table))
-    .flatMap(([name, keys]) => {
-      const typed = shape(name);
-      return typed && carried.has("excel.functions." + name) ? [calculator(name, keys, typed)] : [];
+  [booleanFunctions, dateFunctions, textFunctions]
+    .flatMap(table => Object.keys(table))
+    .flatMap(name => {
+      const proof = carried.has("excel.functions." + name) ? typedProof(name) : undefined;
+      return proof ? [proof] : [];
     }));
 
 // A worksheet, table or range read names its worksheet or table only by a typed reference that the registered list
