@@ -16,13 +16,13 @@ const oid = "11111111-2222-4333-8444-555555555555";
 const drive = "b!ISJs1WRro0y0EWgkUYcktDa0mE8zSlFEqFzqRn70Zwp1CEtDEBZgQICPkRbil_5Z";
 const owned = { id: drive, name: "OneDrive", driveType: "personal", owner: { user: { id: oid } } };
 
-test("four registered Files reads, each a documented GET with Files.Read", () => {
-  assert.equal(reads.length, 4);
+test("five registered Files reads, each a documented GET with Files.Read", () => {
+  assert.equal(reads.length, 5);
   for (const read of reads) {
     assert.equal(read.transport.method, "GET");
     assert.deepEqual(read.right.scopes, ["Files.Read"]);
   }
-  assert.equal(trustedReads(reads).length, 4);
+  assert.equal(trustedReads(reads).length, 5);
 });
 
 test("files.drives.list selects owner and driveType and projects only declared fields", () => {
@@ -63,14 +63,13 @@ test("children are bound to the parent drive and parent item", () => {
   assert.throws(() => project({ ...row, parentReference: { driveId: drive, id: "01OTHER" } }), { message: "provider_error" });
 });
 
-test("versions stay out of the export until version ids with dots are accepted by the id grammar", () => {
-  assert.equal(reads.includes(itemVersions), false);
+test("versions are exported with a dotted version id leaf and the parent chain binding", () => {
+  assert.equal(reads.includes(itemVersions), true);
   const version = itemVersions.plan({ driveId: drive, driveItemId: "01ABCDEF" });
   assert.equal(version.url.pathname, "/v1.0/drives/" + drive + "/items/01ABCDEF/versions");
-  assert.deepEqual(version.project({ id: "2", size: 9 }), { id: "2", size: 9 });
-  assert.throws(() => version.project({ id: "2.0", size: 9 }), { message: "provider_error" });
+  assert.deepEqual(version.project({ id: "2.0", size: 9 }), { id: "2.0", size: 9 });
+  assert.throws(() => version.project({ id: "2.0.1", size: 9 }), { message: "provider_error" });
 });
-
 test("workbook evidence selects the hidden evidence fields without projecting them", () => {
   const { url, project } = root.plan({ driveId: drive });
   const select = url.searchParams.get("$select")?.split(",") ?? [];
