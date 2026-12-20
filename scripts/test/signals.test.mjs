@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { test } from 'node:test';
-import { build } from 'esbuild';
+import { buildWorker } from '../guest.mjs';
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
 import { opaque } from '@m365mcp/broker/src/clients.ts';
 
@@ -18,7 +18,7 @@ for (const app of ['m365', 'scope-ferry']) {
     assert.ok(config.migrations.some(m => m.new_sqlite_classes.includes(binding.class_name)));
     assert.ok(instructions.includes(binding.class_name));
     // Run inspection inside a test-only subclass. No RPC method or HTTP route returns the counters.
-    const { outputFiles } = await build({
+    const { modules } = await buildWorker({
       stdin: {
         resolveDir: path,
         contents: `
@@ -44,13 +44,12 @@ for (const app of ['m365', 'scope-ferry']) {
             }
           }`,
       },
-      bundle: true, format: 'esm', write: false, external: ['node:*', 'cloudflare:*'],
     });
     const issuer = 'https://broker.example';
     const runtime = new Miniflare(convertV4MiniflareOptions({
-      cf: false, host: '127.0.0.1', modules: true,
+      cf: false, host: '127.0.0.1', modules,
       compatibilityDate: config.compatibility_date, compatibilityFlags: config.compatibility_flags,
-      script: outputFiles[0].text, durableObjects: { BROKER: { className: 'Probe', useSQLite: true } },
+      durableObjects: { BROKER: { className: 'Probe', useSQLite: true } },
       bindings: {
         ISSUER: issuer, ENTRA_CLIENT_ID: crypto.randomUUID(), BACKEND_APP_ID: crypto.randomUUID(),
         BROKER_POLICY: JSON.stringify({ version: 'fixture', tenants: {} }),
