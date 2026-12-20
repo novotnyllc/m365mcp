@@ -13,6 +13,8 @@ import { backoff, graphObject, type GraphGrant, type MailReader } from "./transp
 const copy = {
   create: ["Create a standalone online meeting", "Crear una reunión en línea independiente", "独立したオンライン会議を作成",
     "Create a Teams online meeting with a subject and UTC time. It is not added to any calendar, no one is invited and transcripts are not available for it later."],
+  createOrGet: ["Create or reuse a standalone meeting by external ID", "Crear o reutilizar una reunión independiente por ID externo", "外部 ID で独立した会議を作成または再利用",
+    "Create a standalone Teams online meeting for an external ID you choose, or return your existing one with that ID unchanged. It is not added to any calendar and no one is invited."],
   options: ["Change online meeting options", "Cambiar las opciones de la reunión en línea", "オンライン会議のオプションを変更",
     "Change recording, transcription or presenter options of an online meeting you organize. No one is notified."],
 } as const;
@@ -21,6 +23,7 @@ export type MeetingChangeSpec = { meetingAction: Action };
 const version = "v1.0" as const;
 const scope = "OnlineMeetings.ReadWrite";
 const origin = "https://graph.microsoft.com/" + version;
+const externalId = z.string().regex(/^[A-Za-z0-9._-]{1,128}$/);
 const subject = z.string().min(1).max(255).regex(/^[^\p{Cc}\p{Cs}]+$/u).refine(value => value.trim() === value);
 const utc = z.iso.datetime({ precision: 0 }).refine(value => value.endsWith("Z"));
 const presenters = z.enum(["everyone", "organization", "organizer"]);
@@ -70,26 +73,28 @@ export function defineMeetingChange(spec: MeetingChangeSpec) {
   requireState(object(spec) && Object.keys(spec).length === 1 && Object.hasOwn(copy, spec.meetingAction));
   const action = spec.meetingAction;
   const create = action === "create";
-  const op = create ? "meetings.online.create" : "meetings.online.options";
+  const reuse = action === "createOrGet";
+  const fresh = create || reuse;
+  const op = create ? "meetings.online.create" : reuse ? "meetings.online.createOrGet" : "meetings.online.options";
   const [en, es, ja, consequence] = copy[action];
-  const path = create ? "/me/onlineMeetings" : "/me/onlineMeetings/{onlineMeeting-id}";
-  const method = create ? "POST" as const : "PATCH" as const;
-  const operationId = create ? "me.CreateOnlineMeetings" : "me.UpdateOnlineMeetings";
-  const documentation = create ? "application-post-onlinemeetings" : "onlinemeeting-update";
-  const status = create ? 201 : 200;
-  const shape: Record<string, z.ZodType> = create
-    ? { subject, startDateTime: utc, endDateTime: utc }
+  const path = create ? "/me/onlineMeetings" : reuse ? "/me/onlineMeetings/createOrGet" : "/me/onlineMeetings/{onlineMeeting-id}";
+  const method = fresh ? "POST" as const : "PATCH" as const;
+  const operationId = create ? "me.CreateOnlineMeetings" : reuse ? "me.onlineMeetings.createOrGet" : "me.UpdateOnlineMeetings";
+  const documentation = create ? "application-post-onlinemeetings" : reuse ? "onlinemeeting-createorget" : "onlinemeeting-update";
+  const status = fresh ? 201 : 200;
+  const shape: Record<string, z.ZodType> = fresh
+    ? { ...(reuse && { externalId }), subject, startDateTime: utc, endDateTime: utc }
     : { meetingId: z.string().regex(referencePattern).describe("Reference from " + meetingRule.from.join(" or ")),
       ...Object.fromEntries(optionKeys.map(key => [key, options[key].optional()])) };
   const schema = z.strictObject(shape);
-  const args = { ...z.toJSONSchema(schema), ...(!create && { anyOf: optionKeys.map(key => ({ required: [key] })) }) };
-  const example = create ? { subject: "Planning", startDateTime: "2030-02-04T09:00:00Z", endDateTime: "2030-02-04T10:00:00Z" }
+  const args = { ...z.toJSONSchema(schema), ...(!fresh && { anyOf: optionKeys.map(key => ({ required: [key] })) }) };
+  const example = fresh ? { ...(reuse && { externalId: "planning-2030-02-04" }), subject: "Planning", startDateTime: "2030-02-04T09:00:00Z", endDateTime: "2030-02-04T10:00:00Z" }
     : { meetingId: referenceExample, allowRecording: false };
-  const consumes: Consumes = create ? {} : { meetingId: meetingRule };
-  const ids = create ? {} : { "onlineMeeting-id": "meetingId" };
-  const fields = create ? ["subject", "startDateTime", "endDateTime"] : optionKeys;
+  const consumes: Consumes = fresh ? {} : { meetingId: meetingRule };
+  const ids = fresh ? {} : { "onlineMeeting-id": "meetingId" };
+  const fields = fresh ? [...(reuse ? ["externalId"] : []), "subject", "startDateTime", "endDateTime"] : optionKeys;
   const requiresRights = Object.freeze<string[]>([]);
-  const preflights = Object.freeze(create ? [] : [Object.freeze({
+  const preflights = Object.freeze(fresh ? [] : [Object.freeze({
     id: op + ".preflight", authority: op, target: "me", version, path, method: "GET", operationId: "me.GetOnlineMeetings",
     documentation: "onlinemeeting-get", scope: "OnlineMeetings.Read", paging: "single", effect: "read" as const,
     role: "preflight" as const, consumer: operationId, projection: JSON.stringify(current),
@@ -98,20 +103,20 @@ export function defineMeetingChange(spec: MeetingChangeSpec) {
   const transport = Object.freeze({
     id: op, authority: op, target: "me", version, path, method, operationId, documentation, scope, paging: "single",
     effect: "write" as const, role: "change" as const,
-    projection: JSON.stringify(create ? ["id", "subject", "startDateTime", "endDateTime", "participants"] : ["id", ...optionKeys]),
+    projection: JSON.stringify(fresh ? ["id", ...(reuse ? ["externalId"] : []), "subject", "startDateTime", "endDateTime", "participants"] : ["id", ...optionKeys]),
     preconditions: JSON.stringify({ guard: "meeting", meetingAction: action, args, ids, consumes, fields, status, receiptRevision,
-      role: create ? "owner" : "organizer", timeZone: "UTC", attendees: create ? "none" : "unchanged", calendar: "none",
-      requiresRights, preflights, ...(create && { sealedResult }) }),
+      role: fresh ? "owner" : "organizer", timeZone: "UTC", attendees: fresh ? "none" : "unchanged", calendar: "none",
+      requiresRights, preflights, ...(create && { sealedResult }), ...(reuse && { existing: 200 }) }),
   });
   const guidance = Object.freeze({ consequence,
     changed: "Check the meeting again before requesting fresh approval.",
-    reconcile: (create ? "Look for the new meeting in Teams before trying again." : "Check the meeting options in Teams.") +
+    reconcile: (fresh ? "Look for the new meeting in Teams before trying again." : "Check the meeting options in Teams.") +
       " Do not repeat the action while its outcome is uncertain.",
   });
   const limits = digest([1, transport, guidance, en]);
   const right = Object.freeze({ id: op, revision: "1", effect: "write" as const, label: en, description: consequence,
     scopes: Object.freeze([scope]), limits });
-  const params = create ? "subject:string,startDateTime:string,endDateTime:string"
+  const params = fresh ? (reuse ? "externalId:string," : "") + "subject:string,startDateTime:string,endDateTime:string"
     : "meetingId:string," + optionKeys.map(key => key + "?:" + (key === "allowedPresenters" ? "string" : "boolean")).join(",");
   const result = create ? "{intentId:string,status:string,id?:string,approvalUrl?:string,guidance?:string}"
     : "{intentId:string,status:string,approvalUrl?:string,guidance?:string}";
@@ -130,11 +135,11 @@ export function defineMeetingChange(spec: MeetingChangeSpec) {
     if (!parsed.success) throw new GraphError("invalid_arguments");
     const data = parsed.data;
     const changes = Object.fromEntries(optionKeys.filter(key => data[key] !== undefined).map(key => [key, data[key]]));
-    if (create) {
+    if (fresh) {
       const start = Date.parse(String(data.startDateTime)), end = Date.parse(String(data.endDateTime));
       if (!(end > start && end - start <= 86_400_000)) throw new GraphError("invalid_arguments");
     } else if (!Object.keys(changes).length) throw new GraphError("invalid_arguments");
-    const body = create ? { subject: data.subject, startDateTime: data.startDateTime, endDateTime: data.endDateTime } : changes;
+    const body = fresh ? { ...(reuse && { externalId: data.externalId }), subject: data.subject, startDateTime: data.startDateTime, endDateTime: data.endDateTime } : changes;
     const json = JSON.stringify(body);
     let prepared = false;
     let state: { approved: string; url: URL; meetingId?: string; recheck(): void } | undefined;
@@ -143,12 +148,14 @@ export function defineMeetingChange(spec: MeetingChangeSpec) {
       authorize();
       requireState(!prepared);
       state = undefined;
-      if (create) {
+      if (fresh) {
         const url = new URL(origin + path);
         const review: EffectReview = {
           title: en, target: digest(["meetings", grant.identity.tid, grant.identity.oid]),
           fields: [
             { label: "Action", value: consequence },
+            ...(reuse ? [{ label: "External ID", value: String(data.externalId) },
+              { label: "If it exists", value: "Your existing meeting with this external ID is returned unchanged" }] : []),
             { label: "Subject", value: String(data.subject) },
             { label: "Time in UTC", value: data.startDateTime + " – " + data.endDateTime },
             { label: "Calendar", value: "Not added to any calendar" },
@@ -214,12 +221,21 @@ export function defineMeetingChange(spec: MeetingChangeSpec) {
         step.recheck();
         try {
           const response = await send(request, throttle);
-          const receipt = await effectReceipt(response, request.url, status);
+          // createOrGet documents 200 for an existing meeting returned unchanged and 201 for a new one.
+          const expected = reuse && response.status === 200 ? 200 : status;
+          const receipt = await effectReceipt(response, request.url, expected);
           if (receipt) return receipt;
-          const row = await graphObject(response, status);
+          const row = await graphObject(response, expected);
           const lead = organizer(row);
           if (Object.hasOwn(row, "@odata.nextLink") || typeof row.id !== "string" || !id.test(row.id)) return { status: "Unknown" };
-          if (create) {
+          if (reuse) {
+            const same = row.externalId === body.externalId && row.subject === body.subject &&
+              sameInstant(row.startDateTime, String(body.startDateTime)) && sameInstant(row.endDateTime, String(body.endDateTime)) &&
+              lead.id === grant.identity.oid.toLowerCase() && lead.attendees === 0;
+            if (same) return { status: "Completed" };
+            // An existing meeting that differs from the approval was returned unchanged.
+            if (expected === 200 && row.externalId === body.externalId) return { status: "Rejected", conflict: true };
+          } else if (create) {
             if (row.subject === body.subject && sameInstant(row.startDateTime, String(body.startDateTime)) &&
                 sameInstant(row.endDateTime, String(body.endDateTime)) && lead.id === grant.identity.oid.toLowerCase() &&
                 lead.attendees === 0) {
@@ -240,8 +256,8 @@ export function defineMeetingChange(spec: MeetingChangeSpec) {
         return { status: "Unknown" };
       });
     }
-    return { right: op, args: structuredClone(data), lock: digest(["meetings", create ? body : data.meetingId]),
+    return { right: op, args: structuredClone(data), lock: digest(["meetings", reuse ? ["createOrGet", data.externalId] : create ? body : data.meetingId]),
       transportRevision: limits, review, prepare };
   }
-  return Object.freeze({ right, operation, transport, guidance, preflights, requiresRights, plan, requiresProof: !create });
+  return Object.freeze({ right, operation, transport, guidance, preflights, requiresRights, plan, requiresProof: !fresh });
 }

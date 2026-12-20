@@ -1,6 +1,6 @@
 import { eventReadContracts, reads } from "../../../packages/graph/src/reads/meetings.ts";
 import { eventRoleOps } from "../../../packages/graph/src/event-roles.ts";
-import { changes as meetingChanges } from "../../../packages/graph/src/changes/meetings.ts";
+import { changes as meetingChanges, heldChanges } from "../../../packages/graph/src/changes/meetings.ts";
 import type { Area, Family, Rule, Source } from "../families.ts";
 import type { Resolution, SiblingProof } from "../resolution.ts";
 
@@ -351,7 +351,7 @@ export const eventResolutions: readonly Resolution[] = [...routine(eventReadCont
 
 // These change proofs support evidence review independently of release approvals.
 function changeProof(op: string, familyEffect: string, reason: string): Resolution {
-  const contract = meetingChanges.find(c => c.operation.op === op);
+  const contract = [...meetingChanges, ...heldChanges].find(c => c.operation.op === op);
   if (!contract) throw new Error("missing meeting change " + op);
   const t = contract.transport;
   const preflights = contract.preflights.map(read => ({ ...read, sourceId: read.version + ":" + read.operationId, transportId: read.id,
@@ -366,3 +366,8 @@ export const changeResolutions: readonly Resolution[] = [
 ];
 
 export const resolutions: readonly Resolution[] = [...routine(reads), ...eventResolutions, ...changeResolutions];
+// Held proof for the unregistered createOrGet change. Offline evidence only.
+export const heldChangeResolutions: readonly Resolution[] = [
+  changeProof("meetings.online.createOrGet", "create or reuse",
+    "Create one standalone meeting for a chosen external ID, or return the existing one unchanged. No calendar event, attendees or invitations."),
+];
