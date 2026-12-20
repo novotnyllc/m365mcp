@@ -7,7 +7,7 @@ import { buildWorker } from "../guest.mjs";
 import { Miniflare, Response, convertV4MiniflareOptions } from "miniflare";
 import { capture as captureScreen, intercept, launch, signInButton } from "./browser-driver.mjs";
 import { provider } from "@m365mcp/broker/test/provider.mjs";
-import { approvalChecks, mailbox } from "./browser-consent-approvals.mjs";
+import { approvalChecks, assertMailReferences, mailbox } from "./browser-consent-approvals.mjs";
 import { PROGRAM_SEAL } from "../../apps/m365/src/program-version.ts";
 import { programRight } from "../../apps/m365/src/program-policy.ts";
 
@@ -97,16 +97,27 @@ async function worker(microsoft, reads, profiles, mail) {
           assert.equal(url.searchParams.get("$select"), "id,displayName");
           return Response.json({ value: [{ id: tenant, displayName: organizations[tenant] }] });
         }
-        reads.push(tenant);
         assert.ok(scopes.includes(graph + "/Mail.Read"));
         assert.equal(url.pathname, "/v1.0/me/messages");
+        if (!url.searchParams.has("$search")) {
+          assert.equal(tenant, first);
+          assert.deepEqual(Object.fromEntries(url.searchParams), {
+            "$select": "id,conversationId,subject,from,receivedDateTime,isRead", "$top": "5",
+          });
+          assert.ok(scopes.includes(graph + "/Mail.ReadWrite"));
+          const { id, conversationId, subject } = mail.current;
+          return Response.json({ value: [{
+            id, conversationId, subject, receivedDateTime: "2025-01-01T00:00:00Z", isRead: true, from: null,
+          }] });
+        }
+        reads.push(tenant);
         assert.equal(url.searchParams.get("$search"), '"invoice"');
         assert.equal(url.searchParams.get("$top"), "1");
         const next = !url.searchParams.has("$skip");
         url.searchParams.set("$skip", "1");
         return Response.json({
           value: [{
-            id: next ? "one" : "two", conversationId: "thread", subject: "Invoice " + tenant,
+            id: next ? "one" : "two", conversationId: "thread", subject: "Invoice " + (next ? "1 " : "2 ") + tenant,
             receivedDateTime: "2025-01-01T00:00:00Z", isRead: false, from: null,
           }],
           ...(next && { "@odata.nextLink": url.href }),
@@ -128,7 +139,8 @@ function form(send, path, fields, headers) {
 }
 
 async function connect(browser, send, microsoft, tid, { mode, right = "mail.read" }) {
-  const { label, scope } = choices[right];
+  const requested = right === "mail.editDraft" ? [right, "mail.read"] : [right];
+  const delegatedScopes = requested.map(id => choices[id].scope);
   const page = await browser.newPage({ locale: "en-US" });
   page.setDefaultTimeout(5000);
   const state = opaque();
@@ -146,7 +158,7 @@ async function connect(browser, send, microsoft, tid, { mode, right = "mail.read
         const delegated = ++legs === 2;
         assert.equal(url.pathname, "/" + (delegated ? tid : "organizations") + "/oauth2/v2.0/authorize");
         const expected = ["openid", "profile"];
-        if (delegated) expected.push("offline_access", graph + "/User.Read", graph + "/" + scope);
+        if (delegated) expected.push("offline_access", graph + "/User.Read", ...delegatedScopes.map(scope => graph + "/" + scope));
         assert.deepEqual(url.searchParams.get("scope").split(" ").sort(), expected.sort());
         const location = microsoft.callback(url.href, { tid, oid: delegated && mode === "switch" ? otherUser : oid });
         return new Response(null, { status: 303, headers: { location } });
@@ -185,16 +197,19 @@ async function connect(browser, send, microsoft, tid, { mode, right = "mail.read
       await page.locator('[data-workload="mail"] [data-expand]').click();
     }
     if (mode === "cancel") await capture(page, "mail-picker");
-    const choice = page.getByRole("checkbox", { name: label }).and(page.locator('input[value="' + right + '"]'));
+    const choice = id => page.getByRole("checkbox", { name: choices[id].label }).and(page.locator('input[value="' + id + '"]'));
     assert.ok((await page.locator("main").textContent()).includes(tid));
-    assert.equal(await choice.isChecked(), false);
-    await choice.check();
+    for (const id of requested) {
+      assert.equal(await choice(id).isChecked(), false);
+      await choice(id).check();
+    }
     await allow.click();
-    assert.ok((await page.locator("main").innerText()).includes(scope));
+    const review = await page.locator("main").innerText();
+    for (const scope of delegatedScopes) assert.ok(review.includes(scope));
     if (mode === "cancel") {
       await capture(page, "mail-review");
       await page.getByRole("button", { name: "Edit choices" }).click();
-      assert.ok(await choice.isChecked());
+      assert.ok(await choice(right).isChecked());
       await page.locator('input[value="mail.send"]').check();
       await allow.click();
       assert.ok((await page.locator("main").innerText()).includes("Mail.Send"));
@@ -205,6 +220,7 @@ async function connect(browser, send, microsoft, tid, { mode, right = "mail.read
       assert.equal(legs, 2);
       assert.equal(result.origin + result.pathname, issuer + "/oauth/callback");
       assert.match(await page.locator("body").innerText(), /temporarily_unavailable|invalid_request/);
+      await capture(page, "wrong-account");
       return;
     }
     assert.equal(result.origin + result.pathname, redirect_uri);
@@ -295,10 +311,10 @@ test("Chromium consent and two same-name accounts through the M365 SQLite Worker
     const result = await search(tokens, rev, cursor);
     assert.equal(result.isError, false);
     const page = JSON.parse(result.content[0].text);
-    assert.equal(page.items[0].subject, "Invoice " + expected);
-    assert.equal(page.items[0].id, cursor ? "two" : "one");
+    assert.equal(page.items[0].subject, "Invoice " + (cursor ? "2 " : "1 ") + expected);
+    assertMailReferences(page.items[0]);
     assert.equal(page.complete, !!cursor);
-    return page.cursor;
+    return page;
   }
 
   async function reviewApproval({ approvalUrl, intentId }, decision, verify, locale = "en-US") {
@@ -338,6 +354,7 @@ test("Chromium consent and two same-name accounts through the M365 SQLite Worker
       if (decision === "switch") {
         assert.ok(!(await page.locator("main").textContent()).includes(intentId));
         assert.match(await page.locator("body").innerText(), /invalid_request/);
+        await capture(page, "approval-wrong-account");
         return;
       }
       const text = await page.locator("main").textContent();
@@ -346,7 +363,12 @@ test("Chromium consent and two same-name accounts through the M365 SQLite Worker
       await verify(page);
       if (decision === "cancel") {
         const acknowledgment = await page.locator('input[name="acknowledgment"]').count();
-        await capture(page, prefix + (acknowledgment ? "acknowledgment" : "send-approval"));
+        const label = prefix + (acknowledgment ? "acknowledgment" : "send-approval");
+        await capture(page, label);
+        await page.locator('button[value="allow"]').scrollIntoViewIfNeeded();
+        await capture(page, label + "-confirm");
+      } else if (await page.getByRole("button", { name: "Update draft" }).isVisible()) {
+        await capture(page, "draft-approval");
       }
       // A copied confirmation token must fail in a different cookie jar.
       const csrf = await page.locator('input[name="csrf"]').inputValue();
@@ -357,6 +379,7 @@ test("Chromium consent and two same-name accounts through the M365 SQLite Worker
       await page.locator(`button[value="${decision}"]`).click();
       const result = await page.locator("body").innerText();
       if (decision === "cancel") await capture(page, prefix + "canceled");
+      if (result.includes("Completed")) await capture(page, "completed");
       if (result.includes("Not sent")) await capture(page, "stale");
       if (result.includes("Unknown")) await capture(page, "unknown");
       if (result.includes("Accepted")) await capture(page, "accepted");
@@ -374,7 +397,7 @@ test("Chromium consent and two same-name accounts through the M365 SQLite Worker
   assert.notEqual(profileA.id, profileB.id);
   assert.notEqual(profileA.rev, profileB.rev);
   assert.deepEqual(reads, []);
-  const cursor = await read(a, profileA.rev, first);
+  const { cursor } = await read(a, profileA.rev, first);
   assert.ok(cursor);
   assert.equal((await search(b, profileA.rev)).isError, true);
   assert.equal((await search(b, profileB.rev, cursor)).isError, true);
@@ -412,7 +435,7 @@ test("Chromium consent and two same-name accounts through the M365 SQLite Worker
   assert.equal((await search(fresh, profileA.rev)).isError, true);
   assert.equal((await search(fresh, again.rev, cursor)).isError, true);
   assert.deepEqual(await inspect(b, second), profileB);
-  await read(b, profileB.rev, second);
+  const foreign = await read(b, profileB.rev, second);
   await read(fresh, again.rev, first);
   assert.deepEqual(reads, [first, second, first, second, first]);
   assert.deepEqual(profiles, []);
@@ -420,7 +443,9 @@ test("Chromium consent and two same-name accounts through the M365 SQLite Worker
     const sibling = await signIn(first, { right: "mail.send" });
     const sender = await signIn(first, { right: "mail.send" });
     const editor = await signIn(first, { right: "mail.editDraft" });
-    await approvalChecks({ mail, call, sender, sibling, editor, reader: fresh, review: reviewApproval, evict });
+    await approvalChecks({
+      mail, call, sender, sibling, editor, reader: fresh, foreignId: foreign.items[0].id, review: reviewApproval, evict,
+    });
     assert.deepEqual(reads, [first, second, first, second, first]);
     assert.deepEqual(profiles, []);
   });
