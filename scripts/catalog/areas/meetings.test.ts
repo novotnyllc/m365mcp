@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { classify, families, review, type Source } from "../families.ts";
-import { resolveSources, trustedReads } from "../resolution.ts";
-import { reads } from "../../../packages/graph/src/reads/meetings.ts";
-import { area, resolutions } from "./meetings.ts";
+import { resolveSources, trustedReads, type Resolution, type SiblingProof } from "../resolution.ts";
+import { eventRoleOps } from "../../../packages/graph/src/event-roles.ts";
+import { eventReadContracts, reads as registered } from "../../../packages/graph/src/reads/meetings.ts";
+import { area, eventResolutions, resolutions as registeredProofs } from "./meetings.ts";
+
+const reads = [...registered, ...eventReadContracts];
+const resolutions = [...registeredProofs, ...eventResolutions];
 
 function op(method: string, path: string, documentation: readonly string[] = [], version = "v1.0"): Source {
   return {
@@ -85,21 +89,53 @@ test("unknown routes and other topics are not absorbed", () => {
   assert.equal(classify(area, { ...op("GET", "/me/onlineMeetings"), topic: "Calendar" }), undefined);
   assert.throws(() => review(area, [op("GET", "/me/onlineMeetings", ["onlinemeeting-get"])]), /stale rules/);
 });
-test("own-meeting resolutions select v1.0 reads and pair only same-path beta alternates", () => {
-  const sources = reads.flatMap(({ transport }) => ["v1.0", "beta"].map(version => ({
-    ...op("GET", transport.path, [transport.documentation], version),
-    id: version + ":" + transport.operationId, operationId: transport.operationId, scopes: [transport.scope],
-  })));
+// One synthetic source per wire operation. Both role rights share their lookup source, whose
+// path keeps the documented {role} slot.
+function synthetic() {
+  return reads.flatMap(({ transport }) => {
+    const role = eventRoleOps.get(transport.id);
+    if (role?.role === "coOrganizer") return [];
+    const path = role ? transport.path.replace(/\(role='\w+'\)$/, "(role='{role}')") : transport.path;
+    return ["v1.0", "beta"].map(version => ({
+      ...op("GET", path, [transport.documentation], version),
+      id: version + ":" + transport.operationId, operationId: transport.operationId, scopes: [transport.scope],
+    }));
+  });
+}
+const covered = ["online-meetings", "meeting-attendance", "meeting-media", "virtual-event-role-lookup", "virtual-events",
+  "virtual-event-sessions", "virtual-event-session-attendance", "virtual-event-presenters", "virtual-event-registration-settings"];
+
+test("meeting and event resolutions select v1.0 reads, pair same-path beta alternates and keep role lookups closed", () => {
+  const sources = synthetic();
   const pages = new Map(reads.flatMap(({ transport }) => ["v1.0", "beta"].map(version =>
     [version + ":api/" + transport.documentation + ".md", [transport.scope]] as const)));
-  const own = { ...area, rules: area.rules.filter(rule => ["online-meetings", "meeting-attendance", "meeting-media"].includes(rule.id)) };
-  const decisions = resolveSources(families([own], sources), pages, trustedReads(reads), new Map([["Meetings", resolutions]]));
+  const scoped = { ...area, rules: area.rules.filter(rule => covered.includes(rule.id)) };
+  const resolve = (proofs: readonly Resolution[]) =>
+    resolveSources(families([scoped], sources), pages, trustedReads(reads), new Map([["Meetings", proofs]]));
+  const pendingBeta = ["beta:me.ListOnlineMeetings", "beta:me.onlineMeetings.GetTranscriptsContent",
+    "beta:solutions.virtualEvents.webinars.getByUserRole", "beta:solutions.virtualEvents.townhalls.getByUserRole"];
+  const decisions = resolve(resolutions);
   assert.deepEqual(decisions.map(d => d.kind), sources.map(s => s.version === "v1.0" ? "selected"
-    : ["beta:me.ListOnlineMeetings", "beta:me.onlineMeetings.GetTranscriptsContent"].includes(s.id) ? "pending" : "alternate"));
-  assert.ok(resolutions.every(r => r.kind !== "excluded" && r.path.startsWith("/me/onlineMeetings")));
-  const withoutBeta = resolutions.filter(r => r.kind !== "alternate");
-  assert.equal(resolveSources(families([own], sources), pages, trustedReads(reads), new Map([["Meetings", withoutBeta]]))
-    .filter(d => d.kind === "pending").length, reads.length);
+    : pendingBeta.includes(s.id) ? "pending" : "alternate"));
+  for (const kind of ["webinars", "townhalls"]) {
+    const lookup = decisions.find(d => d.sourceId === "v1.0:solutions.virtualEvents." + kind + ".getByUserRole");
+    assert.deepEqual([lookup?.transportId, lookup?.siblings], ["meetings." + kind + ".organizer", ["meetings." + kind + ".coOrganizer"]]);
+  }
+  assert.ok(resolutions.every(r => r.kind !== "excluded" && (r.target === "me" || r.target === "solutions")));
+  assert.equal(resolve(resolutions.filter(r => r.kind !== "alternate")).filter(d => d.kind === "pending").length, sources.length / 2);
+  const roleProof = resolutions.find(r => r.sourceId === "v1.0:solutions.virtualEvents.webinars.getByUserRole");
+  assert.ok(roleProof && roleProof.kind === "selected" && roleProof.siblings?.[0]);
+  const others = resolutions.filter(r => r !== roleProof);
+  const [sibling] = roleProof.siblings;
+  const { siblings: _, ...organizerOnly } = roleProof;
+  const swapped: SiblingProof = { ...organizerOnly, kind: "selected" };
+  assert.throws(() => resolve([...others, { ...sibling, siblings: [swapped] }]), /role pair/);
+  assert.throws(() => resolve([...others, { ...roleProof, path: "/solutions/virtualEvents/webinars/getByUserRole(role='organizer')" }]),
+    /source route/);
+  assert.throws(() => resolve([...others, { ...roleProof, siblings: [] }]), /sibling|primary/);
+  const literal = sources.map(s => s.id === roleProof.sourceId ? { ...s, path: "/solutions/virtualEvents/webinars/getByUserRole(role='organizer')" } : s);
+  assert.throws(() => resolveSources(families([scoped], literal), pages, trustedReads(reads), new Map([["Meetings", resolutions]])),
+    /role lookup route/);
 });
 test("organization-wide registration lists are application-only and documented roles and tenant controls are recorded", () => {
   const list = family(op("GET", "/solutions/virtualEvents/webinars/{virtualEventWebinar-id}/registrations", ["virtualeventregistration-list"]));
@@ -122,4 +158,9 @@ test("retired meeting registration and virtual appointment resources are exclude
     ["virtualappointment-getvirtualappointmentjoinweburl"]));
   assert.equal(link.status, undefined);
   assert.equal(link.target, "signed-in user's virtual appointments");
+});
+test("webinar and town hall reads stay build-only until their consent topic is reviewed", () => {
+  assert.equal(registered.some(r => r.operation.topic === "meetings.events" || r.right.scopes.includes("VirtualEvent.Read")), false);
+  assert.equal(registeredProofs.some(r => r.kind !== "excluded" && r.transportId.startsWith("meetings.webinars.")), false);
+  assert.equal(eventReadContracts.length, 22);
 });
