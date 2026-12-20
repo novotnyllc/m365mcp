@@ -416,7 +416,7 @@ function rank(task: string, choices: Choice[], lang: Language, room: number, opt
   const first = matches[0];
   // An incidental match in a description is insufficient for a
   // recommendation, even when the permission happens to be on.
-  if (first && read && !request.keys.size && !preferred && !property && first.score < 2)
+  if (first?.choice.actions.length && read && !request.keys.size && !preferred && !property && first.score < 2)
     return guidance[lang].clarify;
   if (!first && (scope || library)) return guidance[lang].clarify;
   if (!first) throw new GraphError('unavailable');
