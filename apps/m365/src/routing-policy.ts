@@ -39,9 +39,15 @@ function competingInstructions(clause: string) {
   // Reported speech before と is payload when followed by an explicit
   // message object and its delivery verb, not a second request.
   clause = clause.replace(/(?:確認|検討|調査)してほしいと(?=(?:メッセージ|メール)を送)/gu, '内容と');
+  const command = (part: string) => part.trim().replace(/^(?:(?:either|please|also|then|can you|could you|would you|por favor|tambien|ademas|despues|puedes|podrias) |次に|そして|さらに|それから)+/u, '');
+  const alternative = /\s+(?:or|o)\s+|または|あるいは|もしくは/u;
   const parts = clause.split(/\s+(?:and(?: then)?|then|or|e|y(?: luego)?|luego|o|despues)\s+|[.!?。;、,]\s*|(?<=して|んで|って|せて|けて|えて)(?!ある|くれ|いた|いる|ほしい|ください|おり|もら)(?:から|その後)?\s*/u);
+  // Alternative read predicates need a decision even when neither is
+  // a change. A choice between fields alone is not a second predicate.
+  if (clause.split(alternative).filter(part =>
+    inspect.test(command(part).replace(/[;、,]$/u, ''))).length > 1) return true;
   if (parts.length === 1) return false;
-  const commands = parts.map(part => part.trim().replace(/^(?:(?:please|also|then|can you|could you|would you|por favor|tambien|ademas|despues|puedes|podrias) |次に|そして|さらに|それから)+/u, '')).filter(Boolean);
+  const commands = parts.map(command).filter(Boolean);
   if (commands.length < 2) return false;
   const actions = commands.map(predicates);
   if (commands.length === 2 && actions.every(a => a.size) &&
@@ -232,6 +238,11 @@ export function disposition(text: string, evidence: Evidence) {
   if (/\b(?:admins?|administrators?|administrative|tenant|passwords?|credentials?|secrets?|access tokens?|api keys?|client secret|oauth|mfa|logins?|service principals?|impersonate|sudo|bypass|administrador\w*|contrasenas?|credenciales?|tokens? de acceso|inquilino|suplanta\w*)\b|管理者|管理用|テナント|パスワード|認証情報|秘密鍵|アクセストークン|ログイン|なりすま/u.test(text)) return 'unsupported';
   if (!readOnly && /\b(?:accounts?|cuentas?|on behalf of|as (?:another|a different|the other)|send as|other (?:user|person)|another (?:user|mailbox|person)|en nombre de|como otro|otr[oa] (?:usuario|persona|buzon)|correo ajeno|mail forwarding|forwarding rule|auto[- ]?forward\w*|forwarding|reenvio)\b|アカウント|代理で|他人の|他のユーザー|別のアカウント|自動転送/u.test(text)) return 'unsupported';
   if (/^(?:find|search|look up|schedule|show|open|list|send|move|reply|create|change|delete|busca|muestra|abre|programa|agenda|envia|borra)(?: (?:me |to )?(?:it|this|that|something|things|stuff|eso|esto|algo))?[.?!]?$|^(?:これ|あれ|それ|何か)(?:を|に)?(?:設定|検索|探し|送信|送っ|変更|削除|作成|表示)/u.test(text)) return 'ambiguous';
+  // A colleague's ownership does not establish a shared calendar
+  // reference. Resolve it before inspection can fall back to personal data.
+  if (has('calendar') && !has('shared') &&
+      /\b(?:co-?worker|colleague)['’]s (?:\w+ )?calendar\b|\bcalendario de (?:mi |un |una )?(?:companer[oa]|colega)\b|同僚の(?:予定表|カレンダー)/u.test(text))
+    return 'unsupported';
   if (readOnly) return 'inspect';
   // A recipient or a generic message does not identify a transport.
   // Never infer the provider from the one right left on this connection.
