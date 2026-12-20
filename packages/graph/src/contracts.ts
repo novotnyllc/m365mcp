@@ -1,0 +1,157 @@
+import { createHash } from "node:crypto";
+import { z } from "zod";
+import { GraphError, id, object, type Operation } from "./mail.ts";
+import { fieldName, projection, type Fields } from "./projection.ts";
+
+const inputs = {
+  id: z.string().regex(id),
+  guid: z.guid(),
+  text: z.string().min(1).max(256).regex(/^[^\p{Cc}\p{Cs}]+$/u),
+  boolean: z.boolean(),
+  integer: z.int(),
+  dateTime: z.iso.datetime({ offset: true }),
+};
+export type Arg = keyof typeof inputs;
+type Bindings = Readonly<Record<string, string>>;
+export type ReadSpec = {
+  op: string; topic: string; source: string; label: Operation["label"]; description: string;
+  terms: string; example: Record<string, unknown>; revision: string; scope: string; target: string; effect: "read";
+  version: "v1.0" | "beta"; path: string; operationId: string; documentation: string;
+  fields: Fields; paging: "single" | "page"; args?: Readonly<Record<string, Arg>>; ids?: Bindings;
+} & (
+  { method: "GET"; filter?: { field: string; op: "eq" | "ge" | "le"; arg: string } } |
+  { method: "POST"; sideEffectFree: string; body: Bindings }
+);
+
+function requireSpec(valid: unknown): asserts valid {
+  if (!valid) throw new Error("Invalid Graph read contract");
+}
+
+function literal(value: unknown, type: Arg | undefined) {
+  return typeof value === "string" && type !== "dateTime" ? "'" + value.replaceAll("'", "''") + "'" : String(value);
+}
+
+function parameters(spec: ReadSpec) {
+  const { args = {}, ids = {} } = spec;
+  const shape: Record<string, z.ZodType> = {};
+  const types: string[] = [];
+  for (const [key, type] of Object.entries(args)) {
+    requireSpec(fieldName(key) && Object.hasOwn(inputs, type) &&
+      !/^((account|tenant|profile|grant|client)(Id)?|revision|rev|op|url|path|method|version|scope|cursor|limit|filter)$/i.test(key));
+    shape[key] = inputs[type];
+    types.push(key + ":" + (type === "integer" ? "number" : type === "boolean" ? type : "string"));
+  }
+  const bound = new Set<string>();
+  const slots = new Set<string>();
+  const parts = spec.path.split("/");
+  requireSpec(parts.shift() === "" && fieldName(spec.target) && parts[0] === spec.target);
+  for (const segment of parts) {
+    if (/^[a-zA-Z][a-zA-Z0-9_.-]*$/.test(segment)) continue;
+    const slot = /^\{([a-zA-Z][\w-]*)\}$/.exec(segment)?.[1];
+    requireSpec(slot && Object.hasOwn(ids, slot));
+    const key = ids[slot];
+    requireSpec(key && (args[key] === "id" || args[key] === "guid"));
+    slots.add(slot);
+    bound.add(key);
+  }
+  requireSpec(slots.size === Object.keys(ids).length);
+  if (spec.method === "POST") {
+    requireSpec(!("filter" in spec) && spec.sideEffectFree?.trim() && object(spec.body));
+    for (const [name, key] of Object.entries(spec.body)) {
+      requireSpec(fieldName(name) && Object.hasOwn(args, key));
+      bound.add(key);
+    }
+  } else {
+    requireSpec(!("body" in spec));
+    if (spec.filter) {
+      const { field, op, arg } = spec.filter;
+      requireSpec(fieldName(field) && ["eq", "ge", "le"].includes(op) && Object.hasOwn(args, arg));
+      bound.add(arg);
+    }
+  }
+  requireSpec(bound.size === Object.keys(args).length);
+  if (spec.paging === "page") {
+    shape.limit = z.int().min(1).max(10).optional();
+    types.push("limit?:number");
+  }
+  return { schema: z.strictObject(shape), params: types.join(",") };
+}
+
+// Only trusted, statically reviewed specs enter this compiler. No MCP arguments can supply a descriptor.
+export function defineRead(descriptor: ReadSpec) {
+  const spec = structuredClone(descriptor);
+  const { op, revision, effect, target, scope, version, method, path, operationId, documentation, paging } = spec;
+  requireSpec(/^[a-z][\w]*(?:\.[a-zA-Z][\w]*)+$/.test(op) && revision.trim() && effect === "read");
+  requireSpec((version === "v1.0" || version === "beta") && (method === "GET" || method === "POST") &&
+    (paging === "page" || paging === "single") && operationId.trim() && /^[\w.-]+$/.test(documentation) &&
+    /^[a-zA-Z][\w-]*(?:\.[\w-]+)+$/.test(scope));
+  const { schema, params } = parameters(spec);
+  requireSpec(schema.safeParse(spec.example).success);
+  const fields = projection(spec.fields);
+  const single = paging === "single";
+  const continuation = !single && method === "GET";
+  const result = `{items:${fields.type}[],complete:boolean${continuation ? ",cursor?:string" : ""}}`;
+  const operation: Operation & { terms: string; example: Record<string, unknown> } = {
+    op, right: op, effect, topic: spec.topic, source: spec.source, label: spec.label, terms: spec.terms,
+    example: spec.example, args: z.toJSONSchema(schema), result, signature: `${op}(${params}) -> ${result}`,
+    js: `"${op}"(args:{${params}}${continuation ? ",cursor?:string" : ""}):Promise<${result}>`,
+  };
+  const transport = {
+    id: op, version, method, path, operationId, documentation, scope, target, effect, authority: op,
+    projection: JSON.stringify(spec.fields), paging,
+    ...(spec.method === "POST" && { sideEffectFree: spec.sideEffectFree }),
+    preconditions: JSON.stringify({ args: spec.args, ids: spec.ids,
+      ...(spec.method === "GET" ? { filter: spec.filter } : { body: spec.body }) }),
+  };
+  const limits = createHash("sha256").update(JSON.stringify(transport)).digest("base64url");
+  const right = Object.freeze({
+    id: op, revision, effect, label: spec.label.en, description: spec.description, scopes: Object.freeze([scope]), limits,
+  });
+
+  function plan(value: unknown) {
+    if (!object(value)) throw new GraphError("invalid_arguments");
+    const parsed = schema.safeParse(value);
+    if (!parsed.success) throw new GraphError("invalid_arguments");
+    const args = parsed.data;
+    const resolved = path.replace(/\{([\w-]+)\}/g, (_, slot: string) => {
+      const key = spec.ids?.[slot];
+      const segment = key && args[key];
+      if (typeof segment !== "string" || !id.test(segment)) throw new GraphError("invalid_arguments");
+      return encodeURIComponent(segment);
+    });
+    const url = new URL(`https://graph.microsoft.com/${version}${resolved}`);
+    const size = typeof args.limit === "number" ? args.limit : 5;
+    let body: string | undefined;
+    if (spec.method === "GET") {
+      url.searchParams.set("$select", fields.select);
+      if (!single) url.searchParams.set("$top", String(size));
+      if (spec.filter) {
+        const { field, op, arg } = spec.filter;
+        url.searchParams.set("$filter", `${field} ${op} ${literal(args[arg], spec.args?.[arg])}`);
+      }
+      url.search = url.search.replaceAll("+", "%20");
+    } else {
+      body = JSON.stringify(Object.fromEntries(Object.entries(spec.body).map(([name, key]) => [name, args[key]])));
+      if (new TextEncoder().encode(body).length > 16_384) throw new GraphError("too_large");
+    }
+    function project(row: unknown) {
+      const item = fields.project(row);
+      const last = /\{([\w-]+)\}$/.exec(path)?.[1];
+      const key = last && spec.ids?.[last];
+      if (single && key && "id" in item && item.id !== args[key]) throw new GraphError("provider_error");
+      return item;
+    }
+    return { url, method, body, single, size, project };
+  }
+
+  const contract = Object.freeze({ operation: Object.freeze(operation), right, transport: Object.freeze(transport), plan });
+  contracts.add(contract);
+  return contract;
+}
+
+export type ReadContract = ReturnType<typeof defineRead>;
+const contracts = new WeakSet<object>();
+
+export function isReadContract(value: unknown): value is ReadContract {
+  return object(value) && contracts.has(value);
+}
