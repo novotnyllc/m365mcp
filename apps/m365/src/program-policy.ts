@@ -18,11 +18,14 @@ export const programRight = {
   scopes: [],
 } as const;
 
+function matches(required: Right, active: GraphGrant["rights"][number] | undefined): boolean {
+  return !!active && active.id === required.id && active.revision === required.revision && active.effect === required.effect &&
+    ("mode" in active ? active.mode : undefined) === required.mode && active.limits === required.limits &&
+    active.scopes.length === required.scopes.length && required.scopes.every(scope => active.scopes.includes(scope));
+}
+
 export function canRun(grant: Pick<GraphGrant, "rights">): boolean {
-  return [read, programRight].every(required => grant.rights.some(right =>
-    right.id === required.id && right.revision === required.revision && right.effect === required.effect &&
-    required.scopes.every(scope => right.scopes.includes(scope)) &&
-    (!("mode" in required) || ("mode" in right && right.mode === required.mode))));
+  return [read, programRight].every(required => grant.rights.some(right => matches(required, right)));
 }
 
 // The deployment's reviewed selection must explicitly include each of these
@@ -78,12 +81,7 @@ export function programAccess(programReads: Reads = [], reads: Reads = programRe
       for (const action of operations) allowed.add(action.op);
     }
     if (!permissions.length) return allowed;
-    const effective = reachable(expected.filter((r: Right) => {
-      const active = actual.get(r.id);
-      return active && active.revision === r.revision && active.effect === r.effect &&
-        ("mode" in active ? active.mode : undefined) === r.mode && active.limits === r.limits &&
-        active.scopes.length === r.scopes.length && r.scopes.every(scope => active.scopes.includes(scope));
-    }), "selected");
+    const effective = reachable(expected.filter(r => matches(r, actual.get(r.id))), "selected");
     const ids = new Set(effective.map(r => r.id));
     for (const right of effective) if (right.mode === undefined) direct.add(right.id);
     for (const [op, permission] of targets) {

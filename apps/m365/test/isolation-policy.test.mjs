@@ -56,7 +56,10 @@ test("operator and grant gates precede reservation, admission survives restart",
     await assert.rejects(host.run(grant, input, signal), { code: "unavailable" });
   }
   const host = runner();
-  for (const limited of [rights, [programRight], [...rights, { ...programRight, mode: "direct" }]]) {
+  assert.equal(rights[0].revision, "2");
+  for (const limited of [rights, [programRight], [...rights, { ...programRight, mode: "direct" }],
+    ...[{ revision: "1" }, { scopes: [] }, { scopes: ["Mail.Read", "Mail.Send"] }, { mode: "other" },
+      { limits: "changed" }, { effect: "write" }].map(patch => [{ ...rights[0], ...patch }, programRight])]) {
     await assert.rejects(host.run({ ...grant, rights: limited }, input, signal), { code: "unavailable" });
   }
   await assert.rejects(host.run(grant, input, AbortSignal.abort()), { code: "unavailable" });
