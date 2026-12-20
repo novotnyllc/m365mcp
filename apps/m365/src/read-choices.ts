@@ -111,6 +111,14 @@ const topics = new Map<string, Topic>([
     title: { en: "Read saved documents", es: "Leer documentos guardados", ja: "保存済みドキュメントを読む" },
     impact: { es: "Extraer texto de tus archivos guardados del formato seleccionado.", ja: "選択した形式の自分の保存済みファイルからテキストを抽出します。" },
   }],
+  ["mail.shared", {
+    separate: true,
+    title: { en: "Check a delegated Inbox", es: "Consultar una bandeja de entrada delegada", ja: "代理アクセス先の受信トレイを確認" },
+    impact: {
+      es: "Consultar el nombre, el total de elementos y el número de no leídos en la bandeja de entrada de otro miembro que ya te ha dado acceso.",
+      ja: "代理アクセスを許可された別のメンバーの受信トレイの名前、総件数と未読件数を確認します。",
+    },
+  }],
   ["mail.notes", {
     title: { en: "Find Outlook notes", es: "Buscar notas de Outlook", ja: "Outlook のメモを探す" },
     impact: { es: "Consultar información de notas o adjuntos sin descargar archivos.", ja: "メモや添付情報を表示します。添付ファイルはダウンロードしません。" },
@@ -203,9 +211,25 @@ const topics = new Map<string, Topic>([
     title: { en: "Planner plans and tasks", es: "Planes y tareas de Planner", ja: "Planner のプランとタスク" },
     impact: { es: "Consultar los datos seleccionados de Planner, incluidos los planes compartidos.", ja: "選択した Planner の情報を表示します。共有プランも含まれます。" },
   }],
+  ["teams.participantPresence", {
+    separate: true,
+    title: { en: "Check a participant’s availability", es: "Consultar la disponibilidad de un participante", ja: "チャット参加者のプレゼンスを確認" },
+    impact: {
+      es: "Consultar la disponibilidad y la actividad de un participante de tu organización verificado en uno de tus chats. Microsoft exige permiso para leer la presencia de toda la organización.",
+      ja: "自分のチャットで確認済みの組織内の参加者 1 人のプレゼンスとアクティビティを取得します。Microsoft は組織全体のプレゼンスを読み取る権限を要求します。",
+    },
+  }],
+  ["teams.messageContent", {
+    separate: true,
+    title: { en: "Read Teams messages", es: "Leer mensajes de Teams", ja: "Teams のメッセージを読む" },
+    impact: {
+      es: "Leer el texto, las menciones, las fechas y los nombres y tipos de adjuntos de un mensaje seleccionado. Se excluyen enlaces y archivos.",
+      ja: "選択したメッセージ 1 件の本文、メンション、日時、添付ファイルの名前と種類を読み取ります。リンクとファイル自体は含みません。",
+    },
+  }],
   ["teams.membership", {
     title: { en: "Find teams and members", es: "Buscar equipos y miembros", ja: "チームとメンバーを探す" },
-    impact: { es: "Ver datos de equipos o miembros a los que tienes acceso.", ja: "アクセスできるチームやメンバーの情報を表示します。" },
+    impact: { es: "Ver los nombres de los equipos y, según la acción, nombres y roles de miembros con acceso directo o a través de un canal compartido.", ja: "チーム名を確認します。操作によっては、直接または共有チャネル経由でアクセスするメンバーの名前と役割も表示します。" },
   }],
   ["teams.presence", {
     title: { en: "Check availability", es: "Consultar disponibilidad", ja: "プレゼンスを確認" },
@@ -223,6 +247,14 @@ const topics = new Map<string, Topic>([
 
 // Content and broader searches are separate decisions even where the provider scope and topic also cover metadata.
 const individual = new Map<string, Topic>([
+  ["teams.chat", {
+    separate: true,
+    title: { en: "Read a chat topic", es: "Leer el tema de un chat", ja: "チャットのトピックを読む" },
+    impact: {
+      es: "Ver el tema, el tipo de chat y si está oculto en tu lista. No se incluye el texto de los mensajes.",
+      ja: "チャットのトピック、種類と自分の一覧で非表示かどうかを確認します。メッセージ本文は取得しません。",
+    },
+  }],
   ["files.drive.root.search", {
     separate: true,
     title: { en: "Search drive files", es: "Buscar archivos de la unidad", ja: "ドライブ内のファイルを検索" },
@@ -281,10 +313,33 @@ const individual = new Map<string, Topic>([
   }],
 ]);
 
+const inlineItems = {
+  es: "Ver referencias a elementos insertados y sus tipos de contenido si están disponibles, sin descargar los elementos ni leer el mensaje.",
+  ja: "埋め込み項目の参照と、取得できる場合はその種類を表示します。項目のダウンロードやメッセージ本文の取得は行いません。",
+};
 const actionImpacts = new Map<string, Topic["impact"]>([
+  ["teams.chatMember", {
+    es: "Ver el nombre y los roles de un participante de tu organización. Consultar su disponibilidad requiere un permiso independiente.",
+    ja: "組織内のチャット参加者 1 人の名前と役割を確認します。プレゼンスの取得には別の許可が必要です。",
+  }],
+  ["teams.chatHosted", inlineItems],
+  ["teams.postHosted", inlineItems],
+  ["teams.replyHosted", inlineItems],
   ["people.reporting.directReports", {
     es: "Ver los nombres y correos de quienes dependen de ti. Microsoft exige acceso a los datos básicos de los perfiles de toda la organización.",
     ja: "直属の部下の名前とメールアドレスを表示します。Microsoft は組織全体のプロフィールの基本情報を読み取る権限を要求します。",
+  }],
+  ["mail.shared.lookup", {
+    es: "Verificar el nombre y la dirección exacta de correo de una persona de tu organización. Microsoft exige acceso a todos los perfiles. La búsqueda no concede acceso a su bandeja de entrada.",
+    ja: "組織内の 1 人を完全一致のメールアドレスで検索し、名前とアドレスを確認します。Microsoft は全ユーザーのプロフィールを読み取る権限を要求します。検索だけでは受信トレイにアクセスできません。",
+  }],
+  ["mail.shared.messages", {
+    es: "Ver los asuntos, categorías y marcas de seguimiento de los mensajes en la bandeja de entrada delegada del miembro seleccionado. No se incluye el cuerpo.",
+    ja: "選択したメンバーの代理アクセス先の受信トレイで、メッセージの件名、分類項目とフラグを確認します。本文は取得しません。",
+  }],
+  ["mail.shared.message", {
+    es: "Consultar el asunto, categorías, marca, estado de lectura, estado de borrador y presencia de adjuntos de un mensaje de la bandeja de entrada delegada. No se incluye el cuerpo.",
+    ja: "代理アクセス先の受信トレイのメッセージ 1 件の件名、分類項目、フラグ、既読・未読、下書きかどうか、添付の有無を確認します。本文は取得しません。",
   }],
   ["mail.folders.operation", {
     es: "Consultar el estado actual de una operación de la carpeta de correo seleccionada.",
