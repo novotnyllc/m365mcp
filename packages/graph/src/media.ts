@@ -56,9 +56,12 @@ export function mediaSpec(spec: ReadSpec, bound: Set<string>) {
     return;
   }
   if (binary === "noteText") {
-    reviewed(version === "v1.0" && documentation === "page-get" && scope === "Notes.Read" &&
+    reviewed(version === "v1.0" && documentation === "page-get" && spec.operationId === "me.onenote.GetPagesContent" &&
       path === "/me/onenote/pages/{onenotePage-id}/content" && ids["onenotePage-id"] === "pageId" &&
-      args.pageId === "id" && same(fields, text) && source("pageId", "onenote.page", ["onenote.pages"]));
+      args.pageId === "id" && same(fields, text) && consumes?.pageId?.global === true &&
+      ((spec.op === "onenote.text" && scope === "Notes.Read" && source("pageId", "onenote.page", ["onenote.pages"])) ||
+       (spec.op === "onenote.sharedText" && scope === "Notes.Read.All" &&
+        source("pageId", "onenote.sharedPage", ["onenote.sharedPages"]))));
     return;
   }
   const download = binary === "textDownload";
