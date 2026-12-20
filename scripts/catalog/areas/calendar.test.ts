@@ -10,7 +10,7 @@ import { reads, reminderView } from "../../../packages/graph/src/reads/calendar.
 import { calendarMemberLookup, sharedCalendarReads, pendingSharedCalendarReads } from "../../../packages/graph/src/reads/calendar-shared.ts";
 import { eligibility } from "../eligibility.ts";
 import { resolveSources, trustedChanges, trustedReads, verifyPrerequisites } from "../resolution.ts";
-import { area, assertAvailabilityEvidence, assertCalendarOperations, assertDeltaEvidence, resolutions } from "./calendar.ts";
+import { area, assertAvailabilityEvidence, assertCalendarOperations, assertCalendarOwnerEvidence, assertDeltaEvidence, resolutions } from "./calendar.ts";
 
 function lookup(request: string, slug = "example") {
   return classify(area, documentationSource("v1.0", slug, [], { request, topic: "Calendar", subgroup: "calendar" }));
@@ -403,5 +403,30 @@ test("availability POST proofs keep exact paths, versioned bodies and operation-
     assert.throws(() => assertAvailabilityEvidence({ ...input, groupSchemas: new Map(groupSchemas).set(row.id, "changed") }));
     assert.throws(() => assertAvailabilityEvidence({ ...input, pageScopes: new Map(pageScopes).set(page, ["Calendars.ReadWrite"]) }));
     assert.throws(() => assertAvailabilityEvidence({ ...input, apiRequests: new Map(apiRequests).set(page, new Set(["GET /me"])) }));
+  }
+});
+
+test("both Calendar versions require unique keys and documented boolean owner checks", () => {
+  const resourcePages = new Map<string, string>();
+  const evidence = { sources: [], pageScopes: new Map(), resourcePages };
+  const calendar = [
+    "|id|String|The calendar's unique identifier.|",
+    "|canShare|Boolean|Only the user who created the calendar can share it.|",
+    "|isSharedWithMe|Boolean|This property is always `false` for a calendar owner.|",
+    "|isDefaultCalendar|Boolean|`true` if this is the default calendar where new events are created by default, `false` otherwise.|",
+  ];
+  for (const version of ["v1.0", "beta"]) {
+    resourcePages.set(version + ":resources/calendargroup.md", "|id|String|The group's unique identifier.|");
+    resourcePages.set(version + ":resources/calendar.md", calendar.join("\n"));
+  }
+  assertCalendarOwnerEvidence(evidence);
+  for (const [page, text] of resourcePages) {
+    for (const change of [text.replace("unique", "temporary"), ...(page.endsWith("/calendar.md")
+      ? [text.replace("Only the user", "Anyone"), text.replace("always", "sometimes"),
+        text.replace("isDefaultCalendar|Boolean", "isDefaultCalendar|String")] : [])]) {
+      resourcePages.set(page, change);
+      assert.throws(() => assertCalendarOwnerEvidence(evidence), /ownership evidence/);
+    }
+    resourcePages.set(page, text);
   }
 });

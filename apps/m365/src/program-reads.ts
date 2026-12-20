@@ -5,7 +5,7 @@ const reviewed = new Map([
   ["calendar.availability.schedule", "calendar.availability:1:KEli2HyEUdZgi7k0gez9s9e78NSW0mnBBBVGvDjQXEM"],
   ["calendar.groups.get", "calendar.groups:1:sy33kJXsQeQTCrbjLLghuuN3Lk9fV8B3-kduB2EUOEU"],
   ["calendar.groups.list", "calendar.groups:1:7eseZYz-JEiOO5qPYGyqSAWmsgWO7sE-Y0HMAQKtyvg"],
-  ["calendar.personal.calendar", "calendar.personal:1:LXcBCHpLSl8VN3YEJG7LIuozrdw7KzjyEsqasiNv71U"],
+  ["calendar.personal.calendar", "calendar.personal:2:6IsizAVD3qxAudTiiCtMSzb3bYn7ry26yd5nELsgbPI"],
   ["calendar.personal.calendars", "calendar.personal:1:N2BFvUbnubbJKwr8DlgQQCBdXS_uxgvP88Qq3nq3_dE"],
   ["calendar.personal.default", "calendar.personal:2:pZpIkzxn0qHy3V7Yf76RjqRde2ZZTUUTmluDydDVdNg"],
   ["calendar.personal.event", "calendar.personal:1:yS7wmT-qh-uo7QPoozkcHOkVhvOzZUOvl1lKSuLJN_U"],

@@ -30,7 +30,7 @@ const produce = (kind: string) => ({ field: "id", kind });
 const groupBase = { ...self, topic: "calendar.groups" } as const;
 const dates = { startDateTime: "dateTime", endDateTime: "dateTime" } as const;
 const window = { calendarWindow: true, fields: occurrence } as const;
-const files = { documentation: "event-list-attachments", scope: "Calendars.Read",
+const files = { revision: "2", documentation: "event-list-attachments", scope: "Calendars.Read",
   fields: { name: "string", contentType: { nullable: "string" }, size: "number", isInline: "boolean" } } as const;
 const { id: _id, ...viewSummary } = occurrence;
 const reminders = { calendarWindow: true, documentation: "user-reminderview", args: dates, skipSelect: true, skipTop: true,
@@ -72,11 +72,11 @@ const owners = [
     documentation: "calendargroup-get", fields: groupFields, paging: "single" },
   { ...groupBase, ...inGroup, op: "calendar.self.groupCalendars", path: grouped, operationId: "users.calendarGroups.ListCalendars",
     documentation: "calendargroup-list-calendars", calendarShared: false, fields: calendar, produces: produce("calendar.self.groupCalendars") },
-  { ...groupBase, ...inGrouped, op: "calendar.self.groupCalendar", path: grouped + "/{calendar-id}",
+  { ...groupBase, ...inGrouped, revision: "2", op: "calendar.self.groupCalendar", path: grouped + "/{calendar-id}",
     operationId: "users.calendarGroups.GetCalendars", documentation: "calendar-get", fields: calendar, paging: "single" },
   { ...self, op: "calendar.self.calendars", path: owned, operationId: "users.ListCalendars",
     documentation: "user-list-calendars", calendarShared: false, fields: calendar, produces: produce("calendar.self.calendars") },
-  { ...self, ...named, op: "calendar.self.calendar", path: owned + "/{calendar-id}", operationId: "users.GetCalendars",
+  { ...self, ...named, revision: "2", op: "calendar.self.calendar", path: owned + "/{calendar-id}", operationId: "users.GetCalendars",
     documentation: "calendar-get", fields: calendar, paging: "single" },
   { ...self, version: "beta", op: "calendar.self.primary", path: user + "/calendar", operationId: "users.GetCalendar",
     documentation: "calendar-get", fields: calendar, paging: "single", produces: produce("calendar.self.primary") },

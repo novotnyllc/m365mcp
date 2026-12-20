@@ -126,8 +126,9 @@ test("default calendar references bind event details and expanded occurrences to
   const eventId = reference(await get("personal.events", {}, root + "/events", { $select: summaryFields, $top: "5" }, event));
   const path = root + "/events/Series%3D";
   const files = await get("personal.attachments", { eventId }, path + "/attachments", attachmentQuery,
-    { ...attachment, contentBytes: "PRIVATE", contentId: "PRIVATE" });
-  assert.deepEqual(files.items, [attachment]);
+    { ...attachment, contentBytes: "PRIVATE", contentId: "PRIVATE" },
+    { ...attachment, name: "https://PRIVATE.invalid", contentType: "text/html; PRIVATE" });
+  assert.deepEqual(files.items, [attachment, { ...attachment, name: "Attachment name hidden", contentType: null }]);
   const details = await get("personal.event", { eventId }, path, { $select: detailFields }, {
     ...detail, responseStatus: { ...detail.responseStatus, time: "PRIVATE" },
     recurrence: { ...recurrence, pattern: { ...recurrence.pattern, token: "PRIVATE" } },
@@ -157,7 +158,9 @@ test("owned event references reject hidden, default, switched and revoked author
   assert.deepEqual(list.items, [{ id: calendarId, name: own.name, color: own.color }]);
   const other = reference(await get("personal.calendars", {}, root, ownQuery, { ...own, id: "Other" }));
   const path = root + "/Own%3D";
-  await get("personal.calendar", { calendarId }, path, { $select: "id,name,color" }, own);
+  await get("personal.calendar", { calendarId }, path, { $select: "id,name,color," + checks }, own);
+  reply({ ...own, canShare: false });
+  await assert.rejects(reader.read(grant, "calendar.personal.calendar", { calendarId }), { code: "unavailable" });
   const eventId = reference(await get("personal.namedEvents", { calendarId }, path + "/events",
     { $select: summaryFields, $top: "5" }, event));
   const args = { calendarId, eventId };
@@ -242,7 +245,7 @@ test("a calendar group, owned calendar and event form one protected chain", asyn
   assert.deepEqual(listed.items, [{ id: calendarId, name: own.name, color: own.color }]);
   const parent = { calendarGroupId, calendarId };
   const path = collection + "/Own%3D";
-  await get("groups.calendar", parent, path, { $select: "id,name,color" }, own);
+  await get("groups.calendar", parent, path, { $select: "id,name,color," + checks }, own);
   const eventId = reference(await get("groups.events", parent, path + "/events", { $select: summaryFields, $top: "5" }, event));
   const args = { ...parent, eventId };
   const single = path + "/events/Series%3D";

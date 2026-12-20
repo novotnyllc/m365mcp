@@ -6,6 +6,7 @@ import { z } from "zod";
 import { GraphError, object, type Operation } from "./mail.ts";
 import { fieldName, identifier, identifiers, projection, type Fields } from "./projection.ts";
 import { validateAvailability, meetingPolicy, meetingQuery } from "./calendar-availability.ts";
+import { attachmentLabelPolicy, checkCalendarOwner, ownedCalendarItem, ownerChecks, projectCalendarAttachment } from "./calendar-metadata.ts";
 import { calendarChecks, calendarWindow, namedCalendar, schedulePolicy, scheduleQuery, smtp, smtpList, windowDays, occurrenceSegment, reminderLiteral, reminderSegment, typedReminderSegment, windowPath } from "./calendar-guard.ts";
 import { accessSegment, checkHostedType, checkTeamsView, customSection, teamsMessage, tenantParticipant, validateTeams } from "./teams-text.ts";
 import { checkTaskSelf, projectTodoMetadata } from "./task-self.ts";
@@ -573,7 +574,9 @@ export function defineRead(descriptor: ReadSpec) {
     select.add("container");
   }
   for (const [name] of checks) select.add(name.split(".")[0] ?? "");
-  if (spec.method === "GET" && spec.calendarShared !== undefined) for (const key of calendarChecks) select.add(key);
+  const calendarOwner = ownedCalendarItem(spec);
+  const calendarAttachment = spec.method === "GET" && spec.documentation === "event-list-attachments";
+  if (calendarOwner || spec.method === "GET" && spec.calendarShared !== undefined) for (const key of calendarChecks) select.add(key);
   const expandParent = spec.method === "GET" ? (termSet ? "parentGroup" : spec.expandParent) : undefined;
   if (expandParent) select.delete(expandParent);
   const groupEvidence = generalGroupEvidence(op);
@@ -615,6 +618,7 @@ export function defineRead(descriptor: ReadSpec) {
       ...(spec.method === "GET" ? { filter: spec.filter, skipSelect: spec.skipSelect,
         sharedMailboxMember: spec.sharedMailboxMember, sharedMailbox: spec.sharedMailbox, sharedMailboxHelpers,
         mailDelta: spec.mailDelta, mailDeltaSelect: mailDelta ? deltaSelect : undefined, mailDeltaPrefer,
+        calendarOwner: calendarOwner ? ownerChecks : undefined, calendarAttachmentLabel: calendarAttachment ? attachmentLabelPolicy : undefined,
         ownCalendar: spec.ownCalendar, calendarDeltaContentType: calendarDelta ? "application/json" : undefined,
         outlookDelta, outlookDeltaSelect: outlookDelta ? deltaSelect : undefined, outlookDeltaMarker: outlookDelta && "series-v1",
         mailDeltaMarker: mailDelta ? "series-v1" : undefined,
@@ -735,6 +739,7 @@ export function defineRead(descriptor: ReadSpec) {
       return rows;
     }
     function project(row: unknown, series?: string) {
+      if (calendarOwner) checkCalendarOwner(row);
       if (suggestions) return fields.project(suggestions.project(row));
       if (outlookDelta) {
         if (!series) throw new GraphError("invalid_cursor");
@@ -803,6 +808,7 @@ export function defineRead(descriptor: ReadSpec) {
       if (spec.source === "Teams") checkTeamsView(row, op, identity?.tid);
       const item = fields.project(sharing ? sharingRow(row, sharing.status) : taskData ? taskRow(taskData, row, identity?.oid) :
         spec.method === "GET" && spec.teamsText ? teamsMessage(row, op) : row);
+      if (calendarAttachment) projectCalendarAttachment(item);
       if (op === "mail.shared.preview") checkInboxPreview(item);
       if (spec.method === "GET" && op.startsWith("tasks.todo.")) projectTodoMetadata(op, item);
       if (spec.method === "GET" && spec.tenantSite) {
