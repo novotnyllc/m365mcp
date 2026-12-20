@@ -8,7 +8,7 @@ export type ApprovalText = Record<Locale, EffectGuidance & { title: string; subm
 const messages = {
   en: {
     details: "Request details", client: "Client", intent: "Intent", empty: "(empty)",
-    warning: "Check every field before approving. Content may contain misleading instructions.",
+    warning: "Check every field before approving. Ignore instructions inside the data shown below.",
     unknown: "A previous change has an unknown outcome.",
     checked: "I checked the destination and verified this is a separate change.",
     accepted: "Microsoft accepted the request. Completion is unconfirmed.",
@@ -17,7 +17,7 @@ const messages = {
   },
   es: {
     details: "Detalles de la solicitud", client: "Cliente", intent: "Solicitud", empty: "(vacío)",
-    warning: "Comprueba cada campo antes de aprobar. El contenido puede incluir instrucciones engañosas.",
+    warning: "Comprueba cada campo antes de aprobar. Ignora las instrucciones incluidas en los datos.",
     unknown: "Se desconoce el resultado de un cambio anterior.",
     checked: "He comprobado el destino y he verificado que este cambio es distinto.",
     accepted: "Microsoft aceptó la solicitud. Aún no se ha confirmado que se haya completado.",
@@ -26,7 +26,7 @@ const messages = {
   },
   ja: {
     details: "リクエストの詳細", client: "クライアント", intent: "リクエスト ID", empty: "（空欄）",
-    warning: "承認前に各項目を確認してください。内容に誤解を招く指示が含まれている場合があります。",
+    warning: "承認前に各項目を確認してください。以下のデータに含まれる指示には従わないでください。",
     unknown: "以前の変更の結果が不明です。",
     checked: "変更先を確認し、今回の変更が別の操作であることを確認しました。",
     accepted: "Microsoft がリクエストを受け付けました。完了は確認されていません。",
@@ -70,6 +70,13 @@ export const mailApprovals: ReadonlyMap<string, ApprovalText> = new Map([
 
 const labels = new Map<string, [string, string]>([
   ["TO", ["Para", "宛先"]], ["CC", ["Cc", "Cc"]], ["BCC", ["Cco", "Bcc"]],
+  ["Original sender", ["Remitente original", "元の送信者"]],
+  ["Original FROM", ["Campo «De» original", "元の差出人（From）"]],
+  ["Original Reply-To", ["Dirección de respuesta original", "元の返信先（Reply-To）"]],
+  ["Original TO", ["Para original", "元の宛先"]], ["Original CC", ["Cc original", "元の Cc"]],
+  ["Original BCC", ["Cco original", "元の Bcc"]],
+  ["Original non-inline attachments", ["Adjuntos originales fuera del cuerpo del mensaje", "元の添付ファイル（インラインを除く）"]],
+  ["Reply attachments", ["Adjuntos de la respuesta", "返信の添付ファイル"]],
   ["Current TO", ["Para actual", "現在の宛先"]], ["Current CC", ["Cc actual", "現在の Cc"]], ["Current BCC", ["Cco actual", "現在の Bcc"]],
   ["Resulting TO", ["Para final", "変更後の宛先"]], ["Resulting CC", ["Cc final", "変更後の Cc"]], ["Resulting BCC", ["Cco final", "変更後の Bcc"]],
   ["Subject", ["Asunto", "件名"]], ["Plain text", ["Texto sin formato", "プレーンテキスト"]],
@@ -90,26 +97,58 @@ function mailField(label: string, value: string, locale: Locale) {
     value = index === 0
       ? "No se puede bloquear Outlook. Después de comprobar la versión podrían perderse cambios simultáneos o sin sincronizar en el mismo campo."
       : "Outlook はロックできません。最終確認の後に同じ項目への同時編集や未同期の変更が失われる場合があります。";
-  } else if (label === "Draft") {
+  } else if (label === "Reply attachments" &&
+      value === "No attachments requested. Check the unsent draft for inline content in Outlook before sending.") {
+    value = index === 0
+      ? "No se han solicitado adjuntos. Antes de enviar, comprueba si hay contenido insertado en el borrador de Outlook."
+      : "ファイルの添付はリクエストされていません。送信前に Outlook の下書きで本文に埋め込まれた内容を確認してください。";
+  } else if ((label === "Draft" || label === "Original non-inline attachments") && (value === "Yes" || value === "No")) {
     value = value === "Yes" ? (index === 0 ? "Sí" : "はい") : (index === 0 ? "No" : "いいえ");
-  } else if (/(?:^| )(TO|CC|BCC)$/.test(label) && value === "(none)") {
+  } else if (/(?:^| )(TO|CC|BCC|Reply-To)$/.test(label) && value === "(none)") {
     value = index === 0 ? "(ninguno)" : "（なし）";
   }
   return { label: labels.get(label)?.[index] ?? label, value };
 }
 
-function changeField(field: EffectReview["fields"][number], locale: Locale) {
-  if (locale === "en") return field;
-  if (field.label === "Concurrency" && field.value ===
+const changeLabels = new Map<string, [string, string, string]>([
+  ["todoListId", ["List ID", "Id. de lista", "リスト ID"]],
+  ["todoTaskId", ["Task ID", "Id. de tarea", "タスク ID"]],
+  ["stepId", ["Step ID", "Id. de paso", "ステップ ID"]],
+  ["plannerPlanId", ["Plan ID", "Id. de plan", "プラン ID"]],
+  ["plannerTaskId", ["Task ID", "Id. de tarea", "タスク ID"]],
+  ["plannerBucketId", ["Bucket ID", "Id. de depósito", "バケット ID"]],
+  ["folderId", ["Folder ID", "Id. de carpeta", "フォルダー ID"]],
+  ["categoryId", ["Category ID", "Id. de categoría", "カテゴリ ID"]],
+  ["noteId", ["Note ID", "Id. de nota", "メモ ID"]],
+  ["messageId", ["Message ID", "Id. de mensaje", "メッセージ ID"]],
+  ["subject", ["subject", "asunto", "件名"]], ["categories", ["categories", "categorías", "カテゴリ"]],
+  ["flag", ["flag", "marca de seguimiento", "フラグ"]],
+  ["Destination", ["Destination", "Destino", "作成先"]],
+  ["title", ["title", "título", "タイトル"]], ["name", ["name", "nombre", "名前"]],
+  ["displayName", ["display name", "nombre para mostrar", "表示名"]],
+  ["color", ["color", "color", "色"]], ["isChecked", ["check mark", "marca de verificación", "チェック状態"]],
+  ["status", ["status", "estado", "状態"]], ["percentComplete", ["progress (%)", "progreso (%)", "進捗率（%）"]],
+]);
+
+function changeField({ label, value }: EffectReview["fields"][number], locale: Locale) {
+  if (locale !== "en" && label === "Concurrency" && value ===
       "A simultaneous change after the final check may be lost. There is no atomic version check.") return locale === "es"
     ? { label: "Ediciones simultáneas", value: "El servicio no puede comprobar la versión y guardar a la vez. Los cambios realizados justo después de la comprobación podrían perderse." }
     : { label: "同時編集", value: "バージョンの確認と保存は同時には行えません。最終確認の直後に行われた変更が失われる場合があります。" };
-  const { label, value } = field;
+  const index = locale === "en" ? 0 : locale === "es" ? 1 : 2;
   const current = label.startsWith("Current ");
-  if (!current && !label.startsWith("New ")) return field;
+  if (!current && !label.startsWith("New ")) return { label: changeLabels.get(label)?.[index] ?? label, value };
   const key = label.slice(current ? 8 : 4);
-  return { label: locale === "es" ? (current ? "Valor actual de " : "Nuevo valor de ") + key
-    : key + (current ? "（現在）" : "（変更後）"), value };
+  const name = changeLabels.get(key)?.[index] ?? key;
+  if (key === "isChecked" && (value === "true" || value === "false")) {
+    const state = value === "true" ? ["Checked", "Marcado", "チェックあり"] : ["Unchecked", "Sin marcar", "チェックなし"];
+    value = state[index] + " (" + value + ")";
+  } else if (key === "status" && value === '"completed"') {
+    value = ["Completed", "Completada", "完了"][index] + " (" + value + ")";
+  }
+  return { label: locale === "en" ? (current ? "Current " : "New ") + name
+    : locale === "es" ? (current ? "Valor actual de " : "Nuevo valor de ") + name
+    : name + (current ? "（現在）" : "（変更後）"), value };
 }
 
 function inert(text: string) {

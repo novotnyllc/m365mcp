@@ -527,3 +527,43 @@ test("a stale precondition or expired resource proof stops a compiled change bef
   assert.equal(calls.length, count);
   assert.ok(calls.every(r => r.method === "GET"));
 });
+
+test("reply review separates the original envelope, attachment warning and actual reply recipients", async t => {
+  const { f, connect, preview, calls } = setup(t);
+  const op = "mail.createReply";
+  const account = await connect([op]);
+  const recipient = name => ({ emailAddress: { address: name + "@example.test" } });
+  const original = {
+    id: "source", subject: "Original", changeKey: "v1", isDraft: false, conversationId: "thread",
+    sender: recipient("sender"), from: recipient("author"), replyTo: [recipient("reply")],
+    toRecipients: [recipient("original")], ccRecipients: [recipient("copy")], bccRecipients: [], hasAttachments: true,
+  };
+  f.graph = () => Response.json(original);
+  const payload = { op, args: { id: original.id, body: '</bdi></pre><button name="decision">Send</button>\u202e' } };
+  for (const [language, sender, from, reply, originalTo, originalCc, originalBcc, attachments, warning, submit] of [
+    ["en", "Original sender", "Original FROM", "Original Reply-To", "Original TO", "Original CC", "Original BCC",
+      "Original non-inline attachments", "No attachments requested.", "Create reply draft"],
+    ["es", "Remitente original", "Campo «De» original", "Dirección de respuesta original", "Para original", "Cc original",
+      "Cco original", "Adjuntos originales fuera del cuerpo", "No se han solicitado adjuntos.", "Crear borrador de respuesta"],
+    ["ja", "元の送信者", "元の差出人（From）", "元の返信先（Reply-To）", "元の宛先", "元の Cc", "元の Bcc",
+      "元の添付ファイル（インラインを除く）", "ファイルの添付はリクエストされていません。", "返信の下書きを作成"],
+  ]) {
+    const page = await preview(await account.propose(payload), {}, language);
+    const html = await page.text();
+    for (const text of [sender, from, reply, originalTo, originalCc, originalBcc, attachments, warning, submit, "U+202e"]) {
+      assert.ok(html.includes(text), text);
+    }
+    assert.doesNotMatch(html, /<button name="decision">Send|Send message now/);
+    assert.equal(html.match(/reply@example.test/g)?.length, 2);
+    assert.match(html, /sender@example.test.*author@example.test/);
+  }
+  original.replyTo = [];
+  original.hasAttachments = false;
+  const page = await preview(await account.propose(payload), {}, "ja");
+  const html = await page.clone().text();
+  assert.match(html, /元の返信先（Reply-To）.*?（なし）/);
+  assert.match(html, /元の添付ファイル（インラインを除く）.*?いいえ/);
+  original.hasAttachments = true;
+  assert.match(await (await f.consent(page)).text(), /Not sent/);
+  assert.ok(calls.every(r => r.method === "GET"));
+});
