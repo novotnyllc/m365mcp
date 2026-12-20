@@ -154,7 +154,23 @@ const draft = "Separate draft-only recipients and body from read state, categori
 const delivery = "Bind sender, recipients, payload and source version. Do not replay uncertain delivery.";
 const status = "Verify Mail.Read and validate the status location, mailbox, folder and operation ID before polling.";
 
+const sharedInbox = "/users/{}/mailfolders('Inbox')";
+const delegatedReads = new Map([
+  [sharedInbox, "read delegated Inbox details"],
+  [sharedInbox + "/messages", "list delegated Inbox messages"],
+  [sharedInbox + "/messages/{}", "read a delegated Inbox message"],
+]);
+
 export const area: Area = { topic: "Mail", rules: [
+  { id: "shared-inbox", classify(row) {
+    if (row.kind !== "documentation" || row.version !== "v1.0" || row.method !== "GET" || !row.path ||
+        row.subgroup !== "shared-inbox" || row.documentation !== "outlook-share-messages-folders" ||
+        row.request !== "GET " + row.path || row.id !== "v1.0:concepts/outlook-share-messages-folders.md#" + row.request ||
+        row.scopes.length !== 1 || row.scopes[0] !== "Mail.Read.Shared") return;
+    const task = delegatedReads.get(row.path);
+    if (task) return { task, effect: "read", target: "named user mailbox / shared Inbox", status: "review",
+      reason: "Verify a current organization member other than the signed-in user and require delegated access to that Inbox." };
+  } },
   rule("mailbox", root, {
     "POST sendMail": ["send a new message", "send", "Verify Mail.Send. " + delivery],
     "POST getMailTips": ["look up recipient mail tips", "read"],
@@ -360,6 +376,8 @@ const mailboxResolutions: readonly Resolution[] = [
     "Only beta exposes wellKnownName to identify a default folder independently of its localized display name."),
   ...select("mail.folders.operations", "beta:me.mailFolders.ListOperations",
     "Only beta exposes the folder operation list. Omit OData options per the page and retain only operation IDs and states."),
+  ...select("mail.folders.operation", "beta:me.mailFolders.GetOperations",
+    "Only beta documents this status lookup. Check both folder and operation references, omit query options and never follow resourceLocation."),
   ...select("mail.folders.message", "v1.0:me.mailFolders.GetMessages",
     "Both versions support the same message and folder bindings and basic message fields with Mail.ReadBasic.",
     "beta:me.mailFolders.GetMessages"),

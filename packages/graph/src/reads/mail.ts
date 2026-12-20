@@ -142,6 +142,21 @@ export const reads: readonly ReadContract[] = [
     paging: "page", skipTop: true, skipSelect: true, fields: { id: "id", status: "string" },
   }),
   defineRead({
+    ...own, op: "mail.folders.operation", topic: "mail.folders", version: "beta", scope: "Mail.Read",
+    path: "/me/mailFolders/{mailFolder-id}/operations/{mailFolderOperation-id}", operationId: "me.mailFolders.GetOperations",
+    documentation: "mailfolderoperation-get", paging: "single", skipSelect: true,
+    args: { ...folder.args, operationId: "id" }, ids: { ...folder.ids, "mailFolderOperation-id": "operationId" },
+    example: { ...folder.example, operationId: "operationId" },
+    consumes: {
+      ...verifiedFolder.consumes,
+      operationId: { kind: "mail.folderOperation", from: ["mail.folders.operations"], parents: ["folderId"] },
+    },
+    fields: { id: "id", status: "string" }, produces: { field: "id", kind: "mail.folderOperation" },
+    label: { en: "Check a folder operation", es: "Consultar una operación de carpeta", ja: "フォルダー操作の状態を確認" },
+    terms: "operation progress status operación progreso estado 操作 進行 状態",
+    description: "Read the current status of one operation listed for the selected mail folder.",
+  }),
+  defineRead({
     ...own, ...verifiedFolder, op: "mail.folders.messages", topic: "mail.folders", scope: "Mail.ReadBasic", version: "beta",
     path: "/me/mailFolders/{mailFolder-id}/messages", operationId: "me.mailFolders.ListMessages", documentation: "mailfolder-list-messages",
     label: { en: "List message subjects in a folder", es: "Ver asuntos de mensajes en una carpeta", ja: "フォルダー内のメッセージの件名一覧" },
