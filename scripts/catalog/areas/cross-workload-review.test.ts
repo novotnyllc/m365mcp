@@ -79,7 +79,7 @@ test("tenant policy, app inventory and threat reports retain narrow resource bou
     const row = family("GET", path);
     assert(row?.status === "excluded" && row.evidence.endsWith("/" + page + "?view=graph-rest-1.0"));
   }
-  for (const path of ["/me/dataSecurityAndGovernance/sensitivityLabels", "/me/memberOf", "/me/insights/shared",
+  for (const path of ["/me/dataSecurityAndGovernance/sensitivityLabels", "/me/memberOf", "/me/insights/trending",
     "/groups/{id}/members", "/solutions/approval/approvalItems", "/security/dataSecurityAndGovernance/sensitivityLabels/{id}/custom"]) {
     assert.notEqual(family("GET", path)?.status, "excluded");
   }
@@ -96,4 +96,28 @@ test("resource text, same-version models and the full method inventory are requi
   assert.throws(() => assertEvidence({ ...input, resourcePages }), /missing schema evidence/);
   const models = new Map([[source.id, { target: "microsoft.graph.bookingService" }]]);
   assert.throws(() => assertEvidence({ ...input, resourcePages, models }), /review cross-workload request inventory/);
+});
+
+test("retired feed reads and write-only connector activity keep user content separate", () => {
+  for (const root of ["/me", "/users/{user-id}"]) {
+    for (const feed of ["shared", "used"]) {
+      const collection = root + "/insights/" + feed;
+      assert.equal(family("GET", collection + "/{id}/resource")?.status, "excluded");
+      assert.notEqual(family("POST", collection)?.status, "excluded");
+    }
+    assert.notEqual(family("GET", root + "/insights/trending")?.status, "excluded");
+  }
+  const item = "/external/connections/{connection-id}/items/{item-id}";
+  assert.equal(family("GET", item + "/activities/{id}/performedBy")?.status, "excluded");
+  assert.notEqual(family("GET", item)?.status, "excluded");
+});
+
+test("directory inventory and provisioning preserve bounded lookups and memberships", () => {
+  for (const path of ["/users/delta", "/groups/delta()", "/users/$count", "/groups/{id}/settings"]) {
+    assert.equal(family("GET", path)?.status, "excluded");
+  }
+  assert.equal(family("DELETE", "/users(userPrincipalName='{userPrincipalName}')")?.status, "excluded");
+  for (const path of ["/groups", "/users", "/me/memberOf", "/users/{id}/memberOf", "/me/settings"]) {
+    assert.notEqual(family("GET", path)?.status, "excluded");
+  }
 });

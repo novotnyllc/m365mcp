@@ -77,6 +77,47 @@ for (const suffix of ["", "/{}", "/$count"]) {
     { ...catalog, resource: "teamsappdefinition", statement: "one version of a teamsApp" });
 }
 
+// Microsoft explicitly retired the used and shared feeds. Keep trending
+// and the files behind those relationships separate from these feed reads.
+for (const root of ["/me", "/users/{}"]) {
+  for (const feed of ["used", "shared"]) {
+    for (const tail of ["", "/$count", "/{}", "/{}/resource"]) {
+      add(root + "/insights/" + feed + tail, "GET", { resource: "insights-" + feed,
+        statement: "This API is deprecated and will stop returning data after November 2026.",
+        reason: "Microsoft ended data returns from this calculated insights feed after November 2026." });
+    }
+  }
+}
+for (const root of ["/connections/{}", "/external/connections/{}"]) {
+  for (const tail of ["/$count", "/{}", "/{}/performedBy"]) {
+    add(root + "/items/{}/activities" + tail, "GET", { resource: "externalconnectors-externalitem",
+      statement: "Returns a list of activities performed on the item. Write-only.",
+      reason: "Navigating to a connector activity requires reading an explicitly write-only relationship." });
+  }
+}
+const command = { resource: "command", statement: "Set of commands sent to a device.",
+  reason: "Sending or monitoring device commands is device management." };
+collection("/commands", command);
+add("/commands/{}/responsepayload", "GET", command);
+for (const resource of ["group", "user"]) {
+  const root = "/" + resource + "s";
+  for (const suffix of ["/delta", "/delta()", "/$count"]) {
+    add(root + suffix, "GET", { resource, statement: "../api/" + resource + "-delta.md",
+      reason: "Tenant directory population counts and synchronization feeds are directory inventory." });
+  }
+  add(root + (resource === "user" ? "(userPrincipalName='{}')" : "(uniqueName='{}')"), "DELETE", {
+    resource, statement: "../api/" + resource + "-delete.md",
+    reason: "Deleting a directory principal by alternate key is directory administration." });
+  add(root + "/getAvailableExtensionProperties", "POST", { resource: "directoryobject",
+    statement: "directoryobject-getavailableextensionproperties.md", reason: "Enumerates directory schema extension definitions." });
+  add(root + "/validateProperties", "POST", { resource: "directoryobject",
+    statement: "directoryobject-validateproperties.md", reason: "Checks tenant naming policy for directory group provisioning." });
+}
+add("/groups/{}/validateProperties", "POST", { resource: "group", statement: "group-validateproperties.md",
+  reason: "Checks group naming policy for directory provisioning." });
+collection("/groups/{}/settings", { resource: "groupsetting", statement: "tenant-wide and object-specific restrictions",
+  reason: "Configures directory policy restrictions on a group, separate from group membership." });
+
 export function disposition(source: Source) {
   if (source.topic !== "Cross-workload review" || !source.path || !source.method ||
       (source.version !== "v1.0" && source.version !== "beta")) return;
@@ -86,6 +127,11 @@ export function disposition(source: Source) {
       (path === "/solutions/bookingCurrencies" || path === "/solutions/bookingCurrencies/{}")) return;
   const fact = reviewed.get(source.method + " " + path);
   if (!fact) return;
+  if (source.version === "beta" && fact.resource === "groupsetting") {
+    if (path === "/groups/{}/settings/{}") return; // Existing API-page exclusion.
+    return { ...fact, resource: "directorysetting", statement: "available directorySettingTemplates",
+      evidence: "https://learn.microsoft.com/en-us/graph/api/resources/directorysetting?view=graph-rest-beta" };
+  }
   return { ...fact, evidence: "https://learn.microsoft.com/en-us/graph/api/resources/" + fact.resource +
     "?view=graph-rest-" + (source.version === "v1.0" ? "1.0" : "beta") };
 }
@@ -102,7 +148,7 @@ export function assertEvidence({ sources, resourcePages, models }: Evidence) {
     rows.push(JSON.stringify([source.id, source.version, source.method, source.path, source.documentation, source.scopes,
       model?.request, model?.response, model?.collection, model?.target, model?.parent, key]));
   }
-  assert.equal(rows.length, 267, "review cross-workload request inventory");
+  assert.equal(rows.length, 351, "review cross-workload request inventory");
   assert.equal(createHash("sha256").update(JSON.stringify(rows.sort())).digest("hex"),
-    "f2a8d3f74925c3425c165317f9239e1a9fdc48fcdd563e415ea064914f7e9bdd", "review cross-workload method, target, model, or scope changes");
+    "2dfbab4d707b09ed25b1759775fe75f313134eaa3ea9f9c5af7c3bbac593b8e4", "review cross-workload method, target, model, or scope changes");
 }
