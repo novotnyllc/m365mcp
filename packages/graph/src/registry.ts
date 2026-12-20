@@ -25,7 +25,7 @@ import { sharingReads } from "./reads/file-sharing.ts";
 import { reads as files, driveRootGet, rootByName, officeReads, textDownload } from "./reads/files.ts";
 import { mailDeltaReads } from "./reads/mail-delta.ts";
 import { groupDirectoryReads, groupMailReads, groupMembership } from "./reads/mail-groups.ts";
-import { memberLookup, sharedInboxReads } from "./reads/mail-shared.ts";
+import { mailPreviewReads, memberLookup, sharedInboxReads } from "./reads/mail-shared.ts";
 import { reads as mail } from "./reads/mail.ts";
 import { eventReadContracts, reads as meetings } from "./reads/meetings.ts";
 import { locationReads as noteLocations } from "./reads/onenote-locations.ts";
@@ -49,6 +49,7 @@ const pendingReads: readonly ReadContract[] = [
   ...photoReads, ...personalPeopleReads,
   ...familyTeamsReads,
   ...heldTaskReads,
+  ...mailPreviewReads,
   ...calendarDeltaReads, ...selfCalendarReads,
 ];
 

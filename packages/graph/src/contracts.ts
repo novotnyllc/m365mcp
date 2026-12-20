@@ -23,7 +23,7 @@ import { photoPolicy, checkPhoto, photoSize } from "./people-photo.ts";
 import { validatePersonalPeople } from "./personal-people.ts";
 import { reportingUsers } from "./shared-people.ts";
 import { sharedPolicy, type Workload } from "./shared-peer.ts";
-import { inboxSegment, mailboxProbe, memberAccount, memberDigest, memberFields, sharedMailPolicy } from "./shared-mail.ts";
+import { checkInboxPreview, inboxSegment, mailboxProbe, memberAccount, memberDigest, memberFields, sharedMailPolicy } from "./shared-mail.ts";
 import { attachmentHelpers, attachmentParent } from "./attachment-parent.ts";
 import { mediaSpec, type Media } from "./media.ts";
 import { checkDriveHit, driveLiteral, driveQuery, searchSegment, validateDriveSearch } from "./drive-search.ts";
@@ -771,6 +771,7 @@ export function defineRead(descriptor: ReadSpec) {
       if (spec.source === "Teams") checkTeamsView(row, op, identity?.tid);
       const item = fields.project(sharing ? sharingRow(row, sharing.status) : taskData ? taskRow(taskData, row, identity?.oid) :
         spec.method === "GET" && spec.teamsText ? teamsMessage(row, op) : row);
+      if (op === "mail.shared.preview") checkInboxPreview(item);
       if (spec.method === "GET" && spec.taskSelf) projectTaskSelf(op, item);
       if (spec.method === "GET" && spec.tenantSite) {
         const ids = property(row, ["sharepointIds"]);

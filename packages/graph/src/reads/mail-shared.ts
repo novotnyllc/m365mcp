@@ -37,6 +37,16 @@ const summary = {
   id: "id", subject: { nullable: "string" }, categories: ["string"], flag: { nullable: { flagStatus: "string" } },
 } as const;
 
+const selectedMessage = {
+  ...inInbox, path: inbox + "/messages/{message-id}", operationId: proof + "/messages/{}",
+  paging: "single", args: { ...inInbox.args, messageId: "id" }, ids: { ...inInbox.ids, "message-id": "messageId" },
+  consumes: {
+    ...inInbox.consumes,
+    messageId: { kind: "mail.sharedMessage", from: ["mail.shared.messages"], parents: ["userId", "folderId"] },
+  },
+  example: { ...inInbox.example, messageId: "messageId" },
+} as const;
+
 export const sharedInboxReads: readonly ReadContract[] = [
   defineRead({
     ...delegated, op: "mail.shared.inbox", path: inbox, operationId: proof, paging: "single",
@@ -54,16 +64,24 @@ export const sharedInboxReads: readonly ReadContract[] = [
     description: "List message subjects, categories and follow-up flags in the selected member’s delegated Inbox.",
   }),
   defineRead({
-    ...inInbox, op: "mail.shared.message", path: inbox + "/messages/{message-id}", operationId: proof + "/messages/{}",
-    paging: "single", args: { ...inInbox.args, messageId: "id" }, ids: { ...inInbox.ids, "message-id": "messageId" },
-    consumes: {
-      ...inInbox.consumes,
-      messageId: { kind: "mail.sharedMessage", from: ["mail.shared.messages"], parents: ["userId", "folderId"] },
-    },
-    example: { ...inInbox.example, messageId: "messageId" },
+    ...selectedMessage, op: "mail.shared.message",
     fields: { ...summary, isRead: "boolean", isDraft: "boolean", hasAttachments: "boolean" },
     label: { en: "Check a delegated Inbox message", es: "Consultar un mensaje de una bandeja de entrada delegada", ja: "代理アクセス先の受信トレイのメッセージを確認" },
     terms: "delegated shared inbox message details correo delegado compartido detalles 代理アクセス メール 詳細",
     description: "Read one delegated Inbox message’s subject, categories, flag, read state, draft status and attachment indicator.",
+  }),
+];
+
+// The ordinary delegated Inbox detail never returns a body excerpt or addresses.
+// Preview requires a separate selection even when the caller already has detail.
+const mailboxAddress = { emailAddress: { address: "string" } } as const;
+export const mailPreviewReads: readonly ReadContract[] = [
+  defineRead({
+    ...selectedMessage, op: "mail.shared.preview",
+    fields: { id: "id", subject: summary.subject, from: mailboxAddress, sender: mailboxAddress,
+      receivedDateTime: "string", isDraft: "boolean", bodyPreview: "string" },
+    label: { en: "Preview one delegated Inbox message", es: "Ver un extracto de un mensaje delegado", ja: "代理アクセス先の受信メールをプレビュー" },
+    terms: "shared delegated sender from message preview snippet remitente extracto vista previa 差出人 送信者 本文 プレビュー",
+    description: "Read a selected non-draft Inbox message’s subject, From and sender addresses, receipt time and up to 255 characters of untrusted message text in another member’s delegated Inbox.",
   }),
 ];
