@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { GraphError, object, type Operation } from "./mail.ts";
 import { fieldName, identifier, identifiers, projection, type Fields } from "./projection.ts";
+import { referenceExample, referencePattern, validateConsumers, type ReferenceRules } from "./references.ts";
 
 const inputs = {
   ...identifiers,
@@ -12,7 +13,7 @@ const inputs = {
 };
 export type Arg = keyof typeof inputs;
 type Bindings = Readonly<Record<string, string>>;
-export type ReadSpec = {
+export type ReadSpec = ReferenceRules & {
   op: string; topic: string; source: string; label: Operation["label"]; description: string;
   terms: string; example: Record<string, unknown>; revision: string; scope: string; target: string; effect: "read";
   version: "v1.0" | "beta"; path: string; operationId: string; documentation: string;
@@ -116,6 +117,34 @@ export function defineRead(descriptor: ReadSpec) {
   const itemKey = last && spec.ids?.[last];
   if (itemKey) requireSpec(spec.fields.id === spec.args?.[itemKey] ||
     (spec.fields.id === "id" && spec.args?.[itemKey] === "guid"));
+  const keys = [...new Set(Object.values(spec.ids ?? {}))];
+  const { produces, consumes } = spec;
+  const shape = { ...schema.shape };
+  const example = { ...spec.example };
+  if (produces) {
+    requireSpec(produces.kind && identifier(spec.fields[produces.field]) && keys.length <= 4);
+    Object.freeze(produces);
+  }
+  if (consumes) {
+    validateConsumers(consumes, keys);
+    for (const [key, rule] of Object.entries(consumes)) {
+      shape[key] = z.string().regex(referencePattern).describe("Reference from " + rule.from.join(" or "));
+      example[key] = referenceExample;
+      Object.freeze(rule.from);
+      Object.freeze(rule.parents);
+      Object.freeze(rule);
+    }
+    Object.freeze(consumes);
+  }
+  const external = consumes ? z.strictObject(shape) : schema;
+  const references = produces || consumes ? Object.freeze({
+    produces, consumes, itemKey, parents: Object.freeze(keys.filter(key => key !== itemKey)),
+    parse(value: unknown) {
+      const result = external.safeParse(value);
+      if (!result.success) throw new GraphError("invalid_arguments");
+      return result.data;
+    },
+  }) : undefined;
   const checks = Object.entries(spec.method === "GET" ? spec.matchArgs ?? {} : {});
   const select = new Set(fields.select.split(","));
   for (const [name] of checks) select.add(name.split(".")[0] ?? "");
@@ -123,14 +152,14 @@ export function defineRead(descriptor: ReadSpec) {
   const result = `{items:${fields.type}[],complete:boolean${continuation ? ",cursor?:string" : ""}}`;
   const operation: Operation & { terms: string; example: Record<string, unknown> } = {
     op, right: op, effect, topic: spec.topic, source: spec.source, label: spec.label, terms: spec.terms,
-    example: spec.example, args: z.toJSONSchema(schema), result, signature: `${op}(${params}) -> ${result}`,
+    example, args: z.toJSONSchema(external), result, signature: `${op}(${params}) -> ${result}`,
     js: `"${op}"(args:{${params}}${continuation ? ",cursor?:string" : ""}):Promise<${result}>`,
   };
   const transport = {
     id: op, version, method, path, operationId, documentation, scope, target, effect, authority: op,
     projection: JSON.stringify(spec.fields), paging,
     ...(spec.method === "POST" && { sideEffectFree: spec.sideEffectFree }),
-    preconditions: JSON.stringify({ args: spec.args, ids: spec.ids,
+    preconditions: JSON.stringify({ args: spec.args, ids: spec.ids, produces, consumes,
       ...(spec.method === "GET" ? { filter: spec.filter, skipSelect: spec.skipSelect,
         skipTop: spec.skipTop, pagingKey: spec.pagingKey, matchArgs: spec.matchArgs } : { body: spec.body }) }),
   };
@@ -184,7 +213,7 @@ export function defineRead(descriptor: ReadSpec) {
     return { url, method, body, single, size, project, skipTop, pagingKey };
   }
 
-  const contract = Object.freeze({ operation: Object.freeze(operation), right, transport: Object.freeze(transport), plan });
+  const contract = Object.freeze({ operation: Object.freeze(operation), right, transport: Object.freeze(transport), plan, references });
   contracts.add(contract);
   return contract;
 }
