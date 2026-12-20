@@ -88,3 +88,22 @@ for (const [lang, impact] of [
     assert.deepEqual(await writes[0].json(), { name: "Forecast" });
   });
 }
+
+for (const add of [true, false]) {
+  test("exact-name Excel " + (add ? "sheet" : "comment") + " approval works without a folder listing", async t => {
+    const state = await fixture(t, add, true);
+    const { preview, calls, account, request, f } = state;
+    const pending = await account.propose(request);
+    const page = await preview(pending);
+    const html = await page.clone().text();
+    assert.match(html, add ? /Budget\.xlsx.*Forecast/ : /Budget\.xlsx.*Summary!B7.*Please check these totals/);
+    assert.ok(!html.includes(exampleDriveId));
+    assert.doesNotMatch(html, /01BOOK|01ROOT|FC034FA8|internal-version|ref_/);
+    if (add) saveWorksheet(state);
+    await f.consent(page);
+    assert.equal((await account.status(pending.intentId)).status, add ? "Completed" : "Unknown");
+    assert(!calls.some(r => r.url.includes("/children")));
+    assert.equal(calls.filter(r => r.url.includes("root:/Budget.xlsx")).length, 1);
+    assert.equal(calls.filter(r => r.method === "POST" && r.url.endsWith(add ? "/worksheets/add" : "/comments")).length, 1);
+  });
+}

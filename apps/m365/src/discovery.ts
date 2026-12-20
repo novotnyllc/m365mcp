@@ -57,7 +57,7 @@ const continuation = z.strictObject({
 }).refine(page => Boolean(page.topic) !== Boolean(page.group));
 
 const hints: Record<string, [string, unknown]> = {
-  'mail.search': ['find search mention mentioning mentions containing invoice invoices buscar encontrar busca encuentra sobre factura facturas 検索 探して 含む 請求書', { query: 'invoice', limit: 5 }],
+  'mail.search': ['find search mention mentioning mentions containing invoice invoices receipt receipts buscar encontrar busca encuentra sobre factura facturas recibo recibos 領収書 検索 探して 含む 請求書', { query: 'invoice', limit: 5 }],
   'mail.get': ['read open text body contents leer léeme abrir abre texto cuerpo contenido 本文 開いて 読んで 内容', { id: referenceExample }],
   'mail.unread': ['unread sin_leer no_leídos no_leído 未読', { limit: 5 }],
   'mail.thread': ['conversation conversations exchange thread chain correspondence hilo intercambio conversación conversaciones 会話 スレッド やり取り 履歴', { id: referenceExample }],
@@ -289,7 +289,7 @@ function rank(task: string, choices: Choice[], lang: Language, room: number, opt
   // calculator is absent, or infer its availability from the shared scope.
   const formula = excelIntent(task);
   const phrase = '_' + words.join('_') + '_';
-  const identifier = /^[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}\p{M}_-]+)+$/u.test(text);
+  const identifier = !request.keys.has('exactRoot') && /^[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}\p{M}_-]+)+$/u.test(text);
   const read = !identifier && !request.directed && !formula;
   const scope = read ? readScope(request.keys) : undefined;
   const property = read ? selectionIntent(text, request.keys) : undefined;
@@ -409,6 +409,10 @@ function rank(task: string, choices: Choice[], lang: Language, room: number, opt
     return off ? hits.sort((a,b) => b.score - a.score).slice(0, 1) : hits;
   }).filter(m => m.score > 0).sort((a, b) => b.score - a.score);
   const first = matches[0];
+  // An incidental match in a description is insufficient for a
+  // recommendation, even when the permission happens to be on.
+  if (first && read && !request.keys.size && !preferred && !property && first.score < 2)
+    return guidance[lang].clarify;
   if (!first && scope) return guidance[lang].clarify;
   if (!first) throw new GraphError('unavailable');
   // A lexical advantage cannot choose between different mutations.

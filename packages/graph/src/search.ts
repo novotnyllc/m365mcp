@@ -20,7 +20,7 @@ const columns = [
   ["calendar.personal.namedView", "1", "subject"],
   ["calendar.personal.instances", "1", "subject"],
   ["calendar.personal.namedInstances", "1", "subject"],
-  ["excel.worksheets.list", "1", "name"],
+  ["excel.worksheets.list", "2", "name"],
   ["excel.tables.list", "1", "name"],
   ["files.drives.list", "1", "name"],
   ["files.drive.root.children.list", "1", "name"],
@@ -123,6 +123,8 @@ function available(grant: Pick<GraphGrant, "rights" | "recheck">, registered: re
   if (selected.size !== grant.rights.length) throw new GraphError("unavailable");
   const catalog: Right[] = [rights[0], ...registered.map(c => c.right)];
   const active = reachable(catalog.filter(right => {
+    // Cross-source search still requires a listing. An exact root lookup is direct access only.
+    if (right.id === "files.drive.root.byName.get") return false;
     const saved = selected.get(right.id);
     return saved?.effect === "read" && saved.revision === right.revision && saved.limits === right.limits &&
       !("mode" in saved && saved.mode !== undefined) && saved.scopes.length === right.scopes.length &&

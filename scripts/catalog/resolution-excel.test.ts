@@ -55,3 +55,18 @@ test("named sheet creation is distinct from addressing a worksheet and checks a 
   const preflights = add.preflights.map(r => ({ ...r, paging: "single" }));
   assert.throws(() => actionProof({ ...add, preflights, preconditions: JSON.stringify({ ...p, preflights }) }));
 });
+
+test("only the reviewed Excel writes can consume the separately authorized exact root chain", () => {
+  for (const action of trustedChanges(changes, producers)) {
+    for (const source of [driveRootGet, rootByName]) {
+      const missing = new Map(registry);
+      missing.delete(source.right.id);
+      assert.throws(() => verifyWorkbookChain(action, missing), /missing workbook producer/);
+    }
+    verifyWorkbookChain(action, registry);
+    for (const override of [{ target: "users" }, { method: "PATCH" }, { path: action.path + "/replies" },
+      { operationId: "other" }, { authority: "other" }, { scope: "Files.ReadWrite.All" }]) {
+      assert.throws(() => verifyWorkbookChain({ ...action, ...override }, registry), /unexpected exact-name consumer/);
+    }
+  }
+});

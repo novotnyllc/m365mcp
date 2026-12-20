@@ -30,7 +30,7 @@ export function excelProof(t: ChangeTransport): Action {
   assert.deepEqual(p.fixed, { contentType: "plain" });
   assert.deepEqual(p.consumes, {
     driveId: { kind: "files.drive", from: ["files.drives.list"] },
-    driveItemId: { kind: "files.driveItem", from: ["files.drive.root.children.list", "files.drive.item.children.list"],
+    driveItemId: { kind: "files.driveItem", from: ["files.drive.root.children.list", "files.drive.item.children.list", "files.drive.root.byName.get"],
       parents: ["driveId"] },
     worksheetId: { kind: "excel.worksheet", from: ["excel.worksheets.list"], parents: ["driveId", "driveItemId"] },
   });
@@ -76,7 +76,7 @@ function worksheetProof(t: ChangeTransport): Action {
   assert.deepEqual(p.preflights, t.preflights);
   assert.deepEqual(p.consumes, {
     driveId: { kind: "files.drive", from: ["files.drives.list"] },
-    driveItemId: { kind: "files.driveItem", from: ["files.drive.root.children.list", "files.drive.item.children.list"],
+    driveItemId: { kind: "files.driveItem", from: ["files.drive.root.children.list", "files.drive.item.children.list", "files.drive.root.byName.get"],
       parents: ["driveId"] },
   });
   assert.deepEqual(JSON.parse(get.preconditions), { consumes: p.consumes, maxSheets: 32, complete: true });

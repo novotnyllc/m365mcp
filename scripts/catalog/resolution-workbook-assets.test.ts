@@ -6,7 +6,7 @@ import type { Transport } from "./resolution.ts";
 import { workbookEvidence, workbookTemplate } from "./resolution-workbook.ts";
 
 const sheet = listWorksheets.transport;
-const base = JSON.parse(sheet.preconditions);
+const base = JSON.parse(listNames.transport.preconditions);
 const root = "/me/drive/items/{driveItem-id}/workbook/";
 const charts = selections.find(r => r.operation.op === "excel.worksheet.charts.list")!.transport;
 function issuing(t: Transport, kind: string, as: string) {
@@ -82,6 +82,8 @@ test("beta task lists require own-drive beta helpers and a non-saving session", 
     path: root + "worksheets/{worksheet-id}/tasks", preconditions: JSON.stringify(binding) };
   const registry = new Map<string, Transport>([[sheet.id, sheet], [t.id, t]]);
   assert(workbookTemplate(t, registry));
+  const named = { ...binding, consumes: { ...binding.consumes, ...JSON.parse(sheet.preconditions).consumes } };
+  assert.throws(() => workbookTemplate({ ...t, preconditions: JSON.stringify(named) }, registry));
   const task = child(t, "excel.worksheet.task.get", "workbookdocumenttask-get", "/{task-id}", "taskId", "task-id", "guid");
   const get = { ...task, operationId: task.operationId.replace("v1.0:", "beta:") };
   assert(workbookTemplate(get, registry));

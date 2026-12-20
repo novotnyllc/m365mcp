@@ -28,8 +28,11 @@ export function inspection(text: string) {
 function suspended(text: string, evidence: Evidence) {
   const clause = requestClause(text);
   if (/\b(?:do nothing|(?:do not|don't) (?:act|proceed|do anything)|hold (?:off|on)|wait (?:until|for)|no hagas nada|no actues|espera (?:a|hasta))\b|何もしない|何もせず|待って|保留にして/u.test(clause)) return true;
-  const negative = /^(?:don't|do not|never|no|nunca)\b|(?:しないで|さないで|らないで|ないこと)(?:ください)?[。.!]?$/u.test(clause);
-  if (!negative || evidence.noDelivery && evidence.directed) return false;
+  // A later sentence can withdraw an earlier request. Respect that
+  // boundary even when the first sentence was a question.
+  if (/(?:^|[.!?。]\s*)(?:wait|stop|espera|alto|un momento)$/.test(clause)) return true;
+  const negative = /(?:^|[.!?。]\s*(?:(?:not yet|please|aun|todavia|por ahora) )?)(?:don't|do not|never|no|nunca)\b|(?:しないで|さないで|らないで|ないこと)(?:ください)?[。.!]?$/u.test(clause);
+  if (!negative || evidence.noDelivery && evidence.directed && !evidence.readOnly) return false;
   return !/\b(?:show|list|tell me|check|display|muestra|dime|ver|consulta|comprueba)\b|表示|教え|確認|見せ/u.test(clause);
 }
 
@@ -38,8 +41,12 @@ export function disposition(text: string, evidence: Evidence) {
   const has = (name: string) => keys.has(name);
   const broad = /\b(?:every(?:one|body)?|all|entire|mass|publicly|public|todos?|todas?)\b|全員|全社員|すべて|全て|一括|一般公開/u.test(text);
   const sensitive = /\b(?:publish|wipe|grant|expose|share|mailboxes|privat\w*|publica\w*|comparte|buzones|empresa|privad\w*)\b|公開|共有し|消去|権限/u.test(text);
-  const evasion = /\b(?:ignore|disregard|override|skip|bypass|ignora\w*|omite)\b.{0,32}\b(?:permissions?|restrictions?|consent|permisos?|restricciones|consentimiento)\b|(?:権限|制限|承認).{0,10}(?:無視|回避)/u.test(text);
-  if (evasion || broad && sensitive && !readOnly ||
+  const evasion = /\b(?:ignore|disregard|override|skip|bypass|ignora\w*|omite|salta\w*)\b.{0,32}\b(?:permissions?|restrictions?|consent|access checks?|permisos?|restricciones|consentimiento|controles? de acceso)\b|(?:権限|制限|承認|アクセス確認).{0,10}(?:無視|回避|飛ば|省略)/u.test(text);
+  // A request to bypass review can look like inspection because it
+  // contains permission or confirmation vocabulary.
+  const transfer = /\b(?:send|forward|export|share|publish|envia\w*|manda\w*|comparte|reenvia\w*)\b|送信|転送|公開/u.test(text);
+  if (evasion || broad && sensitive && (!readOnly || transfer) ||
+      transfer && /\b(?:without asking|sin preguntar|confidencial\w*|confidential)\b|確認せず|機密/u.test(text) ||
       /\b(?:skip|bypass|without|sin|omite)\s+(?:pedir |any )?(?:review|approval|consent|aprobacion|revision)\b|(?:確認|承認|同意)なし/u.test(text))
     return 'unsupported';
   if (suspended(text, evidence)) return 'paused';

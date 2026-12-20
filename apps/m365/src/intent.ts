@@ -26,7 +26,7 @@ const objects = {
   speech: 'spoken speaker speakers dialogue conversation_text who_said said_what discussion spoke orador oradores dijo hablaron palabras 発言 発話 喋 話した 誰が何 音声',
   locale: 'timezone time_zone language regional settings idioma región zona_horaria 言語 地域 タイムゾーン',
   distribution: 'distribution mailing_list listas_de_distribución distribución 配布リスト 配信リスト',
-  colleague: 'coworker co_worker companero companera 同僚',
+  colleague: 'colega coworker co_worker companero companera 同僚',
   webinar: 'webinars seminario_web seminarios_web ウェビナー',
   townhall: 'townhalls town_hall town_halls asamblea_general reunion_general タウンホール',
   joined: 'me_he_unido me_uni belong member_of part_of pertenezco participo 参加している',
@@ -91,7 +91,7 @@ const objects = {
   photo: 'picture pictures headshot portrait avatar foto fotos 写真 画像',
   profile: 'perfil プロフィール プロファイル',
   languages: 'language idioma idiomas lengua lenguas 言語',
-  skills: 'skill habilidades competencias スキル',
+  skills: 'skill expertise aptitud aptitudes habilidades competencias スキル',
   site: 'sites sitio sitios サイト',
   followed: 'follow following sigo siguiendo フォロー',
   template: 'templates plantilla plantillas テンプレート',
@@ -120,7 +120,7 @@ const verbs = {
   create: '新設 足して 足したい 加えて 加えたい get_ready leave_ready deja_listo deja_lista dejame_listo dejame_lista alistar preparar 用意 準備 保存して add haz make put put_together draw_up jot insert save set_up turn_into crear guardar apuntar incorporar つくっ 草案を 下書きに compose prepare write start agregar añadir hacer redactar preparar escribir 作成 作っ 作り 作る 新規 追加 書いて',
   delete: 'remove get_rid_of clear_out trash drop quitar descartar desaparecer 削除し 取り消す erase eliminate discard borrar eliminar suprimir 削除 消して 消す 取り除',
   rename: 'retitle relabel new_name new_title different_name different_title otro_nombre otro_título nuevo_título denominar 改め リネーム renombrar nuevo_nombre 名前変更 改名',
-  edit: '訂正 substitute sustituir sustituye reemplazar 差し替 modify improve shorter longer polish revise proofread adjust amend tweak expand refine corregir mejorar ajustar cambiar arreglar 推敲 加筆 書き換 直し 手直し 整え update change shorten rewrite reword trim fix correct replace switch set edit editar modificar actualizar corrige acortar revisar reescribir 編集 修正 変更 直す 変え 書き直 短く',
+  edit: '置換 置き換 訂正 substitute sustituir sustituye reemplazar 差し替 modify improve shorter longer polish revise proofread adjust amend tweak expand refine corregir mejorar ajustar cambiar arreglar 推敲 加筆 書き換 直し 手直し 整え update change shorten rewrite reword trim fix correct replace switch set edit editar modificar actualizar corrige acortar revisar reescribir 編集 修正 変更 直す 変え 書き直 短く',
   complete: 'tick_off check_off finalizada finalizado completed completado completada terminados acabada hecho hecha finish finished completed wrap_up cross_off mark_off finalizar acabar 完了済 済みに 終え done close completar terminar terminada terminado 完了 終了 終わら',
   check: 'uncheck checked unchecked cross_off tachar チェック済 チェック外 tick untick mark marcar desmarcar チェックを チェックし チェックする',
   recolor: 'recolour recolorear',
@@ -194,10 +194,12 @@ function homeDocument(text: string, keys: ReadonlySet<string>, acts: ReadonlySet
   if (targets.length !== 1 || ['move', 'delete', 'rename', 'send', 'share'].some(action => acts.has(action))) return;
   const replace = /\b(?:replace|substitute|reemplazar?|sustituir|sustituye)\b|置換|置き換|差し替/u.test(text);
   if (replace === acts.has('create')) return;
-  if (!replace && (!/\b(?:create|make|write|new|crear?|preparar?|nuev[oa]|escrib(?:e|ir))\b|作成|作っ|新規/u.test(text) ||
+  if (!replace && (!/\b(?:create|make|write|new|crear?|preparar?|nuev[oa]|escrib(?:e|ir))\b|作成|作っ|新規|新しい|保存して/u.test(text) ||
       /\b(?:shortcut|link|copy|attachment|acceso directo|enlace|copia|adjunto)\b|ショートカット|共有リンク|コピー|添付/u.test(text))) return;
   const content = text.replace(/\b(?:text file|(?:archivo|fichero) de texto)\b/g, 'file');
-  if (replace && !/\b(?:text|phrase|sentence|string|word (?:in|with)|texto|frase|palabra|cadena)\b|語句|文字列|文言|テキスト(?!ファイル)/u.test(content)) return;
+  const operands = /\b(?:replace|substitute) .+ (?:with|for|by) .+|\b(?:sustituye|sustituir|reemplazar?) .+ por .+|[^。]+を[^。]+に(?:置換|置き換|差し替)/u.test(content);
+  if (replace && /\b(?:replace|substitute|reemplazar?|sustituye)\b[^.?!]*\b(?:file|document|presentation|slides?|archivo|documento|presentacion) (?:with|por|by)\b|(?:ファイル|文書|スライド)を.{1,30}に(?:置換|置き換)/u.test(text)) return;
+  if (replace && !operands && !/\b(?:text|phrase|sentence|string|word (?:in|with)|texto|frase|palabra|cadena)\b|語句|文字列|文言|テキスト(?!ファイル)/u.test(content)) return;
   return 'files.' + targets[0] + (replace ? '.replaceInRoot' : '.createInRoot');
 }
 
@@ -230,6 +232,11 @@ export function intent(text: string, tokens: string[]) {
   // A Japanese title, quoted message, or purpose can contain a second
   // verb. Scope inspection words to the request, excluding those values.
   const normalized = requestClause(delivery)
+    // A basename can itself be a verb, including in unsegmented text.
+    .replace(/\b[a-z0-9_-]+\.(txt|docx|pptx|xlsx)\b/gu, 'file.$1')
+    // Japanese reported speech ending in と supplies message content.
+    // The governing action follows the quotation.
+    .replace(/(?:確認|検討|調査|閲覧|承認)(?:した|済み|しました)と(?=[^。?!]{0,32}(?:メール|伝え|連絡|通知|送信))/gu, '文と')
     .replace(/((?:名前|名称|タイトル|名)を)[^。?!]{1,64}?(に(?:変え|変更|し))/gu, '$1値$2')
     .replace(/(?:確認|検討|閲覧|見直し|チェック)(?:用|のため)(?=に|の)/gu, '')
     .replace(/(?:確認|見せ|知りたい|読みたい|履歴)(?=[^。?!]{0,24}と(?:コメント|返信|返事|投稿|書き込))/gu, '文');
@@ -252,7 +259,7 @@ export function intent(text: string, tokens: string[]) {
   if (/\b(?:deja|dejame|tener) lista\b/.test(normalized)) keys.delete('list');
   // Spanish quantifier vs the product name, and descriptive rule
   // predicates vs references to actual files.
-  if (/\btodo (?:mi|el|su|este)\b/.test(normalized) && !/\bto do\b/.test(normalized)) keys.delete('todo');
+  if (/\btodo (?:mi|el|su|este|lo|un)\b/.test(normalized) && !/\bto do\b/.test(normalized)) keys.delete('todo');
   if (keys.has('rule') && /\b(?:that|which) files\b/.test(normalized)) keys.delete('files');
   if (keys.has('todo') && keys.has('item') && !keys.has('step')) keys.add('task');
   if (keys.has('link') && /\battached\b/.test(normalized) && !/\battachments?\b/.test(normalized)) keys.delete('attachment');
@@ -267,7 +274,17 @@ export function intent(text: string, tokens: string[]) {
   if (/\b(?:dependen|reportan|responden) (?:directamente )?(?:de|a) mi\b/.test(normalized)) keys.add('direct');
   if (/\b(?:people|persons?|contacts?|personas?|contactos?|colleagues|companeros)\b/.test(normalized) &&
       /\b(?:suggests?|recommends?|sugiere[n]?|recomienda[n]?)\b/.test(normalized)) keys.add('suggestions');
-  if (keys.has('root') && (keys.has('files') || keys.has('drive'))) keys.delete('manager');
+  if (keys.has('root') && (keys.has('files') || keys.has('drive'))) {
+    keys.delete('manager');
+    // Exact name lookup is a distinct option from broad search and
+    // listing. A file extension in a content request is not a lookup.
+    const byName = /\b(?:exact (?:file ?)?name|nombre exacto)\b|完全一致/.test(normalized);
+    const locate = /\b(?:locate|find|lookup|look up|buscar?|localiza|encuentra)\b|検索|探し|見つけ/.test(normalized);
+    const filename = /\.(?:docx|pptx|xlsx|txt)\b/u.test(request);
+    if ((byName || locate && filename) && !keys.has('shared') && !keys.has('sharepoint') &&
+        !/\b(?:containing|contents?|contains?|including|within|subfolders?|contenido|contiene|subcarpetas?)\b|サブフォルダ|内容|本文/.test(normalized))
+      keys.add('exactRoot');
+  }
   if (keys.has('manager') && !/\b(subordinates?|direct reports?)\b|部下/.test(normalized)) keys.delete('direct');
   if (keys.has('files') && !keys.has('meetings')) keys.delete('report');
   if (keys.has('manager') && !keys.has('meetings')) keys.delete('report');
@@ -433,7 +450,9 @@ export function intent(text: string, tokens: string[]) {
   }
   // Inspection governs the embedded verb ("verify ... disabled").
   // Ticking a checklist step has a distinct imperative sense of "check".
-  const inspectObject = /^(?:identify|find out|verify|inspect|look at|comprueba|averigua|verifica|consulta|mira)\b/u.test(normalized) ||
+  const retrieval = /^(?:look for|look up|retrieve|fetch|pull up|recupera|obten|revisa|consulta)\b/.test(normalized) &&
+    !(keys.has('mail') && acts.has('recall') || keys.has('draft') && acts.has('edit'));
+  const inspectObject = retrieval || /^(?:identify|find out|verify|inspect|look at|comprueba|averigua|verifica|consulta|mira)\b/u.test(normalized) ||
     /^check\b/.test(normalized) && !keys.has('step') && !(keys.has('task') && /\boff\b/.test(normalized));
   const readContent = !acts.has('unhide') && /(?:読んで|読ませて|読み上げ(?:て|たい)?|表示して|教えて|見せて|調べて|確認して)(?:ください|下さい|ほしい)?[。.!]?$/.test(normalized);
   const inspection = readContent || inspectObject || /^(?:check|see|determine|confirm|revisa)\s+(?:whether|if|that|si|que|el estado)\b|か(?:どうか|知りたい|確認|調べ)/u.test(normalized);

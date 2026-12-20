@@ -64,7 +64,7 @@ export function calendarIntent(text: string, acts: ReadonlySet<string>, readOnly
     /\b(?:an? (?:new )?meeting invit(?:ation|e)|una (?:nueva )?invitacion (?:de|a una) reunion)\b/.test(text) &&
     !/\b(?:existing|original|this|that|esta|esa|originales)\b|既存|この招待/.test(text);
   const create = acts.has('create') || issue || invite || block || (scheduling && meeting && invitation) ||
-    /\b(?:book|block|bloquea(?:r)?|reserve|arrange|set up|schedule (?:a|an|my|the|our|this|new|weekly)|put .+ on|programa(?:r)?|reserva(?:r)?|agenda(?:r|me)? una|crea(?:r)?)\b|入れて|押さえ|確保|設定し|作成|登録し|予定を立て/u.test(text);
+    /\b(?:book|block|bloquea(?:r)?|reserve|arrange|set up|schedule (?:a|an|my|the|our|this|new|weekly)|put .+ on|programa(?:r)?|reserva(?:r)?|agenda(?:r|me)? una|pon(?:me)? (?:una |la )?cita|crea(?:r)?)\b|入れて|押さえ|確保|設定し|作成|登録し|予定を立て/u.test(text);
   if (!reschedule && !cancel && !create) return;
   if (invitation && !meeting && !create && !privateEvent) return 'unsupported';
   const appointment = privateEvent || noGuests || block ||
