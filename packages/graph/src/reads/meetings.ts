@@ -74,7 +74,7 @@ const specs: readonly ReadSpec[] = [
     terms: "attendees asistentes 出席者 attendance", scope: "OnlineMeetingArtifact.Read.All",
     path: "/me/onlineMeetings/{onlineMeeting-id}/attendanceReports/{meetingAttendanceReport-id}/attendanceRecords",
     operationId: "me.onlineMeetings.attendanceReports.ListAttendanceRecords", documentation: "attendancerecord-list", paging: "page",
-    fields: { id: "id", role: time, totalAttendanceInSeconds: { nullable: "number" },
+    fields: { role: time, totalAttendanceInSeconds: { nullable: "number" },
       identity: { nullable: { displayName: time } },
       attendanceIntervals: [{ joinDateTime: time, leaveDateTime: time, durationInSeconds: { nullable: "number" } }] },
   },

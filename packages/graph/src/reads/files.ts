@@ -1,7 +1,6 @@
 import { defineRead } from "../contracts.ts";
+import { exampleDriveId as drive } from "../drive-example.ts";
 
-// Example drive id copied from pinned v1.0/api/driveitem-search.md. Synthetic example value only, never a route input.
-const drive = "b!ISJs1WRro0y0EWgkUYcktDa0mE8zSlFEqFzqRn70Zwp1CEtDEBZgQICPkRbil_5Z";
 const fromItems = ["files.drive.root.children.list", "files.drive.item.children.list"];
 const itemRefs = {
   driveId: { kind: "files.drive", from: ["files.drives.list"] },
@@ -183,7 +182,7 @@ export const rootSearch = defineRead({
   args: { driveId: "driveId", q: "text" }, ids: { "drive-id": "driveId" },
   consumes: { driveId: { kind: "files.drive", from: ["files.drives.list"] } },
   localItem: true, matchArgs: { "parentReference.driveId": "driveId" },
-  fields: { id: "driveItemId", name: "string", size: "number", file: { nullable: { mimeType: "string" } }, folder: { nullable: { childCount: "number" } } },
+  fields: { name: "string", size: "number", file: { nullable: { mimeType: "string" } }, folder: { nullable: { childCount: "number" } } },
 });
 export const reads = Object.freeze([listDrives, rootChildren, itemGet, itemChildren, itemVersions, textRange, textDownload, rootSearch]);
 
