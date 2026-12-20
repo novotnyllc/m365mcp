@@ -220,6 +220,9 @@ const rows = {
   "/drives": [{ id: "b!drive", driveType: "business", owner: { user: { id: "test" } }, name: "Drive" }],
   "/drives/b!drive/root/children": [file],
   "/drives/b!drive/items/item": file,
+  "/planner/plans": [{ id: "HiddenPlan", title: "Plan", createdDateTime: null }],
+  "/planner/plans/HiddenPlan/goals": [{ id: "HiddenGoal", planId: "HiddenPlan", displayName: "Goal",
+    status: "inProgress", priority: null, startDate: null, finishDate: null }],
   "/drives/b!drive/items/item/versions": [{ id: "2.0", size: 4 }],
   "/onlineMeetings/HiddenMeeting/attendanceReports": [{ id: "HiddenReport", meetingStartDateTime: null,
     meetingEndDateTime: null, totalParticipantCount: 1 }],
@@ -335,6 +338,22 @@ test("the disposable interpreter matches direct projected pages, including seale
   for (const reads of [[op], [op, "mail.unread"]]) {
     assert.ok((await run(reads, 'return {data:1,proposal:{op:"mail.send",args:{},intentId:"intent"}}')).error);
   }
+  assert.equal(requests.length, before);
+});
+
+test("Planner goal references are opaque and never enable guest goal detail", async t => {
+  const { run, direct, requests } = await setup(t);
+  const plannerPlanId = (await direct("tasks.planner.plans", {})).items[0].id;
+  const op = "tasks.planner.goals";
+  const call = 'return {data:await read("tasks.planner.goals",' + JSON.stringify({ plannerPlanId }) + ')}';
+  const result = await run([op], call);
+  const goal = result.data.items[0];
+  assert.match(goal.id, /^ref_/);
+  assert.equal(goal.displayName, "Goal");
+  const before = requests.length;
+  assert.ok((await run([op], call, { denied: "tasks.planner.plans" })).error);
+  assert.ok((await run(["tasks.planner.goal"],
+    'return {data:await read("tasks.planner.goal",' + JSON.stringify({ plannerGoalId: goal.id }) + ')}')).error);
   assert.equal(requests.length, before);
 });
 

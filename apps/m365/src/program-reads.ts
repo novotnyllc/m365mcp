@@ -160,7 +160,7 @@ const reviewed = new Map([
   ["tasks.planner.comments", "tasks.planner:2:L7QcGUGB6d4e9C4--ZrGqBVO5RmM5nDr4sqwStDsPX4"],
   ["tasks.planner.details", "tasks.planner:1:80XeCbs3bg5Oj7-e2Y0-fiIO_sbdg9KJylcMafgWpGQ"],
   ["tasks.planner.favorites", "tasks.planner:1:8WMSlb1fXquy8v340zsOkhdskQugXo_Com-TVjjIS4g"],
-  ["tasks.planner.goals", "tasks.planner:1:8U3LvOpoZjlz3z3EX91i7PtlCLy27iAreO-s7vAL8_U"],
+  ["tasks.planner.goals", "tasks.planner:2:yTboitcA9y1XVY7BO8jlF9x6OX3zAf-IoR_1xuwTikE"],
   ["tasks.planner.history", "tasks.planner:2:hlwWzv1Mv36q8Jbiy_k7TGwSiOWGmUb1bj2z05hFf9w"],
   ["tasks.planner.labels", "tasks.planner:1:h8D1EZ7-ggaqryaLbWeotyI4BCd8JZwk0cJubkcx9R8"],
   ["tasks.planner.myDay", "tasks.planner:1:6fyDyDbHyxQD7OfetWRd4fa-EeRPG9HvyR3xWY6AfbA"],

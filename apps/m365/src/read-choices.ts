@@ -1,14 +1,22 @@
 import type { Right } from "@m365mcp/broker/src/oauth.ts";
 import { isReadContract, type ReadContract } from "@m365mcp/graph/src/contracts.ts";
 import { contentProjection } from "./content-policy.ts";
-import { workload } from "./discovery.ts";
+import { localizedGroup, workload } from "./discovery.ts";
 
 type Text = ReadContract["operation"]["label"];
-type Topic = { title: Text; separate?: true; impact: Pick<Text, "es" | "ja"> & { en?: string } };
+type Topic = { title: Text; photo?: true; separate?: true; impact: Pick<Text, "es" | "ja"> & { en?: string } };
 export type ReadChoice = Right & { readChoice: Topic & { topic: string; label: Text; content: boolean } };
 
 // Titles and impact are reviewed by topic. Every action retains its own grant and localized label.
 const topics = new Map<string, Topic>([
+  ["calendar.places", {
+    separate: true,
+    title: { en: "Find rooms and workspaces", es: "Buscar salas y espacios de trabajo", ja: "会議室とワークスペースを探す" },
+    impact: {
+      es: "Ver nombres, direcciones de correo, capacidad y accesibilidad en silla de ruedas de los lugares de tu organización.",
+      ja: "組織内の施設の名前、メールアドレス、定員と車いすでの利用の可否を確認します。",
+    },
+  }],
   ["calendar.personal", {
     title: { en: "Browse calendars and events", es: "Ver calendarios y eventos", ja: "予定表とイベントを確認" },
     impact: { es: "Según la acción, se pueden ver nombres de calendarios o asuntos, horarios y repeticiones de eventos.", ja: "操作に応じて予定表の名前や予定の件名、日時、繰り返し設定を確認します。" },
@@ -109,7 +117,11 @@ const topics = new Map<string, Topic>([
   ["files.document", {
     separate: true,
     title: { en: "Read saved documents", es: "Leer documentos guardados", ja: "保存済みドキュメントを読む" },
-    impact: { es: "Extraer texto de tus archivos guardados del formato seleccionado.", ja: "選択した形式の自分の保存済みファイルからテキストを抽出します。" },
+    impact: {
+      en: "Extract some text or values from a file you own. Formatting can hide content that still appears in the extract.",
+      es: "Extraer parte del texto o los valores de un archivo propio. El formato puede ocultar contenido que se incluye en la extracción.",
+      ja: "自分のファイルから一部のテキストや値を抽出します。書式によって非表示になっている内容も含まれる場合があります。",
+    },
   }],
   ["mail.shared", {
     separate: true,
@@ -290,19 +302,19 @@ const individual = new Map<string, Topic>([
     impact: { es: "Leer texto y nombres de oradores de una transcripción de tamaño limitado para una reunión de calendario vigente que organizaste o a la que te invitaron. Depende de la configuración del administrador.", ja: "自分が開催したか招待された有効な予定表の会議について、文字起こし 1 件の本文と発言者名をサイズ制限付きで読み取ります。管理者の設定によっては利用できません。" },
   }],
   ["people.profile.image", {
-    separate: true,
+    separate: true, photo: true,
     title: { en: "Read my photo", es: "Leer mi foto", ja: "自分の写真を取得" },
-    impact: { es: "Acceder a tu foto de perfil. Solo JPEG de línea base de hasta 10 000 bytes y 1024 × 1024 píxeles. Trata los datos como no confiables.", ja: "自分のプロフィール写真を取得します。最大 10,000 バイト、1,024 × 1,024 ピクセルのベースライン JPEG のみです。安全性は保証されません。" },
+    impact: { es: "Acceder a tu foto de perfil. Solo JPEG de línea base de hasta 10 000 bytes y 1024 × 1024 píxeles.", ja: "自分のプロフィール写真を取得します。最大 10,000 バイト、1,024 × 1,024 ピクセルのベースライン JPEG のみです。" },
   }],
   ["people.contacts.image", {
-    separate: true,
+    separate: true, photo: true,
     title: { en: "Read a contact photo", es: "Leer foto de contacto", ja: "連絡先の写真を取得" },
-    impact: { es: "Acceder a la foto de un contacto de tu carpeta predeterminada. Solo JPEG de línea base de hasta 10 000 bytes y 1024 × 1024 píxeles. Trata los datos como no confiables.", ja: "既定のフォルダーにある連絡先の写真を取得します。最大 10,000 バイト、1,024 × 1,024 ピクセルのベースライン JPEG のみです。安全性は保証されません。" },
+    impact: { es: "Acceder a la foto de un contacto de tu carpeta predeterminada. Solo JPEG de línea base de hasta 10 000 bytes y 1024 × 1024 píxeles.", ja: "既定のフォルダーにある連絡先の写真を取得します。最大 10,000 バイト、1,024 × 1,024 ピクセルのベースライン JPEG のみです。" },
   }],
   ["people.contacts.folderImage", {
-    separate: true,
+    separate: true, photo: true,
     title: { en: "Read a contact photo", es: "Leer foto de contacto", ja: "連絡先の写真を取得" },
-    impact: { es: "Acceder a la foto de un contacto de una carpeta personalizada. Solo JPEG de línea base de hasta 10 000 bytes y 1024 × 1024 píxeles. Trata los datos como no confiables.", ja: "カスタムフォルダーにある連絡先の写真を取得します。最大 10,000 バイト、1,024 × 1,024 ピクセルのベースライン JPEG のみです。安全性は保証されません。" },
+    impact: { es: "Acceder a la foto de un contacto de una carpeta personalizada. Solo JPEG de línea base de hasta 10 000 bytes y 1024 × 1024 píxeles.", ja: "カスタムフォルダーにある連絡先の写真を取得します。最大 10,000 バイト、1,024 × 1,024 ピクセルのベースライン JPEG のみです。" },
   }],
   ["files.textRange", {
     separate: true,
@@ -321,11 +333,58 @@ const individual = new Map<string, Topic>([
   }],
 ]);
 
+const eventAttachments = {
+  es: "Ver nombres, tipos y tamaños de los adjuntos del evento y si están insertados. No se incluye el contenido.",
+  ja: "予定の添付ファイルの名前、種類、サイズと埋め込みの有無を確認します。ファイルの内容は取得しません。",
+};
 const inlineItems = {
   es: "Ver referencias protegidas de los elementos insertados. Se excluyen los archivos y enlaces.",
   ja: "埋め込み項目の保護された参照を表示します。ファイルの内容とリンクは含みません。",
 };
 const actionImpacts = new Map<string, Topic["impact"]>([
+  ["calendar.personal.attachments", eventAttachments],
+  ["calendar.personal.namedAttachments", eventAttachments],
+  ["calendar.groups.attachments", eventAttachments],
+  ["calendar.groups.calendars", {
+    es: "Ver nombres y colores de otros calendarios que has creado y puedes compartir en este grupo.",
+    ja: "このグループ内で自分が作成して共有できる追加の予定表の名前と色を確認します。",
+  }],
+  ["calendar.groups.calendar", {
+    es: "Ver el nombre y color de un calendario adicional de este grupo.",
+    ja: "このグループ内の追加の予定表 1 件の名前と色を確認します。",
+  }],
+  ["calendar.groups.events", {
+    es: "Ver asuntos y horarios de eventos individuales y series de un calendario propio del grupo.",
+    ja: "グループ内の自分の予定表にある単発の予定と定期的な予定の件名や日時を確認します。",
+  }],
+  ["calendar.groups.event", {
+    es: "Ver el asunto, horario, repetición, avisos y tu respuesta a un evento de un calendario propio del grupo.",
+    ja: "グループ内の自分の予定表にある予定 1 件の件名、日時、繰り返し、通知と自分の応答を確認します。",
+  }],
+  ["calendar.work.visibility", {
+    es: "Consultar el nivel de detalle que se puede compartir sobre tu lugar de trabajo. No se incluye la ubicación.",
+    ja: "勤務場所について共有できる情報の範囲を確認します。勤務場所自体は取得しません。",
+  }],
+  ["calendar.places.roomLists", {
+    es: "Ver nombres y direcciones de correo de las listas de salas de tu organización.",
+    ja: "組織内の会議室一覧の名前とメールアドレスを確認します。",
+  }],
+  ["tasks.todo.taskDelta", {
+    es: "Consultar cambios y eliminaciones de tareas de una lista de To Do, incluidos títulos, estado, importancia y última modificación.",
+    ja: "To Do リスト内のタスクの変更と削除を確認します。タイトル、状態、重要度と最終更新日時が含まれます。",
+  }],
+  ["tasks.planner.bucketDelta", {
+    es: "Consultar cambios de nombre y eliminaciones de depósitos de un plan de Planner.",
+    ja: "Planner プランのバケットの名前の変更と削除を確認します。",
+  }],
+  ["tasks.planner.usageRights", {
+    es: "Ver si el plan tiene una etiqueta de confidencialidad y qué usos indica Planner que están permitidos. Esto no concede acceso ni permisos adicionales.",
+    ja: "プランの秘密度ラベルの有無と Planner が示す利用上の権限を確認します。アクセスや追加の権限は付与されません。",
+  }],
+  ["tasks.planner.goal", {
+    es: "Consultar el nombre, el estado, la prioridad y las fechas de un objetivo de Planner.",
+    ja: "Planner の目標 1 件の名前、状態、優先度と日付を確認します。",
+  }],
   ["teams.chatViews", {
     es: "Ver el tipo, la última actualización y si cada chat está oculto en tu lista.",
     ja: "各チャットの種類、最終更新日時、自分の一覧で非表示かどうかを確認します。",
@@ -375,11 +434,16 @@ const actionImpacts = new Map<string, Topic["impact"]>([
   }],
 ]);
 
-export function programLabels(id: string): Text {
+export function programLabels(right: Right): Text {
+  const { id } = right;
   const topic = id.endsWith(".programs") && topics.get(id.slice(0, -".programs".length));
   if (!topic) throw new Error("Unreviewed program topic");
   const { en, es, ja } = topic.title;
-  return { en: "Run JavaScript · " + en, es: "Ejecutar JavaScript · " + es, ja: "JavaScript を実行 · " + ja };
+  return {
+    en: "Run JavaScript · " + localizedGroup(right, "en") + " · " + en,
+    es: "Ejecutar JavaScript · " + localizedGroup(right, "es") + " · " + es,
+    ja: "JavaScript を実行 · " + localizedGroup(right, "ja") + " · " + ja,
+  };
 }
 
 // Pass only reviewed, explicitly selected registrations. This module never imports the offline catalog.

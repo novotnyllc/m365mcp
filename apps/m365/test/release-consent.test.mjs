@@ -13,6 +13,13 @@ const store = {
   get() { assert.fail("unexpected cursor"); },
 };
 
+test("localized program names distinguish services even with identical task labels", () => {
+  for (const locale of locales) {
+    const labels = release.programRights.map(right => describeChoice(right, locale).label);
+    assert.equal(new Set(labels).size, labels.length);
+  }
+});
+
 test("each eligible disabled read is findable by its localized picker label without executing anything", async () => {
   for (const { right } of release.reads) {
     const option = release.rights.find(r => r.id === right.id);
