@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
+import { selectorReads } from "../../src/reads/file-selectors.ts";
 import { defineRead } from "../../src/contracts.ts";
 import { ownerSpecs } from "../../src/file-owner.ts";
 import { ownerReads } from "../../src/reads/file-owner.ts";
@@ -15,7 +16,7 @@ const file = { id: "Selected", name: "Plan.txt", size: 4, eTag: "privateVersion"
   file: { mimeType: "text/plain" }, parentReference: parent, sharepointIds: realm };
 const folder = { ...file, id: "Folder", name: "Reports", file: undefined, folder: {} };
 const version = { id: "2.0", size: 35, lastModifiedDateTime: "2026-01-31T18:04:05Z", lastModifiedBy: "privateEditor" };
-const reads = [driveRootGet, listDrives, rootChildren, itemChildren, itemVersions, ...ownerReads];
+const reads = [...selectorReads.filter(r => r.transport.target === "me" || r.transport.target === "users"), driveRootGet, listDrives, rootChildren, itemChildren, itemVersions, ...ownerReads];
 const graph = "https://graph.microsoft.com";
 const anonymous = "https://a1.files.1drv.com/opaque";
 const redirect = (location: string) => new Response(null, { status: 302, headers: { location } });
@@ -327,3 +328,45 @@ test("explicit delta uses only the selected business drive and its own read gran
   assert.ok(f.trace.slice(3).every(authority => authority === op));
   assert.equal(f.requests.length, 8);
 });
+
+for (const target of ["me", "users"]) {
+  test(target + " default drive lookups verify the root twice and return metadata without conferring authority", async t => {
+    const f = fixture(t);
+    const { driveId } = await f.select();
+    f.replies.push(rootRow);
+    const rootId = ref(await f.read("files.drive.root.get", { driveId }));
+    const args = { driveId, rootId };
+    const prefix = "files.owner." + target + ".";
+    const path = graph + "/beta/" + (target === "me" ? "me" : "users/" + identity.oid) + "/drive/root";
+    const count = f.saved.size;
+    const scoped = (row: object) => f.replies.push(rootRow, row, rootRow);
+    const name = "Project plan.docx";
+    scoped({ ...file, name });
+    assert.deepEqual((await f.read(prefix + "byName", { ...args, name })).items, [{ name, size: file.size }]);
+    assert.equal(f.requests.at(-2)?.url.split("?")[0], path + ":/Project%20plan.docx");
+    const q = "O'Brien";
+    scoped({ value: [file] });
+    assert.deepEqual((await f.read(prefix + "search", { ...args, q })).items, [{ name: file.name, size: file.size }]);
+    assert.equal(f.requests.at(-2)?.url.split("?")[0], path + "/search(q='O%27%27Brien')");
+    assert.equal(f.requests.at(-3)?.url, f.requests.at(-1)?.url);
+    const calls = f.requests.length;
+    for (const name of ["../doc.txt", "doc%2F.txt", "a.exe", "x.xlsx:/content"]) {
+      await assert.rejects(f.read(prefix + "byName", { ...args, name }));
+    }
+    for (const q of ["*", "a'&$expand=file", "a/b", "x%2f"]) await assert.rejects(f.read(prefix + "search", { ...args, q }));
+    await assert.rejects(f.read(prefix + "search", { ...args, q, userId: identity.oid }));
+    await assert.rejects(f.read(prefix + "search", { ...args, q, rootId: "root" }));
+    assert.equal(f.requests.length, calls);
+    scoped({ ...file, name: name.toUpperCase() });
+    await assert.rejects(f.read(prefix + "byName", { ...args, name }));
+    for (const patch of [{ remoteItem: {} }, { sharepointIds: { ...realm, listId: crypto.randomUUID() } },
+      { parentReference: { ...parent, driveId: "b!other" } }, { parentReference: { ...parent, id: "other" } }]) {
+      scoped({ value: [{ ...file, ...patch }] });
+      await assert.rejects(f.read(prefix + "search", { ...args, q }));
+    }
+    f.replies.push(rootRow, { value: [file] }, { ...rootRow, id: "changed" });
+    await assert.rejects(f.read(prefix + "search", { ...args, q }));
+    assert.equal(f.saved.size, count);
+    assert.equal(f.replies.length, 0);
+  });
+}

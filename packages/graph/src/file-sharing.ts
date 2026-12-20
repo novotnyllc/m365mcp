@@ -27,6 +27,7 @@ const roles = {
 export function sharingSpecs() { return structuredClone([status, roles] as const); }
 
 const select = ["id", "shared", "parentReference", "remoteItem", "sharepointIds", "eTag", "deleted", "malware", "pendingOperations"];
+export const sharingSelect = Object.freeze(select);
 const helper = { method: status.method, version: status.version, path: item, operationId: status.operationId,
   documentation: status.documentation, scope: status.scope, authority: status.op, select, consumer: roles.operationId, body: null };
 

@@ -44,7 +44,7 @@ export function fileRealm(row: Record<string, unknown>, tid: string, expected?: 
   return { tenantId, siteId, webId, listId };
 }
 
-function rootDigest(realm: NonNullable<ReturnType<typeof fileRealm>>, driveId: string, id: unknown) {
+export function rootDigest(realm: NonNullable<ReturnType<typeof fileRealm>>, driveId: string, id: unknown) {
   return createHash("sha256").update(JSON.stringify([realm, driveId, id])).digest("base64url");
 }
 

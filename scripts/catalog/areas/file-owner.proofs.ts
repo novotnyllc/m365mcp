@@ -1,3 +1,5 @@
+import { sharingStatus } from "./file-sharing.proofs.ts";
+import { ownSelectors } from "./file-selectors.proofs.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { ownerReads } from "../../../packages/graph/src/reads/file-owner.ts";
@@ -14,12 +16,23 @@ const id = (t: Transport) => t.operationId.startsWith("beta:") ? t.operationId :
 const path = (t: Transport) => t.operationId.startsWith("beta:") ? t.path.replace(/\{[\w-]+\}/g, "{}") : t.path;
 
 export const ownerEvidence: typeof sharedMailEvidence = (t, source, registry, lookup, pages) => {
-  const wire = wires.find(w => w.id === t.id);
+  const wire = wires.find(w => w.id === t.id) ?? ownSelectors.find(w => w.id === t.id);
   assert.deepEqual(t, wire, "unverified owned file contract");
   assert(wire && source.topic === "Files" && source.id === id(wire) && source.path === path(wire) &&
     source.method === "GET" && t.scope === "Files.Read" && t.authority === t.id);
   const p = JSON.parse(t.preconditions);
-  if (p.consumes?.driveItemId) verifyWorkbookChain(t, registry, "fileEvidence");
+  if (p.consumes?.driveItemId?.kind === "files.sharing.item") {
+    const status = registry.get(sharingStatus.transportId);
+    assert(status?.preconditions === sharingStatus.preconditions && status.authority === sharingStatus.authority &&
+      status.operationId === "drives.GetItems" && status.scope === "Files.Read", "missing owned-file status proof");
+    if (p.consumes.permissionId) {
+      const list = registry.get(p.consumes.permissionId.from[0]);
+      const expected = wire.target === "drives" ? "/me/drive/items/{driveItem-id}/permissions" :
+        wire.path.replace(/\/\{permission-id\}$/, "");
+      assert(list?.path === expected &&
+        JSON.parse(list.preconditions).produces?.kind === p.consumes.permissionId.kind, "missing roles issuer");
+    }
+  } else if (p.consumes?.driveItemId) verifyWorkbookChain(t, registry, "fileEvidence");
   else if (p.consumes) {
     const parent = registry.get("files.drives.list");
     assert(parent?.operationId === "me.ListDrives" && parent.scope === "Files.Read" &&

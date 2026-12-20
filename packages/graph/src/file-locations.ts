@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { ReadSpec } from "./contracts.ts";
+import { checkLookup, lookups, lookupSelect, roleSelectors, type Lookup } from "./file-selectors.ts";
 import { driveDeltaSelect } from "./file-delta.ts";
 import { groupMembershipProbe } from "./group-mail.ts";
 import { GraphError, object } from "./mail.ts";
@@ -127,15 +128,25 @@ function historySpecs(library: "shared" | "sharepoint"): HistoryWire[] {
   ];
 }
 const historyPins = [...historySpecs("shared"), ...historySpecs("sharepoint")];
+const lookupPins: HistoryWire[] = historyPins.filter(s => s.documentation === "driveitem-delta").flatMap(lookups);
+const rolePins: HistoryWire[] = (["shared", "sharepoint"] as const).flatMap(library => {
+  const { localItem: _item, matchArgs: _args, ...file } = defaultItem(library, "get");
+  return roleSelectors(file);
+});
+export function libraryRoleSpecs() { return structuredClone(rolePins); }
+export function libraryLookupSpecs() { return structuredClone(lookupPins); }
 export function libraryHistorySpecs() { return structuredClone(historyPins); }
 
 function historyProbe(spec: HistoryWire) {
   const delta = spec.documentation === "driveitem-delta";
-  const parent = delta ? producer(spec.library === "shared" ? "files.shared.library" : "files.sharepoint.default") :
+  const lookup: Lookup | undefined = spec.documentation === "driveitem-search" ? "search" :
+    spec.documentation === "driveitem-get" ? "byName" : undefined;
+  const roles = spec.documentation === "driveitem-list-permissions" || spec.documentation === "permission-get";
+  const parent = delta || lookup ? producer(spec.library === "shared" ? "files.shared.library" : "files.sharepoint.default") :
     defaultItem(spec.library === "shared" ? "shared" : "sharepoint", "get");
-  return { delta, ...(delta && { marker: "series-v1" }), version: parent.version, method: parent.method, path: parent.path, operationId: parent.operationId,
+  return { delta, lookup, ...(roles && { roles: true }), ...(delta && { marker: "series-v1" }), version: parent.version, method: parent.method, path: parent.path, operationId: parent.operationId,
     documentation: parent.documentation, scope: parent.scope, authority: spec.op, consumer: spec.operationId,
-    select: delta ? ["id", "driveType", "sharepointIds"] : ["id", "name", "size", "folder", "parentReference", "remoteItem",
+    select: delta || lookup ? ["id", "driveType", "sharepointIds"] : ["id", "name", "size", "folder", "parentReference", "remoteItem",
       "sharepointIds", "deleted", "malware", "file", "root", "package", "pendingOperations", "specialFolder", "bundle"] };
 }
 
@@ -162,12 +173,14 @@ function joined(consumer: string) {
 }
 
 export function libraryPolicy(spec: ReadSpec, bound: Set<string>) {
-  const historical = historyPins.find(item => item.op === spec.op);
+  const historical = historyPins.find(item => item.op === spec.op) ?? lookupPins.find(item => item.op === spec.op) ??
+    rolePins.find(item => item.op === spec.op);
   const history = historical && historyProbe(historical);
+  if (history?.lookup) bound.add(history.lookup === "search" ? "q" : "name");
   const alias = historical ?? defaults.find(item => item.op === spec.op);
   const nav = alias ?? navigationPins.find(item => item.op === spec.op);
   const pin = nav ?? pins.find(item => item.op === spec.op);
-  const kind = /^files\.(teams|shared|sharepoint)\.(library|entry|default\.version)$/;
+  const kind = /^files\.(teams|shared|sharepoint)\.(library|entry|default\.(?:version|permission))$/;
   if (!pin && !("library" in spec) && !kind.test(spec.produces?.kind ?? "") &&
       !Object.values(spec.consumes ?? {}).some(rule => kind.test(rule.kind)) &&
       !/^\/(?:sites|groups)\/[^/]+\/(?:drives?$|drive\/(?:items(?:\/|$)|root\/delta$))/i.test(spec.path)) return;
@@ -182,8 +195,9 @@ export function libraryPolicy(spec: ReadSpec, bound: Set<string>) {
   if (root) bound.add(alias ? "driveId" : key);
   const membership = library === "shared" ? groupMembershipProbe(operationId) :
     library === "teams" ? joined(operationId) : undefined;
-  const action = history ? (history.delta ? undefined : "get") : nav?.op.split(".").at(-1) as Navigation | undefined;
-  return { library, root, implicit: !!alias, key, authority, membership, action, history, select: history ?
+  const action = history?.lookup ? "browse" : history ? (history.delta ? undefined : "get") :
+    nav?.op.split(".").at(-1) as Navigation | undefined;
+  return { library, root, implicit: !!alias, key, authority, membership, action, history, select: history?.lookup ? lookupSelect : history ?
     (history.delta ? [...driveDeltaSelect, "sharepointIds"] : []) : nav ?
     [...(alias && action === "children" ? ["id"] : []), "sharepointIds", "deleted", "malware", "file", "root", "package", "pendingOperations", "specialFolder", "bundle"] :
     root ? ["sharepointIds", "deleted", "malware"] : ["sharepointIds"] };
@@ -253,8 +267,9 @@ export function libraryInput(policy: Policy, proof?: Proof) {
   if (location !== proof?.libraries.get("driveItemId") || !entry || policy.action === "children" && !directory) {
     throw new GraphError("invalid_arguments");
   }
-  if (policy.history && (directory || proof?.args.versionId != null &&
-      (proof.entries.get("versionId") !== entry || proof.libraries.get("versionId") !== location))) {
+  const selected = policy.history?.roles ? "permissionId" : "versionId";
+  if (policy.history && (directory || proof?.args[selected] != null &&
+      (proof.entries.get(selected) !== entry || proof.libraries.get(selected) !== location))) {
     throw new GraphError("invalid_arguments");
   }
   return { location, entry, directory };
@@ -313,7 +328,7 @@ export function verifyLibraryHistory(policy: Policy, args: Record<string, unknow
     if (row.error != null || row.value != null || row["@odata.nextLink"] != null || row["@odata.deltaLink"] != null) {
       throw new GraphError("provider_error");
     }
-    if (helper.delta) {
+    if (helper.delta || helper.lookup) {
       if (row.id !== args.driveId || libraryStamp({ ...policy, root: false }, row, args, tid) !== input.location) {
         throw new GraphError("unavailable");
       }
@@ -327,7 +342,12 @@ export function historyReceipts(policy: Policy, rows: unknown[], args: Record<st
   const { location: library, entry } = input;
   return rows.map(row => {
     if (!object(row) || row.error != null || row.remoteItem != null) throw new GraphError("provider_error");
-    if (policy.history?.delta) {
+    if (policy.history?.roles) {
+      if (!entry) throw new GraphError("unavailable");
+    } else if (policy.history?.lookup) {
+      checkLookup(policy.history.lookup, row, args);
+      if (libraryStamp(policy, row, args, tid) !== library) throw new GraphError("unavailable");
+    } else if (policy.history?.delta) {
       // Tombstones may lack all parent fields. Any returned realm evidence
       // must corroborate the selected library and its fresh drive probes.
       const parent = object(row.parentReference) ? row.parentReference : undefined;

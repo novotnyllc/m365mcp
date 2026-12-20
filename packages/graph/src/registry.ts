@@ -1,3 +1,4 @@
+import { roleReads, selectorReads } from "./reads/file-selectors.ts";
 import type { ChangeContract } from "./change.ts";
 import { changes as calendarChanges, reminderChanges } from "./changes/calendar.ts";
 import { homeChanges } from "./changes/documents.ts";
@@ -55,6 +56,7 @@ const pendingSelectors = new Set([
   "calendar.self.permissions", "calendar.self.permission", "calendar.self.eventPermissions", "calendar.self.eventPermission",
   "people.contacts.childCompanies", "people.contacts.childCategories"]);
 const pendingReads: readonly ReadContract[] = [
+  ...selectorReads, ...roleReads,
   ...mailPreviewReads, folderAttachmentDetail,
   ...heldSiteNavigation, ...heldPagePlacements,
   ...heldTeamsReads.filter(read => !membershipChecks.has(read.right.id)),

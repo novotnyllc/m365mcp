@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
+import { roleReads, selectorReads } from "../../src/reads/file-selectors.ts";
 import { defineRead } from "../../src/contracts.ts";
 import { exampleDriveId as drive } from "../../src/drive-example.ts";
 import { defaultSpecs, libraryHistorySpecs, librarySpecs, navigationSpecs } from "../../src/file-locations.ts";
@@ -23,7 +24,7 @@ const row = { ...summary, parentReference: parent, sharepointIds, id: "hidden", 
 const team = { id, tenantId: tid, displayName: "Team", isArchived: false };
 const group = { id, "@odata.type": "#microsoft.graph.group", groupTypes: ["Unified"], displayName: "Group" };
 const pass = { value: [team] };
-const contracts = [...libraryHistoryReads, ...defaultItemReads, ...locationReads, ...navigationReads, rootChildren, listDrives, itemGet, textDownload, groupMembership,
+const contracts = [...[...roleReads, ...selectorReads].filter(r => r.transport.target === "groups" || r.transport.target === "sites"), ...libraryHistoryReads, ...defaultItemReads, ...locationReads, ...navigationReads, rootChildren, listDrives, itemGet, textDownload, groupMembership,
   ...teams.filter(r => r.operation.op === "teams.joined"),
   ...sites.filter(r => ["sharepoint.sites.root", "sharepoint.sites.get"].includes(r.operation.op))];
 
@@ -417,6 +418,95 @@ for (const library of ["shared", "sharepoint"]) {
       await assert.rejects(read(op, location));
     }
     assert.equal(records.size, count);
+    assert.equal(queue.length, 0);
+  });
+}
+
+for (const bucket of ["shared", "sharepoint"]) {
+  test(bucket + " search and root-name selectors require the selected default library without issuing fresh handles", async t => {
+    const f = fixture(t);
+    const { first, queue, calls, read, records } = f;
+    const shared = bucket === "shared";
+    const member = { value: [group] };
+    if (shared) queue.push(member, member, driveRow, member);
+    const groupId = shared && await first("mail.groups.memberships");
+    const location = shared ? { groupId, driveId: await first("files.shared.library", { groupId }) } : await siteLibrary(f);
+    const prefix = "files." + bucket + ".default.";
+    const expected = shared ? "/beta/groups/" + id : "/beta/sites/" + site.id;
+    const name = "Plan.txt";
+    const file = { ...leaf, name, parentReference: parent };
+    const guard = shared ? [member] : [];
+    const page = (data: object) => queue.push(...guard, driveRow, data, driveRow, ...guard);
+    const count = records.size;
+    page(file);
+    assert.deepEqual((await read(prefix + "byName", { ...location, name })).items, [{ name, size: file.size }]);
+    assert.equal(decodeURIComponent(calls.at(-2 - guard.length)!.pathname), expected + "/drive/root:/Plan.txt");
+    page({ value: [nested] });
+    const search = () => read(prefix + "search", { ...location, q: "Reports" });
+    assert.deepEqual((await search()).items, [{ name: nested.name, size: nested.size }]);
+    assert.equal(decodeURIComponent(calls.at(-2 - guard.length)!.pathname), expected + "/drive/root/search(q='Reports')");
+    page({ ...file, parentReference: folderParent });
+    await assert.rejects(read(prefix + "byName", { ...location, name }));
+    for (const change of [{ remoteItem: {} }, { parentReference: { ...parent, driveId: "b!other" } },
+      { sharepointIds: { ...sharepointIds, tenantId: other } }]) {
+      page({ value: [{ ...file, ...change }] });
+      await assert.rejects(search());
+    }
+    queue.push(...guard, driveRow, { value: [file] }, { ...driveRow, id: "b!other" });
+    await assert.rejects(search());
+    if (shared) {
+      queue.push(member, driveRow, { value: [file] }, driveRow, { value: [] });
+      await assert.rejects(search());
+    }
+    assert.equal(queue.length, 0);
+    assert.equal(records.size, count);
+  });
+}
+
+for (const library of ["shared", "sharepoint"]) {
+  test(library + " checks direct access to the selected library file before releasing only its current roles", async t => {
+    const f = fixture(t);
+    const { first, read, queue, calls, records } = f;
+    const shared = library === "shared";
+    const member = { value: [group] };
+    if (shared) queue.push(member, member, driveRow, member);
+    const groupId = shared && await first("mail.groups.memberships");
+    const scope = shared ? { groupId, driveId: await first("files.shared.library", { groupId }) } : await siteLibrary(f);
+    const prefix = "files." + library + ".";
+    const checks = shared ? [member] : [];
+    const file = { ...leaf, parentReference: parent };
+    queue.push(...checks, { value: [file, folder] }, ...checks);
+    const listed = await read(prefix + "browse", scope);
+    const folderId = listed.items[1]?.id;
+    const args = { ...scope, driveItemId: listed.items[0]?.id };
+    const permission = { id: "1", roles: ["read"], grantedToV2: { user: "hidden" }, shareId: "hidden", link: { webUrl: "hidden" } };
+    const enqueue = (row: object) => queue.push(...checks, file, row, file, ...checks);
+    const list = prefix + "default.roles";
+    const one = prefix + "default.permission";
+    enqueue({ value: [permission] });
+    const page = await read(list, args);
+    const permissionId = page.items[0]?.id;
+    assert.match(String(permissionId), /^ref_/);
+    assert.deepEqual(page.items, [{ id: permissionId, roles: ["read"] }]);
+    assert.equal(calls.at(-2 - checks.length)?.searchParams.get("$select"), "id,roles");
+    const selected = { ...args, permissionId };
+    const before = calls.length;
+    await assert.rejects(read(one, { ...args, permissionId: "1" }));
+    await assert.rejects(read(list, { ...scope, driveItemId: folderId }));
+    assert.equal(calls.length, before);
+    enqueue(permission);
+    assert.deepEqual((await read(one, selected)).items, page.items);
+    assert.ok(calls.at(-2 - checks.length)?.pathname.endsWith("/drive/items/file1/permissions/1"));
+    const saved = records.size;
+    queue.push(...checks, file, { value: [permission] }, { ...file, name: "changed" });
+    await assert.rejects(read(list, args));
+    enqueue({ ...permission, id: "other" });
+    await assert.rejects(read(one, selected));
+    if (shared) {
+      queue.push(member, file, permission, file, { value: [] });
+      await assert.rejects(read(one, selected));
+    }
+    assert.equal(records.size, saved);
     assert.equal(queue.length, 0);
   });
 }

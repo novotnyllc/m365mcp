@@ -157,9 +157,10 @@ function parameters(spec: ReadSpec) {
   const planner = plannerQuery(spec);
   if (planner) bound.add(planner.key);
   const ownerFile = ownerPolicy(spec, bound);
-  const named = ownerFile?.action !== "delta" && rootNamePolicy(spec, bound);
   const shared = sharedPolicy(spec, bound);
   const library = libraryPolicy(spec, bound);
+  const lookup = library?.history?.lookup ?? ownerFile?.action;
+  const named = lookup === "byName" || lookup !== "search" && lookup !== "delta" && rootNamePolicy(spec, bound);
   const notes = noteLocation(spec);
   if (notes?.recent) bound.add("includePersonalNotebooks");
   const groupMail = spec.method === "GET" && spec.groupMail === true ? groupMailPolicy(spec) : undefined;
@@ -198,7 +199,7 @@ function parameters(spec: ReadSpec) {
     shape[key] = placement && key === "index" ? z.int().min(0).max(placement.maximumIndex) : named && key === "name" ? rootName :
       spec.method === "GET" && (spec.binary === "noteResource" || spec.binary === "noteLocationResource") && key === "index" ? z.int().min(1).max(10) :
       range && key === "offset" ? z.int().nonnegative() : range && key === "length" ?
-      z.int().min(1).max(8192) : spec.method === "GET" && spec.driveSearch && key === "q" ? driveQuery :
+      z.int().min(1).max(8192) : spec.method === "GET" && (spec.driveSearch || lookup === "search") && key === "q" ? driveQuery :
       spec.method === "GET" && spec.siteSearch && key === "query" ? siteQuery : inputs[type];
     const scalar = type === "integer" ? "number" : type === "boolean" || type === "number" ? type : "string";
     types.push(key + ":" + (type === "smtpList" ? "string[]" : scalar));
@@ -252,7 +253,7 @@ function parameters(spec: ReadSpec) {
     if (spec.method === "GET" && spec.teamsSelf && (segment === "{user-id}" || segment === accessSegment)) continue;
     if (window === "utc" && (segment === occurrenceSegment || segment === reminderSegment || segment === typedReminderSegment)) continue;
     if (sharedMailboxHelpers && segment === inboxSegment) continue;
-    if (spec.method === "GET" && spec.driveSearch && segment === searchSegment) continue;
+    if (spec.method === "GET" && (spec.driveSearch || lookup === "search") && segment === searchSegment) continue;
     if (spec.method === "GET" && spec.workbook && segment === addressSegment) continue;
     if (segment === "{onenoteResource-id}" && spec.method === "GET" && (spec.binary === "noteResource" || spec.binary === "noteLocationResource")) continue;
     if (segment === "$value" && spec.method === "GET" && (spec.binary === "photo" || spec.binary === "todoText")) continue;
@@ -485,7 +486,8 @@ export function defineRead(descriptor: ReadSpec) {
   if (window) calendarWindow(spec.example, window === "utc");
   if (spec.method === "POST" && spec.schedule) scheduleQuery(spec.example);
   if (spec.method === "POST" && spec.meetingTimes) meetingQuery(spec.example);
-  const sharing = sharingPolicy(spec);
+  const ownerRoles = ownerFile?.action === "roles" || ownerFile?.action === "permission";
+  const sharing = ownerRoles ? undefined : sharingPolicy(spec);
   const profileSummary = profileSummaryPolicy(spec);
   const shifts = shiftsPolicy(spec);
   const fields = projection(spec.fields, binary ? 16_000 : 4096, !!cells);
@@ -509,7 +511,7 @@ export function defineRead(descriptor: ReadSpec) {
   const workbook = spec.workbook;
   const root = spec.method === "GET" && spec.rootEvidence;
   if (workbook && target === "me" || root || ownerFile?.implicit) keys.unshift("driveId");
-  if (ownerFile?.action === "delta" && ownerFile.implicit) keys.push("rootId");
+  if (ownerFile?.implicit && spec.consumes?.rootId) keys.push("rootId");
   if (sharedMailboxHelpers && spec.consumes?.folderId) keys.push("folderId");
   const { produces, consumes } = spec;
   if (produces?.kind === "excel.task") requireSpec(spec.workbook && op === "excel.worksheet.tasks.list" && version === "beta");
@@ -676,8 +678,8 @@ export function defineRead(descriptor: ReadSpec) {
       if (window === "utc" && (slot === "startDateTime" || slot === "endDateTime")) {
         return op === "calendar.personal.reminders" ? reminderLiteral(args[slot]) : String(args[slot]);
       }
-      if (op === namedRoot && slot === "item-path") return namedSegment(args.name);
-      if (spec.method === "GET" && spec.driveSearch && slot === "q") return driveLiteral(args.q);
+      if ((op === namedRoot || ownerFile?.action === "byName" || library?.history?.lookup === "byName") && slot === "item-path") return namedSegment(args.name);
+      if (spec.method === "GET" && (spec.driveSearch || ownerFile?.action === "search" || library?.history?.lookup === "search") && slot === "q") return driveLiteral(args.q);
       if (spec.workbook && slot === "address" && typeof args.address === "string") return args.address;
       if (notes?.recent && slot === "includePersonalNotebooks") return String(args[slot]);
       const key = binary === "noteLocationResource" && slot === "onenotePage-id" ? "pageId" : spec.ids?.[slot];
@@ -812,6 +814,7 @@ export function defineRead(descriptor: ReadSpec) {
       if (spec.method === "GET" && spec.teamsUser) tenantParticipant(row, identity?.tid);
       if (shifts && !scheduleRow(shifts, row, args.teamId, identity, single)) throw new GraphError("provider_error");
       if (spec.source === "Teams") checkTeamsView(row, op, identity?.tid);
+      if (ownerRoles || library?.history?.roles) sharingRow(row, false);
       const item = fields.project(sharing ? sharingRow(row, sharing.status) : taskData ? taskRow(taskData, row, identity?.oid) :
         spec.method === "GET" && spec.teamsText ? teamsMessage(row, op) : row);
       if (calendarAttachment) projectCalendarAttachment(item);

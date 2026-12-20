@@ -1,3 +1,4 @@
+import { roleReads } from "../../src/reads/file-selectors.ts";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
@@ -14,7 +15,7 @@ const item = { id: "Selected", name: "Private", size: 321, eTag: "PrivateVersion
   parentReference: parent, shared: { owner: drive.owner, sharedBy: "PRIVATE" },
   sharepointIds: { tenantId: identity.tid, siteId: parent.siteId, webId: crypto.randomUUID(), listId: crypto.randomUUID() } };
 const status = "files.sharing.status", roles = "files.sharing.roles";
-const reads = [listDrives, rootChildren, itemChildren, ...sharingReads];
+const reads = [listDrives, rootChildren, itemChildren, ...sharingReads, ...roleReads.filter(r => ["me", "users", "drives"].includes(r.transport.target))];
 const endpoint = "https://graph.microsoft.com/beta/drives/b!private/items/Selected/permissions?%24select=roles";
 const metadata = "https://graph.microsoft.com/v1.0/drives/b!private/items/Selected?%24select=" +
   "id%2Cshared%2CparentReference%2CremoteItem%2CsharepointIds%2CeTag%2Cdeleted%2Cmalware%2CpendingOperations";
@@ -148,3 +149,55 @@ test("sharing contracts admit no direct permission shortcut, secret fields, alte
     }
   }
 });
+
+for (const target of ["me", "users"]) {
+  test(target + " permission selectors require a checked owned item, the matching list and fresh status on both sides", async t => {
+    const { reader, grant, replies, select, trace, requests, saved } = fixture(t);
+    const args = await select();
+    const prefix = "files.owner." + target + ".";
+    const origin = "https://graph.microsoft.com/";
+    const path = (target === "me" ? "me" : "users/" + identity.oid) + "/drive/items/Selected";
+    const permission = { id: "1", roles: ["write"], link: { webUrl: "PRIVATE" }, invitation: { email: "PRIVATE" },
+      shareId: "PRIVATE", grantedToV2: { user: "recipient" } };
+    const page = { value: [permission] };
+    replies.push(item, page, item);
+    const first = await reader.read(grant, prefix + "roles", args);
+    const permissionId = ref(first);
+    const expected = { id: permissionId, roles: ["write"] };
+    assert.deepEqual(first.items, [expected]);
+    assert.equal(requests.at(-2), origin + "beta/" + path + "/permissions?%24select=id%2Croles");
+    assert.ok(requests.at(-3)?.startsWith(origin + "v1.0/" + path + "?"));
+    assert.equal(requests.at(-3), requests.at(-1));
+    const point = prefix + "permission";
+    const selected = { ...args, permissionId };
+    const count = requests.length;
+    await assert.rejects(reader.read(grant, point, { ...args, permissionId: "1" }));
+    await assert.rejects(reader.read(grant, "files.owner." + (target === "me" ? "users" : "me") + ".permission", selected));
+    for (const withheld of [status, point, prefix + "roles"]) {
+      await assert.rejects(reader.read({ ...grant, rights: grant.rights.filter(r => r.id !== withheld) }, point, selected));
+    }
+    assert.equal(requests.length, count);
+    replies.push(item, permission, item);
+    assert.deepEqual((await reader.read(grant, point, selected)).items, [expected]);
+    assert.equal(requests.at(-2), origin + "beta/" + path + "/permissions/1?%24select=id%2Croles");
+    assert.deepEqual(trace.slice(-3), [point, point, point]);
+    const explicit = "files.owner.drives.permission";
+    if (target === "me") {
+      replies.push(item, permission, item);
+      assert.deepEqual((await reader.read(grant, explicit, selected)).items, [expected]);
+      assert.equal(requests.at(-2), origin + "beta/drives/b!private/items/Selected/permissions/1?%24select=id%2Croles");
+      assert.equal(requests.at(-1), metadata);
+    } else await assert.rejects(reader.read(grant, explicit, selected));
+    const records = saved.size;
+    for (const change of [{ roles: ["unsupported"] }, { id: "other" }, { "@removed": {} }]) {
+      replies.push(item, { ...permission, ...change }, item);
+      await assert.rejects(reader.read(grant, point, selected));
+    }
+    replies.push(item, page, { ...item, eTag: "changed" });
+    await assert.rejects(reader.read(grant, prefix + "roles", args));
+    replies.push({ ...item, parentReference: { ...parent, driveId: "b!other" } });
+    await assert.rejects(reader.read(grant, point, selected));
+    assert.equal(saved.size, records);
+    assert.equal(replies.length, 0);
+  });
+}
