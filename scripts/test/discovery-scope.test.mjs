@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { requiresSource } from "../../apps/m365/src/scoped-read-intent.ts";
 import { evidenceReads, extraReads } from "@m365mcp/graph/src/registry.ts";
 import { createWorkloadDiscovery, discoveryOption } from "../../apps/m365/src/discovery.ts";
 
@@ -71,6 +72,11 @@ async function query(id, state, locale, task) {
     return "";
   });
 }
+test("site branch relationships require source evidence independently of child labels", () => {
+  assert.equal(requiresSource("sharepoint.taxonomy.branchRelations"), true);
+  assert.equal(requiresSource("sharepoint.taxonomy.relations"), false);
+});
+
 const locales = ["en", "es", "ja"];
 for (const [id, prompts] of Object.entries(tasks)) {
   test("localized read routing preserves the selected source for " + id, async () => {
@@ -82,6 +88,10 @@ for (const [id, prompts] of Object.entries(tasks)) {
         const off = await query(id, "off", locale, task);
         assert.equal(off.split("\n")[1], id + " " + operation.label[locale] + " off", task);
         assert.doesNotMatch(off, / -> |args |example /);
+        const pending = await query(id, "admin-pending", locale, task);
+        const guidance = ["Wait for administrator approval.", "Espera la aprobación del administrador.", "管理者の承認をお待ちください。"];
+        assert.equal(pending, ["rev test", id + " " + operation.label[locale] + " admin-pending", guidance[i]].join("\n"), task);
+        assert.doesNotMatch(pending, / -> |args |example |intentId/);
         assert.doesNotMatch(await query(id, "hidden", locale, task), /\w+\.\w+| -> /, task);
       }
     }
@@ -103,7 +113,7 @@ for (const [id, ...prompts] of [
 ]) {
   test("incompatible ownership, fields or actions stay quiet for " + id, async () => {
     for (const [i, locale] of locales.entries()) {
-      for (const state of ["on", "off", "hidden"]) {
+      for (const state of ["on", "off", "admin-pending", "hidden"]) {
         const result = await query(id, state, locale, prompts[i]);
         assert.doesNotMatch(result, /\w+\.\w+| -> | off\n/, prompts[i]);
       }

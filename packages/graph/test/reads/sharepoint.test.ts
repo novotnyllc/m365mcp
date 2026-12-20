@@ -528,7 +528,7 @@ test("the library item exception cannot be reused to request content or skip anc
 
 test("general taxonomy requires an exact global group name and rechecks the set's group before traversal", async t => {
   const { reader, grant, respond, followed, calls, read, denied } = fixture(t);
-  const group = { id: other, displayName: "Children's books", scope: "global" };
+  const group = { id: other, displayName: "Children's books", scope: "global", parentSiteId: null };
   const name = group.displayName;
   const base = "beta/termStore";
   const op = "sharepoint.terms.";
@@ -538,12 +538,17 @@ test("general taxonomy requires an exact global group name and rechecks the set'
   };
   await denied("terms.groups", {});
   await denied("terms.groups", { name: " " });
-  for (const patch of [{ scope: "siteCollection" }, { scope: "system" }, { parentSiteId: site.id }, { displayName: "Other" }]) {
+  for (const patch of [{ scope: "siteCollection" }, { scope: "system" }, { parentSiteId: undefined }, { displayName: "Other" }]) {
     await assert.rejects(load("groups", { name }, { value: [{ ...group, ...patch }] }), { code: "provider_error" });
   }
-  const groupId = (await load("groups", { name }, { value: [group] })).id;
+  const siteOwned = { ...group, scope: "global", parentSiteId: site.id };
+  await assert.rejects(load("groups", { name }, { value: [siteOwned] }), { code: "provider_error" });
+  const match = await load("groups", { name }, { value: [group] });
+  assert.ok(!("parentSiteId" in match));
+  const groupId = match.id;
   const url = new URL(calls.at(-1)!.url);
   assert.equal(url.pathname, "/" + base + "/groups");
+  assert.equal(url.searchParams.get("$select"), "id,displayName,scope,parentSiteId");
   assert.equal(url.searchParams.get("$filter"), "displayName eq 'Children''s books'");
   assert.equal(url.searchParams.get("$top"), "5");
   assert.match(String(groupId), /^ref_/);
@@ -552,16 +557,23 @@ test("general taxonomy requires an exact global group name and rechecks the set'
   await denied("terms.sets", { groupId: local.id });
   await denied("taxonomy.sets", { ...siteArgs, groupId });
   await denied("terms.sets", { groupId: other });
+  for (const row of [siteOwned, { ...group, parentSiteId: undefined }]) {
+    await assert.rejects(load("group", { groupId }, row), { code: "provider_error" });
+  }
   const checked = await load("group", { groupId }, group);
+  assert.equal(new URL(calls.at(-1)!.url).searchParams.get("$select"), "id,displayName,scope,parentSiteId");
+  assert.ok(!("parentSiteId" in checked));
   assert.equal(checked.id, groupId);
   const set = { id: collection, localizedNames: [{ languageTag: "en-US", name: "Fiction" }] };
   const picked = { groupId, setId: (await load("sets", { groupId }, { value: [set] })).id };
   await denied("terms.terms", picked);
-  for (const parentGroup of [undefined, { ...group, id: web }, { ...group, scope: "siteCollection" }]) {
+  for (const parentGroup of [undefined, siteOwned, { ...group, parentSiteId: undefined }, { ...group, id: web }, { ...group, scope: "siteCollection" }]) {
     await assert.rejects(load("set", picked, { ...set, parentGroup }), { code: "provider_error" });
   }
-  const setId = (await load("set", picked, { ...set, parentGroup: group })).id;
-  assert.equal(new URL(calls.at(-1)!.url).searchParams.get("$expand"), "parentGroup");
+  const verifiedSet = await load("set", picked, { ...set, parentGroup: group });
+  assert.ok(!("parentGroup" in verifiedSet) && !("parentSiteId" in verifiedSet));
+  const setId = verifiedSet.id;
+  assert.equal(new URL(calls.at(-1)!.url).searchParams.get("$expand"), "parentGroup($select=id,scope,parentSiteId)");
   const args = { groupId, setId };
   const rootTerm = { id: web, labels: [{ name: "Mystery", languageTag: "en", isDefault: true, hidden: "PRIVATE" }] };
   const termId = (await load("terms", args, { value: [rootTerm] })).id;

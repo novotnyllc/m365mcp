@@ -385,7 +385,7 @@ export const renderChoices: NonNullable<BrokerOptions["renderChoices"]> = (_, ri
   function individualRows(items: Choice[]) {
     // Group only reviewed read choices. Verb-specific changes and program
     // permissions remain visible individually, even with matching scopes.
-    const byTopic = Map.groupBy(items, item => item.right.readChoice?.topic ?? "");
+    const byTopic = Map.groupBy(items, item => item.right.readChoice?.section ?? item.right.readChoice?.topic ?? "");
     return Array.from(byTopic, ([topic, group]) => {
       const right = group[0]!.right;
       const info = right.readChoice;

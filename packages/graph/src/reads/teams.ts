@@ -617,7 +617,7 @@ export const familyTeamsReads: readonly ReadContract[] = [
   }),
   defineRead({
     ...accountChat, op: "teams.userChat", paging: "single",
-    label: { en: "Check my chat type and dates", es: "Consultar el tipo y las fechas de mi chat", ja: "自分のチャットの種類と日時を確認" },
+    label: { en: "Check my chat type and dates (signed-in user ID)", es: "Consultar el tipo y las fechas de mi chat (id. del usuario actual)", ja: "自分のチャットの種類と日時を確認（サインイン中のユーザー ID）" },
     description: "Show the selected chat’s type, creation date and last update for your signed-in account.",
     terms: "chat type created updated tipo fechas chat チャット 種類 作成 更新",
     path: userPath, operationId: "users.GetChats", documentation: "chat-get",
@@ -625,7 +625,7 @@ export const familyTeamsReads: readonly ReadContract[] = [
   }),
   defineRead({
     ...accountChat, op: "teams.userChatMembers", skipTop: true,
-    label: { en: "Select a participant in my chat", es: "Seleccionar un participante de mi chat", ja: "自分のチャットの参加者を選択" },
+    label: { en: "Select a participant in my chat (signed-in user ID)", es: "Seleccionar un participante de mi chat (id. del usuario actual)", ja: "自分のチャットの参加者を選択（サインイン中のユーザー ID）" },
     description: "List names to select a participant in a chat for your signed-in account. Participants can include guests.",
     terms: "chat select participant names elegir participante chat チャット 参加者 選択",
     path: userPath + "/members", operationId: "users.chats.ListMembers", documentation: "chat-list-members",
@@ -633,7 +633,7 @@ export const familyTeamsReads: readonly ReadContract[] = [
   }),
   defineRead({
     ...accountChat, op: "teams.userChatMember", paging: "single",
-    label: { en: "Check a participant’s roles in my chat", es: "Consultar los roles de un participante de mi chat", ja: "自分のチャットの参加者の役割を確認" },
+    label: { en: "Check a participant’s roles in my chat (signed-in user ID)", es: "Consultar los roles de un participante de mi chat (id. del usuario actual)", ja: "自分のチャットの参加者の役割を確認（サインイン中のユーザー ID）" },
     description: "Check the selected participant’s name and roles in one chat for your signed-in account.",
     terms: "chat participant roles roles participante chat チャット 参加者 役割",
     path: userPath + "/members/{conversationMember-id}", operationId: "users.chats.GetMembers", documentation: "chat-get-members",
@@ -643,7 +643,7 @@ export const familyTeamsReads: readonly ReadContract[] = [
   }),
   defineRead({
     ...accountChat, op: "teams.userMessages", scope: "Chat.Read",
-    label: { en: "Select a message in my chat", es: "Seleccionar un mensaje de mi chat", ja: "自分のチャットのメッセージを選択" },
+    label: { en: "Select a message in my chat (signed-in user ID)", es: "Seleccionar un mensaje de mi chat (id. del usuario actual)", ja: "自分のチャットのメッセージを選択（サインイン中のユーザー ID）" },
     description: "List message types and dates in one chat for your signed-in account. Microsoft requires access to chat messages.",
     terms: "chat messages dates type mensajes fechas tipo チャット メッセージ 日時",
     path: userPath + "/messages", operationId: "users.chats.ListMessages", documentation: "chat-list-messages",
@@ -652,14 +652,14 @@ export const familyTeamsReads: readonly ReadContract[] = [
   }),
   defineRead({
     ...accountMessage, ...messageContent, op: "teams.userMessage",
-    label: { en: "Read a selected message in my chat", es: "Leer un mensaje seleccionado de mi chat", ja: "自分のチャットで選択したメッセージを読む" },
+    label: { en: "Read a selected message in my chat (signed-in user ID)", es: "Leer un mensaje seleccionado de mi chat (id. del usuario actual)", ja: "自分のチャットで選択したメッセージを読む（サインイン中のユーザー ID）" },
     description: "Read one message’s text, dates, mention labels and attachment names and types for your signed-in account. Omit links and files.",
     terms: "chat message mentions attachment names mensaje chat menciones adjuntos チャット 本文 メンション 添付",
     path: userMessagePath, operationId: "users.chats.GetMessages", matchArgs: { chatId: "chatId" },
   }),
   defineRead({
     ...accountMessage, ...hostedContent, op: "teams.userHosted",
-    label: { en: "List inline items in my chat message", es: "Listar elementos insertados en un mensaje de mi chat", ja: "自分のチャットメッセージの埋め込み項目を一覧表示" },
+    label: { en: "List inline items in my chat message (signed-in user ID)", es: "Listar elementos insertados en un mensaje de mi chat (id. del usuario actual)", ja: "自分のチャットメッセージの埋め込み項目を一覧表示（サインイン中のユーザー ID）" },
     description: "List protected references to inline items in a selected message without downloading media. Microsoft requires access to chat messages.",
     terms: "chat inline references elementos insertados chat チャット 埋め込み 項目",
     path: userMessagePath + "/hostedContents", operationId: "users.chats.messages.ListHostedContents",
@@ -667,7 +667,7 @@ export const familyTeamsReads: readonly ReadContract[] = [
   }),
   defineRead({
     ...hostedItem(accountMessage, "teams.userHosted"), op: "teams.userHostedItem", topic: "teams.chats",
-    label: { en: "Check an inline item in my chat", es: "Comprobar un elemento insertado de mi chat", ja: "自分のチャットの埋め込み項目を確認" },
+    label: { en: "Check an inline item in my chat (signed-in user ID)", es: "Comprobar un elemento insertado de mi chat (id. del usuario actual)", ja: "自分のチャットの埋め込み項目を確認（サインイン中のユーザー ID）" },
     description: "Check that one inline item still exists in the selected message. Return its protected reference without downloading media.",
     terms: "chat inline item check comprobar elemento insertado chat チャット 埋め込み 確認",
     scope: "Chat.Read", path: userMessagePath + "/hostedContents/{chatMessageHostedContent-id}",

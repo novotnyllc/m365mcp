@@ -270,11 +270,11 @@ test("requested photo sizes are a closed choice and cannot become arbitrary path
   }
 });
 
-test("profile photo choices are independently scoped, bound to their reviewed issuer and held offline", () => {
+test("profile photo choices are independently scoped, bound to their reviewed issuer and direct-only", () => {
   assert.equal(photoReads.length, 8);
   for (const spec of photoSpecs()) {
     const read = photoReads.find(item => item.operation.op === spec.op);
-    assert(read && evidenceReads.includes(read) && !extraReads.includes(read));
+    assert(read && evidenceReads.includes(read) && extraReads.includes(read));
     const example = Object.fromEntries(Object.keys(spec.args).map(key => [key, key === "size" ? "48x48" : member.id]));
     const descriptor = { ...spec, label: read.operation.label, example, description: "Image", source: "Profile", terms: "photo" };
     defineRead(descriptor);

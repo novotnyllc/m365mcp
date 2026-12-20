@@ -435,10 +435,10 @@ test("assignment summaries compare the signed-in identity without disclosing use
   assert.equal(calls.length, before);
 });
 
-test("held Task reads require separate registration", () => {
+test("direct Task reads are individually registered", () => {
   for (const read of heldTaskReads) {
     assert.ok(evidenceReads.includes(read));
-    assert.ok(!extraReads.includes(read));
+    assert.ok(extraReads.includes(read));
   }
 });
 

@@ -20,7 +20,8 @@ const values: Record<string, unknown> = { driveId: exampleDriveId, rootId: "root
 export const ownerReads: readonly ReadContract[] = Object.freeze(ownerSpecs().map(spec => {
   const [title, spanish, japanese] = labels[spec.op.slice(spec.op.lastIndexOf(".") + 1)]!;
   const direct = spec.target === "drives" || spec.op.endsWith(".list");
-  const suffix = direct ? ["", "", ""] : spec.target === "me" ?
+  const suffix = spec.target === "drives" && (spec.op.endsWith(".version") || spec.op.endsWith(".delta"))
+    ? [" in the checked drive", " en la unidad verificada", "（確認済みドライブ）"] : direct ? ["", "", ""] : spec.target === "me" ?
     [" in my default drive", " en mi unidad predeterminada", "（既定のドライブ）"] :
     [" via my signed-in account", " desde mi cuenta actual", "（サインイン中のアカウント）"];
   const label = { en: title + suffix[0], es: spanish + suffix[1], ja: japanese + suffix[2] };

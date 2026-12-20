@@ -44,7 +44,8 @@ function child(key: string, slot: string, kind: string, from: string) {
 }
 
 function labels(en: string, es: string, ja: string, description: string) {
-  return { label: { en, es, ja }, description, terms: [en, es, ja].join(" ") };
+  const label = { en: en + " (signed-in user ID)", es: es + " (id. del usuario actual)", ja: ja + "（サインイン中のユーザー ID）" };
+  return { label, description, terms: [en, es, ja].join(" ") };
 }
 
 const accountReads: readonly ReadSpec[] = [

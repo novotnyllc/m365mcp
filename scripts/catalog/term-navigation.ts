@@ -124,7 +124,7 @@ async function report(dir: string, file: string) {
   const contracts = trustedReads(evidenceReads).filter(t => /^sharepoint\.(terms|taxonomy)\./.test(t.id))
     .sort((a, b) => a.id.localeCompare(b.id, "en"));
   assert.equal(createHash("sha256").update(JSON.stringify(contracts)).digest("hex"),
-    "1b4309339ef46a2c3938c1f1c0ff90c0fd677989f00b7a425a287dc4912f1054", "review the exact taxonomy authorities");
+    "183f6556df4ba80727871d08d50ea5c8247ad3c96fd16f37fec233bc65a32e9d", "review the exact taxonomy authorities");
   const reads = new Map(contracts.map(t => [t.id, t]));
   for (const version of ["v1.0", "beta"] as const) {
     const paths = navigationInputs(dir, version);

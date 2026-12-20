@@ -37,15 +37,15 @@ const inTerm = {
 const pins = [
   { ...base, op: "sharepoint.terms.languages", path: "/termStore", operationId: "termStore.store.GetStore",
     documentation: "termstore-store-get", paging: "single", fields: { defaultLanguageTag: "string", languageTags: ["string"] } },
-  { ...base, op: groups, path: "/termStore/groups", operationId: "termStore.ListGroups", documentation: "termstore-list-groups",
+  { ...base, revision: "2", op: groups, path: "/termStore/groups", operationId: "termStore.ListGroups", documentation: "termstore-list-groups",
     args: { name: "text" }, filter: { field: "displayName", op: "eq", arg: "name" }, fields: groupFields,
     produces: { field: "id", kind: groups } },
-  { ...base, ...inGroup, op: "sharepoint.terms.group", path: group, operationId: "termStore.GetGroups",
+  { ...base, ...inGroup, revision: "2", op: "sharepoint.terms.group", path: group, operationId: "termStore.GetGroups",
     documentation: "termstore-group-get", paging: "single", fields: groupFields },
   { ...base, ...inGroup, op: sets, path: group + "/sets", operationId: "termStore.groups.ListSets",
     documentation: "termstore-group-list-sets", fields: { id: "guid", localizedNames: names },
     produces: { field: "id", kind: sets } },
-  { ...base, ...inGroupSet, op: checked, path: set, operationId: "termStore.GetSets", documentation: "termstore-set-get",
+  { ...base, ...inGroupSet, revision: "2", op: checked, path: set, operationId: "termStore.GetSets", documentation: "termstore-set-get",
     paging: "single", termSet: true, ids: inSet.ids, matchArgs: { "parentGroup.id": "groupId" },
     fields: { id: "guid", localizedNames: names, createdDateTime: date }, produces: { field: "id", kind: checked } },
   { ...base, ...inSet, op: terms, path: set + "/children", operationId: "termStore.sets.ListChildren",
@@ -78,11 +78,19 @@ export function generalTermPolicy(spec: ReadSpec) {
   }
 }
 
+// The pinned group-get example returns scope=global even for a group
+// carrying a site ID. Require explicit null on every checked general group.
+// Evidence is selected privately and never becomes a public result field.
+export function generalGroupEvidence(op: string) {
+  if (op === groups || op === "sharepoint.terms.group") return { select: "parentSiteId", parentSiteId: null };
+  if (op === checked) return { expand: "parentGroup($select=id,scope,parentSiteId)", parentSiteId: null };
+}
+
 export function checkGeneralTerm(op: string, row: unknown, args: Record<string, unknown>) {
   if (!object(row)) throw new GraphError("provider_error");
   if (op === groups || op === "sharepoint.terms.group" || op === checked) {
     const parent = op === checked ? row.parentGroup : row;
-    if (!object(parent) || parent.scope !== "global" || parent.parentSiteId != null) throw new GraphError("provider_error");
+    if (!object(parent) || parent.scope !== "global" || parent.parentSiteId !== null) throw new GraphError("provider_error");
   }
   if (op === children && row.id === args.termId) throw new GraphError("provider_error");
   if (op.endsWith("Relations") || op.endsWith(".relations")) {

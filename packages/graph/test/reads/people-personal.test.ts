@@ -58,11 +58,12 @@ function setup(t: TestContext) {
   return { reader, grant, calls, read, pick };
 }
 
-test("each personal adapter pins its target, scope, projection and selector source and stays outside runtime", () => {
+test("each personal adapter pins its target, scope, projection and selector source and eligibility", () => {
   assert.equal(personalPeopleReads.length, 26);
   for (const spec of personalPeopleSpecs()) {
     const item = personalPeopleReads.find(r => r.right.id === spec.op);
-    assert(item && evidenceReads.includes(item) && !extraReads.includes(item));
+    assert(item && evidenceReads.includes(item));
+    assert.equal(extraReads.includes(item), !["people.contacts.childCompanies", "people.contacts.childCategories"].includes(item.right.id));
     assert.deepEqual(item.right.scopes, [spec.op === "people.personal.suggestions" ? "People.Read" : "Contacts.Read"]);
     const example = "args" in spec ? Object.fromEntries(Object.keys(spec.args).map(key => [key, "example="])) : {};
     const descriptor = { ...spec, label: item.operation.label, source: "Outlook", terms: "contact", description: "contact", example };

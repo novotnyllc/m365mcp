@@ -8,6 +8,11 @@ import { locales, release } from "../src/release-selection.ts";
 
 // Independent of the candidate generator. State exactly what can be returned
 // and the shortest authorized path for each operation, including checked parents.
+const priorGlobalTerms = new Map([
+  ["sharepoint.terms.groups", "6aSyt4ox9H-5KFr-BIIBv3VFlLzPam7pc_6gtq9eNEs"],
+  ["sharepoint.terms.group", "_qAtiG2akLHzcWVcAo_rFUqXzAvh3PF8WF0nWqtttSM"],
+  ["sharepoint.terms.set", "KkBclm4TxqoVznKuPcgrKkJOGvSCRQ7xYdzW3zAqXEk"],
+]);
 const rows = [];
 function add(id, scope, fields, path = [], version = "v1.0") {
   rows.push({ id, scope, fields, path, version });
@@ -93,7 +98,7 @@ test("reviewed navigation paths pin exact scopes, responses and direct read auth
     assert.ok(contract, id);
     const { right, transport } = contract;
     assert.deepEqual([right.effect, right.revision, right.scopes, transport.method, transport.version],
-      ["read", "1", [scope], "GET", version], id);
+      ["read", priorGlobalTerms.has(id) ? "2" : "1", [scope], "GET", version], id);
     assert.deepEqual(JSON.parse(transport.projection), fields, id);
     assert.equal(programSupported(contract), false, id);
     assert.ok(!supported.has(id) && !searched.includes(id) && !release.canPropose(all, id), id);
@@ -174,4 +179,43 @@ test("exact names, item metadata and a shared library cannot replace an owner-dr
     assert.ok(!html.includes('value="' + id + '"'));
     await assert.rejects(release.discovery.discover(restricted, { op: id }, {}), { code: "unavailable" });
   }
+});
+
+test("global terms need fresh parent proof after upgrade and after rollback", async t => {
+  const f = fixture(t);
+  t.after(() => f.db.db.close());
+  const ids = ["languages", "groups", "group", "sets", "set", "terms"].map(name => base + name);
+  const current = picks(ids);
+  const previous = current.map(right => priorGlobalTerms.has(right.id)
+    ? { ...right, revision: "1", limits: priorGlobalTerms.get(right.id) } : right);
+  for (const [id, limits] of priorGlobalTerms) {
+    assert.notEqual(byId.get(id).limits, limits);
+    for (const patch of [{ limits }, { revision: "1" }]) {
+      const changed = current.map(right => right.id === id ? { ...right, ...patch } : right);
+      assert.equal(release.canRead(grant(changed), id), false);
+    }
+  }
+  assert.ok(!release.canRead(grant(previous), base + "terms"));
+  assert.ok(release.canRead(grant(current), base + "terms"));
+  const configure = rights => {
+    f.options.rights = rights;
+    f.restart();
+  };
+  const inspect = async account => (await (await f.call(account.access_token)).json()).rights.sort();
+  const retained = [base + "languages"];
+  const scopes = ["TermStore.Read.All"];
+  Object.assign(f.tenant, { rights: ids, approved: scopes, reviewed: scopes });
+  configure(previous);
+  const original = await f.connect(ids);
+  configure(current);
+  assert.deepEqual(await inspect(original), retained);
+  configure(previous);
+  assert.deepEqual(await inspect(original), retained);
+  configure(current);
+  const approved = await f.connect(ids);
+  assert.deepEqual(await inspect(approved), ids.toSorted());
+  configure(previous);
+  assert.deepEqual(await inspect(approved), retained);
+  configure(current);
+  assert.deepEqual(await inspect(approved), retained);
 });

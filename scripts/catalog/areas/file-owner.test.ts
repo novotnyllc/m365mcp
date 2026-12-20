@@ -14,7 +14,7 @@ function row(id: string, path: string, page: string): Source {
       selector: path.split("/")[1]!, body: false, unusual: false, parameters: [] };
 }
 
-test("owner evidence pins selectors and both metadata probes without promoting a read", () => {
+test("owner evidence pins selectors and both metadata probes while redirect downloads remain held", () => {
   const registry = new Map(trustedReads(evidenceReads).map(t => [t.id, t]));
   verifyPrerequisites([...registry.values()]);
   const scopes = new Map([["v1.0:api/driveitem-get.md", ["Files.Read"]]]);
@@ -24,7 +24,8 @@ test("owner evidence pins selectors and both metadata probes without promoting a
   assert.equal(primaries.length, ownerReads.length);
   assert.equal(ownerProofs.length, 35);
   for (const read of ownerReads) {
-    assert(evidenceReads.includes(read) && !extraReads.includes(read));
+    assert(evidenceReads.includes(read));
+    assert.equal(extraReads.includes(read), !read.right.id.endsWith(".textDownload"));
     const t = read.transport;
     const proof = primaries.find(p => p.kind !== "excluded" && p.transportId === t.id);
     assert(proof && proof.kind !== "excluded");

@@ -46,19 +46,29 @@ import { driveWorkbookSpecs } from "./workbook-drive.ts";
 const driveWorkbooks = driveWorkbookSpecs().map(spec => defineRead(spec));
 const typedCalculations = [...booleanCalculations, ...dateCalculations, ...textCalculations];
 const membershipChecks = new Set(["teams.associatedTeams", "teams.myChatMembers", "teams.myChannelAccess"]);
+const pendingSelectors = new Set(["calendar.mailbox.view", "people.contacts.childCompanies", "people.contacts.childCategories"]);
 const pendingReads: readonly ReadContract[] = [
   ...heldTeamsReads.filter(read => !membershipChecks.has(read.right.id)),
-  ...channelRosterReads,
-  ...ownerReads, ...defaultItemReads, ...libraryHistoryReads,
-  ...locationMediaReads,
-  ...photoReads, ...personalPeopleReads,
-  ...familyTeamsReads,
-  ...heldTaskReads,
-  ...boardReads,
-  ...calendarDeltaReads, ...selfCalendarReads,
+  ...channelRosterReads, ...defaultItemReads, ...libraryHistoryReads,
+  ...locationMediaReads, ...boardReads,
   ...groupCalendarReads, ...availabilityReads,
   ...profileSummaries, ...facetReads,
+  ...personalPeopleReads.filter(read => pendingSelectors.has(read.right.id)),
+  ...selfCalendarReads.filter(read => pendingSelectors.has(read.right.id)),
 ];
+const directReads: readonly ReadContract[] = [
+  ...ownerReads,
+  ...photoReads, ...personalPeopleReads.filter(read => !pendingSelectors.has(read.right.id)),
+  ...familyTeamsReads,
+  ...heldTaskReads,
+  ...calendarDeltaReads, ...selfCalendarReads.filter(read => !pendingSelectors.has(read.right.id)),
+];
+
+// Redirect targets need separate proof. New Teams scopes need a distinct
+// tenant consent review before they become candidates.
+const awaitingProof = directReads.filter(({ right }) =>
+  right.id === "files.owner.me.textDownload" || right.id === "files.owner.users.textDownload" ||
+  right.scopes.includes("TeamworkSection.Read") || right.scopes.includes("UserTeamwork.Read"));
 
 // Eligible for separate consent and review in the application release snapshot.
 const candidates: readonly ReadContract[] = [
@@ -76,12 +86,12 @@ const candidates: readonly ReadContract[] = [
 // Explicit catalog evidence only. Runtime grants are selected independently.
 export const evidenceReads: readonly ReadContract[] = Object.freeze([
   ...calendar, ...excel, ...files, driveRootGet, rootByName, ...officeReads, ...mail, memberLookup, ...sharedInboxReads,
-  ...meetings, ...eventReadContracts, ...onenote, ...people, ...sharepoint, ...tasks, ...teams, ...candidates, ...pendingReads,
+  ...meetings, ...eventReadContracts, ...onenote, ...people, ...sharepoint, ...tasks, ...teams, ...candidates, ...pendingReads, ...directReads,
 ]);
 
 // The app independently selects from the approved candidates.
 export const extraReads = Object.freeze(evidenceReads.filter(read =>
-  read !== textDownload && !pendingReads.includes(read)));
+  read !== textDownload && !pendingReads.includes(read) && !awaitingProof.includes(read)));
 export const extraChanges: readonly ChangeContract[] = Object.freeze([
   ...calendarChanges, ...mailChanges, disableRule, ...reviewedActions, ...noteChanges, ...peopleChanges, ...siteChanges, ...taskChanges, ...teamChanges,
   ...homeChanges, ...workbookChanges, ...draftActions,

@@ -423,3 +423,34 @@ test("Files sharing requires an owner listing and an independent check before th
   assert.deepEqual(await read(roles, { driveId, driveItemId: checked.id }), { roles: ["read"] });
   assert.deepEqual(calls.slice(2), [itemPath, itemPath, rolePath, itemPath].map(path => "GET " + path));
 });
+
+test("Tasks.ReadWrite list changes are separate read-only paths with non-transferable cursors", async t => {
+  const direct = "tasks.todo.listDelta";
+  const self = "tasks.todo.self.listDelta";
+  const roots = ["/v1.0/me/todo/lists/delta", "/v1.0/users/" + oid + "/todo/lists/delta"];
+  const { execute, calls } = await connection(t, release, [direct, self], (path, params) => {
+    assert.ok(roots.includes(path));
+    const next = params.has("$skiptoken") || params.has("$deltatoken");
+    const row = { id: "PrivateList", displayName: "Travel", isShared: true, isOwner: false };
+    return Response.json({
+      value: next ? [] : [row],
+      [next ? "@odata.deltaLink" : "@odata.nextLink"]: "https://graph.microsoft.com" + path + (next ? "?$deltatoken=round" : "?$skiptoken=page"),
+    });
+  });
+  for (const [op, other, path] of [[direct, self, roots[0]], [self, direct, roots[1]]]) {
+    const before = calls.length;
+    assert.equal(await execute({ op, args: { userId: oid } }, true), "invalid_arguments");
+    assert.equal(await execute({ op: "tasks.todo.createList", args: {}, intentId: newIntentId() }), "unavailable");
+    const first = JSON.parse(await execute({ op, args: {} }, true));
+    assert.equal(first.items[0].displayName, "Travel");
+    assert.ok(first.cursor && !first.deltaCursor);
+    const end = JSON.parse(await execute({ op, args: {}, cursor: first.cursor }, true));
+    assert.ok(end.deltaCursor && !end.cursor);
+    assert.doesNotMatch(JSON.stringify([first, end]), /PrivateList|deltatoken|skiptoken|microsoft\.com/);
+    for (const cursor of [first.cursor, end.deltaCursor]) {
+      assert.equal(await execute({ op: other, args: {}, cursor }, true), "invalid_cursor");
+    }
+    assert.deepEqual(JSON.parse(await execute({ op, args: {}, cursor: end.deltaCursor }, true)).items, []);
+    assert.deepEqual(calls.slice(before), Array(3).fill("GET " + path));
+  }
+});

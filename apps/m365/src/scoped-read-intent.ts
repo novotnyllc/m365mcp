@@ -1,9 +1,10 @@
+import { directOnly, directRead } from './direct-read-intent.ts';
 import { maskValues } from './routing-policy.ts';
 
 // A shared noun isn't evidence for a particular reference issuer. These
 // reads require an explicit location, parent, or projection in the task.
 export function requiresSource(op: string) {
-  return /^(?:onenote\.(?:me|groups|sites)\.|sharepoint\.terms\.|sharepoint\.taxonomy\.(?:branch|descendant)|files\.sharing\.|teams\.(?:associatedTeams|myChatMembers|myChannelAccess)$|tasks\.(?:todo\.attachmentText|planner\.requirements)$)/.test(op);
+  return directOnly.test(op) || /^(?:onenote\.(?:me|groups|sites)\.|sharepoint\.terms\.|sharepoint\.taxonomy\.(?:branch|descendant)|files\.sharing\.|teams\.(?:associatedTeams|myChatMembers|myChannelAccess)$|tasks\.(?:todo\.attachmentText|planner\.requirements)$)/.test(op);
 }
 
 function notebook(q: string) {
@@ -87,6 +88,8 @@ function sharing(q: string) {
 }
 
 export function scopedRead(text: string) {
+  const target = directRead(text);
+  if (target !== undefined) return target;
   const q = maskValues(text).replace(/\p{Script=Latin}+/gu, part => part.normalize('NFD').replace(/\p{M}/gu, ''));
   const targets = [notebook(q), taxonomy(q), sharing(q)];
   if (/\b(?:associated teams|teams associated|equipos asociados)\b|関連(?:する)?チーム/.test(q))
@@ -111,6 +114,9 @@ export function scopedRead(text: string) {
 // Recheck intent with only the bound noun phrases normalized. A term
 // set is not an edit command, nor are labels a request to tag someone.
 export function readNouns(text: string, op: string) {
+  if (op.startsWith('teams.channelTag')) return text
+    .replace(/\b(?:mention )?tags?\b(?! (?:someone|them|him|her|me|us|everyone))/gu, 'label')
+    .replace(/\betiquetas?(?= de| del)/gu, 'categorías');
   if (op.startsWith('sharepoint.')) return text
     .replace(/\b(term|global) set\b/gu, '$1 collection')
     .replace(/\betiquetas (?=de)/gu, 'nombres ');
