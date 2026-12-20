@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { documentationSource, type Source } from "./families.ts";
-import { directory, sharedMailEvidence } from "./resolution-shared-mail.ts";
+import { resolutions } from "./areas/cross-workload-review.ts";
+import { directory, directoryPair, sharedMailEvidence } from "./resolution-shared-mail.ts";
 import type { Transport } from "./resolution.ts";
 
 const issuer = "mail.shared.lookup";
@@ -50,4 +51,15 @@ test("a delegated Inbox requires a separate grant, a protected member and curren
   for (const change of [{ sharedMailbox: false }, { sharedMailboxHelpers: [] }, { consumes: {} }]) {
     assert.throws(() => verify({ ...t, preconditions: JSON.stringify({ ...p, ...change }) }));
   }
+});
+
+test("the member-only lookup stays separate from the basic directory lookup and its alternate", () => {
+  const first = resolutions.find(row => row.sourceId === directory);
+  assert(first?.kind === "selected" && first.siblings?.length === 1);
+  const second = first.siblings[0]!;
+  directoryPair(first, second);
+  assert.throws(() => directoryPair({ ...first, scope: second.scope }, second));
+  assert.throws(() => directoryPair({ ...first, preconditions: second.preconditions }, second));
+  const alternate = resolutions.find(row => row.sourceId === "beta:users.user.ListUser");
+  assert(alternate?.kind === "alternate" && !alternate.siblings && alternate.scope === "User.ReadBasic.All");
 });
