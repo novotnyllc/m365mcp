@@ -4,10 +4,9 @@ import { classify, families, review, type Source } from "../families.ts";
 import { resolveSources, trustedReads, type Resolution, type SiblingProof } from "../resolution.ts";
 import { eventRoleOps } from "../../../packages/graph/src/event-roles.ts";
 import { eventReadContracts, reads as registered } from "../../../packages/graph/src/reads/meetings.ts";
-import { area, eventResolutions, resolutions as registeredProofs } from "./meetings.ts";
+import { area, eventResolutions, resolutions } from "./meetings.ts";
 
 const reads = [...registered, ...eventReadContracts];
-const resolutions = [...registeredProofs, ...eventResolutions];
 
 function op(method: string, path: string, documentation: readonly string[] = [], version = "v1.0"): Source {
   return {
@@ -159,8 +158,11 @@ test("retired meeting registration and virtual appointment resources are exclude
   assert.equal(link.status, undefined);
   assert.equal(link.target, "signed-in user's virtual appointments");
 });
-test("webinar and town hall reads stay build-only until their consent topic is reviewed", () => {
+test("webinar and town hall evidence covers exactly the separate event contracts", () => {
   assert.equal(registered.some(r => r.operation.topic === "meetings.events" || r.right.scopes.includes("VirtualEvent.Read")), false);
-  assert.equal(registeredProofs.some(r => r.kind !== "excluded" && r.transportId.startsWith("meetings.webinars.")), false);
+  const ids = eventResolutions.flatMap(r => r.kind === "selected"
+    ? [r.transportId, ...(r.siblings ?? []).map(s => s.transportId)] : []);
+  assert.deepEqual(ids.sort(), eventReadContracts.map(c => c.operation.op).sort());
+  assert.ok(eventResolutions.every(proof => resolutions.includes(proof)));
   assert.equal(eventReadContracts.length, 22);
 });

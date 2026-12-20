@@ -1,0 +1,159 @@
+import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import test, { type TestContext } from "node:test";
+import { defineChange } from "../src/change.ts";
+import { changes } from "../src/changes/excel.ts";
+import { exampleDriveId as drive } from "../src/drive-example.ts";
+import { listWorksheets } from "../src/reads/excel.ts";
+import { listDrives, rootChildren } from "../src/reads/files.ts";
+import { MailReader, type GraphGrant } from "../src/transport.ts";
+
+const change = changes[0]!;
+const tid = "00000000-0000-4000-8000-000000000001";
+const oid = "00000000-0000-4000-8000-000000000002";
+const book = {
+  id: "01BOOK", name: "Budget.xlsx", size: 100, eTag: '"version1"', cTag: '"content1"',
+  file: { mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" },
+  parentReference: { driveId: drive, id: "01ROOT", path: "/drive/root:" },
+  sharepointIds: { tenantId: tid, siteId: tid, webId: oid, listId: tid },
+};
+const sheet = { id: "{" + oid + "}", name: "Sheet1", visibility: "Visible" };
+const cell = { address: "Sheet1!B2", cellCount: 1, rowCount: 1, columnCount: 1 };
+const content = "Please review this total.";
+const payload = { cellAddress: cell.address, content, contentType: "plain" };
+const receipt = { ...payload, id: "{" + tid + "}", mentions: [], richContent: "" };
+
+async function fixture(t: TestContext, listed = book) {
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  const reads = [listDrives, rootChildren, listWorksheets];
+  const saved = new Map<string, string>();
+  const reader = new MailReader(() => ({
+    async get(_, key) { return saved.get(key); },
+    async put(_, value, _expires, verify) {
+      verify();
+      const key = String(saved.size + 1).padStart(43, "x");
+      saved.set(key, value);
+      return key;
+    },
+  }), { exec(query, ...params) { return db.prepare(query).all(...params); } }, reads);
+  const calls: Request[] = [];
+  const grant: GraphGrant = {
+    identity: { tid, oid }, clientId: "app", lineage: "first", generation: 1, revision: 1, rev: "current",
+    policyVersion: "v1", rights: [...reads.map(r => r.right), change.right],
+    recheck() {},
+    async dispatch(id, prepare) {
+      if (calls.length >= 7) assert.equal(id, change.right.id);
+      const start = prepare("synthetic");
+      this.recheck();
+      return start();
+    },
+  };
+  const pending = [
+    Response.json({ value: [{ id: drive, name: "OneDrive", driveType: "business", owner: { user: { id: oid } } }] }),
+    Response.json({ value: [listed] }), Response.json(listed),
+    Response.json({ id: "session-token", persistChanges: false }, { status: 201 }),
+    Response.json({ value: [{ ...sheet, position: 0 }] }), new Response(null, { status: 204 }), Response.json(listed),
+  ];
+  t.mock.method(globalThis, "fetch", async (wire: Request) => {
+    calls.push(wire);
+    const next = pending.shift();
+    assert(next);
+    return next;
+  });
+  const driveId = (await reader.read(grant, listDrives.operation.op, {})).items[0]?.id;
+  const driveItemId = (await reader.read(grant, rootChildren.operation.op, { driveId })).items[0]?.id;
+  const worksheetId = (await reader.read(grant, listWorksheets.operation.op, { driveId, driveItemId })).items[0]?.id;
+  const input = { driveId, driveItemId, worksheetId, address: "B2", content };
+  const plan = () => change.plan(grant, input, reader);
+  const preflight = () => pending.push(...[book, sheet, cell, book].map(row => Response.json(row)));
+  return { plan, preflight, input, reader, grant, pending, calls };
+}
+
+test("one protected Excel cell, reviewed again, grant-bound, echoed and checked by sheet ID", async t => {
+  const { plan, preflight, calls, pending } = await fixture(t);
+  const initial = plan();
+  preflight();
+  const approved = await initial.review();
+  assert.deepEqual(approved.fields.map(f => f.value), [drive, "/", "Budget.xlsx", "01BOOK", '"version1"', "Sheet1", cell.address, content]);
+  const confirm = plan();
+  preflight();
+  assert.deepEqual(await confirm.review(), approved);
+  const post = confirm.prepare(approved, "synthetic");
+  pending.push(Response.json(receipt, { status: 201 }), Response.json(sheet));
+  assert.deepEqual(await post(), { status: "Completed" });
+  await assert.rejects(post());
+  assert.throws(() => confirm.prepare(approved, "synthetic"));
+  const root = "/v1.0/me/drive/items/01BOOK";
+  const sheets = root + "/workbook/worksheets/" + encodeURIComponent(sheet.id);
+  assert.deepEqual(calls.slice(11).map(r => [r.method, new URL(r.url).pathname]), [
+    ["GET", root], ["GET", sheets], ["GET", sheets + "/range(address='B2')"], ["GET", root],
+    ["POST", "/beta/me/drive/items/01BOOK/workbook/comments"], ["GET", sheets],
+  ]);
+  const wire = calls[15]!;
+  assert.equal(wire.redirect, "manual");
+  assert.equal(wire.headers.has("Workbook-Session-Id"), false);
+  assert.equal(wire.headers.has("If-Match"), false);
+  assert.deepEqual(await wire.json(), payload);
+  assert.equal(new URL(calls[13]!.url).searchParams.get("$select"), "address,rowCount,columnCount,cellCount");
+});
+
+test("closed comment contract refuses raw IDs, ranges, rich content, extra fields and missing approval authority", async t => {
+  const { input, grant, reader, calls } = await fixture(t);
+  const mixed = { excelAction: "comment", method: "PATCH" } as const;
+  assert.throws(() => defineChange(mixed));
+  for (const extra of [{ driveId: drive }, { worksheetId: sheet.id }, { driveItemId: book.id }, { mentions: [] },
+    { cellAddress: "Sheet1!B2" }, { contentType: "rich" }, { address: "B2:D3" }, { address: "XFE1" },
+    { address: "A1048577" }, { address: "Other!A1" }, { address: "B2')" }, { content: "@somebody" },
+    { content: "a\u202eb" }, { content: "<b>test</b>" }, { content: "a.example" }, { content: "x".repeat(501) }]) {
+    assert.throws(() => change.plan(grant, { ...input, ...extra }, reader));
+  }
+  for (const rights of [grant.rights.slice(0, 3), [{ ...change.right, limits: "other" }],
+    [{ ...change.right, scopes: ["Files.Read"] }]]) {
+    assert.throws(() => change.plan({ ...grant, rights }, input, reader));
+  }
+  await assert.rejects(change.plan({ ...grant, rights: [change.right] }, input, reader).review());
+  assert.equal(calls.length, 7);
+});
+
+test("changed metadata, hidden sheet, mismatched cell, changed approval and revocation stop dispatch", async t => {
+  const { plan, preflight, grant, pending, calls } = await fixture(t);
+  for (const rows of [[{ ...book, cTag: "changed" }], [book, { ...sheet, visibility: "Hidden" }],
+    [book, { ...sheet, id: "{" + tid + "}" }], [book, { ...sheet, name: "Sheet!Other" }],
+    [book, sheet, { ...cell, address: "Other!B2" }], [book, sheet, cell, { ...book, eTag: '"changed"' }]]) {
+    pending.push(...rows.map(row => Response.json(row)));
+    await assert.rejects(plan().review());
+    assert.equal(pending.length, 0);
+  }
+  const step = plan();
+  preflight();
+  const review = await step.review();
+  assert.throws(() => step.prepare({ ...review, fields: [] }, "synthetic"));
+  preflight();
+  const post = step.prepare(await step.review(), "synthetic");
+  grant.recheck = () => { throw new Error("revoked"); };
+  await assert.rejects(post(), /revoked/);
+  assert(calls.slice(7).every(req => req.method === "GET"));
+});
+
+for (const [name, response, expected] of [
+  ["wrong cell", { ...receipt, cellAddress: "Other!B2" }, "Unknown"],
+  ["mention", { ...receipt, mentions: [{}] }, "Unknown"],
+  ["rich content", { ...receipt, richContent: "html" }, "Unknown"],
+  ["changed text", { ...receipt, content: "other" }, "Unknown"],
+  ["missing ID", { ...receipt, id: undefined }, "Unknown"],
+  ["concurrent rename", receipt, "Unknown"],
+  ["conflict", 409, "Rejected"], ["ambiguous server failure", 503, "Unknown"],
+] as const) {
+  test("no replay on " + name, async t => {
+    const { plan, preflight, pending, calls } = await fixture(t);
+    preflight();
+    const step = plan();
+    const start = step.prepare(await step.review(), "synthetic");
+    pending.push(typeof response === "number" ? new Response(null, { status: response }) :
+      Response.json(response, { status: 201 }), Response.json({ ...sheet, name: "Renamed" }));
+    assert.deepEqual(await start(), { status: expected, ...(response === 409 && { conflict: true }) });
+    await assert.rejects(start());
+    assert.equal(calls.slice(7).filter(r => r.method === "POST").length, 1);
+  });
+}
