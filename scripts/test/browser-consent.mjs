@@ -19,15 +19,17 @@ const clientId = randomUUID();
 const oid = randomUUID();
 const otherUser = randomUUID();
 const name = "Alex Example";
+const email = "alex@example.invalid";
 const first = randomUUID();
 const second = randomUUID();
+const organizations = { [first]: "North", [second]: "South" };
 const scopes = ["User.Read", "Mail.Read"];
 const policy = { invited: [oid, otherUser], approved: scopes, reviewed: scopes, rights: ["mail.read"] };
 const op = "mail.search";
 const args = { query: "invoice", limit: 1 };
 const opaque = () => randomBytes(32).toString("base64url");
 
-async function worker(microsoft, reads) {
+async function worker(microsoft, reads, profiles) {
   const app = resolve(import.meta.dirname, "../../apps/m365");
   const config = JSON.parse(readFileSync(resolve(app, "wrangler.jsonc"), "utf8"));
   const [object] = config.durable_objects.bindings;
@@ -62,10 +64,21 @@ async function worker(microsoft, reads) {
           return Response.json(data, { status: response.status });
         }
         const tenant = mailboxes.get(request.headers.get("authorization"));
-        reads.push(tenant);
         assert.ok(tenant === first || tenant === second);
         assert.equal(request.method, "GET");
-        assert.equal(url.origin + url.pathname, graph + "/v1.0/me/messages");
+        assert.equal(url.origin, graph);
+        if (url.pathname === "/v1.0/me") {
+          profiles.push([tenant, "user"]);
+          assert.equal(url.searchParams.get("$select"), "id,displayName,mail");
+          return Response.json({ id: oid, displayName: name, mail: email });
+        }
+        if (url.pathname === "/v1.0/organization") {
+          profiles.push([tenant, "organization"]);
+          assert.equal(url.searchParams.get("$select"), "id,displayName");
+          return Response.json({ value: [{ id: tenant, displayName: organizations[tenant] }] });
+        }
+        reads.push(tenant);
+        assert.equal(url.pathname, "/v1.0/me/messages");
         assert.equal(url.searchParams.get("$search"), '"invoice"');
         assert.equal(url.searchParams.get("$top"), "1");
         const next = !url.searchParams.has("$skip");
@@ -142,15 +155,19 @@ async function connect(browser, send, microsoft, tid, mode = "allow") {
     assert.ok(cookie.name.startsWith("__Host-") && cookie.httpOnly && cookie.secure && cookie.sameSite === "Lax");
     const csrf = await page.locator('input[name="csrf"]').inputValue();
     const headers = { Origin: issuer, Cookie: cookie.name + "=" + cookie.value };
-    const post = (token, h) => form(send, "/oauth/consent", { csrf: token, decision: "allow" }, h);
-    assert.equal((await post(csrf, { Origin: issuer })).status, 400);
-    assert.equal((await post(opaque(), headers)).status, 400);
-    assert.equal((await post(csrf, { ...headers, Origin: "https://foreign.invalid" })).status, 400);
+    async function denied(token, h) {
+      const response = await form(send, "/oauth/consent", { csrf: token, decision: "allow" }, h);
+      assert.equal(response.status, 400);
+      assert.equal((await response.json()).error, "invalid_request");
+    }
+    await denied(csrf, { Origin: issuer });
+    await denied(opaque(), headers);
+    await denied(csrf, { ...headers, Origin: "https://foreign.invalid" });
 
     const allow = page.locator('button[value="allow"]');
     await allow.click();
     assert.equal(legs, 1);
-    assert.equal((await post(csrf, headers)).status, 400);
+    await denied(csrf, headers);
     const choice = page.getByRole("checkbox", { name: /Read mail/ });
     assert.ok((await page.locator("main").innerText()).includes(tid));
     assert.equal(await choice.isChecked(), false);
@@ -216,26 +233,33 @@ async function rpc(send, tokens, method, params, status = 200) {
 }
 
 test("Chromium consent and two same-name accounts through the M365 SQLite Worker", async t => {
-  const microsoft = provider(null, { tid: first, oid, name, clientId });
+  const microsoft = provider(null, { tid: first, oid, name: "Login Name", clientId });
   // Force a real upstream renewal during client refresh, while keeping the first read valid.
   microsoft.fields = { expires_in: 300 };
   const reads = [];
-  const mf = await worker(microsoft, reads);
+  const profiles = [];
+  const mf = await worker(microsoft, reads, profiles);
   t.after(() => mf.dispose());
   const browser = await chromium.launch({
     headless: true, args: ["--host-resolver-rules=MAP * ~NOTFOUND", "--no-proxy-server"],
   });
   t.after(() => browser.close());
   const send = (path, init) => mf.dispatchFetch(issuer + path, { ...init, redirect: "manual" });
-  const signIn = (tid, mode) => connect(browser, send, microsoft, tid, mode);
+  async function signIn(tid, mode) {
+    const tokens = await connect(browser, send, microsoft, tid, mode);
+    const expected = mode === "cancel" || mode === "switch" ? [] : [[tid, "user"], [tid, "organization"]];
+    assert.deepEqual(profiles.splice(0), expected);
+    return tokens;
+  }
   const call = (tokens, name, input = {}) => rpc(send, tokens, "tools/call", { name, arguments: input });
   const search = (tokens, rev, cursor) => call(tokens, "microsoft365_execute", { rev, op, args, cursor });
   const refresh = ({ refresh_token }) => form(send, "/token", { resource, client_id, grant_type: "refresh_token", refresh_token });
-  async function inspect(tokens) {
+  async function inspect(tokens, tid) {
     const { tools } = await rpc(send, tokens, "tools/list", {});
     assert.deepEqual(tools.map(tool => tool.name).sort(), ["get_me", "microsoft365_discover", "microsoft365_execute"]);
     const account = (await call(tokens, "get_me")).structuredContent;
-    assert.equal(account.name, name);
+    assert.deepEqual(profiles, []);
+    assert.deepEqual(account, { id: account.id, name, email, nickname: organizations[tid] });
     assert.ok(account.id);
     const discovery = await call(tokens, "microsoft365_discover", { topic: "mail.messages" });
     const text = discovery.content[0].text;
@@ -256,8 +280,8 @@ test("Chromium consent and two same-name accounts through the M365 SQLite Worker
 
   const a = await signIn(first);
   const b = await signIn(second);
-  const profileA = await inspect(a);
-  const profileB = await inspect(b);
+  const profileA = await inspect(a, first);
+  const profileB = await inspect(b, second);
   assert.notEqual(profileA.id, profileB.id);
   assert.notEqual(profileA.rev, profileB.rev);
   assert.deepEqual(reads, []);
@@ -277,27 +301,30 @@ test("Chromium consent and two same-name accounts through the M365 SQLite Worker
   assert.notEqual(renewed.refresh_token, a.refresh_token);
   assert.equal(microsoft.calls.length, before + 1);
   assert.equal(microsoft.calls.at(-1).get("grant_type"), "refresh_token");
-  assert.deepEqual(await inspect(renewed), profileA);
+  assert.deepEqual(await inspect(renewed, first), profileA);
   await read(renewed, profileA.rev, first, cursor);
   const revoked = await form(send, "/revoke", { resource, client_id, token: renewed.refresh_token });
   assert.equal(revoked.status, 200);
   for (const token of [a, renewed]) {
     await rpc(send, token, "tools/list", {}, 401);
-    assert.equal((await refresh(token)).status, 400);
+    const rejected = await refresh(token);
+    assert.equal(rejected.status, 400);
+    assert.equal((await rejected.json()).error, "invalid_grant");
   }
   await signIn(first, "cancel");
   await signIn(first, "switch");
   await signIn(first, "bad-pkce");
   await rpc(send, renewed, "tools/list", {}, 401);
   const fresh = await signIn(first);
-  const again = await inspect(fresh);
+  const again = await inspect(fresh, first);
   assert.equal(again.id, profileA.id);
   assert.notEqual(again.rev, profileA.rev);
   assert.equal((await search(fresh, profileA.rev)).isError, true);
   assert.equal((await search(fresh, again.rev, cursor)).isError, true);
-  assert.deepEqual(await inspect(b), profileB);
+  assert.deepEqual(await inspect(b, second), profileB);
   await read(b, profileB.rev, second);
   await read(fresh, again.rev, first);
   assert.deepEqual(reads, [first, second, first, second, first]);
+  assert.deepEqual(profiles, []);
   assert.equal(new Set(microsoft.calls.map(body => body.get("client_assertion"))).size, microsoft.calls.length);
 });
