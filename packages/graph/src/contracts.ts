@@ -421,6 +421,9 @@ export function defineRead(descriptor: ReadSpec) {
   const binary = spec.method === "GET" ? spec.binary : undefined;
   const taskContainer = taskContainerPolicy(spec);
   const taskData = spec.method === "GET" ? spec.taskData : undefined;
+  if (op === "tasks.planner.requirements" || version === "beta" && operationId === "planner.tasks.GetDetails") {
+    requireSpec(taskData === "requirements");
+  }
   if (taskData !== undefined) {
     requireSpec(spec.method === "GET" && spec.skipSelect && !binary && !spec.filter &&
       (!isTaskDelta(taskData) || spec.skipTop));

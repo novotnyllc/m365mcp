@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { groupMembership } from "../../src/reads/mail-groups.ts";
-import { attachmentText, membershipPlans, personalActivity, reads } from "../../src/reads/tasks.ts";
+import { attachmentText, membershipPlans, plannerRequirements, personalActivity, reads } from "../../src/reads/tasks.ts";
 import { defineRead, type ReadSpec } from "../../src/contracts.ts";
 import { evidenceReads, extraReads } from "../../src/registry.ts";
 import { reads as teams } from "../../src/reads/teams.ts";
@@ -12,7 +12,7 @@ function fixture(t: TestContext) {
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
   const records = new Map<string, string>();
-  const contracts = [...reads, attachmentText, personalActivity, groupMembership, membershipPlans,
+  const contracts = [...reads, attachmentText, plannerRequirements, personalActivity, groupMembership, membershipPlans,
     ...teams.filter(t => ["teams.joined", "teams.channels", "teams.primaryChannel"].includes(t.right.id))];
   const reader = new MailReader(() => ({
     async get(_, key) { return records.get(key); },
@@ -320,6 +320,55 @@ test("recent and favorite plans cannot supply targets and category labels omit s
   assert.equal(calls.length, before);
 });
 
+test("Planner requirements use the beta task details route with an independent read on a sealed Basic task", async t => {
+  assert.ok(evidenceReads.includes(plannerRequirements));
+  assert.ok(!extraReads.includes(plannerRequirements));
+  const { grant, reader, calls, read, respond } = fixture(t);
+  const op = plannerRequirements.right.id;
+  const page = await read("planner.assigned", {}, "v1.0/me/planner/tasks", assigned, taskFields);
+  const args = { plannerTaskId: ref(page) };
+  const id = "00000000-0000-4000-8000-00000000000a";
+  const modified = "2026-01-01T08:00:00Z";
+  const row = {
+    id: assigned.id, description: "PRIVATE", approvalAttachment: "PRIVATE", previewType: "PRIVATE",
+    completionRequirements: { approvalRequirement: { isApprovalRequired: true }, formsRequirement: { requiredForms: ["PRIVATE"] },
+      checklistRequirement: { requiredChecklistItemIds: [id.toUpperCase()] } },
+    checklist: { [id]: { title: "Review", isChecked: false, lastModifiedDateTime: modified, orderHint: "PRIVATE", lastModifiedBy: "PRIVATE" } },
+    references: { "https%3A//PRIVATE": { alias: "Brief", type: "Other", lastModifiedDateTime: modified, previewPriority: "PRIVATE" } },
+  };
+  const result = await read("planner.requirements", args, "beta/planner/tasks/" + assigned.id + "/details", row, undefined, true);
+  assert.deepEqual(result.items, [{ approvalRequired: true,
+    checklist: [{ title: "Review", required: true, isChecked: false, lastModifiedDateTime: modified }],
+    references: [{ alias: "Brief", type: "Other", lastModifiedDateTime: modified }],
+  }]);
+  respond({ ...row, id: "Other" });
+  await assert.rejects(reader.read(grant, op, args), { code: "provider_error" });
+  const before = calls.length;
+  for (const revoked of ["tasks.planner.assigned", op]) {
+    await assert.rejects(reader.read({ ...grant, rights: grant.rights.filter(r => r.id !== revoked) }, op, args));
+  }
+  await assert.rejects(reader.read(grant, op, { plannerTaskId: assigned.id }));
+  await assert.rejects(reader.read(grant, op, { ...args, id: assigned.id }));
+  assert.equal(calls.length, before);
+});
+
+test("Planner requirements reject source, scope, consumer and projection changes", () => {
+  const t = plannerRequirements.transport;
+  const { args, ids, consumes } = JSON.parse(t.preconditions);
+  const spec: ReadSpec = {
+    ...t, version: "beta", method: "GET", paging: "single", effect: "read", op: t.id, revision: "1", skipSelect: true,
+    args, ids, consumes, fields: JSON.parse(t.projection), taskData: "requirements", topic: "tasks.planner", source: "Planner",
+    matchArgs: { id: "plannerTaskId" }, terms: "requirements", label: { en: "Task", es: "Tarea", ja: "タスク" },
+    description: "Read requirements.", example: { plannerTaskId: "task" },
+  };
+  assert.deepEqual(defineRead(spec).transport, t);
+  for (const override of [
+    { op: "tasks.planner.details" }, { scope: "Tasks.ReadWrite" }, { fields: { notes: "string" } },
+    { taskData: undefined }, { version: "v1.0" }, { matchArgs: undefined }, { skipSelect: undefined },
+    { consumes: { plannerTaskId: { ...consumes.plannerTaskId, from: ["tasks.planner.unifiedTasks"] } } },
+  ] as const) assert.throws(() => defineRead({ ...spec, ...override }));
+});
+
 test("assignment changes bind state to the exact route and never confer task authority", async t => {
   const { grant, reader, calls, respond } = fixture(t);
   const op = "tasks.planner.assignedDelta";
@@ -343,6 +392,7 @@ test("assignment changes bind state to the exact route and never confer task aut
   await assert.rejects(reader.read(grant, "tasks.planner.assigned", {}, final.deltaCursor), { code: "invalid_cursor" });
   for (const result of [page, final]) {
     await assert.rejects(reader.read(grant, "tasks.planner.details", { plannerTaskId: ref(result) }));
+    await assert.rejects(reader.read(grant, "tasks.planner.requirements", { plannerTaskId: ref(result) }));
   }
   await assert.rejects(reader.read(grant, op, { limit: 10 }), { code: "invalid_arguments" });
   assert.equal(calls.length, 2);
@@ -494,6 +544,7 @@ test("group plans require a joined team and preserve read authority through Unif
   await assert.rejects(reader.read(grant, "tasks.planner.unifiedPlan", { unifiedPlanId: unifiedPlan.id }));
   await assert.rejects(reader.read(grant, "tasks.planner.plan", { plannerPlanId: unifiedPlanId }));
   await assert.rejects(reader.read(grant, "tasks.planner.task", { plannerTaskId: unifiedTaskId }));
+  await assert.rejects(reader.read(grant, "tasks.planner.requirements", { plannerTaskId: unifiedTaskId }));
   for (const revoked of ["teams.joined", "tasks.planner.unifiedGroupPlans", "tasks.planner.unifiedTasks"]) {
     await assert.rejects(reader.read({ ...grant, rights: grant.rights.filter(r => r.id !== revoked) },
       "tasks.planner.unifiedTask", { unifiedTaskId }));

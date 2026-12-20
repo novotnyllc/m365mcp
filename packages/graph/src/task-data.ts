@@ -4,7 +4,7 @@ import type { ReadSpec } from "./contracts.ts";
 import { GraphError, object } from "./mail.ts";
 import { identifiers, type Fields } from "./projection.ts";
 
-export type TaskData = "activity" | "assignments" | "details" | "comments" | "delta" | "todoDelta" | "bucketDelta" | "groupPlanDelta";
+export type TaskData = "activity" | "assignments" | "requirements" | "details" | "comments" | "delta" | "todoDelta" | "bucketDelta" | "groupPlanDelta";
 export function isTaskDelta(kind?: TaskData) {
   return kind === "delta" || kind === "todoDelta" || kind === "bucketDelta" || kind === "groupPlanDelta";
 }
@@ -15,6 +15,11 @@ const fields = {
   assignments: {
     id: "id", assignedToMe: "boolean", assigneeCount: "number",
     assignments: [{ me: "boolean", assignedDateTime: text }],
+  },
+  requirements: {
+    approvalRequired: { nullable: "boolean" },
+    checklist: { nullable: [{ title: text, isChecked: { nullable: "boolean" }, required: { nullable: "boolean" }, lastModifiedDateTime: text }] },
+    references: { nullable: [{ alias: text, type: text, lastModifiedDateTime: text }] },
   },
   details: {
     description: text,
@@ -127,6 +132,15 @@ export function validateTaskData(spec: ReadSpec & { taskData?: TaskData }) {
       if (kind === "assignments" && spec.op === "tasks.planner.assignments" && spec.version === "beta" &&
           spec.operationId === "planner.GetTasks" && spec.documentation === "plannertask-get" &&
           spec.path === taskPath && spec.matchArgs?.id === "plannerTaskId" && spec.paging === "single") return;
+      if (kind === "requirements" && spec.op === "tasks.planner.requirements" && spec.version === "beta" &&
+          spec.topic === "tasks.planner" && spec.operationId === "planner.tasks.GetDetails" &&
+          spec.documentation === "plannertaskdetails-get" && spec.path === taskPath + "/details" &&
+          spec.matchArgs?.id === "plannerTaskId" && Object.keys(spec.matchArgs).length === 1 &&
+          spec.paging === "single" && !spec.skipTop && !spec.pagingKey &&
+          spec.args?.plannerTaskId === "id" && Object.keys(spec.args).length === 1 &&
+          !spec.consumes.plannerTaskId.parents && JSON.stringify(spec.consumes.plannerTaskId.from) === JSON.stringify([
+            "tasks.planner.assigned", "tasks.planner.myDay", "tasks.planner.planTasks", "tasks.planner.bucketTasks",
+          ])) return;
       if (kind === "details" && spec.op === "tasks.planner.details" && spec.version === "v1.0" &&
           spec.operationId === "planner.tasks.GetDetails" && spec.documentation === "plannertaskdetails-get" &&
           spec.path === taskPath + "/details" && spec.matchArgs?.id === "plannerTaskId" && spec.paging === "single") return;
@@ -229,9 +243,55 @@ function activity(data: Record<string, unknown>, oid?: string) {
   return { favoriteReferencesReturned: favorites.length, lastAccessedInPastDay: recent.sort().reverse() };
 }
 
+function taskLabel(value: unknown) {
+  if (value == null) return null;
+  const label = plain(value);
+  if (!label) return null;
+  const normalized = label.normalize("NFKC");
+  return /[^\p{L}\p{M}\p{N}\p{Zs}.,!?'"‘’“”()\-–—]|[\p{L}\p{N}]\.[\p{L}\p{N}]/u.test(normalized) ? null : label;
+}
+
+function modified(value: unknown) {
+  if (value == null) return null;
+  if (!accessTime.safeParse(value).success) throw new GraphError("provider_error");
+  return value;
+}
+
+function requirements(row: Record<string, unknown>) {
+  const data = row.completionRequirements;
+  if (data != null && !object(data)) throw new GraphError("provider_error");
+  const approval = data?.approvalRequirement;
+  const steps = data?.checklistRequirement;
+  if (approval != null && !object(approval) || steps != null && !object(steps)) throw new GraphError("provider_error");
+  const ids = steps?.requiredChecklistItemIds;
+  if (ids != null && !Array.isArray(ids)) throw new GraphError("provider_error");
+  if (ids && ids.length > 100) throw new GraphError("too_large");
+  const required = new Set<string>();
+  for (const id of ids ?? []) {
+    if (!identifiers.guid.safeParse(id).success || required.has(id.toLowerCase())) throw new GraphError("provider_error");
+    required.add(id.toLowerCase());
+  }
+  // Missing requirement data says nothing about whether a step is optional.
+  const seen = new Set<string>();
+  const checklist = row.checklist == null ? null : entries(row.checklist).map(([key, step]) => {
+    const id = key.toLowerCase();
+    if (!identifiers.guid.safeParse(id).success || seen.has(id) || !object(step)) throw new GraphError("provider_error");
+    seen.add(id);
+    return { title: taskLabel(step.title), isChecked: step.isChecked ?? null,
+      required: ids == null ? null : required.has(id), lastModifiedDateTime: modified(step.lastModifiedDateTime) };
+  });
+  for (const id of required) if (!seen.has(id)) throw new GraphError("provider_error");
+  const references = row.references == null ? null : entries(row.references).map(([key, ref]) => {
+    if (!/^https?(?:%3a|:)\/\/[^\s]+$/i.test(key) || !object(ref)) throw new GraphError("provider_error");
+    return { alias: taskLabel(ref.alias), type: taskLabel(ref.type), lastModifiedDateTime: modified(ref.lastModifiedDateTime) };
+  });
+  return { approvalRequired: approval?.isApprovalRequired ?? null, checklist, references };
+}
+
 export function taskRow(kind: TaskData, row: unknown, oid?: string): unknown {
   if (!object(row)) throw new GraphError("provider_error");
   if (kind === "activity") return activity(row, oid);
+  if (kind === "requirements") return requirements(row);
   if (kind === "assignments") {
     if (!oid || !identifiers.guid.safeParse(oid).success) throw new GraphError("unavailable");
     const seen = new Set<string>();

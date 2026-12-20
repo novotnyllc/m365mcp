@@ -124,6 +124,16 @@ export const membershipPlans = defineRead({
   example: { groupId: "00000000-0000-4000-8000-000000000001" },
 });
 
+export const plannerRequirements = defineRead({
+  ...planner, ...inPlannerTask, version: "beta", op: "tasks.planner.requirements", paging: "single", skipSelect: true,
+  operationId: "planner.tasks.GetDetails", documentation: "plannertaskdetails-get",
+  path: "/planner/tasks/{plannerTask-id}/details", taskData: "requirements",
+  matchArgs: { id: "plannerTaskId" }, fields: taskFields("requirements"),
+  label: { en: "Check Planner task requirements", es: "Ver requisitos de una tarea de Planner", ja: "Planner タスクの完了条件を確認" },
+  description: "Read reported approval and checklist requirements, check marks, reference labels and modification times. Other requirements may apply.",
+  terms: "required checklist approval references completion requisitos aprobación lista de comprobación 必須 チェックリスト 承認 参照",
+});
+
 export const attachmentText = defineRead({
   ...todo, ...todoChild("attachmentId", "attachmentBase-id", "tasks.todo.attachment", "tasks.todo.attachments"),
   op: "tasks.todo.attachmentText", operationId: "me.todo.lists.tasks.GetAttachmentsContent",
