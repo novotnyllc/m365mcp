@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { GraphError, object, type Operation } from "./mail.ts";
 import { fieldName, identifier, identifiers, projection, type Fields } from "./projection.ts";
-import { workbookFields } from "./workbook.ts";
+import { workbookFields, workbookHelpers } from "./workbook.ts";
 import { referenceExample, referencePattern, validateConsumers, type ReferenceRules } from "./references.ts";
 
 const inputs = {
@@ -21,7 +21,7 @@ export type ReadSpec = ReferenceRules & {
   fields: Fields; paging: "single" | "page"; args?: Readonly<Record<string, Arg>>; ids?: Bindings;
 } & (
   { method: "GET"; skipSelect?: true; skipTop?: true; pagingKey?: "$skip" | "$skiptoken" | "$skipToken";
-    expandParent?: "parentNotebook" | "parentSectionGroup" | "parentSection";
+    workbook?: true; expandParent?: "parentNotebook" | "parentSectionGroup" | "parentSection";
     tenantSite?: true; ownNotebook?: true; channelToken?: true; ownDrive?: true; localItem?: true; workbookEvidence?: true;
     matchArgs?: Bindings; filter?: { field: string; op: "eq" | "ge" | "le"; arg: string } } |
   { method: "POST"; sideEffectFree: string; body: Bindings }
@@ -76,6 +76,7 @@ function parameters(spec: ReadSpec) {
     bound.add(key);
   }
   requireSpec(slots.size === Object.keys(ids).length);
+  if (parts.includes("workbook")) requireSpec(spec.method === "GET" && spec.workbook);
   if (spec.method === "POST") {
     requireSpec(!("filter" in spec) && spec.sideEffectFree?.trim() && object(spec.body));
     for (const [name, key] of Object.entries(spec.body)) {
@@ -87,6 +88,17 @@ function parameters(spec: ReadSpec) {
     requireSpec(spec.skipTop === undefined || (spec.skipTop === true && spec.paging === "page"));
     requireSpec(spec.pagingKey === undefined || (spec.paging === "page" &&
       ["$skip", "$skiptoken", "$skipToken"].includes(spec.pagingKey)));
+    if (spec.workbook !== undefined) {
+      const { driveId, driveItemId } = spec.consumes ?? {};
+      requireSpec(spec.workbook === true && spec.version === "v1.0" && spec.scope === "Files.ReadWrite" &&
+        spec.paging === "page" && !spec.filter && !spec.matchArgs &&
+        ["worksheets", "tables", "names", "comments"].some(suffix =>
+          spec.path === "/me/drive/items/{driveItem-id}/workbook/" + suffix) &&
+        ids["driveItem-id"] === "driveItemId" && args.driveId === "driveId" && args.driveItemId === "driveItemId" &&
+        driveId?.kind === "files.drive" && driveItemId?.kind === "files.driveItem" &&
+        driveItemId.parents?.length === 1 && driveItemId.parents[0] === "driveId");
+      bound.add("driveId");
+    }
     if (spec.channelToken !== undefined) {
       requireSpec(spec.channelToken === true && spec.pagingKey === "$skiptoken" &&
         spec.path === "/teams/{team-id}/channels/{channel-id}/messages" &&
@@ -117,7 +129,7 @@ function parameters(spec: ReadSpec) {
     if (spec.workbookEvidence !== undefined) {
       requireSpec(spec.workbookEvidence === true && spec.localItem && !spec.skipSelect &&
         spec.produces?.kind === "files.driveItem" && spec.produces.field === "id" && spec.fields.id === "driveItemId" &&
-        !spec.fields.eTag && !spec.fields.file && spec.consumes?.driveId?.kind === "files.drive" &&
+        !spec.fields.eTag && !spec.fields.file && !spec.fields.package && spec.consumes?.driveId?.kind === "files.drive" &&
         spec.matchArgs?.["parentReference.driveId"] === "driveId");
     }
     if (spec.localItem !== undefined) {
@@ -168,6 +180,8 @@ export function defineRead(descriptor: ReadSpec) {
   if (itemKey) requireSpec(spec.fields.id === spec.args?.[itemKey] ||
     (spec.fields.id === "id" && spec.args?.[itemKey] === "guid"));
   const keys = [...new Set(Object.values(spec.ids ?? {}))];
+  const workbook = spec.method === "GET" && spec.workbook;
+  if (workbook) keys.unshift("driveId");
   const { produces, consumes } = spec;
   const shape = { ...schema.shape };
   const example = { ...spec.example };
@@ -197,6 +211,7 @@ export function defineRead(descriptor: ReadSpec) {
       spec.args?.[folder] === "driveItemId" && produces.field === "id" && spec.fields.id === "driveItemId");
   }
   const references = produces || consumes ? Object.freeze({
+    ownDrive: spec.method === "GET" && spec.ownDrive,
     workbookEvidence: spec.method === "GET" && spec.workbookEvidence,
     produces, consumes, itemKey, parents: Object.freeze(keys.filter(key => key !== itemKey && key !== folder)),
     parse(value: unknown) {
@@ -217,7 +232,7 @@ export function defineRead(descriptor: ReadSpec) {
   }
   if (spec.method === "GET" && spec.localItem) select.add("remoteItem");
   if (spec.method === "GET" && spec.workbookEvidence) for (const key of workbookFields) select.add(key);
-  const continuation = !single && method === "GET";
+  const continuation = !single && method === "GET" && !workbook;
   const result = `{items:${fields.type}[],complete:boolean${continuation ? ",cursor?:string" : ""}}`;
   const operation: Operation & { terms: string; example: Record<string, unknown> } = {
     op, right: op, effect, topic: spec.topic, source: spec.source, label: spec.label, terms: spec.terms,
@@ -230,12 +245,14 @@ export function defineRead(descriptor: ReadSpec) {
     ...(spec.method === "POST" && { sideEffectFree: spec.sideEffectFree }),
     preconditions: JSON.stringify({ args: spec.args, ids: spec.ids, produces, consumes,
       ...(spec.method === "GET" ? { filter: spec.filter, skipSelect: spec.skipSelect,
+        workbookHelpers: workbook ? workbookHelpers(operationId, op) : undefined,
         expandParent: spec.expandParent, tenantSite: spec.tenantSite, ownNotebook: spec.ownNotebook,
         ownDrive: spec.ownDrive, workbookEvidence: spec.workbookEvidence, localItem: spec.localItem, channelToken: spec.channelToken,
         skipTop: spec.skipTop, pagingKey: spec.pagingKey, matchArgs: spec.matchArgs } : { body: spec.body }) }),
   };
   const limits = createHash("sha256").update(JSON.stringify(transport)).digest("base64url");
   const right = Object.freeze({
+    ...(consumes && { requiresAny: Object.freeze(Object.values(consumes).map(rule => rule.from)) }),
     id: op, revision, effect, label: spec.label.en, description: spec.description, scopes: Object.freeze([scope]), limits,
   });
 
@@ -302,7 +319,7 @@ export function defineRead(descriptor: ReadSpec) {
     }
     const pagingKey = spec.method === "GET" && spec.channelToken ? "channel" :
       spec.method === "GET" ? spec.pagingKey ?? "graph" : "graph";
-    return { url, method, body, single, size, project, skipTop, pagingKey };
+    return { url, method, body, single, size, project, skipTop, pagingKey, workbook };
   }
 
   const contract = Object.freeze({ operation: Object.freeze(operation), right, transport: Object.freeze(transport), plan, references });
