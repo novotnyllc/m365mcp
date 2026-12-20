@@ -239,7 +239,15 @@ export class Authority {
     this.#save(family);
     this.vault.recordToken('access', digest(access_token), family, accessExpiry);
     this.vault.recordToken('refresh', digest(refresh_token), family, family.expires);
-    return { token_type: 'Bearer', access_token, refresh_token, expires_in, scope: 'mcp' };
+    const recheck = () => {
+      const current = this.current(family);
+      requireValid(current.credential.expiresAt > Date.now());
+      for (const [kind, token] of [['access', access_token], ['refresh', refresh_token]] as const) {
+        const row = this.vault.token(digest(token));
+        requireValid(row?.kind === kind && row.lineage === current.lineage && row.generation === current.generation);
+      }
+    };
+    return { token_type: 'Bearer', access_token, refresh_token, expires_in, scope: 'mcp', recheck };
   }
 
   exchange(code: string, redirect: string, verifier: string) {
@@ -271,19 +279,30 @@ export class Authority {
     return result;
   }
 
+  #renewing(family: Family) {
+    const current = this.vault.read<Family>('family', family.lineage);
+    requireValid(current && current.generation === family.generation &&
+      current.credential.refreshToken === family.credential.refreshToken);
+    return this.current(current);
+  }
+
   async #renew(family: Family) {
     const { identity, credential } = family;
     const scopes = this.scopes(this.#effective(family));
     try {
-      const renewed = await renew(this.entra, identity, credential, scopes);
+      const renewed = await renew(this.entra, identity, credential, scopes, () => {
+        requireValid(this.#renewing(family).rev === family.rev);
+      });
       this.vault.storage.transactionSync(() => {
-        const live = this.current(family);
-        requireValid(live.credential.refreshToken === credential.refreshToken && renewed.expiresAt > Date.now());
-        this.#save({ ...live, credential: renewed });
+        const live = this.#renewing(family);
+        // A reduction may have landed during exchange. Keep its ceiling and only rotate the credential.
+        const retained = this.scopes(this.#effective(live));
+        requireValid(renewed.expiresAt > Date.now() && retained.every(scope => renewed.scopes.includes(scope)));
+        this.#save({ ...live, credential: { ...renewed, scopes: retained } });
       });
     } catch (error) {
       if (error instanceof InteractionRequired) {
-        this.vault.storage.transactionSync(() => this.vault.invalidate(this.current(family).lineage, true));
+        this.vault.storage.transactionSync(() => this.vault.invalidate(this.#renewing(family).lineage, true));
         throw new Denied();
       }
       throw error;
@@ -292,7 +311,7 @@ export class Authority {
 
   async #ready(family: Family, minLife: number) {
     if (family.credential.expiresAt > Date.now() + minLife) return;
-    const key = family.rev;
+    const key = family.lineage + ':' + family.generation;
     let pending = this.#renewals.get(key);
     if (!pending) {
       pending = this.#renew(family).finally(() => this.#renewals.delete(key));

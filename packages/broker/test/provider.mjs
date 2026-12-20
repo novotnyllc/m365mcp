@@ -22,6 +22,7 @@ export function provider(t, { tid, oid, clientId, name = 'Sample' }) {
       },
     },
     fields: {},
+    overrides: {},
     calls: [],
     status: 200,
     callback(location, claims = {}) {
@@ -58,7 +59,7 @@ export function provider(t, { tid, oid, clientId, name = 'Sample' }) {
       const id_token = await new SignJWT({
         iss: login + '/' + claims.tid + '/v2.0', aud: clientId, acct: 0,
         sub: 'synthetic-' + claims.oid, iat: seconds(), exp: seconds() + 3600,
-        nonce: params.get('nonce'), ...claims,
+        nonce: params.get('nonce'), ...claims, ...fixture.overrides,
       }).setProtectedHeader({ alg: 'RS256', kid: jwk.kid }).sign(signing.privateKey);
       const fields = {
         id_token, token_type: 'Bearer', access_token: 'upstream-' + opaque(),
