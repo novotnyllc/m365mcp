@@ -29,7 +29,13 @@ async function bundle(entry) {
   return outputFiles[0].text;
 }
 
-async function connect(send, microsoft, choices) {
+async function connect(dispatch, microsoft, choices, locale) {
+  const send = (path, init) => dispatch(path, { ...init, headers: { ...init?.headers, "Accept-Language": locale } });
+  const [startText, readLabel, writeLabel, warning] = {
+    en: ["sample data", "Read the sample", "Simulate a write", "No data is changed."],
+    es: ["datos de ejemplo", "Leer el ejemplo", "Simular una escritura", "No se modifica ningún dato."],
+    ja: ["サンプルデータ", "サンプルを読み取る", "書き込みをシミュレートする", "データは変更されません。"],
+  }[locale];
   const code_verifier = opaque();
   const params = new URLSearchParams({
     resource, client_id, redirect_uri, state: "client-state", scope: "mcp", response_type: "code",
@@ -40,7 +46,15 @@ async function connect(send, microsoft, choices) {
     assert.equal(page.status, 200);
     const html = await page.text();
     assert.ok(html.includes(" · Sample Workspace</title>"));
-    if (rights.length) assert.ok(html.includes("Example Cooperative"));
+    assert.ok(html.includes(`<html lang="${locale}"`));
+    if (page === start) {
+      assert.ok(html.includes(startText));
+    } else {
+      assert.ok(html.includes("Example Cooperative") && html.includes(readLabel));
+      const showWrite = page === selection || choices.includes("fixture.write");
+      assert.equal(html.includes(writeLabel), showWrite);
+      assert.equal(html.includes(warning), showWrite);
+    }
     const csrf = html.match(/name="csrf" value="([^"]+)"/)[1];
     const body = new URLSearchParams({ csrf, decision: "allow" });
     for (const right of rights) body.append("right", right);
@@ -174,8 +188,9 @@ test("workerd orders standalone SQLite grants and dispatches through the private
     const metadata = await send("/.well-known/oauth-protected-resource/mcp");
     assert.equal((await metadata.json()).resource, resource);
     assert.equal((await read({ access_token: token })).status, 401);
-    const reader = await connect(send, microsoft, ["fixture.read"]);
-    const writer = await connect(send, microsoft, policy.rights);
+    const reader = await connect(send, microsoft, ["fixture.read"], "en");
+    const writer = await connect(send, microsoft, policy.rights, "es");
+    await connect(send, microsoft, policy.rights, "ja");
     assert.deepEqual((await (await read(reader)).json()).result.content, [{ type: "text", text: "sample" }]);
     assert.equal((await (await write(reader)).json()).error.code, -32602);
     assert.deepEqual((await (await write(writer)).json()).result.content, [{ type: "text", text: "simulated" }]);
