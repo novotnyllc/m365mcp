@@ -672,3 +672,53 @@ test("projected IDs must be sealed or restored from the verified terminal input"
     }
   }
 });
+
+test("calendar group windows keep group, calendar and series references separate", () => {
+  const calendarGroupId = { kind: "calendar.group", from: ["calendar.groups.list"] };
+  const calendarId = { kind: "calendar.groupOwned", from: ["calendar.groups.calendars"], parents: ["calendarGroupId"] };
+  const eventId = { kind: "calendar.groupEvent", from: ["calendar.groups.events", "calendar.groups.view"],
+    parents: ["calendarGroupId", "calendarId"] };
+  const path = "/me/calendarGroups/{calendarGroup-id}/calendars/{calendar-id}";
+  const view = {
+    ...calendarView, op: "calendar.groups.view", version: "v1.0", scope: "Calendars.ReadBasic",
+    operationId: "me.calendarGroups.calendars.ListCalendarView", path: path + "/calendarView",
+    documentation: "calendar-list-calendarview", produces: { field: "id", kind: "calendar.groupEvent" },
+    ids: { "calendarGroup-id": "calendarGroupId", "calendar-id": "calendarId" }, consumes: { calendarGroupId, calendarId },
+    args: { ...calendarView.args, calendarGroupId: "id", calendarId: "id" },
+    example: { ...windowArgs, calendarGroupId: "G", calendarId: "C" },
+  } as const;
+  const occurrences = {
+    ...view, op: "calendar.groups.instances", operationId: "me.calendarGroups.calendars.events.ListInstances",
+    path: path + "/events/{event-id}/instances", documentation: "event-list-instances",
+    ids: { ...view.ids, "event-id": "eventId" }, args: { ...view.args, eventId: "id" },
+    produces: { field: "id", kind: "calendar.groupInstance" }, consumes: { ...view.consumes, eventId },
+    example: { ...view.example, eventId: "E" },
+  } as const;
+  for (const spec of [view, occurrences]) {
+    const compiled = defineRead(spec);
+    assert.throws(() => compiled.references?.parse(spec.example), { code: "invalid_arguments" });
+    const step = compiled.plan(spec.example);
+    assert.equal(step.url.searchParams.get("startDateTime"), windowArgs.startDateTime);
+    assert.equal(step.url.pathname, "/v1.0/me/calendarGroups/G/calendars/C/" + (spec === view ? "calendarView" : "events/E/instances"));
+    assert.throws(() => defineRead({ ...spec, calendarWindow: undefined }));
+    assert.throws(() => defineRead({ ...spec, consumes: { ...spec.consumes, calendarId: { ...calendarId, parents: [] } } }));
+  }
+});
+
+test("work hours only interpolate bounded UTC timestamps into the fixed function", () => {
+  const time = { dateTime: "string", timeZone: "string" } as const;
+  const hours = { ...calendarView, version: "v1.0", op: "calendar.work.occurrences", scope: "Calendars.Read",
+    operationId: "me.settings.workHoursAndLocations.occurrencesView", documentation: "workhoursandlocationssetting-occurrencesview",
+    path: "/me/settings/workHoursAndLocations/occurrencesView(startDateTime='{startDateTime}',endDateTime='{endDateTime}')",
+    example: { ...windowArgs, startDateTime: "2026-06-01T00:00:00Z" }, produces: undefined,
+    fields: { start: time, end: time, workLocationType: "string" } } as const;
+  const read = defineRead(hours);
+  const { url } = read.plan(hours.example);
+  assert.equal(url.pathname, "/v1.0/me/settings/workHoursAndLocations/occurrencesView(startDateTime='2026-06-01T00:00:00Z',endDateTime='2026-06-01T01:00:00Z')");
+  assert.deepEqual(Object.fromEntries(url.searchParams), { $select: "start,end,workLocationType", $top: "5" });
+  for (const endDateTime of ["2026-06-01T01:00:00+00:00", "2026-06-01T02:00:00Z')", "2026-07-03T01:00:00Z"]) {
+    assert.throws(() => read.plan({ ...hours.example, endDateTime }), { code: "invalid_arguments" });
+  }
+  assert.throws(() => defineRead({ ...hours, path: hours.path.replace("occurrencesView", "other") }));
+  assert.throws(() => defineRead({ ...hours, fields: { ...hours.fields, recurrenceId: "string" } }));
+});
