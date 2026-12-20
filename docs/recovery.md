@@ -17,6 +17,18 @@ Use two separate installations, two invited test accounts and two independent gr
 3. For an uncertain write, stop the workflow. Check Sent Items, the destination folder or the relevant backend with an authorized operator. Record the outcome privately. If still uncertain, leave it unresolved. Never resend on timeout, reconnect or receipt expiry.
 4. Redeploy reviewed code and configuration. Reconcile restored state offline as above. Repeat affected denial checks and an authorized control request. Reopen only after verifying current restrictions, destination state for resumed workflows and safe telemetry. Keep unresolved paths closed.
 
+## Recover after a contract change
+
+Check unresolved receipts on the original connection before switching builds when safe. Keep the [reviewed response ceiling](setup.md#expanded-release-checks-and-rollback) on the mail recovery entry. Reapply current restrictions and verify the deployed version. Switching entries drops unavailable choices. Changing a contract revision can retire a choice even under the same Microsoft scopes.
+
+The [mail revision test](../apps/m365/test/mail-revision.test.mjs) covers both directions. A connection holding only obsolete mail read access loses access and refresh. A mixed grant can retain an unchanged right under a new revision. Restoring the previous code never restores a removed right. Full policy suspension retires all grants. Reconnect with the correct account, select the necessary rights again, refresh discovery and obtain fresh references. Never transfer an approval or retry an uncertain effect.
+
+## Provider and file checks
+
+- Keep Graph calls on their reviewed API version. Beta behavior can change. Suspend an affected operation on response drift and requalify it before reuse. Never retry an uncertain change on a different version.
+- [Office extraction](office-files.md) is partial. Word rejects legacy VML elements and `w:pict`, including text boxes. An unused namespace declaration alone is harmless. Packages with macros, ActiveX, embedded objects or other forbidden active elements can be rejected. Stop on rejection. Do not strip checks to force a read.
+- Local writer tests do not establish a deployed file-change capability. A response confirming a file ID, size or version establishes metadata only. For an uncertain file operation, verify the intended version and compare its stored bytes with the expected bytes through an independently authorized path. If this is unavailable, leave content unverified. Never repeat an upload to establish its outcome.
+
 ## Mail receipts
 
 On the original authorized connection, call `microsoft365_execute` with only `{"status":"<intentId>"}` using the ID from the [proposal](consent.md#approve-one-change). A status check never dispatches a change.

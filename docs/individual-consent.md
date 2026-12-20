@@ -28,6 +28,8 @@ Keep the private policy's `approved` workload scopes at `User.Read` and `Mail.Re
 
 ## Later expansion
 
+The expanded Microsoft 365 `--manifest release` is tenant-only. The `individual-catalog` check covers the ordinary catalog. A single invitation under a tenant grant still requires [tenant verification](setup.md#obtain-tenant-approval-separately). Never switch consent modes to clear a verification failure.
+
 Only proceed after a separate review authorizes broader access for the same member. Before expanding a Microsoft 365 registration, qualify the full `reviewed` ceiling on serving and rollback builds. Keep local `approved` and `rights` at their previously verified settings. For a startup registration, preview the change with the original member grant.
 
 ```sh
