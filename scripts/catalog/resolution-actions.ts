@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { teamsProof } from "./resolution-teams.ts";
 import type { ChangeTransport } from "./resolution.ts";
 
 export type Lookup = { sourceId: string; scope: string; documentation: string; suffix?: string; paging?: "page" };
@@ -12,6 +13,7 @@ const recall = "beta:api/message-recall.md#POST /me/mailFolders/sentitems/messag
 // consumer, including cases where the read uses a different Graph selector.
 export function actionProof(t: ChangeTransport): Action | undefined {
   const p = JSON.parse(t.preconditions);
+  if (p.guard === "teams" || t.id.startsWith("teams.")) return teamsProof(t);
   if (t.id === "tasks.planner.postComment") {
     assert(t.version === "beta" && t.method === "POST" && t.effect === "write" && t.scope === "Tasks.ReadWrite" &&
       t.path === "/planner/tasks/{plannerTask-id}/messages" && t.documentation === "plannertask-post-messages" &&

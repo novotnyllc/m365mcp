@@ -4,6 +4,7 @@ import { isChangeContract } from "../../packages/graph/src/change.ts";
 import { isReadContract } from "../../packages/graph/src/contracts.ts";
 import { operations, rights } from "../../packages/graph/src/mail.ts";
 import { effectRights } from "../../packages/graph/src/mail-effect-contracts.ts";
+import { mentions } from "./resolution-teams.ts";
 import { mediaEvidence, stream, transcript } from "./resolution-media.ts";
 import { actionProof } from "./resolution-actions.ts";
 import { eligibility } from "./eligibility.ts";
@@ -259,7 +260,7 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
     }
     assert("role" in transport ? transport.role === "change" && (transport.effect === "write" || transport.effect === "send") :
       transport.effect === "read", "invalid primary role");
-    assert(!anchors.has(source.id) || taskEdits.has(source.id) || source.id === stream, "overlapping transport selections");
+    assert(!anchors.has(source.id) || taskEdits.has(source.id) || source.id === stream || mentions.has(source.id), "overlapping transport selections");
     anchors.add(source.id);
     registry.set(transport.id, { transport, anchor });
   }
@@ -331,6 +332,8 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
             const format = JSON.parse(second.preconditions).binary;
             assert(["docx", "pptx", "xlsx"].includes(format) && !formats.has(format), "duplicate or invalid document format");
             formats.add(format);
+          } else if (mentions.has(proof.sourceId)) {
+            assert.deepEqual([proof.transportId, second.transportId], mentions.get(proof.sourceId), "invalid mention pair");
           } else checkSibling(proof, second);
           validateSelection(binding, second);
         }
