@@ -1,6 +1,9 @@
 import type { ChangeContract } from "./change.ts";
+import { changes as calendarChanges } from "./changes/calendar.ts";
 import { reviewedActions } from "./changes/mail-actions.ts";
 import { changes as mailChanges } from "./changes/mail.ts";
+import { changes as noteChanges } from "./changes/onenote.ts";
+import { changes as siteChanges } from "./changes/sharepoint.ts";
 import { changes as taskChanges } from "./changes/tasks.ts";
 import { changes as teamChanges } from "./changes/teams.ts";
 import type { ReadContract } from "./contracts.ts";
@@ -16,5 +19,9 @@ import { reads as tasks } from "./reads/tasks.ts";
 import { reads as teams } from "./reads/teams.ts";
 
 // Explicit catalog evidence only. Runtime grants are selected independently.
-export const extraReads: readonly ReadContract[] = [...calendar, ...excel, ...files, ...officeReads, ...mail, ...meetings, ...onenote, ...people, ...sharepoint, ...tasks, ...teams];
-export const extraChanges: readonly ChangeContract[] = [...mailChanges, ...reviewedActions, ...taskChanges, ...teamChanges];
+export const extraReads: readonly ReadContract[] = Object.freeze([
+  ...calendar, ...excel, ...files, ...officeReads, ...mail, ...meetings, ...onenote, ...people, ...sharepoint, ...tasks, ...teams,
+]);
+export const extraChanges: readonly ChangeContract[] = Object.freeze([
+  ...calendarChanges, ...mailChanges, ...reviewedActions, ...noteChanges, ...siteChanges, ...taskChanges, ...teamChanges,
+]);
