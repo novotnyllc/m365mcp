@@ -100,4 +100,3 @@ test("the redirect read is build-only evidence inside the shared evidence array"
   assert.equal(reads.includes(buildOnlyReads[0]!), true);
   assert.equal(trustedReads(buildOnlyReads).length, 1);
 });
-

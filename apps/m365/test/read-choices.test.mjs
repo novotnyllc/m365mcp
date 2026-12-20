@@ -345,12 +345,72 @@ test("shared OneNote metadata and personal page text never enable shared page te
   assert.deepEqual((await (await f.call(grant.access_token)).json()).rights.sort(), ids.sort());
 });
 
+test("a chat topic is a separate decision from chats, rosters and inline metadata", () => {
+  const [topic] = pick("teams.chat");
+  const hosted = pick("teams.chatHosted", "teams.postHosted", "teams.replyHosted");
+  const metadata = registered.filter(r => r.id.startsWith("teams.") && !r.readChoice.separate);
+  assert.ok(topic.readChoice.content && topic.readChoice.separate);
+  assert.ok(!select([topic]).includes('value="teams.chat"'));
+  for (const language of ["en", "es", "ja"]) {
+    const html = select([...metadata, topic], { language, selected: metadata.map(r => r.id) });
+    assert.ok(!html.includes('value="teams.chat" checked'));
+    const { description } = describeChoice(topic, language);
+    assert.match(description, /topic|tema|トピック/);
+    assert.match(description, /untrusted|confianza|信頼/);
+    assert.ok(html.includes(description));
+    for (const row of hosted) {
+      const detail = describeChoice(row, language).description;
+      assert.match(detail, /without downloading|sin descargar|ダウンロード/);
+      assert.ok(html.includes(detail));
+    }
+  }
+});
+
+test("Teams rosters and message lists do not authorize presence or any of the three message bodies", async t => {
+  const options = registered.filter(r => r.id.startsWith("teams."));
+  const metadata = options.filter(r => !r.readChoice.separate);
+  const ids = metadata.map(r => r.id);
+  const messages = pick("teams.chatMessage", "teams.post", "teams.reply");
+  const [presence] = pick("teams.memberPresence");
+  assert.deepEqual(presence.scopes, ["Presence.Read.All"]);
+  assert.deepEqual(presence.requiresAny, [["teams.chatMember"]]);
+  assert.ok(!select(options.filter(r => r.id !== "teams.chatMembers")).includes('value="teams.memberPresence"'));
+  for (const language of ["en", "es", "ja"]) {
+    const html = select(options, { language, selected: ids });
+    for (const row of [presence, ...messages]) {
+      assert.ok(row.readChoice.separate);
+      assert.ok(html.includes(`value="${row.id}"`) && !html.includes(`value="${row.id}" checked`));
+      const { description } = describeChoice(row, language);
+      assert.ok(html.includes(description));
+      if (row === presence) assert.match(description, /organization|organización|組織/);
+      else {
+        assert.ok(row.readChoice.content);
+        assert.match(description, /mentions|menciones|メンション/);
+        assert.match(description, /attachment|adjuntos|添付/);
+        assert.match(description, /untrusted|confianza|信頼/);
+      }
+    }
+  }
+  const f = configure(t, options);
+  const grant = await f.connect(ids);
+  assert.deepEqual((await (await f.call(grant.access_token)).json()).rights.sort(), ids.sort());
+});
+
 test("site terminology requires both its own selection and a visible site lookup", () => {
   const terms = registered.filter(r => r.readChoice.topic === "sharepoint.taxonomy");
   assert.ok(terms.length >= 4 && terms.every(r => r.readChoice.separate && r.scopes.includes("TermStore.Read.All")));
   assert.ok(!select(terms).includes('name="right"'));
   const html = select(registered, { selected: ["sharepoint.sites.root"] });
-  for (const term of terms) assert.ok(html.includes(`value="${term.id}"`) && !html.includes(`value="${term.id}" checked`));
+  const summary = html.match(/<details class="pick-topic"><summary>Check site terminology[\s\S]+?<\/details>/)?.[0];
+  assert.ok(summary && !summary.includes("data-preset"));
+  for (const term of terms) {
+    assert.ok(summary.includes(`value="${term.id}"`) && !summary.includes(`value="${term.id}" checked`));
+    assert.ok(summary.includes(describeChoice(term, "en").description));
+  }
+  const partial = select(registered, { selected: ["sharepoint.sites.root", terms[0].id] });
+  assert.ok(partial.includes('<details class="pick-topic" open><summary>Check site terminology'));
+  const replaced = select(registered, { prior: [terms[0].id] });
+  assert.ok(replaced.includes('<details class="pick-topic" open><summary>Check site terminology'));
 });
 
 test("every projected string is classified and content needs an independent decision", () => {

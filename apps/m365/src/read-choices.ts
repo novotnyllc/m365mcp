@@ -203,9 +203,25 @@ const topics = new Map<string, Topic>([
     title: { en: "Planner plans and tasks", es: "Planes y tareas de Planner", ja: "Planner のプランとタスク" },
     impact: { es: "Consultar los datos seleccionados de Planner, incluidos los planes compartidos.", ja: "選択した Planner の情報を表示します。共有プランも含まれます。" },
   }],
+  ["teams.participantPresence", {
+    separate: true,
+    title: { en: "Check a participant’s availability", es: "Consultar la disponibilidad de un participante", ja: "チャット参加者のプレゼンスを確認" },
+    impact: {
+      es: "Consultar la disponibilidad y la actividad de un participante de tu organización verificado en uno de tus chats. Microsoft exige permiso para leer la presencia de toda la organización.",
+      ja: "自分のチャットで確認済みの組織内の参加者 1 人のプレゼンスとアクティビティを取得します。Microsoft は組織全体のプレゼンスを読み取る権限を要求します。",
+    },
+  }],
+  ["teams.messageContent", {
+    separate: true,
+    title: { en: "Read Teams messages", es: "Leer mensajes de Teams", ja: "Teams のメッセージを読む" },
+    impact: {
+      es: "Leer el texto, las menciones, las fechas y los nombres y tipos de adjuntos de un mensaje seleccionado. Se excluyen enlaces y archivos.",
+      ja: "選択したメッセージ 1 件の本文、メンション、日時、添付ファイルの名前と種類を読み取ります。リンクとファイル自体は含みません。",
+    },
+  }],
   ["teams.membership", {
     title: { en: "Find teams and members", es: "Buscar equipos y miembros", ja: "チームとメンバーを探す" },
-    impact: { es: "Ver datos de equipos o miembros a los que tienes acceso.", ja: "アクセスできるチームやメンバーの情報を表示します。" },
+    impact: { es: "Ver los nombres de los equipos y, según la acción, nombres y roles de miembros con acceso directo o a través de un canal compartido.", ja: "チーム名を確認します。操作によっては、直接または共有チャネル経由でアクセスするメンバーの名前と役割も表示します。" },
   }],
   ["teams.presence", {
     title: { en: "Check availability", es: "Consultar disponibilidad", ja: "プレゼンスを確認" },
@@ -223,6 +239,14 @@ const topics = new Map<string, Topic>([
 
 // Content and broader searches are separate decisions even where the provider scope and topic also cover metadata.
 const individual = new Map<string, Topic>([
+  ["teams.chat", {
+    separate: true,
+    title: { en: "Read a chat topic", es: "Leer el tema de un chat", ja: "チャットのトピックを読む" },
+    impact: {
+      es: "Ver el tema, el tipo de chat y si está oculto en tu lista. No se incluye el texto de los mensajes.",
+      ja: "チャットのトピック、種類と自分の一覧で非表示かどうかを確認します。メッセージ本文は取得しません。",
+    },
+  }],
   ["files.drive.root.search", {
     separate: true,
     title: { en: "Search drive files", es: "Buscar archivos de la unidad", ja: "ドライブ内のファイルを検索" },
@@ -281,7 +305,18 @@ const individual = new Map<string, Topic>([
   }],
 ]);
 
+const inlineItems = {
+  es: "Ver referencias a elementos insertados y sus tipos de contenido si están disponibles, sin descargar los elementos ni leer el mensaje.",
+  ja: "埋め込み項目の参照と、取得できる場合はその種類を表示します。項目のダウンロードやメッセージ本文の取得は行いません。",
+};
 const actionImpacts = new Map<string, Topic["impact"]>([
+  ["teams.chatMember", {
+    es: "Ver el nombre y los roles de un participante de tu organización. Consultar su disponibilidad requiere un permiso independiente.",
+    ja: "組織内のチャット参加者 1 人の名前と役割を確認します。プレゼンスの取得には別の許可が必要です。",
+  }],
+  ["teams.chatHosted", inlineItems],
+  ["teams.postHosted", inlineItems],
+  ["teams.replyHosted", inlineItems],
   ["people.reporting.directReports", {
     es: "Ver los nombres y correos de quienes dependen de ti. Microsoft exige acceso a los datos básicos de los perfiles de toda la organización.",
     ja: "直属の部下の名前とメールアドレスを表示します。Microsoft は組織全体のプロフィールの基本情報を読み取る権限を要求します。",
