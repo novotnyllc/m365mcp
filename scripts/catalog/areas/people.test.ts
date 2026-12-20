@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { classify, documentationSource } from "../families.ts";
-import { area, resolutions } from "./people.ts";
+import { area, assertEvidence, resolutions } from "./people.ts";
 
 function decide(request: string, page = "fixture") {
   return classify(area, documentationSource("v1.0", page, [], { topic: "People", subgroup: "fixtures", request }));
@@ -138,4 +138,38 @@ test("each selected colleague read retains its delegated permission and separate
     assert.equal(controls.sharedHelpers[0].authority, "people.directory.member");
     assert.equal(controls.sharedHelpers[0].scope, "User.Read.All");
   }
+});
+
+test("other-member profile administration requires an exact page, target, method and grant", () => {
+  const row = {
+    kind: "operation", version: "beta", topic: "People", subgroup: "Profile", id: "beta:users.profile.UpdatePositions",
+    operationId: "users.profile.UpdatePositions", method: "PATCH", path: "/users/{user-id}/profile/positions/{workPosition-id}",
+    documentation: ["workposition-update"], grouped: [], scopes: ["User.ReadWrite", "User.ReadWrite.All"],
+    selector: "user", unusual: false, body: true, parameters: [],
+  } as const;
+  const decision = classify(area, row);
+  assert(decision?.status === "excluded");
+  assert.equal(decision.evidence, "workposition-update");
+  for (const change of [
+    { path: "/me/profile/positions/{workPosition-id}" }, { version: "v1.0" }, { scopes: ["User.ReadWrite"] },
+    { method: "GET" }, { operationId: "users.profile.UpdateNotes", path: "/users/{user-id}/profile/notes/{personAnnotation-id}" },
+    { documentation: ["profile-get"] }, { method: "DELETE" }, { path: "/users/{user-id}/contacts/{contact-id}" },
+  ]) assert.notEqual(classify(area, { ...row, ...change })?.status, "excluded");
+  const photo = { ...row, method: "PUT", path: "/users/{user-id}/photo/$value", operationId: "users.UpdatePhotoContent",
+    scopes: ["User.ReadWrite.All", "ProfilePhoto.ReadWrite.All"], documentation: ["profilephoto-update"] };
+  assert.equal(classify(area, photo)?.status, "excluded");
+  for (const path of ["/me/photo/$value", "/users/{user-id}/contacts/{contact-id}/photo/$value", "/groups/{group-id}/photo/$value"]) {
+    assert.notEqual(classify(area, { ...photo, path })?.status, "excluded");
+  }
+});
+
+test("directory exclusions stop on absent or changed read-only resource evidence", () => {
+  const evidence = { sources: [], pageScopes: new Map(), resourcePages: new Map<string, string>() };
+  assert.throws(() => assertEvidence(evidence), /review organizational contact/);
+  const page = "Organizational contacts are managed by an organization's administrators. " +
+    "read-only in Microsoft Graph ../api/orgcontact-list.md ../api/orgcontact-delta.md";
+  for (const version of ["v1.0", "beta"]) evidence.resourcePages.set(version + ":resources/orgcontact.md", page);
+  assert.throws(() => assertEvidence(evidence), /changed organization contact inventory/);
+  evidence.resourcePages.set("beta:resources/orgcontact.md", page.replace("read-only", "editable"));
+  assert.throws(() => assertEvidence(evidence), /review organizational contact/);
 });

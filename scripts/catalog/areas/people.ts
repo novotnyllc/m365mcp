@@ -3,7 +3,7 @@ import { changes } from "../../../packages/graph/src/changes/people.ts";
 import { sharedPeopleReads } from "../../../packages/graph/src/reads/people-shared.ts";
 import { reads } from "../../../packages/graph/src/reads/people.ts";
 import type { Resolution } from "../resolution.ts";
-import type { Area, Family, Source } from "../families.ts";
+import type { Area, Evidence, Family, Source } from "../families.ts";
 
 function path(row: Source) {
   return row.path?.replace(/\{[^/{}]*\}/g, "{}").toLowerCase() ?? "";
@@ -168,6 +168,85 @@ function directory(row: Source) {
     (suffix.startsWith("/{}/") ? reporting(row, target, suffix.slice(3)) : undefined);
 }
 
+// User.ReadWrite covers one's own profile. Altering these properties for
+// another member manages that person's directory profile under User.ReadWrite.All.
+// Keep /me, annotations, mailbox contacts and all targeted GETs separate.
+const managedProfile = new Map<string, string>([
+  ["users.DeleteProfile DELETE /users/{user-id}/profile", "profile-delete"],
+]);
+for (const [collection, item, slug] of [
+  ["account", "userAccountInformation", "useraccountinformation"],
+  ["addresses", "itemAddress", "itemaddress"],
+  ["anniversaries", "personAnnualEvent", "personanniversary"],
+  ["awards", "personAward", "personaward"],
+  ["certifications", "personCertification", "personcertification"],
+  ["educationalActivities", "educationalActivity", "educationalactivity"],
+  ["emails", "itemEmail", "itememail"],
+  ["interests", "personInterest", "personinterest"],
+  ["languages", "languageProficiency", "languageproficiency"],
+  ["names", "personName", "personname"],
+  ["patents", "itemPatent", "itempatent"],
+  ["phones", "itemPhone", "itemphone"],
+  ["positions", "workPosition", "workposition"],
+  ["projects", "projectParticipation", "projectparticipation"],
+  ["publications", "itemPublication", "itempublication"],
+  ["skills", "skillProficiency", "skillproficiency"],
+  ["webAccounts", "webAccount", "webaccount"],
+  ["websites", "personWebsite", "personwebsite"],
+] as const) {
+  const segment = collection.charAt(0).toUpperCase() + collection.slice(1);
+  const root = "/users/{user-id}/profile/" + collection;
+  const path = root + "/{" + item + "-id}";
+  const create = collection === "account" ? "accounts" : collection.toLowerCase();
+  managedProfile.set("users.profile.Create" + segment + " POST " + root, "profile-post-" + create);
+  managedProfile.set("users.profile.Update" + segment + " PATCH " + path, slug + "-update");
+  managedProfile.set("users.profile.Delete" + segment + " DELETE " + path, slug + "-delete");
+}
+
+function administered(row: Source, decision: Family | undefined) {
+  if (!decision || row.kind !== "operation" || !row.scopes.includes("User.ReadWrite.All")) return decision;
+  const key = [row.operationId, row.method, row.path].join(" ");
+  const slug = row.version === "beta" ? managedProfile.get(key) : undefined;
+  if (slug && row.scopes.includes("User.ReadWrite")) return outside(row, decision, slug,
+    "This action manages another member’s profile under User.ReadWrite.All. The signed-in user’s own profile stays separate.");
+  if ((row.version === "v1.0" || row.version === "beta") && row.scopes.includes("ProfilePhoto.ReadWrite.All") &&
+      (key === "users.UpdatePhotoContent PUT /users/{user-id}/photo/$value" ||
+       key === "users.DeletePhotoContent DELETE /users/{user-id}/photo/$value")) {
+    return outside(row, decision, row.method === "DELETE" ? "profilephoto-delete" : "profilephoto-update",
+      "Changing a different member’s profile photo is an administrator action. This does not cover personal, contact or group photos.");
+  }
+  return decision;
+}
+
+export function assertEvidence(input: Evidence) {
+  for (const version of ["v1.0", "beta"]) {
+    const page = input.resourcePages?.get(version + ":resources/orgcontact.md");
+    assert(page?.includes("Organizational contacts are managed by an organization's administrators") &&
+      page.includes("read-only in Microsoft Graph") && page.includes("../api/orgcontact-list.md") &&
+      page.includes("../api/orgcontact-delta.md"), "review organizational contact ownership and inventory methods");
+  }
+  const inventory = new Set<string>();
+  const actions = new Set<string>();
+  for (const row of input.sources) {
+    if (row.topic !== "People" || row.kind !== "operation") continue;
+    const key = [row.operationId, row.method, row.path].join(" ");
+    if (organizationOnly.has(key)) {
+      assert(!row.documentation.length && !row.scopes.length, "review new directory evidence " + row.id);
+      inventory.add(row.id);
+    }
+    const decision = administered(row, family("selected user", "profile"));
+    if (decision?.status !== "excluded") continue;
+    const page = row.version + ":api/" + decision.evidence + ".md";
+    const requests = input.apiRequests?.get(page);
+    const request = row.method + " " + row.path.replace(/\{[^/{}]+\}/g, "{}");
+    assert(requests?.has(request) && requests.has(request.replace("/users/{}", "/me")) &&
+      input.pageScopes.get(page)?.includes("User.ReadWrite.All"), "review selected member administration " + row.id);
+    actions.add(row.id);
+  }
+  assert.equal(inventory.size, 2 * organizationOnly.size, "changed organization contact inventory");
+  assert.equal(actions.size, managedProfile.size + 4, "changed selected member profile actions");
+}
+
 function person(row: Source) {
   const match = /^\/(me|users\/{})(\/.*)$/.exec(path(row));
   if (!match) return;
@@ -175,9 +254,9 @@ function person(row: Source) {
   const target = self ? "signed-in user" : "selected user";
   const owner = self ? "own mailbox" : "selected user's mailbox";
   const tail = match[2] ?? "";
-  if (tail === "/profile") return singleton(row, target, "profile");
+  if (tail === "/profile") return administered(row, singleton(row, target, "profile"));
   const detail = /^\/profile\/(account|addresses|anniversaries|awards|certifications|educationalactivities|emails|interests|languages|names|notes|patents|phones|positions|projects|publications|skills|webaccounts|websites)(\/.*|)$/.exec(tail);
-  if (detail) return resource(row, target, "profile " + detail[1], detail[2] ?? "");
+  if (detail) return administered(row, resource(row, target, "profile " + detail[1], detail[2] ?? ""));
   if (tail.startsWith("/people")) return resource(row, target, "relevant people", tail.slice("/people".length), false);
   if (tail.startsWith("/distributionlists")) {
     const suffix = tail.slice("/distributionlists".length);
@@ -206,7 +285,7 @@ function person(row: Source) {
       };
     }
   }
-  return contacts ?? reporting(row, target, tail) ?? photo(row, target, tail);
+  return contacts ?? reporting(row, target, tail) ?? administered(row, photo(row, target, tail));
 }
 
 export const area: Area = {
