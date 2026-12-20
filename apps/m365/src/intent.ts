@@ -46,7 +46,7 @@ const objects = {
   draft: 'drafts unsent borradores borrador borradores 下書き 草稿',
   folder: 'folders carpeta carpetas フォルダ',
   child: 'nested_subgroup subgroups subgrupos 直下 サブグループ 入れ子 children nested subfolders subfolder underneath below under subcarpeta subcarpetas debajo hijas anidadas サブフォルダ 子フォルダ 下位 の下',
-  root: 'at_the_top top_of nivel_superior nivel_raíz 最上層 top_level raíz ルート 最上位',
+  root: '直下 at_the_top top_of nivel_superior nivel_raíz 最上層 top_level raíz ルート 最上位',
   attachment: 'filenames filename attachments attached adjunto adjunta adjuntos adjuntas anexos 添付',
   note: 'notes nota notas メモ',
   category: 'categories categoría categorías 分類 カテゴリ',
@@ -175,6 +175,25 @@ function withoutDelivery(text: string) {
   return text
     .replace(/\b(?:without|do not|don't|dont|never|not|no|sin)\s+(?:actually |ever |lo |la |se )?(?:send(?:ing)?|envi(?:ar|es|e)|mand(?:ar|es|e))(?:lo|la|los|las)?\b/g, ' ')
     .replace(/(?:送信|送)(?:は|を)?(?:しないで?|せずに?|らずに?|らないで?|しなくて|しません|る前に)/g, ' ');
+}
+
+// Home changes are specific to the drive root and a single file format.
+// Replacing a file and replacing text inside it are different operations.
+function homeDocument(text: string, keys: ReadonlySet<string>, acts: ReadonlySet<string>) {
+  if (!keys.has('root') || !/\b(?:onedrive|drive|unidad)\b|ドライブ/u.test(text) ||
+      Object.keys(sources).some(source => source !== 'files' && keys.has(source)) ||
+      /\b(?:shared|personal|subfolders?|nested|multiple|all|compartid[ao]|subcarpetas?|todos?|todas?)\b|共有|個人用|サブフォルダ|一括/u.test(text)) return;
+  const targets = [
+    /\b(?:txt|text file|plain text|(?:archivo|fichero) de texto)\b|テキストファイル/u.test(text) && 'text',
+    /\b(?:docx|microsoft word|word (?:document|file)|documento (?:de )?word)\b|ワード|word\s*文書/u.test(text) && 'docx',
+    keys.has('pptx') && 'pptx',
+  ].filter(Boolean);
+  if (targets.length !== 1 || ['move', 'delete', 'rename', 'send', 'share'].some(action => acts.has(action))) return;
+  const replace = /\b(?:replace|substitute|reemplazar?|sustituir|sustituye)\b|置換|置き換|差し替/u.test(text);
+  if (replace === acts.has('create')) return;
+  const content = text.replace(/\b(?:text file|(?:archivo|fichero) de texto)\b/g, 'file');
+  if (replace && !/\b(?:text|phrase|sentence|string|word (?:in|with)|texto|frase|palabra|cadena)\b|語句|文字列|文言|テキスト(?!ファイル)/u.test(content)) return;
+  return 'files.' + targets[0] + (replace ? '.replaceInRoot' : '.createInRoot');
 }
 
 export function intent(text: string, tokens: string[]) {
@@ -421,7 +440,8 @@ export function intent(text: string, tokens: string[]) {
   const newPage = /\b(?:new|fresh|another|create|start|nueva|otra|crear?)\s+(?:onenote |de )?(?:page|pagina)\b|新(?:規|しい)ページ|ページを(?:作成|作っ)/.test(normalized);
   const append = !newPage && /\b(?:append|appendix|paragraph|at the (?:end|bottom)|(?:at|to) the foot|existing (?:\w+ )?page|pagina existente|al pie|notes? to|line to|text to|texto a|parrafo|al final|texto|page content)\b|追記|書き足|末尾|最下部|既存のページ|文章|段落|テキスト/u.test(normalized);
   if (append && keys.has('page') && !readOnly && /\bappend\b|追記|書き足/.test(normalized)) acts.add('create');
-  const directed = !!calendar || ['disable', 'hide', 'unhide', 'delete', 'rename', 'create', 'edit', 'move', 'unreact', 'forward', 'send',
+  const document = !readOnly && homeDocument(normalized, keys, acts);
+  const directed = !!document || !!calendar || ['disable', 'hide', 'unhide', 'delete', 'rename', 'create', 'edit', 'move', 'unreact', 'forward', 'send',
     'recolor', 'quote', 'mention', 'unsubscribe', 'recall', 'organize'].some(verb => acts.has(verb)) ||
     (acts.has('complete') && keys.has('task')) || (acts.has('check') && keys.has('step')) ||
     (acts.has('reply') && (keys.has('mail') || keys.has('draft') || !acts.has('post'))) || (acts.has('post') && (keys.has('chat') || keys.has('channel') || keys.has('comment')));
@@ -440,7 +460,7 @@ export function intent(text: string, tokens: string[]) {
     acts.has('rename') ? 'renameFolder' : acts.has('create') && (keys.has('child') ? 'createChildFolder' : 'createFolder') :
     acts.has('rename') ? 'update' : acts.has('delete') ? 'delete' : acts.has('create') && 'create';
   const outcome = disposition(request, { keys, acts, directed, calendar, readOnly, bulk, noDelivery });
-  return { keys, acts, outcome, contactAction, readOnly, directed, noDelivery, taskTarget, calendar, append, filing, bulk, existingNotebook };
+  return { keys, acts, outcome, contactAction, document, readOnly, directed, noDelivery, taskTarget, calendar, append, filing, bulk, existingNotebook };
 }
 
 type Intent = ReturnType<typeof intent>;
@@ -512,6 +532,7 @@ export function changeIntent(query: Intent, id: string, contextMatched = false) 
   const { source, verb, target, keys } = profile(id);
   const { keys: nouns, acts } = query;
   if (query.outcome !== 'normal' && !(acts.has('unhide') && query.outcome === 'inspect')) return false;
+  if (query.document || id.endsWith('InRoot')) return query.document === id;
   if (query.calendar) return source === 'calendar' && id.slice('calendar.'.length) === query.calendar;
   if (source === 'calendar' || !acts.size) return false;
   const has = (key: string) => nouns.has(key);
