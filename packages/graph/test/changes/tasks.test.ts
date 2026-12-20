@@ -279,3 +279,63 @@ test("new Planner tasks and buckets use only a reviewed plan and check the recei
     }
   }
 });
+
+test("Planner checklist creation uses the details ETag and inserts exactly one unchecked step", async t => {
+  const { change, grant, calls, queue, plannerTaskId, stepId } = await fixture(t);
+  const op = "planner.addStep";
+  const args = { plannerTaskId, title: "Confirm estimates" };
+  const rights = grant.rights.filter(r => r.id !== "tasks." + op);
+  assert.throws(() => change(op, args, { ...grant, rights }), { code: "unavailable" });
+  for (const extra of [{ checklist: {} }, { plannerTaskId: planner.id }, { isChecked: true }, { id: "chosen" }, { orderHint: " !" }]) {
+    assert.throws(() => change(op, { ...args, ...extra }), { code: "invalid_arguments" });
+  }
+  await assert.rejects(change(op, { ...args, plannerTaskId: stepId }).review());
+  assert.equal(calls.length, 0);
+  const existing = "00000000-0000-4000-8000-000000000001";
+  const details = { id: planner.id, checklist: { [existing]: { title: "PRIVATE", isChecked: true } },
+    description: "PRIVATE", references: { PRIVATE: {} } };
+  const tag = 'W/"details"';
+  const version = (item = details) => Response.json({ ...item, "@odata.etag": tag });
+  for (const invalid of [Response.json(details), version({ ...details, id: "Other" })]) {
+    queue.push(current(planner), invalid);
+    await assert.rejects(change(op, args).review());
+  }
+  const stale = change(op, args);
+  queue.push(current(planner), version(), current(planner), current(details));
+  const approved = await stale.review();
+  await stale.review();
+  assert.throws(() => stale.prepare(approved, "synthetic"));
+  assert.ok(calls.splice(0).every(request => request.method === "GET"));
+
+  for (const status of [204, 412, undefined]) {
+    queue.push(current(planner), version());
+    if (status) queue.push(new Response(null, { status }));
+    const action = change(op, args);
+    const review = await action.review();
+    assert.deepEqual(review.fields.map(f => f.label), ["plannerTaskId", "Current title", "New checklist title", "New isChecked"]);
+    assert.doesNotMatch(JSON.stringify(review.fields), /PRIVATE|ref_/);
+    const send = action.prepare(review, "synthetic");
+    assert.deepEqual(await send(), status === 204 ? { status: "Completed" } :
+      status === 412 ? { status: "Rejected", conflict: true } : { status: "Unknown" });
+    await assert.rejects(send());
+    assert.throws(() => action.prepare(review, "synthetic"));
+    assert.equal(calls.length, 3);
+    const [task, detail, patch] = calls.splice(0);
+    assert.ok(task && detail && patch);
+    const root = "https://graph.microsoft.com/v1.0" + plannerPath;
+    assert.equal(new URL(task.url).pathname, new URL(root).pathname);
+    assert.equal(new URL(detail.url).pathname, new URL(root + "/details").pathname);
+    assert.equal(task.method, "GET");
+    assert.equal(detail.method, "GET");
+    assert.equal(patch.method, "PATCH");
+    assert.equal(patch.url, root + "/details");
+    assert.equal(patch.headers.get("If-Match"), tag);
+    const body = await patch.json() as { checklist: Record<string, unknown> };
+    const [key] = Object.keys(body.checklist);
+    assert.ok(key && key !== existing);
+    assert.match(key, /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/);
+    assert.deepEqual(body, { checklist: { [key]: {
+      "@odata.type": "microsoft.graph.plannerChecklistItem", title: args.title, isChecked: false,
+    } } });
+  }
+});
