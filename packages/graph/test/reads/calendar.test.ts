@@ -106,8 +106,8 @@ test("an explicitly shared calendar stays inside its listed group and separate f
 test("default calendar references bind event details and expanded occurrences to their source", async t => {
   const { get, deny, reader, grant, reply } = fixture(t);
   const root = "v1.0/me/calendar";
-  const calendar = await get("personal.default", {}, root, { $select: "name,color" }, { ...own, isDefaultCalendar: true });
-  assert.deepEqual(calendar.items, [{ name: own.name, color: own.color }]);
+  const calendar = await get("personal.default", {}, root, { $select: "id,name,color" }, { ...own, isDefaultCalendar: true });
+  assert.deepEqual(calendar.items, [{ id: reference(calendar), name: own.name, color: own.color }]);
   const eventId = reference(await get("personal.events", {}, root + "/events", { $select: summaryFields, $top: "5" }, event));
   const path = root + "/events/Series%3D";
   const details = await get("personal.event", { eventId }, path, { $select: detailFields }, {

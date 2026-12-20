@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { calendarProof } from "./resolution-calendar.ts";
 import { teamsProof } from "./resolution-teams.ts";
 import type { ChangeTransport } from "./resolution.ts";
 
@@ -13,6 +14,7 @@ const recall = "beta:api/message-recall.md#POST /me/mailFolders/sentitems/messag
 // consumer, including cases where the read uses a different Graph selector.
 export function actionProof(t: ChangeTransport): Action | undefined {
   const p = JSON.parse(t.preconditions);
+  if (p.guard === "calendar" || t.id.startsWith("calendar.")) return calendarProof(t);
   if (p.guard === "teams" || t.id.startsWith("teams.")) return teamsProof(t);
   if (t.id === "tasks.planner.postComment") {
     assert(t.version === "beta" && t.method === "POST" && t.effect === "write" && t.scope === "Tasks.ReadWrite" &&

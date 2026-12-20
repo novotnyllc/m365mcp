@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import type { Consumes } from "../../packages/graph/src/references.ts";
+import { numericFunction } from "./provenance-functions.ts";
 import type { Transport } from "./resolution.ts";
 import type { Source } from "./families.ts";
 
@@ -20,7 +21,7 @@ export function workbookEvidence(transport: Transport, topic: string,
     assert(workbookHelpers === undefined, "unexpected workbook helpers");
     return;
   }
-  assert(transport.path.startsWith(item + "/workbook/") && transport.method === "GET" &&
+  assert(transport.path.startsWith(item + "/workbook/") && (transport.method === "GET" || numericFunction(transport)) &&
     transport.version === "v1.0" && transport.scope === "Files.ReadWrite" && transport.effect === "read" &&
     transport.target === "me" && transport.authority === transport.id, "unreviewed workbook consumer");
   const expected = steps.map(([method, path, documentation, area, effect, body]) => {

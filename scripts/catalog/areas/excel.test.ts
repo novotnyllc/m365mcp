@@ -4,6 +4,7 @@ import { classify, documentationSource, review, type Source } from "../families.
 import { resolveSources, trustedReads, type Resolution } from "../resolution.ts";
 import { reads } from "../../../packages/graph/src/reads/excel.ts";
 import { reads as fileReads } from "../../../packages/graph/src/reads/files.ts";
+import { numericFunctions } from "../../../packages/graph/src/numeric-functions.ts";
 import { area, resolutions } from "./excel.ts";
 import { area as fileArea, resolutions as fileProofs } from "./files.ts";
 
@@ -273,4 +274,41 @@ test("the paired proof binds each read to its page, its three private steps and 
   for (const producer of ["files.drives.list", "files.drive.root.children.list", "files.drive.item.children.list"]) {
     assert.throws(() => resolve(resolutions, registered.filter(read => read.id !== producer)), /missing workbook producer/);
   }
+});
+
+function functionPage(name: string, change: Partial<{ id: string; version: string; documentation: string; path: string; method: string }> = {}): Source {
+  const method = change.method ?? "POST";
+  const path = change.path ?? own + "/functions/" + name;
+  const request = method + " " + path;
+  return {
+    kind: "documentation", id: change.id ?? "v1.0:resources/workbook.md#" + request, version: change.version ?? "v1.0", topic: "Excel",
+    subgroup: "functions", method, path, request, documentation: change.documentation ?? "workbook", scopes: ["Files.ReadWrite"],
+  };
+}
+
+test("the workbook resource page covers each listed numeric function on the own drive by item ID only", () => {
+  const names = Object.keys(numericFunctions);
+  assert.equal(names.length, 116);
+  for (const name of names) {
+    assert.deepEqual(classify(area, functionPage(name)), {
+      task: "evaluate worksheet function " + name, target: "own drive, item by ID: workbook > functions", effect: "calculate",
+    });
+  }
+  assert.equal(new Set(names.map(name => decide(functionPage(name)).task)).size, 116);
+  assert.notEqual(decide(functionPage("pmt")).target, decide(operation("POST", "/functions/pmt")).target);
+  const refused = [
+    functionPage("isEven"), functionPage("isOdd"), functionPage("decimal"), functionPage("vlookup"), functionPage("sum"),
+    functionPage("now"), functionPage("PMT"), functionPage("beta_inv"), functionPage("constructor"), functionPage("{function-name}"),
+    functionPage("pmt", { version: "beta" }), functionPage("pmt", { documentation: "workbook-createsession" }),
+    functionPage("pmt", { documentation: "excel" }), functionPage("pmt", { method: "GET" }),
+    functionPage("pmt", { id: "beta:resources/workbook.md#POST " + own + "/functions/pmt" }),
+    functionPage("pmt", { id: "v1.0:resources/excel.md#POST " + own + "/functions/pmt" }),
+    functionPage("pmt", { id: "v1.0:resources/workbook.md#POST " + own + "/functions/abs" }),
+    functionPage("pmt", { path: byPath + "/functions/pmt" }), functionPage("pmt", { path: drives + "/functions/pmt" }),
+    functionPage("pmt", { path: "/me/drive/root/workbook/functions/pmt" }),
+    functionPage("pmt", { path: "/users/{}/drive/items/{}/workbook/functions/pmt" }),
+    functionPage("pmt", { path: own + "/functions/pmt/extra" }),
+    functionPage("pmt", { path: own + "/functions/abs", id: "v1.0:resources/workbook.md#POST " + own + "/functions/pmt" }),
+  ];
+  for (const row of refused) assert.equal(classify(area, row), undefined, row.id + " " + row.path);
 });

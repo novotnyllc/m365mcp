@@ -5,7 +5,7 @@ import { GraphError, object, operations, plan, rights } from "./mail.ts";
 import { taskDeltaLink } from "./task-data.ts";
 import { readMedia, type MediaCall } from "./media.ts";
 import { fileEvidence } from "./file-evidence.ts";
-import { readWorkbook, workbookDigest, type WorkbookCall } from "./workbook.ts";
+import { calculationResult, readWorkbook, workbookDigest, type WorkbookCall } from "./workbook.ts";
 import { issueReferences, resolveReferences, validateConsumers, type Consumes } from "./references.ts";
 
 export { GraphError };
@@ -106,15 +106,21 @@ export function backoff(value: string | null, attempt: number) {
   return Number.isSafeInteger(ms) ? Math.max(fallback, ms) : fallback;
 }
 
-export async function graphObject(response: Response, status: number) {
+export function graphObject(response: Response, status: number) {
+  return graphResponse(response, status, false);
+}
+
+async function graphResponse(response: Response, status: number, calculation: boolean): Promise<Record<string, unknown>> {
   try {
     if (response.status !== status || response.redirected ||
         response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
       void response.body?.cancel().catch(() => {});
       throw new GraphError("provider_error");
     }
-    const parsed = parseUniqueJSON(await boundedText(response, 1_048_576));
-    if (!object(parsed) || Object.hasOwn(parsed, "error")) throw new GraphError("provider_error");
+    const parsed = parseUniqueJSON(await boundedText(response, calculation ? 4096 : 1_048_576));
+    if (!object(parsed)) throw new GraphError("provider_error");
+    if (calculation) return calculationResult(parsed);
+    if (Object.hasOwn(parsed, "error")) throw new GraphError("provider_error");
     return parsed;
   } catch (error) {
     throw new GraphError(error instanceof Error && error.message === "Body too large" ? "too_large" : "provider_error");
@@ -246,7 +252,7 @@ export class MailReader {
             if (workbook?.status === 204 && response.status === 204 && !response.redirected && !response.body) {
               return { parsed: {} };
             }
-            return { parsed: await graphObject(response, workbook?.status ?? 200) };
+            return { parsed: await graphResponse(response, workbook?.status ?? 200, workbook?.calculation === true) };
           } catch (error) {
             if (error instanceof GraphError) throw error;
             throw new GraphError("provider_error");
@@ -325,7 +331,7 @@ export class MailReader {
       if (Date.now() >= call.deadline) throw new GraphError("provider_error");
       return this.#fetch(grant, right.id, { method: call.method, body: call.body, single: true },
         { url: call.url, expiresAt: Infinity }, signal, proof?.recheck, call);
-    }) : await this.#fetch(grant, right.id, step, page, signal, proof?.recheck);
+    }, "body" in step ? step.body : undefined) : await this.#fetch(grant, right.id, step, page, signal, proof?.recheck);
     signal?.throwIfAborted();
     const rows = step.single ? [data] : data.value;
     const link = data["@odata.nextLink"];
