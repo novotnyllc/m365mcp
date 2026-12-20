@@ -132,7 +132,25 @@ const topics = new Map<string, Topic>([
   ["excel.functions", {
     separate: true,
     title: { en: "Calculate with Excel functions", es: "Calcular con funciones de Excel", ja: "Excel 関数で計算" },
-    impact: { en: "Microsoft requires Files.ReadWrite, which can modify files. A workbook in your work or school OneDrive hosts the calculation in a temporary session without saving changes. Only the numbers you provide are used. No cells, ranges or formulas are requested.", es: "Microsoft exige Files.ReadWrite, que permite modificar archivos. Un libro de tu OneDrive del trabajo o centro educativo solo aloja el cálculo en una sesión temporal que se cierra o caduca sin guardar cambios. La solicitud solo lleva los números indicados, sin celdas, rangos ni fórmulas.", ja: "Microsoft はファイルを変更できる Files.ReadWrite を要求します。職場または学校の OneDrive のブックは一時セッションで計算を実行するだけで、保存せずに閉じるか期限切れを待ちます。リクエストには指定した数値だけを含め、セル、範囲、数式は指定しません。" },
+    impact: { en: "Microsoft requires Files.ReadWrite, which can modify files. A workbook in your work or school OneDrive hosts the calculation in a temporary session without saving changes. The calculation uses your numbers and any required true or false flags. It does not request cells, ranges or formulas.", es: "Microsoft exige Files.ReadWrite, que permite modificar archivos. Un libro de tu OneDrive del trabajo o centro educativo solo aloja el cálculo en una sesión temporal que se cierra o caduca sin guardar cambios. El cálculo usa los números que indiques y, cuando corresponda, valores de verdadero o falso. No solicita celdas, rangos ni fórmulas.", ja: "Microsoft はファイルを変更できる Files.ReadWrite を要求します。職場または学校の OneDrive のブックは一時セッションで計算を実行するだけで、保存せずに閉じるか期限切れを待ちます。指定した数値と、必要に応じて真偽値を使って計算します。セル、範囲、数式は指定しません。" },
+  }],
+  ["excel.functions.dates", {
+    separate: true,
+    title: { en: "Calculate with Excel dates", es: "Calcular con fechas en Excel", ja: "Excel で日付を計算" },
+    impact: {
+      en: "Send numbers and any required true or false flags to Excel. The same serial number can represent different dates in workbooks using the 1900 or 1904 date system. The session uses your work OneDrive workbook without saving changes. Microsoft requires Files.ReadWrite, which can modify files.",
+      es: "Enviar números y, cuando corresponda, valores de verdadero o falso a Excel. El mismo número de serie puede representar fechas distintas según el sistema de fechas del libro (1900 o 1904). " + workbookAccess.es,
+      ja: "数値と、必要に応じて真偽値を Excel に送信します。同じシリアル値でもブックの日付システム（1900 年または 1904 年）により日付が異なることがあります。" + workbookAccess.ja,
+    },
+  }],
+  ["excel.functions.text", {
+    separate: true,
+    title: { en: "Calculate with text in Excel", es: "Calcular con texto en Excel", ja: "Excel で文字列を計算" },
+    impact: {
+      en: "Send the supplied text or numbers to Microsoft Excel for calculation. Each text input can contain up to 256 characters. The session uses your work OneDrive workbook without reading cells or saving changes. Microsoft requires Files.ReadWrite, which can modify files.",
+      es: "Enviar el texto o los números proporcionados a Microsoft Excel para el cálculo, sin leer celdas. Cada texto de entrada puede tener hasta 256 caracteres. " + workbookAccess.es,
+      ja: "指定した文字列や数値を Microsoft Excel に送信して計算します。文字列は 1 項目あたり最大 256 文字で、セルは読み取りません。" + workbookAccess.ja,
+    },
   }],
   ["excel.workbook", {
     separate: true,

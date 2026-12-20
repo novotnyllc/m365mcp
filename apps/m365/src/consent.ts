@@ -379,15 +379,17 @@ export const renderChoices: NonNullable<BrokerOptions["renderChoices"]> = (_, ri
       const open = group.some(c => selected.has(c.right.id) || prior.has(c.right.id));
       const summary = `<summary>${escape(info.title[locale])} (${group.length})<span data-picked></span></summary>`;
       if (!info.impact.en || !group.every(item => item.right.readChoice?.impact === info.impact &&
-          !item.right.readChoice.content && item.right.scopes.join(" ") === right.scopes.join(" "))) {
+          (!item.right.readChoice.content || topic === "excel.functions.text") &&
+          item.right.scopes.join(" ") === right.scopes.join(" "))) {
         return `<details class="pick-topic"${open ? " open" : ""}>${summary}${rows()}</details>`;
       }
       // A long series of independent calculations shares one explanation, never an enable-all control.
       const id = "pick-impact-" + escape(topic);
       const common = requirements(right);
+      const warning = group.some(item => item.right.readChoice?.content) ? text.untrusted : "";
       if (!group.every(item => JSON.stringify(requirements(item.right)) === JSON.stringify(common))) return rows();
       return `<details class="pick-series"${open ? " open" : ""}>${summary}
-        <p id="${id}">${escape(info.impact[locale] ?? info.impact.en)} <code>${escape(right.scopes.join(" "))}</code>${instructions(common)}</p>
+        <p id="${id}">${escape((info.impact[locale] ?? info.impact.en) + warning)} <code>${escape(right.scopes.join(" "))}</code>${instructions(common)}</p>
         <div data-series-needs="${escape(JSON.stringify(common))}">${group.map(item => action(item, true, id)).join("")}</div></details>`;
     }).join("");
   }
