@@ -374,15 +374,27 @@ export class MailReader {
     };
     const verifyParent = "verifyParent" in step ? step.verifyParent : undefined;
     const member = "verifyMember" in step ? step.verifyMember : undefined;
+    const resource = "resource" in step ? step.resource : undefined;
     const verifyPeer = member && (async () => {
       const digest = proof?.peers.get("userId");
       if (!digest) throw new GraphError("invalid_arguments");
       recheck();
       const row = await this.#fetch(grant, member.authority, { method: "GET", single: true },
         { url: member.url, expiresAt }, signal, recheck, undefined, undefined, until);
-      member.verify(row, digest);
+      return member.verify(row, digest);
     });
-    if (verifyPeer) await verifyPeer();
+    const mailAddress = verifyPeer ? await verifyPeer() : undefined;
+    const probe = resource?.adapter.probe;
+    const verifyResource = resource && probe && (async () => {
+      const { authority, args } = resource;
+      if (!mailAddress || !proof?.ancestors.some(issuer => issuer.id === authority)) throw new GraphError("unavailable");
+      return probe(args, mailAddress, url => {
+        recheck();
+        return this.#fetch(grant, authority, { method: "GET", single: true },
+          { url, expiresAt }, signal, recheck, undefined, undefined, until);
+      });
+    });
+    const before = verifyResource ? await verifyResource() : undefined;
     if (verifyParent) await verifyParent(sendBoundGet);
     const data = verifyParent || member ? await sendBoundGet(page.url) : "binary" in step && step.binary ?
       await readMedia(step.binary, step.url, tid, resolved ?? args, proof, sendBoundGet, call => sendBoundGet(call.url, call)) :
@@ -394,8 +406,13 @@ export class MailReader {
     }, "body" in step ? step.body : undefined) :
       await this.#fetch(grant, right.id, step, page, signal, recheck);
     if (verifyParent) await verifyParent(sendBoundGet);
+    if (verifyResource && await verifyResource() !== before) throw new GraphError("unavailable");
     if (verifyPeer) await verifyPeer();
     recheck();
+    if (resource) {
+      if (!mailAddress) throw new GraphError("unavailable");
+      resource.adapter.check?.(data, resource.args, mailAddress);
+    }
     const rows = step.single ? [data] : data.value;
     const link = data["@odata.nextLink"];
     const deltaLink = data["@odata.deltaLink"];
