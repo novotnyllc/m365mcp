@@ -194,9 +194,17 @@ export function defineDocumentChange(spec: DocumentChangeSpec) {
           });
         });
       }
-      const read = () => get(metadata.href, "application/json", response => graphObject(response, 200));
+      // Only the sealed listing can supply a parent for a bare site GUID.
+      // Corroborate the complete stamp on both sides of the content read.
+      const parent = stamp?.parentId ? { driveId: drive, parentId: stamp.parentId } : undefined;
+      const read = async () => {
+        const data = await get(metadata.href, "application/json", response =>
+          stamp ? savedMetadata(response, 200) : graphObject(response, 200));
+        if (stamp) check(data.id === id && fileEvidence(data, tenant, parent)?.digest === stamp.digest);
+        return data;
+      };
       const data = await read();
-      const item = rootStamp ? inspectRoot(data, tenant, drive, rootStamp) : inspectItem(data, tenant, drive);
+      const item = rootStamp ? inspectRoot(data, tenant, drive, rootStamp) : inspectItem(data, tenant, drive, parent);
       check(item.id === id);
       let bytes: Uint8Array;
       let name: string;
@@ -208,7 +216,7 @@ export function defineDocumentChange(spec: DocumentChangeSpec) {
         bytes = format === "text" ? new TextEncoder().encode(args.text) : createDocument(format, args.text);
         url = itemUrl + ":/" + encodeURIComponent(name) + ":/content?@microsoft.graph.conflictBehavior=fail";
       } else {
-        check(!item.root && !create && stamp && fileEvidence(data, tenant)?.digest === stamp.digest && typeof data.cTag === "string");
+        check(!item.root && !create && stamp && typeof data.cTag === "string");
         name = item.name;
         const extent = "0-" + (stamp.size - 1);
         const before = await get("https://graph.microsoft.com/beta" + path + "/contentStream", mime[format],
@@ -216,8 +224,7 @@ export function defineDocumentChange(spec: DocumentChangeSpec) {
             limit, range: "bytes " + extent + "/" + stamp.size }, signal, recheck) : readFileBytes(response, stamp, signal, recheck),
           format === "text" ? "bytes=" + extent : undefined);
         const after = await read();
-        check(inspectItem(after, tenant, drive).parentPath === item.parentPath);
-        check(fileEvidence(after, tenant)?.digest === stamp.digest);
+        check(inspectItem(after, tenant, drive, parent).parentPath === item.parentPath);
         source = { cTag: data.cTag, size: before.length, sha256: digest(before) };
         bytes = replace(format, before, args.find, args.replacement);
         url = itemUrl + "/content";

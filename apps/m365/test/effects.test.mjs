@@ -272,7 +272,7 @@ test("mail reviews require the original actor, producer, kind and current refere
   assert.equal(calls.length, initial);
   const expiry = now + 600_000;
   now += 120_000;
-  const source = { id: "source", conversationId: "other", changeKey: "v1", isDraft: false,
+  const source = { id: "source", internetMessageId: "<original@example.test>", conversationId: "other", changeKey: "v1", isDraft: false,
     subject: "Subject", parentFolderId: "inbox" };
   f.graph = request => {
     const name = new URL(request.url).pathname.split("/").at(-1);
@@ -449,10 +449,12 @@ test("successful move and rejected draft are separate receipts and cannot be sub
     if (path.endsWith("/mailFolders/inbox")) return Response.json({ id: "inbox", displayName: "Inbox", parentFolderId: "root" });
     if (path.endsWith("/mailFolders/destination")) return Response.json({ id: "destination", displayName: "Filed", parentFolderId: "root" });
     if (path.endsWith("/messages/source")) return Response.json({
-      id: "source", conversationId: "thread", changeKey: "version", isDraft: false, subject: "Subject", parentFolderId: "inbox",
+      id: "source", internetMessageId: "<original@example.test>", conversationId: "thread",
+      changeKey: "version", isDraft: false, subject: "Subject", parentFolderId: "inbox",
     });
     if (path.endsWith("/source/move")) return Response.json({
-      id: "movedId", parentFolderId: "destination", isDraft: false,
+      id: "movedId", internetMessageId: "<original@example.test>", conversationId: "thread",
+      subject: "Subject", parentFolderId: "destination", isDraft: false,
     }, { status: 201 });
     return new Response(null, { status: 403 });
   };
@@ -467,7 +469,19 @@ test("successful move and rejected draft are separate receipts and cannot be sub
   assert.equal(calls.filter(r => r.method === "POST").length, 2);
   sql.exec("UPDATE m365_effects SET receipt=? WHERE id=?", row(moved.intentId).receipt, digest(draft.intentId));
   await assert.rejects(account.status(draft.intentId));
-  assert.ok(!JSON.stringify(row(moved.intentId)).includes("movedId"));
+  const legacy = row(moved.intentId);
+  assert.ok(!JSON.stringify(legacy).includes("movedId"));
+  const keys = new Keyring(f.env, f.options.audience);
+  const grant = account.grant;
+  const aad = ["m365:receipt:v1", legacy.id, legacy.lineage, legacy.mailbox, legacy.expires, grant.clientId];
+  const receipt = keys.open(aad, legacy.receipt);
+  assert.doesNotMatch(JSON.stringify(receipt), /original@example|internetMessageId|movedId/);
+  receipt.referenceGrant = digest(JSON.stringify(["m365:mail-reference:v2",
+    grant.rights.find(r => r.id === "mail.move").revision, grant.generation, grant.revision, grant.rev, grant.policyVersion]));
+  sql.exec("UPDATE m365_effects SET receipt=? WHERE id=?", keys.seal(aad, receipt), legacy.id);
+  const prior = await account.status(moved.intentId);
+  assert.equal(prior.status, "Completed");
+  assert.equal(prior.id, undefined);
 });
 
 test("a substituted proposal, stale execution revision or changed contract cannot authorize a write", async t => {
@@ -646,7 +660,7 @@ test("shared changes use resolved targets across connections, with independent r
   const separate = await preview(unrelated);
   assert.doesNotMatch(await separate.clone().text(), /acknowledgment/);
   f.graph = get;
-  assert.match(await (await f.consent(separate)).text(), /Completed/);
+  assert.match(await (await f.consent(separate)).text(), /Accepted.*Completion is unconfirmed.*Check Planner/);
   const writes = calls.filter(r => r.method === "PATCH");
   assert.deepEqual(writes.map(r => new URL(r.url).pathname), ["/v1.0/planner/tasks/taskId", "/v1.0/planner/tasks/otherTask"]);
   assert.ok(writes.every(r => r.headers.get("If-Match") === 'W/"1"'));
@@ -871,7 +885,7 @@ test("a Planner step shows the parent task, fixed unchecked value and order warn
     assert.match(html, /reorder|cambiar el orden|順序を変更/);
     if (lang === "en") {
       assert.ok(calls.every(r => r.method === "GET"));
-      assert.match(await (await f.consent(page)).text(), /Completed/);
+      assert.match(await (await f.consent(page)).text(), /Accepted.*Completion is unconfirmed.*Planner/);
     } else {
       if (lang === "es") details["@odata.etag"] = 'W/"v2"';
       else task.title = "Release update";
@@ -980,10 +994,12 @@ function removalFixture(t) {
     if (path.endsWith("/mailFolders/removedFolder")) return Response.json(target);
     if (path.endsWith("/mailFolders/ordinary")) return Response.json({ ...target, id: "ordinary", displayName: "Deleted Items" });
     if (path.endsWith("/messages/source")) return Response.json({
-      id: "source", conversationId: "thread", changeKey: "version", isDraft: false, subject: "Subject", parentFolderId: "inbox",
+      id: "source", internetMessageId: "<original@example.test>", conversationId: "thread",
+      changeKey: "version", isDraft: false, subject: "Subject", parentFolderId: "inbox",
     });
     if (path.endsWith("/source/move")) return Response.json({
-      id: "movedId", parentFolderId: target.id, isDraft: false,
+      id: "movedId", internetMessageId: "<original@example.test>", conversationId: "thread",
+      subject: "Subject", parentFolderId: target.id, isDraft: false,
     }, { status: 201 });
     return new Response(null, { status: 403 });
   };
@@ -1139,7 +1155,8 @@ test("same-named folders show distinct paths before IDs and an ancestor substitu
   f.graph = request => {
     const path = new URL(request.url).pathname;
     if (path.endsWith("/messages/original")) return Response.json({
-      id: "original", conversationId: "thread", subject: "Report", isDraft: false, changeKey: "v1", parentFolderId: source.id,
+      id: "original", internetMessageId: "<original@example.test>", conversationId: "thread",
+      subject: "Report", isDraft: false, changeKey: "v1", parentFolderId: source.id,
     });
     return Response.json(folders.get(path.split("/").at(-1)));
   };
@@ -1153,4 +1170,27 @@ test("same-named folders show distinct paths before IDs and an ancestor substitu
   assert.match(await (await f.consent(page)).text(), /Not sent/);
   assert.equal((await account.status(proposal.intentId)).status, "NotSent");
   assert.ok(calls.every(request => request.method === "GET"));
+});
+
+test("a substituted move response never exposes the new item or dispatches again after restart", async t => {
+  const { f, calls, connect, preview, restart, row } = removalFixture(t);
+  const account = await connect(["mail.read", "mail.move"]);
+  const request = await moveRequest(f, account, "source", "ordinary");
+  const approved = await account.propose(request);
+  const page = await preview(approved);
+  assert.doesNotMatch(await page.clone().text(), /original@example|internetMessageId/);
+  const replies = f.graph;
+  f.graph = req => req.method === "POST" ? Response.json({
+    id: "wrongMessage", parentFolderId: "ordinary", isDraft: false,
+    subject: "Subject", conversationId: "thread", internetMessageId: "<unrelated@example.test>",
+  }, { status: 201 }) : replies(req);
+  assert.match(await (await f.consent(page)).text(), /Unknown/);
+  restart();
+  const result = await account.status(approved.intentId);
+  assert.equal(result.status, "Unknown");
+  assert.equal(result.id, undefined);
+  assert.equal(row(approved.intentId).unresolved, 1);
+  assert.doesNotMatch(JSON.stringify(result), /wrongMessage|unrelated@example|original@example/);
+  assert.deepEqual(await account.propose(request, approved.intentId), result);
+  assert.equal(calls.filter(r => r.method === "POST").length, 1);
 });

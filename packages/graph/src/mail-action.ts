@@ -1,6 +1,6 @@
+import { effectReceipt } from "./effect-receipt.ts";
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { boundedText } from "@m365mcp/broker/src/body.ts";
 import { sentMessage, unsubscribeMessage } from "./mail-action-review.ts";
 import { effectRights, removalRight } from "./mail-effect-contracts.ts";
 import type { EffectPlan, EffectReview, EffectOutcome } from "./effects.ts";
@@ -202,20 +202,7 @@ export function compileMailAction(spec: MailActionSpec) {
         step.recheck();
         try {
           const response = await once(wire, throttle);
-          if (response.status === 202 && !response.redirected) {
-            // Recall can return server details. Never expose or act on them.
-            if (op === recall) {
-              void response.body?.cancel().catch(() => {});
-              return { status: "Accepted" };
-            }
-            if (!response.body || await boundedText(response, 1) === "") return { status: "Accepted" };
-          } else {
-            void response.body?.cancel().catch(() => {});
-            if (!response.redirected) {
-              if ([404, 409, 410, 412].includes(response.status)) return { status: "Rejected", conflict: true };
-              if ([400, 401, 403, 405, 413, 415, 422, 429].includes(response.status)) return { status: "Rejected" };
-            }
-          }
+          return await effectReceipt(response, wire.url, op === recall ? "recall" : 202);
         } catch {
           // No fallback or replay of a possibly accepted action.
         }

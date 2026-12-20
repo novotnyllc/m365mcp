@@ -12,6 +12,7 @@ import { calendarMemberLookup, sharedCalendarReads } from "./reads/calendar-shar
 import { reads as calendar } from "./reads/calendar.ts";
 import { reads as excel } from "./reads/excel.ts";
 import { reads as files, driveRootGet, officeReads, textDownload } from "./reads/files.ts";
+import { groupMailReads, groupMembership } from "./reads/mail-groups.ts";
 import { memberLookup, sharedInboxReads } from "./reads/mail-shared.ts";
 import { reads as mail } from "./reads/mail.ts";
 import { eventReadContracts, reads as meetings } from "./reads/meetings.ts";
@@ -24,13 +25,14 @@ import { reads as teams } from "./reads/teams.ts";
 
 const pendingReads: readonly ReadContract[] = [
   personalActivity,
-  calendarMemberLookup, ...sharedCalendarReads, peopleMemberLookup, ...sharedPeopleReads, ...eventReadContracts,
+  groupMembership, ...groupMailReads,
+  calendarMemberLookup, ...sharedCalendarReads, peopleMemberLookup, ...sharedPeopleReads,
 ];
 
 // Explicit catalog evidence only. Runtime grants are selected independently.
 export const evidenceReads: readonly ReadContract[] = Object.freeze([
   ...calendar, ...excel, ...files, driveRootGet, ...officeReads, ...mail, memberLookup, ...sharedInboxReads,
-  ...meetings, ...onenote, ...people, ...sharepoint, ...tasks, ...teams, ...pendingReads,
+  ...meetings, ...eventReadContracts, ...onenote, ...people, ...sharepoint, ...tasks, ...teams, ...pendingReads,
 ]);
 
 // Keep pending reads out of the release alongside the root and redirect transports.

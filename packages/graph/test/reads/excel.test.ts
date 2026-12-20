@@ -23,7 +23,7 @@ const name = { "@odata.type": "#microsoft.graph.workbookNamedItem", name: "Total
 const lists = [listWorksheets, listTables, listNames] as const;
 
 test("three workbook list reads lead the registered set, each a documented v1.0 GET that discloses Files.ReadWrite", () => {
-  assert.deepEqual(reads, [...lists, ...calculations]);
+  assert.deepEqual(reads, [...lists, ...selections, ...calculations]);
   assert.equal(Object.isFrozen(reads), true);
   assert.equal(trustedReads(lists).length, 3);
   for (const read of lists) {
@@ -115,10 +115,10 @@ test("116 calculators, one per listed numeric function, each a full-arity POST t
   assert.equal(calculations.length, 116);
   assert.equal(Object.isFrozen(calculations), true);
   assert.deepEqual(calculations.map(read => read.operation.op), names.map(name => "excel.functions." + name));
-  assert.deepEqual(reads.slice(3), calculations);
-  assert.equal(trustedReads(reads).length, 119);
-  assert.equal(new Set(reads.map(read => read.operation.op)).size, 119);
-  assert.equal(new Set(reads.map(read => read.right.id)).size, 119);
+  assert.deepEqual(reads.slice(22), calculations);
+  assert.equal(trustedReads(reads).length, 138);
+  assert.equal(new Set(reads.map(read => read.operation.op)).size, 138);
+  assert.equal(new Set(reads.map(read => read.right.id)).size, 138);
   for (const [index, read] of calculations.entries()) {
     const name = names[index]!;
     const keys = numericFunctions[name]!;
@@ -511,11 +511,11 @@ const samples: readonly (readonly [given: Row, selected: Row, wrong: Row])[] = [
 const reply = (i: number, given: unknown) => () => Response.json(listed(i) ? { value: [given] } : given);
 const files = ["files.drive.root.children.list", "files.drive.item.children.list"];
 
-test("19 sheet, table and range reads stay outside the registered set, each a documented v1.0 GET that discloses Files.ReadWrite", () => {
+test("19 sheet, table and range reads follow the lists in the registered set, each a documented v1.0 GET that discloses Files.ReadWrite", () => {
   assert.equal(selections.length, 19);
   assert.equal(Object.isFrozen(selections), true);
   assert.deepEqual(selections.map(read => read.operation.op), routes.map(([suffix]) => "excel." + suffix));
-  assert.ok(selections.every(read => !reads.some(known => known.operation.op === read.operation.op)));
+  assert.deepEqual(reads.slice(3, 22), selections);
   assert.equal(trustedReads([...lists, ...selections]).length, 22);
   for (const [i, read] of selections.entries()) {
     const [suffix, slot, tail, documentation, topic, select] = routes[i]!;
@@ -556,7 +556,7 @@ test("19 sheet, table and range reads stay outside the registered set, each a do
   assert.match(selections[route("table.rows.list")]!.right.description, /at most 10 rows of up to 100 columns and cannot continue/);
   assert.equal(new Set([...lists, ...selections].flatMap(read => Object.values(read.operation.label))).size, 66);
   assert.equal(new Set([...lists, ...selections].map(read => read.right.limits)).size, 22);
-  assert.equal(new Set([...reads, ...selections].map(read => read.right.id)).size, 138);
+  assert.equal(new Set(selections.map(read => read.right.id)).size, 19);
 });
 
 const badSheets = ["Sheet1", "FC034FA8-F8CC-4D24-9C0A-02A81B7792A0", sheetId + "/range", "{FC034FA8}", "", 7, null];

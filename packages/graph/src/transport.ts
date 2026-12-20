@@ -303,10 +303,10 @@ export class MailReader {
     return resolveMail(grant, this.#storeFor(grant), value, kind);
   }
 
-  async mailResult(grant: GraphGrant, op: string, id: string) {
-    const row = { id };
+  async mailResult(grant: GraphGrant, op: string, id: string, moved?: { parent: string; thread: string }) {
+    const row = { id, conversationId: moved?.thread };
     const referenceExpiresAt = Date.now() + ttl;
-    await issueMail(grant, this.#storeFor(grant), op, [row], referenceExpiresAt, () => grant.recheck());
+    await issueMail(grant, this.#storeFor(grant), op, [row], referenceExpiresAt, () => grant.recheck(), moved?.parent);
     return { id: row.id, referenceExpiresAt };
   }
 
@@ -316,6 +316,7 @@ export class MailReader {
     validateConsumers(consumes, ids);
     const proof = await this.#resolve(grant, consumes, args);
     return { args: proof.args, expiresAt: proof.expiresAt, recheck: proof.recheck,
+      workbooks: proof.workbooks as ReadonlyMap<string, string>,
       files: proof.files, business: proof.business, roots: proof.roots as ReadonlyMap<string, string> };
   }
 
@@ -385,19 +386,21 @@ export class MailReader {
       return member.verify(row, digest);
     });
     const mailAddress = verifyPeer ? await verifyPeer() : undefined;
-    const probe = resource?.adapter.probe;
-    const verifyResource = resource && probe && (async () => {
+    const verifyResource = resource?.adapter.probe && (async () => {
       const { authority, args } = resource;
-      if (!mailAddress || !proof?.ancestors.some(issuer => issuer.id === authority)) throw new GraphError("unavailable");
-      return probe(args, mailAddress, url => {
+      if (!proof?.ancestors.some(issuer => issuer.id === authority)) throw new GraphError("unavailable");
+      const get = (url: string) => {
         recheck();
         return this.#fetch(grant, authority, { method: "GET", single: true },
           { url, expiresAt }, signal, recheck, undefined, undefined, until);
-      });
+      };
+      if (!resource.peer) return resource.adapter.probe?.(args, get);
+      if (!mailAddress) throw new GraphError("unavailable");
+      return resource.adapter.probe?.(args, mailAddress, get);
     });
     const before = verifyResource ? await verifyResource() : undefined;
     if (verifyParent) await verifyParent(sendBoundGet);
-    const data = verifyParent || member ? await sendBoundGet(page.url) : "binary" in step && step.binary ?
+    const data = verifyParent || member || verifyResource ? await sendBoundGet(page.url) : "binary" in step && step.binary ?
       await readMedia(step.binary, step.url, tid, resolved ?? args, proof, sendBoundGet, call => sendBoundGet(call.url, call)) :
       workbook ? await readWorkbook(step.url.href, proof, call => {
       recheck();
@@ -410,7 +413,8 @@ export class MailReader {
     if (verifyResource && await verifyResource() !== before) throw new GraphError("unavailable");
     if (verifyPeer) await verifyPeer();
     recheck();
-    if (resource) {
+    if (resource && !resource.peer) resource.adapter.check(data, resource.args);
+    if (resource?.peer) {
       if (!mailAddress) throw new GraphError("unavailable");
       resource.adapter.check?.(data, resource.args, mailAddress);
     }
