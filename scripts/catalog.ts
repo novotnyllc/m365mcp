@@ -298,14 +298,6 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
     areas.push(area);
     proofs.set(area.topic, resolutions);
   }
-  if (mode === "--families") {
-    // Validate every rule, then keep supplemental concept rows outside the original family pin.
-    const original = new Set(sources.map(s => s.id));
-    const pinned = families(areas, [...sources, ...sharedMailLinks.map(link => link.source)])
-      .map(group => ({ ...group, members: group.members.filter(m => original.has(m.source.id)) }))
-      .filter(group => group.members.length);
-    return { ...pins, pageScopes: Object.fromEntries(pageScopes), families: pinned };
-  }
   const linked = new Map([...siteLinks, ...calendarLinks, ...noteLinks, ...attachmentLinks].map(link => [link.source.id, link.source]));
   const resourcePages = new Map<string, string>();
   for (const version of versions) {
@@ -316,6 +308,14 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
   }
   const reviewed = { ...evidence, resourcePages, sources: sources.map(s => linked.get(s.id) ?? s) };
   for (const guard of guards) guard(reviewed);
+  if (mode === "--families") {
+    // Validate every rule, then keep supplemental concept rows outside the original family pin.
+    const original = new Set(sources.map(s => s.id));
+    const pinned = families(areas, [...sources, ...sharedMailLinks.map(link => link.source)])
+      .map(group => ({ ...group, members: group.members.filter(m => original.has(m.source.id)) }))
+      .filter(group => group.members.length);
+    return { ...pins, pageScopes: Object.fromEntries(pageScopes), families: pinned };
+  }
   const groups = families(areas, [...reviewed.sources, ...resourceSources]);
 
   const reads = trustedReads(evidenceReads);
