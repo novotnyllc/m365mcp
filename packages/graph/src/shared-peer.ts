@@ -31,11 +31,11 @@ export function sharedPolicy(spec: ReadSpec, bound: Set<string>) {
       !Object.values(spec.consumes ?? {}).some(rule => kinds.has(rule.kind)) &&
       !/^people\.(?:shared|colleague)\./.test(spec.op) && spec.op !== members.people.lookup &&
       !/^calendar\.shared\.(?:lookup|primary|events?|view|instances)$/.test(spec.op) &&
-      !/^\/users\/[^/]+\/(?:calendar|events|contactFolders|contacts|manager|directReports|photo|profile)(?:\/|$)/i.test(spec.path));
+      (spec.method === "GET" && spec.ownPeople || !/^\/users\/[^/]+\/(?:calendar|events|contactFolders|contacts|manager|directReports|photo|profile)(?:\/|$)/i.test(spec.path)));
     return;
   }
   requireSpec(spec.method === "GET" && spec.target === "users" &&
-    !spec.sharedMailbox && !spec.sharedMailboxMember && !spec.binary &&
+    !spec.sharedMailbox && !spec.sharedMailboxMember && (!spec.binary || spec.binary === "photo" && spec.op === "people.colleague.image") &&
     !spec.workbook && !spec.expandParent && !spec.taskData && (!spec.calendarWindow || spec.sharedResource === "calendar") &&
     spec.calendarShared === undefined && !spec.customContactFolder);
   const workload = spec.sharedMember ?? spec.sharedResource;

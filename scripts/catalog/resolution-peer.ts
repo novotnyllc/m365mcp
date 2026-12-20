@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { calendarMemberLookup, pendingSharedCalendarReads, sharedCalendarReads } from "../../packages/graph/src/reads/calendar-shared.ts";
+import { photoReads } from "../../packages/graph/src/reads/people-photo.ts";
 import { memberLookup, sharedPeopleReads } from "../../packages/graph/src/reads/people-shared.ts";
 import { directory, type sharedMailEvidence } from "./resolution-shared-mail.ts";
 
 const issuers = { people: memberLookup.transport, calendar: calendarMemberLookup.transport };
-const reviewed = new Map([memberLookup, calendarMemberLookup, ...sharedCalendarReads, ...pendingSharedCalendarReads, ...sharedPeopleReads]
+const reviewed = new Map([memberLookup, calendarMemberLookup, ...sharedCalendarReads, ...pendingSharedCalendarReads, ...sharedPeopleReads,
+  ...photoReads.filter(read => read.operation.topic === "people.colleague")]
   .map(({ transport }) => [transport.id, transport]));
 
 // Descriptor equality includes all protected inputs, outputs, projections, and

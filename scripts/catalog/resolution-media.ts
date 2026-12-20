@@ -6,7 +6,11 @@ import { verifyWorkbookChain } from "./resolution-workbook.ts";
 
 const item = "/drives/{drive-id}/items/{driveItem-id}";
 const photos = new Map([
+  ["v1.0:users.GetPhotoContent", "ProfilePhoto.Read.All"],
+  ["v1.0:groups.GetPhotoContent", "ProfilePhoto.Read.All"],
   ["v1.0:me.GetPhotoContent", "User.Read"],
+  ["v1.0:users.contacts.GetPhotoContent", "Contacts.Read"],
+  ["v1.0:api/profilephoto-get.md#GET /users/{}/contactfolders/{}/contacts/{}/photo/$value", "Contacts.Read"],
   ["v1.0:me.contacts.GetPhotoContent", "Contacts.Read"],
   ["v1.0:api/profilephoto-get.md#GET /me/contactfolders/{}/contacts/{}/photo/$value", "Contacts.Read"],
 ]);
@@ -117,7 +121,20 @@ export function mediaEvidence(t: Transport, source: Source, registry: ReadonlyMa
     "unexpected media authority");
   if (binary === "photo") {
     assert(photos.get(source.id) === t.scope && t.documentation === "profilephoto-get" &&
-      !binaryHelpers && (source.id === "v1.0:me.GetPhotoContent" || consumes?.contactId), "invalid photo binding");
+      !binaryHelpers && (source.id === "v1.0:me.GetPhotoContent" || consumes?.contactId || t.scope === "ProfilePhoto.Read.All"), "invalid photo binding");
+    if (t.scope === "ProfilePhoto.Read.All") {
+      const group = source.id === "v1.0:groups.GetPhotoContent";
+      assert(t.id === (group ? "people.groups.image" : "people.colleague.image"));
+      assert.deepEqual(consumes, group ? { groupId: { kind: "mail.group", from: ["mail.groups.memberships"] } } :
+        { userId: { kind: "people.member", from: ["people.directory.member"] } });
+    } else if (t.target === "users") {
+      const folder = source.kind === "documentation";
+      assert(JSON.parse(t.preconditions).ownPeople === true && t.id === (folder ? "people.personal.folderImage" : "people.personal.image"));
+      assert.deepEqual(consumes, folder ? {
+        folderId: { kind: "people.folder", from: ["people.contacts.folders"] },
+        contactId: { kind: "people.personal.folderContact", from: ["people.personal.inFolder"], parents: ["folderId"] },
+      } : { contactId: { kind: "people.personal.contact", from: ["people.personal.contacts"] } });
+    }
     assert.deepEqual(JSON.parse(t.projection), { base64: "string", mediaType: "string" });
     return;
   }

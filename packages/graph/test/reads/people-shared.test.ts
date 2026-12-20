@@ -1,3 +1,9 @@
+import { jpeg } from "./people-jpeg.ts";
+import { photoReads } from "../../src/reads/people-photo.ts";
+import { photoSize, photoSpecs } from "../../src/people-photo.ts";
+import { defineRead } from "../../src/contracts.ts";
+import { groupMembership } from "../../src/reads/mail-groups.ts";
+import { evidenceReads, extraReads } from "../../src/registry.ts";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
@@ -9,7 +15,7 @@ const lookup = "people.directory.member";
 const locate = "people.shared.folder";
 const list = "people.shared.contacts";
 const detail = "people.shared.contact";
-const reads = [memberLookup, ...sharedPeopleReads, inboxLookup];
+const reads = [...photoReads, groupMembership, memberLookup, ...sharedPeopleReads, inboxLookup];
 const identity = { tid: "11111111-1111-4111-8111-111111111111", oid: "22222222-2222-4222-8222-222222222222" };
 const member = {
   id: "33333333-3333-4333-8333-333333333333", displayName: "Sample", mail: "sample@example.test",
@@ -231,4 +237,112 @@ test("reporting relationships cannot return the selected peer as their own manag
     await assert.rejects(reader.read(grant, "people.colleague.directReports", target), { code: "provider_error" });
   }
   assert.equal(stored.size, size);
+});
+
+const sizes = ["48x48", "64x64", "96x96", "120x120", "240x240", "360x360", "432x432", "504x504", "648x648"];
+const image = () => new Response(jpeg, { headers: { "Content-Type": "image/jpeg" } });
+const bytes = { base64: Buffer.from(jpeg).toString("base64"), mediaType: "image/jpeg" };
+const dimensions = { width: 48, height: 48 };
+
+test("requested photo sizes are a closed choice and cannot become arbitrary path selectors", async t => {
+  const { reader, grant, replies, requests } = setup(t);
+  const op = "people.profile.sizedPhoto";
+  assert.deepEqual(photoSize.options, sizes);
+  for (const size of sizes) {
+    replies.push({ ...dimensions, id: "PRIVATE", "@odata.mediaReadLink": "PRIVATE" });
+    const page = await reader.read(grant, op, { size });
+    assert.deepEqual(page.items, [dimensions]);
+    assert.equal(requests.at(-1)?.pathname, "/v1.0/me/photos/" + size);
+    assert.equal(requests.at(-1)?.searchParams.get("$select"), "width,height");
+  }
+  const before = requests.length;
+  for (const size of ["48x48/$value", "48x48%2f", "48X48", "640x640", "48x49", 48, member.id]) {
+    await assert.rejects(reader.read(grant, op, { size }), { code: "invalid_arguments" });
+  }
+  assert.equal(requests.length, before);
+  for (const change of [{ width: 49 }, { height: 0 }, { width: 1.5 }, { "@odata.type": "#microsoft.graph.message" }]) {
+    replies.push({ ...dimensions, ...change });
+    await assert.rejects(reader.read(grant, op, { size: "48x48" }), { code: "provider_error" });
+  }
+});
+
+test("profile photo choices are independently scoped, bound to their reviewed issuer and held offline", () => {
+  assert.equal(photoReads.length, 8);
+  for (const spec of photoSpecs()) {
+    const read = photoReads.find(item => item.operation.op === spec.op);
+    assert(read && evidenceReads.includes(read) && !extraReads.includes(read));
+    const example = Object.fromEntries(Object.keys(spec.args).map(key => [key, key === "size" ? "48x48" : member.id]));
+    const descriptor = { ...spec, label: read.operation.label, example, description: "Image", source: "Profile", terms: "photo" };
+    defineRead(descriptor);
+    assert.equal(read.transport.scope, spec.target === "me" ? "User.Read" : "ProfilePhoto.Read.All");
+    assert.deepEqual(read.right.scopes, [read.transport.scope]);
+    assert.deepEqual(JSON.parse(read.transport.preconditions).photoSizes, "size" in spec.args ? sizes : undefined);
+    assert.throws(() => defineRead({ ...descriptor, scope: "Group.Read.All" }));
+    assert.throws(() => defineRead({ ...descriptor, fields: { id: "id" } }));
+    assert.throws(() => defineRead({ ...descriptor, path: "/users/{user-id}/photo" }));
+    assert.throws(() => defineRead({ ...descriptor, consumes: { groupId: { kind: "mail.group", from: ["mail.groups.members"] } } }));
+  }
+});
+
+test("a colleague photo requires the exact protected current member before and after JPEG or metadata", async t => {
+  const { reader, grant, replies, requests, rights, select } = setup(t);
+  const args = await select();
+  const mailbox = await select(member, inboxLookup.operation.op);
+  for (const [op, extra, target, expected] of [
+    ["people.colleague.sizedPhoto", { size: "64x64" }, "photos/64x64", dimensions],
+    ["people.colleague.image", {}, "photo/$value", bytes],
+  ] as const) {
+    const before = requests.length;
+    await assert.rejects(reader.read(grant, op, { ...extra, userId: member.id }));
+    await assert.rejects(reader.read(grant, op, { ...extra, ...mailbox }));
+    await assert.rejects(reader.read({ ...grant, rights: grant.rights.filter(r => r.id !== lookup) }, op, { ...args, ...extra }));
+    assert.equal(requests.length, before);
+    const reply = () => expected === bytes ? image() : { ...dimensions, id: "PRIVATE" };
+    replies.push(member, reply(), member);
+    const page = await reader.read(grant, op, { ...args, ...extra });
+    assert.deepEqual(page.items, [expected]);
+    assert.equal(requests.at(-2)?.pathname, "/v1.0/users/" + member.id + "/" + target);
+    assert.deepEqual(rights.slice(-3), [lookup, op, lookup]);
+    replies.push(member, reply(), { ...member, accountEnabled: false });
+    await assert.rejects(reader.read(grant, op, { ...args, ...extra }));
+    replies.push(other);
+    await assert.rejects(reader.read(grant, op, { ...args, ...extra }));
+  }
+});
+
+test("group photos recheck current direct membership on both sides without message rights", async t => {
+  const { reader, grant, replies, requests, rights } = setup(t);
+  const issuer = groupMembership.operation.op;
+  const current = { value: [{ "@odata.type": "#microsoft.graph.group", groupTypes: ["Unified"], id: other.id, displayName: "Example" }] };
+  const groupGrant = { ...grant, rights: grant.rights.filter(r => r.id === issuer || r.id.startsWith("people.groups.")) };
+  replies.push(current);
+  const groupId = ref(await reader.read(groupGrant, issuer, {}));
+  for (const [op, path, extra, kind] of [
+    ["photo", "/groups/" + other.id + "/photo", {}, "single"],
+    ["image", "/groups/" + other.id + "/photo/$value", {}, "image"],
+    ["sizedPhoto", "/groups/" + other.id + "/photos/48x48", { size: "48x48" }, "single"],
+    ["sizes", "/groups/" + other.id + "/photos", {}, "page"],
+    ["joinedSizes", "/users/" + identity.oid + "/joinedGroups/" + other.id + "/photos", {}, "page"],
+  ] as const) {
+    const operation = "people.groups." + op;
+    const args = { groupId, ...extra };
+    const before = requests.length;
+    await assert.rejects(reader.read(groupGrant, operation, { ...args, groupId: other.id }));
+    await assert.rejects(reader.read(groupGrant, operation, { ...args, userId: other.id }));
+    for (const name of [issuer, operation]) {
+      await assert.rejects(reader.read({ ...groupGrant, rights: groupGrant.rights.filter(item => item.id !== name) }, operation, args));
+    }
+    assert.equal(requests.length, before);
+    const row = { ...dimensions, id: "PRIVATE" };
+    const reply = () => kind === "image" ? image() : kind === "page" ? { value: [row] } : row;
+    replies.push(current, reply(), current);
+    const page = await reader.read(groupGrant, operation, args);
+    assert.deepEqual(page.items, [kind === "image" ? bytes : dimensions]);
+    assert.deepEqual(rights.slice(-3), [issuer, operation, issuer]);
+    assert.deepEqual(requests.slice(-3).map(url => url.pathname), ["/v1.0/me/memberOf", "/v1.0" + path, "/v1.0/me/memberOf"]);
+    replies.push(current, reply(), { value: [] });
+    await assert.rejects(reader.read(groupGrant, operation, args));
+    replies.push({ value: [{ ...current.value[0], groupTypes: [] }] });
+    await assert.rejects(reader.read(groupGrant, operation, args));
+  }
 });

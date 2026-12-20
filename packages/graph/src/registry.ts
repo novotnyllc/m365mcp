@@ -27,6 +27,8 @@ import { reads as mail } from "./reads/mail.ts";
 import { eventReadContracts, reads as meetings } from "./reads/meetings.ts";
 import { locationReads as noteLocations } from "./reads/onenote-locations.ts";
 import { reads as onenote, resourceReads } from "./reads/onenote.ts";
+import { photoReads } from "./reads/people-photo.ts";
+import { personalPeopleReads } from "./reads/people-personal.ts";
 import { profileReads, profileSelectors, profileVisibility } from "./reads/people-profile.ts";
 import { memberLookup as peopleMemberLookup, sharedPeopleReads } from "./reads/people-shared.ts";
 import { contactDetails, reads as people } from "./reads/people.ts";
@@ -41,6 +43,7 @@ const membershipChecks = new Set(["teams.associatedTeams", "teams.myChatMembers"
 const pendingReads: readonly ReadContract[] = [
   ...heldTeamsReads.filter(read => !membershipChecks.has(read.right.id)),
   ...ownerReads,
+  ...photoReads, ...personalPeopleReads,
 ];
 
 // Eligible for separate consent and review in the application release snapshot.

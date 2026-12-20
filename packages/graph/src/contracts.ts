@@ -16,6 +16,8 @@ import { sharingPolicy, sharingProbe, sharingRow } from "./file-sharing.ts";
 import { libraryPolicy, type Library } from "./file-locations.ts";
 import { noteLocation, recentSegment, verifyNoteLocation } from "./onenote-locations.ts";
 import { groupMailPolicy } from "./group-mail.ts";
+import { photoPolicy, checkPhoto, photoSize } from "./people-photo.ts";
+import { validatePersonalPeople } from "./personal-people.ts";
 import { reportingUsers } from "./shared-people.ts";
 import { sharedPolicy, type Workload } from "./shared-peer.ts";
 import { inboxSegment, mailboxProbe, memberAccount, memberDigest, memberFields, sharedMailPolicy } from "./shared-mail.ts";
@@ -32,7 +34,7 @@ import { eventRoleRoute } from "./event-roles.ts";
 
 const inputs = {
   ...identifiers,
-  a1, smtp, smtpList, workbookName,
+  a1, smtp, smtpList, workbookName, photoSize,
   text: z.string().min(1).max(256).regex(/^[^\p{Cc}\p{Cs}]+$/u),
   boolean: z.boolean(),
   integer: z.int(),
@@ -50,7 +52,7 @@ export type ReadSpec = ReferenceRules & {
   { method: "GET"; driveSearch?: true; mailAttachmentParent?: true; taskData?: TaskData; binary?: Media; skipSelect?: true; skipTop?: true; pagingKey?: "$skip" | "$skiptoken" | "$skipToken";
     outlookDelta?: "contacts";
     library?: Library; mailDelta?: true; groupMail?: true; sharedMailbox?: true; sharedMailboxMember?: true; sharedMember?: Workload; sharedResource?: Workload;
-    ownPlanner?: true; teamsText?: true; teamsUser?: true; teamsSelf?: true;
+    ownPlanner?: true; ownPeople?: true; teamsText?: true; teamsUser?: true; teamsSelf?: true;
     calendarWindow?: true; calendarShared?: boolean;
     workbook?: true; expandParent?: "parentNotebook" | "parentSectionGroup" | "parentSection";
     siteSearch?: true; listTitle?: true;
@@ -139,6 +141,8 @@ function validateOwnPlanner(spec: ReadSpec) {
 
 function parameters(spec: ReadSpec) {
   validateTeams(spec);
+  const photo = photoPolicy(spec);
+  if (!photo) validatePersonalPeople(spec);
   const { args = {}, ids = {} } = spec;
   const bound = new Set<string>();
   const ownerFile = ownerPolicy(spec, bound);
@@ -221,8 +225,12 @@ function parameters(spec: ReadSpec) {
   }
   for (const segment of parts) {
     if (notes?.recent && segment === recentSegment) continue;
+    if (photo && segment === "{profilePhoto-id}") {
+      bound.add("size");
+      continue;
+    }
     if (named && (segment === "root:" || segment === "{item-path}")) continue;
-    if ((ownerFile?.self || spec.method === "GET" && spec.ownPlanner) && segment === "{user-id}") continue;
+    if ((ownerFile?.self || spec.method === "GET" && (spec.ownPlanner || spec.ownPeople)) && segment === "{user-id}") continue;
     if (spec.method === "GET" && spec.teamsSelf && (segment === "{user-id}" || segment === accessSegment)) continue;
     if (window === "utc" && (segment === occurrenceSegment || segment === reminderSegment)) continue;
     if (sharedMailboxHelpers && segment === inboxSegment) continue;
@@ -395,7 +403,7 @@ function parameters(spec: ReadSpec) {
     shape.limit = z.int().min(1).max(10).optional();
     types.push("limit?:number");
   }
-  return { ownerFile, binaryHelpers, sharedMailboxHelpers, shared, groupMail, notes, library, window, cells, schema: z.strictObject(shape), params: types.join(",") };
+  return { ownerFile, photo, binaryHelpers, sharedMailboxHelpers, shared, groupMail, notes, library, window, cells, schema: z.strictObject(shape), params: types.join(",") };
 }
 
 // Projection has already validated field names and bounded the depth. Include
@@ -425,7 +433,7 @@ export function defineRead(descriptor: ReadSpec) {
   requireSpec((version === "v1.0" || version === "beta") && (method === "GET" || method === "POST") &&
     (paging === "page" || paging === "single") && operationId.trim() && /^[\w.-]+$/.test(documentation) &&
     /^[a-zA-Z][\w-]*(?:\.[\w-]+)+$/.test(scope));
-  const { ownerFile, schema, params, binaryHelpers, sharedMailboxHelpers, shared, groupMail, notes, library, window, cells } = parameters(spec);
+  const { ownerFile, photo, schema, params, binaryHelpers, sharedMailboxHelpers, shared, groupMail, notes, library, window, cells } = parameters(spec);
   const mailDelta = spec.method === "GET" && spec.mailDelta;
   if ("mailDelta" in spec || /^mail\.(?:messages|folders|notes)\.delta$/.test(op) ||
       /^\/me\/(?:notes|mailFolders(?:\/[^/]+\/messages)?)\/delta$/i.test(path)) validateMailDelta(spec);
@@ -578,7 +586,8 @@ export function defineRead(descriptor: ReadSpec) {
         noteLocation: notes && { query: notes.query, expand: notes.expand, recent: notes.recent, helpers: notes.helpers },
         groupMail: spec.groupMail, groupMailHelpers: groupMail?.helpers, groupMailSelect: groupMail?.select,
         sharedMember: spec.sharedMember, sharedResource: spec.sharedResource, sharedSelect: shared?.adapter.select, sharedHelpers: shared?.helpers,
-        ownPlanner: spec.ownPlanner, teamsText: spec.teamsText, teamsUser: spec.teamsUser, teamsSelf: spec.teamsSelf,
+        ownPlanner: spec.ownPlanner, ownPeople: spec.ownPeople,
+        photoSizes: photo && "size" in photo.args ? photoSize.options : undefined, teamsText: spec.teamsText, teamsUser: spec.teamsUser, teamsSelf: spec.teamsSelf,
         binary, binaryHelpers, mailAttachmentHelpers, taskContainer, taskData, deltaExpand: taskData === "delta" ? "details" : undefined, calendarWindowDays: spec.calendarWindow && windowDays, calendarShared: spec.calendarShared,
         workbookHelpers: workbook && target === "drives" ? driveHelpers(operationId, op) :
           workbook ? workbookHelpers(operationId, op, version) : undefined,
@@ -605,10 +614,11 @@ export function defineRead(descriptor: ReadSpec) {
     // A resource ID is derived privately from the selected page's returned HTML.
     let resolved = binary === "noteResource" ? "/me/onenote/pages/" + encodeURIComponent(String(args.pageId)) :
       path.replace(/\{([\w-]+|id\|name)\}/g, (_, slot: string) => {
-      if (spec.method === "GET" && (ownerFile?.self || spec.ownPlanner || spec.teamsSelf) && slot === "user-id") {
+      if (spec.method === "GET" && (ownerFile?.self || spec.ownPlanner || spec.teamsSelf || spec.ownPeople) && slot === "user-id") {
         memberAccount(identity);
         return String(identity?.oid);
       }
+      if (photo && slot === "profilePhoto-id") return photoSize.parse(args.size);
       if (window === "utc" && (slot === "startDateTime" || slot === "endDateTime")) {
         return op === "calendar.personal.reminders" ? reminderLiteral(args[slot]) : String(args[slot]);
       }
@@ -704,6 +714,7 @@ export function defineRead(descriptor: ReadSpec) {
       for (const [name, key] of checks) {
         if (property(row, name.split(".")) !== args[key]) throw new GraphError("provider_error");
       }
+      if (photo && !binary) checkPhoto(row, args.size);
       if (taskContainer) checkTaskContainer(taskContainer, row, args);
       if (spec.method === "GET" && spec.customContactFolder && property(row, ["wellKnownName"]) !== null) {
         throw new GraphError("provider_error");
