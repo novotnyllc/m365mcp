@@ -3,11 +3,12 @@ import test from "node:test";
 import { fixture } from "@m365mcp/broker/test/flow.mjs";
 import { extraReads } from "@m365mcp/graph/src/registry.ts";
 import { calculations } from "@m365mcp/graph/src/reads/excel.ts";
-import { officeReads, textDownload, textRange } from "@m365mcp/graph/src/reads/files.ts";
+import { officeReads, textRange } from "@m365mcp/graph/src/reads/files.ts";
 import { actions } from "@m365mcp/graph/src/changes/mail-actions.ts";
 import { removalRight } from "@m365mcp/graph/src/mail-effect-contracts.ts";
 import { rights } from "@m365mcp/graph/src/catalog.ts";
 import { choiceAssets, describeChoice, renderChoices, review } from "../src/consent.ts";
+import { contentProjection } from "../src/content-policy.ts";
 import { readChoices } from "../src/read-choices.ts";
 
 const registered = readChoices(extraReads);
@@ -186,12 +187,12 @@ test("unsubscribe needs a message reference, reading, sending and removal as fou
   assert.deepEqual(result.rights.sort(), ids.sort());
 });
 
-test("file browsing never opts into byte ranges, downloads or any saved Office format", async t => {
+test("file browsing never opts into byte ranges or any saved Office format", async t => {
   const roots = pick("files.drives.list", "files.drive.root.children.list");
-  const contracts = [textRange, textDownload, ...officeReads];
+  const contracts = [textRange, ...officeReads];
   const individual = readChoices(contracts);
   assert.deepEqual(individual.map(r => r.id), [
-    "files.textRange", "files.textDownload", "files.document.docx", "files.document.pptx", "files.document.xlsx",
+    "files.textRange", "files.document.docx", "files.document.pptx", "files.document.xlsx",
   ]);
   assert.ok(!select(individual).includes('name="right"'));
   const options = [...roots, ...individual];
@@ -207,12 +208,12 @@ test("file browsing never opts into byte ranges, downloads or any saved Office f
       assert.equal(label, operation.label[language]);
       assert.notEqual(description, describeChoice(roots[1], language).description);
       assert.deepEqual(Object.keys(operation.args.properties).sort(),
-        i < 2 ? ["driveId", "driveItemId", "length", "offset"] : ["driveId", "driveItemId"]);
-      assert.match(operation.result, i < 2 ? /base64/ : /truncated/);
+        i === 0 ? ["driveId", "driveItemId", "length", "offset"] : ["driveId", "driveItemId"]);
+      assert.match(operation.result, i === 0 ? /base64/ : /truncated/);
     }
   }
   const f = configure(t, options);
-  const one = await f.review([...roots, individual[2]].map(r => r.id));
+  const one = await f.review([...roots, individual[1]].map(r => r.id));
   const page = await one.text();
   assert.ok(page.includes('data-stage="review"') && page.includes("Read Word document"));
   assert.ok(!page.includes("PowerPoint") && !page.includes("Excel") && !page.includes("Download text range"));
@@ -253,4 +254,50 @@ test("a large Excel series shares one explanation but keeps a separate checkbox 
     assert.equal(restored.match(/value="excel\.functions\.[^"]+" checked/g)?.length, 1);
   }
   assert.ok(!select(rows).includes("excel.functions."));
+});
+
+test("shared notebooks and private page text require separate, matching producer chains", () => {
+  const shared = registered.filter(r => r.id.startsWith("onenote.shared"));
+  const personal = registered.filter(r => r.id.startsWith("onenote.") && !shared.includes(r));
+  const [text] = pick("onenote.text");
+  assert.ok(shared.length && shared.every(r => r.readChoice.separate && r.scopes.includes("Notes.Read.All")));
+  assert.ok(text.readChoice.separate);
+  assert.ok(!select([...shared, text]).includes('value="onenote.text"'));
+  assert.ok(!select([...personal, ...pick("onenote.sharedPage")]).includes('value="onenote.sharedPage"'));
+  for (const language of ["en", "es", "ja"]) {
+    const html = select([...personal, ...shared], { language, selected: personal.filter(r => r !== text).map(r => r.id) });
+    assert.ok(html.includes('value="onenote.text"') && !html.includes('value="onenote.text" checked'));
+    assert.ok(html.includes('value="onenote.sharedPage"') && !html.includes('value="onenote.sharedPage" checked'));
+    assert.match(describeChoice(text, language).description, /links|enlaces|リンク/i);
+  }
+});
+
+test("site terminology requires both its own selection and a visible site lookup", () => {
+  const terms = registered.filter(r => r.readChoice.topic === "sharepoint.taxonomy");
+  assert.ok(terms.length >= 4 && terms.every(r => r.readChoice.separate && r.scopes.includes("TermStore.Read.All")));
+  assert.ok(!select(terms).includes('name="right"'));
+  const html = select(registered, { selected: ["sharepoint.sites.root"] });
+  for (const term of terms) assert.ok(html.includes(`value="${term.id}"`) && !html.includes(`value="${term.id}" checked`));
+});
+
+test("every projected string is classified and content needs an independent decision", () => {
+  assert.ok(!registered.some(r => r.id === "files.textDownload"));
+  const body = pick("tasks.planner.details", "tasks.planner.comments", "onenote.text", "meetings.transcripts.content");
+  const metadata = registered.filter(r => !r.readChoice.separate);
+  for (const language of ["en", "es", "ja"]) {
+    const html = select(registered, { language, selected: metadata.map(r => r.id) });
+    for (const right of body) {
+      assert.ok(right.readChoice.content && right.readChoice.separate);
+      assert.ok(html.includes(`value="${right.id}"`) && !html.includes(`value="${right.id}" checked`));
+      const { description } = describeChoice(right, language);
+      assert.match(description, /untrusted|confianza|信頼/);
+    }
+  }
+  for (const { right, transport } of extraReads) {
+    const { readChoice } = byId.get(right.id);
+    assert.equal(contentProjection(right.id, transport.projection, readChoice.separate), readChoice.content);
+    if (readChoice.content) assert.throws(() => contentProjection(right.id, transport.projection), /Separate/);
+    const expanded = { ...JSON.parse(transport.projection), nested: [{ note: { nullable: "string" } }] };
+    assert.throws(() => contentProjection(right.id, JSON.stringify(expanded), true), /Unreviewed/);
+  }
 });

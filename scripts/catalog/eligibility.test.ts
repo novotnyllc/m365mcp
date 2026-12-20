@@ -253,3 +253,35 @@ test("sponsorship and connector administration preserve user membership, content
     assert.equal(result(operation(path, "POST", "beta"), { resourcePages }).kind, "pending");
   }
 });
+
+test("Purview audit records require their own evidence and preserve content evaluation", () => {
+  for (const version of ["v1.0", "beta"]) {
+    const records = version + ":resources/contentactivity.md";
+    const logs = version + ":resources/activitiescontainer.md";
+    const resourcePages = new Map([
+      [records, "audit data from content processing for Microsoft Purview"],
+      [logs, "activity logs related to Microsoft Purview data security and governance"],
+    ]);
+    const path = "/users/{user-id}/dataSecurityAndGovernance/";
+    const row = operation(path + "activities/contentActivities", "POST", version);
+    assert.equal(result(row, { resourcePages }).evidence, records);
+    assert.equal(result(operation("/me/dataSecurityAndGovernance/activities", "GET", version), { resourcePages }).evidence, logs);
+    for (const other of ["processContent", "sensitivityLabels", "activities/unknown"]) {
+      assert.equal(result(operation(path + other, "GET", version), { resourcePages }).kind, "pending");
+    }
+    resourcePages.delete(records);
+    assert.throws(() => result(row, { resourcePages }), /resource evidence/);
+  }
+});
+
+test("only the reviewed beta hardware key identifies the workplace sensor alias", () => {
+  const path = "/workplace/sensorDevices(deviceId='{deviceId}')";
+  const key = "beta:resources/workplacesensordevice.md";
+  const resourcePages = new Map([[key, "hardware capable of hosting multiple sensors"]]);
+  const row = operation(path, "GET", "beta");
+  assert.equal(result(row, { resourcePages }).evidence, key);
+  assert.equal(result(operation(path), { resourcePages }).kind, "pending");
+  assert.equal(result(operation(path.replace("deviceId=", "other="), "GET", "beta"), { resourcePages }).kind, "pending");
+  resourcePages.set(key, "changed");
+  assert.throws(() => result(row, { resourcePages }), /resource evidence/);
+});

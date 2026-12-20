@@ -4,6 +4,7 @@ import test, { type TestContext } from "node:test";
 import { defineRead } from "../src/contracts.ts";
 import { rights } from "../src/mail.ts";
 import { extraReads } from "../src/registry.ts";
+import { referencePattern } from "../src/references.ts";
 import { search, searchOperation } from "../src/search.ts";
 import { MailReader, type CursorStore, type GraphGrant } from "../src/transport.ts";
 
@@ -152,12 +153,30 @@ test("denied names, scopes, stale contracts and unknown sources leave no hints o
     const result = await f.run(stale, { ...term, sources: [
       { ...meeting, cursor: "x".repeat(30) }, denied, { op: "unknown" }, mail,
     ] });
-    assert.deepEqual(result, clean);
+    assert.deepEqual(result, { ...clean, complete: false });
   }
   for (const op of [meeting.op, "unknown", denied.op, "mail.send", "graph.request", "search.permitted"]) {
     await assert.rejects(f.run(g, { ...term, sources: [{ op }] }), { code: "unavailable" });
   }
   assert.deepEqual(f.dispatches, Array(5).fill("mail.read"));
+  assert.equal(f.gets(), 0);
+  assert.equal(f.records.size, 0);
+});
+
+test("mixed selections retain permitted hits and report only that coverage is incomplete", async t => {
+  const f = fixture(t, () => Response.json({ value: [message] }));
+  const grant = f.grant(mail.op, denied.op, root);
+  const clean = await f.run(grant, { ...term, sources: [mail] });
+  assert.equal(clean.complete, true);
+  assert.equal(clean.items.length, 1);
+  const skipped = ["unknown", denied.op, root, notes.op, "mail.send"];
+  for (const op of skipped) {
+    const attempted = { op, args: { meetingId: "secret" }, cursor: "x".repeat(30) };
+    const result = await f.run(grant, { ...term, sources: [attempted, mail] });
+    assert.deepEqual(result, { ...clean, complete: false });
+    await assert.rejects(f.run(grant, { ...term, sources: [attempted] }), { code: "unavailable" });
+  }
+  assert.deepEqual(f.dispatches, Array(skipped.length + 1).fill("mail.read"));
   assert.equal(f.gets(), 0);
   assert.equal(f.records.size, 0);
 });
@@ -432,4 +451,120 @@ test("Teams and Excel keep their own selected producers and use the normal guard
   assert.deepEqual(result.coverage.map(c => c.status), ["partial", "end"]);
   assert.deepEqual(f.dispatches, [drives.op, root, team, ...Array(5).fill(op), channel]);
   assert.deepEqual(await f.calls[4]?.json(), { persistChanges: false });
+});
+
+function paged(t: TestContext, during: (url: URL) => void = () => {}) {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_800_000_000_000 });
+  const f = fixture(t, request => {
+    const url = new URL(request.url);
+    during(url);
+    if (url.pathname.endsWith("/messages")) return Response.json({ value: [message] });
+    const skip = Number(url.searchParams.get("$skip")) + 1;
+    url.searchParams.set("$skip", String(skip));
+    return Response.json({ value: [{ ...note, subject: "project secret" }], "@odata.nextLink": url.href });
+  });
+  const grant = f.grant(notes.op, mail.op);
+  async function first() {
+    const page = await f.run(grant, { ...term, sources: [notes] });
+    const cursor = page.coverage[0]?.cursor;
+    assert.ok(cursor);
+    const wrapper = f.records.get(cursor);
+    assert.ok(wrapper);
+    return { cursor, wrapper: JSON.parse(wrapper), source: { ...notes, cursor } };
+  }
+  return { ...f, grant, first };
+}
+
+test("a search continuation never extends either incoming deadline when issuing a successor", async t => {
+  const f = paged(t);
+  for (const shorter of ["outer", "inner"]) {
+    const { cursor, wrapper, source } = await f.first();
+    const key = shorter === "outer" ? cursor : wrapper.cursor;
+    const record = f.records.get(key);
+    assert.ok(record);
+    const deadline = Date.now() + 500;
+    f.records.set(key, JSON.stringify({ ...JSON.parse(record), expiresAt: deadline }));
+    t.mock.timers.tick(499);
+    const next = await f.run(f.grant, { ...term, sources: [source] });
+    const successor = next.coverage[0]?.cursor;
+    assert.ok(successor);
+    const stored = f.records.get(successor);
+    assert.ok(stored);
+    assert.equal(JSON.parse(stored).expiresAt, deadline);
+    t.mock.timers.tick(1);
+    const count = f.calls.length;
+    const expired = await f.run(f.grant, { ...term, sources: [{ ...notes, cursor: successor }] });
+    assert.equal(expired.coverage[0]?.error, "invalid_cursor");
+    assert.equal(expired.complete, false);
+    assert.equal(f.calls.length, count);
+  }
+});
+
+for (const stage of ["renewal", "start", "fetch", "commit", "return", "sibling"] as const) {
+  test("outer search expiry at " + stage + " suppresses stale rows and continuations", async t => {
+    const f = paged(t, url => {
+      if (stage === "fetch" && url.searchParams.has("$skip") ||
+          stage === "sibling" && url.pathname.endsWith("/messages")) t.mock.timers.tick(1);
+    });
+    const { cursor, wrapper, source } = await f.first();
+    f.records.set(cursor, JSON.stringify({ ...wrapper, expiresAt: Date.now() + 1 }));
+    const put = f.store.put;
+    f.store.put = async (lineage, data, expires, verify) => {
+      const outer = JSON.parse(data).type === "search-v1";
+      if (outer && stage === "commit") {
+        t.mock.timers.tick(1);
+        verify();
+        assert.fail("expired before commit");
+      }
+      const token = await put(lineage, data, expires, verify);
+      if (outer && stage === "return") t.mock.timers.tick(1);
+      return token;
+    };
+    if (stage === "renewal" || stage === "start") f.grant.dispatch = async (id, prepare) => {
+      if (stage === "renewal" && id === notes.op) t.mock.timers.tick(1);
+      const start = prepare("synthetic");
+      if (stage === "start" && id === notes.op) t.mock.timers.tick(1);
+      return start();
+    };
+    const result = await f.run(f.grant, { ...term, sources: [source, mail] });
+    assert.deepEqual(result.items.map(i => i.op), [mail.op]);
+    assert.equal(result.complete, false);
+    assert.equal(result.coverage[0]?.status, "failed");
+    assert.equal(result.coverage[0]?.error, "invalid_cursor");
+    assert.equal(result.coverage[0]?.cursor, undefined);
+    assert.equal(result.coverage[1]?.status, "end");
+    assert.doesNotMatch(JSON.stringify(result), /secret/);
+    const beforeFetch = stage === "renewal" || stage === "start";
+    assert.equal(f.calls.length, beforeFetch ? 2 : 3);
+    if (beforeFetch || stage === "fetch") assert.equal(f.records.size, 2);
+  });
+}
+
+test("a resumed drive scan cannot issue longer-lived resource references or nested cursors", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_800_000_000_000 });
+  const f = fixture(t, request => {
+    const url = new URL(request.url);
+    url.searchParams.set("$skip", String(Number(url.searchParams.get("$skip")) + 1));
+    return Response.json({ value: [wireDrive], "@odata.nextLink": url.href });
+  });
+  const grant = f.grant(drives.op, root);
+  const first = await f.run(grant, { ...term, sources: [drives] });
+  const cursor = first.coverage[0]?.cursor;
+  assert.ok(cursor);
+  function record(key: string) {
+    const raw = f.records.get(key);
+    assert.ok(raw);
+    return JSON.parse(raw);
+  }
+  const expiresAt = Date.now() + 2;
+  f.records.set(cursor, JSON.stringify({ ...record(cursor), expiresAt }));
+  const page = await f.run(grant, { ...term, sources: [{ ...drives, cursor }] });
+  const successor = page.coverage[0]?.cursor;
+  const driveId = page.items[0]?.id;
+  const resource = driveId && referencePattern.exec(driveId)?.[1];
+  assert.ok(resource && successor);
+  for (const key of [successor, record(successor).cursor, resource]) assert.equal(record(key).expiresAt, expiresAt);
+  t.mock.timers.tick(2);
+  await assert.rejects(f.reader.read(grant, root, { driveId }), { code: "invalid_arguments" });
+  assert.equal(f.calls.length, 2);
 });

@@ -16,13 +16,13 @@ const oid = "11111111-2222-4333-8444-555555555555";
 const drive = "b!ISJs1WRro0y0EWgkUYcktDa0mE8zSlFEqFzqRn70Zwp1CEtDEBZgQICPkRbil_5Z";
 const owned = { id: drive, name: "OneDrive", driveType: "personal", owner: { user: { id: oid } } };
 
-test("seven shared Files reads, each a documented GET with Files.Read", () => {
-  assert.equal(reads.length, 7);
+test("six shared Files reads, each a documented GET with Files.Read", () => {
+  assert.equal(reads.length, 6);
   for (const read of reads) {
     assert.equal(read.transport.method, "GET");
     assert.deepEqual(read.right.scopes, ["Files.Read"]);
   }
-  assert.equal(trustedReads(reads).length, 7);
+  assert.equal(trustedReads(reads).length, 6);
 });
 
 test("files.drives.list selects owner and driveType and projects only declared fields", () => {

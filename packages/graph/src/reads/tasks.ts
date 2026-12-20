@@ -279,6 +279,14 @@ export const reads: readonly ReadContract[] = [
     terms: "changes delta assignments removed cambios asignaciones eliminadas 担当タスク 差分 削除", example: {},
   }),
   defineRead({
+    ...planner, ...inPlannerTask, version: "beta", op: "tasks.planner.assignments", paging: "single", skipSelect: true,
+    operationId: "planner.GetTasks", documentation: "plannertask-get", path: "/planner/tasks/{plannerTask-id}",
+    matchArgs: { id: "plannerTaskId" }, taskData: "assignments", fields: taskFields("assignments"),
+    label: { en: "Check Planner assignments", es: "Consultar asignaciones de Planner", ja: "Planner の担当状況を確認" },
+    description: "Check whether you are assigned to a task, the number of assignees and assignment times. Other identities stay hidden.",
+    terms: "assigned to me assignee count asignada a mí responsables 自分の担当 担当者数",
+  }),
+  defineRead({
     ...planner, ...inPlannerTask, op: "tasks.planner.details", paging: "single", skipSelect: true,
     operationId: "planner.tasks.GetDetails", documentation: "plannertaskdetails-get",
     path: "/planner/tasks/{plannerTask-id}/details", taskData: "details",
