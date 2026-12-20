@@ -6,6 +6,7 @@ import type { GraphGrant, MailReader } from "./transport.ts";
 
 const reserved = new Set(["mail.programs", ...reads.map(item => item.op),
   ...readRights.map(right => right.id), ...effectRights.map(right => right.id)]);
+const sends = new Set(["mail.unsubscribe", "calendar.invite"]);
 const compiledMail = new Set([
   "mail.recall", "mail.unsubscribe", "mail.folders.markRead",
   "mail.folders.create", "mail.folders.createChild", "mail.folders.rename",
@@ -18,7 +19,7 @@ export function effectRegistry(selected: readonly ChangeContract[]) {
     if (!isChangeContract(change)) throw new Error("Uncompiled change");
     const { operation, right, transport } = change;
     if (right.id !== operation.op || right.id !== operation.right || right.id !== transport.authority ||
-        right.effect !== (right.id === "mail.unsubscribe" ? "send" : "write") ||
+        right.effect !== (sends.has(right.id) ? "send" : "write") ||
         operation.effect !== right.effect || transport.effect !== right.effect ||
         reserved.has(right.id) || changes.has(right.id) ||
         (right.id.startsWith("mail.") && !compiledMail.has(right.id))) {
