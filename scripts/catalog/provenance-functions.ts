@@ -128,12 +128,15 @@ export function scalarFunction(t: Transport) {
   const { body, args, ids } = binding;
   assert.deepEqual(ids, { "driveItem-id": "driveItemId" });
   assert.deepEqual(Object.keys(record(body)), keys, "changed workbook request order");
-  assert.deepEqual(body, Object.fromEntries(keys.map(k => [k, k])), "unreviewed function argument binding");
+  // Only DAYS360 uses a reserved wire key. Keep its local flag distinct from
+  // both the actual HTTP method and every other calculator's argument names.
+  const local = (key: string) => name === "days360" && key === "method" ? "european" : key;
+  assert.deepEqual(body, Object.fromEntries(keys.map(k => [k, local(k)])), "unreviewed function argument binding");
   const text = textFunctions[name];
   const inputs = keys.map(k => {
     const flag = logical.has(name) && ["cumulative", "noSwitch", "logical"].includes(k) ||
       dateFunctions[name] && ["calcMethod", "method"].includes(k);
-    return [k, flag ? "boolean" : text?.text.includes(k) ? "text" : "number"];
+    return [local(k), flag ? "boolean" : text?.text.includes(k) ? "text" : "number"];
   });
   const result = text ? (text.result === "text" ? "string" : text.result) :
     ["isEven", "isOdd", "not"].includes(name) ? "boolean" : "number";
