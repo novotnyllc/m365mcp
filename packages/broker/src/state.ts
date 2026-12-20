@@ -11,7 +11,7 @@ export type BrokerEnv = {
   BROKER_POLICY: string;
 };
 
-export type Tenant = { invited: string[]; approved: string[]; reviewed: string[]; rights: string[] };
+export type Tenant = { label?: string; invited: string[]; approved: string[]; reviewed: string[]; rights: string[] };
 export type Policy = { version: string; tenants: Record<string, Tenant> };
 
 const guid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
@@ -27,6 +27,8 @@ export function policy(env: BrokerEnv): Policy {
   requireValid(typeof parsed.version === 'string' && parsed.version && parsed.tenants &&
     typeof parsed.tenants === 'object' && !Array.isArray(parsed.tenants));
   for (const [tid, tenant] of Object.entries(parsed.tenants)) {
+    requireValid(tenant.label === undefined || (typeof tenant.label === 'string' &&
+      tenant.label.trim() && tenant.label.length <= 128 && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(tenant.label)));
     requireValid(guid.test(tid) && strings(tenant.invited) && tenant.invited.every(oid => guid.test(oid)) &&
       strings(tenant.rights) && strings(tenant.reviewed) && strings(tenant.approved) &&
       tenant.approved.every(scope => tenant.reviewed.includes(scope)));
@@ -150,6 +152,10 @@ export class Vault {
     const { count } = this.sql.exec<{ count: number }>(
       "SELECT count(*) AS count FROM broker_records WHERE kind!='family' AND expires>?", Date.now()).one();
     requireValid(count < 256);
+  }
+
+  checkPolicy(version: string) {
+    requireValid(this.sql.exec<{ version: string }>('SELECT version FROM broker_policy WHERE id=1').one().version === version);
   }
 
   profile(identity: Identity) {
