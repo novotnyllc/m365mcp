@@ -1,22 +1,18 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createHash } from "node:crypto";
-import { oid, tid } from "@m365mcp/broker/test/flow.mjs";
+import { oid } from "@m365mcp/broker/test/flow.mjs";
 import { changes, rootChanges, homeChanges } from "@m365mcp/graph/src/changes/documents.ts";
 import { createDocument, documentMime } from "@m365mcp/graph/src/documents.ts";
 import { reads, officeReads, driveRootGet } from "@m365mcp/graph/src/reads/files.ts";
 import { approvedChange } from "../src/approval-registrations.ts";
 import { setup } from "./effect-fixture.mjs";
-
-const driveId = "b!drive";
-const metadata = { sharepointIds: { tenantId: tid, siteId: "00000000-0000-0000-0000-000000000002",
-  webId: "00000000-0000-0000-0000-000000000003", listId: "00000000-0000-0000-0000-000000000004" },
-  eTag: '"v1"' };
+import { driveId, metadata, rootFixture } from "./approval-documents-fixture.mjs";
 
 test("every file review distinguishes confirmed metadata from stored content", () => {
   assert.equal(homeChanges.length, 6);
   for (const change of homeChanges) {
-    assert.equal(change.right.revision, "5");
+    assert.equal(change.right.revision, change.operation.op.endsWith(".createInRoot") ? "5" : "6");
     const { translations } = approvedChange(change);
     assert.match(change.guidance.consequence, /top level of your own business OneDrive.*matching saved bytes and metadata/);
     assert.match(translations.es.consequence, /raíz de tu OneDrive de trabajo.*bytes guardados y los metadatos/);
@@ -161,45 +157,11 @@ for (const change of rootChanges) {
   });
 }
 
-for (const change of homeChanges) {
+for (const change of homeChanges) for (const byName of [false, true]) {
   const { op } = change.operation;
-  test(op + " browser approval verifies exact saved bytes and a replay returns only the prior receipt", async t => {
-    const format = op.split(".")[1];
-    const create = op.endsWith(".createInRoot");
-    const mime = format === "text" ? "text/plain" : documentMime[format];
-    const name = "Proposal." + (format === "text" ? "txt" : format);
-    const producer = create ? "files.drive.root.get" : "files.drive.root.children.list";
-    const ops = [...new Set(["files.drives.list", producer, "files.drive.root.children.list", ...change.requiresRights])];
-    const producers = [...reads, ...officeReads, driveRootGet].filter(read => ops.includes(read.right.id));
-    const { f, calls, connect, preview, restart } = setup(t, producers, [approvedChange(change)]);
-    const account = await connect([...ops, op]);
-    const root = { id: "root-opaque", root: {}, folder: {}, parentReference: { driveId }, sharepointIds: metadata.sharepointIds };
-    const actor = { user: { id: oid } };
-    const original = format === "text" ? new TextEncoder().encode("Draft note") : createDocument(format, "Draft note");
-    let bytes = original;
-    const item = { ...metadata, name, id: "item-opaque", size: bytes.length, file: { mimeType: mime }, cTag: "before",
-      createdBy: actor, lastModifiedBy: actor, parentReference: { id: root.id, driveId,
-        path: "/drives/b!drive/root:", siteId: metadata.sharepointIds.siteId } };
-    f.graph = async request => {
-      const { pathname } = new URL(request.url);
-      if (pathname === "/v1.0/me/drives") return Response.json({ value: [{ id: driveId, driveType: "business", name: "Work", owner: actor }] });
-      if (pathname === "/v1.0/me/drive/root") return Response.json(root);
-      if (pathname.endsWith("/root/children")) return Response.json({ value: [item] });
-      if (request.method === "PUT") {
-        bytes = new Uint8Array(await request.arrayBuffer());
-        Object.assign(item, { size: bytes.length, cTag: "after", eTag: '"saved"' });
-        return Response.json({ ...item, sharepointIds: undefined }, { status: create ? 201 : 200 });
-      }
-      if (pathname.endsWith("/contentStream")) return new Response(bytes, {
-        status: format === "text" ? 206 : 200,
-        headers: { "Content-Type": mime, ...(format === "text" && { "Content-Range": "bytes 0-" + (bytes.length - 1) + "/" + bytes.length }) },
-      });
-      return Response.json(item);
-    };
-    const drive = (await account.read("files.drives.list")).items[0].id;
-    const ref = (await account.read(producer, { driveId: drive })).items[0].id;
-    const request = { op, args: { driveId: drive, driveItemId: ref,
-      ...(create ? { name, text: "Final note" } : { find: "Draft", replacement: "Final" }) } };
+  const grant = byName ? "with exact lookup" : "with root listing";
+  test(op + " " + grant + " verifies exact saved bytes and a replay returns only the prior receipt", async t => {
+    const { f, calls, preview, restart, account, request, name, item, create } = await rootFixture(t, change, byName);
     if (!create) {
       const old = await preview(await account.propose(request));
       item.eTag = '"changed"';
@@ -219,6 +181,12 @@ for (const change of homeChanges) {
     const writes = calls.filter(req => req.method === "PUT");
     assert.equal(writes.length, 1);
     assert.equal(writes[0].headers.get("If-Match"), create ? null : metadata.eTag);
+    if (byName) {
+      assert.ok(!account.grant.rights.some(right => right.id.endsWith(".children.list")));
+      assert.ok(!calls.some(req => /children|search/.test(req.url)));
+      const lookups = calls.filter(req => new URL(req.url).pathname === "/v1.0/drives/" + driveId + "/root:/" + name);
+      assert.equal(lookups.length, create ? 0 : 1);
+    }
     assert.deepEqual(calls.slice(-4).map(req => req.method), ["PUT", "GET", "GET", "GET"]);
     assert.ok(calls.at(-2).url.endsWith("/contentStream"));
     const count = calls.length;

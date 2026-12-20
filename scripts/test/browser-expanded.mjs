@@ -357,3 +357,95 @@ test("Delegated Inbox, directory lookup, sending and programs are independent ch
   assert.ok(allowed.has("mail.search"));
   assert.ok(![...allowed].some(op => op.startsWith("mail.shared.") || op === "mail.send"));
 });
+
+test("Connection check identifies the client, reviews explicit changes and revokes only that connection", async t => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const root = ["text", "docx", "pptx"].flatMap(format =>
+    ["create", "replace"].map(verb => "files." + format + "." + verb + "InRoot"));
+  const workbook = ["excel.comments.create", "excel.worksheets.add"];
+  const producers = ["files.drives.list", "files.drive.root.children.list", "files.drive.root.get", "files.drive.item.get",
+    "files.textRange", "files.document.docx", "files.document.pptx", "excel.worksheets.list"];
+  const exact = [...producers, ...root, ...workbook].sort();
+  for (const [locale, viewport, colorScheme, fontSize, version, revoke, receipt, back] of [
+    ["en-US", desktop, "light", 16, /no version condition/, "Revoke access", "Connection revoked", "Return to Connection check"],
+    ["es-ES", phone, "dark", 20, /sin condición de versión/, "Revocar acceso", "Conexión revocada", "Volver a Connection check"],
+    ["ja-JP", narrow, "light", 32, /バージョンの条件を付けません/, "アクセス権を取り消す", "接続を取り消しました", "Connection check に戻る"],
+  ]) {
+    await t.test(locale, async t => {
+      const organization = "Équipe de Montréal";
+      const { page, connected, reconnect, disconnected, f } = await picker(t, browser, {
+        rights, viewport, locale, colorScheme, fontSize, connectionCheck: true, exchange: true, organization: "  " + organization + "  ",
+      });
+      const tag = locale.slice(0, 2) + "-check-";
+      async function identify() {
+        const text = await page.locator("main").textContent();
+        assert.match(text, /Connection check/);
+        assert.doesNotMatch(text, /Codex/);
+        assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).fontSize), fontSize + "px");
+      }
+      await identify();
+      await checkAppearance(page, colorScheme === "dark");
+      await snapshot(page, tag + "start");
+      await tabTo(page, page.locator(allow));
+      await page.locator(allow).press("Enter");
+      await page.locator("[data-workload]").first().waitFor();
+      await identify();
+      assert.equal(await page.locator(".account").getByText(organization, { exact: true }).textContent(), organization);
+      assert.deepEqual(await selected(page), []);
+      const files = await openGroup(page, "files");
+      const excel = await openGroup(page, "excel");
+      for (const group of [files, excel]) {
+        for (const preset of await group.locator('[data-preset="read"], [data-preset="write"]').all()) {
+          await preset.click();
+          assert.ok((await selected(page)).every(id => !root.includes(id) && !workbook.includes(id)));
+          await group.locator('[data-preset="off"]').click();
+        }
+      }
+      for (const id of [...producers, ...root, ...workbook]) {
+        const choice = box(page, id);
+        if (!await choice.isVisible()) {
+          const group = page.locator("details:not([open])").filter({ has: choice });
+          await group.locator("summary").click();
+        }
+        await choice.check();
+      }
+      assert.deepEqual(await selected(page), exact);
+      await snapshot(page, tag + "workbook", box(page, workbook[0]));
+      await page.locator(allow).click();
+      await identify();
+      const choices = page.locator('[data-review="selected"] .permissions > li:visible > strong');
+      assert.deepEqual((await choices.allTextContents()).sort(), exact.map(id => label(id, locale)).sort());
+      assert.match(await page.locator("main").innerText(), version);
+      await measure(t, page, locale + " 16-choice review");
+      await snapshot(page, tag + "review", choices.filter({ hasText: label(workbook[0], locale) }));
+      await tabTo(page, page.locator(allow));
+      await page.locator(allow).press("Enter");
+      await page.getByText("Connected", { exact: true }).waitFor();
+      assert.deepEqual((await connected()).rights.sort(), exact);
+      const other = await f.connect(["mail.read"]);
+      await reconnect();
+      await page.locator(allow).click();
+      assert.deepEqual(await selected(page), exact);
+      // Excel offers only individual choices. Clear its dependents before turning Files off.
+      for (const id of [...workbook, "excel.worksheets.list"]) await box(page, id).uncheck();
+      await files.locator('[data-preset="off"]').click();
+      assert.deepEqual(await selected(page), []);
+      await page.locator(allow).click();
+      await identify();
+      const remove = page.getByRole("button", { name: revoke, exact: true });
+      await tabTo(page, remove);
+      await snapshot(page, tag + "revoke");
+      await remove.press("Enter");
+      const link = page.getByRole("link", { name: back, exact: true });
+      await link.waitFor();
+      await identify();
+      assert.ok(await page.getByRole("heading", { name: receipt }).isVisible());
+      await snapshot(page, tag + "receipt");
+      await disconnected();
+      assert.equal((await f.call(other.access_token)).status, 200);
+      await link.click();
+      assert.equal(await page.locator("body").innerText(), "Canceled");
+    });
+  }
+});

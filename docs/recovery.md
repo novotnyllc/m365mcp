@@ -21,6 +21,12 @@ Record only random event IDs, build version, reason classes, counts and times. E
 3. For an uncertain write, stop the workflow. Check Sent Items, the destination folder or the relevant backend with an authorized operator. Record the outcome privately. If still uncertain, leave it unresolved. Never resend on timeout, reconnect or receipt expiry.
 4. Redeploy reviewed code and configuration. Reconcile restored state offline as above. Repeat affected denial checks and an authorized control request. Reopen only after verifying current restrictions, destination state for resumed workflows and safe telemetry. Keep unresolved paths closed.
 
+## Rebuild a historical fallback
+
+Quarantine recovered code and data with ingress and invitations closed. Never activate an old provider version or trust its historical receipt. Bring the compatible application changes into a newly reviewed, signed revision carrying the current verifier and settings checks. Rebuild against the current schema and supply the current approved key ring, identity pins and restrictions through the deployment secret pipe. Keep programs off on the mail recovery entry. Reconcile restored state offline before connecting it to a serving authority.
+
+Require a new [pinned activation receipt](deploy.md#verify-identity-and-bindings) and repeat all manual checks, including effective routes, schedules, placement, tail consumers, unknown settings and telemetry. Verify the active version and traffic split under quarantine. Repeat [live SF4](security/scope-ferry.md#sf4--standalone-only--medium--direct-backend-access-or-excess-authority) for Ferry even if the provider omits binding properties. Reopen only the qualified scope under [single-member monitoring](operations.md#single-organization-operation). Stay closed if the fallback cannot meet current controls.
+
 ## Recover after a contract change
 
 Check unresolved receipts on the original connection before switching builds when safe. Keep the [reviewed response ceiling](setup.md#expanded-release-checks-and-rollback) on the mail recovery entry. Reapply current restrictions and verify the deployed version. Switching entries drops unavailable choices. Changing a contract revision can retire a choice even under the same Microsoft scopes.
