@@ -5,6 +5,8 @@ import test, { type TestContext } from "node:test";
 import { graphObject, MailReader, type GraphGrant } from "../src/transport.ts";
 import { defineRead, type ReadContract } from "../src/contracts.ts";
 import { booleanFunctions } from "../src/boolean-functions.ts";
+import { dateFunctions } from "../src/date-functions.ts";
+import { textFunctions } from "../src/text-functions.ts";
 import { numericFunctions } from "../src/numeric-functions.ts";
 import { workbookDigest } from "../src/workbook.ts";
 
@@ -677,3 +679,116 @@ test("drive-specific workbook descriptors reject scope, selector, issuer and fie
     }
   }
 });
+
+function typed(name: string) {
+  const text = Object.hasOwn(textFunctions, name) ? textFunctions[name] : undefined;
+  const keys = text?.keys ?? dateFunctions[name] ?? [];
+  const leaf = (key: string) => text ? text.text.includes(key) ? "text" : "number" :
+    key === "calcMethod" || key === "method" ? "boolean" : "number";
+  const local = (key: string) => name === "days360" && key === "method" ? "european" : key;
+  const sample = { text: "Ab", number: 2, boolean: false } as const;
+  return {
+    ...calculation(name, []), keys, leaf, local,
+    args: { ...worksheet.args, ...Object.fromEntries(keys.map(key => [local(key), leaf(key)] as const)) },
+    body: Object.fromEntries(keys.map(key => [key, local(key)])),
+    fields: { value: { nullable: text ? text.result === "text" ? "string" : text.result : "number" }, error: { nullable: "string" } },
+    example: { driveId, driveItemId, ...Object.fromEntries(keys.map(key => [local(key), sample[leaf(key)]])) },
+  } as const;
+}
+function contract(name: string) {
+  const { keys: _keys, leaf: _leaf, local: _local, ...spec } = typed(name);
+  return spec;
+}
+
+test("date and text workbook signatures accept only their pinned typed inputs and return type", () => {
+  assert.equal(Object.keys(dateFunctions).length, 44);
+  assert.equal(Object.keys(textFunctions).length, 54);
+  assert.ok(Object.isFrozen(dateFunctions) && Object.isFrozen(textFunctions));
+  const names = [...Object.keys(dateFunctions), ...Object.keys(textFunctions)];
+  assert.equal(new Set(names).size, 98);
+  for (const name of names) {
+    assert.ok(!Object.hasOwn(numericFunctions, name) && !Object.hasOwn(booleanFunctions, name));
+    const { keys, leaf, local } = typed(name);
+    const spec = contract(name);
+    const { plan, operation } = defineRead(spec);
+    const step = plan(spec.example);
+    assert.equal(step.url.href, root + "/workbook/functions/" + name);
+    assert.equal(step.method, "POST");
+    const sent = JSON.parse(step.body!);
+    assert.deepEqual(Object.keys(sent), keys);
+    for (const key of keys) {
+      const type = leaf(key);
+      assert.ok(operation.js.includes(local(key) + ":" + typeof sent[key]));
+      for (const bad of [{}, [], null, "", "x".repeat(257), "a\u0000b", type === "boolean" ? 0 : false, type === "text" ? 1 : "1"]) {
+        assert.throws(() => plan({ ...spec.example, [local(key)]: bad }), { code: "invalid_arguments" });
+      }
+      for (const other of ["text", "number", "boolean"] as const) {
+        if (other !== type) assert.throws(() => defineRead({ ...spec, args: { ...spec.args, [local(key)]: other } }));
+      }
+    }
+    for (const other of ["string", "number", "boolean"] as const) {
+      if (other !== spec.fields.value.nullable) {
+        assert.throws(() => defineRead({ ...spec, fields: { ...spec.fields, value: { nullable: other } } }));
+      }
+    }
+    assert.throws(() => defineRead({ ...spec, version: "beta" }));
+    assert.throws(() => defineRead({ ...spec, body: Object.fromEntries(Object.entries(spec.body).slice(1)) }));
+  }
+});
+
+test("only the days360 flag is renamed, to a single fixed public argument", () => {
+  const spec = contract("days360");
+  assert.deepEqual(spec.body, { startDate: "startDate", endDate: "endDate", method: "european" });
+  assert.equal(defineRead(spec).plan({ ...spec.example, european: true }).body, '{"startDate":2,"endDate":2,"method":true}');
+  const { european: _european, ...rest } = spec.args as Record<string, string>;
+  for (const change of [
+    { args: { ...rest, method: "boolean" }, body: { ...spec.body, method: "method" } },
+    { args: { ...rest, us: "boolean" }, body: { ...spec.body, method: "us" } },
+    { args: { ...spec.args, european: "number" } },
+    { body: { startDate: "startDate", endDate: "european", method: "endDate" } },
+    { body: { startDate: "startDate", endDate: "endDate", european: "european" } },
+  ]) assert.throws(() => defineRead({ ...spec, ...change } as typeof spec));
+  const other = contract("accrInt");
+  const { calcMethod: _calcMethod, ...plain } = other.args as Record<string, string>;
+  assert.throws(() => defineRead({ ...other, args: { ...plain, european: "boolean" },
+    body: { ...other.body, calcMethod: "european" } } as unknown as typeof other));
+  const upper = contract("upper");
+  assert.throws(() => defineRead({ ...upper, args: { ...worksheet.args, european: "text" }, body: { text: "european" } } as typeof upper));
+});
+
+for (const [name, input, sent, value, wrong] of [
+  ["upper", { text: "Ab" }, { text: "Ab" }, "AB", [1, true, ["AB"], null, "x".repeat(1025), "a\nb", "a\ud800"]],
+  ["left", { text: "Ab", numChars: 5 }, { text: "Ab", numChars: 5 }, "", [0, false, {}]],
+  ["dec2Hex", { number: 255, places: 4 }, { number: 255, places: 4 }, "00FF", [255, "a\u007f"]],
+  ["len", { text: "Ab" }, { text: "Ab" }, 2, ["2", true, null]],
+  ["exact", { text1: "a", text2: "A" }, { text1: "a", text2: "A" }, false, [0, "false", null]],
+  ["edate", { startDate: 45000, months: 1 }, { startDate: 45000, months: 1 }, 45031, ["45031", true, null]],
+  ["days360", { startDate: 1, endDate: 31, european: true }, { startDate: 1, endDate: 31, method: true }, 30, ["30", false]],
+] as const) {
+  test("workbook session enforces the exact typed signature and result for " + name, async t => {
+    const spec = contract(name);
+    const { calls, responses, reader, grant, args } = await fixture(t, "business", file, defineRead(spec));
+    const run = (values: object = input) => reader.read(grant, spec.op, { ...args, ...values });
+    const normal = [...responses];
+    responses[2] = () => Response.json({ value, error: null });
+    assert.deepEqual((await run()).items, [{ value, error: null }]);
+    assert.equal(calls[4]?.headers.get("Workbook-Session-Id"), session);
+    assert.equal(await calls[4]?.text(), JSON.stringify(sent));
+    responses.push(...normal.slice(0, 2), () => Response.json({ value: null, error: "#VALUE!" }), ...normal.slice(3));
+    assert.deepEqual((await run()).items, [{ value: null, error: "calculation_failed" }]);
+    for (const bad of wrong) {
+      responses.push(...normal.slice(0, 2), () => Response.json({ value: bad, error: null }), ...normal.slice(3, 4));
+      await assert.rejects(run(), { code: "provider_error" });
+      assert.equal(calls.at(-1)?.url, root + "/workbook/closeSession");
+    }
+    const count = calls.length;
+    for (const [key, given] of Object.entries(input)) {
+      const bad = typeof given === "string" ? ["=1+1", "+1", "-1", "@a", " =1", "　=1", "＝1", "＋1", "－1", "＠a", ""] :
+        typeof given === "boolean" ? [0, "true", null] : ["1", true, null, Infinity];
+      for (const item of bad) await assert.rejects(run({ ...input, [key]: item }), { code: "invalid_arguments" });
+    }
+    await assert.rejects(run({ ...input, extra: 1 }), { code: "invalid_arguments" });
+    if (name === "days360") await assert.rejects(run({ startDate: 1, endDate: 31, method: true }), { code: "invalid_arguments" });
+    assert.equal(calls.length, count);
+  });
+}
