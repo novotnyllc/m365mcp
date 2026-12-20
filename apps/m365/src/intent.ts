@@ -26,13 +26,16 @@ const objects = {
   speech: 'spoken speaker speakers dialogue conversation_text who_said said_what discussion spoke orador oradores dijo hablaron palabras 発言 発話 喋 話した 誰が何 音声',
   locale: 'timezone time_zone language regional settings idioma región zona_horaria 言語 地域 タイムゾーン',
   distribution: 'distribution mailing_list listas_de_distribución distribución 配布リスト 配信リスト',
-  joined: 'belong member_of part_of pertenezco participo 参加している',
+  colleague: 'coworker co_worker companero companera 同僚',
+  webinar: 'webinars seminario_web seminarios_web ウェビナー',
+  townhall: 'townhalls town_hall town_halls asamblea_general reunion_general タウンホール',
+  joined: 'me_he_unido me_uni belong member_of part_of pertenezco participo 参加している',
   detail: 'metadata properties info information selected chosen specific details metadatos datos propiedades información seleccionado seleccionada 選択した プロパティ 情報 single individual detalle detalles concreta concreto 個別 詳細',
   container: 'inside within under contents in_this in_the in_a inside_of dentro contiene dentro_de en_esta en_la en_este en_el 中身 中の 内の フォルダの フォルダーの',
   duration: 'how_long length minutes duración cuanto_tiempo minutos 滞在 時間帯 入退室',
   download: 'download full whole entire complete descargar completo entero 全文 全体 ダウンロード',
   delta: 'incremental difference since desde diferencia 差分 増分 前回',
-  favorites: 'favorite starred pinned favorito favoritos destacados お気に入り ピン留め',
+  favorites: 'anclados ancladas fijados fijadas favorite starred pinned favorito favoritos destacados お気に入り ピン留め',
   goal: 'goals objective objectives objetivo objetivos meta metas ゴール 目標',
   label: 'labels tags etiquetas etiqueta ラベル',
   room: 'rooms meeting_room meeting_rooms workspace workspaces espacio_de_trabajo espacios_de_trabajo sala salas salones 会議室 作業スペース',
@@ -46,7 +49,7 @@ const objects = {
   draft: 'drafts unsent borradores borrador borradores 下書き 草稿',
   folder: 'folders carpeta carpetas フォルダ',
   child: 'nested_subgroup subgroups subgrupos 直下 サブグループ 入れ子 children nested subfolders subfolder underneath below under subcarpeta subcarpetas debajo hijas anidadas サブフォルダ 子フォルダ 下位 の下',
-  root: 'at_the_top top_of nivel_superior nivel_raíz 最上層 top_level raíz ルート 最上位',
+  root: '直下 at_the_top top_of nivel_superior nivel_raíz 最上層 top_level raíz ルート 最上位',
   attachment: 'filenames filename attachments attached adjunto adjunta adjuntos adjuntas anexos 添付',
   note: 'notes nota notas メモ',
   category: 'categories categoría categorías 分類 カテゴリ',
@@ -177,6 +180,48 @@ function withoutDelivery(text: string) {
     .replace(/(?:送信|送)(?:は|を)?(?:しないで?|せずに?|らずに?|らないで?|しなくて|しません|る前に)/g, ' ');
 }
 
+// Home changes are specific to the drive root and a single file format.
+// Replacing a file and replacing text inside it are different operations.
+function homeDocument(text: string, keys: ReadonlySet<string>, acts: ReadonlySet<string>) {
+  if (!keys.has('root') || !/\b(?:onedrive|drive|unidad)\b|ドライブ/u.test(text) ||
+      Object.keys(sources).some(source => source !== 'files' && keys.has(source)) ||
+      /\b(?:shared|personal|subfolders?|nested|multiple|all|compartid[ao]|subcarpetas?|todos?|todas?)\b|共有|個人用|サブフォルダ|一括/u.test(text)) return;
+  const targets = [
+    /\b(?:txt|text file|plain text|(?:archivo|fichero) de texto)\b|テキストファイル/u.test(text) && 'text',
+    /\b(?:docx|microsoft word|word (?:document|file)|documento (?:de )?word)\b|ワード|word\s*文書/u.test(text) && 'docx',
+    keys.has('pptx') && 'pptx',
+  ].filter(Boolean);
+  if (targets.length !== 1 || ['move', 'delete', 'rename', 'send', 'share'].some(action => acts.has(action))) return;
+  const replace = /\b(?:replace|substitute|reemplazar?|sustituir|sustituye)\b|置換|置き換|差し替/u.test(text);
+  if (replace === acts.has('create')) return;
+  if (!replace && (!/\b(?:create|make|write|new|crear?|preparar?|nuev[oa]|escrib(?:e|ir))\b|作成|作っ|新規/u.test(text) ||
+      /\b(?:shortcut|link|copy|attachment|acceso directo|enlace|copia|adjunto)\b|ショートカット|共有リンク|コピー|添付/u.test(text))) return;
+  const content = text.replace(/\b(?:text file|(?:archivo|fichero) de texto)\b/g, 'file');
+  if (replace && !/\b(?:text|phrase|sentence|string|word (?:in|with)|texto|frase|palabra|cadena)\b|語句|文字列|文言|テキスト(?!ファイル)/u.test(content)) return;
+  return 'files.' + targets[0] + (replace ? '.replaceInRoot' : '.createInRoot');
+}
+
+// Distinguish a request for a blank sheet from a change inside a sheet.
+// The registered contract still validates the address, content and owner.
+function workbookChange(text: string, keys: ReadonlySet<string>, acts: ReadonlySet<string>) {
+  if (!keys.has('excel') || !/\b(?:excel|workbook|spreadsheet|libro de calculo)\b|ブック|表計算/u.test(text)) return;
+  if (['shared', 'sharepoint', 'mail', 'chat', 'teams', 'planner', 'todo', 'channel', 'table', 'column', 'onenote'].some(k => keys.has(k)) ||
+      ['send', 'delete', 'edit', 'move', 'rename', 'mention', 'reply'].some(a => acts.has(a)) ||
+      /@|\b(?:personal|private|multiple|all|each|every|varios|varias|todas|todos|copy|duplicate|copia|duplica)\b|個人用|複数|全て|一括|複製|コピー/u.test(text)) return;
+  if (/\b(?:charts?|buttons?|formulas?|rows?|graficos?|boton(?:es)?|filas?)\b|グラフ|ボタン|数式|行/u.test(text)) return;
+  const addresses = text.match(/\b[a-z]{1,3}[1-9]\d{0,6}\b/g) ?? [];
+  const cell = addresses.length === 1 || /\b(?:cell|celda)\b|セル/u.test(text);
+  if (keys.has('comment')) {
+    if (!cell || addresses.length > 1 || /\b(?:range|rango|cells|celdas|comments|comentarios)\b|範囲/.test(text)) return;
+    return acts.has('post') ? 'excel.comments.create' : undefined;
+  }
+  if (!keys.has('worksheet') || !acts.has('create') || cell) return;
+  if (/\b(?:new workbook|nuevo libro|libro nuevo|with data|con datos)\b|新(?:規|しい)ブック|データ入り/u.test(text)) return;
+  // An existing sheet can be a destination for an unrelated edit.
+  const target = /\b(?:add|insert|make|create) (?:(?:a|one|another|new|blank|empty|excel) ){0,4}(?:sheet|worksheet|tab)\b|\b(?:agrega|anade|crea|inserta)r? (?:(?:una|nueva|otra) ){0,2}(?:hoja|pestana)\b|シート(?:を|の追加|追加|作成)/u;
+  if (target.test(text)) return 'excel.worksheets.add';
+}
+
 export function intent(text: string, tokens: string[]) {
   const original = plain(text).replaceAll('’', "'");
   const request = original.replace(/^(?:(?:please|could you|would you|can you|would like to|i would like to|i'd like to|i want to|i need to|por favor|quiero|me gustaria|necesito|podrias|puedes)[, ]+)+/u, '');
@@ -227,6 +272,8 @@ export function intent(text: string, tokens: string[]) {
   if (keys.has('files') && !keys.has('meetings')) keys.delete('report');
   if (keys.has('manager') && !keys.has('meetings')) keys.delete('report');
   if (keys.has('duration') || keys.has('meetings')) keys.delete('joined');
+  else if (keys.has('team') && keys.has('joined')) keys.delete('records');
+  if (keys.has('calendar') && /\b(?:shares|comparten?)\b/.test(normalized)) keys.add('shared');
   if (keys.has('bucket') && /\bin\b|\ben\b|内/.test(normalized)) keys.add('container');
   // 予定表 denotes the whole calendar. Only a separate event reference
   // supplies an item target for a change.
@@ -421,7 +468,8 @@ export function intent(text: string, tokens: string[]) {
   const newPage = /\b(?:new|fresh|another|create|start|nueva|otra|crear?)\s+(?:onenote |de )?(?:page|pagina)\b|新(?:規|しい)ページ|ページを(?:作成|作っ)/.test(normalized);
   const append = !newPage && /\b(?:append|appendix|paragraph|at the (?:end|bottom)|(?:at|to) the foot|existing (?:\w+ )?page|pagina existente|al pie|notes? to|line to|text to|texto a|parrafo|al final|texto|page content)\b|追記|書き足|末尾|最下部|既存のページ|文章|段落|テキスト/u.test(normalized);
   if (append && keys.has('page') && !readOnly && /\bappend\b|追記|書き足/.test(normalized)) acts.add('create');
-  const directed = !!calendar || ['disable', 'hide', 'unhide', 'delete', 'rename', 'create', 'edit', 'move', 'unreact', 'forward', 'send',
+  const document = !readOnly && (homeDocument(normalized, keys, acts) || workbookChange(normalized, keys, acts));
+  const directed = !!document || !!calendar || ['disable', 'hide', 'unhide', 'delete', 'rename', 'create', 'edit', 'move', 'unreact', 'forward', 'send',
     'recolor', 'quote', 'mention', 'unsubscribe', 'recall', 'organize'].some(verb => acts.has(verb)) ||
     (acts.has('complete') && keys.has('task')) || (acts.has('check') && keys.has('step')) ||
     (acts.has('reply') && (keys.has('mail') || keys.has('draft') || !acts.has('post'))) || (acts.has('post') && (keys.has('chat') || keys.has('channel') || keys.has('comment')));
@@ -440,7 +488,7 @@ export function intent(text: string, tokens: string[]) {
     acts.has('rename') ? 'renameFolder' : acts.has('create') && (keys.has('child') ? 'createChildFolder' : 'createFolder') :
     acts.has('rename') ? 'update' : acts.has('delete') ? 'delete' : acts.has('create') && 'create';
   const outcome = disposition(request, { keys, acts, directed, calendar, readOnly, bulk, noDelivery });
-  return { keys, acts, outcome, contactAction, readOnly, directed, noDelivery, taskTarget, calendar, append, filing, bulk, existingNotebook };
+  return { keys, acts, outcome, contactAction, document, readOnly, directed, noDelivery, taskTarget, calendar, append, filing, bulk, existingNotebook };
 }
 
 type Intent = ReturnType<typeof intent>;
@@ -512,6 +560,7 @@ export function changeIntent(query: Intent, id: string, contextMatched = false) 
   const { source, verb, target, keys } = profile(id);
   const { keys: nouns, acts } = query;
   if (query.outcome !== 'normal' && !(acts.has('unhide') && query.outcome === 'inspect')) return false;
+  if (query.document || id.endsWith('InRoot') || source === 'excel') return query.document === id;
   if (query.calendar) return source === 'calendar' && id.slice('calendar.'.length) === query.calendar;
   if (source === 'calendar' || !acts.size) return false;
   const has = (key: string) => nouns.has(key);

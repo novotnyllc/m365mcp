@@ -1,8 +1,10 @@
+import { assertEligibleCounterparts } from "./catalog/eligibility.ts";
 import { calendarDelegation, contactDelegation, sharedCalendar, sharedContacts } from "./catalog/provenance-delegated.ts";
 import { reviewedVersions } from "./catalog/resolution-versions.ts";
 import { selfEvidence } from "./catalog/provenance-self.ts";
 import { modelIndex } from "./catalog/provenance-models.ts";
 import assert from "node:assert/strict";
+import { assertAdministrativeModels } from "./catalog/areas/cross-workload.metadata.ts";
 import { callDelegationNotice } from "./catalog/areas/cross-workload.evidence.ts";
 import { copyAliases } from "./catalog/resolution-copy.ts";
 import { execFileSync } from "node:child_process";
@@ -13,9 +15,9 @@ import { join } from "node:path";
 import { projectionIndex, type ProjectionIndex } from "./catalog/provenance-projection.ts";
 import { functionSchema, functionEvidence } from "./catalog/provenance-functions.ts";
 import { documentationSource, families, type Area, type Evidence, type Source } from "./catalog/families.ts";
-import { extraChanges, evidenceReads } from "../packages/graph/src/registry.ts";
+import { evidenceChanges, evidenceReads } from "../packages/graph/src/registry.ts";
 import { resolvePending, resolveSources, trustedChanges, trustedReads, verifyCoverage, verifyPrerequisites, type Resolution } from "./catalog/resolution.ts";
-import { calendarEvidence, ownRootEvidence, placeEvidence, messageAttachmentEvidence, sharedInboxEvidence, noteEvidence, resourceEvidence, siteEvidence } from "./catalog/provenance-resources.ts";
+import { calendarEvidence, reminderEvidence, ownRootEvidence, placeEvidence, messageAttachmentEvidence, sharedInboxEvidence, noteEvidence, resourceEvidence, siteEvidence } from "./catalog/provenance-resources.ts";
 import { comparisons, entryPoints, reviewGroups } from "./catalog/resolution-groups.ts";
 import { provenance } from "./catalog/provenance.ts";
 import { scope } from "./catalog/scope.ts";
@@ -111,11 +113,12 @@ const pathProperties = new Set(["description", "summary", "parameters", "servers
 export function inventory(
   version: string, yaml: string, pages: Map<string, string>, policy: Policy,
   emit: (row: object) => void, includes = new Map<string, string>(), rows: Row[] = [], gaps: Gap[] = [],
-  pendingSources?: Evidence, projections?: ProjectionIndex,
+  pendingSources?: Evidence, projections?: ProjectionIndex, metadataRevision?: string,
 ) {
   const document = object(load(yaml, { schema: JSON_SCHEMA }));
   assert.equal(object(document.info).version, version);
   const paths = object(document.paths);
+  if (metadataRevision !== undefined) assertAdministrativeModels(version, metadataRevision, yaml, paths, object(object(document.components).schemas));
   const models = modelIndex(paths, document.components);
   const selected = policy.selected.filter(s => s.version === version);
   selected.forEach(checkPurpose);
@@ -274,7 +277,8 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
   const selfLinks = versions.flatMap(v => selfEvidence(v, slug => readFileSync(join(resourceDir(v), "../api/" + slug + ".md"), "utf8"), evidence));
   for (const link of selfLinks) pageScopes.set(link.key, [link.scope]);
   const rootLinks = [ownRootEvidence(file("../api/driveitem-get.md"), evidence)];
-  const resourceSources = [...resources, ...functionLinks, ...sharedMailLinks, ...sharedContactLinks, ...placeLinks, ...rootLinks].map(row => row.source);
+  const reminderLinks = versions.map(v => reminderEvidence(v, readFileSync(join(resourceDir(v), "../api/user-reminderview.md"), "utf8"), evidence));
+  const resourceSources = [...resources, ...functionLinks, ...sharedMailLinks, ...sharedContactLinks, ...placeLinks, ...rootLinks, ...reminderLinks].map(row => row.source);
   const siteLinks = versions.map(v => siteEvidence(v, readFileSync(join(resourceDir(v), "site.md"), "utf8"),
     readFileSync(join(resourceDir(v), "../api/site-get.md"), "utf8"), evidence));
   const noteLinks = versions.map(v => noteEvidence(v, readFileSync(join(resourceDir(v), "../api/page-get.md"), "utf8"), evidence));
@@ -289,7 +293,7 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
   const sharedCalendarLinks = calendarDelegation(file("../../../concepts/" + sharedCalendar + ".md"),
     { pageScopes, sources: sources.map(s => matrix.get(s.id) ?? s) });
   for (const link of sharedCalendarLinks) pageScopes.set(link.page, link.scopes);
-  const pins = { metadata: lock.metadata.commit, docs: lock.docs.commit, digest, resources, siteLinks, calendarLinks, noteLinks, functionLinks, attachmentLinks, sharedMailLinks, placeLinks, rootLinks, selfLinks, sharedContactLinks, sharedCalendarLinks };
+  const pins = { metadata: lock.metadata.commit, docs: lock.docs.commit, digest, resources, siteLinks, calendarLinks, noteLinks, functionLinks, attachmentLinks, sharedMailLinks, placeLinks, rootLinks, reminderLinks, selfLinks, sharedContactLinks, sharedCalendarLinks };
   if (mode === "--provenance") return {
     ...pins, candidates: provenance(evidence),
     locked: lock.selected.map(s => ({
@@ -332,7 +336,7 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
   const groups = families(areas, [...reviewed.sources, ...resourceSources]);
 
   const reads = trustedReads(evidenceReads);
-  const transports = [...reads, ...trustedChanges(extraChanges, reads)];
+  const transports = [...reads, ...trustedChanges(evidenceChanges, reads)];
   verifyPrerequisites(transports);
   const available = new Set(resourcePages.keys());
   const all = resolveSources(groups, pageScopes, transports, proofs, evidence.auxiliary);
@@ -344,6 +348,7 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
   // Preserve exclusion conflicts above. Rebuild comparison hints only among
   // the remaining pending sources so every cited sibling stays unresolved.
   const decisions = resolvePending(alternates, reviewed, available);
+  assertEligibleCounterparts([...decisions, ...resourceDecisions]);
   const reuses = all.filter(d => d.kind === "reuse");
   assert.equal(decisions.length, sources.length, "incomplete source accounting");
   if (mode === "--groups") return {
@@ -392,7 +397,7 @@ async function check(stable: string, beta: string, archive: string, mode?: strin
       const bytes = verify(readFileSync(version === "beta" ? beta : stable), pin);
       return [version, inventory(version, bytes.toString(), pages, lock, row => {
         if (mode === "--inventory") listing.push(row);
-      }, includes, rows, gaps, evidence, projections)] as const;
+      }, includes, rows, gaps, evidence, projections, lock.metadata.commit)] as const;
     });
     const summary = Object.fromEntries(results);
     console.error(JSON.stringify(summary, null, 2));

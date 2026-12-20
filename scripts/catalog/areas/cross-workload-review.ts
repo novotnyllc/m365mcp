@@ -4,11 +4,15 @@ import { memberLookup as peopleMemberLookup } from "../../../packages/graph/src/
 import { memberLookup } from "../../../packages/graph/src/reads/mail-shared.ts";
 import { reads } from "../../../packages/graph/src/reads/people.ts";
 import type { Resolution } from "../resolution.ts";
-import type { Area, Family, Rule, Source } from "../families.ts";
+import type { Area, Evidence, Family, Rule, Source } from "../families.ts";
 
-import { groupMailProofs } from "./group-mail.proofs.ts";
-import { disposition } from "./cross-workload.evidence.ts";
-export { assertEvidence } from "./cross-workload.evidence.ts";
+import { groupDirectoryProofs, groupMailProofs } from "./group-mail.proofs.ts";
+import { administration, assertAdministrativeSources } from "./cross-workload.metadata.ts";
+import { disposition, assertEvidence as assertResources } from "./cross-workload.evidence.ts";
+export function assertEvidence(input: Evidence) {
+  assertResources(input);
+  assertAdministrativeSources(input.sources);
+}
 
 const names = (words: string) => new Set(words.trim().split(/\s+/));
 
@@ -110,7 +114,7 @@ function classifyPath(row: Source, label: string): Family | undefined {
   const resource = navigation.length ? navigation.join(" / ") : root;
   const item = /\/\{[^/]+\}\/?$/.test(row.path) ? " item" : "";
   const family = { task: label + " · " + row.method + " " + resource + item, target, effect: action };
-  const outside = disposition(row);
+  const outside = disposition(row) ?? administration(row);
   if (outside) return exclude(family, outside.evidence, outside.reason);
   const pages = row.kind === "operation" ? row.documentation : [row.documentation];
   const evidence = pages.find(p => /^(?:intune-raimportcerts-|schemaextension-|directorysetting-|workplacesensordevice-|workplace-.*sensordevices|networkaccess-filteringpolicylink-)/.test(p));
@@ -232,6 +236,7 @@ const lookup = reads.find(read => read.operation.op === "people.directory.lookup
 assert(lookup && lookup.path === "/users" && lookup.operationId === "users.user.ListUser");
 export const resolutions: readonly Resolution[] = [
   ...groupMailProofs,
+  ...groupDirectoryProofs,
   {
     ...lookup, kind: "selected", sourceId: "v1.0:users.user.ListUser", transportId: lookup.id,
     siblings: [{

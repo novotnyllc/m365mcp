@@ -25,7 +25,16 @@ const metadata = new Set(`
 for (let i = 1; i <= 25; i++) metadata.add("categoryDescriptions.category" + i);
 
 const specificMetadata = new Map<string, string[]>([
+  ["calendar.personal.reminders", ["eventStartTime", "eventEndTime", "reminderFireTime"].flatMap(field => [field + ".dateTime", field + ".timeZone"])],
   ["tasks.planner.personalActivity", ["lastAccessedInPastDay"]],
+  ["mail.folders.delta", ["marker", "parentMarker"]],
+  ["mail.messages.delta", ["marker"]],
+  ["mail.notes.delta", ["marker"]],
+  ["people.profile.positions.select", ["detail.jobTitle"]],
+  ["people.profile.education.select", ["institution.displayName"]],
+  ["people.contacts.followUp", ["flag.dueDateTime.dateTime", "flag.dueDateTime.timeZone"]],
+  ["people.contacts.folderFollowUp", ["flag.dueDateTime.dateTime", "flag.dueDateTime.timeZone"]],
+  ["people.suggestions.favorites", ["mailboxType"]],
   ["people.profile.account", ["countryCode", "userPersona"]],
   ["people.profile.addresses", ["detail.type", "detail.city", "detail.state", "detail.countryOrRegion"]],
   ["people.profile.anniversaries", ["date"]],
@@ -57,6 +66,7 @@ const columnOptions = ["choice.choices", "choice.displayAs"];
 const partTitle = ["data.title", "data.dataVersion"];
 const messageFields = ["text", "mentions.mentionText", "attachments.name", "attachments.contentType"];
 const content = new Map<string, string[]>([
+  ["calendar.personal.reminders", ["eventSubject"]],
   ["excel.worksheet.usedRange.get", grid],
   ["excel.worksheet.range.get", grid],
   ["excel.table.range.get", grid],
@@ -65,6 +75,8 @@ const content = new Map<string, string[]>([
   ["excel.table.totalRowRange.get", grid],
   ["excel.table.rows.list", ["cell:values"]],
   ["people.profile.notes", ["displayName"]],
+  ["mail.messages.delta", ["subject"]],
+  ["mail.notes.delta", ["subject"]],
   ["tasks.planner.details", ["description", "checklist.title", "references.alias"]],
   ["tasks.planner.comments", ["text"]],
   ["teams.chat", ["topic"]],
@@ -92,7 +104,9 @@ const content = new Map<string, string[]>([
   ["people.profile.image", ["base64"]],
 ]);
 
-for (const name of ["account", "addresses", "anniversaries", "notes", "webAccounts", "websites"]) {
+for (const name of ["account", "addresses", "anniversaries", "notes", "webAccounts", "websites",
+  "names", "emails", "phones", "positions", "education", "projects", "certifications", "awards", "interests",
+  "patents", "publications", "skills", "languages"]) {
   specificMetadata.set("people.profile." + name + ".visibility", ["allowedAudiences"]);
 }
 for (const name of ["conversations", "threads", "thread", "conversationThreads", "conversationThread"]) {

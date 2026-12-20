@@ -22,6 +22,8 @@ test("calendar ownership and navigation remain separate throughout review", () =
 
 test("availability, invitations and permission changes carry distinct consequences", () => {
   assert.equal(lookup("POST /me/calendar/getSchedule")?.effect, "read");
+  assert.equal(lookup("GET /me/reminderView(startDateTime='{}',endDateTime='{}')", "user-reminderview")?.target, "signed-in mailbox");
+  assert.equal(lookup("GET /me/reminderView(endDateTime='{}',startDateTime='{}')", "user-reminderview"), undefined);
   assert.equal(lookup("POST /me/findMeetingTimes")?.effect, "read");
   assert.equal(lookup("POST /me/findMeetingLocations")?.status, "review");
   assert.equal(lookup("POST /me/calendar/calendarPermissions")?.effect, "share and potentially notify");
@@ -170,4 +172,13 @@ test("only the two documented member GETs with default-only issuers can share a 
       { operationId: "me.GetEvents" }, { path: alias.path.replace("/me/", "/me/calendars/{calendar-id}/") }])
       assert.notEqual(classify(area, { ...source, ...changes })?.target, target);
   }
+});
+
+test("reminder proofs use only the reviewed, case-sensitive time literals on both pins", () => {
+  const path = "/me/reminderView(startDateTime='{}',endDateTime='{}')";
+  const proofs = resolutions.filter(p => p.kind !== "excluded" && p.transportId === "calendar.personal.reminders");
+  assert.deepEqual(proofs.map(p => [p.kind, p.sourceId, p.kind !== "excluded" && p.path]), [
+    ["omission", "v1.0:api/user-reminderview.md#GET " + path, path],
+    ["alternate", "beta:api/user-reminderview.md#GET " + path, path],
+  ]);
 });

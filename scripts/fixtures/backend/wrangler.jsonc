@@ -4,5 +4,6 @@
   "compatibility_date": "2026-12-17",
   "workers_dev": false,
   "preview_urls": false,
-  "routes": []
+  "routes": [],
+  "observability": { "enabled": false }
 }

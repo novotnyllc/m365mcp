@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { ReadSpec } from "./contracts.ts";
+import { booleanFunctions } from "./boolean-functions.ts";
 import { numericFunctions } from "./numeric-functions.ts";
 import type { resolveReferences } from "./references.ts";
 import { GraphError, object } from "./mail.ts";
@@ -30,9 +31,9 @@ const routes = [
   { method: "POST", path: item + "/workbook/closeSession", documentation: "workbook-closesession", body: null },
 ] as const;
 const scope = "Files.ReadWrite";
-const version = "v1.0";
+type Version = ReadSpec["version"];
 
-export function workbookHelpers(consumer: string, authority: string) {
+export function workbookHelpers(consumer: string, authority: string, version: Version = "v1.0") {
   return routes.map(route => ({
     ...route, consumer, authority, scope, version,
     operationId: version + ":api/" + route.documentation + ".md#" + route.method + " " +
@@ -40,25 +41,34 @@ export function workbookHelpers(consumer: string, authority: string) {
   }));
 }
 
-// The metadata leaves function parameters untyped. Bind only reviewed numeric
-// functions at full arity, with no caller-selected method, range or expression.
+// The metadata leaves function parameters untyped. Only these reviewed scalar
+// signatures are accepted, at full arity and without ranges or expressions.
+function signature(name: string) {
+  const flags = Object.hasOwn(booleanFunctions, name);
+  const keys = flags ? booleanFunctions[name] : Object.hasOwn(numericFunctions, name) && numericFunctions[name];
+  if (!keys) return;
+  const input = (key: string) => flags && ["logical", "cumulative", "noSwitch"].includes(key) ? "boolean" : "number";
+  const output: "boolean" | "number" = ["not", "isEven", "isOdd"].includes(name) ? "boolean" : "number";
+  return { keys, input, output };
+}
+
 export function validateCalculation(spec: Extract<ReadSpec, { method: "POST" }>) {
   const name = spec.path.split("/").at(-1);
-  const keys = name && Object.hasOwn(numericFunctions, name) && numericFunctions[name];
+  const pin = name && signature(name);
   const path = item + "/workbook/functions/" + name;
   const { value, error } = spec.fields;
-  if (!keys || spec.path !== path || spec.op !== "excel.functions." + name ||
+  if (!pin || spec.version !== "v1.0" || spec.path !== path || spec.op !== "excel.functions." + name ||
       spec.operationId !== "v1.0:resources/workbook.md#POST " + path.replace("{driveItem-id}", "{}") ||
       spec.documentation !== "workbook" || spec.paging !== "single" || spec.produces || spec.schedule !== undefined ||
       spec.sideEffectFree !== "Evaluate only explicit scalar arguments in a non-persistent workbook session." ||
-      Object.keys(spec.body).length !== keys.length ||
-      !keys.every(key => spec.body[key] === key && spec.args?.[key] === "number") ||
+      Object.keys(spec.body).length !== pin.keys.length ||
+      !pin.keys.every(key => spec.body[key] === key && spec.args?.[key] === pin.input(key)) ||
       Object.keys(spec.fields).length !== 2 || !object(value) || !object(error) ||
-      Object.keys(value).length !== 1 || !("nullable" in value) || value.nullable !== "number" ||
+      Object.keys(value).length !== 1 || !("nullable" in value) || value.nullable !== pin.output ||
       Object.keys(error).length !== 1 || !("nullable" in error) || error.nullable !== "string") throw new Error("Invalid workbook function");
 }
 
-export function calculationResult(data: Record<string, unknown>) {
+export function calculationResult(data: Record<string, unknown>, result: "boolean" | "number") {
   const { value, error } = data;
   const id = data["@odata.id"];
   const type = data["@odata.type"];
@@ -67,7 +77,7 @@ export function calculationResult(data: Record<string, unknown>) {
       id !== undefined && (typeof id !== "string" || !/^[^\p{Cc}\p{Cs}]{1,2048}$/u.test(id))) {
     throw new GraphError("provider_error");
   }
-  if (error === null && typeof value === "number" && Number.isFinite(value)) return { value, error };
+  if (error === null && typeof value === result && (result === "boolean" || Number.isFinite(value))) return { value, error };
   if (value === null && typeof error === "string" && error.length && error.length <= 256) {
     return { value, error: "calculation_failed" };
   }
@@ -75,13 +85,13 @@ export function calculationResult(data: Record<string, unknown>) {
 }
 
 export type WorkbookCall = {
-  method: "GET" | "POST"; url: string; body?: string; calculation?: true; status: 200 | 201 | 204; session?: string; deadline: number;
+  method: "GET" | "POST"; url: string; body?: string; calculation?: "number" | "boolean"; status: 200 | 201 | 204; session?: string; deadline: number;
 };
 
 // The default-drive item GET is only attempted with a reference from an existing
 // owned business drive and an item snapshot. Never look up a bare /me/drive.
 export async function readWorkbook(url: string, proof: Awaited<ReturnType<typeof resolveReferences>> | undefined,
-  send: (call: WorkbookCall) => Promise<Record<string, unknown>>, body?: string) {
+  send: (call: WorkbookCall) => Promise<Record<string, unknown>>, body?: string, version: Version = "v1.0") {
   const snapshot = proof?.workbooks.get("driveItemId");
   const id = proof?.args.driveItemId;
   if (!snapshot || !proof?.business.has("driveId") || typeof id !== "string" ||
@@ -105,7 +115,9 @@ export async function readWorkbook(url: string, proof: Awaited<ReturnType<typeof
     return current.cTag;
   };
   const root = endpoint(item) + "/workbook/";
-  if (!url.startsWith(root) || url.startsWith(root + "functions/") !== (body !== undefined)) {
+  const functions = root + "functions/";
+  const calculation = url.startsWith(functions) ? signature(url.slice(functions.length))?.output : undefined;
+  if (!url.startsWith(root) || (body === undefined ? url.startsWith(functions) : !calculation || version !== "v1.0")) {
     throw new GraphError("invalid_arguments");
   }
   const before = await check();
@@ -117,7 +129,7 @@ export async function readWorkbook(url: string, proof: Awaited<ReturnType<typeof
   try {
     if (opened.persistChanges !== false || Object.hasOwn(opened, "@odata.nextLink")) throw new GraphError("provider_error");
     data = await send(body === undefined ? { url, deadline, method: "GET", status: 200, session } :
-      { url, deadline, method: "POST", status: 200, session, body, calculation: true });
+      { url, deadline, method: "POST", status: 200, session, body, calculation });
     if (Object.hasOwn(data, "@odata.nextLink") || JSON.stringify(data).includes(session)) throw new GraphError("provider_error");
   } finally {
     // A block, expiry, cancellation or revocation also stops close. In that case

@@ -294,3 +294,40 @@ export const reads: readonly ReadContract[] = [
     terms: "folder contact photo image foto imagen carpeta contacto フォルダー 連絡先 写真",
   }),
 ];
+
+// The preview contact exposes follow-up flags. The preview people collection
+// also distinguishes mailbox types from person types.
+const followUp = {
+  ...contacts, version: "beta", documentation: "contact-get",
+  fields: { id: "id", flag: { nullable: {
+    flagStatus: text, dueDateTime: { nullable: { dateTime: text, timeZone: text } },
+  } } },
+} as const;
+
+export const contactDetails: readonly ReadContract[] = [
+  defineRead({
+    ...followUp, ...defaultContact, op: "people.contacts.followUp", operationId: "me.GetContacts",
+    path: "/me/contacts/{contact-id}",
+    label: { en: "Check a contact’s follow-up flag", es: "Ver el seguimiento de un contacto", ja: "連絡先のフォローアップを確認" },
+    description: "Read the follow-up flag and due date of a contact in your default folder.",
+    terms: "contact follow-up flag due date contacto seguimiento vencimiento 連絡先 フォローアップ 期限",
+  }),
+  defineRead({
+    ...followUp, ...folderContact, op: "people.contacts.folderFollowUp",
+    operationId: "beta:api/contact-get.md#GET /me/contactfolders/{}/contacts/{}",
+    path: "/me/contactfolders/{contactFolder-id}/contacts/{contact-id}", matchArgs: { parentFolderId: "folderId" },
+    label: { en: "Check a folder contact’s follow-up flag", es: "Ver el seguimiento de un contacto de carpeta",
+      ja: "フォルダー内の連絡先のフォローアップを確認" },
+    description: "Read the follow-up flag and due date of a contact in a selected custom folder.",
+    terms: "folder contact flag due date carpeta contacto seguimiento vencimiento フォルダー 連絡先 フォローアップ 期限",
+  }),
+  defineRead({
+    ...own, version: "beta", topic: "people.suggestions", source: "People", scope: "People.Read",
+    op: "people.suggestions.favorites", operationId: "me.ListPeople", documentation: "user-list-people", path: "/me/people",
+    fields: { displayName: text, mailboxType: text, isFavorite: { nullable: "boolean" } },
+    label: { en: "Check favorites among suggested people", es: "Ver favoritos entre las personas sugeridas",
+      ja: "おすすめのユーザーのお気に入り状態を確認" },
+    description: "Read names, mailbox types and favorite status for suggested people and groups. The suggestions can omit favorites.",
+    terms: "favorite suggestions people mailbox type favoritos sugerencias tipo buzón 連絡先 お気に入り メールボックス 種類",
+  }),
+];
