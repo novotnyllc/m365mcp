@@ -1,0 +1,114 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { classify, type Source } from "../families.ts";
+import { area } from "./teams.ts";
+
+function operation(method: string, path: string, ...documentation: string[]): Source {
+  return { method, path, documentation, topic: "Teams", kind: "operation", id: method + path, version: "beta",
+    subgroup: "synthetic", scopes: [], operationId: "synthetic", grouped: [], selector: path.split("/")[1] ?? "",
+    body: method === "POST", parameters: [], unusual: false };
+}
+
+function gap(method: string, path: string, documentation: string): Source {
+  const request = method + " " + path;
+  return { kind: "documentation", topic: "Teams", id: request, version: "beta", subgroup: "synthetic",
+    method, path, documentation, request, scopes: [] };
+}
+
+function decision(row: Source) {
+  const family = classify(area, row);
+  assert.ok(family, row.id);
+  return family;
+}
+
+function distinctTargets(paths: string[]) {
+  const targets = paths.map(path => decision(operation("GET", path)).target);
+  assert.equal(new Set(targets).size, paths.length);
+}
+
+const team = "/teams/{team-id}";
+const channel = team + "/channels/{channel-id}";
+const chat = "/chats/{chat-id}";
+const reply = channel + "/messages/{message-id}/replies";
+
+test("direct, user, group, joined, deleted and template routes retain separate authority", () => {
+  distinctTargets([chat, "/me" + chat, "/users/{user-id}" + chat]);
+  distinctTargets(["/me/joinedTeams", "/users/{user-id}/joinedTeams", "/teams",
+    "/me/teamwork/associatedTeams", "/users/{user-id}/teamwork/associatedTeams"]);
+  distinctTargets([team, "/groups/{group-id}/team", "/me/joinedTeams/{id}", "/users/{id}/joinedTeams/{id}",
+    "/teamwork/deletedTeams/{id}", "/teamTemplateDefinition/{id}/teamDefinition",
+    "/teamwork/teamTemplates/{id}/definitions/{id}/teamDefinition"].map(prefix => prefix + "/channels/{id}/messages"));
+  assert.match(decision(operation("GET", "/users/{id}/chats", "chat-list")).reason ?? "", /signed-in user/);
+  assert.equal(decision(operation("PUT", "/groups/{id}/team")).effect, "create");
+});
+
+test("private and shared membership changes stay separate from inherited and incoming access", () => {
+  distinctTargets([team + "/channels", team + "/incomingChannels", team + "/allChannels"]);
+  distinctTargets([team + "/members", channel + "/members", channel + "/allMembers", channel + "/joinedUsers",
+    channel + "/sharedWithTeams/{id}/allowedMembers", team + "/primaryChannel/members"]);
+  const add = decision(operation("POST", channel + "/members", "channel-post-members"));
+  assert.equal(add.effect, "membership");
+  assert.match(add.reason ?? "", /private or shared/);
+  const combined = operation("GET", chat + "/members/{id}", "conversationmember-get", "chat-get-members");
+  assert.match(decision({ ...combined, version: "v1.0" }).reason ?? "", /unlisted ChannelMember.ReadWrite/);
+  assert.equal(decision(operation("POST", team + "/members/add")).effect, "bulk membership");
+  assert.equal(decision(operation("DELETE", channel + "/sharedWithTeams/{id}")).effect, "unshare");
+  assert.equal(decision(operation("POST", channel + "/joinRequests/approve")).effect, "bulk membership");
+  assert.equal(decision(gap("DELETE", "/teams/{}/incomingChannels/{}/$ref", "team-delete-incomingchannels")).effect, "unshare");
+});
+
+test("posting, quoting, forwarding, reactions, deletion and notification have distinct effects", () => {
+  const message = chat + "/messages";
+  for (const [path, effect] of [
+    [message, "post"], [channel + "/messages", "post"], [reply, "reply"], [message + "/replyWithQuote", "reply"],
+    [reply + "/{id}/setReaction", "react"], [message + "/{id}/unsetReaction", "unreact"],
+    [message + "/{id}/softDelete", "soft delete"], [message + "/{id}/undoSoftDelete", "restore"],
+    [chat + "/sendActivityNotification", "notify"], ["/teamwork/sendActivityNotificationToRecipients", "bulk notify"],
+    [team + "/schedule/share", "share and notify"],
+  ] as const) assert.equal(decision(operation("POST", path)).effect, effect);
+  const forwarded = [message, channel + "/messages", reply].map(path =>
+    decision(operation("POST", path + "/forwardToChat", "chatmessage-forwardtochat")));
+  assert.equal(new Set(forwarded.map(f => f.target)).size, 3);
+  for (const f of forwarded) {
+    assert.equal(f.effect, "forward");
+    assert.match(f.target, /destination chat/);
+    assert.match(f.reason ?? "", /source access/);
+  }
+});
+
+test("effect follows the action and includes possible provisioning on folder lookup", () => {
+  assert.equal(decision(operation("POST", "/communications/getPresencesByUserId")).effect, "read");
+  assert.equal(decision(operation("POST", "/teamwork/determineIfInteractionIsAllowed")).effect, "read");
+  distinctTargets(["/communications/presences/{id}", "/me/presence", "/users/{id}/presence"]);
+  assert.match(decision(operation("GET", channel + "/filesFolder", "channel-get-filesfolder")).effect, /provisioning/);
+  assert.equal(decision(operation("POST", "/users/{id}/teamwork/deleteTargetedMessage")).effect, "delete");
+  assert.equal(decision(operation("POST", "/me/presence/setStatusMessage")).effect, "write");
+});
+
+test("exclusions require matching evidence on the exact request, even with empty scope hints", () => {
+  for (const source of [operation("DELETE", chat, "chat-delete"),
+    operation("POST", channel + "/startMigration", "channel-startmigration"),
+    operation("GET", "/teams", "teams-list"),
+    operation("POST", team + "/tags/{id}/members", "teamworktagmember-post"),
+    gap("GET", "/users/{}/chats/getAllMessages/delta", "chatmessage-delta"),
+    gap("POST", "/teams/{}/schedule/timeOffRequests/{}/approveForUser", "schedulechangerequest-approveforuser")]) {
+    const family = decision(source);
+    assert.equal(family.status, "excluded");
+    assert.equal(family.evidence, source.kind === "operation" ? source.documentation[0] : source.documentation);
+  }
+  for (const source of [operation("DELETE", chat), operation("DELETE", chat, "chat-get"),
+    operation("DELETE", "/me" + chat, "chat-delete"), operation("POST", "/groups/{id}/team/completeMigration"),
+    operation("GET", "/users/{}/chats/getAllMessages()", "chats-getallmessages"),
+    gap("POST", "/teams/{}/schedule/timeOffRequests/{}/approve", "timeoffrequest-approve"),
+    gap("PATCH", "/teams/(team-id)/channels/{}/messages/{}", "chatmessage-update")]) {
+    assert.equal(decision(source).status, "review");
+  }
+});
+
+test("unexpected verbs, parents, actions and documentation-only paths fail closed", () => {
+  for (const row of [operation("POST", team + "/incomingChannels"), operation("GET", chat + "/members/add"),
+    operation("POST", chat + "/messages/forwardToTeam"), operation("GET", channel + "/planner/plans"),
+    operation("POST", "/me/teamwork/installedApps/{id}/upgrade"),
+    operation("POST", "/users/{id}/teamwork/installedApps/{id}/upgrade"),
+    operation("GET", "/users/{id}/chats/getAllMessages")]) assert.equal(classify(area, row), undefined);
+});
