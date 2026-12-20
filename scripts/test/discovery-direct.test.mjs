@@ -176,8 +176,14 @@ async function run(task, locale, id, state) {
 
 test("the direct read grammar covers the reviewed producer families", () => {
   assert.equal(scopes.size, 138);
-  assert.deepEqual(new Set(evidenceReads.filter(r => directOnly.test(r.right.id)).map(r => r.right.id)),
-    new Set([...scopes.keys(), "files.owner.users.textDownload", "files.owner.me.textDownload"]));
+  const held = [
+    "files.owner.users.textDownload", "files.owner.me.textDownload",
+    "calendar.mailbox.view", "calendar.mailbox.reminders", "calendar.self.reminders",
+    "calendar.self.permissions", "calendar.self.permission", "calendar.self.eventPermissions", "calendar.self.eventPermission",
+  ];
+  const direct = reads => new Set(reads.filter(r => directOnly.test(r.right.id)).map(r => r.right.id));
+  assert.deepEqual(direct(evidenceReads), new Set([...scopes.keys(), ...held]));
+  assert.deepEqual(direct(extraReads), new Set(scopes.keys()));
 });
 for (const [id, prompts] of scopes) {
   test("match only the requested producer and projection for " + id, async () => {
