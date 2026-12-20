@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { isReadContract } from "../../packages/graph/src/contracts.ts";
+import { operations, rights } from "../../packages/graph/src/mail.ts";
+import { effectRights } from "../../packages/graph/src/mail-effect-contracts.ts";
 import type { families, Source } from "./families.ts";
 
 type Comparison = {
@@ -10,25 +13,24 @@ export type Candidate = Comparison & {
 };
 export type Transport = Candidate & { id: string; operationId: string };
 export type Resolution = { sourceId: string; reason: string } & (
-  | (Candidate & { kind: "selected" | "alternate" | "alias" | "omission"; transportId: string })
+  | (Candidate & { kind: "selected" | "alternate" | "alias" | "omission" | "twin" | "reuse"; transportId: string })
   | { kind: "excluded"; evidence: string }
 );
 type Groups = ReturnType<typeof families>;
 type Group = Groups[number];
 type Binding = { group: Group; source: Source };
 type Decision = { sourceId: string; kind: Resolution["kind"] | "pending"; transportId?: string; reason?: string; evidence?: string };
-type Registration = {
-  transport: Transport;
-  operation: { op: string; right: string; effect: string };
-  right: { id: string; effect: string; scopes: readonly string[]; limits: string };
-};
-
 function text(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 && value.trim() === value;
 }
 
-export function trustedReads(entries: readonly Registration[]) {
-  return entries.map(({ transport, right, operation }) => {
+export function trustedReads(entries: readonly unknown[]) {
+  const reserved = new Set([...operations.map(op => op.op), ...rights.map(r => r.id), ...effectRights.map(r => r.id)]);
+  return entries.map(entry => {
+    assert(isReadContract(entry), "untrusted read contract");
+    const { transport, right, operation } = entry;
+    assert(!reserved.has(operation.op), "reserved or duplicate read authority");
+    reserved.add(operation.op);
     assert(transport.effect === "read" && operation.effect === "read" && right.effect === "read", "expected a registered read");
     assert(transport.id === operation.op && operation.right === right.id && right.id === transport.authority &&
       right.id === transport.id, "mismatched registered authority");
@@ -64,21 +66,27 @@ function verifyBinding(binding: Binding, proof: Exclude<Resolution, { kind: "exc
   }
   const original = anchor.source;
   if (proof.kind === "alternate") {
-    assert(source.kind === "operation" && original.kind === "operation" && source.version !== original.version &&
-      source.path === original.path, "invalid alternate");
+    assert(source.kind === original.kind && source.version !== original.version && source.path === original.path &&
+      (source.kind === "operation" || source.documentation === original.documentation), "invalid alternate");
+  } else if (proof.kind === "twin") {
+    assert(source.kind === "documentation" && original.kind === "documentation" && source.version === original.version &&
+      source.path === original.path && source.documentation !== original.documentation, "invalid documentation twin");
   } else if (proof.kind === "alias") {
     assert(source.kind === "operation" && original.kind === "operation" && source.version === original.version &&
       source.path !== original.path && (source.grouped.includes(original.path) || original.grouped.includes(source.path)),
     "invalid navigation alias");
   } else {
-    assert(proof.kind === (source.kind === "operation" ? "selected" : "omission") &&
+    const kind = source.kind === "documentation" ? "omission" : source.id === folderPreflight ? "reuse" : "selected";
+    assert(proof.kind === kind &&
       source.id === original.id && transport.documentation === proof.documentation, "invalid primary selection");
   }
 }
 
+const folderPreflight = "v1.0:me.GetMailFolders";
+
 // Only the trusted registry supplies transport identities. A source decision cannot mint a route.
 export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readonly string[]>,
-  transports: readonly Transport[], byTopic: ReadonlyMap<string, readonly Resolution[]>) {
+  transports: readonly Transport[], byTopic: ReadonlyMap<string, readonly Resolution[]>, auxiliary: readonly Source[] = []) {
   const members = new Map<string, Binding>();
   const decisions = new Map<string, Decision>();
   for (const group of groups) {
@@ -90,6 +98,20 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
         decisions.set(source.id, { sourceId: source.id, kind: "excluded", reason, evidence });
       }
     }
+  }
+  // The locked move preflight has no independent read authority. A separate read
+  // must re-prove its delegated scope and contract, outside the pending-source pin.
+  for (const proof of byTopic.get("Mail") ?? []) {
+    if (proof.kind !== "reuse") continue;
+    const source = auxiliary.find(s => s.id === proof.sourceId);
+    assert(source && source.id === folderPreflight && source.kind === "operation" &&
+      source.topic === "Mail" && source.operationId === "me.GetMailFolders" &&
+      source.version === "v1.0" && source.method === "GET" && source.path === "/me/mailFolders/{mailFolder-id}" &&
+      proof.documentation === "mailfolder-get" && proof.scope === "Mail.Read" && proof.authority !== "mail.move" &&
+      proof.paging === "single" && !members.has(source.id), "invalid auxiliary reuse");
+    members.set(source.id, { source, group: {
+      topic: "Mail", task: "read mail folder", target: "own mailbox", effect: "read", status: "review", members: [],
+    } });
   }
   const registry = new Map<string, { transport: Transport; anchor: Binding }>();
   const anchors = new Set<string>();
@@ -130,7 +152,7 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
   for (const { transport, anchor } of registry.values()) {
     const decision = decisions.get(anchor.source.id);
     assert(decision && decision.transportId === transport.id &&
-      (decision.kind === "selected" || decision.kind === "omission"), "registered transport lacks primary proof");
+      (decision.kind === "selected" || decision.kind === "omission" || decision.kind === "reuse"), "registered transport lacks primary proof");
   }
   return Array.from(members.keys(), (sourceId): Decision =>
     decisions.get(sourceId) ?? { sourceId, kind: "pending" });

@@ -22,9 +22,11 @@ function permissions(page: string, includes: Map<string, string>) {
     if (name) sources.push(includes.get(name) ?? "");
   }
   const scopes = new Set<string>();
+  const workRows: string[] = [];
   for (const source of sources) {
     for (const row of source.split("\n")) {
       if (!/^\s*\|\s*Delegated \(work or school account\)/i.test(row)) continue;
+      workRows.push(row);
       for (const word of row.replace(/<[^>]*>/g, " ").split(/[\s,;|]+/)) {
         // A whole word must be the name. A fragment such as Read.All is not a scope.
         const name = word.replace(/^[`*]+|[`*.]+$/g, "");
@@ -32,7 +34,11 @@ function permissions(page: string, includes: Map<string, string>) {
       }
     }
   }
-  return [...scopes].sort();
+  const unsupported = workRows.length > 0 && workRows.every(row => {
+    const cells = row.split("|").slice(2).map(c => c.trim()).filter(Boolean);
+    return cells.length > 0 && cells.every(c => /^not supported\.?$/i.test(c));
+  });
+  return { scopes: [...scopes].sort(), unsupported };
 }
 
 // Normalization is limited to notation: placeholder names, query strings, a missing
@@ -84,7 +90,7 @@ export function reference(page: string, includes: Map<string, string>, version?:
     const key = request(text, section ? version : undefined);
     if (key) target.add(key);
   }
-  return { requests, examples, scopes: permissions(page, includes) };
+  return { requests, examples, ...permissions(page, includes) };
 }
 
 export function reconcile(
