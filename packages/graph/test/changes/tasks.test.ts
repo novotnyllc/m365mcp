@@ -90,7 +90,7 @@ test("each action verifies the exact item or parent, previews one effect and iss
     assert.doesNotMatch(JSON.stringify(review), /PRIVATE|ref_/);
     const wire = action.prepare(review, "synthetic");
     const result = await wire();
-    assert.deepEqual(result, conditional ? { status: "Completed" } : { status: "Completed", id });
+    assert.deepEqual(result, conditional ? { status: "Accepted" } : { status: "Completed", id });
     assert.throws(() => action.prepare(review, "synthetic"));
     await assert.rejects(wire());
     assert.equal(calls.length, 2);
@@ -315,7 +315,7 @@ test("Planner checklist creation uses the details ETag and inserts exactly one u
     assert.deepEqual(review.fields.map(f => f.label), ["plannerTaskId", "Current title", "New checklist title", "New isChecked"]);
     assert.doesNotMatch(JSON.stringify(review.fields), /PRIVATE|ref_/);
     const send = action.prepare(review, "synthetic");
-    assert.deepEqual(await send(), status === 204 ? { status: "Completed" } :
+    assert.deepEqual(await send(), status === 204 ? { status: "Accepted" } :
       status === 412 ? { status: "Rejected", conflict: true } : { status: "Unknown" });
     await assert.rejects(send());
     assert.throws(() => action.prepare(review, "synthetic"));

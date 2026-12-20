@@ -69,19 +69,19 @@ export function teamsApproval(change: ChangeContract): ApprovedChange {
     translations: {
       es: {
         consequence: es + " Quienes tengan acceso al destino podrán verlo y recibir notificaciones." +
-          (forward ? " El recibo no confirma qué mensaje se reenvió ni quién lo envió." : ""),
+          (forward ? " El recibo de Microsoft no confirma qué mensaje se reenvió, quién lo reenvió ni el contenido exacto que aparece en el chat de destino." : ""),
         changed: "Revisa la conversación, el mensaje y los destinatarios actuales en Teams antes de solicitar otra aprobación.",
         reconcile: forward
-          ? "En Teams, comprueba si el mensaje seleccionado aparece a tu nombre en el chat de destino. No repitas el reenvío si el resultado sigue siendo incierto."
+          ? "En Teams, comprueba si el texto exacto del mensaje seleccionado aparece a tu nombre en el chat de destino. No repitas el reenvío si el resultado sigue siendo incierto."
           : reaction ? "Comprueba tu reacción al mensaje seleccionado en Teams. No repitas la acción si el resultado sigue siendo incierto."
           : "Comprueba el destino en Teams. No repitas la acción si el resultado sigue siendo incierto.",
       },
       ja: {
         consequence: ja + "送信先にアクセスできる人に表示され、通知が届く場合があります。" +
-          (forward ? "この受領通知では、誰がどのメッセージを転送したかは確認できません。" : ""),
+          (forward ? "Microsoft の受領通知では、誰がどのメッセージを転送したかも、転送先のチャットに表示された正確な内容も確認できません。" : ""),
         changed: "Teams で現在の会話、メッセージ、公開範囲を確認してから、改めて承認を依頼してください。",
         reconcile: forward
-          ? "Teams の転送先のチャットで、選択したメッセージが自分の名前で表示されているか確認してください。結果が不明な間は再度転送しないでください。"
+          ? "Teams の転送先のチャットで、選択したメッセージの本文がそのまま自分の名前で表示されているか確認してください。結果が不明な間は再度転送しないでください。"
           : reaction ? "Teams で選択したメッセージへの自分のリアクションを確認してください。結果が不明な間は操作を繰り返さないでください。"
           : "Teams で送信先を確認してください。結果が不明な間は操作を繰り返さないでください。",
       },

@@ -110,7 +110,7 @@ test("create and append recheck the shared destination and send escaped text onc
     replies.push(create ? Response.json({ id: "1-created", title, content, parentSection: section }, { status: 201 }) :
       new Response(null, { status: 204 }));
     const submit = effect.prepare(approved, "synthetic");
-    assert.deepEqual(await submit(), { status: "Completed" });
+    assert.deepEqual(await submit(), { status: create ? "Completed" : "Accepted" });
     await assert.rejects(submit());
     assert.throws(() => effect.prepare(approved, "synthetic"));
     assert.equal(calls.length, 1);

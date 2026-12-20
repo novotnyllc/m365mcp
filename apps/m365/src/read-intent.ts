@@ -17,7 +17,7 @@ function task(text: string, keys: Keys) {
   const planner = keys.has('planner');
   const todo = keys.has('todo');
   if (planner === todo) return;
-  const item = /\b(this|that|one|specific|selected|esta|este|ese|esa|concret[ao]|seleccionad[ao])\b|この|その|選択した/.test(text);
+  const item = /\b(this|that|one|specific|selected|esta|este|ese|esa|concret[ao]|seleccionad[ao])\b|この|その|選択した|指定した/.test(text);
   if (planner) {
     const assignment = keys.has('assigned') || /\b(assignees?|asignaciones?|responsables?)\b|割当|担当者/.test(text);
     if (/\b(my day|mi dia)\b|今日の予定|マイデイ/.test(text)) return 'tasks.planner.myDay';
@@ -28,7 +28,8 @@ function task(text: string, keys: Keys) {
     if (keys.has('history') || /\b(who changed|who edited|audit trail|quien modifico)\b|誰が.*変更/.test(text)) return 'tasks.planner.history';
     if (assignment && keys.has('bucket') && keys.has('container')) return;
     if (assignment) {
-      if (keys.has('count') || /\b(assignees?|am i assigned|on this task|estoy asignad[ao]|asignad[ao]s a esta tarea)\b|担当者|担当しているか/.test(text))
+      if ((item && keys.has('task') && !/\b(tasks|cards|tareas|tarjetas)\b|一覧/.test(text)) ||
+          keys.has('count') || /\b(assignees?|am i assigned|on this task|estoy asignad[ao]|asignad[ao]s a esta tarea)\b|担当者|担当しているか/.test(text))
         return 'tasks.planner.assignments';
       if (/\b(to me|mine|my|mis|me|a mi)\b|自分|私/.test(text)) return 'tasks.planner.assigned';
     }
@@ -56,7 +57,7 @@ function task(text: string, keys: Keys) {
       ? 'tasks.todo.step' : 'tasks.todo.checklist';
   }
   if (keys.has('attachment')) {
-    const single = /\b(attachment|adjunto|adjunta)\b|この添付/.test(text);
+    const single = /\b(attachment|adjunto|adjunta)\b|(?:この|選択した|指定した)添付/.test(text);
     return single && item ? 'tasks.todo.attachment' : 'tasks.todo.attachments';
   }
   if (keys.has('link') || /\b(references?|referencias?)\b|参照/.test(text))
@@ -172,6 +173,7 @@ function meeting(text: string, keys: Keys) {
     return 'meetings.' + (transcript ? 'transcripts' : 'recordings') + (detail && !plural ? '.get' : '.list');
   }
   if (keys.has('attendance') || keys.has('records')) {
+    if (keys.has('count') && !keys.has('duration')) return 'meetings.attendance.report';
     if (keys.has('duration') || /\b(who|names|joined|left|arrival|departure|quienes?|nombres|entro|salio)\b|誰|氏名|入室|退出/.test(text))
       return 'meetings.attendance.records';
     if (/\b(reports|sessions|informes|sesiones)\b|一覧/.test(text)) return 'meetings.attendance.reports';
@@ -223,6 +225,8 @@ function people(text: string, keys: Keys) {
   }
   if (contact) {
     if (folder && keys.has('child')) return 'people.contacts.childFolders';
+    if (folder && /\b(?:carpetas? de contactos|contact folders?)\b/.test(text) && !/\b(?:contacts? in|contactos? en)\b/.test(text))
+      return keys.has('detail') ? 'people.contacts.folder' : 'people.contacts.folders';
     const inFolder = /\b(contacts? (?:in|inside|from)|contactos? (?:de|en))\b|フォルダー?(?:内|の).*連絡先/.test(text);
     if (folder && !inFolder && !keys.has('container')) return keys.has('detail') ? 'people.contacts.folder' : 'people.contacts.folders';
     if (keys.has('detail') || /\b(phone|mobile|number|job title|telefono|movil|cargo|direccion)\b|電話|携帯|役職/.test(text))
@@ -318,6 +322,7 @@ export function readIntent(text: string, keys: Keys): string | undefined {
   // contains a directory term. Keep recording and attendance queries separate.
   if (has('calendar') && (has('instances') || has('view')) && !has('manager') &&
       !has('attendance') && !has('transcript') && !has('recording')) return calendar(q, keys);
+  if (has('teams') && has('presence') && !has('chat') && !has('channel') && !has('member')) return teams(q, keys);
   if (has('contact') || has('distribution') || has('manager') || has('direct') || has('lookup') ||
       has('suggestions') || has('profile') || has('skills')) return people(q, keys);
   if (has('meetings') && (has('attendance') || has('transcript') || has('recording') || !has('calendar') && !has('event') && !has('view')))
@@ -331,6 +336,9 @@ export function readIntent(text: string, keys: Keys): string | undefined {
   if (has('pptx')) return 'files.document.pptx';
   if (has('xlsx') && /\b(saved|stored|guardado|guardados)\b|保存済/.test(q)) return 'files.document.xlsx';
   if (has('files') || has('drive')) {
+    if (!has('folder') && !has('version') && !has('range') &&
+        /\b(?:size|how (?:big|large)|space|ocupa|pesa|tamano|espacio)\b|サイズ|容量|大きさ/.test(q))
+      return 'files.drive.item.get';
     if (/\b(search|find|locate|buscar?|encuentra|localiza)\b|検索|見つけ|探して/.test(q) &&
         /\b(onedrive|files?|archivo|archivos|ficheros?)\b|ファイル/.test(q) && !has('version') && !has('detail'))
       return 'files.drive.root.search';

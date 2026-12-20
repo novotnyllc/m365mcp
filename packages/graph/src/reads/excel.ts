@@ -225,4 +225,4 @@ export const calculations = Object.freeze(Object.entries(numericFunctions).map((
   fields: { value: { nullable: "number" }, error: { nullable: "string" } },
 })));
 
-export const reads = Object.freeze([listWorksheets, listTables, listNames, ...calculations]);
+export const reads = Object.freeze([listWorksheets, listTables, listNames, ...selections, ...calculations]);

@@ -455,15 +455,46 @@ test("a quote needs exact wrapper text and a single unambiguous reference to the
   ]) await unknownCreation(f, "quoteChat", args, { ...row, ...diff });
 });
 
-test("missing tenant on both the quote source and the returned reference cannot establish the sender", async t => {
+test("a quote requires an unambiguous source sender bound to a current participant before approval", async t => {
   const f = await fixture(t);
-  const from = { user: { ...message.from.user, tenantId: undefined } };
-  f.data.set(messages + "/100", { ...message, chatId, from });
-  const row = created(messages + "/replyWithQuote");
   const args = { ...f.inMessage, text: quoteText };
+  const plan = f.plan("quoteChat", args);
+  const prior = await plan.review();
+  for (const from of [
+    ...[undefined, null, "", false, 123, "unsupported", teamId].map(tenantId => ({ user: { ...message.from.user, tenantId } })),
+    { user: { ...message.from.user, id: teamId } },
+    { user: { ...message.from.user, userIdentityType: "anonymousGuest" } },
+    { ...message.from, application: { id: userId } }, { ...message.from, conversation: { id: chatId } },
+  ]) {
+    f.data.set(messages + "/100", { ...message, chatId, from });
+    await assert.rejects(f.plan("quoteChat", args).review(), { code: "unavailable" });
+    await assert.rejects(plan.review(), { code: "unavailable" });
+    assert.throws(() => plan.prepare(prior, "fixture"), { code: "unavailable" });
+  }
+  const tenantId = "00000000-0000-0000-0000-000000000000";
+  f.data.set(messages + "/100", { ...message, chatId, from: { user: { ...message.from.user, tenantId } } });
+  f.data.set(chat + "/members", { value: [me, { ...member, tenantId }] });
+  await assert.rejects(f.plan("quoteChat", args).review(), { code: "unavailable" });
+  assert.equal(f.writes.length, 0);
+});
+
+test("a quote binds a guest sender's tenant at review and in the returned reference", async t => {
+  const f = await fixture(t);
+  const tenantId = "50000000-0000-4000-a000-000000000000";
+  const from = { user: { ...message.from.user, tenantId } };
+  f.data.set(messages + "/100", { ...message, chatId, from });
+  f.data.set(chat + "/members", { value: [me, { ...member, tenantId }] });
+  const args = { ...f.inMessage, text: quoteText };
+  const row = created(messages + "/replyWithQuote");
   await unknownCreation(f, "quoteChat", args, row);
-  await unknownCreation(f, "quoteChat", args, { ...row,
-    attachments: [{ ...attachment, content: JSON.stringify({ ...quoted, messageSender: from }) }] });
+  const plan = f.plan("quoteChat", args);
+  const review = await plan.review();
+  const source = review.fields.find(field => field.label === "Message");
+  assert.ok(source);
+  assert.equal(JSON.parse(source.value).authorTenant, tenantId);
+  const content = JSON.stringify({ ...quoted, messageSender: from });
+  f.respond(() => Response.json({ ...row, attachments: [{ ...attachment, content }] }, { status: 201 }));
+  assert.deepEqual(await plan.prepare(review, "fixture")(), { status: "Completed" });
 });
 
 test("a shared channel mention checks the member's own tenant separately from the sender's", async t => {

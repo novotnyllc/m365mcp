@@ -97,7 +97,7 @@ for (const [name, method, path, body] of cases) {
       Response.json(response, { status: method === "POST" ? 201 : 200 }));
     const execute = plan.prepare(review, "synthetic");
     assert.throws(() => plan.prepare(review, "synthetic"));
-    assert.equal((await execute()).status, "Completed");
+    assert.equal((await execute()).status, method === "DELETE" ? "Accepted" : "Completed");
     const wire = calls.at(-1);
     assert.equal(wire?.method, method);
     assert.equal(wire.url, "https://graph.microsoft.com/" + path);
