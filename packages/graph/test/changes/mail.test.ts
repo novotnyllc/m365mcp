@@ -17,7 +17,7 @@ const message = {
   current: { id: "M=", subject: "Plan", categories: ["Travel"], flag: { flagStatus: "notFlagged" } },
 };
 const rule = {
-  producer: "mail.rules.get", arg: "ruleId", select: "id,displayName,isEnabled",
+  producer: "mail.rules.get", arg: "ruleId", select: "id,displayName,isEnabled,isReadOnly,hasError",
   current: { id: "R=", displayName: "Receipts", sequence: 3, isEnabled: true, hasError: false, isReadOnly: false },
 };
 const mail = "Mail.ReadWrite";
