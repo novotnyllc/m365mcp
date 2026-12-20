@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { documentationSource, families, type Area } from "./families.ts";
-import { reviewGroups } from "./resolution-groups.ts";
+import { entryPoints, reviewGroups } from "./resolution-groups.ts";
 
 const area: Area = { topic: "Items", rules: [{ id: "items", classify: () => ({
   target: "own", task: "get item", effect: "read",
@@ -26,4 +26,24 @@ test("group replay binds member identity, scope evidence, family and decision in
   assert.throws(() => reviewGroups(groups, pending.slice(1), evidence), /missing/);
   assert.throws(() => reviewGroups(groups, [...pending, ...pending], evidence), /duplicate/);
   assert.throws(() => reviewGroups(groups, [...pending, { sourceId: "other", kind: "pending" }], evidence), /unmatched/);
+});
+
+test("scoped review keeps the exact issuing collection separate from child permission and selection", () => {
+  const producer = { id: "items.list", operationId: "items", authority: "items.list", version: "v1.0" as const,
+    path: "/me/items", method: "GET", scope: "Items.Read", documentation: "get", paging: "page", target: "me",
+    effect: "read", projection: '{"id":"id"}', preconditions: '{"produces":{"field":"id","kind":"items.item"}}' };
+  const rows = ["PATCH /me/items/{}", "GET /me/items/{}/children/{}", "GET /me/items/{}/range(foo)",
+    "GET /me/items/{}/count", "GET /me/settings", "GET /users/{}"].map(request =>
+    documentationSource("v1.0", "changes", ["Items.Write"], { topic: "Items", subgroup: "items", request }));
+  const inputs = [...sources, ...rows];
+  const decisions = [...pending, ...rows.map(s => ({ sourceId: s.id, kind: "pending" as const }))];
+  decisions.shift();
+  const status = [...decisions, { sourceId: sources[0]?.id ?? "", kind: "omission" as const, transportId: producer.id }];
+  const scope = { sources: inputs, pageScopes: new Map([["v1.0:api/changes.md", ["Items.Write"]]]) };
+  const matches = entryPoints(families([area], inputs), status, scope, [producer]);
+  assert.deepEqual(matches.map(m => m.path), ["/me/items/{}", "/me/items/{}/count", "/me/settings"]);
+  assert.equal(matches[0]?.producers[0]?.scope, "Items.Read");
+  assert.deepEqual(matches[0]?.references[0]?.scopes, ["Items.Write"]);
+  assert.equal(entryPoints(families([area], inputs), status, scope, [{ ...producer, version: "beta" }]).length, 1);
+  assert.equal(entryPoints(families([area], inputs), status, evidence, [producer]).length, 0);
 });

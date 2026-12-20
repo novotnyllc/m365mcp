@@ -15,7 +15,32 @@ export const transcript = "v1.0:me.onlineMeetings.GetTranscriptsContent";
 export function mediaEvidence(t: Transport, source: Source, registry: ReadonlyMap<string, Transport>,
   lookup: (id: string) => { source: Source; group: { status: string; effect: string } } | undefined,
   pages: ReadonlyMap<string, readonly string[]>) {
-  const { binary, binaryHelpers, consumes, ids, args } = JSON.parse(t.preconditions);
+  const { binary, binaryHelpers, consumes, ids, args, produces, mailAttachmentHelpers } = JSON.parse(t.preconditions);
+  const attachment = "me.mailFolders.messages.ListAttachments";
+  if (mailAttachmentHelpers !== undefined || t.operationId === attachment) {
+    const operationId = "me.mailFolders.GetMessages";
+    const key = "v1.0:" + operationId;
+    const path = "/me/mailFolders/{mailFolder-id}/messages/{message-id}";
+    const parent = lookup(key);
+    assert(t.id === "mail.attachments.inFolder" && t.authority === t.id && t.version === "v1.0" &&
+      t.method === "GET" && t.effect === "read" && t.paging === "page" && t.scope === "Mail.Read" &&
+      t.path === path + "/attachments" && t.operationId === attachment && t.documentation === "message-list-attachments" &&
+      source.id === "v1.0:" + attachment && !binary && !binaryHelpers, "unexpected attachment helper");
+    assert(parent && parent.group.status === "review" && parent.group.effect === "read" &&
+      parent.source.kind === "operation" && parent.source.topic === "Mail" && parent.source.id === key &&
+      parent.source.path === path && parent.source.method === "GET" && parent.source.documentation.includes("message-get") &&
+      parent.source.scopes.includes(t.scope) && pages.get("v1.0:api/message-get.md")?.includes(t.scope),
+    "unverified attachment parent");
+    assert.deepEqual(args, { folderId: "id", messageId: "id" });
+    assert.deepEqual(ids, { "mailFolder-id": "folderId", "message-id": "messageId" });
+    assert.deepEqual(produces, { field: "id", kind: "mail.attachment" });
+    assert.deepEqual(consumes, { folderId: { kind: "mail.folder", from: ["mail.folders.get"] },
+      messageId: { kind: "mail.folderMessage", from: ["mail.folders.messages"], parents: ["folderId"] } });
+    assert.deepEqual(mailAttachmentHelpers, [{ operationId, method: "GET", version: "v1.0", path,
+      documentation: "message-get", scope: t.scope, consumer: attachment, authority: t.id,
+      body: null, select: ["id", "parentFolderId"] }], "attachment parent check drift");
+    return [key];
+  }
   if (!binary) {
     assert(binaryHelpers === undefined, "orphan media helper");
     assert(!photos.has(source.id) && source.id !== transcript && source.id !== stream &&
