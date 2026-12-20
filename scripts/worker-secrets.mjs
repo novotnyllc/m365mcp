@@ -11,9 +11,10 @@ import { Keyring, policy } from "../packages/broker/src/state.ts";
 const root = resolve(import.meta.dirname, "..");
 const limit = 1024 * 1024;
 const check = ok => { if (!ok) throw Error(); };
+const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
 const decode = bytes => new TextDecoder("utf8", { fatal: true, ignoreBOM: true }).decode(bytes);
 
-export async function stage(bytes, edition, phase, format) {
+export async function stage(bytes, edition, phase, format, oidcWorkerIdSHA256) {
   check(bytes.length <= limit && ["mail", "expanded", "scope-ferry", "backend"].includes(edition));
   check(["bootstrap", "pinned"].includes(phase));
   check(format === "plain" || (format === "packed" && edition === "expanded" && phase === "pinned"));
@@ -27,7 +28,10 @@ export async function stage(bytes, edition, phase, format) {
   check(isDeepStrictEqual(Object.keys(values).sort(), names.sort()));
   check(Object.values(values).every(v => typeof v === "string" && v.trim() && v.isWellFormed()));
   if (phase === "pinned") {
-    check(hasWorkerPins({ assertionIssuer: values[prefix + "_OIDC_ISSUER"], assertionSubject: values[prefix + "_OIDC_SUBJECT"] }));
+    const assertionSubject = values[prefix + "_OIDC_SUBJECT"];
+    check(hasWorkerPins({ assertionIssuer: values[prefix + "_OIDC_ISSUER"], assertionSubject }));
+    // The fixture authenticates the Ferry broker, so use the broker’s ID.
+    check(sha256(assertionSubject.slice("worker:".length)) === oidcWorkerIdSHA256);
   }
   if (!backend) {
     parseUniqueJSON(values.BROKER_KEYS);
@@ -63,10 +67,13 @@ async function stdin() {
 
 // A producer may emit complete JSON before failing. Wait for its final exit
 // status and validate the whole packet before even starting the uploader.
-export async function run(args, exec = spawnSync) {
+export async function run(argv, exec = spawnSync) {
+  const args = [...argv];
+  const oidcWorkerIdSHA256 = args[2] === "pinned" ? args.pop() : undefined;
+  if (args[2] === "pinned") check(/^[0-9a-f]{64}$/.test(oidcWorkerIdSHA256));
   const [action, edition, phase, format, cfg, pin, item] = args;
   if (action === "verify" && args.length === 4) {
-    await stage(await stdin(), edition, phase, format);
+    await stage(await stdin(), edition, phase, format, oidcWorkerIdSHA256);
     return "Verified.";
   }
   check(args.length === 7 && ((action === "deploy" && phase === "bootstrap") ||
@@ -80,19 +87,25 @@ export async function run(args, exec = spawnSync) {
   function config() {
     check(path.endsWith(".jsonc") && realpathSync(path) === path && dirname(path) === resolve(dir[edition], "private"));
     const data = readFileSync(path);
-    check(createHash("sha256").update(data).digest("hex") === pin);
+    check(sha256(data) === pin);
     const main = edition === "expanded" ? "../src/release.ts" : edition === "backend" ? "../index.ts" : "../src/index.ts";
-    check(parseUniqueJSON(decode(data)).main === main);
+    const config = parseUniqueJSON(decode(data));
+    check(config.main === main && Array.isArray(config.routes) && config.routes.length <= 1);
+    return config.routes[0];
   }
   config();
   const pipe = { stdio: "pipe", maxBuffer: limit };
   const source = exec("pass", ["show", item], { ...pipe, env: { HOME, PATH, TMPDIR } });
   check(!source.error && source.status === 0);
-  const input = await stage(source.stdout, edition, phase, format);
-  config();
+  const input = await stage(source.stdout, edition, phase, format, oidcWorkerIdSHA256);
+  const route = config();
+  const values = parseUniqueJSON(decode(input));
+  if (route !== undefined) {
+    check(route?.custom_domain === true && typeof route.pattern === "string" && values.ISSUER === "https://" + route.pattern);
+  }
   if (phase === "pinned") {
     const prefix = edition === "backend" ? "BACKEND" : "ENTRA";
-    check(parseUniqueJSON(decode(input))[prefix + "_OIDC_ISSUER"] === "https://oidc.cloudflare.com/accounts/" + CLOUDFLARE_ACCOUNT_ID);
+    check(values[prefix + "_OIDC_ISSUER"] === "https://oidc.cloudflare.com/accounts/" + CLOUDFLARE_ACCOUNT_ID);
   }
   const command = action === "deploy" ? ["deploy"] : ["versions", "upload"];
   const env = { HOME, PATH, TMPDIR, CLOUDFLARE_ACCOUNT_ID, CI: "true", NO_COLOR: "1",

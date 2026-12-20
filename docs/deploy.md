@@ -137,7 +137,7 @@ Choose the binding phase and representation together.
 | Pinned expanded M365 with a small policy | `pinned` | `plain` |
 | Pinned expanded M365 with a large explicit rights list | `pinned` | `packed` |
 
-Run the following read-only check for the selected edition. Require `Verified.` **and** a successful pipeline with `pipefail`. Never run the secret producer alone. For updates use the corresponding [publication steps](operations.md#publish-a-reviewed-version).
+Run the following read-only check for the initial closed deployment. Pinned checks and uploads also require the independently verified digest of the OIDC source Worker ID as the last argument. The helper checks the subject against that digest. Upload also checks the OIDC account and any configured broker Custom Domain against the issuer. Require `Verified.` **and** a successful pipeline with `pipefail`. Never run the secret producer alone. For updates use the corresponding [publication steps](operations.md#publish-a-reviewed-version).
 
 ```sh
 PHASE=bootstrap

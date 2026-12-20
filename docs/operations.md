@@ -10,11 +10,13 @@ Use the [deployment environment and secret map](deploy.md#stage-the-exact-secret
 
 For an existing Worker without a pending Durable Object migration, [qualify the signed archive](deploy.md#qualify-a-signed-archive) for the selected edition and private config. Run from the same checkout. Set `FORMAT=packed` only for an approved expanded M365 policy using that build’s codec. Use `FORMAT=plain` for every other case, including recovery. The read-only check must succeed before upload.
 
+Set `OIDC_WORKER_ID_SHA256` to the [verified Worker ID digest](deploy.md#verify-identity-and-bindings) of the **broker issuing the OIDC assertion**. Reuse its approved `readback.workerIdSHA256` from the same installation when available. For the backend use the Scope Ferry broker’s digest. Keep the fixture’s own `WORKER_ID_SHA256` for its separate activation check. Never derive the expected digest from the secret item.
+
 ```sh
 "$W" versions upload --dry-run --config "$CFG"
 env -i HOME="$HOME" PATH="$PATH" pass show "$ITEM" 2>/dev/null |
-  node scripts/worker-secrets.mjs verify "$EDITION" pinned "$FORMAT"
-node scripts/worker-secrets.mjs upload "$EDITION" pinned "$FORMAT" "$CFG" "$CFG_SHA256" "$ITEM"
+  node scripts/worker-secrets.mjs verify "$EDITION" pinned "$FORMAT" "$OIDC_WORKER_ID_SHA256"
+node scripts/worker-secrets.mjs upload "$EDITION" pinned "$FORMAT" "$CFG" "$CFG_SHA256" "$ITEM" "$OIDC_WORKER_ID_SHA256"
 ```
 
 Inspect the returned version ID using [binding verification](deploy.md#verify-identity-and-bindings). Before activation, compare every uploaded module against the signed build. Stop on missing evidence. An ETag identifies provider content but does not by itself prove a local build match. If the result is ambiguous, check versions and deployments before considering another upload.
