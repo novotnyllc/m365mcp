@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { digest } from "@m365mcp/broker/src/clients.ts";
 import { setup, accepted, send } from "./effect-fixture.mjs";
-import { Keyring } from "@m365mcp/broker/src/state.ts";
+import { Keyring, subject } from "@m365mcp/broker/src/state.ts";
 import { cookie, csrf, issuer, oid, other, post, tid } from "@m365mcp/broker/test/flow.mjs";
 import { rights } from "@m365mcp/graph/src/catalog.ts";
 import { defineChange } from "@m365mcp/graph/src/change.ts";
@@ -822,6 +822,47 @@ test("only the six personal collection creates use a ten-minute review without a
     ["POST", "/v1.0/me/mailFolders"], ["POST", "/v1.0/me/outlook/masterCategories"], ["POST", "/v1.0/me/todo/lists"],
     ["POST", "/v1.0/me/onenote/notebooks"], ["POST", "/v1.0/me/contactFolders"], ["POST", "/v1.0/me/contacts"],
   ]);
+});
+
+test("generic receipts never store or return provider IDs, even for legacy completions, and preserve conflicts", async t => {
+  const op = "tasks.todo.createList";
+  const change = taskChanges.find(c => c.right.id === op);
+  const { f, connect, calls, preview, row, restart, sql } = setup(t, [], [approvedChange(change)]);
+  const account = await connect([op]);
+  const request = { op, args: change.operation.example };
+  const keys = new Keyring(f.env, f.options.audience);
+  const { grant } = account;
+  function inspect(intent) {
+    const saved = row(intent);
+    const aad = ["m365:receipt:v1", saved.id, saved.lineage, saved.mailbox, saved.expires, grant.clientId, subject(grant.identity)];
+    return { aad, saved, receipt: keys.open(aad, saved.receipt) };
+  }
+  f.graph = () => Response.json({ ...request.args, id: "providerId" }, { status: 201 });
+  const proposal = await account.propose(request);
+  assert.match(await (await f.consent(await preview(proposal))).text(), /Completed/);
+  const { intentId } = proposal;
+  const { receipt, saved, aad } = inspect(intentId);
+  assert.deepEqual(Object.keys(receipt).sort(), ["hash", "right", "status"]);
+  assert.equal(receipt.status, "Completed");
+  assert.ok(!JSON.stringify(receipt).includes("providerId"));
+  for (const id of ["providerId", "ref_" + "a".repeat(43) + "." + "b".repeat(22)]) {
+    sql.exec("UPDATE m365_effects SET receipt=? WHERE id=?", keys.seal(aad, { ...receipt, id }), saved.id);
+    restart();
+    for (const result of [await account.status(intentId), await account.propose(request, intentId)]) {
+      assert.equal(result.status, "Completed");
+      assert.equal(Object.hasOwn(result, "id"), false);
+    }
+  }
+  assert.equal(calls.length, 1);
+  f.graph = () => new Response(null, { status: 412 });
+  const conflict = await account.propose(request);
+  assert.match(await (await f.consent(await preview(conflict))).text(), /Rejected/);
+  restart();
+  assert.equal(inspect(conflict.intentId).receipt.conflict, true);
+  const result = await account.status(conflict.intentId);
+  assert.equal(result.status, "Rejected");
+  assert.equal(result.guidance, change.guidance.changed);
+  assert.equal(calls.length, 2);
 });
 
 test("Planner creation distinguishes the selected plan from the new task or bucket and rechecks both rights and title", async t => {
