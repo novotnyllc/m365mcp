@@ -142,7 +142,7 @@ export function libraryIntent(text: string): string | null | undefined {
   if (root) return team ? 'files.teams.root' : group ? 'files.shared.root' : 'files.sharepoint.root';
   const primary = /\b(default|predeterminad[oa])\b|既定/.test(text);
   if (primary) return site ? 'files.sharepoint.default' : group ? 'files.shared.library' : null;
-  if (/\b(libraries|bibliotecas)\b|ライブラリ(?:名)?(?:の|を)?一覧/.test(text))
+  if (/\b(libraries|bibliotecas)\b|ライブラリ(?:名)?(?:の|を)?一覧|(?:どんな|どのような|利用できる)(?:ドキュメント)?ライブラリ/.test(text))
     return team ? 'files.teams.libraries' : site ? 'files.sharepoint.libraries' : null;
   if (group) return 'files.shared.library';
   if (team) return 'files.teams.libraries';
@@ -249,7 +249,7 @@ function teams(text: string, keys: Keys) {
     if (keys.has('favorites') && keys.has('message')) return 'teams.pinnedMessages';
     if (keys.has('post') || keys.has('reply')) return;
     if (keys.has('message') && !/\b(?:when|timestamp|cuando|fecha)\b|送信日時|送信時刻/.test(text) &&
-        /\b(?:this|that|selected|este|ese|seleccionado) (?:teams )?(?:chat )?(?:message|mensaje)\b|(?:この|その|選択した)(?:teams)?(?:チャット)?メッセージ/.test(text) &&
+        /\b(?:this|that|selected|este|ese|seleccionado) (?:teams )?(?:chat )?(?:message|mensaje)\b|(?:この|その|選択した)(?:teamsの?)?(?:チャットの?)?メッセージ/.test(text) &&
         !/\b(?:messages|mensajes)\b|一覧/.test(text)) return 'teams.chatMessage';
     if (keys.has('message') || /\b(sent|enviados)\b|送信日時/.test(text)) return 'teams.chatMessages';
     return member ? 'teams.chatMembers' : 'teams.chats';

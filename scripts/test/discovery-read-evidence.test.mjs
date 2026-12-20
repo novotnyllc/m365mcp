@@ -1,0 +1,48 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { extraReads, extraChanges } from "@m365mcp/graph/src/registry.ts";
+import { compileSelection } from "../../apps/m365/src/registration.ts";
+
+const { rights, discovery } = compileSelection({ reads: extraReads, changes: extraChanges, removal: true });
+
+const examples = {
+  "teams.channelMembers": ["List each member's role in this Teams channel", "Dime el rol de cada participante del canal de Teams", "このTeamsチャネルのメンバーそれぞれの役割は？"],
+  "teams.channelMember": ["What role does this member have in the Teams channel?", "¿Qué rol tiene este miembro del canal de Teams?", "Teamsチャネルのこのメンバーの役割を教えて"],
+  "teams.chatMessage": ["Who was mentioned in this Teams chat message?", "¿A quién menciona ese mensaje del chat de Teams?", "そのTeamsのチャットのメッセージのメンションを確認"],
+  "teams.chatMessages": ["Show timestamps for the messages in this Teams chat", "Fechas de los mensajes de este chat de Teams", "このTeamsチャットのメッセージ一覧と送信日時は？"],
+  "mail.settings.hours": ["Which working days are configured in Outlook?", "¿Qué jornada laboral figura en Outlook?", "Outlookの勤務曜日を教えて"],
+  "meetings.webinars.registrationSettings": ["Is the webinar waitlist enabled?", "¿Hay lista de espera en el seminario web?", "ウェビナーのキャンセル待ちは有効ですか"],
+  "people.shared.contacts": ["Which companies appear in our shared contacts folder?", "¿Qué empresas figuran en la carpeta de contactos que compartimos?", "共用の連絡先フォルダーの会社名を表示"],
+  "excel.worksheet.range.get": ["Show formulas in Excel D7:G9", "Valores de D7:G9 en Excel", "ExcelのD7:G9の値を確認"],
+  "calendar.shared.instances": ["Show occurrences of the recurring event in the shared calendar", "Fechas de la serie periódica del calendario compartido", "共有予定表の定期イベントの各回を確認"],
+  "files.sharepoint.libraries": ["Show the libraries available on our SharePoint site", "Enumera las bibliotecas del sitio de SharePoint", "SharePointサイトで利用できるライブラリを教えて"],
+  "files.drive.root.byName.get": ["Look up park.txt by name in the root of my OneDrive", "En la raíz de OneDrive busca por nombre park.txt", "OneDrive直下のファイル名park.txtを完全一致で検索"],
+};
+
+for (const [op, tasks] of Object.entries(examples)) {
+  test("Read evidence preserves active and inactive selection for " + op, async () => {
+    for (const [i, locale] of ["en", "es", "ja"].entries()) {
+      const task = tasks[i];
+      for (const state of ["on", "off", "hidden"]) {
+        const grant = {
+          rights: rights.filter(r => state === "on" || r.id !== op),
+          eligible: rights.filter(r => state !== "hidden" || r.id !== op)
+            .map(r => ({ ...r, status: r.id === op ? state : "on" })),
+          rev: "test", recheck() {}, dispatch() { assert.fail("Unexpected workload access"); },
+        };
+        const result = await discovery.discover(grant, { task, locale }, {}).catch(error => {
+          if (state === "hidden" && error.code === "unavailable") return "";
+          throw error;
+        });
+        const first = result.split("\n")[1] ?? "";
+        assert.doesNotMatch(result, /intentId/, task);
+        if (state === "on") assert.equal(first.split("(")[0], op, task);
+        else if (state === "off") {
+          assert.equal(first.split(" ")[0], op, task);
+          assert.match(first, / off$/, task);
+          assert.ok(!result.includes(op + "("), task);
+        } else assert.ok(!result.includes(op + "(") && !first.startsWith(op + " "), task);
+      }
+    }
+  });
+}
