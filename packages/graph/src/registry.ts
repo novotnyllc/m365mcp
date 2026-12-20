@@ -16,6 +16,7 @@ import { calendarMemberLookup, pendingSharedCalendarReads, sharedCalendarReads }
 import { reads as calendar, pendingCalendarReads } from "./reads/calendar.ts";
 import { reads as excel, booleanCalculations, dateCalculations, textCalculations } from "./reads/excel.ts";
 import { generalTermReads } from "./reads/general-terms.ts";
+import { ownerReads } from "./reads/file-owner.ts";
 import { locationReads, navigationReads } from "./reads/file-locations.ts";
 import { sharingReads } from "./reads/file-sharing.ts";
 import { reads as files, driveRootGet, rootByName, officeReads, textDownload } from "./reads/files.ts";
@@ -37,7 +38,10 @@ import { driveWorkbookSpecs } from "./workbook-drive.ts";
 const driveWorkbooks = driveWorkbookSpecs().map(spec => defineRead(spec));
 const typedCalculations = [...booleanCalculations, ...dateCalculations, ...textCalculations];
 const membershipChecks = new Set(["teams.associatedTeams", "teams.myChatMembers", "teams.myChannelAccess"]);
-const pendingReads = heldTeamsReads.filter(read => !membershipChecks.has(read.right.id));
+const pendingReads: readonly ReadContract[] = [
+  ...heldTeamsReads.filter(read => !membershipChecks.has(read.right.id)),
+  ...ownerReads,
+];
 
 // Eligible for separate consent and review in the application release snapshot.
 const candidates: readonly ReadContract[] = [

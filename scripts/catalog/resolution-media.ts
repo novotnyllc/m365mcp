@@ -1,3 +1,4 @@
+import { ownerEvidence } from "./areas/file-owner.proofs.ts";
 import assert from "node:assert/strict";
 import type { Source } from "./families.ts";
 import type { Transport } from "./resolution.ts";
@@ -15,6 +16,9 @@ export const transcript = "v1.0:me.onlineMeetings.GetTranscriptsContent";
 export function mediaEvidence(t: Transport, source: Source, registry: ReadonlyMap<string, Transport>,
   lookup: (id: string) => { source: Source; group: { status: string; effect: string } } | undefined,
   pages: ReadonlyMap<string, readonly string[]>) {
+  if (t.id.startsWith("files.owner.") || JSON.parse(t.preconditions).ownerFile) {
+    return ownerEvidence(t, source, registry, lookup, pages);
+  }
   const { binary, binaryHelpers, consumes, ids, args, produces, mailAttachmentHelpers } = JSON.parse(t.preconditions);
   const attachment = "me.mailFolders.messages.ListAttachments";
   if (mailAttachmentHelpers !== undefined || t.operationId === attachment) {

@@ -1,9 +1,11 @@
+import { driveLink } from "./file-delta.ts";
 import { createHash } from "node:crypto";
 import { boundedText, parseUniqueJSON } from "@m365mcp/broker/src/body.ts";
 import { isReadContract, type ReadContract } from "./contracts.ts";
 import { GraphError, id as graphId, object, operations, plan, rights } from "./mail.ts";
 import { issueMail, resolveMail } from "./mail-references.ts";
 export { mailItemKey } from "./mail-references.ts";
+import { outlookDeltaLink, outlookNextLink } from "./outlook-delta.ts";
 import { mailDeltaLink, mailNextLink } from "./mail-delta.ts";
 import { isTaskDelta, taskDeltaLink } from "./task-data.ts";
 import { readMedia, type MediaCall } from "./media.ts";
@@ -11,6 +13,7 @@ import { memberDigest } from "./shared-mail.ts";
 import { tagUser } from "./teams-text.ts";
 import { sharingStamp } from "./file-sharing.ts";
 import { libraryInput, libraryReceipts } from "./file-locations.ts";
+import { ownerRequest } from "./file-owner.ts";
 import { namedRoot } from "./root-name.ts";
 import { checkNamedFile, listedEvidence, namedFile, rootChecks, rootEvidence } from "./file-evidence.ts";
 import { calculationResult, readWorkbook, workbookDigest, type WorkbookCall } from "./workbook.ts";
@@ -101,7 +104,17 @@ function nextLink(value: unknown, first: URL, code: "invalid_cursor" | "provider
   return value;
 }
 
-type Delta = "mail" | "task" | undefined;
+type Delta = "mail" | "outlook" | "task" | "drive" | undefined;
+
+function cursorLinks(kind: Delta) {
+  switch (kind) {
+    case "drive": return { next: driveLink, delta: driveLink, series: true };
+    case "mail": return { next: mailNextLink, delta: mailDeltaLink, series: true };
+    case "outlook": return { next: outlookNextLink, delta: outlookDeltaLink, series: true };
+    default: return { next: nextLink, delta: taskDeltaLink, series: false };
+  }
+}
+
 function resume(raw: string | undefined, binding: string, first: URL, pagingKey: string, deltaRead: Delta) {
   try {
     const record = raw && parseUniqueJSON(raw);
@@ -109,7 +122,7 @@ function resume(raw: string | undefined, binding: string, first: URL, pagingKey:
         record.expiresAt > Date.now() && record.expiresAt <= Date.now() + ttl &&
         typeof record.seen === "number" && Number.isSafeInteger(record.seen) && record.seen >= 0) {
       let series: string | undefined;
-      if (deltaRead === "mail") {
+      if (cursorLinks(deltaRead).series) {
         if (typeof record.series !== "string" || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(record.series)) {
           throw new GraphError("invalid_cursor");
         }
@@ -117,10 +130,10 @@ function resume(raw: string | undefined, binding: string, first: URL, pagingKey:
       } else if (Object.hasOwn(record, "series")) throw new GraphError("invalid_cursor");
       if (Object.hasOwn(record, "delta")) {
         if (!deltaRead || Object.hasOwn(record, "next")) throw new GraphError("invalid_cursor");
-        const link = deltaRead === "mail" ? mailDeltaLink : taskDeltaLink;
+        const link = cursorLinks(deltaRead).delta;
         return { url: link(record.delta, first, "invalid_cursor"), expiresAt: record.expiresAt, seen: 0, series };
       }
-      const link = deltaRead === "mail" ? mailNextLink : nextLink;
+      const link = cursorLinks(deltaRead).next;
       return { url: link(record.next, first, "invalid_cursor", pagingKey), expiresAt: record.expiresAt, seen: record.seen, series };
     }
   } catch {
@@ -422,6 +435,8 @@ export class MailReader {
     if (namedItem) step.url.searchParams.set("$select", rootChecks.join(","));
     const pagingKey = "pagingKey" in step ? step.pagingKey : "legacy";
     const deltaRead = "mailDelta" in step && step.mailDelta ? "mail" :
+      "outlookDelta" in step && step.outlookDelta ? "outlook" :
+      "ownerFile" in step && step.ownerFile?.action === "delta" ? "drive" :
       "taskData" in step && isTaskDelta(step.taskData) ? "task" : undefined;
     const workbook = "workbook" in step && step.workbook;
     const memberLookup = "memberLookup" in step && step.memberLookup;
@@ -434,10 +449,14 @@ export class MailReader {
     const selectedUser = op === "teams.tagMember" && proof?.tagUsers.get("memberId");
     if (op === "teams.tagMember" && !selectedUser) throw new GraphError("invalid_arguments");
     const location = library && libraryInput(library, proof);
+    // Implicit drive URLs omit the selected drive. Keep the cursor tied
+    // to the exact original receipts, including their parent context.
+    const owner = "ownerFile" in step && step.ownerFile;
     const binding = JSON.stringify([grant.lineage, grant.generation, grant.revision, grant.rev, grant.policyVersion,
       tid, oid, grant.clientId, right.id, right.revision, extra ? transportRevision : read.revision, op, step.url.href,
+      ...(owner && input ? [createHash("sha256").update(JSON.stringify(input)).digest("base64url")] : []),
       ...(extra ? [extra.right.limits] : []), ...(mail ? [mail.parent, mail.thread] : []), ...(proof ? [proof.ancestors] : []), ...(location ? [location.entry ? location : location.location] : [])]);
-    const series: string | undefined = deltaRead === "mail" && cursor === undefined ? crypto.randomUUID() : undefined;
+    const series: string | undefined = cursorLinks(deltaRead).series && cursor === undefined ? crypto.randomUUID() : undefined;
     let page = { url: step.url.href, expiresAt: Infinity, seen: 0, series };
     if (cursor !== undefined) {
       if (!pageable || typeof cursor !== "string" || !cursorPattern.test(cursor)) throw new GraphError("invalid_cursor");
@@ -491,6 +510,7 @@ export class MailReader {
     if (verifyParent) await verifyParent(sendBoundGet);
     const data = verifyParent || member || verifyResource ? await sendBoundGet(page.url) : "binary" in step && step.binary ?
       await readMedia(step.binary, step.url, tid, resolved ?? args, proof, sendBoundGet, call => sendBoundGet(call.url, call)) :
+      owner ? await ownerRequest(owner, page.url, proof, tid, oid, sendBoundGet) :
       workbook ? await readWorkbook(step.url.href, proof, call => {
       recheck();
       if (Date.now() >= call.deadline) throw new GraphError("provider_error");
@@ -517,13 +537,13 @@ export class MailReader {
     if (deltaRead ? (deltaLink === undefined) === (link === undefined) : deltaLink !== undefined) {
       throw new GraphError("provider_error");
     }
-    const readDelta = deltaRead === "mail" ? mailDeltaLink : taskDeltaLink;
+    const readDelta = cursorLinks(deltaRead).delta;
     const delta = deltaLink === undefined ? undefined : readDelta(deltaLink, step.url, "provider_error");
     if ("skipTop" in step && step.skipTop && Array.isArray(rows) && rows.length > step.size) throw new GraphError("too_large");
     if (!Array.isArray(rows) || rows.length > step.size || (!pageable && link !== undefined)) {
       throw new GraphError("provider_error");
     }
-    const readNext = deltaRead === "mail" ? mailNextLink : nextLink;
+    const readNext = cursorLinks(deltaRead).next;
     const next = link === undefined ? undefined : readNext(link, step.url, "provider_error", pagingKey);
     if (next === page.url) throw new GraphError("provider_error");
     const seen = page.seen + rows.length;

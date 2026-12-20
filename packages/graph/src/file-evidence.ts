@@ -108,6 +108,21 @@ export function breadcrumb(path: unknown, driveId: string): string[] | undefined
   } catch { return; }
 }
 
+// An implicit-drive URL must resolve to the selected folder in its original
+// realm and at the authenticated breadcrumb before and after listing children.
+export function matchesDirectory(row: Record<string, unknown>, tid: string, driveId: string, digest?: string) {
+  const parent = row.parentReference;
+  if (!object(parent) || typeof parent.id !== "string" || !localEntry(row, parent) ||
+      !object(row.folder) || row.file != null || !folderName(row.name)) return false;
+  const realm = fileRealm(row, tid, { driveId, parentId: parent.id });
+  const path = breadcrumb(parent.path, driveId);
+  return !!realm && !!path && digest === directoryDigest(realm, driveId, row.id, [...path, row.name]);
+}
+
+function directoryDigest(realm: NonNullable<ReturnType<typeof fileRealm>>, driveId: string, id: unknown, names: string[]) {
+  return createHash("sha256").update(JSON.stringify([realm, driveId, id, names])).digest("base64url");
+}
+
 // Only authenticated root/children may establish a root parent. A nested
 // listing must corroborate the sealed folder, including its realm and path.
 export function listedEvidence(row: unknown, tid: string, driveId: string, folder?: { id: unknown; digest?: string }) {
@@ -121,12 +136,10 @@ export function listedEvidence(row: unknown, tid: string, driveId: string, folde
   const realm = fileRealm(row, tid, expected);
   const parts = breadcrumb(parent.path, driveId);
   if (!realm || !parts || !identifiers.driveItemId.safeParse(row.id).success) return;
-  const digest = (id: unknown, names: string[]) =>
-    createHash("sha256").update(JSON.stringify([realm, driveId, id, names])).digest("base64url");
-  if (folder ? !parts.length || folder.digest !== digest(parentId, parts) : parts.length !== 0) return;
+  if (folder ? !parts.length || folder.digest !== directoryDigest(realm, driveId, parentId, parts) : parts.length !== 0) return;
   if (parts.length && parent.name != null && parent.name !== parts.at(-1)) return;
   if (object(row.folder) && row.file == null && folderName(row.name)) {
-    return { directory: digest(row.id, [...parts, row.name]) };
+    return { directory: directoryDigest(realm, driveId, row.id, [...parts, row.name]) };
   }
   return { file: fileEvidence(row, tid, expected) };
 }
