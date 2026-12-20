@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { verifyRoutes } from "./eligibility-routes.ts";
 import type { Evidence, Source } from "./families.ts";
 
 // These are exact navigation requests from the pinned inventory. Keep the
@@ -78,14 +78,8 @@ for (const version of ["v1.0", "beta"]) {
   }
 }
 
-// The CLI locks the complete source inventory. Independently lock which typed
-// routes this rule may match, even when only a subset is still pending.
-function verify(routes: Map<string, string>, digest: string) {
-  const entries = Array.from(routes, ([key, owner]) => key + " " + owner).sort();
-  assert.equal(createHash("sha256").update(entries.join("\n")).digest("hex"), digest, "review application route changes");
-}
-verify(extensions, "b068087524d07098efe5aa0cf32a2082afda0b8de33b40c491d5035f74bdfeb8");
-verify(subscriptions, "638a4c0f5a9f91dd82b89057742b8f6c7b809b84ec8cd7389dbe1d3cda56661d");
+verifyRoutes(extensions, "b068087524d07098efe5aa0cf32a2082afda0b8de33b40c491d5035f74bdfeb8");
+verifyRoutes(subscriptions, "638a4c0f5a9f91dd82b89057742b8f6c7b809b84ec8cd7389dbe1d3cda56661d");
 
 export function applicationData(source: Source, resources: Evidence["resourcePages"]) {
   if (!resources || !source.method || !source.path) return;

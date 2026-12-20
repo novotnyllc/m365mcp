@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { administrativeAction } from "./eligibility-administration.ts";
 import { applicationData } from "./eligibility-application.ts";
 import type { Evidence, Source } from "./families.ts";
 
@@ -373,7 +374,8 @@ function assess(row: Source, input: Evidence): Finding {
       return exclude(page(slug), "The documented GET function without trailing () explicitly denies work or school delegation.");
     }
   }
-  const limit = resourceLimit({ path, version, method }) ?? applicationData(row, input.resourcePages) ?? modelLimit(row, input.resourcePages);
+  const limit = resourceLimit({ path, version, method }) ?? applicationData(row, input.resourcePages) ??
+    administrativeAction(row, input, hint) ?? modelLimit(row, input.resourcePages);
   if (limit) return limit;
   if (pages.length) {
     return { kind: "pending", evidence: pages.join(", "), reason: scopes.length
