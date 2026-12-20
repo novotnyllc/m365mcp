@@ -7,6 +7,7 @@ import { effectRights, removalRight } from "../../packages/graph/src/mail-effect
 import { workPlans } from "./provenance-self.ts";
 import { numericFunction } from "./provenance-functions.ts";
 import { membershipEvidence } from "./resolution-membership.ts";
+import { profilePair, profilePairs } from "./resolution-profile.ts";
 import { peerEvidence } from "./resolution-peer.ts";
 import { directory, directoryPair, sharedMailEvidence } from "./resolution-shared-mail.ts";
 import { notebookPair, notebooks } from "./resolution-notebooks.ts";
@@ -423,6 +424,8 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
             titlePair(proof, second);
           } else if (proof.sourceId === directory) {
             directoryPair(proof, second);
+          } else if (profilePairs.has(proof.sourceId)) {
+            profilePair(proof, second, byId);
           } else if (notebooks.has(proof.sourceId)) {
             notebookPair(proof, second);
           } else if (calendarPairs.has(proof.sourceId)) {
