@@ -1,3 +1,5 @@
+import { textFunctions } from "@m365mcp/graph/src/text-functions.ts";
+
 // Checked against the compiler's field schema, not operation names, labels or live data.
 // New strings and mixed-type cells need a metadata review or a separate content decision.
 const metadata = new Set(`
@@ -117,6 +119,11 @@ for (const name of ["account", "addresses", "anniversaries", "notes", "webAccoun
   "names", "emails", "phones", "positions", "education", "projects", "certifications", "awards", "interests",
   "patents", "publications", "skills", "languages"]) {
   specificMetadata.set("people.profile." + name + ".visibility", ["allowedAudiences"]);
+}
+// Only the declared functions returning text can project a string value.
+// Numeric and Boolean results retain the ordinary scalar projection.
+for (const [name, spec] of Object.entries(textFunctions)) {
+  if (spec.result === "text") content.set("excel.functions." + name, ["value"]);
 }
 for (const name of ["conversations", "threads", "thread", "conversationThreads", "conversationThread"]) {
   specificMetadata.set("mail.groups." + name, ["lastDeliveredDateTime"]);
