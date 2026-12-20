@@ -4,6 +4,8 @@ import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { defineChange, isChangeContract } from "../../src/change.ts";
 import { changes, rootChanges, homeChanges } from "../../src/changes/documents.ts";
+import { createRootWorkbook } from "../../src/changes/documents-xlsx.ts";
+import { createWorkbook } from "../../src/documents-workbook.ts";
 import type { Format } from "../../src/changes/documents-target.ts";
 import { createDocument, documentMime, readDocument, updateDocument } from "../../src/documents.ts";
 import { listDrives, rootChildren, itemChildren, reads, officeReads, driveRootGet, rootByName, itemGet, itemVersions, textRange } from "../../src/reads/files.ts";
@@ -26,12 +28,13 @@ function hash(bytes: Uint8Array) {
   return createHash("sha256").update(bytes).digest("base64url");
 }
 
-async function setup(t: TestContext, format: Format, create: boolean, driveType = "business", inRoot = false, byName = false) {
-  const action = inRoot ? homeChanges.find(c => c.right.id === "files." + format + (create ? ".createInRoot" : ".replaceInRoot")) : changes.find(c => c.right.id === "files." + format + (create ? ".create" : ".replace"));
+const rows = [["Alpha", 7], ["Beta", 12]];
+async function setup(t: TestContext, format: Format | "xlsx", create: boolean, driveType = "business", inRoot = false, byName = false) {
+  const action = format === "xlsx" ? createRootWorkbook : inRoot ? homeChanges.find(c => c.right.id === "files." + format + (create ? ".createInRoot" : ".replaceInRoot")) : changes.find(c => c.right.id === "files." + format + (create ? ".create" : ".replace"));
   assert.ok(action);
   const name = "First note." + (format === "text" ? "txt" : format);
-  const before = format === "text" ? new TextEncoder().encode("\ufeffDraft note\r\n") : createDocument(format, text);
-  const expected = create ? format === "text" ? new TextEncoder().encode(text) : createDocument(format, text) :
+  const before = format === "xlsx" ? createWorkbook(rows) : format === "text" ? new TextEncoder().encode("\ufeffDraft note\r\n") : createDocument(format, text);
+  const expected = format === "xlsx" ? before : create ? format === "text" ? new TextEncoder().encode(text) : createDocument(format, text) :
     format === "text" ? new TextEncoder().encode("\ufeffFinal & $1 note\r\n") : updateDocument(format, before, find, replacement);
   const file = { ...metadata, id: "file", name, file: { mimeType: mime[format] }, cTag: "content",
     parentReference: inRoot ? { id: root.id, driveId, path: "/drives/b!drive/root:", siteId } :
@@ -74,7 +77,7 @@ async function setup(t: TestContext, format: Format, create: boolean, driveType 
   const lookup = { driveId: drive, driveItemId: parent, name };
   if (byName) responses.push(() => Response.json(file));
   const ref = byName ? (await reader.read(grant, rootByName.right.id, lookup)).items[0]?.id : parent;
-  const args = { driveId: drive, driveItemId: ref, ...(create ? { name, text } : { find, replacement }) };
+  const args = { driveId: drive, driveItemId: ref, ...(format === "xlsx" ? { name, rows } : create ? { name, text } : { find, replacement }) };
   const meta = () => Response.json(inRoot && create ? root : item);
   const content = () => new Response(before, { status: format === "text" ? 206 : 200,
     headers: { "Content-Type": mime[format], ...(format === "text" &&
@@ -835,4 +838,92 @@ test("exact file references require their original read grants and a matching ve
   grant.rights = saved.map(r => r.id === itemGet.right.id ? { ...r, revision: "1" } : r);
   await assert.rejects(reader.read(grant, itemGet.right.id, refs), { message: "unavailable" });
   assert.equal(calls.length, count);
+});
+
+test("XLSX creation approves each literal, root and exact bytes, with no replacement or folder operation", async t => {
+  const { action, plan, calls, responses, checks, readback, expected, result, name } = await setup(t, "xlsx", true, "business", true);
+  assert.ok(isChangeContract(action) && action.requiresProof);
+  assert.ok(![...changes, ...homeChanges].some(c => c.right.id === action.right.id));
+  assert.deepEqual(action.requiresRights, ["files.drive.root.get", "files.drive.item.get", "files.document.xlsx"]);
+  assert.deepEqual(action.right.scopes, ["Files.ReadWrite"]);
+  assert.equal(action.operation.op, "files.xlsx.createInRoot");
+  assert.equal(JSON.parse(action.transport.preconditions).guard, "fail");
+  assert.equal(JSON.parse(action.transport.preconditions).formulas, false);
+  responses.push(...checks, ...checks, () => Response.json({ id: result.id, name, size: expected.length, file: {} }, { status: 201 }), ...readback);
+  const proposal = await plan().review();
+  assert.deepEqual(Object.fromEntries(proposal.fields.map(f => [f.label, f.value])), {
+    "Folder path": "/", "New file": name, "New size in bytes": String(expected.length), "New SHA-256": hash(expected),
+    "Data cells": 'Data!A1 = "Alpha"\nData!B1 = 7\nData!A2 = "Beta"\nData!B2 = 12',
+  });
+  const execution = plan();
+  assert.deepEqual(await execution.review(), proposal);
+  assert.deepEqual(await execution.prepare(proposal, "fixture")(), { status: "Completed" });
+  const put = calls[4];
+  assert.ok(put);
+  assert.equal(put.url, resource + "root:/" + encodeURIComponent(name) + ":/content?@microsoft.graph.conflictBehavior=fail");
+  assert.equal(put.method, "PUT");
+  assert.equal(put.redirect, "manual");
+  assert.equal(put.headers.get("If-Match"), null);
+  assert.deepEqual(new Uint8Array(await put.arrayBuffer()), expected);
+  assert.equal(calls[6]?.headers.get("Accept"), mime.xlsx);
+  assert.deepEqual(calls.map(c => c.method), ["GET", "GET", "GET", "GET", "PUT", "GET", "GET", "GET"]);
+  assert.throws(() => execution.prepare(proposal, "fixture"));
+});
+
+test("XLSX literal and destination validation precedes I/O, with no upload after approval drift", async t => {
+  const { plan, args, calls, responses, checks, grant } = await setup(t, "xlsx", true, "business", true);
+  for (const patch of [{ name: "file.xlsm" }, { name: "../Data.xlsx" }, { text: "Draft" }, { rows: [["=A1"]] },
+    { rows: [[]] }, { rows: [[{ formula: "1+1" }]] }, { rows: [[null]] }, { overwrite: true }]) {
+    assert.throws(() => plan({ ...args, ...patch }), { code: "invalid_arguments" });
+  }
+  assert.equal(calls.length, 2);
+  responses.push(...checks, ...checks);
+  const approved = await plan().review();
+  const modified = plan({ ...args, rows: [["Alpha", "7"], ["Beta", 12]] });
+  const changed = await modified.review();
+  assert.notDeepEqual(approved.fields, changed.fields);
+  assert.throws(() => modified.prepare(approved, "fixture"));
+  grant.rights = grant.rights.filter(r => r.id !== "files.document.xlsx");
+  assert.throws(() => plan(), { code: "unavailable" });
+  assert.ok(calls.every(req => req.method === "GET"));
+});
+
+test("XLSX refuses conflicts, replacement responses, changed owners and corrupt readbacks without retry", async t => {
+  const { plan, calls, responses, checks, result, stream } = await setup(t, "xlsx", true, "business", true);
+  for (const status of [409, 412, 200]) {
+    responses.push(...checks, () => Response.json(result, { status }));
+    const execution = plan();
+    assert.deepEqual(await execution.prepare(await execution.review(), "fixture")(),
+      status === 200 ? { status: "Unknown" } : { status: "Rejected", conflict: true });
+  }
+  for (const changed of ["owner", "bytes", "version"]) {
+    responses.push(...checks, () => Response.json(result, { status: 201 }),
+      () => Response.json(changed === "owner" ? { ...result, createdBy: {} } : result));
+    if (changed !== "owner") responses.push(() => stream(changed === "bytes" ? createWorkbook([["changed"]]) : undefined));
+    if (changed === "version") responses.push(() => Response.json({ ...result, cTag: "changed" }));
+    const execution = plan();
+    assert.deepEqual(await execution.prepare(await execution.review(), "fixture")(), { status: "Unknown" });
+    assert.equal(responses.length, 0);
+  }
+  assert.equal(calls.filter(req => req.method === "PUT").length, 6);
+});
+
+test("XLSX creation refuses ordinary folders, raw IDs, changed root evidence and withdrawn rights", async t => {
+  const folderSetup = await setup(t, "docx", true);
+  folderSetup.grant.rights = [...folderSetup.grant.rights, createRootWorkbook.right];
+  const input = { driveId: folderSetup.args.driveId, driveItemId: folderSetup.args.driveItemId, name: "Data.xlsx", rows };
+  await assert.rejects(createRootWorkbook.plan(folderSetup.grant, input, folderSetup.reader).review(), { code: "invalid_arguments" });
+  assert.ok(folderSetup.calls.every(req => req.method === "GET"));
+  const { plan, calls, args, responses, checks, grant } = await setup(t, "xlsx", true, "business", true);
+  assert.throws(() => plan({ ...args, driveItemId: root.id }), { code: "invalid_arguments" });
+  for (const patch of [{ shared: {} }, { id: "different" }, { sharepointIds: { ...root.sharepointIds, tenantId: webId } }]) {
+    responses.push(() => Response.json({ ...root, ...patch }));
+    await assert.rejects(plan().review(), { code: "unavailable" });
+  }
+  responses.push(...checks);
+  const prepared = plan();
+  const approved = await prepared.review();
+  grant.rights = grant.rights.filter(r => r.id !== "files.drive.root.get");
+  assert.throws(() => prepared.prepare(approved, "fixture"), { code: "unavailable" });
+  assert.ok(calls.every(req => req.method === "GET"));
 });

@@ -2,10 +2,11 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { readBytes, readFileBytes } from "../bytes.ts";
 import { createDocument, documentByteLimit, documentMime, updateDocument } from "../documents.ts";
+import { createWorkbook, workbookRows } from "../documents-workbook.ts";
 import type { EffectOutcome, EffectPlan, EffectReview } from "../effects.ts";
 import { fileEvidence, rootChecks, rootEvidence, type FileStamp } from "../file-evidence.ts";
 import { GraphError, object } from "../mail.ts";
-import { docxDocument, driveRootGet, itemGet, pptxDocument, textRange } from "../reads/files.ts";
+import { docxDocument, driveRootGet, itemGet, pptxDocument, textRange, xlsxDocument } from "../reads/files.ts";
 import { referenceExample, referencePattern } from "../references.ts";
 import { backoff, graphObject, type GraphGrant, type MailReader } from "../transport.ts";
 import { check, fileName, folderPath, inspectItem, inspectRoot, outcome, savedMetadata, select, targetIds, type Format } from "./documents-target.ts";
@@ -17,6 +18,7 @@ const actions = {
   "text.replaceInRoot": ["text", "Replace text in a root text file", "Reemplazar texto en un archivo de texto en la raíz", "ルートのテキストファイルの文字列を置換"],
   "docx.replaceInRoot": ["docx", "Replace text in a root Word document", "Reemplazar texto en un documento de Word en la raíz", "ルートの Word 文書の文字列を置換"],
   "pptx.replaceInRoot": ["pptx", "Replace text in a root PowerPoint file", "Reemplazar texto en una presentación en la raíz", "ルートの PowerPoint の文字列を置換"],
+  "xlsx.createInRoot": ["xlsx", "Create an Excel workbook in the drive root", "Crear un libro de Excel en la raíz", "ルートに Excel ブックを作成"],
   "text.createInRoot": ["text", "Create a text file in the drive root", "Crear un archivo de texto en la raíz", "ルートにテキストファイルを作成"],
   "docx.createInRoot": ["docx", "Create a Word document in the drive root", "Crear un documento de Word en la raíz", "ルートに Word 文書を作成"],
   "pptx.createInRoot": ["pptx", "Create a PowerPoint slide in the drive root", "Crear una presentación de PowerPoint en la raíz", "ルートに PowerPoint スライドを作成"],
@@ -78,19 +80,21 @@ function compile(action: DocumentChangeSpec["documentAction"]) {
     root ? "Reference from files.drive.root.get" : "Reference from files.drive.root.children.list or files.drive.root.byName.get") } : itemRefs;
   const op = "files." + action;
   const limit = format === "text" ? 8192 : documentByteLimit;
-  const schema = create ? z.strictObject({ ...refs, name: fileName(format), text }) :
+  const schema = format === "xlsx" ? z.strictObject({ ...refs, name: fileName(format), rows: workbookRows }) :
+    create ? z.strictObject({ ...refs, name: fileName(format), text }) :
     z.strictObject({ ...refs, find: text, replacement: text });
   const args = z.toJSONSchema(schema);
-  const fields = create ? ["name", "text"] : ["find", "replacement"];
+  const fields = format === "xlsx" ? ["name", "rows"] : create ? ["name", "text"] : ["find", "replacement"];
   const example = Object.freeze({ driveId: referenceExample, driveItemId: referenceExample,
-    ...(create ? { name: "Notes." + (format === "text" ? "txt" : format), text: "Draft" } :
+    ...(format === "xlsx" ? { name: "Notes.xlsx", rows: Object.freeze([Object.freeze(["Alpha", 7]), Object.freeze(["Beta", 12])]) } :
+      create ? { name: "Notes." + (format === "text" ? "txt" : format), text: "Draft" } :
       { find: "Draft", replacement: "Final" }) });
   const result = "{intentId:string,status:string,approvalUrl?:string,guidance?:string}";
-  const params = Object.keys(example).map(k => k + ":string").join(",");
+  const params = Object.keys(example).map(k => k + (k === "rows" ? ":Array<Array<string|number>>" : ":string")).join(",");
   const operation = Object.freeze({ op, right: op, effect: "write" as const,
     topic: format === "text" ? "files.drive" : "files.document", source: "Files", label: Object.freeze({ en, es, ja }),
     terms: [en, es, ja, format].join(" "), example, args, result, signature: op + "(" + params + ") -> " + result });
-  const content = { text: textRange, docx: docxDocument, pptx: pptxDocument }[format];
+  const content = { text: textRange, docx: docxDocument, pptx: pptxDocument, xlsx: xlsxDocument }[format];
   const required = home ? [driveRootGet.right, itemGet.right, content.right] :
     create ? [itemGet.right] : [itemGet.right, content.right];
   const requiresRights = Object.freeze(required.map(r => r.id));
@@ -115,6 +119,7 @@ function compile(action: DocumentChangeSpec["documentAction"]) {
     documentation: "driveitem-put-content", scope, paging: "single", effect: "write" as const, role: "change" as const,
     projection: JSON.stringify(home ? homeSelect : select),
     preconditions: JSON.stringify({ args, ids: create ? { ...ids, name: "name" } : ids, consumes, fields, format, limit,
+      ...(format === "xlsx" && { sheet: "Data", origin: "A1", cells: "inline-string-or-integer", formulas: false }),
       guard: create ? "fail" : "etag", condition: create ? "@microsoft.graph.conflictBehavior=fail" : "If-Match",
       ...(home && { homeRoot: true, receiptRevision, verifySaved: {
         metadata: { method: "GET", version: "v1.0", path: itemPath, operationId: "drives.GetItems",
@@ -245,10 +250,16 @@ export function defineDocumentChange(spec: DocumentChangeSpec) {
       if ("name" in args) {
         check(create && object(data.folder) && data.file == null);
         name = args.name;
-        bytes = format === "text" ? new TextEncoder().encode(args.text) : createDocument(format, args.text);
+        if ("rows" in args) {
+          check(root && format === "xlsx");
+          bytes = createWorkbook(args.rows);
+        } else {
+          check(format !== "xlsx");
+          bytes = format === "text" ? new TextEncoder().encode(args.text) : createDocument(format, args.text);
+        }
         url = itemUrl + ":/" + encodeURIComponent(name) + ":/content?@microsoft.graph.conflictBehavior=fail";
       } else {
-        check(!item.root && !create && stamp && typeof data.cTag === "string");
+        check(format !== "xlsx" && !item.root && !create && stamp && typeof data.cTag === "string");
         name = item.name;
         const extent = "0-" + (stamp.size - 1);
         const before = await get("https://graph.microsoft.com/beta" + path + "/contentStream", mime[format],
@@ -270,8 +281,10 @@ export function defineDocumentChange(spec: DocumentChangeSpec) {
         "Folder path": folderPath(item, create),
         ...(!item.root && { [create ? "Folder" : "File"]: item.name }),
         ...(!home && !item.root && { Version: item.eTag }),
-        ...(source && { "Current SHA-256": source.sha256 }), ...("name" in args ?
-          { "New file": name, Text: args.text } : { Find: args.find, Replacement: args.replacement }),
+        ...(source && { "Current SHA-256": source.sha256 }), ...("rows" in args ?
+          { "New file": name, "Data cells": args.rows.flatMap((row, i) => row.map((value, j) =>
+            "Data!" + String.fromCharCode(65 + j) + (i + 1) + " = " + JSON.stringify(value))).join("\n") } :
+          "name" in args ? { "New file": name, Text: args.text } : { Find: args.find, Replacement: args.replacement }),
         "New size in bytes": String(output.size), "New SHA-256": output.sha256 };
       const review: EffectReview = { title: right.label, target: digest(["files.drive", drive]), expiresAt: proof.expiresAt,
         fields: Object.entries(fields).map(([label, value]) => ({ label, value })),

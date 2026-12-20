@@ -13,6 +13,7 @@ const labels = new Map<string, [string, string, string]>([
   ["Version", ["Current version", "Versión actual", "現在のバージョン"]],
   ["Current SHA-256", ["Current SHA-256", "SHA-256 actual", "現在の SHA-256"]],
   ["New file", ["New file name", "Nombre del archivo nuevo", "新しいファイル名"]],
+  ["Data cells", ["Values on the Data sheet", "Valores de la hoja Data", "Data シートの値"]],
   ["Text", ["File text", "Texto del archivo", "ファイルのテキスト"]],
   ["Find", ["Text to replace", "Texto que se reemplazará", "置換前のテキスト"]],
   ["Replacement", ["Replacement text", "Texto de reemplazo", "置換後のテキスト"]],
@@ -27,10 +28,11 @@ export function documentField({ label, value }: EffectReview["fields"][number], 
 export function documentApproval(change: ChangeContract): ApprovedChange {
   const { op, label } = change.operation;
   const match = /^files\.(text|docx|pptx)\.(create|createInRoot|replace|replaceInRoot)$/.exec(op);
-  if (!match) throw new Error("Unreviewed file action");
-  const create = match[2]?.startsWith("create");
+  const workbook = op === "files.xlsx.createInRoot";
+  if (!match && !workbook) throw new Error("Unreviewed file action");
+  const create = workbook || match?.[2]?.startsWith("create");
   const home = op.endsWith("InRoot");
-  const office = match[1] !== "text";
+  const office = match?.[1] !== "text";
   const es = create ? "Se creará un archivo en esta carpeta. Si el nombre ya existe, la carga debe detenerse."
     : "Se reemplazará el archivo entero tras una sustitución literal de texto. Se excluirán los cambios sin guardar. Si el servicio ignora la condición de versión, podrían perderse cambios simultáneos." +
       (office ? " Se reconstruirá el archivo de Office y el diseño podría cambiar." : "");
