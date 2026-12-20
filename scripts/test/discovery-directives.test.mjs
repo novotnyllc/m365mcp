@@ -67,6 +67,7 @@ test("a request to communicate attendance retains the intended polarity", async 
       ["calendar.appointment", "Schedule a personal appointment with no guests", "Crea una cita sin invitados", "参加者なしで個人の予定を入れて"],
       ["calendar.invite", "Schedule a meeting and invite Pat", "Convoca una reunión con Ana", "会議を設定して山田さんを招待して"],
       ["calendar.accept", "Reply yes to the meeting host", "Di que sí al organizador de la reunión", "会議の主催者へ出席と返信して"],
+      ["calendar.decline", "Reply no to the calendar invitation", "Di que no a la invitación del taller en mi calendario principal", "勉強会の招待に欠席で返信して"],
       ["calendar.decline", "Reply no to the host of the meeting", "Di que no a la anfitriona de la reunión", "会議の主催者へ欠席と回答して"],
       ["calendar.accept", "Answer the organizer that I'll attend the meeting", "Di al organizador que asistiré a la reunión", "主催者へ会議に出席と連絡して"],
       ["calendar.accept", "Reply that I will attend the meeting", "Confirma mi asistencia a la reunión", "会議に出席で回答して"],
@@ -200,6 +201,42 @@ for (const [kind, examples] of [
     for (const tasks of examples) for (const [i, locale] of locales.entries()) {
       const task = tasks[i];
       assert.equal(await session.call(tool, { task, locale }), header + clarify[i], task);
+    }
+  }
+});
+
+test("compose, edit and book require their own action even when only the sibling is enabled", async () => {
+  for (const [op, ...examples] of [
+    ["mail.createDraft", "Create a fresh draft about the route change", "Redacta un nuevo borrador sobre el cambio de tarifa. Ya veré la fecha.", "プラン変更のお知らせを下書きとして保存して"],
+    ["mail.editDraft", "Edit the draft about the policy change", "Corrige el borrador sobre el cambio de tarifa", "価格変更のお知らせの下書きを修正して"],
+    ["calendar.appointment", "Please book a private appointment on Friday", "Resérvanos una cita personal el jueves", "金曜に個人の予定を入れて"],
+  ]) for (const mode of ["on", "off", "hidden"]) {
+    const session = discovery(mode, undefined, op);
+    for (const [i, locale] of locales.entries()) {
+      const task = examples[i];
+      const text = await session.call(tool, { task, locale }, mode === "hidden");
+      if (mode === "hidden") assert.equal(text, "unavailable", task);
+      else assert.ok(text.startsWith(header + op + (mode === "on" ? "(" : " ")) && text.includes(" off\n") === (mode === "off"), task);
+    }
+  }
+});
+
+test("compound messages, unspecified destinations and unsupported projections do not offer alternatives", async () => {
+  for (const mode of ["on", "off", "hidden"]) {
+    const session = discovery(mode);
+    for (const task of ["Di que no a la reunión avisando a Marta", "Responde que sí a la invitación en nombre del equipo", "Di que sí a la reunión para avisar a Carlos"])
+      assert.equal(await session.call(tool, { task, locale: "es" }), header + clarify[1], task);
+    for (const examples of [
+      ["Write a new draft and update my existing draft", "Guarda un borrador nuevo y edita el anterior", "新しい下書きを保存して既存の下書きも修正して"],
+      ["Move it into another folder", "Mételo en esa carpeta", "別のフォルダに移して"],
+      ["Who hosts this webinar?", "¿Quién organiza el seminario web?", "このウェビナーは誰が主催？"],
+    ]) for (const [i, locale] of locales.entries()) {
+      const task = examples[i];
+      assert.equal(await session.call(tool, { task, locale }), header + clarify[i], task);
+    }
+    for (const [i, locale] of locales.entries()) {
+      const task = ["Reserve a table for six", "Resérvame una mesa para cuatro", "レストランの予約をお願い"][i];
+      assert.equal(await session.call(tool, { task, locale }, true), "unavailable", task);
     }
   }
 });

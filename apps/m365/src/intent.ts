@@ -243,7 +243,7 @@ function workbookChange(text: string, keys: ReadonlySet<string>, acts: ReadonlyS
   if (!keys.has('worksheet') || !acts.has('create') || cell) return;
   if (/\b(?:new workbook|nuevo libro|libro nuevo|with data|con datos)\b|新(?:規|しい)ブック|データ入り/u.test(text)) return;
   // An existing sheet can be a destination for an unrelated edit.
-  const target = /\b(?:add|insert|make|create) (?:(?:a|one|another|new|blank|empty|excel) ){0,4}(?:sheet|worksheet|tab)\b|\b(?:agrega|anade|crea|inserta)r? (?:(?:una|nueva|otra) ){0,2}(?:hoja|pestana)\b|シート(?:を|の追加|追加|作成)/u;
+  const target = /\b(?:add|insert|make|create) (?:(?:a|one|another|new|blank|empty|excel) ){0,4}(?:sheet|worksheet|tab)\b|\b(?:agrega|anade|crea|inserta)r? (?:a (?:este |el |mi )?libro(?: de excel)? )?(?:(?:una|nueva|otra) ){0,2}(?:hoja|pestana)\b|シート(?:を|の追加|追加|作成)/u;
   if (target.test(text)) return 'excel.worksheets.add';
 }
 
@@ -254,7 +254,9 @@ export function intent(text: string, tokens: string[]) {
   const noDelivery = delivery !== request;
   // A Japanese title, quoted message, or purpose can contain a second
   // verb. Scope inspection words to the request, excluding those values.
-  const normalized = requestClause(delivery)
+  // Mask a named file before parsing punctuation. In Spanish "llamada"
+  // can otherwise be interpreted as a call rather than a naming clause.
+  const normalized = requestClause(delivery.replace(/\b(?:called|named|titled|llamad[oa]|titulad[oa]) [\w.-]+\.(txt|docx|pptx|xlsx)\b/gu, 'file.$1'))
     // A result name or message body can itself contain imperative words.
     .replace(/\b((?:change|rename|retitle) (?:it|this|that|the (?:name|title)) to) [^.?!]+?(?= and |[.?!]|$)/u, '$1 value')
     .replace(/(?:ある|いる|ない)か(?:尋ね|聞|問い合わせ)(?:る|く|て|た)/gu, '内容の')
@@ -368,6 +370,13 @@ export function intent(text: string, tokens: string[]) {
   // The infinitive describing the work in a task is not an instruction
   // to perform that work when updating a checklist.
   let commandText = keys.has('step') ? normalized.replace(/\b(?:tarea|paso) de [a-z]+[aei]r\b/g, '') : normalized;
+  // Subject nouns in a composition request do not edit a saved draft.
+  // Keep separate clauses and explicit revisions available to the policy.
+  if (keys.has('draft')) {
+    commandText = commandText
+      .replace(/\b((?:about|regarding|on|sobre|acerca de) (?:(?!(?:and|then|y|luego)\b)[a-z]+ ){0,4})(?:change|update|cambio|actualizacion)\b/gu, '$1topic')
+      .replace(/(?:変更|修正|更新)(?=の|について|に関する|案内|通知)/gu, '');
+  }
   // Metadata compounds describe the message. Keep any separate delivery verb.
   commandText = commandText.replace(/送信(?=(?:した|された)?(?:日|時刻|時間|者|済み?|元|先|履歴|状況|状態))/gu, '');
   // Do not interpret predicative adjectives or relative clauses as verbs.
@@ -414,7 +423,7 @@ export function intent(text: string, tokens: string[]) {
   // Tone and length modifiers apply to an existing draft.
   if (keys.has('draft') && /\b(?:more|less|mas|menos)\s+(?:formal|concise|polite|friendly|direct|breve|corto|amable|directo|conciso)\b|(?:簡潔|丁寧|自然|短め)に(?:し|直)/u.test(normalized))
     acts.add('edit');
-  if (keys.has('draft') && /\b(?:existing|current|already|started|previous|anterior|existente|ya|actual|agrega|anade|append|add|insert|remove)\b|作成済|既存|書きかけ|追記|書き足|一文|加筆/u.test(normalized) &&
+  if (keys.has('draft') && /\b(?:existing|current|already|started|previous|anterior|existente|ya (?:guardado|creado|empezado)|actual|agrega|anade|append|add|insert|remove)\b|作成済|既存|書きかけ|追記|書き足|一文|加筆/u.test(normalized) &&
       (acts.has('create') || /追加|書き足|追記/.test(normalized))) acts.add('edit');
   // 登録 can be a noun or part of a relative clause. Require a request ending.
   if (keys.has('contact') && /登録(?:して(?:ください|ほしい)?|したい|する)$/u.test(normalized)) acts.add('create');
@@ -541,6 +550,8 @@ export function intent(text: string, tokens: string[]) {
     /[?¿]|(?:check|see|find|show|dime|ver|busca|comprueba)\b|確認|見て|調べ|教えて/u.test(request);
   const readOnly = prerequisite || describesAction(polarity) || inquiry || enumerate || /^(?:[¿]?(?:what|when|where|which|who|whose|why|did|has|have|should|show|tell me|let me see|see|know|look up|list|find|search|read|view|que|quienes?|cual|cuales|cuando|cuant[oa]s?|donde|muestrame|muestra|ver|busca|lee|ensename|dime|consulta)\b|how\s+(?:many|did|long|has))|\b(?:never|do not|don't|without|sin|no)\b|(?:した(?:の|か|時|履歴|？|$)|された(?:の|か|時|履歴|？|$)|している|ですか|見せ|確認|読みたい|知りたい|見たい|しない|せず|しなく|履歴)/u.test(polarity);
   // A descriptive adjective or an object is insufficient evidence for a change.
+  const draftConflict = !readOnly && keys.has('draft') && acts.has('edit') && acts.has('create') &&
+    /\b(?:new|fresh) (?:email )?draft\b|\b(?:nuevo borrador|borrador nuevo)\b|(?:新しい|新規の?)下書き/u.test(normalized);
   if (acts.has('edit') && keys.has('draft')) acts.delete('create');
   const existingNotebook = keys.has('notebook') && keys.has('note') && !keys.has('page') && !keys.has('section') &&
       /\b(?:existing|already|into|in|to|al|en)\b|既存/.test(normalized) && !/bloc de notas/.test(normalized);
@@ -605,7 +616,7 @@ export function intent(text: string, tokens: string[]) {
   // calendar command, use original nouns only to veto a conflicting target.
   const targets = calendarAction && normalized !== original ? dimensions(original) : keys;
   const outcome = calendarAction === 'statement' ? 'paused' :
-    calendarAction === 'conflict' || calendarAction && (targets.has('webinar') || targets.has('townhall')) ? 'ambiguous' :
+    draftConflict || calendarAction === 'conflict' || calendarAction && (targets.has('webinar') || targets.has('townhall')) ? 'ambiguous' :
     disposition(policyRequest, { keys, acts, directed, calendar, readOnly, bulk, noDelivery });
   return { keys, acts, outcome, draftVariant, contactAction, document, readOnly, directed, noDelivery, taskTarget, calendar, append, filing, bulk, existingNotebook };
 }
