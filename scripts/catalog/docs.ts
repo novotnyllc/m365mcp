@@ -53,14 +53,21 @@ export function reference(page: string, includes: Map<string, string>, version?:
   const requests = new Set<string>();
   const examples = new Set<string>();
   let target = requests;
+  let exampleDepth = 0;
   let section = false;
   let open = false;
   let active = false;
   for (const line of page.split(/\r?\n/)) {
     const text = line.trim();
-    if (!open && /^#{1,6}\s/.test(text)) {
-      if (/^#{1,6}\s+examples?\b/i.test(text)) target = examples;
-      section = /^#{1,6}\s+HTTP requests?\b/i.test(text);
+    const heading = !open && /^(#{1,6})\s/.exec(text);
+    if (heading && heading[1]) {
+      const depth = heading[1].length;
+      if (depth <= exampleDepth && !text.includes("](#tab/")) exampleDepth = 0;
+      if (/^#+\s+examples?\b/i.test(text)) {
+        exampleDepth ||= depth;
+        target = examples;
+      }
+      section = !exampleDepth && /^#+\s+HTTP requests?\b/i.test(text);
       if (section) target = requests;
     }
     if (text.startsWith("```")) {

@@ -62,10 +62,15 @@ test("absolute URLs count only for the same version under the request heading", 
     "## Optional query parameters",
     block("http", "GET https://graph.microsoft.com/v1.0/groups?$orderby=displayName"),
     "## Example",
+    "# [HTTP](#tab/http)",
+    "### HTTP request",
     block("http", "GET https://graph.microsoft.com/v1.0/me/messages/AAMk"),
+    "## Get a single thumbnail",
+    "### HTTP request",
+    block("http", "GET https://graph.microsoft.com/v1.0/me/drive/items/{id}/thumbnails"),
   ].join("\n");
   assert.deepEqual(requests(page), []);
-  assert.deepEqual(requests(page, "v1.0"), ["GET /me/todo/lists/{}/tasks"]);
+  assert.deepEqual(requests(page, "v1.0"), ["GET /me/drive/items/{}/thumbnails", "GET /me/todo/lists/{}/tasks"]);
   assert.deepEqual(requests(page, "beta"), ["GET /me/chats"]);
   assert.deepEqual([...reference(page, none, "v1.0").examples], []);
 });
