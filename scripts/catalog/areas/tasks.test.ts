@@ -102,7 +102,7 @@ test("Tasks evidence binds every read to one primary and keeps alternate version
     assert.equal(primary.transportId.split(".")[1], primary.path.startsWith("/me/todo/") ? "todo" : "planner");
     if (primary.version === "beta") {
       assert.ok(["planneruser-list-mydaytasks", "plannerplan-list-goals", "plannerplan-list-historyitems",
-        "plannertask-list-messages"].includes(primary.documentation));
+        "planneruser-list-favoriteplans", "planneruser-list-recentplans", "plannertask-list-messages"].includes(primary.documentation));
     }
   }
   for (const proof of resolutions) {
