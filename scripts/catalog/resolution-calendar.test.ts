@@ -25,11 +25,35 @@ function creation(invite: boolean): ChangeTransport {
   };
 }
 
+function named(t: ChangeTransport): ChangeTransport {
+  const p = JSON.parse(t.preconditions);
+  const id = t.id.replace("calendar.", "calendar.named.");
+  const operationId = t.operationId.replace("me.calendar.events.", "me.calendars.calendar.events.")
+    .replace(/^me\.calendar\./, "me.calendars.");
+  const path = (url: string) => url.replace("/me/calendar", "/me/calendars/{calendar-id}");
+  const preflights = t.preflights.map((step, i) => ({ ...step, path: path(step.path),
+    operationId: i ? "me.calendars.GetEvents" : "me.GetCalendars", consumer: operationId, authority: id,
+    preconditions: i ? step.preconditions : JSON.stringify({ ...JSON.parse(step.preconditions), isDefaultCalendar: false }) }));
+  return { ...t, id, authority: id, operationId, path: path(t.path), preflights,
+    preconditions: JSON.stringify({ ...p, named: true, preflights, consumes: {
+      calendarId: { kind: "calendar.owned", from: ["calendar.personal.calendars"] },
+      ...(p.consumes.eventId && { eventId: { kind: "calendar.namedEvent",
+        from: ["calendar.personal.namedEvents", "calendar.personal.namedView"], parents: ["calendarId"] } }),
+    } }) };
+}
+
 test("calendar create rights distinguish appointments from meeting invitations", () => {
   const own = creation(false);
   const send = creation(true);
   assert.equal(actionProof(own)?.sourceId, "v1.0:me.calendar.CreateEvents");
   assert.deepEqual(actionProof(send), actionProof(own));
+  for (const action of [own, send]) {
+    const other = named(action);
+    assert.equal(actionProof(other)?.sourceId, "v1.0:me.calendars.CreateEvents");
+    assert.throws(() => actionProof({ ...other, path: action.path }));
+    assert.throws(() => actionProof({ ...other, preflights: action.preflights }));
+    assert.throws(() => actionProof({ ...other, preconditions: action.preconditions }));
+  }
   assert.throws(() => actionProof({ ...send, effect: "write" }));
   assert.throws(() => actionProof({ ...own, scope: "Calendars.ReadWrite.Shared" }));
   assert.throws(() => actionProof({ ...own, preflights: [] }));
@@ -69,6 +93,12 @@ test("event actions bind the exact actor, guarded event and notification decisio
       preconditions: JSON.stringify(binding),
       projection: JSON.stringify(verb === "PATCH" ? ["id", "start", "end", "attendees", "type", "isOrganizer", "isCancelled"] : []) };
     assert.equal(actionProof(t)?.checks[1]?.sourceId, "v1.0:me.calendar.GetEvents");
+    const other = named(t);
+    assert.equal(actionProof(other)?.checks[1]?.sourceId, "v1.0:me.calendars.GetEvents");
+    assert.throws(() => actionProof({ ...other, operationId }));
+    const unbound = JSON.parse(other.preconditions);
+    delete unbound.consumes.eventId.parents;
+    assert.throws(() => actionProof({ ...other, preconditions: JSON.stringify(unbound) }));
     assert.throws(() => actionProof({ ...t, preflights: [first] }));
     for (const change of [{ ifMatch: false }, { role: "owner" }, { sendResponse: false }, { fields: ["attendees"] }]) {
       assert.throws(() => actionProof({ ...t, preconditions: JSON.stringify({ ...binding, ...change }) }));

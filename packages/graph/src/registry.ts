@@ -1,7 +1,7 @@
 import type { ChangeContract } from "./change.ts";
 import { changes as calendarChanges } from "./changes/calendar.ts";
 import { reviewedActions } from "./changes/mail-actions.ts";
-import { changes as mailChanges } from "./changes/mail.ts";
+import { changes as mailChanges, disableRule } from "./changes/mail.ts";
 import { changes as noteChanges } from "./changes/onenote.ts";
 import { changes as siteChanges } from "./changes/sharepoint.ts";
 import { changes as taskChanges } from "./changes/tasks.ts";
@@ -10,6 +10,7 @@ import type { ReadContract } from "./contracts.ts";
 import { reads as calendar } from "./reads/calendar.ts";
 import { reads as excel } from "./reads/excel.ts";
 import { reads as files, officeReads, textDownload } from "./reads/files.ts";
+import { memberLookup, sharedInboxReads } from "./reads/mail-shared.ts";
 import { reads as mail } from "./reads/mail.ts";
 import { reads as meetings } from "./reads/meetings.ts";
 import { reads as onenote } from "./reads/onenote.ts";
@@ -20,11 +21,12 @@ import { reads as teams } from "./reads/teams.ts";
 
 // Explicit catalog evidence only. Runtime grants are selected independently.
 export const evidenceReads: readonly ReadContract[] = Object.freeze([
-  ...calendar, ...excel, ...files, ...officeReads, ...mail, ...meetings, ...onenote, ...people, ...sharepoint, ...tasks, ...teams,
+  ...calendar, ...excel, ...files, ...officeReads, ...mail, memberLookup, ...sharedInboxReads,
+  ...meetings, ...onenote, ...people, ...sharepoint, ...tasks, ...teams,
 ]);
 
 // Redirect downloads have source evidence but still need a verified provider response.
 export const extraReads = Object.freeze(evidenceReads.filter(read => read !== textDownload));
 export const extraChanges: readonly ChangeContract[] = Object.freeze([
-  ...calendarChanges, ...mailChanges, ...reviewedActions, ...noteChanges, ...siteChanges, ...taskChanges, ...teamChanges,
+  ...calendarChanges, ...mailChanges, disableRule, ...reviewedActions, ...noteChanges, ...siteChanges, ...taskChanges, ...teamChanges,
 ]);

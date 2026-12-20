@@ -48,6 +48,7 @@ const objects = {
   attachment: 'attachments attached adjunto adjunta adjuntos adjuntas anexos 添付',
   note: 'notes nota notas メモ',
   category: 'categories categoría categorías 分類 カテゴリ',
+  reminder: 'reminders recordatorio recordatorios aviso avisos リマインダー 通知設定',
   rule: 'rules regla reglas ルール',
   hours: 'working work workday jornada trabajo hora horas horario laboral 勤務時間 稼働時間 就業時間',
   unread: 'unopened not_read sin_leer no_leídos 未読 未開封 読んでいない',
@@ -103,6 +104,7 @@ const objects = {
   channel: 'channels canal canales チャネル チャンネル',
   chat: 'chats conversation conversación チャット',
   post: 'posts publication publications publicación publicaciones 投稿',
+  reaction: 'reactions emoji emojis reacción reacciones リアクション 絵文字',
   reply: 'answers answering replying responding replying_to respuesta contestación 返事 replies response responses respuesta respuestas contestaciones 返信 返答',
   all: 'inherited indirect heredado indirectos indirecto 経由 継承 間接',
   incoming: 'external other_teams externos entrantes 他チーム 外部',
@@ -129,6 +131,7 @@ const verbs = {
   react: 'like heart thumbs_up ハート thumbs_up me_gusta me_encanta いいね reaction emoji reaccionar reacción リアクション 反応',
   unreact: 'unlike',
   forward: 'relay reenviar transferir 転送',
+  disable: 'turn_off switch_off deactivate desactivar inhabilitar apagar 無効に 無効化 オフに 停止し',
   hide: 'conceal hide_from ocultar esconder 非表示に 隠して 隠す',
   unhide: 'restore_visibility show_again bring_back volver_a_mostrar vuelve_a_mostrar mostrar_de_nuevo restaurar 再表示 もう一度表示 表示に戻',
   share: 'compartir 共有し',
@@ -180,6 +183,7 @@ export function intent(text: string, tokens: string[]) {
   const keys = dimensions(normalized);
   const filing = /\bfile (?:this|that|mail|the|selected)\b/.test(normalized);
   if (filing) keys.delete('files');
+  if (keys.has('todo') && keys.has('item') && !keys.has('step')) keys.add('task');
   if (keys.has('link') && /\battached\b/.test(normalized) && !/\battachments?\b/.test(normalized)) keys.delete('attachment');
   if (keys.has('teams') && keys.has('thread') && !keys.has('chat')) keys.add('channel');
   if (keys.has('folder') && /\b(?:folders?|carpetas?)\b.*\b(?:under|inside|within|below|dentro|cuelgan)\b.*\b(?:folders?|carpetas?)\b|フォルダー?.*(?:の中|の下|配下).*フォルダ/u.test(normalized))
@@ -232,6 +236,7 @@ export function intent(text: string, tokens: string[]) {
     })) acts.add(verb);
   }
   if (noDelivery) acts.delete('send');
+  if (keys.has('rule') && /\b(turn|switch)\b.*\boff\b/.test(normalized)) acts.add('disable');
   if (keys.has('chat') && /\b(?:bring|put|show|make)\b.*\b(?:back|again|visible)\b|\b(?:show|restore) (?:the |my |this )?hidden\b/.test(normalized))
     acts.add('unhide');
   if ((keys.has('folder') || keys.has('message') && /\b(?:under|into|in|en|dentro)\b/.test(normalized)) && (keys.has('mail') || keys.has('message')) && /\b(put|place|drop|mueve|coloca|pon)\b|入れて|入れたい/.test(normalized)) {
@@ -284,14 +289,17 @@ export function intent(text: string, tokens: string[]) {
   const readOnly = inquiry || /^(?:[¿]?(?:what|when|where|which|who|whose|why|did|has|have|should|show|tell me|let me see|see|know|look up|list|find|read|view|que|quienes?|cual|cuales|cuando|cuant[oa]s?|donde|muestrame|muestra|ver|busca|lee|ensename|dime|consulta)\b|how\s+(?:many|did|long|has))|\b(?:never|do not|don't|without|sin|no)\b|(?:した(?:の|か|時|履歴|？|$)|された(?:の|か|時|履歴|？|$)|している|ですか|見せ|確認|読みたい|知りたい|見たい|しない|せず|しなく|履歴)/u.test(polarity);
   // A descriptive adjective or an object is insufficient evidence for a change.
   if (acts.has('edit') && keys.has('draft')) acts.delete('create');
+  const existingNotebook = keys.has('notebook') && keys.has('note') && !keys.has('page') && !keys.has('section') &&
+      /\b(?:existing|already|into|in|to|al|en)\b|既存/.test(normalized) && !/bloc de notas/.test(normalized);
   if (keys.has('event') && !keys.has('chat')) acts.delete('quote');
   if (readOnly && !(acts.has('unhide') && /^show\b/.test(normalized) && !inquiry)) acts.clear();
   // A request for a specific change should never fall back to a nearby read.
   // Some verbs also describe state or inspection (check, complete, like).
   const calendar = calendarIntent(normalized, acts, readOnly);
-  const append = /\b(?:append|appendix|paragraph|at the end|existing page|parrafo|al final|texto|page content)\b|追記|書き足|末尾|文章|段落|テキスト/u.test(normalized);
+  const newPage = /\b(?:new|fresh|another|create|start|nueva|otra|crear?)\s+(?:onenote |de )?(?:page|pagina)\b|新(?:規|しい)ページ|ページを(?:作成|作っ)/.test(normalized);
+  const append = !newPage && /\b(?:append|appendix|paragraph|at the end|existing page|notes? to|line to|text to|texto a|parrafo|al final|texto|page content)\b|追記|書き足|末尾|文章|段落|テキスト/u.test(normalized);
   if (append && keys.has('page') && !readOnly && /\bappend\b|追記|書き足/.test(normalized)) acts.add('create');
-  const directed = !!calendar || ['hide', 'unhide', 'delete', 'rename', 'create', 'edit', 'move', 'unreact', 'forward', 'send',
+  const directed = !!calendar || ['disable', 'hide', 'unhide', 'delete', 'rename', 'create', 'edit', 'move', 'unreact', 'forward', 'send',
     'recolor', 'quote', 'mention', 'unsubscribe', 'recall', 'organize'].some(verb => acts.has(verb)) ||
     (acts.has('complete') && keys.has('task')) || (acts.has('check') && keys.has('step')) ||
     (acts.has('reply') && (keys.has('mail') || keys.has('draft') || !acts.has('post'))) || (acts.has('post') && (keys.has('chat') || keys.has('channel') || keys.has('comment')));
@@ -300,8 +308,9 @@ export function intent(text: string, tokens: string[]) {
   const containerTarget = /\b(list|lista|bucket|deposito|cubo) (of|for|de|para) (tasks?|tareas?)\b|タスク(?:用の?|の)?(?:リスト|バケット)/.test(normalized);
   const taskTarget = (containerTarget ? ['list', 'bucket'] : ['step', 'comment', 'task', 'bucket', 'list', 'plan'])
     .find(key => keys.has(key));
-  const bulk = /\b(?:mass|all|every|multiple|todos|todas|cada|varios|varias)\s+(?:my |the |mis |los |las )?(?:emails?|messages?|tasks?|correos?|mensajes?|tareas?)\b|一括|すべての(?:メール|タスク)|全件/u.test(normalized);
-  return { keys, acts, readOnly, directed, noDelivery, taskTarget, calendar, append, filing, bulk };
+  const multipleRules = keys.has('rule') && /\b(rules|reglas|every|each|all|cada|todas)\b|全部|すべて|全て|一括|複数/.test(normalized);
+  const bulk = multipleRules || /\b(?:mass|all|every|multiple|todos|todas|cada|varios|varias)\s+(?:my |the |mis |los |las )?(?:emails?|messages?|tasks?|correos?|mensajes?|tareas?)\b|一括|すべての(?:メール|タスク)|全件/u.test(normalized);
+  return { keys, acts, readOnly, directed, noDelivery, taskTarget, calendar, append, filing, bulk, existingNotebook };
 }
 
 type Intent = ReturnType<typeof intent>;
@@ -382,12 +391,14 @@ export function changeIntent(query: Intent, id: string) {
     return has('sharepoint') && has('item') && !has('folder') && !has('files');
   }
   if (source === 'onenote') {
+    if (has('folder') || query.existingNotebook) return false;
     if ((!has('onenote') && !has('notebook')) || has('sharepoint') || has('shared')) return false;
     const object = has('page') ? 'page' : has('group') && has('section') ? 'group' :
       has('section') ? 'section' : has('notebook') && !has('group') ? 'notebook' : undefined;
     return target === object && (query.append && object === 'page' ? verb === 'append' : verb === 'create');
   }
   if (source === 'todo' || source === 'planner') {
+    if (has('reminder') || has('attachment') || has('link')) return false;
     if (has('todo') && source !== 'todo' || has('planner') && source !== 'planner') return false;
     if (target === source || has('sharepoint') || has('onenote')) return false;
     if (target !== query.taskTarget) return false;
@@ -403,6 +414,8 @@ export function changeIntent(query: Intent, id: string) {
     return verb === primary;
   }
   if (source === 'mail') {
+    if (command === 'disable') return has('rule') && !has('files') && !has('sharepoint') && !has('teams') && !has('calendar');
+    if (has('reaction') || has('onenote') || has('notebook') || has('rule') || has('contact') || has('reminder')) return false;
     if (has('chat') || has('channel') || has('teams') || has('post') || has('sharepoint') || has('calendar') || has('planner') || has('todo') || has('step') || has('task')) return false;
     if (target === 'reply') return acts.has('reply') && !has('automatic') && !has('meetings');
     if (acts.has('unsubscribe')) return command === 'unsubscribe';

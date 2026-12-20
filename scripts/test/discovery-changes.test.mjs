@@ -15,6 +15,7 @@ const cases = [
   ["calendar.tentativelyAccept", "Tell the organizer I might attend", "Responde que quizá asista a esta reunión", "会議に仮出席で回答したい"],
   ["calendar.decline", "Turn down the invitation to tomorrow's meeting", "Declina la invitación para mañana", "招待された会議を辞退して"],
   ["calendar.cancel", "Call off the meeting I organized and notify everyone", "Anula la reunión que organicé", "主催の会議を中止して出席者に知らせて"],
+  ["mail.rules.disable", "Turn off the selected Outlook rule", "Desactiva esta regla del buzón", "この受信ルールをオフにして"],
   ["mail.folders.create", "Set up an Outlook folder called Orders", "Crea una carpeta de correo para pedidos", "メール用フォルダーを新しく作って"],
   ["mail.folders.createChild", "Add a subfolder to my inbox", "Añade una subcarpeta a la bandeja de entrada", "受信トレイに子フォルダを追加して"],
   ["mail.folders.rename", "Give this inbox folder a different name", "Renombra la carpeta del buzón", "メールのフォルダ名を変えて"],
@@ -112,7 +113,9 @@ test("unsupported scopes, ambiguous targets and questions never trigger proposal
     eligible: choices.eligible.map(r => r.effect === "read" ? r : { ...r, status: "off" }) };
   for (const task of [
     "Show this Teams chat", "Which chats have I hidden?", "¿Puedo ocultar este chat?", "チャットを非表示にできますか？",
-    "Delete private file", "Delete my personal calendar", "Create a personal document", "Add everyone to my group",
+    "Turn off all inbox rules", "Enable this mail rule", "Is the Inbox rule disabled?", "Can I turn this rule off?",
+    "Desactiva todas las reglas de correo", "¿Está desactivada esta regla de Outlook?", "受信ルールをすべて無効にして",
+    "受信ルールが無効か確認したい", "Delete private file", "Delete my personal calendar", "Create a personal document", "Add everyone to my group",
     "Delete my private SharePoint page", "Send this meeting invitation via email",
     "Move this spreadsheet row", "Move all messages into this folder", "Elimina todas las tareas de Planner",
     "Cancel all meetings in this series", "Cancela toda la serie de reuniones", "会議シリーズ全体をキャンセルして",
