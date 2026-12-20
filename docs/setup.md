@@ -1,0 +1,93 @@
+# Enroll a closed deployment
+
+Use Node 26, `npm ci --ignore-scripts`, Azure CLI and a private operator terminal. Keep identifiers, review output, approvals and deployment values outside the repository and CI logs. Leave sign-in closed throughout setup. Provision separate resources for each environment.
+
+| Registration | Web callback | Static delegated permissions |
+| --- | --- | --- |
+| M365 | M365 origin + `/oauth/callback` | Graph `openid profile offline_access User.Read Mail.Read` |
+| Scope Ferry | Ferry origin + `/oauth/callback` | Graph `openid profile offline_access` and the fixture API's `Fixture.Read Fixture.Write` |
+| Fixture API | None | None. Exposes two admin-only delegated scopes at `api://<backend-app-id>` |
+
+The [M365 catalog](../packages/graph/src/mail.ts) supplies the Graph workload union. The [setup script](../scripts/setup-entra.ts) resolves enabled delegated permission IDs on the intended resource and checks the fixture definitions. Review the catalog revision together with the generated diff. There is no free-form scope option. Run `node --test scripts/setup-entra.test.ts` for the synthetic CLI checks.
+
+## Pin the operator
+
+Use a human operator authorized to manage these dedicated applications and read their service principals, owners, permissions and grants. The Workers need no setup privileges. Use lowercase GUIDs. Verify the account, subscription and tenant against an independent record before querying the signed-in user. Compare its object ID with the expected operator in this tenant.
+
+```sh
+az account list -o table
+az account show --subscription "$SUBSCRIPTION" --query '{account:user.name,subscription:id,tenant:tenantId,cloud:environmentName}'
+az rest --subscription "$SUBSCRIPTION" --method get --url 'https://graph.microsoft.com/v1.0/me?$select=id'
+```
+
+Use these shell functions in the project root. Set the referenced variables privately. The script checks the active user, enabled subscription and tenant on every invocation. It never switches accounts.
+
+```sh
+setup_entra() {
+  node scripts/setup-entra.ts --subscription "$SUBSCRIPTION" --tenant "$TENANT" --operator "$OPERATOR_OID" "$@"
+}
+setup_backend() { setup_entra --kind backend --name "$BACKEND_NAME" "$@"; }
+setup_ferry() {
+  setup_entra --kind ferry --name "$FERRY_NAME" --origin "$FERRY_ORIGIN" --backend-app-id "$BACKEND_ID" "$@"
+}
+setup_m365() { setup_entra --kind m365 --name "$M365_NAME" --origin "$M365_ORIGIN" "$@"; }
+```
+
+## Register and review
+
+Use unique display names and distinct canonical HTTPS origins, without paths or trailing slashes. Skip the fixture and Ferry steps for M365 alone. For **each** command below first read the JSON diff. Check the target, permissions, callback and any trust against the deployment inventory. Only after approval, repeat that exact command with `--apply "$REVIEWED_DIGEST"`, using its displayed digest. Never pipe a fresh digest into apply. The digest detects a changed plan and does not authenticate the reviewer.
+
+1. Run `setup_backend` to create only the API registration. Save the returned `client` as `BACKEND_ID`. Run `setup_backend --client-id "$BACKEND_ID"` to set its identifier URI and create its service principal. Verify v2 access tokens with the optional [acct claim](https://learn.microsoft.com/en-us/entra/identity-platform/optional-claims-reference).
+2. Run `setup_ferry` and `setup_m365` separately. Save each returned `client` as `FERRY_ID` or `M365_ID`. Check that all application IDs differ. Expect organizational multitenant confidential Web clients, `acct` in ID tokens, one callback each, no implicit grant, public client, app roles, passwords or certificates.
+3. Deploy each broker inert with no invitations, routes, previews or workers.dev access. Use different Workers, SQLite Durable Objects, key rings and policies. Pin `ENTRA_CLIENT_ID` to its client ID and `ISSUER` to its own HTTPS origin. Configure the [Workers OIDC binding](https://developers.cloudflare.com/workers/configuration/federated-credentials/oidc-tokens/) as `ENTRA_OIDC`, algorithm `RS256`, audience `api://AzureADTokenExchange`. Record the **deployed** issuer and subject printed at deployment. Independently compare the account and Worker IDs with the intended resources. Never paste a token. The issuer must be `https://oidc.cloudflare.com/accounts/<account-id>` and subject exactly `worker:<worker-id>`. Reject preview suffixes, copied subjects and guessed names.
+4. Review and apply each finalization separately. Expect only creation of the corresponding service principal and one [federated credential](https://learn.microsoft.com/en-us/graph/api/resources/federatedidentitycredential). Repeat all finalization commands without `--apply` and require `changes: []` on each.
+
+```sh
+setup_ferry --client-id "$FERRY_ID" --issuer "$FERRY_CF_ISSUER" --subject "$FERRY_CF_SUBJECT"
+setup_m365 --client-id "$M365_ID" --issuer "$M365_CF_ISSUER" --subject "$M365_CF_SUBJECT"
+```
+
+Directory replication can delay readback. On any failure stop and inspect the exact objects in Entra before retrying. Recover a missing client ID from the dedicated registration and audit trail. Never repeat a create blindly. The script refuses an existing name during bootstrap, ambiguous results and unexpected trust or scope drift. It cannot repair an existing registration or roll back a partial write. Freeze other writers during review and apply.
+
+## Obtain tenant approval separately
+
+For each organization, the administrator independently confirms the publisher, tenant, client ID and the entire static union above. For an external fixture installation first provision the enterprise application for the reviewed API in that tenant. Recheck the tenant and operator there. No approval is needed for the API as a client.
+
+Use Microsoft's [tenant-wide admin consent procedure](https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/grant-admin-consent) separately for each Web application. In the home tenant, after an empty finalization diff, the administrator can instead explicitly run [Azure CLI admin consent](https://learn.microsoft.com/en-us/cli/azure/ad/app/permission#az-ad-app-permission-admin-consent) once per approved client. This grants **all** configured permissions. Stop for any extra permission, resource or application role.
+
+```sh
+az ad app permission admin-consent --subscription "$SUBSCRIPTION" --id "$APPROVED_CLIENT_ID"
+```
+
+Repeat the operator checks in the consenting tenant, set its subscription, tenant and operator variables, then verify the applicable grants read-only.
+
+```sh
+setup_entra --kind m365 --client-id "$M365_ID" --verify-consent
+setup_entra --kind ferry --client-id "$FERRY_ID" --backend-app-id "$BACKEND_ID" --verify-consent
+```
+
+Require exact tenant-wide grants for every listed resource. Individual grants cannot substitute. Record the approved catalog revision and ceiling privately. A missing or refused addition stays pending. Preserve existing choices within the last verified ceiling. For a withdrawal reduce the policy immediately and recheck existing grants. Before expanding permissions, review the new static manifest and serving and rollback builds, approve registration changes independently, then repeat consent verification. A broader token grants no extra local operations.
+
+## Configure and qualify access
+
+- Bind the fixture only through Ferry's `BACKEND` service with `props.gateway` set to `scope-ferry`. Audit other bindings and restrict who can add them. Keep the fixture off all public routes and previews. Pin its `TENANT_ID`, `INVITED_OID`, `BROKER_APP_ID` (Ferry) and `BACKEND_APP_ID` (API). Set Ferry's `BACKEND_APP_ID` to the same API ID.
+- Use native Worker secret bindings. Generate independent random 32-byte keys privately. `BROKER_KEYS` holds an `active` key ID and a `keys` map from ID to unpadded base64url key. For rotation retain the old key, activate the new one and exercise the authority to re-encrypt state. Verify existing grants and rollback compatibility before retiring old keys. Follow [recovery](recovery.md) for compromise.
+- Begin with `BROKER_POLICY` set to `{"version":"closed","tenants":{}}`. After approval, add only the invited organization's tenant GUID and **one** verified member object ID. Require positive membership evidence (`acct=0`). Use this synthetic shape for M365. For Ferry substitute `Fixture.Read` and `Fixture.Write` in both scope lists, and `fixture.read` and `fixture.write` in rights. Increment the private policy version on every change.
+
+```json
+{
+  "version": "staging-1",
+  "tenants": {
+    "11111111-1111-4111-8111-111111111111": {
+      "invited": ["22222222-2222-4222-8222-222222222222"],
+      "approved": ["User.Read", "Mail.Read"],
+      "reviewed": ["User.Read", "Mail.Read"],
+      "rights": ["mail.read"]
+    }
+  }
+}
+```
+
+`reviewed` bounds possible resource scopes, `approved` records administrator approval, and `rights` limits selectable operations. Users start with choices off. To cut off a lost connection, withdraw the invitation, activate the authority and verify denial of **all** that member's grants on this deployment. Local client deletion alone may leave grants valid.
+
+Use separate [custom domains](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/) for the two brokers. Review DNS ownership, conflicting records, TLS and a rollback target before binding each origin. Keep alternative ingress disabled. Verify the resource is exactly the issuer plus `/mcp`. Check the reviewed Codex client ID `https://chatgpt.com/oauth/codex/client.json`, S256 and the exact loopback callback `http://127.0.0.1:<port>/callback` or `http://localhost:<port>/callback`. Never add those client redirects to Entra. Before opening access, test a real delegated redemption and refresh from each intended authority, rejection of guests and uninvited users, revocation and attempted direct fixture access. Synthetic setup checks cannot establish live federation or tenant consent.
