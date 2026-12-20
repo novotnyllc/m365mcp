@@ -136,6 +136,14 @@ test("unsupported scopes, ambiguous targets and questions never trigger proposal
   const readOnly = { ...choices, rights: choices.rights.filter(r => r.effect === "read"),
     eligible: choices.eligible.map(r => r.effect === "read" ? r : { ...r, status: "off" }) };
   for (const task of [
+    "Add a comment in Excel", "Create a new workbook with a sheet in Excel", "Add a tab to Teams",
+    "Comment on cells B2:B9 in Excel", "Add a chart to this worksheet in Excel", "Add a comment on Excel B2 mentioning Lee",
+    "Add a button to this Excel cell with a comment", "Add a worksheet and insert a chart into the Excel workbook",
+    "Put a Word file at the root of my drive", "Create a shortcut to a Word file in the OneDrive root",
+    "Add a button to this Excel worksheet", "Agrega un botón a la hoja de Excel", "Excelのシートにボタンを追加して",
+    "Add a column to this Excel worksheet", "Add a worksheet to the shared Excel workbook",
+    "Crea una hoja", "Pon un comentario en varias celdas de Excel", "Añade una fila a la hoja de Excel",
+    "Excelシートを複製して", "ExcelのA2とB3にコメントを追加して", "共有のExcelブックにシートを追加して",
     "Replace the text file in my drive root", "Create then delete a Word document in my OneDrive root",
     "Reemplaza el archivo de texto en la raíz de mi unidad", "OneDriveのルートでテキストファイルを置換して",
     "Create a Word document in a OneDrive subfolder", "Create a Word document in the root of SharePoint",
