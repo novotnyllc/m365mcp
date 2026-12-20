@@ -15,6 +15,7 @@ import { fileChecks, rootChecks, rootEvidence } from "./file-evidence.ts";
 import { a1, addressSegment, checkCells, workbookSelection } from "./workbook-selection.ts";
 import { validateCalculation, workbookFields, workbookHelpers } from "./workbook.ts";
 import { referenceExample, referencePattern, validateConsumers, type ReferenceRules } from "./references.ts";
+import { eventRoleRoute } from "./event-roles.ts";
 
 const inputs = {
   ...identifiers,
@@ -35,7 +36,7 @@ export type ReadSpec = ReferenceRules & {
 } & (
   { method: "GET"; driveSearch?: true; mailAttachmentParent?: true; taskData?: TaskData; binary?: Media; skipSelect?: true; skipTop?: true; pagingKey?: "$skip" | "$skiptoken" | "$skipToken";
     sharedMailbox?: true; sharedMailboxMember?: true; sharedMember?: Workload; sharedResource?: Workload;
-    teamsText?: true; teamsUser?: true;
+    ownPlanner?: true; teamsText?: true; teamsUser?: true;
     calendarWindow?: true; calendarShared?: boolean;
     workbook?: true; expandParent?: "parentNotebook" | "parentSectionGroup" | "parentSection";
     siteSearch?: true; listTitle?: true;
@@ -106,6 +107,22 @@ function validateRoot(spec: ReadSpec) {
     drive.from[0] === "files.drives.list" && !drive.global && !drive.parents?.length);
 }
 
+// These two documented beta selectors have no reviewed /me equivalent.
+// Resolve the sole slot from the checked account, never from caller input.
+function validateOwnPlanner(spec: ReadSpec) {
+  const tasks = spec.op === "tasks.planner.unifiedAssigned";
+  const collection = tasks ? "tasks_v2" : "plans_v2";
+  const fields = { id: "id", displayName: "string", ...(tasks && { status: { nullable: "string" } }) };
+  requireSpec(spec.method === "GET" && spec.ownPlanner === true && spec.version === "beta" &&
+    (tasks || spec.op === "tasks.planner.unifiedPlans") && spec.target === "users" && spec.scope === "Tasks.Read" &&
+    spec.path === "/users/{user-id}/planner/" + collection && spec.documentation === "planneruser-list-" + collection &&
+    spec.operationId === (tasks ? "users.planner.ListTasks_v2" : "users.planner.ListPlans_v2") &&
+    spec.paging === "page" && !spec.skipTop && !spec.skipSelect && !spec.pagingKey && !spec.filter &&
+    !spec.matchArgs && !spec.expandParent && !spec.consumes && !Object.keys(spec.args ?? {}).length &&
+    !Object.keys(spec.ids ?? {}).length && JSON.stringify(spec.fields) === JSON.stringify(fields) &&
+    spec.produces?.field === "id" && spec.produces.kind === (tasks ? "tasks.planner.unifiedTask" : "tasks.planner.unifiedPlan"));
+}
+
 function parameters(spec: ReadSpec) {
   validateTeams(spec);
   const { args = {}, ids = {} } = spec;
@@ -145,6 +162,10 @@ function parameters(spec: ReadSpec) {
   const parts = spec.path.split("/");
   requireSpec(parts.shift() === "" && fieldName(spec.target) && parts[0] === spec.target);
   sitePolicy(spec, bound);
+  if ("ownPlanner" in spec || spec.op === "tasks.planner.unifiedAssigned" || spec.op === "tasks.planner.unifiedPlans" ||
+      /^\/users\/[^/]+\/planner\//i.test(spec.path)) {
+    validateOwnPlanner(spec);
+  }
   if (spec.path === "/me/drive/root" || spec.op === "files.drive.root.get" ||
       spec.produces?.kind === "files.driveRoot" || "rootEvidence" in spec) {
     validateRoot(spec);
@@ -154,16 +175,19 @@ function parameters(spec: ReadSpec) {
   const sharedMailboxHelpers = sharedMailPolicy(spec, bound);
   if (spec.path === "/users") requireSpec(args.email === "smtp");
   const binaryHelpers = spec.method === "GET" && spec.binary !== undefined ? mediaSpec(spec, bound) : undefined;
+  const roleLookup = eventRoleRoute(spec);
   if (spec.method === "GET" && spec.driveSearch !== undefined) {
     validateDriveSearch(spec);
     bound.add("q");
   }
   for (const segment of parts) {
+    if (spec.method === "GET" && spec.ownPlanner && segment === "{user-id}") continue;
     if (window === "utc" && segment === occurrenceSegment) continue;
     if (sharedMailboxHelpers && segment === inboxSegment) continue;
     if (spec.method === "GET" && spec.driveSearch && segment === searchSegment) continue;
     if (spec.method === "GET" && spec.workbook && segment === addressSegment) continue;
     if (segment === "$value" && spec.method === "GET" && spec.binary === "photo") continue;
+    if (roleLookup && segment === roleLookup && segment === parts.at(-1)) continue;
     if (/^[a-zA-Z][a-zA-Z0-9_.-]*$/.test(segment)) continue;
     const slot = /^\{([a-zA-Z][\w-]*|id\|name)\}$/.exec(segment)?.[1];
     requireSpec(slot && Object.hasOwn(ids, slot));
@@ -462,7 +486,7 @@ export function defineRead(descriptor: ReadSpec) {
       ...(spec.method === "GET" ? { filter: spec.filter, skipSelect: spec.skipSelect,
         sharedMailboxMember: spec.sharedMailboxMember, sharedMailbox: spec.sharedMailbox, sharedMailboxHelpers,
         sharedMember: spec.sharedMember, sharedResource: spec.sharedResource, sharedHelpers: shared?.helpers,
-        teamsText: spec.teamsText, teamsUser: spec.teamsUser,
+        ownPlanner: spec.ownPlanner, teamsText: spec.teamsText, teamsUser: spec.teamsUser,
         binary, binaryHelpers, mailAttachmentHelpers, taskData, deltaExpand: taskData === "delta" ? "details" : undefined, calendarWindowDays: spec.calendarWindow && windowDays, calendarShared: spec.calendarShared,
         workbookHelpers: workbook ? workbookHelpers(operationId, op) : undefined,
         siteSearch: spec.siteSearch, listTitle: spec.listTitle,
@@ -486,6 +510,10 @@ export function defineRead(descriptor: ReadSpec) {
     const args = parsed.data;
     if (window) calendarWindow(args, window === "utc");
     const resolved = path.replace(/\{([\w-]+|id\|name)\}/g, (_, slot: string) => {
+      if (spec.method === "GET" && spec.ownPlanner && slot === "user-id") {
+        memberAccount(identity);
+        return String(identity?.oid);
+      }
       if (window === "utc" && (slot === "startDateTime" || slot === "endDateTime")) return String(args[slot]);
       if (spec.method === "GET" && spec.driveSearch && slot === "q") return driveLiteral(args.q);
       if (spec.workbook && slot === "address" && typeof args.address === "string") return args.address;
