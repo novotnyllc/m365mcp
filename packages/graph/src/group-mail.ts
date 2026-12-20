@@ -1,3 +1,4 @@
+import { groupCalendarPolicy } from "./calendar-group.ts";
 import { createHash } from "node:crypto";
 import type { ReadSpec } from "./contracts.ts";
 import { GraphError, object } from "./mail.ts";
@@ -131,6 +132,7 @@ type Policy = {
 };
 
 export function groupMailPolicy(spec: ReadSpec): Policy {
+  if (spec.op.startsWith("calendar.membership.")) return { ...groupMembershipProbe(spec.operationId), ...groupCalendarPolicy(spec) };
   const expected = [...selected, ...directoryReads, planner].find(candidate => candidate.op === spec.op);
   const { label: _label, description: _desc, example: _example, terms: _terms, topic, source: _source, ...wire } = spec;
   if (!expected || topic !== (expected === planner ? "tasks.planner" : "mail.groups") ||

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { sharedCalendarReads, pendingSharedCalendarReads } from "../../../packages/graph/src/reads/calendar-shared.ts";
+import { groupCalendarReads } from "../../../packages/graph/src/reads/calendar-group.ts";
 import { selfCalendarReads } from "../../../packages/graph/src/reads/calendar-self.ts";
 import { calendarDeltaReads } from "../../../packages/graph/src/reads/calendar-delta.ts";
 import { reads, reminderView } from "../../../packages/graph/src/reads/calendar.ts";
@@ -328,18 +329,27 @@ const selfProofs = selfCalendarReads.flatMap(({ transport: t }): Resolution[] =>
     reason: "Same documented selector, delegated scope, fields, issuer chain, page policy and parameter set. " + owner }];
 });
 
-export function assertSelfEvidence(input: Evidence) {
+const groupProofs = groupCalendarReads.flatMap(({ transport: t }): Resolution[] => {
+  const reason = "Require verified direct group membership on both sides of the read and separate delegated group authority. " +
+    (t.documentation === "calendar-get" ? "Only return calendar name and color." : "Only disclose events with normal sensitivity.");
+  return [{ ...t, kind: "selected", transportId: t.id, sourceId: "v1.0:" + t.operationId, reason },
+    { ...t, kind: "alternate", transportId: t.id, sourceId: "beta:" + t.operationId, version: "beta",
+      reason: "Same group selector, paging, parameters, scope and projection. " + reason }];
+});
+
+export function assertCalendarOperations(input: Evidence) {
   const sources = new Map(input.sources.map(row => [row.id, row]));
-  for (const proof of selfProofs) {
+  for (const proof of [...selfProofs, ...groupProofs]) {
     assert(proof.kind === "selected" || proof.kind === "alternate");
     const row = sources.get(proof.sourceId);
     const page = proof.version + ":api/" + proof.documentation + ".md";
-    const scope = input.pageScopes.get(page + "#" + proof.sourceId) ?? input.pageScopes.get(page);
+    const specific = input.pageScopes.get(page + "#" + proof.sourceId);
+    const scope = proof.documentation === "calendar-get" ? specific : specific ?? input.pageScopes.get(page);
     assert(row?.kind === "operation" && row.method === "GET" && row.version === proof.version && !row.body &&
       row.id === row.version + ":" + row.operationId && row.path === proof.path && row.selector === proof.target &&
       row.documentation.includes(proof.documentation) &&
       row.scopes.includes(proof.scope) && scope?.includes(proof.scope) && !input.unsupported?.has(page) &&
-      input.apiRequests?.get(page)?.has("GET " + shape(row)), "unverified signed-in calendar request " + proof.sourceId);
+      input.apiRequests?.get(page)?.has("GET " + shape(row)), "unverified calendar request " + proof.sourceId);
     const ids = [...proof.path.matchAll(/\{([\w-]+)\}/g)].map(match => match[1]);
     const dates = /\/(?:calendarView|instances)$/.test(proof.path) ? ["startDateTime", "endDateTime"] : [];
     const pageArgs = proof.paging === "page" ?
@@ -349,7 +359,7 @@ export function assertSelfEvidence(input: Evidence) {
 }
 
 export function assertEvidence(input: Evidence) {
-  assertSelfEvidence(input);
+  assertCalendarOperations(input);
   assertDeltaEvidence(input);
 }
 
@@ -367,6 +377,7 @@ export function assertDeltaEvidence(input: Evidence) {
 export const resolutions: readonly Resolution[] = [
   ...deltaProofs,
   ...selfProofs,
+  ...groupProofs,
   action("dismissReminder", "update", "Dismiss one due reminder for a corroborated event in the default calendar."),
   action("snoozeReminder", "update", "Move one due reminder to an approved future UTC time before the event starts."),
   { ...reminderProof, kind: "omission", sourceId: reminders.operationId,

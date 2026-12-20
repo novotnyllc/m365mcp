@@ -144,9 +144,9 @@ function parameters(spec: ReadSpec) {
   const shared = sharedPolicy(spec, bound);
   const library = libraryPolicy(spec, bound);
   const groupMail = spec.method === "GET" && spec.groupMail === true ? groupMailPolicy(spec) : undefined;
-  if ("groupMail" in spec || spec.op.startsWith("mail.groups.") || spec.op === "tasks.planner.membershipPlans" ||
-      spec.produces?.kind.startsWith("mail.group") ||
-      Object.values(spec.consumes ?? {}).some(rule => rule.kind.startsWith("mail.group")) ||
+  if ("groupMail" in spec || spec.op.startsWith("mail.groups.") || spec.op.startsWith("calendar.membership.") || spec.op === "tasks.planner.membershipPlans" ||
+      spec.produces?.kind.startsWith("mail.group") || spec.produces?.kind.startsWith("calendar.membership.") ||
+      Object.values(spec.consumes ?? {}).some(rule => rule.kind.startsWith("mail.group") || rule.kind.startsWith("calendar.membership.")) ||
       /^\/me\/memberOf(?:\/|$)|^\/groups\/[^/]+(?:$|\/(?:members|owners|conversations|threads|posts)(?:\/|$))/i.test(spec.path)) {
     requireSpec(groupMail || library?.library === "shared");
   }

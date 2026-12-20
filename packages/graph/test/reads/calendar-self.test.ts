@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
+import { groupCalendarSpecs } from "../../src/calendar-group.ts";
+import { groupCalendarReads } from "../../src/reads/calendar-group.ts";
+import { groupMembership } from "../../src/reads/mail-groups.ts";
 import { selfCalendarSpecs } from "../../src/calendar-self.ts";
 import { defineRead } from "../../src/contracts.ts";
 import { selfCalendarReads } from "../../src/reads/calendar-self.ts";
@@ -43,7 +46,8 @@ test("all signed-in calendar routes stay held, with a closed authority and selec
   }
 });
 
-test("a protected series, calendar and group stay bound across detail, exceptions and attachment metadata", async t => {
+function setup(t: TestContext, contracts = selfCalendarReads) {
+  const rights: string[] = [];
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
   const store = new Map<string, string>();
@@ -55,9 +59,9 @@ test("a protected series, calendar and group stay bound across detail, exception
       store.set(token, value);
       return token;
     },
-  }), { exec(query, ...args) { return db.prepare(query).all(...args); } }, selfCalendarReads);
+  }), { exec(query, ...args) { return db.prepare(query).all(...args); } }, contracts);
   const grant: GraphGrant = { identity, clientId: "client", lineage: "line", generation: 1, revision: 1, rev: "rev", policyVersion: "one",
-    rights: selfCalendarReads.map(c => c.right), recheck() {}, dispatch(_, prepare) { return prepare("synthetic")(); } };
+    rights: contracts.map(c => c.right), recheck() {}, dispatch(op, prepare) { rights.push(op); return prepare("synthetic")(); } };
   const calls: URL[] = [];
   const replies: unknown[] = [];
   t.mock.method(globalThis, "fetch", async (request: Request) => {
@@ -66,6 +70,11 @@ test("a protected series, calendar and group stay bound across detail, exception
     assert.ok(replies.length);
     return Response.json(replies.shift());
   });
+  return { reader, grant, calls, replies, rights };
+}
+
+test("a protected series, calendar and group stay bound across detail, exceptions and attachment metadata", async t => {
+  const { reader, grant, calls, replies } = setup(t);
   const run = (op: string, args: Record<string, unknown>) => reader.read(grant, "calendar.self." + op, args);
   replies.push({ value: [{ id: "Group=", name: "A" }, { id: "Other=", name: "B" }] });
   const groups = await run("groups", {});
@@ -103,4 +112,73 @@ test("a protected series, calendar and group stay bound across detail, exception
   const files = await run("grouped.attachments", args);
   assert.deepEqual(files.items, [file]);
   assert.doesNotMatch(JSON.stringify([groups, calendars, events, detail, instances, files]), /PRIVATE|Event=|Calendar=|Group=|Exception=|Other=|seriesMasterId/);
+});
+
+test("direct Microsoft 365 membership proves only the group selector, with fresh checks on both sides of each read", async t => {
+  const { reader, grant, calls, replies, rights } = setup(t, [groupMembership, ...groupCalendarReads]);
+  const membership = groupMembership.right.id;
+  const first = { "@odata.type": "#microsoft.graph.group", id: "33333333-3333-4333-8333-333333333333", displayName: "Team", groupTypes: ["Unified"] };
+  const second = { ...first, id: "44444444-4444-4444-8444-444444444444" };
+  const pass = { value: [first, second] };
+  replies.push(pass);
+  const groups = await reader.read(grant, membership, {});
+  const selected = { groupId: groups.items[0]?.id };
+  const run = (op: string, args: Record<string, unknown>) => reader.read(grant, "calendar.membership." + op, args);
+  const event = { ...master, sensitivity: "normal" };
+  const other = ["personal", "private", "confidential"].map(sensitivity => ({ ...event, sensitivity, subject: "PRIVATE" }));
+  const success = async (op: string, args: Record<string, unknown>, data: object, suffix: string) => {
+    replies.push(pass, data, pass);
+    const result = await run(op, args);
+    assert.deepEqual(rights.slice(-3), [membership, "calendar.membership." + op, membership]);
+    assert.deepEqual(calls.slice(-3).map(c => c.pathname),
+      ["/v1.0/me/memberOf", "/v1.0/groups/" + first.id + suffix, "/v1.0/me/memberOf"]);
+    assert.doesNotMatch(JSON.stringify(result), /PRIVATE|33333333|44444444|Event=|Exception=|groupTypes|sensitivity/);
+    assert.equal(result.items.length, 1);
+    return result.items[0]!;
+  };
+  assert.deepEqual(await success("primary", selected, calendar, "/calendar"), { name: "Team", color: "blue" });
+  const view = await success("view", { ...selected, ...range }, { value: [{ ...instance, sensitivity: "normal" }, ...other] }, "/calendarView");
+  assert.equal(view.type, "exception");
+  assert.equal(view.id, undefined);
+  for (const [list, item, prefix] of [["events", "event", ""], ["defaultEvents", "defaultEvent", "/calendar"]] as const) {
+    const summary = await success(list, selected, { value: [event, ...other] }, prefix + "/events");
+    const args = { ...selected, eventId: summary.id };
+    const detail = await success(item, args, event, prefix + "/events/Event%3D");
+    assert.equal(detail.id, summary.id);
+    const count = calls.length;
+    await assert.rejects(run(item, { ...args, groupId: groups.items[1]?.id }));
+    await assert.rejects(run(prefix ? "event" : "defaultEvent", args));
+    await assert.rejects(run(list, { groupId: first.id }));
+    const op = "calendar.membership." + list;
+    for (const omitted of [op, membership]) {
+      await assert.rejects(reader.read({ ...grant, rights: grant.rights.filter(r => r.id !== omitted) }, op, selected));
+    }
+    assert.equal(calls.length, count);
+    replies.push(pass, { ...event, sensitivity: "private" }, pass);
+    await assert.rejects(run(item, args));
+    replies.push(pass, { value: [master] }, pass);
+    await assert.rejects(run(list, selected));
+  }
+  replies.push(pass, { value: [event] }, { value: [second] });
+  await assert.rejects(run("events", selected));
+  replies.push({ value: [{ ...first, groupTypes: [] }] });
+  const count = calls.length;
+  await assert.rejects(run("events", selected));
+  assert.equal(calls.length, count + 1);
+  assert.equal(replies.length, 0);
+});
+
+test("group calendar reads cannot inherit another resource grant or lose their membership guard", () => {
+  assert.equal(groupCalendarReads.length, 6);
+  for (const spec of groupCalendarSpecs()) {
+    const read = groupCalendarReads.find(r => r.right.id === spec.op);
+    assert.ok(read && evidenceReads.includes(read) && !extraReads.includes(read));
+    assert.deepEqual(read.right.scopes, ["Group.Read.All"]);
+    const { label, terms, example } = read.operation;
+    for (const change of [{ scope: "GroupMember.Read.All" }, { scope: "Calendars.ReadBasic" }, { groupMail: false },
+      { consumes: {} }, { path: "/groups/{group-id}/conversations" }, { fields: { body: "string" } }, { calendarWindow: false }]) {
+      assert.throws(() => defineRead(Object.assign({ ...spec, label, terms, example, topic: "calendar.membership",
+        source: "Calendar", description: "Test" }, change)));
+    }
+  }
 });

@@ -53,7 +53,7 @@ async function probe(args: Row, mail: string, get: (url: string) => Promise<Row>
 
 // Omit private event content and references even for a delegate who can see
 // private items. An empty filtered page can still have a continuation.
-function ordinary(row: unknown) {
+export function ordinary(row: unknown) {
   provider(object(row));
   switch (row.sensitivity) {
     case "normal": return true;
