@@ -13,6 +13,7 @@ const wire = (text: string) => ({ jsonrpc: "2.0", id: 1, result: result(text) })
 function harness(selected: readonly Right[], respond = () => Response.json(wire("sample"))) {
   const calls: Request[] = [];
   const dispatches: string[] = [];
+  const identity = { async getToken() { return "gateway.proof.signature"; } };
   const access = {
     rights: selected,
     recheck() {},
@@ -26,20 +27,24 @@ function harness(selected: readonly Right[], respond = () => Response.json(wire(
       method: "POST", body: typeof body === "string" ? body : JSON.stringify(body),
       headers: {
         "Content-Type": "application/json", Authorization: "Bearer caller-secret", Cookie: "session=caller-secret",
-        "X-Scope-Ferry-Contract": "caller-secret", "X-Forwarded-Host": "caller-secret", ...headers,
+        "X-Scope-Ferry-Contract": "caller-secret", "X-Forwarded-Host": "caller-secret",
+        "X-Scope-Ferry-Identity": "caller-secret", ...headers,
       },
     });
     return handle(request, access, {
-      async fetch(request) {
-        calls.push(request);
-        return respond();
+      BACKEND_OIDC: identity,
+      BACKEND: {
+        async fetch(request) {
+          calls.push(request);
+          return respond();
+        },
       },
     });
   }
   async function json(body: unknown, headers = {}) {
     return JSON.parse(await (await send(body, headers)).text());
   }
-  return { calls, dispatches, access, send, json };
+  return { calls, dispatches, access, identity, send, json };
 }
 
 test("initialize, ping and filtered listings are local and use the same contract as calls", async () => {
@@ -77,8 +82,9 @@ test("reconstructs the exact private request and projects the result without cal
   assert.equal(request.method, "POST");
   assert.equal(request.redirect, "manual");
   assert.deepEqual(Object.fromEntries(request.headers), {
+    "x-scope-ferry-identity": "gateway.proof.signature",
     accept: "application/json, text/event-stream", authorization: "Bearer same-broad-upstream-token",
-    "content-type": "application/json", "mcp-protocol-version": "2025-11-25", "x-scope-ferry-contract": "fixture-v1",
+    "content-type": "application/json", "mcp-protocol-version": "2025-11-25", "x-scope-ferry-contract": "fixture-v2",
   });
   assert.equal(await request.text(), JSON.stringify({ ...readCall, id: 1 }));
 });
@@ -101,7 +107,7 @@ test("a write requires its own current local grant even when the upstream bearer
 
 test("unreviewed contracts stay hidden and cannot dispatch", async () => {
   for (const changed of [
-    { revision: "fixture-v2" }, { effect: "write" }, { mode: "admin" }, { scopes: ["Fixture.Write"] },
+    { revision: "fixture-v1" }, { effect: "write" }, { mode: "admin" }, { scopes: ["Fixture.Write"] },
     { limits: { ...read.limits, arguments: { target: "other" } } }, { id: "fixture.new" },
   ]) {
     const { json, dispatches } = harness([{ ...read, ...changed }]);
@@ -170,4 +176,29 @@ test("rechecks after the body arrives and before releasing a delayed result", as
   });
   await assert.rejects(after.send(readCall), /revoked/);
   assert.equal(after.calls.length, 1);
+});
+
+test("only an authorized call obtains a fresh internal assertion and rechecks before dispatch", async () => {
+  const { calls, dispatches, access, identity, send, json } = harness([read]);
+  let issued = 0;
+  identity.getToken = async () => "gateway.proof." + ++issued;
+  await send(rpc("tools/list"));
+  await send(writeCall);
+  assert.equal(issued, 0);
+  await send(readCall);
+  await send(readCall);
+  assert.deepEqual(calls.map(call => call.headers.get("X-Scope-Ferry-Identity")), ["gateway.proof.1", "gateway.proof.2"]);
+  identity.getToken = async () => { throw Error("private-claim"); };
+  const failed = await json(readCall);
+  assert.equal(failed.error.code, -32603);
+  assert.doesNotMatch(JSON.stringify(failed), /private-claim/);
+  identity.getToken = async () => "invalid";
+  assert.equal((await json(readCall)).error.code, -32603);
+  identity.getToken = async () => {
+    access.recheck = () => { throw Error("revoked"); };
+    return "gateway.proof.late";
+  };
+  await assert.rejects(send(readCall), /revoked/);
+  assert.equal(dispatches.length, 2);
+  assert.equal(calls.length, 2);
 });

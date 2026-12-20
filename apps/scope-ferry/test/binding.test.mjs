@@ -64,11 +64,12 @@ async function connect(send, microsoft, choices) {
 test("workerd orders standalone SQLite grants and dispatches through the private binding", async () => {
   const [service] = gateway.services;
   const [object] = gateway.durable_objects.bindings;
-  const [oidc] = gateway.oidc_tokens;
+  const [oidc, proof] = gateway.oidc_tokens;
   assert.equal(gateway.workers_dev, false);
   assert.equal(gateway.preview_urls, false);
   assert.equal(service.service, backend.name);
   assert.deepEqual(oidc, { binding: "ENTRA_OIDC", alg: "RS256", audience: "api://AzureADTokenExchange" });
+  assert.deepEqual(proof, { binding: "BACKEND_OIDC", alg: "RS256", audience: "urn:scope-ferry:fixture" });
   assert.deepEqual(gateway.migrations[0].new_sqlite_classes, [object.class_name]);
   const { privateKey, publicKey } = await generateKeyPair("RS256");
   const jwk = await exportJWK(publicKey);
@@ -80,9 +81,25 @@ test("workerd orders standalone SQLite grants and dispatches through the private
     iss: authority + "/v2.0", azp: ENTRA_CLIENT_ID, sub: "test", oid, tid: tenant, acct: 0, ver: "2.0",
     iat: now, nbf: now, exp: now + 600, aud: BACKEND_APP_ID, scp: scopes.join(" "),
   }).setProtectedHeader({ alg: "RS256", kid: "fixture" }).sign(privateKey);
+  const signing = await generateKeyPair("RS256", { modulusLength: 3072 });
+  const workerKey = { ...await exportJWK(signing.publicKey), kid: "worker" };
+  const issuer = "https://oidc.cloudflare.com/accounts/" + randomBytes(16).toString("hex");
+  const subject = "worker:" + randomBytes(16).toString("hex");
+  const assertion = (sub = subject, execution = "deployed") => new SignJWT({
+    iss: issuer, sub, execution, aud: proof.audience, jti: crypto.randomUUID(), iat: now, nbf: now, exp: now + 300,
+  }).setProtectedHeader({ alg: "RS256", kid: workerKey.kid }).sign(signing.privateKey);
   const policy = { invited: [oid], approved: scopes, reviewed: scopes, rights: ["fixture.read", "fixture.write"] };
   const microsoft = provider(null, { tid: tenant, oid, clientId: ENTRA_CLIENT_ID });
   microsoft.fields = { access_token: token, scope: scopes.join(" "), expires_in: 600 };
+  const issuerWorker = (name, issue) => ({
+    name, compatibilityDate: gateway.compatibility_date, modules: true,
+    script: `import { WorkerEntrypoint } from "cloudflare:workers";
+      export default class extends WorkerEntrypoint {
+        async getToken() { return (await this.env.ISSUE.fetch("https://fixture.invalid/")).text(); }
+      }`,
+    serviceBindings: { ISSUE: async () => new Response(await issue()) },
+  });
+  let issued = 0;
   const runtime = new Miniflare(convertV4MiniflareOptions({
     cf: false, host: "127.0.0.1",
     workers: [{
@@ -97,28 +114,41 @@ test("workerd orders standalone SQLite grants and dispatches through the private
       durableObjects: { [object.name]: { className: object.class_name, useSQLite: true } },
       serviceBindings: {
         [service.binding]: { name: service.service, props: service.props },
-        [oidc.binding]: "oidc",
+        [oidc.binding]: "oidc", [proof.binding]: "proof",
       },
       async outboundService(request) {
         const response = await microsoft.fetch(request);
         return new Response(await response.text(), { status: response.status });
       },
-    }, {
-      name: "oidc", compatibilityDate: gateway.compatibility_date, modules: true,
-      script: `import { WorkerEntrypoint } from "cloudflare:workers";
-        export default class extends WorkerEntrypoint {
-          async getToken() { return (await this.env.ISSUE.fetch("https://fixture.invalid/")).text(); }
-        }`,
-      serviceBindings: { ISSUE: async () => new Response(await microsoft.assertion.getToken()) },
-    }, {
+    }, issuerWorker("oidc", () => microsoft.assertion.getToken()), issuerWorker("proof", () => {
+      issued++;
+      return assertion();
+    }), {
       name: "sibling", compatibilityDate: gateway.compatibility_date, modules: true,
-      script: "export default { fetch(request, env) { return env.OTHER.fetch(request); } }",
-      serviceBindings: { OTHER: { name: backend.name, props: { gateway: "sibling" } } },
+      script: `export default {
+        async fetch(request, env) {
+          const headers = new Headers({
+            "Authorization": request.headers.get("Authorization"), "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream", "MCP-Protocol-Version": "2025-11-25",
+            "X-Scope-Ferry-Contract": "fixture-v2",
+          });
+          const proof = request.headers.get("X-Scope-Ferry-Identity");
+          if (proof) headers.set("X-Scope-Ferry-Identity", proof);
+          return env.OTHER.fetch(new Request("https://backend.invalid/mcp", {
+            method: "POST", headers, body: await request.text(), redirect: "manual",
+          }));
+        }
+      }`,
+      serviceBindings: { OTHER: { name: backend.name, props: service.props } },
     }, {
       name: backend.name, compatibilityDate: backend.compatibility_date, modules: true,
       script: await bundle(resolve(fixture, backend.main)),
-      bindings: { TENANT_ID: tenant, INVITED_OID: oid, BROKER_APP_ID: ENTRA_CLIENT_ID, BACKEND_APP_ID },
+      bindings: {
+        TENANT_ID: tenant, INVITED_OID: oid, BROKER_APP_ID: ENTRA_CLIENT_ID, BACKEND_APP_ID,
+        BACKEND_OIDC_ISSUER: issuer, BACKEND_OIDC_SUBJECT: subject,
+      },
       outboundService(request) {
+        if (request.url === issuer + "/.well-known/jwks.json") return Response.json({ keys: [workerKey] });
         assert.equal(request.url, authority + "/discovery/v2.0/keys");
         return Response.json({ keys: [{ ...jwk, kid: "fixture" }] });
       },
@@ -127,7 +157,10 @@ test("workerd orders standalone SQLite grants and dispatches through the private
   try {
     const send = (path, init) => runtime.dispatchFetch(ISSUER + path, { ...init, redirect: "manual" });
     const call = (grant, name, args) => send("/mcp", {
-      method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + grant.access_token },
+      method: "POST", headers: {
+        "Content-Type": "application/json", Authorization: "Bearer " + grant.access_token,
+        "X-Scope-Ferry-Identity": "untrusted.caller.marker",
+      },
       body: JSON.stringify({ jsonrpc: "2.0", id: 57, method: "tools/call", params: { name, arguments: args } }),
     });
     const read = grant => call(grant, "fixture_read", { target: "sample" });
@@ -149,19 +182,26 @@ test("workerd orders standalone SQLite grants and dispatches through the private
     const revoke = new URLSearchParams({ client_id, token: writer.refresh_token });
     assert.equal((await send("/revoke", { method: "POST", body: revoke })).status, 200);
     assert.equal((await write(writer)).status, 401);
-    for (const name of [backend.name, "sibling"]) {
+    assert.equal(issued, 3);
+    for (const [name, identity] of [
+      [backend.name], ["sibling"], ["sibling", await assertion("worker:other")],
+      ["sibling", await assertion(subject + ":preview:test", "preview")],
+      ["sibling", await assertion(subject, "preview")],
+    ]) {
       const worker = await runtime.getWorker(name);
       const denied = await worker.fetch("https://backend.invalid/mcp", {
         method: "POST",
         headers: {
           Authorization: "Bearer " + token, "Content-Type": "application/json",
           Accept: "application/json, text/event-stream", "MCP-Protocol-Version": "2025-11-25",
-          "X-Scope-Ferry-Contract": "fixture-v1",
+          "X-Scope-Ferry-Contract": "fixture-v2",
+          ...(identity ? { "X-Scope-Ferry-Identity": identity } : {}),
         },
         body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call",
           params: { name: "fixture_read", arguments: { target: "sample" } } }),
       });
-      assert.equal(denied.status, 403);
+      assert.equal(denied.status, 403, name + " denial with assertion " + Boolean(identity));
+      assert.equal((await denied.text()).length, 0);
     }
   } finally {
     await runtime.dispose();
