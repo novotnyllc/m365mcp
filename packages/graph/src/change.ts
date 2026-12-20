@@ -44,7 +44,7 @@ function scalar(key: Key) {
 }
 
 // Only reviewed, compiled descriptors reach the registry. No request can supply a route or schema.
-export function defineChange(descriptor: ChangeSpec) {
+function compileChange(descriptor: ChangeSpec) {
   const spec = structuredClone(descriptor);
   const { op, revision, scope, target, version, path, method, fields, ids, consumes, preflight, guard,
     status, operationId, documentation, topic, source, terms, label, description } = spec;
@@ -237,7 +237,15 @@ export function defineChange(descriptor: ChangeSpec) {
 
     return { right: op, args: structuredClone(parsed.data), lock: digest([path, refs]), transportRevision: limits, review, prepare };
   }
-  const contract = Object.freeze({ right, operation, transport, preflights, guidance, plan, requiresProof: guard !== "create" });
+  return Object.freeze({ right, operation, transport, preflights, guidance, plan,
+    requiresProof: guard !== "create", requiresRights: Object.freeze<string[]>([]) });
+}
+
+export function defineChange(descriptor: ChangeSpec) {
+  const contract = compileChange(descriptor);
+  check(Object.isFrozen(contract) && Object.isFrozen(contract.requiresRights));
+  const pinned = JSON.parse(contract.transport.preconditions).requiresRights ?? [];
+  check(JSON.stringify(pinned) === JSON.stringify(contract.requiresRights));
   contracts.add(contract);
   return contract;
 }

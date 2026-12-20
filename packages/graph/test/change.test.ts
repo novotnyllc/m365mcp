@@ -83,6 +83,8 @@ async function fixture(t: TestContext, spec: ChangeSpec, ...responses: Response[
 test("trusted pins, typed fields and exact authority are required before Graph I/O", async t => {
   const { grant, reader, contract, args, calls, plan } = await fixture(t, patch);
   assert.ok(isChangeContract(contract));
+  assert.deepEqual(contract.requiresRights, []);
+  assert.ok(Object.isFrozen(contract.requiresRights));
   assert.ok(!isChangeContract({ ...contract }));
   assert.equal(contract.preflights[0]?.consumer, contract.transport.operationId);
   for (const change of [{ path: task + "/send" }, { path: "https://example.test" }, { scope: "one two" },
