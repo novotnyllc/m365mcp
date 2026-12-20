@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { checkHostedType } from "../src/teams-text.ts";
 import { defineRead } from "../src/contracts.ts";
+import { pendingTeamsReads } from "../src/reads/teams.ts";
+import { validateConsumers } from "../src/references.ts";
 
 const common = {
   method: "GET", version: "v1.0", effect: "read", topic: "teams.chats", source: "Teams", revision: "1",
@@ -105,4 +107,22 @@ test("chat pins must be unexpanded, sealed and scoped to their original chat", (
   ]) assert.throws(() => defineRead({ ...pins, ...change }));
   const other = { ...message.consumes.messageId, from: ["teams.chatHosted"] };
   assert.throws(() => defineRead({ ...message, consumes: { ...message.consumes, messageId: other } }));
+});
+
+test("only the reviewed reply inline lookup can require a fifth reference", () => {
+  const detail = pendingTeamsReads.find(r => r.operation.op === "teams.replyHostedItem");
+  assert.ok(detail);
+  const { operationId, path, documentation, scope, preconditions } = detail.transport;
+  const { consumes, args, ids } = JSON.parse(preconditions);
+  const descriptor = { ...common, target: "teams", op: "teams.replyHostedItem", operationId, path, documentation,
+    scope, consumes, args, ids, fields: { id: "id" }, example: { teamId: "12345678-1234-1234-1234-123456789abc",
+      channelId: "19:example@thread.tacv2", messageId: "1", replyId: "2", hostedId: "abc" } } as const;
+  assert.deepEqual(defineRead(descriptor).transport, detail.transport);
+  assert.throws(() => validateConsumers(consumes, Object.keys(args)), { code: "invalid_arguments" });
+  for (const change of [
+    { op: "teams.another" }, { scope: "Chat.Read" }, { path: path + "/$value" },
+    { fields: { id: "id", contentBytes: "string" } as const },
+    { consumes: { ...consumes, hostedId: { ...consumes.hostedId, parents: ["messageId", "replyId"] } } },
+    { consumes: { ...consumes, replyId: { ...consumes.replyId, from: ["teams.posts"] } } },
+  ]) assert.throws(() => defineRead({ ...descriptor, ...change }));
 });
