@@ -45,3 +45,29 @@ test("personal notebook creation requires a private owner receipt and no caller-
   assert.throws(() => actionProof({ ...notebook, preconditions: JSON.stringify({ ...p, fields: ["displayName", "userRole"] }) }));
   assert.throws(() => actionProof({ ...notebook, id: "onenote.createSection" }));
 });
+
+test("a title-only list item creation binds the site, list and generic-list column inspection", () => {
+  const id = "sharepoint.items.create";
+  const operationId = "sites.lists.CreateItems";
+  const path = "/sites/{site-id}/lists/{list-id}";
+  const p = { ids: { "site-id": "siteId", "list-id": "listId" }, guard: "reread", status: 201,
+    fields: ["fields.Title"], args: { required: ["siteId", "listId", "title"], additionalProperties: false,
+      properties: { siteId: {}, listId: {}, title: {} } },
+    consumes: { siteId: { kind: "sharepoint.site", from: ["sharepoint.sites.followed", "sharepoint.sites.root", "sharepoint.sites.get"] },
+      listId: { kind: "sharepoint.lists.list", from: ["sharepoint.lists.list"], parents: ["siteId"] } } };
+  const write = { ...base, id, authority: id, scope: "Sites.ReadWrite.All", target: "sites", path: path + "/items",
+    method: "POST", operationId, documentation: "listitem-create", projection: '{"id":"listItemId"}' };
+  const t: ChangeTransport = { ...write, preconditions: JSON.stringify(p), preflights: [{
+    ...write, id: id + ".preflight", role: "preflight", consumer: operationId, method: "GET", effect: "read",
+    operationId: "sites.GetLists", path, documentation: "list-get",
+    preconditions: JSON.stringify({ guard: "genericList", select: "id,name,list,system,sharepointIds",
+      expand: "columns(select=id,name,displayName,readOnly,hidden,text)" }),
+    projection: JSON.stringify(["id", "name", "list", "system", "sharepointIds", "columns"]),
+  }] };
+  assert.equal(actionProof(t)?.checks[0]?.sourceId, "v1.0:sites.GetLists");
+  for (const change of [{ consumes: {} }, { fields: ["fields"] }, { guard: "create" },
+    { args: { ...p.args, additionalProperties: true } }]) {
+    assert.throws(() => actionProof({ ...t, preconditions: JSON.stringify({ ...p, ...change }) }));
+  }
+  assert.throws(() => actionProof({ ...t, preflights: [] }));
+});
