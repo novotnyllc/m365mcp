@@ -58,8 +58,12 @@ function recipientBody(args: Partial<People>) {
   return body;
 }
 
-function matches(data: Record<string, unknown>, list: People) {
-  return data.isDraft === true && JSON.stringify(people(data)) === JSON.stringify(list);
+type Body = { contentType: string; content: string };
+
+function matches(data: Record<string, unknown>, list: People, expected?: Body) {
+  return data.isDraft === true && JSON.stringify(people(data)) === JSON.stringify(list) &&
+    (!expected || object(data.body) && typeof data.body.contentType === "string" &&
+      data.body.contentType.toLowerCase() === expected.contentType.toLowerCase() && data.body.content === expected.content);
 }
 
 function url(route: typeof effectRoutes[number] | typeof detail, target?: string) {
@@ -151,7 +155,7 @@ export function mailEffect(grant: GraphGrant, op: string, args: unknown, reader:
       fields.push(...recipientFields(list), { label: "Subject", value: subject }, { label: "Plain text", value: body });
       const message = { subject, body: { contentType: "Text", content: body }, ...recipientBody(action.args) };
       if (action.op === "mail.send") return finish("Send new message", send, { message });
-      return finish("Create unsent draft", create, message, data => data.subject === subject && matches(data, list));
+      return finish("Create unsent draft", create, message, data => data.subject === subject && matches(data, list, message.body));
     }
 
     const target = action.args.id;
@@ -183,8 +187,9 @@ export function mailEffect(grant: GraphGrant, op: string, args: unknown, reader:
       const { body } = action.args;
       fields.push({ label: "Conversation ID", value: current.conversationId }, ...recipientFields(list),
         { label: "Reply text", value: body });
-      return finish("Create unsent reply", reply, { message: { body: { contentType: "Text", content: body } } },
-        data => data.id !== target && data.conversationId === current.conversationId && matches(data, list));
+      const message = { body: { contentType: "Text", content: body } };
+      return finish("Create unsent reply", reply, { message },
+        data => data.id !== target && data.conversationId === current.conversationId && matches(data, list, message.body));
     }
 
     verified(current.isDraft);
@@ -197,7 +202,7 @@ export function mailEffect(grant: GraphGrant, op: string, args: unknown, reader:
       fields.push({ label: "New subject", value: subject });
       patch.subject = subject;
     }
-    let updatedBody: { contentType: string; content: string } | undefined;
+    let updatedBody: Body | undefined;
     if (body) {
       const { contentType, content, source } = editBody(current.body, body);
       fields.push({ label: "Find", value: body.find }, { label: "Replace with", value: body.replace },
@@ -207,10 +212,9 @@ export function mailEffect(grant: GraphGrant, op: string, args: unknown, reader:
     }
     fields.push({ label: "Concurrent edits", value:
       "Outlook cannot be locked. A simultaneous or unsynced save to the same field may be lost after the final version check." });
-    return finish("Edit existing draft in place", edit, patch, data => data.id === target && matches(data, after) &&
+    return finish("Edit existing draft in place", edit, patch, data => data.id === target && matches(data, after, updatedBody) &&
       typeof data.changeKey === "string" && base64Id.test(data.changeKey) && data.changeKey !== changeKey &&
-      data.subject === (subject ?? current.subject) &&
-      (!updatedBody || object(data.body) && data.body.contentType === updatedBody.contentType && data.body.content === updatedBody.content));
+      data.subject === (subject ?? current.subject));
   }
 
   function prepare(approved: MailReview, bearer: string) {
@@ -224,7 +228,7 @@ export function mailEffect(grant: GraphGrant, op: string, args: unknown, reader:
   }
 
   return {
-    right: op, transportRevision: JSON.stringify([1, effectRoutes, detail]),
+    right: op, transportRevision: JSON.stringify([2, effectRoutes, detail]),
     args: structuredClone(action.args), lock, review, prepare,
   };
 }
