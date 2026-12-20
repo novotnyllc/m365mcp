@@ -40,6 +40,7 @@ export default class extends WorkerEntrypoint {
       const { default: execute } = await import("./program.js");
       let calls = 0;
       const read = async (op, args, cursor) => {
+        // Let the host revoke on the ninth attempt without flooding RPC.
         if (++calls > 9) throw Error();
         const input = { op, args, ...(cursor === undefined ? {} : { cursor }) };
         return parse(await capability(encode(input, 4096)));
@@ -104,8 +105,11 @@ export function programs(sql: SqlStorage, env: ProgramEnv, mail: Pick<MailReader
           },
         });
         call = worker.getEntrypoint<Guest>().run(run.read);
-        const canceled = new Promise<never>((_, reject) =>
-          controller.signal.addEventListener("abort", () => reject(new GraphError("unavailable")), { once: true }));
+        const canceled = new Promise<never>((_, reject) => {
+          const cancel = () => reject(new GraphError("unavailable"));
+          if (controller.signal.aborted) cancel();
+          else controller.signal.addEventListener("abort", cancel, { once: true });
+        });
         result = await Promise.race([call, canceled]);
         return run.result(result);
       } catch (error) {
