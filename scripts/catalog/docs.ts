@@ -14,6 +14,8 @@ export type Omission = {
 
 // Only collect candidate scope names from delegated work rows. Tables can contain
 // conditions and alternatives, so this evidence must never generate a grant.
+// Tables that list account types as columns tie each scope to one resource, so
+// they are left unread instead of being attributed to every request on the page.
 function permissions(page: string, includes: Map<string, string>) {
   const sources = [page];
   for (const [, name] of page.matchAll(/\(\.\.\/includes\/permissions\/([\w.-]+\.md)\)/gi)) {
@@ -23,29 +25,57 @@ function permissions(page: string, includes: Map<string, string>) {
   for (const source of sources) {
     for (const row of source.split("\n")) {
       if (!/^\s*\|\s*Delegated \(work or school account\)/i.test(row)) continue;
-      for (const name of row.match(/\b[A-Z][\w-]*(?:\.[A-Z][\w-]*)+\b/g) ?? []) scopes.add(name);
+      for (const word of row.replace(/<[^>]*>/g, " ").split(/[\s,;|]+/)) {
+        // A whole word must be the name. A fragment such as Read.All is not a scope.
+        const name = word.replace(/^[`*]+|[`*.]+$/g, "");
+        if (/^[A-Za-z][\w-]+(?:\.[A-Z][\w-]*)+$/.test(name)) scopes.add(name);
+      }
     }
   }
   return [...scopes].sort();
 }
 
-export function reference(page: string, includes: Map<string, string>) {
+// Normalization is limited to notation: placeholder names, query strings, a missing
+// leading slash and the service root of the same version. Aliases, letter case,
+// function arguments and trailing slashes stay exactly as documented.
+function request(text: string, version?: string) {
+  const [method, raw, ...extra] = text.replace(/\{[^{}]+\}/g, "{}").replace(/\?.*/, "").trim().split(/\s+/);
+  if (!method || !raw || !verbs.has(method.toLowerCase())) return;
+  const [, absolute, release, rest] = /^(https:\/\/graph\.microsoft\.com\/)(v1\.0|beta)(\/.+)$/i.exec(raw) ?? [];
+  // A URL for another version or host is evidence for a different service.
+  if (raw.includes("://") && (!absolute || !version || release !== version)) return;
+  // Prose can start with a verb, so a path without its slash must stand alone.
+  const path = rest ?? (raw.startsWith("/") ? raw : /^[A-Za-z][\w.-]*\//.test(raw) && !extra.length ? "/" + raw : "");
+  return path && template(method.toUpperCase(), path);
+}
+
+export function reference(page: string, includes: Map<string, string>, version?: string) {
   const requests = new Set<string>();
   const examples = new Set<string>();
   let target = requests;
-  let http = false;
+  let section = false;
+  let open = false;
+  let active = false;
   for (const line of page.split(/\r?\n/)) {
     const text = line.trim();
-    if (/^#{1,6} examples?\b/i.test(text)) target = examples;
-    if (/^#{1,6} HTTP requests?\b/i.test(text)) target = requests;
+    if (!open && /^#{1,6}\s/.test(text)) {
+      if (/^#{1,6}\s+examples?\b/i.test(text)) target = examples;
+      section = /^#{1,6}\s+HTTP requests?\b/i.test(text);
+      if (section) target = requests;
+    }
     if (text.startsWith("```")) {
-      http = /^```\s*http$/i.test(text);
+      const language = text.slice(3).trim().toLowerCase();
+      // Interactive examples carry sample identifiers. An unlabeled block is a
+      // request list only directly under the request heading.
+      active = language === "http" || (language === "msgraph-interactive" && target === requests) ||
+        (!language && !open && section);
+      open = language ? true : !open;
       continue;
     }
-    if (!http) continue;
-    const [method, path] = text.replace(/\{[^{}]+\}/g, "{}").split(/\s+/, 2);
-    if (!method || !path || !verbs.has(method.toLowerCase()) || !path.startsWith("/")) continue;
-    target.add(template(method.toUpperCase(), path.replace(/\?.*/, "")));
+    if (!active) continue;
+    // Elsewhere an absolute URL is a sample or a related call on another resource.
+    const key = request(text, section ? version : undefined);
+    if (key) target.add(key);
   }
   return { requests, examples, scopes: permissions(page, includes) };
 }
