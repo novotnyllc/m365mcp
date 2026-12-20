@@ -70,3 +70,11 @@ test("versions stay out of the export until version ids with dots are accepted b
   assert.deepEqual(version.project({ id: "2", size: 9 }), { id: "2", size: 9 });
   assert.throws(() => version.project({ id: "2.0", size: 9 }), { message: "provider_error" });
 });
+
+test("workbook evidence selects the hidden evidence fields without projecting them", () => {
+  const { url, project } = root.plan({ driveId: drive });
+  const select = url.searchParams.get("$select")?.split(",") ?? [];
+  for (const name of ["id", "name", "file", "folder", "parentReference", "eTag"]) assert.ok(select.includes(name), name);
+  const row = { id: "01ABC", name: "a.xlsx", size: 10, parentReference: { driveId: drive }, remoteItem: null, file: { mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }, eTag: "\"{1},1\"" };
+  assert.deepEqual(project(row), { id: "01ABC", name: "a.xlsx", size: 10 });
+});
