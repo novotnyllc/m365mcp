@@ -1,5 +1,5 @@
 import { recall, unsubscribe } from "../../../packages/graph/src/changes/mail-actions.ts";
-import { changes } from "../../../packages/graph/src/changes/mail.ts";
+import { changes, disableRule } from "../../../packages/graph/src/changes/mail.ts";
 import { reads } from "../../../packages/graph/src/reads/mail.ts";
 import type { Resolution } from "../resolution.ts";
 import type { Area, Family, Rule, Source } from "../families.ts";
@@ -457,3 +457,18 @@ export const actionResolutions: readonly Resolution[] = [
 ];
 
 export const resolutions: readonly Resolution[] = [...mailboxResolutions, ...actionResolutions];
+
+function disableProof(): Resolution {
+  const { operationId: sourceId, id: transportId, ...patch } = disableRule.transport;
+  const [check] = disableRule.preflights;
+  if (!check || disableRule.preflights.length !== 1) throw new Error("Missing Inbox rule check");
+  const { id, ...read } = check;
+  const path = "/me/mailFolders/inbox/messageRules/{}";
+  return {
+    ...patch, kind: "omission", sourceId, path, transportId, familyEffect: "automate future mail",
+    reason: "Allow only disabling an enabled Inbox rule. Do not create, reorder, redirect or enable any rule.",
+    preflights: [{ ...read, path, sourceId: read.operationId, transportId: id,
+      reason: "Confirm the selected Inbox rule name and current enabled state before turning it off." }],
+  };
+}
+export const ruleResolution = disableProof();
