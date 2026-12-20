@@ -32,6 +32,13 @@ async function connection(t, selection, ids) {
     if (pathname === "/v1.0/me") return Response.json({ id: oid });
     if (pathname === "/v1.0/organization") return Response.json({ value: [{ id: tid }] });
     calls.push(request.method + " " + pathname);
+    if (pathname === "/v1.0/me/notes") return Response.json({ value: [
+      { id: "PrivateNote", subject: "Travel", lastModifiedDateTime: null, body: "private body" },
+    ] });
+    if (pathname === "/v1.0/me/outlook/masterCategories") return Response.json({ value: [
+      { id: "PrivateCategory", displayName: "Travel plans", color: "private color" },
+      { id: "Other", displayName: "Unrelated", color: "Travel" },
+    ] });
     if (pathname === "/v1.0/me/todo/lists") return Response.json({ value: [
       { id: "ListA=", displayName: "Travel", isOwner: true, isShared: false, wellknownListName: "none" },
     ], ...(selection?.search && !searchParams.has("$skip") && { "@odata.nextLink": request.url + "&$skip=1" }) });
@@ -177,6 +184,29 @@ test("search is opt-in and never adds a grant, even with compatible reads availa
   assert.equal(await discover({ op: search }), "unavailable");
   assert.equal(await execute({ op: search, args }), "unavailable");
   assert.deepEqual(calls, []);
+});
+
+test("search lists and scans only selected Outlook metadata, including protected note IDs", async t => {
+  const notes = "mail.notes.list";
+  const categories = "mail.categories.list";
+  const { discover, execute, calls } = await connection(t, release, [notes, categories]);
+  const hidden = /PrivateNote|PrivateCategory|Unrelated|private body|private color|mail\.(?:rules|search|notes\.get)|unknown/;
+  const detail = await discover({ op: search });
+  assert.ok(detail.includes(notes) && detail.includes(categories));
+  assert.doesNotMatch(detail, hidden);
+  const selected = [{ op: notes }, { op: categories }];
+  for (const op of ["mail.rules.list", "unknown"]) {
+    // Rules share the categories permission, yet the user chose only categories.
+    assert.equal(await execute({ op: search, args: { ...args, sources: [{ op }] } }), "unavailable");
+    const result = JSON.parse(await execute({ op: search, args: { ...args, sources: [...selected, { op }] } }, true));
+    assert.equal(result.complete, false);
+    assert.deepEqual(result.coverage.map(c => [c.op, c.status]), [[notes, "end"], [categories, "end"]]);
+    assert.deepEqual(result.items.map(i => [i.op, i.title]), [[notes, "Travel"], [categories, "Travel plans"]]);
+    for (const item of result.items) assert.match(item.id, /^ref_/);
+    assert.doesNotMatch(JSON.stringify(result), hidden);
+    assert.equal(await execute({ op: "mail.notes.get", args: { noteId: result.items[0].id } }), "unavailable");
+  }
+  assert.deepEqual(calls, Array(2).fill(["GET /v1.0/me/notes", "GET /v1.0/me/outlook/masterCategories"]).flat());
 });
 
 test("search is bound to registered and selected reads, with encrypted per-source continuations", async t => {

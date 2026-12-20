@@ -10,35 +10,74 @@ import { pageExpiry, type CursorStore, type GraphGrant, type MailReader, type Pa
 // Search composes existing typed reads. Only these columns participate in local
 // matches. Adding a read to the registry alone never adds a search source.
 // A new source revision requires reviewing its target and projection here.
-const sourceRevision = "1";
-const columns = new Map([
-  ["calendar.personal.events", "subject"],
-  ["calendar.personal.namedEvents", "subject"],
-  ["calendar.personal.view", "subject"],
-  ["calendar.personal.namedView", "subject"],
-  ["excel.worksheets.list", "name"],
-  ["excel.tables.list", "name"],
-  ["files.drives.list", "name"],
-  ["files.drive.root.children.list", "name"],
-  ["files.drive.item.children.list", "name"],
-  ["mail.notes.list", "subject"],
-  ["meetings.online.get", "subject"],
-  ["onenote.notebooks", "displayName"],
-  ["onenote.notebookSections", "displayName"],
-  ["onenote.groupSections", "displayName"],
-  ["onenote.pages", "title"],
-  ["people.contacts.list", "displayName"],
-  ["people.contacts.inFolder", "displayName"],
-  ["sharepoint.lists.list", "name"],
-  ["sharepoint.pages.list", "title"],
-  ["tasks.todo.lists", "displayName"],
-  ["tasks.todo.tasks", "title"],
-  ["tasks.planner.assigned", "title"],
-  ["tasks.planner.myDay", "title"],
-  ["tasks.planner.planTasks", "title"],
-  ["tasks.planner.bucketTasks", "title"],
-  ["teams.primaryChannel", "displayName"],
-]);
+const columns = [
+  ["calendar.groups.list", "1", "name"],
+  ["calendar.personal.calendars", "1", "name"],
+  ["calendar.shared.calendars", "1", "name"],
+  ["calendar.personal.events", "1", "subject"],
+  ["calendar.personal.namedEvents", "1", "subject"],
+  ["calendar.personal.view", "1", "subject"],
+  ["calendar.personal.namedView", "1", "subject"],
+  ["calendar.personal.instances", "1", "subject"],
+  ["calendar.personal.namedInstances", "1", "subject"],
+  ["excel.worksheets.list", "1", "name"],
+  ["excel.tables.list", "1", "name"],
+  ["files.drives.list", "1", "name"],
+  ["files.drive.root.children.list", "1", "name"],
+  ["files.drive.item.children.list", "1", "name"],
+  ["mail.notes.list", "2", "subject"],
+  ["mail.categories.list", "2", "displayName"],
+  ["mail.rules.list", "2", "displayName"],
+  ["mail.attachments.list", "2", "name"],
+  ["mail.attachments.inFolder", "2", "name"],
+  ["mail.folders.messages", "1", "subject"],
+  ["mail.folders.targets", "1", "displayName"],
+  ["mail.folders.childTargets", "2", "displayName"],
+  ["mail.messages.targets", "1", "subject"],
+  ["meetings.online.get", "2", "subject"],
+  ["onenote.notebooks", "1", "displayName"],
+  ["onenote.notebookGroups", "1", "displayName"],
+  ["onenote.childGroups", "1", "displayName"],
+  ["onenote.notebookSections", "1", "displayName"],
+  ["onenote.groupSections", "1", "displayName"],
+  ["onenote.pages", "1", "title"],
+  ["onenote.sharedNotebooks", "1", "displayName"],
+  ["onenote.sharedNotebookGroups", "1", "displayName"],
+  ["onenote.sharedChildGroups", "1", "displayName"],
+  ["onenote.sharedNotebookSections", "1", "displayName"],
+  ["onenote.sharedGroupSections", "1", "displayName"],
+  ["onenote.sharedPages", "1", "title"],
+  ["people.contacts.list", "1", "displayName"],
+  ["people.contacts.folders", "1", "displayName"],
+  ["people.contacts.inFolder", "1", "displayName"],
+  ["people.lists.list", "1", "displayName"],
+  ["sharepoint.sites.followed", "1", "displayName"],
+  ["sharepoint.sites.children", "1", "displayName"],
+  ["sharepoint.lists.list", "1", "name"],
+  ["sharepoint.pages.list", "1", "title"],
+  ["sharepoint.pages.articles", "1", "title"],
+  ["sharepoint.pages.newsLinks", "1", "title"],
+  ["sharepoint.pages.templates", "1", "title"],
+  ["sharepoint.columns.site", "1", "name"],
+  ["sharepoint.columns.list", "1", "name"],
+  ["sharepoint.types.site", "1", "name"],
+  ["sharepoint.types.list", "1", "name"],
+  ["sharepoint.columns.siteType", "1", "name"],
+  ["sharepoint.columns.listType", "1", "name"],
+  ["sharepoint.taxonomy.groups", "1", "displayName"],
+  ["tasks.todo.lists", "1", "displayName"],
+  ["tasks.todo.tasks", "1", "title"],
+  ["tasks.todo.references", "2", "displayName"],
+  ["tasks.todo.attachments", "2", "name"],
+  ["tasks.planner.assigned", "1", "title"],
+  ["tasks.planner.myDay", "1", "title"],
+  ["tasks.planner.plans", "1", "title"],
+  ["tasks.planner.buckets", "1", "name"],
+  ["tasks.planner.planTasks", "1", "title"],
+  ["tasks.planner.bucketTasks", "1", "title"],
+  ["teams.primaryChannel", "1", "displayName"],
+  ["teams.channelMembers", "1", "displayName"],
+] as const;
 
 const revision = "1";
 const cursor = z.string().regex(/^[A-Za-z0-9_-]{22,128}$/);
@@ -86,17 +125,16 @@ function available(grant: GraphGrant, registered: readonly ReadContract[]) {
   const active = reachable(catalog.filter(right => {
     const saved = selected.get(right.id);
     return saved?.effect === "read" && saved.revision === right.revision && saved.limits === right.limits &&
+      !("mode" in saved && saved.mode !== undefined) && saved.scopes.length === right.scopes.length &&
       right.scopes.every(scope => saved.scopes.includes(scope));
   }), "selected");
   const enabled = new Set(active.map(right => right.id));
   const sources = new Map<string, Source>();
-  if (mail && rights[0].revision === sourceRevision && enabled.has(mail.right)) {
+  if (mail && rights[0].revision === "1" && enabled.has(mail.right)) {
     sources.set(mail.op, { op: mail.op, topic: mail.topic, field: "subject", right: rights[0], mode: "native" });
   }
-  for (const [op, field] of columns) {
+  for (const [op, expectedRevision, field] of columns) {
     const contract = contracts.get(op);
-    // Revision 2 consumes a protected meeting reference or issues protected note references.
-    const expectedRevision = op === "meetings.online.get" || op === "mail.notes.list" ? "2" : sourceRevision;
     if (!contract || !enabled.has(op) || contract.right.revision !== expectedRevision ||
         contract.transport.method !== "GET") continue;
     const mode = contract.transport.paging === "single" ? "single" : "scan";
