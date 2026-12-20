@@ -1,3 +1,4 @@
+import { messages } from './messages.ts';
 import { Browser } from './browser.ts';
 import { browserSecurity, screen, wantsHTML } from './screen.ts';
 import { binding, client, Denied, form, metadata, parameters, required, requireValid } from './clients.ts';
@@ -32,10 +33,11 @@ function adminReturn(request: Request, params: URLSearchParams, name: string) {
     // RFC 6749 section 3.3 permits printable ASCII except quotes and backslashes in scope tokens.
     requireValid(required(params, 'scope').split(' ').every(scope => /^[\x21\x23-\x5B\x5D-\x7E]+$/.test(scope)));
   }
-  const instructions = 'Return to the operator who requested consent. Verify the application permissions in Microsoft Entra. This page cannot confirm consent.';
+  const language = request.headers.get('Accept-Language');
+  const { instructions, verify } = messages(language);
   return wantsHTML(request)
-    ? screen({ stage: 'admin', name, title: 'Verify permissions in Microsoft Entra', content: `<p>${instructions}</p>` })
-    : new Response(instructions);
+    ? screen({ stage: 'admin', name, language, title: verify, content: `<p>${instructions}</p>` })
+    : new Response(messages().instructions);
 }
 
 function challenge(issuer: string) {
@@ -187,12 +189,12 @@ export class Broker {
     } catch (error) {
       if (['/authorize', '/approve', '/oauth/consent', '/oauth/callback'].includes(path) && wantsHTML(request)) {
         const denied = error instanceof Denied;
+        const language = request.headers.get('Accept-Language');
+        const text = messages(language);
         return protect(screen({
-          stage: 'error', name: options.name, status: denied ? 400 : 503,
-          title: denied ? 'This request is no longer valid' : 'The service is unavailable',
-          content: `<p>${denied ? 'The request may have expired, been used already or no longer match your account.' :
-            'We couldn’t verify the result. Close this window and return to your client.'}</p>
-            <p>For sign-in, start again from the client. For a change, check its status before taking any further action.</p>
+          stage: 'error', name: options.name, language, status: denied ? 400 : 503,
+          title: denied ? text.invalid : text.outage,
+          content: `<p>${denied ? text.invalidHelp : text.outageHelp}</p><p>${text.recovery}</p>
             <p><code>${denied ? 'invalid_request' : 'temporarily_unavailable'}</code></p>`,
         }));
       }

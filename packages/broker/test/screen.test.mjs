@@ -116,7 +116,7 @@ test('Edit choices restores only the reviewed draft and consumes the old form wi
   const old = await (await f.call(pair.access_token)).json();
   const review = await f.review(['read', 'send'], pair.access_token);
   const partial = await review.clone().text();
-  assert.match(partial, /Remove immediately.*Add when the connection completes.*Keep access/s);
+  assert.match(partial, /Remove immediately.*Add when the connection completes.*Keep selection/s);
   assert.match(partial, /even if you cancel at Microsoft or the connection fails/);
   assert.match(partial, /Remove and continue/);
   assert.doesNotMatch(partial, /will stop working immediately/);
@@ -195,4 +195,116 @@ test('Only a browser receives HTML cancellation and escaped approval outcomes', 
   assert.equal(await (await f.consent(await visit())).text(), 'Accepted. ');
   const accepted = await document(await f.consent(await visit(), [], 'allow', browser), 'outcome');
   assert.match(accepted, /Accepted\..*Delivery is &lt;unconfirmed&gt;\./s);
+});
+
+test('A dependent choice can remain dormant only while its prerequisite is eligible', async t => {
+  const f = fixture(t);
+  f.rights[2].requiresEligible = 'read';
+  f.tenant.rights = ['send'];
+  f.restart();
+  const hidden = await f.choices();
+  assert.doesNotMatch(await hidden.clone().text(), /<input[^>]*name="right"|<button[^>]*value="allow"/);
+  assert.equal((await f.consent(hidden, ['send'])).status, 400);
+  f.tenant.rights.push('read');
+  f.tenant.approved = ['Send'];
+  f.restart();
+  const pending = await f.choices();
+  assert.doesNotMatch(await pending.clone().text(), /<input[^>]*value="send"/);
+  assert.equal((await f.consent(pending, ['send'])).status, 400);
+  f.tenant.approved.push('ReadWrite');
+  f.restart();
+  const prior = await f.connect(['send']);
+  const before = await (await f.call(prior.access_token)).json();
+  assert.deepEqual(before.rights, ['send']);
+  assert.equal(before.eligible.read, 'off');
+  f.tenant.rights = ['send'];
+  f.restart();
+  assert.equal((await f.call(prior.access_token)).status, 401);
+});
+
+test('Localized review uses trusted prior and selection and escapes app-provided text', async t => {
+  const f = fixture(t);
+  f.options.name = name;
+  const pair = await f.connect(['read', 'file']);
+  f.options.describeChoice = (right, language) => ({
+    label: '<' + right.id + '>', description: 'Acción ' + language,
+  });
+  f.options.review = (selected, prior, language) => {
+    assert.equal(language, 'es-MX');
+    assert.deepEqual(selected.map(right => right.id), ['read', 'send']);
+    assert.deepEqual(prior.map(right => right.id), ['read', 'file']);
+    return { disclosure: 'Perfil <incluido>', changes: ['Cambio & aviso <1>'] };
+  };
+  const next = await f.consent(await f.choices(pair.access_token), ['send', 'read'], 'allow',
+    { ...browser, 'Accept-Language': 'es-MX' });
+  const review = await document(next, 'review');
+  assert.match(review, /<html lang="es"/);
+  assert.match(review, /Quitar de inmediato.*&lt;file&gt;.*Añadir al completar.*&lt;send&gt;.*Conservar selección.*&lt;read&gt;/s);
+  assert.match(review, /Acción es-MX.*Perfil &lt;incluido&gt;.*Cambio &amp; aviso &lt;1&gt;.*Quitar y continuar/s);
+  assert.match(review, /¿No reconoces la cuenta\?/);
+  assert.doesNotMatch(review, /Remove immediately|Keep selection|Cancel<|Edit choices|Approval|<incluido>/);
+});
+
+test('An authenticated change uses a localized action verb and accessible escaped consequence', async t => {
+  const f = fixture(t);
+  f.options.name = name;
+  const pair = await f.connect();
+  f.options.handle = async (_request, grant) => new Response(grant.approvalLink('change'));
+  f.options.approval = {
+    async preview(ref, _grant, lang) {
+      assert.equal(ref, 'change');
+      assert.equal(lang, 'ja-JP');
+      return { html: '<h2>変更内容</h2>', submitLabel: '今すぐ<送信>', consequence: '宛先 <例> に送信します。' };
+    },
+    async confirm(_ref, _grant, _ack, lang) {
+      assert.equal(lang, 'ja-JP');
+      return new Response('Accepted. ');
+    },
+    acceptedSummary: language => language === 'ja-JP' ? '配信は未確認です。' : 'Delivery is unconfirmed.',
+  };
+  const first = await f.broker.fetch(new Request(await (await f.call(pair.access_token)).text()));
+  const callback = f.callback(await f.consent(first));
+  callback.headers.set('Accept-Language', 'ja-JP');
+  const confirm = await f.broker.fetch(callback);
+  const html = await document(confirm, 'confirm');
+  assert.match(html, /<html lang="ja"/);
+  assert.match(html, /id="consequence"><strong>宛先 &lt;例&gt; に送信します。/);
+  assert.match(html, /aria-describedby="consequence">今すぐ&lt;送信&gt;/);
+  assert.match(html, /キャンセル/);
+  const result = await f.consent(confirm, [], 'allow', { ...browser, 'Accept-Language': 'ja-JP' });
+  assert.match(await document(result, 'outcome'), /受付済み.*配信は未確認です。/s);
+});
+
+test('A browser receives a receipt only for committed removals with the bound OAuth return', async t => {
+  const f = fixture(t);
+  f.options.name = name;
+  for (const selected of [[], ['read', 'send'], ['send']]) {
+    const pair = await f.connect(['read', 'file']);
+    const before = await f.review(selected, pair.access_token);
+    const canceled = await f.consent(before, [], 'cancel', browser);
+    assert.equal(canceled.status, 303);
+    const review = await f.review(selected, pair.access_token);
+    const response = await f.consent(review, [], 'allow', browser);
+    assert.equal((await f.consent(review)).status, 400);
+    let receipt = response;
+    if (selected.length) {
+      const auth = new URL(response.headers.get('Location'));
+      const error = new URLSearchParams({ state: auth.searchParams.get('state'), error: 'access_denied', error_description: 'secret-provider-detail' });
+      const callback = new Request(issuer + '/oauth/callback?' + error, { headers: { ...browser, Cookie: cookie(response) } });
+      receipt = await f.broker.fetch(callback);
+      assert.equal((await f.broker.fetch(callback)).status, 400);
+    }
+    const html = await document(receipt, 'outcome');
+    assert.match(html, selected.includes('read') ? /Access reduced/ : /Connection revoked/);
+    if (selected.length) assert.match(html, /No new access was added/);
+    assert.match(html, /Access removed.*<strong>file<\/strong>/s);
+    assert.doesNotMatch(html, /secret-provider-detail|<form|<strong>send<\/strong>/);
+    const link = html.match(/<a class="return" href="([^"]+)" rel="noreferrer noopener" referrerpolicy="no-referrer">Return to Codex<\/a>/)[1];
+    const url = new URL(link.replaceAll('&amp;', '&'));
+    assert.equal(url.origin + url.pathname, auth.redirect_uri);
+    assert.deepEqual([...url.searchParams], [['state', auth.state], ['iss', issuer], ['error', 'access_denied']]);
+    const after = await f.call(pair.access_token);
+    if (selected.includes('read')) assert.deepEqual((await after.json()).rights, ['read']);
+    else assert.equal(after.status, 401);
+  }
 });
