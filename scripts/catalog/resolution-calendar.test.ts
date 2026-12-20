@@ -39,3 +39,39 @@ test("calendar create rights distinguish appointments from meeting invitations",
     assert.throws(() => actionProof({ ...own, preconditions: JSON.stringify({ ...p, ...change }) }));
   }
 });
+
+test("event actions bind the exact actor, guarded event and notification decision", () => {
+  for (const [name, verb, slug, effect, status] of [
+    ["rescheduleAppointment", "PATCH", "update", "write", 200],
+    ["rescheduleMeeting", "PATCH", "update", "send", 200],
+    ["deleteAppointment", "DELETE", "delete", "write", 204],
+    ["accept", "POST", "accept", "send", 202],
+    ["decline", "POST", "decline", "send", 202],
+    ["tentativelyAccept", "POST", "tentativelyaccept", "send", 202],
+    ["cancel", "POST", "cancel", "send", 202],
+  ] as const) {
+    const base = creation(false);
+    const [first] = base.preflights;
+    assert(first);
+    const event = { ...first, path: "/me/calendar/events/{event-id}",
+      preconditions: JSON.stringify({ match: "eventId", etag: true, recipientLimit: 5, seriesMaster: false }) };
+    const response = verb === "POST" && name !== "cancel";
+    const id = "calendar." + name;
+    const binding = { guard: "calendar", calendarAction: name, role: response ? "attendee" : "organizer",
+      sendResponse: response ? true : undefined, status, ifMatch: true, timeZone: "UTC",
+      fields: verb === "PATCH" ? ["startDateTime", "endDateTime"] : [],
+      consumes: { calendarId: { kind: "calendar.default", from: ["calendar.personal.default"] },
+        eventId: { kind: "calendar.defaultEvent", from: ["calendar.personal.events", "calendar.personal.view"] } } };
+    const operationId = verb === "PATCH" ? "me.calendar.UpdateEvents" : verb === "DELETE"
+      ? "me.calendar.DeleteEvents" : "me.calendar.events.event." + name;
+    const t = { ...base, operationId, id, authority: id, effect, preflights: [first, event], method: verb,
+      path: event.path + (verb === "POST" ? "/" + name : ""), documentation: "event-" + slug,
+      preconditions: JSON.stringify(binding),
+      projection: JSON.stringify(verb === "PATCH" ? ["id", "start", "end", "attendees", "type", "isOrganizer", "isCancelled"] : []) };
+    assert.equal(actionProof(t)?.checks[1]?.sourceId, "v1.0:me.calendar.GetEvents");
+    assert.throws(() => actionProof({ ...t, preflights: [first] }));
+    for (const change of [{ ifMatch: false }, { role: "owner" }, { sendResponse: false }, { fields: ["attendees"] }]) {
+      assert.throws(() => actionProof({ ...t, preconditions: JSON.stringify({ ...binding, ...change }) }));
+    }
+  }
+});
