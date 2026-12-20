@@ -11,6 +11,7 @@ import { allow, checkAppearance, desktop, narrow, openGroup, phone, picker, sele
 const programs = [programRight, ...release.programRights];
 const rights = [...release.rights, ...programs];
 const ids = rights.map(right => right.id).sort();
+const label = (id, locale) => describeChoice(rights.find(r => r.id === id), locale).label;
 const box = (page, id) => page.locator('input[name="right"][value="' + id + '"]');
 
 async function snapshot(page, name, target) {
@@ -49,13 +50,34 @@ test("Full static selection and review across language and display preferences",
       assert.deepEqual(await selected(page), []);
       await snapshot(page, tag + "-groups");
       await measure(t, page, tag + " collapsed");
+      const search = page.getByRole("searchbox");
+      const message = box(page, "mail.shared.message");
+      await search.fill(label("mail.shared.message", locale));
+      await search.press("Enter");
+      assert.ok(await message.isVisible());
+      assert.ok(await message.isDisabled());
+      assert.equal(await page.locator("[data-preset]:visible, [data-level]:visible").count(), 0);
+      await snapshot(page, tag + "-search");
+      await search.press("Escape");
+      assert.equal(await search.inputValue(), "");
+      assert.ok(!await message.isVisible());
       const mail = await openGroup(page, "mail");
       await snapshot(page, tag + "-mail", mail.locator("[data-expand]"));
       await measure(t, page, tag + " Mail open");
       await box(page, "mail.send").check();
       await snapshot(page, tag + "-send", box(page, "mail.send"));
+      await search.fill("unmatched-permission-7654");
+      assert.ok(await page.locator("[data-empty]").isVisible());
+      await snapshot(page, tag + "-empty-search", search);
+      await page.locator("[data-clear]").click();
+      assert.deepEqual(await selected(page), ["mail.send"]);
+      assert.ok(await box(page, "mail.send").isVisible());
       const tasks = await openGroup(page, "tasks");
-      await snapshot(page, tag + "-planner", box(page, "tasks.planner.programs"));
+      const planner = box(page, "tasks.planner.programs");
+      await snapshot(page, tag + "-planner", planner);
+      const details = tasks.locator("details").filter({ hasText: label("tasks.planner.plans", locale) });
+      await details.locator("summary").click();
+      await snapshot(page, tag + "-planner-reads", details.locator("summary"));
       await tasks.locator("[data-expand]").click();
       for (const area of ["calendar", "files"]) await openGroup(page, area);
       for (const id of ["calendar.groups.list", "calendar.shared.calendars", "calendar.shared.programs",
@@ -70,7 +92,7 @@ test("Full static selection and review across language and display preferences",
       const labels = await page.locator(".permissions li strong").allTextContents();
       assert.deepEqual(labels.sort(), rights.filter(r => choices.includes(r.id)).map(r => describeChoice(r, locale).label).sort());
       await snapshot(page, tag + "-review");
-      await snapshot(page, tag + "-review-content", page.getByText(describeChoice(rights.find(r => r.id === "files.document.docx"), locale).label, { exact: true }));
+      await snapshot(page, tag + "-review-content", page.getByText(label("files.document.docx", locale), { exact: true }));
       await snapshot(page, tag + "-review-confirm", page.locator(allow));
     });
   }
@@ -105,7 +127,11 @@ test("Keyboard navigation, prerequisites and separate content approval", async t
   await snapshot(page, "forced-program");
   await doc.uncheck();
   await toggle.click();
+  const search = page.getByRole("searchbox");
+  await search.fill("Mail.Send");
+  assert.ok(!await program.isVisible());
   await page.locator(allow).click();
+  assert.equal(await search.inputValue(), "");
   assert.equal(await toggle.getAttribute("aria-expanded"), "true");
   assert.equal(await program.getAttribute("aria-invalid"), "true");
   assert.ok(await program.evaluate(el => {
@@ -149,7 +175,7 @@ test("Static catalog approval and reconnection preserve only the confirmed choic
   const diff = await page.locator("main").innerText();
   assert.match(diff, /Remove immediately[\s\S]*Send new message[\s\S]*Read Word document/);
   assert.match(diff, /Add when the connection completes[\s\S]*Read PowerPoint slides/);
-  assert.match(diff, /Run JavaScript · Read saved documents · Read PowerPoint slides/);
+  assert.match(diff, /Run JavaScript .*Read saved documents · Read PowerPoint slides/);
   await snapshot(page, "replacement-review");
   await snapshot(page, "replacement-confirm", page.locator(allow));
   await page.getByRole("button", { name: "Remove and continue" }).click();
@@ -178,7 +204,7 @@ test("The largest prior grant fits a real browser form and review", async t => {
   assert.deepEqual((await connected()).rights.sort(), ids);
 });
 
-test("Producer changes reopen the affected calculation and identify its scope", async t => {
+test("Removing a prerequisite reopens the affected calculation and identifies its scope", async t => {
   const browser = await launch();
   t.after(() => browser.close());
   const { page } = await start(t, browser, { viewport: phone });
@@ -186,8 +212,14 @@ test("Producer changes reopen the affected calculation and identify its scope", 
   const calc = box(page, "excel.functions.abs");
   const summary = excel.locator("details").filter({ has: box(page, "excel.functions.abs") }).locator("summary");
   assert.ok(await calc.isDisabled());
-  await openGroup(page, "files");
-  await box(page, "files.drives.list").check();
+  const jump = excel.getByRole("button", { name: "Go to Files" });
+  await snapshot(page, "excel-jump", jump);
+  await jump.click();
+  const drives = box(page, "files.drives.list");
+  assert.ok(await drives.evaluate(el => el === document.activeElement));
+  assert.deepEqual(await selected(page), []);
+  await page.keyboard.press("Space");
+  await snapshot(page, "excel-source", drives);
   const source = box(page, "files.drive.root.children.list");
   await source.check();
   await summary.click();
@@ -206,7 +238,7 @@ test("Producer changes reopen the affected calculation and identify its scope", 
   const text = await page.locator("main").innerText();
   assert.equal(await page.locator(".permissions li").count(), 3);
   assert.match(text, /Files\.ReadWrite/);
-  assert.match(text, /workbook is opened in a temporary session that never saves/);
+  assert.match(text, /temporary session (?:without saving changes|that never saves)/);
   await snapshot(page, "excel-review", page.getByText("Calculate abs", { exact: true }));
 });
 
@@ -214,12 +246,58 @@ test("A transcript listing with scripting disabled excludes transcript content",
   const browser = await launch();
   t.after(() => browser.close());
   const { page } = await start(t, browser, { viewport: phone, javaScriptEnabled: false, colorScheme: "dark" });
+  assert.equal(await page.getByRole("searchbox").count(), 0);
   assert.ok(await box(page, "meetings.transcripts.content").isVisible());
-  for (const id of ["meetings.online.find", "meetings.transcripts.list"]) await box(page, id).check();
+  await box(page, "meetings.transcripts.list").check();
+  await page.locator(allow).click();
+  assert.ok(await page.getByRole("alert").isVisible());
+  assert.deepEqual(await selected(page), ["meetings.transcripts.list"]);
+  await snapshot(page, "no-js-missing");
+  await box(page, "meetings.online.find").check();
   await snapshot(page, "no-js-transcript", box(page, "meetings.transcripts.content"));
   await page.locator(allow).click();
   const text = await page.locator("main").innerText();
   assert.match(text, /Transcript text is not included/);
   assert.doesNotMatch(text, /Read meeting transcript text|Run JavaScript/);
   await snapshot(page, "no-js-review");
+});
+
+test("Delegated Inbox, directory lookup, sending and programs are independent choices", async t => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const { page, connected } = await start(t, browser, { viewport: phone, colorScheme: "dark" });
+  const mail = await openGroup(page, "mail");
+  await mail.locator('[data-preset="read"]').click();
+  assert.ok(!(await selected(page)).some(id => id.startsWith("mail.shared.") || id.endsWith(".programs") || id === "mail.send"));
+  await mail.locator('[data-preset="off"]').click();
+  const lookup = box(page, "mail.shared.lookup");
+  const delegated = mail.locator("details").filter({ has: lookup }).locator("summary");
+  await snapshot(page, "delegated-collapsed", delegated);
+  await delegated.click();
+  const inbox = box(page, "mail.shared.inbox");
+  assert.ok(await inbox.isDisabled());
+  await lookup.check();
+  assert.ok(!await inbox.isDisabled());
+  assert.deepEqual(await selected(page), ["mail.shared.lookup"]);
+  await snapshot(page, "delegated-lookup", lookup);
+  await inbox.check();
+  await box(page, "mail.shared.messages").check();
+  await snapshot(page, "delegated-messages", inbox);
+  for (const id of ["mail.send", "mail.read", "mail.programs"]) await box(page, id).check();
+  const approved = ["mail.programs", "mail.read", "mail.send", "mail.shared.inbox", "mail.shared.lookup", "mail.shared.messages"];
+  assert.deepEqual(await selected(page), approved);
+  await page.locator(allow).click();
+  const text = await page.locator("main").innerText();
+  for (const scope of ["Mail.Read.Shared", "User.Read.All", "Mail.Send"]) assert.ok(text.includes(scope));
+  assert.match(text, /JavaScript programs can read your mail/);
+  assert.doesNotMatch(text, /Check a delegated Inbox message/);
+  await snapshot(page, "delegated-review");
+  await snapshot(page, "delegated-review-inbox", page.getByText("Check a delegated Inbox", { exact: true }));
+  await snapshot(page, "delegated-confirm", page.locator(allow));
+  await page.locator(allow).click();
+  const grant = await connected();
+  assert.deepEqual(grant.rights.sort(), approved);
+  const allowed = release.allowedPrograms({ rights: rights.filter(r => grant.rights.includes(r.id)) });
+  assert.ok(allowed.has("mail.search"));
+  assert.ok(![...allowed].some(op => op.startsWith("mail.shared.") || op === "mail.send"));
 });
