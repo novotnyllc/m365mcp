@@ -12,7 +12,7 @@ import { attachmentHelpers, attachmentParent } from "./attachment-parent.ts";
 import { mediaSpec, type Media } from "./media.ts";
 import { checkDriveHit, driveLiteral, driveQuery, searchSegment, validateDriveSearch } from "./drive-search.ts";
 import { fileChecks, rootChecks, rootEvidence } from "./file-evidence.ts";
-import { a1, addressSegment, checkCells, workbookSelection } from "./workbook-selection.ts";
+import { a1, addressSegment, checkCells, validateNameProducer, workbookName, workbookSelection } from "./workbook-selection.ts";
 import { validateCalculation, workbookFields, workbookHelpers } from "./workbook.ts";
 import { referenceExample, referencePattern, validateConsumers, type ReferenceRules } from "./references.ts";
 import { eventRoleRoute } from "./event-roles.ts";
@@ -404,6 +404,9 @@ export function defineRead(descriptor: ReadSpec) {
   if (workbook || root) keys.unshift("driveId");
   if (sharedMailboxHelpers && spec.consumes?.folderId) keys.push("folderId");
   const { produces, consumes } = spec;
+  if (produces?.as !== undefined || produces?.kind === "excel.name" || produces?.kind === "excel.chart") {
+    validateNameProducer(spec);
+  }
   // The reader either seals the returned ID or restores the verified input
   // reference for an exact item. A raw provider ID has no place in the result.
   const terminal = !!(itemKey && consumes?.[itemKey]);
@@ -412,7 +415,7 @@ export function defineRead(descriptor: ReadSpec) {
   const shape = { ...schema.shape };
   const example = { ...spec.example };
   if (produces) {
-    requireSpec(produces.kind && identifier(spec.fields[produces.field]) && keys.length <= 4);
+    requireSpec(produces.kind && (produces.as || identifier(spec.fields[produces.field])) && keys.length <= 4);
     Object.freeze(produces);
   }
   if (consumes) {
@@ -473,7 +476,8 @@ export function defineRead(descriptor: ReadSpec) {
   for (const field of shared?.adapter.select ?? []) select.add(field);
   const continuation = !single && method === "GET" && !workbook && !memberLookup;
   const cursors = continuation ? ",cursor?:string" + (isTaskDelta(taskData) ? ",deltaCursor?:string" : "") : "";
-  const result = `{items:${fields.type}[],complete:boolean${cursors}}`;
+  const itemType = produces?.as ? fields.type.slice(0, -1) + "," + produces.as + ":string}" : fields.type;
+  const result = `{items:${itemType}[],complete:boolean${cursors}}`;
   const operation: Operation & { terms: string; example: Record<string, unknown> } = {
     op, right: op, effect, topic: spec.topic, source: spec.source, label: spec.label, terms: spec.terms,
     example, args: z.toJSONSchema(external), result, signature: `${op}(${params}) -> ${result}`,
@@ -609,6 +613,8 @@ export function defineRead(descriptor: ReadSpec) {
           typeof ids.tenantId !== "string" || !identifiers.guid.safeParse(ids.tenantId).success ||
           ids.tenantId.toLowerCase() !== identity?.tid?.toLowerCase()) throw new GraphError("provider_error");
       }
+      if (produces?.as && (!workbookName.safeParse(item.name).success ||
+          (produces.as === "nameRef" && item.scope !== "Workbook"))) throw new GraphError("provider_error");
       if (itemKey && item.id !== args[itemKey]) throw new GraphError("provider_error");
       if (spec.method === "GET" && spec.filter) {
         const { field, arg, op } = spec.filter;
