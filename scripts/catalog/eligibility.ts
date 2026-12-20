@@ -59,6 +59,38 @@ function withdrawn(row: Source, metadata?: Metadata) {
 // Scope decisions concern the target, independently of which roles or scopes
 // could authorize it. Keep user-context search, membership and meeting artifacts.
 type Boundary = [route: RegExp, resource: string, target: string];
+// Intune user methods also appear on /me and /users in generated metadata.
+// Classify the management task from its versioned resource description without
+// claiming that the generated selector is a supported transport.
+const intune = new Map([
+  ["GET getManagedAppDiagnosticStatuses", "mam"],
+  ["GET getManagedAppPolicies", "mam"],
+  ["GET exportDeviceAndAppManagementData", "onboarding"],
+  ["GET getManagedDevicesWithAppFailures", "troubleshooting"],
+  ["POST removeAllDevicesFromManagement", "devices"],
+  ["POST wipeManagedAppRegistrationsByDeviceTag", "mam"],
+]);
+const betaIntune = new Map([
+  ...intune,
+  ["GET getLoggedOnManagedDevices", "devices"],
+  ["GET getEffectiveDeviceEnrollmentConfigurations", "onboarding"],
+  ["GET getManagedDevicesWithFailedOrPendingApps", "troubleshooting"],
+  ["GET retrieveManagedDevicesWithAppInstallationIssues", "troubleshooting"],
+  ["GET isManagedAppUserBlocked", "mam"],
+  ["POST unblockManagedApps", "mam"],
+  ["POST wipeAndBlockManagedApps", "mam"],
+  ["POST wipeManagedAppRegistrationByDeviceTag", "mam"],
+  ["POST wipeManagedAppRegistrationsByAzureAdDeviceId", "mam"],
+]);
+
+function deviceAdministration(version: string, method: string, path: string) {
+  if (version === "beta" && method === "GET" && /^\/users\/getManagedAppBlockedUsers(?:\(\))?$/.test(path)) return "mam";
+  const match = /^\/(?:me|users\/\{(?:user-id)?\})\/(\w+)(\(\)|\(skip=\{skip\},top=\{top\}\))?$/.exec(path);
+  if (!match || (match[2] && method !== "GET")) return;
+  if (match[2] && match[2] !== "()" && match[1] !== "exportDeviceAndAppManagementData") return;
+  return (version === "beta" ? betaIntune : intune).get(method + " " + match[1]);
+}
+
 const administrative: Boundary[] = [
   [/^\/(?:app|communications)\/calls(?:\/|$)/, "call", "Application-owned calling bot sessions and media control"],
   [/^\/communications\/callRecords(?:\/|$)/, "callrecords-api-overview", "Organization-wide telephony diagnostics and usage reports"],
@@ -129,6 +161,10 @@ function resourceLimit({ path, version, method }: { path: string; version: strin
   }
   if (method === "POST" && /^\/groups\/\{group-id\}\/(?:calendar\/)?events\/\{event-id\}\/(?:accept|tentativelyAccept|decline|dismissReminder|snoozeReminder|attachments(?:\/createUploadSession)?)$/.test(path)) {
     return resource("event", "Graph restricts invitation responses, reminders and adding attachments to user calendars.");
+  }
+  const management = deviceAdministration(version, method, path);
+  if (management) {
+    return resource("intune-" + management + "-user", "Intune device and application administration is outside productivity scope.");
   }
   for (const [route, slug, target] of version === "beta" ? betaBoundaries : administrative) {
     if (route.test(path)) return resource(slug, "Excluded from the productivity catalog (" + target + ").");
