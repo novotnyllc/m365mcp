@@ -407,7 +407,7 @@ export class MailReader {
       if (Date.now() >= call.deadline) throw new GraphError("provider_error");
       return this.#fetch(grant, right.id, { method: call.method, body: call.body, single: true },
         { url: call.url, expiresAt: page.expiresAt }, signal, recheck, call);
-    }, "body" in step ? step.body : undefined) :
+    }, "body" in step ? step.body : undefined, extra?.transport.version) :
       await this.#fetch(grant, right.id, step, page, signal, recheck);
     if (verifyParent) await verifyParent(sendBoundGet);
     if (verifyResource && await verifyResource() !== before) throw new GraphError("unavailable");

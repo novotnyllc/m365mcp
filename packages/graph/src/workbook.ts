@@ -30,9 +30,9 @@ const routes = [
   { method: "POST", path: item + "/workbook/closeSession", documentation: "workbook-closesession", body: null },
 ] as const;
 const scope = "Files.ReadWrite";
-const version = "v1.0";
+type Version = ReadSpec["version"];
 
-export function workbookHelpers(consumer: string, authority: string) {
+export function workbookHelpers(consumer: string, authority: string, version: Version = "v1.0") {
   return routes.map(route => ({
     ...route, consumer, authority, scope, version,
     operationId: version + ":api/" + route.documentation + ".md#" + route.method + " " +
@@ -81,7 +81,7 @@ export type WorkbookCall = {
 // The default-drive item GET is only attempted with a reference from an existing
 // owned business drive and an item snapshot. Never look up a bare /me/drive.
 export async function readWorkbook(url: string, proof: Awaited<ReturnType<typeof resolveReferences>> | undefined,
-  send: (call: WorkbookCall) => Promise<Record<string, unknown>>, body?: string) {
+  send: (call: WorkbookCall) => Promise<Record<string, unknown>>, body?: string, version: Version = "v1.0") {
   const snapshot = proof?.workbooks.get("driveItemId");
   const id = proof?.args.driveItemId;
   if (!snapshot || !proof?.business.has("driveId") || typeof id !== "string" ||
@@ -105,7 +105,7 @@ export async function readWorkbook(url: string, proof: Awaited<ReturnType<typeof
     return current.cTag;
   };
   const root = endpoint(item) + "/workbook/";
-  if (!url.startsWith(root) || url.startsWith(root + "functions/") !== (body !== undefined)) {
+  if (!url.startsWith(root) || version === "beta" && body !== undefined || url.startsWith(root + "functions/") !== (body !== undefined)) {
     throw new GraphError("invalid_arguments");
   }
   const before = await check();
