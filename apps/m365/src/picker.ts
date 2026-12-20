@@ -10,13 +10,23 @@ const js = `(() => {
     return preset !== "off" && (input.dataset.access === "read" ||
       (preset === "write" && input.dataset.access === "write"));
   }
+  function expand(button, open) {
+    document.getElementById(button.getAttribute("aria-controls")).hidden = !open;
+    button.setAttribute("aria-expanded", String(open));
+  }
   function refresh() {
     for (const block of blocks) {
       const boxes = inputs(block);
       const state = ["off","read","write"].find(level => boxes.every(box => box.checked === matches(box,level)));
+      if (block.hasAttribute("data-subgroup")) {
+        block.querySelector("[data-level]").value = state || "mixed";
+        continue;
+      }
       const output = block.querySelector("[data-state]");
-      output.textContent = state ? output.dataset[state] : text.mixed;
+      const single = boxes.length === 1 && boxes[0].dataset.access === "individual";
+      output.textContent = state ? output.dataset[state] : single ? text.selected : text.mixed;
       output.dataset.active = state === "off" ? "no" : "yes";
+      output.hidden = !!state && !!block.querySelector("[data-preset]");
       for (const button of block.querySelectorAll("[data-preset]")) {
         if (button.closest("[data-block]") === block) {
           button.setAttribute("aria-pressed", String(button.dataset.preset === state));
@@ -26,11 +36,11 @@ const js = `(() => {
     let added = 0, removed = 0, selected = 0;
     for (const box of inputs(picker)) {
       if (box.checked) selected++;
-      const diff = box.checked !== box.defaultChecked;
+      const diff = box.checked !== box.hasAttribute("data-prior");
       if (diff && box.checked) added++;
       if (diff && !box.checked) removed++;
       const change = box.closest("label").querySelector("[data-change]");
-      change.textContent = diff ? box.checked ? text.added : text.removed : "";
+      change.textContent = diff && text.replacing ? box.checked ? text.added : text.removed : "";
       change.dataset.removed = String(!box.checked);
     }
     const counts = [text.selected + " " + selected];
@@ -39,18 +49,29 @@ const js = `(() => {
     }
     picker.querySelector("[data-tally]").textContent = counts.join(" · ");
   }
-  picker.addEventListener("click", event => {
-    const button = event.target.closest("[data-preset]");
-    if (!button) return;
-    for (const box of inputs(button.closest("[data-block]"))) {
-      box.checked = matches(box, button.dataset.preset);
+  function apply(control, preset) {
+    for (const box of inputs(control.closest("[data-block]"))) {
+      box.checked = matches(box, preset);
     }
     refresh();
+  }
+  picker.addEventListener("click", event => {
+    const toggle = event.target.closest("[data-expand]");
+    if (toggle) return expand(toggle, toggle.getAttribute("aria-expanded") !== "true");
+    const button = event.target.closest("[data-preset]");
+    if (button) apply(button, button.dataset.preset);
   });
-  picker.addEventListener("change", refresh);
+  picker.addEventListener("change", event => {
+    if (event.target.matches("[data-level]")) apply(event.target, event.target.value);
+    else refresh();
+  });
   window.addEventListener("pageshow", refresh);
-  refresh();
   picker.querySelectorAll("[data-enhance]").forEach(el => el.hidden = false);
+  refresh();
+  picker.querySelectorAll("[data-expand]").forEach(button => {
+    button.disabled = false;
+    expand(button, button.closest("[data-workload]").hasAttribute("data-open"));
+  });
 })();`;
 
 const css = `
@@ -62,7 +83,7 @@ const css = `
 }
 .access-picker [hidden] { display: none !important }
 .access-picker .pick-intro { color: var(--muted); margin: 0 0 16px }
-.access-picker .pick-head, .access-picker .pick-sub, .access-picker .pick-title {
+.access-picker .pick-head, .access-picker .pick-sub, .access-picker [data-expand] {
   display: flex; align-items: center; gap: 10px; min-width: 0; flex-wrap: wrap;
 }
 .access-picker .pick-head, .access-picker .pick-sub { justify-content: space-between }
@@ -75,25 +96,35 @@ const css = `
   list-style: none; padding: 14px var(--pick-space); background: var(--subtle);
   border-radius: 11px; color: var(--ink);
 }
-.access-picker .pick-head::-webkit-details-marker { display: none }
-.access-picker summary.pick-head { cursor: pointer }
-.access-picker summary.pick-head::after { content: none }
-.access-picker .pick-group[open] > .pick-head, .access-picker section.pick-group > .pick-head {
+.access-picker .pick-head h2 { flex: 1 1 150px; min-width: 0; margin: 0 }
+.access-picker [data-expand] {
+  padding: 4px 0; border: 0; background: none; text-align: start; color: var(--ink);
+  width: 100%; font: inherit; font-weight: 650; font-size: 1.125rem; min-height: 40px; cursor: pointer;
+}
+.access-picker [data-expand]:hover .pick-name { text-decoration: underline }
+.access-picker [data-expand]:disabled { cursor: default; opacity: 1 }
+.access-picker .pick-wait { color: var(--warn); font-size: .8125rem }
+.access-picker .pick-head:has([aria-expanded=true]) {
   border-radius: 11px 11px 0 0; border-bottom: 1px solid var(--line);
 }
-.access-picker .pick-name { font-size: 1.125rem; font-weight: 650; line-height: 1.25; margin: 0 }
 .access-picker svg { display: block; flex: none; color: var(--accent) }
-.access-picker [open] > summary .pick-arrow { transform: rotate(90deg) }
+.access-picker .pick-arrow { margin-inline-start: auto }
+.access-picker [aria-expanded=true] .pick-arrow { transform: rotate(90deg) }
+.access-picker [data-expand]:disabled .pick-arrow { display:none }
+.access-picker [data-level] {
+  border: 1px solid var(--line); border-radius: 7px; background: var(--surface); color: var(--ink);
+  padding: 5px 8px; font-size: .875rem; max-width: 100%; min-height: 36px; cursor: pointer;
+}
 .access-picker [data-state], .access-picker [data-change], .access-picker [data-tally] {
   font-size: .8125rem; font-weight: 600; color: var(--muted)
 }
 .access-picker [data-state][data-active="yes"], .access-picker [data-change] { color: var(--accent) }
 .access-picker [data-change][data-removed=true] { color: var(--danger) }
 .access-picker .pick-sub { padding: 14px var(--pick-space) 4px }
-.access-picker .pick-sub h3 { margin: 0; font-size: .9375rem; font-weight: 650; color: var(--ink) }
+.access-picker .pick-sub h3 { flex: 1 1 80px; margin: 0; font-size: .9375rem; font-weight: 650; color: var(--ink) }
 .access-picker .pick-section + .pick-section { border-top: 1px solid var(--line) }
 .access-picker .pick-options {
-  display: inline-flex; gap: 2px; flex-wrap: wrap; max-width: 100%;
+  display: inline-flex; gap: 2px; flex-wrap: wrap; max-width: 100%; min-width: min(100%, 236px);
   border-radius: 9px; padding: 3px; background: var(--surface); border: 1px solid var(--line);
 }
 .access-picker .pick-options button {
@@ -106,6 +137,9 @@ const css = `
 .access-picker button[aria-pressed=true], .access-picker button[aria-pressed=true]:hover {
   background: var(--accent); color: var(--accent-ink); font-weight: 650;
 }
+.access-picker [data-preset=off][aria-pressed=true] {
+  background: var(--subtle); color: var(--ink); border-color: var(--muted);
+}
 .access-picker .pick-row {
   display: grid; align-items: start; grid-template-columns: 20px minmax(0,1fr) auto;
   gap: 2px 12px; padding: 12px var(--pick-space); margin: 0;
@@ -113,6 +147,7 @@ const css = `
 }
 .access-picker .pick-row input { width: 20px; height: 20px; margin: 1px 0 0; accent-color: var(--accent) }
 .access-picker .pick-row:hover, .access-picker .pick-row:focus-within { background: var(--subtle) }
+.access-picker .pick-row:has(input:checked) strong { color: var(--accent) }
 .access-picker .pick-row strong { font-weight: 600; font-size: .9375rem }
 .access-picker .pick-description, .access-picker .pick-info {
   display: block; color: var(--muted); font-size: .875rem;
@@ -123,13 +158,15 @@ const css = `
 .access-picker .pick-alert { color: var(--warn); font-weight: 600; margin: 0; padding: 14px var(--pick-space) 0 }
 .access-picker .pick-note { margin: 4px var(--pick-space); font-size: .875rem; color: var(--muted) }
 .access-picker .pick-info { margin: 14px 0 0 }
-.access-picker .pick-info p { margin: 6px 0 0 }
+.access-picker .pick-info strong { display: block; color: var(--ink); margin-bottom: 4px }
 .access-picker .pick-pending { padding: 14px var(--pick-space); font-size: .875rem }
 .access-picker .pick-pending li { margin-block: 4px }
 .access-picker .pick-pending ul { margin: 6px 0 0; padding-inline-start: 1.2em }
 .access-picker [data-tally] { margin: 16px 0 0; font-variant-numeric: tabular-nums }
-.access-picker :is(summary,input,button):focus-visible { outline: 3px solid var(--focus); outline-offset: 2px }
+.access-picker :is(select,input,button):focus-visible { outline: 3px solid var(--focus); outline-offset: 2px }
 @media (max-width: 650px) {
+  .access-picker .pick-head { gap: 4px; padding-block: 8px 12px }
+  .access-picker [data-level] { min-height: 40px }
   .access-picker .pick-row { grid-template-columns: 20px minmax(0,1fr) }
   .access-picker .pick-row code { grid-column: 2 }
   .access-picker .pick-options { display: flex; width: 100% }
