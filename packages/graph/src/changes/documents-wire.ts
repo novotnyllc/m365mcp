@@ -15,6 +15,7 @@ import { homeFile, homeOutcome, homeSelect } from "./documents-home.ts";
 import { receiptRevision } from "../effect-receipt.ts";
 
 const actions = {
+  "text.copyInRoot": ["text", "Copy a text file in the drive root", "Copiar un archivo de texto en la raíz", "ルートのテキストファイルをコピー"],
   "text.replaceInRoot": ["text", "Replace text in a root text file", "Reemplazar texto en un archivo de texto en la raíz", "ルートのテキストファイルの文字列を置換"],
   "docx.replaceInRoot": ["docx", "Replace text in a root Word document", "Reemplazar texto en un documento de Word en la raíz", "ルートの Word 文書の文字列を置換"],
   "pptx.replaceInRoot": ["pptx", "Replace text in a root PowerPoint file", "Reemplazar texto en una presentación en la raíz", "ルートの PowerPoint の文字列を置換"],
@@ -68,25 +69,46 @@ function replace(format: Format, bytes: Uint8Array, find: string, replacement: s
   return new TextEncoder().encode(before.slice(0, start) + replacement + before.slice(start + find.length));
 }
 
+// Preserve the exact bytes, including any UTF-8 BOM and line endings. Show
+// the full text with control characters escaped for unambiguous approval.
+function copyPreview(bytes: Uint8Array) {
+  let value: string;
+  try {
+    value = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    throw new GraphError("provider_error");
+  }
+  const visible = value.replace(/^\uFEFF/, "").replaceAll(/[\r\n\t]/g, " ");
+  check(visible.trim() && !/[\p{Cc}\p{Cf}\uFFFE\uFFFF\u2028\u2029]/u.test(visible));
+  const preview = JSON.stringify(value).replaceAll("\uFEFF", "\\uFEFF");
+  if (preview.length > 4000) throw new GraphError("too_large");
+  return preview;
+}
+
 function compile(action: DocumentChangeSpec["documentAction"]) {
   const [format, en, es, ja] = actions[action];
-  const root = action.endsWith(".createInRoot");
+  const copy = action === "text.copyInRoot";
+  const root = copy || action.endsWith(".createInRoot");
+  const sourceIds = copy ? { ...ids, "driveItem-id": "sourceItemId" } : ids;
   const home = action.endsWith("InRoot");
   const create = root || action.endsWith(".create");
   const consumes = root ? { driveId: itemSources.driveId,
-    driveItemId: { kind: "files.driveRoot", from: ["files.drive.root.get"], parents: ["driveId"] } } :
+    driveItemId: { kind: "files.driveRoot", from: ["files.drive.root.get"], parents: ["driveId"] },
+    ...(copy && { sourceItemId: { kind: "files.driveItem", from: ["files.drive.root.children.list", "files.drive.root.byName.get"], parents: ["driveId"] } }) } :
     home ? { driveId: itemSources.driveId, driveItemId: { kind: "files.driveItem", from: ["files.drive.root.children.list", "files.drive.root.byName.get"], parents: ["driveId"] } } : itemSources;
   const refs = home ? { ...itemRefs, driveItemId: z.string().regex(referencePattern).describe(
     root ? "Reference from files.drive.root.get" : "Reference from files.drive.root.children.list or files.drive.root.byName.get") } : itemRefs;
   const op = "files." + action;
   const limit = format === "text" ? 8192 : documentByteLimit;
-  const schema = format === "xlsx" ? z.strictObject({ ...refs, name: fileName(format), rows: workbookRows }) :
+  const schema = copy ? z.strictObject({ ...refs, sourceItemId: z.string().regex(referencePattern)
+    .describe("Source reference from files.drive.root.children.list or files.drive.root.byName.get"), name: fileName("text") }) :
+    format === "xlsx" ? z.strictObject({ ...refs, name: fileName(format), rows: workbookRows }) :
     create ? z.strictObject({ ...refs, name: fileName(format), text }) :
     z.strictObject({ ...refs, find: text, replacement: text });
   const args = z.toJSONSchema(schema);
-  const fields = format === "xlsx" ? ["name", "rows"] : create ? ["name", "text"] : ["find", "replacement"];
+  const fields = copy ? ["sourceItemId", "name"] : format === "xlsx" ? ["name", "rows"] : create ? ["name", "text"] : ["find", "replacement"];
   const example = Object.freeze({ driveId: referenceExample, driveItemId: referenceExample,
-    ...(format === "xlsx" ? { name: "Notes.xlsx", rows: Object.freeze([Object.freeze(["Alpha", 7]), Object.freeze(["Beta", 12])]) } :
+    ...(copy ? { sourceItemId: referenceExample, name: "Notes copy.txt" } : format === "xlsx" ? { name: "Notes.xlsx", rows: Object.freeze([Object.freeze(["Alpha", 7]), Object.freeze(["Beta", 12])]) } :
       create ? { name: "Notes." + (format === "text" ? "txt" : format), text: "Draft" } :
       { find: "Draft", replacement: "Final" }) });
   const result = "{intentId:string,status:string,approvalUrl?:string,guidance?:string}";
@@ -105,20 +127,21 @@ function compile(action: DocumentChangeSpec["documentAction"]) {
     ...(home ? [Object.freeze({ ...base, id: op + ".preflight", version: "v1.0" as const, target: "me", path: "/me/drive/root",
       operationId: "v1.0:api/driveitem-get.md#GET /me/drive/root", documentation: "driveitem-get", projection: JSON.stringify(rootChecks),
       preconditions: JSON.stringify({ ids: {}, select: true, business: true, unshared: true, rootEvidence: true }) })] : []),
-    ...(!root ? [Object.freeze({ ...base, id: op + (home ? ".preflight2" : ".preflight"), version: "v1.0" as const, path: itemPath,
+    ...(!root || copy ? [Object.freeze({ ...base, id: op + (home ? ".preflight2" : ".preflight"), version: "v1.0" as const, path: itemPath,
       operationId: "drives.GetItems", documentation: "driveitem-get", projection: JSON.stringify(home ? homeSelect : select),
-      preconditions: JSON.stringify({ ids, select: true, business: true, unshared: true,
-        folderPath: "parentReference.path", repeatAfterContent: !create }) })] : []),
-    ...(!create ? [Object.freeze({ ...base, id: op + (home ? ".preflight3" : ".preflight2"), version: "beta" as const, path: itemPath + "/contentStream",
+      preconditions: JSON.stringify({ ids: sourceIds, select: true, business: true, unshared: true,
+        folderPath: "parentReference.path", repeatAfterContent: copy || !create }) })] : []),
+    ...(!create || copy ? [Object.freeze({ ...base, id: op + (home ? ".preflight3" : ".preflight2"), version: "beta" as const, path: itemPath + "/contentStream",
       operationId: "drives.GetItemsContentStream", documentation: "driveitem-get-contentstream",
       projection: JSON.stringify({ format, limit, accept: mime[format] }),
-      preconditions: JSON.stringify({ ids, fileEvidence: true, range: format === "text" }) })] : []),
+      preconditions: JSON.stringify({ ids: sourceIds, fileEvidence: true, range: format === "text" }) })] : []),
   ]);
   const transport = Object.freeze({ id: op, authority: op, version: "v1.0" as const, target: "drives",
     method: "PUT" as const, path: itemPath + (create ? ":/{name}:/content" : "/content"), operationId,
     documentation: "driveitem-put-content", scope, paging: "single", effect: "write" as const, role: "change" as const,
     projection: JSON.stringify(home ? homeSelect : select),
     preconditions: JSON.stringify({ args, ids: create ? { ...ids, name: "name" } : ids, consumes, fields, format, limit,
+      ...(copy && { copySnapshot: { source: "sourceItemId", content: "utf8", maxPreview: 4000, requireNewId: true, requireReceiptVersion: true } }),
       ...(format === "xlsx" && { sheet: "Data", origin: "A1", cells: "inline-string-or-integer", formulas: false }),
       guard: create ? "fail" : "etag", condition: create ? "@microsoft.graph.conflictBehavior=fail" : "If-Match",
       ...(home && { homeRoot: true, receiptRevision, verifySaved: {
@@ -132,7 +155,8 @@ function compile(action: DocumentChangeSpec["documentAction"]) {
         operationId: "drives.GetItems", documentation: "driveitem-get", scope: "Files.Read", select } }),
       contentType: uploadContentType, storedMime: mime[format], status: create ? 201 : 200, requiresRights, preflights }),
   });
-  const consequence = create ? "Create one new file in this folder. An existing name must stop the upload." :
+  const consequence = copy ? "Create one new file with the reviewed text bytes. Keep the source unchanged. Later source edits and version history are excluded. An existing name must stop the upload." :
+    create ? "Create one new file in this folder. An existing name must stop the upload." :
     "Replace the entire file after one literal text edit. Unsaved changes are not included. A concurrent edit may be lost if the service ignores the version condition." +
       (format === "text" ? "" : " The Office package is rebuilt and layout may change.");
   const guidance = Object.freeze({
@@ -145,7 +169,7 @@ function compile(action: DocumentChangeSpec["documentAction"]) {
   const limits = digest([1, transport, guidance, en]);
   const right = Object.freeze({ id: op, effect: "write" as const, revision: home ? create ? "5" : "6" : "4", label: en, scopes: Object.freeze([scope]),
     limits, description: en + " in your own business drive. " + consequence });
-  return { operation, transport, right, requiresRights, guidance, preflights, required, schema, create, root, home, consumes, format, limit, content };
+  return { operation, transport, right, requiresRights, guidance, preflights, required, schema, create, root, home, copy, consumes, format, limit, content };
 }
 
 async function send(request: Request, throttle: (wait: number) => void) {
@@ -161,7 +185,7 @@ async function send(request: Request, throttle: (wait: number) => void) {
 export function defineDocumentChange(spec: DocumentChangeSpec) {
   check(Object.keys(spec).length === 1 && Object.hasOwn(spec, "documentAction") &&
     typeof spec.documentAction === "string" && Object.hasOwn(actions, spec.documentAction));
-  const { operation, transport, right, requiresRights, guidance, preflights, required, schema, create, root, home, consumes, format, limit, content } =
+  const { operation, transport, right, requiresRights, guidance, preflights, required, schema, create, root, home, copy, consumes, format, limit, content } =
     compile(spec.documentAction);
 
   function plan(grant: GraphGrant, input: unknown, reader: MailReader): EffectPlan {
@@ -176,7 +200,8 @@ export function defineDocumentChange(spec: DocumentChangeSpec) {
     const parsed = schema.safeParse(input);
     if (!parsed.success || ("find" in parsed.data && parsed.data.find === parsed.data.replacement)) throw new GraphError("invalid_arguments");
     const args = parsed.data;
-    const refs = { driveId: args.driveId, driveItemId: args.driveItemId };
+    const refs = { driveId: args.driveId, driveItemId: args.driveItemId,
+      ...("sourceItemId" in args && { sourceItemId: args.sourceItemId }) };
     let prepared = false;
     let reviewing = false;
     let state: { approved: string; url: string; bytes: Uint8Array; expected: Parameters<typeof outcome>[1]; recheck(): void } | undefined;
@@ -188,16 +213,19 @@ export function defineDocumentChange(spec: DocumentChangeSpec) {
         proof.recheck();
       }
       recheck();
-      const resolved = targetIds.safeParse(proof.args);
+      const resolved = (copy ? targetIds.extend({ sourceItemId: targetIds.shape.driveItemId }) : targetIds).safeParse(proof.args);
       check(resolved.success && proof.business.has("driveId"));
       const { driveId: drive, driveItemId: id } = resolved.data;
       const tenant = grant.identity.tid;
-      const stamp = proof.files.get("driveItemId");
-      check(create ? !stamp : stamp && stamp.kind === format && stamp.size <= limit);
+      const sourceId = copy ? proof.args.sourceItemId : id;
+      check(typeof sourceId === "string" && (!copy || (sourceId.toLowerCase() !== id.toLowerCase() && !proof.files.has("driveItemId"))));
+      const stamp = proof.files.get(copy ? "sourceItemId" : "driveItemId");
+      check(create && !copy ? !stamp : stamp && stamp.kind === format && stamp.size <= limit);
       const path = "/drives/" + encodeURIComponent(drive) + "/items/" + encodeURIComponent(id);
       const itemUrl = "https://graph.microsoft.com/v1.0" + path;
-      const metadata = new URL(root ? "https://graph.microsoft.com/v1.0/me/drive/root" : itemUrl);
-      metadata.searchParams.set("$select", (root ? rootChecks : home ? homeSelect : select).join(","));
+      const sourcePath = copy ? "/drives/" + encodeURIComponent(drive) + "/items/" + encodeURIComponent(sourceId) : path;
+      const metadata = new URL("https://graph.microsoft.com/v1.0" + sourcePath);
+      metadata.searchParams.set("$select", (home ? homeSelect : select).join(","));
       const rootStamp = proof.roots.get("driveItemId");
       check(root ? create && rootStamp : !rootStamp);
       const deadline = AbortSignal.timeout(12_000);
@@ -236,7 +264,7 @@ export function defineDocumentChange(spec: DocumentChangeSpec) {
           stamp ? savedMetadata(response, 200) : graphObject(response, 200));
         if (stamp) {
           const verified = location ? homeFile(data, tenant, drive, location).stamp : fileEvidence(data, tenant, parent);
-          check(data.id === id && verified?.digest === stamp.digest);
+          check(data.id === sourceId && verified?.digest === stamp.digest);
         }
         return data;
       };
@@ -246,8 +274,9 @@ export function defineDocumentChange(spec: DocumentChangeSpec) {
       let bytes: Uint8Array;
       let name: string;
       let url: string;
-      let source: { cTag: string; size: number; sha256: string } | undefined;
-      if ("name" in args) {
+      let source: { cTag: string; size: number; sha256: string; item?: ReturnType<typeof inspectItem> } | undefined;
+      let preview: string | undefined;
+      if ("name" in args && !("sourceItemId" in args)) {
         check(create && object(data.folder) && data.file == null);
         name = args.name;
         if ("rows" in args) {
@@ -259,18 +288,32 @@ export function defineDocumentChange(spec: DocumentChangeSpec) {
         }
         url = itemUrl + ":/" + encodeURIComponent(name) + ":/content?@microsoft.graph.conflictBehavior=fail";
       } else {
-        check(format !== "xlsx" && !item.root && !create && stamp && typeof data.cTag === "string");
-        name = item.name;
+        check(format !== "xlsx" && stamp && (copy || !create && !item.root));
+        const original = copy ? await read() : data;
+        const originalItem = inspectItem(original, tenant, drive, parent);
+        check(typeof original.cTag === "string");
+        if ("sourceItemId" in args) {
+          check(copy && location && item.root && format === "text" && originalItem.parentId === item.id &&
+            fileName("text").safeParse(originalItem.name).success && originalItem.name.toLowerCase() !== args.name.toLowerCase());
+        }
         const extent = "0-" + (stamp.size - 1);
-        const before = await get("https://graph.microsoft.com/beta" + path + "/contentStream", mime[format],
+        const before = await get("https://graph.microsoft.com/beta" + sourcePath + "/contentStream", mime[format],
           (response, signal) => format === "text" ? readBytes(response, { accept: [mime.text], length: stamp.size,
             limit, range: "bytes " + extent + "/" + stamp.size }, signal, recheck) : readFileBytes(response, stamp, signal, recheck),
           format === "text" ? "bytes=" + extent : undefined);
         const after = await read();
-        check(inspectItem(after, tenant, drive, parent).parentPath === item.parentPath);
-        source = { cTag: data.cTag, size: before.length, sha256: digest(before) };
-        bytes = replace(format, before, args.find, args.replacement);
-        url = itemUrl + "/content";
+        check(inspectItem(after, tenant, drive, parent).parentPath === originalItem.parentPath);
+        source = { cTag: original.cTag, size: before.length, sha256: digest(before), ...(copy && { item: originalItem }) };
+        if ("sourceItemId" in args) {
+          preview = copyPreview(before);
+          bytes = before;
+          name = args.name;
+          url = itemUrl + ":/" + encodeURIComponent(name) + ":/content?@microsoft.graph.conflictBehavior=fail";
+        } else {
+          name = originalItem.name;
+          bytes = replace(format, before, args.find, args.replacement);
+          url = itemUrl + "/content";
+        }
       }
       if (bytes.length > limit) throw new GraphError("too_large");
       deadline.throwIfAborted();
@@ -281,17 +324,22 @@ export function defineDocumentChange(spec: DocumentChangeSpec) {
         "Folder path": folderPath(item, create),
         ...(!item.root && { [create ? "Folder" : "File"]: item.name }),
         ...(!home && !item.root && { Version: item.eTag }),
-        ...(source && { "Current SHA-256": source.sha256 }), ...("rows" in args ?
+        ...(source && { "Current SHA-256": source.sha256 }), ...("sourceItemId" in args ?
+          { "Source file": source?.item?.name, "Source version SHA-256": digest(source?.item?.eTag),
+            "Copied text (JSON)": preview, "New file": name } : "rows" in args ?
           { "New file": name, "Data cells": args.rows.flatMap((row, i) => row.map((value, j) =>
             "Data!" + String.fromCharCode(65 + j) + (i + 1) + " = " + JSON.stringify(value))).join("\n") } :
           "name" in args ? { "New file": name, Text: args.text } : { Find: args.find, Replacement: args.replacement }),
         "New size in bytes": String(output.size), "New SHA-256": output.sha256 };
       const review: EffectReview = { title: right.label, target: digest(["files.drive", drive]), expiresAt: proof.expiresAt,
-        fields: Object.entries(fields).map(([label, value]) => ({ label, value })),
+        fields: Object.entries(fields).map(([label, value]) => {
+          check(typeof value === "string");
+          return { label, value };
+        }),
         preconditions: home ? { evidence: digest([location, item, source, output, format, transport.operationId]) } :
           { drive, item, ...(source && { source }), output, format, operationId: transport.operationId } };
       state = { approved: JSON.stringify(review), url, bytes, recheck, expected: {
-        item, tenant, drive, format, name, create, size: bytes.length, cTag: source?.cTag, home: location,
+        item, tenant, drive, format, name, create, size: bytes.length, cTag: source?.cTag, home: location, ...(copy && { copySourceId: sourceId }),
       } };
       return structuredClone(review);
     }
