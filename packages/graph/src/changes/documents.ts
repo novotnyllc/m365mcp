@@ -12,3 +12,11 @@ export const changes: readonly ChangeContract[] = Object.freeze([
   defineChange({ documentAction: "docx.replace" }),
   defineChange({ documentAction: "pptx.replace" }),
 ]);
+
+// Only the verified root producer can supply this destination. These choices
+// never consume ordinary folders or grant access to a replacement operation.
+export const rootChanges: readonly ChangeContract[] = Object.freeze([
+  defineChange({ documentAction: "text.createInRoot" }),
+  defineChange({ documentAction: "docx.createInRoot" }),
+  defineChange({ documentAction: "pptx.createInRoot" }),
+]);
