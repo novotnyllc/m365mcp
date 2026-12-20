@@ -17,7 +17,6 @@ const properties = {
   registration: ['isWaitlistEnabled', 'isManualApprovalEnabled', 'capacity'],
   grid: ['values', 'formulas'],
   hours: ['daysOfWeek'],
-  workspace: ['isWheelChairAccessible', 'capacity'],
   attachment: ['isInline', 'contentType'],
   embedded: ['id'],
   hidden: ['isHidden', 'viewpoint'],
@@ -48,7 +47,7 @@ export function selectionIntent(text: string, keys: ReadonlySet<string>): Reques
   const request = (workload: string, references: string[], role: keyof typeof properties): Request =>
     ({ workload, references, fields: properties[role], shared: has('shared') });
   const timestamp = /\b(when|date|time|timestamp|cuando|fecha|hora|dia)\b|日時|いつ|時刻/.test(q);
-  const many = /\b(messages|posts|replies|mensajes|publicaciones|respuestas|all|todos|todas)\b|一覧|すべて/.test(q);
+  const many = has('enumerate') || /\b(messages|posts|replies|mensajes|publicaciones|respuestas|all|todos|todas)\b|一覧|すべて/.test(q);
   const body = /\b(body|wording|contents?|text|says?|written|quoted|dice|decia|texto|contenido|cuerpo)\b|本文|文面|内容|書いて|書かれ/.test(q);
   // A property identifies the result shape, while the requested parent
   // determines the references required to select it.
@@ -57,10 +56,9 @@ export function selectionIntent(text: string, keys: ReadonlySet<string>): Reques
     if (/\b(?:waitlist|waiting list|capacity|registration limit|approval|lista de espera|aforo|plazas|aprobacion)\b|定員|承認|キャンセル待ち/.test(q))
       return request('meetings.' + kind + 's', [kind + 'Id'], 'registration');
   }
-  if (has('calendar') || has('event')) {
-    if (has('attachment') && !has('shared')) return request('calendar', ['eventId'], 'attachment');
-    if (has('room') && /\b(?:capacity|wheelchair|accessible|aforo|capacidad|accesible)\b|定員|車いす|車椅子/.test(q))
-      return request('calendar.places', [], 'workspace');
+  if ((has('calendar') || has('event')) && has('attachment') && !has('shared')) {
+    const owner = has('group') ? ['calendarGroupId', 'calendarId'] : has('named') ? ['calendarId'] : [];
+    return request('calendar', [...owner, 'eventId'], 'attachment');
   }
   if (has('excel') && /\b[a-z]{1,3}[1-9]\d{0,6}\b/.test(q) &&
       /\b(?:formulas?|values?|valores?)\b|数式|値/.test(q))
@@ -74,6 +72,7 @@ export function selectionIntent(text: string, keys: ReadonlySet<string>): Reques
     if (has('member') || has('records') || /\b(persona|participant|participante)\b|参加者/.test(q)) {
       if (chat && has('presence')) return request('teams', ['userId'], 'online');
       if (/\b(roles?|rol|papel|funcion)\b|役割|ロール/.test(q)) {
+        if (has('channel') && has('all')) return;
         const collective = /\b(?:each|every|members|participants|cada|miembros|participantes)\b|一覧|全員|それぞれ/.test(q);
         const selected = !collective && (has('detail') || /\b(?:this|that|este|esta|ese|esa)\b|この|その/.test(q));
         return request('teams', selected ? [...source, 'memberId'] : source, 'role');
@@ -93,7 +92,7 @@ export function selectionIntent(text: string, keys: ReadonlySet<string>): Reques
     }
   }
   if (has('contact')) {
-    const owner = has('folder') ? ['folderId', 'contactId'] : ['contactId'];
+    const owner = has('shared') ? ['userId', 'folderId', 'contactId'] : has('folder') ? ['folderId', 'contactId'] : ['contactId'];
     if (has('photo') || has('image')) {
       const size = has('sizes') || /\b(mide|medidas|ancho|alto|pixels?)\b|大きさ|幅|高さ/.test(q);
       return request('people', owner, size ? 'dimensions' : 'pixels');
@@ -112,6 +111,8 @@ export function selectionIntent(text: string, keys: ReadonlySet<string>): Reques
     }
   }
   if (has('todo') && has('step') && timestamp) return request('tasks.todo', ['todoListId', 'todoTaskId', 'stepId'], 'checked');
+  if (has('planner') && has('assigned') && !has('selectedObject') &&
+      (many || /\b(?:tasks|cards|tareas|tarjetas)\b/.test(q))) return;
   if (has('task') && !has('step') && !has('history') && has('planner') !== has('todo') &&
       /\b(?:complete[ds]?|done|finished|completion|completad[oa]|completo|termino|finalizad[oa])\b|完了|終わった|終了/u.test(q) &&
       !/\b(?:tasks|cards|tareas|tarjetas)\b|一覧/.test(q))
@@ -124,14 +125,16 @@ export function selectionIntent(text: string, keys: ReadonlySet<string>): Reques
       return request('tasks.planner', ['plannerTaskId'], 'progress');
   }
   if (has('meetings') && has('attendance') && !has('mail') && !has('folder')) {
-    if (has('duration')) return request('meetings', ['reportId'], 'duration');
-    if (has('count') && has('detail')) return request('meetings', ['reportId'], 'participants');
+    if (has('duration')) return request('meetings', ['meetingId', 'reportId'], 'duration');
+    if (has('count') && has('detail')) return request('meetings', ['meetingId', 'reportId'], 'participants');
   }
   if ((has('mail') || has('message')) && !has('note') && !has('todo') && !has('planner')) {
     if (has('folder') && has('count') && has('unread')) return request('mail', ['folderId'], 'unreadCount');
-    const owner = has('folder') ? ['folderId', 'messageId'] : ['messageId'];
+    const owner = has('delegatedInbox') ? ['userId', 'folderId', 'messageId'] :
+      has('folder') ? ['folderId', 'messageId'] : ['messageId'];
     if (!many && /\b(?:been read|already read|read status|marked as read|leid[oa]|estado de lectura)\b|既読/u.test(q))
       return request('mail', owner, 'readStatus');
+    if (has('draft') && many && has('folder')) return request('mail', ['folderId'], 'draftStatus');
     if (has('draft') && !many) return request('mail', owner, 'draftStatus');
     if (has('attachment') && (/\b(does|whether|has|have|tiene|hay|incluye|lleva)\b|有無|ある|付いて/.test(q)) &&
         !/\b(what|which|que|cuales)\b|何|どの/.test(q)) return request('mail', owner, 'attachmentStatus');
@@ -153,7 +156,10 @@ function itemFields(result: string) {
 
 export function propertyScore(request: Request | undefined, action: Descriptor): number {
   if (!request || !action.op.startsWith(request.workload + '.')) return 0;
-  // Scope is not encoded in the returned fields of shared notebooks.
+  // Scope, user-specific views and incremental feeds can differ even when
+  // reference and result fields coincide.
+  if (request.workload === 'teams' && action.op.startsWith('teams.myChat')) return 0;
+  if (request.workload === 'mail' && action.op.endsWith('.delta')) return 0;
   if (request.workload === 'onenote' && action.op.startsWith('onenote.shared') !== request.shared) return 0;
   // Embedded media lists expose only opaque IDs. A parent message also
   // contains an ID and may describe ordinary file attachments.
@@ -167,8 +173,10 @@ export function propertyScore(request: Request | undefined, action: Descriptor):
     };
     shapes.set(action, shape);
   }
+  // The inherited membership projection does not identify a direct member.
+  if (request.fields === properties.role && !shape.fields.has('id')) return 0;
   if (!request.references.every(key => shape.references.has(key)) ||
       !request.fields.some(field => shape.fields.has(field))) return 0;
-  // A match requiring an additional selected object is less specific.
-  return shape.references.size === request.references.length ? 48 : 12;
+  // Requiring an extra selected object changes the granularity of a read.
+  return shape.references.size === request.references.length ? 48 : 0;
 }

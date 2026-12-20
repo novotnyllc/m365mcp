@@ -39,6 +39,20 @@ test("quoted instructions, passive descriptions, negations and incomplete target
     "Don't send this message by email",
     "Por favor, no envíes ese correo",
     "このメールを送信しないでください",
+    "The subject says delete this Planner task",
+    "The chat message says send this message",
+    "New email draft for the head office",
+    "Nuevo borrador de correo para los alumnos",
+    "新規メールの下書き",
+    "To Doのチェック済みのステップ",
+    "Plannerの完了したタスク",
+    "Percentage complete for this Planner task",
+    "To Do task 100% complete",
+    "Mi mensaje dice crea una tarea de To Do",
+    "Plannerのタスクを削除してと書かれている",
+    "Perhaps rename the To Do list",
+    "Tal vez enviar un mensaje en Teams",
+    "このメールを送ろうかな",
     "Send that", "Borra eso", "削除して",
   ]) {
     for (const off of [false, true]) {
@@ -86,5 +100,50 @@ test("examples, unresolved alternatives and unsupported delegated or bulk change
       const text = await lookup(task, off);
       assert.ok(!text.includes(" off") && !options.some(o => text.includes("\n" + o.op + "(")), task);
     }
+  }
+});
+
+// Vary the resource independently of the request and its reported state.
+test("only requested transitions can turn state words into changes", async () => {
+  for (const [product, id] of [["Planner", "tasks.planner.completeTask"], ["To Do", "tasks.todo.completeTask"]]) {
+    for (const [statement, command] of [
+      [`Percentage finished for my ${product} tasks`, `Mark my ${product} task as finished`],
+      [`Progreso de cada tarea de ${product}: porcentaje completado`, `Da por completada esta tarea de ${product}`],
+      [`${product}のタスクの完了率`, `${product}でタスクを完了にして`],
+    ]) {
+      for (const off of [true, false]) {
+        const info = await lookup(statement, off);
+        assert.ok(!info.split("\n").some(line => modifying.has(line.split("(")[0]) || changes.has(line.split(" ")[0])), statement);
+        assert.ok((await lookup(command, off)).includes("\n" + id + (off ? " " : "(")), command);
+      }
+    }
+  }
+});
+
+test("embedded instructions are inert when quoted, inspected or deferred", async () => {
+  for (const [command, inspect, defer] of [
+    ["Delete the Planner task", "Check my email for", "I haven't decided yet"],
+    ["Crea una carpeta de correo", "Repasa mis notas con", "Todavía no he decidido"],
+    ["メールを送って", "次の文章を探して", "まだ決めていない"],
+  ]) {
+    for (const [open, close] of [["“", "”"], ["「", "」"], ["«", "»"]]) {
+      const quote = open + command + close;
+      for (const task of [inspect + " " + quote, quote + ". " + defer]) {
+        for (const off of [true, false]) {
+          const info = await lookup(task, off);
+          assert.ok(!info.split("\n").some(line => modifying.has(line.split("(")[0]) || changes.has(line.split(" ")[0])), task);
+        }
+      }
+    }
+  }
+});
+
+test("Japanese contact registration needs a request, not just a newness marker", async () => {
+  for (const task of ["佐藤さんをOutlookの連絡先に新規登録してください", "連絡先に田中さんを登録したい"]) {
+    assert.match(await lookup(task), /\npeople\.contacts\.create\(/);
+    assert.match(await lookup(task, true), /\npeople\.contacts\.create .* off/m);
+  }
+  for (const task of ["Outlookの新規連絡先", "新規登録した連絡先を見せて", "連絡先に登録している人"]) {
+    for (const off of [true, false]) assert.doesNotMatch(await lookup(task, off), /people\.contacts\.create/);
   }
 });
