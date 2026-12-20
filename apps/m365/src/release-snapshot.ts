@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { Right } from "@m365mcp/broker/src/grants.ts";
-import { rights as mailRights } from "@m365mcp/graph/src/catalog.ts";
+import { baseScopes, rights as mailRights } from "@m365mcp/graph/src/catalog.ts";
 import { mailTransportRevision } from "@m365mcp/graph/src/mail-effects.ts";
 import { removalRight } from "@m365mcp/graph/src/mail-effect-contracts.ts";
 import { extraChanges, extraReads } from "@m365mcp/graph/src/registry.ts";
@@ -9,7 +9,7 @@ import { transportRevision } from "@m365mcp/graph/src/transport.ts";
 import { programRight } from "./program-policy.ts";
 import { compileSelection, type Registration } from "./registration.ts";
 
-type Pin = readonly [id: string, revision: string, limits: string | null];
+type Pin = readonly [id: string, revision: string, limits: string | null, scopes: readonly string[]];
 type MailPin = readonly [...Pin, transport: string];
 export type Candidate = {
   reads: readonly string[];
@@ -20,7 +20,8 @@ export type Candidate = {
 };
 
 export type ReleasePins = {
-  version: 1;
+  version: 2;
+  baseScopes: readonly string[];
   mail: readonly MailPin[];
   removal: Pin | null;
   readTransport: string;
@@ -39,7 +40,7 @@ export function limitsFingerprint({ limits }: Right) {
 }
 
 function pin(right: Right): Pin {
-  return [right.id, right.revision, limitsFingerprint(right)];
+  return [right.id, right.revision, limitsFingerprint(right), right.scopes];
 }
 
 function select<T extends { right: Right }>(ids: readonly string[], catalog: readonly T[]) {
@@ -64,7 +65,8 @@ export function snapshot(candidate: Candidate): { pins: ReleasePins; registratio
   const search = candidate.search ? searchOperation({ rights, recheck() {} }, reads) : undefined;
   if (candidate.search && !search) throw new Error("Missing search sources");
   const pins: ReleasePins = {
-    version: 1,
+    version: 2,
+    baseScopes,
     mail: mailRights.map(right => [...pin(right), right.effect === "read" ? right.revision :
       fingerprint(mailTransportRevision(right.id))]),
     removal: candidate.removal ? pin(removalRight) : null,
@@ -76,7 +78,7 @@ export function snapshot(candidate: Candidate): { pins: ReleasePins; registratio
     programs: programs.map(pin),
     search: search ? fingerprint([search.revision, search.args, search.sources]) : null,
     authority: fingerprint([delegatedScopes, [...rights, ...programs].map((r: Right) => [
-      ...pin(r), r.effect, r.mode, r.scopes, r.requiresAny, r.requiresRights, r.requiresEligible,
+      r.id, r.revision, limitsFingerprint(r), r.effect, r.mode, r.scopes, r.requiresAny, r.requiresRights, r.requiresEligible,
     ])]),
   };
   return { pins, registration };

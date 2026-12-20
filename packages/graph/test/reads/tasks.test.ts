@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
-import { reads } from "../../src/reads/tasks.ts";
+import { groupMembership } from "../../src/reads/mail-groups.ts";
+import { membershipPlans, personalActivity, reads } from "../../src/reads/tasks.ts";
+import { evidenceReads } from "../../src/registry.ts";
 import { reads as teams } from "../../src/reads/teams.ts";
 import { MailReader, type GraphGrant, type Page } from "../../src/transport.ts";
 
@@ -9,7 +11,8 @@ function fixture(t: TestContext) {
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
   const records = new Map<string, string>();
-  const contracts = [...reads, ...teams.filter(t => ["teams.joined", "teams.channels", "teams.primaryChannel"].includes(t.right.id))];
+  const contracts = [...reads, personalActivity, groupMembership, membershipPlans,
+    ...teams.filter(t => ["teams.joined", "teams.channels", "teams.primaryChannel"].includes(t.right.id))];
   const reader = new MailReader(() => ({
     async get(_, key) { return records.get(key); },
     async put(_, value) {
@@ -27,7 +30,7 @@ function fixture(t: TestContext) {
   let response: unknown;
   t.mock.method(globalThis, "fetch", async (request: Request) => {
     calls.push(request);
-    return Response.json(response);
+    return Response.json(typeof response === "function" ? response(request) : response);
   });
   async function read(op: string, args: object, path: string, row: object, select?: string, single = false) {
     const injected = { content: "PRIVATE", ...row, body: "PRIVATE", createdBy: { id: "PRIVATE" },
@@ -382,6 +385,8 @@ test("group plans require a joined team and preserve read authority through Unif
   await assert.rejects(reader.read(grant, "tasks.planner.groupPlans", { teamId }), { code: "provider_error" });
   respond({ value: [{ ...unifiedPlan, container: { containerId: "other" } }] });
   await assert.rejects(reader.read(grant, "tasks.planner.unifiedGroupPlans", { teamId }), { code: "provider_error" });
+  respond({ value: [{ ...unifiedPlan, container: { containerId: team.id, containerType: "user" } }] });
+  await assert.rejects(reader.read(grant, "tasks.planner.unifiedGroupPlans", { teamId }), { code: "provider_error" });
   const unifiedPlanId = ref(await read("planner.unifiedGroupPlans", { teamId }, "beta" + group + "_v2",
     { ...unifiedPlan, container: { containerId: team.id, containerType: "group" } }, "id,displayName,container"));
   const path = "beta/planner/plans_v2/" + unifiedPlan.id;
@@ -428,10 +433,18 @@ test("a channel stays bound to its joined team and Unified container", async t =
   const channelId = ref(await reader.read(grant, "teams.channels", { teamId }));
   const args = { teamId, channelId };
   const path = "beta/teams/" + team.id + "/channels/" + encodeURIComponent(channel.id) + "/planner/plans";
-  const basic = await read("planner.channelPlans", args, path, plan);
+  const key = team.id + "/channels/" + channel.id;
+  const basic = await read("planner.channelPlans", args, path, { ...plan, container: { type: "teamsChannel", containerId: key } });
+  for (const container of [undefined, { type: "teamsChannel", containerId: channel.id },
+    { type: "group", containerId: key }, { type: "teamsChannel", containerId: key.replace(team.id, unifiedPlan.id) }]) {
+    respond({ value: [{ ...plan, container }] });
+    await assert.rejects(reader.read(grant, "tasks.planner.channelPlans", args), { code: "provider_error" });
+  }
   assert.deepEqual(basic.items, [{ title: plan.title, createdDateTime: null }]);
   const unifiedPlanId = ref(await read("planner.unifiedChannelPlans", args, path + "_v2",
-    { ...unifiedPlan, container: { containerId: channel.id } }, "displayName,id,container"));
+    { ...unifiedPlan, container: { containerId: channel.id, containerType: "teamsChannel" } }, "displayName,id,container"));
+  respond({ value: [{ ...unifiedPlan, container: { containerId: channel.id, containerType: "unknownFutureValue" } }] });
+  await assert.rejects(reader.read(grant, "tasks.planner.unifiedChannelPlans", args), { code: "provider_error" });
   respond({ value: [{ ...unifiedPlan, container: { containerId: team.id } }] });
   await assert.rejects(reader.read(grant, "tasks.planner.unifiedChannelPlans", args), { code: "provider_error" });
   const before = calls.length;
@@ -442,4 +455,165 @@ test("a channel stays bound to its joined team and Unified container", async t =
   await assert.rejects(reader.read({ ...grant, rights: grant.rights.filter(r => r.id !== "teams.channels") },
     "tasks.planner.unifiedTasks", { unifiedPlanId }));
   assert.equal(calls.length, before);
+});
+
+test("Unified user roots derive their sole account from the grant and bind descendants to the original read", async t => {
+  const { reader, grant, respond, calls } = fixture(t);
+  const identity = { oid: "00000000-0000-4000-8000-000000000005", tid: "00000000-0000-4000-8000-000000000006" };
+  const account = { ...grant, identity };
+  for (const assigned of [true, false]) {
+    const root = "tasks.planner." + (assigned ? "unifiedAssigned" : "unifiedPlans");
+    const target = "tasks.planner." + (assigned ? "unifiedTask" : "unifiedPlan");
+    const segment = assigned ? "tasks_v2" : "plans_v2";
+    const row = assigned ? unifiedTask : unifiedPlan;
+    respond({ value: [{ ...row, notes: "PRIVATE", container: { containerId: identity.oid }, planId: "PRIVATE" }] });
+    const page = await reader.read(account, root, {});
+    const url = new URL(calls.at(-1)!.url);
+    assert.equal(url.pathname, "/beta/users/" + identity.oid + "/planner/" + segment);
+    assert.deepEqual(Object.fromEntries(url.searchParams), { $select: assigned ? "id,displayName,status" : "id,displayName", $top: "5" });
+    const token = ref(page);
+    assert.deepEqual(page.items, [{ ...row, id: token }]);
+    const args = assigned ? { unifiedTaskId: token } : { unifiedPlanId: token };
+    respond({ ...row, priority: 1, percentComplete: 50, completedDateTime: null, lastModifiedDateTime: null, hasChat: null });
+    const detail = await reader.read(account, target, args);
+    assert.equal(detail.items[0]?.id, token);
+    assert.equal(new URL(calls.at(-1)!.url).pathname, "/beta/planner/" + segment + "/" + row.id);
+    const before = calls.length;
+    await assert.rejects(reader.read(account, root, { userId: identity.oid }), { code: "invalid_arguments" });
+    await assert.rejects(reader.read(account, root, { oid: "other" }), { code: "invalid_arguments" });
+    await assert.rejects(reader.read(grant, root, {}), { code: "unavailable" });
+    await assert.rejects(reader.read({ ...account, identity: { ...identity, tid: identity.oid } }, target, args));
+    await assert.rejects(reader.read({ ...account, identity: { ...identity, oid: identity.tid } }, target, args));
+    await assert.rejects(reader.read({ ...account, rights: grant.rights.filter(right => right.id !== root) }, target, args));
+    assert.equal(calls.length, before);
+  }
+});
+
+test("group plan delta checks group ownership, original issuer and the exact OData continuation", async t => {
+  const { reader, grant, respond, calls } = fixture(t);
+  respond({ value: [team] });
+  const teamId = ref(await reader.read(grant, "teams.joined", {}));
+  const op = "tasks.planner.groupPlanDelta";
+  const root = "https://graph.microsoft.com/beta/groups/";
+  const state = root + "('" + team.id + "')/planner/plans?deltatoken=0%257etest";
+  const row = { ...plan, container: { containerId: team.id, type: "group", url: "PRIVATE" }, sharedWith: "PRIVATE" };
+  respond({ value: [row], "@odata.deltaLink": state });
+  const page = await reader.read(grant, op, { teamId });
+  assert.equal(calls.at(-1)?.url, root + team.id + "/planner/plans/delta");
+  assert.ok(page.deltaCursor);
+  assert.deepEqual(page.items, [{ id: ref(page), title: plan.title, removed: false }]);
+  assert.doesNotMatch(JSON.stringify(page), /PRIVATE|deltatoken/);
+  const before = calls.length;
+  await assert.rejects(reader.read(grant, "tasks.planner.plan", { plannerPlanId: ref(page) }));
+  await assert.rejects(reader.read(grant, op, { teamId: team.id }));
+  await assert.rejects(reader.read({ ...grant, rights: grant.rights.filter(r => r.id !== "teams.joined") },
+    op, { teamId }, page.deltaCursor));
+  assert.equal(calls.length, before);
+  respond({ value: [{ ...row, "@removed": { reason: "deleted" } }], "@odata.deltaLink": state });
+  const later = await reader.read(grant, op, { teamId }, page.deltaCursor);
+  assert.deepEqual(later.items, [{ id: ref(later), removed: true }]);
+  assert.equal(calls.at(-1)?.url, state);
+  for (const container of [undefined, { ...row.container, type: "roster" }, { ...row.container, containerId: "other" }]) {
+    respond({ value: [{ ...row, container }], "@odata.deltaLink": state });
+    await assert.rejects(reader.read(grant, op, { teamId }), { code: "provider_error" });
+  }
+  for (const link of [state.replace(team.id, unifiedPlan.id), state.replace("groups/(", "groups("),
+    state + "&$expand=details", state.replace("deltatoken", "skipToken"), state.replace("groups/", "planner/rosters/"),
+    state.replace("groups/", "x/../groups/"), state.replace("257e", "2526")]) {
+    respond({ value: [], "@odata.deltaLink": link });
+    await assert.rejects(reader.read(grant, op, { teamId }), { code: "provider_error" });
+  }
+});
+
+test("personal activity counts only returned references and strips plan identifiers and historical titles", async t => {
+  assert.ok(evidenceReads.includes(personalActivity));
+  assert.equal(personalActivity.right.id, "tasks.planner.personalActivity");
+  assert.equal(personalActivity.transport.authority, personalActivity.right.id);
+  assert.deepEqual(personalActivity.right.scopes, ["Tasks.Read"]);
+  assert.equal(personalActivity.right.requiresAny, undefined);
+  assert.equal(personalActivity.references, undefined);
+  const { reader, grant, respond, calls } = fixture(t);
+  const actor = { ...grant, identity: { ...grant.identity, oid: team.id } };
+  const op = personalActivity.right.id;
+  const now = Date.parse("2030-01-02T12:00:00Z");
+  t.mock.method(Date, "now", () => now);
+  const recent = "2030-01-02T10:11:12.000Z";
+  const entry = { planTitle: "PRIVATE", orderHint: "PRIVATE", lastAccessedDateTime: recent };
+  const user = { id: team.id, favoritePlanReferences: {
+    "@odata.type": "microsoft.graph.plannerFavoritePlanReferenceCollection", [plan.id]: entry,
+  }, recentPlanReferences: { [plan.id]: entry, [assigned.id]: { ...entry, lastAccessedDateTime: "2030-01-01T11:59:59Z" } } };
+  for (const response of [user, { value: user }]) {
+    respond(response);
+    const page = await reader.read(actor, op, {});
+    assert.equal(calls.at(-1)?.url, "https://graph.microsoft.com/beta/me/planner");
+    assert.deepEqual(page.items, [{ favoriteReferencesReturned: 1, lastAccessedInPastDay: [recent] }]);
+  }
+  for (const bad of [{ value: user, ...user }, { value: { ...user, "@odata.nextLink": "PRIVATE" } },
+    { ...user, id: unifiedPlan.id }, { ...user, favoritePlanReferences: null },
+    { ...user, recentPlanReferences: { [plan.id]: { lastAccessedDateTime: "2030-02-31T00:00:00Z" } } },
+    { ...user, recentPlanReferences: { [plan.id]: { lastAccessedDateTime: "2030-01-03T00:00:00Z" } } },
+    { ...user, recentPlanReferences: { "@odata.nextLink": "PRIVATE" } }]) {
+    respond(bad);
+    await assert.rejects(reader.read(actor, op, {}), { code: "provider_error" });
+  }
+  const before = calls.length;
+  await assert.rejects(reader.read({ ...actor, rights: actor.rights.filter(r => r.id !== op) }, op, {}), { code: "unavailable" });
+  await assert.rejects(reader.read(actor, op, { userId: team.id }));
+  assert.equal(calls.length, before);
+});
+
+test("membership plans recheck direct Microsoft 365 group membership around the protected read", async t => {
+  assert.ok(evidenceReads.includes(membershipPlans));
+  assert.equal(membershipPlans.right.id, "tasks.planner.membershipPlans");
+  assert.equal(membershipPlans.transport.authority, membershipPlans.right.id);
+  assert.deepEqual(membershipPlans.right.scopes, ["Tasks.Read"]);
+  assert.deepEqual(membershipPlans.right.requiresAny, [["mail.groups.memberships"]]);
+  assert.deepEqual(groupMembership.right.scopes, ["GroupMember.Read.All"]);
+  const proof = JSON.parse(membershipPlans.transport.preconditions);
+  assert.deepEqual(proof.consumes, { groupId: { kind: "mail.group", from: ["mail.groups.memberships"] } });
+  assert.equal(proof.taskContainer, "basicGroup");
+  assert.equal(proof.groupMail, true);
+  assert.deepEqual(proof.groupMailHelpers, [{
+    operationId: "me.ListMemberOf", method: "GET", version: "v1.0", path: "/me/memberOf",
+    documentation: "user-list-memberof", scope: "GroupMember.Read.All", authority: "mail.groups.memberships",
+    body: null, select: ["id", "groupTypes"], top: 999, consumer: "groups.planner.ListPlans",
+  }]);
+  const { reader, grant, respond, calls } = fixture(t);
+  const op = membershipPlans.right.id;
+  const group = { "@odata.type": "#microsoft.graph.group", id: team.id, displayName: "Design", groupTypes: ["Unified"] };
+  respond({ value: [group] });
+  const groupId = ref(await reader.read(grant, "mail.groups.memberships", {}));
+  const row = { ...plan, container: { type: "group", containerId: team.id }, owner: "PRIVATE" };
+  const member = { value: [group] };
+  const probe = "https://graph.microsoft.com/v1.0/me/memberOf?%24select=id%2CgroupTypes&%24top=999";
+  const steps = [member, { value: [row] }, member];
+  respond(() => steps.shift());
+  const page = await reader.read(grant, op, { groupId });
+  assert.deepEqual(page.items, [{ title: plan.title, createdDateTime: plan.createdDateTime }]);
+  assert.deepEqual(calls.slice(1).map(r => r.url), [probe,
+    "https://graph.microsoft.com/beta/groups/" + team.id + "/planner/plans?%24select=title%2CcreatedDateTime%2Ccontainer&%24top=5", probe]);
+  respond({ value: [team] });
+  const teamId = ref(await reader.read(grant, "teams.joined", {}));
+  const before = calls.length;
+  await assert.rejects(reader.read(grant, op, { groupId: teamId }));
+  await assert.rejects(reader.read(grant, op, { groupId: team.id }));
+  await assert.rejects(reader.read(grant, "tasks.planner.groupPlans", { teamId: groupId }));
+  for (const revoked of ["mail.groups.memberships", op]) {
+    await assert.rejects(reader.read({ ...grant, rights: grant.rights.filter(r => r.id !== revoked) }, op, { groupId }));
+  }
+  assert.equal(calls.length, before);
+  for (const container of [undefined, { containerId: team.id, type: "user" }, { containerId: unifiedPlan.id, type: "group" }]) {
+    const replies = [member, { value: [{ ...row, container }] }, member];
+    respond(() => replies.shift());
+    await assert.rejects(reader.read(grant, op, { groupId }), { code: "provider_error" });
+  }
+  for (const missing of [{ value: [] }, { value: [{ ...group, groupTypes: [] }] }]) {
+    for (const replies of [[missing], [member, { value: [row] }, missing]]) {
+      const start = calls.length;
+      const expected = replies.length;
+      respond(() => replies.shift());
+      await assert.rejects(reader.read(grant, op, { groupId }), { code: "provider_error" });
+      assert.equal(calls.length - start, expected);
+    }
+  }
 });
