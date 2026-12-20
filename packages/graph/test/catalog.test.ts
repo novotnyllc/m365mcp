@@ -1,13 +1,17 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { profileRoutes } from "../src/profile.ts";
 import { baseScopes, delegatedScopes, operations, plan, rights, routes } from "../src/mail.ts";
 
-test("all reviewed mail routes agree with the pinned catalog", () => {
+test("sign-in and mail stay disjoint and match the pinned catalog", () => {
   const lock = JSON.parse(readFileSync(import.meta.dirname + "/../openapi.lock", "utf8"));
-  const selected = lock.selected.filter((step: { path: string }) => step.path !== "/me")
-    .map(({ version, method, path, operationId }: typeof routes[number]) => ({ version, method, path, operationId }));
-  assert.deepEqual(routes, selected);
+  const selected = lock.selected.map(({ purpose, version, method, path, operationId }: Record<string, string>) =>
+    ({ purpose, version, method, path, operationId }));
+  assert.deepEqual(selected, [
+    ...profileRoutes.map(({ version, method, path, operationId }) => ({ purpose: "sign-in", version, method, path, operationId })),
+    ...routes.map(route => ({ purpose: "mail", ...route })),
+  ]);
   assert.deepEqual(baseScopes, ["User.Read"]);
   assert.deepEqual(delegatedScopes, ["User.Read", "Mail.Read"]);
 });
