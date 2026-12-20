@@ -140,7 +140,7 @@ test("Mail proofs use named own-mailbox GETs and preserve the documented Inbox a
 test("Mail changes require an independent item check except for the two fixed root creations", () => {
   const seen: string[] = [];
   for (const proof of resolutions) {
-    if (proof.kind === "excluded" || proof.effect === "read" || actionResolutions.includes(proof)) continue;
+    if (proof.kind === "excluded" || proof.effect === "read" || actionResolutions.includes(proof) || proof === ruleResolution) continue;
     assert.equal(proof.effect, "write");
     assert.equal(proof.familyEffect, "write");
     assert.equal(proof.target, "me");
@@ -225,6 +225,7 @@ test("only the three documented, separately delegated Inbox requests have shared
 
 test("disabling an Inbox rule binds the exact documented PATCH to a separate GET", () => {
   const proof = ruleResolution;
+  assert.ok(resolutions.includes(proof));
   assert.equal(proof.kind, "omission");
   assert.equal(proof.sourceId, "v1.0:api/messagerule-update.md#PATCH /me/mailFolders/inbox/messageRules/{}");
   assert.equal(proof.familyEffect, "automate future mail");
