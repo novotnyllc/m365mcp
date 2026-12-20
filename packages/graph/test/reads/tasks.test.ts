@@ -557,6 +557,118 @@ const team = { id: "00000000-0000-4000-8000-000000000001", displayName: "Group",
 const unifiedPlan = { id: "00000000-0000-4000-8000-000000000002", displayName: "Unified" };
 const unifiedTask = { id: "00000000-0000-4000-8000-000000000003", displayName: "Report", status: "inProgress" };
 
+test("the Planner collection compiler rejects filters without their exact sealed producer and fixed projection", () => {
+  const entry = heldTaskReads.find(r => r.right.id === "tasks.planner.tasksByPlan");
+  assert.ok(entry);
+  const t = entry.transport;
+  const { args, consumes } = JSON.parse(t.preconditions);
+  const spec: ReadSpec = {
+    ...t, version: "v1.0", method: "GET", paging: "page", effect: "read", op: t.id, revision: "1",
+    args, consumes, skipSelect: true, skipTop: true, fields: JSON.parse(t.projection), topic: "tasks.planner", source: "Planner",
+    terms: "plan", label: { en: "Plan", es: "Plan", ja: "プラン" }, description: "Read tasks.", example: { plannerPlanId: plan.id },
+  };
+  assert.deepEqual(defineRead(spec).transport, t);
+  for (const override of [
+    { op: "tasks.planner.planTasks" }, { path: "/planner/tasks_v2" }, { scope: "Tasks.ReadWrite" }, { consumes: undefined },
+    { fields: { title: "string", planId: "string" } }, { version: "beta" }, { skipSelect: undefined },
+    { consumes: { plannerPlanId: { ...consumes.plannerPlanId, from: ["tasks.planner.unifiedPlans"] } } },
+    { filter: { field: "title", arg: "plannerPlanId", op: "eq" } },
+  ] as const) assert.throws(() => defineRead({ ...spec, ...override }));
+});
+
+test("Planner filters use verified parent IDs only and recheck Basic and Unified rows before projection", async t => {
+  const { reader, grant, respond, calls, read } = fixture(t);
+  respond({ value: [team] });
+  const teamId = ref(await reader.read(grant, "teams.joined", {}));
+  const plannerPlanId = ref(await read("planner.plans", {}, "v1.0/me/planner/plans", plan, "id,title,createdDateTime"));
+  const container = { containerId: team.id, containerType: "group" };
+  const unifiedPlanId = ref(await read("planner.unifiedGroupPlans", { teamId }, "beta/groups/" + team.id + "/planner/plans_v2",
+    { ...unifiedPlan, container }, "id,displayName,container"));
+  for (const [name, path, args, filter, row, expected] of [
+    ["byOwner", "v1.0/planner/plans", { teamId }, "owner eq '" + team.id + "'",
+      { ...plan, owner: team.id, container: { containerId: team.id, type: "group" } }, { title: plan.title, createdDateTime: null }],
+    ["unifiedByGroup", "beta/planner/plans_v2", { teamId }, "container/containerType eq 'group' and container/containerId eq '" + team.id + "'",
+      { ...unifiedPlan, container }, { displayName: unifiedPlan.displayName }],
+    ["bucketsByPlan", "v1.0/planner/buckets", { plannerPlanId }, "planId eq '" + plan.id + "'", bucket, { name: bucket.name }],
+    ["tasksByPlan", "v1.0/planner/tasks", { plannerPlanId }, "planId eq '" + plan.id + "'",
+      { ...assigned, planId: plan.id }, { title: assigned.title, percentComplete: 0, dueDateTime: assigned.dueDateTime }],
+    ["unifiedByPlan", "beta/planner/tasks_v2", { unifiedPlanId }, "planId eq '" + unifiedPlan.id + "'",
+      { ...unifiedTask, planId: unifiedPlan.id }, { displayName: unifiedTask.displayName, status: unifiedTask.status }],
+  ] as const) {
+    const op = "tasks.planner." + name;
+    const url = new URL("https://graph.microsoft.com/" + path);
+    url.searchParams.set("$filter", filter);
+    url.search = url.search.replaceAll("+", "%20");
+    const next = url.href + "&$skiptoken=page";
+    respond({ value: [{ ...row, notes: "PRIVATE" }], "@odata.nextLink": next });
+    const result = await reader.read(grant, op, args);
+    assert.equal(calls.at(-1)?.url, url.href);
+    assert.deepEqual(result.items, [expected]);
+    assert.ok(result.cursor);
+    respond({ value: [] });
+    await reader.read(grant, op, args, result.cursor);
+    assert.equal(calls.at(-1)?.url, next);
+    respond({ value: [row, { ...row, owner: "other", planId: "other", container: { ...container, containerId: "other" } }] });
+    await assert.rejects(reader.read(grant, op, args), { code: "provider_error" });
+    respond({ value: [row], "@odata.nextLink": next.replace("%24filter", "other") });
+    await assert.rejects(reader.read(grant, op, args), { code: "provider_error" });
+    const before = calls.length;
+    await assert.rejects(reader.read(grant, op, { ...args, filter }));
+    await assert.rejects(reader.read(grant, op, {}));
+    const revoked = "plannerPlanId" in args ? "tasks.planner.plans" : "teams.joined";
+    await assert.rejects(reader.read({ ...grant, rights: grant.rights.filter(r => r.id !== revoked) }, op, args));
+    assert.equal(calls.length, before);
+  }
+  respond({ value: [{ ...plan, owner: team.id, container: { containerId: team.id, type: "roster" } }] });
+  await assert.rejects(reader.read(grant, "tasks.planner.byOwner", { teamId }), { code: "provider_error" });
+  const before = calls.length;
+  await assert.rejects(reader.read(grant, "tasks.planner.tasksByPlan", { plannerPlanId: unifiedPlanId }));
+  await assert.rejects(reader.read(grant, "tasks.planner.unifiedByPlan", { unifiedPlanId: plannerPlanId }));
+  assert.equal(calls.length, before);
+});
+
+test("plan task delta stays on the selected Basic plan across pages, tombstones and rounds", async t => {
+  const { reader, grant, respond, calls, read, records } = fixture(t);
+  const root = "https://graph.microsoft.com/beta/planner/";
+  const op = "tasks.planner.planTaskDelta";
+  const plannerPlanId = ref(await read("planner.plans", {}, "v1.0/me/planner/plans", plan, "id,title,createdDateTime"));
+  const args = { plannerPlanId };
+  const first = root + "tasks/delta?%24filter=planId%20eq%20%27" + plan.id + "%27";
+  const next = first + "&$skipToken=page";
+  const state = root + "plans('" + plan.id + "')/tasks?%24expand=details&%24deltatoken=round";
+  const row = { ...assigned, planId: plan.id, details: "PRIVATE" };
+  respond({ value: [row], "@odata.nextLink": next });
+  const initial = await reader.read(grant, op, args);
+  assert.equal(calls.at(-1)?.url, first);
+  assert.ok(initial.cursor);
+  assert.deepEqual(initial.items, [{ ...assigned, id: ref(initial), removed: false }]);
+  respond({ value: [{ ...row, "@removed": { reason: "deleted" } }], "@odata.deltaLink": state });
+  const result = await reader.read(grant, op, args, initial.cursor);
+  assert.equal(calls.at(-1)?.url, next);
+  assert.ok(result.deltaCursor);
+  assert.deepEqual(result.items, [{ id: ref(result), removed: true }]);
+  respond({ value: [], "@odata.deltaLink": state });
+  await reader.read(grant, op, args, result.deltaCursor);
+  assert.equal(calls.at(-1)?.url, state);
+  const before = calls.length;
+  await assert.rejects(reader.read(grant, "tasks.planner.task", { plannerTaskId: ref(initial) }));
+  await assert.rejects(reader.read(grant, "tasks.planner.assignedDelta", {}, result.deltaCursor));
+  await assert.rejects(reader.read(grant, op, { plannerPlanId: plan.id }));
+  await assert.rejects(reader.read({ ...grant, rights: grant.rights.filter(r => r.id !== "tasks.planner.plans") },
+    op, args, result.deltaCursor));
+  assert.equal(calls.length, before);
+  const saved = records.size;
+  for (const bad of [{ ...row, planId: "other" }, { id: row.id, "@removed": { reason: "changed" } }]) {
+    respond({ value: [row, bad], "@odata.deltaLink": state });
+    await assert.rejects(reader.read(grant, op, args), { code: "provider_error" });
+  }
+  for (const bad of [state.replace(plan.id, "other"), state.replace("details", "assignments"), state + "&x", next]) {
+    respond({ value: [row], "@odata.deltaLink": bad });
+    await assert.rejects(reader.read(grant, op, args), { code: "provider_error" });
+  }
+  assert.equal(records.size, saved);
+});
+
 test("group plans require a joined team and preserve read authority through Unified plan and task navigation", async t => {
   const { reader, grant, respond, calls, read } = fixture(t);
   respond({ value: [team] });

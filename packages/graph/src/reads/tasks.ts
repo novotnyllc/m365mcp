@@ -144,7 +144,56 @@ export const attachmentText = defineRead({
   terms: "attachment plain text content adjunto texto sin formato 添付ファイル プレーンテキスト",
 });
 
+const filtered = { ...planner, ...noQuery } as const;
+const teamFilter = { args: joinedGroup.args, consumes: joinedGroup.consumes, example: joinedGroup.example };
+const planFilter = { args: inPlan.args, consumes: inPlan.consumes, example: inPlan.example };
+
 export const heldTaskReads: readonly ReadContract[] = [
+  defineRead({
+    ...filtered, ...teamFilter, op: "tasks.planner.byOwner", operationId: "planner.ListPlans",
+    path: "/planner/plans", documentation: "planner-list-plans", fields: planSummary,
+    label: { en: "Check plans owned by a team", es: "Ver planes de un equipo", ja: "チーム所有のプランを確認" },
+    description: "Read basic plan names and creation times for a joined team. Verify both owner and container.",
+    terms: "plans team owner planes equipo propietario プラン 所有者 チーム",
+  }),
+  defineRead({
+    ...filtered, ...planFilter, op: "tasks.planner.bucketsByPlan", operationId: "planner.ListBuckets",
+    path: "/planner/buckets", documentation: "planner-list-buckets", fields: { name: "string" },
+    label: { en: "Check buckets by plan", es: "Consultar depósitos por plan", ja: "プラン別にバケットを確認" },
+    description: "Read the names of buckets filtered to a selected basic plan.",
+    terms: "bucket names plan depósitos plan バケット プラン",
+  }),
+  defineRead({
+    ...filtered, ...planFilter, op: "tasks.planner.tasksByPlan", operationId: "planner.ListTasks",
+    path: "/planner/tasks", documentation: "planner-list-tasks",
+    fields: { title: "string", percentComplete: nullableNumber, dueDateTime: text },
+    label: { en: "Check tasks by plan", es: "Consultar tareas por plan", ja: "プラン別にタスクを確認" },
+    description: "Read task titles, progress and deadlines filtered to the selected basic plan, including other people's tasks.",
+    terms: "shared plan tasks progress tareas plan compartido 共有プラン タスク",
+  }),
+  defineRead({
+    ...filtered, ...teamFilter, version: "beta", op: "tasks.planner.unifiedByGroup", operationId: "planner.ListPlans_v2",
+    path: "/planner/plans_v2", documentation: "planner-list-plans_v2", fields: { displayName: "string" },
+    label: { en: "Check Unified plans by group", es: "Ver planes unificados por grupo", ja: "グループ別に統合プランを確認" },
+    description: "Read Unified plan names for the group behind a joined team.",
+    terms: "Unified planner plans group planes unificados grupo グループ 統合プラン",
+  }),
+  defineRead({
+    ...filtered, version: "beta", op: "tasks.planner.unifiedByPlan", operationId: "planner.ListTasks_v2",
+    args: inUnifiedPlan.args, consumes: inUnifiedPlan.consumes, example: inUnifiedPlan.example,
+    path: "/planner/tasks_v2", documentation: "planner-list-tasks_v2", fields: { displayName: "string", status: text },
+    label: { en: "Check Unified tasks by plan", es: "Ver tareas unificadas por plan", ja: "プラン別に統合タスクを確認" },
+    description: "Read task names and status filtered to the selected Unified plan, including other people's tasks.",
+    terms: "Unified planner tasks status tareas unificadas estado 統合タスク 状態",
+  }),
+  defineRead({
+    ...filtered, ...planFilter, version: "beta", op: "tasks.planner.planTaskDelta", documentation: "plannertask-delta",
+    operationId: "beta:api/plannertask-delta.md#GET /planner/tasks/delta", path: "/planner/tasks/delta", pagingKey: "$skipToken",
+    fields: taskFields("planTaskDelta"), taskData: "planTaskDelta", produces: { field: "id", kind: "tasks.planner.deltaPlanTask" },
+    label: { en: "Check changes to plan tasks", es: "Ver cambios en tareas del plan", ja: "プランのタスク変更を確認" },
+    description: "Read changes to tasks in one shared basic plan. Each change must identify that plan. IDs are temporary.",
+    terms: "delta shared plan task changes tareas cambios plan compartido 共有プラン タスク 変更 差分",
+  }),
   defineRead({
     ...todo, ...noQuery, op: "tasks.todo.listDelta", scope: "Tasks.ReadWrite", documentation: "todotasklist-delta",
     operationId: "v1.0:api/todotasklist-delta.md#GET /me/todo/lists/delta",

@@ -131,7 +131,8 @@ test("Tasks evidence binds every read to one primary and keeps alternate version
     if (primary.version === "beta") {
       assert.ok(["plannergroup-list-plans", "planneruser-get", "plannerplan-delta", "planneruser-list-plans_v2", "planneruser-list-tasks_v2", "teamschannelplanner-list-plans", "plannergroup-list-plans_v2", "teamschannelplanner-list-plans_v2",
         "plan-get", "plan-list-buckets", "plan-list-tasks", "task-get", "planneruser-list-mydaytasks", "plannergoal-get", "plannerplan-list-goals", "plannerplan-list-historyitems",
-        "plannerbucket-delta", "plannerplan-getusagerights", "plannertask-delta", "plannertask-get", "planneruser-list-favoriteplans", "planneruser-list-recentplans", "plannertask-list-messages", "plannertaskdetails-get"].includes(primary.documentation));
+        "plannerbucket-delta", "plannerplan-getusagerights", "plannertask-delta", "plannertask-get", "planneruser-list-favoriteplans", "planneruser-list-recentplans", "plannertask-list-messages", "plannertaskdetails-get",
+        "planner-list-plans_v2", "planner-list-tasks_v2"].includes(primary.documentation));
     }
   }
   for (const proof of resolutions) {
@@ -172,7 +173,8 @@ test("Planner equivalents preserve plan, bucket and task bindings without granti
     ? [proof.transportId] : []);
   assert.deepEqual(planner.sort(), [
     "tasks.planner.assigned", "tasks.planner.bucket", "tasks.planner.bucketTasks", "tasks.planner.buckets",
-    "tasks.planner.labels", "tasks.planner.plan", "tasks.planner.planTasks", "tasks.planner.plans",
+    "tasks.planner.bucketsByPlan", "tasks.planner.byOwner", "tasks.planner.labels", "tasks.planner.plan",
+    "tasks.planner.planTasks", "tasks.planner.plans", "tasks.planner.tasksByPlan",
   ]);
   const assignments = resolutions.find(proof => proof.sourceId === "beta:planner.GetTasks");
   assert.equal(assignments?.kind, "selected");
