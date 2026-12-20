@@ -4,7 +4,7 @@ import { actions, reviewedActions } from "../../../packages/graph/src/changes/ma
 import { reads } from "../../../packages/graph/src/reads/mail.ts";
 import { resolveSources, trustedChanges, trustedReads, verifyPrerequisites, type Resolution } from "../resolution.ts";
 import { classify, documentationSource, families, type Source } from "../families.ts";
-import { actionResolutions, area, groupResolutions, resolutions, ruleResolution, sharedResolutions } from "./mail.ts";
+import { actionResolutions, area, deltaResolutions, groupResolutions, resolutions, ruleResolution, sharedResolutions } from "./mail.ts";
 
 function operation(method: string, path: string, pages: string[] = [], version = "beta") {
   const row: Source = {
@@ -126,15 +126,18 @@ test("Mail proofs use named own-mailbox GETs and preserve the documented Inbox a
         row.projection === proof.projection && row.preconditions === proof.preconditions));
     }
   }
-  const omissions = resolutions.filter(r => r.kind === "omission" && r.effect === "read" && r.target === "me")
+  const omissions = [...resolutions, ...deltaResolutions].filter(r => r.kind === "omission" && r.effect === "read" && r.target === "me")
     .map(r => r.sourceId);
   assert.deepEqual(omissions, [
     "v1.0:api/mailfolder-list-messagerules.md#GET /me/mailFolders/inbox/messageRules",
     "v1.0:api/messagerule-get.md#GET /me/mailFolders/inbox/messageRules/{}",
     "v1.0:api/user-get-mailboxsettings.md#GET /me/mailboxSettings/workingHours",
     "v1.0:api/user-get-mailboxsettings.md#GET /me/mailboxSettings/automaticRepliesSetting",
+    "v1.0:api/mailfolder-delta.md#GET /me/mailFolders/delta",
+    "v1.0:api/message-delta.md#GET /me/mailFolders/{}/messages/delta",
+    "v1.0:api/note-delta.md#GET /me/notes/delta",
   ]);
-  assert.deepEqual(resolutions.filter(r => r.kind === "alternate" && r.sourceId.startsWith("beta:api/")).map(r => r.sourceId),
+  assert.deepEqual([...resolutions, ...deltaResolutions].filter(r => r.kind === "alternate" && r.sourceId.startsWith("beta:api/")).map(r => r.sourceId),
     omissions.map(id => id.replace("v1.0:", "beta:")));
 });
 
@@ -280,5 +283,22 @@ test("group mail proofs preserve the selected hierarchy and direct issuer on sta
     assert.ok(groupResolutions.some(other => other.kind !== "excluded" && other.kind !== proof.kind &&
       other.path === proof.path && other.projection === proof.projection && other.preconditions === proof.preconditions &&
       other.transportId === proof.transportId && other.documentation === proof.documentation && other.scope === proof.scope));
+  }
+});
+
+test("every mail delta proof binds the reviewed projection and temporary marker policy", () => {
+  assert.equal(deltaResolutions.length, 6);
+  for (const proof of deltaResolutions) {
+    assert.ok(proof.kind === "omission" || proof.kind === "alternate");
+    assert.equal(proof.method, "GET");
+    assert.equal(proof.target, "me");
+    const details = JSON.parse(proof.preconditions);
+    assert.equal(details.mailDeltaMarker, "series-v1");
+    assert.equal(details.mailDelta, true);
+    assert.ok(details.mailDeltaSelect.includes("id"));
+    assert.ok(!details.mailDeltaSelect.includes("body"));
+    if (proof.transportId === "mail.messages.delta") {
+      assert.deepEqual(details.consumes.folderId, { kind: "mail.folder", from: ["mail.folders.get"] });
+    }
   }
 });

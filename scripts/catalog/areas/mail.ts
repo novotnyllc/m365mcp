@@ -1,3 +1,4 @@
+import { mailDeltaReads } from "../../../packages/graph/src/reads/mail-delta.ts";
 import { recall, unsubscribe } from "../../../packages/graph/src/changes/mail-actions.ts";
 import { changes, disableRule } from "../../../packages/graph/src/changes/mail.ts";
 import { groupMailReads } from "../../../packages/graph/src/reads/mail-groups.ts";
@@ -321,7 +322,7 @@ export const area: Area = { topic: "Mail", rules: [
 
 // Bind the exact projected signature to each reviewed source. No continuation or retry can switch versions.
 function select(op: string, sourceId: string, reason: string, alternate?: string): Resolution[] {
-  const transport = [...reads, ...sharedInboxReads, ...groupMailReads].find(entry => entry.operation.op === op)?.transport;
+  const transport = [...reads, ...sharedInboxReads, ...groupMailReads, ...mailDeltaReads].find(entry => entry.operation.op === op)?.transport;
   if (!transport) throw new Error("Missing mail read " + op);
   const { id: transportId, operationId, ...candidate } = transport;
   const omission = sourceId === operationId;
@@ -504,6 +505,20 @@ export const groupResolutions = groupPairs.flatMap(([op, operation, detail]) => 
   "Both references document the same delegated group GET. Require direct Unified membership before and after each stable request. " + detail,
   "beta:" + operation,
 ));
+
+// Both versions document these precise requests, permissions and token phases.
+// A delta token may only resume its original route, version and projection.
+export const deltaResolutions = [
+  ...select("mail.folders.delta", "v1.0:api/mailfolder-delta.md#GET /me/mailFolders/delta",
+    "Track names and hierarchy with Mail.ReadBasic, $select and bounded Prefer page size.",
+    "beta:api/mailfolder-delta.md#GET /me/mailFolders/delta"),
+  ...select("mail.messages.delta", "v1.0:api/message-delta.md#GET /me/mailFolders/{}/messages/delta",
+    "Track subject and read/draft status with Mail.ReadBasic for one previously verified folder. Removal includes moves.",
+    "beta:api/message-delta.md#GET /me/mailFolders/{}/messages/delta"),
+  ...select("mail.notes.delta", "v1.0:api/note-delta.md#GET /me/notes/delta",
+    "Track Outlook note titles and modification dates with ShortNotes.Read. No body or OneNote access.",
+    "beta:api/note-delta.md#GET /me/notes/delta"),
+];
 
 export const resolutions: readonly Resolution[] = [
   ...mailboxResolutions, ...actionResolutions, ruleResolution, ...sharedResolutions, ...groupResolutions,

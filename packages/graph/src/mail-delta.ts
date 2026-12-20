@@ -53,6 +53,14 @@ function verify(ok: unknown): asserts ok {
 // cursor chain. It cannot be opened as a resource reference or path selector.
 export function mailDeltaRow(op: string, row: unknown, args: Record<string, unknown>, series: string): unknown {
   verify(identifiers.guid.safeParse(series).success && object(row) && typeof row.id === "string" && id.test(row.id));
+  if (Object.hasOwn(row, "@odata.type")) {
+    const type = row["@odata.type"];
+    const expected = op === "mail.folders.delta" ? ["mailFolder", "mailSearchFolder"] :
+      op === "mail.notes.delta" ? ["note"] :
+      ["message", "eventMessage", "eventMessageRequest", "eventMessageResponse", "eventMessageCancellation"];
+    verify(typeof type === "string" && expected.some(name =>
+      type === "#microsoft.graph." + name || type === "microsoft.graph." + name));
+  }
   const marker = (value: string) => "change_" + createHmac("sha256", series)
     .update(JSON.stringify([op, args.folderId, value])).digest("base64url");
   const removed = Object.hasOwn(row, "@removed");
