@@ -10,7 +10,7 @@ import { changes as taskChanges } from "./changes/tasks.ts";
 import { changes as teamChanges } from "./changes/teams.ts";
 import type { ReadContract } from "./contracts.ts";
 import { calendarMemberLookup, sharedCalendarReads } from "./reads/calendar-shared.ts";
-import { reads as calendar } from "./reads/calendar.ts";
+import { reads as calendar, pendingCalendarReads } from "./reads/calendar.ts";
 import { reads as excel } from "./reads/excel.ts";
 import { reads as files, driveRootGet, officeReads, textDownload } from "./reads/files.ts";
 import { mailDeltaReads } from "./reads/mail-delta.ts";
@@ -26,7 +26,7 @@ import { reads as sharepoint } from "./reads/sharepoint.ts";
 import { membershipPlans, personalActivity, reads as tasks } from "./reads/tasks.ts";
 import { reads as teams } from "./reads/teams.ts";
 
-const pendingReads: readonly ReadContract[] = [];
+const pendingReads: readonly ReadContract[] = [...pendingCalendarReads];
 
 // Eligible for separate consent and review in the application release snapshot.
 const candidates: readonly ReadContract[] = [

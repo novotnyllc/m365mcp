@@ -451,6 +451,13 @@ function independent(title: Text, choices: Record<string, Topic["impact"]>) {
   for (const [id, impact] of Object.entries(choices)) individual.set(id, { title, separate: true, impact });
 }
 
+independent({ en: "Check upcoming reminders", es: "Consultar recordatorios", ja: "リマインダーを確認" }, {
+  "calendar.personal.reminders": {
+    es: "Ver los asuntos y horarios de tus eventos y cuándo están previstos los recordatorios, en periodos de hasta 31 días.",
+    ja: "最大 31 日間の自分の予定の件名と開始・終了時刻、リマインダーの設定時刻を確認します。",
+  },
+});
+
 independent({ en: "Read a shared primary calendar", es: "Consultar un calendario principal compartido", ja: "共有された既定の予定表を確認" }, {
   "calendar.shared.lookup": {
     es: "Verificar a una persona por su correo exacto. Microsoft exige acceso a todos los perfiles de la organización. El acceso a su calendario se comprueba aparte.",
