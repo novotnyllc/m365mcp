@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { boundedText, parseUniqueJSON } from "@m365mcp/broker/src/body.ts";
 import { isReadContract, type ReadContract } from "./contracts.ts";
 import { GraphError, object, operations, plan, rights } from "./mail.ts";
+import { workbookDigest } from "./workbook.ts";
 import { issueReferences, resolveReferences, validateConsumers, type Consumes } from "./references.ts";
 
 export { GraphError };
@@ -302,7 +303,8 @@ export class MailReader {
       if (refs.produces?.field !== "id") for (const item of result.items) item.id = input[key];
     }
     if (extra && resolved && refs?.produces) {
-      await issueReferences(grant, this.#storeFor(grant), extra.right, refs.produces, refs.parents, resolved, result.items, proof);
+      await issueReferences(grant, this.#storeFor(grant), extra.right, refs.produces, refs.parents, resolved,
+        result.items, proof, refs.workbookEvidence ? rows.map(workbookDigest) : undefined);
     }
     const json = JSON.stringify(result);
     if (encoder.encode(json + JSON.stringify(json)).length > 31_500) throw new GraphError("too_large");
