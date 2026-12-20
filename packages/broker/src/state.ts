@@ -78,7 +78,7 @@ export class Keyring {
     const iv = randomBytes(12);
     const cipher = createCipheriv('aes-256-gcm', this.#key(kid), iv);
     cipher.setAAD(Buffer.from(JSON.stringify([this.#context, kid, aad])));
-    const bytes = Buffer.concat([iv, cipher.update(JSON.stringify(value)), cipher.final(), cipher.getAuthTag()]);
+    const bytes = Buffer.concat([iv, cipher.update(Buffer.from(JSON.stringify(value))), cipher.final(), cipher.getAuthTag()]);
     return JSON.stringify([kid, bytes.toString('base64url')]);
   }
 

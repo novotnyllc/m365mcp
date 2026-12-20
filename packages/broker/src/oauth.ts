@@ -15,7 +15,9 @@ function protect(response: Response) {
   const result = new Response(response.body, response);
   result.headers.set('Cache-Control', 'private, no-store');
   result.headers.set('Pragma', 'no-cache');
-  for (const [key, value] of Object.entries(browserSecurity)) result.headers.set(key, value);
+  for (const [key, value] of Object.entries(browserSecurity)) {
+    if (key !== 'Content-Security-Policy' || !result.headers.has(key)) result.headers.set(key, value);
+  }
   return result;
 }
 
