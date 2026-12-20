@@ -207,8 +207,9 @@ function verifyBinding(binding: Binding, proof: Exclude<Resolution, { kind: "exc
       source.path === original.path && source.documentation !== original.documentation, "invalid documentation twin");
   } else if (proof.kind === "alias") {
     assert(source.kind === "operation" && original.kind === "operation" && source.version === original.version &&
-      source.path !== original.path && (source.grouped.includes(original.path) || original.grouped.includes(source.path)),
-    "invalid navigation alias");
+      source.path !== original.path && source.grouped.includes(original.path) && original.grouped.includes(source.path) &&
+      source.body === original.body && source.selector === original.selector, "invalid navigation alias");
+    assert.deepEqual(source.parameters.toSorted(), original.parameters.toSorted(), "different navigation parameters");
   } else {
     const kind = source.kind === "documentation" ? "omission" : source.id === folderPreflight ? "reuse" : "selected";
     assert(proof.kind === kind &&

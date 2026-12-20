@@ -9,7 +9,7 @@ import { documentationSource, families, type Area, type Evidence, type Source } 
 import { extraChanges, extraReads } from "../packages/graph/src/registry.ts";
 import { resolvePending, resolveSources, trustedChanges, trustedReads, verifyCoverage, verifyPrerequisites, type Resolution } from "./catalog/resolution.ts";
 import { calendarEvidence, noteEvidence, resourceEvidence, siteEvidence } from "./catalog/provenance-resources.ts";
-import { reviewGroups } from "./catalog/resolution-groups.ts";
+import { comparisons, reviewGroups } from "./catalog/resolution-groups.ts";
 import { provenance } from "./catalog/provenance.ts";
 import { scope } from "./catalog/scope.ts";
 import { reference, reconcile, template, verbs, type Omission } from "./catalog/docs.ts";
@@ -170,7 +170,7 @@ export function inventory(
           const name = functionSchema(operationId, detail);
           if (name) pendingSources.functionNames.add(name);
         }
-        if (grouped.length) pendingSources?.groupSchemas?.set(version + ":" + operationId,
+        pendingSources?.groupSchemas?.set(version + ":" + operationId,
           sha256(JSON.stringify([detail.requestBody, detail.responses], canonical)));
         const url = object(detail.externalDocs ?? {}).url;
         const { version: retirement, removalDate, description } = object(detail["x-ms-deprecation"] ?? {});
@@ -304,6 +304,7 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
   assert.equal(decisions.length, sources.length, "incomplete source accounting");
   if (mode === "--groups") return {
     ...pins, groups: reviewGroups(groups, [...decisions, ...resourceDecisions], evidence), reuses,
+    comparisons: comparisons(groups, [...decisions, ...resourceDecisions], evidence, transports),
   };
   if (mode === "--coverage") verifyCoverage([...decisions, ...resourceDecisions]);
   return { ...pins, decisions, resourceDecisions, reuses };
