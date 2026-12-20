@@ -8,6 +8,7 @@ import { extraChanges as changes, extraReads as reads } from "@m365mcp/graph/src
 import { createApplication } from "../src/application.ts";
 import { describeChoice } from "../src/consent.ts";
 import { newIntentId } from "../src/effects.ts";
+import { release, delegatedScopes as releaseScopes } from "../src/release-selection.ts";
 import { compileSelection } from "../src/registration.ts";
 
 const staged = compileSelection({ reads, changes, removal: true });
@@ -24,14 +25,14 @@ async function connection(t, selection, ids) {
   const provider = f.upstream.fetch;
   const calls = [];
   f.upstream.fetch = async request => {
-    const { origin, pathname } = new URL(request.url);
+    const { origin, pathname, searchParams } = new URL(request.url);
     if (origin !== "https://graph.microsoft.com") return provider(request);
     if (pathname === "/v1.0/me") return Response.json({ id: oid });
     if (pathname === "/v1.0/organization") return Response.json({ value: [{ id: tid }] });
     calls.push(request.method + " " + pathname);
     if (pathname === "/v1.0/me/todo/lists") return Response.json({ value: [
       { id: "ListA=", displayName: "Travel", isOwner: true, isShared: false, wellknownListName: "none" },
-    ] });
+    ], ...(selection?.search && !searchParams.has("$skip") && { "@odata.nextLink": request.url + "&$skip=1" }) });
     if (pathname === "/v1.0/me/todo/lists/ListA%3D/tasks") return Response.json({ value: [] });
     if (pathname === "/v1.0/me/mailFolders" && request.method === "POST") {
       return Response.json({ ...await request.json(), id: "created" }, { status: 201 });
@@ -156,4 +157,47 @@ test("shared provider scopes cannot substitute for local actions or protected pr
   assert.equal(await execute({ op: tasks, args: {} }), "unavailable");
   assert.equal(await execute({ op: folder, args: {}, intentId: newIntentId() }), "unavailable");
   assert.deepEqual(calls, []);
+});
+
+const search = "search.permitted";
+const args = { query: "travel", limit: 3, sources: [{ op: lists }] };
+
+test("search is opt-in and never adds a grant, even with compatible reads available", async t => {
+  const { discover, execute, calls } = await connection(t, staged, [lists]);
+  assert.equal(await discover({ op: search }), "unavailable");
+  assert.equal(await execute({ op: search, args }), "unavailable");
+  assert.deepEqual(calls, []);
+});
+
+test("search is bound to registered and selected reads, with encrypted per-source continuations", async t => {
+  assert.deepEqual(release.rights, staged.rights);
+  assert.deepEqual(releaseScopes, staged.delegatedScopes);
+  const { discover, execute, calls } = await connection(t, release, [lists]);
+  const detail = await discover({ op: search });
+  assert.ok(detail.includes(lists) && !detail.includes(tasks) && !detail.includes("mail.search"));
+  assert.equal(await execute({ op: search, args, cursor: opaque() }), "invalid_arguments");
+  assert.equal(await execute({ op: search, args: { ...args, sources: [{ op: tasks }] } }), "unavailable");
+  assert.equal(await execute({ op: search, args, intentId: newIntentId() }), "unavailable");
+  assert.deepEqual(calls, []);
+  // Unknown and excluded sources contribute neither requests nor coverage.
+  const mixed = { ...args, sources: [...args.sources, { op: "unknown" }, { op: tasks }] };
+  const first = JSON.parse(await execute({ op: search, args: mixed }, true));
+  assert.deepEqual(first.coverage.map(c => c.op), [lists]);
+  assert.doesNotMatch(JSON.stringify(first), /unknown|tasks\.todo\.tasks/);
+  assert.equal(first.items[0].title, "Travel");
+  assert.equal(first.items[0].op, lists);
+  assert.equal(first.complete, false);
+  assert.equal(first.coverage[0].status, "more");
+  const cursor = first.coverage[0].cursor;
+  assert.match(cursor, /^[A-Za-z0-9_-]{43}$/);
+  assert.doesNotMatch(JSON.stringify(first), /https:|skip|@odata|ListA/);
+  assert.equal(await execute({ op: lists, args: { limit: 3 }, cursor }), "invalid_cursor");
+  const next = { ...args, sources: [{ op: lists, cursor }] };
+  const changed = JSON.parse(await execute({ op: search, args: { ...next, query: "different" } }));
+  assert.equal(changed.coverage[0].error, "invalid_cursor");
+  assert.equal(calls.length, 1);
+  const final = JSON.parse(await execute({ op: search, args: next }));
+  assert.equal(final.complete, true);
+  assert.equal(final.coverage[0].continued, true);
+  assert.deepEqual(calls, ["GET /v1.0/me/todo/lists", "GET /v1.0/me/todo/lists"]);
 });

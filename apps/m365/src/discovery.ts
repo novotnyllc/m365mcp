@@ -409,7 +409,9 @@ function searchTask(task: string, operation?: SearchOperation) {
     /\bsearch\b.*\b(across|sources)\b|\bbusc(ar|a)\b.*\bfuentes\b|横断検索|情報源.*検索/u.test(text);
 }
 
-export function createDiscovery(additions: readonly Option[], search?: Search) {
+type ProgramRead = (grant: Grant, op: string) => boolean;
+
+export function createDiscovery(additions: readonly Option[], search?: Search, programRead?: ProgramRead) {
   const options = new Map<string, Option>();
   const operationIds = new Set<string>();
   const revisions = new Map<string, string>();
@@ -435,8 +437,9 @@ export function createDiscovery(additions: readonly Option[], search?: Search) {
       const current = eligible.get(id);
       if (!current || !matches(option.right, current)) continue;
       if (current.status === 'on' && !matches(option.right, selected.get(id))) continue;
-      if (option === programs && (!programsEnabled ||
-          !choices.some(c => c.right.id === mail.right.id && c.status !== 'admin-pending'))) continue;
+      if (option.right.mode === 'program' && !programsEnabled) continue;
+      if (option !== programs && option.right.mode === 'program' && !programRead) continue;
+      if (option === programs && !choices.some(c => c.right.id === mail.right.id && c.status !== 'admin-pending')) continue;
       const status = option === programs && current.status === 'on' && !canRun(grant) ? 'off' : current.status;
       choices.push({ ...option, status, actions: status === 'on' ? option.actions : [] });
     }
@@ -484,16 +487,21 @@ export function createDiscovery(additions: readonly Option[], search?: Search) {
       const proposals = choices.some(c => c.status === 'on' && c.actions.some(a => a.effect !== 'read'));
       for (const choice of choices) {
         const action = choice.actions.find(a => a.op === query.op);
-        if (action) return finish([
+        if (!action) continue;
+        const mailProgram = active && choice.right.id === mail.right.id;
+        const typedProgram = programsEnabled && action.effect === 'read' && choices.some(c =>
+          c.status === 'on' && c.right.mode === 'program' && c.right.id === action.topic + '.programs' &&
+          c.right.requiresAny?.some(group => group.includes(action.op))) && programRead?.(grant, action.op);
+        return finish([
           signature(action, locale),
           `requires ${choice.right.id} ${[...choice.right.scopes, ...(choice.right.requiresRights ?? [])].join(' ')}`,
           `args ${argumentSchema(action, choices)}`,
           ...(action.effect === 'read' ? [] : [guidance[locale].intent]),
-          ...(active && choice.right.id === mail.right.id && action.js ? [
+          ...((mailProgram || typedProgram) && action.js ? [
             'JavaScript {rev,reads,code} — declare 1–8 distinct read op IDs. Async body ≤8192 UTF-8 bytes, no import or export keywords.',
             'read(op:' + action.js.replace('"(args:', '",args:'),
             'Up to 8 reads, 2 in parallel, 5 seconds. Return JSON {data} ≤12288 bytes. Check coverage.complete for partial pages.',
-            ...(proposals ? ['Optional proposal {op,args,intentId} beside data. Use change op details. Separate approval required.'] : []),
+            ...(mailProgram && proposals ? ['Optional proposal {op,args,intentId} beside data. Use change op details. Separate approval required.'] : []),
           ] : []),
           `example ${JSON.stringify({ rev: grant.rev, op: action.op, args: action.example,
             ...(action.effect !== 'read' && { intentId: newIntentId() }) })}`,
@@ -575,8 +583,8 @@ export function createDiscovery(additions: readonly Option[], search?: Search) {
   return { discover, topics, localizedLabel };
 }
 
-export function createWorkloadDiscovery(additions: readonly Option[], search?: Search) {
-  return createDiscovery([...changes, programs, ...additions], search);
+export function createWorkloadDiscovery(additions: readonly Option[], search?: Search, programRead?: ProgramRead) {
+  return createDiscovery([...changes, programs, ...additions], search, programRead);
 }
 
 export const { discover, topics, localizedLabel } = createWorkloadDiscovery([]);

@@ -5,6 +5,8 @@ import type { ReadContract } from "@m365mcp/graph/src/contracts.ts";
 import { effectRegistry } from "@m365mcp/graph/src/effect-registry.ts";
 import { removalRight } from "@m365mcp/graph/src/mail-effect-contracts.ts";
 import { extraChanges, extraReads } from "@m365mcp/graph/src/registry.ts";
+import { search, searchOperation } from "@m365mcp/graph/src/search.ts";
+import type { CursorStore, MailReader } from "@m365mcp/graph/src/transport.ts";
 import { approvedChange } from "./approval-registrations.ts";
 import { describeChoice } from "./consent.ts";
 import { createWorkloadDiscovery, discoveryOption } from "./discovery.ts";
@@ -14,6 +16,7 @@ export type Selection = {
   reads: readonly ReadContract[];
   changes: readonly ChangeContract[];
   removal?: boolean;
+  search?: boolean;
 };
 export type Registration = ReturnType<typeof compileSelection>;
 
@@ -51,7 +54,8 @@ export function compileSelection(selection: Selection) {
     options.push({ right: removalRight, labels: { en: label("en"), es: label("es"), ja: label("ja") },
       terms: "", actions: [] });
   }
-  const discovery = createWorkloadDiscovery(options);
+  const searchEnabled = selection.search === true;
+  const discovery = createWorkloadDiscovery(options, searchEnabled ? grant => searchOperation(grant, reads) : undefined);
   const readIds = new Set(reads.map(contract => contract.right.id));
   const changeIds = new Set(selected.map(contract => contract.right.id));
   const byId = new Map(rights.map(r => [r.id, r]));
@@ -68,6 +72,8 @@ export function compileSelection(selection: Selection) {
   }
   return Object.freeze({
     rights, delegatedScopes, reads, changes, discovery,
+    search: searchEnabled ? (grant: Grant, reader: Pick<MailReader, "read">, store: CursorStore, args: unknown, signal: AbortSignal) =>
+      search(grant, reader, reads, store, args, signal) : undefined,
     canRead: (grant: Grant, op: string) => available(grant, readIds, op),
     canPropose: (grant: Grant, op?: string) => available(grant, changeIds, op),
   });

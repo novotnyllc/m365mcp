@@ -1,4 +1,5 @@
 import { defineRead } from "../contracts.ts";
+import { numericFunctions } from "../numeric-functions.ts";
 
 const item = "/me/drive/items/{driveItem-id}/workbook/";
 const source = "v1.0:api/";
@@ -57,5 +58,25 @@ export const listNames = defineRead({
   operationId: source + "workbook-list-names.md#GET /me/drive/items/{}/workbook/names",
   fields: { name: "string", type: "string", scope: "string", visible: "boolean" },
 });
+
+// One calculator per listed numeric function, at full arity. The body holds the named numbers and nothing else, so a
+// call cannot name a cell, a range, a formula or another function. The workbook only hosts the calculation, under the
+// same file checks and unsaved session as the list reads. A failed calculation returns a fixed marker in place of
+// the service's error text. Labels and terms keep the pinned function name as written.
+export const calculations = Object.freeze(Object.entries(numericFunctions).map(([name, keys]) => defineRead({
+  ...shared, topic: "excel.functions", method: "POST", paging: "single", op: "excel.functions." + name,
+  label: { en: "Calculate " + name, es: "Calcular " + name, ja: name + " を計算" },
+  description: "Calculate the Excel worksheet function " + name + " from the numbers you give for " + keys.join(", ") +
+    ". An Excel workbook in your work or school OneDrive only hosts the calculation. The request carries those numbers" +
+    " alone and names no cell, range or formula, so it sends no edit to the workbook." + disclosure,
+  terms: "excel worksheet function calculate " + name + " función calcular hoja 関数 計算 ワークシート",
+  path: item + "functions/" + name, documentation: "workbook",
+  operationId: "v1.0:resources/workbook.md#POST /me/drive/items/{}/workbook/functions/" + name,
+  sideEffectFree: "Evaluate only explicit scalar arguments in a non-persistent workbook session.",
+  example: { ...shared.example, ...Object.fromEntries(keys.map(key => [key, 1])) },
+  args: { ...shared.args, ...Object.fromEntries(keys.map(key => [key, "number"] as const)) },
+  body: Object.fromEntries(keys.map(key => [key, key])),
+  fields: { value: { nullable: "number" }, error: { nullable: "string" } },
+})));
 
 export const reads = Object.freeze([listWorksheets, listTables, listNames]);
