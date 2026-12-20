@@ -203,3 +203,44 @@ test("OneNote text requires its own right and an owner-derived page, with strict
     await denied("text", { pageId }, { ...grant, rights: grant.rights.filter(r => r.id !== "onenote." + missing) });
   }
 });
+
+test("shared-in notebook roles, scopes and references stay separate through every metadata step", async t => {
+  const { root, request, denied, reject, grant } = fixture(t);
+  const owner = await root();
+  const scope = "Notes.Read.All";
+  const shared = { ...notebook, userRole: "Reader" };
+  const sharedQuery = { ...rootQuery, $filter: "userRole eq 'Reader' or userRole eq 'Contributor'" };
+  const { id: notebookId } = await request("sharedNotebooks", {}, books, sharedQuery, shared,
+    { displayName: "Travel", isShared: true, isDefault: true });
+  await request("sharedNotebook", { notebookId }, book, { $select: "id,displayName,isShared,isDefault,createdDateTime,lastModifiedDateTime,userRole" },
+    { ...shared, userRole: "Contributor", ...dates }, { id: notebookId, displayName: "Travel", isShared: true, isDefault: true, ...dates });
+  for (const row of [notebook, { ...shared, isShared: false }, { ...shared, isShared: null }, { ...shared, userRole: "None" }]) {
+    await reject("sharedNotebooks", {}, { value: [row] });
+    await reject("sharedNotebook", { notebookId }, { ...row, ...dates });
+  }
+  const { id: groupId } = await request("sharedNotebookGroups", { notebookId }, book + groups, groupQuery,
+    { ...group, parentNotebook: shared }, { displayName: "Europe" });
+  const { id: nested } = await request("sharedChildGroups", { groupId }, groups + "/1-group" + groups,
+    { ...groupQuery, $expand: "parentSectionGroup" }, { ...child, parentSectionGroup: group }, { displayName: "Spain" });
+  await request("sharedGroup", { groupId: nested }, groups + "/1-child", { $select: "id,displayName,createdDateTime,lastModifiedDateTime" },
+    { ...child, ...dates }, { id: nested, displayName: "Spain", ...dates });
+  await request("sharedNotebookSections", { notebookId }, book + sections, sectionQuery,
+    { ...section, parentNotebook: shared }, { displayName: "Madrid", isDefault: false });
+  const { id: sectionId } = await request("sharedGroupSections", { groupId: nested }, groups + "/1-child" + sections,
+    { ...sectionQuery, $expand: "parentSectionGroup" }, { ...section, parentSectionGroup: child }, { displayName: "Madrid", isDefault: false });
+  await request("sharedSection", { sectionId }, sections + "/1-section",
+    { $select: "id,displayName,isDefault,createdDateTime,lastModifiedDateTime" },
+    { ...section, ...dates }, { id: sectionId, displayName: "Madrid", isDefault: false, ...dates });
+  const { id: pageId } = await request("sharedPages", { sectionId }, sections + "/1-section" + pages, pageQuery,
+    { ...page, parentSection: section }, { title: "Itinerary", lastModifiedDateTime: dates.lastModifiedDateTime });
+  await request("sharedPage", { pageId }, pages + "/1-page", { $select: "id,title,lastModifiedDateTime,createdDateTime" },
+    { ...page, ...dates }, { id: pageId, title: "Itinerary", ...dates });
+  await denied("sharedNotebookSections", owner);
+  await denied("notebookGroups", { notebookId });
+  await denied("groupSections", { groupId });
+  await denied("pages", { sectionId });
+  await denied("page", { pageId });
+  await denied("text", { pageId });
+  await denied("sharedNotebooks", {}, { ...grant, rights: grant.rights.filter(r => !r.scopes.includes(scope)) });
+  await denied("sharedPage", { pageId }, { ...grant, rights: grant.rights.filter(r => r.id !== "onenote.sharedNotebooks") });
+});

@@ -96,13 +96,24 @@ test("unknown owners, segments and methods stay unclassified", () => {
 
 test("OneNote proofs pair only the reviewed owner hierarchy and preserve the alternate section page", () => {
   const transports = trustedReads(reads);
-  assert.equal(transports.length, 11);
+  assert.equal(transports.length, 21);
   assert.equal(resolutions.length, 21);
   assert.equal(new Set(resolutions.map(proof => proof.sourceId)).size, resolutions.length);
   for (const transport of transports) {
     const { id, path, operationId, documentation } = transport;
     assert.equal(transport.version, "v1.0");
     assert.equal(transport.method, "GET");
+    if (id.startsWith("onenote.shared")) {
+      assert.equal(transport.scope, "Notes.Read.All");
+      const primary = resolutions.find(row => row.sourceId === "v1.0:" + operationId);
+      assert.ok(primary?.kind === "selected");
+      assert.equal(primary.siblings?.length, 1);
+      const sibling = primary.siblings?.[0];
+      assert.equal(sibling?.transportId, id);
+      assert.equal(sibling?.preconditions, transport.preconditions);
+      assert.equal(transport.projection, primary.projection);
+      continue;
+    }
     assert.equal(transport.scope, "Notes.Read");
     assert.match(path, /^\/me\/onenote\//);
     if (id === "onenote.text") {

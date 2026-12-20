@@ -181,7 +181,9 @@ export const area: Area = {
 // navigation, a different principal, or a content endpoint from these routes.
 function pair(op: string, selected: string, alternate: string, boundary: string, betaPage?: string): Resolution[] {
   const read = reads.find(entry => entry.operation.op === op);
-  if (!read) throw new Error("Missing OneNote contract " + op);
+  const shared = reads.find(entry => entry.transport.scope === "Notes.Read.All" &&
+    entry.transport.operationId === read?.transport.operationId);
+  if (!read || !shared) throw new Error("Missing OneNote contract " + op);
   const { transport } = read;
   const evidence = {
     transportId: op, method: "GET", path: transport.path, target: "me", effect: "read", scope: "Notes.Read",
@@ -191,6 +193,10 @@ function pair(op: string, selected: string, alternate: string, boundary: string,
     {
       ...evidence, sourceId: selected, kind: "selected", version: "v1.0", documentation: transport.documentation,
       reason: "The documented /me GET supports delegated Notes.Read. " + boundary,
+      siblings: [{
+        ...shared.transport, sourceId: selected, kind: "selected", transportId: shared.transport.id,
+        reason: "The same GET supports Notes.Read.All with a separate reader or contributor hierarchy and isolated references.",
+      }],
     },
     {
       ...evidence, sourceId: alternate, kind: "alternate", version: "beta", documentation: betaPage ?? transport.documentation,
