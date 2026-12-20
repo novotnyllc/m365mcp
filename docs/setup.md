@@ -76,7 +76,7 @@ The Worker reads its policy from the `BROKER_POLICY` secret. Start closed, with 
 {"version": "v1", "tenants": {}}
 ```
 
-Add a tenant after its consent verifies. The synthetic example below assumes only two Graph grants. For a full tenant grant, list all 54 [Graph scopes](../packages/graph/src/catalog.ts) and keep invitations limited to approved members. Omit the three identity scopes from the policy.
+Add a tenant after its consent verifies. The synthetic example below assumes only two Graph grants. For a full tenant grant, list all 54 [Graph scopes](../packages/graph/src/scopes.ts) and keep invitations limited to approved members. Omit the three identity scopes from the policy.
 
 ```json
 {

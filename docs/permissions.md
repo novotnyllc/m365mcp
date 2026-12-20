@@ -4,7 +4,7 @@ The connector uses Microsoft Graph delegated permissions. It acts as the signed-
 
 ## The scope list
 
-[packages/graph/src/catalog.ts](../packages/graph/src/catalog.ts) holds the complete list of Graph scopes the connector can request. The application registration lists the same scopes, and the [setup script](setup.md) checks that they match. The sign-in page offers the subset that tenant policy allows.
+[packages/graph/src/scopes.ts](../packages/graph/src/scopes.ts) holds the complete list of Graph scopes the connector can request. The application registration lists the same scopes, and the [setup script](setup.md) checks that they match. The sign-in page offers the subset that tenant policy allows.
 
 The list covers mail, calendar, contacts and people, files, OneNote, tasks, Teams and chat, online meetings, sites and user profiles. Read the file for the exact names. For the meaning of each scope, use Microsoft's [permissions reference](https://learn.microsoft.com/en-us/graph/permissions-reference).
 
