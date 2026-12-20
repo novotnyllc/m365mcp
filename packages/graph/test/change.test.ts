@@ -5,6 +5,7 @@ import test, { type TestContext } from "node:test";
 import { defineChange, isChangeContract, type ChangeSpec } from "../src/change.ts";
 import { reads as taskReads } from "../src/reads/tasks.ts";
 import { defineRead } from "../src/contracts.ts";
+import { object } from "../src/mail.ts";
 import { MailReader, type GraphGrant, type CursorStore } from "../src/transport.ts";
 
 const task = "/planner/tasks/{plannerTask-id}";
@@ -365,13 +366,17 @@ test("settings preflight cannot enable an Inbox rule or widen the grant", async 
     ids: { "messageRule-id": "ruleId" }, consumes: { ruleId: { kind: "mail.rule", from: ["mail.rules.get"] } },
     example: { ruleId: "abc", isEnabled: false } } as const;
   const { args, grant, reader, plan, contract, calls } = await fixture(t, spec,
-    ...[false, true, false].map(isEnabled => Response.json({ ...row, isEnabled })));
+    ...[{ isEnabled: false }, { isReadOnly: true }, { hasError: true }, { hasError: undefined }, {}, { isEnabled: false }].map(extra =>
+      Response.json({ ...row, isEnabled: true, hasError: false, isReadOnly: false, ...extra })));
   assert.throws(() => contract.plan(grant, { ...args, isEnabled: true }, reader));
   assert.throws(() => defineChange({ ...spec, preflight: { ...spec.preflight, scope: "Mail.Read" } }));
-  await assert.rejects(plan().review());
+  for (let i = 0; i < 4; i++) await assert.rejects(plan().review());
   const change = plan();
-  assert.equal((await change.prepare(await change.review(), "synthetic")()).status, "Completed");
-  assert.deepEqual(await calls[2]?.json(), { isEnabled: false });
+  const approved = await change.review();
+  assert.doesNotMatch(JSON.stringify(approved.fields), /hasError|isReadOnly/);
+  assert.match(calls[0]?.url ?? "", /isReadOnly%2ChasError/);
+  assert.equal((await change.prepare(approved, "synthetic")()).status, "Completed");
+  assert.deepEqual(await calls[5]?.json(), { isEnabled: false });
 });
 
 test("a master category change binds the exact reviewed palette entry", async t => {
@@ -535,4 +540,77 @@ test("personal list creation is confined to the signed-in user's root and displa
   assert.equal(calls.length, 1);
   assert.equal(calls[0]?.url, "https://graph.microsoft.com/v1.0/me/todo/lists");
   assert.deepEqual(await calls[0]?.json(), { displayName: "Project" });
+});
+
+const addStep = { ...patch, op: "tasks.planner.addStep", path: task + "/details", documentation: "plannertaskdetails-update",
+  operationId: "planner.tasks.UpdateDetails", ids: postComment.ids, consumes: postComment.consumes,
+  label: { en: "Add step", es: "Agregar paso", ja: "手順を追加" },
+  example: { plannerTaskId: "abc", title: "Prepare agenda" } } as const satisfies ChangeSpec;
+const existingKey = "a334b3cc-ba84-451a-8e55-ec99ff49b413";
+const details = { id: "abc", "@odata.etag": 'W/"details"', checklist: {
+  [existingKey.toUpperCase()]: { title: "Unrelated private step", isChecked: true },
+} };
+
+test("Planner approves exactly one unchecked checklist item and uses the details version", async t => {
+  const { contract, args, grant, reader, plan, calls } = await fixture(t, addStep,
+    Response.json(row), Response.json(details), Response.json(row), Response.json(details), new Response(null, { status: 204 }));
+  assert.deepEqual(contract.right.scopes, ["Tasks.ReadWrite"]);
+  assert.deepEqual(contract.preflights.map(p => p.operationId), ["planner.GetTasks", "planner.tasks.GetDetails"]);
+  for (const input of [{ title: "  " }, { title: "Line\nbreak" }, { id: existingKey }, { checklist: {} }, { orderHint: " !" },
+    { isChecked: false }, { key: existingKey }, { "@odata.type": "other" }, { plannerTaskId: "abc" }]) {
+    assert.throws(() => contract.plan(grant, { ...args, ...input }, reader));
+  }
+  assert.throws(() => defineChange({ ...addStep, guard: "reread" as const }));
+  assert.throws(() => defineChange({ ...addStep, fields: ["name"] as const }));
+  const approved = await plan().review();
+  assert.match(JSON.stringify(approved.fields), /Old.*New checklist title.*Prepare agenda.*New isChecked.*false/);
+  assert.doesNotMatch(JSON.stringify(approved), /Unrelated|a334b3cc/i);
+  const final = plan();
+  assert.deepEqual(await final.review(), approved);
+  const run = final.prepare(approved, "synthetic");
+  assert.deepEqual(await run(), { status: "Completed" });
+  await assert.rejects(run());
+  const wire = calls[4];
+  assert.equal(calls.length, 5);
+  assert.equal(wire?.method, "PATCH");
+  assert.equal(wire?.url, "https://graph.microsoft.com/v1.0/planner/tasks/abc/details");
+  assert.equal(calls[3]?.url, wire?.url);
+  assert.equal(wire?.headers.get("If-Match"), details["@odata.etag"]);
+  const payload = await wire?.json();
+  assert.ok(object(payload) && object(payload.checklist));
+  assert.deepEqual(Object.keys(payload), ["checklist"]);
+  const [key] = Object.keys(payload.checklist);
+  assert.ok(key && key !== existingKey && /^[a-f0-9-]{36}$/.test(key));
+  assert.deepEqual(payload.checklist, { [key]: { "@odata.type": "microsoft.graph.plannerChecklistItem",
+    isChecked: false, title: "Prepare agenda" } });
+});
+
+test("Planner rejects invalid details, changed versions and generated key collisions before PATCH", async t => {
+  const invalid = [{ id: "other" }, { "@odata.etag": undefined }, { "@odata.etag": "*" },
+    { checklist: [] }, { checklist: { invalid: {} } }, { checklist: { ...details.checklist, [existingKey]: {} } }];
+  const { plan, calls } = await fixture(t, addStep, ...[...invalid, {}, { "@odata.etag": '"later"' }, {}].flatMap(changes =>
+    [Response.json(row), Response.json({ ...details, ...changes })]));
+  for (const _ of invalid) await assert.rejects(plan().review());
+  const first = await plan().review();
+  const second = plan();
+  await second.review();
+  assert.throws(() => second.prepare(first, "synthetic"));
+  const retry = plan();
+  const approved = await retry.review();
+  t.mock.method(crypto, "randomUUID", () => existingKey);
+  assert.throws(() => retry.prepare(approved, "synthetic"));
+  assert.ok(calls.every(call => call.method === "GET"));
+});
+
+test("Planner never resubmits the generated step on conflict, unexpected success or lost response", async t => {
+  const pair = () => [Response.json(row), Response.json(details)];
+  const { plan, calls } = await fixture(t, addStep, ...pair(), new Response(null, { status: 412 }),
+    ...pair(), Response.json({ id: "abc" }), ...pair());
+  for (const expected of [{ status: "Rejected", conflict: true }, { status: "Unknown" }, { status: "Unknown" }]) {
+    const effect = plan();
+    const run = effect.prepare(await effect.review(), "synthetic");
+    assert.deepEqual(await run(), expected);
+    await assert.rejects(run());
+  }
+  assert.equal(calls.filter(call => call.method === "PATCH").length, 3);
 });
