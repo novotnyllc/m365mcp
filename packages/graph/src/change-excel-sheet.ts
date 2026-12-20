@@ -13,7 +13,7 @@ const operationId = "v1.0:api/worksheetcollection-add.md#POST /me/drive/items/{}
 const consumes = Object.freeze({
   driveId: Object.freeze({ kind: "files.drive", from: Object.freeze(["files.drives.list"]) }),
   driveItemId: Object.freeze({ kind: "files.driveItem",
-    from: Object.freeze(["files.drive.root.children.list", "files.drive.item.children.list"]),
+    from: Object.freeze(["files.drive.root.children.list", "files.drive.item.children.list", "files.drive.root.byName.get"]),
     parents: Object.freeze(["driveId"]) }),
 });
 const reference = (key: keyof typeof consumes) =>

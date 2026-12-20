@@ -5,7 +5,7 @@ import { defineChange } from "../src/change.ts";
 import { changes } from "../src/changes/excel.ts";
 import { exampleDriveId as drive } from "../src/drive-example.ts";
 import { listWorksheets } from "../src/reads/excel.ts";
-import { itemChildren, listDrives, rootChildren } from "../src/reads/files.ts";
+import { driveRootGet, itemChildren, listDrives, rootByName, rootChildren } from "../src/reads/files.ts";
 import { MailReader, type GraphGrant } from "../src/transport.ts";
 
 const change = changes[0]!;
@@ -23,10 +23,12 @@ const content = "Please review this total.";
 const payload = { cellAddress: cell.address, content, contentType: "plain" };
 const receipt = { ...payload, id: "{" + tid + "}", mentions: [], richContent: "" };
 
-async function fixture(t: TestContext, listed = book, action = change, nested = false, owner = oid) {
+async function fixture(t: TestContext, listed = book, action = change, nested = false, owner = oid, named = false) {
+  const needsSheet = !named || action === change;
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
-  const reads = [listDrives, rootChildren, listWorksheets, ...(nested ? [itemChildren] : [])];
+  const reads = [listDrives, ...(named ? [driveRootGet, rootByName] : [rootChildren]),
+    ...(needsSheet ? [listWorksheets] : []), ...(nested ? [itemChildren] : [])];
   const saved = new Map<string, string>();
   const reader = new MailReader(() => ({
     async get(_, key) { return saved.get(key); },
@@ -43,7 +45,7 @@ async function fixture(t: TestContext, listed = book, action = change, nested = 
     policyVersion: "v1", rights: [...reads.map(r => r.right), action.right],
     recheck() {},
     async dispatch(id, prepare) {
-      if (calls.length >= (nested ? 8 : 7)) assert.equal(id, action.right.id);
+      if (calls.length >= (named || nested ? 3 : 2) + (needsSheet ? 5 : 0)) assert.equal(id, action.right.id);
       const start = prepare("synthetic");
       this.recheck();
       return start();
@@ -54,9 +56,11 @@ async function fixture(t: TestContext, listed = book, action = change, nested = 
     ...(nested ? [Response.json({ value: [{ id: "01FOLDER", name: "Finance", size: 100, folder: {},
       sharepointIds: book.sharepointIds, parentReference: { driveId: drive, id: "01ROOT", siteId: tid,
         path: "/drives/" + drive + "/root:" } }] })] : []),
-    Response.json({ value: [listed] }), Response.json(listed),
-    Response.json({ id: "session-token", persistChanges: false }, { status: 201 }),
-    Response.json({ value: [{ ...sheet, position: 0 }] }), new Response(null, { status: 204 }), Response.json(listed),
+    ...(named ? [Response.json({ id: "01ROOT", root: {}, folder: {}, parentReference: { driveId: drive },
+      sharepointIds: book.sharepointIds }), Response.json(listed)] : [Response.json({ value: [listed] })]),
+    ...(needsSheet ? [Response.json(listed),
+      Response.json({ id: "session-token", persistChanges: false }, { status: 201 }),
+      Response.json({ value: [{ ...sheet, position: 0 }] }), new Response(null, { status: 204 }), Response.json(listed)] : []),
   ];
   t.mock.method(globalThis, "fetch", async (wire: Request) => {
     calls.push(wire);
@@ -66,9 +70,10 @@ async function fixture(t: TestContext, listed = book, action = change, nested = 
     return next;
   });
   const driveId = (await reader.read(grant, listDrives.operation.op, {})).items[0]?.id;
-  const child = (await reader.read(grant, rootChildren.operation.op, { driveId })).items[0]?.id;
-  const driveItemId = nested ? (await reader.read(grant, itemChildren.operation.op, { driveId, driveItemId: child })).items[0]?.id : child;
-  const worksheetId = (await reader.read(grant, listWorksheets.operation.op, { driveId, driveItemId })).items[0]?.id;
+  const child = (await reader.read(grant, named ? driveRootGet.operation.op : rootChildren.operation.op, { driveId })).items[0]?.id;
+  const driveItemId = named ? (await reader.read(grant, rootByName.operation.op,
+    { driveId, driveItemId: child, name: listed.name })).items[0]?.id : nested ? (await reader.read(grant, itemChildren.operation.op, { driveId, driveItemId: child })).items[0]?.id : child;
+  const worksheetId = needsSheet ? (await reader.read(grant, listWorksheets.operation.op, { driveId, driveItemId })).items[0]?.id : undefined;
   const input = { driveId, driveItemId, worksheetId, address: "B2", content };
   const plan = () => change.plan(grant, input, reader);
   const preflight = () => pending.push(...[listed, sheet, cell, listed].map(row => Response.json(row)));
@@ -288,3 +293,55 @@ test("both metadata checks require the signed-in creator and last editor", async
     assert(keys?.includes("createdBy") && keys.includes("lastModifiedBy"));
   }
 });
+
+for (const action of changes) {
+  test(action.right.id + " independently verifies an exact root lookup without directory listing", async t => {
+    const row = { ...book, parentReference: { ...book.parentReference, path: "/drives/" + drive + "/root:" } };
+    const { input, reader, grant, pending, calls } = await fixture(t, row, action, false, oid, true);
+    assert(!grant.rights.some(right => right.id === rootChildren.right.id));
+    const comment = action === change;
+    assert.deepEqual(action.right.requiresAny, [
+      [listDrives.right.id], [rootChildren.right.id, itemChildren.right.id, rootByName.right.id],
+      ...(comment ? [[listWorksheets.right.id]] : []),
+    ]);
+    const args = comment ? input : { driveId: input.driveId, driveItemId: input.driveItemId, name: added.name };
+    const plan = () => action.plan(grant, args, reader);
+    const offset = calls.length;
+    const inspect = (last = row) =>
+      pending.push(...[row, ...(comment ? [sheet, cell] : [sheets]), last].map(item => Response.json(item)));
+    for (const drift of [book, { ...row, name: "Changed.xlsx" }, { ...row, cTag: '"other"' }]) {
+      inspect(drift);
+      await assert.rejects(plan().review());
+      assert.equal(pending.length, 0);
+    }
+    const rights = grant.rights;
+    for (const producer of [driveRootGet, rootByName]) {
+      const step = plan();
+      inspect();
+      const approve = await step.review();
+      grant.rights = rights.filter(r => r.id !== producer.right.id);
+      assert.throws(() => step.prepare(approve, "synthetic"));
+      grant.rights = rights;
+    }
+    const revoked = plan();
+    inspect();
+    const send = revoked.prepare(await revoked.review(), "synthetic");
+    grant.rights = rights.filter(r => r.id !== rootByName.right.id);
+    await assert.rejects(send());
+    grant.rights = rights;
+    await assert.rejects(send());
+    assert(calls.slice(offset).every(r => r.method === "GET"));
+    const step = plan();
+    inspect();
+    const review = await step.review();
+    assert.deepEqual(review.fields.slice(0, 2).map(f => f.value), ["/", row.name]);
+    pending.push(Response.json(comment ? receipt : added, { status: 201 }),
+      Response.json(comment ? sheet : { value: [existing, added] }));
+    assert.deepEqual(await step.prepare(review, "synthetic")(), { status: "Completed" });
+    const posts = calls.slice(offset).filter(r => r.method === "POST");
+    assert.equal(posts.length, 1);
+    assert.equal(new URL(posts[0]!.url).pathname, "/" + action.transport.version +
+      "/me/drive/items/01BOOK/workbook/" + (comment ? "comments" : "worksheets/add"));
+    assert.deepEqual(await posts[0]!.json(), comment ? payload : { name: added.name });
+  });
+}

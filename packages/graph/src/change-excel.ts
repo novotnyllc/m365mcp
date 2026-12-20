@@ -4,7 +4,7 @@ import { inspectItem, check } from "./changes/documents-target.ts";
 import { addition, newWorksheet } from "./change-excel-sheet.ts";
 import { effectReceipt } from "./effect-receipt.ts";
 import type { EffectOutcome, EffectPlan, EffectReview } from "./effects.ts";
-import { fileEvidence } from "./file-evidence.ts";
+import { checkNamedFile, fileEvidence } from "./file-evidence.ts";
 import { homeActor, homeSelect } from "./changes/documents-home.ts";
 import { GraphError } from "./mail.ts";
 import { identifiers } from "./projection.ts";
@@ -22,7 +22,7 @@ const sheetPath = itemPath + "/workbook/worksheets/{id|name}";
 const operationId = "beta:api/workbookcomment-post-comments.md#POST /me/drive/items/{}/workbook/comments";
 const consumes = {
   driveId: { kind: "files.drive", from: ["files.drives.list"] },
-  driveItemId: { kind: "files.driveItem", from: ["files.drive.root.children.list", "files.drive.item.children.list"],
+  driveItemId: { kind: "files.driveItem", from: ["files.drive.root.children.list", "files.drive.item.children.list", "files.drive.root.byName.get"],
     parents: ["driveId"] },
   worksheetId: { kind: "excel.worksheet", from: ["excel.worksheets.list"], parents: ["driveId", "driveItemId"] },
 };
@@ -174,6 +174,7 @@ function plan(action: typeof comment | typeof addition, grant: GraphGrant, input
       const row = await get(itemPath, homeSelect);
       const parent = stamp?.parentId ? { driveId, parentId: stamp.parentId } : undefined;
       const { tid: tenant, oid } = grant.identity;
+      if (proof.namedRoot) checkNamedFile(row, tenant, proof.args, stamp);
       check(homeActor(row.createdBy, oid) && homeActor(row.lastModifiedBy, oid));
       check(row.id === driveItemId && workbookDigest(row) === snapshot &&
         fileEvidence(row, tenant, parent)?.digest === stamp?.digest);

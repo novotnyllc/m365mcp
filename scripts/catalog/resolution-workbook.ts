@@ -12,6 +12,16 @@ const steps = [
   ["POST", item + "/workbook/closeSession", "workbook-closesession", "Excel", "close session", null],
 ] as const;
 
+function workbookChange(transport: Transport) {
+  const comment = transport.id === "excel.comments.create" && transport.method === "POST" &&
+    transport.path === item + "/workbook/comments" && transport.version === "beta" && transport.effect === "write" &&
+    transport.operationId === "beta:api/workbookcomment-post-comments.md#POST /me/drive/items/{}/workbook/comments";
+  const add = transport.id === "excel.worksheets.add" && transport.method === "POST" &&
+    transport.path === item + "/workbook/worksheets/add" && transport.version === "v1.0" && transport.effect === "write" &&
+    transport.operationId === "v1.0:api/worksheetcollection-add.md#POST /me/drive/items/{}/workbook/worksheets/add";
+  return (comment || add) && transport.target === "me" && transport.authority === transport.id && transport.scope === "Files.ReadWrite";
+}
+
 // Only non-persistent reads use sessions. The comment action checks private
 // file metadata without opening a session or granting a standalone read.
 export function workbookEvidence(transport: Transport, topic: string,
@@ -22,15 +32,9 @@ export function workbookEvidence(transport: Transport, topic: string,
     assert(workbookHelpers === undefined, "unexpected workbook helpers");
     return;
   }
-  const comment = transport.id === "excel.comments.create" && transport.method === "POST" &&
-    transport.path === item + "/workbook/comments" && transport.version === "beta" && transport.effect === "write" &&
-    transport.operationId === "beta:api/workbookcomment-post-comments.md#POST /me/drive/items/{}/workbook/comments";
-  const add = transport.id === "excel.worksheets.add" && transport.method === "POST" &&
-    transport.path === item + "/workbook/worksheets/add" && transport.version === "v1.0" && transport.effect === "write" &&
-    transport.operationId === "v1.0:api/worksheetcollection-add.md#POST /me/drive/items/{}/workbook/worksheets/add";
   const read = transport.path.startsWith(item + "/workbook/") && (transport.method === "GET" || numericFunction(transport)) &&
     (transport.version === "v1.0" || workbookTask(transport)) && transport.effect === "read";
-  assert((comment || add || read) && transport.scope === "Files.ReadWrite" &&
+  assert((workbookChange(transport) || read) && transport.scope === "Files.ReadWrite" &&
     transport.target === "me" && transport.authority === transport.id, "unreviewed workbook consumer");
   const version = read ? transport.version : "v1.0";
   const expected = (read ? steps : [steps[0]]).map(([method, path, documentation, area, effect, body]) => {
@@ -85,7 +89,7 @@ export function verifyWorkbookChain(consumer: Transport, registry: ReadonlyMap<s
         const media = snapshot === "fileEvidence" && consumer.operationId === "drives.GetItemsContentStream" &&
           consumer.version === "beta" && consumer.effect === "read" && consumer.method === "GET" &&
           ["files.textRange", "files.document.docx", "files.document.pptx", "files.document.xlsx"].includes(consumer.id);
-        assert(direct && (sheetList || media), "unexpected exact-name consumer");
+        assert(direct && (sheetList || workbookChange(consumer) || media), "unexpected exact-name consumer");
         const parent = producer("files.drive.root.get", "/me/drive/root");
         assert.deepEqual(parent, { args: { driveId: "driveId" }, produces: { field: "id", kind: "files.driveRoot" },
           consumes: { driveId: { kind: "files.drive", from: [drive] } }, rootEvidence: true, localItem: true,
