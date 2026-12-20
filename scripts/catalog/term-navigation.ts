@@ -10,7 +10,7 @@ import type { Transport } from "./resolution.ts";
 
 type Version = "beta" | "v1.0";
 type Paths = ReturnType<typeof navigationInputs>;
-type Decision = { sourceId: string; kind: string; transportId?: string };
+type Decision = { sourceId: string; kind: string; transportId?: string; siblings?: string[] };
 const general = "/termStore";
 const site = "/sites/{site-id}/termStore";
 const root = (path: string, selector: string) => path === selector || path.startsWith(selector + "/");
@@ -57,18 +57,30 @@ export function termTask(version: Version, path: string, paths: Paths, reads: Re
   if (!original || original.requestBody || original.deprecated || !original.responses["2XX"]) {
     return { steps, blocked: "missing body-free current GET" };
   }
+  if (parent) {
+    const current = paths[chain.current]?.get;
+    const reply = current?.responses["2XX"] as {content?: {"application/json"?: {schema?: {$ref?: string}}}} | undefined;
+    if (current?.operationId !== (scoped ? "sites." : "") + "termStore.sets.GetParentGroup" ||
+        current.parameters?.map(p => p.name).join(",") !== "$select,$expand" || current["x-ms-pageable"] ||
+        reply?.content?.["application/json"]?.schema?.$ref !== "#/components/schemas/microsoft.graph.termStore.group") {
+      return { steps, blocked: "different parent group model" };
+    }
+  }
   if (!steps.length && !parent) return { steps, blocked: "no proven canonical edge" };
   if (steps.some(s => !s.reciprocal) && !/\/(?:sets|terms)\/\{(?:set|term)-id\}$/.test(chain.current)) {
     return { steps, blocked: "missing reciprocal OAS grouping" };
   }
-  const read = parent ? reads.get(prefix + "group") :
-    [...reads.values()].find(t => t.path === chain.current && t.version === version);
-  if (!read || !read.id.startsWith(prefix)) return { steps, blocked: "no selected same-version counterpart" };
   const via = new Set(steps.map(step => step.via));
-  if (scoped && via.has("termChild")) return { steps, blocked: "site child summary has no term reference" };
+  const branch = scoped && via.has("termChild");
+  const nested = chain.current.endsWith("/relations") ? "branchRelations" : "descendant";
+  const read = parent ? reads.get(prefix + "group") : branch ? reads.get(prefix + nested) :
+    [...reads.values()].find(t => t.path === chain.current && t.version === version &&
+      !["branch", "descendant", "branchRelations"].includes(t.id.slice(prefix.length)));
+  if (!read || !read.id.startsWith(prefix)) return { steps, blocked: "no selected same-version counterpart" };
+  if (branch && read.path !== chain.current) return { steps, blocked: "no exact child counterpart" };
   const actions = ["groups", "sets", "set"];
-  if (["term", "termRelations", "children"].includes(read.id.slice(prefix.length))) actions.push("terms");
-  if (via.has("termChild")) actions.push("children");
+  if (branch || ["term", "termRelations", "children"].includes(read.id.slice(prefix.length))) actions.push("terms");
+  if (via.has("termChild")) actions.push(branch ? "branch" : "children");
   const required = [...new Set([...actions.map(action => prefix + action), read.id])];
   const rights = required.map(id => {
     const t = reads.get(id);
@@ -82,7 +94,7 @@ export function termTask(version: Version, path: string, paths: Paths, reads: Re
       assert(p.termSet && p.expandParent === "parentGroup" && p.matchArgs["parentGroup.id"] === "groupId");
       assert.deepEqual(p.consumes.setId.parents, scoped ? ["siteId", "groupId"] : ["groupId"]);
     }
-    if (id === prefix + "terms" || id === prefix + "children" && via.has("termChild")) {
+    if (id === prefix + "terms" || id === prefix + "branch" || id === prefix + "children" && via.has("termChild")) {
       assert(p.produces?.kind === prefix + "terms" && p.consumes.setId.kind === prefix + "set");
     }
     return { id, source: version + ":" + t.operationId, page: version + ":api/" + t.documentation + ".md",
@@ -112,13 +124,13 @@ async function report(dir: string, file: string) {
   const contracts = trustedReads(evidenceReads).filter(t => /^sharepoint\.(terms|taxonomy)\./.test(t.id))
     .sort((a, b) => a.id.localeCompare(b.id, "en"));
   assert.equal(createHash("sha256").update(JSON.stringify(contracts)).digest("hex"),
-    "9b69b798f6d88f6438e1c7143ef64e11f8835f20513afca703cba1261d6397d5", "review the exact taxonomy authorities");
+    "1b4309339ef46a2c3938c1f1c0ff90c0fd677989f00b7a425a287dc4912f1054", "review the exact taxonomy authorities");
   const reads = new Map(contracts.map(t => [t.id, t]));
   for (const version of ["v1.0", "beta"] as const) {
     const paths = navigationInputs(dir, version);
     for (const t of contracts.filter(t => t.version === version)) {
       const d = decisions.get(version + ":" + t.operationId);
-      assert(d?.kind === "selected" && d.transportId === t.id && paths[t.path]?.get?.operationId === t.operationId,
+      assert(d?.kind === "selected" && (d.transportId === t.id || d.siblings?.includes(t.id)) && paths[t.path]?.get?.operationId === t.operationId,
         "missing canonical read " + t.id);
     }
     for (const [path, item] of Object.entries(paths)) {

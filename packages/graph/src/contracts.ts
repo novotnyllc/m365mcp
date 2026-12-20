@@ -6,6 +6,7 @@ import { fieldName, identifier, identifiers, projection, type Fields } from "./p
 import { calendarChecks, calendarWindow, namedCalendar, schedulePolicy, scheduleQuery, smtp, smtpList, windowDays, occurrenceSegment, reminderLiteral, reminderSegment, windowPath } from "./calendar-guard.ts";
 import { accessSegment, checkHostedType, checkTeamsView, teamsMessage, tenantParticipant, validateTeams } from "./teams-text.ts";
 import { checkTaskContainer, isTaskDelta, taskContainerPolicy, taskRow, validateTaskData, type TaskData } from "./task-data.ts";
+import { branch, checkSiteBranch, siteBranchPolicy } from "./site-term-branches.ts";
 import { checkGeneralTerm, generalTermPolicy } from "./general-terms.ts";
 import { checkLibrarySite, libraryItem, pagePart, sitePolicy, siteQuery } from "./site-guard.ts";
 import { mailDeltaRow, mailDeltaSelect, validateMailDelta } from "./mail-delta.ts";
@@ -183,6 +184,7 @@ function parameters(spec: ReadSpec) {
   requireSpec(parts.shift() === "" && fieldName(spec.target) && parts[0] === spec.target);
   sitePolicy(spec, bound);
   generalTermPolicy(spec);
+  siteBranchPolicy(spec);
   if (spec.target === "termStore" && args.groupId) bound.add("groupId");
   if ("ownPlanner" in spec || spec.op === "tasks.planner.unifiedAssigned" || spec.op === "tasks.planner.unifiedPlans" ||
       /^\/users\/[^/]+\/planner\//i.test(spec.path)) {
@@ -493,10 +495,11 @@ export function defineRead(descriptor: ReadSpec) {
   // Verify the listing's immediate folder on receipt and bind the ID to its drive.
   // Child terms may be looked up by ID in their original set. Their
   // issuing read remains in the proof. Never infer a parent from this ID.
-  let folder: string | undefined = op === "sharepoint.terms.children" ? "termId" : undefined;
+  let container: string | undefined = op === "sharepoint.terms.children" || op === branch ? "termId" : undefined;
   if (spec.method === "GET" && spec.localItem && produces &&
     path === "/drives/{drive-id}/items/{driveItem-id}/children") {
-    folder = spec.ids?.["driveItem-id"];
+    const folder = spec.ids?.["driveItem-id"];
+    container = folder;
     requireSpec(folder && spec.matchArgs?.["parentReference.id"] === folder && spec.consumes?.[folder] &&
       spec.args?.[folder] === "driveItemId" && produces.field === "id" && spec.fields.id === "driveItemId");
   }
@@ -505,7 +508,7 @@ export function defineRead(descriptor: ReadSpec) {
     ownDrive: spec.method === "GET" && spec.ownDrive,
     fileEvidence: spec.method === "GET" && spec.fileEvidence,
     workbookEvidence: spec.method === "GET" && spec.workbookEvidence,
-    produces, consumes, itemKey, parents: Object.freeze(keys.filter(key => key !== itemKey && key !== folder)),
+    produces, consumes, itemKey, parents: Object.freeze(keys.filter(key => key !== itemKey && key !== container)),
     parse(value: unknown) {
       const result = external.safeParse(value);
       if (!result.success) throw new GraphError("invalid_arguments");
@@ -655,6 +658,7 @@ export function defineRead(descriptor: ReadSpec) {
         return fields.project(mailDeltaRow(op, row, args, series));
       }
       if (target === "termStore") checkGeneralTerm(op, row, args);
+      if (target === "sites") checkSiteBranch(op, row, args.termId);
       if (op === "sharepoint.pages.part") row = pagePart(row, args.partId);
       if (spec.method === "GET" && spec.ownDrive) {
         const owner = property(row, ["owner", "user", "id"]);

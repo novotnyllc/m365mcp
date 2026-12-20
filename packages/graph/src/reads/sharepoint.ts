@@ -1,3 +1,4 @@
+import { siteBranchSpecs } from "../site-term-branches.ts";
 import { defineRead, type Arg, type ReadContract } from "../contracts.ts";
 import type { Consumes } from "../references.ts";
 
@@ -654,3 +655,16 @@ export const pendingSiteReads: readonly ReadContract[] = [
     terms: "site week views analytics visitas sitio semana visitantes サイト 週間 閲覧数 分析",
   }),
 ];
+
+const branchLabels = {
+  "sharepoint.taxonomy.branch": ["Browse child terms in a site term set", "Explorar términos secundarios del sitio", "サイトの用語セットで下位用語を参照"],
+  "sharepoint.taxonomy.descendant": ["Check a child term’s labels and dates", "Ver etiquetas y fechas de un término secundario", "下位用語のラベルと日付を確認"],
+  "sharepoint.taxonomy.branchRelations": ["Check how a child term is reused", "Ver cómo se reutiliza un término secundario", "下位用語の再利用関係を確認"],
+} as const;
+
+export const heldBranchReads: readonly ReadContract[] = Object.freeze(siteBranchSpecs().map(spec => {
+  const [en, es, ja] = branchLabels[spec.op];
+  return defineRead({ ...spec, label: { en, es, ja }, example: { ...inSite.example, setId: guid, termId: guid },
+    description: en + ". Use protected references from the selected site and term set. Linked terms are excluded.",
+    terms: "child terms hierarchy labels términos secundarios jerarquía 用語 階層" });
+}));

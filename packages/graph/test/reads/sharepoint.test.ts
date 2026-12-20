@@ -4,10 +4,10 @@ import test, { type TestContext } from "node:test";
 import { defineRead } from "../../src/contracts.ts";
 import { generalTermReads } from "../../src/reads/general-terms.ts";
 import { generalTermSpecs } from "../../src/general-terms.ts";
-import { pendingSiteReads, reads as currentReads } from "../../src/reads/sharepoint.ts";
+import { heldBranchReads, pendingSiteReads, reads as currentReads } from "../../src/reads/sharepoint.ts";
 import { MailReader, type GraphGrant } from "../../src/transport.ts";
 
-const reads = [...currentReads, ...pendingSiteReads, ...generalTermReads];
+const reads = [...currentReads, ...pendingSiteReads, ...heldBranchReads, ...generalTermReads];
 
 const tid = "aaaa1111-0000-0000-0000-000000000001";
 const collection = "aaaa1111-0000-0000-0000-000000000002";
@@ -331,6 +331,33 @@ test("a term set requires its original group before exposing child labels or reu
   const child = await read("taxonomy.children", selected, path + "/children", "labels,lastModifiedDateTime",
     { ...term, id: other });
   assert.deepEqual(child, { labels: [label] });
+  const branchSelect = "id,labels,lastModifiedDateTime";
+  const branch = await read("taxonomy.branch", selected, path + "/children", branchSelect, { ...term, id: other });
+  const nested = { ...args, termId: branch.id };
+  const nestedPath = set + "/terms/" + other;
+  await denied("taxonomy.descendant", selected);
+  await denied("taxonomy.branchRelations", selected);
+  await denied("taxonomy.term", nested);
+  await denied("taxonomy.children", nested);
+  await denied("taxonomy.descendant", { ...nested, setId: found.id });
+  const deep = await read("taxonomy.branch", nested, nestedPath + "/children", branchSelect, { ...term, id: tid });
+  const chosen = { ...args, termId: deep.id };
+  const deeperPath = set + "/terms/" + tid;
+  const result = await read("taxonomy.descendant", chosen, deeperPath, branchSelect + ",createdDateTime", { ...term, id: tid }, true);
+  assert.equal(result.id, deep.id);
+  const flags = await read("taxonomy.branchRelations", chosen, deeperPath + "/relations", "relationship",
+    { relationship: "pin", fromTerm: "PRIVATE", toTerm: "PRIVATE" });
+  assert.deepEqual(flags, { relationship: "pin" });
+  for (const key of ["groups", "sets", "set", "terms", "branch"]) {
+    await denied("taxonomy.descendant", chosen, { ...grant,
+      rights: grant.rights.filter(r => r.id !== "sharepoint.taxonomy." + key) });
+  }
+  respond({ value: [{ ...term, id: tid }] });
+  await assert.rejects(reader.read(grant, "sharepoint.taxonomy.branch", chosen), { code: "provider_error" });
+  respond({ ...term, id: web });
+  await assert.rejects(reader.read(grant, "sharepoint.taxonomy.descendant", chosen), { code: "provider_error" });
+  respond({ value: [{ relationship: "unknown" }] });
+  await assert.rejects(reader.read(grant, "sharepoint.taxonomy.branchRelations", chosen), { code: "provider_error" });
   const relation = { relationship: "pin", fromTerm: "PRIVATE", toTerm: "PRIVATE" };
   await read("taxonomy.relations", args, set + "/relations", "relationship", relation);
   await read("taxonomy.termRelations", selected, path + "/relations", "relationship", relation);

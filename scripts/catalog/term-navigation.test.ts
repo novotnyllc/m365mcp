@@ -3,6 +3,8 @@ import test from "node:test";
 import { evidenceReads, extraReads } from "../../packages/graph/src/registry.ts";
 import { generalTermReads } from "../../packages/graph/src/reads/general-terms.ts";
 import { generalTermSelections, assertGeneralTermRoutes } from "./areas/sharepoint-general.proofs.ts";
+import { resolutions } from "./areas/sharepoint.ts";
+import { siteBranchPair, siteBranches } from "./resolution-site-branches.ts";
 import { termChain, termTask } from "./term-navigation.ts";
 import { trustedReads, type Transport } from "./resolution.ts";
 import type { Source } from "./families.ts";
@@ -71,4 +73,31 @@ test("general taxonomy stays held, with an independent beta page, model and perm
   for (const k of ["pageScopes", "models", "resourcePages", "apiRequests"]) {
     assert.throws(() => assertGeneralTermRoutes({ ...input, [k]: new Map() }));
   }
+});
+
+test("site descendant rights preserve approved wire fields and original summary authorities", () => {
+  assert.equal(siteBranches.size, 3);
+  for (const source of siteBranches.keys()) {
+    const primary = resolutions.find(r => r.sourceId === source);
+    assert.ok(primary?.kind === "selected");
+    const sibling = primary.siblings?.[0];
+    assert.ok(sibling && primary.siblings?.length === 1);
+    const t = registry.get(sibling.transportId)!;
+    assert.ok(!extraReads.some(r => r.transport.id === t.id));
+    siteBranchPair(primary, sibling, t);
+    assert.throws(() => siteBranchPair(primary, { ...sibling, authority: primary.authority }, t));
+    assert.throws(() => siteBranchPair(primary, { ...sibling, sourceId: "beta:" + t.operationId }, t));
+    assert.throws(() => siteBranchPair(primary, sibling, { ...t, preconditions: primary.preconditions }));
+    assert.throws(() => siteBranchPair(primary, sibling, { ...t, scope: "Sites.Read.All" }));
+  }
+});
+
+test("a parent group task needs an exact group reply and two distinct checked reads", () => {
+  const source = site + "/sets/{set-id}/parentGroup";
+  const get = { operationId: "sites.termStore.sets.GetParentGroup", parameters: [{ name: "$select" }, { name: "$expand" }],
+    responses: { "2XX": { content: { "application/json": { schema: { $ref: "#/components/schemas/microsoft.graph.termStore.group" } } } } } };
+  const proof = termTask("v1.0", source, { [source]: { get } }, registry);
+  assert.ok("task" in proof && proof.task === "sharepoint.taxonomy.group");
+  assert.deepEqual(proof.rights.slice(-2).map(r => r.id), ["sharepoint.taxonomy.set", "sharepoint.taxonomy.group"]);
+  assert.ok("blocked" in termTask("v1.0", source, { [source]: { get: { ...get, responses: { "2XX": {} } } } }, registry));
 });
