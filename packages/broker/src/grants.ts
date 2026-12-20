@@ -1,4 +1,4 @@
-import { client, Denied, digest, opaque, requireValid, type Authorization } from './clients.ts';
+import { checkPath, client, Denied, digest, opaque, pinnedName, requireValid, type Authorization, type ClientName } from './clients.ts';
 import { hasWorkerPins, InteractionRequired, renew, type Credential, type EntraConfig, type Identity } from './entra.ts';
 import { Signals } from './signals.ts';
 import { prerequisite, producer, reachable } from './reachability.ts';
@@ -73,11 +73,11 @@ export type BrokerOptions = {
   describeChoice?(right: Right, language: string | null): Pick<Right, 'label' | 'description'>;
   // Presentation only. The app supplies a localized service and optional static decorative SVG.
   groupChoice?(right: Right, language: string | null): { service: string; separate?: boolean; icon?: string };
-  review?(selected: readonly Right[], prior: readonly Right[], language: string | null):
+  review?(selected: readonly Right[], prior: readonly Right[], language: string | null, clientName?: ClientName):
     { disclosure: string; changes?: readonly string[] };
   choiceAssets?: { css: string; js: string };
   renderChoices?(identity: Identity, rights: readonly Right[], context: {
-    selected: readonly string[]; prior?: readonly string[]; pending: readonly Right[]; language: string | null;
+    clientName?: ClientName; selected: readonly string[]; prior?: readonly string[]; pending: readonly Right[]; language: string | null;
   }): string;
   expire?(now: number): void;
   nextExpiry?(): number | null;
@@ -93,7 +93,7 @@ export type BrokerOptions = {
   };
 };
 
-export type Stamp = Pick<Grant, 'lineage' | 'generation' | 'revision' | 'rev'>;
+export type Stamp = Pick<Grant, 'clientId' | 'lineage' | 'generation' | 'revision' | 'rev'>;
 export type Ticket = { stamp: Stamp; ref: string; expires: number };
 type Family = RecordBinding & Stamp & {
   identity: Identity;
@@ -117,8 +117,14 @@ type Code = Offer & { credential: Credential; lineage: string };
 const day = 86_400_000;
 export const browserLifetime = 600_000;
 
-export function stamp({ lineage, generation, revision, rev }: Stamp): Stamp {
-  return { lineage, generation, revision, rev };
+// Preserve existing Codex digests, including spent-token and code replay evidence.
+// Other pins have a separate namespace even if an older worker is restored.
+function boundDigest(clientId: string, value: string) {
+  return clientId === client ? digest(value) : 'v2:' + digest(JSON.stringify([clientId, value]));
+}
+
+export function stamp({ clientId, lineage, generation, revision, rev }: Stamp): Stamp {
+  return { clientId, lineage, generation, revision, rev };
 }
 
 export class Authority {
@@ -174,7 +180,9 @@ export class Authority {
       this.#contracts.set(id, digest(JSON.stringify(contract)));
       return Object.freeze(snapshot);
     });
-    this.version = digest(JSON.stringify([this.policy, Array.from(this.#contracts)]));
+    // Clear pending authorizations on upgrade and rollback. A single-client
+    // worker must never finish a second client's pending flow.
+    this.version = digest(JSON.stringify([this.policy, Array.from(this.#contracts), env.ISSUER + checkPath]));
     this.vault = new Vault(storage, env, options.audience, this.signals, options.invalidate);
     this.vault.reconcile(this.policy, this.version, id => this.#reconcile(id));
   }
@@ -222,19 +230,23 @@ export class Authority {
     return rights;
   }
 
-  #freeze(selected: string[]): [string, string][] {
-    return selected.map(id => {
-      const contract = this.#contracts.get(id);
-      requireValid(contract);
-      return [id, contract];
-    });
+  // A single-client rollback will find no matching rights on these families
+  // and retire them during reconciliation, before any token can be used.
+  #contract(clientId: string, id: string) {
+    const contract = this.#contracts.get(id);
+    requireValid(contract);
+    return clientId === client ? contract : boundDigest(clientId, contract);
+  }
+
+  #freeze(clientId: string, selected: string[]): [string, string][] {
+    return selected.map(id => [id, this.#contract(clientId, id)]);
   }
 
   #effective(family: Family) {
     const frozen = new Map(family.frozen);
     const current = this.eligible(family.identity).filter(right =>
       right.status !== 'admin-pending' && frozen.has(right.id) &&
-      frozen.get(right.id) === this.#contracts.get(right.id) &&
+      frozen.get(right.id) === this.#contract(family.clientId, right.id) &&
       this.scopes([right]).every(scope => family.credential.scopes.includes(scope)));
     return reachable(current, 'selected').map(({ status: _status, ...right }) => right);
   }
@@ -246,7 +258,7 @@ export class Authority {
   #restrict(family: Family, selected: string[]) {
     this.vault.invalidate(family.lineage, selected.length ? 'reduce' : 'retire');
     if (!selected.length) return;
-    family.frozen = this.#freeze(selected);
+    family.frozen = this.#freeze(family.clientId, selected);
     family.policy = this.version;
     family.revision++;
     family.rev = opaque();
@@ -257,6 +269,10 @@ export class Authority {
   #reconcile(lineage: string) {
     const family = this.vault.read<Family>('family', lineage);
     if (!family) return;
+    // Only authenticated legacy families lacked clientId. Their contracts
+    // must still match the original single-client authority below.
+    if (family.policy !== this.version && !Object.hasOwn(family, 'clientId')) family.clientId = client;
+    if (!pinnedName(family.clientId, this.issuer)) return this.vault.invalidate(lineage, 'retire');
     const { tid, oid } = family.identity;
     if (!this.policy.tenants[tid]?.invited.includes(oid)) return this.vault.invalidate(lineage, 'retire');
     const active = this.#effective(family);
@@ -268,8 +284,8 @@ export class Authority {
   current(expected: Stamp, reason: 'stale' | 'replacement' = 'stale') {
     this.vault.checkPolicy(this.version);
     const family = this.vault.read<Family>('family', expected.lineage);
-    this.signals.check(family && family.generation === expected.generation && family.revision === expected.revision &&
-      family.rev === expected.rev && family.policy === this.version && family.absolute > Date.now() &&
+    this.signals.check(family && family.clientId === expected.clientId && family.generation === expected.generation &&
+      family.revision === expected.revision && family.rev === expected.rev && family.policy === this.version && family.absolute > Date.now() &&
       family.frozen.length && this.#effective(family).length === family.frozen.length, reason);
     return family;
   }
@@ -282,17 +298,22 @@ export class Authority {
     return this.current(family);
   }
 
-  predecessor(access: string): Stamp {
-    return stamp(this.#fromToken(digest(access), 'access'));
+  predecessor(clientId: string, access: string): Stamp {
+    const family = this.#fromToken(boundDigest(clientId, access), 'access');
+    this.signals.check(family.clientId === clientId, 'replacement');
+    return stamp(family);
   }
 
   review(offer: Offer) {
     this.vault.checkPolicy(this.version);
     this.signals.check(offer.expires > Date.now() && offer.policy === this.version, 'stale');
+    requireValid(pinnedName(offer.auth.clientId, this.issuer) &&
+      (!offer.prior || offer.prior.clientId === offer.auth.clientId) &&
+      (!offer.retired || offer.retired.clientId === offer.auth.clientId));
     if (offer.prior) this.signals.check(this.current(offer.prior, 'replacement').subject === subject(offer.identity), 'identity');
     if (offer.retired) {
       const pending = this.vault.read<Replacement>('replacement', offer.retired.lineage);
-      this.signals.check(pending && pending.prior.rev === offer.retired.rev &&
+      this.signals.check(pending && pending.prior.clientId === offer.auth.clientId && pending.prior.rev === offer.retired.rev &&
         pending.subject === subject(offer.identity), 'replacement');
     }
     return this.selection(offer.identity, offer.selected);
@@ -327,7 +348,9 @@ export class Authority {
   cancelReplacement(stamp: Stamp) {
     this.vault.storage.transactionSync(() => {
       const pending = this.vault.read<Replacement>('replacement', stamp.lineage);
-      if (pending?.prior.rev === stamp.rev) this.vault.invalidate(stamp.lineage, 'retire');
+      if (pending?.prior.rev === stamp.rev && pending.prior.clientId === stamp.clientId) {
+        this.vault.invalidate(stamp.lineage, 'retire');
+      }
     });
   }
 
@@ -384,7 +407,7 @@ export class Authority {
       if (offer.retired) {
         this.vault.put('replacement', lineage, binding, { prior: offer.retired, subject: binding.subject });
       }
-      this.vault.put('code', digest(code), { ...binding, generation: binding.generation + 1 },
+      this.vault.put('code', boundDigest(offer.auth.clientId, code), { ...binding, generation: binding.generation + 1 },
         { ...offer, expires, credential, lineage });
     });
     return code;
@@ -399,41 +422,43 @@ export class Authority {
     const access_token = opaque();
     const refresh_token = opaque();
     this.#save(family);
-    this.vault.recordToken('access', digest(access_token), family, accessExpiry);
-    this.vault.recordToken('refresh', digest(refresh_token), family, family.expires);
+    const accessId = boundDigest(family.clientId, access_token);
+    const refreshId = boundDigest(family.clientId, refresh_token);
+    this.vault.recordToken('access', accessId, family, accessExpiry);
+    this.vault.recordToken('refresh', refreshId, family, family.expires);
     const recheck = () => {
       // Unlike workload results, opaque credentials inherit reductions within a generation.
-      const current = this.#fromToken(digest(access_token), 'access');
-      const refresh = this.vault.token(digest(refresh_token));
-      requireValid(current.lineage === family.lineage && current.generation === family.generation &&
+      const current = this.#fromToken(accessId, 'access');
+      const refresh = this.vault.token(refreshId);
+      requireValid(current.clientId === family.clientId && current.lineage === family.lineage && current.generation === family.generation &&
         current.credential.expiresAt > Date.now() && refresh?.kind === 'refresh' &&
         refresh.lineage === family.lineage && refresh.generation === family.generation);
     };
     return { token_type: 'Bearer', access_token, refresh_token, expires_in, scope: 'mcp', recheck };
   }
 
-  exchange(code: string, redirect: string, verifier: string) {
+  exchange(clientId: string, code: string, redirect: string, verifier: string) {
     this.signals.check(/^[\w.~-]{43,128}$/.test(verifier), 'callback_binding');
     const challenge = digest(verifier);
-    const proof = digest(JSON.stringify([code, redirect, challenge]));
+    const proof = boundDigest(clientId, JSON.stringify([code, redirect, challenge]));
     const result = this.vault.storage.transactionSync(() => {
       const used = this.vault.token(proof);
       if (used?.kind === 'redeemed') {
         this.vault.retireGeneration(used);
         return;
       }
-      const id = digest(code);
+      const id = boundDigest(clientId, code);
       const offer = this.vault.read<Code>('code', id);
-      this.signals.check(offer && offer.auth.redirect === redirect && offer.auth.challenge === challenge, 'callback_binding');
+      this.signals.check(offer && offer.auth.clientId === clientId && offer.auth.redirect === redirect && offer.auth.challenge === challenge, 'callback_binding');
       this.review(offer);
       const conflict = (offer.prior || offer.retired) && this.vault.competingCode(offer.lineage, id);
       if (offer.prior || offer.retired) this.vault.invalidate(offer.lineage, 'replace');
       this.vault.sql.exec('DELETE FROM broker_records WHERE id=?', id);
       const family: Family = {
-        lineage: offer.lineage, generation: (offer.prior?.generation ?? offer.retired?.generation ?? 0) + 1,
+        clientId, lineage: offer.lineage, generation: (offer.prior?.generation ?? offer.retired?.generation ?? 0) + 1,
         revision: (offer.prior?.revision ?? offer.retired?.revision ?? 0) + 1, rev: opaque(), policy: this.version,
         subject: subject(offer.identity), identity: offer.identity, credential: offer.credential,
-        frozen: this.#freeze(offer.selected), absolute: Date.now() + 90 * day, expires: 0,
+        frozen: this.#freeze(clientId, offer.selected), absolute: Date.now() + 90 * day, expires: 0,
       };
       this.vault.recordToken('redeemed', proof, family, family.absolute);
       return { tokens: this.#tokens(family), conflict };
@@ -492,15 +517,16 @@ export class Authority {
     return true;
   }
 
-  async refresh(raw: string) {
-    const id = digest(raw);
+  async refresh(clientId: string, raw: string) {
+    const id = boundDigest(clientId, raw);
     this.signals.check(!this.vault.storage.transactionSync(() => this.#replay(id)), 'refresh_reuse');
     const prior = this.#fromToken(id, 'refresh');
+    requireValid(prior.clientId === clientId);
     await this.#ready(prior, 900_000);
     const result = this.vault.storage.transactionSync(() => {
       if (this.#replay(id)) return;
       const live = this.#fromToken(id, 'refresh');
-      this.signals.check(live.rev === prior.rev, 'stale');
+      this.signals.check(live.clientId === clientId && live.rev === prior.rev, 'stale');
       this.vault.sql.exec("UPDATE broker_tokens SET kind='spent', expires=? WHERE id=?", live.absolute, id);
       return this.#tokens(live);
     });
@@ -508,16 +534,21 @@ export class Authority {
     return result;
   }
 
-  revoke(raw: string) {
+  revoke(clientId: string, raw: string) {
     this.vault.storage.transactionSync(() => {
-      const token = this.vault.token(digest(raw));
+      const token = this.vault.token(boundDigest(clientId, raw));
       if (token && token.kind !== 'redeemed') this.vault.retireGeneration(token);
     });
   }
 
   authenticate(access: string) {
-    const id = digest(access);
-    return this.#context(this.#fromToken(id, 'access'), id);
+    // MCP sends only a bearer. Resolve its pin from server-side records,
+    // never from headers, clientInfo, user input or the identity provider.
+    const legacy = digest(access);
+    const id = this.vault.token(legacy) ? legacy : boundDigest(this.issuer + checkPath, access);
+    const family = this.#fromToken(id, 'access');
+    requireValid(boundDigest(family.clientId, access) === id);
+    return this.#context(family, id);
   }
 
   approval(ticket: Ticket) {
@@ -538,7 +569,7 @@ export class Authority {
     const recheck = () => this.signals.check(live().credential.expiresAt > Date.now(), 'stale');
     if (access) recheck();
     return {
-      ...stamp(family), clientId: client, policyVersion: this.policy.version,
+      ...stamp(family), policyVersion: this.policy.version,
       identity: { ...family.identity }, profileId: this.vault.profile(family.identity), rights,
       eligible: this.eligible(family.identity, rights.map(right => right.id)), recheck,
       approvalLink: ref => {
