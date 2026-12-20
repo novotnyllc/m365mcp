@@ -1,0 +1,108 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { classify, type Source } from "../families.ts";
+import { area } from "./mail.ts";
+
+function operation(method: string, path: string, pages: string[] = [], version = "beta") {
+  const row: Source = {
+    kind: "operation", id: "example", topic: "Mail", subgroup: "mail", scopes: [], version, method, path,
+    documentation: pages, operationId: "example", grouped: [], selector: path.split("/")[1] ?? "",
+    unusual: false, body: method === "POST", parameters: [],
+  };
+  return classify(area, row);
+}
+
+function gap(method: string, path: string, documentation: string) {
+  return classify(area, {
+    kind: "documentation", id: "example", topic: "Mail", subgroup: "mail", scopes: [], version: "beta",
+    method, path, documentation, request: method + " " + path,
+  });
+}
+
+test("mail targets retain account, parent, group and delegate distinctions", () => {
+  const own = operation("GET", "/me/messages/{message-id}");
+  const named = operation("GET", "/users/{user-id}/messages/{message-id}");
+  const folder = operation("GET", "/me/mailFolders/{mailFolder-id}/messages/{message-id}");
+  assert.equal(own?.target, "own mailbox");
+  assert.equal(named?.target, "named user mailbox");
+  assert.match(named?.reason ?? "", /delegated access/);
+  assert.match(folder?.target ?? "", /folder/);
+  const thread = "/groups/{group-id}/threads/{conversationThread-id}";
+  const post = thread + "/posts/{post-id}";
+  assert.match(operation("POST", thread + "/reply")?.effect ?? "", /post and notify/);
+  assert.equal(operation("POST", post + "/forward")?.effect, "send");
+  assert.match(operation("GET", post + "/inReplyTo/attachments")?.target ?? "", /group mailbox .*parent/);
+  assert.notEqual(operation("GET", post + "/attachments")?.target, operation("GET", post + "/inReplyTo/attachments")?.target);
+  assert.equal(operation("GET", "/groups/{group-id}/messages"), undefined);
+  assert.equal(operation("GET", "/me/threads"), undefined);
+});
+
+test("read-only POST, draft creation, mutable delivery and destructive operations stay separate", () => {
+  for (const path of ["/me/getMailTips", "/me/translateExchangeIds"]) assert.equal(operation("POST", path)?.effect, "read");
+  const msg = "/me/messages/{message-id}";
+  for (const suffix of ["createForward", "createReply", "createReplyAll"]) {
+    assert.equal(operation("POST", msg + "/" + suffix)?.effect, "draft");
+  }
+  for (const suffix of ["forward", "reply", "replyAll"]) assert.equal(operation("POST", msg + "/" + suffix)?.effect, "send");
+  assert.equal(operation("POST", "/me/sendMail")?.effect, "send");
+  assert.equal(operation("POST", msg + "/send")?.effect, "send existing draft");
+  assert.match(operation("PATCH", msg)?.reason ?? "", /draft-only/);
+  assert.equal(operation("POST", msg + "/permanentDelete")?.effect, "permanent delete");
+  assert.equal(operation("PUT", msg + "/$value")?.effect, "overwrite");
+  assert.equal(operation("POST", msg + "/newAction"), undefined);
+  assert.equal(operation("PATCH", msg + "/send"), undefined);
+});
+
+test("preview actions keep approval consequences and the exact documented recall target", () => {
+  const recall = gap("POST", "/me/mailFolders/sentitems/messages/{}/recall", "message-recall");
+  assert.equal(recall?.status, "review");
+  assert.match(recall?.target ?? "", /Sent Items/);
+  assert.match(recall?.reason ?? "", /202/);
+  assert.equal(gap("POST", "/me/messages/{}/recall", "message-recall"), undefined);
+  const unsubscribe = "/users/{user-id}/messages/{message-id}/unsubscribe";
+  assert.equal(operation("POST", unsubscribe)?.effect, "send and delete");
+  assert.match(operation("POST", unsubscribe)?.reason ?? "", /mailto/);
+  assert.equal(operation("POST", unsubscribe, [], "v1.0"), undefined);
+  const folder = "/me/mailFolders/{mailFolder-id}";
+  assert.equal(operation("POST", folder + "/updateAllMessagesReadState")?.effect, "bulk write");
+  assert.match(operation("GET", folder + "/operations/{mailFolderOperation-id}")?.reason ?? "", /before polling/);
+  assert.match(gap("PATCH", "/me/mailFolders/inbox/messageRules/{}", "messagerule-update")?.reason ?? "", /forward/);
+});
+
+test("missing documentation does not imply app-only permission or alias equivalence", () => {
+  const note = gap("GET", "/users/{}/notes", "user-list-notes");
+  assert.match(note?.reason ?? "", /ShortNotes.Read/);
+  assert.equal(note?.status, "review");
+  assert.equal(operation("GET", "/me/onenote/pages"), undefined);
+  assert.notEqual(note?.task, gap("GET", "/users/{}/notes", "singlevaluelegacyextendedproperty-get")?.task);
+  assert.equal(gap("GET", "/groups/{}/threads/{}/posts/{}/attachments/{}/$value", "attachment-get")?.effect, "read");
+  assert.match(gap("POST", "/users/{}/messages/{}/event/permanentDelete", "event-permanentdelete")?.reason ?? "", /calendar/);
+  assert.equal(operation("GET", "/me/mailFolders/{mailFolder-id}/userConfigurations")?.status, "review");
+});
+
+test("retirement requires the beta route and its specific retirement page", () => {
+  const tasks = "/me/outlook/tasks";
+  const evidence = ["outlookuser-list-tasks"];
+  assert.equal(operation("GET", tasks, evidence)?.status, "excluded");
+  assert.equal(operation("GET", tasks, [], "beta")?.status, "review");
+  assert.equal(operation("POST", tasks, evidence)?.status, "review");
+  assert.equal(operation("POST", tasks + "/{outlookTask-id}/permanentDelete", evidence)?.status, "review");
+  const message = "/me/messages/{message-id}/";
+  assert.equal(operation("POST", message + "markAsJunk", ["message-markasjunk"])?.status, "excluded");
+  assert.equal(operation("POST", message + "markAsNotJunk", ["message-markasjunk"])?.status, "review");
+  assert.equal(operation("POST", message + "reportMessage", ["message-reportmessage"])?.status, "review");
+});
+
+test("MIME import stays deferred for both selectors and folder depths, not MIME reading", () => {
+  for (const version of ["v1.0", "beta"]) {
+    for (const account of ["/me", "/users/{user-id}"]) {
+      for (const depth of ["", "/childFolders/{mailFolder-id1}"]) {
+        const folder = account + "/mailFolders/{mailFolder-id}" + depth;
+        const imported = operation("POST", folder + "/importMime", [], version);
+        assert.equal(imported?.status, "excluded");
+        assert.match(imported.reason, /Do not request Mail-Advanced.ReadWrite/);
+        assert.equal(operation("GET", folder + "/messages/{message-id}/$value", [], version)?.effect, "read");
+      }
+    }
+  }
+});
