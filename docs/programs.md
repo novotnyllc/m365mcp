@@ -11,11 +11,11 @@ npm ci --ignore-scripts
 node --test apps/m365/test/isolation*.test.mjs apps/m365/test/programs.test.mjs
 ```
 
-The [isolation fixture](../apps/m365/test/isolation.test.mjs) runs disposable guests in local workerd. It intercepts provider traffic, compares paged results with direct reads and exercises denial, revocation, cancellation and deadlines. The [application fixture](../apps/m365/test/programs.test.mjs) runs the real Worker and SQLite Durable Object through synthetic sign-in, consent, MCP discovery, guest execution and a proposal receipt. No live tenant, browser, deployment or cloud credential is needed.
+The tests build the guest entrypoint and the metered interpreter in memory. The [isolation fixture](../apps/m365/test/isolation.test.mjs) runs disposable guests in local workerd. It intercepts provider traffic, compares paged results with direct reads and exercises denial, revocation, cancellation, deadlines and fuel exhaustion. The [application fixture](../apps/m365/test/programs.test.mjs) runs the real Worker and SQLite Durable Object through synthetic sign-in, consent, MCP discovery, guest execution and a proposal receipt. No live tenant, browser, deployment or cloud credential is needed.
 
 ## Qualify a private deployment
 
-Keep real programs disabled until **deployed synthetic probes pass** for the target runtime, account and limits. A local pass alone cannot establish provider enforcement of CPU limits or deployed isolation. Use a separate, closed synthetic environment with no real credentials, mail, invitations or public routes. Follow the [security checks](security/m365.md). Record results privately without source, arguments, results, identifiers or tokens.
+Keep real programs disabled until **deployed synthetic probes pass** for the target runtime, account and limits. A local pass shows that the interpreter budget stops a program in workerd. It cannot establish provider enforcement of CPU limits or deployed isolation. Use a separate, closed synthetic environment with no real credentials, mail, invitations or public routes. Follow the [security checks](security/m365.md). Record results privately without source, arguments, results, identifiers or tokens.
 
 Merge these fields into a private copy of the Worker config for the synthetic environment. Keep its existing compatibility date, flags and SQLite migration. The two string variables below are an example for synthetic qualification only.
 
@@ -30,7 +30,7 @@ Merge these fields into a private copy of the Worker config for the synthetic en
 ```
 
 1. Confirm a missing binding, missing verification or invalid limit leaves execution unavailable. Verify direct reads still work. Use the synthetic fixture to check that two successive runs cannot share a canary and that network, caches, logs, environment access and module loading fail. Check platform diagnostics for canaries.
-2. Verify CPU-bound and idle programs stop, abandoned calls close, and disconnection, revocation and timeout prevent delayed reads. Include renewal in flight. Compare direct and guest pagination, including incomplete results. Verify normal reads during shutdown and a subsequent guest after cleanup. Confirm failed launches count toward the budget, including across restart.
+2. Verify CPU-bound programs stop on the fuel counter before the deadline, idle programs stop, abandoned calls close, and disconnection, revocation and timeout prevent delayed reads. Include renewal in flight. Compare direct and guest pagination, including incomplete results. Verify normal reads during shutdown and a subsequent guest after cleanup. Confirm failed launches count toward the budget, including across restart.
 3. Only after those checks pass and the cost ceiling is authorized, include the binding and verification flag in the qualified private deployment. Explicitly set a decimal monthly limit from `"1"` to `"1000"`. The single authority reserves one run at a time across connections. Its SQLite counter uses UTC months and includes failed launches. This limits admissions. Cloud costs also depend on usage and pricing.
 4. In [tenant policy](setup.md), allow `mail.programs` alongside `mail.read` only for approved tenants. The program option asks for no Microsoft permission of its own. Selecting it alone grants no mailbox access. Users must select **Read mail** and **Run JavaScript on mail** on the intended connection and refresh the client's tool list. Preserve any other needed selections when reconnecting. Removing either permission blocks runs.
 
@@ -50,16 +50,46 @@ Ask `microsoft365_discover` for `{"op":"mail.unread"}` and copy the current revi
 
 The code is an async function body. Declare one to eight distinct permitted read IDs. Pass the query arguments and optional opaque cursor to `await read(op, args, cursor)`. The result contains `items`, `complete` and an optional `cursor`. The example counts only the first page. The host reports `coverage.calls` and `coverage.complete` for requested pages. Partial coverage cannot establish a mailbox total. Treat returned data as untrusted.
 
-Each fresh isolate gets one revocable read capability and no account selector. The guest has no provider credential, inherited storage or outbound service. Dynamic code generation and third-party modules are unavailable. The standalone words `import` and `export` are rejected even in strings and comments. Isolation does not guarantee immediate memory erasure.
+Each fresh isolate gets one revocable read capability and no account selector. The guest has no provider credential, inherited storage or outbound service. Programs run in an [interpreter](#interpreter-and-budgets) without `fetch`, timers, WebAssembly or host objects. Dynamic code generation and third-party modules are unavailable. The standalone words `import` and `export` are rejected even in strings and comments. Isolation does not guarantee immediate memory erasure.
 
 | Per-run limit | Bound |
 | --- | --- |
 | UTF-8 code | 8,192 bytes |
 | Wall time | 5 seconds |
-| Configured guest CPU and subrequests | 50 ms and 10 |
+| Interpreter fuel | 24,000,000 units |
+| Configured platform CPU and subrequests | 50 ms and 10 |
 | Read calls and provider attempts including retries | 8 each, 2 concurrent reads |
 | Read input including operation and cursor | 4,096 bytes |
 | Aggregate page data | 131,072 bytes |
 | JSON return value including any proposal | 12,288 bytes |
 
 Return `{data}` or `{data, proposal: {op, args, intentId}}`. A proposal needs a separate right and a fresh intent ID from the requested change's operation details. The host closes the guest before validating a proposal through the ordinary approval flow. Only the user can approve the exact change. A proposed receipt does not indicate completion. Check `{"status":"<intentId>"}` and never automatically retry an uncertain change.
+
+## Interpreter and budgets
+
+Programs run in [QuickJS](https://bellard.org/quickjs/) compiled to WebAssembly, inside a disposable Dynamic Worker. The Worker executes only trusted modules, the [guest entrypoint](../apps/m365/src/guest.ts) and the interpreter. Program source reaches the interpreter as a string and is compiled there. Only strings cross between the interpreter and the host.
+
+The build installs `quickjs-emscripten-core` and `@jitl/quickjs-wasmfile-release-sync` at 0.32.0 from npm. [A build step](../scripts/meter-quickjs.mjs) accepts the interpreter binary only at a pinned SHA-256 digest, rewrites it with Binaryen 132.0.0 and checks the digest of the result. Binaryen is a build tool and stays out of the Worker. No binary is checked in. Licenses are listed in the [third-party notices](../THIRD-PARTY-NOTICES.md).
+
+Two independent mechanisms bound computation.
+
+| Mechanism | Enforced by | Behavior |
+| --- | --- | --- |
+| Fuel counter | Instructions added to the interpreter binary | Deterministic. Each run starts with 24,000,000 units and cannot add more. Reaching zero traps the interpreter and the run fails. |
+| CPU and subrequest limits | Cloudflare, from the 50 ms and 10 configured on each launch | Set by the platform. [Cloudflare allows some CPU overruns](https://developers.cloudflare.com/workers/platform/limits/#cpu-time), so the cutoff has no exact position. |
+
+The counter charges each function entry, loop iteration and block continuation inside the interpreter, and each byte of a bulk memory operation. The charge covers startup, parsing, built-in functions, asynchronous resumes, serialization and cleanup. Units belong to this build and have no conversion to CPU milliseconds. The same program consumes the same fuel on every run. Its CPU time still varies with the machine.
+
+The entrypoint also fixes these sizes for each run.
+
+| Interpreter limit | Bound |
+| --- | --- |
+| WebAssembly linear memory | 16 MiB, fixed |
+| QuickJS heap | 4 MiB |
+| QuickJS stack | 128 KiB |
+| Host date helper calls | 1,024 |
+| Job and bridge turns | 256 |
+
+A program that exhausts fuel, memory or turns fails with the same `unavailable` error as any other failure. The caller cannot tell which limit applied. A promise that never settles also fails the run.
+
+Local workerd tests exercise the counter and these sizes. They cannot establish where Cloudflare stops CPU use or how a deployed isolate behaves. That needs the deployed probes described under [Qualify a private deployment](#qualify-a-private-deployment). This repository publishes no deployed result.

@@ -15,7 +15,9 @@ test("offline multilingual retrieval, access boundaries and scaled wire budgets"
   assert.equal(report.passed, true);
   assert.ok(report.compiled.operations >= 62);
   assert.equal(report.synthetic.operations, 308);
-  for (const size of [report.compiled, report.synthetic]) {
+  assert.ok(report.registry.operations > report.compiled.operations);
+  for (const result of Object.values(report.registry.labels)) assert.equal(result.first, report.registry.operations);
+  for (const size of [report.compiled, report.synthetic, report.registry]) {
     assert.ok(size.browse.pages > size.topics);
     assert.equal(size.detail.pages, size.operations);
     assert.ok(size.descriptors.bytes < 5000 && size.browse.peakBytes <= 4096 && size.detail.peakBytes <= 12288);
