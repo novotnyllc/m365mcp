@@ -1,0 +1,157 @@
+import type { ChangeContract } from "@m365mcp/graph/src/change.ts";
+import { changes as mail } from "@m365mcp/graph/src/changes/mail.ts";
+import { changes as tasks } from "@m365mcp/graph/src/changes/tasks.ts";
+import type { ApprovedChange } from "./effects.ts";
+
+type Wording = {
+  button: [en: string, es: string, ja: string];
+  consequence: [es: string, ja: string];
+  verify: [es: string, ja: string];
+};
+
+const renameTask: Wording = {
+  button: ["Rename task", "Cambiar título", "タスク名を変更"],
+  consequence: ["Se cambiará el título de esta tarea.", "このタスクのタイトルを変更します。"],
+  verify: ["el título de la tarea", "タスクのタイトル"],
+};
+const completeTask: Wording = {
+  button: ["Complete task", "Completar tarea", "タスクを完了"],
+  consequence: ["La tarea se marcará como completada. Si es periódica, podría crearse la siguiente.",
+    "タスクを完了にします。繰り返しタスクの場合は次回分が作成されることがあります。"],
+  verify: ["si la tarea está completada y si se creó la siguiente", "元のタスクの完了状態と次回分の有無"],
+};
+const deleteTask = {
+  button: ["Delete task", "Eliminar tarea", "タスクを削除"],
+  verify: ["si la tarea sigue en su ubicación original", "元の場所にタスクが残っているか"],
+} satisfies Omit<Wording, "consequence">;
+
+const text = new Map<string, Wording>([
+  ["mail.folders.create", {
+    button: ["Create folder", "Crear carpeta", "フォルダーを作成"],
+    consequence: ["Se creará una carpeta de nivel superior. Quienes tengan acceso a esa parte del buzón podrán verla.",
+      "最上位にフォルダーを作成します。メールボックスのこの場所にアクセスできる人に表示されます。"],
+    verify: ["si ya hay una carpeta de nivel superior con este nombre", "最上位に同名のフォルダーがあるか"],
+  }],
+  ["mail.folders.createChild", {
+    button: ["Create subfolder", "Crear subcarpeta", "サブフォルダーを作成"],
+    consequence: ["Se creará una subcarpeta aquí. Quienes tengan acceso a ella verán su nombre.",
+      "ここにサブフォルダーを作成します。アクセスできる人に名前が表示されます。"],
+    verify: ["si ya hay una subcarpeta con este nombre en la carpeta elegida", "選択したフォルダーに同名のサブフォルダーがあるか"],
+  }],
+  ["mail.folders.rename", {
+    button: ["Rename folder", "Cambiar nombre de carpeta", "フォルダー名を変更"],
+    consequence: ["Quienes tengan acceso a la carpeta verán el nuevo nombre. Podría perderse otro cambio de nombre simultáneo.",
+      "フォルダーにアクセスできる人に新しい名前が表示されます。同時に行われた名前の変更が失われる場合があります。"],
+    verify: ["el nombre de la carpeta elegida", "対象のフォルダー名"],
+  }],
+  ["mail.categories.create", {
+    button: ["Create category", "Crear categoría", "分類項目を作成"],
+    consequence: ["Se agregarán este nombre y color a tus categorías de Outlook. El nombre no se podrá editar después.",
+      "Outlook の分類項目にこの名前と色を追加します。後から名前を変更することはできません。"],
+    verify: ["si ya existe una categoría con este nombre y color", "同じ名前と色の分類項目があるか"],
+  }],
+  ["mail.categories.recolor", {
+    button: ["Change category color", "Cambiar color de categoría", "分類色を変更"],
+    consequence: ["El color de esta categoría cambiará en todo Outlook. Podría perderse un cambio de color simultáneo.",
+      "Outlook 全体で分類色を変更します。同時に行われた色の変更が失われる場合があります。"],
+    verify: ["el color actual de la categoría", "現在の分類色"],
+  }],
+  ["mail.notes.rename", {
+    button: ["Rename note", "Cambiar título de nota", "メモのタイトルを変更"],
+    consequence: ["Quienes tengan acceso a la nota verán el nuevo título. Podría perderse otro cambio de título simultáneo.",
+      "メモにアクセスできる人に新しいタイトルが表示されます。同時に行われたタイトルの変更が失われる場合があります。"],
+    verify: ["el título actual de la nota", "現在のメモのタイトル"],
+  }],
+  ["mail.messages.organize", {
+    button: ["Update categories or flag", "Cambiar categorías o marca", "分類やフラグを変更"],
+    consequence: ["Se reemplazarán las categorías o la marca indicadas. Quienes tengan acceso al mensaje podrán ver los cambios. Podrían perderse cambios simultáneos.",
+      "指定した分類項目やフラグを置き換えます。メッセージにアクセスできる人に表示されます。同時に行われた変更が失われる場合があります。"],
+    verify: ["las categorías y la marca del mensaje", "メッセージの分類項目とフラグ"],
+  }],
+  ["tasks.todo.renameList", {
+    button: ["Rename list", "Cambiar nombre de lista", "リスト名を変更"],
+    consequence: ["Se cambiará el nombre de esta lista.", "このリストの名前を変更します。"],
+    verify: ["el nombre de la lista", "リスト名"],
+  }],
+  ["tasks.todo.createTask", {
+    button: ["Add task", "Agregar tarea", "タスクを追加"],
+    consequence: ["Se agregará una tarea a esta lista.", "このリストにタスクを 1 件追加します。"],
+    verify: ["si ya hay una tarea con este título en la lista", "リストに同じタイトルのタスクがあるか"],
+  }],
+  ["tasks.todo.renameTask", renameTask],
+  ["tasks.todo.completeTask", completeTask],
+  ["tasks.todo.deleteTask", {
+    ...deleteTask,
+    consequence: ["Se eliminará la tarea para toda la lista. Se perderá el acceso a sus pasos y adjuntos.",
+      "全員のリストからタスクを削除します。ステップと添付ファイルにもアクセスできなくなります。"],
+  }],
+  ["tasks.todo.addStep", {
+    button: ["Add step", "Agregar paso", "ステップを追加"],
+    consequence: ["Se agregará un paso a esta tarea.", "このタスクにステップを 1 件追加します。"],
+    verify: ["si la tarea ya contiene este paso", "タスクに同じステップがあるか"],
+  }],
+  ["tasks.todo.renameStep", {
+    button: ["Rename step", "Cambiar nombre del paso", "ステップ名を変更"],
+    consequence: ["Se cambiará el nombre de este paso sin modificar su marca.", "チェック状態を保ったままステップ名を変更します。"],
+    verify: ["el nombre del paso en la tarea original", "元のタスクのステップ名"],
+  }],
+  ["tasks.todo.checkStep", {
+    button: ["Update check mark", "Actualizar marca", "チェック状態を更新"],
+    consequence: ["El paso quedará marcado o desmarcado según se indica arriba.", "上記のとおりステップのチェック状態を変更します。"],
+    verify: ["si el paso está marcado en la tarea original", "元のタスクのチェック状態"],
+  }],
+  ["tasks.todo.deleteStep", {
+    button: ["Delete step", "Eliminar paso", "ステップを削除"],
+    consequence: ["Se eliminará el paso para toda la lista.", "リストの全員に対してこのステップを削除します。"],
+    verify: ["si la tarea original aún contiene el paso", "元のタスクにステップが残っているか"],
+  }],
+  ["tasks.planner.renamePlan", {
+    button: ["Rename plan", "Cambiar nombre del plan", "プラン名を変更"],
+    consequence: ["Se cambiará el nombre del plan.", "このプランの名前を変更します。"],
+    verify: ["el título del plan", "プラン名"],
+  }],
+  ["tasks.planner.renameBucket", {
+    button: ["Rename bucket", "Cambiar nombre del depósito", "バケット名を変更"],
+    consequence: ["Se cambiará el nombre del depósito en el panel del plan.", "プランのボード上のバケット名を変更します。"],
+    verify: ["el nombre del depósito en el panel", "ボード上のバケット名"],
+  }],
+  ["tasks.planner.renameTask", renameTask],
+  ["tasks.planner.completeTask", {
+    ...completeTask,
+    consequence: ["La tarea quedará completada al 100 % para todos los asignados. Si es periódica, podría crearse la siguiente.",
+      "全担当者のタスク進捗率を 100% にします。繰り返しタスクの場合は次回分が作成されることがあります。"],
+  }],
+  ["tasks.planner.deleteTask", {
+    ...deleteTask,
+    consequence: ["Se eliminarán la tarea, sus asignaciones y su lista de comprobación para todo el plan.",
+      "プランからタスクと担当者の割り当て、チェックリストを削除します。"],
+  }],
+]);
+
+// Only the reviewed instance can use an action's translated instructions.
+export function approvedChange(change: ChangeContract): ApprovedChange {
+  const shared = tasks.includes(change);
+  if (!shared && !mail.includes(change)) throw new Error("Unreviewed change");
+  const wording = text.get(change.operation.op);
+  if (!wording) throw new Error("Missing approval text");
+  const { button: [en, es, ja], consequence, verify } = wording;
+  const service = change.operation.source;
+  const plan = service === "Planner";
+  return {
+    change, scope: shared ? "shared" : "personal", submitLabel: { en, es, ja },
+    translations: {
+      es: {
+        consequence: shared ? consequence[0] + " Quienes tengan acceso " + (plan ? "al plan" : "a la lista") +
+          " podrán ver el cambio y recibir notificaciones." : consequence[0],
+        changed: `Revisa la versión actual en ${service} antes de solicitar otra aprobación.`,
+        reconcile: `Comprueba en ${service} ${verify[0]}. No repitas el cambio si el resultado sigue siendo incierto.`,
+      },
+      ja: {
+        consequence: shared ? consequence[1] + (plan ? "プラン" : "リスト") +
+          "にアクセスできる人に変更が表示され、通知が届くことがあります。" : consequence[1],
+        changed: `${service} で最新の状態を確認してから、改めて承認を依頼してください。`,
+        reconcile: `${service} で${verify[1]}を確認してください。結果が不明な間は操作を繰り返さないでください。`,
+      },
+    },
+  };
+}
