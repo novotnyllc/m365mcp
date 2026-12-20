@@ -39,6 +39,12 @@ const specificMetadata = new Map<string, string[]>([
   ["excel.table.sort.get", ["method"]],
 ]);
 
+for (const field of ["positions", "education", "certifications", "awards", "patents", "publications"]) {
+  const reviewed = specificMetadata.get("people.profile." + field);
+  if (!reviewed) throw new Error("Missing profile projection");
+  specificMetadata.set("people.colleague." + field, reviewed);
+}
+
 // A workbook cell may contain text even when the column has numeric values.
 // Keep those paths distinct from scalar strings, including displayed cell text.
 const grid = ["address", "text", "cell:values", "cell:formulas", "cell:numberFormat"];

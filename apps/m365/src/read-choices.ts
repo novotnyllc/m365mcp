@@ -437,6 +437,122 @@ const individual = new Map<string, Topic>([
   }],
 ]);
 
+// Keep these choices independent even when a related personal read is in a preset.
+function independent(title: Text, choices: Record<string, Topic["impact"]>) {
+  for (const [id, impact] of Object.entries(choices)) individual.set(id, { title, separate: true, impact });
+}
+
+independent({ en: "Read a shared primary calendar", es: "Consultar un calendario principal compartido", ja: "共有された既定の予定表を確認" }, {
+  "calendar.shared.lookup": {
+    es: "Verificar a una persona por su correo exacto. Microsoft exige acceso a todos los perfiles de la organización. El acceso a su calendario se comprueba aparte.",
+    ja: "メールアドレスが完全に一致する組織内メンバーを確認します。Microsoft は全員のプロフィールの読み取り権限を要求します。予定表へのアクセスは別途確認します。",
+  },
+  "calendar.shared.primary": {
+    es: "Ver el nombre del calendario principal compartido y si Outlook permite acceder a elementos privados. Aquí se excluyen los eventos privados.",
+    ja: "共有された既定の予定表の名前と、Outlook で非公開の予定の閲覧が許可されているかを確認します。ここでは非公開の予定は取得しません。",
+  },
+  "calendar.shared.events": {
+    es: "Leer asuntos y horarios de eventos y series del calendario principal compartido. Se excluyen los eventos privados, personales y confidenciales.",
+    ja: "共有された既定の予定表から単発と定期の予定の件名と日時を読み取ります。非公開、個人用、社外秘の予定は除外します。",
+  },
+  "calendar.shared.event": {
+    es: "Leer asunto, horario y disponibilidad de un evento del calendario principal compartido. Se excluyen los eventos privados, personales y confidenciales.",
+    ja: "共有された既定の予定表から予定 1 件の件名、日時、空き状況を読み取ります。非公開、個人用、社外秘の予定は除外します。",
+  },
+});
+
+independent({ en: "Check a colleague’s profile", es: "Consultar el perfil de un colega", ja: "同僚のプロフィールを確認" }, {
+  "people.directory.member": {
+    es: "Verificar a un miembro activo por su correo de trabajo exacto. Microsoft exige acceso a todos los perfiles. Los contactos compartidos requieren otro permiso.",
+    ja: "職場のメールアドレスが完全に一致する有効なメンバーを確認します。Microsoft は全員のプロフィールの読み取り権限を要求します。共有連絡先には別の許可が必要です。",
+  },
+  "people.colleague.manager": {
+    es: "Ver el nombre y correo del responsable directo del colega seleccionado.",
+    ja: "選択した同僚の直属の上司の名前とメールアドレスを確認します。",
+  },
+  "people.colleague.directReports": {
+    es: "Ver los nombres y correos de quienes dependen directamente del colega seleccionado.",
+    ja: "選択した同僚の直属の部下の名前とメールアドレスを確認します。",
+  },
+  "people.colleague.photo": {
+    en: "Microsoft requires access to profile photos across the organization. Only the selected colleague’s photo dimensions are returned.",
+    es: "Microsoft exige acceso a las fotos de perfil de toda la organización. Solo se devuelven las dimensiones de la foto del colega seleccionado.",
+    ja: "Microsoft は組織全体のプロフィール写真の読み取り権限を要求します。選択した同僚の写真の縦横のサイズだけを返します。",
+  },
+  "people.colleague.skills": {
+    es: "Ver aptitudes y niveles de dominio del perfil de trabajo del colega seleccionado.",
+    ja: "選択した同僚の職場のプロフィールからスキルと習熟度を確認します。",
+  },
+  "people.colleague.languages": {
+    es: "Ver nombres y etiquetas de idiomas del perfil de trabajo del colega seleccionado.",
+    ja: "選択した同僚の職場のプロフィールから言語名と言語タグを確認します。",
+  },
+  "people.colleague.positions": {
+    es: "Ver los cargos y empresas del colega seleccionado y cuáles figuran como actuales.",
+    ja: "選択した同僚の役職と勤務先、現職かどうかを確認します。",
+  },
+  "people.colleague.projects": {
+    es: "Ver nombres de proyectos del perfil de trabajo del colega seleccionado.",
+    ja: "選択した同僚の職場のプロフィールからプロジェクト名を確認します。",
+  },
+  "people.colleague.certifications": {
+    es: "Ver nombres, fechas y emisores de las certificaciones del colega seleccionado.",
+    ja: "選択した同僚の認定資格の名称、発行日と発行元を確認します。",
+  },
+  "people.colleague.education": {
+    es: "Ver los nombres de centros de estudios y programas académicos del colega seleccionado.",
+    ja: "選択した同僚の学校名と教育課程名を確認します。",
+  },
+  "people.colleague.publications": {
+    es: "Ver títulos, fechas y editoriales de las publicaciones del colega seleccionado.",
+    ja: "選択した同僚の出版物のタイトル、日付と出版社を確認します。",
+  },
+  "people.colleague.awards": {
+    es: "Ver nombres, fechas y entidades que otorgaron los premios del colega seleccionado.",
+    ja: "選択した同僚の受賞歴の名称、日付と授与団体を確認します。",
+  },
+  "people.colleague.patents": {
+    es: "Ver títulos de patentes, fechas de concesión y solicitudes pendientes del colega seleccionado.",
+    ja: "選択した同僚の特許の名称、登録日と出願中かどうかを確認します。",
+  },
+});
+
+independent({ en: "Read shared contacts", es: "Consultar contactos compartidos", ja: "共有連絡先を確認" }, {
+  "people.shared.folder": {
+    es: "Comprobar el acceso a una carpeta de contactos del miembro seleccionado mediante un identificador conocido. Solo se devuelve una referencia protegida.",
+    ja: "選択したメンバーの連絡先フォルダーへのアクセスを既知の ID で確認します。保護された参照だけを返します。",
+  },
+  "people.shared.contacts": {
+    es: "Ver nombres y empresas de contactos de la carpeta compartida verificada del miembro seleccionado.",
+    ja: "選択したメンバーの確認済み共有フォルダーから連絡先の名前と会社名を表示します。",
+  },
+  "people.shared.contact": {
+    es: "Leer nombre, empresa, cargo, correos y teléfonos de trabajo de un contacto compartido.",
+    ja: "共有連絡先 1 件の名前、会社名、役職、メールアドレス、勤務先の電話番号を確認します。",
+  },
+});
+
+const plannerAccess = {
+  groupPlans: { es: "Consultar títulos y fechas de creación de planes básicos del grupo de un equipo al que perteneces.", ja: "参加チームのグループにある基本プランの名前と作成日を表示します。" },
+  groupPlanDelta: { es: "Ver cambios en planes básicos del grupo de un equipo al que perteneces, incluidas las eliminaciones.", ja: "参加チームのグループにある基本プランの変更と削除を表示します。" },
+  channelPlans: { es: "Ver títulos y fechas de creación de planes básicos de un canal compartido de Teams.", ja: "Teams の共有チャネルにある基本プランの名前と作成日を表示します。" },
+  unifiedPlans: { es: "Ver nombres de planes de Planner Unified asociados a tu cuenta.", ja: "自分のアカウントに関連付けられた Planner Unified プランの名前を表示します。" },
+  unifiedAssigned: { es: "Consultar nombres y estados de las tareas de Planner Unified que tienes asignadas.", ja: "自分に割り当てられた Planner Unified タスクの名前と状態を表示します。" },
+  unifiedGroupPlans: { es: "Ver nombres de planes de Planner Unified del grupo de un equipo al que perteneces.", ja: "参加チームのグループにある Planner Unified プランの名前を表示します。" },
+  unifiedChannelPlans: { es: "Ver nombres de planes de Planner Unified de un canal de un equipo al que perteneces.", ja: "参加チームのチャネルにある Planner Unified プランの名前を表示します。" },
+  unifiedPlan: { es: "Consultar nombre, hora de modificación y disponibilidad de chat de un plan de Planner Unified.", ja: "Planner Unified プランの名前、変更日時、チャットの利用可否を確認します。" },
+  unifiedBuckets: { es: "Ver nombres y horas de modificación de depósitos de un plan de Planner Unified.", ja: "Planner Unified プランのバケット名と変更日時を表示します。" },
+  unifiedTasks: { es: "Ver nombres y estados de tareas de un plan de Planner Unified.", ja: "Planner Unified プランのタスク名と状態を表示します。" },
+  unifiedTask: { es: "Ver estado, progreso, prioridad y hora de finalización de una tarea de Planner Unified.", ja: "Planner Unified タスクの状態、進捗、優先度、完了日時を表示します。" },
+};
+for (const [name, impact] of Object.entries(plannerAccess)) {
+  individual.set("tasks.planner." + name, {
+    separate: true,
+    title: { en: "Team and Unified plans", es: "Planes de equipo y de Unified", ja: "チームと Unified のプラン" },
+    impact,
+  });
+}
+
 const eventAttachments = {
   es: "Ver nombres, tipos y tamaños de los adjuntos del evento y si están insertados. No se incluye el contenido.",
   ja: "予定の添付ファイルの名前、種類、サイズと埋め込みの有無を確認します。ファイルの内容は取得しません。",

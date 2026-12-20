@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { fixture } from "@m365mcp/broker/test/flow.mjs";
 import { extraReads } from "@m365mcp/graph/src/registry.ts";
+import { calendarMemberLookup, sharedCalendarReads } from "@m365mcp/graph/src/reads/calendar-shared.ts";
+import { memberLookup as peopleMemberLookup, sharedPeopleReads } from "@m365mcp/graph/src/reads/people-shared.ts";
+import { programSupported } from "../src/program-policy.ts";
 import { calculations, selections } from "@m365mcp/graph/src/reads/excel.ts";
 import { officeReads, rootSearch, textRange } from "@m365mcp/graph/src/reads/files.ts";
 import { memberLookup, sharedInboxReads } from "@m365mcp/graph/src/reads/mail-shared.ts";
@@ -629,4 +632,71 @@ test("every projected string is classified and content needs an independent deci
     const expanded = { ...JSON.parse(transport.projection), nested: [{ note: { nullable: "string" } }] };
     assert.throws(() => contentProjection(right.id, JSON.stringify(expanded), true), /Unreviewed/);
   }
+});
+
+test("additional Planner roots and descendants stay independent of existing presets", () => {
+  const actions = pick(...["groupPlans", "channelPlans", "groupPlanDelta", "unifiedPlans", "unifiedAssigned",
+    "unifiedGroupPlans", "unifiedChannelPlans", "unifiedPlan", "unifiedBuckets", "unifiedTasks", "unifiedTask"]
+    .map(name => "tasks.planner." + name));
+  for (const row of actions) {
+    assert.equal(row.readChoice.separate, true);
+    assert.equal(new Set(["en", "es", "ja"].map(language => describeChoice(row, language).description)).size, 3);
+  }
+});
+
+test("adding new Planner sources retires all four old descendant grants, including on rollback", async t => {
+  const oldLimits = new Map([
+    ["tasks.planner.unifiedPlan", "fslim4HxM1tlvUlmfy1YViDDWSa1xZimRI7_etZVdqw"],
+    ["tasks.planner.unifiedBuckets", "G4Ang2Hc-2QIGt4UpR9gS6Z9Vo4-b8tDIjH2Jd4PjgE"],
+    ["tasks.planner.unifiedTasks", "MeshywVwfa5QQOKde-eEeUcArO8DZlHdHZHst--q10U"],
+    ["tasks.planner.unifiedTask", "OndT-tgHvmmJ5t6TjnqL5jtHpLhUUi7DbhEUy32X-5E"],
+  ]);
+  const roots = ["teams.joined", "tasks.planner.unifiedGroupPlans"];
+  const ids = [...roots, ...oldLimits.keys()];
+  const added = ["tasks.planner.unifiedAssigned", "tasks.planner.unifiedPlans"];
+  const current = pick(...ids, "teams.channels", "teams.primaryChannel", "tasks.planner.unifiedChannelPlans", ...added);
+  // Keep the original source active to isolate each consumer's alternate-source change.
+  const prior = current.filter(r => !added.includes(r.id)).map(r => oldLimits.has(r.id) ? {
+    ...r, limits: oldLimits.get(r.id), requiresAny: r.requiresAny.map(group => group.filter(id => !added.includes(id))),
+  } : r);
+  const f = configure(t, prior);
+  const grant = await f.connect(ids);
+  const inspect = async () => (await (await f.call(grant.access_token)).json()).rights.sort();
+  assert.deepEqual(await inspect(), ids.toSorted());
+  for (const catalog of [current, prior]) {
+    f.options.rights = catalog;
+    f.tenant.rights = catalog.map(r => r.id);
+    f.restart();
+    assert.deepEqual(await inspect(), roots.toSorted());
+  }
+});
+
+test("delegated calendar and people permissions require their own member and resource checks", async t => {
+  const contracts = [calendarMemberLookup, ...sharedCalendarReads, peopleMemberLookup, ...sharedPeopleReads];
+  assert.ok(!contracts.some(programSupported));
+  const choices = readChoices(contracts);
+  const ids = [calendarMemberLookup.right.id, peopleMemberLookup.right.id];
+  for (const language of ["en", "es", "ja"]) {
+    const html = select(choices, { language, selected: ids });
+    for (const row of choices) {
+      const { label, description } = describeChoice(row, language);
+      assert.ok(row.readChoice.separate, row.id);
+      assert.ok(html.includes(label) && html.includes(description), row.id);
+      if (!ids.includes(row.id)) assert.ok(!html.includes(`value="${row.id}" checked`));
+      if (language !== "en") assert.notEqual(description, row.description);
+      if (ids.includes(row.id)) assert.match(description, /all user profiles|todos los perfiles|全員のプロフィール/);
+      if (row.id.startsWith("calendar.shared.event")) assert.match(description, /confidential|confidenciales|社外秘/);
+      if (row.id === "people.colleague.photo") assert.match(description, /dimensions|dimensiones|縦横/);
+    }
+  }
+  const f = configure(t, choices);
+  for (const denied of [
+    [ids[0], "people.colleague.manager"], [ids[1], "calendar.shared.primary"],
+    [...ids, "calendar.shared.event"], [...ids, "people.shared.contact"],
+  ]) {
+    const draft = await f.review(denied);
+    assert.ok((await draft.text()).includes('role="alert"'));
+  }
+  const grant = await f.connect(ids);
+  assert.deepEqual((await (await f.call(grant.access_token)).json()).rights.sort(), ids.toSorted());
 });
