@@ -11,6 +11,32 @@ function clock(t) {
   return delta => { now += delta; };
 }
 
+test('SF3 permits unpinned bootstrap only while there are no invitations', async t => {
+  const f = fixture(t);
+  const { ENTRA_OIDC, ENTRA_OIDC_ISSUER, ENTRA_OIDC_SUBJECT } = f.env;
+  delete f.env.ENTRA_OIDC;
+  assert.throws(f.restart);
+  f.env.ENTRA_OIDC = ENTRA_OIDC;
+  delete f.env.ENTRA_OIDC_ISSUER;
+  assert.throws(f.restart);
+  delete f.env.ENTRA_OIDC_SUBJECT;
+  assert.throws(f.restart);
+  const invited = f.tenant.invited;
+  f.tenant.invited = [];
+  f.restart();
+  const response = await f.consent(await f.start());
+  assert.equal(response.headers.has('Location'), false);
+  assert.equal(f.upstream.calls.length, 0);
+  f.env.ENTRA_OIDC_ISSUER = ENTRA_OIDC_ISSUER;
+  assert.throws(f.restart);
+  f.tenant.invited = invited;
+  f.env.ENTRA_OIDC_SUBJECT = ENTRA_OIDC_SUBJECT + ':preview:id';
+  assert.throws(f.restart);
+  f.env.ENTRA_OIDC_SUBJECT = ENTRA_OIDC_SUBJECT;
+  f.restart();
+  await f.connect();
+});
+
 test('SF5 single-use refresh, client and resource binding, proven replay and restart', async t => {
   const f = fixture(t);
   const first = await f.connect();

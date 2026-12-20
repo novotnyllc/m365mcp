@@ -13,8 +13,9 @@ const resourceMetadata = '/.well-known/oauth-protected-resource';
 const discovery = resourceMetadata + '/mcp';
 const forwarded = new Set(['content-type', 'accept', 'origin', 'mcp-protocol-version', 'mcp-method', 'mcp-name']);
 
-function protect(response: Response) {
+function protect(response: Response, expiredCookie?: string) {
   const result = new Response(response.body, response);
+  if (expiredCookie) result.headers.append('Set-Cookie', expiredCookie);
   result.headers.set('Cache-Control', 'private, no-store');
   result.headers.set('Pragma', 'no-cache');
   for (const [key, value] of Object.entries(browserSecurity)) {
@@ -70,6 +71,7 @@ export class Broker {
       options.expire?.(Date.now());
     });
     await vault.schedule(options.nextExpiry?.());
+    await this.#authority.signals.alarm();
   }
 
   async #token(request: Request, revoking: boolean, browser: Browser) {
@@ -135,14 +137,15 @@ export class Broker {
   }
 
   async #serve(request: Request, priorAccess?: string) {
-    const { issuer, vault, options } = this.#authority;
+    const { issuer, vault, options, signals } = this.#authority;
     const url = new URL(request.url);
     const path = url.pathname;
+    let browser: Browser | undefined;
     try {
       requireValid(url.origin === issuer && !url.username && !url.password && !url.hash && request.url.length <= 16384);
       requireValid(priorAccess === undefined || path === '/authorize');
       requireValid(!url.search || ['/authorize', '/oauth/callback', '/approve'].includes(path));
-      const browser = new Browser(this.#authority, request, url);
+      browser = new Browser(this.#authority, request, url);
       let response: Response;
       switch (path) {
         case resourceMetadata:
@@ -178,15 +181,20 @@ export class Broker {
         default:
           return protect(new Response(null, { status: 404 }));
       }
+      await signals.flush();
       await vault.schedule(options.nextExpiry?.());
       try {
         browser.release?.();
       } catch (error) {
         if (!(error instanceof Denied) || path !== '/mcp') throw error;
+        await signals.flush();
         return protect(challenge(issuer));
       }
-      return protect(response);
+      return protect(response, browser.expiredCallbackCookie);
     } catch (error) {
+      if (path === '/oauth/callback' && !url.searchParams.has('admin_consent') &&
+        !browser?.expiredCallbackCookie && error instanceof Denied) signals.count('callback_binding');
+      await signals.flush();
       if (['/authorize', '/approve', '/oauth/consent', '/oauth/callback'].includes(path) && wantsHTML(request)) {
         const denied = error instanceof Denied;
         const language = request.headers.get('Accept-Language');
@@ -196,9 +204,9 @@ export class Broker {
           title: denied ? text.invalid : text.outage,
           content: `<p>${denied ? text.invalidHelp : text.outageHelp}</p><p>${text.recovery}</p><p>${text.removalReminder}</p>
             <p><code>${denied ? 'invalid_request' : 'temporarily_unavailable'}</code></p>`,
-        }));
+        }), browser?.expiredCallbackCookie);
       }
-      return protect(failure(error, path));
+      return protect(failure(error, path), browser?.expiredCallbackCookie);
     }
   }
 }

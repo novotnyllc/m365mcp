@@ -14,8 +14,13 @@ const context = { buildContext: { isPreview: false, mode: "production" } };
 const base = ".cloudflare/output/v1";
 const worker = base + "/workers/default";
 const modulePath = worker + "/bundle/index.js";
+export const wasmName = "492d068f81fe892077a264ee934a00bbf9f75451-quickjs.wasm";
+const wasmSha = "c0334a6e0ec027a03b78c63688ea17630266b60d38b369dbf3d6307a41005dcb";
+const wasmPath = worker + "/bundle/" + wasmName;
 
 function expected(name, broker, compatibilityFlags, settings = {}) {
+  const modules = { "index.js": { type: "esm" } };
+  if (name === "m365mcp") modules[wasmName] = { type: "wasm" };
   return {
     name, compatibilityDate: "2026-12-17", compatibilityFlags,
     workersDev: false, previewUrls: false, domains: [],
@@ -25,7 +30,7 @@ function expected(name, broker, compatibilityFlags, settings = {}) {
       ENTRA_OIDC: oidc("api://AzureADTokenExchange"),
       ...settings,
     } : {},
-    manifest: { type: "complete", mainModule: "index.js", modules: { "index.js": { type: "esm" } } },
+    manifest: { type: "complete", mainModule: "index.js", modules },
   };
 }
 
@@ -60,10 +65,18 @@ function checkModule(bytes, config) {
   const source = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   const code = source.replace(/\n\/\/# sourceMappingURL=index\.js\.map\s*$/, "");
   assert(!/sourceMappingURL|sourcesContent|["']mappings["']\s*:|data:application\/json/i.test(code), "Embedded map or source material");
-  const { metafile } = buildSync({ stdin: { contents: code }, format: "esm", write: false, metafile: true, logLevel: "silent" });
+  const { metafile } = buildSync({ stdin: { contents: code }, format: "esm", bundle: true, external: ["*"], write: false, metafile: true, logLevel: "silent" });
   const [module] = Object.values(metafile.outputs);
   assert.deepEqual(module.exports.sort(), ["default", ...Object.keys(config.exports)].sort(), "Worker export drift");
-  assert(module.imports.every(i => i.kind === "import-statement" && ["cloudflare:workers", "node:crypto", "node:buffer"].includes(i.path)),
+  const imports = Object.values(metafile.inputs)[0].imports;
+  const allowed = ["cloudflare:workers", "node:crypto", "node:buffer"];
+  if (config.manifest.modules[wasmName]) {
+    const path = "./" + wasmName;
+    allowed.push(path);
+    assert.equal(imports.filter(i => i.path === path).length, 1, "Expected one metered WASM import");
+    assert.deepEqual([...code.matchAll(/^import [\w$]+ from "([^"]+\.wasm)";$/gm)].map(m => m[1]), [path]);
+  }
+  assert(imports.every(i => i.kind === "import-statement" && allowed.includes(i.path)),
     "Unexpected module import");
 }
 
@@ -73,8 +86,8 @@ export function qualify(uploadRoot, privateRoot, commit) {
   assert(typeof commit === "string" && /^[a-f0-9]{40}$/.test(commit), "Expected full archive commit SHA");
   const names = Object.keys(reviewed);
   const each = files => names.flatMap(name => files.map(file => name + "/" + file));
-  inventory(resolve(uploadRoot), each([base + "/config.json", worker + "/worker.config.json", modulePath]));
-  inventory(resolve(privateRoot), each(["index.js", "index.js.map", "README.md"]));
+  inventory(resolve(uploadRoot), [...each([base + "/config.json", worker + "/worker.config.json", modulePath]), "m365/" + wasmPath]);
+  inventory(resolve(privateRoot), [...each(["index.js", "index.js.map", "README.md"]), "m365/" + wasmName]);
   const artifacts = {};
   for (const [name, config] of Object.entries(reviewed)) {
     const read = file => readFileSync(join(uploadRoot, name, file));
@@ -85,7 +98,12 @@ export function qualify(uploadRoot, privateRoot, commit) {
     const bytes = read(modulePath);
     assert(bytes.equals(readFileSync(join(privateRoot, name, "index.js"))), name + " bundle mismatch");
     checkModule(bytes, config);
-    artifacts[name] = { module: hash(bytes), workerConfig: hash(settings), rootConfig: hash(root) };
+    if (name === "m365") {
+      const wasm = read(wasmPath);
+      assert.equal(hash(wasm), wasmSha, "Unexpected metered WASM");
+      assert(wasm.equals(readFileSync(join(privateRoot, name, wasmName))), "Private WASM mismatch");
+    }
+    artifacts[name] = { module: hash(bytes), ...(name === "m365" && { wasm: wasmSha }), workerConfig: hash(settings), rootConfig: hash(root) };
   }
   return { commit, artifacts };
 }

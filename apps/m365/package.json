@@ -4,9 +4,11 @@
   "type": "module",
   "license": "MIT",
   "dependencies": {
+    "@jitl/quickjs-wasmfile-release-sync": "0.32.0",
     "@m365mcp/broker": "*",
     "@m365mcp/graph": "*",
     "@modelcontextprotocol/sdk": "1.32.3",
+    "quickjs-emscripten-core": "0.32.0",
     "zod": "4.6.7"
   }
 }

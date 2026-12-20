@@ -1,0 +1,76 @@
+import assert from "node:assert/strict";
+import type { ChangeTransport } from "./resolution.ts";
+import type { Action, Lookup } from "./resolution-actions.ts";
+
+type Target = "chat" | "channel" | "message" | "post" | "reply";
+type Route = [name: string, operation: string, effect: string, target: Target, page: string];
+const channelMessages = "teams.team.channels.channel.messages";
+const post = channelMessages + ".chatMessage";
+const routes: Route[] = [
+  ["postChat", "chats.CreateMessages", "post", "chat", "chat-post-messages"],
+  ["postChannel", "teams.channels.CreateMessages", "post", "channel", "channel-post-messages"],
+  ["replyChannel", "teams.channels.messages.CreateReplies", "reply", "post", "chatmessage-post-replies"],
+  ["quoteChat", "chats.chat.messages.replyWithQuote", "reply", "message", "chatmessage-replywithquote"],
+  ["forwardChat", "chats.chat.messages.forwardToChat", "forward", "message", "chatmessage-forwardtochat"],
+  ["forwardPost", channelMessages + ".forwardToChat", "forward", "post", "chatmessage-forwardtochat"],
+  ["forwardReply", post + ".replies.forwardToChat", "forward", "reply", "chatmessage-forwardtochat"],
+];
+for (const [target, name, parent] of [
+  ["message", "Chat", "chats.chat.messages.chatMessage"], ["post", "Post", post], ["reply", "Reply", post + ".replies.chatMessage"],
+] as const) {
+  routes.push(["react" + name, parent + ".setReaction", "react", target, "chatmessage-setreaction"],
+    ["unreact" + name, parent + ".unsetReaction", "unreact", target, "chatmessage-unsetreaction"]);
+}
+
+export const mentions = new Map([
+  ["v1.0:chats.CreateMessages", ["teams.postChat", "teams.mentionChat"]],
+  ["v1.0:teams.channels.CreateMessages", ["teams.postChannel", "teams.mentionChannel"]],
+  ["v1.0:teams.channels.messages.CreateReplies", ["teams.replyChannel", "teams.mentionReply"]],
+]);
+
+const conversation: Lookup[] = [
+  { sourceId: "v1.0:chats.chat.GetChat", documentation: "chat-get", scope: "Chat.ReadBasic" },
+  { sourceId: "v1.0:chats.ListMembers", documentation: "chat-list-members", scope: "Chat.ReadBasic", paging: "page" },
+];
+const channel: Lookup[] = [
+  { sourceId: "v1.0:teams.team.GetTeam", documentation: "team-get", scope: "Team.ReadBasic.All" },
+  { sourceId: "v1.0:teams.GetChannels", documentation: "channel-get", scope: "Channel.ReadBasic.All" },
+];
+
+export function teamsProof(t: ChangeTransport): Action {
+  const p = JSON.parse(t.preconditions);
+  const route = routes.find(([name, op]) => t.id === "teams." + name || mentions.get("v1.0:" + op)?.[1] === t.id);
+  assert(route && p.guard === "teams" && t.id === "teams." + p.teamsAction, "unknown Teams action");
+  const [name, operation, effect, target, page] = route;
+  const mention = name !== p.teamsAction;
+  const forward = effect === "forward";
+  const reaction = effect === "react" || effect === "unreact";
+  const chat = target === "chat" || target === "message";
+  assert(t.operationId === operation && t.method === "POST" && t.version === (forward ? "beta" : "v1.0") &&
+    t.documentation === page && t.effect === "write" && t.scope === (chat || forward ? "ChatMessage.Send" : "ChannelMessage.Send") &&
+    p.status === (forward ? 200 : reaction ? 204 : 201), "Teams method or effect mismatch");
+  assert.deepEqual(p.fields, forward ? [] : reaction ? ["reactionType"] : mention ? ["text", "mentionId"] : ["text"]);
+  const checks = [...(chat ? conversation : channel)];
+  if (target === "message" || target === "post" || target === "reply") {
+    const id = target === "message" ? "chats.GetMessages" : target === "post" ? "teams.channels.GetMessages" : "teams.channels.messages.GetReplies";
+    checks.push({ sourceId: "v1.0:" + id, documentation: "chatmessage-get", scope: chat ? "Chat.Read" : "ChannelMessage.Read.All" });
+  }
+  if (mention) {
+    assert(p.requiresRights.includes("teams." + name), "missing underlying post authority");
+    assert.deepEqual(p.consumes.mentionId.parents, chat ? ["chatId"] : ["teamId", "channelId"]);
+    checks.push(chat ? { sourceId: "v1.0:chats.GetMembers", documentation: "chat-get-members", scope: "Chat.ReadBasic" }
+      : { sourceId: "v1.0:teams.channels.GetMembers", documentation: "channel-get-members", scope: "ChannelMember.Read.All" });
+  }
+  if (forward) {
+    assert(p.requiresRights.includes("teams.postChat"), "missing destination send authority");
+    assert.deepEqual(p.destination, { targetChatId: { kind: "teams.chat", from: ["teams.chats"] } });
+    checks.push(...conversation);
+  }
+  for (const [index, check] of t.preflights.entries()) {
+    const read = JSON.parse(check.preconditions);
+    const destination = forward && index >= checks.length - conversation.length;
+    assert(read.requireComplete === true && read.destination === destination &&
+      (!destination || read.ids["chat-id"] === "targetChatId"), "incomplete or misplaced Teams lookup");
+  }
+  return { topic: "Teams", effect, sourceId: t.version + ":" + operation, checks };
+}
