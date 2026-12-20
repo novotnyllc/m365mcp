@@ -343,6 +343,12 @@ test("worksheet references bind to the same verified item version through a sepa
   responses[2] = () => Response.json({ value: [{ id: sheetId }] });
   const worksheetId = (await reader.read(grant, worksheetList.operation.op, args)).items[0]?.id;
   const input = { ...args, worksheetId, address: "A1:B2" };
+  const change = await reader.resolveChange(grant, area.consumes, { ...args, worksheetId });
+  assert.ok(change.business.has("driveId"));
+  assert.equal(change.workbooks.get("driveItemId"), workbookDigest(file));
+  assert.equal(change.workbooks.get("worksheetId"), workbookDigest(file));
+  assert.equal(change.args.worksheetId, sheetId);
+  change.recheck();
   await assert.rejects(reader.read(grant, area.op, { ...input, worksheetId: sheetId }), { code: "invalid_arguments" });
   await assert.rejects(reader.read(grant, area.op, { ...input, address: "A1:A101" }), { code: "invalid_arguments" });
   assert.equal(calls.length, 7);
@@ -358,4 +364,57 @@ test("worksheet references bind to the same verified item version through a sepa
   saved.set(key, JSON.stringify(record));
   await assert.rejects(reader.read(grant, area.op, input), { code: "invalid_arguments" });
   assert.equal(calls.length, 12);
+});
+
+const nameList = {
+  ...worksheet, op: "excel.names.list", path: "/me/drive/items/{driveItem-id}/workbook/names",
+  documentation: "workbook-list-names", operationId: "v1.0:api/workbook-list-names.md#GET /me/drive/items/{}/workbook/names",
+  fields: { name: "string", type: "string", scope: "string", visible: "boolean" },
+  produces: { field: "name", kind: "excel.name", as: "nameRef" },
+} as const;
+const chartList = {
+  ...worksheet, op: "excel.worksheet.charts.list", path: worksheet.path + "/{id|name}/charts",
+  documentation: "worksheet-list-charts", operationId: "v1.0:api/worksheet-list-charts.md#GET /me/drive/items/{}/workbook/worksheets/{}/charts",
+  ids: area.ids, args: { ...worksheet.args, worksheetId: "bracedGuid" }, example: { ...worksheet.example, worksheetId: sheetId },
+  consumes: area.consumes, fields: { name: "string", height: "number", width: "number", left: "number", top: "number" },
+  produces: { field: "name", kind: "excel.chart", as: "chartRef" },
+} as const;
+const named = { name: "Sales_9", type: "Range", scope: "Workbook", visible: true };
+const chart = { name: "Chart 1", height: 10, width: 25, left: 20, top: 0 };
+
+test("only workbook names and scoped chart labels can issue separate references", async t => {
+  const names = defineRead(nameList);
+  const charts = defineRead(chartList);
+  assert.match(names.operation.result, /nameRef:string/);
+  assert.match(charts.operation.result, /chartRef:string/);
+  const { reader, grant, responses, args, calls } = await fixture(t, "business", file, names, [worksheetList, charts]);
+  const normal = [...responses];
+  responses[2] = () => Response.json({ value: [{ ...named, nameRef: "spoof", value: "hidden" }] });
+  const item = (await reader.read(grant, nameList.op, args)).items[0];
+  assert.match(String(item?.nameRef), /^ref_/);
+  assert.deepEqual(item, { ...named, nameRef: item?.nameRef });
+  assert.equal(new URL(calls[4]!.url).searchParams.get("$select"), "name,type,scope,visible");
+  for (const row of [{ id: sheetId }, { ...chart, id: "private", chartRef: "spoof" }]) {
+    responses.push(...normal.slice(0, 2), () => Response.json({ value: [row] }), ...normal.slice(3));
+  }
+  const worksheetId = (await reader.read(grant, worksheetList.operation.op, args)).items[0]?.id;
+  const result = (await reader.read(grant, chartList.op, { ...args, worksheetId })).items[0];
+  assert.match(String(result?.chartRef), /^ref_/);
+  assert.deepEqual(result, { ...chart, chartRef: result?.chartRef });
+  const consumes = { ...area.consumes, chartRef: { kind: "excel.chart", from: [chartList.op],
+    parents: ["driveId", "driveItemId", "worksheetId"] } };
+  const proof = await reader.resolveChange(grant, consumes, { ...args, worksheetId, chartRef: result?.chartRef });
+  assert.equal(proof.args.chartRef, chart.name);
+  assert.equal(proof.workbooks.get("chartRef"), workbookDigest(file));
+  for (const wrong of [item?.nameRef, chart.name]) {
+    await assert.rejects(reader.resolveChange(grant, consumes, { ...args, worksheetId, chartRef: wrong }), { code: "invalid_arguments" });
+  }
+  const project = names.plan(nameList.example).project;
+  assert.throws(() => project({ ...named, scope: "Worksheet" }));
+  for (const name of ["", ".", "..", "$count", "itemAt", "ADD", "A/B", "A\\B", "A%2FB", "x()", "x'", "a\n", "a".repeat(256)]) {
+    assert.throws(() => project({ ...named, name }), { code: "provider_error" });
+  }
+  assert.throws(() => defineRead({ ...nameList, produces: chartList.produces }));
+  assert.throws(() => defineRead({ ...chartList, fields: { ...chartList.fields, id: "string" } }));
+  assert.throws(() => defineRead({ ...children, produces: { ...children.produces, as: "nameRef" } }));
 });
