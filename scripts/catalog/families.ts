@@ -70,6 +70,8 @@ export type Evidence = {
   unsupported?: Set<string>;
   auxiliary?: Source[];
   functionNames?: Set<string>;
+  models?: Map<string, import("./provenance-models.ts").Models>;
+  apiRequests?: Map<string, ReadonlySet<string>>;
   groupSchemas?: Map<string, string>;
   resourcePages?: ReadonlyMap<string, string>;
   operationEvidence?: Map<string, { url?: string; retirement?: string; removalDate?: string; description?: string }>;
