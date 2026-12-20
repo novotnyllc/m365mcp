@@ -55,7 +55,12 @@ function azure(args: string[]): unknown {
   }
 }
 
-export async function setup(args: string[], run = azure) {
+function fingerprint(value: unknown) {
+  return createHash("sha256").update(JSON.stringify(value)).digest("hex");
+}
+
+type Send = (url: string, init: RequestInit) => Promise<Response>;
+export async function setup(args: string[], { run, send }: { run: typeof azure; send: Send } = { run: azure, send: fetch }) {
   const str = { type: "string" } as const;
   const { values: v, tokens } = parseArgs({ args, tokens: true, options: {
     subscription: str, tenant: str, operator: str, kind: str, name: str, origin: str, issuer: str, subject: str,
@@ -76,7 +81,7 @@ export async function setup(args: string[], run = azure) {
   } else {
     check(name && /^[a-zA-Z0-9][a-zA-Z0-9 ._-]{0,99}$/.test(name), "Expected a dedicated --name");
   }
-  if (verify || api) {
+  if (api) {
     check(origin === undefined, "Unexpected --origin");
   } else {
     check(origin && URL.parse(origin)?.origin === origin && /^https:\/\/(?:[a-z0-9-]+\.)+[a-z]+$/.test(origin),
@@ -90,28 +95,45 @@ export async function setup(args: string[], run = azure) {
   }
 
   const az = (...command: string[]) => run([...command, "--subscription", subscription, "--only-show-errors", "-o", "json"]);
-  const rest = (path: string, method = "GET", body?: unknown) => az("rest", "--method", method,
-    "--url", "https://graph.microsoft.com/v1.0/" + path, ...(body ? ["--body", JSON.stringify(body)] : []));
-  function list(path: string) {
-    const page = record(rest(path));
+  check(matches(az("account", "show"), { id: subscription, tenantId: tenant, environmentName: "AzureCloud",
+    state: "Enabled", user: { type: "user" } }), "Wrong Azure account or tenant");
+  // az rest can select the default Graph account despite --subscription.
+  const auth = record(az("account", "get-access-token", "--resource-type", "ms-graph"));
+  const token = auth.accessToken;
+  check(auth.subscription === subscription && auth.tenant === tenant && auth.tokenType === "Bearer" &&
+    typeof token === "string" && /^\S+$/.test(token), "Wrong Azure token context");
+  async function rest(path: string, method = "GET", body?: unknown): Promise<unknown> {
+    try {
+      const response = await send("https://graph.microsoft.com/v1.0/" + path, {
+        method, redirect: "error", signal: AbortSignal.timeout(30_000),
+        headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      if (response.ok) return response.status === 204 ? null : await response.json();
+    } catch {
+      // Do not propagate request headers, CLI errors or directory responses.
+    }
+    throw new SetupError("Graph " + method + " failed. Inspect the directory before retrying without --apply.");
+  }
+  check(record(await rest("me?$select=id")).id === operator, "Wrong Azure operator");
+  async function list(path: string) {
+    const page = record(await rest(path));
     check(!("@odata.nextLink" in page), "Incomplete directory result");
     return rows(page.value);
   }
-  function find(collection: string, filter: string, fields: string) {
-    const items = list(collection + "?$filter=" + encodeURIComponent(filter) + "&$select=" + fields);
+  async function find(collection: string, filter: string, fields: string) {
+    const items = await list(collection + "?$filter=" + encodeURIComponent(filter) + "&$select=" + fields);
     check(items.length <= 1, "Ambiguous directory result");
     return items[0];
   }
-  check(matches(az("account", "show"), { id: subscription, tenantId: tenant, environmentName: "AzureCloud",
-    state: "Enabled", user: { type: "user" } }) && record(rest("me?$select=id")).id === operator, "Wrong Azure account or tenant");
 
   const scopes = ["openid", "profile", "offline_access"];
   if (kind === "m365") scopes.push(...(await import("@m365mcp/graph/src/mail.ts")).delegatedScopes);
   const resources = api ? [] : [{ appId: graph, scopes }];
   if (backend) resources.push({ appId: backend, scopes: fixture.map(s => s.value) });
   const consent = new Map<string, string[]>();
-  const requiredResourceAccess = resources.map(({ appId, scopes }) => {
-    const sp = record(rest(`servicePrincipals(appId='${appId}')?$select=id,appId,accountEnabled,appOwnerOrganizationId,oauth2PermissionScopes`));
+  const requiredResourceAccess = await Promise.all(resources.map(async ({ appId, scopes }) => {
+    const sp = record(await rest(`servicePrincipals(appId='${appId}')?$select=id,appId,accountEnabled,appOwnerOrganizationId,oauth2PermissionScopes`));
     check(sp.appId === appId && sp.accountEnabled === true, "Wrong or disabled resource");
     const exposed = rows(sp.oauth2PermissionScopes);
     if (appId === backend) check((verify || sp.appOwnerOrganizationId === tenant) && matches(exposed, fixture),
@@ -123,20 +145,23 @@ export async function setup(args: string[], run = azure) {
       return { id: guid(found[0]?.id), type: "Scope" };
     });
     return { resourceAppId: appId, resourceAccess };
-  });
+  }));
 
-  function principal(appId: string) {
-    const sp = find("servicePrincipals", `appId eq '${appId}'`,
-      "id,appId,appOwnerOrganizationId,servicePrincipalType,accountEnabled,appRoles,keyCredentials,passwordCredentials");
+  const redirectUris = api ? [] : [origin + "/oauth/callback"];
+  async function principal(appId: string) {
+    const sp = await find("servicePrincipals", `appId eq '${appId}'`,
+      "id,appId,appOwnerOrganizationId,servicePrincipalType,accountEnabled,appRoles,keyCredentials,passwordCredentials,replyUrls");
     if (!sp) return;
     check(matches(sp, { appId, servicePrincipalType: "Application", accountEnabled: true,
       appRoles: [], keyCredentials: [], passwordCredentials: [] }) && (verify || sp.appOwnerOrganizationId === tenant),
       "Unexpected service principal");
+    check(matches(sp.replyUrls, redirectUris), "Unexpected service principal reply URLs");
     const path = "servicePrincipals/" + guid(sp.id);
-    if (!verify) check(list(path + "/owners?$select=id").every(o => o.id === operator), "Unexpected service principal owner");
-    check(!list(path + "/appRoleAssignments").length, "Application permissions are forbidden");
+    if (!verify) check((await list(path + "/owners?$select=id")).every(o => o.id === operator), "Unexpected service principal owner");
+    check(!(await list(path + "/appRoleAssignments")).length, "Application permissions are forbidden");
     const approved = new Set<string>();
-    for (const grant of list(path + "/oauth2PermissionGrants")) {
+    const grants: string[] = [];
+    for (const grant of await list(path + "/oauth2PermissionGrants")) {
       const resource = guid(grant.resourceId), allowed = consent.get(resource);
       check(grant.clientId === sp.id && allowed && typeof grant.scope === "string", "Unexpected delegated grant");
       const names = grant.scope.trim().split(/\s+/);
@@ -149,22 +174,24 @@ export async function setup(args: string[], run = azure) {
         if (verify) check(matches(names, allowed), "Incomplete tenant consent");
         approved.add(resource);
       }
+      grants.push(fingerprint([grant.id, resource, grant.consentType, grant.principalId, names.sort()]));
     }
     if (verify) check(approved.size === resources.length, "Missing tenant consent");
-    return sp;
+    return { grantCount: grants.length, consentFingerprint: fingerprint(grants.sort()) };
   }
 
   const target = { tenant, subscription, operator, kind, name, client, origin, issuer, subject, resources };
   if (verify) {
-    check(client && principal(client), "Missing client service principal");
-    return { ...target, verifiedConsent: true };
+    const current = client && await principal(client);
+    check(current, "Missing client service principal");
+    return { ...target, ...current, verifiedConsent: true };
   }
 
   const acct = [{ name: "acct", essential: false, source: null, additionalProperties: [] }];
   const registration = {
     displayName: name, tags: ["m365mcp-setup-" + kind], signInAudience: "AzureADMultipleOrgs",
     isFallbackPublicClient: false, servicePrincipalLockConfiguration: { isEnabled: true, allProperties: true },
-    web: { redirectUris: api ? [] : [origin + "/oauth/callback"],
+    web: { redirectUris,
       implicitGrantSettings: { enableAccessTokenIssuance: false, enableIdTokenIssuance: false } },
     publicClient: { redirectUris: [] }, spa: { redirectUris: [] },
     optionalClaims: { idToken: api ? [] : acct, accessToken: api ? acct : [], saml2Token: [] },
@@ -173,49 +200,57 @@ export async function setup(args: string[], run = azure) {
     requiredResourceAccess,
   };
   type Change = { method: "POST" | "PATCH"; path: string; body: object };
-  function inspect(id?: string): Change[] {
+  const empty = { grantCount: 0, consentFingerprint: fingerprint([]) };
+  async function inspect(id?: string) {
     const filter = id ? `appId eq '${id}'` : `displayName eq '${name}'`;
-    const app = find("applications", filter, "id,appId,keyCredentials,passwordCredentials,appRoles,identifierUris," +
+    const app = await find("applications", filter, "id,appId,keyCredentials,passwordCredentials,appRoles,identifierUris," +
       Object.keys(registration).join(","));
+    const changes: Change[] = [];
     if (!id) {
       check(!app, "Name already in use. Verify ownership and pin --client-id");
-      return [{ method: "POST", path: "applications", body: registration }];
+      changes.push({ method: "POST", path: "applications", body: registration });
+      return { ...empty, changes };
     }
     check(app?.appId === id && matches(app, { keyCredentials: [], passwordCredentials: [], appRoles: [] }),
       "Missing app or unexpected credentials or roles");
     for (const [key, value] of Object.entries(registration)) check(matches(app[key], value), "Registration drift in " + key);
     const path = "applications/" + guid(app.id);
-    check(list(path + "/owners?$select=id").every(o => o.id === operator), "Unexpected app owner");
-    const changes: Change[] = [];
+    check((await list(path + "/owners?$select=id")).every(o => o.id === operator), "Unexpected app owner");
     const identifierUris = api ? ["api://" + id] : [];
     if (!matches(app.identifierUris, identifierUris)) {
       check(api && matches(app.identifierUris, []), "Unexpected resource identifier");
       changes.push({ method: "PATCH", path, body: { identifierUris } });
     }
-    if (!principal(id)) changes.push({ method: "POST", path: "servicePrincipals", body: { appId: id } });
-    const credentials = list(path + "/federatedIdentityCredentials");
+    const current = await principal(id);
+    if (!current) changes.push({ method: "POST", path: "servicePrincipals", body: { appId: id } });
+    const credentials = await list(path + "/federatedIdentityCredentials");
     if (api || !issuer) check(!credentials.length, "Unexpected federated credential");
     else {
       const trust = { name: "cloudflare-worker", issuer, subject, audiences: ["api://AzureADTokenExchange"] };
       if (credentials.length) check(matches(credentials, [trust]), "Unexpected federated trust");
       else changes.push({ method: "POST", path: path + "/federatedIdentityCredentials", body: trust });
     }
-    return changes;
+    return { ...(current ?? empty), changes };
   }
 
-  const changes = inspect(client);
-  const plan = { ...target, changes };
-  const digest = createHash("sha256").update(JSON.stringify(plan)).digest("hex");
+  const plan = { ...target, ...await inspect(client) };
+  const { changes, consentFingerprint } = plan;
+  const digest = fingerprint(plan);
   if (apply === undefined) return changes.length ? { ...plan, digest } : plan;
   check(changes.length && apply === digest, "No changes or review digest mismatch");
   let id = client;
   for (const change of changes) {
-    const result = rest(change.path, change.method, change.body);
+    if (client && change.path.endsWith("/federatedIdentityCredentials")) {
+      const latest = await inspect(client);
+      check(latest.consentFingerprint === consentFingerprint && matches(latest.changes, [change]),
+        "Service principal or consent changed before attaching trust. Review again without --apply");
+    }
+    const result = await rest(change.path, change.method, change.body);
     if (change.path === "applications") id = guid(record(result).appId);
   }
-  const pending = inspect(id);
-  check(!client || !pending.length, "Incomplete readback. Review again without --apply");
-  return { ...target, client: id, registered: true, needsFinalization: !client, changes: pending };
+  const pending = await inspect(id);
+  check(pending.consentFingerprint === consentFingerprint && (!client || !pending.changes.length), "Incomplete readback. Review again without --apply");
+  return { ...target, client: id, registered: true, needsFinalization: !client, ...pending };
 }
 
 if (import.meta.main) {
