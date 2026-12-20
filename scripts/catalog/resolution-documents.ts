@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import type { ChangeTransport, Resolution, SiblingProof } from "./resolution.ts";
 import type { Action } from "./resolution-actions.ts";
@@ -13,6 +14,7 @@ const metadata = [...select, "createdBy", "lastModifiedBy"];
 const root = "v1.0:api/driveitem-get.md#GET /me/drive/root";
 const mime = new Map([
   ["text", "text/plain"],
+  ["xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"],
   ["docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"],
   ["pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"],
 ]);
@@ -22,7 +24,7 @@ const mime = new Map([
 // establishes saved bytes or universal provider support for a condition.
 export function documentProof(t: ChangeTransport): Action | undefined {
   if (!t.id.startsWith("files.") && t.scope !== "Files.ReadWrite") return;
-  const [, format, action] = /^files\.(text|docx|pptx)\.(createInRoot|replaceInRoot)$/.exec(t.id) ?? [];
+  const [, format, action] = /^files\.(text|docx|pptx|xlsx)\.(createInRoot|replaceInRoot)$/.exec(t.id) ?? [];
   assert(format && action && t.id === t.authority && t.role === "change" && t.method === "PUT" && t.version === "v1.0" &&
     t.target === "drives" && t.paging === "single" && t.documentation === "driveitem-put-content" &&
     t.effect === "write" && t.scope === "Files.ReadWrite", "unreviewed document change");
@@ -34,13 +36,21 @@ export function documentProof(t: ChangeTransport): Action | undefined {
   assert(accept && t.path === item + (create ? ":/{name}:/content" : "/content") &&
     t.operationId === (create ? createSource : "drives.UpdateItemsContent"));
   const p = JSON.parse(t.preconditions);
-  const fields = create ? ["name", "text"] : ["find", "replacement"];
+  const workbook = format === "xlsx";
+  if (workbook) {
+    // Pin the whole literal-cell schema including filename, text restrictions,
+    // integer bounds, and 8 rows by 6 columns. No replacement is reviewed.
+    assert(create && createHash("sha256").update(JSON.stringify(p.args)).digest("hex") ===
+      "969aabe596fd2080a244e50345163ed6c8cadf29f1d82a3e2985554af0f280ed", "unreviewed workbook creation");
+  }
+  const fields = workbook ? ["name", "rows"] : create ? ["name", "text"] : ["find", "replacement"];
   const from = create ? ["files.drive.root.get"] : ["files.drive.root.children.list", "files.drive.root.byName.get"];
   const required = ["driveId", "driveItemId", ...fields];
   assert(p.args.type === "object" && p.args.additionalProperties === false);
   assert.deepEqual(p.args.required, required);
   assert.deepEqual(Object.keys(p.args.properties).sort(), required.toSorted());
   for (const field of fields) {
+    if (workbook && field === "rows") continue;
     const input = p.args.properties[field];
     assert(input.type === "string" && input.allOf?.length === (field === "name" ? 3 : 2));
     if (field === "name") assert(input.allOf[0].pattern.endsWith("\\." + (range ? "txt" : format) + "$"));
@@ -51,6 +61,7 @@ export function documentProof(t: ChangeTransport): Action | undefined {
     args: p.args, ids: create ? { ...ids, name: "name" } : ids, fields, format, limit,
     consumes: { driveId: { kind: "files.drive", from: ["files.drives.list"] },
       driveItemId: { kind: create ? "files.driveRoot" : "files.driveItem", from, parents: ["driveId"] } },
+    ...(workbook && { sheet: "Data", origin: "A1", cells: "inline-string-or-integer", formulas: false }),
     guard: create ? "fail" : "etag", condition: create ? "@microsoft.graph.conflictBehavior=fail" : "If-Match",
     homeRoot: true, receiptRevision: "graph:change-receipt:v2", verifySaved: {
       metadata: { method: "GET", version: "v1.0", path: item, operationId: "drives.GetItems",
@@ -85,10 +96,11 @@ export function documentProof(t: ChangeTransport): Action | undefined {
 type NonExcluded = Exclude<Resolution, { kind: "excluded" }>;
 export function documentSiblings(first: NonExcluded, seconds: readonly SiblingProof[]) {
   const create = first.sourceId === createSource;
-  assert(documentSources.has(first.sourceId) && seconds.length === 2, "incomplete document rights");
+  const workbook = create && seconds.length === 3;
+  assert(documentSources.has(first.sourceId) && (seconds.length === 2 || workbook), "incomplete document rights");
   const group = [first, ...seconds];
   assert.deepEqual(group.map(proof => proof.transportId),
-    ["text", "docx", "pptx"].map(format => "files." + format + (create ? ".createInRoot" : ".replaceInRoot")));
+    ["text", "docx", "pptx", ...(workbook ? ["xlsx"] : [])].map(format => "files." + format + (create ? ".createInRoot" : ".replaceInRoot")));
   for (const proof of group) {
     const p = JSON.parse(proof.preconditions);
     assert(proof.sourceId === first.sourceId && proof.kind === (create ? "omission" : "selected") &&

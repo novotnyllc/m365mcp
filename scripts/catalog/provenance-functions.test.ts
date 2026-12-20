@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import { numericFunctions } from "../../packages/graph/src/numeric-functions.ts";
-import { functionEvidence, functionSchema, numericFunction } from "./provenance-functions.ts";
+import { functionEvidence, functionSchema, scalarFunction } from "./provenance-functions.ts";
 import type { Transport } from "./resolution.ts";
 
 test("reviewed numeric names and ordered wire keys stay pinned independently of compiler changes", () => {
@@ -16,7 +16,7 @@ const operation = {
   "x-ms-docs-operation-type": "action",
   requestBody: { required: true, content: { "application/json": { schema: { type: "object", properties: { number: {} } } } } },
   responses: { "2XX": { content: { "application/json": {
-    schema: { anyOf: [{ $ref: "#/components/schemas/microsoft.graph.workbookFunctionResult" }] },
+    schema: { anyOf: [{ $ref: "#/components/schemas/microsoft.graph.workbookFunctionResult" }, { type: "object", nullable: true }] },
   } } } },
 };
 
@@ -26,6 +26,9 @@ test("workbook signatures require exact names, JSON arguments and the function r
   assert.equal(functionSchema(signature.replace("abs", "isOdd"), operation), "isOdd");
   assert.equal(functionSchema(signature.replace("abs", "isText"), operation), undefined);
   assert.throws(() => functionSchema(signature.replace("abs", "round"), operation), /argument names/);
+  const drift = structuredClone(operation);
+  drift.responses["2XX"].content["application/json"].schema.anyOf.pop();
+  assert.throws(() => functionSchema(signature, drift), /function result/);
   assert.throws(() => functionSchema(signature, { ...operation, responses: {} }), /function schema/);
   assert.throws(() => functionSchema(signature, { ...operation, "x-ms-docs-operation-type": "function" }), /signature/);
 });
@@ -43,17 +46,17 @@ const abs: Transport = {
 };
 
 test("numeric bindings disallow different selectors, authorities, arbitrary text, formulas or extra input", () => {
-  assert(numericFunction(abs));
-  assert(!numericFunction({ ...abs, operationId: signature }));
+  assert(scalarFunction(abs));
+  assert(!scalarFunction({ ...abs, operationId: signature }));
   for (const change of [
     { path: abs.path.replace("/me/drive", "/drives/{drive-id}") }, { scope: "Files.Read" },
     { authority: "excel.functions.round" }, { method: "GET" }, { sideEffectFree: "" }, { paging: "page" },
     { projection: JSON.stringify({ value: "string" }) },
-  ]) assert.throws(() => numericFunction({ ...abs, ...change }));
+  ]) assert.throws(() => scalarFunction({ ...abs, ...change }));
   for (const change of [
     { args: { ...binding.args, number: "string" } }, { body: { number: "driveId" } },
     { body: { number: "number", formula: "formula" } }, { query: { formula: "number" } },
-  ]) assert.throws(() => numericFunction({ ...abs, preconditions: JSON.stringify({ ...binding, ...change }) }));
+  ]) assert.throws(() => scalarFunction({ ...abs, preconditions: JSON.stringify({ ...binding, ...change }) }));
 });
 
 test("a resource template alone cannot establish a workbook function signature or delegation", () => {
@@ -99,13 +102,55 @@ test("scalar Boolean functions use their exact flags, full argument order and cl
       operationId: abs.operationId.replace("abs", name), path: abs.path.replace("abs", name),
       projection: JSON.stringify({ value: { nullable: output }, error: { nullable: "string" } }),
       preconditions: JSON.stringify({ ...binding, args, body }) };
-    assert(numericFunction(entry));
-    assert.throws(() => numericFunction({ ...entry, projection: JSON.stringify({ value: { nullable: "string" } }) }));
+    assert(scalarFunction(entry));
+    assert.throws(() => scalarFunction({ ...entry, projection: JSON.stringify({ value: { nullable: "string" } }) }));
     for (const key of keys) {
       for (const kind of ["text", "a1", "workbookName", Reflect.get(args, key) === "number" ? "boolean" : "number"]) {
-        assert.throws(() => numericFunction({ ...entry,
+        assert.throws(() => scalarFunction({ ...entry,
           preconditions: JSON.stringify({ ...binding, body, args: { ...args, [key]: kind } }) }));
       }
     }
+  }
+});
+
+test("date serial and text calculators require exact scalar types, outputs and selectors", () => {
+  for (const [name, params, result] of [
+    ["day", { serialNumber: "number" }, "number"],
+    ["days360", { startDate: "number", endDate: "number", method: "boolean" }, "number"],
+    ["accrInt", { issue: "number", firstInterest: "number", settlement: "number", rate: "number",
+      par: "number", frequency: "number", basis: "number", calcMethod: "boolean" }, "number"],
+    ["exact", { text1: "text", text2: "text" }, "boolean"],
+    ["decimal", { number: "text", radix: "number" }, "number"],
+    ["mid", { text: "text", startNum: "number", numChars: "number" }, "string"],
+    ["base", { number: "number", radix: "number", minLength: "number" }, "string"],
+  ] as const) {
+    const keys = Object.keys(params);
+    const detail = structuredClone(operation);
+    const schema = detail.requestBody.content["application/json"].schema;
+    Object.assign(schema, { properties: Object.fromEntries(keys.map(k => [k, {}])) });
+    const id = signature.replace("abs", name);
+    assert.equal(functionSchema(id, detail), name);
+    Object.assign(schema.properties, { [keys[0]!]: { type: "string" } });
+    assert.throws(() => functionSchema(id, detail), /parameter schema/);
+    const args = { driveId: "driveId", driveItemId: "driveItemId", ...params };
+    const body = Object.fromEntries(keys.map(key => [key, key]));
+    const entry = { ...abs, id: "excel.functions." + name, authority: "excel.functions." + name,
+      operationId: abs.operationId.replace("abs", name), path: abs.path.replace("abs", name),
+      projection: JSON.stringify({ value: { nullable: result }, error: { nullable: "string" } }),
+      preconditions: JSON.stringify({ ...binding, args, body }) };
+    assert(scalarFunction(entry));
+    for (const key of keys) {
+      const changed = { ...args, [key]: Reflect.get(args, key) === "number" ? "text" : "number" };
+      assert.throws(() => scalarFunction({ ...entry, preconditions: JSON.stringify({ ...binding, args: changed, body }) }));
+    }
+    for (const patch of [{ path: entry.path.replace("/me/drive", "/drives/{drive-id}") }, { version: "beta" as const },
+      { path: entry.path.replace("items/{driveItem-id}", "root:/{item-path}:") }, { scope: "Files.Read" },
+      { projection: JSON.stringify({ value: { nullable: result === "string" ? "number" : "string" }, error: { nullable: "string" } }) },
+      { preconditions: JSON.stringify({ ...binding, args, body: { ...body, range: "address" } }) }]) {
+      assert.throws(() => scalarFunction({ ...entry, ...patch }));
+    }
+  }
+  for (const name of ["now", "rept", "hyperlink", "dateValue", "workDay", "isText"]) {
+    assert.equal(functionSchema(signature.replace("abs", name), operation), undefined);
   }
 });

@@ -2,7 +2,7 @@ import { driveWorkbookProof } from "./resolution-drive-workbook.ts";
 import assert from "node:assert/strict";
 import type { Consumes } from "../../packages/graph/src/references.ts";
 import { assetTemplate, listingOnly, workbookTask } from "./resolution-workbook-assets.ts";
-import { numericFunction } from "./provenance-functions.ts";
+import { scalarFunction } from "./provenance-functions.ts";
 import type { Transport } from "./resolution.ts";
 import type { Source } from "./families.ts";
 
@@ -34,7 +34,7 @@ export function workbookEvidence(transport: Transport, topic: string,
     return;
   }
   if (transport.target === "drives") return driveWorkbookProof(transport, lookup, pages);
-  const read = transport.path.startsWith(item + "/workbook/") && (transport.method === "GET" || numericFunction(transport)) &&
+  const read = transport.path.startsWith(item + "/workbook/") && (transport.method === "GET" || scalarFunction(transport)) &&
     (transport.version === "v1.0" || workbookTask(transport)) && transport.effect === "read";
   assert((workbookChange(transport) || read) && transport.scope === "Files.ReadWrite" &&
     transport.target === "me" && transport.authority === transport.id, "unreviewed workbook consumer");
