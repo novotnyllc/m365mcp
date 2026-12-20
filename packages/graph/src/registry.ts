@@ -1,5 +1,6 @@
 import type { ChangeContract } from "./change.ts";
 import { changes as calendarChanges } from "./changes/calendar.ts";
+import { homeChanges } from "./changes/documents.ts";
 import { reviewedActions } from "./changes/mail-actions.ts";
 import { changes as mailChanges, disableRule } from "./changes/mail.ts";
 import { changes as noteChanges } from "./changes/onenote.ts";
@@ -42,7 +43,8 @@ export const evidenceReads: readonly ReadContract[] = Object.freeze([
 
 // The app independently selects from the approved candidates.
 export const extraReads = Object.freeze(evidenceReads.filter(read =>
-  read !== textDownload && read !== driveRootGet && !pendingReads.includes(read)));
+  read !== textDownload && !pendingReads.includes(read)));
 export const extraChanges: readonly ChangeContract[] = Object.freeze([
   ...calendarChanges, ...mailChanges, disableRule, ...reviewedActions, ...noteChanges, ...peopleChanges, ...siteChanges, ...taskChanges, ...teamChanges,
+  ...homeChanges,
 ]);

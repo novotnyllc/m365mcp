@@ -494,6 +494,7 @@ export const releasePins = {
     ["people.profile.notes.visibility","1","pjQP_GvKXfCB_n2XJhy9sewb0t-P0QWS-Gqd8zYw-5U",["User.Read"]],
     ["people.profile.webAccounts.visibility","1","N7uDsilO7prVMu_8pezEGGPsSs9UFnV0gdjpE5GCKDo",["User.Read"]],
     ["people.profile.websites.visibility","1","U8RRTiiImDun7R5H-3gD_-qu3ymv7ZWSFlprRc95W1U",["User.Read"]],
+    ["files.drive.root.get","1","wVyn05es-efpJcAd30y5clO6lPDLFW8xsrw-rTODEnA",["Files.Read"]],
   ],
   changes: [
     ["calendar.appointment","1","lamqahJLJm7YRnieEa90J4NaLTw_RDWvFcYlp4h9Xf0",["Calendars.ReadWrite"]],
@@ -575,6 +576,12 @@ export const releasePins = {
     ["teams.forwardReply","1","eYhxMnMBeP0HtzvFum79nKqQgobXWpFIOgY-NvBCQ0Y",["ChatMessage.Send"]],
     ["teams.hideChat","1","M9_GjCUl09zh02ZjO8ZHTyIo6BDRfWMW4mwRDLBmTP8",["Chat.ReadWrite"]],
     ["teams.unhideChat","1","rSsx42eSDv5Q9d3IKCXGTE_6LfaM4T3mi6BC9JHYQmE",["Chat.ReadWrite"]],
+    ["files.text.createInRoot","5","Cal9bKD3Ib0y2OKnfj_NKbfYNjf0LJd8UNNL_oCL3kk",["Files.ReadWrite"]],
+    ["files.docx.createInRoot","5","W2WcoLGpt3u2e5UvqsW_JA1hB0EQ7K8OtlHzu3g6Rcg",["Files.ReadWrite"]],
+    ["files.pptx.createInRoot","5","Lws5BQuwqUsEin8b9NBfqewTS8YbH4Vr3B-Wcg5o_yQ",["Files.ReadWrite"]],
+    ["files.text.replaceInRoot","5","4Nxt93kvDutHylPj1W02EMK9qtuoDxBpOQfOOEc6azo",["Files.ReadWrite"]],
+    ["files.docx.replaceInRoot","5","pqPCA2f4UwmeZefZ9Bxv-DQ2SkCQN6ZIQFLpFyC8L-4",["Files.ReadWrite"]],
+    ["files.pptx.replaceInRoot","5","YkCYMe3jvDzD8Bxu2YdVjGvY4mA6Ek4mURgPRzDCAnI",["Files.ReadWrite"]],
   ],
   programReads: [
     "calendar.groups.list",
@@ -813,5 +820,5 @@ export const releasePins = {
     ["teams.chats.programs","JIHjOPn5q83zJ3-I-O2WvHXuY20ST_N6Tb0qFhqCpSw",null,[]],
   ],
   search: "FaAfJZIpRXtQ91kkPnvFeXJMuKXzvrOhuiEi_m5AG6g",
-  authority: "avuF5Y5E6jD0HgXBWUNl4zNMMwtJw_2r8D101an_DEs",
+  authority: "bjk-Bajt6BirP96T4HZLhASBTSjk3azmPmke9Kbp2eY",
 } as const satisfies ReleasePins;

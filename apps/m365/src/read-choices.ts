@@ -363,6 +363,15 @@ const individual = new Map<string, Topic>([
       ja: "選択したリスト項目 1 件のタイトルだけを読み取ります。他のフィールドと添付ファイルは含みません。",
     },
   }],
+  ["files.drive.root.get", {
+    separate: true,
+    title: { en: "Verify my work OneDrive", es: "Verificar mi OneDrive de trabajo", ja: "職場用 OneDrive を確認" },
+    impact: {
+      en: "Verify the top level of your own work OneDrive and return only a protected reference. Listing, creating or replacing files requires separate permission.",
+      es: "Verificar la raíz de tu OneDrive de trabajo y devolver solo una referencia protegida. Listar, crear o reemplazar archivos requiere permisos independientes.",
+      ja: "自分の職場用 OneDrive のルートを確認し、保護された参照だけを返します。ファイルの一覧表示、作成、置き換えにはそれぞれ別の許可が必要です。",
+    },
+  }],
   ["files.drive.root.search", {
     separate: true,
     title: { en: "Search drive files", es: "Buscar archivos de la unidad", ja: "ドライブ内のファイルを検索" },
