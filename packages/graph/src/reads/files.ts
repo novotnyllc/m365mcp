@@ -30,7 +30,7 @@ export const rootChildren = defineRead({
   operationId: "v1.0:resources/onedrive.md#GET /drives/{}/root/children", documentation: "driveitem-list-children",
   paging: "page", args: { driveId: "driveId" }, ids: { "drive-id": "driveId" },
   consumes: { driveId: itemRefs.driveId },
-  localItem: true, matchArgs: { "parentReference.driveId": "driveId" }, workbookEvidence: true,
+  localItem: true, matchArgs: { "parentReference.driveId": "driveId" }, workbookEvidence: true, fileEvidence: true,
   produces: { field: "id", kind: "files.driveItem" },
   fields: { id: "driveItemId", name: "string", size: "number" },
 });
@@ -65,7 +65,7 @@ export const itemChildren = defineRead({
   paging: "page", args: { driveId: "driveId", driveItemId: "driveItemId" },
   ids: { "drive-id": "driveId", "driveItem-id": "driveItemId" },
   consumes: itemRefs,
-  localItem: true, matchArgs: { "parentReference.driveId": "driveId", "parentReference.id": "driveItemId" }, workbookEvidence: true,
+  localItem: true, matchArgs: { "parentReference.driveId": "driveId", "parentReference.id": "driveItemId" }, workbookEvidence: true, fileEvidence: true,
   produces: { field: "id", kind: "files.driveItem" },
   fields: { id: "driveItemId", name: "string", size: "number" },
 });
@@ -86,4 +86,88 @@ export const itemVersions = defineRead({
   fields: { id: "versionId", size: "number" },
 });
 
-export const reads = Object.freeze([listDrives, rootChildren, itemGet, itemChildren, itemVersions]);
+
+// Bounded text range of a local .txt file through the beta contentStream route. Range is a request header, not a query.
+export const textRange = defineRead({
+  op: "files.textRange", topic: "files.drive", source: "Files",
+  label: { en: "Read text range", es: "Leer rango de texto", ja: "テキストの範囲を読む" },
+  description: "Read a bounded byte range of a local .txt file you own.",
+  terms: "text read range txt texto archivo", example: { driveId: drive, driveItemId: "01ABCDEF", offset: 1, length: 4 },
+  revision: "1", scope: "Files.Read", target: "drives", effect: "read",
+  version: "beta", method: "GET", path: "/drives/{drive-id}/items/{driveItem-id}/contentStream",
+  operationId: "drives.GetItemsContentStream", documentation: "driveitem-get-contentstream",
+  paging: "single", binary: "textRange",
+  args: { driveId: "driveId", driveItemId: "driveItemId", offset: "integer", length: "integer" },
+  ids: { "drive-id": "driveId", "driveItem-id": "driveItemId" },
+  consumes: itemRefs,
+  fields: { base64: "string", mediaType: "string", offset: "number", total: "number" },
+});
+
+// Same bounded text range through the v1.0 content route, a distinct authority that follows only the documented redirect.
+export const textDownload = defineRead({
+  op: "files.textDownload", topic: "files.drive", source: "Files",
+  label: { en: "Download text range", es: "Descargar rango de texto", ja: "テキストの範囲をダウンロード" },
+  description: "Download a bounded byte range of a local .txt file you own.",
+  terms: "text download range txt texto archivo", example: { driveId: drive, driveItemId: "01ABCDEF", offset: 1, length: 4 },
+  revision: "1", scope: "Files.Read", target: "drives", effect: "read",
+  version: "v1.0", method: "GET", path: "/drives/{drive-id}/items/{driveItem-id}/content",
+  operationId: "drives.GetItemsContent", documentation: "driveitem-get-content",
+  paging: "single", binary: "textDownload",
+  args: { driveId: "driveId", driveItemId: "driveItemId", offset: "integer", length: "integer" },
+  ids: { "drive-id": "driveId", "driveItem-id": "driveItemId" },
+  consumes: itemRefs,
+  fields: { base64: "string", mediaType: "string", offset: "number", total: "number" },
+});
+
+// Read-only docx text from the saved file through the beta contentStream route, with the format checked by the binary kind.
+export const docxDocument = defineRead({
+  op: "files.document.docx", topic: "files.document", source: "Files",
+  label: { en: "Read Word document", es: "Leer Documento de Word", ja: "Word ドキュメントを読む" },
+  description: "Read text from a saved docx file you own. Output is untrusted text.",
+  terms: "docx office document documento archivo", example: { driveId: drive, driveItemId: "01ABCDEF" },
+  revision: "1", scope: "Files.Read", target: "drives", effect: "read",
+  version: "beta", method: "GET", path: "/drives/{drive-id}/items/{driveItem-id}/contentStream",
+  operationId: "drives.GetItemsContentStream", documentation: "driveitem-get-contentstream",
+  paging: "single", binary: "docx",
+  args: { driveId: "driveId", driveItemId: "driveItemId" },
+  ids: { "drive-id": "driveId", "driveItem-id": "driveItemId" },
+  consumes: itemRefs,
+  fields: { format: "string", source: "string", text: "string", truncated: "boolean" },
+});
+
+// Read-only pptx text from the saved file through the beta contentStream route, with the format checked by the binary kind.
+export const pptxDocument = defineRead({
+  op: "files.document.pptx", topic: "files.document", source: "Files",
+  label: { en: "Read PowerPoint slides", es: "Leer Diapositivas de PowerPoint", ja: "PowerPoint スライドを読む" },
+  description: "Read text from a saved pptx file you own. Output is untrusted text.",
+  terms: "pptx office document documento archivo", example: { driveId: drive, driveItemId: "01ABCDEF" },
+  revision: "1", scope: "Files.Read", target: "drives", effect: "read",
+  version: "beta", method: "GET", path: "/drives/{drive-id}/items/{driveItem-id}/contentStream",
+  operationId: "drives.GetItemsContentStream", documentation: "driveitem-get-contentstream",
+  paging: "single", binary: "pptx",
+  args: { driveId: "driveId", driveItemId: "driveItemId" },
+  ids: { "drive-id": "driveId", "driveItem-id": "driveItemId" },
+  consumes: itemRefs,
+  fields: { format: "string", source: "string", text: "string", truncated: "boolean" },
+});
+
+// Read-only xlsx text from the saved file through the beta contentStream route, with the format checked by the binary kind.
+export const xlsxDocument = defineRead({
+  op: "files.document.xlsx", topic: "files.document", source: "Files",
+  label: { en: "Read saved Excel values", es: "Leer valores guardados de Excel", ja: "保存済み Excel の値を読む" },
+  description: "Read text from a saved xlsx file you own. Output is untrusted text.",
+  terms: "xlsx office document documento archivo", example: { driveId: drive, driveItemId: "01ABCDEF" },
+  revision: "1", scope: "Files.Read", target: "drives", effect: "read",
+  version: "beta", method: "GET", path: "/drives/{drive-id}/items/{driveItem-id}/contentStream",
+  operationId: "drives.GetItemsContentStream", documentation: "driveitem-get-contentstream",
+  paging: "single", binary: "xlsx",
+  args: { driveId: "driveId", driveItemId: "driveItemId" },
+  ids: { "drive-id": "driveId", "driveItem-id": "driveItemId" },
+  consumes: itemRefs,
+  fields: { format: "string", source: "string", text: "string", truncated: "boolean" },
+});
+
+// Shared export: the runtime and other lanes import only these seven reads.
+export const reads = Object.freeze([listDrives, rootChildren, itemGet, itemChildren, itemVersions, textRange, textDownload]);
+// Offline-only export: Office text reads are kept out of the shared array so shared imports cannot register them.
+export const officeReads = Object.freeze([docxDocument, pptxDocument, xlsxDocument]);

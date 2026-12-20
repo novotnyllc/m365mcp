@@ -124,21 +124,22 @@ function inspectRoutes(op: string, r: Route) {
   function conversation(destination: boolean) {
     return [
       get(chat, "chats.chat.GetChat", "chat-get", "Chat.ReadBasic", "id,chatType,topic", false, destination),
-      get(chat + "/members", "chats.ListMembers", "chat-list-members", "Chat.ReadBasic", "userId,tenantId,displayName", false, destination),
+      get(chat + "/members", "chats.ListMembers", "chat-list-members", "Chat.ReadBasic", "@odata.type,userId,tenantId,displayName", false, destination),
     ];
   }
   const list = r.chatSource ? conversation(false) : [
     get(team, "teams.team.GetTeam", "team-get", "Team.ReadBasic.All", "id,displayName,isArchived", true),
     get(channel, "teams.GetChannels", "channel-get", "Channel.ReadBasic.All", "id,displayName,membershipType,isArchived", true),
   ];
-  const fields = "id,chatId,channelIdentity,replyToId,messageType,deletedDateTime,lastModifiedDateTime,body,from,attachments,mentions";
+  const fields = "id,chatId,channelIdentity,replyToId,messageType,deletedDateTime,lastModifiedDateTime,etag," +
+    "body,from,subject,summary,attachments,mentions,onBehalfOf,policyViolation,eventDetail,hostedContents";
   if (r.source === "chatMessage") list.push(get(chatMessage, "chats.GetMessages", "chatmessage-get", "Chat.Read", fields));
   if (r.source === "post" || r.source === "reply") list.push(get(r.source === "post" ? post : reply,
     r.source === "post" ? "teams.channels.GetMessages" : "teams.channels.messages.GetReplies",
     "chatmessage-get", "ChannelMessage.Read.All", fields));
   if (r.action === "mention") list.push(get((r.chatSource ? chat : channel) + "/members/{conversationMember-id}",
     r.chatSource ? "chats.GetMembers" : "teams.channels.GetMembers", r.chatSource ? "chat-get-members" : "channel-get-members",
-    r.chatSource ? "Chat.ReadBasic" : "ChannelMember.Read.All", "id,userId,tenantId,displayName"));
+    r.chatSource ? "Chat.ReadBasic" : "ChannelMember.Read.All", "@odata.type,id,userId,tenantId,displayName"));
   if (r.action === "forward") list.push(...conversation(true));
   return Object.freeze(list.map((item, i) => Object.freeze({ ...item, id: op + ".preflight" + (i ? i + 1 : "") })));
 }
@@ -151,7 +152,8 @@ function safe(value: unknown) {
   return parsed.data;
 }
 function user(value: unknown) {
-  check(object(value) && identifiers.guid.safeParse(value.userId).success && identifiers.guid.safeParse(value.tenantId).success);
+  check(object(value) && value["@odata.type"] === "#microsoft.graph.aadUserConversationMember" &&
+    identifiers.guid.safeParse(value.userId).success && identifiers.guid.safeParse(value.tenantId).success);
   return { id: String(value.userId), tenant: String(value.tenantId), name: safe(value.displayName) };
 }
 function html(text: string) {
@@ -163,7 +165,6 @@ function preview(r: Route, ids: Snapshot, args: Snapshot, snapshots: Snapshot[],
   const show = (label: string, value: unknown) => fields.push({ label, value: JSON.stringify(value) });
   const forward = r.action === "forward";
   const sourceLabel = forward ? "Source" : "Destination";
-  const people = new Map<string, ReturnType<typeof user>>();
   function take() {
     const current = snapshots.shift();
     check(current && !Object.hasOwn(current, "@odata.nextLink"));
@@ -177,12 +178,8 @@ function preview(r: Route, ids: Snapshot, args: Snapshot, snapshots: Snapshot[],
     check(Array.isArray(value) && value.length > 0 && value.length <= 10);
     const roster = value.map(user).sort((a, b) => a.id.localeCompare(b.id));
     check(roster.some(person => person.id === grant.identity.oid && person.tenant === grant.identity.tid));
-    for (const person of roster) {
-      check(!people.has(person.id));
-      people.set(person.id, person);
-    }
+    check(new Set(roster.map(person => person.id.toLowerCase())).size === roster.length);
     show("Participants", roster);
-    people.clear();
     return roster;
   }
   let roster: ReturnType<typeof user>[] = [];
@@ -202,9 +199,14 @@ function preview(r: Route, ids: Snapshot, args: Snapshot, snapshots: Snapshot[],
     else check(m.chatId == null && object(m.channelIdentity) && m.channelIdentity.channelId === ids.channelId &&
       m.channelIdentity.teamId === ids.teamId && m.replyToId === (ids.replyId ? ids.messageId : null));
     check(object(m.body) && m.body.contentType === "text" && object(m.from) && object(m.from.user) &&
+      identifiers.guid.safeParse(m.from.user.id).success && m.from.user.userIdentityType === "aadUser" &&
+      m.from.application == null && m.from.device == null && m.onBehalfOf == null && m.policyViolation == null &&
+      m.eventDetail == null && (m.hostedContents == null || Array.isArray(m.hostedContents) && !m.hostedContents.length) &&
       Array.isArray(m.attachments) && !m.attachments.length && Array.isArray(m.mentions) && !m.mentions.length);
     show("Message", { id: m.id, parent: m.replyToId, author: safe(m.from.user.displayName),
-      authorId: safe(m.from.user.id), modified: safe(m.lastModifiedDateTime), text: safe(m.body.content) });
+      authorId: m.from.user.id, modified: safe(m.lastModifiedDateTime), version: safe(m.etag),
+      subject: m.subject == null ? null : safe(m.subject), summary: m.summary == null ? null : safe(m.summary),
+      text: safe(m.body.content) });
   }
   function body() {
     if (forward) {
