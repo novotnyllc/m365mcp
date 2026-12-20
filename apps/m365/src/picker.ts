@@ -79,6 +79,7 @@ const js = `(() => {
     picker.querySelector("[data-clear]").hidden = !search.value;
     picker.querySelector("[data-empty]").hidden = !active || visible > 0;
     if (!previous) return;
+    updateTally();
     for (const [node, open] of previous) {
       if (node.matches("details")) node.open = active || open;
       else expand(node, active || open);
@@ -179,23 +180,32 @@ const js = `(() => {
         }
       }
     }
-    let added = 0, removed = 0, selected = 0;
     for (const box of choices.values()) {
-      if (box.checked) selected++;
       const diff = box.checked !== box.hasAttribute("data-prior");
-      if (diff && box.checked) added++;
-      if (diff && !box.checked) removed++;
       const change = box.closest("label").querySelector("[data-change]");
       change.textContent = box.getAttribute("aria-invalid") === "true" ? text.missing :
         diff && text.replacing ? box.checked ? text.added : text.removed : "";
       change.dataset.removed = String(!box.checked);
     }
-    const counts = [text.selected + " " + selected];
-    if (text.replacing && (added || removed)) {
-      counts.push(text.added + " " + added, text.removed + " " + removed);
+    updateTally(announcement);
+  }
+  function updateTally(announcement) {
+    const total = picker.querySelectorAll('input[name="right"]:checked').length;
+    const counts = [text.selected + " " + total];
+    if (picker.hasAttribute("data-filtered")) {
+      // A collapsed service still matches the search. Only the filter hides a row.
+      const outside = picker.querySelectorAll('.pick-row[hidden] input[name="right"]:checked').length;
+      counts[0] = search.dataset.filteredCount.replace("{total}", total).replace("{outside}", outside);
+    }
+    if (text.replacing) {
+      const added = picker.querySelectorAll('input[name="right"]:checked:not([data-prior])').length;
+      const removed = picker.querySelectorAll('input[data-prior]:not(:checked)').length;
+      if (added || removed) counts.push(text.added + " " + added, text.removed + " " + removed);
     }
     if (announcement) counts.unshift(announcement);
-    picker.querySelector("[data-tally]").textContent = counts.join(" · ");
+    const tally = picker.querySelector("[data-tally]");
+    const message = counts.join(" · ");
+    if (tally.textContent !== message) tally.textContent = message;
   }
   function apply(control, preset) {
     if (picker.hasAttribute("data-filtered")) return;

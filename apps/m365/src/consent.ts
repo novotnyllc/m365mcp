@@ -13,6 +13,7 @@ const copy = (clientName: ClientName) => ({
   en: {
     subtitle: "For Microsoft 365",
     find: "Find a permission", clear: "Clear", noResults: "No matching permissions. Try another name or clear the search.",
+    filtered: "{total} selected overall · {outside} outside this search",
     reads: "Content and other individual reads", changes: "Changes requiring approval", programs: "Run JavaScript",
     approval: "Each action needs separate approval. ",
     request: `These choices let ${clientName} request a change. Nothing is sent, posted or changed here.`,
@@ -46,6 +47,7 @@ const copy = (clientName: ClientName) => ({
   es: {
     subtitle: "Para Microsoft 365",
     find: "Buscar un permiso", clear: "Borrar", noResults: "No hay permisos que coincidan. Prueba otro nombre o borra la búsqueda.",
+    filtered: "Selección total {total} · Fuera de la búsqueda {outside}",
     reads: "Contenido y otras consultas individuales", changes: "Cambios que requieren aprobación", programs: "Ejecutar JavaScript",
     approval: "La acción requiere aprobación aparte. ",
     request: `Estas opciones permiten a ${clientName} solicitar cambios. Aquí no se envía, publica ni modifica nada.`,
@@ -79,6 +81,7 @@ const copy = (clientName: ClientName) => ({
   ja: {
     subtitle: "Microsoft 365 向け",
     find: "権限を検索", clear: "クリア", noResults: "一致する権限はありません。別の名前を試すか、検索をクリアしてください。",
+    filtered: "選択済み 全{total}件 · 検索結果外 {outside}件",
     reads: "コンテンツとその他の個別の読み取り", changes: "承認が必要な変更", programs: "JavaScript を実行",
     approval: "実行には別途承認が必要です。",
     request: `選択すると ${clientName} が変更を提案できます。ここでは送信、投稿、変更は行いません。`,
@@ -469,7 +472,7 @@ export const renderChoices: NonNullable<BrokerOptions["renderChoices"]> = (_, ri
     ${available.length ? `<p class="pick-intro">${escape(accessNotice(available, text))}
       ${hasPresets ? `<span data-enhance data-reset hidden>${text.reset}</span>` : ""}</p>` : ""}
     ${searchable ? `<div class="pick-find" data-enhance hidden>
-      <input type="text" role="searchbox" inputmode="search" data-search autocomplete="off" maxlength="128" aria-label="${text.find}" placeholder="${text.find}">
+      <input type="text" role="searchbox" inputmode="search" data-search data-filtered-count="${text.filtered}" autocomplete="off" maxlength="128" aria-label="${text.find}" placeholder="${text.find}">
       <button type="button" data-clear hidden>${text.clear}</button>
     </div>
     <p data-empty role="status" hidden>${text.noResults}</p>` : ""}
