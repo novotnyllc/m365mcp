@@ -2,7 +2,7 @@
 
 Treat M365, Scope Ferry and the private fixture as separate deployments. Keep a private inventory of the account, zone, Worker IDs, active versions, approved code and config digests, SQLite namespaces and migration tags, client and resource IDs, key IDs, policy revisions and rollback targets. Keep secret values in the secret manager. Review every change against the current deployment and the [security contacts](../SECURITY.md).
 
-For a [single-member read deployment](individual-consent.md), keep invitations limited to the verified member and preserve read-only `approved` scopes and rights on updates and rollback. Retain the qualified `reviewed` response ceiling for renewal. Recheck externally granted permissions as that member with `--verify-consent --consent individual-read` after authorization changes. Keep writes and JavaScript disabled. Never widen directory consent to recover a failed check.
+For a single-member read deployment, keep invitations limited to the verified member and preserve read-only `approved` scopes and rights on updates and rollback. Retain the qualified `reviewed` response ceiling for renewal. After authorization changes, repeat the checks for the original consent mode. For [individual consent](individual-consent.md), verify as that member with `--verify-consent --consent individual-read`. For [tenant-wide consent](setup.md#obtain-tenant-approval-separately), verify the registered manifest with `--verify-consent --consent tenant`. Keep writes and JavaScript disabled. Never widen directory consent to recover a failed check.
 
 ## Publish a reviewed version
 
