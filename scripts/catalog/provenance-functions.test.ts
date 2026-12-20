@@ -3,7 +3,10 @@ import { createHash } from "node:crypto";
 import test from "node:test";
 import { numericFunctions } from "../../packages/graph/src/numeric-functions.ts";
 import { functionEvidence, functionSchema, scalarFunction } from "./provenance-functions.ts";
-import type { Transport } from "./resolution.ts";
+import { trustedReads, verifyPrerequisites, type Transport } from "./resolution.ts";
+import { evidenceReads } from "../../packages/graph/src/registry.ts";
+import { booleanCalculations, dateCalculations, textCalculations } from "../../packages/graph/src/reads/excel.ts";
+import { verifyWorkbookChain } from "./resolution-workbook.ts";
 
 test("reviewed numeric names and ordered wire keys stay pinned independently of compiler changes", () => {
   const names = Object.keys(numericFunctions).sort().map(name => [name, numericFunctions[name]]);
@@ -116,7 +119,6 @@ test("scalar Boolean functions use their exact flags, full argument order and cl
 test("date serial and text calculators require exact scalar types, outputs and selectors", () => {
   for (const [name, params, result] of [
     ["day", { serialNumber: "number" }, "number"],
-    ["days360", { startDate: "number", endDate: "number", method: "boolean" }, "number"],
     ["accrInt", { issue: "number", firstInterest: "number", settlement: "number", rate: "number",
       par: "number", frequency: "number", basis: "number", calcMethod: "boolean" }, "number"],
     ["exact", { text1: "text", text2: "text" }, "boolean"],
@@ -152,5 +154,35 @@ test("date serial and text calculators require exact scalar types, outputs and s
   }
   for (const name of ["now", "rept", "hyperlink", "dateValue", "workDay", "isText"]) {
     assert.equal(functionSchema(signature.replace("abs", name), operation), undefined);
+  }
+});
+
+test("only DAYS360 binds the reserved wire key method to a local Boolean named european", () => {
+  const body = { startDate: "startDate", endDate: "endDate", method: "european" };
+  const args = { driveId: "driveId", driveItemId: "driveItemId", startDate: "number", endDate: "number", european: "boolean" };
+  const check = (argumentsMap: object, bodyMap: object) => scalarFunction({ ...abs,
+    id: "excel.functions.days360", authority: "excel.functions.days360", path: abs.path.replace("abs", "days360"),
+    operationId: abs.operationId.replace("abs", "days360"),
+    preconditions: JSON.stringify({ ...binding, args: argumentsMap, body: bodyMap }) });
+  assert(check(args, body));
+  assert.throws(() => check({ ...args, european: "number" }, body));
+  assert.throws(() => check({ ...args, method: "boolean" }, body));
+  assert.throws(() => check(args, { ...body, method: "method" }));
+  assert.throws(() => check(args, { ...body, startDate: "european" }));
+  assert.throws(() => scalarFunction({ ...abs, preconditions: JSON.stringify({ ...binding,
+    args: { driveId: "driveId", driveItemId: "driveItemId", european: "number" }, body: { number: "european" } }) }));
+});
+
+test("each enrolled typed calculator has exact host, authority, argument shape and file issuers", () => {
+  const registered = trustedReads(evidenceReads);
+  verifyPrerequisites(registered);
+  const registry = new Map(registered.map(t => [t.id, t]));
+  const typed = [...booleanCalculations, ...dateCalculations, ...textCalculations];
+  for (const t of trustedReads(typed)) {
+    assert.deepEqual(registry.get(t.id), t);
+    assert(scalarFunction(t));
+    verifyWorkbookChain(t, registry);
+    assert.equal(JSON.parse(t.preconditions).workbookHelpers.length, 3);
+    assert.throws(() => scalarFunction({ ...t, path: t.path.replace("/me/drive/", "/drives/{drive-id}/") }));
   }
 });

@@ -180,6 +180,27 @@ function withoutDelivery(text: string) {
     .replace(/(?:送信|送)(?:は|を)?(?:しないで?|せずに?|らずに?|らないで?|しなくて|しません|る前に)/g, ' ');
 }
 
+// A recipient group is not a request to act on multiple messages. Keep
+// the object, polarity and unsupported-address checks on the full request.
+const replyAll = /\b(?:reply(?:ing)?|respond(?:ing)?|response|answer)[ -](?:to )?(?:all|everyone|everybody)\b|\b(?:respuesta|responder?|contestar?|contestacion) a tod[oa]s\b|全員(?:に|へ|への)?返信|返信先全員/u;
+
+function quotedDraft(text: string, keys: ReadonlySet<string>, acts: ReadonlySet<string>, noDelivery: boolean) {
+  if (keys.has('chat') || keys.has('channel') || keys.has('teams')) return;
+  const everyone = replyAll.test(text);
+  const forward = /\b(?:forward|forwarding|reenvio|reenviar?(?:lo|la)?)\b|転送/u.test(text);
+  if (!everyone && !forward) return;
+  // Reply-all is bound to participants in one message. An arbitrary
+  // audience or distribution list is a different request.
+  if (/\b(?:employees?|staff|company|organization|mailing list|distribution list|emplead[oa]s?|personal de|empresa|organizacion|lista de distribucion)\b|全社員|全社|社内全員|配布リスト/u.test(text))
+    return 'unsupported';
+  if (everyone && forward || forward && keys.has('reply') ||
+      !keys.has('draft') && !noDelivery || !acts.has('create') ||
+      ['send', 'edit', 'delete', 'move', 'share'].some(action => acts.has(action)) ||
+      /\b(?:bcc|cco|blind copy|copia oculta|automatic|automatica|rules?|reglas?)\b|自動|ルール|添付/u.test(text) ||
+      forward && /\b(?:cc|copy to|con copia)\b/u.test(text)) return 'unsupported';
+  return everyone ? 'mail.createReplyAll' : 'mail.createForward';
+}
+
 // Home changes are specific to the drive root and a single file format.
 // Replacing a file and replacing text inside it are different operations.
 function homeDocument(text: string, keys: ReadonlySet<string>, acts: ReadonlySet<string>) {
@@ -194,12 +215,12 @@ function homeDocument(text: string, keys: ReadonlySet<string>, acts: ReadonlySet
   if (targets.length !== 1 || ['move', 'delete', 'rename', 'send', 'share'].some(action => acts.has(action))) return;
   // Changing two literal operands inside a document is a text replacement.
   const operandsOnly = /\b(?:change|cambiar?) value (?:to|por) value\b/.test(text);
-  const replace = operandsOnly || /\b(?:replace|substitute|reemplazar?|sustituir|sustituye)\b|置換|置き換|差し替/u.test(text);
+  const replace = operandsOnly || /\b(?:replace|substitute|reemplazar?|sustituir|sustituye)\b|置換|置き換|書き換|差し替/u.test(text);
   if (replace === acts.has('create')) return;
   if (!replace && (!/\b(?:create|make|write|new|crear?|preparar?|nuev[oa]|escrib(?:e|ir))\b|作成|作っ|新規|新しい|保存して/u.test(text) ||
       /\b(?:shortcut|link|copy|attachment|acceso directo|enlace|copia|adjunto)\b|ショートカット|共有リンク|コピー|添付/u.test(text))) return;
   const content = text.replace(/\b(?:text file|(?:archivo|fichero) de texto)\b/g, 'file');
-  const operands = operandsOnly || /\b(?:replace|substitute) .+ (?:with|for|by) .+|\b(?:sustituye|sustituir|reemplazar?) .+ por .+|[^。]+を[^。]+に(?:置換|置き換|差し替)/u.test(content);
+  const operands = operandsOnly || /\b(?:replace|substitute) .+ (?:with|for|by) .+|\b(?:sustituye|sustituir|reemplazar?) .+ por .+|[^。]+を[^。]+に(?:置換|置き換|書き換|差し替)/u.test(content);
   if (replace && /\b(?:replace|substitute|reemplazar?|sustituye)\b[^.?!]*\b(?:file|document|presentation|slides?|archivo|documento|presentacion) (?:with|por|by)\b|(?:ファイル|文書|スライド)を.{1,30}に(?:置換|置き換)/u.test(text)) return;
   if (replace && !operands && !/\b(?:text|phrase|sentence|string|word (?:in|with)|texto|frase|palabra|cadena)\b|語句|文字列|文言|テキスト(?!ファイル)/u.test(content)) return;
   return 'files.' + targets[0] + (replace ? '.replaceInRoot' : '.createInRoot');
@@ -436,6 +457,8 @@ export function intent(text: string, tokens: string[]) {
   if (keys.has('step') && /\b(?:change|cambiar?) (?:the|this|el|este) (?:step|paso) .+ (?:to|por) .+/.test(normalized)) acts.add('rename');
   if (nameable && nameResult && !acts.has('create')) acts.add('rename');
   if (keys.has('task') && /\bcross\b.*\boff\b|\b(?:tachar|tacha|terminar|termina)\b|完了に|済みに/u.test(normalized)) acts.add('complete');
+  if (keys.has('comment') && keys.has('excel') && /^(?:put|place|pon|coloca)\b/.test(normalized)) acts.add('post');
+  if (keys.has('onenote') && /\bgive\b.*\b(?:a new|another) (?:section|page|notebook)\b/.test(normalized)) acts.add('create');
   if (keys.has('comment') && /コメント(?:を(?:入れ|付け|残)|し|する)/.test(normalized)) acts.add('post');
   if (keys.has('comment') && (acts.has('create') || /^(?:comment|comenta)\b/.test(normalized))) acts.add('post');
   if (acts.has('reply') && (keys.has('channel') || keys.has('post')) && acts.has('mention')) keys.add('reply');
@@ -457,6 +480,8 @@ export function intent(text: string, tokens: string[]) {
   }
   if (!noDelivery && /^email\s.*\bto\b/.test(normalized)) acts.add('send');
   if (/^draft\s/.test(text)) acts.add('create');
+  if (acts.has('forward') && keys.has('draft') && /\b(?:as (?:an? )?(?:unsent )?draft|como borrador)\b/u.test(normalized))
+    acts.add('create');
   if (keys.has('reply') && acts.has('create')) acts.add('reply');
   // In noun phrases, post/reply/reaction describe an existing object.
   if (/\b(?:this|that|the|a|channel|chat|teams|my|last|previous) post\b/.test(normalized) && !/\b(?:publish|announce|send|write)\b/.test(normalized)) acts.delete('post');
@@ -465,7 +490,7 @@ export function intent(text: string, tokens: string[]) {
   const stateQuestion = /^(?:[¿]?(?:tiene[n]?|hay|esta[n]?|existe|tengo|es|fue|se puede|tendria|trae|incluye|has|are|can we|does|do i|is there|could i|would i)\b)|(?:ある|ついてる|済み|完了|有効|です|ます|された|設定中)[?？]?$|(?:あるか|なのか|できるか|付いてい|か確認|か教え)/u.test(normalized);
   // State transitions carry a result value (e.g. checked, hidden or
   // 100%). A question about that state must stay in the read branch.
-  const transition = /\b(?:apply|give|set|mark|put|make|turn|switch|change|leave|raise|asigna|pon|coloca|deja|marca|sube|ajusta|establece|cambia)\b|設定|変え|変更|にして|にする|付けて|立てて/u.test(normalized);
+  const transition = /\b(?:apply|give|set|mark|tick|put|make|turn|switch|change|leave|raise|asigna|pon|coloca|deja|marca|sube|ajusta|establece|cambia)\b|設定|変え|変更|にして|にする|付けて|立てて/u.test(normalized);
   // Past participles and completion percentages are properties unless
   // a transition verb governs them. Imperatives such as "finish" stand alone.
   if (transition || /\b(?:dar? por|considerar?|declare)\b/.test(normalized)) {
@@ -505,6 +530,7 @@ export function intent(text: string, tokens: string[]) {
     .replace(/\b(rsvp|reply|respond|say|send (?:a|an)|(?:responde|contesta|dile|di)(?: al organizador)? que) no\b/g, '$1')
     .replace(/\b(?:without|no|sin) (?:any |sending |enviar )?(?:invit\w*|guests|attendees|asistentes|participants|participantes)\b/g, '')
     .replace(/\b(?:without|sin) (?:attachments?|adjuntos?|archivos adjuntos|copies|cc|copias)\b/g, '')
+    .replace(/履歴(?=の[^。!?]{0,24}(?:フォルダ|ファイル|メール))/gu, '値')
     .replace(/招待(?:状)?(?:を|は)?(?:せず|なし|しない|不要)/g, '');
   const enumerate = /\b(?:make|give me|prepare|compile|haz|dame|prepara) (?:a list of|an inventory|un inventario|una lista de)\b/.test(normalized) &&
     !keys.has('todo') && !keys.has('planner');
@@ -548,8 +574,14 @@ export function intent(text: string, tokens: string[]) {
     inFolder ? acts.has('create') && 'createInFolder' :
     acts.has('rename') ? 'renameFolder' : acts.has('create') && (keys.has('child') ? 'createChildFolder' : 'createFolder') :
     acts.has('rename') ? 'update' : acts.has('delete') ? 'delete' : acts.has('create') && 'create';
-  const outcome = disposition(request, { keys, acts, directed, calendar, readOnly, bulk, noDelivery });
-  return { keys, acts, outcome, contactAction, document, readOnly, directed, noDelivery, taskTarget, calendar, append, filing, bulk, existingNotebook };
+  const draftVariant = directed && !readOnly && !calendar
+    ? quotedDraft(normalized, keys, acts, noDelivery) : undefined;
+  // Keep independent bulk and account checks. Only the bound recipient
+  // quantifier (or the noun for a forward draft) has a different role.
+  const policyRequest = draftVariant === 'mail.createReplyAll' ? request.replace(replyAll, 'reply') :
+    draftVariant === 'mail.createForward' ? request.replace(/\b(?:reenvio|forwarding)\b/u, 'forward') : request;
+  const outcome = calendarAction === 'statement' ? 'paused' : disposition(policyRequest, { keys, acts, directed, calendar, readOnly, bulk, noDelivery });
+  return { keys, acts, outcome, draftVariant, contactAction, document, readOnly, directed, noDelivery, taskTarget, calendar, append, filing, bulk, existingNotebook };
 }
 
 type Intent = ReturnType<typeof intent>;
@@ -630,6 +662,7 @@ export function changeIntent(query: Intent, id: string, contextMatched = false) 
   const has = (key: string) => nouns.has(key);
   if (source === 'people') return has('contact') && !has('group') && !has('shared') && !has('photo') &&
     !has('files') && !has('sharepoint') && id === 'people.contacts.' + query.contactAction;
+  if (query.draftVariant && source !== 'mail') return false;
   const command = verb === 'add' || verb === 'append' ? 'create' : verb;
   if (!(acts.has(command) || (target === 'reply' && acts.has('reply') && source === 'mail'))) return false;
   if (source === 'sharepoint') {
@@ -666,6 +699,8 @@ export function changeIntent(query: Intent, id: string, contextMatched = false) 
     if (command === 'disable') return has('rule') && !has('files') && !has('sharepoint') && !has('teams') && !has('calendar');
     if (has('reaction') || has('onenote') || has('notebook') || has('rule') || has('contact') || has('reminder')) return false;
     if (has('chat') || has('channel') || has('teams') || has('post') || has('sharepoint') || has('calendar') || has('planner') || has('todo') || has('step') || has('task')) return false;
+    if (query.draftVariant || id === 'mail.createReplyAll' || id === 'mail.createForward')
+      return id === query.draftVariant && !has('meetings') && !has('folder') && !has('category');
     if (target === 'reply') return (has('mail') || has('draft') || has('message') || query.noDelivery) && acts.has('reply') && !has('automatic') && !has('meetings');
     if (acts.has('unsubscribe')) return command === 'unsubscribe' && (has('mail') || has('message') || has('subscription'));
     if (target === 'draft') return !acts.has('organize') && !has('flag') && !acts.has('reply') && !acts.has('send') &&

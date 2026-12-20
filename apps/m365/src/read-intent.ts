@@ -6,6 +6,8 @@ type Keys = ReadonlySet<string>;
 // rows, not necessarily to the enclosing selected chat, folder or calendar.
 const readFacets: Record<string, RegExp> = {
   enumerate: /\b(?:each|every|everyone|both|enumerate|more than one|cada|todo|ambos|ambas|enumer\w*|todos|todas|mas de un[ao]?)\b|各|一覧|列挙|並べ|全部|すべて|挙げ/,
+  recent: /\b(?:latest|recent\w*|last (?:use(?:d)?|work(?:ed)?|open(?:ed)?)|recientes?|ultim\w*)\b|直近|最近/,
+  presence: /\b(?:online status|presence|estado de conexion)\b|在席状況|在席状態/,
   selectedObject: /\b(?:this|that|selected|este|esta|ese|esa) (?:person|contact|message|item|persona|contacto|mensaje|elemento)\b|(?:この|その|選択した)(?:人|連絡先|メッセージ|[一1]件|[一1]通)/,
   primary: /\b(?:by default|por defecto)\b|通常の|標準の/,
   reminder: /\b(?:alerts?|notifications?|avisos?|alertas?|notificaciones?)\b|通知|アラート/,
@@ -28,7 +30,26 @@ export function readEvidence(text: string, keys: Keys) {
   if (keys.has('chat') && /[一1]件|[一1]通/.test(q)) facts.add('selectedObject');
   if (facts.has('selectedObject')) facts.add('detail');
   if ((keys.has('delegatedInbox') || keys.has('chat')) && facts.has('selectedObject')) facts.add('message');
-  if (keys.has('chat') && facts.has('role')) facts.add('member');
+  // Membership has two directions. A roster belongs to a team or
+  // channel. Membership of the current user selects a collection of teams.
+  if ((keys.has('chat') || keys.has('channel')) && facts.has('role')) facts.add('member');
+  if ((keys.has('team') || keys.has('teams')) &&
+      /\b(?:(?:i am|i['’]m|soy) (?:a |un )?(?:member|miembro)|pertenezco)\b|所属している|参加中の/.test(q))
+    facts.add('joined');
+  if (keys.has('lookup') && /\b(?:dependen? (?:directamente )?de|reportan? a) mi\b/.test(q)) facts.add('direct');
+  // A page title can mention contacts without changing the data owner.
+  if (keys.has('page') && (keys.has('notebook') || keys.has('onenote'))) facts.delete('contact');
+  if (keys.has('page') && /\b(?:pages|paginas)\b/.test(q)) facts.add('enumerate');
+  if (keys.has('page') && /^(?:read|lee|leeme)\b|読んで|読みたい/.test(q)) facts.add('content');
+  if (keys.has('mail')) {
+    if (/\b(?:time ?zone|huso horario|zona horaria|reloj)\b|タイムゾーン/.test(q)) facts.add('locale');
+    if (/\b(?:not (?:yet )?read|no (?:he|hemos) (?:abierto|leido))\b/.test(q)) facts.add('unread');
+  }
+  if (/\bdiar(?:y|ies)\b/.test(q) && (keys.has('event') || keys.has('shared'))) facts.add('calendar');
+  if (facts.has('calendar')) {
+    if (/\b(?:side|secondary|alternative|extra) calendar\b/.test(q)) facts.add('named');
+    if (/\b(?:open slots?|gaps?|huecos?|horas libres)\b/.test(q)) facts.add('schedule');
+  }
   if (keys.has('chat') && facts.has('pinned')) facts.add('favorites');
   if (/\b(?:compartimos|compartis|comparti[ds]\w*|in common|jointly)\b|共同(?:で|利用|編集)|共用/.test(q))
     facts.add('shared');
@@ -80,7 +101,7 @@ function task(text: string, keys: Keys) {
       if (/\b(to me|mine|my|mis|me|a mi|tengo|tengamos)\b|自分|私/.test(text)) return 'tasks.planner.assigned';
     }
     if (keys.has('favorites')) return 'tasks.planner.favorites';
-    if (keys.has('plan') && /\b(recent|recently|recientes|ultimos|ultimamente|recientemente)\b|最近/.test(text)) return 'tasks.planner.recentPlans';
+    if (keys.has('plan') && !keys.has('task') && (keys.has('recent') || /recientemente|最近/.test(text))) return 'tasks.planner.recentPlans';
     if (/\b(descriptions?|checklists?|references?|descripcion|referencias?|lista de comprobacion)\b|説明|チェックリスト|参照/.test(text) && !keys.has('count'))
       return 'tasks.planner.details';
     if (keys.has('bucket') && childCollection(text, /バケット/, /タスク/)) return 'tasks.planner.bucketTasks';
@@ -154,7 +175,11 @@ function notes(text: string, keys: Keys) {
 // A location and its library are separate from list schemas, content types
 // and item fields. A missing library must never fall back to another origin.
 export function libraryIntent(text: string): string | null | undefined {
-  if (!/\b(librar(?:y|ies)|bibliotecas?)\b|ライブラリ/.test(text)) return;
+  const library = /\b(librar(?:y|ies)|bibliotecas?)\b|ライブラリ/.test(text);
+  const folder = /\b(folders?|carpetas?)\b|フォルダ/.test(text);
+  const item = /\b(files?|archivos?|ficheros?)\b|ファイル/.test(text);
+  if (!library && !(folder || item)) return;
+  if (!library && /\b(?:chat|channel|canal|posts?|messages?|mensajes?|mail|correo|onedrive)\b|チャット|チャネル|メール|投稿/.test(text)) return;
   if (/\b(columns?|fields?|content types?|columnas?|campos?|tipos? de contenido|list (?:and|or)|lista (?:y|o)|lists|listas)\b|列|フィールド|コンテンツタイプ|リスト/.test(text)) return;
   const team = /\b(teams?|equipos?)\b|チーム/.test(text);
   const group = /\b(groups?|grupos?)\b|グループ/.test(text);
@@ -164,7 +189,17 @@ export function libraryIntent(text: string): string | null | undefined {
   if (!origins) return;
   if (/\b(contents?|download|sharing links?|contenido|descargar?|enlaces?|onedrive)\b|本文|共有リンク|ダウンロード/.test(text)) return null;
   const root = /\b(top[ -]level|root|primer nivel|ra[ií]z)\b|最上位|ルート|直下/.test(text);
-  if (root) return team ? 'files.teams.root' : group ? 'files.shared.root' : 'files.sharepoint.root';
+  const origin = team ? 'files.teams.' : group ? 'files.shared.' : 'files.sharepoint.';
+  const navigate = /\b(?:browse|navigate|explore|drill|explorar?|navegar?|recorrer|recorre)\b|たど|辿|参照|探索/.test(text);
+  if (root && library) return origin + (navigate ? 'browse' : 'root');
+  const metadata = /\b(?:inspect|metadata|size|details?|modified|timestamp|detalles?|tamano|tamaño|metadatos|modificaci[oó]n)\b|詳細|サイズ|更新日時|メタデータ/.test(text);
+  const children = /\b(?:children|subfolders?|subcarpetas?|inside|within|dentro|files|archivos|ficheros)\b|フォルダー?(?:内|の中|直下)|サブフォルダ/.test(text);
+  // A selected SharePoint list item uses listId/itemId. Do not silently
+  // exchange that selection for a driveId/driveItemId pair.
+  if (site && item && /\b(?:item|elemento|registro)\b|項目|アイテム/u.test(text)) return;
+  if (folder && (children || navigate)) return origin + 'children';
+  if ((item || folder) && metadata) return origin + 'get';
+  if (!library) return;
   const primary = /\b(default|predeterminad[oa])\b|既定/.test(text);
   if (primary) return site ? 'files.sharepoint.default' : group ? 'files.shared.library' : null;
   if (/\b(libraries|bibliotecas)\b|ライブラリ(?:名)?(?:の|を)?一覧|(?:どんな|どのような|利用できる)(?:ドキュメント)?ライブラリ/.test(text))
@@ -191,6 +226,7 @@ function site(text: string, keys: Keys) {
     if (keys.has('root')) return 'sharepoint.taxonomy.terms';
     return;
   }
+  if (keys.has('site') && keys.has('child') && !list && !keys.has('page')) return 'sharepoint.sites.children';
   if (/\b(subsites?|subsitios?)\b|サブサイト/.test(text)) return 'sharepoint.sites.children';
   if (keys.has('followed') && keys.has('site')) return 'sharepoint.sites.followed';
   if (keys.has('root') && keys.has('site')) return 'sharepoint.sites.root';
@@ -290,8 +326,8 @@ function teams(text: string, keys: Keys) {
     return 'teams.channels';
   }
   if (keys.has('presence') && !member && !keys.has('history')) return 'teams.presence';
-  if (member) return 'teams.members';
   if (keys.has('joined')) return 'teams.joined';
+  if (member) return 'teams.members';
 }
 
 function people(text: string, keys: Keys) {
@@ -429,9 +465,43 @@ function mail(text: string, keys: Keys) {
   if (/\b(latest|recent|recentes|recientes|ultimos|newest|emails|messages|correos|mensajes)\b|一覧|最新|最近/.test(text)) return 'mail.list';
 }
 
+// Workbook selectors issued by the file-list flow are not interchangeable
+// with a worksheet/table selected under another drive or lookup contract.
+function listedWorkbook(text: string, keys: Keys) {
+  if (!keys.has('excel') && !keys.has('xlsx')) return;
+  if (!/\b(?:file list(?:ing)?|listed (?:excel )?workbook|lista(?:do)? de (?:archivos|ficheros))\b|ファイル一覧/u.test(text)) return;
+  if (keys.has('exactRoot') || keys.has('shared') || keys.has('sharepoint') ||
+      /\b(?:by name|por nombre|font|fill|borders?|charts?|fuente|relleno|bordes?|graficos?)\b|名前で|フォント|罫線|グラフ/u.test(text)) return null;
+  if (/\b(?:range|rango|[a-z]{1,3}[1-9]\d{0,6})\b|セル範囲/u.test(text)) return 'excel.drive.range';
+  const table = keys.has('table');
+  if (table === keys.has('worksheet')) return null;
+  const singular = /\b(?:(?:this|that|selected|este|esta|esa|ese) (?:sheet|worksheet|table|hoja|tabla)|details?|detalles?)\b|(?:この|その|指定した)(?:ワーク)?(?:シート|テーブル)|詳細/u.test(text);
+  return 'excel.drive.' + (table ? 'table' : 'worksheet') + (singular ? '' : 's');
+}
+
+// A conflict is a terminal read decision, distinct from a request without
+// an entity preference. Resolve it before any grant or schema tie-break.
+const incompatibleTargets = [
+  ['chat', 'channel'], ['recording', 'transcript'], ['webinar', 'townhall'],
+  ['todo', 'planner'], ['onenote', 'sharepoint'],
+] as const;
+
+export function readDecision(text: string, keys: Keys) {
+  if (incompatibleTargets.some(([left, right]) => keys.has(left) && keys.has(right)))
+    return { kind: 'ambiguous' } as const;
+  if (keys.has('recording') && /\b(?:play(?:back)?|watch|stream|download\w*|descarga\w*|reproduc\w*)\b|視聴|再生|ダウンロード/u.test(text))
+    return { kind: 'unsupported' } as const;
+  const workbook = listedWorkbook(text, keys);
+  if (workbook === null) return { kind: 'unsupported' } as const;
+  if (workbook) return { kind: 'rank', scope: 'excel.drive.', library: undefined, preferred: workbook } as const;
+  const library = libraryIntent(text);
+  if (library === null) return { kind: 'ambiguous' } as const;
+  return { kind: 'rank', scope: readScope(keys), library, preferred: library ?? readIntent(text, keys) } as const;
+}
+
 // A scope is a constraint on every result, including runners-up. Never
 // substitute personal data for a shared resource or change task providers.
-export function readScope(keys: Keys): string | undefined {
+function readScope(keys: Keys): string | undefined {
   if (keys.has('exactRoot')) return 'files.drive.root.byName.';
   if (keys.has('contact') && keys.has('shared')) return 'people.shared.';
   if (keys.has('delegatedInbox')) return 'mail.shared.';
@@ -477,7 +547,7 @@ export function readIntent(text: string, keys: Keys): string | undefined {
       if (/\b(?:questions?|fields?|preguntas?|campos?)\b|質問|設問/.test(q)) return prefix + 'registrationQuestions';
       return prefix + 'registrationSettings';
     }
-    if (/\b(presenters?|speakers?|presenting|presentadores?|ponentes?)\b|登壇者|発表者|講演者/.test(q)) return prefix + 'presenters';
+    if (/\b(presenters?|speakers?|presenting|presentadores?|ponentes?)\b|登壇|発表者|講演者/.test(q)) return prefix + 'presenters';
     if (!has('attendance') && /\b(sessions?|sesion(?:es)?)\b|セッション/.test(q))
       return prefix + (has('detail') && !/\b(sessions|sesiones)\b|一覧/.test(q) ? 'session' : 'sessions');
   }
@@ -506,6 +576,10 @@ export function readIntent(text: string, keys: Keys): string | undefined {
   }
   if (has('excel') && !(has('xlsx') && /\b(saved|stored|guardado|guardados)\b|保存済/.test(q))) return;
   if ([has('onenote'), has('sharepoint'), has('planner') || has('todo')].filter(Boolean).length > 1) return;
+  // Role and document type identify the container more precisely than
+  // unqualified nouns in its title or contents.
+  if (has('channel') && has('member') && has('role')) return teams(q, keys);
+  if (has('files') && has('docx') && has('content') && !has('mail') && !has('attachment')) return 'files.document.docx';
   if (has('note') && /outlook/.test(q)) return mail(q, keys);
   if (has('delegatedInbox')) return delegatedInbox(q, keys);
   if (has('onenote') || has('notebook') && !has('sharepoint') && !has('files')) return notes(q, keys);

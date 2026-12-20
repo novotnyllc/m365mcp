@@ -8,6 +8,8 @@ import { compileSelection } from "../../apps/m365/src/registration.ts";
 
 // Natural variants distinct from both catalog labels and the retrieval benchmark.
 const cases = [
+  ["mail.createReplyAll", "Prepare a reply-all draft to this email", "Guarda una respuesta a todos como borrador de correo", "このメールへの全員返信を下書きにして"],
+  ["mail.createForward", "Draft a forward of this email to Sam", "Redacta un borrador para reenviar este mensaje", "メールの転送用の下書きを作って"],
   ["excel.comments.create", "Post a comment on cell J12 in my Excel workbook", "Deja un comentario en la celda C8 de Excel", "ExcelのセルB2にコメントを付けて"],
   ["excel.worksheets.add", "Add a blank tab to this Excel workbook", "Crea una hoja nueva en el libro de Excel", "Excelのブックに新しいシートを追加して"],
   ["files.text.createInRoot", "Make a plain text file at the top of OneDrive", "Crea un fichero de texto en la raíz de OneDrive", "OneDriveの最上位にテキストファイルを作って"],
@@ -297,5 +299,43 @@ test("standalone creation keeps its own ID and cannot become an invitation", asy
         await assert.rejects(request({ op }), { code: "unavailable" });
       }
     }
+  }
+});
+
+test("quoted drafts require a current read, disclose exclusions and never substitute delivery", async () => {
+  for (const op of ["mail.createReplyAll", "mail.createForward"]) {
+    const [, ...tasks] = cases.find(([name]) => name === op);
+    for (const [i, locale] of ["en", "es", "ja"].entries()) {
+      const detail = await selection.discovery.discover(grant(), { op, locale }, {});
+      assert.match(detail, /requires .*mail\.read/);
+      assert.match(detail, /mail\.list/);
+      assert.match(detail, /Bcc|Cco/);
+      assert.match(detail, /Save only|Solo se guarda|送信しません/);
+      if (op === "mail.createForward") assert.match(detail, /cc .*\[\]/);
+      for (const current of [grant("mail.read"), grant(undefined, "mail.read")]) {
+        await assert.rejects(selection.discovery.discover(current, { op, locale }, {}), { code: "unavailable" });
+        const reply = await selection.discovery.discover(current, { task: tasks[i], locale }, {})
+          .catch(error => { assert.equal(error.code, "unavailable"); return ""; });
+        assert.doesNotMatch(reply, /mail\.|intentId|approvalUrl/);
+      }
+    }
+  }
+  for (const [locale, task] of [
+    ["en", "Send a reply to everyone on this email"],
+    ["es", "Reenvía este mensaje de correo ahora"],
+    ["ja", "このメールを全員に返信して送信して"],
+    ["en", "Draft a reply-all with Bcc for my email"],
+    ["es", "Prepara un borrador de reenvío con copia a Marta"],
+    ["ja", "添付ファイル付きの転送の下書きを作成して"],
+    ["en", "Draft a reply to all employees from this email"],
+    ["es", "Prepara un borrador de respuesta a todos los empleados"],
+    ["ja", "全社員に全員返信の下書きを作成して"],
+    ["en", "Draft a reply to all emails in the inbox"],
+    ["es", "Prepara una respuesta a todos los correos como borrador"],
+    ["ja", "全員返信の下書きを作成しないで"],
+  ]) {
+    const reply = await selection.discovery.discover(grant(), { task, locale }, {})
+      .catch(error => { assert.equal(error.code, "unavailable"); return ""; });
+    assert.doesNotMatch(reply, /intentId|approvalUrl| off\n/, task);
   }
 });
