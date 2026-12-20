@@ -293,12 +293,23 @@ export const renderChoices: NonNullable<BrokerOptions["renderChoices"]> = (_, ri
   const locale = localeFor(context.language);
   const text = (context.clientName === checkName ? checkNotices : notices)[locale];
   const available = reachable(rights, "eligible");
-  const searchable = available.length > 30;
+  const compactThreshold = 30;
+  const searchable = available.length > compactThreshold;
   const labels = new Map(available.map(right => [right.id, describeChoice(right, locale).label]));
   if (!available.length && !context.pending.length) return `<p lang="${locale}">${text.empty}</p>`;
   const groups = Map.groupBy([...available, ...context.pending], workload);
   const selected = new Set(context.selected);
   const prior = new Set(context.prior ?? context.selected);
+  // Keep large renewals navigable. A draft difference or a missing prerequisite
+  // still opens its own service and topic, including cross-service dependencies.
+  const compact = prior.size > compactThreshold;
+  const ready = compact ? new Set(reachable(available.filter(r => selected.has(r.id)), "selected").map(r => r.id)) : undefined;
+  function showChoices(items: Choice[]) {
+    return items.some(({ right: { id } }) => {
+      if (!ready) return selected.has(id) || prior.has(id);
+      return selected.has(id) !== prior.has(id) || (selected.has(id) && !ready.has(id));
+    });
+  }
 
   // Only approved choices may appear in instructions or enhanced controls.
   function requirements(right: Right) {
@@ -329,7 +340,8 @@ export const renderChoices: NonNullable<BrokerOptions["renderChoices"]> = (_, ri
     const reference = explanation ? ` aria-describedby="${explanation}"` : "";
     const scopes = !explanation && right.scopes.length ? `<code>${escape(right.scopes.join(" "))}</code>` : "";
     const topic = right.readChoice?.title[locale] ?? "";
-    return `<label class="pick-row"${searchable && topic ? ` data-topic="${escape(topic)}"` : ""}><input type="checkbox" autocomplete="off" data-access="${access}"${reference}${rules}${prior.has(right.id) ? " data-prior" : ""} name="right" value="${escape(right.id)}"${checked}>
+    const kind = right.mode ? "program" : right.effect === "read" ? "read" : "change";
+    return `<label class="pick-row" data-kind="${kind}"${searchable && topic ? ` data-topic="${escape(topic)}"` : ""}><input type="checkbox" autocomplete="off" data-access="${access}"${reference}${rules}${prior.has(right.id) ? " data-prior" : ""} name="right" value="${escape(right.id)}"${checked}>
       <span><strong>${escape(label)}</strong> <span data-change></span> ${status}
       ${impact}${hint}</span>${scopes}</label>${more}`;
   }
@@ -376,8 +388,9 @@ export const renderChoices: NonNullable<BrokerOptions["renderChoices"]> = (_, ri
       const rows = () => group.map(item => action(item, false)).join("");
       if (!topic || !info || group.length < 4 ||
           !group.every(item => item.right.readChoice?.title[locale] === info.title[locale])) return rows();
-      const open = group.some(c => selected.has(c.right.id) || prior.has(c.right.id));
-      const summary = `<summary>${escape(info.title[locale])} (${group.length})<span data-picked></span></summary>`;
+      const open = showChoices(group);
+      const picked = group.filter(item => selected.has(item.right.id)).length;
+      const summary = `<summary>${escape(info.title[locale])} (${group.length})<span data-picked>${picked ? " · " + text.selected + " " + picked : ""}</span></summary>`;
       if (!info.impact.en || !group.every(item => item.right.readChoice?.impact === info.impact &&
           (!item.right.readChoice.content || topic === "excel.functions.text") &&
           item.right.scopes.join(" ") === right.scopes.join(" "))) {
@@ -422,11 +435,12 @@ export const renderChoices: NonNullable<BrokerOptions["renderChoices"]> = (_, ri
     const items = available.filter(right => workload(right) === id).map(r => choice(r, locale));
     const pending = context.pending.filter(right => workload(right) === id);
     const { state, buttons } = controls(items, title);
-    const expanded = groups.size === 1 || items.some(c => selected.has(c.right.id) || prior.has(c.right.id));
+    const expanded = (!compact && groups.size === 1) || showChoices(items);
     const header = `<div class="pick-head">
       <h2><button data-expand aria-controls="pick-${index}" aria-expanded="true" type="button" disabled>
         ${workloadIcon(id)}
         <span class="pick-caption"><span class="pick-name">${escape(title)}</span>${items.length ? state : ""}
+        ${items.length ? '<span hidden data-summary></span>' : ""}
         ${pending.length ? `<span class="pick-wait">${items.length ? text.somePending : text.pending}</span>` : ""}
         </span>${pickerChevron}
       </button></h2>${buttons}</div>`;
@@ -444,7 +458,6 @@ export const renderChoices: NonNullable<BrokerOptions["renderChoices"]> = (_, ri
     return `<section class="pick-group" data-workload="${escape(id)}" aria-label="${escape(title)}"
         ${items.length ? "data-block" : ""}${expanded ? " data-open" : ""}>
       ${header}
-      ${separate.length ? '<p hidden data-separate class="pick-alert"></p>' : ""}
       <div id="pick-${index}">${jump}${rows}${independent.filter(part => part.length).map(part => section(part, false)).join("")}
       ${holds ? `<div class="pick-section pick-pending"><strong>${text.pending}</strong><ul>${holds}</ul></div>` : ""}
       </div></section>`;
@@ -452,7 +465,7 @@ export const renderChoices: NonNullable<BrokerOptions["renderChoices"]> = (_, ri
   const hasPresets = available.some(r => choice(r, locale).access !== "individual");
   const shared = available.filter(r => r.scopes.includes("Mail.ReadWrite")).length > 1;
   return `<div class="access-picker" lang="${locale}" data-mixed="${text.mixed}" data-missing="${text.missing}" data-selected="${text.selected}"
-    data-added="${text.added}" data-removed="${text.removed}"${prior.size ? " data-replacing=\"yes\"" : ""}>
+    data-added="${text.added}" data-removed="${text.removed}" data-read="${text.read}" data-changes="${text.changes}"${prior.size ? " data-replacing=\"yes\"" : ""}>
     ${available.length ? `<p class="pick-intro">${escape(accessNotice(available, text))}
       ${hasPresets ? `<span data-enhance data-reset hidden>${text.reset}</span>` : ""}</p>` : ""}
     ${searchable ? `<div class="pick-find" data-enhance hidden>
