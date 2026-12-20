@@ -253,6 +253,8 @@ function people(text: string, keys: Keys) {
 function calendar(text: string, keys: Keys) {
   if (keys.has('shared')) return keys.has('calendar') && !keys.has('event') && !keys.has('view') && !keys.has('schedule')
     ? 'calendar.shared.calendars' : undefined;
+  if (keys.has('reminder') && keys.has('calendar') && !keys.has('event') &&
+      !keys.has('named') && !keys.has('group')) return 'calendar.personal.reminders';
   if (keys.has('attachment')) {
     if (keys.has('group')) return 'calendar.groups.attachments';
     return keys.has('named') ? 'calendar.personal.namedAttachments' : 'calendar.personal.attachments';

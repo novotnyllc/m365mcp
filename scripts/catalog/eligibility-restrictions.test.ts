@@ -112,3 +112,26 @@ test("personal OneDrive bundles require the drive restriction and three explicit
   input.resourcePages.delete("beta:resources/drive.md");
   assert.throws(() => check(row, input), /resource evidence/);
 });
+
+test("goal.tasks forbids direct task retrieval without deciding the count or ordinary goal and task reads", () => {
+  const row = { ...operation("/planner/goals/{plannerGoal-id}/tasks/{plannerTask-id}"),
+    id: "beta:planner.goals.GetTasks", operationId: "planner.goals.GetTasks", topic: "Tasks" };
+  const goal = "beta:api/plannergoal-get.md";
+  const task = "beta:api/plannertask-get.md";
+  const input = {
+    models: new Map([[row.id, {parent: "microsoft.graph.plannerGoal", target: "microsoft.graph.plannerTask"}]]),
+    pageScopes: new Map([[goal, ["Tasks.Read", "Tasks.ReadWrite"]], [task, ["Group.Read.All", "Group.ReadWrite.All", "Tasks.Read", "Tasks.ReadWrite"]]]),
+    apiRequests: new Map([[goal, new Set(["GET /planner/goals/{}"])], [task, new Set(["GET /planner/tasks/{}"])]]),
+    resourcePages: new Map([
+      ["beta:resources/plannergoal.md", "The tasks associated with the goal. This relationship doesn't support direct retrieval or `$expand`. " +
+        "To identify the goals associated with a task, read the **goalIds** property of the [plannerTask]"],
+      ["beta:resources/plannertask.md", "|goalIds|String collection|Read-only. The IDs of the goals associated with the task."],
+    ]),
+  };
+  assert.equal(check(row, input).kind, "excluded");
+  for (const path of ["/planner/goals/{plannerGoal-id}", "/planner/goals/{plannerGoal-id}/tasks/$count", "/planner/tasks/{plannerTask-id}"]) {
+    assert.equal(check({ ...row, path }, input).kind, "pending");
+  }
+  input.resourcePages.delete("beta:resources/plannergoal.md");
+  assert.throws(() => check(row, input), /resource evidence/);
+});

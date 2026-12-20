@@ -8,7 +8,7 @@ function invalid(): never {
 
 // Accept common OneNote layout and typography only. Do not interpret external
 // stylesheets, CSS selectors, positioning tricks or custom properties.
-function simpleStyle(style: string) {
+export function simpleStyle(style: string) {
   return style.split(";").every(part => {
     const declaration = part.trim().toLowerCase();
     if (!declaration) return true;

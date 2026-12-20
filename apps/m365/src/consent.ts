@@ -38,6 +38,8 @@ const copy = (clientName: ClientName) => ({
     separate: "Separate permissions", separateHelp: "Select these individually. Presets never turn them on.",
     reset: "A group preset clears custom choices in that group, including separate permissions.",
     messages: "Messages and folders", drafts: "Drafts",
+    clearGroup: (name: string) => "Clear " + name + " selections",
+    clearedGroup: (name: string) => name + " selections cleared. Review to confirm.",
     off: "Off", read: "Read", both: "Read & write", write: "Write", mixed: "Mixed",
     added: "Added", removed: "Removed", selected: "Selected", privacy: "What the client can see",
   },
@@ -69,6 +71,8 @@ const copy = (clientName: ClientName) => ({
     separate: "Elegir por separado", separateHelp: "Los ajustes del grupo no activan estas opciones.",
     reset: "Un ajuste del grupo restablece sus opciones individuales, incluidos los permisos separados.",
     messages: "Mensajes y carpetas", drafts: "Borradores",
+    clearGroup: (name: string) => "Borrar selección de " + name,
+    clearedGroup: (name: string) => "Se ha borrado la selección de " + name + ". Revisa los cambios para confirmarlos.",
     off: "Desactivado", read: "Lectura", both: "Lectura y escritura", write: "Escritura", mixed: "Mixto",
     added: "Añadidas", removed: "Eliminadas", selected: "Seleccionadas", privacy: "Información que verá el cliente",
   },
@@ -100,6 +104,8 @@ const copy = (clientName: ClientName) => ({
     separate: "個別に選択", separateHelp: "一括設定では有効になりません。",
     reset: "一括設定を適用すると、対象グループ内の個別の権限と例外がすべて解除されます。",
     messages: "メッセージとフォルダー", drafts: "下書き",
+    clearGroup: (name: string) => name + " の選択をすべて解除",
+    clearedGroup: (name: string) => name + " の選択を解除しました。変更を確認して確定してください。",
     off: "オフ", read: "読み取り", both: "読み書き", write: "書き込み", mixed: "混在",
     added: "追加", removed: "削除", selected: "選択済み", privacy: "クライアントに表示される情報",
   },
@@ -213,13 +219,20 @@ export const subtitle = (language: string | null) => notices[localeFor(language)
 export const startSummary = (language: string | null) => notices[localeFor(language)].start;
 export const acceptedSummary = (language: string | null) => notices[localeFor(language)].accepted;
 
+const workbookNotice = {
+  en: "Microsoft grants broader file editing access. Here only .xlsx files in your work OneDrive without a sharing indicator qualify. The write has no version condition. ",
+  es: "Microsoft concede un permiso más amplio de edición de archivos. Aquí solo se admiten archivos .xlsx de tu OneDrive de trabajo sin indicador de uso compartido. El cambio se envía sin condición de versión. ",
+  ja: "Microsoft の権限はファイル編集全般に及びます。ここで対象になるのは自分の職場用 OneDrive にある共有表示のない .xlsx ファイルだけです。変更要求にはバージョンの条件を付けません。",
+};
+
 export const describeChoice: NonNullable<BrokerOptions["describeChoice"]> = (right: PickerRight, language) => {
   const locale = localeFor(language);
   if (right.individualChoice) {
     // The review also describes withdrawn permissions. Keep each exact
     // consequence tied to a later approval, separate from the current form.
     const approval = right.effect === "read" ? "" : notices[locale].approval;
-    return { label: right.individualChoice.label[locale], description: approval + right.individualChoice.impact[locale] };
+    const fileAccess = right.id === "excel.comments.create" || right.id === "excel.worksheets.add" ? workbookNotice[locale] : "";
+    return { label: right.individualChoice.label[locale], description: approval + fileAccess + right.individualChoice.impact[locale] };
   }
   if (right.readChoice && right.effect === "read" && !right.mode) {
     const { label, impact, photo, content } = right.readChoice;
@@ -327,7 +340,13 @@ export const renderChoices: NonNullable<BrokerOptions["renderChoices"]> = (_, ri
       const size = choices.filter(c => c.access === "read" || includeWrites && c.access === "write").length;
       return size >= 10 ? " (" + size + ")" : "";
     };
-    const buttons = !read && !write ? "" : `<div data-enhance hidden class="pick-options" role="group" aria-label="${escape(title)}">
+    if (!read && !write) {
+      const buttons = choices.length ? `<div data-enhance hidden class="pick-options">
+        <button type="button" data-clear-group aria-disabled="true" data-cleared="${escape(text.clearedGroup(title))}">${escape(text.clearGroup(title))}</button>
+      </div>` : "";
+      return { state, buttons };
+    }
+    const buttons = `<div data-enhance hidden class="pick-options" role="group" aria-label="${escape(title)}">
       <button type="button" data-preset="off">${text.off}</button>
       ${read ? `<button type="button" data-preset="read">${text.read}${count(false)}</button>` : ""}
       ${write ? `<button type="button" data-preset="write">${escape(writeLabel)}${count(true)}</button>` : ""}
@@ -427,7 +446,7 @@ export const renderChoices: NonNullable<BrokerOptions["renderChoices"]> = (_, ri
       <button type="button" data-clear hidden>${text.clear}</button>
     </div>
     <p data-empty role="status" hidden>${text.noResults}</p>` : ""}
-    <p ${available.length ? "data-enhance " : ""}hidden data-tally role="status"></p>
+    <p ${available.length ? "data-enhance " : ""}hidden data-tally role="status" aria-atomic="true"></p>
     ${sections.join("")}
     ${shared ? `<p class="pick-info">${text.shared}</p>` : ""}
     ${available.length ? `<p class="pick-info"><strong>${text.privacy}</strong> ${text.profile}</p>` : ""}

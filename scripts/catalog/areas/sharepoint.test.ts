@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { classify, review, type Source } from "../families.ts";
-import { reads } from "../../../packages/graph/src/reads/sharepoint.ts";
+import { pendingSiteReads, reads as currentReads } from "../../../packages/graph/src/reads/sharepoint.ts";
 import { trustedReads } from "../resolution.ts";
 import { area, assertEvidence, resolutions } from "./sharepoint.ts";
+
+const reads = [...currentReads, ...pendingSiteReads];
 
 function operation(method: string, path: string, documentation: readonly string[] = [], version = "v1.0"): Source {
   return {
@@ -227,4 +229,47 @@ test("taxonomy decisions require the pinned resource and the exact request, resp
   assert.throws(() => assertEvidence({ ...evidence, models: new Map() }), /taxonomy model/);
   assert.throws(() => assertEvidence({ ...evidence,
     resourcePages: new Map([["beta:resources/termstore-set.md", page]]) }), /taxonomy definition/);
+});
+
+test("site term navigation requires reciprocal, versioned request and schema evidence with separate rights", () => {
+  const siteStore = site + "/termStore";
+  const direct = siteStore + "/sets/{set-id}/terms/{term-id}";
+  const grouped = siteStore + "/groups/{group-id}/sets/{set-id}/terms/{term-id}";
+  for (const version of ["v1.0", "beta"]) {
+    const doc = "termstore-term-get";
+    const page = version + ":api/" + doc + ".md";
+    const scopes = ["TermStore.Read.All", "TermStore.ReadWrite.All"];
+    const routes = [direct, grouped].map((path, index) => {
+      const row = operation("GET", path, [doc], version);
+      assert(row.kind === "operation");
+      const operationId = "sites.termStore." + (index ? "groups." : "") + "sets.GetTerms";
+      return { ...row, id: version + ":" + operationId, operationId, scopes, grouped: [index ? direct : grouped],
+        parameters: ["site-id", ...(index ? ["group-id"] : []), "set-id", "term-id", "$select", "$expand"] };
+    });
+    const term = "microsoft.graph.termStore.term";
+    const model = { response: term, target: term, parent: "microsoft.graph.termStore.set" };
+    const requests = routes.map(r => "GET " + r.path.replace(/\{[\w-]+\}/g, "{}"));
+    const evidence = {
+      sources: routes, groupSchemas: new Map(routes.map(r => [r.id, "same"])), pageScopes: new Map([[page, scopes]]),
+      apiRequests: new Map([[page, new Set(requests)]]), models: new Map(routes.map(r => [r.id, model])),
+    };
+    assertEvidence(evidence);
+    const [plain, explicit] = routes;
+    assert(plain && explicit);
+    const proofs = routes.map(r => resolutions.find(p => p.sourceId === r.id));
+    const [a, b] = proofs;
+    assert(a && b && a.kind !== "excluded" && b.kind !== "excluded");
+    assert.equal(a.projection, b.projection);
+    assert.equal(b.authority, "sharepoint.taxonomy.groupTerm");
+    assert.equal(b.paging, "single");
+    assert.notEqual(a.preconditions, b.preconditions);
+    assert.notEqual(a.authority, b.authority);
+    for (const change of [
+      { grouped: [] }, { body: true }, { selector: "groups" }, { scopes: ["TermStore.ReadWrite.All"] },
+      { parameters: plain.parameters }, { path: direct }, { method: "POST" },
+    ]) assert.throws(() => assertEvidence({ ...evidence, sources: [plain, { ...explicit, ...change }] }));
+    assert.throws(() => assertEvidence({ ...evidence, apiRequests: new Map([[page, new Set(requests.slice(0, 1))]]) }));
+    assert.throws(() => assertEvidence({ ...evidence, groupSchemas: new Map([[plain.id, "a"], [explicit.id, "b"]]) }));
+    assert.throws(() => assertEvidence({ ...evidence, models: new Map([[plain.id, model], [explicit.id, { ...model, parent: term }]]) }));
+  }
 });

@@ -4,11 +4,12 @@ import { readBytes, readFileBytes } from "./bytes.ts";
 import { documentByteLimit, documentMime, readDocument, type DocumentKind } from "./documents.ts";
 import { fileChecks, fileEvidence, type FileStamp } from "./file-evidence.ts";
 import { GraphError, object } from "./mail.ts";
+import { noteResourceHelpers, readNoteResource } from "./onenote-resource.ts";
 import { extractNoteText } from "./reads/onenote-text.ts";
 import type { ReadSpec } from "./contracts.ts";
 import type { resolveReferences } from "./references.ts";
 
-export type Media = "textRange" | "textDownload" | DocumentKind | "photo" | "noteText" | "transcript";
+export type Media = "textRange" | "textDownload" | DocumentKind | "photo" | "noteText" | "noteResource" | "transcript";
 const item = "/drives/{drive-id}/items/{driveItem-id}";
 const output = { base64: "string", mediaType: "string" };
 const text = { text: "string" };
@@ -55,6 +56,7 @@ export function mediaSpec(spec: ReadSpec, bound: Set<string>) {
       source("transcriptId", "meetings.transcript", ["meetings.transcripts.list"], "meetingId"));
     return;
   }
+  if (binary === "noteResource") return noteResourceHelpers(spec, bound);
   if (binary === "noteText") {
     reviewed(version === "v1.0" && documentation === "page-get" && spec.operationId === "me.onenote.GetPagesContent" &&
       path === "/me/onenote/pages/{onenotePage-id}/content" && ids["onenotePage-id"] === "pageId" &&
@@ -147,6 +149,7 @@ function partial(url: string, download: boolean, stamp: FileStamp, offset: numbe
 export async function readMedia(binary: Media, url: URL, tid: string, args: unknown,
   proof: Awaited<ReturnType<typeof resolveReferences>> | undefined,
   metadata: (url: string) => Promise<Data>, send: (call: MediaCall) => Promise<Data>) {
+  if (binary === "noteResource") return readNoteResource(url, args, proof, metadata, send);
   if (binary === "photo" || binary === "noteText" || binary === "transcript") return send(simpleMedia(binary, url.href));
   const stamp = proof?.files.get("driveItemId");
   const range = binary === "textRange" || binary === "textDownload";

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { sharedCalendarReads } from "../../../packages/graph/src/reads/calendar-shared.ts";
-import { reads } from "../../../packages/graph/src/reads/calendar.ts";
-import { changes } from "../../../packages/graph/src/changes/calendar.ts";
+import { sharedCalendarReads, pendingSharedCalendarReads } from "../../../packages/graph/src/reads/calendar-shared.ts";
+import { reads, reminderView } from "../../../packages/graph/src/reads/calendar.ts";
+import { changes, reminderChanges } from "../../../packages/graph/src/changes/calendar.ts";
 import type { Resolution, SiblingProof } from "../resolution.ts";
 import type { Area, Family, Source } from "../families.ts";
 
@@ -92,6 +92,7 @@ function mailbox(row: Source) {
     case "POST/findMeetingLocations": return task(owner, "suggest meeting locations", "unverified",
       "Verify location suggestion behavior and delegated scope before treating the undocumented POST as a read.");
     case "GET/reminderView(StartDateTime='{}',EndDateTime='{}')":
+    case "GET/reminderView(startDateTime='{}',endDateTime='{}')":
     case "GET/reminderView(startDateTime={},endDateTime={})": return task(owner, "view reminders in a time range");
     case "GET/calendar": return task(owner, "get default calendar");
     case "PATCH/calendar": return task(owner, "update default calendar", "update");
@@ -207,7 +208,7 @@ export const area: Area = {
   rules: [{ id: "mailbox", classify: mailbox }, { id: "places", classify: places }],
 };
 
-const transports = new Map([...reads, ...sharedCalendarReads].map(({ transport }) => [transport.version + ":" + transport.operationId, transport]));
+const transports = new Map([...reads, ...sharedCalendarReads, ...pendingSharedCalendarReads].map(({ transport }) => [transport.version + ":" + transport.operationId, transport]));
 
 function selected(sourceId: string, reason: string): Resolution {
   const transport = transports.get(sourceId);
@@ -244,12 +245,16 @@ function defaultChildProof({ operation, suffix, page, scope }: typeof defaultChi
 }
 
 function action(name: string, familyEffect: string, reason: string): SiblingProof {
-  const contract = changes.find(c => c.operation.op === "calendar." + name);
+  const contract = [...changes, ...reminderChanges].find(c => c.operation.op === "calendar." + name);
   assert(contract);
   const preflights = contract.preflights.map(t => ({
-    ...t, sourceId: t.version + ":" + t.operationId, transportId: t.id,
+    ...t, transportId: t.id,
+    sourceId: t.documentation === "user-reminderview" ? t.operationId : t.version + ":" + t.operationId,
+    path: t.documentation === "user-reminderview" ? t.path.replace(/\{[\w-]+\}/g, "{}") : t.path,
     reason: t.operationId === "me.GetCalendar" ? "Verify the default calendar reference, owner, sharing flags and edit permission."
       : t.operationId === "me.GetCalendars" ? "Verify a non-default calendar with creator and edit rights and no shared-copy flag."
+      : t.documentation === "user-reminderview" ? "Require one matching due reminder in a complete view and bind its version and time."
+      : name.endsWith("Reminder") ? "Confirm a single active event, its times, reminder flag, version and ETag."
       : "Bind the event version, organizer, role, recipient list and occurrence to the approval.",
   }));
   const t = contract.transport;
@@ -284,7 +289,18 @@ function placesProof(id: string, reason: string): Resolution[] {
   ];
 }
 
+const reminders = reminderView.transport;
+const reminderProof = {
+  ...reminders, transportId: reminders.id, path: reminders.path.replace(/\{[\w-]+\}/g, "{}"),
+};
+
 export const resolutions: readonly Resolution[] = [
+  action("dismissReminder", "update", "Dismiss one due reminder for a corroborated event in the default calendar."),
+  action("snoozeReminder", "update", "Move one due reminder to an approved future UTC time before the event starts."),
+  { ...reminderProof, kind: "omission", sourceId: reminders.operationId,
+    reason: "Use the documented quoted UTC time range and project event references, subjects and times only." },
+  { ...reminderProof, kind: "alternate", version: "beta", sourceId: reminders.operationId.replace(/^v1\.0:/, "beta:"),
+    reason: "Both examples have identical signed-in target, quoted parameters, basic scope, time bounds, projection and page policy." },
   ...placesProof("rooms", "List room names, email addresses, capacities and wheelchair access only."),
   ...placesProof("roomLists", "List room list names and addresses without expanding membership."),
   ...placesProof("workspaces", "List workspace names, email addresses, capacities and wheelchair access only."),
@@ -299,6 +315,8 @@ export const resolutions: readonly Resolution[] = [
   ...calendarActions(true),
   selected("v1.0:users.GetCalendar", "Read the directly delegated primary calendar for one verified member. Check its owner and report private item permission separately."),
   selected("v1.0:users.calendar.ListEvents", "Recheck the member and primary calendar on each page. Return only normal-sensitivity summaries and protected event references."),
+  selected("v1.0:users.calendar.ListCalendarView", "List normal-sensitivity items on a verified member’s shared primary calendar for at most 31 days. Issue no event references."),
+  selected("v1.0:users.calendar.events.ListInstances", "Read normal-sensitivity exceptions and occurrences only for the listed series with the same member, calendar and series ID."),
   selected("v1.0:users.calendar.GetEvents", "Match one listed event under the same member and primary calendar. Recheck sensitivity before returning details."),
   selected("v1.0:me.ListCalendarGroups", "Return group names and protected references in the signed-in mailbox."),
   selected("v1.0:me.GetCalendarGroups", "Check a listed group by ID under the same mailbox."),

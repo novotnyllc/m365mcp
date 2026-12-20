@@ -4,7 +4,7 @@ import { actions } from "@m365mcp/graph/src/changes/mail-actions.ts";
 import { changes as tasks } from "@m365mcp/graph/src/changes/tasks.ts";
 import { teamsApproval } from "./approval-teams.ts";
 import { changes as teams } from "@m365mcp/graph/src/changes/teams.ts";
-import { changes as calendar } from "@m365mcp/graph/src/changes/calendar.ts";
+import { changes as calendar, reminderChanges } from "@m365mcp/graph/src/changes/calendar.ts";
 import { calendarApproval } from "./approval-calendar.ts";
 import { changes as notes } from "@m365mcp/graph/src/changes/onenote.ts";
 import { notesApproval } from "./approval-onenote.ts";
@@ -14,6 +14,8 @@ import { changes as sites } from "@m365mcp/graph/src/changes/sharepoint.ts";
 import { siteApproval } from "./approval-sharepoint.ts";
 import { changes as documents, homeChanges } from "@m365mcp/graph/src/changes/documents.ts";
 import { changes as excel } from "@m365mcp/graph/src/changes/excel.ts";
+import { changes as meetings } from "@m365mcp/graph/src/changes/meetings.ts";
+import { meetingApproval } from "./approval-meetings.ts";
 import { excelApproval } from "./approval-excel.ts";
 import { documentApproval } from "./approval-documents.ts";
 import type { ApprovedChange } from "./effects.ts";
@@ -197,12 +199,13 @@ const text = new Map<string, Wording>([
 
 // Only the reviewed instance can use an action's translated instructions.
 export function approvedChange(change: ChangeContract): ApprovedChange {
+  if (meetings.includes(change)) return meetingApproval(change);
   if (excel.includes(change)) return excelApproval(change);
   if (documents.includes(change) || homeChanges.includes(change)) return documentApproval(change);
   if (people.includes(change)) return peopleApproval(change);
   if (sites.includes(change)) return siteApproval(change);
   if (notes.includes(change)) return notesApproval(change);
-  if (calendar.includes(change)) return calendarApproval(change);
+  if (calendar.includes(change) || reminderChanges.includes(change)) return calendarApproval(change);
   if (teams.includes(change)) return teamsApproval(change);
   const task = tasks.includes(change);
   const shared = task && change.operation.op !== "tasks.todo.createList";

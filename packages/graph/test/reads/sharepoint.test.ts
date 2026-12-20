@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
-import { reads } from "../../src/reads/sharepoint.ts";
+import { defineRead } from "../../src/contracts.ts";
+import { pendingSiteReads, reads as currentReads } from "../../src/reads/sharepoint.ts";
 import { MailReader, type GraphGrant } from "../../src/transport.ts";
+
+const reads = [...currentReads, ...pendingSiteReads];
 
 const tid = "aaaa1111-0000-0000-0000-000000000001";
 const collection = "aaaa1111-0000-0000-0000-000000000002";
@@ -308,6 +311,21 @@ test("a term set requires its original group before exposing child labels or reu
   const selected = { ...args, termId: first.id };
   const path = set + "/terms/" + web;
   await read("taxonomy.term", selected, path, "id,labels,lastModifiedDateTime,createdDateTime", term, true);
+  const grouped = { ...check, termId: first.id };
+  const inGroup = await read("taxonomy.groupTerm", grouped, groups + "/" + other + "/sets/" + collection + "/terms/" + web,
+    "id,labels,lastModifiedDateTime,createdDateTime", term, true);
+  assert.deepEqual(inGroup, { id: first.id, labels: [label] });
+  const wrongSet = await read("taxonomy.sets", { ...parent, groupId }, groups + "/" + other + "/sets",
+    "id,localizedNames", { ...row, id: web });
+  for (const override of [{ groupId: another }, { setId: verified.id }, { setId: wrongSet.id }, { termId: web }]) {
+    await denied("taxonomy.groupTerm", { ...grouped, ...override });
+  }
+  for (const missing of ["groupTerm", "groups", "sets", "set", "terms"]) {
+    await denied("taxonomy.groupTerm", grouped, { ...grant,
+      rights: grant.rights.filter(right => right.id !== "sharepoint.taxonomy." + missing) });
+  }
+  respond({ ...term, id: collection });
+  await assert.rejects(reader.read(grant, "sharepoint.taxonomy.groupTerm", grouped), { code: "provider_error" });
   const child = await read("taxonomy.children", selected, path + "/children", "labels,lastModifiedDateTime",
     { ...term, id: other });
   assert.deepEqual(child, { labels: [label] });
@@ -413,4 +431,68 @@ test("web part titles and positions preserve page order and do not expose HTML o
   }
   respond({ value: { ...standardPart, ...placement } });
   await assert.rejects(reader.read(grant, "sharepoint.pages.position", selected), { code: "provider_error" });
+});
+
+test("library details require an exact local site, list and item and cannot expose download links", async t => {
+  const { grant, reader, respond, followed, library, read, denied } = fixture(t);
+  const parent = await library(await followed());
+  const selected = await read("items.list", parent, listPath + "/items", "", { id: "7" });
+  const args = { ...parent, itemId: selected.id };
+  const ids = { ...site.sharepointIds, listId: list.id, listItemId: "7" };
+  const details = { name: "Plan.docx", size: 123, createdDateTime: time, lastModifiedDateTime: time };
+  const row = { ...details, sharepointIds: ids, id: "PRIVATE", "@microsoft.graph.downloadUrl": "PRIVATE",
+    parentReference: { driveId: "PRIVATE" }, file: { hashes: "PRIVATE" }, permissions: ["PRIVATE"] };
+  const result = await read("items.file", args, listPath + "/items/7/driveItem",
+    "name,size,createdDateTime,lastModifiedDateTime,sharepointIds,remoteItem,deleted", row, true);
+  assert.deepEqual(result, details);
+  await denied("items.file", { ...args, itemId: "7" });
+  await denied("items.file", { ...args, driveId: "extra" });
+  await denied("items.file", args, { ...grant, rights: grant.rights.filter(r => r.id !== "sharepoint.items.list") });
+  for (const change of [
+    { remoteItem: {} }, { deleted: {} }, { sharepointIds: undefined },
+    ...["tenantId", "siteId", "webId", "listId", "listItemId"].flatMap(key =>
+      [undefined, key === "listItemId" ? "8" : other].map(value => ({ sharepointIds: { ...ids, [key]: value } }))),
+  ]) {
+    respond({ ...row, ...change });
+    await assert.rejects(reader.read(grant, "sharepoint.items.file", args), { code: "provider_error" });
+  }
+});
+
+test("site access counts preserve gaps and list activity excludes actors, actions and linked items", async t => {
+  const { followed, library, read, denied } = fixture(t);
+  const parent = await followed();
+  const access = { actionCount: 18, actorCount: 4 };
+  const incompleteData = { missingDataBeforeDateTime: time, wasThrottled: true };
+  for (const [op, route] of [["views", "allTime"], ["weekViews", "lastSevenDays"]]) {
+    const stats = await read("sites." + op, parent, root + "/analytics/" + route, "access,incompleteData",
+      { access: { ...access, actor: "PRIVATE" }, incompleteData, activities: ["PRIVATE"] }, true);
+    assert.deepEqual(stats, { access, incompleteData });
+  }
+  const args = await library(parent);
+  const item = await read("items.list", args, listPath + "/items", "", { id: "7" });
+  const row = { activityDateTime: time, actor: "PRIVATE", driveItem: "PRIVATE", action: { edit: "PRIVATE" } };
+  assert.deepEqual(await read("lists.activity", args, listPath + "/activities", "", row), { activityDateTime: time });
+  const chosen = { ...args, itemId: item.id };
+  assert.deepEqual(await read("items.activity", chosen, listPath + "/items/7/activities", "", row), { activityDateTime: time });
+  await denied("items.activity", { ...chosen, limit: 1 });
+  await denied("lists.activity", { ...args, filter: "all" });
+});
+
+test("the library item exception cannot be reused to request content or skip ancestry checks", () => {
+  const read = pendingSiteReads.find(r => r.operation.op === "sharepoint.items.file");
+  assert(read);
+  const { operation, transport } = read;
+  const spec = {
+    ...transport, method: "GET", effect: "read", paging: "single", version: "v1.0", op: operation.op,
+    topic: operation.topic, source: operation.source, label: operation.label, revision: "1", terms: operation.terms,
+    description: read.right.description, example: { siteId: site.id, listId: list.id, itemId: "7" },
+    fields: JSON.parse(transport.projection), ...JSON.parse(transport.preconditions),
+  };
+  const valid = defineRead(spec).plan(spec.example, { tid });
+  assert.equal(valid.url.pathname, "/" + listPath + "/items/7/driveItem");
+  for (const override of [
+    { scope: "Files.Read.All" }, { path: spec.path + "/content" }, { operationId: "sites.GetDrive" },
+    { localItem: undefined }, { matchArgs: {} }, { fields: { ...spec.fields, webUrl: "string" } },
+    { consumes: { ...spec.consumes, siteId: { kind: "sharepoint.site", from: ["sharepoint.sites.search"] } } },
+  ]) assert.throws(() => defineRead({ ...spec, ...override }));
 });

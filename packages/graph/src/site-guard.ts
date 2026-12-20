@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { GraphError, object } from "./mail.ts";
+import { identifiers } from "./projection.ts";
 import type { ReadSpec } from "./contracts.ts";
 
 export const siteQuery = z.string().min(2).max(80)
@@ -31,7 +32,30 @@ export function pagePart(row: unknown, expected: unknown) {
   return part;
 }
 
+export const libraryItem = "sharepoint.items.file";
+
+export function checkLibrarySite(row: unknown, site: unknown, tenant?: string) {
+  if (!object(row) || row.deleted != null || typeof site !== "string" || !tenant ||
+      !identifiers.guid.safeParse(tenant).success) throw new GraphError("provider_error");
+  const ids = row.sharepointIds;
+  const [, collection, web] = site.toLowerCase().split(",");
+  if (!object(ids) || typeof ids.tenantId !== "string" || ids.tenantId.toLowerCase() !== tenant.toLowerCase() ||
+      typeof ids.siteId !== "string" || ids.siteId.toLowerCase() !== collection ||
+      typeof ids.webId !== "string" || ids.webId.toLowerCase() !== web) throw new GraphError("provider_error");
+}
+
 export function sitePolicy(spec: ReadSpec, bound: Set<string>) {
+  if (spec.op === libraryItem || spec.path === itemPath + "/driveItem" || spec.operationId === "sites.lists.items.GetDriveItem") {
+    check(spec.op === libraryItem && spec.path === itemPath + "/driveItem" && spec.target === "sites" &&
+      spec.method === "GET" && spec.version === "v1.0" && spec.scope === "Sites.Read.All" && spec.paging === "single" &&
+      spec.operationId === "sites.lists.items.GetDriveItem" && spec.documentation === "driveitem-get" &&
+      spec.localItem === true && !spec.skipSelect && !spec.filter && !spec.expandParent && !spec.produces && !spec.binary &&
+      spec.ids?.["site-id"] === "siteId" && spec.ids["list-id"] === "listId" && spec.ids["listItem-id"] === "itemId" &&
+      spec.args?.siteId === "siteId" && spec.args.listId === "guid" && spec.args.itemId === "listItemId" &&
+      JSON.stringify(spec.consumes) === JSON.stringify({ siteId, listId, itemId }) &&
+      JSON.stringify(spec.matchArgs) === JSON.stringify({ "sharepointIds.listId": "listId", "sharepointIds.listItemId": "itemId" }) &&
+      JSON.stringify(spec.fields) === JSON.stringify({ name: "string", size: "number", createdDateTime: text, lastModifiedDateTime: text }));
+  }
   if (spec.op === "sharepoint.pages.part") {
     check(spec.method === "GET" && spec.version === "v1.0" && spec.scope === "Sites.Read.All" &&
       spec.paging === "single" && spec.documentation === "webpart-get" &&
