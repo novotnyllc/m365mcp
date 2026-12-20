@@ -11,6 +11,7 @@ import { readDecision, readEvidence } from './read-intent.ts';
 import { calculatorDecision } from './excel-intent.ts';
 import { intent, affinity, changeIntent } from './intent.ts';
 import { canRun, programRight } from './program-policy.ts';
+import { directiveIds } from './scoped-change-intent.ts';
 import { newIntentId } from './effects.ts';
 import type { SearchOperation } from '@m365mcp/graph/src/search.ts';
 import type { CursorStore } from '@m365mcp/graph/src/transport.ts';
@@ -319,6 +320,16 @@ function rank(task: string, choices: Choice[], lang: Language, room: number, opt
       return guidance[lang].clarify;
     }
     return top(exact.slice(0, 3).map(a => signature(a, lang)));
+  }
+  // Exact change labels may name mutually exclusive values ("set or
+  // clear"). If hidden, never reinterpret those words as a nearby read.
+  const scopedLabels = directiveIds.filter(id =>
+    options.get(id)?.actions.some(a => Object.values(a.label).some(label => normalize(label) === text)));
+  if (scopedLabels.length) {
+    if (scopedLabels.length > 1) return guidance[lang].clarify;
+    const choice = choices.find(c => c.right.id === scopedLabels[0]);
+    if (!choice || choice.status === 'on') throw new GraphError('unavailable');
+    return row(choice, lang) + '\n' + guidance[lang][choice.status === 'off' ? 'off' : 'pending'];
   }
   const accessLabels = choices.filter(c => c.status !== 'on' && c.right.effect === 'read' && requiresSource(c.right.id) &&
     Object.values(c.labels).some(label => normalize(label) === text));

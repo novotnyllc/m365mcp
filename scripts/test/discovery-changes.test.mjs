@@ -7,7 +7,23 @@ import { createWorkloadDiscovery, discoveryOption } from "../../apps/m365/src/di
 import { compileSelection } from "../../apps/m365/src/registration.ts";
 
 // Natural variants distinct from both catalog labels and the retrieval benchmark.
+const scopedCases = [
+  ["calendar.dismissReminder", "Dismiss this calendar reminder", "Descarta este recordatorio del calendario", "予定表のこのリマインダーを解除して"],
+  ["calendar.snoozeReminder", "Snooze my Outlook reminder", "Pospón el recordatorio de Outlook", "予定表のリマインダーを延期して"],
+  ["files.xlsx.createInRoot", "Make an Excel workbook at the top of OneDrive", "Crea un libro de Excel en la raíz de OneDrive", "OneDriveの直下にExcelブックを作って"],
+  ["mail.copy", "Copy this email to another folder", "Copia el correo a otra carpeta", "このメールを別のフォルダーにコピーして"],
+  ["mail.folders.categorize", "Apply a category to this message in the folder", "Aplica una categoría al correo en esta carpeta", "フォルダー内のメールに分類を付けて"],
+  ["mail.folders.flag", "Flag the message in this folder", "Marca para seguimiento el correo de esta carpeta", "このフォルダーのメールにフラグを付けて"],
+  ["mail.rules.createCategory", "Create a disabled Outlook rule to assign a category", "Crea una regla desactivada de Outlook para asignar una categoría", "Outlookで分類を付ける停止中のルールを作って"],
+  ["teams.markUnreadAfter", "Mark Teams chat messages after this one unread", "Marca como no leídos los mensajes del chat de Teams posteriores a este", "Teamsのチャットでこのメッセージより後を未読にして"],
+  ["tasks.planner.moveBucket", "Reorder a bucket in Planner", "Reordena un depósito de Planner", "Plannerのバケットの順番を変えて"],
+  ["tasks.planner.moveInBucket", "Reorder this Planner task within its bucket", "Reordena la tarea de Planner en su depósito", "Plannerのバケット内でタスクの順番を変えて"],
+  ["tasks.planner.moveInProgress", "Reorder a Planner task in its progress column", "Reordena una tarea de Planner en su columna de progreso", "Plannerの進捗列でタスクを並べ替えて"],
+  ["tasks.planner.moveUnassigned", "Reorder this unassigned task in Planner", "Reordena la tarea sin asignar de Planner", "Plannerの未割り当てタスクの順番を変えて"],
+  ["tasks.planner.checkStep", "Check off a Planner checklist step", "Marca un paso de la lista de Planner", "Plannerのチェック項目をオンにして"],
+];
 const cases = [
+  ...scopedCases,
   ["mail.createReplyAll", "Prepare a reply-all draft to this email", "Guarda una respuesta a todos como borrador de correo", "このメールへの全員返信を下書きにして"],
   ["mail.createForward", "Draft a forward of this email to Sam", "Redacta un borrador para reenviar este mensaje", "メールの転送用の下書きを作って"],
   ["excel.comments.create", "Post a comment on cell J12 in my Excel workbook", "Deja un comentario en la celda C8 de Excel", "ExcelのセルB2にコメントを付けて"],
@@ -140,6 +156,19 @@ test("change families keep the requested operation and right across languages", 
   assert.equal(misses.length, 0, JSON.stringify(misses));
 });
 
+test("hidden exact change labels cannot substitute a read, another change or unrelated access", async () => {
+  for (const [op] of scopedCases) {
+    const option = effects.find(o => o.op === op);
+    for (const [locale, task] of Object.entries(option.label)) {
+      await assert.rejects(selection.discovery.discover(grant(undefined, option.right), { task, locale }, {}),
+        { code: "unavailable" }, task);
+      const off = await selection.discovery.discover(grant(option.right), { task, locale }, {});
+      assert.ok(off.split("\n")[1].startsWith(option.right + " "), task);
+      assert.match(off.split("\n")[1], / off$/, task);
+    }
+  }
+});
+
 test("hidden reactions do not redirect to consent for disabled Teams reads", async () => {
   for (const [op, ...prompts] of cases.filter(([id]) => id.startsWith("teams.react"))) {
     const hidden = grant(undefined, effects.find(o => o.op === op).right);
@@ -160,6 +189,12 @@ test("unsupported scopes, ambiguous targets and questions never trigger proposal
   const readOnly = { ...choices, rights: choices.rights.filter(r => r.effect === "read"),
     eligible: choices.eligible.map(r => r.effect === "read" ? r : { ...r, status: "off" }) };
   for (const task of [
+    "Do not dismiss this calendar reminder", "Pospón el recordatorio del calendario compartido", "予定表のリマインダーを延期しないで",
+    "Copy all emails to another folder", "No copies el correo a otra carpeta", "メールを別のフォルダーにコピーしないで",
+    "Create an enabled Outlook rule to assign a category", "Crea una regla para asignar una categoría y reenviar el correo",
+    "Mark Teams channel messages unread", "No marques como no leídos los mensajes del chat de Teams posteriores a este",
+    "Reorder this Planner task across buckets", "No reordenes la tarea sin asignar de Planner", "Plannerの未割り当てタスクを並べ替えないで",
+    "Create an Excel workbook at the root of OneDrive with macros", "OneDriveの直下のExcelブックを上書きして",
     "Create a summary of a standalone Teams meeting", "Create a reminder for my calendar appointment",
     "Borra el recordatorio de esta cita en mi calendario", "予定表のイベントのリマインダーを削除して",
     "Create a Teams meeting", "Invite Pat to a standalone online meeting", "Post a standalone Teams meeting link to the chat",

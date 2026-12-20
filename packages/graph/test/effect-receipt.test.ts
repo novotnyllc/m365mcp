@@ -49,6 +49,7 @@ test("only changed receipt contracts carry the new transport revision and generi
     const { op } = operation;
     const pinned = JSON.parse(transport.preconditions);
     const affected = [202, 204].includes(pinned.status) || /^(tasks|people|mail)\./.test(op) ||
+      ["calendar.snoozeReminder", "calendar.dismissReminder", "files.xlsx.createInRoot"].includes(op) ||
       /^files\.(text|docx|pptx)\.(create|replace)InRoot$/.test(op);
     assert.equal(pinned.receiptRevision, affected ? receiptRevision : undefined, op);
     assert.doesNotMatch(operation.result, /\bid\??:/, op);
