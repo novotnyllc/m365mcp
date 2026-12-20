@@ -12,6 +12,12 @@ type Review = readonly [operation: string, authorities: readonly string[], contr
 // digest covers the complete ordered transports, including each sibling's
 // independent authority, projection, request constraints and nested helpers.
 const pairs: readonly Review[] = [
+  ["api/nameditem-list.md#GET /me/drive/items/{}/workbook/names", ["excel.names.list"],
+    "9e0249af4e96f8647ba7734d296baf13866ba96933c960c5fafd9a5d524804e4",
+    "Both pages specify the named item collection, OData and session header. Retain the item ID and nonpersistent session. Reject continuations."],
+  ["api/worksheet-list.md#GET /me/drive/items/{}/workbook/worksheets", ["excel.worksheets.list"],
+    "b6fabaebebc077b1a808a883dfbdd5d05a07bda3851fb6a27b63e2bc18bae5c3",
+    "Both pages specify the worksheet collection, OData and session header. Retain the protected item and worksheet issuer. Reject continuations."],
   ["me.GetPhotoContent", ["people.profile.image"],
     "c0dfc100bbf54748c035d72cb619452ef540e992b1dfef4c8ceb87d51d573d09",
     "Both user permission tables include User.Read. The signed-in photo returns binary content or 404 with no metadata or paging."],
@@ -150,12 +156,33 @@ export function reviewedVersions(groups: ReturnType<typeof families>, decisions:
     const primary = byId.get("v1.0:" + operation);
     const other = byId.get(alternateId(operation));
     const documented = operation.startsWith("api/");
-    assert(primary?.kind === (documented ? "omission" : "selected") && primary.transportId && other?.kind === "pending" && reason.trim(),
+    const twin = primary?.kind === "twin" && documented;
+    assert(primary?.kind === (twin ? "twin" : documented ? "omission" : "selected") && primary.transportId && other?.kind === "pending" && reason.trim(),
       "overlapping or unverified alternate " + operation);
     assert.deepEqual([primary.transportId, ...(primary.siblings ?? [])], authorities, "authority set changed " + operation);
     const helpers = new Set<string>();
     const contracts = authorities.map(id => {
       const t = registry.get(id);
+      if (twin) {
+        // All four pages are independently required. The stable twin does
+        // not infer a beta twin when a permission differs on either page.
+        assert(t && !("role" in t) && t.method === "GET" && t.version === "v1.0" && t.authority === id &&
+          (id === "excel.names.list" || id === "excel.worksheets.list") && t.scope === "Files.ReadWrite" &&
+          t.paging === "page" && t.effect === "read" && primary.evidence, "invalid workbook twin");
+        const stable = byId.get(t.operationId);
+        const beta = byId.get(match(t));
+        assert(stable?.kind === "omission" && beta?.kind === "alternate" && stable.transportId === id &&
+          beta.transportId === id && stable.preflights?.length === 3 &&
+          index.get(t.operationId)?.group === index.get(primary.sourceId)?.group,
+        "missing workbook selection or alternate");
+        assert.equal(match({ ...t, documentation: primary.evidence, operationId: primary.sourceId }), other.sourceId);
+        for (const helper of stable.preflights) {
+          const lookup = byId.get(helper);
+          assert(lookup && lookup.kind !== "excluded", "missing workbook helper");
+          helpers.add(helper);
+        }
+        return t;
+      }
       assert(t && t.operationId === (documented ? primary.sourceId : operation) && t.authority === id &&
         t.documentation === primary.evidence && match(t) === other.sourceId, "unverified transport " + id);
       if (!("role" in t)) {
@@ -172,7 +199,7 @@ export function reviewedVersions(groups: ReturnType<typeof families>, decisions:
     });
     assert.equal(createHash("sha256").update(JSON.stringify(contracts)).digest("hex"), digest,
       "review changed transport or preflight " + operation);
-    byId.set(other.sourceId, { ...primary, sourceId: other.sourceId, kind: "alternate", reason, preflights: [...helpers] });
+    byId.set(other.sourceId, { ...primary, sourceId: other.sourceId, kind: twin ? "twin" : "alternate", reason, preflights: [...helpers] });
   }
   return [...byId.values()];
 }

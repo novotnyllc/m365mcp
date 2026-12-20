@@ -97,3 +97,38 @@ test("a documented alternate preserves the original selector, projection and bot
   pageScopes.delete("v1.0:" + page);
   assert.throws(apply, /documentation proof/);
 });
+
+test("a workbook twin needs both pages in both versions and the original closed session", async () => {
+  const { evidenceReads } = await import("../../packages/graph/src/registry.ts");
+  const t = evidenceReads.find(r => r.transport.id === "excel.names.list")?.transport;
+  assert(t);
+  const request = "GET /me/drive/items/{}/workbook/names";
+  const sources: Source[] = ["v1.0", "beta"].flatMap(version => ["workbook-list-names", "nameditem-list"].map((documentation): Source => ({
+    kind: "documentation", topic: "Excel", version, method: "GET", documentation, request, path: request.slice(4),
+    id: version + ":api/" + documentation + ".md#" + request, scopes: [t.scope], subgroup: "names",
+  })));
+  const groups = families([{ topic: "Excel", rules: [{ id: "names", classify: () => ({
+    task: "names", target: "own", effect: "read" }) }] }], sources);
+  const apiRequests = new Map(sources.map(s => [s.id.split("#")[0]!, new Set([request])]));
+  const pageScopes = new Map(sources.map(s => [s.id.split("#")[0]!, s.scopes]));
+  const preflights = JSON.parse(t.preconditions).workbookHelpers.map((h: { operationId: string }) => h.operationId);
+  const decisions: Parameters<typeof reviewedVersions>[1] = [
+    { sourceId: sources[0]!.id, kind: "omission", transportId: t.id, evidence: t.documentation, preflights },
+    { sourceId: sources[1]!.id, kind: "twin", transportId: t.id, evidence: "nameditem-list" },
+    { sourceId: sources[2]!.id, kind: "alternate", transportId: t.id, evidence: t.documentation },
+    { sourceId: sources[3]!.id, kind: "pending" },
+    ...preflights.map((sourceId: string) => ({ sourceId, kind: "pending" })),
+  ];
+  const digest = createHash("sha256").update(JSON.stringify([t])).digest("hex");
+  const apply = () => reviewedVersions(groups, decisions, { sources, pageScopes, apiRequests }, [t], pins, [
+    [sources[1]!.id.slice(5), [t.id], digest, "A single page in one non-persistent session"],
+  ]);
+  assert.equal(apply()[3]?.kind, "twin");
+  for (const key of pageScopes.keys()) {
+    pageScopes.set(key, ["Files.Read"]);
+    assert.throws(apply, /documentation proof/);
+    pageScopes.set(key, [t.scope]);
+  }
+  decisions[2]!.kind = "pending";
+  assert.throws(apply, /missing workbook/);
+});
