@@ -21,6 +21,19 @@ function protect(response: Response) {
   return result;
 }
 
+function challenge(issuer: string) {
+  return new Response(null, {
+    status: 401,
+    headers: { 'WWW-Authenticate': `Bearer resource_metadata="${issuer + discovery}", scope="mcp"` },
+  });
+}
+
+function failure(error: unknown, path: string) {
+  const status = error instanceof Denied ? 400 : 503;
+  const code = status === 503 ? 'temporarily_unavailable' : path === '/token' ? 'invalid_grant' : 'invalid_request';
+  return Response.json({ error: code }, { status });
+}
+
 export class Broker {
   readonly #authority: Authority;
   readonly #resource: string;
@@ -87,11 +100,9 @@ export class Broker {
       }
       return await options.handle(new Request(request, { headers }), grant);
     } catch (error) {
-      if (!(error instanceof Denied) || browser.release) throw error;
-      return new Response(null, {
-        status: 401,
-        headers: { 'WWW-Authenticate': `Bearer resource_metadata="${issuer + discovery}", scope="mcp"` },
-      });
+      if (!browser.release && error instanceof Denied) return challenge(issuer);
+      // Handler failures still pass through alarm scheduling and the final grant check.
+      return failure(error, '/mcp');
     }
   }
 
@@ -152,15 +163,11 @@ export class Broker {
         browser.release?.();
       } catch (error) {
         if (!(error instanceof Denied) || path !== '/mcp') throw error;
-        return protect(new Response(null, { status: 401, headers: {
-          'WWW-Authenticate': `Bearer resource_metadata="${issuer + discovery}", scope="mcp"`,
-        } }));
+        return protect(challenge(issuer));
       }
       return protect(response);
     } catch (error) {
-      const status = error instanceof Denied ? 400 : 503;
-      const code = status === 503 ? 'temporarily_unavailable' : path === '/token' ? 'invalid_grant' : 'invalid_request';
-      return protect(Response.json({ error: code }, { status }));
+      return protect(failure(error, path));
     }
   }
 }

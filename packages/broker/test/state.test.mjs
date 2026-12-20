@@ -244,7 +244,7 @@ test('SF5 concurrent renewal is serialized and revoked reads never dispatch or r
   assert.equal(sent, 0);
   assert.equal(f.upstream.calls.filter(call => call.get('grant_type') === 'refresh_token').length, 1);
   for (const result of results) {
-    assert.ok(result.status >= 400);
+    assert.equal(result.status, 401);
     assert.doesNotMatch(await result.text(), /sensitive/);
   }
 });
@@ -286,7 +286,7 @@ test('SF5 claim is transactional, local rights checked before prepare, stale out
   await f.revoke(grant.access_token);
   release.resolve();
   const result = await pending;
-  assert.ok(result.status >= 400);
+  assert.equal(result.status, 401);
   assert.doesNotMatch(await result.text(), /sensitive/);
   assert.equal(sent, 1);
 });
