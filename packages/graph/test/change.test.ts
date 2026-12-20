@@ -416,3 +416,24 @@ test("Planner comments pin one task, no mentions, exact text and a distinct mess
   assert.equal(calls[1]?.url, "https://graph.microsoft.com/beta/planner/tasks/abc/messages");
   assert.deepEqual(await calls[1]?.json(), { content });
 });
+
+test("only closed mail actions receive the compiler brand and fixed 202 approval metadata", () => {
+  for (const mailAction of ["mail.recall", "mail.unsubscribe", "mail.folders.markRead"] as const) {
+    const action = defineChange({ mailAction });
+    assert.ok(isChangeContract(action));
+    assert.equal(action.right.id, mailAction);
+    assert.equal(action.right.effect, mailAction === "mail.unsubscribe" ? "send" : "write");
+    assert.equal(action.transport.version, "beta");
+    assert.equal(action.transport.method, "POST");
+    const pinned = JSON.parse(action.transport.preconditions);
+    assert.equal(pinned.status, 202);
+    assert.deepEqual(pinned.requiresRights, action.requiresRights);
+    assert.deepEqual(pinned.preflights, action.preflights);
+    assert.equal(action.preflights.length, mailAction === "mail.recall" ? 2 : 1);
+    assert.equal(pinned.ownOid, mailAction === "mail.unsubscribe");
+    assert.ok(!isChangeContract({ ...action, requiresRights: [] }));
+    for (const extra of [{ url: "https://example.test" }, { userId: "other" }, { method: "GET" }, { requiresRights: [] }]) {
+      assert.throws(() => defineChange({ mailAction, ...extra }));
+    }
+  }
+});
