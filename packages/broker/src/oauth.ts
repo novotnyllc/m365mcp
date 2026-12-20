@@ -21,6 +21,19 @@ function protect(response: Response) {
   return result;
 }
 
+// This unauthenticated return can only display instructions. Microsoft remains the source of consent status.
+function adminReturn(request: Request, params: URLSearchParams) {
+  parameters(params, ['admin_consent', 'state', 'tenant', 'scope']);
+  requireValid(request.method === 'GET' && params.get('admin_consent') === 'True' &&
+    /^admin\.[a-zA-Z0-9_-]{43}$/.test(required(params, 'state')) &&
+    /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(required(params, 'tenant')));
+  if (params.has('scope')) {
+    // RFC 6749 section 3.3 permits printable ASCII except quotes and backslashes in scope tokens.
+    requireValid(required(params, 'scope').split(' ').every(scope => /^[\x21\x23-\x5B\x5D-\x7E]+$/.test(scope)));
+  }
+  return new Response('Return to the operator who requested consent. Verify the application permissions in Microsoft Entra. This page cannot confirm consent.');
+}
+
 function challenge(issuer: string) {
   return new Response(null, {
     status: 401,
@@ -146,6 +159,7 @@ export class Broker {
           response = await browser.post();
           break;
         case '/oauth/callback':
+          if (url.searchParams.has('admin_consent')) return protect(adminReturn(request, url.searchParams));
           response = await browser.callback();
           break;
         case '/token':

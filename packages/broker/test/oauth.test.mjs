@@ -150,3 +150,50 @@ test('M1 a revoked handler returns the standard challenge, malformed live reques
   assert.equal(result.headers.get('WWW-Authenticate'), challenge);
   assert.equal(await result.text(), '');
 });
+
+test('Administrator returns show static instructions without exercising the user session or storage', async t => {
+  const f = fixture(t);
+  const callback = f.callback(await f.consent(await f.start()));
+  const sql = t.mock.method(f.db.sql, 'exec');
+  const fields = { admin_consent: 'True', tenant: crypto.randomUUID(), state: 'admin.' + opaque() };
+  const send = (params, method = 'GET') => f.broker.fetch(new Request(issuer + '/oauth/callback?' + params, {
+    method, headers: callback.headers,
+  }));
+  const messages = new Set();
+  for (const scope of [undefined, 'https://graph.microsoft.com/.default', 'api://fixture/Read api://fixture/Write']) {
+    const params = new URLSearchParams(fields);
+    if (scope) params.set('scope', scope);
+    const response = await send(params);
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get('Content-Type'), /^text\/plain/);
+    assert.match(response.headers.get('Cache-Control'), /no-store/);
+    assert.equal(response.headers.get('Set-Cookie'), null);
+    assert.equal(location(response), null);
+    const text = await response.text();
+    assert.match(text, /operator/i);
+    assert.match(text, /verify.*Microsoft/i);
+    assert.ok(!text.includes(fields.tenant) && !text.includes(fields.state));
+    messages.add(text);
+  }
+  assert.equal(messages.size, 1);
+  const normal = new URL(callback.url).searchParams;
+  for (const input of [
+    { admin_consent: 'true' }, { tenant: 'organizations' }, { tenant: '' }, { state: opaque() },
+    { state: 'admin.' + opaque() + '=' }, { state: fields.state.slice(0, -1) },
+    { state: 'admin.' + '+'.repeat(43) }, { state: normal.get('state') }, { code: normal.get('code') },
+    { error: 'consent_required' }, { iss: issuer }, { session_state: opaque() }, { scope: '' },
+  ]) {
+    assert.equal((await send(new URLSearchParams({ ...fields, ...input }))).status, 400);
+  }
+  for (const name of [...Object.keys(fields), 'scope']) {
+    const duplicate = new URLSearchParams({ ...fields, scope: 'Read' });
+    duplicate.append(name, duplicate.get(name));
+    assert.equal((await send(duplicate)).status, 400);
+  }
+  assert.equal((await send(new URLSearchParams(fields), 'POST')).status, 400);
+  assert.equal((await send(new URLSearchParams({ ...fields, ...Object.fromEntries(normal) }))).status, 400);
+  assert.equal(sql.mock.callCount(), 0);
+  assert.equal(f.upstream.calls.length, 0);
+  assert.equal((await f.broker.fetch(callback)).status, 200);
+  assert.equal((await f.broker.fetch(callback)).status, 400);
+});
