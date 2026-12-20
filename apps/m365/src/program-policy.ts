@@ -42,6 +42,10 @@ export function programReadName(op: string) {
   return !!reviewedProgramRead(op) || operations.some(action => action.op === op);
 }
 
+// Exact-name lookup is a direct-only alternative to listing a business drive.
+// Programs retain the original listing prerequisite and reference sources.
+const directLookup = "files.drive.root.byName.get";
+
 export function programPermissions(programReads: readonly ReadContract[]): Right[] {
   const seen = new Set<string>();
   for (const contract of programReads) {
@@ -50,7 +54,9 @@ export function programPermissions(programReads: readonly ReadContract[]): Right
   }
   return Array.from(Map.groupBy(programReads, c => c.operation.topic), ([topic, members]) => {
     const exact = members.map(({ right: r }) => [r.id, r.revision, r.limits]).sort();
+    const needsListing = members.some(({ right }) => right.requiresAny?.some(group => group.includes(directLookup)));
     return Object.freeze({
+      ...(needsListing && { requiresRights: ["files.drive.root.children.list"] }),
       id: topic + ".programs", mode: "program", effect: "read", scopes: [],
       revision: createHash("sha256").update(JSON.stringify(exact)).digest("base64url"),
       requiresAny: [members.map(c => c.right.id).sort()],
@@ -69,7 +75,9 @@ export type ProgramSelection = { programReads: Reads; reads: Reads };
 export function programAccess(programReads: Reads = [], reads: Reads = programReads) {
   const permissions = programPermissions(programReads);
   if (programReads.some(c => !reads.includes(c))) throw Error("Unregistered program read");
-  const expected: Right[] = [...reads.map(c => c.right), ...permissions];
+  // Exclude the issuer itself even when an independent listing also makes a
+  // consumer reachable. The bridge passes only these direct rights to MailReader.
+  const expected: Right[] = [...reads.map(c => c.right).filter(r => r.id !== directLookup), ...permissions];
   const targets = programReads.map(({ operation: { op, topic } }) => [op, topic + ".programs"] as const);
   return (grant: Access) => {
     const direct = new Set<string>();
