@@ -19,6 +19,41 @@ export function actionProof(t: ChangeTransport): Action | undefined {
   if (t.id.startsWith("sharepoint.")) return titleProof(t);
   if (p.guard === "calendar" || t.id.startsWith("calendar.")) return calendarProof(t);
   if (p.guard === "teams" || t.id.startsWith("teams.")) return teamsProof(t);
+  if (t.id === "tasks.todo.createList") {
+    assert(t.version === "v1.0" && t.effect === "write" && t.method === "POST" && t.scope === "Tasks.ReadWrite" &&
+      t.path === "/me/todo/lists" && t.operationId === "me.todo.CreateLists" && t.documentation === "todo-post-lists" &&
+      p.guard === "create" && p.status === 201 && p.fixed === undefined && !t.preflights.length,
+    "invalid personal list creation");
+    assert.deepEqual(p.fields, ["displayName"]);
+    assert.deepEqual(p.ids, {});
+    assert.deepEqual(p.consumes, {});
+    assert.deepEqual(JSON.parse(t.projection), { id: "id", displayName: "string" });
+    return { topic: "Tasks", effect: "create", sourceId: "v1.0:me.todo.CreateLists", checks: [] };
+  }
+  if (t.id === "tasks.planner.createTask" || t.id === "tasks.planner.createBucket" || p.planIdFrom !== undefined) {
+    const bucket = t.id === "tasks.planner.createBucket";
+    const field = bucket ? "name" : "title";
+    const [get] = t.preflights;
+    const operation = bucket ? "planner.CreateBuckets" : "planner.CreateTasks";
+    assert((bucket || t.id === "tasks.planner.createTask") && t.version === "v1.0" && t.effect === "write" &&
+      t.method === "POST" && t.scope === "Tasks.ReadWrite" && t.operationId === operation &&
+      t.path === (bucket ? "/planner/buckets" : "/planner/tasks") &&
+      t.documentation === (bucket ? "planner-post-buckets" : "planner-post-tasks") &&
+      p.guard === "reread" && p.status === 201 && p.parentField === "planId" && p.planIdFrom === "plannerPlanId" &&
+      get && get.path === "/planner/plans/{plannerPlan-id}" && t.preflights.length === 1, "invalid Planner creation");
+    assert.deepEqual(p.ids, { "plannerPlan-id": "plannerPlanId" });
+    assert.deepEqual(p.consumes, { plannerPlanId: { kind: "tasks.planner.plan", from: ["tasks.planner.plans"] } });
+    assert.deepEqual(p.fields, [field]);
+    assert.deepEqual(p.fixed, bucket ? { orderHint: " !" } : undefined);
+    assert.deepEqual(JSON.parse(t.projection), { id: "id", planId: "id", [field]: "string" });
+    const lookup = JSON.parse(get.preconditions);
+    assert.deepEqual(lookup.ids, p.ids);
+    assert.deepEqual(lookup.args, { plannerPlanId: "id" });
+    if (lookup.consumes !== undefined) assert.deepEqual(lookup.consumes, p.consumes);
+    assert.deepEqual(JSON.parse(get.projection), { id: "id", title: "string" });
+    return { topic: "Tasks", effect: bucket ? "create" : "create or assign", sourceId: "v1.0:" + operation,
+      checks: [{ sourceId: "v1.0:planner.GetPlans", documentation: "plannerplan-get", scope: "Tasks.ReadWrite" }] };
+  }
   if (t.id === "tasks.planner.postComment") {
     assert(t.version === "beta" && t.method === "POST" && t.effect === "write" && t.scope === "Tasks.ReadWrite" &&
       t.path === "/planner/tasks/{plannerTask-id}/messages" && t.documentation === "plannertask-post-messages" &&
