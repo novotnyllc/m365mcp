@@ -14,10 +14,12 @@ az account show --subscription "$SUBSCRIPTION" --query '{account:user.name,subsc
 
 Define a helper with your own values. GUIDs are lowercase. The origin is an HTTPS origin without a path.
 
+The examples use an illustrative staging name and hostname. A staging installation is optional. If you run one, give it its own registration, Worker, storage and secrets. For production, substitute your production name and origin.
+
 ```sh
 setup_m365() {
   node scripts/setup-entra.ts --subscription "$SUBSCRIPTION" --tenant "$TENANT" --operator "$OPERATOR_OID" \
-    --kind m365 --name "Productivity Connector" --origin "$ORIGIN" "$@"
+    --name "Productivity Connector (Staging)" --origin "https://connector-staging.example" "$@"
 }
 ```
 
@@ -59,7 +61,7 @@ The administrator opens the link, checks the directory, the application and the 
 
 ```sh
 node scripts/setup-entra.ts --subscription "$SUBSCRIPTION" --tenant "$TENANT" --operator "$OPERATOR_OID" \
-  --kind m365 --client-id "$CLIENT_ID" --origin "$ORIGIN" --verify-consent --consent tenant
+  --client-id "$CLIENT_ID" --origin "https://connector-staging.example" --verify-consent --consent tenant
 ```
 
 Add `--show-tenant-label` in an interactive terminal to print the organization's display name for the policy. Consent in a customer tenant is separate from the home registration. Verify each tenant on its own.

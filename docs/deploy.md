@@ -12,7 +12,7 @@ npm test
 npm run build
 ```
 
-The build performs Wrangler dry runs and writes `dist/workers/m365/index.js`. It contacts no account.
+The build performs a Wrangler dry run and writes only `dist/workers/m365/index.js`. It contacts no account and compiles no interpreter.
 
 ## Configure
 
@@ -22,7 +22,7 @@ Start from [apps/m365/wrangler.jsonc](../apps/m365/wrangler.jsonc). Keep a priva
 | --- | --- | --- |
 | `BROKER` | SQLite Durable Object | Class `M365Broker`. Never share a namespace between installations |
 | `ENTRA_OIDC` | Workers OIDC token | Audience `api://AzureADTokenExchange`, algorithm `RS256` |
-| `ISSUER` | Variable | The connector's HTTPS origin, without a trailing slash |
+| `ISSUER` | Variable | The connector's HTTPS origin, without a trailing slash, for example `https://connector-staging.example` for an optional staging installation |
 | `ENTRA_CLIENT_ID` | Variable | The application's client ID from [setup](setup.md) |
 | `ENTRA_OIDC_ISSUER`, `ENTRA_OIDC_SUBJECT` | Variables | The Cloudflare issuer and Worker subject that Entra trusts |
 | `BROKER_KEYS` | Secret | `{"active": "<id>", "keys": {"<id>": "<32 random bytes, base64url>"}}` |

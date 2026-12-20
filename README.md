@@ -2,8 +2,6 @@
 
 An MCP server on Cloudflare Workers that lets an MCP client call Microsoft Graph as the signed-in user. The user picks Microsoft Graph delegated scopes at sign-in, and the connector forwards each request to Graph with that user's token. The model never receives a Microsoft token.
 
-The repository also contains the sign-in broker as a reusable library, with a private sample named Scope Ferry.
-
 ```mermaid
 flowchart LR
     Client["MCP client and its model"] -->|"opaque MCP bearer"| Worker["Connector Worker"]
@@ -47,7 +45,6 @@ Microsoft defines what each scope allows. `Files.ReadWrite` covers editing Excel
 | A tenant administrator | [Scopes and warnings](docs/permissions.md) and [consent](docs/setup.md#grant-consent) |
 | An operator | [Set up Entra](docs/setup.md), [deploy](docs/deploy.md) and [operate](docs/operations.md) |
 | Reviewing the design | [Architecture](docs/architecture.md) and [security](docs/security.md) |
-| Reusing the sign-in broker | [Scope Ferry](docs/scope-ferry.md) |
 
 ## Develop
 
@@ -65,12 +62,13 @@ npm run build
 | --- | --- |
 | [apps/m365](apps/m365) | The connector Worker, sign-in pages and MCP tools |
 | [packages/graph](packages/graph) | Graph request transport, scope list and endpoint hints |
-| [packages/broker](packages/broker) | Reusable OAuth broker and grant store |
-| [apps/scope-ferry](apps/scope-ferry) | Private sample that uses the broker with another backend |
+| [packages/broker](packages/broker) | OAuth broker and grant store |
 | [scripts](scripts) | Entra setup and build |
 
 ## Status and limits
 
 Tests use synthetic data. This repository publishes no hosted service, and nothing here shows that a deployment exists or that a client or tenant has been qualified.
+
+An optional [starter template](examples/entra-mcp/README.md) shows how to reuse the sign-in broker for a different API. The connector does not need it.
 
 Released under the [MIT license](LICENSE). Bundled packages and icons are listed in the [third-party notices](THIRD-PARTY-NOTICES.md). Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
