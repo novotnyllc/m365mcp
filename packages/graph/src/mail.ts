@@ -1,7 +1,9 @@
+import { referencePattern } from "./reference-format.ts";
+
 export const baseScopes = ["User.Read"] as const;
 const read = {
   id: "mail.read",
-  revision: "1",
+  revision: "2",
   effect: "read",
   label: "Read mail",
   description: "List folders, search messages and read message text in your own mailbox.",
@@ -32,13 +34,13 @@ const folder = route("/me/mailFolders/{mailFolder-id}/messages", "me.mailFolders
 export const routes = [messages, detail, root, children, folder] as const;
 
 export const id = /^[A-Za-z0-9_-]{1,512}={0,2}$/;
-const conversation = /^[A-Za-z0-9_+/-]{1,512}={0,2}$/;
+export const conversation = /^[A-Za-z0-9_+/-]{1,512}={0,2}$/;
 const query = /^(?=.*[\p{L}\p{N}])[\p{L}\p{M}\p{N} .@_-]+$/u;
 const limit = { type: "integer", minimum: 1, maximum: 10, default: 5 } as const;
 const search = { type: "string", minLength: 1, maxLength: 128, pattern: query.source, description: "Search words in sender, subject or body. Outlook returns at most 1,000 matches." } as const;
-const messageId = { type: "string", pattern: id.source, description: "Message id from a message summary." } as const;
-const threadId = { type: "string", pattern: conversation.source, description: "conversationId from a message summary." } as const;
-const folderId = { type: "string", pattern: id.source, description: "Folder id from mail.folders or mail.children." } as const;
+const messageId = { type: "string", pattern: referencePattern.source, description: "Temporary message reference from a mail result." } as const;
+const threadId = { type: "string", pattern: referencePattern.source, description: "Temporary conversationId reference from a message summary." } as const;
+const folderId = { type: "string", pattern: referencePattern.source, description: "Temporary folder reference from mail.folders or mail.children." } as const;
 
 type Label = Record<"en" | "es" | "ja", string>;
 type Entry = {
@@ -48,7 +50,7 @@ type Entry = {
   label: Label;
 };
 
-// Revision 1 is a closed set. Additional capabilities need a separate opt-in.
+// Revision 2 is a closed set. Additional capabilities need a separate opt-in.
 const catalog: readonly Entry[] = [
   { op: "mail.search", route: messages, input: { query: search, limit },
     label: { en: "Search messages", es: "Buscar mensajes", ja: "メールを検索" } },
@@ -149,15 +151,16 @@ export const operations: readonly Operation[] = catalog.map(entry => {
   };
 });
 
-export function plan(op: string, args: unknown) {
+// Only MailReader supplies the provider selector after opening a sealed reference.
+export function plan(op: string, args: unknown, proof?: { id: string; parent?: string; thread?: string }) {
   const entry = catalog.find(candidate => candidate.op === op);
   if (!entry) throw new GraphError("unavailable");
   const { route, input } = entry;
   if (!object(args) || Object.keys(args).some(key => !Object.hasOwn(input, key))) throw new GraphError("invalid_arguments");
-  const target = args.id;
+  const target = proof?.id;
   const term = args.query;
   const size = Object.hasOwn(args, "limit") ? args.limit : limit.default;
-  if ((input.id && (typeof target !== "string" || !(input.id === threadId ? conversation : id).test(target))) ||
+  if ((input.id && (typeof args.id !== "string" || !referencePattern.test(args.id) || typeof target !== "string" || !(input.id === threadId ? conversation : id).test(target))) ||
     (input.query && (typeof term !== "string" || term.length > search.maxLength * 2 ||
       Array.from(term).length > search.maxLength || !query.test(term))) ||
     typeof size !== "number" || !Number.isInteger(size) || size < limit.minimum || size > limit.maximum) {
@@ -169,6 +172,8 @@ export function plan(op: string, args: unknown) {
   const fields = isFolderList(entry) ? folders : summary;
   const selected = Object.keys(fields);
   if (route === detail) selected.push("body");
+  const parent = route === children || route === folder ? target : route === detail ? proof?.parent : undefined;
+  if (parent) selected.push("parentFolderId");
   url.searchParams.set("$select", selected.join(","));
   if (input.limit) url.searchParams.set("$top", String(size));
   if (op === "mail.search") url.searchParams.set("$search", `"${term}"`);
@@ -181,7 +186,8 @@ export function plan(op: string, args: unknown) {
     if (!object(value)) throw new GraphError("provider_error");
     const item: Record<string, unknown> = {};
     for (const [key, [, parse]] of Object.entries(fields)) item[key] = parse(value[key]);
-    if ((route === detail && item.id !== target) || (op === "mail.thread" && item.conversationId !== target) ||
+    if ((parent && value.parentFolderId !== parent) ||
+        (route === detail && (item.id !== target || (proof?.thread && item.conversationId !== proof.thread))) || (op === "mail.thread" && item.conversationId !== target) ||
         (op === "mail.unread" && item.isRead !== false)) throw new GraphError("provider_error");
     return route === detail ? { ...item, ...body(value.body) } : item;
   }

@@ -32,6 +32,14 @@ async function connection(t, selection, ids) {
     if (pathname === "/v1.0/me") return Response.json({ id: oid });
     if (pathname === "/v1.0/organization") return Response.json({ value: [{ id: tid }] });
     calls.push(request.method + " " + pathname);
+    if (pathname === "/v1.0/me/messages" || pathname === "/v1.0/me/messages/PrivateMessage") {
+      const mail = { id: "PrivateMessage", subject: "Travel", conversationId: "PrivateConversation",
+        receivedDateTime: "2026-01-01T00:00:00Z", isRead: true, from: null,
+        body: { contentType: "text", content: "message detail" } };
+      if (pathname.endsWith("/PrivateMessage")) return Response.json(mail);
+      assert.equal(searchParams.get("$search"), '"travel"');
+      return Response.json({ value: [mail, mail] });
+    }
     if (pathname === "/v1.0/me/notes") return Response.json({ value: [
       { id: "PrivateNote", subject: "Travel", lastModifiedDateTime: null, body: "private body" },
     ] });
@@ -184,6 +192,24 @@ test("search is opt-in and never adds a grant, even with compatible reads availa
   assert.equal(await discover({ op: search }), "unavailable");
   assert.equal(await execute({ op: search, args }), "unavailable");
   assert.deepEqual(calls, []);
+});
+
+test("native search keeps message identity opaque through MCP and permits the intended detail read", async t => {
+  const { discover, execute, calls } = await connection(t, release, ["mail.read"]);
+  const detail = await discover({ op: search });
+  assert.match(detail, /mail\.search:native:subject/);
+  assert.doesNotMatch(detail, /mail\.(?:notes|attachments|messages\.targets)/);
+  const result = JSON.parse(await execute({ op: search, args: { ...args, sources: [{ op: "mail.search" }] } }, true));
+  assert.equal(result.complete, true);
+  assert.deepEqual(result.items.map(i => [i.op, i.title]), [["mail.search", "Travel"]]);
+  assert.doesNotMatch(JSON.stringify(result), /PrivateMessage|PrivateConversation|message detail/);
+  const id = result.items[0].id;
+  assert.match(id, /^ref_/);
+  assert.equal(await execute({ op: "mail.get", args: { id: "PrivateMessage" } }), "invalid_arguments");
+  const message = JSON.parse(await execute({ op: "mail.get", args: { id } }, true));
+  assert.equal(message.items[0].body, "message detail");
+  assert.doesNotMatch(JSON.stringify(message), /PrivateMessage|PrivateConversation/);
+  assert.deepEqual(calls, ["GET /v1.0/me/messages", "GET /v1.0/me/messages/PrivateMessage"]);
 });
 
 test("search lists and scans only selected Outlook metadata, including protected note IDs", async t => {
