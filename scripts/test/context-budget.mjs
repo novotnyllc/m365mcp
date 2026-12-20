@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { encode } from "gpt-tokenizer/encoding/o200k_base";
-import { operations, plan, rights } from "@m365mcp/graph/src/mail.ts";
+import { opaque } from "@m365mcp/broker/src/clients.ts";
+import { Keyring } from "@m365mcp/broker/src/state.ts";
+import { storage } from "@m365mcp/broker/test/storage.mjs";
+import { operations, rights } from "@m365mcp/graph/src/catalog.ts";
+import { effects } from "../../apps/m365/src/effects.ts";
+import { plan, rights as readRights } from "@m365mcp/graph/src/mail.ts";
 import { createDiscovery } from "../../apps/m365/src/discovery.ts";
 import { mcp } from "../../apps/m365/src/mcp.ts";
 
@@ -10,11 +15,16 @@ const execute = "microsoft365_execute";
 const grants = ["Northwind", "Contoso"].map((tenant, index) => ({
   identity: {
     tid: tenant, oid: "sam", name: "佐藤".repeat(40), nickname: tenant.padEnd(80, "社"),
-    email: "山".repeat(60) + "@" + ("川".repeat(60) + ".").repeat(3) + "example",
+    email: "山".repeat(60) + "@" + (index ? ("川".repeat(60) + ".").repeat(3) : "川".repeat(60) + ".") + "example",
   },
   lineage: tenant, profileId: "pr_" + tenant.padEnd(43, "a"),
   rev: ["r7Yp9dXqN2f5Bv3kL0mZ8AqEv0Gv3x4VNSaJ1GmWzxQ", "E9tyr6HMsKdUVj2e7Wx6kZGXHF0t4q4gT_urNBhwdR8"][index],
-  rights, eligible: [{ ...rights[0], status: "on" }], recheck() {},
+  clientId: "budget", generation: 1, revision: 1, policyVersion: "1",
+  rights: index ? readRights : rights,
+  eligible: rights.map(right => ({ ...right, status: index && right.effect !== "read" ? "off" : "on" })),
+  recheck() {},
+  dispatch() { assert.fail("Unexpected workload access"); },
+  approvalLink() { return "https://example.test/approve?ticket=" + opaque(); },
 }));
 
 function size(text) {
@@ -27,8 +37,12 @@ function total(parts) {
   }), { bytes: 0, tokens: 0 });
 }
 
+function permitted(grant) {
+  return operations.filter(action => grant.rights.some(right => right.id === action.right));
+}
+
 // Measure raw JSON-RPC bodies, including compatibility text, before parsing.
-function session(grant) {
+function session(grant, changes) {
   const frames = [];
   const reads = [];
   const mail = {
@@ -57,7 +71,7 @@ function session(grant) {
         "MCP-Protocol-Version": version, "MCP-Method": method, ...(name && { "MCP-Name": name }),
       },
     });
-    const response = await mcp(request, grant, mail, {});
+    const response = await mcp(request, grant, mail, {}, changes);
     assert.equal(response.status, 200);
     const raw = await response.text();
     const frame = { method: name ?? method, selector: input?.op ?? input?.topic, request: size(body), response: size(raw) };
@@ -67,7 +81,7 @@ function session(grant) {
     const reply = JSON.parse(raw);
     assert.equal(reply.id, id);
     assert.equal(reply.result.resultType, "complete");
-    if (name) assert.equal(reply.result.isError, error, raw);
+    if (name) assert.equal(reply.result.isError, error, JSON.stringify(frame));
     return reply.result;
   }
   return {
@@ -92,6 +106,14 @@ const cases = [
   ["thread", "Email thread", "Ver la conversación", "スレッドを表示"],
 ];
 
+const changeCases = [
+  ["move", "Move this message", "Mover este mensaje", "このメールを移動"],
+  ["createDraft", "Compose an email", "Redactar un correo", "メールの下書きを作成"],
+  ["createReply", "Reply to this", "Responder al mensaje", "メールに返信したい"],
+  ["editDraft", "Update my draft", "Editar mi borrador", "下書きを修正"],
+  ["send", "Send a message", "Enviar un mensaje", "新しいメールを送信"],
+];
+
 async function score(grant, state, locale, prompts) {
   const { rpc, call, reads } = session(grant);
   if (state === "cold") await rpc("tools/list");
@@ -102,7 +124,7 @@ async function score(grant, state, locale, prompts) {
     const [header, ...lines] = answer.split("\n");
     assert.equal(header, "rev " + grant.rev);
     const top = lines.slice(0, 3).map(line => line.split("(")[0]);
-    assert.ok(top.every(op => operations.some(action => action.op === op)));
+    assert.ok(top.every(op => permitted(grant).some(action => action.op === op)));
     if (top[0] === expected) first++;
     if (!top.includes(expected)) misses.push({ task, expected, top });
   }
@@ -162,6 +184,48 @@ async function crossRevision(grant, sibling) {
     "No. Rediscover on the intended account.");
 }
 
+async function proposal() {
+  const [full, read] = grants;
+  const { db, sql } = storage();
+  try {
+    const keys = new Keyring({
+      ISSUER: "https://example.test", ENTRA_CLIENT_ID: "app", BROKER_KEYS: JSON.stringify({ active: "a", keys: { a: opaque() } }),
+    }, "https://graph.microsoft.com");
+    const changes = effects(sql, keys, {});
+    const writer = session(full, changes);
+    const reader = session(read, changes);
+    const task = "Send a new message";
+    const off = await reader.call(discover, { task });
+    assert.match(off, /Send new message off/);
+    assert.doesNotMatch(off, /intentId|mail\.send\(|approvalUrl/);
+    const on = await writer.call(discover, { task });
+    assert.ok(on.includes("mail.send("));
+    const detail = await writer.call(discover, { op: "mail.send" });
+    const example = JSON.parse(detail.split("example ")[1]);
+    assert.equal(example.rev, full.rev);
+    assert.equal(example.op, "mail.send");
+    assert.deepEqual(Object.keys(example).sort(), ["args", "intentId", "op", "rev"]);
+    const result = JSON.parse(await writer.call(execute, example));
+    assert.equal(result.status, "Proposed");
+    assert.ok(result.intentId === example.intentId);
+    assert.ok(result.approvalUrl?.startsWith("https://example.test/approve?ticket="));
+    const check = { status: result.intentId };
+    const own = JSON.parse(await writer.call(execute, check));
+    assert.deepEqual(Object.keys(own).sort(), ["intentId", "status"]);
+    assert.ok(own.status === "Proposed" && own.intentId === example.intentId);
+    const foreign = JSON.parse(await reader.call(execute, check));
+    assert.ok(foreign.status === "Unavailable" && !foreign.approvalUrl);
+    assert.deepEqual([...writer.reads, ...reader.reads], []);
+    return {
+      warm: journey(writer.frames, task, "Approval is pending. No message has been sent."),
+      off: journey(reader.frames.slice(0, 1), task, "Reconnect Microsoft 365 and select Send new message."),
+      foreignStatus: reader.frames[1],
+    };
+  } finally {
+    db.close();
+  }
+}
+
 // Estimate descriptor and summary growth using the real directory with synthetic additions.
 // These options are never installed in the MCP handler.
 async function expanded(grant, list, summary) {
@@ -174,10 +238,10 @@ async function expanded(grant, list, summary) {
       };
     });
   const directory = createDiscovery(additions);
-  const all = [...rights, ...additions.map(option => option.right)];
+  const all = [...readRights, ...additions.map(option => option.right)];
   const current = { ...grant, rights: all, eligible: all.map(right => ({ ...right, status: "on" })) };
   const descriptors = structuredClone(list);
-  descriptors.tools[1].inputSchema.properties.topic.enum = directory.topics(current);
+  descriptors.tools[1].inputSchema.properties.topic.enum.push(...additions.map(o => o.actions[0].topic));
   const text = await directory.discover(current, { locale: "ja" }, {});
   for (const right of all) assert.ok(text.includes("\n" + right.id + " "));
   const frame = result => size(JSON.stringify({ jsonrpc: "2.0", id: 1, result }));
@@ -193,11 +257,16 @@ export async function measure() {
   const accounts = [];
   const descriptors = [];
   const retrieval = [];
+  const exactLabels = [];
   for (const grant of grants) {
     const { rpc, call, frames, reads } = session(grant);
     await rpc("server/discover");
     const list = await rpc("tools/list");
     assert.deepEqual(list.tools.map(tool => tool.name), ["get_me", discover, execute]);
+    for (const tool of list.tools.slice(1)) {
+      assert.ok(tool.description.includes(grant.identity.nickname));
+      assert.equal(tool.description.includes(grant.identity.email), grant === grants[0]);
+    }
     descriptors.push(...list.tools);
     startup.push(...frames.splice(0));
     const profile = await rpc("tools/call", "get_me", {});
@@ -206,28 +275,33 @@ export async function measure() {
     assert.deepEqual(JSON.parse(profile.content[0].text), profile.structuredContent);
     profiles.push(...frames.splice(0));
     const summary = await rpc("tools/call", discover, {});
-    assert.match(summary.content[0].text, /mail.read/);
+    for (const right of grant.eligible) {
+      const row = summary.content[0].text.split("\n").find(line => line.startsWith(right.id + " "));
+      assert.ok(row?.split(" ").includes(right.status), right.id);
+    }
+    assert.equal(Boolean(list.tools[2].inputSchema.properties.intentId), grant.rights === rights);
+    const enabled = permitted(grant);
+    for (const locale of ["en", "es", "ja"]) {
+      const prompts = enabled.map(action => [action.op, action.label[locale]]);
+      exactLabels.push(await score(grant, "warm", locale, prompts));
+    }
     for (const topic of list.tools[1].inputSchema.properties.topic.enum) {
       const text = await call(discover, { topic });
-      for (const action of operations.filter(a => a.topic === topic)) assert.ok(text.includes(action.op + "("));
+      for (const action of enabled.filter(a => a.topic === topic)) assert.ok(text.includes(action.op + "("));
     }
-    for (const { op } of operations) assert.ok((await call(discover, { op })).includes(op + "("));
+    for (const { op } of enabled) assert.ok((await call(discover, { op })).includes(op + "("));
     assert.deepEqual(reads, []);
     accounts.push({
-      tenant: grant.identity.tid, definitions: size(JSON.stringify(list.tools)), browseAndDetail: frames,
-      syntheticTenGroups: await expanded(grant, list, summary),
+      tenant: grant.identity.tid, enabled: enabled.length, definitions: size(JSON.stringify(list.tools)), browseAndDetail: frames,
+      syntheticTenGroupsReadSummary: await expanded(grant, list, summary),
     });
     for (const state of ["cold", "warm"]) {
       for (const [index, locale] of ["en", "es", "ja"].entries()) {
-        const prompts = cases.map(row => ["mail." + row[0], row[index + 1]]);
+        const tasks = grant.rights === rights ? [...cases, ...changeCases] : cases;
+        const prompts = tasks.map(row => ["mail." + row[0], row[index + 1]]);
         retrieval.push(await score(grant, state, locale, prompts));
       }
     }
-  }
-  const exactLabels = [];
-  for (const locale of ["en", "es", "ja"]) {
-    const prompts = operations.map(action => [action.op, action.label[locale]]);
-    exactLabels.push(await score(grants[0], "warm", locale, prompts));
   }
   const optionalProfiles = total(profiles.flatMap(frame => [frame.request, frame.response]));
   const journeys = [];
@@ -241,11 +315,11 @@ export async function measure() {
     }
   }
   return {
-    scope: "Scripted mail reads. Cold loads both grants. Warm omits cached setup. Raw JSON-RPC plus prompt and scripted answer, no HTTP headers or host framing.",
+    scope: "Scripted mail reads and local proposal only. No approval or dispatch. Fresh intent IDs and synthetic tickets vary in token count. Cold loads both grants. Warm omits cached setup. Raw JSON-RPC plus prompt and scripted answer, no HTTP headers or host framing.",
     unmeasured: ["host and competing connector selection", "ambiguous sender resolution", "live Graph", "full catalog", "JS and latency"],
     encoding: "o200k_base", definitions: size(JSON.stringify(descriptors)), accounts, startup, profiles,
     metric: "First and top-three hits (first, hits) for the expected operation in discovery. Separate scripted prompts and exact catalog labels. Account and execution are preselected. No model or host choice is scored.",
-    optionalProfiles, retrieval, exactLabels, journeys, refusal: await refusals(grants[0]),
+    optionalProfiles, retrieval, exactLabels, journeys, refusal: await refusals(grants[1]), proposal: await proposal(),
     crossRevision: await crossRevision(grants[0], grants[1]),
     unscoredHostCases: [
       { prompt: "Search my Northwind Outlook mailbox for invoices.", competingConnector: "Gmail", expected: "Northwind" },
