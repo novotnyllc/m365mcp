@@ -1,3 +1,4 @@
+import { sdkReadEvidence, sdkReadSamples } from "./catalog/provenance-sdk-reads.ts";
 import { heldDriveWorkbooks } from "./catalog/resolution-drive-workbook.ts";
 import { driveSamples, driveWorkbookEvidence } from "./catalog/provenance-drive-workbook.ts";
 import { librarySources } from "./catalog/resolution-libraries.ts";
@@ -270,7 +271,9 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
   const resources = versions.map(version => resourceEvidence(version, readFileSync(join(resourceDir(version), "onedrive.md"), "utf8"), evidence));
   const file = (name: string) => readFileSync(join(resourceDir("v1.0"), name), "utf8");
   const driveWorkbookLinks = driveWorkbookEvidence(file, evidence);
-  for (const link of driveWorkbookLinks) pageScopes.set(link.page, link.scopes);
+  const sdkReadLinks = versions.flatMap(v => sdkReadEvidence(v,
+    (version, path) => readFileSync(join(resourceDir(version), "..", path), "utf8"), evidence));
+  for (const link of [...driveWorkbookLinks, ...sdkReadLinks]) pageScopes.set(link.page, link.scopes);
   const functionLinks = functionEvidence(evidence, file("excel.md"), file("workbook.md"),
     file("../../../concepts/excel-use-functions.md"), file("../../../concepts/workbook-best-practice.md"));
   const driveApi = (slug: string) => readFileSync(join(resourceDir("beta"), "../api/" + slug + ".md"), "utf8");
@@ -305,7 +308,7 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
   const sharedCalendarLinks = [...calendarDelegation(guide, owners),
     ...calendarWindowDelegation(guide, slug => file("../api/" + slug + ".md"), owners)];
   for (const link of sharedCalendarLinks) pageScopes.set(link.page, link.scopes);
-  const pins = { metadata: lock.metadata.commit, docs: lock.docs.commit, digest, resources, driveWorkbookLinks, siteLinks, calendarLinks, noteLinks, functionLinks, attachmentLinks, sharedMailLinks, placeLinks, rootLinks, reminderLinks, selfLinks, sharedContactLinks, sharedCalendarLinks };
+  const pins = { metadata: lock.metadata.commit, docs: lock.docs.commit, digest, resources, driveWorkbookLinks, sdkReadLinks, siteLinks, calendarLinks, noteLinks, functionLinks, attachmentLinks, sharedMailLinks, placeLinks, rootLinks, reminderLinks, selfLinks, sharedContactLinks, sharedCalendarLinks };
   if (mode === "--provenance") return {
     ...pins, candidates: provenance(evidence),
     locked: lock.selected.map(s => ({
@@ -327,7 +330,7 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
     areas.push(area);
     proofs.set(area.topic, resolutions);
   }
-  const linked = new Map([...driveWorkbookLinks, ...siteLinks, ...calendarLinks, ...noteLinks, ...attachmentLinks, ...sharedCalendarLinks].map(link => [link.source.id, link.source]));
+  const linked = new Map([...driveWorkbookLinks, ...sdkReadLinks, ...siteLinks, ...calendarLinks, ...noteLinks, ...attachmentLinks, ...sharedCalendarLinks].map(link => [link.source.id, link.source]));
   const resourcePages = new Map<string, string>();
   for (const version of versions) {
     const folder = resourceDir(version);
@@ -396,6 +399,7 @@ async function check(stable: string, beta: string, archive: string, mode?: strin
     const permissions = root + "/" + lock.docs.permissions;
     execFileSync("tar", ["-xzf", "-", "-C", dir, permissions, ...versions.map(api), ...versions.map(tables), ...versions.map(resources),
       ...driveSamples.map(sample => root + "/api-reference/v1.0/" + sample),
+      ...versions.flatMap(v => sdkReadSamples(v).map(sample => root + "/api-reference/" + v + "/" + sample)),
       root + "/api-reference/includes/call-delegation-deprecation.md",
       ...[sharedCalendar, sharedContacts].map(slug => root + "/concepts/" + slug + ".md"),
       root + "/concepts/outlook-share-messages-folders.md", root + "/concepts/excel-use-functions.md", root + "/concepts/workbook-best-practice.md"], {
