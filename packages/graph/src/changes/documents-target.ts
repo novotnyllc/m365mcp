@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { fileChecks, fileEvidence } from "../file-evidence.ts";
+import { fileChecks, fileEvidence, fileRealm } from "../file-evidence.ts";
 import { GraphError, object } from "../mail.ts";
 import { identifiers } from "../projection.ts";
 import { graphObject } from "../transport.ts";
@@ -59,16 +59,10 @@ export function inspectItem(data: Record<string, unknown>, tenant: string, drive
     typeof eTag === "string" && /^"[!#-~]{1,512}"$/.test(eTag));
   check(object(parent) && parent.driveId === drive && typeof parent.id === "string" && parent.id !== id &&
     identifiers.driveItemId.safeParse(parent.id).success && object(ids));
-  const siteIds = z.object({ tenantId: identifiers.guid, siteId: identifiers.guid, webId: identifiers.guid,
-    listId: identifiers.guid }).safeParse(ids);
-  check(siteIds.success && siteIds.data.tenantId.toLowerCase() === tenant.toLowerCase());
-  const { tenantId, siteId, webId, listId } = siteIds.data;
-  if (parent.siteId != null) {
-    const parsed = identifiers.siteId.safeParse(parent.siteId);
-    check(parsed.success && parsed.data.toLowerCase().endsWith(("," + siteId + "," + webId).toLowerCase()));
-  }
+  const realm = fileRealm(data, tenant);
+  check(realm);
   return { id, name, eTag, parentId: parent.id, parentPath: parentPath(parent, drive),
-    site: parent.siteId ?? null, tenantId, siteId, webId, listId };
+    site: parent.siteId ?? null, ...realm };
 }
 
 export function folderPath(item: ReturnType<typeof inspectItem>, create: boolean) {
