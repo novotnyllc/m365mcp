@@ -2,7 +2,7 @@ import { list, reviewSections } from './review.ts';
 import { messages, type Messages } from './messages.ts';
 import { boundedText } from './body.ts';
 import { escape, screen, wantsHTML } from './screen.ts';
-import { authorization, pinnedName, type ClientName, digest, form, opaque, parameters, required,
+import { authorization, checkName, pinnedName, type ClientName, digest, form, opaque, parameters, required,
   requireValid, type Authorization } from './clients.ts';
 import { authorizeUrl, redeem, type Identity, type Leg } from './entra.ts';
 import { Authority, browserLifetime, reachable, type Offer, type Right, type Stamp, type Ticket } from './grants.ts';
@@ -77,9 +77,13 @@ export class Browser {
     requireValid(this.#name);
   }
 
-  get text() {
+  get #clientName() {
     requireValid(this.#name);
-    return messages(this.language, this.#name);
+    return this.#name;
+  }
+
+  get text() {
+    return messages(this.language, this.#clientName);
   }
 
   #bound(intent: Intent) {
@@ -139,7 +143,7 @@ export class Browser {
       nickname: this.authority.invited(page.identity).label?.trim() || profile?.nickname,
     };
     return this.#save(page, csrf, screen({
-      stage, title, name, subtitle, content, identity, clientName: this.#name, approval: intent.kind === 'approval',
+      stage, title, name, subtitle, content, identity, clientName: this.#clientName, approval: intent.kind === 'approval',
       form: {
         csrf, label, consequence, destructive: stage === 'review' && !page.selected?.length && !!bound,
         redirect: intent.kind === 'connect' ? intent.auth.redirect : undefined,
@@ -158,8 +162,10 @@ export class Browser {
     const text = this.text;
     const start = this.authority.options.startSummary ?? text.account;
     const summary = typeof start === 'string' ? start : start(this.language);
+    const warning = this.#clientName === checkName
+      ? `<p class="warning">${text.checkWarning}</p>` : `<p>${text.own}</p>`;
     return this.#form(page, prior ? text.update : text.start,
-      `<p>${escape(summary)} ${text.next}</p><p>${text.own}</p><p>${prior ? text.same : text.separate}</p>
+      `<p>${escape(summary)} ${text.next}</p>${warning}<p>${prior ? text.same : text.separate}</p>
       <details><summary>${text.details}</summary><dl>
         <dt>${text.client}</dt><dd><bdi>${escape(auth.clientId)}</bdi></dd>
         <dt>${text.service}</dt><dd>${escape(issuer)}/mcp</dd>
@@ -208,7 +214,7 @@ export class Browser {
     const language = this.language;
     if (intent.kind === 'approval') {
       return wantsHTML(this.request) ? screen({
-        stage: 'outcome', clientName: this.#name, name, subtitle, language, title: text.canceled, content: `<p>${text.canceledHelp}</p>`,
+        stage: 'outcome', clientName: this.#clientName, name, subtitle, language, title: text.canceled, content: `<p>${text.canceledHelp}</p>`,
       }) : new Response('Canceled. No change approved.');
     }
     if (intent.retired && !code) this.authority.cancelReplacement(intent.retired);
@@ -221,12 +227,12 @@ export class Browser {
       const { removed, revoked } = intent.recorded;
       const rights = this.authority.options.rights.filter(right => removed.includes(right.id));
       return screen({
-        stage: 'outcome', clientName: this.#name, name, subtitle, language, title: revoked || intent.retired ? text.revoked : text.reduced,
+        stage: 'outcome', clientName: this.#clientName, name, subtitle, language, title: revoked || intent.retired ? text.revoked : text.reduced,
         content: `${revoked || intent.retired ? `<p>${text.ended}</p>` : ''}
           ${revoked ? '' : `<p>${text.noAdditions}</p>`}
-          <h2>${text.removed}</h2>${list(this.#describe(rights))}
           <p>${text.finish}</p>
-          <a class="return" href="${escape(destination)}" rel="noreferrer noopener" referrerpolicy="no-referrer">${text.return}</a>`,
+          <a class="return" href="${escape(destination)}" rel="noreferrer noopener" referrerpolicy="no-referrer">${text.return}</a>
+          <h2>${text.removed}</h2>${list(this.#describe(rights))}`,
       });
     }
     return redirect(destination);
@@ -241,7 +247,7 @@ export class Browser {
     const choices = eligible.filter(right => right.status !== 'admin-pending');
     const pending = eligible.filter(right => right.status === 'admin-pending');
     const html = this.authority.options.renderChoices?.(identity, choices, {
-      selected, prior: retained, pending, language: this.language, clientName: this.#name,
+      selected, prior: retained, pending, language: this.language, clientName: this.#clientName,
     });
     const content = html === undefined ? picker(this.#describe(choices), this.#describe(pending), selected, this.text)
       : `<div class="picker">${html}</div>`;
@@ -267,17 +273,18 @@ export class Browser {
       ? `<h2>${text.permissions}</h2><p>${text.effective}</p>
         <dl class="details"><dt>${text.scopes}</dt><dd><code>${escape(scopes.join(', '))}</code></dd>
         <dt>${text.service}</dt><dd>${escape(options.audience)}</dd></dl>
-        <p>${text.offline}</p>`
+        <p>${text.offline}${this.#clientName === checkName ? ` <strong>${text.checkLimit}</strong>` : ''}</p>`
       : previous ? `<aside class="warning">${text.revokeHelp}</aside>` : `<p>${text.noneHelp}</p>`;
-    const review = options.review?.(rights, prior, this.language, this.#name);
+    const review = options.review?.(rights, prior, this.language, this.#clientName);
     const disclosure = review?.disclosure ? `<div class="disclosure">${escape(review.disclosure)}</div>` : '';
     const notices = review?.changes?.map(change => `<aside class="warning">${escape(change)}</aside>`).join('') ?? '';
     const warning = removing && rights.length
       ? `<aside class="warning">${keeping ? '' : `<strong>${text.stops}</strong> `}${text.reduction}</aside>` : '';
+    const access = rights.length ? changes + permissions : permissions + changes;
     const label = removing ? text.reduce : text.confirm;
     return this.#form({ stage: 'review', intent, identity, selected, expires: page.expires },
       rights.length ? text.title : previous ? text.revoke : text.none,
-      changes + permissions + disclosure + notices + warning, rights.length ? label : previous ? text.revokeAction : undefined);
+      access + disclosure + notices + warning, rights.length ? label : previous ? text.revokeAction : undefined);
   }
 
   async #outcome(response: Response) {
@@ -291,7 +298,7 @@ export class Browser {
     const result = state ? this.text[state] + message.slice(state.length) : message;
     const warning = state === 'Unknown' || state === 'Rejected' || state === 'Not sent';
     return screen({
-      stage: 'outcome', clientName: this.#name, name: this.authority.options.name, subtitle: this.authority.options.subtitle,
+      stage: 'outcome', clientName: this.#clientName, name: this.authority.options.name, subtitle: this.authority.options.subtitle,
       language: this.language, title: this.text.status, status: response.status,
       content: `<p${warning ? ' class="warning"' : ''}>${escape(result)}</p>
         ${summary ? `<p>${escape(summary)}</p>` : ''}

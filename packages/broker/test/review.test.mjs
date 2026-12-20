@@ -88,3 +88,43 @@ test('Generic clients retain flat, fully visible review when no service metadata
   assert.match(html, /<h2>Keep selection<\/h2><ul class="permissions"><li><strong>read/);
   assert.doesNotMatch(html, /class="service-group"|data-review="keep"|JavaScript can use/);
 });
+
+test('A full revocation keeps all actions inspectable by service and puts the receipt link first', async t => {
+  const f = catalog(t);
+  const selected = ['read', 'doc', 'script', 'mail'];
+  for (let n = 0; n < 668; n++) {
+    const id = 'sample.' + n;
+    f.tenant.rights.push(id);
+    f.rights.push({ ...f.rights[0], id, label: 'Sample ' + n });
+    selected.push(id);
+  }
+  f.restart();
+  const prior = await f.connect(selected);
+  for (const [language, remove, warning, priorReads, unchanged] of [
+    ['en', 'Remove immediately', 'will lose all access', 'JavaScript could use', 'Unchanged'],
+    ['es', 'Quitar de inmediato', 'perderá todo el acceso', 'JavaScript podía usar', 'Sin cambios'],
+    ['ja', 'すぐに削除', 'すぐにすべて失われます', 'JavaScript で利用できた操作', '変更なし'],
+  ]) {
+    const headers = { 'Accept-Language': language, Accept: 'text/html' };
+    const review = await f.consent(await f.choices(prior.access_token), [], 'allow', headers);
+    const html = await review.clone().text();
+    const removed = section(html, 'remove');
+    assert.ok(html.includes(warning) && html.indexOf(warning) < html.indexOf('data-review="remove"'));
+    assert.ok(removed.startsWith('<h2>' + remove + ' (672)</h2><details class="service-group">'));
+    assert.equal(removed.match(/<details class="service-group">/g).length, 2);
+    assert.ok(removed.includes('(671)') && removed.includes('Mail (1)'));
+    assert.ok(removed.includes(priorReads) && removed.includes('Read &lt;document&gt;'));
+    assert.equal(removed.match(/<li><strong>/g).length, 672);
+    assert.ok(!removed.includes(unchanged));
+    assert.match(html, /<button name="decision" value="allow" class="destructive">/);
+    if (language !== 'ja') {
+      await f.consent(review, [], 'cancel', headers);
+      assert.equal((await f.call(prior.access_token)).status, 200);
+      continue;
+    }
+    const receipt = await (await f.consent(review, [], 'allow', headers)).text();
+    assert.match(receipt, /<a class="return"[^>]+>Codex に戻る<\/a>\s*<h2>削除したアクセス権<\/h2>/);
+    assert.equal(receipt.match(/<li><strong>/g).length, 672);
+    assert.equal((await f.call(prior.access_token)).status, 401);
+  }
+});

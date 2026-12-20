@@ -47,7 +47,7 @@ function icon(svg?: string) {
   return path ? `<svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><path d="${path}"/></svg>` : '';
 }
 
-function services(items: Item[], text: Messages, unchanged: boolean) {
+function services(items: Item[], text: Messages, collapsed: boolean) {
   const groups = Map.groupBy(items, item => item.service);
   return Array.from(groups, ([service, group]) => {
     const heading = `<span class="service-name">${icon(group[0]?.icon)}${escape(service)} (${group.length})</span>`;
@@ -59,7 +59,7 @@ function services(items: Item[], text: Messages, unchanged: boolean) {
       summary.push(title);
       return `<h4>${title}</h4><ul class="permissions">${rows.map(item => item.html).join('')}</ul>`;
     }).join('');
-    if (!unchanged) return `<div class="service-group"><h3>${heading}</h3>${body}</div>`;
+    if (!collapsed) return `<div class="service-group"><h3>${heading}</h3>${body}</div>`;
     return `<details class="service-group"><summary>${heading}<span class="breakdown">${summary.join(' · ')}</span></summary>${body}</details>`;
   }).join('');
 }
@@ -77,10 +77,13 @@ export function reviewSections(options: BrokerOptions, language: string | null, 
       return { service, icon, category, html: row(right, reads.html), changed: reads.changed };
     });
     items.sort((a, b) => categories.indexOf(a.category) - categories.indexOf(b.category));
+    // Only a complete disconnection has one uniform consequence. Keep
+    // every partial removal, new grant and change in program coverage open.
+    const revokeAll = key === 'remove' && replacing && !selected.length;
     const visible = items.filter(item => key !== 'keep' || item.changed);
     const unchanged = items.filter(item => key === 'keep' && !item.changed);
     return `<section class="review-section" data-review="${key}"><h2>${text[key]} (${items.length})</h2>` +
-      (key === 'keep' && visible.length ? `<p>${text.changedReads}</p>` : '') + services(visible, text, false) +
+      (key === 'keep' && visible.length ? `<p>${text.changedReads}</p>` : '') + services(visible, text, revokeAll) +
       (unchanged.length ? `<p>${text.unchanged}</p>` + services(unchanged, text, true) : '') + '</section>';
   }
   const removed = prior.filter(right => !retained.has(right.id));
