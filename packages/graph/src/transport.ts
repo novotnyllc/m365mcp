@@ -35,13 +35,15 @@ const encoder = new TextEncoder();
 const [read] = rights;
 type ReadStep = ReturnType<typeof plan> | ReturnType<ReadContract["plan"]>;
 
-function nextLink(value: unknown, first: URL, code: "invalid_cursor" | "provider_error") {
+function nextLink(value: unknown, first: URL, code: "invalid_cursor" | "provider_error", pagingKey: string) {
   if (typeof value !== "string" || value.length > 8192 || /[^!-~]|[#;\\]|%(?![0-9a-f]{2})/i.test(value)) {
     throw new GraphError(code);
   }
   // Compare before URL normalization to reject path aliases, alternate authorities and dot segments.
-  const path = value.split("?", 1)[0]?.replace(/%3d/gi, "=");
-  if (path !== (first.origin + first.pathname).replace(/%3d/gi, "=")) throw new GraphError(code);
+  if (!value.startsWith(first.origin + "/")) throw new GraphError(code);
+  const normalize = (s: string) => s.replace(/%3d|%3a|%40/gi, decodeURIComponent);
+  const path = value.slice(first.origin.length).split("?", 1)[0] ?? "";
+  if (normalize(path) !== normalize(first.pathname)) throw new GraphError(code);
   const params = new URL(value).searchParams;
   for (const [key, expected] of first.searchParams) {
     if (params.get(key) !== expected) throw new GraphError(code);
@@ -50,21 +52,23 @@ function nextLink(value: unknown, first: URL, code: "invalid_cursor" | "provider
   for (const [key, part] of params) {
     if (params.getAll(key).length !== 1) throw new GraphError(code);
     if (first.searchParams.has(key)) continue;
+    if (pagingKey !== "legacy" && pagingKey !== "graph" && key !== pagingKey) throw new GraphError(code);
     if (page || !(key === "$skip" && /^[1-9]\d{0,14}$/.test(part) ||
-      key === "$skiptoken" && /^[A-Za-z0-9._~+/-]+={0,2}$/.test(part))) throw new GraphError(code);
+      (key === "$skiptoken" || (key === "$skipToken" && pagingKey !== "legacy")) &&
+      /^[A-Za-z0-9._~+/-]+={0,2}$/.test(part))) throw new GraphError(code);
     page = true;
   }
   if (!page) throw new GraphError(code);
   return value;
 }
 
-function resume(raw: string | undefined, binding: string, first: URL) {
+function resume(raw: string | undefined, binding: string, first: URL, pagingKey: string) {
   try {
     const record = raw && parseUniqueJSON(raw);
     if (object(record) && record.binding === binding && typeof record.expiresAt === "number" &&
         record.expiresAt > Date.now() && record.expiresAt <= Date.now() + ttl &&
         typeof record.seen === "number" && Number.isSafeInteger(record.seen) && record.seen >= 0) {
-      return { url: nextLink(record.next, first, "invalid_cursor"), expiresAt: record.expiresAt, seen: record.seen };
+      return { url: nextLink(record.next, first, "invalid_cursor", pagingKey), expiresAt: record.expiresAt, seen: record.seen };
     }
   } catch {
     // Never expose a damaged record, provider URL or a parser excerpt.
@@ -232,6 +236,7 @@ export class MailReader {
       throw new GraphError("unavailable");
     }
     const step = extra ? extra.plan(args) : plan(op, args);
+    const pagingKey = "pagingKey" in step ? step.pagingKey : "legacy";
     const pageable = !step.single && step.method === "GET";
     const { tid, oid } = grant.identity;
     const binding = JSON.stringify([grant.lineage, grant.generation, grant.revision, grant.rev, grant.policyVersion,
@@ -240,16 +245,17 @@ export class MailReader {
     let page = { url: step.url.href, expiresAt: Infinity, seen: 0 };
     if (cursor !== undefined) {
       if (!pageable || typeof cursor !== "string" || !cursorPattern.test(cursor)) throw new GraphError("invalid_cursor");
-      page = resume(await this.#storeFor(grant).get(grant.lineage, cursor), binding, step.url);
+      page = resume(await this.#storeFor(grant).get(grant.lineage, cursor), binding, step.url, pagingKey);
     }
     const data = await this.#fetch(grant, right.id, step, page, signal);
     signal?.throwIfAborted();
     const rows = step.single ? [data] : data.value;
     const link = data["@odata.nextLink"];
+    if ("skipTop" in step && step.skipTop && Array.isArray(rows) && rows.length > step.size) throw new GraphError("too_large");
     if (!Array.isArray(rows) || rows.length > step.size || (!pageable && link !== undefined)) {
       throw new GraphError("provider_error");
     }
-    const next = link === undefined ? undefined : nextLink(link, step.url, "provider_error");
+    const next = link === undefined ? undefined : nextLink(link, step.url, "provider_error", pagingKey);
     if (next === page.url) throw new GraphError("provider_error");
     const seen = page.seen + rows.length;
     const capped = op === "mail.search" && seen >= 1000;
