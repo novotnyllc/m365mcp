@@ -251,7 +251,8 @@ export const calculations = Object.freeze(Object.entries(numericFunctions).map((
 
 // Calculators with a true or false argument or result. The arguments named cumulative, noSwitch and logical take
 // true or false, and isEven, isOdd and not answer with true or false. Everything else is a plain number. They are
-// built and checked like the numeric calculators and stay out of the registered set until each is reviewed.
+// built and checked like the numeric calculators. They are candidates listed apart from the reads below, and the
+// application release pins select which of them are offered.
 export const booleanCalculations = Object.freeze(Object.entries(booleanFunctions).map(([name, keys]) =>
   calculator(name, keys, {
     input: key => ["cumulative", "noSwitch", "logical"].includes(key) ? "boolean" : "number",
@@ -262,8 +263,8 @@ export const booleanCalculations = Object.freeze(Object.entries(booleanFunctions
 // Calculators over date and time serial numbers. Every argument and result is a plain number, except calcMethod,
 // which takes true or false. A serial number counts days in the date system of the hosting workbook, so each
 // description says that the same number can name another day elsewhere. days360 is left out here, because its
-// third argument has a name that a caller cannot pass, and it is built on its own below. They stay out of the
-// registered set until each is reviewed.
+// third argument has a name that a caller cannot pass, and it is built on its own below. They are candidates listed
+// apart from the reads below, and the application release pins select which of them are offered.
 const dateNote = " Dates and times are serial numbers counted in the date system of that workbook, which starts in 1900 or" +
   " in 1904, so the same number can mean a different day in another workbook.";
 export const dateCalculations = Object.freeze(Object.entries(dateFunctions).filter(([name]) => name !== "days360")
@@ -279,8 +280,8 @@ export const dateCalculations = Object.freeze(Object.entries(dateFunctions).filt
 
 // days360 counts the days between two dates on a 360-day year. The service names its third argument method, a
 // name no caller argument may carry, so this one calculator takes it as european and sends it under the service
-// name. It is true or false and nothing else. It stays apart from the other date calculators and out of the
-// registered set until it is reviewed.
+// name. It is true or false and nothing else. It stays apart from the other date calculators, and no
+// registry lists it until it is reviewed.
 export const dayCountCalculation = calculator("days360", dateFunctions.days360 ?? [], {
   input: key => key === "method" ? "boolean" : "number", result: () => "number",
   local: key => key === "method" ? "european" : key,
@@ -292,8 +293,8 @@ export const dayCountCalculation = calculator("days360", dateFunctions.days360 ?
 
 // Calculators that take or return one piece of text. The listed text arguments are short typed text and every
 // other argument is a plain number. The text travels to the service as written, and text that starts like a
-// formula is refused before any request. A text result is returned as plain text of bounded length. They stay
-// out of the registered set until each is reviewed.
+// formula is refused before any request. A text result is returned as plain text of bounded length. They are
+// candidates listed apart from the reads below, and the application release pins select which of them are offered.
 export const textCalculations = Object.freeze(Object.entries(textFunctions).map(([name, pin]) => {
   const mixed = pin.text.length > 0 && pin.text.length < pin.keys.length;
   return calculator(name, pin.keys, {
