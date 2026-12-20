@@ -5,6 +5,7 @@ import { GraphError, object, type Operation } from "./mail.ts";
 import { fieldName, identifier, identifiers, projection, type Fields } from "./projection.ts";
 import { calendarChecks, calendarWindow, namedCalendar, schedulePolicy, scheduleQuery, smtp, smtpList, windowDays, occurrenceSegment, reminderLiteral, reminderSegment, windowPath } from "./calendar-guard.ts";
 import { accessSegment, checkHostedType, checkTeamsView, teamsMessage, tenantParticipant, validateTeams } from "./teams-text.ts";
+import { checkTaskSelf, projectTaskSelf } from "./task-self.ts";
 import { checkPlannerParent, plannerPredicate, plannerQuery, checkTaskContainer, isTaskDelta, taskContainerPolicy, taskRow, validateTaskData, type TaskData } from "./task-data.ts";
 import { checkLibrarySite, libraryItem, pagePart, sitePolicy, siteQuery } from "./site-guard.ts";
 import { mailDeltaRow, mailDeltaSelect, validateMailDelta } from "./mail-delta.ts";
@@ -43,7 +44,7 @@ export type ReadSpec = ReferenceRules & {
 } & (
   { method: "GET"; driveSearch?: true; mailAttachmentParent?: true; taskData?: TaskData; binary?: Media; skipSelect?: true; skipTop?: true; pagingKey?: "$skip" | "$skiptoken" | "$skipToken";
     library?: Library; mailDelta?: true; groupMail?: true; sharedMailbox?: true; sharedMailboxMember?: true; sharedMember?: Workload; sharedResource?: Workload;
-    ownPlanner?: true; teamsText?: true; teamsUser?: true; teamsSelf?: true;
+    taskSelf?: true; ownPlanner?: true; teamsText?: true; teamsUser?: true; teamsSelf?: true;
     calendarWindow?: true; calendarShared?: boolean;
     workbook?: true; expandParent?: "parentNotebook" | "parentSectionGroup" | "parentSection";
     siteSearch?: true; listTitle?: true;
@@ -183,7 +184,10 @@ function parameters(spec: ReadSpec) {
   const parts = spec.path.split("/");
   requireSpec(parts.shift() === "" && fieldName(spec.target) && parts[0] === spec.target);
   sitePolicy(spec, bound);
-  if ("ownPlanner" in spec || spec.op === "tasks.planner.unifiedAssigned" || spec.op === "tasks.planner.unifiedPlans" ||
+  if ("taskSelf" in spec || /^tasks\.(?:planner|todo)\.self\./.test(spec.op) ||
+      /^\/users\/[^/]+\/todo\//i.test(spec.path) || spec.path === "/users/{user-id}/planner") {
+    checkTaskSelf(spec);
+  } else if ("ownPlanner" in spec || spec.op === "tasks.planner.unifiedAssigned" || spec.op === "tasks.planner.unifiedPlans" ||
       /^\/users\/[^/]+\/planner\//i.test(spec.path)) {
     validateOwnPlanner(spec);
   }
@@ -210,7 +214,7 @@ function parameters(spec: ReadSpec) {
   }
   for (const segment of parts) {
     if (named && (segment === "root:" || segment === "{item-path}")) continue;
-    if (spec.method === "GET" && spec.ownPlanner && segment === "{user-id}") continue;
+    if (spec.method === "GET" && (spec.ownPlanner || spec.taskSelf) && segment === "{user-id}") continue;
     if (spec.method === "GET" && spec.teamsSelf && (segment === "{user-id}" || segment === accessSegment)) continue;
     if (window === "utc" && (segment === occurrenceSegment || segment === reminderSegment)) continue;
     if (sharedMailboxHelpers && segment === inboxSegment) continue;
@@ -511,6 +515,7 @@ export function defineRead(descriptor: ReadSpec) {
   }) : undefined;
   const checks = Object.entries(spec.method === "GET" ? spec.matchArgs ?? {} : {});
   const select = new Set(sharing?.select ?? deltaSelect ?? (root ? rootChecks : fields.select.split(",")));
+  if (op === "tasks.planner.self.rosterPlans") select.add("container");
   for (const [name] of checks) select.add(name.split(".")[0] ?? "");
   if (spec.method === "GET" && spec.calendarShared !== undefined) for (const key of calendarChecks) select.add(key);
   const expandParent = spec.method === "GET" ? (termSet ? "parentGroup" : spec.expandParent) : undefined;
@@ -555,7 +560,7 @@ export function defineRead(descriptor: ReadSpec) {
         library: spec.library, librarySelect: library?.select, libraryHelpers: library?.membership?.helpers,
         groupMail: spec.groupMail, groupMailHelpers: groupMail?.helpers, groupMailSelect: groupMail?.select,
         sharedMember: spec.sharedMember, sharedResource: spec.sharedResource, sharedSelect: shared?.adapter.select, sharedHelpers: shared?.helpers,
-        ownPlanner: spec.ownPlanner, teamsText: spec.teamsText, teamsUser: spec.teamsUser, teamsSelf: spec.teamsSelf,
+        taskSelf: spec.taskSelf, ownPlanner: spec.ownPlanner, teamsText: spec.teamsText, teamsUser: spec.teamsUser, teamsSelf: spec.teamsSelf,
         binary, binaryHelpers, mailAttachmentHelpers, taskContainer, taskData, taskDeltaPrefer, planner,
         deltaExpand: taskData === "delta" || taskData === "planTaskDelta" ? "details" : undefined, calendarWindowDays: spec.calendarWindow && windowDays, calendarShared: spec.calendarShared,
         workbookHelpers: workbook && target === "drives" ? driveHelpers(operationId, op) :
@@ -583,7 +588,7 @@ export function defineRead(descriptor: ReadSpec) {
     // A resource ID is derived privately from the selected page's returned HTML.
     let resolved = binary === "noteResource" ? "/me/onenote/pages/" + encodeURIComponent(String(args.pageId)) :
       path.replace(/\{([\w-]+|id\|name)\}/g, (_, slot: string) => {
-      if (spec.method === "GET" && (spec.ownPlanner || spec.teamsSelf) && slot === "user-id") {
+      if (spec.method === "GET" && (spec.ownPlanner || spec.teamsSelf || spec.taskSelf) && slot === "user-id") {
         memberAccount(identity);
         return String(identity?.oid);
       }
@@ -693,6 +698,7 @@ export function defineRead(descriptor: ReadSpec) {
       if (op === "teams.myLocale" || op === "teams.associatedTeams" || op === "teams.myChatMembers") checkTeamsView(row, op);
       const item = fields.project(sharing ? sharingRow(row, sharing.status) : taskData ? taskRow(taskData, row, identity?.oid) :
         spec.method === "GET" && spec.teamsText ? teamsMessage(row, op) : row);
+      if (spec.method === "GET" && spec.taskSelf) projectTaskSelf(op, item, row);
       if (spec.method === "GET" && spec.tenantSite) {
         const ids = property(row, ["sharepointIds"]);
         const [, site, web] = String(item.id).toLowerCase().split(",");

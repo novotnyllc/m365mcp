@@ -309,6 +309,23 @@ export function assertEvidence(evidence: Evidence) {
       .map(row => row.split("|").map(cell => cell.trim())).filter(row => row[1] === name);
     assert(rows?.length === 1 && rows[0]?.[2] === type, "changed beta Planner property " + page + "." + name);
   }
+  const held = new Set(heldTaskReads.map(read => read.right.id));
+  const sources = new Map(evidence.sources.map(row => [row.id, row]));
+  const checked: string[] = [];
+  for (const proof of resolutions) {
+    if (proof.kind === "excluded" || !held.has(proof.transportId)) continue;
+    const row = sources.get(proof.sourceId);
+    const page = proof.version + ":api/" + proof.documentation + ".md";
+    const request = "GET " + proof.path.replace(/\{[\w-]+\}/g, "{}");
+    assert(row?.topic === "Tasks" && row.method === "GET" && row.path === proof.path && row.scopes.includes(proof.scope) &&
+      evidence.pageScopes.get(page)?.includes(proof.scope) && evidence.apiRequests?.get(page)?.has(request),
+    "unverified held Tasks route " + proof.sourceId);
+    const metadata = row.kind === "operation" ? [row.operationId, row.selector, row.body, row.parameters] : [row.request];
+    checked.push(JSON.stringify([row.id, row.path, row.scopes, metadata, evidence.models?.get(row.id), proof.transportId,
+      proof.documentation, proof.scope, proof.paging, proof.preconditions, proof.projection]));
+  }
+  assert.equal(createHash("sha256").update(JSON.stringify(checked.sort())).digest("hex"),
+    "83da6c881a1f84cdeb9e31f2c42d94f4a048e12bac0bb7c798b3607c3595aba5", "held Tasks route, model, scope or projection changed");
   const reviewed: string[] = [];
   for (const row of evidence.sources) {
     if (row.kind !== "operation" || row.topic !== "Tasks") continue;
@@ -388,7 +405,8 @@ function selected(sourceId: string, reason: string): Resolution {
 
 function equivalentRead(sourceId: string, reason: string): Resolution {
   const transport = selections.get(sourceId.replace(/^beta:/, "v1.0:"));
-  const scope = sourceId === "beta:api/todotasklist-delta.md#GET /me/todo/lists/delta" ? "Tasks.ReadWrite" : "Tasks.Read";
+  const scope = ["beta:api/todotasklist-delta.md#GET /me/todo/lists/delta",
+    "beta:api/todotasklist-delta.md#GET /users/{}/todo/lists/delta"].includes(sourceId) ? "Tasks.ReadWrite" : "Tasks.Read";
   assert(transport && transport.effect === "read" && transport.scope === scope, "missing stable Tasks read " + sourceId);
   const path = sourceId.includes(":api/") ? transport.path.replace(/\{[\w-]+\}/g, "{}") : transport.path;
   return { ...transport, path, version: "beta", sourceId, transportId: transport.id, kind: "alternate", reason };
@@ -425,7 +443,33 @@ const todoEdit = ["v1.0:me.todo.lists.UpdateTasks", "edit or complete", "v1.0:me
 const stepEdit = ["v1.0:me.todo.lists.tasks.UpdateChecklistItems", "update", "v1.0:me.todo.lists.tasks.GetChecklistItems"] as const;
 const plannerEdit = ["v1.0:planner.UpdateTasks", "edit, complete, move or reassign", "v1.0:planner.GetTasks"] as const;
 
+const accountPairs = [
+  ["users.todo.ListLists", "List names and ownership and sharing flags stay inside the signed-in account."],
+  ["users.todo.GetLists", "Require the signed-in account's original list reference."],
+  ["users.todo.lists.ListTasks", "Return task summaries only on the selected account list."],
+  ["users.todo.lists.GetTasks", "Verify the selected account list and task and check the returned ID."],
+  ["users.todo.lists.tasks.ListChecklistItems", "No query parameters. Only the selected account task can issue checklist steps."],
+  ["users.todo.lists.tasks.GetChecklistItems", "Check the step ID on the original task and list before returning status and times."],
+  ["users.todo.lists.tasks.ListLinkedResources", "Return filtered labels and source apps without destinations."],
+  ["users.todo.lists.tasks.GetLinkedResources", "Verify the reference, task and list. Exclude external IDs and destinations."],
+  ["users.todo.lists.tasks.ListAttachments", "Only attachment metadata for the account's selected task."],
+  ["users.todo.lists.tasks.GetAttachments", "Verify attachment, task and list. Return metadata only."],
+  ["api/todotasklist-delta.md#GET /users/{}/todo/lists/delta", "Read list changes with Tasks.ReadWrite and a page preference of ten."],
+  ["api/todotask-delta.md#GET /users/{}/todo/lists/{}/tasks/delta", "Require the selected account list, Tasks.Read and separate round and page state."],
+  ["users.planner.ListPlans", "Return basic shared plan titles and creation times for this account only."],
+  ["users.planner.ListTasks", "Read the signed-in account's assigned task titles, progress and due dates."],
+] as const;
+
 export const resolutions: readonly Resolution[] = [
+  ...accountPairs.flatMap(([operation, purpose]) => [
+    selected("v1.0:" + operation, "Derive the user solely from the grant. " + purpose),
+    equivalentRead("beta:" + operation, "Same user path, delegated minimum, fields, bindings and pagination. " + purpose),
+  ]),
+  selected("beta:users.GetPlanner", "Use only the authenticated account, matching its returned ID. Omit stale plan names and references."),
+  selected("beta:users.planner.ListMyDayTasks", "Use My Day only for the grant subject. No authority over task changes."),
+  selected("beta:users.planner.ListFavoritePlans", "Read the signed-in account's current favorite plan summaries without issuing plan selectors."),
+  selected("beta:users.planner.ListRecentPlans", "Read only recent plan summaries for the signed-in identity, under a separate history choice."),
+  selected("beta:users.planner.ListRosterPlans", "Use the grant subject only. Verify roster containment and return only titles and creation times."),
   selected("v1.0:me.todo.ListLists", "Return ownership and sharing flags on the signed-in user's lists with Tasks.Read."),
   selected("v1.0:me.todo.GetLists", "Recheck a list from that collection by exact ID under the same account."),
   selected("v1.0:me.todo.lists.ListTasks", "Project only task summaries inside the selected list."),

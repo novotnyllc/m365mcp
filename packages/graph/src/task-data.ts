@@ -152,6 +152,8 @@ export function checkPlannerParent(query: Query, row: unknown, args: Record<stri
 
 export function validateTaskData(spec: ReadSpec & { taskData?: TaskData }) {
   const kind = spec.taskData;
+  // checkTaskSelf has already compared every field with the account-only descriptor.
+  if (spec.method === "GET" && spec.taskSelf && (kind === "activity" || kind === "listDelta" || kind === "todoDelta")) return;
   if (kind === "planTaskDelta" && plannerQuery(spec)) return;
   if (kind === "listDelta") {
     if (spec.method === "GET" && spec.skipSelect && spec.skipTop && !spec.filter &&
@@ -252,7 +254,10 @@ export function taskDeltaLink(value: unknown, first: URL, code: "invalid_cursor"
   if (first.href !== first.origin + first.pathname) throw new GraphError(code);
   // The examples put a skip token in a delta link. Only accept the documented
   // end-of-round token here. A skip token belongs to a next link.
-  if (first.pathname === "/v1.0/me/todo/lists/delta" && url === first.href &&
+  const user = /^\/v1\.0\/users\/([^/]+)\/todo\//.exec(first.pathname)?.[1];
+  const todoPath = user && identifiers.guid.safeParse(user).success ?
+    first.pathname.replace("/users/" + user + "/", "/me/") : first.pathname;
+  if (todoPath === "/v1.0/me/todo/lists/delta" && url === first.href &&
       /^(?:%24|\$)deltatoken=[a-zA-Z0-9_-]+={0,2}$/.test(query)) return value;
   if (first.href === deltaUrl && url === deltaUrl &&
       /^(?:(?:%24|\$)expand=details&)?(?:%24|\$)delta[Tt]oken=[a-zA-Z0-9._~-]+(?:%257[eE][a-zA-Z0-9._~-]+)?$/
@@ -265,7 +270,7 @@ export function taskDeltaLink(value: unknown, first: URL, code: "invalid_cursor"
   if (plan && (url === first.origin + "/beta/planner/plans('" + plan + "')/buckets" &&
       /^deltatoken=[a-zA-Z0-9._~-]+(?:%257[eE][a-zA-Z0-9._~-]+)?$/.test(query) ||
       url === first.href && /^(?:%24|\$)deltaToken=[a-zA-Z0-9._~-]+$/.test(query))) return value;
-  if (/^\/v1\.0\/me\/todo\/lists\/[a-zA-Z0-9_-]{1,512}(?:%3D){0,2}\/tasks\/delta$/.test(first.pathname) &&
+  if (/^\/v1\.0\/me\/todo\/lists\/[a-zA-Z0-9_-]{1,512}(?:%3D){0,2}\/tasks\/delta$/.test(todoPath) &&
       (url === first.href || url === first.href.replaceAll("%3D", "=")) &&
       /^(?:%24|\$)deltatoken=[a-zA-Z0-9_-]+={0,2}$/.test(query)) return value;
   throw new GraphError(code);
@@ -336,7 +341,7 @@ function activity(data: Record<string, unknown>, oid?: string) {
   return { favoriteReferencesReturned: favorites.length, lastAccessedInPastDay: recent.sort().reverse() };
 }
 
-function taskLabel(value: unknown) {
+export function taskLabel(value: unknown) {
   if (value == null) return null;
   const label = plain(value);
   if (!label) return null;

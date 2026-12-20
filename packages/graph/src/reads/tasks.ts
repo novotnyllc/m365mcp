@@ -1,4 +1,5 @@
 import { defineRead, type ReadContract } from "../contracts.ts";
+import { taskSelfSpecs } from "../task-self.ts";
 import { taskFields } from "../task-data.ts";
 
 const read = { revision: "1", method: "GET", effect: "read", scope: "Tasks.Read", paging: "page" } as const;
@@ -149,6 +150,7 @@ const teamFilter = { args: joinedGroup.args, consumes: joinedGroup.consumes, exa
 const planFilter = { args: inPlan.args, consumes: inPlan.consumes, example: inPlan.example };
 
 export const heldTaskReads: readonly ReadContract[] = [
+  ...taskSelfSpecs().map(defineRead),
   defineRead({
     ...filtered, ...teamFilter, op: "tasks.planner.byOwner", operationId: "planner.ListPlans",
     path: "/planner/plans", documentation: "planner-list-plans", fields: planSummary,
