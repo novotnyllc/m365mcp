@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { smtp, smtpList } from "./calendar-guard.ts";
+import { eventFields, inspectEvent, requireState, roster, subject } from "./calendar-event.ts";
 import type { EffectOutcome, EffectPlan, EffectReview } from "./effects.ts";
 import { GraphError, id, object } from "./mail.ts";
 import { referenceExample, referencePattern, type Consumes } from "./references.ts";
@@ -11,6 +12,20 @@ const copy = {
     "Add an appointment to your default calendar without sending invitations."],
   invite: ["Send meeting invitations", "Enviar invitaciones a una reunión", "会議の招待を送信",
     "Create a meeting in your default calendar and send invitations to every listed address."],
+  rescheduleAppointment: ["Reschedule an appointment", "Cambiar la hora de una cita", "個人の予定の日時を変更",
+    "Move one appointment or occurrence without sending invitations."],
+  rescheduleMeeting: ["Reschedule a meeting and notify attendees", "Reprogramar y notificar a los asistentes", "会議を変更して参加者に通知",
+    "Move one meeting or occurrence that you organize and send an update to every attendee."],
+  deleteAppointment: ["Delete an appointment", "Eliminar una cita", "個人の予定を削除",
+    "Remove one appointment or occurrence without notifying anyone."],
+  cancel: ["Cancel a meeting and notify attendees", "Cancelar la reunión y avisar a los asistentes", "会議をキャンセルして参加者に通知",
+    "Cancel one meeting or occurrence that you organize, notify every attendee and move it to Deleted Items."],
+  accept: ["Accept and notify the organizer", "Aceptar y avisar al organizador", "承諾して主催者に通知",
+    "Accept one invitation or occurrence and send your response to the organizer."],
+  tentativelyAccept: ["Tentatively accept and notify the organizer", "Aceptar provisionalmente y avisar al organizador", "仮承諾して主催者に通知",
+    "Tentatively accept one invitation or occurrence and send your response to the organizer."],
+  decline: ["Decline and notify the organizer", "Rechazar y avisar al organizador", "辞退して主催者に通知",
+    "Decline one invitation or occurrence and send your response to the organizer. It may disappear from your calendar."],
 } as const;
 type Action = keyof typeof copy;
 export type CalendarChangeSpec = { calendarAction: Action };
@@ -19,18 +34,12 @@ const events = calendar + "/events";
 const calendarFields = ["id", "name", "owner", "canEdit", "canShare", "isDefaultCalendar", "isSharedWithMe", "changeKey"];
 const origin = "https://graph.microsoft.com/v1.0";
 const ref = z.string().regex(referencePattern);
-const subject = z.string().min(1).max(200).regex(/^[^\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]+$/u)
-  .refine(value => !!value.trim() && value === value.trim() && !/\p{Default_Ignorable_Code_Point}/u.test(value));
 const utc = z.iso.datetime({ precision: 0 });
 const dates = { startDateTime: utc, endDateTime: utc };
 const exampleDates = { startDateTime: "2030-02-04T09:00:00Z", endDateTime: "2030-02-04T10:00:00Z" };
 const weekdays = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
 const version = "v1.0" as const;
 const scope = "Calendars.ReadWrite";
-
-function requireState(ok: unknown): asserts ok {
-  if (!ok) throw new GraphError("unavailable");
-}
 
 function digest(value: unknown) {
   return createHash("sha256").update(JSON.stringify(value)).digest("base64url");
@@ -40,13 +49,18 @@ function time(value: string) {
   return { dateTime: value.slice(0, -1), timeZone: "UTC" };
 }
 
-function proposal(args: Record<string, unknown>) {
+function interval(args: Record<string, unknown>) {
   const start = String(args.startDateTime), end = String(args.endDateTime);
   if (end <= start || start.slice(0, 10) !== end.slice(0, 10)) throw new GraphError("invalid_arguments");
+  return { start: time(start), end: time(end) };
+}
+
+function proposal(args: Record<string, unknown>) {
+  const start = String(args.startDateTime);
   const weekly = args.weeklyCount;
   const attendees = Array.isArray(args.attendees) ? args.attendees.map(address => ({ emailAddress: { address }, type: "required" })) : [];
   return {
-    subject: args.subject, start: time(start), end: time(end), attendees,
+    subject: args.subject, ...interval(args), attendees,
     ...(typeof weekly === "number" && { recurrence: {
       pattern: { type: "weekly", interval: 1, daysOfWeek: [weekdays[new Date(start).getUTCDay()]], firstDayOfWeek: "sunday" },
       range: { type: "numbered", startDate: start.slice(0, 10), numberOfOccurrences: weekly, recurrenceTimeZone: "UTC" },
@@ -54,11 +68,11 @@ function proposal(args: Record<string, unknown>) {
   };
 }
 
-function wire(url: URL, method: string, controller: AbortController, bearer: string, body?: string) {
+function wire(url: URL, method: string, controller: AbortController, bearer: string, body?: string, tag?: string) {
   return new Request(url, { method, body, redirect: "manual",
     signal: AbortSignal.any([controller.signal, AbortSignal.timeout(12_000)]),
     headers: { Authorization: "Bearer " + bearer, Accept: "application/json",
-      ...(body && { "Content-Type": "application/json" }) } });
+      ...(tag && { "If-Match": tag }), ...(body && { "Content-Type": "application/json" }) } });
 }
 
 async function send(request: Request, throttle: (wait: number) => void) {
@@ -67,35 +81,37 @@ async function send(request: Request, throttle: (wait: number) => void) {
   return response;
 }
 
-function recipients(value: unknown) {
-  requireState(Array.isArray(value) && value.length <= 5);
-  const rows = value.map(person => {
-    requireState(object(person) && object(person.emailAddress) && person.type === "required");
-    const address = smtp.safeParse(person.emailAddress.address);
-    requireState(address.success);
-    return address.data.toLowerCase();
-  }).sort();
-  requireState(new Set(rows).size === rows.length);
-  return rows;
-}
-
 function sameTime(raw: unknown, expected: { dateTime: string }) {
   return object(raw) && raw.timeZone === "UTC" && typeof raw.dateTime === "string" &&
     raw.dateTime.replace(/\.0{1,7}$/, "") === expected.dateTime;
 }
 
-async function outcome(response: Response, status: number, payload: ReturnType<typeof proposal>): Promise<EffectOutcome> {
+type CurrentEvent = ReturnType<typeof inspectEvent> & { eventId: string };
+
+async function outcome(response: Response, status: number, payload?: ReturnType<typeof proposal>,
+  event?: CurrentEvent, moved?: ReturnType<typeof interval>): Promise<EffectOutcome> {
   if (response.redirected || response.status !== status) {
     void response.body?.cancel().catch(() => {});
     if (!response.redirected && [404, 409, 410, 412].includes(response.status)) return { status: "Rejected", conflict: true };
     if (!response.redirected && [400, 401, 403, 405, 413, 415, 422, 429].includes(response.status)) return { status: "Rejected" };
     return { status: "Unknown" };
   }
+  if (status === 202 || status === 204) {
+    requireState(!response.body);
+    return { status: status === 202 ? "Accepted" : "Completed" };
+  }
   const row = await graphObject(response, status);
+  if (event && moved) {
+    requireState(!Object.hasOwn(row, "@odata.nextLink") && row.id === event.eventId && row.isOrganizer === true &&
+      row.isCancelled === false && (row.type === event.type || event.type === "occurrence" && row.type === "exception") &&
+      sameTime(row.start, moved.start) && sameTime(row.end, moved.end) && digest(roster(row.attendees)) === digest(event.people));
+    return { status: "Completed" };
+  }
+  requireState(payload);
   requireState(!Object.hasOwn(row, "@odata.nextLink") && typeof row.id === "string" && id.test(row.id) &&
     row.subject === payload.subject && row.isOrganizer === true && row.isCancelled === false &&
     sameTime(row.start, payload.start) && sameTime(row.end, payload.end) &&
-    digest(recipients(row.attendees)) === digest(recipients(payload.attendees)));
+    digest(roster(row.attendees)) === digest(roster(payload.attendees)));
   if (payload.recurrence) {
     const series = row.recurrence;
     requireState(row.type === "seriesMaster" && object(series) && object(series.pattern) && object(series.range) &&
@@ -113,39 +129,67 @@ export function defineCalendarChange(spec: CalendarChangeSpec) {
   const op = "calendar." + action;
   const [en, es, ja, consequence] = copy[action];
   const invite = action === "invite";
-  const effect = invite ? "send" as const : "write" as const;
-  const fields = ["subject", "startDateTime", "endDateTime", "weeklyCount", ...(invite ? ["attendees"] : [])];
-  const shape: Record<string, z.ZodType> = { calendarId: ref.describe("Reference from calendar.personal.default"),
-    subject, ...dates, weeklyCount: z.int().min(2).max(12).optional().describe("Total weekly occurrences, including the first") };
+  const create = invite || action === "appointment";
+  const update = action === "rescheduleAppointment" || action === "rescheduleMeeting";
+  const remove = action === "deleteAppointment";
+  const cancel = action === "cancel";
+  const response = action === "accept" || action === "tentativelyAccept" || action === "decline";
+  const appointment = remove || action === "appointment" || action === "rescheduleAppointment";
+  const effect = appointment ? "write" as const : "send" as const;
+  const fields = create ? ["subject", "startDateTime", "endDateTime", "weeklyCount", ...(invite ? ["attendees"] : [])]
+    : update ? ["startDateTime", "endDateTime"] : [];
+  const shape: Record<string, z.ZodType> = { calendarId: ref.describe("Reference from calendar.personal.default") };
+  if (create) Object.assign(shape, { subject, ...dates,
+    weeklyCount: z.int().min(2).max(12).optional().describe("Total weekly occurrences, including the first") });
+  else shape.eventId = ref.describe("Reference from calendar.personal.events or calendar.personal.view");
+  if (update) Object.assign(shape, dates);
   if (invite) shape.attendees = smtpList;
   const schema = z.strictObject(shape);
   const args = z.toJSONSchema(schema);
-  const example = { calendarId: referenceExample, subject: "Planning", ...exampleDates, ...(invite && { attendees: ["person@example.org"] }) };
-  const consumes: Consumes = { calendarId: { kind: "calendar.default", from: ["calendar.personal.default"] } };
+  const example = { calendarId: referenceExample, ...(create ? { subject: "Planning" } : { eventId: referenceExample }),
+    ...((create || update) && exampleDates), ...(invite && { attendees: ["person@example.org"] }) };
+  const consumes: Consumes = { calendarId: { kind: "calendar.default", from: ["calendar.personal.default"] },
+    ...(!create && { eventId: { kind: "calendar.defaultEvent", from: ["calendar.personal.events", "calendar.personal.view"] } }) };
   const requiresRights = Object.freeze<string[]>([]);
-  const operationId = "me.calendar.CreateEvents";
-  const status = 201;
+  const operationId = create ? "me.calendar.CreateEvents" : update ? "me.calendar.UpdateEvents" :
+    remove ? "me.calendar.DeleteEvents" : "me.calendar.events.event." + action;
+  const status = create ? 201 : update ? 200 : remove ? 204 : 202;
+  const item = events + "/{event-id}";
+  const path = create ? events : update || remove ? item : item + "/" + action;
+  const method = update ? "PATCH" as const : remove ? "DELETE" as const : "POST" as const;
+  const documentation = create ? "user-post-events" : "event-" + (update ? "update" : remove ? "delete" : action.toLowerCase());
   const preflights = Object.freeze([Object.freeze({
     id: op + ".preflight", authority: op, target: "me", version, path: calendar, method: "GET", operationId: "me.GetCalendar",
     documentation: "calendar-get", scope: "Calendars.ReadBasic", paging: "single", effect: "read" as const,
     role: "preflight" as const, consumer: operationId, projection: JSON.stringify(calendarFields),
     preconditions: JSON.stringify({ match: "calendarId", owner: true, isDefaultCalendar: true, canEdit: true }),
-  })]);
+  }), ...(create ? [] : [Object.freeze({
+    id: op + ".preflight2", authority: op, target: "me", version, path: item, method: "GET", operationId: "me.calendar.GetEvents",
+    documentation: "event-get", scope: "Calendars.Read", paging: "single", effect: "read" as const,
+    role: "preflight" as const, consumer: operationId, projection: JSON.stringify(eventFields),
+    preconditions: JSON.stringify({ match: "eventId", etag: true, recipientLimit: 5, seriesMaster: false }),
+  })])]);
   const transport = Object.freeze({
-    id: op, authority: op, target: "me", version, path: events, method: "POST" as const, operationId,
-    documentation: "user-post-events", scope, paging: "single", effect, role: "change" as const,
-    projection: JSON.stringify(["id", "subject", "start", "end", "attendees", "recurrence", "type", "isOrganizer", "isCancelled"]),
-    preconditions: JSON.stringify({ guard: "calendar", calendarAction: action, args, consumes, fields, status, role: "owner",
-      timeZone: "UTC", pattern: "weekly", attendeeType: invite ? "required" : null, requiresRights, preflights }),
+    id: op, authority: op, target: "me", version, path, method, operationId,
+    documentation, scope, paging: "single", effect, role: "change" as const,
+    projection: JSON.stringify(create ? ["id", "subject", "start", "end", "attendees", "recurrence", "type", "isOrganizer", "isCancelled"]
+      : update ? ["id", "start", "end", "attendees", "type", "isOrganizer", "isCancelled"] : []),
+    preconditions: JSON.stringify({ guard: "calendar", calendarAction: action, args, consumes, fields, status,
+      role: create ? "owner" : response ? "attendee" : "organizer", timeZone: "UTC", requiresRights, preflights,
+      ...(create ? { pattern: "weekly", attendeeType: invite ? "required" : null }
+        : { ifMatch: true, ...(response && { sendResponse: true }) }) }),
   });
   const guidance = Object.freeze({ consequence,
     changed: "Check the calendar and event again before requesting fresh approval.",
-    reconcile: "Look for the event and any invitations in Outlook. Do not repeat the action while its outcome is uncertain.",
+    reconcile: (create ? "Look for the event and any invitations in Outlook." :
+      response ? "Check your response and sent mail in Outlook." : cancel || remove ? "Check the calendar, Deleted Items and any cancellation notices in Outlook." :
+      "Check the event time and any updates in Outlook.") + " Do not repeat the action while its outcome is uncertain.",
   });
   const limits = digest([1, transport, guidance, en]);
   const right = Object.freeze({ id: op, revision: "1", effect, label: en, description: consequence, scopes: Object.freeze([scope]), limits });
-  const params = "calendarId:string,subject:string,startDateTime:string,endDateTime:string" +
-    (invite ? ",attendees:string[]" : "") + ",weeklyCount?:number";
+  const params = "calendarId:string," + (create ? "subject:string,startDateTime:string,endDateTime:string" +
+    (invite ? ",attendees:string[]" : "") + ",weeklyCount?:number" :
+    "eventId:string" + (update ? ",startDateTime:string,endDateTime:string" : ""));
   const result = "{intentId:string,status:string,approvalUrl?:string,guidance?:string}";
   const operation = Object.freeze({ op, right: op, effect, topic: "calendar.personal", source: "Calendar",
     label: Object.freeze({ en, es, ja }), terms: [en, es, ja].join(" "), example, args, result, signature: op + "(" + params + ") -> " + result });
@@ -160,11 +204,13 @@ export function defineCalendarChange(spec: CalendarChangeSpec) {
     const parsed = schema.safeParse(input);
     if (!parsed.success) throw new GraphError("invalid_arguments");
     const data = parsed.data;
-    const refs = { calendarId: data.calendarId };
-    const payload = proposal(data);
-    const json = JSON.stringify(payload);
+    const refs = { calendarId: data.calendarId, ...(!create && { eventId: data.eventId }) };
+    const created = create ? proposal(data) : undefined;
+    const moved = update ? interval(data) : undefined;
+    const payload = created ?? moved ?? (response ? { sendResponse: true } : cancel ? {} : null);
+    const json = remove ? undefined : JSON.stringify(payload);
     let prepared = false;
-    let current: { approved: string; recheck(): void } | undefined;
+    let current: { approved: string; url: URL; event?: CurrentEvent; recheck(): void } | undefined;
     async function review(): Promise<EffectReview> {
       authorize();
       requireState(!prepared);
@@ -175,39 +221,64 @@ export function defineCalendarChange(spec: CalendarChangeSpec) {
         proof.recheck();
       }
       recheck();
-      const url = new URL(origin + calendar);
-      url.searchParams.set("$select", calendarFields.join(","));
-      const row = await grant.dispatch(op, bearer => {
-        recheck();
-        const controller = new AbortController();
-        const request = wire(url, "GET", controller, bearer);
-        return reader.prepareMail(grant, controller, async throttle => {
+      async function inspect(url: URL, select: string[]) {
+        url.searchParams.set("$select", select.join(","));
+        const result = await grant.dispatch(op, bearer => {
           recheck();
-          return graphObject(await send(request, throttle), 200);
+          const controller = new AbortController();
+          const request = wire(url, "GET", controller, bearer);
+          return reader.prepareMail(grant, controller, async throttle => {
+            recheck();
+            const reply = await send(request, throttle);
+            return { data: await graphObject(reply, 200), tag: reply.headers.get("etag") };
+          });
         });
-      });
-      recheck();
-      requireState(!Object.hasOwn(row, "@odata.nextLink") && row.id === proof.args.calendarId && subject.safeParse(row.name).success &&
+        recheck();
+        requireState(!Object.hasOwn(result.data, "@odata.nextLink"));
+        return result;
+      }
+      const { data: row } = await inspect(new URL(origin + calendar), calendarFields);
+      requireState(row.id === proof.args.calendarId && subject.safeParse(row.name).success &&
         row.canEdit === true && row.canShare === true && row.isDefaultCalendar === true && row.isSharedWithMe === false &&
         object(row.owner) && typeof row.changeKey === "string" && row.changeKey.length && row.changeKey.length <= 512);
       const owner = smtp.safeParse(row.owner.address);
-      requireState(owner.success && !recipients(payload.attendees).includes(owner.data.toLowerCase()));
+      requireState(owner.success);
+      let event: CurrentEvent | undefined;
+      let url = new URL(origin + events);
+      if (created) {
+        requireState(!roster(created.attendees).some(person => person.address.toLowerCase() === owner.data.toLowerCase()));
+      } else {
+        const eventId = proof.args.eventId;
+        requireState(typeof eventId === "string" && id.test(eventId));
+        const encoded = encodeURIComponent(eventId);
+        const inspected = await inspect(new URL(origin + events + "/" + encoded), eventFields);
+        event = { eventId, ...inspectEvent(inspected.data, eventId, owner.data, inspected.tag, { response, appointment, update, cancel }) };
+        if (moved) requireState(Date.parse(event.start) !== Date.parse(String(data.startDateTime)) ||
+          Date.parse(event.end) !== Date.parse(String(data.endDateTime)));
+        url = new URL(origin + path.replace("{event-id}", encoded));
+      }
       const review: EffectReview = {
         title: en, target: digest(["calendar", row.id]), expiresAt: proof.expiresAt,
         fields: [
           { label: "Default calendar", value: String(row.name) },
+          { label: "Calendar ID", value: String(row.id) },
           { label: "Owner", value: owner.data },
-          { label: "Subject", value: String(payload.subject) },
-          { label: "Time in UTC", value: data.startDateTime + " – " + data.endDateTime },
-          { label: "Repeat", value: data.weeklyCount ? "Weekly in UTC, " + data.weeklyCount + " occurrences including the first" : "Once" },
-          ...(payload.recurrence ? [{ label: "All dates in UTC", value: Array.from({ length: payload.recurrence.range.numberOfOccurrences },
-            (_, i) => new Date(Date.parse(String(data.startDateTime)) + i * 604_800_000).toISOString().slice(0, 10)).join(", ") }] : []),
-          { label: "Invitations", value: invite ? "Send to all required attendees. Distribution lists can reach additional people." : "None" },
-          ...payload.attendees.map(person => ({ label: "Required attendee", value: person.emailAddress.address })),
+          { label: "Action", value: consequence },
+          ...(event?.fields ?? []),
+          ...(moved ? [{ label: "New time in UTC", value: data.startDateTime + " – " + data.endDateTime }] : []),
+          ...(created ? [
+            { label: "Subject", value: String(created.subject) },
+            { label: "Time in UTC", value: data.startDateTime + " – " + data.endDateTime },
+            { label: "Repeat", value: data.weeklyCount ? "Weekly in UTC, " + data.weeklyCount + " occurrences including the first" : "Once" },
+            ...(created.recurrence ? [{ label: "All dates in UTC", value: Array.from({ length: created.recurrence.range.numberOfOccurrences },
+              (_, i) => new Date(Date.parse(String(data.startDateTime)) + i * 604_800_000).toISOString().slice(0, 10)).join(", ") }] : []),
+            { label: "Invitations", value: invite ? "Send to all required attendees. Distribution lists can reach additional people." : "None" },
+            ...created.attendees.map(person => ({ label: "Required attendee", value: person.emailAddress.address })),
+          ] : []),
         ],
-        preconditions: { ids: proof.args, calendarVersion: row.changeKey, operationId, payload },
+        preconditions: { ids: proof.args, calendarVersion: row.changeKey, operationId, payload, ...(event && { eventVersion: event.version, tag: event.tag }) },
       };
-      current = { approved: JSON.stringify(review), recheck };
+      current = { approved: JSON.stringify(review), recheck, url, event };
       return structuredClone(review);
     }
     function prepare(approved: EffectReview, bearer: string) {
@@ -217,10 +288,10 @@ export function defineCalendarChange(spec: CalendarChangeSpec) {
       prepared = true;
       state.recheck();
       const controller = new AbortController();
-      const request = wire(new URL(origin + events), "POST", controller, bearer, json);
+      const request = wire(state.url, method, controller, bearer, json, state.event?.tag);
       return reader.prepareMail(grant, controller, async (throttle): Promise<EffectOutcome> => {
         state.recheck();
-        try { return await outcome(await send(request, throttle), status, payload); }
+        try { return await outcome(await send(request, throttle), status, created, state.event, moved); }
         catch { return { status: "Unknown" }; }
       });
     }

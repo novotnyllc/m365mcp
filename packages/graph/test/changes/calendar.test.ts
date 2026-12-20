@@ -146,3 +146,130 @@ test("ambiguous creation never confirms success or dispatches twice", async t =>
   }
   assert.equal(calls.filter(call => call.method === "POST").length, 3);
 });
+
+const personal = { ...occurrence, changeKey: "event-version", "@odata.etag": 'W/"EventVersion"', organizer: { emailAddress: calendar.owner },
+  hideAttendees: false, isDraft: false, responseStatus: { response: "organizer" }, location: { displayName: "Garden" } };
+const meeting = { ...personal, attendees: [
+  { emailAddress: { address: recipients[0] }, type: "required" }, { emailAddress: { address: recipients[1] }, type: "optional" },
+] };
+const invitation = { ...meeting, isOrganizer: false, organizer: { emailAddress: { address: "host@example.org" } },
+  responseStatus: { response: "notResponded" }, attendees: [{ emailAddress: calendar.owner, type: "required" }] };
+const newDates = { startDateTime: "2030-02-04T11:00:00Z", endDateTime: "2030-02-04T12:00:00Z" };
+const newTimes = { start: { dateTime: "2030-02-04T11:00:00", timeZone: "UTC" },
+  end: { dateTime: "2030-02-04T12:00:00", timeZone: "UTC" } };
+const exact = base + "/events/Event%3D";
+
+async function existing(t: TestContext, source = "events") {
+  const f = await fixture(t);
+  f.queue({ value: [occurrence] });
+  const page = await f.reader.read(f.grant, "calendar.personal." + source, source === "events" ? {} : dates);
+  const eventId = page.items[0]?.id;
+  assert.ok(typeof eventId === "string" && eventId.startsWith("ref_"));
+  f.calls.length = 0;
+  return { ...f, eventId };
+}
+
+test("attendee responses always notify the verified organizer and only acknowledge acceptance", async t => {
+  const { queue, plan, calls, eventId } = await existing(t);
+  for (const action of ["accept", "tentativelyAccept", "decline"]) {
+    queue(calendar, invitation, new Response(null, { status: 202 }));
+    const effect = plan(action, { eventId });
+    const review = await effect.review();
+    assert.equal(change(action).right.effect, "send");
+    assert.deepEqual(review.fields.filter(row => row.label === "Notify"), [{ label: "Notify", value: "host@example.org" }]);
+    assert.equal(review.fields.find(row => row.label === "Your role")?.value, "Attendee");
+    assert.deepEqual(await effect.prepare(review, "synthetic")(), { status: "Accepted" });
+    const request = calls.at(-1);
+    assert.ok(request);
+    assert.equal(request.method, "POST");
+    assert.equal(request.url, exact + "/" + action);
+    assert.equal(request.headers.get("If-Match"), personal["@odata.etag"]);
+    assert.deepEqual(await request.json(), { sendResponse: true });
+    assert.throws(() => plan(action, { eventId, sendResponse: false }));
+  }
+});
+
+test("meeting updates and cancellation preserve the full audience for just the selected occurrence", async t => {
+  const { queue, plan, calls, eventId } = await existing(t, "view");
+  const instance = { ...meeting, type: "occurrence", seriesMasterId: "Series=", originalStart: dates.startDateTime };
+  const exception = { ...instance, ...newTimes, type: "exception" };
+  queue(calendar, instance, exception, calendar, exception, new Response(null, { status: 202 }));
+  const effect = plan("rescheduleMeeting", { eventId, ...newDates });
+  const first = await effect.review();
+  const preflight = new URL(calls.at(-1)?.url ?? "");
+  assert.equal(preflight.origin + preflight.pathname, exact);
+  assert.equal(preflight.searchParams.get("$select"), "id,changeKey,subject,start,end,type,isAllDay,isCancelled,isDraft," +
+    "hideAttendees,isOrganizer,organizer,attendees,responseStatus,location,seriesMasterId,originalStart,recurrence");
+  assert.deepEqual(first.fields.filter(field => field.label === "Notify").map(f => f.value), recipients);
+  assert.match(JSON.stringify(first.fields), /optional/);
+  assert.match(JSON.stringify(first.fields), /Only this occurrence/);
+  assert.deepEqual(await effect.prepare(first, "synthetic")(), { status: "Completed" });
+  const update = calls.at(-1);
+  assert.ok(update);
+  assert.equal(update.method, "PATCH");
+  assert.equal(update.url, exact);
+  assert.equal(update.headers.get("If-Match"), personal["@odata.etag"]);
+  assert.deepEqual(await update.json(), newTimes);
+  const cancel = plan("cancel", { eventId });
+  const second = await cancel.review();
+  assert.equal(second.target, first.target);
+  assert.match(JSON.stringify(second.fields), /Only this exception/);
+  assert.deepEqual(second.fields.filter(field => field.label === "Notify").map(f => f.value), recipients);
+  assert.deepEqual(await cancel.prepare(second, "synthetic")(), { status: "Accepted" });
+  const request = calls.at(-1);
+  assert.ok(request);
+  assert.equal(request.url, exact + "/cancel");
+  assert.deepEqual(await request.json(), {});
+});
+
+test("appointment edits require no recipients and delete never falls back to meeting cancellation", async t => {
+  const { queue, plan, calls, eventId } = await existing(t);
+  queue(calendar, personal, { ...personal, ...newTimes }, calendar, personal, new Response(null, { status: 204 }));
+  const patch = plan("rescheduleAppointment", { eventId, ...newDates });
+  const preview = await patch.review();
+  assert.equal(preview.fields.find(f => f.label === "Notices")?.value, "None");
+  assert.deepEqual(await patch.prepare(preview, "synthetic")(), { status: "Completed" });
+  const remove = plan("deleteAppointment", { eventId });
+  assert.deepEqual(await remove.prepare(await remove.review(), "synthetic")(), { status: "Completed" });
+  const request = calls.at(-1);
+  assert.ok(request);
+  assert.equal(request.url, exact);
+  assert.equal(request.method, "DELETE");
+  assert.equal(request.body, null);
+  assert.equal(request.headers.get("If-Match"), personal["@odata.etag"]);
+});
+
+test("neither a role mismatch nor a hidden, incomplete or ambiguous audience permits dispatch", async t => {
+  const { queue, plan, calls, eventId } = await existing(t);
+  for (const [action, row] of [
+    ["accept", meeting], ["cancel", invitation], ["deleteAppointment", meeting], ["rescheduleAppointment", meeting],
+    ["rescheduleMeeting", personal], ["rescheduleMeeting", invitation], ["decline", { ...invitation, attendees }],
+    ["tentativelyAccept", { ...invitation, isOrganizer: true }], ["cancel", { ...meeting, organizer: invitation.organizer }],
+  ] as const) {
+    queue(calendar, row);
+    await assert.rejects(plan(action, { eventId, ...(action.startsWith("reschedule") && newDates) }).review());
+  }
+  for (const override of [{ id: "Other" }, { type: "seriesMaster" }, { type: "occurrence" }, { type: "exception" },
+    { hideAttendees: true }, { isCancelled: true }, { isDraft: true }, { changeKey: null }, { "@odata.etag": "*" },
+    { "attendees@odata.nextLink": "other" }, { "attendees@odata.count": 3 }, { attendees: [...attendees, ...attendees] }]) {
+    queue(calendar, { ...meeting, ...override });
+    await assert.rejects(plan("cancel", { eventId }).review());
+  }
+  assert.ok(calls.every(req => req.method === "GET"));
+});
+
+test("changed recipient, timing or version invalidates approval and a provider conflict stops the operation", async t => {
+  const { queue, plan, calls, eventId } = await existing(t);
+  for (const delta of [{ attendees: [attendees[0]] }, { ...newTimes }, { changeKey: "changed" }, { "@odata.etag": '"new"' }]) {
+    queue(calendar, meeting, calendar, { ...meeting, ...delta });
+    const edit = plan("cancel", { eventId });
+    const initial = await edit.review();
+    assert.notDeepEqual(await edit.review(), initial);
+    assert.throws(() => edit.prepare(initial, "synthetic"));
+  }
+  assert.ok(calls.every(req => req.method === "GET"));
+  queue(calendar, meeting, new Response(null, { status: 412 }));
+  const effect = plan("cancel", { eventId });
+  assert.deepEqual(await effect.prepare(await effect.review(), "synthetic")(), { status: "Rejected", conflict: true });
+  assert.equal(calls.filter(req => req.method === "POST").length, 1);
+});

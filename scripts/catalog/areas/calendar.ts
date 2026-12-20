@@ -218,6 +218,13 @@ function action(name: string, familyEffect: string, reason: string): SiblingProo
 export const resolutions: readonly Resolution[] = [
   { ...action("appointment", "create and potentially invite", "Create only an appointment without attendees on the verified default calendar."),
     siblings: [action("invite", "create and potentially invite", "Require distinct send authority and approval for every required attendee and repeated meeting.")] },
+  { ...action("rescheduleAppointment", "update and potentially notify", "Move a single timed item only when it has no attendees."),
+    siblings: [action("rescheduleMeeting", "update and potentially notify", "Require organizer authority and separate approval of every notified attendee.")] },
+  action("deleteAppointment", "delete and potentially notify", "Delete one personal appointment after confirming an empty attendee list."),
+  action("accept", "respond and potentially notify", "Send an acceptance only to the organizer of a verified invitation."),
+  action("tentativelyAccept", "respond and potentially notify", "Send a tentative response only for a verified attendee."),
+  action("decline", "respond and potentially notify", "Decline one invitation and notify its organizer."),
+  action("cancel", "cancel and notify", "Cancel a single meeting or occurrence as organizer and notify all current attendees."),
   selected("v1.0:me.ListCalendarGroups", "Return group names and protected references in the signed-in mailbox."),
   selected("v1.0:me.GetCalendarGroups", "Check a listed group by ID under the same mailbox."),
   selected("v1.0:me.GetCalendar", "Read the name and color of the default user calendar directly."),
