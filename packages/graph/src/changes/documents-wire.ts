@@ -8,7 +8,7 @@ import { GraphError, object } from "../mail.ts";
 import { docxDocument, itemGet, pptxDocument, textRange } from "../reads/files.ts";
 import { referenceExample, referencePattern } from "../references.ts";
 import { backoff, graphObject, type GraphGrant, type MailReader } from "../transport.ts";
-import { check, fileName, inspectItem, outcome, select, targetIds, type Format } from "./documents-target.ts";
+import { check, fileName, folderPath, inspectItem, outcome, select, targetIds, type Format } from "./documents-target.ts";
 
 const actions = {
   "text.create": ["text", "Create a text file", "Crear un archivo de texto", "テキストファイルを作成"],
@@ -83,7 +83,8 @@ function compile(action: DocumentChangeSpec["documentAction"]) {
   const preflights = Object.freeze([
     Object.freeze({ ...base, id: op + ".preflight", version: "v1.0" as const, path: itemPath,
       operationId: "drives.GetItems", documentation: "driveitem-get", projection: JSON.stringify(select),
-      preconditions: JSON.stringify({ ids, select: true, business: true, unshared: true, repeatAfterContent: !create }) }),
+      preconditions: JSON.stringify({ ids, select: true, business: true, unshared: true,
+        folderPath: "parentReference.path", repeatAfterContent: !create }) }),
     ...(!create ? [Object.freeze({ ...base, id: op + ".preflight2", version: "beta" as const, path: itemPath + "/contentStream",
       operationId: "drives.GetItemsContentStream", documentation: "driveitem-get-contentstream",
       projection: JSON.stringify({ format, limit, accept: mime[format] }),
@@ -106,7 +107,7 @@ function compile(action: DocumentChangeSpec["documentAction"]) {
     reconcile: "Check the file name, contents and version history in OneDrive. Do not repeat the upload while its outcome is uncertain.",
   });
   const limits = digest([1, transport, guidance, en]);
-  const right = Object.freeze({ id: op, effect: "write" as const, revision: "1", label: en, scopes: Object.freeze([scope]),
+  const right = Object.freeze({ id: op, effect: "write" as const, revision: "2", label: en, scopes: Object.freeze([scope]),
     limits, description: en + " in your own business drive. " + consequence });
   return { operation, transport, right, requiresRights, guidance, preflights, required, schema, create, format, limit };
 }
@@ -198,7 +199,7 @@ export function defineDocumentChange(spec: DocumentChangeSpec) {
             limit, range: "bytes " + extent + "/" + stamp.size }, signal, recheck) : readFileBytes(response, stamp, signal, recheck),
           format === "text" ? "bytes=" + extent : undefined);
         const after = await read();
-        inspectItem(after, tenant, drive);
+        check(inspectItem(after, tenant, drive).parentPath === item.parentPath);
         check(fileEvidence(after, tenant)?.digest === stamp.digest);
         source = { cTag: data.cTag, size: before.length, sha256: digest(before) };
         bytes = replace(format, before, args.find, args.replacement);
@@ -209,7 +210,7 @@ export function defineDocumentChange(spec: DocumentChangeSpec) {
       recheck();
       const output = { name, size: bytes.length, sha256: digest(bytes) };
       const fields = { Drive: drive, Site: item.siteId, "Parent ID": item.parentId,
-        [create ? "Folder" : "File"]: item.name, "Item ID": id, Version: item.eTag,
+        "Folder path": folderPath(item, create), [create ? "Folder" : "File"]: item.name, "Item ID": id, Version: item.eTag,
         ...(source && { "Current SHA-256": source.sha256 }), ...("name" in args ?
           { "New file": name, Text: args.text } : { Find: args.find, Replacement: args.replacement }),
         "New size in bytes": String(output.size), "New SHA-256": output.sha256 };

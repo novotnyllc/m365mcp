@@ -23,12 +23,12 @@ export function createApplication(storage: DurableObjectStorage, env: Env,
   const pages = cursors(sql, keys);
   const mail = new MailReader(grant => pages.store(grant, "mail"), sql, selected?.reads);
   const changes = effects(sql, keys, mail, selected?.changes, signals);
-  const runtime = programs(storage, env, mail, guestModules, signals);
+  const runtime = programs(storage, env, mail, guestModules, signals, selected);
   const choices = selected?.rights ?? rights;
   return new Broker(storage, env, {
     signals, name: serverInfo.title, subtitle, startSummary,
     audience, baseScopes, renderChoices, choiceAssets, describeChoice, review,
-    rights: runtime.enabled ? [...choices, programRight] : choices,
+    rights: runtime.enabled ? [...choices, programRight, ...(selected?.programRights ?? [])] : choices,
     profile: signInProfile,
     approval: { ...changes.approval, acceptedSummary },
     expire(now) {

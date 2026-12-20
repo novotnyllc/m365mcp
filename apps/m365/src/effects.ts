@@ -11,6 +11,13 @@ import type { MailReader } from "@m365mcp/graph/src/transport.ts";
 import { localeFor } from "@m365mcp/broker/src/screen.ts";
 import { accepted, mailApprovals, removalApproval, renderApproval, type ApprovalText } from "./approval.ts";
 
+// Only these authenticated-user collections have no existing item to prove.
+// The compiler independently pins each request body, route and permission.
+const personalCreates = new Map([
+  ["mail.folders.create", "/me/mailFolders"],
+  ["mail.categories.create", "/me/outlook/masterCategories"],
+  ["tasks.todo.createList", "/me/todo/lists"],
+]);
 const lifetime = 600_000;
 const retention = 30 * 86_400_000;
 export const intentPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -62,10 +69,9 @@ export function effects(sql: SqlStorage, keys: Keyring, reader: MailReader, sele
   for (const { change, scope, submitLabel, translations } of selected) {
     const { op, label } = change.operation;
     dependencies.set(op, change.requiresRights);
-    // The compiler pins the scopes, verbs and paths of the two root collection creates.
-    if (change.requiresProof !== false || (op !== "mail.folders.create" && op !== "mail.categories.create")) {
-      requiresProof.add(op);
-    }
+    if (change.requiresProof !== false) requiresProof.add(op);
+    else if (scope !== "personal" || change.transport.method !== "POST" || change.transport.version !== "v1.0" ||
+        personalCreates.get(op) !== change.transport.path) throw new Error("Invalid root creation");
     if (scope === "shared" && !op.startsWith("mail.")) shared.add(op);
     else if (scope !== "personal" || change.transport.target !== (op === "mail.unsubscribe" ? "users" : "me")) {
       throw new Error("Invalid change scope");
