@@ -753,7 +753,7 @@ export function defineRead(descriptor: ReadSpec) {
       if (target === "sites") checkSiteBranch(op, row, args.termId);
       if (library?.history?.delta) return fields.project(driveDeltaRow(row, args, series, "documentLibrary"));
       if (ownerFile?.action === "delta") return fields.project(driveDeltaRow(row, args, series));
-      if (ownerFile && !binary) ownerRow(ownerFile, row, args, identity);
+      if (ownerFile && !binary) row = ownerRow(ownerFile, row, args, identity);
       if (op === "sharepoint.pages.part") row = pagePart(row, args.partId);
       if (spec.method === "GET" && spec.ownDrive) {
         const owner = property(row, ["owner", "user", "id"]);

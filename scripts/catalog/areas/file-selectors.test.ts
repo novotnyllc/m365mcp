@@ -3,8 +3,9 @@ import test from "node:test";
 import { defineRead } from "../../../packages/graph/src/contracts.ts";
 import { libraryLookupSpecs, libraryRoleSpecs } from "../../../packages/graph/src/file-locations.ts";
 import { ownerLookupSpecs, ownerRoleSpecs } from "../../../packages/graph/src/file-owner.ts";
-import { selectorReads, roleReads } from "../../../packages/graph/src/reads/file-selectors.ts";
+import { selectorReads, roleReads, metricReads } from "../../../packages/graph/src/reads/file-selectors.ts";
 import { evidenceReads, extraReads } from "../../../packages/graph/src/registry.ts";
+import { metricProofs } from "./file-owner.proofs.ts";
 import { selectorProofs } from "./file-selectors.proofs.ts";
 
 test("each default lookup has a pinned parent, a stable comparison and no release or downstream authority", () => {
@@ -63,5 +64,28 @@ test("each file permission list and point binds to one item and excludes all pri
       { scope: "Files.ReadWrite" }, { consumes: {} }]) {
       assert.throws(() => defineRead({ ...base, ...patch }));
     }
+  }
+});
+
+test("each file metric has an independent clock or window, with no release or follow-up authority", () => {
+  assert.equal(metricProofs.length, 7);
+  assert.equal(metricReads.length, 7);
+  for (const read of metricReads) {
+    assert(evidenceReads.includes(read) && !extraReads.includes(read));
+    const t = read.transport;
+    const proof = metricProofs.find(p => p.kind !== "excluded" && p.authority === read.right.id);
+    assert(proof && (proof.kind === "selected" || proof.kind === "omission"));
+    assert.equal(proof.version, t.version);
+    assert.equal(proof.preconditions, t.preconditions);
+    assert.equal(t.scope, "Files.Read");
+    const p = JSON.parse(proof.preconditions);
+    assert.deepEqual(p.consumes.driveId.from, ["files.drives.list"]);
+    assert.equal(p.produces, undefined);
+    assert.equal(p.ownerFile.metric, t.path.includes("/items/") ? "file" : "drive");
+    if (p.ownerFile.metric === "file") {
+      assert.deepEqual(p.consumes.driveItemId.parents, ["driveId"]);
+      assert.equal(p.ownerFile.helper.authority, read.right.id);
+      assert.equal(p.ownerFile.helper.operationId, "drives.GetItems");
+    } else assert.equal(p.ownerFile.helper, undefined);
   }
 });

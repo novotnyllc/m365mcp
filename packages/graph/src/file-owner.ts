@@ -1,3 +1,4 @@
+import { metricRow } from "./file-metrics.ts";
 import { checkLookup, lookups, lookupSelect, roleSelectors } from "./file-selectors.ts";
 import { driveDeltaSelect } from "./file-delta.ts";
 import type { ReadSpec } from "./contracts.ts";
@@ -81,6 +82,33 @@ const pins: Wire[] = [
   ...selected("drives"), ...selected("me"), ...selected("users"),
   changes("drives"), changes("me"), changes("users"),
 ];
+const boundItem = { ...boundDrive, args: { ...boundDrive.args, driveItemId: "driveItemId" },
+  ids: { ...boundDrive.ids, "driveItem-id": "driveItemId" }, consumes: { driveId: drive, driveItemId: item } } as const;
+const analytics = { ...boundItem, documentation: "itemanalytics-get", skipSelect: true } as const;
+const counts = { access: { actionCount: "number", actorCount: "number" } } as const;
+const metrics: Wire[] = [
+  { ...analytics, op: "files.owner.drives.accessCounts", operationId: "drives.items.GetAnalytics",
+    path: drivePath + byId + "/analytics", fields: { allTime: counts, lastSevenDays: counts } },
+  ...(["allTime", "lastSevenDays"] as const).map(window => ({
+    ...analytics, op: "files.owner.drives." + window, version: "v1.0" as const, fields: counts,
+    path: drivePath + byId + "/analytics/" + window,
+    operationId: window === "allTime" ? "drives.items.analytics.GetAllTime" : "drives.items.analytics.GetLastSevenDays",
+  })),
+  ...(["drive", "file"] as const).flatMap((level): Wire[] => {
+    const selected = level === "file";
+    const path = drivePath + (selected ? byId : "") + "/activities";
+    const common = { ...(selected ? boundItem : boundDrive), path, documentation: "itemactivity-list",
+      paging: "page", skipTop: true, skipSelect: true } as const;
+    const prefix = "files.owner.drives." + level;
+    return [
+      { ...common, op: prefix + "Recorded", operationId: selected ? "drives.items.ListActivities" : "drives.ListActivities",
+        fields: { times: { recordedDateTime: "string" } } },
+      { ...common, op: prefix + "Activity", operationId: descriptor("itemactivity-list", path, "v1.0"),
+        version: "v1.0", fields: { activityDateTime: "string" } },
+    ];
+  }),
+];
+export function metricSpecs() { return structuredClone(metrics); }
 const lookupPins: Wire[] = [...lookups(changes("me")), ...lookups(changes("users"))];
 function defaultRoles(target: "me" | "users") {
   const parent = selected(target).find(s => s.op.endsWith(".item"))!;
@@ -105,9 +133,11 @@ function mode(spec: Wire) { return spec.op.slice(spec.op.lastIndexOf(".") + 1); 
 // The /users selector is never an argument. Both implicit drive routes need
 // the very same owner and listing proofs as explicit /drives requests.
 export function ownerPolicy(spec: ReadSpec, bound: Set<string>) {
-  const pin = pins.find(p => p.op === spec.op) ?? lookupPins.find(p => p.op === spec.op) ?? rolePins.find(p => p.op === spec.op);
+  const metric = metrics.find(p => p.op === spec.op);
+  const pin = metric ?? pins.find(p => p.op === spec.op) ?? lookupPins.find(p => p.op === spec.op) ?? rolePins.find(p => p.op === spec.op);
   if (!pin && !spec.op.startsWith("files.owner.") && !spec.produces?.kind.startsWith("files.owner.") &&
       !Object.values(spec.consumes ?? {}).some(c => c.kind.startsWith("files.owner.")) &&
+      !/^\/drives\/[^/]+\/(?:activities|items\/[^/]+\/(?:activities|analytics))(?:\/|$)/i.test(spec.path) &&
       !/^\/users\/[^/]+\/drives?(?:\/|$)/i.test(spec.path) &&
       !/^\/me\/drive\/items\/[^/]+(?:$|\/(?:versions|children|content|contentStream|permissions)(?:\/|$))/i.test(spec.path)) return;
   const { label: _label, description: _description, example: _example, terms: _terms, ...wire } = spec;
@@ -129,12 +159,12 @@ export function ownerPolicy(spec: ReadSpec, bound: Set<string>) {
   }
   if (pin.binary) { bound.add("offset"); bound.add("length"); }
   const roles = action === "roles" || action === "permission";
-  const probe = ["children", "versions", "version"].includes(action) || pin.binary || roles;
+  const probe = ["children", "versions", "version"].includes(action) || pin.binary || roles || !!metric?.args?.driveItemId;
   const path = pin.path.split(byId)[0] + byId;
   const select = action === "list" || action === "metadata" ? ["id", "name", "driveType", "owner"] :
     action === "root" ? rootChecks : action === "item" ? fileChecks :
     action === "children" ? ["name", "size", "parentReference", "remoteItem", "deleted"] : undefined;
-  return { action, implicit, self: pin.target === "users", select,
+  return { action, implicit, self: pin.target === "users", select, metric: metric ? (probe ? "file" : "drive") : undefined,
     helper: probe ? { method: "GET", version: "v1.0", path, operationId: implicit ?
       descriptor("driveitem-get", path, "v1.0") : "drives.GetItems", documentation: "driveitem-get",
       scope: pin.scope, authority: pin.op, consumer: pin.operationId, select: roles ? sharingSelect : fileChecks } : undefined };
@@ -152,7 +182,7 @@ export async function ownerRequest(policy: Policy, url: string, proof: Proof | u
   if (action === "list") return get(url);
   const driveId = proof?.args.driveId, id = proof?.args.driveItemId;
   requireFile(proof && proof.business.has("driveId") && typeof driveId === "string");
-  if (action === "metadata" || action === "root") return get(url);
+  if (action === "metadata" || action === "root" || policy.metric === "drive") return get(url);
   if (action === "delta" || action === "search" || action === "byName") {
     if (!helper) return get(url);
     const root = proof.roots.get("rootId");
@@ -209,6 +239,7 @@ export async function ownerRequest(policy: Policy, url: string, proof: Proof | u
 
 export function ownerRow(policy: Policy, row: unknown, args: Record<string, unknown>, identity?: { tid?: string; oid?: string }) {
   requireFile(object(row) && identity?.tid && identity.oid && !Object.hasOwn(row, "@removed"));
+  if (policy.metric) return metricRow(policy.action, row);
   switch (policy.action) {
     case "list": case "metadata":
       requireFile(object(row.owner) && object(row.owner.user) && typeof row.owner.user.id === "string" &&
@@ -226,4 +257,5 @@ export function ownerRow(policy: Policy, row: unknown, args: Record<string, unkn
     case "versions": case "version":
       requireFile(typeof row.size === "number" && Number.isSafeInteger(row.size) && row.size >= 0);
   }
+  return row;
 }
