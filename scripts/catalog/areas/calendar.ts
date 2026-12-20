@@ -209,10 +209,27 @@ function action(name: string, familyEffect: string, reason: string): SiblingProo
   const preflights = contract.preflights.map(t => ({
     ...t, sourceId: t.version + ":" + t.operationId, transportId: t.id,
     reason: t.operationId === "me.GetCalendar" ? "Verify the default calendar reference, owner, sharing flags and edit permission."
+      : t.operationId === "me.GetCalendars" ? "Verify a non-default calendar with creator and edit rights and no shared-copy flag."
       : "Bind the event version, organizer, role, recipient list and occurrence to the approval.",
   }));
   const t = contract.transport;
   return { ...t, sourceId: t.version + ":" + t.operationId, transportId: t.id, kind: "selected", familyEffect, reason, preflights };
+}
+
+function calendarActions(named: boolean): Resolution[] {
+  const prefix = named ? "named." : "";
+  const target = named ? "additional calendar you created" : "default calendar";
+  return [
+    { ...action(prefix + "appointment", "create and potentially invite", "Create only an appointment without attendees on the verified " + target + "."),
+      siblings: [action(prefix + "invite", "create and potentially invite", "Require distinct send authority and approval for every required attendee and repeated meeting.")] },
+    { ...action(prefix + "rescheduleAppointment", "update and potentially notify", "Move a single timed item only when it has no attendees."),
+      siblings: [action(prefix + "rescheduleMeeting", "update and potentially notify", "Require organizer authority and separate approval of every notified attendee.")] },
+    action(prefix + "deleteAppointment", "delete and potentially notify", "Delete one personal appointment after confirming an empty attendee list."),
+    action(prefix + "accept", "respond and potentially notify", "Send an acceptance only to the organizer of a verified invitation."),
+    action(prefix + "tentativelyAccept", "respond and potentially notify", "Send a tentative response only for a verified attendee."),
+    action(prefix + "decline", "respond and potentially notify", "Decline one invitation and notify its organizer."),
+    action(prefix + "cancel", "cancel and notify", "Cancel a single meeting or occurrence as organizer and notify all current attendees."),
+  ];
 }
 
 // Only the literal typed examples carry these proofs. Neither the generic
@@ -231,15 +248,8 @@ export const resolutions: readonly Resolution[] = [
   ...placesProof("rooms", "List room names, email addresses, capacities and wheelchair access only."),
   ...placesProof("roomLists", "List room list names and addresses without expanding membership."),
   ...placesProof("workspaces", "List workspace names, email addresses, capacities and wheelchair access only."),
-  { ...action("appointment", "create and potentially invite", "Create only an appointment without attendees on the verified default calendar."),
-    siblings: [action("invite", "create and potentially invite", "Require distinct send authority and approval for every required attendee and repeated meeting.")] },
-  { ...action("rescheduleAppointment", "update and potentially notify", "Move a single timed item only when it has no attendees."),
-    siblings: [action("rescheduleMeeting", "update and potentially notify", "Require organizer authority and separate approval of every notified attendee.")] },
-  action("deleteAppointment", "delete and potentially notify", "Delete one personal appointment after confirming an empty attendee list."),
-  action("accept", "respond and potentially notify", "Send an acceptance only to the organizer of a verified invitation."),
-  action("tentativelyAccept", "respond and potentially notify", "Send a tentative response only for a verified attendee."),
-  action("decline", "respond and potentially notify", "Decline one invitation and notify its organizer."),
-  action("cancel", "cancel and notify", "Cancel a single meeting or occurrence as organizer and notify all current attendees."),
+  ...calendarActions(false),
+  ...calendarActions(true),
   selected("v1.0:me.ListCalendarGroups", "Return group names and protected references in the signed-in mailbox."),
   selected("v1.0:me.GetCalendarGroups", "Check a listed group by ID under the same mailbox."),
   selected("v1.0:me.calendarGroups.ListCalendars", "Issue group-bound references for non-default calendars with creator rights, excluding shared copies."),
