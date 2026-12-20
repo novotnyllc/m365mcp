@@ -571,5 +571,5 @@ test('staged changes alone never unlock the mail program proposal hint', async (
   const detail = (enabled: Right[]) =>
     catalog.discover(grant([read, programRight, edit.right, ...enabled]), { op: 'mail.list' }, storage(), true);
   assert.doesNotMatch(await detail([]), /proposal|intentId/);
-  assert.match(await detail([...catalogRights.slice(1)]), /proposal .*mail-only reads/);
+  assert.match(await detail(catalogRights.slice(1)), /proposal .*mail-only reads/);
 });
