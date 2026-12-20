@@ -8,6 +8,8 @@ const calendar = ["appointment", "invite", "rescheduleAppointment", "rescheduleM
   "accept", "tentativelyAccept", "decline", "cancel"];
 const reviewed = {
   calendar, "calendar.named": calendar,
+  files: ["text.createInRoot", "docx.createInRoot", "pptx.createInRoot",
+    "text.replaceInRoot", "docx.replaceInRoot", "pptx.replaceInRoot"],
   mail: ["folders.create", "folders.createChild", "folders.rename", "categories.create", "categories.recolor",
     "notes.rename", "messages.organize", "rules.disable", "recall", "unsubscribe"],
   onenote: ["createPage", "appendPage", "createNotebook", "createSection", "createSectionGroup"],

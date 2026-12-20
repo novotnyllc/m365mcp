@@ -1,27 +1,28 @@
+import { requestClause, disposition, inspection as describesAction } from './routing-policy.ts';
 import { calendarIntent } from './calendar-intent.ts';
 
 // Concepts are retrieval evidence only. Effects and access always come from
 // the registered operation and the broker, never from translated text.
 const sources = {
-  mail: 'email emails inbox mailbox outlook correo correos buzón entrada メール 受信箱 受信トレイ',
+  mail: 'bandeja email emails inbox mailbox outlook correo correos buzón entrada メール 受信箱 受信トレイ',
   calendar: 'calendars agenda calendario calendarios カレンダー 予定表',
   excel: 'workbook spreadsheet libro hoja ブック 表計算',
   files: 'file onedrive archivo archivos fichero ficheros ファイル',
   todo: 'to_do to-do pendientes やること',
   planner: 'プランナー',
   teams: 'チームズ',
-  meetings: 'call llamada 通話 meeting reunión reuniones 会議 ミーティング',
+  meetings: '打ち合わせ 打合せ call llamada 通話 meeting reunión reuniones 会議 ミーティング',
   sharepoint: 'シェアポイント',
   onenote: 'ワンノート',
 };
 
 const objects = {
   automatic: 'out_of_office automatic vacation absence automáticas ausencia vacaciones 不在 自動応答',
-  count: '個数 投稿数 返信数 アイテム数 項目数 メッセージ数 how_many number_of total totals counts quantity cuántos cuántas número cantidad 件数 総数 合計 何人 何件 人数',
+  count: '未読数 個数 投稿数 返信数 アイテム数 項目数 メッセージ数 how_many number_of total totals counts quantity cuántos cuántas número cantidad 件数 総数 合計 何人 何件 人数',
   flag: 'marker bandera flags flagged follow_up seguimiento marca marcas フラグ フォローアップ',
   status: 'state enabled disabled pending estado activa activado habilitada 状態 有効 無効',
   subscription: 'mailing opt_out unsubscribe unsubscribing newsletter mailing_list boletín suscripción suscrito suscrita baja 配信停止 購読 登録解除 メルマガ ニュースレター',
-  remote: 'remotely home office onsite workplace remote casa presencial teletrabajo oficina 在宅 出社 リモート',
+  remote: 'work_location ubicacion_laboral lugar_de_trabajo 勤務場所 勤務地 remotely home office onsite workplace remote casa presencial teletrabajo oficina 在宅 出社 リモート',
   speech: 'spoken speaker speakers dialogue conversation_text who_said said_what discussion spoke orador oradores dijo hablaron palabras 発言 発話 喋 話した 誰が何 音声',
   locale: 'timezone time_zone language regional settings idioma región zona_horaria 言語 地域 タイムゾーン',
   distribution: 'distribution mailing_list listas_de_distribución distribución 配布リスト 配信リスト',
@@ -34,6 +35,7 @@ const objects = {
   favorites: 'favorite starred pinned favorito favoritos destacados お気に入り ピン留め',
   goal: 'goals objective objectives objetivo objetivos meta metas ゴール 目標',
   label: 'labels tags etiquetas etiqueta ラベル',
+  room: 'rooms meeting_room meeting_rooms workspace workspaces espacio_de_trabajo espacios_de_trabajo sala salas salones 会議室 作業スペース',
   primary: 'default predeterminada 既定 デフォルト general main principal predeterminado メイン 一般',
   lookup: 'empresa compañía organización personal_de 組織のユーザー アドレス colleague coworker directory employee staff internal 社内 組織内 勤務先 co_worker directorio compañero compañera 同僚 社員 ディレクトリ',
   suggestions: 'suggested relevant frequent recommended frecuentes sugerencias sugeridos おすすめ 候補 関連',
@@ -45,7 +47,7 @@ const objects = {
   folder: 'folders carpeta carpetas フォルダ',
   child: 'nested_subgroup subgroups subgrupos 直下 サブグループ 入れ子 children nested subfolders subfolder underneath below under subcarpeta subcarpetas debajo hijas anidadas サブフォルダ 子フォルダ 下位 の下',
   root: 'at_the_top top_of nivel_superior nivel_raíz 最上層 top_level raíz ルート 最上位',
-  attachment: 'attachments attached adjunto adjunta adjuntos adjuntas anexos 添付',
+  attachment: 'filenames filename attachments attached adjunto adjunta adjuntos adjuntas anexos 添付',
   note: 'notes nota notas メモ',
   category: 'categories categoría categorías 分類 カテゴリ',
   reminder: 'reminders recordatorio recordatorios aviso avisos リマインダー 通知設定',
@@ -60,12 +62,12 @@ const objects = {
   named: 'another other secondary named otro otra otros otras secundario 別の 他の セカンダリ',
   instances: 'occurrences recurrence periodic recurrencia repeticiones 定例 定期開催 series recurring repeat repeating serie repite recurrente periódica 繰り返し 定期',
   schedule: 'slots free_time availability free busy free_busy available disponibilidad libre libres ocupado ocupados hueco 空き 空い 空く 都合 予定あり',
-  shared: 'compartieron compartio compartieron_conmigo comparten comparten_conmigo shared_with_me shared_by compartido compartida compartidos compartidas 共有',
+  shared: 'delegated delegado delegada delegados delegadas 代理アクセス compartieron compartio compartieron_conmigo comparten comparten_conmigo shared_with_me shared_by compartido compartida compartidos compartidas 共有',
   group: 'groups grupo grupos グループ',
   worksheet: 'worksheets sheet sheets tab tabs hoja hojas pestaña pestañas シート タブ',
   table: 'tables tabla tablas テーブル',
   drive: 'drives unidad unidades ドライブ',
-  version: 'versions revisiones versiones バージョン 版履歴',
+  version: '旧版 以前の版 過去の版 versions revisiones versiones バージョン 版履歴',
   docx: 'word ワード',
   pptx: 'powerpoint slides presentation diapositivas presentación スライド プレゼン',
   xlsx: 'workbook libro ブック',
@@ -73,7 +75,7 @@ const objects = {
   content: 'text contents body read texto contenido cuerpo leer lee 本文 内容 読ん 読み テキスト',
   attendance: 'attend attendance asistió asistieron asistencia 出席 参加者',
   records: 'attendees attended joined minutes duration participants participante participantes asistió asistieron minutos duración 参加者 入退室 滞在 参加時間 出席者',
-  report: 'reports count headcount total informe informes cantidad レポート 人数',
+  report: 'reports headcount informe informes レポート',
   transcript: 'transcripts transcription transcripción transcripciones 文字起こし 書き起こし トランスクリプト',
   recording: 'recordings recorded grabación grabaciones 録画 録音',
   link: 'links url enlace enlaces vínculo vínculos リンク',
@@ -112,10 +114,10 @@ const objects = {
 };
 
 const verbs = {
-  create: '足して 足したい 加えて 加えたい get_ready leave_ready deja_listo deja_lista dejame_listo dejame_lista alistar preparar 用意 準備 保存して add haz make put put_together draw_up jot insert save set_up turn_into crear guardar apuntar incorporar つくっ 草案を 下書きに compose prepare write start agregar añadir hacer redactar preparar escribir 作成 作っ 作り 作る 新規 追加 書いて',
+  create: '新設 足して 足したい 加えて 加えたい get_ready leave_ready deja_listo deja_lista dejame_listo dejame_lista alistar preparar 用意 準備 保存して add haz make put put_together draw_up jot insert save set_up turn_into crear guardar apuntar incorporar つくっ 草案を 下書きに compose prepare write start agregar añadir hacer redactar preparar escribir 作成 作っ 作り 作る 新規 追加 書いて',
   delete: 'remove get_rid_of clear_out trash drop quitar descartar desaparecer 削除し 取り消す erase eliminate discard borrar eliminar suprimir 削除 消して 消す 取り除',
   rename: 'retitle relabel new_name new_title different_name different_title otro_nombre otro_título nuevo_título denominar 改め リネーム renombrar nuevo_nombre 名前変更 改名',
-  edit: 'substitute sustituir sustituye reemplazar 差し替 modify improve shorter longer polish revise proofread adjust amend tweak expand refine corregir mejorar ajustar cambiar arreglar 推敲 加筆 書き換 直し 手直し 整え update change shorten rewrite reword trim fix correct replace switch set edit editar modificar actualizar corrige acortar revisar reescribir 編集 修正 変更 直す 変え 書き直 短く',
+  edit: '訂正 substitute sustituir sustituye reemplazar 差し替 modify improve shorter longer polish revise proofread adjust amend tweak expand refine corregir mejorar ajustar cambiar arreglar 推敲 加筆 書き換 直し 手直し 整え update change shorten rewrite reword trim fix correct replace switch set edit editar modificar actualizar corrige acortar revisar reescribir 編集 修正 変更 直す 変え 書き直 短く',
   complete: 'tick_off check_off finalizada finalizado completed completado completada terminados acabada hecho hecha finish finished completed wrap_up cross_off mark_off finalizar acabar 完了済 済みに 終え done close completar terminar terminada terminado 完了 終了 終わら',
   check: 'uncheck checked unchecked cross_off tachar チェック済 チェック外 tick untick mark marcar desmarcar チェックを チェックし チェックする',
   recolor: 'recolour recolorear',
@@ -182,11 +184,17 @@ export function intent(text: string, tokens: string[]) {
   const noDelivery = delivery !== request;
   // A Japanese title, quoted message, or purpose can contain a second
   // verb. Scope inspection words to the request, excluding those values.
-  const normalized = delivery
+  const normalized = requestClause(delivery)
     .replace(/((?:名前|名称|タイトル|名)を)[^。?!]{1,64}?(に(?:変え|変更|し))/gu, '$1値$2')
     .replace(/(?:確認|検討|閲覧|見直し|チェック)(?:用|のため)(?=に|の)/gu, '')
     .replace(/(?:確認|見せ|知りたい|読みたい|履歴)(?=[^。?!]{0,24}と(?:コメント|返信|返事|投稿|書き込))/gu, '文');
   const keys = dimensions(normalized);
+  // The temporal clause may be the only mention of a workload.
+  // Preserve its owner when the main request uses a pronoun.
+  if (/\b(?:before|prior to|antes de)\b|前に/u.test(request) && !Object.keys(sources).some(k => keys.has(k))) {
+    const context = dimensions(request);
+    for (const key of Object.keys(sources)) if (context.has(key)) keys.add(key);
+  }
   // Japanese compounds may include an unrelated shorter noun. Resolve
   // nested names before comparing workload, operation and object.
   if (keys.has('notebook') && !/excel|xlsx|ワークブック/i.test(normalized)) {
@@ -197,6 +205,10 @@ export function intent(text: string, tokens: string[]) {
   const filing = /\bfile (?:this|that|mail|the|selected)\b/.test(normalized);
   if (filing || /\bcarpeta (?:de )?archivo\b/.test(normalized)) keys.delete('files');
   if (/\b(?:deja|dejame|tener) lista\b/.test(normalized)) keys.delete('list');
+  // Spanish quantifier vs the product name, and descriptive rule
+  // predicates vs references to actual files.
+  if (/\btodo (?:mi|el|su|este)\b/.test(normalized) && !/\bto do\b/.test(normalized)) keys.delete('todo');
+  if (keys.has('rule') && /\b(?:that|which) files\b/.test(normalized)) keys.delete('files');
   if (keys.has('todo') && keys.has('item') && !keys.has('step')) keys.add('task');
   if (keys.has('link') && /\battached\b/.test(normalized) && !/\battachments?\b/.test(normalized)) keys.delete('attachment');
   if (keys.has('teams') && keys.has('thread') && !keys.has('chat')) keys.add('channel');
@@ -223,7 +235,7 @@ export function intent(text: string, tokens: string[]) {
   if (keys.has('photo') && !keys.has('sizes')) keys.add('image');
   if (keys.has('photo') && !keys.has('contact')) keys.add('profile');
   if (keys.has('subscription') && !keys.has('automatic')) keys.add('status');
-  if ((keys.has('report') || keys.has('records')) && !keys.has('direct')) keys.add('attendance');
+  if ((keys.has('report') || keys.has('records') || keys.has('meetings') && keys.has('count') && !keys.has('room')) && !keys.has('direct')) keys.add('attendance');
   // A recording's duration is not a participant's attendance time.
   if (keys.has('recording') || keys.has('transcript')) keys.delete('attendance');
   if (keys.has('attendance') && keys.has('count') && !keys.has('duration')) keys.add('detail');
@@ -246,7 +258,8 @@ export function intent(text: string, tokens: string[]) {
   if (/\b(?:work|business|company|corporate|office) (?:e-?mail|address)|(?:correo|direccion) (?:laboral|corporativ[oa])|勤務先.*メール/.test(normalized) &&
       /@|\b(?:who|whose|quien|quienes)\b|誰/.test(normalized)) keys.add('lookup');
   if (keys.has('teams') && (keys.has('status') || /\bavailability\b/.test(normalized)) && !keys.has('chat') && !keys.has('channel')) keys.add('presence');
-  if (keys.has('lookup') || keys.has('calendar') || keys.has('contact')) keys.delete('mail');
+  if (keys.has('calendar') || keys.has('contact') || keys.has('lookup') && !keys.has('shared')) keys.delete('mail');
+  if (keys.has('mail') && keys.has('shared')) keys.add('delegatedInbox');
   // Ignore politeness markers as action words (notably “would like to”).
   const words = normalized === original ? tokens.map(plain) : normalized.match(/[a-z0-9]+/g) ?? [];
   const phrase = '_' + words.join('_') + '_';
@@ -293,9 +306,10 @@ export function intent(text: string, tokens: string[]) {
   if ((keys.has('mail') || keys.has('message')) && /\b(?:undo|reverse|deshacer|anular)\b.*\b(sent|sending|envio|enviado)\b/.test(normalized)) acts.add('recall');
   if (keys.has('subscription') && /\b(stop|cancel|end|remove|opt|cancelar|cancela|anula|anular|baja)\b|止め|解除/.test(normalized)) acts.add('unsubscribe');
   if (acts.has('unsubscribe')) acts.delete('recall');
+  if (/\bunflag\b/.test(normalized)) keys.add('flag');
   if (keys.has('flag') && /\b(put|add|set|mark|pon|marca|desmarca|quitar)\b|付け|設定|立て/.test(normalized)) acts.add('organize');
   if (keys.has('chat') && acts.has('post')) acts.delete('delete');
-  if (acts.has('edit') && /\b(name|title|nombre|titulo)\b|名前|名称|名を|タイトル/u.test(normalized)) acts.add('rename');
+  if (acts.has('edit') && /\b(name|title|heading|nombre|titulo|encabezado)\b|名前|名称|名を|タイトル/u.test(normalized)) acts.add('rename');
   if (acts.has('edit') && keys.has('category') && /\b(?:colou?r|red|green|blue|yellow|rojo|verde|azul|amarillo)\b|色/u.test(normalized)) acts.add('recolor');
   if (keys.has('draft') && /\b(?:new|nuevo|nueva|fresh|unsent)\b/.test(normalized)) acts.add('create');
   if (keys.has('step') && acts.has('complete')) acts.add('check');
@@ -311,6 +325,10 @@ export function intent(text: string, tokens: string[]) {
   if (keys.has('category') && (acts.has('edit') || acts.has('create')) && keys.has('message')) acts.add('organize');
   if (acts.has('react') && /\btake\b.*\boff\b/.test(normalized)) acts.add('unreact');
   if (acts.has('react') && (acts.has('delete') || /\b(undo|deshacer|retirar)\b/.test(normalized) || acts.has('recall') || /解除|外し|外す/.test(text))) acts.add('unreact');
+
+  if (keys.has('folder') && /^(?:give me|dame)\b.*\b(?:new|nuev[ao])\b/.test(normalized)) acts.add('create');
+  if (!noDelivery && keys.has('mail') && /\b(?:let .+ know|notify|inform|avisa\w*|informa\w*)\b.*\b(?:by|via|por)\b.*\b(?:email|e-mail|correo)\b/u.test(normalized))
+    acts.add('send');
 
   // Naming has a direct object and a result value. "Call" on its
   // own can instead refer to a meeting or a phone call.
@@ -359,6 +377,13 @@ export function intent(text: string, tokens: string[]) {
     if (/\b(?:nombre|titulo|como se llama|name|title)\b/.test(normalized) && !acts.has('create')) acts.add('rename');
     if (/\b(?:preparad[oa]|list[oa]|guardad[oa])\b/.test(normalized) && keys.has('mail')) acts.add('create');
   }
+  // A color given at creation is an initial property, not a second
+  // command to edit a category or to apply one to a message.
+  if (keys.has('category') && !keys.has('message') && acts.has('create') &&
+      /\b(?:new|create|make|set up|nuev[ao]|crear?|agregar?)\b|新規|作成/u.test(normalized)) {
+    acts.delete('recolor');
+    acts.delete('organize');
+  }
   // Inspection governs the embedded verb ("verify ... disabled").
   // Ticking a checklist step has a distinct imperative sense of "check".
   const inspectObject = /^(?:identify|find out|verify|inspect|look at|comprueba|averigua|verifica|consulta|mira)\b/u.test(normalized) ||
@@ -366,16 +391,18 @@ export function intent(text: string, tokens: string[]) {
   const readContent = !acts.has('unhide') && /(?:読んで|読ませて|読み上げ(?:て|たい)?|表示して|教えて|見せて|調べて|確認して)(?:ください|下さい|ほしい)?[。.!]?$/.test(normalized);
   const inspection = readContent || inspectObject || /^(?:check|see|determine|confirm|revisa)\s+(?:whether|if|that|si|que|el estado)\b|か(?:どうか|知りたい|確認|調べ)/u.test(normalized);
   const stateTime = /(?:作成|変更|チェック|更新|削除|追加|完了)(?:した|された)?(?:日|日時|時間|時刻)|(?:はいつ|いつ.*(?:した|された))/u.test(normalized);
-  const question = keys.has('count') && /(?:教え|表示|数え|調べ|知りたい)/.test(normalized) || /^(?:how (?:much|far|often|many|long)|¿(?!puedes\b|podrias\b|quieres\b))|(?:何(?:件|人|個|回)|いくつ|どこまで|どれだけ|いつから|どんな|どうなっ)|(?:た|る|い|す|か)\?$/u.test(normalized);
+  const question = /(?:どこ|誰|どれ|何|いつ|どう)[^。?!]*[?？]$/u.test(normalized) || keys.has('count') && /(?:教え|表示|数え|調べ|知りたい)/.test(normalized) || /^(?:how (?:much|far|often|many|long)|¿(?!puedes\b|podrias\b|quieres\b))|(?:何(?:件|人|個|回)|いくつ|どこまで|どれだけ|いつから|どんな|どうなっ)|(?:た|る|い|す|か)\?$/u.test(normalized);
   const inquiry = question || stateTime || stateQuestion || inspection || /^(?:[¿]?(?:can i|may i|could i|am i|are we|is|does|has|was|were|puedo|puede|se puede|es posible|esta permitido|como puedo)\b)|\b(?:possible|supported|supports|ability|permission|permissions|allowed|permitido|permite|posible)\b|可能|でき(?:ますか|るか|る？)|対応して|可否|権限|許可/u.test(normalized);
   const polarity = normalized
     .replace(/\b(rsvp|reply|respond|say|(?:responde|contesta|dile|di)(?: al organizador)? que) no\b/g, '$1')
     .replace(/\b(?:without|no|sin) (?:any |sending |enviar )?(?:invit\w*|guests|attendees|asistentes|participants|participantes)\b/g, '')
     .replace(/\b(?:without|sin) (?:attachments?|adjuntos?|archivos adjuntos|copies|cc|copias)\b/g, '')
-    .replace(/招待(?:状|を)?(?:せず|なし|しない)/g, '');
+    .replace(/招待(?:状)?(?:を|は)?(?:せず|なし|しない|不要)/g, '');
   const enumerate = /\b(?:make|give me|prepare|compile|haz|dame|prepara) (?:a list of|una lista de)\b/.test(normalized) &&
     !keys.has('todo') && !keys.has('planner');
-  const readOnly = inquiry || enumerate || /^(?:[¿]?(?:what|when|where|which|who|whose|why|did|has|have|should|show|tell me|let me see|see|know|look up|list|find|read|view|que|quienes?|cual|cuales|cuando|cuant[oa]s?|donde|muestrame|muestra|ver|busca|lee|ensename|dime|consulta)\b|how\s+(?:many|did|long|has))|\b(?:never|do not|don't|without|sin|no)\b|(?:した(?:の|か|時|履歴|？|$)|された(?:の|か|時|履歴|？|$)|している|ですか|見せ|確認|読みたい|知りたい|見たい|しない|せず|しなく|履歴)/u.test(polarity);
+  const prerequisite = /\b(?:before|prior to|antes de)\b|前に/u.test(request) &&
+    /[?¿]|(?:check|see|find|show|dime|ver|busca|comprueba)\b|確認|見て|調べ|教えて/u.test(request);
+  const readOnly = prerequisite || describesAction(polarity) || inquiry || enumerate || /^(?:[¿]?(?:what|when|where|which|who|whose|why|did|has|have|should|show|tell me|let me see|see|know|look up|list|find|read|view|que|quienes?|cual|cuales|cuando|cuant[oa]s?|donde|muestrame|muestra|ver|busca|lee|ensename|dime|consulta)\b|how\s+(?:many|did|long|has))|\b(?:never|do not|don't|without|sin|no)\b|(?:した(?:の|か|時|履歴|？|$)|された(?:の|か|時|履歴|？|$)|している|ですか|見せ|確認|読みたい|知りたい|見たい|しない|せず|しなく|履歴)/u.test(polarity);
   // A descriptive adjective or an object is insufficient evidence for a change.
   if (acts.has('edit') && keys.has('draft')) acts.delete('create');
   const existingNotebook = keys.has('notebook') && keys.has('note') && !keys.has('page') && !keys.has('section') &&
@@ -385,10 +412,10 @@ export function intent(text: string, tokens: string[]) {
   if (readOnly && !(acts.has('unhide') && /^show\b/.test(normalized) && !inquiry)) acts.clear();
   // A request for a specific change should never fall back to a nearby read.
   // Some verbs also describe state or inspection (check, complete, like).
-  const calendarAction = calendarIntent(normalized, acts, readOnly);
+  const calendarAction = keys.has('room') ? undefined : calendarIntent(normalized, acts, readOnly);
   // A non-default calendar has its own consent and identity. Do not
   // substitute a default calendar when the requested owner is absent.
-  const otherCalendar = /\b(?:(?:other|another|secondary|additional|named|non-default) calendar|otro calendario|calendario (?:secundario|adicional))\b|(?:別の|他の|既定以外の)(?:予定表|カレンダー)/u.test(normalized);
+  const otherCalendar = (keys.has('calendar') && keys.has('named')) || /\b(?:(?:other|another|secondary|additional|named|non-default) calendar|otro calendario|calendario (?:secundario|adicional))\b|(?:別の|他の|既定以外の)(?:予定表|カレンダー)/u.test(normalized);
   const calendar = calendarAction && (keys.has('shared') || keys.has('group') ? 'unsupported' :
     (otherCalendar ? 'named.' : '') + calendarAction);
   const newPage = /\b(?:new|fresh|another|create|start|nueva|otra|crear?)\s+(?:onenote |de )?(?:page|pagina)\b|新(?:規|しい)ページ|ページを(?:作成|作っ)/.test(normalized);
@@ -412,7 +439,8 @@ export function intent(text: string, tokens: string[]) {
     inFolder ? acts.has('create') && 'createInFolder' :
     acts.has('rename') ? 'renameFolder' : acts.has('create') && (keys.has('child') ? 'createChildFolder' : 'createFolder') :
     acts.has('rename') ? 'update' : acts.has('delete') ? 'delete' : acts.has('create') && 'create';
-  return { keys, acts, contactAction, readOnly, directed, noDelivery, taskTarget, calendar, append, filing, bulk, existingNotebook };
+  const outcome = disposition(request, { keys, acts, directed, calendar, readOnly, bulk, noDelivery });
+  return { keys, acts, outcome, contactAction, readOnly, directed, noDelivery, taskTarget, calendar, append, filing, bulk, existingNotebook };
 }
 
 type Intent = ReturnType<typeof intent>;
@@ -480,10 +508,10 @@ export function affinity(query: Intent, op: string) {
   return Math.max(0, score);
 }
 
-export function changeIntent(query: Intent, id: string) {
+export function changeIntent(query: Intent, id: string, contextMatched = false) {
   const { source, verb, target, keys } = profile(id);
   const { keys: nouns, acts } = query;
-  if (query.bulk) return false;
+  if (query.outcome !== 'normal' && !(acts.has('unhide') && query.outcome === 'inspect')) return false;
   if (query.calendar) return source === 'calendar' && id.slice('calendar.'.length) === query.calendar;
   if (source === 'calendar' || !acts.size) return false;
   const has = (key: string) => nouns.has(key);
@@ -506,9 +534,11 @@ export function changeIntent(query: Intent, id: string) {
     if (target === 'list' && !has('todo') && !has('task')) return false;
     if (has('todo') && source !== 'todo' || has('planner') && source !== 'planner') return false;
     if (target === source || has('sharepoint') || has('onenote')) return false;
-    if (target !== query.taskTarget) return false;
+    return has(source) && target === query.taskTarget;
   }
   if (source === 'teams') {
+    if (has('planner') || has('todo') || has('onenote') || has('sharepoint') || has('attachment')) return false;
+    if (verb === 'post' && !has('channel') && !has('chat')) return false;
     if (!has('chat') && !has('post') && !has('channel') && !has('reply')) return false;
     if (acts.has('hide') || acts.has('unhide')) return has('chat') && !has('channel') && !has('message') &&
       (acts.has('unhide') ? verb === 'unhide' : verb === 'hide');
@@ -519,24 +549,27 @@ export function changeIntent(query: Intent, id: string) {
     return verb === primary;
   }
   if (source === 'mail') {
+    if (has('shared') || has('attachment') || has('automatic') || has('files') && !query.filing) return false;
     if (command === 'disable') return has('rule') && !has('files') && !has('sharepoint') && !has('teams') && !has('calendar');
     if (has('reaction') || has('onenote') || has('notebook') || has('rule') || has('contact') || has('reminder')) return false;
     if (has('chat') || has('channel') || has('teams') || has('post') || has('sharepoint') || has('calendar') || has('planner') || has('todo') || has('step') || has('task')) return false;
-    if (target === 'reply') return acts.has('reply') && !has('automatic') && !has('meetings');
-    if (acts.has('unsubscribe')) return command === 'unsubscribe';
+    if (target === 'reply') return (has('mail') || has('draft') || has('message') || query.noDelivery) && acts.has('reply') && !has('automatic') && !has('meetings');
+    if (acts.has('unsubscribe')) return command === 'unsubscribe' && (has('mail') || has('message') || has('subscription'));
     if (target === 'draft') return !acts.has('organize') && !has('flag') && !acts.has('reply') && !acts.has('send') &&
       (has('draft') || command === 'create' && (has('mail') || has('message')) && !has('folder') && !has('category'));
-    if (keys.has('folder')) return has('folder') && !has('contact') && !has('files') &&
+    if (keys.has('folder')) return has('mail') && has('folder') && !has('contact') && !has('files') &&
       !has('sharepoint') && (verb !== 'create' || (target === 'child') === has('child'));
-    if (keys.has('category')) return has('category') && !has('message') &&
+    if (keys.has('category')) return (has('mail') || command === 'recolor') && has('category') && !has('message') &&
       (command === 'recolor' || !acts.has('organize') && !acts.has('recolor'));
-    if (keys.has('note')) return has('note') && !has('onenote');
-    if (command === 'organize') return !acts.has('recolor') && (has('message') || has('mail') || has('flag'));
+    if (keys.has('note')) return has('mail') && has('note') && !has('onenote');
+    if (command === 'organize') return !acts.has('recolor') && (has('message') || has('mail')) && (has('flag') || has('category'));
     if (command === 'recall' || command === 'unsubscribe') return has('mail') || has('message') || command === 'unsubscribe';
     if (command === 'move') return !has('files') && !has('contact') && !has('excel') &&
       (has('mail') || has('message') || query.filing);
-    if (command === 'send') return !acts.has('recall') && (has('mail') || has('message'));
+    if (command === 'send') return !acts.has('recall') && !acts.has('reply') && !has('draft') && has('mail');
     return false;
   }
-  return true;
+  // Only context-bound custom actions may opt into generic intent.
+  // An unknown registered action otherwise needs an exact label or ID.
+  return contextMatched && (has('task') || has('team') || has('files'));
 }

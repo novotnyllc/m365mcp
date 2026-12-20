@@ -17,3 +17,23 @@ Visibility filtering does not protect secrets. Styles, colors, custom number for
 The reader accepts a restricted subset of Office packages up to 1 MiB compressed, with at most 128 entries, 1 MiB per expanded part, 4 MiB expanded overall and a maximum expansion ratio of 128 to 1 per part. Unsupported package features, unsafe links and active content can cause rejection. Output is limited to 8,000 UTF-16 code units. The `truncated` flag indicates an output limit, and does not report hidden or unsupported content. Excel keeps complete records only.
 
 The local writer creates one Word paragraph or one PowerPoint slide with a text box. An update replaces one unambiguous literal match within one eligible text run. It preserves other parts, including hidden content, and rebuilds the ZIP. Split runs cannot be edited as a single match. Updates require complete before and after extracts within the output limit. The writer rereads the saved text and checks the uncompressed contents of all parts. Text length can affect wrapping, pagination or clipping. Saving the result to a drive requires a separate whole-file operation. The saved-file reader cannot change a workbook.
+
+## Changes in the top level of OneDrive
+
+When enabled, the six home actions create a new TXT, DOCX or PPTX file or replace one literal match in an existing file of the selected type. Each action requires its own permission and a separate approval. Only unshared files directly in the signed-in member’s business OneDrive root qualify. The connector checks the drive owner, root, tenant, site, web, list and parent. For existing files it also requires the member to be the creator and last editor. A folder reference, a link, a nested file or a file from another drive cannot stand in for the approved target.
+
+| File | Create | Replace one match |
+| --- | --- | --- |
+| UTF-8 text | `files.text.createInRoot` | `files.text.replaceInRoot` |
+| Word | `files.docx.createInRoot` | `files.docx.replaceInRoot` |
+| PowerPoint | `files.pptx.createInRoot` | `files.pptx.replaceInRoot` |
+
+Start with `files.drives.list`. For creation, use the protected root reference from `files.drive.root.get`. For replacement, select the protected file reference from `files.drive.root.children.list`. Use the same drive throughout. A new name must have one matching lowercase extension and a short, simple stem. Text inputs are single lines of up to 4,000 UTF-16 code units each. A TXT file is limited to 8,192 bytes. The Office limits above also apply to the result.
+
+Review the name, root path, proposed text or exact substitution, size and SHA-256 digest. A replacement uploads the whole file. Save pending edits before approval. The connector checks the saved version and content before review and again at approval. If they change, obtain a fresh reference and review. A create requests failure on a name conflict. A replacement sends the reviewed strong ETag in `If-Match`. Neither action automatically retries a PUT.
+
+**Completed** requires a successful provider receipt followed by a fresh metadata read, a direct authenticated stream matching every approved byte, and another matching metadata read. A receipt alone is insufficient. A conflict stops the operation. **Unknown** means a change may already have been made. Inspect the file and its version history in OneDrive before considering another proposal. Reuse the original intent to check its status. A replay does not repeat the upload.
+
+### Evidence and limits
+
+The pinned Graph upload documentation describes the v1.0 small-file PUT routes. The conditional behavior was checked separately on synthetic files in one member’s unshared business drive root. Each format returned 201 for a fresh name. For TXT, DOCX and PPTX, writes with a current, stale and then current ETag returned 200, 412 and 200. Independent metadata and byte reads confirmed that the newer edit survived the rejected stale request. The checks used the beta authenticated content stream and did not follow download links. These observations cover that environment only. They do not establish how another provider handles a stale tag or a duplicate name. If a provider ignores a condition, a concurrent edit may be lost.

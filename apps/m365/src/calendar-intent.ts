@@ -3,7 +3,7 @@
 // choice. It cannot create rights or substitute for event-state validation.
 export function calendarIntent(text: string, acts: ReadonlySet<string>, readOnly: boolean) {
   if (readOnly) return;
-  const privateEvent = /\b(?:appointment|cita)\b|予約/u.test(text);
+  const privateEvent = /\b(?:appointment|cita|focus block|personal block|bloque de concentracion)\b|予約|集中時間|自分用の予定/u.test(text);
   const noGuests = /\b(?:without|no|sin)\s+(?:any |sending |enviar )?(?:invit\w*|guests|attendees|asistentes|participants|participantes)\b|招待(?:状)?(?:を|は)?(?:せず|なし|しない|不要|いらない)|参加者なし/u.test(text);
   const meeting = /\b(?:meetings?|conference|call|reunion|reuniones|videollamada|junta|attendees?|guests?|asistentes?|invitados?|participantes?)\b|会議|打ち合わせ|ミーティング|参加者|出席者/u.test(text);
   const invitation = /\b(?:invitation|invite|invites|invitations|invita(?:r)?|invitacion|invitaciones|convocatoria|rsvp|organizer|organiser|organizador|anfitrion)\b|招待|主催者|出欠/u.test(text);

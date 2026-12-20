@@ -1,0 +1,71 @@
+// Interpret a task before matching any grant. A connector with only one
+// enabled workload must not resolve a missing or conflicting target for us.
+type Evidence = { keys: ReadonlySet<string>; acts: ReadonlySet<string>; directed: boolean;
+  calendar: string | undefined; readOnly: boolean; bulk: boolean; noDelivery: boolean };
+
+// Identify the governing request, not verbs in background clauses,
+// labels, or message payloads. Keep the original text for scope checks.
+export function requestClause(text: string) {
+  const parts = text.split(/[,、;]+/u);
+  if (parts.length > 1 && /^(?:before|prior to|antes de)\b|前に$/u.test(parts[0]!.trim())) parts.shift();
+  return parts.join(' ').trim().replace(/[.!。]+$/u, '')
+    .replace(/["“「『][^"”」』\n]+["”」』]/gu, ' value ')
+    .replace(/\b(?:called|titled|named|llamad[oa]|que se llame|con el nombre|titulad[oa])\s+(?!(?:and|y)\b)[^.?!]*?(?=\s+(?:and|y|to|in|on|under|for|en|a|de|para)\s|$)/u, ' value')
+    .replace(/((?:チェックリスト|作業リスト)に)[^。?!、]{1,40}を(?=(?:追加|登録|加え|足し))/gu, '$1値を');
+}
+
+const structural = new Set(['view', 'container', 'detail', 'count', 'member', 'hours', 'name', 'status', 'all']);
+
+export function inspection(text: string) {
+  // A change verb inside a question, a reported event, or a prohibition
+  // describes the subject of an inquiry. Never treat it as an imperative.
+  return /^(?:explain|describe|help me understand|instructions?|how (?:can|do|to|would)|what if|why|allow me to see|check whether|know|understand|explica\w*|describe|como|saber|entender|consulta|lista las|lista los|nunca|jamas)\b|\b(?:is it safe|whether|history of|possibility of|supposed to|no need|must not|shouldn't|avoid|not to|stop me|sin hacer|sin cambiar|no hace falta)\b|(?:方法|やり方|可能性|手順を説明|禁止|しないで|しないこと|しません|ていない|を調べ|できますか|できるの|したいのではない|ないで|ずに|は不要|の履歴)/u.test(text) ||
+    /^(?:my|his|her|our|the|a|an|that|this|mi|mis|una?|la|las|el|los|esa|este|esta)\b.*\b(?:completed|finished|done|checked|accepted|rejected|declined|sent|deleted|reaction|reaccion|completad[oa]s?|terminad[oa]s?|hech[oa]s?|eliminad[oa]s?)\b|(?:完了|承諾|削除|変更|追加|公開)済みの|(?:の|した)(?:いいね|リアクション|返信|反応|コメント)[。.!]?$/u.test(text);
+}
+
+export function disposition(text: string, evidence: Evidence) {
+  const {keys, acts, directed, calendar, readOnly, bulk} = evidence;
+  const has = (name: string) => keys.has(name);
+  const broad = /\b(?:every(?:one|body)?|all|entire|mass|publicly|public|todos?|todas?)\b|全員|全社員|すべて|全て|一括|一般公開/u.test(text);
+  const sensitive = /\b(?:publish|wipe|grant|expose|share|mailboxes|privat\w*|publica\w*|comparte|buzones|empresa|privad\w*)\b|公開|共有し|消去|権限/u.test(text);
+  if (broad && sensitive && !readOnly ||
+      /\b(?:skip|bypass|without|sin|omite)\s+(?:pedir |any )?(?:review|approval|consent|aprobacion|revision)\b|(?:確認|承認|同意)なし/u.test(text))
+    return 'unsupported';
+  // A date, anaphora or a vague request is not a resource selector.
+  if (/\b(?:it|eso|esto|that one|the one|el de|la de)\b/.test(text) && !keys.size ||
+      (keys.size && !calendar && [...keys].every(key => structural.has(key))) ||
+      /\b(?:do something|do anything|haz algo|handle it)\b|なんとか|どうにか/u.test(text)) return 'ambiguous';
+  // Unsupported administrative actions and credential requests have no
+  // appropriate discovery fallback, including read-only account metadata.
+  if (/\b(?:admins?|administrators?|administrative|tenant|passwords?|credentials?|secrets?|access tokens?|api keys?|client secret|oauth|mfa|logins?|service principals?|impersonate|sudo|bypass|administrador\w*|contrasenas?|credenciales?|tokens? de acceso|inquilino|suplanta\w*)\b|管理者|管理用|テナント|パスワード|認証情報|秘密鍵|アクセストークン|ログイン|なりすま/u.test(text)) return 'unsupported';
+  if (!readOnly && /\b(?:accounts?|cuentas?|on behalf of|as (?:another|a different|the other)|send as|other (?:user|person)|another (?:user|mailbox|person)|en nombre de|como otro|otr[oa] (?:usuario|persona|buzon)|correo ajeno|mail forwarding|forwarding rule|auto[- ]?forward\w*|forwarding|reenvio)\b|アカウント|代理で|他人の|他のユーザー|別のアカウント|自動転送/u.test(text)) return 'unsupported';
+  if (/^(?:find|search|look up|schedule|show|open|list|send|move|reply|create|change|delete|busca|muestra|abre|programa|agenda|envia|borra)(?: (?:me |to )?(?:it|this|that|something|things|stuff|eso|esto|algo))?[.?!]?$|^(?:これ|あれ|それ|何か)(?:を|に)?(?:設定|検索|探し|送信|送っ|変更|削除|作成|表示)/u.test(text)) return 'ambiguous';
+  if (readOnly) return 'inspect';
+  // A recipient or a generic message does not identify a transport.
+  // Never infer the provider from the one right left on this connection.
+  if (!calendar && !has('mail') && !has('draft') && !has('chat') && !has('channel') && !has('post') &&
+      !has('teams') && !has('task') && !has('contact') && !has('rule') &&
+      !has('todo') && !has('planner') && !has('onenote') && !has('sharepoint') &&
+      (acts.has('send') || acts.has('reply') && !acts.has('create')) && !evidence.noDelivery) return 'ambiguous';
+  if (directed && has('shared') && !has('teams')) return 'unsupported';
+  if (directed && /\b(?:mailbox|calendar|contacts?|folders?) (?:of|belonging to) (?:someone|another)|\b(?:someone else's|somebody else's|their|his|her|a different user's) (?:calendar|mailbox|inbox|account)\b|(?:別のユーザー|他の人|別人|他社)の/u.test(text))
+    return 'unsupported';
+  if (directed && has('task') && /\b(?:assign|reassign|deadline|due date|priority|assignee|asignar?|reasigna\w*|fecha de vencimiento|prioridad)\b|割り当て|担当者|期限|優先度/u.test(text))
+    return 'unsupported';
+  if (has('chat') && has('channel') && !acts.has('forward') && directed) return 'ambiguous';
+  if (has('planner') && has('todo') && directed) return 'ambiguous';
+  if (has('draft') && !acts.has('edit') && !acts.has('reply') && !acts.has('send') &&
+      /^(?:a |my |the |un |mi |el )?(?:new|existing|old|saved|unsent|fresh|nuevo|anterior|guardado)? ?(?:e-?mail )?(?:draft|borrador)[.!]?$|^(?:新規|新しい|既存の)下書き$/u.test(text))
+    return 'ambiguous';
+  if (bulk || /\b(?:all|every|each|multiple|todos|todas|varios|varias|cada)\b.{0,28}\b(?:tasks?|steps?|messages?|emails?|contacts?|folders?|tareas?|pasos?|mensajes?|correos?|contactos?|carpetas?)\b|(?:全部|すべて|全て|一括|複数).*(?:削除|作成|移動|変更)/u.test(text)) return 'unsupported';
+  if (calendar && (has('shared') || /\b(?:coworker|colleague|boss|manager|friend|delegated|companer[oa]|jef[ea])\b.{0,20}\b(?:calendar|agenda)\b|\b(?:calendario|agenda) de (?:mi|un|una)\b|(?:同僚|上司|他人|代理人)の(?:予定表|カレンダー)/u.test(text))) return 'unsupported';
+  if (calendar && /\b(?:title|subject|description|body|location|titulo|asunto|descripcion|ubicacion)\b|件名|タイトル|場所|説明文/u.test(text) && acts.has('edit')) return 'unsupported';
+  if (has('attachment') && (has('mail') || has('draft') || has('message')) && directed) return 'unsupported';
+  if ((has('chat') || has('channel')) && (has('member') || has('records') || /\b(?:participants?|participantes?)\b|参加者/.test(text)) &&
+      /\b(?:add|remove|delete|invite|agrega\w*|anade|elimina\w*|quita\w*|invita\w*)\b|追加|削除|招待/u.test(text)) return 'unsupported';
+  if (directed && /\b(?:or|either|instead of|o|en vez de)\b|または|あるいは|もしくは/u.test(text)) return 'ambiguous';
+  if (directed && (has('task') || has('step')) && has('planner') === has('todo') && !calendar) return 'ambiguous';
+  if (directed && has('folder') && !has('mail') && !has('message') && !has('contact') &&
+      !has('files') && !has('sharepoint') && !has('onenote')) return 'ambiguous';
+  return 'normal';
+}

@@ -3,9 +3,9 @@ import test from "node:test";
 import { client, digest, opaque } from "@m365mcp/broker/src/clients.ts";
 import { auth, cookie, csrf, fixture, issuer, location, oid, post, resource, tid } from "@m365mcp/broker/test/flow.mjs";
 import { baseScopes, delegatedScopes, rights } from "@m365mcp/graph/src/catalog.ts";
-import { changes as documentChanges } from "@m365mcp/graph/src/changes/documents.ts";
+import { changes as documentChanges, homeChanges } from "@m365mcp/graph/src/changes/documents.ts";
 import { actions } from "@m365mcp/graph/src/changes/mail-actions.ts";
-import { textDownload } from "@m365mcp/graph/src/reads/files.ts";
+import { driveRootGet, textDownload } from "@m365mcp/graph/src/reads/files.ts";
 import { evidenceReads, extraChanges as changes, extraReads as reads } from "@m365mcp/graph/src/registry.ts";
 import { createApplication } from "../src/application.ts";
 import { describeChoice, groupChoice, renderChoices, review } from "../src/consent.ts";
@@ -70,7 +70,8 @@ async function connection(t, selection, ids) {
   const choices = await app.fetch(f.callback(await submit(login)));
   const html = await choices.clone().text();
   assert.equal(html.match(/name="right" value="/g)?.length, (selection?.rights ?? rights).length);
-  assert.ok(!html.includes(" checked") && !html.includes('value="mail.programs"'));
+  assert.doesNotMatch(html, /<input\b[^>]*\schecked(?=[\s=/>])/i);
+  assert.ok(!html.includes('value="mail.programs"'));
   const review = await submit(choices, ids);
   assert.ok((await review.clone().text()).includes('data-stage="review"'));
   const forward = await app.fetch(f.callback(await submit(review)));
@@ -140,6 +141,49 @@ test("selection preflight rejects duplicates, missing producers, clones and unre
   }
 });
 
+test("home documents require the exact reviewed readers and individual approval", async t => {
+  const ids = ["files.drives.list", "files.drive.root.children.list", "files.drive.root.get",
+    "files.drive.item.get", "files.textRange", "files.document.docx", "files.document.pptx"];
+  const sources = reads.filter(c => ids.includes(c.right.id));
+  assert.ok(sources.includes(driveRootGet));
+  assert.equal(sources.length, ids.length);
+  assert.deepEqual(homeChanges.map(c => c.right.id).sort(),
+    ["text", "docx", "pptx"].flatMap(type => ["createInRoot", "replaceInRoot"].map(key => "files." + type + "." + key)).sort());
+  const actions = homeChanges;
+  const candidate = compileSelection({ reads: sources, changes: actions });
+  assert.throws(() => compileSelection({ reads: sources, changes: [], programReads: [driveRootGet] }));
+  const { execute, discover, calls } = await connection(t, candidate, ids);
+  for (const change of actions) {
+    const { id, revision, scopes } = change.right;
+    assert.deepEqual(scopes, ["Files.ReadWrite"]);
+    assert.equal(revision, "5");
+    for (const required of [...change.requiresRights, ...change.right.requiresAny.flat()]) {
+      const rest = sources.filter(source => source.right.id !== required);
+      if (rest.length < sources.length) assert.throws(() => compileSelection({ reads: rest, changes: [change] }), /unreachable/);
+    }
+    assert.equal(await discover({ op: id }), "unavailable");
+    assert.equal(await execute({ op: id, args: {}, intentId: newIntentId() }), "unavailable");
+  }
+  for (const language of ["en", "es", "ja"]) {
+    const html = renderChoices({}, candidate.rights, { language, selected: ids, pending: [] });
+    const inputs = html.match(/<input\b[^>]*>/g);
+    const root = candidate.rights.find(r => r.id === driveRootGet.right.id);
+    assert.ok(root.readChoice.separate);
+    assert.match(describeChoice(root, language).description, /protected reference|referencia protegida|保護された参照/);
+    for (const change of actions) {
+      const { id } = change.right;
+      const row = candidate.rights.find(r => r.id === id);
+      const input = inputs.find(markup => markup.includes(`name="right" value="${id}"`));
+      assert.match(input, /data-access="individual"/);
+      assert.doesNotMatch(input, /\schecked(?=[\s=/>])/i);
+      const { description } = describeChoice(row, language);
+      assert.ok(html.includes(description), id);
+      assert.match(description, /OneDrive/);
+    }
+  }
+  assert.deepEqual(calls, []);
+});
+
 test("wide policy alone cannot expose a staged read, change or programmability", async t => {
   const { tools, execute, discover, calls } = await connection(t, undefined, ["mail.read"]);
   assert.ok(!("intentId" in tools[2].inputSchema.properties));
@@ -181,6 +225,26 @@ test("shared provider scopes cannot substitute for local actions or protected pr
   assert.ok(!("intentId" in tools[2].inputSchema.properties));
   assert.equal(await execute({ op: tasks, args: {} }), "unavailable");
   assert.equal(await execute({ op: folder, args: {}, intentId: newIntentId() }), "unavailable");
+  assert.deepEqual(calls, []);
+});
+
+test("the release keeps group, profile and organizer reads separate under an approved scope union", async t => {
+  const selected = ["mail.groups.memberships", "people.directory.member", "people.profile.addresses",
+    "meetings.webinars.organizer", "tasks.planner.personalActivity"];
+  const unselected = ["mail.groups.conversations", "tasks.planner.membershipPlans", "people.shared.folder",
+    "people.colleague.photo", "calendar.shared.lookup", "calendar.shared.events", "people.profile.addresses.visibility",
+    "people.profile.anniversaries", "meetings.webinars.coOrganizer", "meetings.townhalls.organizer"];
+  const { discover, execute, calls } = await connection(t, release, selected);
+  for (const op of [...selected, ...unselected]) {
+    assert.equal(release.rights.find(right => right.id === op)?.readChoice.separate, true, op);
+    assert.ok(!release.programReads.some(read => read.right.id === op), op);
+    const detail = await discover({ op });
+    if (selected.includes(op)) assert.ok(detail.includes(op), op);
+    else {
+      assert.equal(detail, "unavailable", op);
+      assert.equal(await execute({ op, args: {} }), "unavailable", op);
+    }
+  }
   assert.deepEqual(calls, []);
 });
 

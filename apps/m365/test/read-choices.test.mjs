@@ -7,6 +7,9 @@ import { memberLookup as peopleMemberLookup, sharedPeopleReads } from "@m365mcp/
 import { programSupported } from "../src/program-policy.ts";
 import { calculations, selections } from "@m365mcp/graph/src/reads/excel.ts";
 import { officeReads, rootSearch, textRange } from "@m365mcp/graph/src/reads/files.ts";
+import { groupMailReads, groupMembership } from "@m365mcp/graph/src/reads/mail-groups.ts";
+import { profileReads } from "@m365mcp/graph/src/reads/people-profile.ts";
+import { membershipPlans, personalActivity } from "@m365mcp/graph/src/reads/tasks.ts";
 import { memberLookup, sharedInboxReads } from "@m365mcp/graph/src/reads/mail-shared.ts";
 import { eventReadContracts } from "@m365mcp/graph/src/reads/meetings.ts";
 import { actions } from "@m365mcp/graph/src/changes/mail-actions.ts";
@@ -56,7 +59,7 @@ test("all registered reads retain exact authority and localized labels without e
   assert.equal(html.match(/name="right"/g)?.length, rights.length + registered.length);
   assert.equal(html.match(/data-access="read"/g)?.length, registered.filter(r => !r.readChoice.separate).length + 1);
   assert.ok(html.includes('data-access="individual" name="right" value="mail.send"'));
-  assert.ok(!html.includes(" checked"));
+  assert.doesNotMatch(html, /<input\b[^>]*\schecked(?=[\s=/>])/i);
   assert.ok(!select(rights).includes('value="teams.joined"'));
 });
 
@@ -171,7 +174,7 @@ test("organization-wide permissions require separate consent even beside ordinar
     for (const right of separate) {
       assert.ok(choices.includes(`data-access="individual" name="right" value="${right.id}"`));
     }
-    assert.ok(!choices.includes(" checked"));
+    assert.doesNotMatch(choices, /<input\b[^>]*\schecked(?=[\s=/>])/i);
     assert.ok(!choices.includes(broader));
     assert.match(describeChoice(separate[0], language).description, /all user profiles|toda la organización|組織全体/);
     const [photo] = pick("people.profile.image");
@@ -579,7 +582,7 @@ test("organizer and co-organizer meeting permissions preserve every separate att
   assert.equal(rows.length, 22);
   for (const language of ["en", "es", "ja"]) {
     const html = select(rows, { language });
-    assert.doesNotMatch(html, /data-preset=| checked/);
+    assert.doesNotMatch(html, /data-preset=|<input\b[^>]*\schecked(?=[\s=/>])/i);
     for (const right of rows) {
       assert.ok(right.readChoice.separate);
       assert.equal(right.readChoice.topic, "meetings.events");
@@ -686,7 +689,10 @@ test("delegated calendar and people permissions require their own member and res
       if (language !== "en") assert.notEqual(description, row.description);
       if (ids.includes(row.id)) assert.match(description, /all user profiles|todos los perfiles|全員のプロフィール/);
       if (row.id.startsWith("calendar.shared.event")) assert.match(description, /confidential|confidenciales|社外秘/);
-      if (row.id === "people.colleague.photo") assert.match(description, /dimensions|dimensiones|縦横/);
+      if (row.id === "people.colleague.photo") {
+        assert.match(description, /dimensions|dimensiones|縦横/);
+        assert.match(description, /administrator|administrador|管理者/i);
+      }
     }
   }
   const f = configure(t, choices);
@@ -699,4 +705,69 @@ test("delegated calendar and people permissions require their own member and res
   }
   const grant = await f.connect(ids);
   assert.deepEqual((await (await f.call(grant.access_token)).json()).rights.sort(), ids.toSorted());
+});
+
+test("group mail and Planner history require explicit consent with direct membership and separate administrator gates", async t => {
+  const contracts = [groupMembership, ...groupMailReads, personalActivity, membershipPlans];
+  assert.equal(contracts.length, 14);
+  assert.ok(!contracts.some(programSupported));
+  const choices = readChoices(contracts);
+  for (const language of ["en", "es", "ja"]) {
+    const html = select(choices, { language });
+    assert.doesNotMatch(html, /data-preset=|<input\b[^>]*\schecked(?=[\s=/>])/i);
+    for (const row of choices) {
+      assert.ok(row.readChoice.separate);
+      const { description } = describeChoice(row, language);
+      assert.ok(html.includes(description), row.id);
+      if (row === choices[0]) assert.match(description, /directly|directamente|直接/);
+      if (row.id.startsWith("mail.groups.")) assert.match(description, /administrator|administrador|管理者/i);
+      if (row.scopes.includes("Group-Conversation.Read.All")) {
+        assert.match(description, /broader|más amplio|幅広い/);
+        if (row.readChoice.content) assert.match(description, /untrusted|confianza|信頼/);
+      }
+      if (row.id === personalActivity.right.id) assert.match(description, /24/);
+    }
+  }
+  const member = groupMembership.right.id;
+  const first = "mail.groups.conversations";
+  const f = configure(t, choices);
+  for (const ids of [[first], [membershipPlans.right.id], [member, first, "mail.groups.posts"]]) {
+    assert.match(await (await f.review(ids)).text(), /role="alert"/);
+  }
+  const grant = await f.connect([member]);
+  assert.deepEqual((await (await f.call(grant.access_token)).json()).rights, [member]);
+  f.tenant.approved = f.tenant.approved.filter(scope => scope !== "GroupMember.Read.All");
+  f.restart();
+  const page = await f.choices();
+  const html = await page.clone().text();
+  assert.doesNotMatch(html, /value="mail\.groups\.|value="tasks.planner.membershipPlans"/);
+  assert.ok(html.includes('value="tasks.planner.personalActivity"'));
+  assert.equal((await f.consent(page, [member, first])).status, 400);
+});
+
+test("profile history, location, notes and each visibility check require separate matching choices", async t => {
+  const choices = readChoices(profileReads);
+  assert.equal(choices.length, 12);
+  assert.ok(!profileReads.some(programSupported));
+  for (const language of ["en", "es", "ja"]) {
+    const html = select(choices, { language });
+    assert.doesNotMatch(html, /data-preset=|<input\b[^>]*\schecked(?=[\s=/>])/i);
+    for (const row of choices) {
+      assert.ok(row.readChoice.separate);
+      const { description } = describeChoice(row, language);
+      assert.ok(html.includes(description), row.id);
+      if (row.id.endsWith(".addresses")) assert.match(description, /home|domicilio|自宅/);
+      if (row.id.endsWith(".anniversaries")) assert.match(description, /birthdays|cumpleaños|誕生日/);
+      if (row.id.endsWith(".notes")) assert.match(description, /untrusted|confianza|信頼/);
+      if (row.id.endsWith(".visibility")) {
+        assert.match(description, /viewers|personas|閲覧した人/);
+        assert.deepEqual(row.requiresAny, [[row.id.slice(0, -".visibility".length)]]);
+      }
+    }
+  }
+  const f = configure(t, choices);
+  const ids = ["people.profile.account", "people.profile.addresses.visibility"];
+  assert.match(await (await f.review(ids)).text(), /role="alert"/);
+  const grant = await f.connect([ids[0]]);
+  assert.deepEqual((await (await f.call(grant.access_token)).json()).rights, [ids[0]]);
 });

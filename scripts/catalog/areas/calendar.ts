@@ -59,6 +59,23 @@ function events(key: string, target: string) {
     return collection(key.replace("/events/{}/extensions", ""), target, "event extension");
 }
 
+// resources/event.md defines id as the unique case-sensitive identifier.
+// These two APIs explicitly document both forms for a given event ID. Limit
+// this equivalence to the reviewed default-calendar issuer and GET projection.
+const defaultChildren = [
+  { operation: "ListInstances", suffix: "instances", page: "event-list-instances", scope: "Calendars.ReadBasic" },
+  { operation: "ListAttachments", suffix: "attachments", page: "event-list-attachments", scope: "Calendars.Read" },
+] as const;
+function boundDefaultChild(row: Source) {
+  if (row.kind !== "operation" || row.version !== "v1.0" || row.method !== "GET" || row.selector !== "me" || row.body) return;
+  return defaultChildren.some(({ operation, suffix, page, scope }) =>
+    row.operationId === "me.events." + operation && row.id === "v1.0:" + row.operationId &&
+    row.path === "/me/events/{event-id}/" + suffix && row.grouped.includes("/me/calendar/events/{event-id}/" + suffix) &&
+    row.documentation.includes(page) && row.scopes.includes(scope) &&
+    ["event-id", "$select", "#/components/parameters/top", ...(suffix === "instances" ? ["startDateTime", "endDateTime"] : [])]
+      .every(key => row.parameters.includes(key)));
+}
+
 function mailbox(row: Source) {
   const match = /^\/(me|users\/\{\}|groups\/\{\})(\/.*)$/.exec(shape(row) ?? "");
   if (!match?.[2] || !row.method) return;
@@ -130,7 +147,7 @@ function mailbox(row: Source) {
     }
     return events(sub, target);
   }
-  return events(key, owner);
+  return events(key, boundDefaultChild(row) ? owner + " default calendar" : owner);
 }
 
 function places(row: Source) {
@@ -214,6 +231,18 @@ function ownWorkPlan(version: "v1.0" | "beta", source: string, op: string): Reso
     reason: "Delegated requests require the signed-in user's ID. The matching /me work plan read fixes that identity and keeps the same fields and scope." };
 }
 
+function defaultChildProof({ operation, suffix, page, scope }: typeof defaultChildren[number]): Resolution {
+  const read = transports.get("v1.0:me.calendar.events." + operation);
+  assert(read && read.method === "GET" && read.path === "/me/calendar/events/{event-id}/" + suffix &&
+    read.scope === scope && read.documentation === page && read.paging === "page");
+  assert.deepEqual(JSON.parse(read.preconditions).consumes, {
+    eventId: { kind: "calendar.defaultEvent", from: ["calendar.personal.events", "calendar.personal.view"] },
+  });
+  return { ...read, kind: "alias", sourceId: "v1.0:me.events." + operation, path: "/me/events/{event-id}/" + suffix,
+    transportId: read.id, reason: page + " lists both paths for one unique event ID. Only a protected default calendar event can select this " +
+      (suffix === "instances" ? "bounded series window." : "attachment metadata page.") };
+}
+
 function action(name: string, familyEffect: string, reason: string): SiblingProof {
   const contract = changes.find(c => c.operation.op === "calendar." + name);
   assert(contract);
@@ -265,6 +294,7 @@ export const resolutions: readonly Resolution[] = [
   ownWorkPlan("beta", "users.settings.workHoursAndLocations.ListRecurrences", "recurrences"),
   ownWorkPlan("v1.0", "users.user.settings.workHoursAndLocations.occurrencesView", "occurrences"),
   ownWorkPlan("beta", "users.user.settings.workHoursAndLocations.occurrencesView", "occurrences"),
+  ...defaultChildren.map(defaultChildProof),
   ...calendarActions(false),
   ...calendarActions(true),
   selected("v1.0:users.GetCalendar", "Read the directly delegated primary calendar for one verified member. Check its owner and report private item permission separately."),

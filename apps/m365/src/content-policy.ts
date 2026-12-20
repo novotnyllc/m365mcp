@@ -25,6 +25,11 @@ const metadata = new Set(`
 for (let i = 1; i <= 25; i++) metadata.add("categoryDescriptions.category" + i);
 
 const specificMetadata = new Map<string, string[]>([
+  ["tasks.planner.personalActivity", ["lastAccessedInPastDay"]],
+  ["people.profile.account", ["countryCode", "userPersona"]],
+  ["people.profile.addresses", ["detail.type", "detail.city", "detail.state", "detail.countryOrRegion"]],
+  ["people.profile.anniversaries", ["date"]],
+  ["people.profile.webAccounts", ["service.name"]],
   ["people.profile.emails", ["address"]],
   ["people.profile.phones", ["number"]],
   ["people.profile.positions", ["detail.jobTitle", "detail.company.displayName"]],
@@ -59,6 +64,7 @@ const content = new Map<string, string[]>([
   ["excel.table.dataBodyRange.get", grid],
   ["excel.table.totalRowRange.get", grid],
   ["excel.table.rows.list", ["cell:values"]],
+  ["people.profile.notes", ["displayName"]],
   ["tasks.planner.details", ["description", "checklist.title", "references.alias"]],
   ["tasks.planner.comments", ["text"]],
   ["teams.chat", ["topic"]],
@@ -86,6 +92,17 @@ const content = new Map<string, string[]>([
   ["people.profile.image", ["base64"]],
 ]);
 
+for (const name of ["account", "addresses", "anniversaries", "notes", "webAccounts", "websites"]) {
+  specificMetadata.set("people.profile." + name + ".visibility", ["allowedAudiences"]);
+}
+for (const name of ["conversations", "threads", "thread", "conversationThreads", "conversationThread"]) {
+  specificMetadata.set("mail.groups." + name, ["lastDeliveredDateTime"]);
+  content.set("mail.groups." + name, ["topic"]);
+}
+for (const name of ["posts", "post", "conversationPosts", "conversationPost"]) {
+  specificMetadata.set("mail.groups." + name, ["receivedDateTime"]);
+}
+
 for (const family of ["meetings.webinars.", "meetings.townhalls."]) {
   const time = ["endDateTime.dateTime", "endDateTime.timeZone"];
   for (const operation of ["organizer", "coOrganizer", "get"]) specificMetadata.set(family + operation, ["audience", ...time]);
@@ -101,8 +118,9 @@ export function contentProjection(op: string, projection: string, separate = fal
   if (individual && !separate) throw new Error("Separate content permission required");
   function visit(value: unknown, path: string) {
     if (value === "cell" || value === "string") {
+      if (expected.delete(value === "cell" ? "cell:" + path : path)) return;
       if (value === "string" && (metadata.has(path) || specificMetadata.get(op)?.includes(path))) return;
-      if (!expected.delete(value === "cell" ? "cell:" + path : path)) throw new Error("Unreviewed content field");
+      throw new Error("Unreviewed content field");
     } else if (Array.isArray(value)) {
       for (const field of value) visit(field, path);
     } else if (value && typeof value === "object") {

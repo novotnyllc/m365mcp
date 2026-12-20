@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { changes } from "../../../packages/graph/src/changes/people.ts";
+import { profileReads } from "../../../packages/graph/src/reads/people-profile.ts";
 import { sharedPeopleReads } from "../../../packages/graph/src/reads/people-shared.ts";
 import { reads } from "../../../packages/graph/src/reads/people.ts";
 import type { Resolution } from "../resolution.ts";
@@ -218,6 +219,42 @@ function administered(row: Source, decision: Family | undefined) {
   return decision;
 }
 
+const unsupportedPhotoDeletes = new Set<string>();
+for (const [op, owner] of [["users", "/users/{user-id}"], ["me", "/me"]] as const) {
+  for (const [suffix, folder] of [
+    ["", ""],
+    [".contactFolders", "/contactFolders/{contactFolder-id}"],
+    [".contactFolders.childFolders", "/contactFolders/{contactFolder-id}/childFolders/{contactFolder-id1}"],
+  ] as const) {
+    unsupportedPhotoDeletes.add(op + suffix + ".contacts.DeletePhotoContent DELETE " + owner + folder + "/contacts/{contact-id}/photo/$value");
+  }
+}
+const managerChanges = new Set(["me.UpdateRefManager PUT /me/manager/$ref", "me.DeleteRefManager DELETE /me/manager/$ref"]);
+const settings = new Map<string, string>();
+for (const [method, action] of [["GET", "Get"], ["PATCH", "Update"], ["DELETE", "Delete"]] as const) {
+  settings.set("copilot.settings." + action + "People " + method + " /copilot/settings/people", "copilotPeopleAdminSetting");
+  settings.set("copilot.settings.people." + action + "EnhancedPersonalization " + method +
+    " /copilot/settings/people/enhancedPersonalization", "enhancedPersonalizationSetting");
+}
+
+function resourceExclusion(row: Source, decision: Family | undefined): Family | undefined {
+  if (!decision || row.kind !== "operation" || row.documentation.length || row.scopes.length ||
+      (row.version !== "v1.0" && row.version !== "beta")) return decision;
+  const key = [row.operationId, row.method, row.path].join(" ");
+  function excluded(resource: string, reason: string): Family {
+    assert(decision);
+    return { ...decision, status: "excluded", reason,
+      evidence: "https://learn.microsoft.com/en-us/graph/api/resources/" + resource + "?view=graph-rest-" + row.version };
+  }
+  if (unsupportedPhotoDeletes.has(key)) return excluded("profilephoto",
+    "Graph explicitly rules out deleting an Outlook contact photo, including in a selected folder.");
+  if (managerChanges.has(key)) return excluded("user",
+    "Assigning or removing the signed-in user’s manager changes the directory reporting hierarchy.");
+  if (row.version === "beta" && settings.has(key)) return excluded("enhancedpersonalizationsetting",
+    "This Copilot administrator setting controls personalization across the organization and its group exceptions.");
+  return decision;
+}
+
 export function assertEvidence(input: Evidence) {
   for (const slug of ["skillproficiency", "languageproficiency", "workposition", "projectparticipation",
     "personcertification", "educationalactivity", "itempublication", "personaward", "itempatent"]) {
@@ -233,12 +270,31 @@ export function assertEvidence(input: Evidence) {
   }
   const inventory = new Set<string>();
   const actions = new Set<string>();
+  const resources = new Set<string>();
   for (const row of input.sources) {
     if (row.topic !== "People" || row.kind !== "operation") continue;
     const key = [row.operationId, row.method, row.path].join(" ");
     if (organizationOnly.has(key)) {
       assert(!row.documentation.length && !row.scopes.length, "review new directory evidence " + row.id);
       inventory.add(row.id);
+    }
+    const special = resourceExclusion(row, family("selected user", "profile"));
+    if (special?.status === "excluded") {
+      const page = (name: string) => input.resourcePages?.get(row.version + ":resources/" + name + ".md");
+      const model = settings.get(key);
+      if (model) {
+        const policy = page("enhancedpersonalizationsetting");
+        assert(input.models?.get(row.id)?.target === "microsoft.graph." + model &&
+          policy?.includes("|isEnabledInOrganization|Boolean|") && policy.includes("|disabledForGroup|String|"),
+        "review Copilot setting ownership " + row.id);
+      } else if (managerChanges.has(key)) {
+        const slug = row.method === "DELETE" ? "user-delete-manager" : "user-post-manager";
+        assert(page("user")?.includes("../api/" + slug + ".md"), "review directory manager changes");
+      } else {
+        assert(page("profilephoto")?.includes("The delete operation supports only user or group photos, but _not Outlook contact nor Teams photos_"),
+          "review deleted photo target " + row.id);
+      }
+      resources.add(row.id);
     }
     const decision = administered(row, family("selected user", "profile"));
     if (decision?.status !== "excluded") continue;
@@ -250,6 +306,7 @@ export function assertEvidence(input: Evidence) {
     actions.add(row.id);
   }
   assert.equal(inventory.size, 2 * organizationOnly.size, "changed organization contact inventory");
+  assert.equal(resources.size, 2 * (unsupportedPhotoDeletes.size + managerChanges.size) + settings.size, "changed People resource methods");
   assert.equal(actions.size, managedProfile.size + 4, "changed selected member profile actions");
 }
 
@@ -291,7 +348,7 @@ function person(row: Source) {
       };
     }
   }
-  return contacts ?? reporting(row, target, tail) ?? administered(row, photo(row, target, tail));
+  return resourceExclusion(row, contacts ?? reporting(row, target, tail) ?? administered(row, photo(row, target, tail)));
 }
 
 export const area: Area = {
@@ -305,9 +362,10 @@ export const area: Area = {
     } },
     { id: "people-settings", classify(row) {
       const route = path(row);
-      if (route === "/copilot/settings/people") return singleton(row, "tenant", "people settings");
+      if (route === "/copilot/settings/people") return resourceExclusion(row, singleton(row, "tenant", "people settings"));
       if (route === "/copilot/settings/people/enhancedpersonalization") {
-        const decision = singleton(row, "tenant", "enhanced personalization settings");
+        const decision = resourceExclusion(row, singleton(row, "tenant", "enhanced personalization settings"));
+        if (decision?.status === "excluded") return decision;
         if (decision) return outside(row, decision,
           row.method === "GET" ? "enhancedpersonalizationsetting-get" : "enhancedpersonalizationsetting-update",
           "Organization personalization policy is tenant administration.");
@@ -316,7 +374,7 @@ export const area: Area = {
   ],
 };
 
-const selections = new Map([...reads, ...sharedPeopleReads].map(({ transport }) => [
+const selections = new Map([...reads, ...sharedPeopleReads, ...profileReads].map(({ transport }) => [
   transport.operationId.includes(":") ? transport.operationId : transport.version + ":" + transport.operationId,
   transport,
 ]));
@@ -406,6 +464,18 @@ export const resolutions: readonly Resolution[] = [
     "Use the documented lowercase route and Contacts.Read for a JPEG bound to the original custom folder and contact."),
   primary("v1.0:me.GetPhoto", "Use the signed-in user’s existing User.Read scope for profile photo dimensions."),
   primary("v1.0:me.ListPhotos", "List sizes on the signed-in user’s profile with User.Read."),
+  primary("beta:me.profile.ListAccount", "Only region, account category and a protected account-entry reference are needed."),
+  primary("beta:me.profile.GetAccount", "Read the selected account entry’s audience and modification time without sign-in identifiers."),
+  primary("beta:me.profile.ListAddresses", "List address labels and general locations. Exclude street, postal code and mailbox details."),
+  primary("beta:me.profile.GetAddresses", "Use the selected address reference for its audience and modification time only."),
+  primary("beta:me.profile.ListAnniversaries", "Read the signed-in user’s anniversary dates and types without who created them."),
+  primary("beta:me.profile.GetAnniversaries", "Read the audience and modification time of the selected anniversary."),
+  primary("beta:me.profile.ListNotes", "Keep the selected user’s own profile note titles separate from messages and note bodies."),
+  primary("beta:me.profile.GetNotes", "Read profile note visibility and modification time without opening the note body."),
+  primary("beta:me.profile.ListWebAccounts", "Use web service names without web IDs, links, status messages or descriptions."),
+  primary("beta:me.profile.GetWebAccounts", "Read visibility and modification time for the selected web account entry."),
+  primary("beta:me.profile.ListWebsites", "Use website names without descriptions, linked destinations or creator details."),
+  primary("beta:me.profile.GetWebsites", "Check the selected website entry’s audience and modification time."),
   primary("beta:me.profile.ListNames", "Profile-specific display names and language tags omit other name forms and attribution."),
   primary("beta:me.profile.ListEmails", "Read typed email addresses on the personal profile without account identifiers."),
   primary("beta:me.profile.ListPhones", "Read personal profile numbers and types independently of Outlook contacts."),
