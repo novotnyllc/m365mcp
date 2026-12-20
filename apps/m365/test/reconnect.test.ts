@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { rights } from "@m365mcp/graph/src/mail.ts";
+import { programRight } from "../src/program-policy.ts";
 import { renderChoices } from "../src/consent.ts";
 import { localizedLabel } from "../src/discovery.ts";
 
@@ -13,6 +14,11 @@ test("fresh consent starts off and replacement reflects only the proven selectio
     assert.match(fresh, /name="right" value="mail.read"/);
     assert.doesNotMatch(fresh, /checked/);
     assert.match(fresh, /Mail\.Read/);
+    const combined = renderChoices(identity, [...rights, programRight], { ...context, selected: ["mail.read"] });
+    assert.ok(combined.includes(localizedLabel(programRight, language)));
+    assert.match(combined, /value="mail\.programs">/);
+    assert.doesNotMatch(combined, /<code><\/code>/);
+    assert.doesNotMatch(renderChoices(identity, [programRight], context), /mail\.programs/);
     const retained = renderChoices(identity, rights, { ...context, selected: ["mail.read"] });
     assert.match(retained, /value="mail.read" checked/);
     const pending = renderChoices(identity, [], { ...context, pending: rights });

@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type { Grant, Right } from '@m365mcp/broker/src/oauth.ts';
 import { GraphError, type Operation } from '@m365mcp/graph/src/mail.ts';
 import { operations, rights } from '@m365mcp/graph/src/catalog.ts';
+import { canRun, programRight } from './program-policy.ts';
 import { newIntentId } from './effects.ts';
 import type { CursorStore } from '@m365mcp/graph/src/transport.ts';
 
@@ -18,7 +19,7 @@ type Option = {
   labels: Operation['label'];
   terms: string;
   context?: string;
-  actions: readonly (Omit<Operation, 'effect' | 'js'> & { effect: string; terms: string; example: unknown })[];
+  actions: readonly (Omit<Operation, 'effect' | 'js'> & { effect: string; js?: string; terms: string; example: unknown })[];
 };
 type Choice = Option & { status: Grant['eligible'][number]['status'] };
 const continuation = z.strictObject({
@@ -67,6 +68,17 @@ const changes: Option[] = operations.flatMap(action => {
     actions: [{ ...action, terms }],
   }];
 });
+
+const programs: Option = {
+  right: programRight,
+  labels: {
+    en: programRight.label + ' (requires Read mail)',
+    es: 'Ejecutar JavaScript en correo (requiere Leer correo)',
+    ja: 'メールで JavaScript を実行（メールの読み取りが必要）',
+  },
+  terms: 'javascript js',
+  actions: [],
+};
 
 const guidance = {
   en: {
@@ -130,7 +142,7 @@ function rank(task: string, choices: Choice[], lang: Language): string {
     const context = choice.context ? score(choice.right.id, choice.context) : 0;
     if (choice.context && !context) return [];
     const base = Object.values(choice.labels).some(value => normalize(value) === text) ? 100 : score(choice.right.id, choice.terms);
-    if (choice.status !== 'on') return [{ choice, score: base && (base + context) * 2, line: row(choice, lang) }];
+    if (choice.status !== 'on' || !choice.actions.length) return [{ choice, score: base && (base + context) * 2, line: row(choice, lang) }];
     // A broad workload match is only a fallback when no action matches.
     return choice.actions.map(a => {
       const hits = score(a.op, a.terms);
@@ -157,13 +169,16 @@ const detail = 11632;
 
 export function createDiscovery(additions: readonly Option[]) {
   const options = [mail, ...additions];
-  function visible(grant: Grant): Choice[] {
+  function visible(grant: Grant, programsEnabled = false): Choice[] {
     grant.recheck();
     return options.flatMap(option => {
+      if (option === programs && (!programsEnabled ||
+          !grant.eligible.some(r => r.id === mail.right.id && r.status !== 'admin-pending'))) return [];
       const matches = (r: Right) => r.id === option.right.id && r.revision === option.right.revision;
       const current = grant.eligible.find(matches);
       if (!current || (current.status === 'on' && !grant.rights.some(matches))) return [];
-      return [{ ...option, status: current.status, actions: current.status === 'on' ? option.actions : [] }];
+      const status = option === programs && current.status === 'on' && !canRun(grant) ? 'off' : current.status;
+      return [{ ...option, status, actions: status === 'on' ? option.actions : [] }];
     });
   }
 
@@ -175,8 +190,8 @@ export function createDiscovery(additions: readonly Option[]) {
     return [...new Set(visible(grant).flatMap(c => c.actions.map(a => a.topic)))];
   }
 
-  async function discover(grant: Grant, query: DiscoveryQuery, store: CursorStore) {
-    const choices = visible(grant);
+  async function discover(grant: Grant, query: DiscoveryQuery, store: CursorStore, programsEnabled = false) {
+    const choices = visible(grant, programsEnabled);
     const header = `rev ${grant.rev}\n`;
     function finish(body: string, limit = browse) {
       if (bytes(header + body) > limit) throw new GraphError('too_large');
@@ -186,6 +201,8 @@ export function createDiscovery(additions: readonly Option[]) {
     const locale = language(query.locale);
     if (query.task !== undefined) return finish(rank(query.task, choices, locale));
     if (query.op !== undefined) {
+      const active = choices.some(c => c.right.id === programRight.id && c.status === 'on');
+      const proposals = choices.some(c => c.status === 'on' && c.actions.some(a => a.effect !== 'read'));
       for (const choice of choices) {
         const action = choice.actions.find(a => a.op === query.op);
         if (action) return finish([
@@ -193,6 +210,12 @@ export function createDiscovery(additions: readonly Option[]) {
           `requires ${choice.right.id} ${choice.right.scopes.join(' ')}`,
           `args ${JSON.stringify(action.args)}`,
           ...(action.effect === 'read' ? [] : [guidance[locale].intent]),
+          ...(active && action.effect === 'read' && action.js ? [
+            'JavaScript {rev,reads,code} — declare 1–8 distinct read op IDs. Async body ≤8192 UTF-8 bytes, no import or export keywords.',
+            'read(op:' + action.js.replace('"(args:', '",args:'),
+            'Up to 8 reads, 2 in parallel, 5 seconds. Return JSON {data} ≤12288 bytes. Check coverage.complete for partial pages.',
+            ...(proposals ? ['Optional proposal {op,args,intentId} beside data. Use change op details. Separate approval required.'] : []),
+          ] : []),
           `example ${JSON.stringify({ rev: grant.rev, op: action.op, args: action.example,
             ...(action.effect !== 'read' && { intentId: newIntentId() }) })}`,
         ].join('\n'), detail);
@@ -262,4 +285,4 @@ export function createDiscovery(additions: readonly Option[]) {
   return { discover, topics, localizedLabel };
 }
 
-export const { discover, topics, localizedLabel } = createDiscovery(changes);
+export const { discover, topics, localizedLabel } = createDiscovery([...changes, programs]);

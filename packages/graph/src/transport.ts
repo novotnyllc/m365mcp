@@ -164,16 +164,19 @@ export class MailReader {
     };
   }
 
-  async #fetch(grant: GraphGrant, step: ReturnType<typeof plan>, page: { url: string; expiresAt: number }) {
+  async #fetch(grant: GraphGrant, step: ReturnType<typeof plan>, page: { url: string; expiresAt: number }, signal?: AbortSignal) {
     const deadline = Date.now() + 12_000;
     for (let attempt = 0; ; attempt++) {
+      signal?.throwIfAborted();
       const result = await grant.dispatch(read.id, bearer => {
+        signal?.throwIfAborted();
         const headers = new Headers({ Authorization: `Bearer ${bearer}`, Accept: "application/json" });
         if (step.single) headers.set("Prefer", 'outlook.body-content-type="text"');
         const controller = new AbortController();
         const request = new Request(page.url, {
           method: step.method, headers, redirect: "manual",
-          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(Math.max(1, deadline - Date.now()))]),
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(Math.max(1, deadline - Date.now())),
+            ...(signal ? [signal] : [])]),
         });
         return this.prepareMail(grant, controller, async throttle => {
           if (Date.now() >= page.expiresAt) throw new GraphError("invalid_cursor");
@@ -205,7 +208,7 @@ export class MailReader {
     }
   }
 
-  async read(grant: GraphGrant, op: string, args: unknown, cursor?: string): Promise<Page> {
+  async read(grant: GraphGrant, op: string, args: unknown, cursor?: string, signal?: AbortSignal): Promise<Page> {
     grant.recheck();
     if (!grant.rights.some(r => r.id === read.id && r.effect === read.effect && r.revision === read.revision &&
         read.scopes.every(s => r.scopes.includes(s)))) throw new GraphError("unavailable");
@@ -218,7 +221,8 @@ export class MailReader {
       if (step.single || typeof cursor !== "string" || !cursorPattern.test(cursor)) throw new GraphError("invalid_cursor");
       page = resume(await this.#storeFor(grant).get(grant.lineage, cursor), binding, step.url);
     }
-    const data = await this.#fetch(grant, step, page);
+    const data = await this.#fetch(grant, step, page, signal);
+    signal?.throwIfAborted();
     const rows = step.single ? [data] : data.value;
     const link = data["@odata.nextLink"];
     if (!Array.isArray(rows) || rows.length > step.size || (step.single && link !== undefined)) {
