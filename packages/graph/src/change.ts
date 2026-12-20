@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { defineRead, type ReadSpec } from "./contracts.ts";
 import type { EffectGuidance, EffectOutcome, EffectPlan, EffectReview } from "./effects.ts";
+import { compileMailAction, type MailActionSpec } from "./mail-action.ts";
 import { GraphError, id, object } from "./mail.ts";
 import { checkMail, checkMailState, mailInputs } from "./change-mail.ts";
 import { fieldName, type Fields } from "./projection.ts";
@@ -9,7 +10,10 @@ import { referenceExample, referencePattern, validateConsumers, type Consumes } 
 import { backoff, graphObject, type GraphGrant, type MailReader } from "./transport.ts";
 
 const text = z.string().min(1).max(255).regex(/^[^\p{Cc}\p{Cs}]+$/u);
+const comment = z.string().min(1).max(1024).regex(/^(?:[\p{L}\p{M}\p{N} ,!?'’()—-]|\.(?= |$))+$/u)
+  .refine(value => /[\p{L}\p{N}]/u.test(value) && !/\p{Default_Ignorable_Code_Point}/u.test(value));
 const inputs = {
+  content: comment,
   ...mailInputs, subject: text,
   title: text, displayName: text, name: text, isChecked: z.boolean(),
   importance: z.enum(["low", "normal", "high"]),
@@ -25,7 +29,7 @@ export type ChangeSpec = Pick<ReadSpec, "op" | "topic" | "source" | "label" | "d
     | { method: "POST"; status: 201; guard: "create"; fields: readonly Key[]; preflight?: never }
     | ({ preflight: Pin & { display: "title" | "displayName" | "name" | "subject"; scope?: string; skipSelect?: true } } & (
     | { method: "PATCH"; status: 200 | 204; guard: "etag" | "reread"; fields: readonly Key[]; complete?: "status" | "percentComplete" }
-    | { method: "POST"; status: 201; guard: "reread"; fields: readonly Key[]; parentField?: "parentFolderId" }
+    | { method: "POST"; status: 201; guard: "reread"; fields: readonly Key[]; parentField?: "parentFolderId" | "parentEntityId" }
     | { method: "DELETE"; status: 204; guard: "etag"; fields: readonly [] }
   )));
 
@@ -44,7 +48,7 @@ function scalar(key: Key) {
 }
 
 // Only reviewed, compiled descriptors reach the registry. No request can supply a route or schema.
-export function defineChange(descriptor: ChangeSpec) {
+function compileChange(descriptor: ChangeSpec) {
   const spec = structuredClone(descriptor);
   const { op, revision, scope, target, version, path, method, fields, ids, consumes, preflight, guard,
     status, operationId, documentation, topic, source, terms, label, description } = spec;
@@ -52,6 +56,16 @@ export function defineChange(descriptor: ChangeSpec) {
   checkMail(spec);
   const partial = op === "mail.messages.organize";
   const parentField = "parentField" in spec ? spec.parentField : undefined;
+  const postComment = op === "tasks.planner.postComment";
+  if (postComment || fields.some(key => key === "content") || parentField === "parentEntityId" ||
+      path === "/planner/tasks/{plannerTask-id}/messages") {
+    check(postComment && method === "POST" && version === "beta" && scope === "Tasks.ReadWrite" &&
+      path === "/planner/tasks/{plannerTask-id}/messages" && operationId === "planner.tasks.CreateMessages" &&
+      documentation === "plannertask-post-messages" && parentField === "parentEntityId" && fields.join() === "content" &&
+      preflight?.operationId === "planner.GetTasks" && preflight.documentation === "plannertask-get" &&
+      preflight.display === "title" && ids["plannerTask-id"] === "plannerTaskId" &&
+      consumes.plannerTaskId?.kind === "tasks.planner.task" && consumes.plannerTaskId.global);
+  }
   check([guidance.changed, guidance.reconcile, guidance.consequence].every(value => value.trim()));
   check(["me", "planner", "teams", "drives", "sites", "groups"].includes(target) &&
     /^[\w.-]+$/.test(documentation) && operationId.trim() && operationId !== preflight?.operationId);
@@ -109,7 +123,7 @@ export function defineChange(descriptor: ChangeSpec) {
   const transport = Object.freeze({
     id: op, version, method, path, operationId, documentation, scope, target, effect: "write" as const, authority: op,
     role: "change" as const, paging: "single", projection: JSON.stringify(status === 204 ? {} :
-      { id: "id", ...(parentField && { [parentField]: "id" }), ...Object.fromEntries(fields.map(key => [key, scalar(key)])), ...(complete && { [complete]: projected[complete] }) }),
+      { id: "id", ...(parentField && { [parentField]: "id" }), ...(postComment && { mentions: [] }), ...Object.fromEntries(fields.map(key => [key, scalar(key)])), ...(complete && { [complete]: projected[complete] }) }),
     preconditions: JSON.stringify({ args, ids, consumes, fields, fixed, parentField, guard, status, preflights }),
   });
   const limits = digest([1, transport, guidance, label.en]);
@@ -152,6 +166,7 @@ export function defineChange(descriptor: ChangeSpec) {
           check(!Object.hasOwn(data, "@odata.nextLink"));
           const current = step.project(data);
           checkMailState(path, data, body);
+          if (postComment) check(text.safeParse(current.title).success && String(current.title).trim());
           if (complete) {
             const before = current[complete];
             check(text.safeParse(current.title).success && String(current.title).trim() &&
@@ -226,6 +241,7 @@ export function defineChange(descriptor: ChangeSpec) {
             if (!Object.hasOwn(data, "@odata.nextLink") && typeof data.id === "string" && id.test(data.id) &&
                 (method === "POST" ? data.id !== step.currentId : data.id === step.currentId) &&
                 (!parentField || data[parentField] === step.currentId) &&
+                (!postComment || Array.isArray(data.mentions) && data.mentions.length === 0) &&
                 Object.entries(body).every(([key, value]) => JSON.stringify(data[key]) === JSON.stringify(value))) return { status: "Completed", id: data.id };
           }
         } catch {
@@ -237,7 +253,20 @@ export function defineChange(descriptor: ChangeSpec) {
 
     return { right: op, args: structuredClone(parsed.data), lock: digest([path, refs]), transportRevision: limits, review, prepare };
   }
-  const contract = Object.freeze({ right, operation, transport, preflights, guidance, plan, requiresProof: guard !== "create" });
+  return Object.freeze({ right, operation, transport, preflights, guidance, plan,
+    requiresProof: guard !== "create", requiresRights: Object.freeze<string[]>([]) });
+}
+
+export function defineChange(descriptor: ChangeSpec | MailActionSpec) {
+  const contract = "mailAction" in descriptor ? compileMailAction(descriptor) : compileChange(descriptor);
+  const { right, operation, transport, guidance } = contract;
+  check(transport.authority === operation.op && operation.op === right.id && operation.right === right.id &&
+    transport.id === right.id && operation.effect === right.effect && transport.effect === right.effect &&
+    right.limits === digest([1, transport, guidance, operation.label.en]));
+  check([contract, right, right.scopes, operation, operation.label, transport, guidance, contract.requiresRights,
+    contract.preflights, ...contract.preflights].every(Object.isFrozen));
+  const pinned = JSON.parse(contract.transport.preconditions).requiresRights ?? [];
+  check(JSON.stringify(pinned) === JSON.stringify(contract.requiresRights));
   contracts.add(contract);
   return contract;
 }

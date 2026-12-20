@@ -83,6 +83,8 @@ async function fixture(t: TestContext, spec: ChangeSpec, ...responses: Response[
 test("trusted pins, typed fields and exact authority are required before Graph I/O", async t => {
   const { grant, reader, contract, args, calls, plan } = await fixture(t, patch);
   assert.ok(isChangeContract(contract));
+  assert.deepEqual(contract.requiresRights, []);
+  assert.ok(Object.isFrozen(contract.requiresRights));
   assert.ok(!isChangeContract({ ...contract }));
   assert.equal(contract.preflights[0]?.consumer, contract.transport.operationId);
   for (const change of [{ path: task + "/send" }, { path: "https://example.test" }, { scope: "one two" },
@@ -380,4 +382,58 @@ test("a master category change binds the exact reviewed palette entry", async t 
   const { plan } = await fixture(t, spec, Response.json({ ...row, color: "preset24" }), Response.json({ ...row, color: "preset2" }));
   const effect = plan();
   assert.equal((await effect.prepare(await effect.review(), "synthetic")()).status, "Unknown");
+});
+
+const postComment = { ...patch, op: "tasks.planner.postComment", method: "POST", status: 201, guard: "reread",
+  path: task + "/messages", operationId: "planner.tasks.CreateMessages", documentation: "plannertask-post-messages",
+  label: { en: "Post comment", es: "Comentar", ja: "コメントを投稿" },
+  guidance: { ...patch.guidance, consequence: "Plan members may receive notifications." },
+  version: "beta", fields: ["content"], parentField: "parentEntityId",
+  ids: { "plannerTask-id": "plannerTaskId" }, consumes: { plannerTaskId: {
+    kind: "tasks.planner.task", from: ["tasks.planner.assigned"], global: true } },
+  example: { plannerTaskId: "abc", content: "Ready. Please review." },
+} as const satisfies ChangeSpec;
+
+test("Planner comments pin one task, no mentions, exact text and a distinct message", async t => {
+  const { content } = postComment.example;
+  const message = { id: "msg", content, parentEntityId: "abc", mentions: [], messageType: "richTextHtml" };
+  const { contract, args, grant, reader, calls, plan } = await fixture(t, postComment,
+    ...[{}, { parentEntityId: "other" }, { content: "other" }, { mentions: [{}] }, { mentions: undefined },
+      { id: "abc" }].flatMap(changes => [Response.json(row), Response.json({ ...message, ...changes }, { status: 201 })]));
+  for (const value of ["<b>hi</b>", "&#64;A", "@Pat", "x\n", "x\u202e", "test.example", "https://test", "a".repeat(1025)]) {
+    assert.throws(() => contract.plan(grant, { ...args, content: value }, reader));
+  }
+  assert.throws(() => defineChange({ ...postComment, version: "v1.0" as const }));
+  assert.throws(() => defineChange({ ...postComment, fields: ["title"] as const }));
+  for (let i = 0; i < 6; i++) {
+    const effect = plan();
+    const review = await effect.review();
+    assert.match(JSON.stringify(review.fields), /Old.*Ready/);
+    const outcome = await effect.prepare(review, "synthetic")();
+    assert.equal(outcome.status, i ? "Unknown" : "Completed");
+  }
+  assert.equal(calls.length, 12);
+  assert.equal(calls[1]?.url, "https://graph.microsoft.com/beta/planner/tasks/abc/messages");
+  assert.deepEqual(await calls[1]?.json(), { content });
+});
+
+test("only closed mail actions receive the compiler brand and fixed 202 approval metadata", () => {
+  for (const mailAction of ["mail.recall", "mail.unsubscribe", "mail.folders.markRead"] as const) {
+    const action = defineChange({ mailAction });
+    assert.ok(isChangeContract(action));
+    assert.equal(action.right.id, mailAction);
+    assert.equal(action.right.effect, mailAction === "mail.unsubscribe" ? "send" : "write");
+    assert.equal(action.transport.version, "beta");
+    assert.equal(action.transport.method, "POST");
+    const pinned = JSON.parse(action.transport.preconditions);
+    assert.equal(pinned.status, 202);
+    assert.deepEqual(pinned.requiresRights, action.requiresRights);
+    assert.deepEqual(pinned.preflights, action.preflights);
+    assert.equal(action.preflights.length, mailAction === "mail.recall" ? 2 : 1);
+    assert.equal(pinned.ownOid, mailAction === "mail.unsubscribe");
+    assert.ok(!isChangeContract({ ...action, requiresRights: [] }));
+    for (const extra of [{ url: "https://example.test" }, { userId: "other" }, { method: "GET" }, { requiresRights: [] }]) {
+      assert.throws(() => defineChange({ mailAction, ...extra }));
+    }
+  }
 });
