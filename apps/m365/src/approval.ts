@@ -1,3 +1,5 @@
+import { documentField } from "./approval-documents.ts";
+import { siteField } from "./approval-sharepoint.ts";
 import { notesField } from "./approval-onenote.ts";
 import { calendarField } from "./approval-calendar.ts";
 import type { Grant } from "@m365mcp/broker/src/oauth.ts";
@@ -233,10 +235,16 @@ export function renderApproval(
   const locale = localeFor(language);
   const text = messages[locale];
   const { title, submitLabel, consequence } = copy[locale];
+  function localize(field: EffectReview["fields"][number]) {
+    if (mailApprovals.has(op)) return mailField(field.label, field.value, locale);
+    if (op.startsWith("files.")) return documentField(field, locale);
+    if (op.startsWith("sharepoint.")) return siteField(field, locale);
+    if (op.startsWith("onenote.")) return notesField(field, locale);
+    if (op.startsWith("calendar.")) return calendarField(field, locale, consequence);
+    return changeField(field, locale);
+  }
   const fields = review.fields.map(field => {
-    const { label, value } = mailApprovals.has(op) ? mailField(field.label, field.value, locale)
-      : op.startsWith("onenote.") ? notesField(field, locale)
-      : op.startsWith("calendar.") ? calendarField(field, locale, consequence) : changeField(field, locale);
+    const { label, value } = localize(field);
     return `<dt><strong>${inert(label)}</strong>${value === "" ? " " + text.empty : ""}</dt><dd><pre><bdi>${inert(value)}</bdi></pre></dd>`;
   });
   // The unresolved action may be different or belong to another connection.

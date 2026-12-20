@@ -2,15 +2,15 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { comparisons } from "./resolution-groups.ts";
 import { defineRead } from "../../packages/graph/src/contracts.ts";
-import { extraReads } from "../../packages/graph/src/registry.ts";
+import { evidenceReads } from "../../packages/graph/src/registry.ts";
 import { documentationSource, families, type Source } from "./families.ts";
 import { resolveSources, trustedReads, verifyCoverage, type Resolution, type Transport } from "./resolution.ts";
 
 test("the offline registry contains only independently validated read contracts", () => {
-  const transports = trustedReads(extraReads);
+  const transports = trustedReads(evidenceReads);
   assert.ok(transports.some(t => t.id === "meetings.online.get"));
-  const producers = new Map(extraReads.map(read => [read.operation.op, read.references?.produces?.kind]));
-  for (const { references } of extraReads) {
+  const producers = new Map(evidenceReads.map(read => [read.operation.op, read.references?.produces?.kind]));
+  for (const { references } of evidenceReads) {
     for (const { kind, from } of Object.values(references?.consumes ?? {})) {
       for (const op of from) assert.equal(producers.get(op), kind, "Missing or incompatible producer " + op);
     }
