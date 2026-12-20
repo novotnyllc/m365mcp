@@ -18,6 +18,17 @@ export function calendarIntent(text: string, acts: ReadonlySet<string>, readOnly
   // Distinguish creating an invitation with delivery by email from
   // emailing an existing invitation. The latter is not a calendar action.
   const scheduling = /\b(?:book|schedule (?:(?:a|an|my|the|new|our|this|weekly) )?meeting|arrange|set up|create|organize|organise|organiza(?:r)?|programa(?:r)?|crea(?:r)?|convoca(?:r)?)\b|開催し|設定し|作成し/u.test(text);
+  // A standalone meeting does not create a calendar event or invite
+  // attendees. Never substitute an invitation when the option is hidden.
+  const online = meeting && /\b(?:online|virtual|en linea)\b|teams|オンライン/u.test(text);
+  const standalone = /\b(?:standalone|stand-alone|independent|independiente)\b|独立|単独/u.test(text);
+  if (online && (standalone || acts.has('create') || scheduling)) {
+    if (!standalone || invitation || event || privateEvent ||
+        /\b(?:with|guests?|attendees?|link|participants?|recurring|weekly|daily|invitados?|enlace|semanal|diaria)\b|招待|出席|参加者|毎週|毎日|リンク/u.test(text) ||
+        ['delete', 'move', 'post', 'send', 'reply'].some(verb => acts.has(verb))) return 'unsupported';
+    const target = /\b(?:create|make|schedule|set up|book|arrange|organize|organise) (?:(?:an?|new|standalone|stand-alone|independent|microsoft|teams|online|virtual) ){0,6}meeting\b|\b(?:crear?|organizar?|programar?) (?:una )?(?:nueva )?reunion\b|(?:会議|ミーティング)(?:を)?(?:作成|作っ|設定|開催|新規作成)/u;
+    return target.test(text) ? 'standalone' : 'unsupported';
+  }
   const medium = meeting && invitation && scheduling ?
     text.replace(/\b(?:by|via|por) (?:e-?mail|correo(?: electronico)?)\b|メール(?:で|にて)/gu, '') : text;
   if (invitation && /\b(?:e-?mail|correo)\b|メール/u.test(medium)) return 'unsupported';

@@ -67,6 +67,8 @@ export class Keyring {
         Buffer.from(key, 'base64url').toString('base64url') === key);
     }
     this.#ring = ring;
+    // Keep the original deployment context stable for key rotation and existing
+    // grants. Actual client identity is authenticated inside sealed state.
     this.#context = JSON.stringify([env.ISSUER + '/mcp', client, env.ENTRA_CLIENT_ID, audience]);
   }
 

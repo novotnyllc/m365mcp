@@ -1,5 +1,5 @@
 import { changes } from "../../../packages/graph/src/changes/onenote.ts";
-import { reads } from "../../../packages/graph/src/reads/onenote.ts";
+import { reads, resourceReads } from "../../../packages/graph/src/reads/onenote.ts";
 import type { Resolution } from "../resolution.ts";
 import type { Area, Family, Rule, Source } from "../families.ts";
 
@@ -206,6 +206,20 @@ function pair(op: string, selected: string, alternate: string, boundary: string,
   ];
 }
 
+function pageResource(): Resolution {
+  const [owner, shared] = resourceReads;
+  if (!owner || !shared) throw new Error("Missing OneNote resource contract");
+  const sourceId = "v1.0:me.onenote.GetResourcesContent";
+  return {
+    ...owner.transport, transportId: owner.right.id, sourceId, kind: "selected",
+    reason: "The OneNote output HTML guide identifies object and image resource endpoints. Only a protected owner page can supply the ID for this bounded GET.",
+    siblings: [{
+      ...shared.transport, transportId: shared.right.id, sourceId, kind: "selected",
+      reason: "Notes.Read.All requires a separate shared notebook, section and page chain. Check the shared role and page again before returning content.",
+    }],
+  };
+}
+
 function pageText(): Resolution {
   const read = reads.find(entry => entry.operation.op === "onenote.text");
   const shared = reads.find(entry => entry.operation.op === "onenote.sharedText");
@@ -262,6 +276,7 @@ export const resolutions: readonly Resolution[] = [
   pageChange("onenote.createPage"),
   pageChange("onenote.appendPage"),
   pageText(),
+  pageResource(),
   ...pair("onenote.notebooks", "v1.0:me.onenote.ListNotebooks", "beta:me.onenote.ListNotebooks",
     "Filter and verify Owner on each notebook before issuing references, regardless of the sharing flag."),
   ...pair("onenote.notebook", "v1.0:me.onenote.GetNotebooks", "beta:me.onenote.GetNotebooks",

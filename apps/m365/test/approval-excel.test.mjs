@@ -49,9 +49,9 @@ async function fixture(t, add = false) {
   return { ...state, selected, item, sheet, account, request: { op, args } };
 }
 
-test("only the reviewed Excel comment can use these approval labels and remains outside the release", () => {
+test("only the reviewed Excel comment can use these approval labels", () => {
   assert.equal(change.operation.op, op);
-  assert.ok(!extraChanges.some(c => c.operation.op === op));
+  assert.equal(extraChanges.find(c => c.operation.op === op), change);
   assert.equal(approvedChange(change).scope, "shared");
   assert.throws(() => approvedChange({ ...change }), /Unreviewed/);
 });
@@ -107,7 +107,7 @@ for (const [lang, impact] of [
   test("Excel " + lang + " reviews a blank sheet independently of reading or commenting", async t => {
     const { selected, f, preview, calls, account, request, item, sheet } = await fixture(t, true);
     assert.equal(request.op, "excel.worksheets.add");
-    assert.ok(!extraChanges.some(c => c.operation.op === request.op));
+    assert.equal(extraChanges.find(c => c.operation.op === request.op), selected.change);
     assert.equal(selected.scope, "shared");
     const pending = await account.propose(request);
     const page = await preview(pending, {}, lang);

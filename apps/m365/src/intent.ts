@@ -53,7 +53,7 @@ const objects = {
   attachment: 'filenames filename attachments attached adjunto adjunta adjuntos adjuntas anexos 添付',
   note: 'notes nota notas メモ',
   category: 'categories categoría categorías 分類 カテゴリ',
-  reminder: 'reminders recordatorio recordatorios aviso avisos リマインダー 通知設定',
+  reminder: 'alerts アラート reminders recordatorio recordatorios aviso avisos リマインダー 通知設定',
   rule: 'rules regla reglas ルール',
   hours: 'working work workday jornada trabajo hora horas horario laboral 勤務時間 稼働時間 就業時間',
   unread: 'unopened not_read sin_leer no_leídos 未読 未開封 読んでいない',
@@ -194,9 +194,32 @@ function homeDocument(text: string, keys: ReadonlySet<string>, acts: ReadonlySet
   if (targets.length !== 1 || ['move', 'delete', 'rename', 'send', 'share'].some(action => acts.has(action))) return;
   const replace = /\b(?:replace|substitute|reemplazar?|sustituir|sustituye)\b|置換|置き換|差し替/u.test(text);
   if (replace === acts.has('create')) return;
+  if (!replace && (!/\b(?:create|make|write|new|crear?|preparar?|nuev[oa]|escrib(?:e|ir))\b|作成|作っ|新規/u.test(text) ||
+      /\b(?:shortcut|link|copy|attachment|acceso directo|enlace|copia|adjunto)\b|ショートカット|共有リンク|コピー|添付/u.test(text))) return;
   const content = text.replace(/\b(?:text file|(?:archivo|fichero) de texto)\b/g, 'file');
   if (replace && !/\b(?:text|phrase|sentence|string|word (?:in|with)|texto|frase|palabra|cadena)\b|語句|文字列|文言|テキスト(?!ファイル)/u.test(content)) return;
   return 'files.' + targets[0] + (replace ? '.replaceInRoot' : '.createInRoot');
+}
+
+// Distinguish a request for a blank sheet from a change inside a sheet.
+// The registered contract still validates the address, content and owner.
+function workbookChange(text: string, keys: ReadonlySet<string>, acts: ReadonlySet<string>) {
+  if (!keys.has('excel') || !/\b(?:excel|workbook|spreadsheet|libro de calculo)\b|ブック|表計算/u.test(text)) return;
+  if (['shared', 'sharepoint', 'mail', 'chat', 'teams', 'planner', 'todo', 'channel', 'table', 'column', 'onenote'].some(k => keys.has(k)) ||
+      ['send', 'delete', 'edit', 'move', 'rename', 'mention', 'reply'].some(a => acts.has(a)) ||
+      /@|\b(?:personal|private|multiple|all|each|every|varios|varias|todas|todos|copy|duplicate|copia|duplica)\b|個人用|複数|全て|一括|複製|コピー/u.test(text)) return;
+  if (/\b(?:charts?|buttons?|formulas?|rows?|graficos?|boton(?:es)?|filas?)\b|グラフ|ボタン|数式|行/u.test(text)) return;
+  const addresses = text.match(/\b[a-z]{1,3}[1-9]\d{0,6}\b/g) ?? [];
+  const cell = addresses.length === 1 || /\b(?:cell|celda)\b|セル/u.test(text);
+  if (keys.has('comment')) {
+    if (!cell || addresses.length > 1 || /\b(?:range|rango|cells|celdas|comments|comentarios)\b|範囲/.test(text)) return;
+    return acts.has('post') ? 'excel.comments.create' : undefined;
+  }
+  if (!keys.has('worksheet') || !acts.has('create') || cell) return;
+  if (/\b(?:new workbook|nuevo libro|libro nuevo|with data|con datos)\b|新(?:規|しい)ブック|データ入り/u.test(text)) return;
+  // An existing sheet can be a destination for an unrelated edit.
+  const target = /\b(?:add|insert|make|create) (?:(?:a|one|another|new|blank|empty|excel) ){0,4}(?:sheet|worksheet|tab)\b|\b(?:agrega|anade|crea|inserta)r? (?:(?:una|nueva|otra) ){0,2}(?:hoja|pestana)\b|シート(?:を|の追加|追加|作成)/u;
+  if (target.test(text)) return 'excel.worksheets.add';
 }
 
 export function intent(text: string, tokens: string[]) {
@@ -440,12 +463,12 @@ export function intent(text: string, tokens: string[]) {
   // A non-default calendar has its own consent and identity. Do not
   // substitute a default calendar when the requested owner is absent.
   const otherCalendar = (keys.has('calendar') && keys.has('named')) || /\b(?:(?:other|another|secondary|additional|named|non-default) calendar|otro calendario|calendario (?:secundario|adicional))\b|(?:別の|他の|既定以外の)(?:予定表|カレンダー)/u.test(normalized);
-  const calendar = calendarAction && (keys.has('shared') || keys.has('group') ? 'unsupported' :
+  const calendar = calendarAction && (keys.has('shared') || keys.has('group') || keys.has('reminder') ? 'unsupported' :
     (otherCalendar ? 'named.' : '') + calendarAction);
   const newPage = /\b(?:new|fresh|another|create|start|nueva|otra|crear?)\s+(?:onenote |de )?(?:page|pagina)\b|新(?:規|しい)ページ|ページを(?:作成|作っ)/.test(normalized);
   const append = !newPage && /\b(?:append|appendix|paragraph|at the (?:end|bottom)|(?:at|to) the foot|existing (?:\w+ )?page|pagina existente|al pie|notes? to|line to|text to|texto a|parrafo|al final|texto|page content)\b|追記|書き足|末尾|最下部|既存のページ|文章|段落|テキスト/u.test(normalized);
   if (append && keys.has('page') && !readOnly && /\bappend\b|追記|書き足/.test(normalized)) acts.add('create');
-  const document = !readOnly && homeDocument(normalized, keys, acts);
+  const document = !readOnly && (homeDocument(normalized, keys, acts) || workbookChange(normalized, keys, acts));
   const directed = !!document || !!calendar || ['disable', 'hide', 'unhide', 'delete', 'rename', 'create', 'edit', 'move', 'unreact', 'forward', 'send',
     'recolor', 'quote', 'mention', 'unsubscribe', 'recall', 'organize'].some(verb => acts.has(verb)) ||
     (acts.has('complete') && keys.has('task')) || (acts.has('check') && keys.has('step')) ||
@@ -537,7 +560,8 @@ export function changeIntent(query: Intent, id: string, contextMatched = false) 
   const { source, verb, target, keys } = profile(id);
   const { keys: nouns, acts } = query;
   if (query.outcome !== 'normal' && !(acts.has('unhide') && query.outcome === 'inspect')) return false;
-  if (query.document || id.endsWith('InRoot')) return query.document === id;
+  if (query.document || id.endsWith('InRoot') || source === 'excel') return query.document === id;
+  if (query.calendar === 'standalone') return id === 'meetings.online.create';
   if (query.calendar) return source === 'calendar' && id.slice('calendar.'.length) === query.calendar;
   if (source === 'calendar' || !acts.size) return false;
   const has = (key: string) => nouns.has(key);

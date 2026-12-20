@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { classify, documentationSource, review, type Source } from "../families.ts";
-import { resolveSources, trustedReads, type Resolution } from "../resolution.ts";
+import { resolveSources, trustedChanges, trustedReads, type Resolution } from "../resolution.ts";
+import { changes } from "../../../packages/graph/src/changes/excel.ts";
 import { reads } from "../../../packages/graph/src/reads/excel.ts";
 import { reads as fileReads } from "../../../packages/graph/src/reads/files.ts";
 import { numericFunctions } from "../../../packages/graph/src/numeric-functions.ts";
-import { area, resolutions } from "./excel.ts";
+import { extraChanges } from "../../../packages/graph/src/registry.ts";
+import { area, changeProofs, resolutions } from "./excel.ts";
 import { area as fileArea, resolutions as fileProofs } from "./files.ts";
 
 const drives = "/drives/{drive-id}/items/{driveItem-id}/workbook";
@@ -213,12 +215,15 @@ const driveProofs = fileProofs.filter(proof => carried.has(proof.sourceId));
 const excelReads = trustedReads(reads);
 const registered = trustedReads([...driveReads, ...reads]);
 const compared = ["method", "scope", "target", "effect", "authority", "projection", "paging", "preconditions"] as const;
-const listProofs = resolutions.slice(0, 8);
-const functionProofs = resolutions.slice(8, 124);
-const selectionProofs = resolutions.slice(124);
+// Registered change proofs follow the read proofs, so read fixtures take the reads alone.
+const readProofs = resolutions.slice(0, 163);
+const listProofs = readProofs.slice(0, 8);
+const functionProofs = readProofs.slice(8, 124);
+const selectionProofs = readProofs.slice(124, 163);
 
 // One group per row keeps every row under its own classified family without needing a row for every rule.
-function resolve(proofs: readonly Resolution[], transports = registered, rows: readonly Source[] = sources, scopes = pages) {
+function resolve(proofs: readonly Resolution[], transports: Parameters<typeof resolveSources>[2] = registered,
+  rows: readonly Source[] = sources, scopes = pages) {
   const groups = rows.map(source => {
     const family = classify(source.topic === "Files" ? fileArea : area, source);
     assert(family && family.status !== "excluded", "unclassified " + source.id);
@@ -230,20 +235,20 @@ function resolve(proofs: readonly Resolution[], transports = registered, rows: r
 }
 
 function replace(index: number, change: Partial<Resolution>) {
-  return resolutions.map((proof, at) => (at === index ? { ...proof, ...change } as Resolution : proof));
+  return readProofs.map((proof, at) => (at === index ? { ...proof, ...change } as Resolution : proof));
 }
 
 test("Excel proofs require registered workbook reads", () => {
   assert.deepEqual(driveReads.map(read => read.transport.id), ["files.drives.list", "files.drive.root.children.list", "files.drive.item.get",
     "files.drive.item.children.list", "files.drive.item.versions.list"]);
   assert.equal(driveProofs.length, 6);
-  assert.throws(() => resolve(resolutions, trustedReads(driveReads)), /unregistered transport/);
+  assert.throws(() => resolve(readProofs, trustedReads(driveReads)), /unregistered transport/);
   assert.equal(resolve([], trustedReads(driveReads)).filter(d => d.kind !== "pending" && !d.transportId?.startsWith("files.")).length, 0);
 });
 
 test("list proofs name only the eight list pages that carry their own Files.ReadWrite evidence", () => {
   assert.equal(Object.isFrozen(resolutions), true);
-  assert.equal(resolutions.length, 163);
+  assert.equal(readProofs.length, 163);
   assert.deepEqual(listProofs.map(proof => [proof.kind, proof.sourceId]), [
     ["omission", "v1.0:api/workbook-list-worksheets.md#" + lists.worksheets],
     ["alternate", "beta:api/workbook-list-worksheets.md#" + lists.worksheets],
@@ -273,9 +278,9 @@ test("list proofs name only the eight list pages that carry their own Files.Read
 test("each registered proof equals the compiled read it names", () => {
   assert.deepEqual(excelReads.map(read => read.id), ["excel.worksheets.list", "excel.tables.list", "excel.names.list",
     ...selected.map(([suffix]) => "excel." + suffix), ...functionNames.map(name => "excel.functions." + name)]);
-  assert.equal(new Set(resolutions.map(proof => proof.sourceId)).size, 163);
+  assert.equal(new Set(readProofs.map(proof => proof.sourceId)).size, 163);
   for (const read of excelReads) {
-    const proofs = resolutions.filter(proof => proof.kind !== "excluded" && proof.transportId === read.id);
+    const proofs = readProofs.filter(proof => proof.kind !== "excluded" && proof.transportId === read.id);
     const [primary] = proofs;
     assert(primary && primary.kind === "omission" && primary.sourceId === read.operationId, read.id);
     assert.deepEqual([primary.version, primary.documentation, primary.path], [read.version, read.documentation,
@@ -291,8 +296,8 @@ test("each registered proof equals the compiled read it names", () => {
 });
 
 test("the paired proof binds each read to its page, its three private steps and the registered file producers", () => {
-  const decisions = new Map(resolve(resolutions).map(decision => [decision.sourceId, decision]));
-  for (const proof of resolutions) {
+  const decisions = new Map(resolve(readProofs).map(decision => [decision.sourceId, decision]));
+  for (const proof of readProofs) {
     const decision = decisions.get(proof.sourceId);
     assert(proof.kind !== "excluded" && decision);
     assert.deepEqual([decision.kind, decision.transportId, decision.evidence], [proof.kind, proof.transportId, proof.documentation]);
@@ -302,28 +307,28 @@ test("the paired proof binds each read to its page, its three private steps and 
   const [sheet, , , table] = listProofs;
   assert(sheet && table && sheet.kind !== "excluded" && table.kind !== "excluded");
   assert.throws(() => resolve([]), /lacks primary proof/);
-  assert.throws(() => resolve(resolutions.filter(proof => proof.kind !== "omission")), /lacks primary proof/);
+  assert.throws(() => resolve(readProofs.filter(proof => proof.kind !== "omission")), /lacks primary proof/);
   assert.throws(() => resolve(replace(0, { scope: "Files.Read" })), /missing delegated scope/);
   for (const [found, changed] of [["\"persistChanges\":false", "\"persistChanges\":true"], ["files.drives.list", "files.other"]] as const) {
     assert.throws(() => resolve(replace(0, { preconditions: sheet.preconditions.replace(found, changed) })), /mismatched preconditions/);
   }
   assert.throws(() => resolve(replace(0, { paging: "single" })), /mismatched paging/);
   assert.throws(() => resolve(replace(3, { projection: sheet.projection })), /mismatched projection/);
-  assert.throws(() => resolve([...resolutions, { ...table, kind: "twin", documentation: "workbook-list-tables",
+  assert.throws(() => resolve([...readProofs, { ...table, kind: "twin", documentation: "workbook-list-tables",
     sourceId: "v1.0:api/workbook-list-tables.md#" + lists.tables }]), /missing delegated scope/);
   for (const [kind, rejection] of [["twin", /invalid documentation twin/], ["alternate", /invalid alternate/]] as const) {
-    assert.throws(() => resolve([...resolutions, { ...table, kind, version: "beta", documentation: "workbook-list-tables",
+    assert.throws(() => resolve([...readProofs, { ...table, kind, version: "beta", documentation: "workbook-list-tables",
       sourceId: "beta:api/workbook-list-tables.md#" + lists.tables }]), rejection);
   }
-  assert.throws(() => resolve([...resolutions, { ...sheet, kind: "alternate", version: "beta", documentation: "worksheet-list",
+  assert.throws(() => resolve([...readProofs, { ...sheet, kind: "alternate", version: "beta", documentation: "worksheet-list",
     sourceId: "beta:api/worksheet-list.md#" + lists.worksheets }]), /invalid alternate/);
-  assert.throws(() => resolve([...resolutions, { ...sheet, kind: "alias", target: "drives", path: drives + "/worksheets",
+  assert.throws(() => resolve([...readProofs, { ...sheet, kind: "alias", target: "drives", path: drives + "/worksheets",
     sourceId: "v1.0:GET /worksheets" }]), /unrelated documentation/);
   for (const missing of helperRows) {
-    assert.throws(() => resolve(resolutions, registered, sources.filter(row => row !== missing)), /unverified workbook helper/);
+    assert.throws(() => resolve(readProofs, registered, sources.filter(row => row !== missing)), /unverified workbook helper/);
   }
   for (const producer of ["files.drives.list", "files.drive.root.children.list", "files.drive.item.children.list"]) {
-    assert.throws(() => resolve(resolutions, registered.filter(read => read.id !== producer)), /missing workbook producer/);
+    assert.throws(() => resolve(readProofs, registered.filter(read => read.id !== producer)), /missing workbook producer/);
   }
 });
 
@@ -386,7 +391,7 @@ test("each calculator proof is the sole decision for its function row and leaves
     assert.match(proof.reason, new RegExp("names exactly the arguments " + keys.join(", ") + "\\."));
     assert.match(proof.reason, new RegExp("The /drives operation row for " + name + " stays pending, and nothing was verified live\\.$"));
   }
-  const decisions = new Map(resolve(resolutions).map(decision => [decision.sourceId, decision]));
+  const decisions = new Map(resolve(readProofs).map(decision => [decision.sourceId, decision]));
   for (const [index, proof] of functionProofs.entries()) {
     const decision = decisions.get(proof.sourceId);
     assert.deepEqual([decision?.kind, decision?.transportId, decision?.evidence],
@@ -400,16 +405,16 @@ test("each calculator proof is the sole decision for its function row and leaves
 test("a calculator proof fails when its page scope, route, body, effect, transport or session steps differ", () => {
   const at = 8 + functionNames.indexOf("pmt");
   const other = 8 + functionNames.indexOf("abs");
-  const pmt = resolutions[at];
-  const abs = resolutions[other];
+  const pmt = readProofs[at];
+  const abs = readProofs[other];
   assert(pmt && abs && pmt.kind === "omission" && abs.kind === "omission");
   const row = functionRows[at - 8]!;
-  assert.throws(() => resolve(resolutions, trustedReads([...driveReads, ...reads.slice(0, 3)])), /unregistered transport/);
-  assert.throws(() => resolve(resolutions, registered.filter(read => read.id !== pmt.transportId)), /unregistered transport/);
+  assert.throws(() => resolve(readProofs, trustedReads([...driveReads, ...reads.slice(0, 3)])), /unregistered transport/);
+  assert.throws(() => resolve(readProofs, registered.filter(read => read.id !== pmt.transportId)), /unregistered transport/);
   assert.throws(() => resolve(replace(at, { scope: "Files.Read" })), /missing delegated scope/);
-  assert.throws(() => resolve(resolutions, registered, sources, new Map([...pages].filter(([key]) => key !== row.id))),
+  assert.throws(() => resolve(readProofs, registered, sources, new Map([...pages].filter(([key]) => key !== row.id))),
     /missing delegated scope/);
-  assert.throws(() => resolve(resolutions, registered, sources, new Map([...pages, [row.id, ["Files.Read"]]])), /missing delegated scope/);
+  assert.throws(() => resolve(readProofs, registered, sources, new Map([...pages, [row.id, ["Files.Read"]]])), /missing delegated scope/);
   assert.throws(() => resolve(replace(at, { path: drives + "/functions/pmt" })), /source route mismatch/);
   assert.throws(() => resolve(replace(at, { path: byPath + "/functions/pmt" })), /source route mismatch/);
   assert.throws(() => resolve(replace(at, { path: abs.path })), /source route mismatch/);
@@ -433,11 +438,11 @@ test("a calculator proof fails when its page scope, route, body, effect, transpo
   for (const kind of ["alternate", "twin", "alias", "selected"] as const) {
     assert.throws(() => resolve(replace(at, { kind } as Partial<Resolution>)), /source effect mismatch/, kind);
   }
-  assert.throws(() => resolve(resolutions.filter(proof => proof !== pmt)), /lacks primary proof/);
+  assert.throws(() => resolve(readProofs.filter(proof => proof !== pmt)), /lacks primary proof/);
   // Another function's whole proof cannot stand in for this row, and the /drives row cannot borrow this one.
   assert.throws(() => resolve(replace(at, { ...abs, sourceId: pmt.sourceId, path: pmt.path })), /different family task/);
   const borrowed = { sourceId: driveFunctions[at - 8]!.id, path: drives + "/functions/pmt", target: "drives" };
-  assert.throws(() => resolve([...resolutions, { ...pmt, ...borrowed }]), /unrelated documentation/);
+  assert.throws(() => resolve([...readProofs, { ...pmt, ...borrowed }]), /unrelated documentation/);
   assert.throws(() => resolve(replace(at, borrowed)), /unrelated documentation/);
   for (const missing of helperRows) {
     assert.throws(() => resolve(functionProofs, registered.filter(read => /^(excel\.functions|files)\./.test(read.id)),
@@ -493,7 +498,7 @@ test("each worksheet, table and range proof restates its own page, typed referen
   }
   assert.equal(selectionProofs.filter(proof => proof.kind === "alternate").length, 15);
   assert.equal(selectionProofs.filter(proof => proof.kind === "twin").length, 5);
-  const decisions = new Map(resolve(resolutions).map(decision => [decision.sourceId, decision]));
+  const decisions = new Map(resolve(readProofs).map(decision => [decision.sourceId, decision]));
   for (const row of heldSelections) assert.equal(decisions.get(row.id)?.kind, "pending", row.id);
   assert.equal([...decisions.values()].filter(decision => decision.kind !== "pending" && decision.transportId &&
     selected.some(([suffix]) => "excel." + suffix === decision.transportId)).length, 39);
@@ -501,22 +506,22 @@ test("each worksheet, table and range proof restates its own page, typed referen
 
 test("a worksheet, table or range proof fails when its page, reference, address, projection, paging or producer differs", () => {
   const at = (suffix: string, kind = "omission") =>
-    resolutions.findIndex(proof => proof.kind !== "excluded" && proof.kind === kind && proof.transportId === "excel." + suffix);
+    readProofs.findIndex(proof => proof.kind !== "excluded" && proof.kind === kind && proof.transportId === "excel." + suffix);
   const index = { range: at("worksheet.range.get"), used: at("worksheet.usedRange.get"), rows: at("table.rows.list"),
     table: at("table.get"), charts: at("worksheet.charts.list", "twin"), beta: at("worksheet.range.get", "alternate") };
-  const [range, used, rows, table, charts] = [index.range, index.used, index.rows, index.table, index.charts].map(i => resolutions[i]);
+  const [range, used, rows, table, charts] = [index.range, index.used, index.rows, index.table, index.charts].map(i => readProofs[i]);
   assert(range && used && rows && table && charts);
   assert(range.kind === "omission" && used.kind === "omission" && rows.kind === "omission" && table.kind === "omission" &&
     charts.kind === "twin");
-  assert.throws(() => resolve(resolutions, registered.filter(read => read.id !== range.transportId)), /unregistered transport/);
-  assert.throws(() => resolve(resolutions.filter(proof => proof !== range)), /lacks primary proof/);
+  assert.throws(() => resolve(readProofs, registered.filter(read => read.id !== range.transportId)), /unregistered transport/);
+  assert.throws(() => resolve(readProofs.filter(proof => proof !== range)), /lacks primary proof/);
   for (const at of [index.range, index.beta, index.charts]) {
     assert.throws(() => resolve(replace(at, { scope: "Files.Read" })), /missing delegated scope/);
   }
   for (const key of ["v1.0:api/range-get.md", "beta:api/range-get.md", "v1.0:api/chart-list.md"]) {
-    assert.throws(() => resolve(resolutions, registered, sources, new Map([...pages].filter(([name]) => name !== key))),
+    assert.throws(() => resolve(readProofs, registered, sources, new Map([...pages].filter(([name]) => name !== key))),
       /missing delegated scope/, key);
-    assert.throws(() => resolve(resolutions, registered, sources, new Map([...pages, [key, ["Files.Read"]]])),
+    assert.throws(() => resolve(readProofs, registered, sources, new Map([...pages, [key, ["Files.Read"]]])),
       /missing delegated scope/, key);
   }
   const swaps: readonly (readonly [number, string, string])[] = [
@@ -533,7 +538,7 @@ test("a worksheet, table or range proof fails when its page, reference, address,
     [index.table, "\"from\":[\"excel.tables.list\"]", "\"from\":[\"excel.worksheet.tables.list\"]"],
   ];
   for (const [at, found, changed] of swaps) {
-    const proof = resolutions[at];
+    const proof = readProofs[at];
     assert(proof && proof.kind !== "excluded");
     assert.notEqual(proof.preconditions.replace(found, changed), proof.preconditions, found);
     assert.throws(() => resolve(replace(at, { preconditions: proof.preconditions.replace(found, changed) })),
@@ -557,18 +562,18 @@ test("a worksheet, table or range proof fails when its page, reference, address,
   assert.throws(() => resolve(replace(index.range, { authority: used.authority })), /mismatched authority/);
   // A second page, a beta page of another name and a /drives row cannot borrow a proven request.
   for (const [kind, rejection] of [["twin", /invalid documentation twin/], ["alternate", /invalid alternate/]] as const) {
-    assert.throws(() => resolve([...resolutions, { ...charts, kind, version: "beta",
+    assert.throws(() => resolve([...readProofs, { ...charts, kind, version: "beta",
       sourceId: "beta:api/chart-list.md#GET " + charts.path }]), rejection);
   }
-  assert.throws(() => resolve([...resolutions, { ...used, kind: "alternate", version: "beta",
+  assert.throws(() => resolve([...readProofs, { ...used, kind: "alternate", version: "beta",
     sourceId: "beta:api/worksheet-usedrange.md#GET " + sheetPath + "/UsedRange" }]), /source route mismatch/);
-  assert.throws(() => resolve([...resolutions, { ...range, kind: "alias", target: "drives", path: driveRange.path!,
+  assert.throws(() => resolve([...readProofs, { ...range, kind: "alias", target: "drives", path: driveRange.path!,
     sourceId: driveRange.id }]), /unrelated documentation/);
   assert.throws(() => resolve(replace(index.range, { sourceId: driveRange.id, path: driveRange.path!, target: "drives" })),
     /unrelated documentation/);
   // Without the registered list read of the same workbook there is no typed reference to consume.
   for (const producer of ["excel.worksheets.list", "excel.tables.list"]) {
-    assert.throws(() => resolve(resolutions.filter(proof => proof.kind === "excluded" || proof.transportId !== producer),
+    assert.throws(() => resolve(readProofs.filter(proof => proof.kind === "excluded" || proof.transportId !== producer),
       registered.filter(read => read.id !== producer)), /missing workbook list producer/, producer);
   }
   const listed = new Set(["excel.worksheets.list", "excel.tables.list", "excel.names.list", "excel.worksheet.get"]);
@@ -576,4 +581,90 @@ test("a worksheet, table or range proof fails when its page, reference, address,
     assert.throws(() => resolve([...listProofs, ...selectionProofs.slice(0, 2)], registered.filter(read => listed.has(read.id) ||
       read.id.startsWith("files.")), sources.filter(source => source !== missing)), /unverified workbook helper/);
   }
+});// The two workbook changes are resolved against a registry that carries them, whatever the shipped registry holds.
+const changeRows = [
+  ["beta", "workbookcomment-post-comments", "POST " + own + "/comments"],
+  ["v1.0", "worksheetcollection-add", "POST " + own + "/worksheets/add"],
+].map(([version, slug, request]) => ({ ...page(version!, slug!, request!), request: request! }));
+const changeScopes = new Map([...pages, ...changeRows.map(row =>
+  [row.version + ":api/" + [row.documentation].flat()[0] + ".md", row.scopes] as const)]);
+const withChanges = [...registered, ...trustedChanges(changes, registered)];
+function change(proofs: readonly Resolution[], transports: Parameters<typeof resolveSources>[2] = withChanges,
+  rows: readonly Source[] = [...sources, ...changeRows], scopes = changeScopes) {
+  return resolve(proofs, transports, rows, scopes);
+}
+
+test("each workbook change proof names its own page and the pinned reads it repeats first", () => {
+  assert(Object.isFrozen(changeProofs));
+  assert.equal(changeProofs.length, 2);
+  // A change proof is active only while its change is registered.
+  const active = extraChanges.filter(entry => entry.operation.op.startsWith("excel.")).map(entry => entry.operation.op);
+  assert.deepEqual(resolutions.slice(163).map(proof => proof.kind !== "excluded" && proof.transportId), active);
+  assert.deepEqual(changeRows.map(row => decide(row)), [
+    { task: "create comment", effect: "post", target: "own drive, item by ID: workbook" },
+    { task: "add worksheet", effect: "create", target: "own drive, item by ID: workbook" },
+  ]);
+  const fileCheck = helperRows[0]!.id;
+  const lookups = [[sheetPath, cellsPath].map((path, index) => "v1.0:api/" + ["worksheet-get", "range-get"][index] + ".md#GET " + path),
+    ["v1.0:api/workbook-list-worksheets.md#" + lists.worksheets]];
+  const decisions = new Map(change([...readProofs, ...changeProofs]).map(decision => [decision.sourceId, decision]));
+  for (const [index, proof] of changeProofs.entries()) {
+    assert(proof.kind === "omission" && proof.preflights);
+    const row = changeRows[index]!;
+    const entry = changes[index]!;
+    assert.deepEqual([proof.sourceId, proof.transportId, proof.authority, proof.version + ":" + proof.method + " " + proof.path],
+      [row.id, entry.operation.op, entry.operation.op, row.version + ":" + row.request]);
+    assert.deepEqual([proof.scope, proof.target, proof.effect, proof.paging, proof.familyEffect],
+      ["Files.ReadWrite", "me", "write", "single", index ? "create" : "post"]);
+    assert.match(proof.reason, /with Files\.ReadWrite/);
+    assert.match(proof.reason, /file metadata is checked on both sides/);
+    assert.match(proof.reason, /Nothing was verified live\.$/);
+    assert.doesNotMatch(proof.preconditions, /"persistChanges":true|Files\.Read"|\/drives\/|root:/);
+    assert.deepEqual(proof.preflights.map(check => [check.sourceId, check.transportId, check.consumer, check.version, check.method,
+      check.effect, check.scope]), lookups[index]!.map((id, at) => [id, entry.preflights[at]!.id, entry.transport.operationId,
+      "v1.0", "GET", "read", "Files.ReadWrite"]));
+    for (const check of proof.preflights) assert(check.reason.length > 40 && check.sourceId.endsWith(" " + check.path));
+    assert.deepEqual(decisions.get(row.id), { sourceId: row.id, kind: "omission", transportId: entry.operation.op,
+      reason: proof.reason, evidence: row.documentation, preflights: [fileCheck, ...lookups[index]!] });
+  }
+  assert.match(changeProofs[0]!.kind !== "excluded" ? changeProofs[0]!.reason : "", /work or school accounts only.*no pinned request removes a comment/);
+  assert.deepEqual(changeProofs[1]!.kind !== "excluded" && changeProofs[1]!.preflights?.map(check => check.paging), ["page"]);
+});
+
+test("a workbook change proof fails when its registration, page, effect or any repeated read differs", () => {
+  const [comment, sheet] = changeProofs;
+  assert(comment && sheet && comment.kind === "omission" && sheet.kind === "omission" && comment.preflights && sheet.preflights);
+  const base = readProofs;
+  const listed = sheet.preflights[0]!;
+  const failures: readonly (readonly [RegExp, () => unknown])[] = [
+    [/unregistered transport/, () => change([...base, ...changeProofs], registered)],
+    [/registered transport lacks primary proof/, () => change([...base, comment])],
+    [/unreviewed action source/, () => change([...base, { ...comment, familyEffect: "create" }, sheet])],
+    [/unreviewed action source/, () => change([...base, comment, { ...sheet, familyEffect: "post" }])],
+    [/unreviewed action source/, () => change([...base, comment, { ...sheet, familyEffect: undefined }])],
+    [/missing or duplicate preflight/, () => change([...base, { ...comment, preflights: comment.preflights!.slice(0, 1) }, sheet])],
+    [/missing or duplicate preflight/, () => change([...base, { ...comment, preflights: undefined }, sheet])],
+    [/incorrect preflight binding/, () => change([...base, { ...comment, preflights: [...comment.preflights!].reverse() }, sheet])],
+    [/unexpected action lookup/, () => change([...base, comment, { ...sheet,
+      preflights: [{ ...listed, sourceId: "v1.0:api/worksheet-list.md#" + lists.worksheets }] }])],
+    [/incorrect preflight binding/, () => change([...base, comment, { ...sheet,
+      preflights: [{ ...listed, consumer: changes[0]!.transport.operationId }] }])],
+    [/incorrect preflight binding/, () => change([...base, comment, { ...sheet, preflights: [{ ...listed, reason: "" }] }])],
+    [/mismatched paging/, () => change([...base, comment, { ...sheet, preflights: [{ ...listed, paging: "single" }] }])],
+    [/missing delegated scope/, () => change([...base, { ...comment, scope: "Files.Read" }, sheet])],
+    [/missing delegated scope/, () => change([...base, ...changeProofs], withChanges, [...sources, ...changeRows], pages)],
+    [/source route mismatch/, () => change([...base, { ...comment, version: "v1.0" }, sheet])],
+    [/source route mismatch/, () => change([...base, { ...comment, path: own + "/comments/{}/replies" }, sheet])],
+    [/source route mismatch/, () => change([...base, comment, { ...sheet, method: "GET" }])],
+    [/mismatched projection/, () => change([...base, { ...comment, projection: "[]" }, sheet])],
+    [/mismatched preconditions/, () => change([...base, { ...comment,
+      preconditions: comment.preconditions.replace("workbookComment", "newWorksheet") }, sheet])],
+    [/invalid navigation alias/, () => change([...base, { ...comment, kind: "alias" } as Resolution, sheet])],
+    [/untrusted or excluded transport source/, () => change([...base, ...changeProofs], withChanges, [...sources, changeRows[1]!])],
+    [/untrusted or excluded transport source/, () => change([...base, ...changeProofs], withChanges,
+      [...sources.filter(source => source.id !== comment.preflights![1]!.sourceId), ...changeRows])],
+    [/unverified workbook helper/, () => change([...base, ...changeProofs], withChanges,
+      [...sources.filter(source => source !== helperRows[0]), ...changeRows])],
+  ];
+  for (const [index, [rejection, run]] of failures.entries()) assert.throws(run, rejection, String(index));
 });

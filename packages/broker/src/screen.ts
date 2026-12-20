@@ -1,4 +1,4 @@
-import { clientName, opaque, requireValid } from './clients.ts';
+import { clientName as codex, opaque, requireValid, type ClientName } from './clients.ts';
 import { localeFor, messages, type Messages } from './messages.ts';
 export { localeFor } from './messages.ts';
 import type { Identity } from './entra.ts';
@@ -263,7 +263,7 @@ function signIn(language?: string | null) {
     <span aria-hidden="true">${microsoftSymbol}</span><span>${messages(language).signin}</span></button>`;
 }
 
-function account(identity: Identity, language?: string | null) {
+function account(identity: Identity, language?: string | null, clientName?: ClientName) {
   const locale = localeFor(language);
   const text = accountText[locale];
   const { email, oid, tid } = identity;
@@ -279,10 +279,11 @@ function account(identity: Identity, language?: string | null) {
       <dt>${text.tenant}</dt><dd><bdi>(${escape(tid)})</bdi></dd>
       ${email ? '' : `<dt>${text.id}</dt><dd><bdi>(${escape(oid)})</bdi></dd>`}
     </dl></details>
-    ${email ? '' : `<small class="check">${messages(language).checkAccount}</small>`}</div></div>`;
+    ${email ? '' : `<small class="check">${messages(language, clientName).checkAccount}</small>`}</div></div>`;
 }
 
 type Screen = {
+  clientName?: ClientName;
   name: string;
   subtitle?: BrokerOptions['subtitle'];
   stage: 'start' | 'choices' | 'review' | 'confirm' | 'outcome' | 'admin' | 'error';
@@ -296,16 +297,16 @@ type Screen = {
   status?: number;
 };
 
-function progress({ stage, approval, language }: Screen) {
+function progress({ stage, approval, language, clientName = codex }: Screen) {
   const text = messages(language);
   if (stage === 'admin') return text.admin;
   if (stage === 'error') return text.unavailable;
-  if (stage === 'outcome') return clientName;
+  if (stage === 'outcome') return escape(clientName);
   const step = stage === 'start' ? 1 : stage === 'review' ? 3 : 2;
   const total = approval ? 2 : 3;
   const bars = Array.from({ length: total }, (_, i) => i < step ? '<i class="active"></i>' : '<i></i>');
   const separator = { en: ' of ', es: ' de ', ja: '/' }[localeFor(language)];
-  return `<span aria-hidden="true" class="steps">${bars.join('')}</span>${text.step} ${step}${separator}${total} · ${clientName}`;
+  return `<span aria-hidden="true" class="steps">${bars.join('')}</span>${text.step} ${step}${separator}${total} · ${escape(clientName)}`;
 }
 
 export function screen(options: Screen) {
@@ -317,7 +318,7 @@ export function screen(options: Screen) {
   const allow = stage === 'start' ? signIn(options.language) : form?.label ?
     `<button name="decision" value="allow"${described}${form.destructive ? ' class="destructive"' : ''}>${escape(form.label)}
       ${stage === 'choices' ? icon('M4 12h16m-7-7 7 7-7 7') : ''}</button>` : '';
-  const text = messages(options.language);
+  const text = messages(options.language, options.clientName);
   const subtitle = typeof options.subtitle === 'function' ? options.subtitle(options.language ?? null) : options.subtitle;
   const html = `<!doctype html><html lang="${localeFor(options.language)}" data-theme="system"><head><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -326,7 +327,7 @@ export function screen(options: Screen) {
     <body data-stage="${stage}"><main>${brand(name, text, subtitle)}
     ${form ? `<form method="post" action="/oauth/consent"><input type="hidden" name="csrf" value="${escape(form.csrf)}">` : ''}
     <div class="section"><div class="progress">${progress(options)}</div><h1>${escape(title)}</h1>
-    ${identity ? account(identity, options.language) : ''}<div class="content">${content}
+    ${identity ? account(identity, options.language, options.clientName) : ''}<div class="content">${content}
       ${form?.consequence ? `<aside class="warning" id="consequence"><strong>${escape(form.consequence)}</strong></aside>` : ''}
     </div></div>
     ${form ? `<footer class="actions">

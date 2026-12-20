@@ -61,6 +61,16 @@ export function namedCalendar(row: unknown, shared: boolean) {
 
 const groupCalendar = "/me/calendarGroups/{calendarGroup-id}/calendars/{calendar-id}";
 export const occurrenceSegment = "occurrencesView(startDateTime='{startDateTime}',endDateTime='{endDateTime}')";
+export const reminderSegment = "reminderView(startDateTime='{startDateTime}',endDateTime='{endDateTime}')";
+export const reminderPath = "/me/" + reminderSegment;
+export const reminderSource = "v1.0:api/user-reminderview.md#GET /me/reminderView(startDateTime='{}',endDateTime='{}')";
+
+// The pinned example uses quoted UTC dates with seven fractional digits.
+// Validate the complete interval before inserting either literal.
+export function reminderLiteral(value: unknown) {
+  return new Date(instant(value)).toISOString().replace(/Z$/, "0000");
+}
+
 const occurrencePath = "/me/settings/workHoursAndLocations/" + occurrenceSegment;
 const defaultOrNamed = /^\/me\/(?:calendar|calendars\/\{[\w-]+\})\/(?:calendarView|events\/\{[\w-]+\}\/instances)$/;
 
@@ -68,12 +78,29 @@ export function windowPath(spec: ReadSpec) {
   const groupView = spec.path === groupCalendar + "/calendarView";
   const instances = spec.path === groupCalendar + "/events/{event-id}/instances";
   const hours = spec.path === occurrencePath;
+  const reminders = spec.path === reminderPath || spec.op === "calendar.personal.reminders" ||
+    spec.produces?.kind === "calendar.reminderEvent";
   const reserved = ["calendar.groups.view", "calendar.groups.instances", "calendar.work.occurrences"].includes(spec.op);
-  if (!groupView && !instances && !hours && !reserved && !("calendarWindow" in spec)) return;
+  if (!groupView && !instances && !hours && !reminders && !reserved && !("calendarWindow" in spec)) return;
   const fail = () => { throw new Error("Invalid calendar window"); };
+  // sharedCalendar separately closes the paths, fields and protected parent chain.
+  if (spec.method === "GET" && spec.sharedResource === "calendar" && spec.calendarWindow === true &&
+      spec.paging === "page" && spec.args?.startDateTime === "dateTime" && spec.args.endDateTime === "dateTime" &&
+      (spec.op === "calendar.shared.view" && spec.path === "/users/{user-id}/calendar/calendarView" ||
+       spec.op === "calendar.shared.instances" && spec.path === "/users/{user-id}/calendar/events/{event-id}/instances")) return "query";
   if (spec.method !== "GET" || spec.calendarWindow !== true || spec.paging !== "page" ||
       spec.args?.startDateTime !== "dateTime" || spec.args.endDateTime !== "dateTime" ||
       !Object.values(spec.ids ?? {}).every(key => spec.args?.[key] === "id" && spec.consumes?.[key])) return fail();
+  if (reminders) {
+    const time = { dateTime: "string", timeZone: "string" };
+    const fields = { eventId: "id", eventSubject: { nullable: "string" }, eventStartTime: time, eventEndTime: time, reminderFireTime: time };
+    if (spec.path !== reminderPath || spec.op !== "calendar.personal.reminders" || spec.operationId !== reminderSource ||
+        spec.documentation !== "user-reminderview" || spec.version !== "v1.0" || spec.scope !== "Calendars.ReadBasic" ||
+        !spec.skipSelect || !spec.skipTop || spec.filter || spec.matchArgs || spec.expandParent || spec.consumes || spec.ids ||
+        spec.produces?.field !== "eventId" || spec.produces.kind !== "calendar.reminderEvent" ||
+        Object.keys(spec.args).length !== 2 || JSON.stringify(spec.fields) !== JSON.stringify(fields)) return fail();
+    return "utc";
+  }
   if (!reserved && defaultOrNamed.test(spec.path)) return "query";
   if (spec.version !== "v1.0" || spec.skipSelect || spec.skipTop || spec.filter || spec.matchArgs) return fail();
   if (hours) {

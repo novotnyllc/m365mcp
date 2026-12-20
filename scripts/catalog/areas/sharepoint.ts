@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { changes } from "../../../packages/graph/src/changes/sharepoint.ts";
-import { reads } from "../../../packages/graph/src/reads/sharepoint.ts";
+import { assertTermRoutes, termSelections } from "./sharepoint-terms.proofs.ts";
+import { pendingSiteReads, reads } from "../../../packages/graph/src/reads/sharepoint.ts";
 import type { Resolution } from "../resolution.ts";
 import type { Area, Evidence, Family, Rule, Source } from "../families.ts";
 
@@ -428,7 +429,9 @@ function definitionChange(row: Source) {
 
 // Verify each exact navigation against its own pinned schemas and the resource
 // definition in the same version. A similarly named method cannot stand in.
-export function assertEvidence({ sources, models, resourcePages }: Evidence) {
+export function assertEvidence(input: Evidence) {
+  assertTermRoutes(input);
+  const { sources, models, resourcePages } = input;
   for (const row of sources) {
     if (row.topic !== "SharePoint") continue;
     const change = definitionChange(row);
@@ -502,7 +505,7 @@ export const area: Area = {
 };
 
 function selection(sourceId: string, reason: string, id?: string) {
-  const transport = reads.find(({ transport: t }) =>
+  const transport = [...reads, ...pendingSiteReads].find(({ transport: t }) =>
     (!id || t.id === id) && (t.operationId === sourceId || t.version + ":" + t.operationId === sourceId))?.transport;
   assert(transport, "missing SharePoint read " + sourceId);
   const omission = transport.operationId === sourceId;
@@ -664,6 +667,16 @@ export const resolutions: readonly Resolution[] = [
   ...pair("v1.0:api/webpart-getposition.md#GET /sites/{}/pages/{}/microsoft.graph.sitePage/webParts/{}/getPositionOfWebPart",
     "beta:api/webpart-getposition.md#GET /sites/{}/pages/{}/microsoft.graph.sitePage/webParts/{}/getPositionOfWebPart",
     "Read placement only for the verified page-wide web part without treating coordinates as references."),
+  selection("v1.0:sites.lists.items.GetDriveItem",
+    "Use the existing site permission for file metadata. Require local tenant, site collection, web, list and item IDs."),
+  selection("v1.0:api/itemactivity-list.md#GET /sites/{}/lists/{}/activities",
+    "Read only activity times for this list. The documented request allows no query options. Cap each page locally."),
+  selection("v1.0:api/itemactivity-list.md#GET /sites/{}/lists/{}/items/{}/activities",
+    "Keep the site, list and item references. Read only activity times, with the same local cap and no query options."),
+  selection("v1.0:sites.analytics.GetAllTime",
+    "Use the selected site's all-time aggregate with counts and data quality flags. Do not return activities or identities."),
+  selection("v1.0:sites.analytics.GetLastSevenDays",
+    "Use this site's seven-day aggregate without individual activities, custom intervals or item analytics."),
   ...pair("v1.0:sites.ListOperations", "beta:sites.ListOperations",
     "Read progress on this site without operation results, error details or URLs."),
   ...pair("v1.0:sites.lists.ListOperations", "beta:sites.lists.ListOperations",
@@ -678,8 +691,7 @@ export const resolutions: readonly Resolution[] = [
     "Recheck the site’s term set and original group before issuing a site-scoped set reference."),
   selection("v1.0:sites.termStore.sets.ListChildren",
     "List localized labels for terms immediately under the verified set on this site."),
-  ...pair("v1.0:sites.termStore.sets.GetTerms", "beta:sites.termStore.sets.GetTerms",
-    "Check one top-level term against the same site and set before reading its labels and dates."),
+  ...termSelections,
   selection("v1.0:sites.termStore.sets.terms.ListChildren",
     "Read child labels only within one top-level term of this site’s selected set."),
   selection("v1.0:sites.termStore.sets.ListRelations",

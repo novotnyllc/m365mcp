@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { selfEvidence, workPlans } from "./provenance-self.ts";
+import { chatSelfEvidence, selfEvidence, workPlans } from "./provenance-self.ts";
 import type { Source } from "./families.ts";
 
 test("signed-in work setting aliases require explicit user limits, exact templates and schema parity", () => {
@@ -25,4 +25,30 @@ test("signed-in work setting aliases require explicit user limits, exact templat
   }
   evidence.groupSchemas.set(sources[0]!.id, "different");
   assert.throws(() => selfEvidence("v1.0", page, evidence));
+});
+
+test("delegated chat aliases cannot borrow application selectors or mismatched schemas", () => {
+  const page = [
+    "To get the chats of the specified user (who is the signed-in user) in the organization using delegated permission:",
+    '<!-- { "blockType": "ignored" } -->', "```http", "GET /me/chats", "GET /users/{user-id | user-principal-name}/chats", "```", "",
+    "To get the chats of the specified user (who may not be signed in or is different from the signed-in user) in the organization, using application permission:",
+  ].join("\n");
+  for (const version of ["v1.0", "beta"]) {
+    const sources: Source[] = ["me", "users"].map(selector => ({
+      kind: "operation", topic: "Teams", subgroup: "chats", method: "GET", selector, version,
+      operationId: selector + ".ListChats", id: version + ":" + selector + ".ListChats",
+      path: selector === "me" ? "/me/chats" : "/users/{user-id}/chats", grouped: [], body: false, unusual: false,
+      parameters: selector === "me" ? ["$top"] : ["user-id", "$top"], documentation: ["chat-list"], scopes: ["Chat.ReadBasic"],
+    }));
+    const evidence = { sources, pageScopes: new Map([[version + ":api/chat-list.md", ["Chat.ReadBasic"]]]),
+      groupSchemas: new Map(sources.map(s => [s.id, "shared"])) };
+    assert.equal(chatSelfEvidence(version, page, evidence).sourceId, version + ":users.ListChats");
+    for (const invalid of ["who is the signed-in user", "delegated permission", "application permission", "GET /me/chats"]) {
+      assert.throws(() => chatSelfEvidence(version, page.replace(invalid, ""), evidence));
+    }
+    assert.throws(() => chatSelfEvidence(version, page, { ...evidence, pageScopes: new Map() }));
+    assert.throws(() => chatSelfEvidence(version, page, { ...evidence, sources: sources.map(s => ({ ...s, parameters: [] })) }));
+    evidence.groupSchemas.set(version + ":me.ListChats", "changed");
+    assert.throws(() => chatSelfEvidence(version, page, evidence));
+  }
 });
