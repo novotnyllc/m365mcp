@@ -1,10 +1,10 @@
 import { GraphError } from "./mail.ts";
 import { backoff } from "./transport.ts";
 
-export function request(url: URL, bearer: string, controller: AbortController, method: "GET" | "POST", body?: string) {
+export function request(url: URL, bearer: string, controller: AbortController, method: "GET" | "POST" | "PATCH", body?: string) {
   const headers = new Headers({ Authorization: "Bearer " + bearer, Accept: "application/json" });
   if (body !== undefined) headers.set("Content-Type", "application/json");
-  const wire = method === "POST" ? { method, body } : { method };
+  const wire = method !== "GET" ? { method, body } : { method };
   return new Request(url, { ...wire, headers,
     redirect: "manual", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(12_000)]) });
 }

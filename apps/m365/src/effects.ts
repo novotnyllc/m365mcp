@@ -1,3 +1,4 @@
+import { filingAction } from "./approval-mail-filing.ts";
 import { Buffer } from "node:buffer";
 import { digest, opaque, requireValid } from "@m365mcp/broker/src/clients.ts";
 import type { Signals } from "@m365mcp/broker/src/signals.ts";
@@ -146,7 +147,7 @@ export function effects(sql: SqlStorage, keys: Keyring, reader: MailReader, sele
   // references. Other resources use the resolved target, never the request token.
   function lockKey(grant: Grant, op: string, review: EffectReview) {
     const owner = subject(grant.identity);
-    if (mailApprovals.has(op) || op === "mail.createReplyAll" || op === "mail.createForward" ||
+    if (mailApprovals.has(op) || filingAction(op) || op === "mail.createReplyAll" || op === "mail.createForward" ||
         op === "mail.messages.organize" || op === "mail.recall" ||
         op === "mail.unsubscribe" || op === "mail.folders.markRead") return owner;
     if (!review.target || !/^[A-Za-z0-9_-]{43}$/.test(review.target)) throw new GraphError("unavailable");

@@ -1,3 +1,4 @@
+import { filingApproval, filingAction } from "./approval-mail-filing.ts";
 import type { ChangeContract } from "@m365mcp/graph/src/change.ts";
 import { changes as mail, disableRule } from "@m365mcp/graph/src/changes/mail.ts";
 import { actions, draftActions } from "@m365mcp/graph/src/changes/mail-actions.ts";
@@ -207,6 +208,7 @@ const text = new Map<string, Wording>([
 
 // Only the reviewed instance can use an action's translated instructions.
 export function approvedChange(change: ChangeContract): ApprovedChange {
+  if (filingAction(change.right.id)) return filingApproval(change);
   if (meetings.includes(change)) return meetingApproval(change);
   if (excel.includes(change)) return excelApproval(change);
   if (documents.includes(change) || homeChanges.includes(change)) return documentApproval(change);

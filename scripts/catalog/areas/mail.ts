@@ -1,3 +1,4 @@
+import { filingResolutions } from "./mail-filing.proofs.ts";
 import { mailDeltaReads } from "../../../packages/graph/src/reads/mail-delta.ts";
 import { copy, draftActions, recall, unsubscribe } from "../../../packages/graph/src/changes/mail-actions.ts";
 import { changes, disableRule } from "../../../packages/graph/src/changes/mail.ts";
@@ -250,6 +251,9 @@ export const area: Area = { topic: "Mail", rules: [
     "POST forward": ["forward a message immediately", "send", delivery],
     "POST reply": ["reply immediately", "send", delivery],
     "POST replyAll": ["reply to all immediately", "send", delivery],
+    // message-send documents a bodyless action and a 202 acknowledgment. A preceding
+    // GET cannot bind the recipients, body or attachments at dispatch. The documented
+    // contract lacks a version condition, so never substitute this for a reviewed send.
     "POST send": ["send a mutable existing draft", "send existing draft", "Withhold unless the exact approved draft can be guaranteed at dispatch."],
     "POST copy": ["copy a message to a folder", "copy"],
     "POST move": ["move a message to a folder", "move"],
@@ -551,4 +555,5 @@ export const deltaResolutions = [
 export const resolutions: readonly Resolution[] = [
   ...mailboxResolutions, ...actionResolutions, ruleResolution, ...sharedResolutions, ...groupResolutions,
   ...deltaResolutions, copyResolution, ...draftResolutions,
+  ...filingResolutions,
 ];
