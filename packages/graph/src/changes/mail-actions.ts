@@ -1,8 +1,8 @@
 import { defineChange } from "../change.ts";
 
-// Offline review only. Registration is a separate decision.
-export const actions = [
-  defineChange({ mailAction: "mail.recall" }),
-  defineChange({ mailAction: "mail.unsubscribe" }),
-  defineChange({ mailAction: "mail.folders.markRead" }),
-] as const;
+// Integration selects these by identity. The deprecated private preview
+// descriptor stays available only for denial tests and review.
+export const recall = defineChange({ mailAction: "mail.recall" });
+export const unsubscribe = defineChange({ mailAction: "mail.unsubscribe" });
+export const reviewedActions = Object.freeze([recall, unsubscribe] as const);
+export const actions = Object.freeze([...reviewedActions, defineChange({ mailAction: "mail.folders.markRead" })] as const);
