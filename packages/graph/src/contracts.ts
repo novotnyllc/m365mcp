@@ -5,7 +5,7 @@ import { fieldName, identifier, identifiers, projection, type Fields } from "./p
 import { calendarChecks, calendarWindow, namedCalendar, schedulePolicy, scheduleQuery, smtp, smtpList, windowDays, occurrenceSegment, windowPath } from "./calendar-guard.ts";
 import { checkHostedType, teamsMessage, tenantParticipant, validateTeams } from "./teams-text.ts";
 import { checkTaskContainer, isTaskDelta, taskContainerPolicy, taskRow, validateTaskData, type TaskData } from "./task-data.ts";
-import { pagePart, sitePolicy, siteQuery } from "./site-guard.ts";
+import { checkLibrarySite, libraryItem, pagePart, sitePolicy, siteQuery } from "./site-guard.ts";
 import { mailDeltaRow, mailDeltaSelect, validateMailDelta } from "./mail-delta.ts";
 import { groupMailPolicy } from "./group-mail.ts";
 import { sharedPolicy, type Workload } from "./shared-peer.ts";
@@ -327,7 +327,7 @@ function parameters(spec: ReadSpec) {
         !spec.fields.eTag && !spec.fields.file && !spec.fields.package && spec.consumes?.driveId?.kind === "files.drive" &&
         spec.matchArgs?.["parentReference.driveId"] === "driveId");
     }
-    if (spec.localItem !== undefined && !spec.rootEvidence) {
+    if (spec.localItem !== undefined && !spec.rootEvidence && spec.op !== libraryItem) {
       const drive = spec.matchArgs?.["parentReference.driveId"];
       const slot = /^\/drives\/\{([\w-]+)\}\//.exec(spec.path)?.[1];
       requireSpec(spec.localItem === true && slot && drive && ids[slot] === drive && args[drive] === "driveId" &&
@@ -490,6 +490,7 @@ export function defineRead(descriptor: ReadSpec) {
     select.add("driveType");
   }
   if (spec.method === "GET" && spec.localItem) select.add("remoteItem");
+  if (op === libraryItem) select.add("deleted");
   if (spec.method === "GET" && spec.workbookEvidence) for (const key of workbookFields) select.add(key);
   if (spec.method === "GET" && spec.fileEvidence) for (const key of fileChecks) select.add(key);
   if (memberLookup) for (const field of memberFields) select.add(field);
@@ -606,6 +607,7 @@ export function defineRead(descriptor: ReadSpec) {
         throw new GraphError("provider_error");
       }
       if (spec.method === "GET" && spec.driveSearch) checkDriveHit(row);
+      if (op === libraryItem) checkLibrarySite(row, args.siteId, identity?.tid);
       if (spec.method === "GET" && spec.localItem && property(row, ["remoteItem"]) != null) {
         throw new GraphError("provider_error");
       }
