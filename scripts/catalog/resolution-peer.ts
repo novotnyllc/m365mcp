@@ -1,0 +1,64 @@
+import assert from "node:assert/strict";
+import { calendarMemberLookup, sharedCalendarReads } from "../../packages/graph/src/reads/calendar-shared.ts";
+import { memberLookup, sharedPeopleReads } from "../../packages/graph/src/reads/people-shared.ts";
+import { directory, type sharedMailEvidence } from "./resolution-shared-mail.ts";
+
+const issuers = { people: memberLookup.transport, calendar: calendarMemberLookup.transport };
+const reviewed = new Map([memberLookup, calendarMemberLookup, ...sharedCalendarReads, ...sharedPeopleReads]
+  .map(({ transport }) => [transport.id, transport]));
+
+// Descriptor equality includes all protected inputs, outputs, projections, and
+// paging. Prove the auxiliary wire requests against their own sources as well.
+export const peerEvidence: typeof sharedMailEvidence = (t, source, registry, lookup, pages) => {
+  const p = JSON.parse(t.preconditions);
+  const expected = reviewed.get(t.id);
+  if (!expected) {
+    assert(!p.sharedMember && !p.sharedResource && !p.sharedHelpers &&
+      !source.id.startsWith("v1.0:concepts/outlook-get-shared-contacts-folders.md#"), "unexpected delegated request");
+    return;
+  }
+  assert.deepEqual(t, expected, "delegated descriptor mismatch");
+  const workload = p.sharedMember ?? p.sharedResource;
+  assert((workload === "calendar" || workload === "people") && t.method === "GET" && t.target === "users" &&
+    t.effect === "read" && t.authority === t.id);
+  const calendar = workload === "calendar";
+  const issuer = calendar ? issuers.calendar : issuers.people;
+  if (p.sharedMember) {
+    assert(source.id === directory && t.id === issuer.id && t.scope === "User.Read.All" &&
+      !p.sharedResource && !p.sharedHelpers && t.paging === "page");
+    assert.deepEqual(p.filter, { field: "mail", op: "eq", arg: "email" });
+    assert.deepEqual(p.args, { email: "smtp" });
+    assert.deepEqual(p.produces, { field: "id", kind: calendar ? "calendar.sharedPeer" : "people.member" });
+    return;
+  }
+  assert.deepEqual(registry.get(issuer.id), issuer, "missing delegated issuer");
+  assert.deepEqual(p.consumes.userId, { kind: calendar ? "calendar.sharedPeer" : "people.member", from: [issuer.id] });
+  const member = "v1.0:users.user.GetUser";
+  const check = lookup(member);
+  assert(check?.group.status === "review" && check.group.effect === "read" && check.source.kind === "operation" &&
+    check.source.id === member && check.source.method === "GET" && check.source.path === "/users/{user-id}" &&
+    check.source.documentation.includes("user-get") && check.source.scopes.includes("User.Read.All") &&
+    pages.get("v1.0:api/user-get.md")?.includes("User.Read.All"), "missing current member check");
+  const common = { method: "GET", version: "v1.0", consumer: t.operationId, body: null };
+  const helpers: unknown[] = [{ ...common, operationId: "users.user.GetUser", path: "/users/{user-id}",
+    documentation: "user-get", scope: "User.Read.All", authority: issuer.id,
+    select: ["id", "mail", "userType", "externalUserState", "creationType", "accountEnabled"] }];
+  const ids = [member];
+  const parentId = calendar ? "calendar.shared.primary" : "people.shared.folder";
+  if (t.id !== parentId && (calendar || t.id.startsWith("people.shared."))) {
+    const parent = registry.get(parentId);
+    assert(parent && parent.scope === (calendar ? "Calendars.Read.Shared" : "Contacts.Read.Shared"));
+    assert.deepEqual(parent, reviewed.get(parentId));
+    const id = calendar ? "v1.0:users.GetCalendar" : parent.operationId;
+    const proof = lookup(id);
+    assert(proof?.group.status === "review" && proof.group.effect === "read" &&
+      proof.source.id === id && proof.source.method === "GET" && proof.source.scopes.includes(parent.scope) &&
+      pages.get(calendar ? "v1.0:api/calendar-get.md#" + id : id)?.includes(parent.scope), "missing delegated parent");
+    helpers.push({ ...common, operationId: parent.operationId, path: parent.path, documentation: parent.documentation,
+      scope: parent.scope, authority: parentId, select: calendar
+        ? ["id", "canViewPrivateItems", "owner", "canShare", "isDefaultCalendar", "isSharedWithMe"] : ["id"] });
+    ids.push(id);
+  }
+  assert.deepEqual(p.sharedHelpers, helpers);
+  return ids;
+};

@@ -161,14 +161,27 @@ test("colleague reads select one current member and omit hidden and unrequested 
     ["awards", "profile/awards", issued, false],
     ["patents", "profile/patents", { ...name, isPending: false, issuedDate: null }, false],
   ] as const) {
-    const data = { ...row, description: "PRIVATE", id: "PRIVATE", accountEnabled: true, notes: "PRIVATE" };
+    const data = { ...row, allowedAudiences: "organization", description: "PRIVATE", id: "PRIVATE", accountEnabled: true, notes: "PRIVATE" };
     replies.push(member, single ? data : { value: [data] }, member);
     const result = await reader.read(grant, "people.colleague." + op, args);
     assert.deepEqual(result.items, [row]);
     const version = path.startsWith("profile/") ? "beta" : "v1.0";
     assert.equal(requests.at(-2)?.pathname, "/" + version + "/users/" + member.id + "/" + path);
-    assert.equal(requests.at(-2)?.searchParams.get("$select"), Object.keys(row).join(","));
+    assert.equal(requests.at(-2)?.searchParams.get("$select"), Object.keys(row).join(",") + (version === "beta" ? ",allowedAudiences" : ""));
   }
   replies.push(member, { ...name, mail: null }, other);
   await assert.rejects(reader.read(grant, "people.colleague.manager", args));
+});
+
+test("a colleague profile requires explicit organizational visibility on every returned item", async t => {
+  const { reader, grant, replies, select } = setup(t);
+  const peer = await select();
+  const item = { displayName: "Example", allowedAudiences: "everyone" };
+  const op = "people.colleague.projects";
+  replies.push(member, { value: [item] }, member);
+  assert.deepEqual((await reader.read(grant, op, peer)).items, [{ displayName: "Example" }]);
+  for (const allowedAudiences of [undefined, null, "me", "family", "contacts", "groupMembers", "unknownFutureValue"]) {
+    replies.push(member, { value: [item, { displayName: "PRIVATE", allowedAudiences }] }, member);
+    await assert.rejects(reader.read(grant, op, peer), { code: "unavailable" });
+  }
 });
