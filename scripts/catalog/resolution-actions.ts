@@ -89,7 +89,7 @@ export function actionProof(t: ChangeTransport): Action | undefined {
     return { topic: "Tasks", effect: bucket ? "create" : "create or assign", sourceId: "v1.0:" + operation,
       checks: [{ sourceId: "v1.0:planner.GetPlans", documentation: "plannerplan-get", scope: "Tasks.ReadWrite" }] };
   }
-  if (p.plannerAction !== undefined || /^tasks\.planner\.(?:moveInBucket|moveInProgress|moveUnassigned|checkStep)$/.test(t.id) ||
+  if (p.plannerAction !== undefined || /^tasks\.planner\.(?:moveBucket|moveInBucket|moveInProgress|moveUnassigned|checkStep)$/.test(t.id) ||
       /^planner\.tasks\.Update(?:Bucket|Progress|AssignedTo)TaskBoardFormat$/.test(t.operationId)) return plannerProof(t);
   if (t.id === "tasks.planner.addStep" || p.checklist !== undefined || t.operationId === "planner.tasks.UpdateDetails") {
     const [task, details] = t.preflights;

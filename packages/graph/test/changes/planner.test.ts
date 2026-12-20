@@ -12,8 +12,10 @@ const anchor = "A".repeat(28);
 const key = "00000000-0000-4000-8000-000000000001";
 const other = "00000000-0000-4000-8000-000000000002";
 const origin = "https://graph.microsoft.com/v1.0/planner/tasks/";
+const bucketRoot = "https://graph.microsoft.com/v1.0/planner/buckets/";
 const existing = { [key]: { title: "Measure", isChecked: false }, [other]: { title: "Count", isChecked: true } };
 const views = {
+  moveBucket: "",
   moveInBucket: "bucketTaskBoardFormat", moveInProgress: "progressTaskBoardFormat",
   moveUnassigned: "assignedToTaskBoardFormat", checkStep: "details",
 } as const;
@@ -39,12 +41,13 @@ async function fixture(t: TestContext, name: Action, after = false) {
     identity: { tid: "tenant", oid: "user" }, clientId: "app", lineage: "line", generation: 1, revision: 1,
     rev: "rev", policyVersion: "policy", rights: [...reads, ...plannerChanges].map(e => e.right), recheck() {},
     dispatch(id, prepare) {
-      assert.ok(id === "tasks.planner.assigned" || id === entry.right.id);
+      assert.ok(["tasks.planner.assigned", "tasks.planner.plans", "tasks.planner.buckets", entry.right.id].includes(id));
       return prepare("synthetic")();
     },
   };
   const format = "/" + views[name];
   const step = name === "checkStep";
+  const column = name === "moveBucket";
   const field = name === "moveUnassigned" ? "unassignedOrderHint" : "orderHint";
   const calls: Request[] = [];
   const row = (id: string, title: string): Row => ({ id, title, "@odata.etag": '"parent"', planId: "P".repeat(28),
@@ -54,6 +57,10 @@ async function fixture(t: TestContext, name: Action, after = false) {
   const previous: Row = { id: task, "@odata.etag": 'W/"original"', orderHintsByAssignee: {},
     ...(step ? { checklist: structuredClone(existing) } : { [field]: after ? "early" : "recent" }) };
   const reference: Row = { id: anchor, "@odata.etag": '"relative"', orderHintsByAssignee: {}, [field]: "middle" };
+  if (column) {
+    Object.assign(previous, { planId: selected.planId, name: selected.title });
+    Object.assign(reference, { planId: selected.planId, name: relative.title });
+  }
   const saved: Row = { ...previous, "@odata.etag": 'W/"next"',
     ...(step ? { checklist: { ...existing, [key]: { title: "Measure", isChecked: true } } } : { [field]: after ? "z" : "a" }) };
   const behavior = { receipt: () => Response.json(saved), after: () => {} };
@@ -61,6 +68,12 @@ async function fixture(t: TestContext, name: Action, after = false) {
   t.mock.method(globalThis, "fetch", async (request: Request) => {
     if (request.url.startsWith("https://graph.microsoft.com/v1.0/me/planner/tasks?")) {
       return Response.json({ value: [selected, relative] });
+    }
+    if (request.url.startsWith("https://graph.microsoft.com/v1.0/me/planner/plans?")) {
+      return Response.json({ value: [{ id: selected.planId, title: "Launch", createdDateTime: null }] });
+    }
+    if (request.url.startsWith("https://graph.microsoft.com/v1.0/planner/plans/" + selected.planId + "/buckets?")) {
+      return Response.json({ value: [previous, reference] });
     }
     calls.push(request);
     assert.equal(request.redirect, "manual");
@@ -72,6 +85,8 @@ async function fixture(t: TestContext, name: Action, after = false) {
     }
     assert.equal(request.method, "GET");
     switch (request.url) {
+      case bucketRoot + task: return Response.json(writes.length ? saved : previous);
+      case bucketRoot + anchor: return Response.json(reference);
       case origin + task: return Response.json(selected);
       case origin + anchor: return Response.json(relative);
       case origin + task + format: return Response.json(writes.length ? saved : previous);
@@ -79,11 +94,13 @@ async function fixture(t: TestContext, name: Action, after = false) {
       default: assert.fail("unexpected selector");
     }
   });
-  const items = (await reader.read(grant, "tasks.planner.assigned", {})).items;
+  const items = column ? (await reader.read(grant, "tasks.planner.buckets", {
+    plannerPlanId: (await reader.read(grant, "tasks.planner.plans", {})).items[0]?.id,
+  })).items : (await reader.read(grant, "tasks.planner.assigned", {})).items;
   const plannerTaskId = items[0]?.id;
   const anchorId = items[1]?.id;
   const args = step ? { plannerTaskId, stepTitle: "Measure", isChecked: true } :
-    { plannerTaskId, anchorId, position: after ? "after" : "before" };
+    { [column ? "plannerBucketId" : "plannerTaskId"]: plannerTaskId, anchorId, position: after ? "after" : "before" };
   const action = (override: Row = {}, allowed = grant) => entry.plan(allowed, { ...args, ...override }, reader);
   return { action, selected, relative, previous, reference, saved, grant, writes, calls, behavior, plannerTaskId,
     expected: step ? { checklist: { [key]: { "@odata.type": "microsoft.graph.plannerChecklistItem", isChecked: true } } } :
@@ -98,15 +115,16 @@ for (const name of Object.keys(views) as Action[]) {
     assert.ok(review.target && review.expiresAt && review.expiresAt > Date.now());
     assert.doesNotMatch(JSON.stringify(review), /ref_|original|middle|00000000|TTTTTTTT|AAAAAAA/);
     assert.match(JSON.stringify(review.fields), /Prepare.*(?:Submit|Measure).*notifications/);
+    if (name === "moveUnassigned") assert.match(JSON.stringify(review), /future assignees/);
     const send = plan.prepare(review, "synthetic");
     assert.deepEqual(await send(), { status: "Completed" });
     const [request] = writes;
     assert.ok(request && writes.length === 1);
-    assert.equal(request.url, origin + task + "/" + views[name]);
+    assert.equal(request.url, name === "moveBucket" ? bucketRoot + task : origin + task + "/" + views[name]);
     assert.equal(request.headers.get("If-Match"), 'W/"original"');
     assert.equal(request.headers.get("Prefer"), "return=representation");
     assert.deepEqual(await request.json(), expected);
-    assert.equal(calls.length, name === "checkStep" ? 7 : 13);
+    assert.equal(calls.length, name === "checkStep" || name === "moveBucket" ? 7 : 13);
     await assert.rejects(send());
     assert.throws(() => plan.prepare(review, "synthetic"));
     assert.equal(writes.length, 1);
@@ -190,6 +208,35 @@ for (const failure of ["missing", "empty", "conflict", "tag", "identity", "direc
     const send = plan.prepare(await plan.review(), "synthetic");
     assert.deepEqual(await send(), failure === "conflict" ? { status: "Rejected", conflict: true } : { status: "Unknown" });
     await assert.rejects(send());
+    assert.equal(writes.length, 1);
+  });
+}
+
+test("bucket columns require two distinct protected buckets in one plan and the original plan read", async t => {
+  const { action, grant, previous, reference, writes, plannerTaskId } = await fixture(t, "moveBucket");
+  assert.throws(() => action({ plannerBucketId: task }));
+  assert.throws(() => action({ name: "Rename" }));
+  await assert.rejects(action({ anchorId: plannerTaskId }).review());
+  await assert.rejects(action({}, { ...grant, rights: grant.rights.filter(r => r.id !== "tasks.planner.plans") }).review());
+  reference.planId = "Q".repeat(28);
+  await assert.rejects(action().review());
+  reference.planId = previous.planId;
+  const plan = action();
+  const review = await plan.review();
+  reference.name = "Changed";
+  assert.deepEqual(await plan.prepare(review, "synthetic")(), { status: "Rejected", conflict: true });
+  assert.equal(writes.length, 0);
+});
+
+for (const drift of ["anchor", "plan", "rename", "sameSide"]) {
+  test("bucket receipt cannot prove ordering after drift in " + drift, async t => {
+    const { action, reference, saved, behavior, writes } = await fixture(t, "moveBucket");
+    if (drift === "anchor") behavior.after = () => { reference.orderHint = "z"; };
+    if (drift === "plan") saved.planId = "Q".repeat(28);
+    if (drift === "rename") saved.name = "Changed";
+    if (drift === "sameSide") saved.orderHint = "z";
+    const plan = action();
+    assert.deepEqual(await plan.prepare(await plan.review(), "synthetic")(), { status: "Unknown" });
     assert.equal(writes.length, 1);
   });
 }

@@ -265,7 +265,8 @@ test("Planner proof pins the details and both board lookups to independent refer
     const step = t.id === "tasks.planner.checkStep";
     const lookup = "v1.0:" + t.operationId.replace(".Update", ".Get");
     const pair = ["v1.0:planner.GetTasks", lookup];
-    assert.deepEqual(proof?.checks.map(c => c.sourceId), step ? pair : [...pair, ...pair]);
+    assert.deepEqual(proof?.checks.map(c => c.sourceId),
+      t.id === "tasks.planner.moveBucket" ? [lookup, lookup] : step ? pair : [...pair, ...pair]);
     assert.equal(proof?.sourceId, "v1.0:" + t.operationId);
     assert.throws(() => actionProof({ ...t, scope: "Group.ReadWrite.All" }));
     assert.throws(() => actionProof({ ...t, preflights: t.preflights.slice(0, -1) }));

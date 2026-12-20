@@ -240,6 +240,7 @@ function verifyBinding(binding: Binding, proof: Exclude<Resolution, { kind: "exc
 // Distinct rights for disjoint fields on a single wire operation. Never
 // multiply inventory rows or use the primary right for the second action.
 const taskEdits = new Map([
+  ["v1.0:planner.UpdateBuckets", ["name", "position"]],
   ["v1.0:planner.tasks.UpdateDetails", ["title", "isChecked"]],
   ["v1.0:planner.UpdateTasks", ["title", "percentComplete"]],
   ["v1.0:me.todo.lists.UpdateTasks", ["title", "status"]],
@@ -257,8 +258,8 @@ function checkSibling(first: Exclude<Resolution, { kind: "excluded" }>, second: 
   const b = JSON.parse(second.preconditions);
   assert.deepEqual(a.fields, [pair[0]], "unreviewed primary field");
   assert.equal(a.fixed, undefined, "unexpected primary fixed field");
-  if (pair[1] === "isChecked") {
-    assert.deepEqual(b.fields, ["isChecked"], "overlapping or unreviewed sibling field");
+  if (pair[1] === "isChecked" || pair[1] === "position") {
+    assert.deepEqual(b.fields, [pair[1]], "overlapping or unreviewed sibling field");
     assert.equal(b.fixed, undefined, "unexpected sibling fixed field");
   } else {
     assert.deepEqual(b.fields, [], "completion cannot accept dynamic fields");
@@ -271,6 +272,11 @@ function checkSibling(first: Exclude<Resolution, { kind: "excluded" }>, second: 
       a.status === 204 && b.status === 200 && b.plannerAction === "checkStep" && b.prefer === "return=representation" &&
       first.preflights?.[1]?.sourceId === "v1.0:planner.tasks.GetDetails" &&
       second.preflights?.[1]?.sourceId === "v1.0:planner.tasks.GetDetails", "unreviewed checklist change");
+  } else if (first.sourceId === "v1.0:planner.UpdateBuckets") {
+    assert(first.transportId === "tasks.planner.renameBucket" && second.transportId === "tasks.planner.moveBucket" &&
+      a.status === 204 && b.status === 200 && b.plannerAction === "moveBucket" && b.prefer === "return=representation" &&
+      first.preflights?.[0]?.sourceId === "v1.0:planner.GetBuckets" &&
+      second.preflights?.[1]?.sourceId === "v1.0:planner.GetBuckets", "unreviewed bucket order");
   } else assert.equal(a.status, b.status, "sibling target or guard mismatch");
   for (const key of ["ids", "consumes", "guard"]) {
     assert.deepEqual(a[key], b[key], "sibling target or guard mismatch");

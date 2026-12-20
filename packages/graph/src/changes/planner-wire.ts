@@ -3,12 +3,13 @@ import { z } from "zod";
 import { changeResult, effectReceipt, receiptRevision } from "../effect-receipt.ts";
 import type { EffectOutcome, EffectPlan, EffectReview } from "../effects.ts";
 import { GraphError } from "../mail.ts";
-import { boardRoute, type Board } from "../planner-board.ts";
+import { boardRoute } from "../planner-board.ts";
 import { referenceExample, referencePattern } from "../references.ts";
 import { backoff, type GraphGrant, type MailReader } from "../transport.ts";
-import { current, inspectFormat, plainTitle, requireState, summarize, taskKey, update, verifyResult } from "./planner-state.ts";
+import { current, inspectFormat, plainTitle, requireState, summarize, taskKey, update, verifyResult, type Order } from "./planner-state.ts";
 
 const actions = {
+  moveBucket: ["bucketColumn", "Reorder a Planner bucket", "Reordenar un depósito de Planner", "Planner のバケットを並べ替え"],
   moveInBucket: ["bucketOrder", "Reorder a Planner task in its bucket", "Reordenar una tarea de Planner en su depósito", "Planner のバケット内でタスクを並べ替え"],
   moveInProgress: ["progressOrder", "Reorder a Planner task in its progress column", "Reordenar una tarea de Planner en su columna de progreso", "Planner の進捗列内でタスクを並べ替え"],
   moveUnassigned: ["assignmentOrder", "Reorder an unassigned Planner task", "Reordenar una tarea de Planner sin asignar", "Planner の未割り当てタスクを並べ替え"],
@@ -19,23 +20,26 @@ export type PlannerChangeSpec = { plannerAction: keyof typeof actions };
 const scope = "Tasks.ReadWrite";
 const version = "v1.0";
 const parent = "/planner/tasks/{plannerTask-id}";
-const ids = { "plannerTask-id": "plannerTaskId" };
+const bucket = "/planner/buckets/{plannerBucket-id}";
+const bucketIssuer = { kind: "tasks.planner.bucket", global: true, from: ["tasks.planner.buckets"] } as const;
 const issuer = { kind: "tasks.planner.task", global: true,
   from: ["tasks.planner.assigned", "tasks.planner.myDay", "tasks.planner.planTasks", "tasks.planner.bucketTasks"] } as const;
-const consumes = { plannerTaskId: issuer };
 const ref = z.string().regex(referencePattern);
 const mark = z.strictObject({ plannerTaskId: ref, stepTitle: plainTitle, isChecked: z.boolean() });
 const move = z.strictObject({ plannerTaskId: ref, anchorId: ref, position: z.enum(["before", "after"]) });
+const moveBucket = z.strictObject({ plannerBucketId: ref, anchorId: ref, position: z.enum(["before", "after"]) });
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("base64url");
 
-function route(board?: Board) {
+function route(board?: Order) {
+  if (board === "bucketColumn") return { path: bucket, document: "plannerbucket", get: "planner.GetBuckets",
+    update: "planner.UpdateBuckets", field: "orderHint" };
   if (board) return boardRoute(board);
   return { path: parent + "/details", document: "plannertaskdetails", get: "planner.tasks.GetDetails",
     update: "planner.tasks.UpdateDetails", field: "checklist" };
 }
 
 function wire(path: string, id: string, bearer: string, controller: AbortController, patch?: { tag: string; body: string }) {
-  const url = "https://graph.microsoft.com/v1.0" + path.replace("{plannerTask-id}", id);
+  const url = "https://graph.microsoft.com/v1.0" + path.replace(path === bucket ? "{plannerBucket-id}" : "{plannerTask-id}", id);
   const headers = new Headers({ Authorization: "Bearer " + bearer, Accept: "application/json" });
   if (patch) {
     headers.set("Content-Type", "application/json");
@@ -58,20 +62,29 @@ export function definePlannerChange(spec: PlannerChangeSpec) {
   const [board, en, es, ja] = actions[plannerAction];
   const op = "tasks.planner." + plannerAction;
   const { path, document, update: operationId, field, get } = route(board);
-  const destination = board ? { anchorId: issuer } : undefined;
-  const schema = board ? move : mark;
+  const column = board === "bucketColumn";
+  const slot = column ? "plannerBucket-id" : "plannerTask-id";
+  const keyName = column ? "plannerBucketId" : "plannerTaskId";
+  const ids = { [slot]: keyName };
+  const producer = column ? bucketIssuer : issuer;
+  const consumes = { [keyName]: producer };
+  const destination = board ? { anchorId: producer } : undefined;
+  const schema = column ? moveBucket : board ? move : mark;
   const args = z.toJSONSchema(schema);
   const fields = board ? ["position"] : ["isChecked"];
   const summary = { id: "id", title: "string", planId: "id", "@odata.etag": "string",
     ...(board === "bucketOrder" ? { bucketId: "id" } : board === "progressOrder" ? { percentComplete: "number" } :
       board === "assignmentOrder" ? { assignments: "empty" } : {}) };
   const projection = JSON.stringify({ id: "id", "@odata.etag": "string",
+    ...(column && { name: "string", planId: "id" }),
     [field]: board ? "ordinal" : { guid: { title: "string", isChecked: "boolean" } },
     ...(board === "assignmentOrder" && { orderHintsByAssignee: "empty" }) });
   const base = { version, target: "planner", scope, authority: op, paging: "single" } as const;
-  const preflights = Object.freeze((board ? ["plannerTaskId", "anchorId"] : ["plannerTaskId"]).flatMap((key, index) => {
+  const preflights = Object.freeze((board ? [keyName, "anchorId"] : [keyName]).flatMap((key, index) => {
     const lookup = { ...base, role: "preflight", consumer: operationId, effect: "read", method: "GET",
-      preconditions: JSON.stringify({ ids: { "plannerTask-id": key }, skipSelect: true }) } as const;
+      preconditions: JSON.stringify({ ids: { [slot]: key }, skipSelect: true }) } as const;
+    if (column) return [Object.freeze({ ...lookup, id: op + (index ? ".preflight2" : ".preflight"), path,
+      operationId: get, documentation: document + "-get", projection })];
     return [
       Object.freeze({ ...lookup, id: op + (index ? ".preflight3" : ".preflight"), path: parent,
         operationId: "planner.GetTasks", documentation: "plannertask-get", projection: JSON.stringify(summary) }),
@@ -84,19 +97,22 @@ export function definePlannerChange(spec: PlannerChangeSpec) {
     preconditions: JSON.stringify({ plannerAction, args, ids, consumes, destination, fields, guard: "etag",
       status: 200, prefer: "return=representation", verifyAfter: true, receiptRevision, preflights }) });
   const guidance = Object.freeze({
-    consequence: (board ? "Change the shared board order relative to one task in the same plan and column. Other tasks may fall between them. Only the moved task’s format is protected by If-Match. The other task or column can change concurrently." :
+    consequence: (column ? "Change the relative order of two buckets in one shared plan. No tasks are moved between buckets. Other buckets may fall between them. Only the moved bucket has an atomic version check." :
+      board ? "Change the shared board order relative to one task in the same plan and column. Other tasks may fall between them. Only the moved task’s format is protected by If-Match. The other task or column can change concurrently." :
       "Change one existing checklist mark in the shared task. This does not request task completion.") +
+      (board === "assignmentOrder" ? " The unassigned order also applies to future assignees without their own ordering." : "") +
       " Plan members can see the change and may receive notifications.",
-    reconcile: board ? "Check both tasks in this board view before requesting another move." :
+    reconcile: column ? "Check both buckets on the plan board before requesting another move." :
+      board ? "Check both tasks in this board view before requesting another move." :
       "Check the step in Planner before requesting another change.",
     changed: "The target or its context changed. Review the current state before trying again.",
   });
   const limits = digest([1, transport, guidance, en]);
   const right = Object.freeze({ id: op, revision: "1", effect: transport.effect, label: en,
     description: guidance.consequence, scopes: Object.freeze([scope]), limits });
-  const example = Object.freeze({ plannerTaskId: referenceExample, ...(board ?
+  const example = Object.freeze({ [keyName]: referenceExample, ...(board ?
     { anchorId: referenceExample.replace(/a/g, "c"), position: "before" } : { stepTitle: "Confirm estimates", isChecked: true }) });
-  const signature = op + "(plannerTaskId:string," + (board ? "anchorId:string,position:string" :
+  const signature = op + "(" + keyName + ":string," + (board ? "anchorId:string,position:string" :
     "stepTitle:string,isChecked:boolean") + ") -> " + changeResult;
   const operation = Object.freeze({ op, right: op, effect: right.effect, topic: "tasks.planner", source: "Planner",
     label: Object.freeze({ en, es, ja }), terms: [en, es, ja].join(" "), example, args, result: changeResult, signature });
@@ -111,17 +127,18 @@ export function definePlannerChange(spec: PlannerChangeSpec) {
     const parsed = schema.safeParse(input);
     if (!parsed.success) throw new GraphError("invalid_arguments");
     const values = parsed.data;
-    const { plannerTaskId } = values;
+    const refs = { [keyName]: "plannerBucketId" in values ? values.plannerBucketId : values.plannerTaskId };
     const stepTitle = "stepTitle" in values ? values.stepTitle : undefined;
     let prepared = false;
 
     async function resolve() {
-      const proof = await reader.resolveChange(grant, consumes, { plannerTaskId });
+      const proof = await reader.resolveChange(grant, consumes, refs);
       const other = destination && "anchorId" in values ?
         await reader.resolveChange(grant, destination, { anchorId: values.anchorId }) : undefined;
-      const id = proof.args.plannerTaskId;
+      const resolved = proof.args[keyName];
       const anchorId = other?.args.anchorId;
-      taskKey(id);
+      taskKey(resolved);
+      const id = resolved;
       if (board) {
         taskKey(anchorId);
         requireState(id !== anchorId);
@@ -146,12 +163,13 @@ export function definePlannerChange(spec: PlannerChangeSpec) {
         return token === undefined ? grant.dispatch(op, start) : start(token)();
       }
       async function snapshot(key: string, token?: string) {
-        const task = summarize(board, await read(key, parent, token));
-        const format = inspectFormat(board, await read(key, path, token), stepTitle);
+        const resource = await read(key, column ? bucket : parent, token);
+        const task = summarize(board, resource);
+        const format = inspectFormat(board, column ? resource : await read(key, path, token), stepTitle);
         return { task, format };
       }
       async function inspect(token?: string) {
-        const target = await snapshot(String(id), token);
+        const target = await snapshot(id, token);
         const anchor = typeof anchorId === "string" ? await snapshot(anchorId, token) : undefined;
         recheck();
         return { target, anchor };
@@ -159,9 +177,9 @@ export function definePlannerChange(spec: PlannerChangeSpec) {
       const before = await inspect();
       const body = JSON.stringify(update(before.target, before.anchor, board, values));
       const review: EffectReview = {
-        title: en, target: digest("/planner/tasks/" + id), expiresAt: Math.min(proof.expiresAt, other?.expiresAt ?? Infinity),
+        title: en, target: digest((column ? "/planner/buckets/" : "/planner/tasks/") + id), expiresAt: Math.min(proof.expiresAt, other?.expiresAt ?? Infinity),
         fields: [
-          { label: "Task", value: before.target.task.title },
+          { label: column ? "Bucket" : "Task", value: before.target.task.title },
           ...(before.anchor && "position" in values ? [
             { label: "Move", value: values.position }, { label: "Relative to", value: before.anchor.task.title },
           ] : "isChecked" in values ? [
@@ -201,7 +219,12 @@ export function definePlannerChange(spec: PlannerChangeSpec) {
           const response = await send(request, throttle);
           const receipt = await effectReceipt(response, request.url, 200);
           if (receipt) return receipt;
-          const result = inspectFormat(board, await current(response, step.id, request.url), stepTitle);
+          const saved = await current(response, step.id, request.url);
+          if (column) {
+            const bucket = summarize(board, saved);
+            requireState(bucket.planId === fresh.target.task.planId && bucket.title === fresh.target.task.title);
+          }
+          const result = inspectFormat(board, saved, stepTitle);
           verifyResult(fresh.target.format, result, fresh.anchor, values);
           // The anchor and parent tasks have no atomic guard. A successful PATCH
           // alone cannot prove their relative order or a stable column.
@@ -217,7 +240,7 @@ export function definePlannerChange(spec: PlannerChangeSpec) {
         }
       });
     }
-    return { right: op, args: structuredClone(values), lock: digest([parent, { plannerTaskId }]), transportRevision: limits, review, prepare };
+    return { right: op, args: structuredClone(values), lock: digest([column ? bucket : parent, refs]), transportRevision: limits, review, prepare };
   }
   return Object.freeze({ right, operation, transport, preflights, guidance, plan,
     requiresProof: true, requiresRights: Object.freeze<string[]>([]) });

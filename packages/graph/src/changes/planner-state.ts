@@ -28,7 +28,9 @@ export async function current(response: Response, id: string, url: string) {
 type Current = Awaited<ReturnType<typeof current>>;
 type Row = Record<string, unknown>;
 
-function column(board: Board | undefined, task: Row) {
+export type Order = Board | "bucketColumn";
+
+function column(board: Order | undefined, task: Row) {
   if (board === "bucketOrder") {
     taskKey(task.bucketId);
     return task.bucketId;
@@ -44,8 +46,9 @@ function column(board: Board | undefined, task: Row) {
   }
 }
 
-export function summarize(board: Board | undefined, { data, tag }: Current) {
-  const { id, title, planId } = data;
+export function summarize(board: Order | undefined, { data, tag }: Current) {
+  const { id, planId } = data;
+  const title = board === "bucketColumn" ? data.name : data.title;
   taskKey(planId);
   requireState(typeof title === "string" && plainTitle.safeParse(title).success);
   return { id, title, planId, tag, column: column(board, data) };
@@ -73,7 +76,11 @@ function checklist(row: Row, stepTitle: string) {
   return { step, steps };
 }
 
-export function inspectFormat(board: Board | undefined, { data, tag }: Current, stepTitle?: string) {
+export function inspectFormat(board: Order | undefined, { data, tag }: Current, stepTitle?: string) {
+  if (board === "bucketColumn") {
+    requireState(validOrder(data.orderHint));
+    return { tag, order: data.orderHint, step: undefined, steps: undefined };
+  }
   if (board) {
     const summary = boardStatus(board, data);
     const order = data[boardRoute(board).field];
@@ -89,7 +96,7 @@ export type Snapshot = { task: ReturnType<typeof summarize>; format: Format };
 export type Move = { position: "before" | "after"; anchorId: string };
 export type Mark = { stepTitle: string; isChecked: boolean };
 
-export function update(target: Snapshot, anchor: Snapshot | undefined, board: Board | undefined, args: Move | Mark) {
+export function update(target: Snapshot, anchor: Snapshot | undefined, board: Order | undefined, args: Move | Mark) {
   const { task, format } = target;
   if ("position" in args) {
     requireState(board && anchor && task.id !== anchor.task.id && task.planId === anchor.task.planId &&
@@ -98,7 +105,7 @@ export function update(target: Snapshot, anchor: Snapshot | undefined, board: Bo
     const before = args.position === "before";
     requireState(hint && format.order && (before ? format.order > hint : format.order < hint));
     // A one-sided interval asks for relative order, never immediate adjacency.
-    return { [boardRoute(board).field]: before ? " " + hint + "!" : hint + " !" };
+    return { [board === "bucketColumn" ? "orderHint" : boardRoute(board).field]: before ? " " + hint + "!" : hint + " !" };
   }
   requireState(!board && !anchor && format.step && format.step.isChecked !== args.isChecked);
   return { checklist: { [format.step.key]: {
