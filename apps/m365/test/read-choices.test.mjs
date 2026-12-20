@@ -401,7 +401,16 @@ test("site terminology requires both its own selection and a visible site lookup
   assert.ok(terms.length >= 4 && terms.every(r => r.readChoice.separate && r.scopes.includes("TermStore.Read.All")));
   assert.ok(!select(terms).includes('name="right"'));
   const html = select(registered, { selected: ["sharepoint.sites.root"] });
-  for (const term of terms) assert.ok(html.includes(`value="${term.id}"`) && !html.includes(`value="${term.id}" checked`));
+  const summary = html.match(/<details class="pick-topic"><summary>Check site terminology[\s\S]+?<\/details>/)?.[0];
+  assert.ok(summary && !summary.includes("data-preset"));
+  for (const term of terms) {
+    assert.ok(summary.includes(`value="${term.id}"`) && !summary.includes(`value="${term.id}" checked`));
+    assert.ok(summary.includes(describeChoice(term, "en").description));
+  }
+  const partial = select(registered, { selected: ["sharepoint.sites.root", terms[0].id] });
+  assert.ok(partial.includes('<details class="pick-topic" open><summary>Check site terminology'));
+  const replaced = select(registered, { prior: [terms[0].id] });
+  assert.ok(replaced.includes('<details class="pick-topic" open><summary>Check site terminology'));
 });
 
 test("every projected string is classified and content needs an independent decision", () => {
