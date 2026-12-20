@@ -6,7 +6,7 @@ import { resolve } from "node:path";
 import test from "node:test";
 import { buildWorker } from "../../../scripts/guest.mjs";
 import { convertV4MiniflareOptions, Miniflare, Response } from "miniflare";
-import { client, digest, opaque } from "@m365mcp/broker/src/clients.ts";
+import { checkPath, client, digest, opaque } from "@m365mcp/broker/src/clients.ts";
 import { auth, cookie, csrf, fixture as brokerFixture, issuer, location, oid, resource, tid } from "@m365mcp/broker/test/flow.mjs";
 import { provider } from "@m365mcp/broker/test/provider.mjs";
 import { baseScopes, delegatedScopes, rights } from "@m365mcp/graph/src/catalog.ts";
@@ -23,7 +23,7 @@ const config = JSON.parse(readFileSync(resolve(app, "wrangler.jsonc"), "utf8"));
 
 // Exercise the actual Worker, OAuth exchange, DO, SQLite, Loader, Graph reader and proposal store.
 // Only OIDC and provider HTTP are synthetic. All outbound requests are intercepted locally.
-async function fixture(t, activate, staged = false) {
+async function fixture(t, activate, staged = false, limit = "12") {
   assert.equal(config.worker_loaders, undefined);
   assert.equal(config.vars?.PROGRAMS_VERIFIED, undefined);
   assert.ok(config.compatibility_flags.includes("request_signal_passthrough"));
@@ -42,7 +42,7 @@ async function fixture(t, activate, staged = false) {
   const [object] = config.durable_objects.bindings;
   const calls = [];
   let onRead;
-  const runtime = new Miniflare(convertV4MiniflareOptions({
+  const options = {
     cf: false, host: "127.0.0.1", workers: [{
       ...worker, name: config.name, modules, compatibilityFlags: config.compatibility_flags,
       durableObjects: { [object.name]: { className: object.class_name, useSQLite: true } },
@@ -51,7 +51,7 @@ async function fixture(t, activate, staged = false) {
         ISSUER: issuer, ENTRA_CLIENT_ID: clientId, ...microsoft.pins,
         BROKER_KEYS: JSON.stringify({ active: "test", keys: { test: opaque() } }),
         BROKER_POLICY: JSON.stringify({ version: "test", tenants: { [tid]: tenant } }),
-        ...(activate && { PROGRAMS_VERIFIED: PROGRAM_SEAL, PROGRAMS_MONTHLY_LIMIT: "20" }),
+        ...(activate && { PROGRAMS_VERIFIED: PROGRAM_SEAL, PROGRAMS_MONTHLY_LIMIT: limit }),
       },
       serviceBindings: { ENTRA_OIDC: "oidc" },
       async outboundService(request) {
@@ -64,9 +64,12 @@ async function fixture(t, activate, staged = false) {
         if (origin !== "https://graph.microsoft.com" || request.method !== "GET") return new Response(null, { status: 403 });
         if (pathname === "/v1.0/me") return Response.json({ id: oid });
         if (pathname === "/v1.0/organization") return Response.json({ value: [{ id: tid }] });
-        if (pathname === "/v1.0/me/todo/lists") return Response.json({ value: [
-          { id: "ListA=", displayName: "Travel", isOwner: true, isShared: false, wellknownListName: "none" },
-        ] });
+        if (pathname === "/v1.0/me/todo/lists") {
+          await onRead?.();
+          return Response.json({ value: [
+            { id: "ListA=", displayName: "Travel", isOwner: true, isShared: false, wellknownListName: "none" },
+          ] });
+        }
         const message = { id: "one", conversationId: "thread", from: null, subject: "Mail",
           receivedDateTime: "2026-12-17T00:00:00Z", isRead: false };
         if (pathname === "/v1.0/me/messages/one") {
@@ -84,8 +87,21 @@ async function fixture(t, activate, staged = false) {
         }`,
       serviceBindings: { ISSUE: async () => new Response(await microsoft.assertion.getToken()) },
     }],
-  }));
+  };
+  const runtime = new Miniflare(convertV4MiniflareOptions(options));
   t.after(() => runtime.dispose());
+
+  // Reuse the same Durable Object and encryption keys across configuration changes.
+  async function restart({ loader = true, seal = PROGRAM_SEAL, version = "test", permitted = tenant.rights } = {}) {
+    const [app, oidc] = options.workers;
+    const bindings = { ...app.bindings, PROGRAMS_VERIFIED: seal, PROGRAMS_MONTHLY_LIMIT: limit,
+      BROKER_POLICY: JSON.stringify({ version, tenants: { [tid]: { ...tenant, rights: permitted } } }) };
+    if (seal === null) delete bindings.PROGRAMS_VERIFIED;
+    if (loader === "text") bindings.LOADER = "misconfigured";
+    await runtime.setOptions(convertV4MiniflareOptions({ ...options, workers: [
+      { ...app, bindings, workerLoaders: loader === true ? { LOADER: {} } : {} }, oidc,
+    ] }));
+  }
 
   function post(path, fields, headers) {
     return runtime.dispatchFetch(issuer + path, { method: "POST", redirect: "manual",
@@ -102,10 +118,10 @@ async function fixture(t, activate, staged = false) {
     assert.equal(page.status, 303);
     return runtime.dispatchFetch(microsoft.callback(location(page)), { redirect: "manual", headers: { Cookie: cookie(page) } });
   }
-  async function connect(selected) {
+  async function connect(selected, mcpClient = client, expectPrograms = activate) {
     const verifier = opaque();
     const login = await runtime.dispatchFetch(issuer + "/authorize?" + new URLSearchParams({
-      ...auth, code_challenge: digest(verifier),
+      ...auth, client_id: mcpClient, code_challenge: digest(verifier),
     }));
     const start = await login.clone().text();
     assert.match(start, /Productivity Connector/);
@@ -113,15 +129,16 @@ async function fixture(t, activate, staged = false) {
     assert.doesNotMatch(start, /Scope Ferry/);
     const choices = await callback(await submit(login));
     const html = await choices.clone().text();
-    assert.equal(html.includes('value="mail.programs"'), activate);
-    assert.equal(html.includes('value="tasks.todo.programs"'), staged && activate);
+    assert.equal(html.includes('value="mail.programs"'), expectPrograms);
+    assert.equal(html.includes('value="tasks.todo.programs"'), staged && expectPrograms);
+    if (!expectPrograms) assert.equal(/\.programs\b/.test(html), false);
     assert.doesNotMatch(html, /<input\b[^>]*\schecked(?=[\s=/>])/i);
     const review = await submit(choices, selected);
     const forwarded = await callback(await submit(review));
     assert.equal(forwarded.status, 303);
     const code = new URL(location(forwarded)).searchParams.get("code");
     const response = await post("/token", {
-      grant_type: "authorization_code", client_id: client, redirect_uri: auth.redirect_uri,
+      grant_type: "authorization_code", client_id: mcpClient, redirect_uri: auth.redirect_uri,
       code_verifier: verifier, code, resource,
     });
     assert.equal(response.status, 200);
@@ -158,11 +175,16 @@ async function fixture(t, activate, staged = false) {
       return name === execute ? JSON.parse(text) : text;
     }
     const summary = await rpc(discover, {});
-    const revoke = () => post("/revoke", { client_id: client, token: access_token });
+    const revoke = () => post("/revoke", { client_id: mcpClient, token: access_token });
     return { revoke, rpc, summary, rev: summary.split("\n")[0].slice(4) };
   }
-  return { connect, calls, pauseReads(callback) { onRead = callback; } };
+  return { connect, calls, restart, pauseReads(callback) { onRead = callback; } };
 }
+
+const taskList = "tasks.todo.lists";
+const taskAccess = [taskList, "tasks.todo.programs"];
+const taskCount = { reads: [taskList], code: 'return {data:(await read("tasks.todo.lists",{})).items.length}' };
+const checkClient = issuer + checkPath;
 
 const op = "mail.unread";
 const program = { reads: [op], code: 'return {data:(await read("mail.unread", {})).items.length}' };
@@ -267,28 +289,31 @@ test("saving a Read mail reduction disables programs before replacement finishes
   assert.notEqual(after.rev, before.rev);
 });
 
-test("revocation during a guest read blocks further calls and challenges the original request", async t => {
-  const { connect, calls, pauseReads } = await fixture(t, true);
-  const { revoke, rpc, rev } = await connect(["mail.read", "mail.programs"]);
-  calls.length = 0;
-  const entered = Promise.withResolvers();
-  const release = Promise.withResolvers();
-  pauseReads(() => {
-    entered.resolve();
-    return release.promise;
+for (const staged of [false, true]) {
+  const name = staged ? "tasks.todo.lists" : op;
+  test("revocation in flight stops the next " + name + " call and blocks guest output", async t => {
+    const { connect, calls, pauseReads } = await fixture(t, true, staged);
+    const { revoke, rpc, rev } = staged ? await connect(taskAccess, checkClient) :
+      await connect(["mail.read", "mail.programs"]);
+    calls.length = 0;
+    const entered = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    pauseReads(() => {
+      entered.resolve();
+      return release.promise;
+    });
+    const read = 'await read("' + name + '", {})';
+    const pending = rpc(execute, { rev, reads: [name], code: read + "; return {data:" + read + "}" }, false, 401);
+    try {
+      await Promise.race([entered.promise, pending.then(() => assert.fail("no read"))]);
+      assert.equal((await revoke()).status, 200);
+    } finally {
+      release.resolve();
+    }
+    await pending;
+    assert.deepEqual(calls, [staged ? "GET /v1.0/me/todo/lists" : "GET /v1.0/me/messages"]);
   });
-  const pending = rpc(execute, {
-    rev, reads: [op], code: 'await read("mail.unread", {}); return {data:await read("mail.unread", {})}',
-  }, false, 401);
-  try {
-    await Promise.race([entered.promise, pending.then(() => assert.fail("no read"))]);
-    assert.equal((await revoke()).status, 200);
-  } finally {
-    release.resolve();
-  }
-  await pending;
-  assert.deepEqual(calls, ["GET /v1.0/me/messages"]);
-});
+}
 
 test("long display labels and every active mode fit one private listing", () => {
   const current = [...rights, programRight];
@@ -371,3 +396,51 @@ test("full release consent, discovery and tool definitions stay bounded with the
     assert.doesNotMatch(await rpc(discover, { op }), /JavaScript/);
   }
 });
+
+test("expanded connection check needs the Loader and exact seal before offering any program choice", async t => {
+  const { connect, restart, calls } = await fixture(t, true, true);
+  const active = await connect(taskAccess, checkClient);
+  for (const config of [{ loader: false }, { loader: "text" }, { seal: null }, { seal: "true" },
+    { seal: PROGRAM_SEAL.split(".")[0] }]) {
+    await restart(config);
+    assert.doesNotMatch(JSON.stringify(await active.rpc()), /JavaScript|"code"|"reads"/);
+    assert.equal((await active.rpc(execute, { rev: active.rev, ...taskCount })).isError, true);
+    const { rpc, rev, summary } = await connect([taskList, "mail.read"], checkClient, false);
+    assert.doesNotMatch(summary, /\.programs/);
+    assert.doesNotMatch(JSON.stringify(await rpc()), /JavaScript|"code"|"reads"/);
+    assert.doesNotMatch(await rpc(discover, { op: taskList }), /JavaScript/);
+    calls.length = 0;
+    assert.equal((await rpc(execute, { rev, ...taskCount })).isError, true);
+    assert.deepEqual(calls, []);
+    assert.equal((await rpc(execute, { rev, op: taskList, args: {} })).items[0].displayName, "Travel");
+  }
+});
+
+for (const limit of ["12", "300"]) {
+  test("expanded programs require fresh enrollment after withdrawal at monthly budget " + limit, async t => {
+    const { restart, connect, calls } = await fixture(t, true, true, limit);
+    const { rpc, rev } = await connect(taskAccess, checkClient);
+    const run = grant => grant.rpc(execute, { rev: grant.rev, ...taskCount }, true);
+    const expected = { data: 1, coverage: { calls: 1, complete: true } };
+    assert.deepEqual(await run({ rpc, rev }), expected);
+    await restart({ version: "withdrawn", permitted: [taskList] });
+    const reduced = (await rpc(discover, {})).split("\n")[0].slice(4);
+    assert.notEqual(reduced, rev);
+    assert.doesNotMatch(JSON.stringify(await rpc()), /JavaScript|"code"|"reads"/);
+    calls.length = 0;
+    for (const revision of [rev, reduced]) assert.equal((await run({ rpc, rev: revision })).isError, true);
+    assert.deepEqual(calls, []);
+    assert.equal((await rpc(execute, { rev: reduced, op: taskList, args: {} })).items[0].displayName, "Travel");
+    await restart({ version: "restored" });
+    const restored = (await rpc(discover, {})).split("\n")[0].slice(4);
+    assert.notEqual(restored, reduced);
+    assert.equal((await run({ rpc, rev: restored })).isError, true);
+    const fresh = await connect(taskAccess, checkClient);
+    assert.deepEqual(await run(fresh), expected);
+    calls.length = 0;
+    for (const denied of ["tasks.todo.tasks", "mail.unread", "search.permitted"]) {
+      assert.equal((await fresh.rpc(execute, { rev: fresh.rev, ...taskCount, reads: [denied] })).isError, true);
+    }
+    assert.deepEqual(calls, []);
+  });
+}
