@@ -539,3 +539,28 @@ test('a mixed dependency is named only when the complete action is selectable', 
   const complete = grant([dependent.right, planner.right]);
   assert.match(await catalog.discover(complete, { op }, store), /requires tasks\.combined .* tasks\.planner/);
 });
+
+test('program hints require the exact enabled topic, active read and runtime admission', async () => {
+  const contract = extraReads.find(c => c.operation.op === 'calendar.groups.list')!;
+  const other = extraReads.find(c => c.operation.op === 'calendar.personal.default')!;
+  const choice = discoveryOption(contract);
+  const right = { ...contract.right, id: contract.operation.topic + '.programs', scopes: [],
+    mode: 'program' as const, requiresAny: [[contract.right.id]] };
+  const additions = [choice, discoveryOption(other),
+    { right, actions: [], terms: 'javascript js', labels: choice.labels }];
+  const allowed = createWorkloadDiscovery(additions, undefined, () => true);
+  const current = grant([right, contract.right, other.right, ...catalogRights]);
+  const detail = (catalog: typeof allowed, selected = current, enabled = true, op = contract.operation.op) =>
+    catalog.discover(selected, { op }, storage(), enabled);
+  const text = await detail(allowed);
+  assert.match(text, /read\(op:"calendar.groups.list"/);
+  assert.doesNotMatch(text, /proposal|intentId/);
+  bounded(text, 12288);
+  for (const result of [
+    await detail(allowed, current, false), await detail(allowed, current, true, other.operation.op),
+    await detail(allowed, grant([contract.right], [right])),
+    await detail(allowed, grant([contract.right, { ...right, revision: 'stale' }])),
+    await detail(createWorkloadDiscovery(additions, undefined, () => false)),
+    await detail(createWorkloadDiscovery(additions)),
+  ]) assert.doesNotMatch(result, /JavaScript|Promise/);
+});

@@ -86,7 +86,7 @@ test("unknown actions, parent navigation and methods do not inherit a family", (
   assert.equal(classify(area, operation("/planner/plans/{}/getUsageRights", "POST")), undefined);
 });
 
-test("Tasks evidence binds every read to one primary and keeps alternate versions within To Do", () => {
+test("Tasks evidence binds every read to one primary and keeps alternate versions within their original workload", () => {
   const transports = trustedReads(reads);
   assert.equal(new Set(resolutions.map(proof => proof.sourceId)).size, resolutions.length);
   assert.equal(resolutions.filter(proof => (proof.kind === "selected" || proof.kind === "omission") && proof.effect === "read").length, transports.length);
@@ -114,8 +114,17 @@ test("Tasks evidence binds every read to one primary and keeps alternate version
   for (const proof of resolutions) {
     if (proof.kind === "selected" || proof.kind === "omission") continue;
     assert.equal(proof.kind, "alternate");
-    assert.match(proof.sourceId, /^beta:me\.todo\./);
-    assert.match(proof.transportId, /^tasks\.todo\./);
+    const stable = transports.find(item => item.id === proof.transportId);
+    assert.ok(stable);
+    assert.equal(proof.sourceId, "beta:" + stable.operationId);
+    assert.equal(stable.version, "v1.0");
+    assert.equal(proof.path, stable.path);
+    assert.equal(proof.preconditions, stable.preconditions);
+    assert.equal(proof.projection, stable.projection);
+    assert.equal(proof.scope, stable.scope);
+    assert.equal(proof.authority, stable.authority);
+    assert.equal(proof.paging, stable.paging);
+    assert.equal(proof.transportId.split(".")[1], proof.path.startsWith("/me/todo/") ? "todo" : "planner");
     assert.equal(proof.version, "beta");
   }
 });

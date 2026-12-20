@@ -1,4 +1,4 @@
-import { PROGRAM_WASM_SHA256 } from "../src/program-version.ts";
+import { PROGRAM_SEAL } from "../src/program-version.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { buildWorker } from "../../../scripts/guest.mjs";
@@ -57,7 +57,7 @@ async function setup(t, limit = "100", { page, modulesSource } = {}) {
       name: "fixture", modules, compatibilityDate: "2026-12-17",
       compatibilityFlags: ["nodejs_compat", "fetch_redirect_error", "rpc_dispose_cancels_call", "enable_abortsignal_rpc", "request_signal_passthrough"],
       workerLoaders: { LOADER: {} }, durableObjects: { DO: { className: "Authority", useSQLite: true } },
-      bindings: { PROGRAMS_VERIFIED: PROGRAM_WASM_SHA256, PROGRAMS_MONTHLY_LIMIT: limit, CANARY: "private" },
+      bindings: { PROGRAMS_VERIFIED: PROGRAM_SEAL, PROGRAMS_MONTHLY_LIMIT: limit, CANARY: "private" },
       outboundService(request) {
         requests.push(request);
         const url = new URL(request.url);

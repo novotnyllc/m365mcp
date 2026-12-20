@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { comparisons } from "./resolution-groups.ts";
 import { defineRead } from "../../packages/graph/src/contracts.ts";
 import { extraReads } from "../../packages/graph/src/registry.ts";
 import { documentationSource, families, type Source } from "./families.ts";
@@ -24,7 +25,7 @@ const primary: Source = {
 };
 const alternate: Source = { ...primary, version: "beta", id: "beta:example.list" };
 const alias: Source = { ...primary, id: "v1.0:example.nested", operationId: "example.nested",
-  path: "/me/collection/items", grouped: [] };
+  path: "/me/collection/items", grouped: [primary.path] };
 const gap = documentationSource("beta", "item-list", ["Example.Read"],
   { request: "GET /me/items/{}", topic: "Example", subgroup: "items" });
 const transport: Transport = {
@@ -80,6 +81,8 @@ test("no route, authority, scope, page or comparison drift can resolve an alias"
     { paging: "single" }, { preconditions: "changed" }, { reason: "" },
   ]) assert.throws(() => resolve([primary, alias], [selected, { ...nested, ...mismatch }]));
   assert.throws(() => resolve([{ ...primary, grouped: [] }, alias], [selected, nested]), /navigation/);
+  assert.throws(() => resolve([primary, { ...alias, grouped: [] }], [selected, nested]), /navigation/);
+  assert.throws(() => resolve([primary, { ...alias, parameters: ["parentId", "$select"] }], [selected, nested]), /parameters/);
   assert.throws(() => resolve([primary, { ...alias, subgroup: "shared" }], [selected, nested]), /family target/);
   assert.throws(() => resolve([primary, alias], [nested]), /lacks primary/);
   assert.throws(() => resolve([primary, alternate], [selected, { ...beta, kind: "alias" }]), /navigation/);
@@ -160,4 +163,18 @@ test("a mail move preflight confers no folder read without a separately register
   assert.throws(() => resolveSources([], refs, [read], proofs, []), /invalid auxiliary/);
   assert.throws(() => resolveSources([], refs, [read], new Map([["Mail", [{ ...reuse, scope: "Mail.ReadWrite" }]]]), [folder]), /invalid auxiliary/);
   assert.equal(resolveSources([], refs, [read], proofs, [folder])[0]?.kind, "reuse");
+});
+
+test("pending comparisons report exact authorities, reciprocal routes and local permission gaps without promotion", () => {
+  const sources = [primary, alternate, alias];
+  const groups = families([{ topic: "Example", rules: [{ id: "items", classify: () => ({
+    task: "list items", target: "own", effect: "read",
+  }) }] }], sources);
+  const decisions = resolve(sources, [selected]);
+  const report = comparisons(groups, decisions, { sources, pageScopes: new Map([["v1.0:api/item-list.md", ["Example.Read"]]]),
+    groupSchemas: new Map([[primary.id, "one"], [alias.id, "one"], [alternate.id, "two"]]) }, [transport]);
+  assert.deepEqual(report.map(c => [c.sourceId, c.relation, c.authority, c.citing, c.declarations]), [
+    [alternate.id, "version", transport.id, [], "different"], [alias.id, "navigation", transport.id, ["item-list"], "same"],
+  ]);
+  assert.throws(() => verifyCoverage(decisions), /2 pending/);
 });

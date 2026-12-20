@@ -238,7 +238,7 @@ export const renderChoices: NonNullable<BrokerOptions["renderChoices"]> = (_, ri
   const selected = new Set(context.selected);
   const prior = new Set(context.prior ?? context.selected);
 
-  function action({ right, access }: Choice, sharedImpact: boolean) {
+  function action({ right, access }: Choice, sharedImpact: boolean, explanation?: string) {
     const checked = selected.has(right.id) ? " checked" : "";
     const { label, description } = describeChoice(right, locale);
     // Only approved choices may appear in instructions or enhanced controls.
@@ -254,8 +254,9 @@ export const renderChoices: NonNullable<BrokerOptions["renderChoices"]> = (_, ri
     const status = right.id === programRight.id
       ? `<span hidden data-requires="${programRight.requiresEligible}" data-off="${text.offProgram}" data-resumes="${text.resumes}" role="status"></span>` : "";
     const impact = sharedImpact ? "" : `<span class="pick-description">${escape(description)}</span>`;
-    const scopes = right.scopes.length ? `<code>${escape(right.scopes.join(" "))}</code>` : "";
-    return `<label class="pick-row"><input type="checkbox" autocomplete="off" data-access="${access}"${rules}${prior.has(right.id) ? " data-prior" : ""} name="right" value="${escape(right.id)}"${checked}>
+    const reference = explanation ? ` aria-describedby="${explanation}"` : "";
+    const scopes = !explanation && right.scopes.length ? `<code>${escape(right.scopes.join(" "))}</code>` : "";
+    return `<label class="pick-row"><input type="checkbox" autocomplete="off" data-access="${access}"${reference}${rules}${prior.has(right.id) ? " data-prior" : ""} name="right" value="${escape(right.id)}"${checked}>
       <span><strong>${escape(label)}</strong> <span data-change></span> ${status}
       ${impact}${instructions}</span>${scopes}</label>`;
   }
@@ -282,14 +283,33 @@ export const renderChoices: NonNullable<BrokerOptions["renderChoices"]> = (_, ri
     return { state, buttons };
   }
 
+  function individualRows(items: Choice[]) {
+    // A long series of independent calculations shares impact and scope, never an enable-all control.
+    const byTopic = Map.groupBy(items, item => item.right.readChoice?.impact.en ? item.right.readChoice.topic : "");
+    return Array.from(byTopic, ([topic, group]) => {
+      const right = group[0]!.right;
+      const info = right.readChoice;
+      if (!topic || !info?.impact.en || group.length < 6 ||
+          !group.every(item => item.right.scopes.join(" ") === right.scopes.join(" "))) {
+        return group.map(item => action(item, false)).join("");
+      }
+      const open = group.some(c => selected.has(c.right.id) || prior.has(c.right.id));
+      const id = "pick-impact-" + escape(topic);
+      return `<details class="pick-series"${open ? " open" : ""}>
+        <summary>${escape(info.title[locale])} (${group.length})</summary>
+        <p id="${id}">${escape(info.impact[locale] ?? info.impact.en)} <code>${escape(right.scopes.join(" "))}</code></p>
+        <div>${group.map(item => action(item, true, id)).join("")}</div></details>`;
+    }).join("");
+  }
+
   function section(items: Choice[], multiple: boolean) {
     const first = items[0]!;
     const impact = locale !== "en" && multiple && items.length > 1 && first.access === "read"
       ? first.right.readChoice?.impact[locale] : undefined;
-    const rows = items.map(item => action(item, !!impact)).join("");
     if (first.access === "individual") return `<div class="pick-section">
       <h3 class="pick-alert">${text.separate}</h3>
-      <p data-enhance hidden class="pick-note">${text.separateHelp}</p>${rows}</div>`;
+      <p data-enhance hidden class="pick-note">${text.separateHelp}</p>${individualRows(items)}</div>`;
+    const rows = items.map(item => action(item, !!impact)).join("");
     if (!multiple || !first.title) return `<div class="pick-section">${rows}</div>`;
     const { buttons } = controls(items, first.title, true);
     return `<section class="pick-section" data-subgroup="${escape(first.section)}" data-block>

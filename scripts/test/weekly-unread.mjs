@@ -1,4 +1,4 @@
-import { PROGRAM_WASM_SHA256 } from "../../apps/m365/src/program-version.ts";
+import { PROGRAM_SEAL } from "../../apps/m365/src/program-version.ts";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
@@ -19,7 +19,7 @@ async function setup(offsets) {
       name: "weekly", modules,
       compatibilityDate: config.compatibility_date, compatibilityFlags: config.compatibility_flags,
       workerLoaders: { LOADER: {} }, durableObjects: { DO: { className: "Authority", useSQLite: true } },
-      bindings: { PROGRAMS_VERIFIED: PROGRAM_WASM_SHA256, PROGRAMS_MONTHLY_LIMIT: "100" },
+      bindings: { PROGRAMS_VERIFIED: PROGRAM_SEAL, PROGRAMS_MONTHLY_LIMIT: "100" },
       outboundService(request) {
         const url = new URL(request.url);
         const offset = Number(url.searchParams.get("$skip"));

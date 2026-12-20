@@ -193,3 +193,22 @@ for (const kind of ["reference", "cursor"]) {
     });
   }
 }
+
+test("an outer search cursor may shorten but never extend all inner capabilities", async t => {
+  const { grant, reader, saved, urls } = fixture(t);
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const deadline = now + 1000;
+  for (const invalid of [now, NaN, -Infinity, deadline + 0.5]) {
+    await assert.rejects(reader.read(grant, spec.op, {}, undefined, undefined, invalid), { code: "invalid_cursor" });
+  }
+  assert.equal(urls.length, 0);
+  const original = await reader.read(grant, spec.op, {});
+  const page = await reader.read(grant, spec.op, {}, original.cursor, undefined, deadline);
+  assert.equal(pageExpiry(page), deadline);
+  for (const value of [...saved.values()].slice(2)) assert.equal(JSON.parse(value).expiresAt, deadline);
+  now = deadline;
+  await assert.rejects(reader.read(grant, spec.op, {}, page.cursor, undefined, now + 600_000), { code: "invalid_cursor" });
+  await assert.rejects(reader.read(grant, "fixture.rows", { listId: page.items[0]?.id }), { code: "invalid_arguments" });
+  assert.equal(urls.length, 2);
+});

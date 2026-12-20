@@ -8,6 +8,7 @@ import { extraChanges as changes, extraReads as reads } from "@m365mcp/graph/src
 import { createApplication } from "../src/application.ts";
 import { describeChoice } from "../src/consent.ts";
 import { newIntentId } from "../src/effects.ts";
+import { release, delegatedScopes as releaseScopes } from "../src/release-selection.ts";
 import { compileSelection } from "../src/registration.ts";
 
 const staged = compileSelection({ reads, changes, removal: true });
@@ -169,10 +170,9 @@ test("search is opt-in and never adds a grant, even with compatible reads availa
 });
 
 test("search is bound to registered and selected reads, with encrypted per-source continuations", async t => {
-  const selected = compileSelection({ reads, changes, removal: true, search: true });
-  assert.deepEqual(selected.rights, staged.rights);
-  assert.deepEqual(selected.delegatedScopes, staged.delegatedScopes);
-  const { discover, execute, calls } = await connection(t, selected, [lists]);
+  assert.deepEqual(release.rights, staged.rights);
+  assert.deepEqual(releaseScopes, staged.delegatedScopes);
+  const { discover, execute, calls } = await connection(t, release, [lists]);
   const detail = await discover({ op: search });
   assert.ok(detail.includes(lists) && !detail.includes(tasks) && !detail.includes("mail.search"));
   assert.equal(await execute({ op: search, args, cursor: opaque() }), "invalid_arguments");
