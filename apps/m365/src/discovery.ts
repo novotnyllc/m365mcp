@@ -6,7 +6,7 @@ import { GraphError, type Operation } from '@m365mcp/graph/src/mail.ts';
 import { referenceExample } from '@m365mcp/graph/src/reference-format.ts';
 import { operations, rights } from '@m365mcp/graph/src/catalog.ts';
 import { selectionIntent, propertyScore } from './selection-intent.ts';
-import { readIntent } from './read-intent.ts';
+import { readIntent, readScope } from './read-intent.ts';
 import { excelIntent } from './excel-intent.ts';
 import { intent, affinity, changeIntent } from './intent.ts';
 import { canRun, programRight } from './program-policy.ts';
@@ -280,12 +280,14 @@ function rank(task: string, choices: Choice[], lang: Language, room: number, opt
   const words = Array.from(new Intl.Segmenter(lang, { granularity: 'word' }).segment(text))
     .filter(s => s.isWordLike).map(s => s.segment);
   const request = intent(text, words);
+  if (request.outcome === 'unsupported') throw new GraphError('unavailable');
   // Resolve once. Never offer a neighboring function when the requested
   // calculator is absent, or infer its availability from the shared scope.
   const formula = excelIntent(task);
   const phrase = '_' + words.join('_') + '_';
   const identifier = /^[\w-]+(?:\.[\w-]+)+$/.test(text);
   const read = !identifier && !request.directed && !formula;
+  const scope = read ? readScope(request.keys) : undefined;
   const property = read ? selectionIntent(text, request.keys) : undefined;
   const preferred = read ? readIntent(text, request.keys) : undefined;
   const japanese = (word: string) => /[\p{Script=Han}\p{Script=Katakana}\p{Script=Hiragana}]/u.test(word);
@@ -339,6 +341,7 @@ function rank(task: string, choices: Choice[], lang: Language, room: number, opt
       score('', 'send enviar envía 送信 送って') && score('', 'draft drafts reply replies response responses borrador borradores respuesta respuestas contestación contestaciones 下書き 返信 返事 回答')) {
     return guidance[lang].send;
   }
+  if (request.outcome === 'ambiguous') return guidance[lang].clarify;
   const draft = score('', 'draft drafts borrador borradores 下書き');
   const reply = score('', 'reply respond response replies reply_all respuesta respuestas responder contestar 返事 返信');
   const compose = score('', 'create compose prepare start write new fresh unsent crear redactar preparar preparado nuevo nueva 作成 新規 作って');
@@ -380,8 +383,8 @@ function rank(task: string, choices: Choice[], lang: Language, room: number, opt
         if (formula && !change && action.op === 'excel.functions.' + formula.name) weight = formula.score;
       } else if (!identifier) {
         if (change) {
-          if (changeIntent(request, id)) weight = 50 + (choice.context ? 0 : affinity(request, id));
-        } else if (!request.directed) {
+          if (changeIntent(request, id, context > 0)) weight = 50 + (choice.context ? 0 : affinity(request, id));
+        } else if (!request.directed && (!scope || action.op.startsWith(scope))) {
           weight = score(action.op, action.terms) + readScore(action) + affinity(request, action.op);
           // Property/owner evidence outranks a label, which in turn
           // outranks matching a word in a field or source description.
@@ -395,7 +398,11 @@ function rank(task: string, choices: Choice[], lang: Language, room: number, opt
     return off ? hits.sort((a,b) => b.score - a.score).slice(0, 1) : hits;
   }).filter(m => m.score > 0).sort((a, b) => b.score - a.score);
   const first = matches[0];
+  if (!first && scope) return guidance[lang].clarify;
   if (!first) throw new GraphError('unavailable');
+  // A lexical advantage cannot choose between different mutations.
+  if (first.score < 100 && matches.filter(m => m.choice.right.effect !== 'read').length > 1)
+    return guidance[lang].clarify;
   const tied = matches.filter(m => m.score === first.score);
   if (tied.length > 1 && tied.some(m => m.choice.status !== 'on' || m.choice.right.effect !== 'read')) {
     return guidance[lang].clarify;

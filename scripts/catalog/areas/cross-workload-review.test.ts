@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { classify, type Source } from "../families.ts";
-import { area, resolutions } from "./cross-workload-review.ts";
+import { area, assertEvidence, resolutions } from "./cross-workload-review.ts";
 
 function family(method: string, path: string, documentation: string[] = []) {
   const source: Source = {
@@ -56,4 +56,44 @@ test("only the exact email lookup is selected on the users collection", () => {
     assert.deepEqual(policy.args, { email: "smtp" });
     assert.deepEqual(policy.filter, { field: "mail", op: "eq", arg: "email" });
   }
+});
+
+test("Bookings administration leaves scheduling and staff availability for independent review", () => {
+  const base = "/solutions/bookingBusinesses/{bookingBusiness-id}";
+  for (const [method, tail] of [["GET", "/staffMembers"], ["POST", "/customQuestions"],
+    ["PATCH", "/services/{id}"], ["DELETE", "/customers/{id}"], ["POST", "/publish"]] as const) {
+    assert.equal(family(method, base + tail)?.status, "excluded");
+  }
+  for (const [method, tail] of [["GET", "/calendarView"], ["POST", "/appointments"],
+    ["GET", "/appointments/{id}"], ["POST", "/getStaffAvailability"], ["GET", "/publish"]] as const) {
+    assert.notEqual(family(method, base + tail)?.status, "excluded");
+  }
+});
+
+test("tenant policy, app inventory and threat reports retain narrow resource boundaries", () => {
+  for (const [path, page] of [
+    ["/security/dataSecurityAndGovernance/sensitivityLabels", "tenantdatasecurityandgovernance"],
+    ["/users/{id}/informationProtection/threatAssessmentRequests/{id}/results", "threatassessmentresult"],
+    ["/appCatalogs/teamsApps/{id}/appDefinitions", "teamsappdefinition"],
+  ] as const) {
+    const row = family("GET", path);
+    assert(row?.status === "excluded" && row.evidence.endsWith("/" + page + "?view=graph-rest-1.0"));
+  }
+  for (const path of ["/me/dataSecurityAndGovernance/sensitivityLabels", "/me/memberOf", "/me/insights/shared",
+    "/groups/{id}/members", "/solutions/approval/approvalItems", "/security/dataSecurityAndGovernance/sensitivityLabels/{id}/custom"]) {
+    assert.notEqual(family("GET", path)?.status, "excluded");
+  }
+});
+
+test("resource text, same-version models and the full method inventory are required for exclusions", () => {
+  const source: Source = { topic: area.topic, version: "beta", subgroup: "business", scopes: [],
+    id: "beta:bookingBusinesses.GetServices", operationId: "bookingBusinesses.GetServices", kind: "operation",
+    method: "GET", path: "/bookingBusinesses/{id}/services/{id}", selector: "bookingBusinesses",
+    documentation: [], grouped: [], parameters: [], body: false, unusual: false };
+  const input = { sources: [source], pageScopes: new Map() };
+  assert.throws(() => assertEvidence(input), /review resource evidence/);
+  const resourcePages = new Map([["beta:resources/bookingservice.md", "a particular service provided by a booking business"]]);
+  assert.throws(() => assertEvidence({ ...input, resourcePages }), /missing schema evidence/);
+  const models = new Map([[source.id, { target: "microsoft.graph.bookingService" }]]);
+  assert.throws(() => assertEvidence({ ...input, resourcePages, models }), /review cross-workload request inventory/);
 });

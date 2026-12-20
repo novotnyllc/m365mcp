@@ -4,7 +4,7 @@ import { GraphError, object, type Operation } from "./mail.ts";
 import { fieldName, identifier, identifiers, projection, type Fields } from "./projection.ts";
 import { calendarChecks, calendarWindow, namedCalendar, schedulePolicy, scheduleQuery, smtp, smtpList, windowDays, occurrenceSegment, windowPath } from "./calendar-guard.ts";
 import { checkHostedType, teamsMessage, tenantParticipant, validateTeams } from "./teams-text.ts";
-import { isTaskDelta, taskRow, validateTaskData, type TaskData } from "./task-data.ts";
+import { checkTaskContainer, isTaskDelta, taskContainerPolicy, taskRow, validateTaskData, type TaskData } from "./task-data.ts";
 import { pagePart, sitePolicy, siteQuery } from "./site-guard.ts";
 import { groupMailPolicy } from "./group-mail.ts";
 import { sharedPolicy, type Workload } from "./shared-peer.ts";
@@ -391,6 +391,7 @@ export function defineRead(descriptor: ReadSpec) {
   const mailAttachmentHelpers = spec.method === "GET" && spec.mailAttachmentParent !== undefined ?
     attachmentHelpers(spec) : undefined;
   const binary = spec.method === "GET" ? spec.binary : undefined;
+  const taskContainer = taskContainerPolicy(spec);
   const taskData = spec.method === "GET" ? spec.taskData : undefined;
   if (taskData !== undefined) {
     requireSpec(spec.method === "GET" && spec.skipSelect && !binary && !spec.filter &&
@@ -506,7 +507,7 @@ export function defineRead(descriptor: ReadSpec) {
         groupMail: spec.groupMail, groupMailHelpers: groupMail?.helpers, groupMailSelect: groupMail?.select,
         sharedMember: spec.sharedMember, sharedResource: spec.sharedResource, sharedSelect: shared?.adapter.select, sharedHelpers: shared?.helpers,
         ownPlanner: spec.ownPlanner, teamsText: spec.teamsText, teamsUser: spec.teamsUser,
-        binary, binaryHelpers, mailAttachmentHelpers, taskData, deltaExpand: taskData === "delta" ? "details" : undefined, calendarWindowDays: spec.calendarWindow && windowDays, calendarShared: spec.calendarShared,
+        binary, binaryHelpers, mailAttachmentHelpers, taskContainer, taskData, deltaExpand: taskData === "delta" ? "details" : undefined, calendarWindowDays: spec.calendarWindow && windowDays, calendarShared: spec.calendarShared,
         workbookHelpers: workbook ? workbookHelpers(operationId, op) : undefined,
         siteSearch: spec.siteSearch, listTitle: spec.listTitle,
         expandParent, tenantSite: spec.tenantSite, termSet: spec.termSet, ownNotebook: spec.ownNotebook,
@@ -597,6 +598,7 @@ export function defineRead(descriptor: ReadSpec) {
       for (const [name, key] of checks) {
         if (property(row, name.split(".")) !== args[key]) throw new GraphError("provider_error");
       }
+      if (taskContainer) checkTaskContainer(taskContainer, row, args);
       if (spec.method === "GET" && spec.customContactFolder && property(row, ["wellKnownName"]) !== null) {
         throw new GraphError("provider_error");
       }

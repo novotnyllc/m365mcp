@@ -5,10 +5,9 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { PROGRAM_WASM_SHA256 } from "../../apps/m365/src/program-version.ts";
 import { meterQuickJS } from "../meter-quickjs.mjs";
-import { qualify, reviewed, wasmName } from "./qualification.mjs";
+import { checkVersion, compare, privateDescriptor, qualifyShape, reviewed, wasmName } from "./qualification-artifacts.mjs";
 
 const wasm = await meterQuickJS(readFileSync(new URL(import.meta.resolve("@jitl/quickjs-wasmfile-release-sync/wasm"))));
-const sha = "a".repeat(40);
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), "qualification-"));
@@ -38,17 +37,17 @@ function fixture(t) {
     module(name, guest + Object.keys(config.exports).map(key => "export class " + key + " {}").join("") +
       "export default {};\n//# sourceMappingURL=index.js.map\n");
   }
-  return { root, upload, scratch, put, worker, module, run: (pin = sha) => qualify(upload, scratch, pin) };
+  return { root, upload, scratch, put, worker, module, run: () => qualifyShape(upload, scratch) };
 }
 
 test("closed prebuilt tree matches private modules, with private maps allowed", t => {
   const { run } = fixture(t);
   const result = run();
-  assert.equal(result.commit, sha);
+  assert.equal(result.shapeOnly, true);
+  assert.equal(result.commit, undefined);
   assert.equal(result.artifacts.m365.wasm, PROGRAM_WASM_SHA256);
   assert.deepEqual(Object.keys(result.artifacts).sort(), ["backend", "m365", "scope-ferry"]);
   assert.match(result.artifacts.m365.module, /^[0-9a-f]{64}$/);
-  assert.throws(() => run("HEAD"));
 });
 
 test("only M365 imports the pinned metered guest from an identical private build", t => {
@@ -149,4 +148,117 @@ test("rejects missing or extra artifacts and symlinks at every depth", t => {
   rmSync(upload, { recursive: true });
   mkdirSync(upload);
   assert.throws(run);
+});
+
+function privateConfig(name, expanded = false) {
+  const dir = name === "backend" ? "scripts/fixtures/backend" : "apps/" + name;
+  const input = JSON.parse(readFileSync(join(dir, "wrangler.jsonc"), "utf8"));
+  input.name += "-demo";
+  input.main = expanded ? "../src/release.ts" : "../" + input.main;
+  input.logpush = false;
+  delete input.vars;
+  if (input.services) input.services[0].service = "private-fixture";
+  return input;
+}
+
+test("private descriptors keep the signed template, fixed entry and one approved broker domain", () => {
+  for (const name of Object.keys(reviewed)) {
+    const input = privateConfig(name);
+    const descriptor = privateDescriptor(name, false, input);
+    assert.deepEqual(descriptor.domains, []);
+    assert.equal(descriptor.logpush, false);
+    assert.deepEqual(descriptor.observability, { enabled: false });
+    assert.equal(descriptor.name, input.name);
+    assert.equal(descriptor.manifest.mainModule, "index.js");
+    if (name === "scope-ferry") {
+      assert.equal(descriptor.env.BACKEND.worker, "private-fixture");
+      assert.deepEqual(Object.keys(descriptor.env).sort(), ["BACKEND", "BACKEND_OIDC", "BROKER", "ENTRA_OIDC"]);
+    }
+    input.routes = [{ pattern: "broker.example.org", custom_domain: true }];
+    if (name === "backend") assert.throws(() => privateDescriptor(name, false, input));
+    else assert.deepEqual(privateDescriptor(name, false, input).domains,
+      [{ hostname: "broker.example.org", production: true, previews: false }]);
+  }
+  const expanded = privateConfig("m365", true);
+  assert.equal(privateDescriptor("m365", true, expanded).manifest.mainModule, "release.js");
+  assert.throws(() => privateDescriptor("m365", false, expanded));
+  assert.throws(() => privateDescriptor("m365", true, privateConfig("m365")));
+});
+
+test("rejects alternate ingress, vars, overrides, extra rights and private configuration drift", () => {
+  const route = { pattern: "broker.example.org", custom_domain: true };
+  for (const change of [
+    c => { c.vars = { ISSUER: "https://scope-ferry.example.invalid" }; },
+    c => { c.env = { production: {} }; },
+    c => { c.routes = [route, route]; },
+    c => { c.routes = [{ ...route, pattern: "https://broker.example.org/" }]; },
+    c => { c.routes = [{ ...route, custom_domain: false }]; },
+    c => { c.workers_dev = true; },
+    c => { c.preview_urls = true; },
+    c => { c.logpush = true; },
+    c => { c.observability.enabled = true; },
+    c => { c.observability.logs = { enabled: true }; },
+    c => { c.worker_loaders = [{ binding: "LOADER" }]; },
+    c => { c.main = "../src/release.ts"; },
+    c => { c.name = "invalid/name"; },
+    c => { c.services[0].service = c.name; },
+    c => { c.services[0].props.gateway = "other"; },
+    c => { c.services[0].environment = "production"; },
+    c => { c.oidc_tokens[0].alg = "other"; },
+    c => { c.migrations = []; },
+  ]) {
+    const input = privateConfig("scope-ferry");
+    change(input);
+    assert.throws(() => privateDescriptor("scope-ferry", false, input));
+  }
+});
+
+test("a matching pair of plausible bundles must match the independent rebuild", t => {
+  const { root, upload, scratch, module, run } = fixture(t);
+  const rebuilt = join(root, "rebuilt");
+  const output = join(root, "prepared");
+  mkdirSync(output);
+  writeFileSync(join(output, "qualification.json"), "{}");
+  mkdirSync(rebuilt);
+  const original = readFileSync(join(scratch, "backend/index.js"));
+  writeFileSync(join(rebuilt, "index.js"), original);
+  module("backend", "export default { async fetch() { return new Response('changed'); } };");
+  assert(run().shapeOnly);
+  renameSync(join(upload, "backend"), join(output, "upload"));
+  renameSync(join(scratch, "backend"), join(output, "private"));
+  assert.throws(() => compare(output, rebuilt, reviewed.backend), /Signed module mismatch/);
+  for (const path of ["private/index.js", "upload/.cloudflare/output/v1/workers/default/bundle/index.js"]) {
+    writeFileSync(join(output, path), original);
+  }
+  assert.match(compare(output, rebuilt, reviewed.backend).module, /^[a-f0-9]{64}$/);
+});
+
+test("version readback pins the exact edition, id, mime, names and canonical bytes", t => {
+  const { scratch } = fixture(t);
+  const dir = join(scratch, "m365");
+  const version = {
+    id: "00000000-1111-4222-8333-444444444444", main_module: "index.js", urls: [],
+    modules: [wasmName, "index.js"].map(name => ({
+      name, content_type: name === wasmName ? "application/wasm" : "application/javascript+module",
+      content_base64: readFileSync(join(dir, name)).toString("base64"),
+    })),
+  };
+  const check = data => checkVersion(Buffer.from(data), version.id, dir, reviewed.m365);
+  check(JSON.stringify(version));
+  assert.throws(() => check('{"id":"duplicate",' + JSON.stringify(version).slice(1)));
+  for (const change of [
+    v => { v.id += "0"; },
+    v => { v.main_module = "release.js"; },
+    v => { v.urls = ["https://unexpected.example.org"]; },
+    v => v.modules.shift(),
+    v => v.modules.push(v.modules[1]),
+    v => { v.modules[0].name = "other.wasm"; },
+    v => { v.modules[1].content_type = "text/javascript"; },
+    v => { v.modules[0].content_base64 += "\n"; },
+    v => { v.modules[1].content_base64 = Buffer.from("export default {};").toString("base64"); },
+  ]) {
+    const input = structuredClone(version);
+    change(input);
+    assert.throws(() => check(JSON.stringify(input)));
+  }
 });
