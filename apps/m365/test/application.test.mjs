@@ -4,6 +4,7 @@ import { client, digest, opaque } from "@m365mcp/broker/src/clients.ts";
 import { auth, cookie, csrf, fixture, issuer, location, oid, post, resource, tid } from "@m365mcp/broker/test/flow.mjs";
 import { baseScopes, delegatedScopes, rights } from "@m365mcp/graph/src/catalog.ts";
 import { changes as documentChanges, homeChanges } from "@m365mcp/graph/src/changes/documents.ts";
+import { changes as workbookChanges } from "@m365mcp/graph/src/changes/excel.ts";
 import { actions } from "@m365mcp/graph/src/changes/mail-actions.ts";
 import { driveRootGet, textDownload } from "@m365mcp/graph/src/reads/files.ts";
 import { evidenceReads, extraChanges as changes, extraReads as reads } from "@m365mcp/graph/src/registry.ts";
@@ -141,22 +142,23 @@ test("selection preflight rejects duplicates, missing producers, clones and unre
   }
 });
 
-test("home documents require the exact reviewed readers and individual approval", async t => {
+test("home documents and workbook changes require the exact reviewed readers and individual approval", async t => {
   const ids = ["files.drives.list", "files.drive.root.children.list", "files.drive.root.get",
-    "files.drive.item.get", "files.textRange", "files.document.docx", "files.document.pptx"];
+    "files.drive.item.get", "files.textRange", "files.document.docx", "files.document.pptx", "excel.worksheets.list"];
   const sources = reads.filter(c => ids.includes(c.right.id));
   assert.ok(sources.includes(driveRootGet));
   assert.equal(sources.length, ids.length);
   assert.deepEqual(homeChanges.map(c => c.right.id).sort(),
     ["text", "docx", "pptx"].flatMap(type => ["createInRoot", "replaceInRoot"].map(key => "files." + type + "." + key)).sort());
-  const actions = homeChanges;
+  assert.deepEqual(workbookChanges.map(c => c.right.id), ["excel.comments.create", "excel.worksheets.add"]);
+  const actions = [...homeChanges, ...workbookChanges];
   const candidate = compileSelection({ reads: sources, changes: actions });
   assert.throws(() => compileSelection({ reads: sources, changes: [], programReads: [driveRootGet] }));
   const { execute, discover, calls } = await connection(t, candidate, ids);
   for (const change of actions) {
     const { id, revision, scopes } = change.right;
     assert.deepEqual(scopes, ["Files.ReadWrite"]);
-    assert.equal(revision, "5");
+    if (homeChanges.includes(change)) assert.equal(revision, "5");
     for (const required of [...change.requiresRights, ...change.right.requiresAny.flat()]) {
       const rest = sources.filter(source => source.right.id !== required);
       if (rest.length < sources.length) assert.throws(() => compileSelection({ reads: rest, changes: [change] }), /unreachable/);
@@ -178,7 +180,13 @@ test("home documents require the exact reviewed readers and individual approval"
       assert.doesNotMatch(input, /\schecked(?=[\s=/>])/i);
       const { description } = describeChoice(row, language);
       assert.ok(html.includes(description), id);
-      assert.match(description, /OneDrive/);
+      if (id.startsWith("excel.")) {
+        assert.match(description, /\.xlsx/);
+        assert.match(description, /no version condition|sin condición de versión|バージョンの条件を付けません/);
+      }
+      if (id === "excel.comments.create") assert.match(description, /notify|notificaciones|通知/);
+      else if (id === "excel.worksheets.add") assert.match(description, /automation|automatizaciones|自動処理/);
+      else assert.match(description, /OneDrive/);
     }
   }
   assert.deepEqual(calls, []);
