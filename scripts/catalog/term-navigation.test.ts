@@ -82,7 +82,12 @@ test("site descendant rights preserve approved wire fields and original summary 
     const primary = resolutions.find(r => r.sourceId === source);
     assert.ok(primary?.kind === "selected");
     const sibling = primary.siblings?.[0];
-    assert.ok(sibling && primary.siblings?.length === 1);
+    assert.ok(sibling && primary.siblings?.length === 3);
+    const action = primary.transportId.split(".").at(-1);
+    assert.deepEqual(primary.siblings.slice(1).map(s => s.transportId), [
+      "sharepoint.groupSite." + action, "sharepoint.localTerms." + action,
+    ]);
+    for (const held of primary.siblings.slice(1)) assert(!extraReads.some(r => r.transport.id === held.transportId));
     const t = registry.get(sibling.transportId)!;
     assert.ok(extraReads.some(r => r.transport.id === t.id));
     siteBranchPair(primary, sibling, t);

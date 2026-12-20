@@ -1,3 +1,6 @@
+import { vocabularySources, vocabularyChecks } from "./sharepoint-vocabulary.proofs.ts";
+import { heldVocabularies } from "../../../packages/graph/src/reads/site-vocabulary.ts";
+import { evidenceReads, extraReads } from "../../../packages/graph/src/registry.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { classify, review, type Source } from "../families.ts";
@@ -174,7 +177,13 @@ test("stable and beta SharePoint pairs preserve selector, scope, authority, proj
     const primary = resolutions.find(r => r.sourceId === sourceId);
     assert(primary && (primary.kind === "selected" || primary.kind === "omission"));
     const { siblings, ...stable } = primary;
-    if (siblings && siteNavigationPairs.has(primary.sourceId)) {
+    if (siblings && vocabularySources.has(primary.sourceId)) {
+      const action = primary.transportId.split(".").at(-1)!;
+      assert.deepEqual(siblings.map(s => s.transportId), [
+        ...(action === "term" ? ["sharepoint.taxonomy.descendant"] : []),
+        "sharepoint.groupSite." + action, "sharepoint.localTerms." + action,
+      ]);
+    } else if (siblings && siteNavigationPairs.has(primary.sourceId)) {
       assert.deepEqual([primary.transportId, ...siblings.map(s => s.transportId)], siteNavigationPairs.get(primary.sourceId));
     } else if (siblings) {
       assert.deepEqual([primary.transportId, ...siblings.map(s => s.transportId)], primary.transportId === "sharepoint.items.get"
@@ -339,5 +348,29 @@ test("position checks require the exact indexed part issuer, scope and before-an
     assert(issuer);
     assert.throws(() => placementHelper(transport, new Map([[issuer.id, { ...issuer, path: "/sites/root" }]])));
     assert.throws(() => placementHelper({ ...transport, preconditions: "{}" }, registry));
+  }
+});
+
+test("local taxonomy siblings and the exact group root require separately held authority and type-matched receipts", () => {
+  const registry = new Map(evidenceReads.map(r => [r.transport.id, r.transport]));
+  assert.equal(heldVocabularies.length, 23);
+  for (const entry of heldVocabularies) {
+    const t = entry.transport;
+    assert(evidenceReads.includes(entry) && !extraReads.includes(entry));
+    const p = JSON.parse(t.preconditions);
+    assert.equal(t.method, "GET");
+    assert.equal(t.scope, t.target === "groups" ? "Sites.Read.All" : "TermStore.Read.All");
+    assert(!/parentSiteId|properties|description|fromTerm|toTerm/.test(t.projection));
+    assert.deepEqual(p.vocabulary.keys, Object.keys(p.consumes));
+    for (const rule of Object.values(entry.references!.consumes!)) {
+      for (const id of rule.from) {
+        const issuer = evidenceReads.find(r => r.transport.id === id)?.references;
+        assert.deepEqual(issuer?.produces?.kind, rule.kind);
+        assert.deepEqual([...(issuer?.parents ?? [])].sort(), [...rule.parents ?? []].sort());
+      }
+    }
+    vocabularyChecks(t, registry);
+    assert.throws(() => vocabularyChecks(t, new Map()));
+    assert.throws(() => vocabularyChecks({ ...t, preconditions: "{}" }, registry));
   }
 });

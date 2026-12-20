@@ -1,3 +1,6 @@
+import { groupMembership } from "../../src/reads/mail-groups.ts";
+import { heldVocabularies } from "../../src/reads/site-vocabulary.ts";
+import { vocabularySpecs } from "../../src/site-vocabulary.ts";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
@@ -11,7 +14,7 @@ import { heldPagePlacements, heldSiteNavigation } from "../../src/reads/site-nav
 import { heldBranchReads, pendingSiteReads, reads as currentReads } from "../../src/reads/sharepoint.ts";
 import { MailReader, type GraphGrant } from "../../src/transport.ts";
 
-const reads = [...heldPagePlacements, ...heldSiteNavigation, ...currentReads, ...pendingSiteReads, ...heldBranchReads, ...generalTermReads];
+const reads = [groupMembership, ...heldVocabularies, ...heldPagePlacements, ...heldSiteNavigation, ...currentReads, ...pendingSiteReads, ...heldBranchReads, ...generalTermReads];
 
 const tid = "aaaa1111-0000-0000-0000-000000000001";
 const collection = "aaaa1111-0000-0000-0000-000000000002";
@@ -827,6 +830,141 @@ test("fifth reference allowance is restricted to exact column web part contracts
       assert.throws(() => validateConsumers(consumes, keys, op));
       assert.throws(() => defineRead({ ...spec, consumes, example: {}, description: "", terms: "",
         label: { en: "test", es: "test", ja: "test" } }), /Invalid indexed page contract/);
+    }
+  }
+});
+
+const team = { id: other, "@odata.type": "#microsoft.graph.group", displayName: "Product", groupTypes: ["Unified"] };
+const localGroup = { id: "aaaaaaaa-1111-4111-8111-111111111111", displayName: "Product", scope: "siteCollection", parentSiteId: site.id };
+const localSet = { id: "bbbbbbbb-1111-4111-8111-111111111111", localizedNames: [{ name: "Areas", languageTag: "en" }],
+  parentGroup: localGroup };
+const localTerm = { id: "cccccccc-1111-4111-8111-111111111111", labels: [{ name: "Doors", languageTag: "en", isDefault: true }],
+  descriptions: ["PRIVATE"], set: { id: "PRIVATE" } };
+const pageOf = (row: object) => ({ value: [row] });
+
+async function vocabularyFixture(t: TestContext, owned: boolean) {
+  const f = fixture(t);
+  const { reader, calls, respond, selectedSite } = f;
+  const authorities: string[] = [];
+  const grant: GraphGrant = { ...f.grant, async dispatch(op, prepare) {
+    authorities.push(op);
+    return prepare("synthetic")();
+  } };
+  function queue(...rows: object[]) { respond(() => rows.shift()); }
+  const prefix = owned ? "sharepoint.groupSite." : "sharepoint.localTerms.";
+  const membership = "mail.groups.memberships";
+  const groupRoot = "sharepoint.groupSite.root";
+  let selected: { siteId: unknown; ownerId?: unknown };
+  if (owned) {
+    queue({ value: [team, { ...team, id: collection }] });
+    const [current, alternate] = (await reader.read(grant, membership, {})).items;
+    const ownerId = current?.id;
+    queue(pageOf(team), site, pageOf(team));
+    const siteId = (await reader.read(grant, groupRoot, { ownerId })).items[0]?.id;
+    assert.deepEqual(authorities.slice(-3), [membership, groupRoot, membership]);
+    assert.equal(new URL(calls.at(-2)!.url).pathname, "/v1.0/groups/" + team.id + "/sites/root");
+    selected = { ownerId, siteId };
+    await f.denied("groupSite.groups", { ownerId: alternate?.id, siteId, name: "Product" });
+    await f.denied("localTerms.groups", { siteId, name: "Product" });
+  } else {
+    selected = await selectedSite();
+  }
+  const context = owned ? [pageOf(team), site] : [site];
+  const issuers = owned ? [membership, groupRoot] : ["sharepoint.sites.get"];
+  async function use(action: string, args: object, row: object, verify?: "group" | "set") {
+    const checks = verify ? [...context, verify === "group" ? localGroup : localSet] : context;
+    const rights = verify ? [...issuers, prefix + verify] : issuers;
+    queue(...checks, row, ...checks);
+    const before = calls.length;
+    const result = await reader.read(grant, prefix + action, args);
+    assert.deepEqual(authorities.slice(-2 * rights.length - 1), [...rights, prefix + action, ...rights]);
+    assert.equal(calls.length - before, rights.length * 2 + 1);
+    for (const request of calls.slice(before)) {
+      assert.equal(request.method, "GET");
+      assert.equal(request.body, null);
+      assert.doesNotMatch(request.url, /groups\/[^/]+\/sites\/[^/]+\/termStore|\/termStores\//);
+    }
+    const url = new URL(calls[before + rights.length]!.url);
+    assert(url.pathname.startsWith("/" + root + "/termStore"));
+    assert.doesNotMatch(JSON.stringify(result), /PRIVATE|parentSiteId|sharepoint\.com|tenantId|groupTypes|@odata|111111111111/);
+    return { url, item: result.items[0]! };
+  }
+  return { ...f, grant, selected, context, use, queue, prefix };
+}
+
+for (const owned of [false, true]) {
+  test((owned ? "group" : "selected") + " site vocabulary checks every parent independently and never exports ownership evidence", async t => {
+    const { selected, use, context, reader, grant, denied, queue, prefix } = await vocabularyFixture(t, owned);
+    const lang = await use("languages", selected, { defaultLanguageTag: "en-US", id: "PRIVATE" });
+    assert.deepEqual(lang.item, { defaultLanguageTag: "en-US" });
+    const find = await use("groups", { ...selected, name: "Product" }, pageOf(localGroup));
+    assert.equal(find.url.searchParams.get("$filter"), "displayName eq 'Product'");
+    assert.equal(find.url.searchParams.get("$select"), "id,displayName,scope,parentSiteId");
+    assert.equal(find.url.searchParams.get("$top"), "5");
+    const first = { ...selected, groupId: find.item.id };
+    const action = owned ? "groupSite." : "localTerms.";
+    await denied(action + "sets", first);
+    const groupId = (await use("group", first, localGroup)).item.id;
+    const group = { ...selected, groupId };
+    const listed = (await use("sets", group, pageOf(localSet), "group")).item.id;
+    await denied(action + "terms", { ...group, setId: listed });
+    const checked = await use("set", { ...group, setId: listed }, localSet);
+    assert.equal(checked.url.searchParams.get("$expand"), "parentGroup($select=id,scope,parentSiteId)");
+    const set = { ...group, setId: checked.item.id };
+    const termId = (await use("terms", set, pageOf(localTerm), "set")).item.id;
+    const term = { ...set, termId };
+    const child = { ...localTerm, id: "dddddddd-1111-4111-8111-111111111111" };
+    const narrower = (await use("children", term, pageOf(child), "set")).item.id;
+    const detail = await use("term", { ...set, termId: narrower }, child, "set");
+    assert.equal(detail.item.id, narrower);
+    const explicit = await use("groupTerm", term, localTerm, "set");
+    assert.equal(explicit.url.pathname, "/" + root + "/termStore/groups/" + localGroup.id +
+      "/sets/" + localSet.id + "/terms/" + localTerm.id);
+    for (const key of ["relations", "termRelations"]) {
+      const result = await use(key, key === "relations" ? set : term, pageOf({ relationship: "pin", fromTerm: "PRIVATE" }), "set");
+      assert.deepEqual(result.item, { relationship: "pin" });
+    }
+    await denied(action + "term", { ...term, termId: localTerm.id });
+    await denied(action + "term", { ...term, groupId: find.item.id });
+    for (const remove of [prefix + "set", prefix + "group", ...(owned ? ["mail.groups.memberships", prefix + "root"] : ["sharepoint.sites.get"])]) {
+      await denied(action + "term", term, { ...grant, rights: grant.rights.filter(right => right.id !== remove) });
+    }
+    queue(...context, localSet, localTerm, ...context, { ...localSet, parentGroup: { ...localGroup, id: other } });
+    await assert.rejects(reader.read(grant, prefix + "term", term), { code: "provider_error" });
+    queue(...context, { ...localSet, parentGroup: { ...localGroup, scope: "global" } });
+    await assert.rejects(reader.read(grant, prefix + "term", term), { code: "provider_error" });
+  });
+}
+
+test("group site rejects missing ownership, foreign sites, a changed group root or lost membership", async t => {
+  const { selected, context, reader, grant, queue, prefix } = await vocabularyFixture(t, true);
+  const query = { ...selected, name: "Product" };
+  for (const patch of [{ scope: "global" }, { scope: "system" }, { scope: undefined }, { parentSiteId: undefined },
+    { parentSiteId: null }, { parentSiteId: site.id.replace(web, other) }, { displayName: "Other" }]) {
+    queue(...context, pageOf({ ...localGroup, ...patch }), ...context);
+    await assert.rejects(reader.read(grant, prefix + "groups", query), { code: "provider_error" });
+  }
+  for (const after of [[{ value: [] }], [pageOf({ ...team, groupTypes: [] })],
+    [pageOf(team), { ...site, id: site.id.replace(web, other) }],
+    [pageOf(team), { ...site, sharepointIds: { ...site.sharepointIds, tenantId: other } }]]) {
+    queue(...context, pageOf(localGroup), ...after);
+    await assert.rejects(reader.read(grant, prefix + "groups", query), { code: "provider_error" });
+  }
+  queue(pageOf(team), { ...site, sharepointIds: { ...site.sharepointIds, tenantId: other } }, pageOf(team));
+  await assert.rejects(reader.read(grant, prefix + "root", { ownerId: selected.ownerId }), { code: "provider_error" });
+});
+
+test("vocabulary contracts reject substituted owners, unrestricted fields and imprecise five-reference exceptions", () => {
+  for (const spec of vocabularySpecs()) {
+    const keys = Object.keys(spec.consumes);
+    const consumes = { ...spec.consumes, ownerId: { kind: "mail.group", from: ["other"] } };
+    if (keys.length === 5) {
+      assert.throws(() => validateConsumers(spec.consumes, keys));
+      assert.throws(() => validateConsumers(consumes, keys, { vocabulary: spec.op }));
+    }
+    for (const change of [{ consumes }, { fields: { description: "string" as const } }, { scope: "TermStore.ReadWrite.All" }]) {
+      assert.throws(() => defineRead({ ...spec, ...change, label: { en: "test", es: "test", ja: "test" },
+        terms: "", description: "", example: {} }), /Invalid site vocabulary contract/);
     }
   }
 });

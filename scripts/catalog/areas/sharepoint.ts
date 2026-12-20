@@ -1,3 +1,4 @@
+import { assertVocabularies, groupSiteSelections, withVocabularies } from "./sharepoint-vocabulary.proofs.ts";
 import assert from "node:assert/strict";
 import { changes } from "../../../packages/graph/src/changes/sharepoint.ts";
 import { assertPlacements, assertSiteNavigation, siteNavigationSelections, withSiteNavigation } from "./sharepoint-navigation.proofs.ts";
@@ -432,6 +433,7 @@ function definitionChange(row: Source) {
 // Verify each exact navigation against its own pinned schemas and the resource
 // definition in the same version. A similarly named method cannot stand in.
 export function assertEvidence(input: Evidence) {
+  assertVocabularies(input);
   assertPlacements(input);
   assertSiteNavigation(input);
   assertTermRoutes(input);
@@ -579,6 +581,7 @@ function withBranch(proof: Resolution): Resolution {
 }
 
 const siteResolutions: readonly Resolution[] = [
+  ...groupSiteSelections,
   ...siteNavigationSelections,
   createItem(),
   titleChange(),
@@ -716,4 +719,4 @@ const siteResolutions: readonly Resolution[] = [
     "Read relationship types for a selected term under its verified site and set.")),
 ];
 
-export const resolutions: readonly Resolution[] = siteResolutions.map(withSiteNavigation);
+export const resolutions: readonly Resolution[] = siteResolutions.map(withSiteNavigation).map(withVocabularies);

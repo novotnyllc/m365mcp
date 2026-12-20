@@ -1,3 +1,4 @@
+import { heldVocabularies } from "./reads/site-vocabulary.ts";
 import type { ChangeContract } from "./change.ts";
 import { changes as calendarChanges, reminderChanges } from "./changes/calendar.ts";
 import { homeChanges } from "./changes/documents.ts";
@@ -55,7 +56,7 @@ const pendingSelectors = new Set([
   "people.contacts.childCompanies", "people.contacts.childCategories"]);
 const pendingReads: readonly ReadContract[] = [
   ...mailPreviewReads, folderAttachmentDetail,
-  ...heldSiteNavigation, ...heldPagePlacements,
+  ...heldSiteNavigation, ...heldPagePlacements, ...heldVocabularies,
   ...heldTeamsReads.filter(read => !membershipChecks.has(read.right.id)),
   ...channelRosterReads, ...defaultItemReads, ...libraryHistoryReads,
   ...locationMediaReads, ...boardReads,

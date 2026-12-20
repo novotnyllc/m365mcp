@@ -1,3 +1,4 @@
+import { checkVocabulary, vocabularyPolicy, vocabularyProbe } from "./site-vocabulary.ts";
 import { placementBoundary, placementIndex, placementPolicy, placementRow } from "./site-placement.ts";
 import { driveDeltaRow } from "./file-delta.ts";
 import { driveHelpers, driveWorkbookPolicy } from "./workbook-drive.ts";
@@ -160,12 +161,13 @@ function parameters(spec: ReadSpec) {
   const library = libraryPolicy(spec, bound);
   const notes = noteLocation(spec);
   if (notes?.recent) bound.add("includePersonalNotebooks");
+  const vocabulary = vocabularyPolicy(spec, bound);
   const groupMail = spec.method === "GET" && spec.groupMail === true ? groupMailPolicy(spec) : undefined;
   if ("groupMail" in spec || spec.op.startsWith("mail.groups.") || spec.op.startsWith("calendar.membership.") || spec.op === "tasks.planner.membershipPlans" ||
       spec.produces?.kind.startsWith("mail.group") || spec.produces?.kind.startsWith("calendar.membership.") ||
       Object.values(spec.consumes ?? {}).some(rule => rule.kind.startsWith("mail.group") || rule.kind.startsWith("calendar.membership.")) ||
       /^\/me\/memberOf(?:\/|$)|^\/groups\/[^/]+(?:$|\/(?:members|owners|conversations|threads|posts)(?:\/|$))/i.test(spec.path)) {
-    requireSpec(groupMail || library?.library === "shared" || notes?.boundary?.authority === "mail.groups.memberships");
+    requireSpec(vocabulary?.owned || groupMail || library?.library === "shared" || notes?.boundary?.authority === "mail.groups.memberships");
   }
   const placement = placementPolicy(spec, bound);
   const shape: Record<string, z.ZodType> = {};
@@ -331,12 +333,12 @@ function parameters(spec: ReadSpec) {
         args[ids["channel-id"] ?? ""] === "teamsChannelId");
     }
     if (spec.termSet !== undefined) {
-      if (spec.target !== "termStore") validateTermSet(spec);
+      if (spec.target !== "termStore" && !vocabulary) validateTermSet(spec);
       bound.add("groupId");
     }
     if (spec.tenantSite !== undefined) {
       requireSpec(spec.tenantSite === true && spec.fields.id === "siteId" && !spec.fields.sharepointIds &&
-        ["/me/followedSites", "/sites", "/sites/root", "/sites/{site-id}", "/sites/{site-id}/sites"].includes(spec.path));
+        (vocabulary?.action === "root" || ["/me/followedSites", "/sites", "/sites/root", "/sites/{site-id}", "/sites/{site-id}/sites"].includes(spec.path)));
     }
     if (spec.expandParent !== undefined) {
       const parent = spec.expandParent;
@@ -419,7 +421,7 @@ function parameters(spec: ReadSpec) {
     shape.limit = z.int().min(1).max(10).optional();
     types.push("limit?:number");
   }
-  return { placement, navigation, ownerFile, photo, planner, binaryHelpers, sharedMailboxHelpers, shared, groupMail, notes, library, window, cells, schema: z.strictObject(shape), params: types.join(",") };
+  return { vocabulary, placement, navigation, ownerFile, photo, planner, binaryHelpers, sharedMailboxHelpers, shared, groupMail, notes, library, window, cells, schema: z.strictObject(shape), params: types.join(",") };
 }
 
 // Projection has already validated field names and bounded the depth. Include
@@ -450,7 +452,7 @@ export function defineRead(descriptor: ReadSpec) {
   requireSpec((version === "v1.0" || version === "beta") && (method === "GET" || method === "POST") &&
     (paging === "page" || paging === "single") && operationId.trim() && /^[\w.-]+$/.test(documentation) &&
     /^[a-zA-Z][\w-]*(?:\.[\w-]+)+$/.test(scope));
-  const { placement, navigation, ownerFile, photo, planner, schema, params, binaryHelpers, sharedMailboxHelpers, shared, groupMail, notes, library, window, cells } = parameters(spec);
+  const { vocabulary, placement, navigation, ownerFile, photo, planner, schema, params, binaryHelpers, sharedMailboxHelpers, shared, groupMail, notes, library, window, cells } = parameters(spec);
   const mailDelta = spec.method === "GET" && spec.mailDelta;
   if ("mailDelta" in spec || /^mail\.(?:messages|folders|notes)\.delta$/.test(op) ||
       /^\/me\/(?:notes|mailFolders(?:\/[^/]+\/messages)?)\/delta$/i.test(path)) validateMailDelta(spec);
@@ -493,7 +495,7 @@ export function defineRead(descriptor: ReadSpec) {
   if (itemKey) requireSpec(spec.fields.id === spec.args?.[itemKey] ||
     (spec.fields.id === "id" && spec.args?.[itemKey] === "guid"));
   const termSet = spec.method === "GET" && spec.termSet;
-  const keys = [...new Set(Object.values(spec.ids ?? {}))].filter(key => !(shared?.knownFolder && key === "knownFolder"));
+  const keys = vocabulary ? vocabulary.keys.filter(k => vocabulary.action !== "children" || k !== "termId") : [...new Set(Object.values(spec.ids ?? {}))].filter(key => !(shared?.knownFolder && key === "knownFolder"));
   if (navigation?.position) keys.push(...Object.values(navigation.position));
   if (planner) keys.push(planner.key);
   if (binary === "noteLocationResource") keys.push("pageId");
@@ -528,8 +530,8 @@ export function defineRead(descriptor: ReadSpec) {
   if (consumes) {
     // Only path selectors parent the new set reference. The group's issuer
     // remains in the transitive proof even though children use site + set.
-    validateConsumers(consumes, placement ? [...keys, "partId"] : termSet ? [...keys, "groupId"] : op === namedRoot ? [...keys, "driveItemId"] : keys,
-      spec.op === "teams.replyHostedItem" || spec.op === "sharepoint.pages.columnPartAtIndex" ||
+    validateConsumers(consumes, vocabulary?.keys ?? (placement ? [...keys, "partId"] : termSet ? [...keys, "groupId"] : op === namedRoot ? [...keys, "driveItemId"] : keys),
+      vocabulary ? { vocabulary: spec.op } : spec.op === "teams.replyHostedItem" || spec.op === "sharepoint.pages.columnPartAtIndex" ||
         spec.op === "sharepoint.pages.columnPositionAtIndex" ? spec.op : undefined);
     for (const [key, rule] of Object.entries(consumes)) {
       shape[key] = z.string().regex(referencePattern).describe("Reference from " + rule.from.join(" or "));
@@ -578,6 +580,7 @@ export function defineRead(descriptor: ReadSpec) {
   if (expandParent) select.delete(expandParent);
   const groupEvidence = generalGroupEvidence(op);
   if (groupEvidence?.select) select.add(groupEvidence.select);
+  if (vocabulary?.select) select.add(vocabulary.select);
   for (const key of notes?.expand ?? []) select.delete(key);
   if (notes && !notes.recent && !notes.expand.length) select.add("userRole");
   if (navigation?.expand || spec.method === "GET" && spec.listTitle) select.delete("fields");
@@ -631,7 +634,7 @@ export function defineRead(descriptor: ReadSpec) {
         deltaExpand: taskData === "delta" || taskData === "planTaskDelta" ? "details" : undefined, calendarWindowDays: spec.calendarWindow && windowDays, calendarShared: spec.calendarShared,
         workbookHelpers: workbook && target === "drives" ? driveHelpers(operationId, op) :
           workbook ? workbookHelpers(operationId, op, version) : undefined,
-        siteSearch: spec.siteSearch, listTitle: spec.listTitle, navigation, placement,
+        siteSearch: spec.siteSearch, listTitle: spec.listTitle, navigation, placement, vocabulary,
         expandParent, groupEvidence, tenantSite: spec.tenantSite, termSet: spec.termSet, ownNotebook: spec.ownNotebook,
         customContactFolder: spec.customContactFolder, sharedNotebook: spec.sharedNotebook,
         rootEvidence: spec.rootEvidence, ownDrive: spec.ownDrive, driveSearch: spec.driveSearch, fileEvidence: spec.fileEvidence, workbookEvidence: spec.workbookEvidence, localItem: spec.localItem, channelToken: spec.channelToken,
@@ -684,7 +687,7 @@ export function defineRead(descriptor: ReadSpec) {
       // The documented userId-only overload defaults to the caller's tenant.
       resolved = resolved.replace(accessSegment, "doesUserHaveAccess(userId='" + identity?.oid + "')");
     }
-    if (op === "sharepoint.terms.groups" && (typeof args.name !== "string" || args.name.trim() !== args.name)) {
+    if ((op === "sharepoint.terms.groups" || vocabulary?.action === "groups") && (typeof args.name !== "string" || args.name.trim() !== args.name)) {
       throw new GraphError("invalid_arguments");
     }
     const url = new URL(`https://graph.microsoft.com/${version}${resolved}`);
@@ -703,7 +706,7 @@ export function defineRead(descriptor: ReadSpec) {
       if (!spec.skipSelect && !binary) url.searchParams.set("$select", [...select].join(","));
       if (!single && !skipTop) url.searchParams.set("$top", String(size));
       if (profileSummary) url.searchParams.set("$expand", profileSummary.expand);
-      if (expandParent) url.searchParams.set("$expand", groupEvidence?.expand ?? expandParent);
+      if (expandParent) url.searchParams.set("$expand", vocabulary?.expand ?? groupEvidence?.expand ?? expandParent);
       if (notes?.query) url.searchParams.set("$expand", notes.query);
       if (navigation) siteNavigationQuery(navigation, url, args);
       if (spec.listTitle) url.searchParams.set("$expand", "fields(select=Title)");
@@ -746,6 +749,7 @@ export function defineRead(descriptor: ReadSpec) {
       }
       if (notes && !binary) verifyNoteLocation(row, notes);
       if (target === "termStore") checkGeneralTerm(op, row, args);
+      if (vocabulary) checkVocabulary(vocabulary, row, args);
       if (placement) row = placementRow(placement, args, row);
       if (navigation) row = siteNavigationRow(navigation, row);
       if (target === "sites") checkSiteBranch(op, row, args.termId);
@@ -844,7 +848,8 @@ export function defineRead(descriptor: ReadSpec) {
         authority: library.authority, peer: false as const } :
       notes?.boundary ? { ...notes.boundary, args: { ...args, tenant: identity?.tid }, peer: false as const } :
       groupMail && { args, adapter: groupMail, authority: "mail.groups.memberships", peer: false as const };
-    return { url, method, body, single, size, project, constrain, skipTop, pagingKey, workbook, binary, taskData,
+    const verifyVocabulary = vocabulary && vocabularyProbe(vocabulary, args, identity?.tid);
+    return { url, method, body, single, size, project, constrain, verifyVocabulary, skipTop, pagingKey, workbook, binary, taskData,
       verifyParent, verifyMember, memberLookup, resource, library, ownerFile, sharing, mailDelta, mailDeltaPrefer: mailDeltaPrefer ?? taskDeltaPrefer, outlookDelta };
   }
 
