@@ -80,7 +80,7 @@ Each fresh isolate gets one revocable read capability and no account selector. T
 | Aggregate page data | 131,072 bytes |
 | JSON return value including any proposal | 12,288 bytes |
 
-Provider attempts count retries and helper calls across the whole run. A successful `files.textRange` read or saved Office text read uses three attempts, one metadata check on each side of a content request. A third such read can therefore exhaust the eight-attempt limit even with fewer than eight calls to `read`.
+Provider attempts count retries and helper calls across the whole run. A successful `files.textRange` read or saved Office text read uses three attempts, one metadata check on each side of a content request. A successful `mail.attachments.inFolder` read also uses three attempts. It checks that the message belongs to the chosen folder before and after listing attachments. A third such read can therefore exhaust the eight-attempt limit even with fewer than eight calls to `read`.
 
 Return `{data}`. Only programs declaring exclusively the original mail reads may instead return `{data, proposal: {op, args, intentId}}` for a supported original mail action. Programs that declare any additional typed operation cannot propose changes, even if they also read mail. A proposal needs a separate right and a fresh intent ID from the requested change's operation details. The host revokes reads and closes RPC before validating a proposal through the ordinary approval flow. Only the user can approve the exact change. A proposed receipt does not indicate completion. Check `{"status":"<intentId>"}` and never automatically retry an uncertain change.
 
