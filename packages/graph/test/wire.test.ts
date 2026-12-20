@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { operations, rights } from "../src/mail.ts";
-import { GraphError, MailReader, type CursorStore, type GraphGrant } from "../src/transport.ts";
+import { GraphError, MailReader, pageExpiry, type CursorStore, type GraphGrant } from "../src/transport.ts";
 
 const message = {
   id: "MSG=", conversationId: "TH+/==", subject: "Flight", from: "sender@example.test",
@@ -386,4 +386,40 @@ test("cleanup groups long backoffs by minute and preserves shared limits across 
   restarted.expire(Date.now());
   assert.equal(sql.exec("SELECT * FROM mail_quota").length, 0);
   assert.equal(restarted.nextExpiry(), null);
+});
+
+test("expired in-flight continuations cannot release even a final page or issue a fresh cursor", async t => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const deadline = now + 600_000;
+  const delayed = Promise.withResolvers<Response>();
+  const started = Promise.withResolvers<void>();
+  const { reader, grant, records } = fixture(t, request => {
+    if (request.url !== next) return Response.json({ value: [], "@odata.nextLink": next });
+    started.resolve();
+    return delayed.promise;
+  });
+  const page = await reader.read(grant, "mail.list", {});
+  assert.equal(pageExpiry(page), deadline);
+  assert.equal(pageExpiry(structuredClone(page)), Infinity);
+  const original = records.get(cursorKey);
+  now = deadline - 100;
+  const pending = reader.read(grant, "mail.list", {}, page.cursor);
+  await started.promise;
+  now = deadline;
+  delayed.resolve(Response.json({ value: [wire] }));
+  await assert.rejects(pending, { code: "invalid_cursor" });
+  assert.equal(records.get(cursorKey), original);
+});
+
+test("a retry cannot cross the inbound cursor deadline", async t => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const { reader, grant, calls } = fixture(t, request => request.url === next ?
+    new Response(null, { status: 429, headers: { "Retry-After": "1" } }) :
+    Response.json({ value: [], "@odata.nextLink": next }));
+  const page = await reader.read(grant, "mail.list", {});
+  now += 599_900;
+  await assert.rejects(reader.read(grant, "mail.list", {}, page.cursor), { code: "invalid_cursor" });
+  assert.equal(calls.length, 2);
 });

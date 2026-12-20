@@ -6,7 +6,7 @@ import { calendarChecks, calendarWindow, namedCalendar, schedulePolicy, schedule
 import { taskRow, validateTaskData, type TaskData } from "./task-data.ts";
 import { mediaSpec, type Media } from "./media.ts";
 import { fileChecks } from "./file-evidence.ts";
-import { workbookFields, workbookHelpers } from "./workbook.ts";
+import { validateCalculation, workbookFields, workbookHelpers } from "./workbook.ts";
 import { referenceExample, referencePattern, validateConsumers, type ReferenceRules } from "./references.ts";
 
 const inputs = {
@@ -15,6 +15,7 @@ const inputs = {
   text: z.string().min(1).max(256).regex(/^[^\p{Cc}\p{Cs}]+$/u),
   boolean: z.boolean(),
   integer: z.int(),
+  number: z.number().min(-1e307).max(1e307),
   dateTime: z.iso.datetime({ offset: true }),
 };
 export type Arg = keyof typeof inputs;
@@ -28,10 +29,10 @@ export type ReadSpec = ReferenceRules & {
   { method: "GET"; taskData?: TaskData; binary?: Media; skipSelect?: true; skipTop?: true; pagingKey?: "$skip" | "$skiptoken" | "$skipToken";
     calendarWindow?: true; calendarShared?: boolean;
     workbook?: true; expandParent?: "parentNotebook" | "parentSectionGroup" | "parentSection";
-    tenantSite?: true; ownNotebook?: true; sharedNotebook?: true; customContactFolder?: true;
+    tenantSite?: true; termSet?: true; ownNotebook?: true; sharedNotebook?: true; customContactFolder?: true;
     channelToken?: true; ownDrive?: true; localItem?: true; workbookEvidence?: true; fileEvidence?: true;
     matchArgs?: Bindings; filter?: { field: string; op: "eq" | "ge" | "le"; arg: string } } |
-  { method: "POST"; schedule?: true; sideEffectFree: string; body: Bindings }
+  { method: "POST"; workbook?: true; schedule?: true; sideEffectFree: string; body: Bindings }
 );
 
 function requireSpec(valid: unknown): asserts valid {
@@ -58,6 +59,28 @@ function property(value: unknown, parts: string[]) {
   return value;
 }
 
+// The group is absent from the single-set URL. Require it as a sealed
+// ancestor of the selected set and verify the expanded relationship.
+const setPath = "/sites/{site-id}/termStore/sets/{set-id}";
+function validateTermSet(spec: Extract<ReadSpec, { method: "GET" }>) {
+  const { siteId, groupId, setId } = spec.consumes ?? {};
+  const sites = ["sharepoint.sites.followed", "sharepoint.sites.root", "sharepoint.sites.get"];
+  requireSpec(spec.termSet === true && spec.op === "sharepoint.taxonomy.set" && spec.path === setPath &&
+    spec.operationId === "sites.termStore.GetSets" && spec.documentation === "termstore-set-get" &&
+    spec.version === "v1.0" && spec.scope === "TermStore.Read.All" && spec.paging === "single" &&
+    !spec.skipSelect && !spec.filter && !spec.expandParent && spec.matchArgs?.["parentGroup.id"] === "groupId" &&
+    Object.keys(spec.matchArgs).length === 1 && spec.fields.id === "guid" &&
+    Object.keys(spec.fields).every(key => ["id", "localizedNames", "createdDateTime"].includes(key)) &&
+    spec.produces?.kind === spec.op && spec.produces.field === "id" &&
+    spec.ids?.["site-id"] === "siteId" && spec.ids["set-id"] === "setId" &&
+    spec.args?.siteId === "siteId" && spec.args.groupId === "guid" && spec.args.setId === "guid" &&
+    siteId?.kind === "sharepoint.site" && !siteId.parents?.length && siteId.from.every(op => sites.includes(op)) &&
+    groupId?.kind === "sharepoint.taxonomy.groups" && groupId.from.length === 1 && groupId.from[0] === groupId.kind &&
+    groupId.parents?.length === 1 && groupId.parents[0] === "siteId" &&
+    setId?.kind === "sharepoint.taxonomy.sets" && setId.from.length === 1 && setId.from[0] === setId.kind &&
+    setId.parents?.length === 2 && setId.parents.includes("siteId") && setId.parents.includes("groupId"));
+}
+
 function parameters(spec: ReadSpec) {
   const { args = {}, ids = {} } = spec;
   const shape: Record<string, z.ZodType> = {};
@@ -65,6 +88,7 @@ function parameters(spec: ReadSpec) {
   for (const [key, type] of Object.entries(args)) {
     requireSpec(fieldName(key) && Object.hasOwn(inputs, type) &&
       !/^((account|tenant|profile|grant|client)(Id)?|revision|rev|op|url|path|method|version|scope|cursor|limit|filter)$/i.test(key));
+    if (type === "number") requireSpec(spec.method === "POST" && spec.workbook);
     if (type === "smtp") requireSpec(key === "email" && spec.method === "GET" && spec.path === "/users" &&
       spec.version === "v1.0" && spec.documentation === "user-list" && spec.scope === "User.ReadBasic.All" &&
       spec.filter?.field === "mail" && spec.filter.arg === key && spec.filter.op === "eq" &&
@@ -73,7 +97,8 @@ function parameters(spec: ReadSpec) {
     const range = spec.method === "GET" && (spec.binary === "textRange" || spec.binary === "textDownload");
     shape[key] = range && key === "offset" ? z.int().nonnegative() : range && key === "length" ?
       z.int().min(1).max(8192) : inputs[type];
-    types.push(key + ":" + (type === "integer" ? "number" : type === "boolean" ? type : type === "smtpList" ? "string[]" : "string"));
+    const scalar = type === "integer" ? "number" : type === "boolean" || type === "number" ? type : "string";
+    types.push(key + ":" + (type === "smtpList" ? "string[]" : scalar));
   }
   const bound = new Set<string>();
   const slots = new Set<string>();
@@ -92,9 +117,22 @@ function parameters(spec: ReadSpec) {
     bound.add(key);
   }
   requireSpec(slots.size === Object.keys(ids).length);
-  if (parts.includes("workbook")) requireSpec(spec.method === "GET" && spec.workbook);
+  if (spec.path === setPath || spec.op === "sharepoint.taxonomy.set") requireSpec(spec.method === "GET" && spec.termSet);
+  if (spec.op.startsWith("excel.functions.")) requireSpec(spec.method === "POST" && spec.workbook);
+  if (parts.some(part => part.toLowerCase() === "workbook")) requireSpec(spec.workbook);
+  if (spec.workbook !== undefined) {
+    const { driveId, driveItemId } = spec.consumes ?? {};
+    requireSpec(spec.workbook === true && spec.version === "v1.0" && spec.scope === "Files.ReadWrite" &&
+      ids["driveItem-id"] === "driveItemId" && args.driveId === "driveId" && args.driveItemId === "driveItemId" &&
+      driveId?.kind === "files.drive" && driveId.from.length === 1 && driveId.from[0] === "files.drives.list" &&
+      !driveId.parents?.length && driveItemId?.kind === "files.driveItem" &&
+      driveItemId.from.every(op => op === "files.drive.root.children.list" || op === "files.drive.item.children.list") &&
+      driveItemId.parents?.length === 1 && driveItemId.parents[0] === "driveId");
+    bound.add("driveId");
+  }
   if (spec.method === "POST") {
     requireSpec(!("filter" in spec) && spec.sideEffectFree?.trim() && object(spec.body));
+    if (spec.workbook) validateCalculation(spec);
     if (spec.schedule !== undefined || spec.path.endsWith("/getSchedule")) {
       requireSpec(spec.schedule === true && spec.path === "/me/calendar/getSchedule" && spec.documentation === "calendar-getschedule" &&
         spec.paging === "page" && args.schedules === "smtpList" && args.startDateTime === "dateTime" &&
@@ -125,22 +163,20 @@ function parameters(spec: ReadSpec) {
         Object.values(ids).every(key => args[key] === "id" && spec.consumes?.[key]) &&
         spec.produces?.field === "id" && spec.fields.id === "id");
     }
-    if (spec.workbook !== undefined) {
-      const { driveId, driveItemId } = spec.consumes ?? {};
-      requireSpec(spec.workbook === true && spec.version === "v1.0" && spec.scope === "Files.ReadWrite" &&
-        spec.paging === "page" && !spec.filter && !spec.matchArgs &&
+    if (spec.workbook) {
+      requireSpec(spec.paging === "page" && !spec.filter && !spec.matchArgs &&
         ["worksheets", "tables", "names", "comments"].some(suffix =>
-          spec.path === "/me/drive/items/{driveItem-id}/workbook/" + suffix) &&
-        ids["driveItem-id"] === "driveItemId" && args.driveId === "driveId" && args.driveItemId === "driveItemId" &&
-        driveId?.kind === "files.drive" && driveItemId?.kind === "files.driveItem" &&
-        driveItemId.parents?.length === 1 && driveItemId.parents[0] === "driveId");
-      bound.add("driveId");
+          spec.path === "/me/drive/items/{driveItem-id}/workbook/" + suffix));
     }
     if (spec.channelToken !== undefined) {
       requireSpec(spec.channelToken === true && spec.pagingKey === "$skiptoken" &&
         spec.path === "/teams/{team-id}/channels/{channel-id}/messages" &&
         spec.documentation === "channel-list-messages" && args[ids["team-id"] ?? ""] === "guid" &&
         args[ids["channel-id"] ?? ""] === "teamsChannelId");
+    }
+    if (spec.termSet !== undefined) {
+      validateTermSet(spec);
+      bound.add("groupId");
     }
     if (spec.tenantSite !== undefined) {
       requireSpec(spec.tenantSite === true && spec.fields.id === "siteId" && !spec.fields.sharepointIds &&
@@ -194,7 +230,8 @@ function parameters(spec: ReadSpec) {
     }
     for (const [path, key] of Object.entries(spec.matchArgs ?? {})) {
       const parts = path.split(".");
-      requireSpec(parts.length <= 6 && parts.every(fieldName) && Object.values(ids).includes(key));
+      requireSpec(parts.length <= 6 && parts.every(fieldName) &&
+        (Object.values(ids).includes(key) || spec.termSet && key === "groupId"));
     }
     if (spec.filter) {
       const { field, op, arg } = spec.filter;
@@ -242,8 +279,9 @@ export function defineRead(descriptor: ReadSpec) {
   const itemKey = last && spec.ids?.[last];
   if (itemKey) requireSpec(spec.fields.id === spec.args?.[itemKey] ||
     (spec.fields.id === "id" && spec.args?.[itemKey] === "guid"));
+  const termSet = spec.method === "GET" && spec.termSet;
   const keys = [...new Set(Object.values(spec.ids ?? {}))];
-  const workbook = spec.method === "GET" && spec.workbook;
+  const workbook = spec.workbook;
   if (workbook) keys.unshift("driveId");
   const { produces, consumes } = spec;
   const shape = { ...schema.shape };
@@ -253,7 +291,9 @@ export function defineRead(descriptor: ReadSpec) {
     Object.freeze(produces);
   }
   if (consumes) {
-    validateConsumers(consumes, keys);
+    // Only path selectors parent the new set reference. The group's issuer
+    // remains in the transitive proof even though children use site + set.
+    validateConsumers(consumes, termSet ? [...keys, "groupId"] : keys);
     for (const [key, rule] of Object.entries(consumes)) {
       shape[key] = z.string().regex(referencePattern).describe("Reference from " + rule.from.join(" or "));
       example[key] = referenceExample;
@@ -288,7 +328,8 @@ export function defineRead(descriptor: ReadSpec) {
   const select = new Set(fields.select.split(","));
   for (const [name] of checks) select.add(name.split(".")[0] ?? "");
   if (spec.method === "GET" && spec.calendarShared !== undefined) for (const key of calendarChecks) select.add(key);
-  if (spec.method === "GET" && spec.expandParent) select.delete(spec.expandParent);
+  const expandParent = spec.method === "GET" ? (termSet ? "parentGroup" : spec.expandParent) : undefined;
+  if (expandParent) select.delete(expandParent);
   if (spec.method === "GET" && spec.tenantSite) select.add("sharepointIds");
   if (spec.method === "GET" && (spec.ownNotebook || spec.sharedNotebook)) select.add("userRole");
   if (spec.method === "GET" && spec.sharedNotebook) select.add("isShared");
@@ -316,10 +357,11 @@ export function defineRead(descriptor: ReadSpec) {
       ...(spec.method === "GET" ? { filter: spec.filter, skipSelect: spec.skipSelect,
         binary, binaryHelpers, taskData, deltaExpand: taskData === "delta" ? "details" : undefined, calendarWindowDays: spec.calendarWindow && windowDays, calendarShared: spec.calendarShared,
         workbookHelpers: workbook ? workbookHelpers(operationId, op) : undefined,
-        expandParent: spec.expandParent, tenantSite: spec.tenantSite, ownNotebook: spec.ownNotebook,
+        expandParent, tenantSite: spec.tenantSite, termSet: spec.termSet, ownNotebook: spec.ownNotebook,
         customContactFolder: spec.customContactFolder, sharedNotebook: spec.sharedNotebook,
         ownDrive: spec.ownDrive, fileEvidence: spec.fileEvidence, workbookEvidence: spec.workbookEvidence, localItem: spec.localItem, channelToken: spec.channelToken,
         skipTop: spec.skipTop, pagingKey: spec.pagingKey, matchArgs: spec.matchArgs } : { body: spec.body,
+        workbookHelpers: workbook ? workbookHelpers(operationId, op) : undefined,
         schedule: spec.schedule && schedulePolicy }) }),
   };
   const limits = createHash("sha256").update(JSON.stringify(transport)).digest("base64url");
@@ -351,7 +393,7 @@ export function defineRead(descriptor: ReadSpec) {
       }
       if (!spec.skipSelect && !binary) url.searchParams.set("$select", [...select].join(","));
       if (!single && !skipTop) url.searchParams.set("$top", String(size));
-      if (spec.expandParent) url.searchParams.set("$expand", spec.expandParent);
+      if (expandParent) url.searchParams.set("$expand", expandParent);
       if (spec.sharedNotebook && !single) url.searchParams.set("$filter", "userRole eq 'Reader' or userRole eq 'Contributor'");
       if (spec.ownNotebook && !single) url.searchParams.set("$filter", "userRole eq 'Owner'");
       if (spec.filter) {
