@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { changes } from "../../../packages/graph/src/changes/sharepoint.ts";
 import { reads } from "../../../packages/graph/src/reads/sharepoint.ts";
 import type { Resolution } from "../resolution.ts";
 import type { Area, Family, Rule, Source } from "../families.ts";
@@ -457,7 +458,27 @@ function pair(stable: string, beta: string, reason: string): Resolution[] {
     reason: reason + " Both versions have the same path, Sites.Read.All grant, metadata and page controls." }];
 }
 
+function titleChange(): Resolution {
+  const contract = changes.find(c => c.operation.op === "sharepoint.items.rename");
+  assert(contract);
+  const { transport, preflights } = contract;
+  const [list, item] = preflights;
+  assert(list && item && preflights.length === 2);
+  return {
+    ...transport, kind: "selected", sourceId: "v1.0:sites.lists.items.UpdateFields",
+    transportId: transport.id, familyEffect: "update",
+    reason: "Update only the editable plain text Title field on a verified generic list item with its exact If-Match tag.",
+    preflights: [
+      { ...list, sourceId: "v1.0:sites.GetLists", transportId: list.id,
+        reason: "Verify site, list, template, visibility and editable Title column metadata." },
+      { ...item, sourceId: "v1.0:sites.lists.GetItems", transportId: item.id,
+        reason: "Bind the nested item identity, current title and strong entity tag for approval." },
+    ],
+  };
+}
+
 export const resolutions: readonly Resolution[] = [
+  titleChange(),
   ...pair("v1.0:me.ListFollowedSites", "beta:me.ListFollowedSites",
     "Use the signed-in user’s follows and require matching tenant and site identifiers."),
   ...pair("v1.0:api/site-get.md#GET /sites/root", "beta:api/site-get.md#GET /sites/root",

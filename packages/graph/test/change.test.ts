@@ -3,6 +3,7 @@ import { reachable } from "@m365mcp/broker/src/grants.ts";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { defineChange, isChangeContract, type ChangeSpec } from "../src/change.ts";
+import { reads as taskReads } from "../src/reads/tasks.ts";
 import { defineRead } from "../src/contracts.ts";
 import { MailReader, type GraphGrant, type CursorStore } from "../src/transport.ts";
 
@@ -39,7 +40,7 @@ async function fixture(t: TestContext, spec: ChangeSpec, ...responses: Response[
   const contract = defineChange(spec);
   const todo = spec.target === "me";
   const [first] = Object.entries(spec.consumes);
-  const producer = defineRead({
+  const producer = taskReads.find(read => read.right.id === "tasks.planner.plans" && first?.[1].from[0] === read.right.id) ?? defineRead({
     op: first?.[1].from[0] ?? "tasks.lists", label, source: spec.source, description: "List items.",
     terms: "items", topic: spec.topic, revision: "1", effect: "read", scope: "Tasks.Read", method: "GET",
     target: "me", version: "v1.0", path: todo ? "/me/todo/lists" : "/me/planner/tasks",
@@ -69,7 +70,9 @@ async function fixture(t: TestContext, spec: ChangeSpec, ...responses: Response[
   };
   const calls: Request[] = [];
   t.mock.method(globalThis, "fetch", async (wire: Request) => {
-    if (new URL(wire.url).pathname === "/v1.0" + producer.transport.path) return Response.json({ value: [row] });
+    if (wire.method === "GET" && new URL(wire.url).pathname === "/v1.0" + producer.transport.path) {
+      return Response.json({ value: [{ ...row, createdDateTime: null }] });
+    }
     calls.push(wire);
     const response = responses.shift();
     if (!response) throw Error("Lost response");
@@ -462,4 +465,74 @@ test("compiled prerequisites require every protected source and destination plus
     assert.ok(reachable(all, mode).includes(unsubscribe.right));
     for (const missing of rights) assert.ok(!reachable(all.filter(item => item !== missing), mode).includes(unsubscribe.right));
   }
+});
+
+const inPlan = { ...patch, method: "POST", status: 201, guard: "reread", parentField: "planId",
+  ids: { "plannerPlan-id": "plannerPlanId" },
+  consumes: { plannerPlanId: { kind: "tasks.planner.plan", from: ["tasks.planner.plans"] } },
+  preflight: { path: "/planner/plans/{plannerPlan-id}", display: "title",
+    operationId: "planner.GetPlans", documentation: "plannerplan-get" } } as const;
+const newTask = { ...inPlan, op: "tasks.planner.createTask", path: "/planner/tasks",
+  operationId: "planner.CreateTasks", documentation: "planner-post-tasks",
+  fields: ["title"], example: { plannerPlanId: "abc", title: "Agenda" } } as const;
+const newBucket = { ...inPlan, op: "tasks.planner.createBucket", path: "/planner/buckets",
+  operationId: "planner.CreateBuckets", documentation: "planner-post-buckets",
+  fields: ["name"], example: { plannerPlanId: "abc", name: "Agenda" } } as const;
+
+for (const spec of [newTask, newBucket]) {
+  test(spec.op + " sends only the approved fields into the verified plan", async t => {
+    const [key] = spec.fields;
+    const item = { id: "created", planId: "abc", [key]: "Agenda", orderHint: "normalized" };
+    const { contract, plan, grant, args, reader, calls } = await fixture(t, spec,
+      ...[item, { ...item, planId: "other" }, { ...item, id: "abc" }, { ...item, [key]: "changed" }].flatMap(data =>
+        [Response.json(row), Response.json(data, { status: 201 })]));
+    assert.deepEqual(contract.right.scopes, ["Tasks.ReadWrite"]);
+    assert.deepEqual(contract.right.requiresAny, [["tasks.planner.plans"]]);
+    for (const extra of [{ planId: "abc" }, { plannerPlanId: "abc" }, { assignments: {} }, { orderHint: " !" }, { bucketId: "other" }]) {
+      assert.throws(() => contract.plan(grant, { ...args, ...extra }, reader));
+    }
+    assert.throws(() => defineChange({ ...spec, path: "/planner/other" }));
+    assert.throws(() => defineChange({ ...spec, consumes: { plannerPlanId: { kind: "tasks.planner.plan", from: ["tasks.other"] } } }));
+    for (let i = 0; i < 4; i++) {
+      const change = plan();
+      const review = await change.review();
+      assert.match(JSON.stringify(review.fields), /plannerPlanId.*abc.*Current title.*Old.*Agenda/);
+      const outcome = await change.prepare(review, "synthetic")();
+      assert.equal(outcome.status, i ? "Unknown" : "Completed");
+    }
+    assert.equal(calls.length, 8);
+    assert.equal(calls[0]?.url, "https://graph.microsoft.com/v1.0/planner/plans/abc?%24select=id%2Ctitle");
+    assert.equal(calls[1]?.url, "https://graph.microsoft.com/v1.0" + spec.path);
+    assert.equal(calls[1]?.method, "POST");
+    assert.deepEqual(await calls[1]?.json(), { planId: "abc", [key]: "Agenda", ...(key === "name" && { orderHint: " !" }) });
+  });
+}
+
+test("a substituted plan, changed title or withdrawn producer prevents creation", async t => {
+  const { grant, plan, calls, contract } = await fixture(t, newTask,
+    Response.json({ ...row, id: "other" }), Response.json(row), Response.json({ ...row, title: "New" }));
+  const change = plan();
+  await assert.rejects(change.review());
+  const review = await change.review();
+  await change.review();
+  assert.throws(() => change.prepare(review, "synthetic"));
+  grant.rights = [contract.right];
+  await assert.rejects(plan().review());
+  assert.deepEqual(calls.map(wire => wire.method), ["GET", "GET", "GET"]);
+});
+
+test("personal list creation is confined to the signed-in user's root and display name", async t => {
+  const spec = { ...rootFolder, op: "tasks.todo.createList", path: "/me/todo/lists", scope: "Tasks.ReadWrite",
+    operationId: "me.todo.CreateLists", documentation: "todo-post-lists" } as const;
+  const { grant, reader, plan, calls, contract } = await fixture(t, spec, Response.json({ ...spec.example, id: "list" }, { status: 201 }));
+  assert.equal(contract.requiresProof, false);
+  assert.deepEqual(contract.right.scopes, ["Tasks.ReadWrite"]);
+  assert.throws(() => contract.plan(grant, { ...spec.example, isShared: true }, reader));
+  assert.throws(() => defineChange({ ...spec, path: "/users/other/todo/lists" }));
+  assert.throws(() => defineChange({ ...spec, fields: ["name"] as const }));
+  const effect = plan();
+  assert.equal((await effect.prepare(await effect.review(), "synthetic")()).status, "Completed");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]?.url, "https://graph.microsoft.com/v1.0/me/todo/lists");
+  assert.deepEqual(await calls[0]?.json(), { displayName: "Project" });
 });
