@@ -79,6 +79,13 @@ const resourceJson = "0ef88cf7ec1260b5502e191e9454eb08a293951d91e9e80ee519ca7cba
 export function pageStream(row: Source, input: Evidence, documented: ReadonlySet<string>) {
   if (row.kind !== "operation" || row.topic !== "OneNote" || row.documentation.length || row.scopes.length ||
       !input.resourcePages || !input.models || input.operationEvidence?.get(row.id)?.url) return;
+  if (row.method === "GET" && !row.body && /\/parent(?:Notebook|Section|SectionGroup)$/.test(row.path)) {
+    const gap = row.path.startsWith(groupSite) ? "The selected site does not prove its relationship to the named group."
+      : row.selector === "users" ? "No protected user target establishes this notebook location."
+      : row.selector === "me" ? "The role-specific item reads do not project these parent names."
+      : "An item expansion does not verify all named ancestors of this path.";
+    return { kind: "pending" as const, reason: "No direct delegated request for this parent navigation. " + gap };
+  }
   const key = row.version + " " + row.method + " " + row.path;
   const update = updates.get(key) === row.id;
   if (!update && routes.get(key) !== row.id || documented.has(requestKey(row.version, row.method + " " + row.path))) return;

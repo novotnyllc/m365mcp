@@ -52,7 +52,14 @@ export type Resolution = { sourceId: string; reason: string } & (
 type Groups = ReturnType<typeof families>;
 type Group = Groups[number];
 type Binding = { group: Group; source: Source };
-type Decision = { sourceId: string; kind: Resolution["kind"] | "pending"; transportId?: string; reason?: string; evidence?: string; preflights?: readonly string[]; siblings?: readonly string[] };
+type Decision = {
+  sourceId: string; transportId?: string; reason?: string; evidence?: string;
+  preflights?: readonly string[]; siblings?: readonly string[];
+} & ({ kind: Resolution["kind"] | "pending" } | {
+  // A bounded field of a reviewed read. This cannot select a raw route.
+  kind: "projection"; transportId: string; evidence: string; reason: string;
+  projection: { source: string; field: string; issuer: string; scope: string; paging: "single"; effect: "read" };
+});
 function text(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 && value.trim() === value;
 }

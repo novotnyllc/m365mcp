@@ -121,9 +121,22 @@ for (const target of ["groups", "sites"] as const) {
     const sectionId = (await run("sections", section, "sections")).id;
     const pageId = (await run("pages", page, "pages")).id;
     assert.equal((await run("notebook", notebook, "notebooks/1-notebook", { notebookId }, true)).id, notebookId);
-    assert.equal((await run("sectionGroup", folder, "sectionGroups/1-folder", { sectionGroupId }, true)).id, sectionGroupId);
-    assert.equal((await run("section", section, "sections/1-section", { sectionId }, true)).id, sectionId);
-    assert.equal((await run("page", page, "pages/1-page", { pageId }, true)).id, pageId);
+    const book = { displayName: "Research" };
+    const container = await run("sectionGroup", folder, "sectionGroups/1-folder", { sectionGroupId }, true);
+    assert.equal(container.id, sectionGroupId);
+    assert.deepEqual(container.parentNotebook, book);
+    assert.equal(container.parentSectionGroup, null);
+    const nested = await run("sectionGroup", { ...folder, parentSectionGroup: { id: "1-parent", displayName: "Projects" } },
+      "sectionGroups/1-folder", { sectionGroupId }, true);
+    assert.deepEqual(nested.parentSectionGroup, { displayName: "Projects" });
+    const part = await run("section", section, "sections/1-section", { sectionId }, true);
+    assert.equal(part.id, sectionId);
+    assert.deepEqual(part.parentNotebook, book);
+    assert.deepEqual(part.parentSectionGroup, { displayName: "Reports" });
+    const detail = await run("page", page, "pages/1-page", { pageId }, true);
+    assert.equal(detail.id, pageId);
+    assert.deepEqual(detail.parentNotebook, book);
+    assert.deepEqual(detail.parentSection, { displayName: "Current" });
     await run("notebookGroups", folder, "notebooks/1-notebook/sectionGroups", { notebookId });
     await run("notebookSections", section, "notebooks/1-notebook/sections", { notebookId });
     await run("childGroups", { ...folder, id: "1-child", parentSectionGroup: folder }, "sectionGroups/1-folder/sectionGroups", { sectionGroupId });
