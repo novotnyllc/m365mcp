@@ -190,14 +190,14 @@ export class MailReader {
     if (!Array.isArray(rows) || rows.length > step.size || (step.single && link !== undefined)) {
       throw new GraphError("provider_error");
     }
+    const next = link === undefined ? undefined : nextLink(link, step.url, "provider_error");
+    if (next === page.url) throw new GraphError("provider_error");
     const seen = page.seen + rows.length;
     const capped = op === "mail.search" && seen >= 1000;
     const result: Page = { items: rows.map(step.project), complete: link === undefined && !capped };
     const json = JSON.stringify(result);
     if (encoder.encode(json + JSON.stringify(json)).length > 31_500) throw new GraphError("too_large");
-    if (link !== undefined && !capped) {
-      const next = nextLink(link, step.url, "provider_error");
-      if (next === page.url) throw new GraphError("provider_error");
+    if (next && !capped) {
       const expiresAt = Date.now() + ttl;
       const record = JSON.stringify({ binding, next, expiresAt, seen });
       if (encoder.encode(record).length > 16_384) throw new GraphError("too_large");
