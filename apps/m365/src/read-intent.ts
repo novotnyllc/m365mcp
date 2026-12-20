@@ -30,18 +30,40 @@ export function readEvidence(text: string, keys: Keys) {
   const facts = new Set(keys);
   const q = text.replace(/\p{Script=Latin}+/gu, part => part.normalize('NFD').replace(/\p{M}/gu, ''));
   for (const [key, pattern] of Object.entries(readFacets)) if (pattern.test(q)) facts.add(key);
+  // A topic inside a message query can refer to other workloads.
+  // Preserve delegated scope and container selection before narrowing.
+  const mailTopic = /\b(?:e-?mail|message|correo|mensaje)s? (?:about|regarding|sobre|acerca de)\b|についてのメール/u.test(q);
+  if (facts.has('delegatedInbox') && facts.has('search') &&
+      /\b(?:e-?mails?|messages?|correos?|mensajes?)\b|メール(?!ボックス)/u.test(q)) facts.add('message');
   // In a mailbox search a relative clause supplies the query, not
   // another source or result type. Keep conflicting clauses and delegated
   // access separate, even when only personal mail is enabled.
   if (facts.has('mail') && facts.has('search') && !facts.has('shared') && !facts.has('delegatedInbox') &&
       !facts.has('channel') && !facts.has('chat') && !facts.has('folder') &&
       !/\b(?:and|or|then|y|o|luego)\b|または|さらに|その後/.test(q) &&
-      (/\b(?:e-?mails?|mailbox|messages?|correos?|mensajes?) (?:that |which |que )?(?:mentions?|mentioning|contain(?:ing|s)?|mencion[ae]n?|contienen?)\b/.test(q) ||
+      (mailTopic || /\b(?:e-?mails?|mailbox|messages?|correos?|mensajes?) (?:that |which |que )?(?:mentions?|mentioning|contain(?:ing|s)?|mencion[ae]n?|contienen?)\b/.test(q) ||
        /(?:を含む|について触れ(?:ている|た)|に言及した)メール/.test(q)))
     return new Set(['mail', 'search', 'mailQuery']);
   if (keys.has('chat') && /[一1]件|[一1]通/.test(q)) facts.add('selectedObject');
   if (facts.has('selectedObject')) facts.add('detail');
   if ((keys.has('delegatedInbox') || keys.has('chat')) && facts.has('selectedObject')) facts.add('message');
+  if (facts.has('calendar')) {
+    // "Other calendars" asks for the collection that supplies a named
+    // calendar, not for an event on an already selected one.
+    if (/\b(?:calendars|calendarios)\b|(?:メイン|既定)以外の(?:カレンダー|予定表)/u.test(q) &&
+        !facts.has('event') && !facts.has('view') && !facts.has('group') && !facts.has('shared')) {
+      facts.delete('named');
+      facts.delete('primary');
+      facts.add('calendarCollection');
+    }
+    if (/\badjunt(?:aron|aste|ados?|as?)\b/.test(q)) facts.add('attachment');
+  }
+  if (facts.has('channel') && facts.has('direct') && /\bmembers?\b/u.test(q)) {
+    facts.delete('direct');
+    facts.add('member');
+  }
+  if (facts.has('meetings') && /\b(?:who (?:came|attended|joined)|quienes (?:asistieron|vinieron))\b|誰が(?:出|参加)/u.test(q))
+    facts.add('attendance');
   // Membership has two directions. A roster belongs to a team or
   // channel. Membership of the current user selects a collection of teams.
   if ((keys.has('chat') || keys.has('channel')) && facts.has('role')) facts.add('member');
@@ -259,7 +281,7 @@ function site(text: string, keys: Keys) {
   if (/\b(libraries|bibliotecas)\b/.test(text) && !column && !keys.has('item')) return 'sharepoint.lists.list';
   if (/\b(progress|operations?|operaciones|progreso)\b|進捗|操作状況/.test(text)) return list ? 'sharepoint.lists.progress' : 'sharepoint.sites.progress';
   if (keys.has('page') || /\b(news|noticias)\b|ニュース/.test(text)) {
-    if (/\b(?:web ?parts|elementos web)\b|webパーツ.*(?:並べ|一覧|すべて)/.test(text)) return 'sharepoint.pages.parts';
+    if (/\b(?:web ?parts|elementos web)\b|webパーツ.*(?:並べ|一覧|すべて)|どんなwebパーツ/.test(text)) return 'sharepoint.pages.parts';
     if (column && keys.has('section')) return specific && !/\b(widths|columns|columnas)\b/.test(text) ? 'sharepoint.pages.column' : 'sharepoint.pages.columns';
     if (keys.has('section')) {
       if (/\b(vertical|side)\b|縦|垂直/.test(text)) return 'sharepoint.pages.verticalSection';
@@ -273,7 +295,7 @@ function site(text: string, keys: Keys) {
     return 'sharepoint.pages.list';
   }
   if (keys.has('version') || /\b(snapshots?|instantaneas?)\b|スナップショット/.test(text)) {
-    const single = specific && !/\b(each version|every version|cada version|versions|snapshots|versiones)\b|各バージョン|(?:バージョン|版)(?:一覧|ごと|履歴)/.test(text);
+    const single = specific && !keys.has('history') && !/\b(each version|every version|cada version|versions|snapshots|versiones)\b|各バージョン|(?:バージョン|版)(?:一覧|ごと|履歴)/.test(text);
     if (/\b(document sets?|conjuntos? de documentos)\b|ドキュメントセット/.test(text)) return single ? 'sharepoint.versions.set' : 'sharepoint.versions.sets';
     if (keys.has('item')) return single ? 'sharepoint.versions.get' : 'sharepoint.versions.list';
     return;
@@ -295,7 +317,7 @@ function site(text: string, keys: Keys) {
   if (keys.has('item')) return !selectedParent && specific && !/\b(items|rows|elementos|filas)\b/.test(text) ? 'sharepoint.items.get' : 'sharepoint.items.list';
   if (list && /\b(?:entries|records|entradas|registros)\b|リスト(?:の|内の)項目/.test(text)) return 'sharepoint.items.list';
   if (keys.has('site') && keys.has('search') && !list) return 'sharepoint.sites.search';
-  if (list) return specific && !/\b(lists|libraries|listas|bibliotecas)\b|リスト(?:名)?(?:の|を)?一覧/.test(text) ? 'sharepoint.lists.get' : 'sharepoint.lists.list';
+  if (list) return specific && !/\b(lists|libraries|listas|bibliotecas)\b|リスト(?:名|とライブラリ)?(?:の|を)?一覧/.test(text) ? 'sharepoint.lists.get' : 'sharepoint.lists.list';
 }
 
 function meeting(text: string, keys: Keys) {
@@ -306,7 +328,9 @@ function meeting(text: string, keys: Keys) {
   if (keys.has('search') && /\b(?:join (?:link|url)|enlace para unirse)\b|参加リンク/.test(text))
     return 'meetings.online.find';
   if (/\b(?:join|meeting|access) (?:code|id|number)\b|\b(?:codigo|numero|id) (?:de acceso|numerico|de (?:la )?reunion)\b|参加(?:番号|コード)|会議\s*(?:id|コード)/.test(text)) return 'meetings.online.find';
-  if (/\b(?:settings?|polic(?:y|ies)|permitted|allowed|presenters?|enable|can (?:i|we)|pueden? presentar|configuracion|permite|permitido|moderadores)\b|設定|許可|発表者|発表でき|有効/.test(text) &&
+  if (keys.has('recording') && /\b(?:automatic recording|grabacion automatica|record automatically)\b|自動録画/u.test(text) &&
+      /\b(?:enabled|turned on|turned off|disabled|activad[oa]|desactivad[oa])\b|有効|無効/u.test(text)) return 'meetings.online.get';
+  if (/\b(?:settings?|polic(?:y|ies)|permitted|allowed|presenters?|enable|can (?:i|we) (?!read|see|view)|pueden? presentar|configuracion|permite|permitido|moderadores)\b|設定|許可|発表者|発表でき|有効/.test(text) &&
       /\b(?:online|recordings?|record|transcrib\w*|transcript\w*|en linea|graba\w*|presenters?|moderadores)\b|オンライン|録画|文字起こし|発表者/.test(text)) return 'meetings.online.get';
   const transcript = keys.has('transcript');
   const recording = keys.has('recording');
@@ -401,7 +425,7 @@ function people(text: string, keys: Keys) {
       return keys.has('detail') ? 'people.contacts.folder' : 'people.contacts.folders';
     const inFolder = /\b(contacts? (?:are |saved |stored ){0,2}(?:in|inside|from)|contactos? (?:tengo |guardados |hay ){0,2}(?:de|en))\b|フォルダー?(?:内|の|に).*(?:連絡先|人|誰|メンバー)/.test(text);
     if (folder && !inFolder && !keys.has('container')) return keys.has('detail') ? 'people.contacts.folder' : 'people.contacts.folders';
-    if (keys.has('detail') || /\b(this|that|selected|este|ese|seleccionado) (?:personal )?(?:contact|contacto)\b|(?:この|選んだ|選択した)連絡先/.test(text) || /\b(phone|mobile|number|job title|telefono|movil|cargo|direccion)\b|電話|携帯|役職/.test(text))
+    if (keys.has('detail') || /\b(?:contact card|ficha de contacto)\b/.test(text) || /\b(this|that|selected|este|ese|seleccionado) (?:personal )?(?:contact|contacto)\b|(?:この|選んだ|選択した)連絡先/.test(text) || /\b(phone|mobile|number|job title|telefono|movil|cargo|direccion)\b|電話|携帯|役職/.test(text))
       return folder ? 'people.contacts.folderContact' : 'people.contacts.get';
     return folder ? 'people.contacts.inFolder' : 'people.contacts.list';
   }
@@ -413,6 +437,7 @@ function people(text: string, keys: Keys) {
     if (/\b(?:projects|proyectos)\b|プロジェクト/.test(text) && !keys.has('detail'))
       return keys.has('colleague') ? 'people.colleague.projects' : 'people.profile.projects';
     if (/\b(phones?|telephone|mobile|telefonos?|movil)\b|電話|携帯/u.test(text)) return 'people.profile.phones';
+    if (keys.has('skills')) return 'people.profile.skills';
     if (/\b(jobs?|positions?|employment|puestos?|empleos?|experiencia)\b|職歴|役職/u.test(text)) return 'people.profile.positions';
     if (/\b(e-?mails?|correos?)\b|メールアドレス/u.test(text)) return 'people.profile.emails';
   }
@@ -598,8 +623,11 @@ export function readIntent(text: string, keys: Keys): string | undefined {
   if (/\b(recalculate|recalcular)\b|再計算/.test(q)) return;
   const address = /\b[a-z]{1,3}[1-9]\d{0,6}\b/.test(q);
   if (!address && /\bformulas?\b|数式/.test(q)) return;
+  if (has('calendarCollection')) return 'calendar.personal.calendars';
   if (has('mailQuery')) return 'mail.search';
   if (has('exactRoot')) return 'files.drive.root.byName.get';
+  if (has('category') && has('mail') && !has('detail') &&
+      /\b(?:what categories|que categorias)\b|どんな分類/u.test(q)) return 'mail.categories.list';
   if (has('room') && !has('schedule') && (!has('event') || /meeting rooms?\b/.test(q))) {
     if (/\b(workspaces?|espacios? de trabajo)\b|作業スペース|ワークスペース|作業場所/.test(q)) return 'calendar.places.workspaces';
     if (/\b(room lists?|listas? de salas)\b|会議室(?:リスト|一覧のグループ|グループ)/.test(q)) return 'calendar.places.roomLists';
@@ -611,9 +639,10 @@ export function readIntent(text: string, keys: Keys): string | undefined {
       if (/\b(?:questions?|fields?|preguntas?|campos?)\b|質問|設問/.test(q)) return prefix + 'registrationQuestions';
       return prefix + 'registrationSettings';
     }
-    if (/\b(?:i (?:organi[sz]e|host)|i am (?:the )?organi[sz]er|que organizo|soy (?:el |la )?organizadora?)\b|(?:自分|私)が(?:開催|主催)/.test(q))
+    if (/\b(?:i (?:organi[sz]e|host)|am i (?:organi[sz]ing|hosting)|organizo yo|i am (?:the )?organi[sz]er|que organizo|soy (?:el |la )?organizadora?)\b|(?:自分|私)が(?:開催|主催)/.test(q))
       return prefix + 'organizer';
     if (/\b(?:co[ -]?organi[sz]ers?|coorganizador(?:a|es|as)?)\b|共同(?:開催|主催)/.test(q)) return prefix + 'coOrganizer';
+    if (/\b(?:quienes? (?:van? a )?presentar|who (?:will present|is presenting))\b|発表するのは誰/u.test(q)) return prefix + 'presenters';
     if (has('attendance')) {
       if (has('records') || has('duration')) return prefix + 'attendanceRecords';
       if (has('report')) return prefix + (has('detail') && !/\b(reports|informes)\b|一覧/.test(q) ? 'attendanceReport' : 'attendanceReports');
@@ -625,6 +654,9 @@ export function readIntent(text: string, keys: Keys): string | undefined {
   if (has('files') && (has('excel') || has('xlsx')) && /\b(?:plain text|texto plano|xlsx)\b|プレーンテキスト/.test(q) && !has('worksheet') && !has('table'))
     return 'files.document.xlsx';
   if (has('excel')) {
+    if (has('worksheet') && /\b(?:data|datos)\b|データ/u.test(q) &&
+        /\b(?:how far|hasta que|extent)\b|何(?:行|列)目まで/u.test(q)) return 'excel.worksheet.usedRange.get';
+    if (has('table') && /\b(?:sort(?:ed|ing)?|ordenacion|ordenad[oa])\b|並べ替え/u.test(q)) return 'excel.table.sort.get';
     if (/\b(?:used range|rango (?:usado|utilizado|ocupado|ocupa)|parte utilizada)\b|使用(?:済み|中|されている)?(?:の)?範囲/.test(q)) return 'excel.worksheet.usedRange.get';
     if (/\b(named ranges?|defined names?|nombres definidos|rangos con nombre)\b|名前付き範囲|定義名|定義(?:された|してある|済みの?)名前/.test(q)) return 'excel.names.list';
     if (/\b(?:borders|bordes)\b|罫線/.test(q) && !has('detail')) return 'excel.range.borders.list';
@@ -662,6 +694,12 @@ export function readIntent(text: string, keys: Keys): string | undefined {
   // contains a directory term. Keep recording and attendance queries separate.
   if (has('calendar') && (has('group') || has('instances') || has('view')) && !has('manager') &&
       !has('attendance') && !has('transcript') && !has('recording')) return calendar(q, keys);
+  // A numeric meeting identifier is a lookup key. "Online" here
+  // describes the meeting, not a Teams user's presence.
+  if (has('meetings') && !has('calendar') && !has('chat') && !has('channel') &&
+      /\b(?:online meeting|reunion en linea)\b|オンライン会議/u.test(q) &&
+      /\b(?:meeting (?:id|code|number)|(?:identificador|id|codigo) de (?:la )?reunion)\b|会議\s*(?:id|番号|コード)/u.test(q))
+    return 'meetings.online.find';
   if (has('teams') && has('presence') && !has('chat') && !has('channel') && !has('member')) return teams(q, keys);
   if (has('chat') && has('message') && !has('mail')) return teams(q, keys);
   // A meeting artifact is the object. Staff or company terms often
@@ -680,6 +718,7 @@ export function readIntent(text: string, keys: Keys): string | undefined {
   if (has('pptx')) return 'files.document.pptx';
   if (has('xlsx') && /\b(saved|stored|guardado|guardados)\b|保存済/.test(q)) return 'files.document.xlsx';
   if (has('files') || has('drive')) {
+    if (has('shared') && /\b(?:is (?:it|this file) shared|esta compartido)\b|共有されて(?:い)?る/u.test(q)) return 'files.sharing.status';
     if (!has('root') && !has('folder') && !has('version') && !has('range') &&
         /\b(?:size|how (?:big|large)|space|ocupa|pesa|tamano|espacio)\b|サイズ|容量|大きさ/.test(q))
       return 'files.drive.item.get';
