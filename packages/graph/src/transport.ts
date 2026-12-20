@@ -343,14 +343,16 @@ export class MailReader {
     }
     recheck();
     const until = Date.now() + 12_000;
-    const sendMedia = (url: string, media?: MediaCall) => {
+    const sendBoundGet = (url: string, media?: MediaCall) => {
       recheck();
       if (Date.now() >= until) throw new GraphError("provider_error");
       return this.#fetch(grant, right.id, { method: "GET", single: true },
         { url, expiresAt: page.expiresAt }, signal, recheck, undefined, media, until);
     };
-    const data = "binary" in step && step.binary ?
-      await readMedia(step.binary, step.url, tid, resolved ?? args, proof, sendMedia, call => sendMedia(call.url, call)) :
+    const verifyParent = "verifyParent" in step ? step.verifyParent : undefined;
+    if (verifyParent) await verifyParent(sendBoundGet);
+    const data = verifyParent ? await sendBoundGet(page.url) : "binary" in step && step.binary ?
+      await readMedia(step.binary, step.url, tid, resolved ?? args, proof, sendBoundGet, call => sendBoundGet(call.url, call)) :
       workbook ? await readWorkbook(step.url.href, proof, call => {
       recheck();
       if (Date.now() >= call.deadline) throw new GraphError("provider_error");
@@ -358,6 +360,7 @@ export class MailReader {
         { url: call.url, expiresAt: page.expiresAt }, signal, recheck, call);
     }, "body" in step ? step.body : undefined) :
       await this.#fetch(grant, right.id, step, page, signal, recheck);
+    if (verifyParent) await verifyParent(sendBoundGet);
     recheck();
     const rows = step.single ? [data] : data.value;
     const link = data["@odata.nextLink"];
