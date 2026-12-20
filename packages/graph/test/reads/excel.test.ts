@@ -20,11 +20,13 @@ const table = {
 const name = { "@odata.type": "#microsoft.graph.workbookNamedItem", name: "Total", type: "Range", scope: "Workbook",
   visible: true, value: "Sheet1!$A$1", comment: "private note" };
 
-test("three unregistered workbook reads, each a documented v1.0 GET that discloses Files.ReadWrite", () => {
-  assert.deepEqual(reads, [listWorksheets, listTables, listNames]);
+const lists = [listWorksheets, listTables, listNames] as const;
+
+test("three workbook list reads lead the registered set, each a documented v1.0 GET that discloses Files.ReadWrite", () => {
+  assert.deepEqual(reads, [...lists, ...calculations]);
   assert.equal(Object.isFrozen(reads), true);
-  assert.equal(trustedReads(reads).length, 3);
-  for (const read of reads) {
+  assert.equal(trustedReads(lists).length, 3);
+  for (const read of lists) {
     const { transport, operation, right } = read;
     const description = right.description;
     assert.equal(transport.method, "GET");
@@ -38,7 +40,7 @@ test("three unregistered workbook reads, each a documented v1.0 GET that disclos
     assert.doesNotMatch(operation.js, /cursor|session/i);
     for (const text of Object.values(operation.label)) assert.ok(text.length > 0 && text.length < 40);
   }
-  assert.equal(new Set(reads.flatMap(read => Object.values(read.operation.label))).size, 9);
+  assert.equal(new Set(lists.flatMap(read => Object.values(read.operation.label))).size, 9);
 });
 
 test("each read sends one bounded request for the named item under the signed-in user's default drive", () => {
@@ -99,7 +101,7 @@ function pinned(read: (typeof reads)[number] | (typeof calculations)[number], ex
 }
 
 test("every read pins the file check and a session that cannot save around its own request", () => {
-  for (const read of reads) assert.equal(pinned(read).body, undefined);
+  for (const read of lists) assert.equal(pinned(read).body, undefined);
   assert.deepEqual(JSON.parse(listWorksheets.transport.preconditions).produces, { field: "id", kind: "excel.worksheet" });
   assert.deepEqual(JSON.parse(listTables.transport.preconditions).produces, { field: "id", kind: "excel.table" });
   assert.equal(JSON.parse(listNames.transport.preconditions).produces, undefined);
@@ -107,12 +109,14 @@ test("every read pins the file check and a session that cannot save around its o
 
 const names = Object.keys(numericFunctions);
 
-test("116 unregistered calculators, one per listed numeric function, each a full-arity POST that discloses Files.ReadWrite", () => {
+test("116 calculators, one per listed numeric function, each a full-arity POST that discloses Files.ReadWrite", () => {
   assert.equal(calculations.length, 116);
   assert.equal(Object.isFrozen(calculations), true);
   assert.deepEqual(calculations.map(read => read.operation.op), names.map(name => "excel.functions." + name));
-  assert.ok(calculations.every(read => !(reads as readonly unknown[]).includes(read)));
-  assert.equal(trustedReads([...reads, ...calculations]).length, 119);
+  assert.deepEqual(reads.slice(3), calculations);
+  assert.equal(trustedReads(reads).length, 119);
+  assert.equal(new Set(reads.map(read => read.operation.op)).size, 119);
+  assert.equal(new Set(reads.map(read => read.right.id)).size, 119);
   for (const [index, read] of calculations.entries()) {
     const name = names[index]!;
     const keys = numericFunctions[name]!;
@@ -265,7 +269,11 @@ test("a personal drive, another file type, raw IDs, a foreign reference or a mis
   for (const [type, listed] of cases) {
     await t.test(type + " " + listed.name, async t => {
       const { reader, grant, calls, refs } = await fixture(t, type, listed);
-      for (const read of reads) await assert.rejects(reader.read(grant, read.operation.op, refs), { code: "invalid_arguments" });
+      for (const read of lists) await assert.rejects(reader.read(grant, read.operation.op, refs), { code: "invalid_arguments" });
+      for (const [index, read] of calculations.entries()) {
+        const values = Object.fromEntries(numericFunctions[names[index]!]!.map(key => [key, 1]));
+        await assert.rejects(reader.read(grant, read.operation.op, { ...refs, ...values }), { code: "invalid_arguments" });
+      }
       assert.equal(calls.length, 2);
     });
   }
