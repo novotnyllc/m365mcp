@@ -142,6 +142,8 @@ test("text splice is literal and fails closed for ambiguity, HTML markup, hidden
   for (const content of ["none", "here here", '<img alt="here">', "<!--here-->", "<script>here</script>", "<p hidden>here</p>",
     "<style>p{display:none}</style><p>here</p>", "<div style='display:none'>here</div>", "<p>&here;</p>", "<title>here</title>",
     "<p>here</p><p>&#104;ere</p>", "<p style='color:transparent'>here</p>",
+    '<p popover>here</p>', '<font color="white">here</font>', '<body onload="hide()">here</body>',
+    '<!--[if mso]><style>p{display:none}</style><![endif]--><p>here</p>',
     "<template>here</template>", "<div inert>here</div>", "<p>he<b>re</b></p>"]) {
     assert.throws(() => editBody({ contentType: "html", content }, change));
   }
@@ -159,7 +161,8 @@ test("move verifies folder name and message version and returns the new ID", asy
 });
 
 test("createReply keeps the original conversation, honors replyTo and cannot send", async t => {
-  const { calls, run } = fixture(t, Response.json(message), Response.json(draft, { status: 201 }));
+  const { calls, run } = fixture(t, Response.json(message),
+    Response.json({ ...draft, body: { contentType: "text", content: "Thanks" } }, { status: 201 }));
   const { result, review } = await run("mail.createReply", { id: message.id, body: "Thanks" });
   assert.deepEqual(result, { status: "Completed", id: draft.id });
   assert.equal(review.fields.find(f => f.label === "TO")?.value, "reply@example.test");
@@ -168,7 +171,9 @@ test("createReply keeps the original conversation, honors replyTo and cannot sen
 });
 
 test("draft creation and send are separate POSTs with fixed JSON and independent rights", async t => {
-  const { calls, run, grant } = fixture(t, Response.json(draft, { status: 201 }), new Response(null, { status: 202 }));
+  const { calls, run, grant } = fixture(t, Response.json({
+    ...draft, body: { contentType: "Text", content: compose.body },
+  }, { status: 201 }), new Response(null, { status: 202 }));
   grant.rights = effectRights.filter(r => r.id === "mail.createDraft");
   assert.deepEqual((await run("mail.createDraft", compose)).result, { status: "Completed", id: draft.id });
   grant.rights = effectRights.filter(r => r.id === "mail.send");
@@ -271,4 +276,40 @@ test("a provider success with a different body is uncertain, with no fallback to
   const { result } = await run("mail.editDraft", { id: draft.id, body: { find: "Dear Pat", replace: "Hi" } });
   assert.deepEqual(result, { status: "Unknown" });
   assert.deepEqual(calls.map(r => r.method), ["GET", "PATCH"]);
+});
+
+test("created drafts and replies need the exact reviewed text and format before returning IDs", async t => {
+  const bodies = [
+    undefined, { content: compose.body }, { contentType: "html", content: compose.body },
+    { contentType: "text", content: compose.body + " unexpected text" }, { contentType: "text", content: null },
+  ];
+  const created = (body: unknown) => Response.json({ ...draft, body }, { status: 201 });
+  const { calls, run } = fixture(t, ...bodies.flatMap(body => [created(body), Response.json(message), created(body)]));
+  for (const _ of bodies) {
+    assert.deepEqual((await run("mail.createDraft", compose)).result, { status: "Unknown" });
+    assert.deepEqual((await run("mail.createReply", { id: message.id, body: compose.body })).result, { status: "Unknown" });
+  }
+  assert.equal(calls.length, bodies.length * 3);
+});
+
+test("HTML opening edits preserve CRLF and simple Outlook typography byte for byte", () => {
+  const css = 'p.MsoNormal, li.MsoNormal, div.MsoNormal {margin:0in; font-size:11.0pt; font-family:"Calibri",sans-serif;}';
+  const change = { find: "Dear Pat", replace: "Hello" };
+  for (const content of [
+    "<body>\r\nDear Pat\r\n</body>",
+    '<html>\r\n<head><style>\r\n' + css + '\r\n</style></head><body>\r\n' +
+      '<p class="MsoNormal">\r\nDear Pat\r\n</p><img src="cid:1"><blockquote>Quote</blockquote>\r\n</body></html>',
+  ]) {
+    const result = editBody({ contentType: "html", content }, change);
+    assert.equal(result.content, content.replace("Dear Pat", "Hello"));
+  }
+  assert.throws(() => editBody({ contentType: "html", content: "<body>a\r\nb a\nb</body>" },
+    { find: "a\nb", replace: "single" }));
+  for (const unsafe of [
+    "display:none", "visibility:hidden", "font-size:0", "font-size:1px", "color:#0000", "mso-hide:all", "opacity:0",
+    "position:absolute", "margin:-1000px", "font:0/0 a", "font-family:var(--hidden)", "d\\69splay:none",
+  ]) {
+    const content = '<style>' + css + 'p{' + unsafe + '}</style><p>Dear Pat</p>';
+    assert.throws(() => editBody({ contentType: "html", content }, change));
+  }
 });
