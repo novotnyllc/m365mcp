@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { isChangeContract } from "../../packages/graph/src/change.ts";
 import { isReadContract } from "../../packages/graph/src/contracts.ts";
 import { operations, rights } from "../../packages/graph/src/mail.ts";
-import { effectRights } from "../../packages/graph/src/mail-effect-contracts.ts";
+import { effectRights, removalRight } from "../../packages/graph/src/mail-effect-contracts.ts";
 import { mentions } from "./resolution-teams.ts";
 import { mediaEvidence, stream, transcript } from "./resolution-media.ts";
 import { actionProof } from "./resolution-actions.ts";
@@ -39,7 +39,7 @@ function text(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 && value.trim() === value;
 }
 
-const fixedNames = [...operations.map(op => op.op), ...rights.map(r => r.id), ...effectRights.map(r => r.id)];
+const fixedNames = [removalRight.id, ...operations.map(op => op.op), ...rights.map(r => r.id), ...effectRights.map(r => r.id)];
 
 export function trustedReads(entries: readonly unknown[]) {
   const reserved = new Set(fixedNames);
@@ -79,6 +79,38 @@ export function trustedChanges(entries: readonly unknown[], reads: readonly Tran
     assert.equal(right.limits, createHash("sha256").update(limits).digest("base64url"), "change limits drift");
     return { ...transport, preflights };
   });
+}
+
+// Only apply this closure check to the complete offline registry. A consumer
+// needs every named right and a reachable, type-matched issuer for each input.
+// Recursive navigation is valid when an independent producer seeds the chain.
+export function verifyPrerequisites(transports: readonly Transport[]) {
+  const reached = new Set<string>([removalRight.id, ...rights.map(r => r.id), ...effectRights.map(r => r.id)]);
+  const inputs = transports.map(t => {
+    const { requiresRights = [], consumes, destination, produces } = JSON.parse(t.preconditions);
+    const required: string[] = requiresRights;
+    const rules: { kind: string; from: string[] }[] = Object.values({ ...consumes, ...destination });
+    assert(Array.isArray(required) && required.every(text) && new Set(required).size === required.length,
+      "invalid right dependencies");
+    return { id: t.id, required, rules, output: produces?.kind };
+  });
+  const outputs = new Map(inputs.map(entry => [entry.id, entry.output]));
+  for (const { id, rules } of inputs) {
+    for (const rule of rules) {
+      assert(text(rule.kind) && Array.isArray(rule.from) && rule.from.length &&
+        rule.from.every(name => outputs.get(name) === rule.kind), "missing or incompatible producer for " + id);
+    }
+  }
+  let previous;
+  do {
+    previous = reached.size;
+    for (const { id, required, rules } of inputs) {
+      if (required.every(name => reached.has(name)) && rules.every(rule => rule.from.some(name => reached.has(name)))) {
+        reached.add(id);
+      }
+    }
+  } while (previous < reached.size);
+  for (const { id } of inputs) assert(reached.has(id), "unreachable prerequisite for " + id);
 }
 
 function matchesPage(source: Source, page: string) {
