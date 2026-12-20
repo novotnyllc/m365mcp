@@ -1,4 +1,4 @@
-import { defineRead } from "../contracts.ts";
+import { defineRead, type ReadSpec } from "../contracts.ts";
 import { exampleDriveId } from "../drive-example.ts";
 import type { Fields } from "../projection.ts";
 import { booleanFunctions } from "../boolean-functions.ts";
@@ -215,50 +215,70 @@ export const selections = Object.freeze([
 // cannot name a cell, a range, a formula or another function. The workbook only hosts the calculation, under the
 // same file checks and unsaved session as the list reads. A failed calculation returns a fixed marker in place of
 // the service's error text. Labels and terms keep the pinned function name as written.
-type Family = {
+export type Family = {
   input: (key: string) => "number" | "boolean" | "text"; result: (name: string) => "number" | "boolean" | "string";
   given: string; carried: string; topic?: string; note?: string; terms?: string; local?: (key: string) => string;
+};
+
+// Where a calculator is hosted. The route, the names, the file bindings and the closing disclosure differ by place,
+// and the function, its arguments, its body and its result never do.
+export type Place = {
+  base: Pick<ReadSpec, "source" | "revision" | "scope" | "target" | "effect" | "version" | "consumes"> &
+    { workbook: true; example: Record<string, string>; args: Record<string, "driveId" | "driveItemId">; ids: Record<string, string> };
+  path: string; op: string; operationId: string; host: string; disclosure: string;
+  label: (name: string) => { en: string; es: string; ja: string };
+};
+const own: Place = {
+  base: shared, path: item + "functions/", op: "excel.functions.",
+  operationId: "v1.0:resources/workbook.md#POST /me/drive/items/{}/workbook/functions/",
+  host: "An Excel workbook in your work or school OneDrive", disclosure,
+  label: name => ({ en: "Calculate " + name, es: "Calcular " + name, ja: name + " を計算" }),
 };
 
 // A text example that every text argument accepts. It is a word, a Roman numeral and never starts like a formula.
 const sample: Record<string, string> = { fromUnit: "m", toUnit: "ft", suffix: "i", decimalSeparator: ".", groupSeparator: "," };
 const written = (key: string) => sample[key] ?? (key.startsWith("inumber") ? "3+4i" : key === "number" ? "101" : "MIX");
 
-function calculator(name: string, keys: readonly string[], family: Family) {
+export function calculatorSpec(name: string, keys: readonly string[], family: Family, place: Place = own): ReadSpec {
   const kind = family.input;
   const local = family.local ?? (key => key);
-  return defineRead({
-    ...shared, topic: family.topic ?? "excel.functions", method: "POST", paging: "single", op: "excel.functions." + name,
-    label: { en: "Calculate " + name, es: "Calcular " + name, ja: name + " を計算" },
+  return {
+    ...place.base, topic: family.topic ?? "excel.functions", method: "POST", paging: "single", op: place.op + name,
+    label: place.label(name),
     description: "Calculate the Excel worksheet function " + name + " from the " + family.given + " you give for " +
-      keys.map(local).join(", ") + ". An Excel workbook in your work or school OneDrive only hosts the calculation. The request" +
+      keys.map(local).join(", ") + ". " + place.host + " only hosts the calculation. The request" +
       " carries those " + family.carried + " alone and names no cell, range or formula, so it sends no edit to the" +
-      " workbook." + (family.note ?? "") + disclosure,
+      " workbook." + (family.note ?? "") + place.disclosure,
     terms: "excel worksheet function calculate " + name + " función calcular hoja 関数 計算 ワークシート" + (family.terms ?? ""),
-    path: item + "functions/" + name, documentation: "workbook",
-    operationId: "v1.0:resources/workbook.md#POST /me/drive/items/{}/workbook/functions/" + name,
+    path: place.path + name, documentation: "workbook",
+    operationId: place.operationId + name,
     sideEffectFree: "Evaluate only explicit scalar arguments in a non-persistent workbook session.",
-    example: { ...shared.example, ...Object.fromEntries(keys.map(key =>
+    example: { ...place.base.example, ...Object.fromEntries(keys.map(key =>
       [local(key), kind(key) === "number" ? 1 : kind(key) === "text" ? written(key) : true])) },
-    args: { ...shared.args, ...Object.fromEntries(keys.map(key => [local(key), kind(key)] as const)) },
+    args: { ...place.base.args, ...Object.fromEntries(keys.map(key => [local(key), kind(key)] as const)) },
     body: Object.fromEntries(keys.map(key => [key, local(key)])),
     fields: { value: { nullable: family.result(name) }, error: { nullable: "string" } },
-  });
+  };
 }
+const calculator = (entry: Signature) => defineRead(calculatorSpec(...entry));
 
-export const calculations = Object.freeze(Object.entries(numericFunctions).map(([name, keys]) =>
-  calculator(name, keys, { input: () => "number", result: () => "number", given: "numbers", carried: "numbers" })));
+// One entry per reviewed function. It names the function, its ordered arguments and how its family types them.
+export type Signature = readonly [name: string, keys: readonly string[], family: Family];
+const numeric = Object.entries(numericFunctions).map(([name, keys]): Signature =>
+  [name, keys, { input: () => "number", result: () => "number", given: "numbers", carried: "numbers" }]);
+export const calculations = Object.freeze(numeric.map(calculator));
 
 // Calculators with a true or false argument or result. The arguments named cumulative, noSwitch and logical take
 // true or false, and isEven, isOdd and not answer with true or false. Everything else is a plain number. They are
 // built and checked like the numeric calculators. They are candidates listed apart from the reads below, and the
 // application release pins select which of them are offered.
-export const booleanCalculations = Object.freeze(Object.entries(booleanFunctions).map(([name, keys]) =>
-  calculator(name, keys, {
+const logical = Object.entries(booleanFunctions).map(([name, keys]): Signature =>
+  [name, keys, {
     input: key => ["cumulative", "noSwitch", "logical"].includes(key) ? "boolean" : "number",
     result: () => ["isEven", "isOdd", "not"].includes(name) ? "boolean" : "number",
     given: "numbers and true or false values", carried: "values",
-  })));
+  }]);
+export const booleanCalculations = Object.freeze(logical.map(calculator));
 
 // Calculators over date and time serial numbers. Every argument and result is a plain number, except calcMethod,
 // which takes true or false. A serial number counts days in the date system of the hosting workbook, so each
@@ -267,37 +287,39 @@ export const booleanCalculations = Object.freeze(Object.entries(booleanFunctions
 // apart from the reads below, and the application release pins select which of them are offered.
 const dateNote = " Dates and times are serial numbers counted in the date system of that workbook, which starts in 1900 or" +
   " in 1904, so the same number can mean a different day in another workbook.";
-export const dateCalculations = Object.freeze(Object.entries(dateFunctions).filter(([name]) => name !== "days360")
-  .map(([name, keys]) => {
+const dated = Object.entries(dateFunctions).filter(([name]) => name !== "days360")
+  .map(([name, keys]): Signature => {
     const flagged = keys.includes("calcMethod");
-    return calculator(name, keys, {
+    return [name, keys, {
       input: key => key === "calcMethod" ? "boolean" : "number", result: () => "number",
       given: flagged ? "numbers and true or false values" : "numbers", carried: flagged ? "values" : "numbers",
       topic: "excel.functions.dates", terms: " date time serial fecha hora 日付 時刻",
       note: dateNote,
-    });
-  }));
+    }];
+  });
+export const dateCalculations = Object.freeze(dated.map(calculator));
 
 // days360 counts the days between two dates on a 360-day year. The service names its third argument method, a
 // name no caller argument may carry, so this one calculator takes it as european and sends it under the service
 // name. It is true or false and nothing else. It stays apart from the other date calculators, and no
 // registry lists it until it is reviewed.
-export const dayCountCalculation = calculator("days360", dateFunctions.days360 ?? [], {
+export const dayCountSignature: Signature = ["days360", dateFunctions.days360 ?? [], {
   input: key => key === "method" ? "boolean" : "number", result: () => "number",
   local: key => key === "method" ? "european" : key,
   given: "numbers and true or false value", carried: "values",
   topic: "excel.functions.dates", terms: " date time serial fecha hora 日付 時刻 30/360 european",
   note: " Give european as true to count with the European 30/360 method, or as false to count with the US (NASD)" +
     " method." + dateNote,
-});
+}];
+export const dayCountCalculation = calculator(dayCountSignature);
 
 // Calculators that take or return one piece of text. The listed text arguments are short typed text and every
 // other argument is a plain number. The text travels to the service as written, and text that starts like a
 // formula is refused before any request. A text result is returned as plain text of bounded length. They are
 // candidates listed apart from the reads below, and the application release pins select which of them are offered.
-export const textCalculations = Object.freeze(Object.entries(textFunctions).map(([name, pin]) => {
+const textual = Object.entries(textFunctions).map(([name, pin]): Signature => {
   const mixed = pin.text.length > 0 && pin.text.length < pin.keys.length;
-  return calculator(name, pin.keys, {
+  return [name, pin.keys, {
     input: key => pin.text.includes(key) ? "text" : "number",
     result: () => pin.result === "text" ? "string" : pin.result,
     given: mixed ? "text and numbers" : pin.text.length ? "text" : "numbers",
@@ -306,7 +328,11 @@ export const textCalculations = Object.freeze(Object.entries(textFunctions).map(
     note: (pin.text.length ? " The text you give is sent to Microsoft as written, and text that starts with =, +, - or" +
       " @ is refused." : "") + (pin.result === "text" ? " The answer is text and can follow the regional settings of" +
       " that workbook." : ""),
-  });
-}));
+  }];
+});
+export const textCalculations = Object.freeze(textual.map(calculator));
+
+// Every reviewed signature above except days360, in the order numeric, true or false, date and text.
+export const typedSignatures: readonly Signature[] = Object.freeze([...numeric, ...logical, ...dated, ...textual]);
 
 export const reads = Object.freeze([listWorksheets, listTables, listNames, ...selections, ...calculations]);

@@ -1,3 +1,4 @@
+import { lookupSample, verifyDriveModel } from "./catalog/provenance-drive-calculators.ts";
 import { sdkReadEvidence, sdkReadSamples } from "./catalog/provenance-sdk-reads.ts";
 import { enrolledDriveWorkbooks, heldDriveWorkbooks } from "./catalog/resolution-drive-workbook.ts";
 import { driveSamples, driveWorkbookEvidence } from "./catalog/provenance-drive-workbook.ts";
@@ -18,7 +19,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { projectionIndex, type ProjectionIndex } from "./catalog/provenance-projection.ts";
 import { functionSchema, functionEvidence } from "./catalog/provenance-functions.ts";
 import { documentationSource, families, type Area, type Evidence, type Source } from "./catalog/families.ts";
@@ -120,11 +121,12 @@ const pathProperties = new Set(["description", "summary", "parameters", "servers
 export function inventory(
   version: string, yaml: string, pages: Map<string, string>, policy: Policy,
   emit: (row: object) => void, includes = new Map<string, string>(), rows: Row[] = [], gaps: Gap[] = [],
-  pendingSources?: Evidence, projections?: ProjectionIndex, metadataRevision?: string,
+  pendingSources?: Evidence, projections?: ProjectionIndex, metadataRevision?: string, calculatorModel?: Buffer,
 ) {
   const document = object(load(yaml, { schema: JSON_SCHEMA }));
   assert.equal(object(document.info).version, version);
   const paths = object(document.paths);
+  if (calculatorModel) verifyDriveModel(version, calculatorModel, paths);
   if (metadataRevision !== undefined) {
     assertManagementPages(version, pages);
     assertGrantPages(pages);
@@ -392,6 +394,13 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
   assertEligibleCounterparts([...decisions, ...resourceDecisions]);
   const reuses = all.filter(d => d.kind === "reuse");
   assert.equal(decisions.length, sources.length, "incomplete source accounting");
+  if (mode === "--drive-calculators") {
+    const { driveCalculations } = await import("../packages/graph/src/reads/excel-drive-functions.ts");
+    const { defineRead } = await import("../packages/graph/src/contracts.ts");
+    const { replayDriveCalculators } = await import("./catalog/drive-calculator-replay.ts");
+    return replayDriveCalculators(driveCalculations.map(defineRead), file, reviewed, groups, transports,
+      enrolled ? claims : proofs, decisions);
+  }
   if (mode === "--groups") return {
     ...pins, groups: reviewGroups(groups, [...decisions, ...resourceDecisions], evidence), reuses,
     entryPoints: entryPoints(groups, [...decisions, ...resourceDecisions], evidence, transports),
@@ -410,6 +419,7 @@ async function check(stable: string, beta: string, archive: string, mode?: strin
     const resources = (v: string) => root + "/api-reference/" + v + "/resources";
     const permissions = root + "/" + lock.docs.permissions;
     execFileSync("tar", ["-xzf", "-", "-C", dir, permissions, ...versions.map(api), ...versions.map(tables), ...versions.map(resources),
+      ...(mode === "--drive-calculators" ? [root + "/" + lookupSample] : []),
       ...driveSamples.map(sample => root + "/api-reference/v1.0/" + sample),
       ...versions.flatMap(v => sdkReadSamples(v).map(sample => root + "/api-reference/" + v + "/" + sample)),
       root + "/api-reference/includes/call-delegation-deprecation.md",
@@ -424,7 +434,7 @@ async function check(stable: string, beta: string, archive: string, mode?: strin
     assert(lock.omissions?.every(s => versions.some(v => v === s.version)), "unrecognized exception version");
     const rows: Row[] = [];
     const listing: object[] = [];
-    const evidence: Evidence | undefined = mode && ["--families", "--coverage", "--resolutions", "--groups", "--provenance"].includes(mode)
+    const evidence: Evidence | undefined = mode && ["--families", "--coverage", "--resolutions", "--groups", "--provenance", "--drive-calculators"].includes(mode)
       ? { sources: [], pageScopes: new Map(), unsupported: new Set(), auxiliary: [], operationEvidence: new Map(), groupSchemas: new Map(), models: new Map(), apiRequests: new Map(), functionNames: new Set() } : undefined;
     const gaps: Gap[] = [];
     const projections = mode === "--groups" ? projectionIndex(trustedReads(evidenceReads)) : undefined;
@@ -440,7 +450,8 @@ async function check(stable: string, beta: string, archive: string, mode?: strin
       const bytes = verify(readFileSync(version === "beta" ? beta : stable), pin);
       return [version, inventory(version, bytes.toString(), pages, lock, row => {
         if (mode === "--inventory") listing.push(row);
-      }, includes, rows, gaps, evidence, projections, lock.metadata.commit)] as const;
+      }, includes, rows, gaps, evidence, projections, lock.metadata.commit, mode === "--drive-calculators"
+        ? readFileSync(join(dirname(version === "beta" ? beta : stable), version + "-Prod.csdl")) : undefined)] as const;
     });
     const summary = Object.fromEntries(results);
     console.error(JSON.stringify(summary, null, 2));
@@ -458,7 +469,7 @@ async function check(stable: string, beta: string, archive: string, mode?: strin
 
 if (import.meta.main) {
   const [stable, beta, archive, mode, ...extra] = process.argv.slice(2);
-  assert(stable && beta && archive && !extra.length && (!mode || ["--inventory", "--summary", "--coverage", "--families", "--resolutions", "--groups", "--provenance"].includes(mode)),
-    "node scripts/catalog.ts <v1.0.yaml> <beta.yaml> <docs.tar.gz> [--inventory|--summary|--coverage|--families|--resolutions|--groups|--provenance]");
+  assert(stable && beta && archive && !extra.length && (!mode || ["--inventory", "--summary", "--coverage", "--families", "--resolutions", "--groups", "--provenance", "--drive-calculators"].includes(mode)),
+    "node scripts/catalog.ts <v1.0.yaml> <beta.yaml> <docs.tar.gz> [--inventory|--summary|--coverage|--families|--resolutions|--groups|--provenance|--drive-calculators]");
   await check(stable, beta, archive, mode);
 }

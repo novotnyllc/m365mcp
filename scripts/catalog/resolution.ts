@@ -1,4 +1,5 @@
 import { siteBranches, siteBranchPair } from "./resolution-site-branches.ts";
+import { driveCalculation, drivePage } from "./resolution-drive-calculators.ts";
 import { draftAction, draftIdentity, identityLookup } from "./resolution-mail-drafts.ts";
 import { libraryAnchors, libraryPair, libraryRoot } from "./resolution-libraries.ts";
 import assert from "node:assert/strict";
@@ -140,7 +141,8 @@ function validateCandidate(source: Source, candidate: Candidate, pages: Readonly
   assert(candidate.target === path.split("/")[1], "source target mismatch");
   assert(text(documentation) && matchesPage(source, documentation), "unrelated documentation");
   const page = version + ":api/" + documentation + ".md";
-  const scopes = source.id.startsWith("v1.0:resources/workbook.md#") ||
+  const scopes = documentation === "workbook" && source.kind === "operation" ? pages.get(drivePage(source.id)) :
+    source.id.startsWith("v1.0:resources/workbook.md#") ||
     source.id.startsWith("v1.0:concepts/outlook-get-shared-contacts-folders.md#") ||
     source.id.startsWith("v1.0:concepts/outlook-share-messages-folders.md#") ? pages.get(source.id) :
     pages.get(page + "#" + source.id) ?? pages.get(page);
@@ -205,7 +207,9 @@ function verifyBinding(binding: Binding, proof: Exclude<Resolution, { kind: "exc
   } else {
     const recording = source.id === transcript && group.effect === "read recorded content" &&
       JSON.parse(transport.preconditions).binary === "transcript" && proof.kind === "selected";
-    const effect = scalarFunction(transport)
+    const effect = driveCalculation(transport)
+      ? group.topic === "Excel" && group.effect === "calculate" && proof.kind === "selected"
+      : scalarFunction(transport)
       ? group.topic === "Excel" && group.effect === "calculate" && proof.kind === "omission"
       : recording || group.effect === "read";
     assert(proof.familyEffect === undefined && effect && transport.effect === "read",

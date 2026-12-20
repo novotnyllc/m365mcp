@@ -1,3 +1,4 @@
+import { driveCalculation, drivePage } from "./resolution-drive-calculators.ts";
 import assert from "node:assert/strict";
 import { defineRead } from "../../packages/graph/src/contracts.ts";
 import { driveHelpers, driveWorkbookSpecs } from "../../packages/graph/src/workbook-drive.ts";
@@ -28,23 +29,27 @@ export function heldDriveWorkbooks() {
 export function driveWorkbookProof(t: Transport,
   lookup: (id: string) => {source: Source; group: {status: string; effect: string}} | undefined,
   pages: ReadonlyMap<string, readonly string[]>) {
-  const spec = driveWorkbookSpecs().find(entry => entry.op === t.id);
-  assert(spec, "unreviewed workbook by drive");
-  assert.deepEqual(t, defineRead(spec).transport, "changed drive workbook contract");
+  const calculation = driveCalculation(t);
+  if (!calculation) {
+    const spec = driveWorkbookSpecs().find(entry => entry.op === t.id);
+    assert(spec, "unreviewed workbook by drive");
+    assert.deepEqual(t, defineRead(spec).transport, "changed drive workbook contract");
+  }
   const helpers = driveHelpers(t.operationId, t.id);
   const steps = [t, ...helpers];
-  const effects = ["read", "read", "create session", "close session"];
+  const effects = [calculation ? "calculate" : "read", "read", "create session", "close session"];
   return steps.map((step, i) => {
     const key = "v1.0:" + step.operationId;
     const entry = lookup(key);
     const row = entry?.source;
-    const page = "v1.0:api/" + step.documentation + ".md";
+    const primary = calculation && i === 0;
+    const page = primary ? drivePage(key) : "v1.0:api/" + step.documentation + ".md";
     assert(entry && row?.kind === "operation" && row.version === "v1.0" && row.id === key && row.operationId === step.operationId &&
       row.topic === (i === 1 ? "Files" : "Excel") && row.method === step.method && row.path === step.path &&
       entry.group.status === "review" && entry.group.effect === effects[i] &&
       row.documentation.includes(step.documentation) && row.scopes.includes(t.scope) && pages.get(page)?.includes(t.scope),
     "unproven drive workbook operation " + key);
-    if (i !== 1) assert.deepEqual(pages.get(page + "#" + key), ["Files.ReadWrite"], "missing direct SDK proof");
+    if (i !== 1) assert.deepEqual(pages.get(primary ? page : page + "#" + key), ["Files.ReadWrite"], "missing direct SDK proof");
     return key;
   }).slice(1);
 }
