@@ -11,6 +11,8 @@ import { assertPeoplePages, oneChildEvidence } from "./catalog/provenance-people
 import { chatSelfEvidence, recentSelfEvidence, selfEvidence } from "./catalog/provenance-self.ts";
 import { modelIndex } from "./catalog/provenance-models.ts";
 import assert from "node:assert/strict";
+import { assertNoteParents, noteParentTasks } from "./catalog/provenance-note-parents.ts";
+import { assertNoteUpdate } from "./catalog/eligibility-onenote.ts";
 import { assertGrantPages } from "./catalog/eligibility-grants.ts";
 import { assertOperationDescriptions } from "./catalog/eligibility-operation.ts";
 import { assertManagementPages } from "./catalog/eligibility-management.ts";
@@ -136,6 +138,8 @@ export function inventory(
     assertManagementPages(version, pages);
     assertOperationDescriptions(version, paths, pages);
     assertGrantPages(pages);
+    assertNoteUpdate(pages);
+    assertNoteParents(version, pages, paths, object(object(document.components).schemas));
     assertAdministrativeModels(version, metadataRevision, yaml, paths, object(object(document.components).schemas));
   }
   const models = modelIndex(paths, document.components);
@@ -416,7 +420,8 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
   const alternates = reviewedVersions(groups, eligible, reviewed, transports, lock);
   // Preserve exclusion conflicts above. Rebuild comparison hints only among
   // the remaining pending sources so every cited sibling stays unresolved.
-  const decisions = resolvePending(alternates, reviewed, available);
+  const projected = noteParentTasks(groups, alternates, reviewed, reads);
+  const decisions = resolvePending(projected, reviewed, available);
   assertEligibleCounterparts([...decisions, ...resourceDecisions]);
   const reuses = all.filter(d => d.kind === "reuse");
   assert.equal(decisions.length, sources.length, "incomplete source accounting");
