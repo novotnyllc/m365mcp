@@ -1,3 +1,6 @@
+import assert from "node:assert/strict";
+import { reads } from "../../../packages/graph/src/reads/calendar.ts";
+import type { Resolution } from "../resolution.ts";
 import type { Area, Family, Source } from "../families.ts";
 
 // Pattern normalization groups review tasks only. It never supplies a transport or scope.
@@ -184,3 +187,51 @@ export const area: Area = {
   topic: "Calendar",
   rules: [{ id: "mailbox", classify: mailbox }, { id: "places", classify: places }],
 };
+
+const transports = new Map(reads.map(({ transport }) => [transport.version + ":" + transport.operationId, transport]));
+
+function selected(sourceId: string, reason: string): Resolution {
+  const transport = transports.get(sourceId);
+  assert(transport, "Missing reviewed Calendar read " + sourceId);
+  return { ...transport, sourceId, transportId: transport.id, reason, kind: "selected" };
+}
+
+function alternate(sourceId: string, reason: string): Resolution {
+  const transport = transports.get(sourceId.replace(/^beta:/, "v1.0:"));
+  assert(transport && sourceId === "beta:" + transport.operationId);
+  return { ...transport, version: "beta", sourceId, transportId: transport.id, reason, kind: "alternate" };
+}
+
+export const resolutions: readonly Resolution[] = [
+  selected("v1.0:me.ListCalendarGroups", "Return group names and protected references in the signed-in mailbox."),
+  selected("v1.0:me.GetCalendarGroups", "Check a listed group by ID under the same mailbox."),
+  selected("v1.0:me.GetCalendar", "Read the name and color of the default user calendar directly."),
+  selected("v1.0:me.ListCalendars", "Require creator sharing rights and exclude shared and default entries before issuing references."),
+  selected("v1.0:me.GetCalendars", "Verify one named calendar from the creator-only collection against its protected ID."),
+  selected("beta:me.calendarGroups.ListCalendars", "Only beta exposes the sharing level and group ID for checking shared copies against the listed group. Require shared access separately."),
+  selected("v1.0:me.calendar.ListEvents", "Read default calendar event and series summaries without expanding related resources."),
+  selected("v1.0:me.calendars.ListEvents", "Bind the event collection and all returned references to the listed non-default calendar."),
+  selected("v1.0:me.calendar.GetEvents", "Read one default event and its recurrence by a reference from the event list or view."),
+  selected("v1.0:me.calendars.GetEvents", "Verify the event ID and its calendar parent before reading recurrence and response details."),
+  selected("v1.0:me.calendar.ListCalendarView", "Use an explicit time range for expanded default calendar occurrences and exceptions."),
+  selected("v1.0:me.calendars.ListCalendarView", "Bind the time range and protected calendar ID for this calendar view."),
+  selected("v1.0:me.calendar.events.ListInstances", "Limit instances to a bounded interval under one listed default calendar series."),
+  selected("v1.0:me.calendars.events.ListInstances", "Bind both the series and its calendar to the requested interval."),
+  selected("v1.0:me.calendar.getSchedule", "Read half-hour availability only, checking every returned schedule against the supplied addresses."),
+  selected("v1.0:me.settings.workHoursAndLocations.ListRecurrences", "Read recurring work hours and location types without place identifiers."),
+  alternate("beta:me.ListCalendarGroups", "Same user group collection, basic scope, name and protected ID projection with identical page controls."),
+  alternate("beta:me.GetCalendarGroups", "Same group ID, basic scope and single name lookup."),
+  alternate("beta:me.GetCalendar", "Same default calendar, basic scope and single name and color projection."),
+  alternate("beta:me.ListCalendars", "Same basic scope, creator and non-default flags, name, color and paging. Extra sharing properties are unnecessary here."),
+  alternate("beta:me.GetCalendars", "Same named calendar ID, basic scope and single name and color projection."),
+  alternate("beta:me.calendar.ListEvents", "Same default collection, basic scope, page controls and event summaries."),
+  alternate("beta:me.calendars.ListEvents", "Same creator calendar binding, basic scope, event summaries and paging."),
+  alternate("beta:me.calendar.GetEvents", "Same default event binding, basic scope, response and recurrence detail."),
+  alternate("beta:me.calendars.GetEvents", "Same pair of calendar and event references, basic scope and recurrence detail."),
+  alternate("beta:me.calendar.ListCalendarView", "Same default calendar range, basic scope and paged occurrence summaries."),
+  alternate("beta:me.calendars.ListCalendarView", "Same named calendar and range, basic scope and paged occurrence summaries."),
+  alternate("beta:me.calendar.events.ListInstances", "Same default series reference and range, basic scope and paged exception fields."),
+  alternate("beta:me.calendars.events.ListInstances", "Same calendar and series references, range, basic scope and paged exception fields."),
+  alternate("beta:me.calendar.getSchedule", "Same user schedule POST, basic scope, UTC interval, addresses and unpaged slot strings."),
+  alternate("beta:me.settings.workHoursAndLocations.ListRecurrences", "Same work plan, calendar read scope, recurrence fields and page controls."),
+];
