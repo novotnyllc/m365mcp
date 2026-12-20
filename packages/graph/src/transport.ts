@@ -9,7 +9,7 @@ import { isTaskDelta, taskDeltaLink } from "./task-data.ts";
 import { readMedia, type MediaCall } from "./media.ts";
 import { memberDigest } from "./shared-mail.ts";
 import { tagUser } from "./teams-text.ts";
-import { libraryStamp } from "./file-locations.ts";
+import { libraryInput, libraryReceipts } from "./file-locations.ts";
 import { namedRoot } from "./root-name.ts";
 import { checkNamedFile, listedEvidence, namedFile, rootChecks, rootEvidence } from "./file-evidence.ts";
 import { calculationResult, readWorkbook, workbookDigest, type WorkbookCall } from "./workbook.ts";
@@ -427,13 +427,12 @@ export class MailReader {
     const pageable = !step.single && step.method === "GET" && !workbook && !memberLookup;
     const { tid, oid } = grant.identity;
     const library = "library" in step ? step.library : undefined;
-    const location = library?.root && proof?.libraries.get("driveId");
     const selectedUser = op === "teams.tagMember" && proof?.tagUsers.get("memberId");
     if (op === "teams.tagMember" && !selectedUser) throw new GraphError("invalid_arguments");
-    if (library?.root && !location) throw new GraphError("invalid_arguments");
+    const location = library && libraryInput(library, proof);
     const binding = JSON.stringify([grant.lineage, grant.generation, grant.revision, grant.rev, grant.policyVersion,
       tid, oid, grant.clientId, right.id, right.revision, extra ? transportRevision : read.revision, op, step.url.href,
-      ...(extra ? [extra.right.limits] : []), ...(mail ? [mail.parent, mail.thread] : []), ...(proof ? [proof.ancestors] : []), ...(location ? [location] : [])]);
+      ...(extra ? [extra.right.limits] : []), ...(mail ? [mail.parent, mail.thread] : []), ...(proof ? [proof.ancestors] : []), ...(location ? [location.entry ? location : location.location] : [])]);
     const series: string | undefined = deltaRead === "mail" && cursor === undefined ? crypto.randomUUID() : undefined;
     let page = { url: step.url.href, expiresAt: Infinity, seen: 0, series };
     if (cursor !== undefined) {
@@ -523,11 +522,7 @@ export class MailReader {
     const capped = op === "mail.search" && seen >= 1000;
     const selected = "constrain" in step ? step.constrain(rows) : rows;
     if (selectedUser && tagUser(data, tid) !== selectedUser) throw new GraphError("provider_error");
-    const libraries = library && selected.map(row => {
-      const stamp = libraryStamp(library, row, resolved ?? {}, tid);
-      if (library.root && stamp !== location) throw new GraphError("provider_error");
-      return stamp;
-    });
+    const libraries = library && libraryReceipts(library, selected, resolved ?? {}, tid, location);
     const result: Page = { items: selected.map(row => step.project(row, page.series)), complete: link === undefined && !capped };
     if (input && refs?.itemKey && refs.consumes?.[refs.itemKey]) {
       const key = refs.itemKey;
@@ -542,7 +537,7 @@ export class MailReader {
       await issueReferences(grant, this.#storeFor(grant), extra.right, refs.produces, refs.parents, resolved,
         result.items, { expiresAt, recheck, ancestors: proof?.ancestors ?? [] }, selected.map((row, index) => ({
           tagUser: op === "teams.tagMembers" ? tagUser(row, tid) : undefined,
-          library: libraries?.[index],
+          ...libraries?.[index],
           root: refs.rootEvidence ? rootEvidence(row, tid, String(resolved.driveId)) : undefined,
           peer: memberLookup ? memberDigest(row, grant.identity) : undefined,
           workbook: refs.workbookEvidence || op === namedRoot ? workbookDigest(row) : workbook ? proof?.workbooks.get("driveItemId") : undefined,

@@ -14,7 +14,7 @@ import type { ReadContract } from "./contracts.ts";
 import { calendarMemberLookup, pendingSharedCalendarReads, sharedCalendarReads } from "./reads/calendar-shared.ts";
 import { reads as calendar, pendingCalendarReads } from "./reads/calendar.ts";
 import { reads as excel } from "./reads/excel.ts";
-import { locationReads } from "./reads/file-locations.ts";
+import { locationReads, navigationReads } from "./reads/file-locations.ts";
 import { reads as files, driveRootGet, rootByName, officeReads, textDownload } from "./reads/files.ts";
 import { mailDeltaReads } from "./reads/mail-delta.ts";
 import { groupDirectoryReads, groupMailReads, groupMembership } from "./reads/mail-groups.ts";
@@ -29,7 +29,7 @@ import { reads as sharepoint, pendingSiteReads } from "./reads/sharepoint.ts";
 import { membershipPlans, personalActivity, reads as tasks } from "./reads/tasks.ts";
 import { reads as teams, pendingTeamsReads } from "./reads/teams.ts";
 
-const pendingReads: readonly ReadContract[] = [];
+const pendingReads: readonly ReadContract[] = [...navigationReads];
 
 // Eligible for separate consent and review in the application release snapshot.
 const candidates: readonly ReadContract[] = [
