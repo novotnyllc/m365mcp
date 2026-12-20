@@ -254,7 +254,7 @@ test("a site-scoped term set verifies both its sealed group and the provider par
     assert.throws(() => defineRead({ ...set, ...change }));
   }
   assert.deepEqual(item.references?.parents, ["siteId"]);
-  const child = defineRead({ ...base, op: "fixture.terms", path: set.path + "/children", produces: undefined,
+  const child = defineRead({ ...base, op: "fixture.terms", path: set.path + "/children", produces: { field: "id", kind: "fixture.term" },
     args: { ...base.args, setId: "guid" }, ids: set.ids, example: { ...base.example, setId: id },
     consumes: { siteId, setId: { kind: set.op, from: [set.op], parents: ["siteId"] } } });
   let parent: string | undefined;
@@ -346,7 +346,7 @@ test("drive search encodes one bounded literal, binds paging to it and excludes 
     operationId: "v1.0:api/driveitem-search.md#GET /drives/{}/root/search(q='{}')", pagingKey: "$skipToken",
     args: { driveId: "driveId", q: "text" }, ids: { "drive-id": "driveId" }, example: { driveId: "b!drive", q: "Tax" },
     consumes: { driveId: { kind: "files.drive", from: ["files.drives.list"] } }, produces: undefined, localItem: true,
-    matchArgs: { "parentReference.driveId": "driveId" }, fields: { id: "driveItemId", name: "string", size: "number",
+    matchArgs: { "parentReference.driveId": "driveId" }, fields: { name: "string", size: "number",
       file: { nullable: { mimeType: "string" } }, folder: { nullable: { childCount: "number" } } },
   } as const;
   const search = defineRead(pinned);
@@ -355,7 +355,7 @@ test("drive search encodes one bounded literal, binds paging to it and excludes 
     { consumes: undefined }, { skipSelect: true }, { pagingKey: "$skiptoken" } ] as const) {
     assert.throws(() => defineRead({ ...pinned, ...change }));
   }
-  const fields = { id: "item", name: "name", size: 5, file: { mimeType: "text/plain" }, folder: null };
+  const fields = { name: "name", size: 5, file: { mimeType: "text/plain" }, folder: null };
   const parentReference = { id: "folder", driveId: "b!drive" };
   let drift = false;
   let patch = {};
@@ -363,7 +363,7 @@ test("drive search encodes one bounded literal, binds paging to it and excludes 
     if (url.pathname.endsWith("/drives")) return Response.json({ value: [
       { id: "b!drive", owner: { user: { id: "subject" } }, driveType: "business" },
     ] });
-    return Response.json({ value: [{ ...fields, parentReference, content: "hidden", ...patch }],
+    return Response.json({ value: [{ ...fields, id: "hidden", parentReference, content: "hidden", ...patch }],
       "@odata.nextLink": url.searchParams.has("$skipToken") ? undefined :
         (drift ? url.href.replace("Alice", "Bob") : url.href) + "&$skipToken=abc" });
   });

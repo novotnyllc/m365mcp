@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { classify } from "./families.ts";
+import { classify, documentationSource } from "./families.ts";
 import { area } from "./areas/files.ts";
-import { calendarEvidence, messageAttachmentEvidence, sharedInboxEvidence, noteEvidence, resourceEvidence, siteEvidence } from "./provenance-resources.ts";
+import { calendarEvidence, placeEvidence, messageAttachmentEvidence, sharedInboxEvidence, noteEvidence, resourceEvidence, siteEvidence } from "./provenance-resources.ts";
 import type { Source } from "./families.ts";
 
 const root = "/drives/{drive-id}/root/children";
@@ -135,4 +135,22 @@ test("delegated mail concept evidence binds three literal Inbox examples and pre
     assert.throws(() => sharedInboxEvidence(page.replace(change, "unknown")));
   }
   assert.throws(() => sharedInboxEvidence(page + "\n" + prefix));
+});
+
+test("place examples bind exact casts, versions and delegated scope without aliasing generated paths", () => {
+  const typeNames = ["room", "roomlist", "workspace"];
+  const page = "\nGET /places/{placeType}\n" + typeNames.map(type => [
+    '  "blockType": "request",', '  "name": "get_all_' + type + 's"', "}-->", "```msgraph-interactive",
+    "GET https://graph.microsoft.com/v1.0/places/microsoft.graph." + type, "```",
+  ].join("\n")).join("\n");
+  const scopes = ["Place.Read.All", "Place.ReadWrite.All"];
+  const source = documentationSource("v1.0", "place-list", scopes, { topic: "Calendar", subgroup: "places", request: "GET /places/{}" });
+  const evidence = { sources: [source], pageScopes: new Map([["v1.0:api/place-list.md", scopes]]) };
+  const links = placeEvidence("v1.0", page, evidence);
+  assert.deepEqual(links.map(l => l.source.path), typeNames.map(t => "/places/microsoft.graph." + t));
+  for (const link of links) assert.deepEqual(link.source.scopes, ["Place.Read.All"]);
+  for (const change of [page.replace("v1.0", "beta"), page.replace("microsoft.", ""), page.replace(".roomlist", ".roomList"),
+    page.replace("get_all_rooms", "other"), page + page]) assert.throws(() => placeEvidence("v1.0", change, evidence));
+  assert.throws(() => placeEvidence("v1.0", page, { ...evidence, pageScopes: new Map() }));
+  assert.throws(() => placeEvidence("v1.0", page, { ...evidence, sources: [source, ...links.map(l => l.source)] }));
 });

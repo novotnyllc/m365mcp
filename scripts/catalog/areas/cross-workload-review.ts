@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { memberLookup } from "../../../packages/graph/src/reads/mail-shared.ts";
 import { reads } from "../../../packages/graph/src/reads/people.ts";
 import type { Resolution } from "../resolution.ts";
 import type { Area, Family, Rule, Source } from "../families.ts";
@@ -224,6 +225,10 @@ assert(lookup && lookup.path === "/users" && lookup.operationId === "users.user.
 export const resolutions: readonly Resolution[] = [
   {
     ...lookup, kind: "selected", sourceId: "v1.0:users.user.ListUser", transportId: lookup.id,
+    siblings: [{
+      ...memberLookup.transport, kind: "selected", sourceId: "v1.0:users.user.ListUser", transportId: memberLookup.transport.id,
+      reason: "Verify one exact email match as a current member for delegated Inbox reads. Membership alone grants no mailbox access.",
+    }],
     reason: "Require one exact SMTP mail match and verify every row with User.ReadBasic.All. Return name and mail only.",
   },
   {
