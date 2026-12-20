@@ -3,6 +3,8 @@ import type { z } from "zod";
 import { GraphError } from "@m365mcp/graph/src/mail.ts";
 import type { GraphGrant, MailReader } from "@m365mcp/graph/src/transport.ts";
 import { bridge, program } from "./bridge.ts";
+import { PROGRAM_WASM_SHA256 } from "./program-version.ts";
+import { disposeRPC } from "./program-rpc.ts";
 import { canRun } from "./program-policy.ts";
 
 export type ProgramEnv = { LOADER?: WorkerLoader; PROGRAMS_VERIFIED?: string; PROGRAMS_MONTHLY_LIMIT?: string };
@@ -19,18 +21,11 @@ interface Guest extends WorkerEntrypoint {
   run(read: (value: string) => Promise<string>, source: string): Promise<string>;
 }
 
-function dispose(value: unknown) {
-  if (value && (typeof value === "object" || typeof value === "function") &&
-      Symbol.dispose in value) {
-    const release = value[Symbol.dispose];
-    if (typeof release === "function") release.call(value);
-  }
-}
-
-export function programs(sql: SqlStorage, env: ProgramEnv, mail: Pick<MailReader, "read">,
+export function programs(storage: Pick<DurableObjectStorage, "sql" | "sync">, env: ProgramEnv, mail: Pick<MailReader, "read">,
   guestModules: () => WorkerLoaderWorkerCode["modules"]) {
+  const { sql } = storage;
   const { LOADER, PROGRAMS_VERIFIED, PROGRAMS_MONTHLY_LIMIT } = env;
-  const enabled = !!LOADER && PROGRAMS_VERIFIED === "true" && typeof PROGRAMS_MONTHLY_LIMIT === "string" &&
+  const enabled = !!LOADER && PROGRAMS_VERIFIED === PROGRAM_WASM_SHA256 && typeof PROGRAMS_MONTHLY_LIMIT === "string" &&
     /^(?:[1-9]\d{0,2}|1000)$/.test(PROGRAMS_MONTHLY_LIMIT);
   if (enabled) sql.exec("CREATE TABLE IF NOT EXISTS program_budget(id INTEGER PRIMARY KEY, month TEXT, used INTEGER)");
   let active: { lineage: string; controller: AbortController; deadline: number } | undefined;
@@ -63,23 +58,29 @@ export function programs(sql: SqlStorage, env: ProgramEnv, mail: Pick<MailReader
       const stop = () => controller.abort();
       signal.addEventListener("abort", stop, { once: true });
       const timer = setTimeout(stop, deadline - Date.now());
+      let worker: WorkerStub | undefined;
+      let guest: Fetcher<Guest> | undefined;
       let call: Promise<string> | undefined;
       let result: unknown;
       try {
+        const confirmation = storage.sync();
+        const canceled = new Promise<never>((_, reject) => {
+          const cancel = () => reject(new GraphError("unavailable"));
+          if (controller.signal.aborted) cancel();
+          else controller.signal.addEventListener("abort", cancel, { once: true });
+        });
+        await Promise.race([confirmation, canceled]);
+        run.recheck();
         const limits = { cpuMs: 50, subRequests: 10 };
-        const worker = LOADER.load({
+        worker = LOADER.load({
           compatibilityDate: "2026-12-17",
           compatibilityFlags: ["rpc_dispose_cancels_call", "enable_abortsignal_rpc",
             "disallow_importable_env", "no_nodejs_compat", "no_nodejs_compat_v2"],
           globalOutbound: null, env: {}, limits,
           mainModule: "main.js", modules: guestModules(),
         });
-        call = worker.getEntrypoint<Guest>(undefined, { limits }).run(run.read, code);
-        const canceled = new Promise<never>((_, reject) => {
-          const cancel = () => reject(new GraphError("unavailable"));
-          if (controller.signal.aborted) cancel();
-          else controller.signal.addEventListener("abort", cancel, { once: true });
-        });
+        guest = worker.getEntrypoint<Guest>(undefined, { limits });
+        call = guest.run(run.read, code);
         result = await Promise.race([call, canceled]);
         if (result === "fuel") {
           run.recheck();
@@ -94,8 +95,7 @@ export function programs(sql: SqlStorage, env: ProgramEnv, mail: Pick<MailReader
         clearTimeout(timer);
         signal.removeEventListener("abort", stop);
         try {
-          dispose(call);
-          dispose(result);
+          disposeRPC(call, result, guest, worker);
         } finally {
           active = undefined;
         }

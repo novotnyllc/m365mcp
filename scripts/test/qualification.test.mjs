@@ -3,6 +3,7 @@ import { readFileSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
+import { PROGRAM_WASM_SHA256 } from "../../apps/m365/src/program-version.ts";
 import { meterQuickJS } from "../meter-quickjs.mjs";
 import { qualify, reviewed, wasmName } from "./qualification.mjs";
 
@@ -44,6 +45,7 @@ test("closed prebuilt tree matches private modules, with private maps allowed", 
   const { run } = fixture(t);
   const result = run();
   assert.equal(result.commit, sha);
+  assert.equal(result.artifacts.m365.wasm, PROGRAM_WASM_SHA256);
   assert.deepEqual(Object.keys(result.artifacts).sort(), ["backend", "m365", "scope-ferry"]);
   assert.match(result.artifacts.m365.module, /^[0-9a-f]{64}$/);
   assert.throws(() => run("HEAD"));

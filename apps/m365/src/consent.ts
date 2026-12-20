@@ -87,7 +87,34 @@ const notices = {
   },
 };
 
+const separateMail = new Map([
+  ["mail.remove", { en: "Move mail to Deleted Items", es: "Mover correo a Elementos eliminados", ja: "削除済みアイテムにメールを移動" }],
+  ["mail.unsubscribe", { en: "Unsubscribe and move to Deleted Items", es: "Cancelar suscripción y mover a Elementos eliminados", ja: "配信停止を依頼して削除済みアイテムに移動" }],
+  ["mail.recall", { en: "Request message recall", es: "Solicitar la recuperación del mensaje", ja: "送信済みメッセージの取り消しを依頼" }],
+  ["mail.folders.markRead", { en: "Mark a folder read", es: "Marcar una carpeta como leída", ja: "フォルダー内をすべて既読にする" }],
+]);
+
 const descriptions = new Map([
+  ["mail.remove", {
+    en: "Allow a move to Deleted Items only as part of a separately approved action. This never permanently deletes mail.",
+    es: "Permitir mover mensajes a Elementos eliminados solo como parte de otra acción aprobada. Nunca se eliminan definitivamente.",
+    ja: "別途承認した操作に限り、メールを削除済みアイテムに移動します。完全には削除しません。",
+  }],
+  ["mail.unsubscribe", {
+    en: "Send an unsubscribe email from your account and move the original message to Deleted Items. The sender controls future delivery.",
+    es: "Enviar una solicitud de baja por correo desde tu cuenta y mover el mensaje original a Elementos eliminados. El remitente controla los envíos futuros.",
+    ja: "このアカウントから配信停止の依頼を送信し、元のメールを削除済みアイテムに移動します。今後の配信は送信者が管理します。",
+  }],
+  ["mail.recall", {
+    en: "Request recall of a sent message. Recipients may be notified and may still have access.",
+    es: "Solicitar la recuperación de un mensaje enviado. Es posible que los destinatarios reciban un aviso y sigan teniendo acceso.",
+    ja: "送信したメールの取り消しを依頼します。受信者に通知が届いたり、引き続きメールを閲覧できたりする場合があります。",
+  }],
+  ["mail.folders.markRead", {
+    en: "Mark every message in one folder as read, including new arrivals at processing time. Suppress read receipts.",
+    es: "Marcar como leídos todos los mensajes de una carpeta, incluidos los que lleguen antes de procesar la solicitud. No se enviarán confirmaciones de lectura.",
+    ja: "処理時点でフォルダー内にある新着メールを含むすべてのメールを既読にします。開封確認は送信しません。",
+  }],
   ["mail.read", {
     en: "View folders, search messages and read mail in your mailbox.",
     es: "Ver carpetas, buscar mensajes y leer correos de tu buzón.",
@@ -134,7 +161,7 @@ type PickerRight = Right & Partial<Pick<ReadChoice, "readChoice">> & { picker?: 
 function choice(right: PickerRight, locale: keyof typeof notices): Choice {
   const text = notices[locale];
   const individual: Choice = { right, access: "individual", section: "individual", title: text.separate };
-  if (right.mode || (right.effect !== "read" && right.effect !== "write")) return individual;
+  if (right.mode || separateMail.has(right.id) || (right.effect !== "read" && right.effect !== "write")) return individual;
   if (right.readChoice && right.effect === "read") {
     if (right.readChoice.separate) return individual;
     return { right, title: right.readChoice.title[locale], section: right.readChoice.topic, access: "read" };
@@ -167,7 +194,7 @@ export const describeChoice: NonNullable<BrokerOptions["describeChoice"]> = (rig
     description: locale === "en" ? right.description : right.readChoice.impact[locale],
   };
   return {
-    label: localizedLabel(right, locale),
+    label: separateMail.get(right.id)?.[locale] ?? localizedLabel(right, locale),
     description: right.id === programRight.id ? notices[locale].program : descriptions.get(right.id)?.[locale] ?? right.description,
   };
 };
@@ -209,12 +236,15 @@ export const renderChoices: NonNullable<BrokerOptions["renderChoices"]> = (_, ri
     const checked = selected.has(right.id) ? " checked" : "";
     const { label, description } = describeChoice(right, locale);
     // Only approved choices may appear in instructions or enhanced controls.
-    const prerequisites = right.requiresAny?.map(group => group.filter(id => id !== right.id && labels.has(id)));
-    const instructions = prerequisites?.map(group => {
+    const prerequisites = [
+      ...(right.requiresAny ?? []).map(group => group.filter(id => id !== right.id && labels.has(id))),
+      ...(right.requiresRights ?? []).map(id => [id]),
+    ];
+    const instructions = prerequisites.map(group => {
       const names = group.map(id => escape(labels.get(id)!)).join(" " + text.either + " ");
       return `<span class="pick-required">${text.need} · ${names}</span>`;
-    }).join("") ?? "";
-    const rules = prerequisites ? ` data-needs="${escape(JSON.stringify(prerequisites))}"` : "";
+    }).join("");
+    const rules = prerequisites.length ? ` data-needs="${escape(JSON.stringify(prerequisites))}"` : "";
     const status = right.id === programRight.id
       ? `<span hidden data-requires="${programRight.requiresEligible}" data-off="${text.offProgram}" data-resumes="${text.resumes}" role="status"></span>` : "";
     const impact = sharedImpact ? "" : `<span class="pick-description">${escape(description)}</span>`;
