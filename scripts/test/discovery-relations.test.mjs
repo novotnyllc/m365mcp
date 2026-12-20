@@ -1,0 +1,68 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { extraChanges, extraReads } from "@m365mcp/graph/src/registry.ts";
+import { compileSelection } from "../../apps/m365/src/registration.ts";
+import { operations } from "@m365mcp/graph/src/catalog.ts";
+
+// Contrast similar language for state inspection and mutation, and for
+// relationships in both directions. No prompt is generated from a contract.
+const relations = [
+  ["mail.messages.status", "Check whether this email is still a draft", "Averigua si el correo sigue siendo un borrador", "メールがまだ下書きかどうか調べたい"],
+  ["mail.messages.status", "Is there a way to opt out of this mailing?", "¿Tiene este mensaje la opción de darme de baja?", "このメールには購読解除の機能がある？"],
+  ["mail.unsubscribe", "Get me off this mailing list", "Deja de recibir estos correos de la lista", "このメールの配信を停止してほしい"],
+  ["mail.messages.targets", "Which flags and labels are on my messages?", "¿Qué etiquetas y marcas tienen mis mensajes?", "メールにどのフラグと分類が付いている？"],
+  ["mail.messages.organize", "Clear the follow-up flag from this message", "Quita la marca de seguimiento del correo", "このメールのフラグを外して"],
+  ["mail.messages.organize", "Assign this email to the Travel category", "Asigna la categoría Viajes al correo", "このメールに旅行のカテゴリを付けて"],
+  ["mail.categories.recolor", "Give the Travel category a different colour", "Pon otro color a la categoría Viajes", "旅行の分類を別の色にして"],
+  ["mail.createDraft", "Save a new message for later, without sending", "Guarda un mensaje nuevo para más tarde sin enviarlo", "送らないで新しいメールを下書き保存して"],
+  ["mail.createReply", "Leave an unsent answer to their last email", "Guarda mi contestación al correo como borrador", "このメールに対する返信を下書きとして保存して"],
+  ["mail.editDraft", "Add a line to the existing email draft", "Añade una frase al borrador que ya tengo", "作成済みの下書きに一文を書き足して"],
+  ["mail.move", "Put the selected message under Receipts", "Coloca este mensaje en la carpeta Recibos", "選んだメールを領収書に移して"],
+  ["mail.recall", "Undo sending this email", "Solicita la retirada de este correo enviado", "メールの送信を取り消したい"],
+  ["mail.children", "Which mail folders are nested inside this one?", "¿Qué carpetas hay dentro de esta carpeta de correo?", "このメールフォルダー直下のフォルダーは？"],
+  ["mail.folderMessages", "What mail is inside this folder?", "¿Qué correos contiene la carpeta?", "このフォルダの中のメールを一覧にして"],
+  ["people.reporting.directReports", "Who works under me?", "¿Quiénes me reportan directamente?", "自分の配下の社員は？"],
+  ["people.reporting.manager", "Who supervises me?", "¿A quién le rindo cuentas?", "私の直属の上長は？"],
+  ["people.directory.lookup", "Identify the employee behind this address", "Identifica a la persona de la empresa por su dirección de correo", "このアドレスで組織のユーザーを検索して"],
+  ["people.contacts.childFolders", "List folders underneath this contact folder", "¿Qué carpetas cuelgan de esta carpeta de contactos?", "連絡先フォルダーの直下にあるフォルダーを見せて"],
+  ["people.contacts.folderContact", "Find the phone for the person in this contact folder", "Mira el teléfono del contacto de esta carpeta", "このフォルダーの連絡先の電話番号を知りたい"],
+  ["onenote.childGroups", "Which section groups are inside this OneNote group?", "¿Qué grupos hay dentro de este grupo de secciones de OneNote?", "OneNoteのセクショングループの中のグループを教えて"],
+  ["onenote.groupSections", "Which sections does this OneNote group contain?", "¿Qué secciones contiene este grupo de OneNote?", "OneNoteのグループ配下のセクションは？"],
+  ["onenote.notebookGroups", "Show the section groups at the top level of my notebook", "Enséñame los grupos de secciones del bloc", "ノートブック直下のセクショングループを見せて"],
+  ["onenote.text", "Read what is written on the OneNote page", "Lee lo que pone en esta página de OneNote", "OneNoteのページに何が書かれている？"],
+  ["tasks.todo.step", "Check whether the selected To Do step is ticked", "Comprueba si este paso de To Do está marcado", "このTo Doステップがチェック済みか確認して"],
+  ["tasks.todo.checkStep", "Mark the checklist item as done in To Do", "Da por completado el paso de To Do", "To Doのチェックリスト項目を完了にして"],
+  ["tasks.todo.task", "Is my To Do task already finished?", "¿Ya se completó mi tarea de To Do?", "To Doのタスクは完了している？"],
+  ["tasks.todo.completeTask", "Cross the task off my To Do list", "Tacha la tarea de mi lista de To Do", "To Doタスクを済みにして"],
+  ["tasks.planner.history", "Show edits to this Planner card", "¿Qué se modificó en la tarjeta de Planner?", "Plannerのカードの変更履歴を見たい"],
+  ["tasks.planner.renameTask", "Replace the name on this Planner card", "Cambia el nombre de la tarjeta de Planner", "Plannerのカード名を変更して"],
+  ["tasks.planner.postComment", "Comment on this Planner card", "Comenta la tarea en Planner", "Plannerのタスクにコメントを残して"],
+  ["teams.replies", "Show the answers to this channel thread", "¿Qué contestaciones hubo en el hilo del canal?", "チャネルの投稿にどんな返事があった？"],
+  ["teams.mentionReply", "Mention Pat when replying to this Teams thread", "Al responder al hilo de Teams menciona a Pat", "Teamsのスレッドに返事するときにメンションして"],
+  ["teams.unreactReply", "Take back my like on a reply in Teams", "Retira el me gusta de la respuesta en Teams", "Teamsの返信のいいねを取り消したい"],
+];
+
+test("direction of relationships and reading state versus changing it", async () => {
+  const catalog = compileSelection({ reads: extraReads, changes: extraChanges, removal: true });
+  const actions = [...operations, ...[...extraReads, ...extraChanges].map(c => c.operation)];
+  const misses = [];
+  for (const [expected, ...tasks] of relations) {
+    const action = actions.find(o => o.op === expected);
+    assert.ok(action, expected);
+    for (const [index, locale] of ["en", "es", "ja"].entries()) {
+      for (const state of ["on", "off"]) {
+        const grant = {
+          rights: catalog.rights.filter(r => state === "on" || r.id !== action.right), rev: "x", recheck() {},
+          eligible: catalog.rights.map(r => ({ ...r, status: r.id === action.right ? state : "on" })),
+        };
+        const result = await catalog.discovery.discover(grant, { task: tasks[index], locale }, {})
+          .catch(e => { assert.equal(e.code, "unavailable"); return ""; });
+        const first = result.split("\n")[1] ?? "";
+        if (state === "on" ? !first.startsWith(expected + "(") : !(first.startsWith(action.right + " ") && first.endsWith(" off"))) {
+          misses.push([locale, expected, state, first.split("(")[0].slice(0, 30)]);
+        }
+      }
+    }
+  }
+  assert.equal(misses.length, 0, JSON.stringify(misses));
+});

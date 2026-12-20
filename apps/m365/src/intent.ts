@@ -20,7 +20,7 @@ const objects = {
   count: 'how_many number_of total totals counts quantity cuántos cuántas número cantidad 件数 総数 合計 何人 何件 人数',
   flag: 'flags flagged follow_up seguimiento marca marcas フラグ フォローアップ',
   status: 'state enabled disabled pending estado activa activado habilitada 状態 有効 無効',
-  subscription: 'unsubscribe unsubscribing newsletter mailing_list boletín suscripción suscrito suscrita baja 配信停止 購読 登録解除 メルマガ ニュースレター',
+  subscription: 'mailing opt_out unsubscribe unsubscribing newsletter mailing_list boletín suscripción suscrito suscrita baja 配信停止 購読 登録解除 メルマガ ニュースレター',
   remote: 'remotely home office onsite workplace remote casa presencial teletrabajo oficina 在宅 出社 リモート',
   speech: 'spoken speaker speakers dialogue conversation_text who_said said_what discussion spoke orador oradores dijo hablaron palabras 発言 発話 喋 話した 誰が何 音声',
   locale: 'timezone time_zone language regional settings idioma región zona_horaria 言語 地域 タイムゾーン',
@@ -35,15 +35,15 @@ const objects = {
   goal: 'goals objective objectives objetivo objetivos meta metas ゴール 目標',
   label: 'labels tags etiquetas etiqueta ラベル',
   primary: 'general main principal predeterminado メイン 一般',
-  lookup: 'colleague coworker directory employee staff internal 社内 組織内 勤務先 co_worker directorio compañero compañera 同僚 社員 ディレクトリ',
+  lookup: 'empresa compañía organización personal_de 組織のユーザー アドレス colleague coworker directory employee staff internal 社内 組織内 勤務先 co_worker directorio compañero compañera 同僚 社員 ディレクトリ',
   suggestions: 'suggested relevant frequent recommended frecuentes sugerencias sugeridos おすすめ 候補 関連',
   image: 'pictures binary pixels imagen imagenes 画像 本体',
   sizes: 'size dimensions resolution resolutions sizes tamaño tamaños dimensiones resolución 解像度 サイズ',
   name: 'names named_range nombres nombre 名前 定義名',
   message: 'said dijo やり取り messages mensaje mensajes メッセージ',
-  draft: 'drafts borrador borradores 下書き 草稿',
+  draft: 'drafts unsent borradores borrador borradores 下書き 草稿',
   folder: 'folders carpeta carpetas フォルダ',
-  child: 'children nested subfolders subfolder underneath below under subcarpeta subcarpetas debajo hijas anidadas サブフォルダ 子フォルダ 下位 の下',
+  child: 'nested_subgroup subgroups subgrupos 直下 サブグループ 入れ子 children nested subfolders subfolder underneath below under subcarpeta subcarpetas debajo hijas anidadas サブフォルダ 子フォルダ 下位 の下',
   root: 'top_level raíz ルート 最上位',
   attachment: 'attachments attached adjunto adjunta adjuntos adjuntas anexos 添付',
   note: 'notes nota notas メモ',
@@ -79,8 +79,8 @@ const objects = {
   notebook: 'notebooks bloc blocs ノートブック',
   section: 'sections sección secciones セクション',
   page: 'pages página páginas ページ',
-  manager: 'boss supervisor report_to reports_to lead jefe jefa superior responsable 上司 上長',
-  direct: 'direct_reports directly_to_me reporting_to_me report_to_me report_directly_to_me a_mi_cargo dependen_de_mí subordinates subordinados equipo_a_cargo 部下 直属',
+  manager: 'supervises supervisa rindo_cuentas reporto boss supervisor report_to reports_to lead jefe jefa superior responsable 上司 上長',
+  direct: 'work_under_me works_under_me reporting_directly_to_me reportan_a_mí me_reportan dependen_de_mí 配下 直属の社員 direct_reports directly_to_me reporting_to_me report_to_me report_directly_to_me a_mi_cargo dependen_de_mí subordinates subordinados equipo_a_cargo 部下 直属',
   contact: 'contacts contacto contactos 連絡先',
   photo: 'picture pictures headshot portrait avatar foto fotos 写真 画像',
   profile: 'perfil プロフィール プロファイル',
@@ -91,19 +91,19 @@ const objects = {
   template: 'templates plantilla plantillas テンプレート',
   column: 'columns columna columnas 列',
   list: 'lists lista listas リスト',
-  task: 'tasks tarea tareas pendiente タスク 作業',
+  task: 'card cards tarjeta tarjetas カード tasks tarea tareas pendiente タスク 作業',
   step: 'steps checklist item_checklist paso pasos subtarea subtareas lista_de_comprobación ステップ チェックリスト 手順 サブタスク',
   plan: 'plans planes プラン 計画',
   bucket: 'buckets depósito depósitos cubo cubos バケット',
   assigned: 'assignment assignments asignado asignada asignados asignadas asignaron 割り当 担当',
-  history: 'changes changed modified edits historial cambios cambió 更新履歴 変更履歴',
-  comment: 'comments comentario comentarios コメント',
+  history: 'modificó cambiaron modificaron changes changed modified edits historial cambios cambió 更新履歴 変更履歴',
+  comment: 'comenta comentar comments comentario comentarios コメント',
   team: 'teams equipo equipos チーム',
   member: 'members membership roster miembros miembro integrantes personas gente メンバー 所属',
   channel: 'channels canal canales チャネル チャンネル',
   chat: 'chats conversation conversación チャット',
   post: 'posts publication publications publicación publicaciones 投稿',
-  reply: '返事 replies response responses respuesta respuestas contestaciones 返信 返答',
+  reply: 'answers answering replying responding replying_to respuesta contestación 返事 replies response responses respuesta respuestas contestaciones 返信 返答',
   all: 'inherited indirect heredado indirectos indirecto 経由 継承 間接',
   incoming: 'external other_teams externos entrantes 他チーム 外部',
   presence: 'online away status available busy estado conectado disponible ocupado ausente オンライン プレゼンス 退席 連絡可能',
@@ -114,15 +114,15 @@ const verbs = {
   delete: 'remove get_rid_of clear_out trash drop quitar descartar desaparecer 削除し 取り消す erase eliminate discard borrar eliminar suprimir 削除 消して 消す 取り除',
   rename: 'retitle relabel new_name new_title different_name different_title otro_nombre otro_título nuevo_título denominar 改め リネーム renombrar nuevo_nombre 名前変更 改名',
   edit: 'modify improve shorter longer polish revise proofread adjust amend tweak expand refine corregir mejorar ajustar cambiar arreglar 推敲 加筆 書き換 直し 手直し 整え update change shorten rewrite reword trim fix correct replace switch set edit editar modificar actualizar corrige acortar revisar reescribir 編集 修正 変更 直す 変え 書き直 短く',
-  complete: 'finish finished completed wrap_up cross_off mark_off finalizar acabar 完了済 済みに 終え done close completar terminar terminada terminado 完了 終了 終わら',
+  complete: 'completed completado completada terminados acabada hecho hecha finish finished completed wrap_up cross_off mark_off finalizar acabar 完了済 済みに 終え done close completar terminar terminada terminado 完了 終了 終わら',
   check: 'uncheck checked unchecked cross_off tachar チェック済 チェック外 tick untick mark marcar desmarcar チェックを チェックし チェックする',
   recolor: 'recolour recolorear',
-  organize: 'flag classify categorize tag organize categorizar clasificar organizar marcar フラグを 分類する',
+  organize: 'unflag categorize flag classify categorize tag organize categorizar clasificar organizar marcar フラグを 分類する',
   move: 'relocate transfer file_selected file_the_selected archive 移す 移さ 移動さ file_this file_that file_mail file_the_message mover archivar trasladar pasar 移動 移し 仕分け',
-  recall: 'retract recall undo_send pull_back withdraw recuperar 撤回 取り戻 take_back unsend retirar anular 取り消 取消',
-  unsubscribe: 'opt_out unsubscribe stop_receiving darme_de_baja anular_suscripción desuscribir 購読をやめ 配信を止 配信を停止 購読を解除 cancelar_suscripción dar_de_baja darse_de_baja baja 配信停止 登録解除 購読解除',
+  recall: 'undo_sending withdrawal retirada retract recall undo_send pull_back withdraw recuperar 撤回 取り戻 take_back unsend retirar anular 取り消 取消',
+  unsubscribe: 'get_me_off take_me_off opt_out unsubscribe stop_receiving darme_de_baja anular_suscripción desuscribir 購読をやめ 配信を止 配信を停止 購読を解除 cancelar_suscripción dar_de_baja darse_de_baja baja 配信停止 登録解除 購読解除',
   send: 'deliver enviar mandar 送信 送っ 送る 送ろ',
-  post: 'publish drop_a_message post_a_message put_up share_a_message コメントを残 書い 送信し 投稿を作 announce leave publicar dejar escribir 投稿し 投稿する 掲載 書き込',
+  post: 'comentar publish drop_a_message post_a_message put_up share_a_message コメントを残 書い 送信し 投稿を作 announce leave publicar dejar escribir 投稿し 投稿する 掲載 書き込',
   reply: 'respond write_back get_back contestación 返信案 返信を 返事を 返答し answer respond_to responder contestar 返信し 返信する 返事し',
   quote: 'cite citar 引用',
   mention: 'tag tagging mentioning mencionando notify @mencionar mencionar etiquetar メンション',
@@ -182,7 +182,12 @@ export function intent(text: string, tokens: string[]) {
   if (filing) keys.delete('files');
   if (keys.has('link') && /\battached\b/.test(normalized) && !/\battachments?\b/.test(normalized)) keys.delete('attachment');
   if (keys.has('teams') && keys.has('thread') && !keys.has('chat')) keys.add('channel');
+  if (keys.has('folder') && /\b(?:folders?|carpetas?)\b.*\b(?:under|inside|within|below|dentro|cuelgan)\b.*\b(?:folders?|carpetas?)\b|フォルダー?.*(?:の中|の下|配下).*フォルダ/u.test(normalized))
+    keys.add('child');
   if (keys.has('child') && /subfolder|subcarpeta|サブフォルダ/.test(normalized)) keys.add('folder');
+  // The direction of a reporting relationship matters more than the word
+  // 'report'. A manager's own reports are not the signed-in user's team.
+  if (keys.has('manager') && !/\b(subordinates?|direct reports?)\b|部下/.test(normalized)) keys.delete('direct');
   if (keys.has('manager') && !keys.has('meetings')) keys.delete('report');
   if (keys.has('duration') || keys.has('meetings')) keys.delete('joined');
   if (keys.has('bucket') && /\bin\b|\ben\b|内/.test(normalized)) keys.add('container');
@@ -229,11 +234,17 @@ export function intent(text: string, tokens: string[]) {
   if (noDelivery) acts.delete('send');
   if (keys.has('chat') && /\b(?:bring|put|show|make)\b.*\b(?:back|again|visible)\b|\b(?:show|restore) (?:the |my |this )?hidden\b/.test(normalized))
     acts.add('unhide');
-  if (keys.has('folder') && (keys.has('mail') || keys.has('message')) && /\b(put|place|drop|mueve|coloca|pon)\b|入れて|入れたい/.test(normalized)) {
+  if ((keys.has('folder') || keys.has('message') && /\b(?:under|into|in|en|dentro)\b/.test(normalized)) && (keys.has('mail') || keys.has('message')) && /\b(put|place|drop|mueve|coloca|pon)\b|入れて|入れたい/.test(normalized)) {
     acts.add('move');
     acts.delete('create');
   }
-  if (keys.has('draft') && /\b(turn|convert|convertir|convierte)\b|下書きに/.test(normalized)) acts.add('create');
+  // Adding text to an existing draft edits the draft. Saving a message
+  // as a draft describes a new unsent object.
+  if (keys.has('draft') && /\b(?:existing|current|already|started|previous|anterior|existente|ya|actual|agrega|anade|append|add|insert|remove)\b|作成済|既存|書きかけ|追記|書き足|一文|加筆/u.test(normalized) &&
+      (acts.has('create') || /追加|書き足|追記/.test(normalized))) acts.add('edit');
+  if (keys.has('draft') && /\b(turn|convert|convertir|convierte)\b|下書き(?:に|保存|として保存)|保存して/.test(normalized)) acts.add('create');
+  if (keys.has('mail') && /\b(stop receiving|deja de recibir|dejar de recibir)\b|配信を(?:停止|止め)/u.test(normalized))
+    acts.add('unsubscribe');
   if (keys.has('subscription') && /\b(stop|cancel|end|remove|opt|cancelar|cancela|baja)\b|止め|解除/.test(normalized)) acts.add('unsubscribe');
   if (keys.has('flag') && /\b(put|add|set|mark|pon|marca|quitar)\b|付け|設定|立て/.test(normalized)) acts.add('organize');
   if (keys.has('chat') && acts.has('post')) acts.delete('delete');
@@ -241,11 +252,17 @@ export function intent(text: string, tokens: string[]) {
   if (acts.has('edit') && keys.has('category') && /\b(?:colou?r|red|green|blue|yellow|rojo|verde|azul|amarillo)\b|色/u.test(normalized)) acts.add('recolor');
   if (keys.has('draft') && /\b(?:new|nuevo|nueva|fresh|unsent)\b/.test(normalized)) acts.add('create');
   if (keys.has('step') && acts.has('complete')) acts.add('check');
+  if (keys.has('category') && /\b(assign|apply|add|give|set|put|asigna|asignar|anade|aplica|pon|quita|elimina)\b|付け|つけ|外し|設定|割り当/.test(normalized) &&
+      (keys.has('mail') || keys.has('message'))) acts.add('organize');
+  if (keys.has('category') && /\b(?:colou?r|tono)\b|色/.test(normalized) &&
+      /\b(?:another|different|otro|nuevo|change|give|cambiar|cambia|pon)\b|変更|変え|色に/.test(normalized)) acts.add('recolor');
   if (keys.has('category') && (acts.has('edit') || acts.has('create')) && keys.has('message')) acts.add('organize');
   if (acts.has('react') && /\btake\b.*\boff\b/.test(normalized)) acts.add('unreact');
   if (acts.has('react') && (acts.has('delete') || /\b(undo|deshacer|retirar)\b/.test(normalized) || acts.has('recall') || /解除|外し|外す/.test(text))) acts.add('unreact');
 
-  if (keys.has('comment') && acts.has('create')) acts.add('post');
+  if (keys.has('task') && /\bcross\b.*\boff\b|\b(?:tachar|tacha|terminar|termina)\b|完了に|済みに/u.test(normalized)) acts.add('complete');
+  if (keys.has('comment') && (acts.has('create') || /^(?:comment|comenta)\b/.test(normalized))) acts.add('post');
+  if (acts.has('reply') && keys.has('channel') && acts.has('mention')) keys.add('reply');
   if (keys.has('chat') || keys.has('channel')) {
     if (acts.has('send') || acts.has('create')) acts.add('post');
   }
@@ -256,11 +273,13 @@ export function intent(text: string, tokens: string[]) {
   if (/\b(?:this|that|the|a|channel|chat|my|last|previous) post\b/.test(normalized) && !/\b(?:publish|announce|send|write)\b/.test(normalized)) acts.delete('post');
   if (/\b(?:this|that|the|a|channel|my|last|previous) reply\b/.test(normalized) && !acts.has('create')) acts.delete('reply');
   if (!acts.has('unreact') && /\b(?:my|the|a|this|that) reaction\b/.test(normalized) && !acts.has('create')) acts.delete('react');
+  const stateQuestion = /^(?:[¿]?(?:tiene[n]?|hay|esta[n]?|existe|tengo|es|fue|se puede|tendria|trae|incluye|has|are|can we|does|do i|is there|could i|would i)\b)|(?:ある|ついてる|済み|完了|有効|です|ます|された|設定中)[?？]?$|(?:あるか|なのか|できるか|付いてい|か確認|か教え)/u.test(normalized);
   const inspection = /^(?:check|see|find out|verify|determine|confirm|comprueba|averigua|consulta|verifica|revisa)\s+(?:whether|if|that|si|que|el estado)\b|か(?:どうか|知りたい|確認|調べ)/u.test(normalized);
-  const inquiry = inspection || /^(?:[¿]?(?:can i|may i|could i|am i|are we|is|does|has|was|were|puedo|puede|se puede|es posible|esta permitido|como puedo)\b)|\b(?:possible|supported|supports|ability|permission|permissions|allowed|permitido|permite|posible)\b|可能|でき(?:ますか|るか|る？)|対応して|可否|権限|許可/u.test(normalized);
+  const inquiry = stateQuestion || inspection || /^(?:[¿]?(?:can i|may i|could i|am i|are we|is|does|has|was|were|puedo|puede|se puede|es posible|esta permitido|como puedo)\b)|\b(?:possible|supported|supports|ability|permission|permissions|allowed|permitido|permite|posible)\b|可能|でき(?:ますか|るか|る？)|対応して|可否|権限|許可/u.test(normalized);
   const polarity = normalized
     .replace(/\b(rsvp|reply|respond|say|(?:responde|contesta|dile) que) no\b/g, '$1')
     .replace(/\b(?:without|no|sin) (?:any |sending |enviar )?(?:invit\w*|guests|attendees|asistentes|participants|participantes)\b/g, '')
+    .replace(/\b(?:without|sin) (?:attachments?|adjuntos?|archivos adjuntos|copies|cc|copias)\b/g, '')
     .replace(/招待(?:状|を)?(?:せず|なし|しない)/g, '');
   const readOnly = inquiry || /^(?:[¿]?(?:what|when|where|which|who|whose|why|did|has|have|should|show|tell me|let me see|see|know|look up|list|find|read|view|que|quienes?|cual|cuales|cuando|cuant[oa]s?|donde|muestrame|muestra|ver|busca|lee|ensename|dime|consulta)\b|how\s+(?:many|did|long|has))|\b(?:never|do not|don't|without|sin|no)\b|(?:した(?:の|か|時|履歴|？|$)|された(?:の|か|時|履歴|？|$)|している|ですか|見せ|確認|読みたい|知りたい|見たい|しない|せず|しなく|履歴)/u.test(polarity);
   // A descriptive adjective or an object is insufficient evidence for a change.
@@ -391,9 +410,10 @@ export function changeIntent(query: Intent, id: string) {
       (has('draft') || command === 'create' && (has('mail') || has('message')) && !has('folder') && !has('category'));
     if (keys.has('folder')) return has('folder') && !has('contact') && !has('files') &&
       !has('sharepoint') && (verb !== 'create' || (target === 'child') === has('child'));
-    if (keys.has('category')) return has('category') && !has('message');
+    if (keys.has('category')) return has('category') && !has('message') &&
+      (command === 'recolor' || !acts.has('organize') && !acts.has('recolor'));
     if (keys.has('note')) return has('note') && !has('onenote');
-    if (command === 'organize') return has('message') || has('mail') || has('flag');
+    if (command === 'organize') return !acts.has('recolor') && (has('message') || has('mail') || has('flag'));
     if (command === 'recall' || command === 'unsubscribe') return has('mail') || has('message') || command === 'unsubscribe';
     if (command === 'move') return !has('files') && !has('contact') && !has('excel') &&
       (has('mail') || has('message') || query.filing);
