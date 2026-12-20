@@ -63,3 +63,40 @@ export function review(area: Area, rows: readonly Source[]) {
   assert(!unused.size, "stale rules in " + area.topic + ": " + [...unused].join(", "));
   return decisions;
 }
+
+export type Evidence = {
+  sources: Source[];
+  pageScopes: Map<string, readonly string[]>;
+  unsupported?: Set<string>;
+  auxiliary?: Source[];
+  operationEvidence?: Map<string, { url?: string; retirement?: string; removalDate?: string; description?: string }>;
+};
+
+export function documentationSource(version: string, documentation: string, scopes: string[],
+  { topic, subgroup, request }: { topic: string; subgroup: string; request: string }): Source {
+  const route = /^([A-Z]+) (\/.*)$/.exec(request);
+  return {
+    id: version + ":api/" + documentation + ".md#" + request, kind: "documentation",
+    version, documentation, topic, subgroup, request, scopes, method: route?.[1] ?? null, path: route?.[2] ?? null,
+  };
+}
+
+export function families(areas: readonly Area[], sources: readonly Source[]) {
+  const topics = [...new Set(sources.map(row => row.topic))].sort();
+  assert.deepEqual(areas.map(area => area.topic).sort(), topics, "missing, duplicate or stale topic");
+  const decisions = areas.flatMap(area => review(area, sources));
+  const groups = Map.groupBy(decisions, ({ source, family }) => JSON.stringify([
+    source.topic, family.task, family.target, family.effect, family.status ?? "review",
+  ]));
+  return Array.from(groups.values(), members => {
+    const first = members[0];
+    assert(first);
+    const { task, target, effect, status = "review" } = first.family;
+    return {
+      topic: first.source.topic, task, target, effect, status,
+      members: members.map(({ source, family, rule }) => ({
+        source, rule, reason: family.reason, evidence: family.status === "excluded" ? family.evidence : undefined,
+      })),
+    };
+  });
+}

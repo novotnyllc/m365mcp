@@ -43,6 +43,13 @@ function canPropose(grant: Grant, op?: string) {
     (!op || operations.some(action => action.right === right.id && action.op === op)));
 }
 
+// The topic hint is optional. Keep every authorized topic callable when a catalog grows.
+export function topicSchema(enabled: string[]) {
+  const key = { type: "string", minLength: 1, maxLength: 128 };
+  const compact = enabled.length > 0 && new TextEncoder().encode(JSON.stringify(enabled)).length <= 128;
+  return compact ? { ...key, enum: enabled } : key;
+}
+
 export function tools(grant: Grant, programsEnabled = false): Tool[] {
   const program = programsEnabled && canRun(grant);
   const { nickname, name, email } = profile(grant);
@@ -69,7 +76,7 @@ export function tools(grant: Grant, programsEnabled = false): Tool[] {
       inputSchema: {
         type: "object", additionalProperties: false,
         properties: {
-          ...(enabled.length && { topic: { ...key, enum: enabled } }),
+          ...(enabled.length && { topic: topicSchema(enabled) }),
           task: { type: "string", minLength: 1, maxLength: 256 }, op: key, cursor: page,
           locale: { type: "string", maxLength: 35 },
         },

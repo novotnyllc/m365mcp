@@ -13,6 +13,28 @@ export function language(locale = '') {
   return code === 'ja' || code === 'es' ? code : 'en';
 }
 
+const workloads = new Map<string, Operation['label']>([
+  ['mail', { en: 'Mail', es: 'Correo', ja: 'メール' }],
+  ['calendar', { en: 'Calendar', es: 'Calendario', ja: '予定表' }],
+  ['people', { en: 'People', es: 'Personas', ja: '連絡先' }],
+  ['tasks', { en: 'Tasks', es: 'Tareas', ja: 'タスク' }],
+  ['teams', { en: 'Teams', es: 'Teams', ja: 'Teams' }],
+  ['meetings', { en: 'Meetings', es: 'Reuniones', ja: '会議' }],
+  ['files', { en: 'Files', es: 'Archivos', ja: 'ファイル' }],
+  ['excel', { en: 'Excel', es: 'Excel', ja: 'Excel' }],
+  ['sharepoint', { en: 'SharePoint', es: 'SharePoint', ja: 'SharePoint' }],
+  ['onenote', { en: 'OneNote', es: 'OneNote', ja: 'OneNote' }],
+]);
+
+function workload(right: Right) {
+  return right.id.split('.', 1)[0] ?? '';
+}
+
+export function localizedGroup(right: Right, locale: string): string {
+  const id = workload(right);
+  return workloads.get(id)?.[language(locale)] ?? id;
+}
+
 type Language = keyof Operation['label'];
 type Option = {
   right: Right;
@@ -57,16 +79,21 @@ const effectTerms: Record<string, string> = {
   'mail.send': 'send enviar envía enviar_correo 送信 送って',
 };
 
+export function discoveryOption({ right, operation, context }: {
+  right: Right; operation: Option['actions'][number]; context?: string;
+}): Option {
+  return { right, labels: operation.label, terms: operation.terms, context, actions: [operation] };
+}
+
 const changes: Option[] = operations.flatMap(action => {
   if (action.effect === 'read') return [];
   const right = rights.find(r => r.id === action.right);
   const terms = effectTerms[action.op];
   if (!right || !terms) throw new Error('Missing proposal metadata');
-  return [{
-    right, terms, labels: action.label,
-    ...(action.op === 'mail.editDraft' && { context: 'draft drafts borrador borradores 下書き' }),
-    actions: [{ ...action, terms }],
-  }];
+  return [discoveryOption({
+    right, operation: { ...action, terms },
+    context: action.op === 'mail.editDraft' ? 'draft drafts borrador borradores 下書き' : undefined,
+  })];
 });
 
 const programs: Option = {
@@ -108,8 +135,23 @@ const guidance = {
 };
 
 function row(choice: Choice, lang: Language) {
-  const topics = [...new Set(choice.actions.map(a => a.topic))];
-  return [choice.right.id, choice.labels[lang], choice.status, ...topics].join(' ');
+  return [choice.right.id, choice.labels[lang], choice.status].join(' ');
+}
+
+// Split on whole topic IDs and repeat the parent so a continuation stands alone.
+function directoryRows(choice: Choice, lang: Language) {
+  const prefix = row(choice, lang);
+  const rows: string[] = [];
+  let line = prefix;
+  for (const topic of new Set(choice.actions.map(a => a.topic))) {
+    if (line !== prefix && bytes(line + ' ' + topic) > 1024) {
+      rows.push(line);
+      line = prefix;
+    }
+    line += ' ' + topic;
+  }
+  rows.push(line);
+  return rows;
 }
 
 function signature(action: Option['actions'][number], lang: Language) {
@@ -119,12 +161,28 @@ function signature(action: Option['actions'][number], lang: Language) {
   return `${line} ${guidance[lang].propose}${manual ? ' ' + guidance[lang].send : ''}`;
 }
 
-function rank(task: string, choices: Choice[], lang: Language): string {
+function rank(task: string, choices: Choice[], lang: Language, room: number): string {
+  function top(lines: string[]) {
+    let result = '';
+    for (const line of lines.slice(0, 3)) {
+      const next = result ? result + '\n' + line : line;
+      if (bytes(next) > room) break;
+      result = next;
+    }
+    if (!result) throw new GraphError('too_large');
+    return result;
+  }
   const normalize = (value: string) => value.normalize('NFKC').toLowerCase().trim();
   const text = normalize(task);
   const exact = choices.flatMap(c => c.actions).filter(a =>
     Object.values(a.label).some(label => normalize(label) === text));
-  if (exact.length) return exact.slice(0, 3).map(a => signature(a, lang)).join('\n');
+  if (exact.length) {
+    if ((exact.length > 1 && exact.some(a => a.effect !== 'read')) ||
+        choices.some(c => c.status !== 'on' && Object.values(c.labels).some(label => normalize(label) === text))) {
+      return guidance[lang].clarify;
+    }
+    return top(exact.slice(0, 3).map(a => signature(a, lang)));
+  }
   const words = Array.from(new Intl.Segmenter(lang, { granularity: 'word' }).segment(text))
     .filter(s => s.isWordLike).map(s => s.segment).join('_');
   // Use word boundaries for Latin phrases and match Japanese compounds without spaces.
@@ -152,11 +210,13 @@ function rank(task: string, choices: Choice[], lang: Language): string {
   const first = matches[0];
   if (!first) throw new GraphError('unavailable');
   const tied = matches.filter(m => m.score === first.score);
-  if (tied.some(m => m.choice.status !== 'on') && tied.length > 1) return guidance[lang].clarify;
+  if (tied.length > 1 && tied.some(m => m.choice.status !== 'on' || m.choice.right.effect !== 'read')) {
+    return guidance[lang].clarify;
+  }
   if (first.choice.status !== 'on') {
     return first.line + '\n' + guidance[lang][first.choice.status === 'off' ? 'off' : 'pending'];
   }
-  return matches.filter(m => m.choice.status === 'on' && (first.score === 1 || m.score > 1)).slice(0, 3).map(m => m.line).join('\n');
+  return top(matches.filter(m => m.choice.status === 'on' && (first.score === 1 || m.score > 1)).map(m => m.line));
 }
 
 function bytes(value: string) {
@@ -167,23 +227,53 @@ function bytes(value: string) {
 const browse = 3440;
 const detail = 11632;
 
+function matches(right: Right, current: Right | undefined) {
+  return current && right.revision === current.revision && right.effect === current.effect &&
+    right.mode === current.mode && right.scopes.length === current.scopes.length &&
+    right.scopes.every((scope, i) => scope === current.scopes[i]) &&
+    (right.limits === current.limits || JSON.stringify(right.limits) === JSON.stringify(current.limits));
+}
+
+function digest(value: unknown) {
+  return createHash('sha256').update(JSON.stringify(value)).digest('base64url');
+}
+
 export function createDiscovery(additions: readonly Option[]) {
-  const options = [mail, ...additions];
+  const options = new Map<string, Option>();
+  const operationIds = new Set<string>();
+  const revisions = new Map<string, string>();
+  for (const option of [mail, ...additions]) {
+    const { right, actions } = option;
+    if (options.has(right.id)) throw new Error('Duplicate discovery right');
+    for (const a of actions) {
+      if (!a.op || operationIds.has(a.op) || a.right !== right.id || a.effect !== right.effect) {
+        throw new Error('Ambiguous discovery contract');
+      }
+      operationIds.add(a.op);
+    }
+    options.set(right.id, option);
+    revisions.set(right.id, digest(option));
+  }
+
   function visible(grant: Grant, programsEnabled = false): Choice[] {
     grant.recheck();
-    return options.flatMap(option => {
+    const eligible = new Map(grant.eligible.map(r => [r.id, r]));
+    const selected = new Map(grant.rights.map(r => [r.id, r]));
+    const choices: Choice[] = [];
+    for (const [id, option] of options) {
+      const current = eligible.get(id);
+      if (!current || !matches(option.right, current)) continue;
+      if (current.status === 'on' && !matches(option.right, selected.get(id))) continue;
       if (option === programs && (!programsEnabled ||
-          !grant.eligible.some(r => r.id === mail.right.id && r.status !== 'admin-pending'))) return [];
-      const matches = (r: Right) => r.id === option.right.id && r.revision === option.right.revision;
-      const current = grant.eligible.find(matches);
-      if (!current || (current.status === 'on' && !grant.rights.some(matches))) return [];
+          !choices.some(c => c.right.id === mail.right.id && c.status !== 'admin-pending'))) continue;
       const status = option === programs && current.status === 'on' && !canRun(grant) ? 'off' : current.status;
-      return [{ ...option, status, actions: status === 'on' ? option.actions : [] }];
-    });
+      choices.push({ ...option, status, actions: status === 'on' ? option.actions : [] });
+    }
+    return choices;
   }
 
   function localizedLabel(right: Right, locale: string) {
-    return options.find(o => o.right.id === right.id)?.labels[language(locale)] ?? right.label;
+    return options.get(right.id)?.labels[language(locale)] ?? right.label;
   }
 
   function topics(grant: Grant) {
@@ -199,7 +289,8 @@ export function createDiscovery(additions: readonly Option[]) {
       return header + body;
     }
     const locale = language(query.locale);
-    if (query.task !== undefined) return finish(rank(query.task, choices, locale));
+    const room = browse - bytes(header);
+    if (query.task !== undefined) return finish(rank(query.task, choices, locale, room));
     if (query.op !== undefined) {
       const active = choices.some(c => c.right.id === programRight.id && c.status === 'on');
       const proposals = choices.some(c => c.status === 'on' && c.actions.some(a => a.effect !== 'read'));
@@ -210,7 +301,7 @@ export function createDiscovery(additions: readonly Option[]) {
           `requires ${choice.right.id} ${choice.right.scopes.join(' ')}`,
           `args ${JSON.stringify(action.args)}`,
           ...(action.effect === 'read' ? [] : [guidance[locale].intent]),
-          ...(active && action.effect === 'read' && action.js ? [
+          ...(active && choice.right.id === mail.right.id && action.js ? [
             'JavaScript {rev,reads,code} — declare 1–8 distinct read op IDs. Async body ≤8192 UTF-8 bytes, no import or export keywords.',
             'read(op:' + action.js.replace('"(args:', '",args:'),
             'Up to 8 reads, 2 in parallel, 5 seconds. Return JSON {data} ≤12288 bytes. Check coverage.complete for partial pages.',
@@ -223,10 +314,12 @@ export function createDiscovery(additions: readonly Option[]) {
       throw new GraphError('unavailable');
     }
 
-    const version = createHash('sha256').update(JSON.stringify([
+    const version = digest([
       grant.lineage, grant.clientId, grant.identity.tid, grant.identity.oid, grant.generation,
-      grant.revision, grant.rev, grant.policyVersion, choices, guidance,
-    ])).digest('base64url');
+      grant.revision, grant.rev, grant.policyVersion, guidance,
+      choices.map(c => [c.right.id, c.status, c.status === 'on'
+        ? revisions.get(c.right.id) : [c.right.revision, c.labels, c.terms, c.context]]),
+    ]);
     let page: z.infer<typeof continuation> = { topic: query.topic, offset: 0, lang: locale, version };
     if (query.cursor !== undefined) {
       const saved = await store.get(grant.lineage, query.cursor);
@@ -238,7 +331,6 @@ export function createDiscovery(additions: readonly Option[]) {
       }
     }
     const { lang, topic, group, offset } = page;
-    const room = browse - bytes(header);
     async function chunk(lines: string[], selector: { group?: string; topic?: string }, budget: number) {
       let end = offset;
       let body = '';
@@ -264,7 +356,7 @@ export function createDiscovery(additions: readonly Option[]) {
       return finish(await chunk(lines, { topic }, room));
     }
     if (!choices.length) return finish('');
-    const groups = Map.groupBy(choices, c => c.right.id.split('.', 1)[0] ?? '');
+    const groups = Map.groupBy(choices, c => workload(c.right));
     if (group !== undefined) {
       const selected = groups.get(group);
       if (!selected) throw new GraphError('invalid_cursor');
@@ -277,8 +369,13 @@ export function createDiscovery(additions: readonly Option[]) {
     if (entries.some(c => c.status === 'admin-pending')) sections.push(guidance[lang].pending);
     const budget = Math.floor((room - bytes(sections.join('\n'))) / groups.size);
     for (const [name, options] of groups) {
-      const lines = options.map(c => row(c, lang));
-      sections.push(name + '\n' + await chunk(lines, { group: name }, budget - bytes(name) - 4));
+      const lines = options.flatMap(c => directoryRows(c, lang));
+      let content = await chunk(lines, { group: name }, budget - bytes(name) - 4);
+      if (content.startsWith('\ncursor ')) {
+        const counts = Map.groupBy(options, c => c.status);
+        content = Array.from(counts, ([status, rows]) => status + ' ' + rows.length).join(' ') + content;
+      }
+      sections.push(name + '\n' + content);
     }
     return finish(sections.join('\n'));
   }

@@ -1,0 +1,102 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { classify, families, review, type Source } from "../families.ts";
+import { resolveSources, trustedReads } from "../resolution.ts";
+import { reads } from "../../../packages/graph/src/reads/meetings.ts";
+import { area, resolutions } from "./meetings.ts";
+
+function op(method: string, path: string, documentation: readonly string[] = [], version = "v1.0"): Source {
+  return {
+    kind: "operation", id: version + ":" + method + " " + path, version, topic: "Meetings", subgroup: "synthetic",
+    method, path, operationId: "synthetic", documentation, grouped: [], selector: path.split("/")[1] ?? "",
+    unusual: false, body: method !== "GET", parameters: [], scopes: [],
+  };
+}
+
+function gap(method: string, path: string, documentation: string, version = "beta"): Source {
+  return { kind: "documentation", id: version + ":" + documentation + "#" + method + " " + path, version,
+    topic: "Meetings", subgroup: "synthetic", method, path, request: method + " " + path, documentation, scopes: [] };
+}
+
+function family(row: Source) {
+  const found = classify(area, row);
+  assert.ok(found, "unclassified " + row.id);
+  return found;
+}
+
+test("scheduled meeting media, ad hoc call media and owners stay distinct", () => {
+  const own = family(op("GET", "/me/onlineMeetings/{onlineMeeting-id}/recordings", ["onlinemeeting-list-recordings"]));
+  const other = family(op("GET", "/users/{user-id}/onlineMeetings/{onlineMeeting-id}/recordings", ["onlinemeeting-list-recordings"]));
+  const call = family(op("GET", "/me/adhocCalls/{adhocCall-id}/recordings"));
+  const transcript = family(op("GET", "/me/onlineMeetings/{onlineMeeting-id}/transcripts", ["onlinemeeting-list-transcripts"]));
+  assert.deepEqual([own.task, own.target, own.effect, own.status],
+    ["list recordings", "signed-in user's online meeting recordings", "read", undefined]);
+  assert.equal(other.target, "specified user's online meeting recordings");
+  assert.deepEqual([call.target, call.status], ["signed-in user's ad hoc call recordings", "review"]);
+  assert.equal(transcript.target, "signed-in user's online meeting transcripts");
+  const content = family(op("GET", "/me/onlineMeetings/{onlineMeeting-id}/recordings/{callRecording-id}/content", ["callrecording-get"]));
+  assert.deepEqual([content.task, content.effect], ["get recording content", "read recorded content"]);
+  assert.match(content.reason ?? "", /organizer-only/);
+  const standalone = family(op("POST", "/me/onlineMeetings", ["application-post-onlinemeetings"]));
+  assert.deepEqual([standalone.task, standalone.effect], ["create standalone online meeting", "create"]);
+  assert.match(standalone.reason ?? "", /not on a calendar/);
+  const byUrl = family(op("GET", "/me/onlineMeetings(joinWebUrl='{joinWebUrl}')", [], "beta"));
+  assert.equal(byUrl.target, "signed-in user's online meetings by join URL");
+});
+
+test("notifications, membership and event lifecycle keep their own effects", () => {
+  const sms = family(op("POST", "/me/onlineMeetings/{onlineMeeting-id}/sendVirtualAppointmentSms", ["virtualappointment-sendvirtualappointmentsms"]));
+  assert.equal(sms.effect, "send SMS to attendees");
+  const presenter = family(op("POST", "/solutions/virtualEvents/webinars/{virtualEventWebinar-id}/presenters", ["virtualevent-post-presenters"]));
+  assert.deepEqual([presenter.task, presenter.effect], ["add presenter", "add presenter role"]);
+  const register = family(op("POST", "/solutions/virtualEvents/townhalls/{virtualEventTownhall-id}/registrations", ["virtualeventwebinar-post-registrations"]));
+  assert.deepEqual([register.target, register.effect], ["organization town hall registrations", "register participant"]);
+  const cancel = family(op("POST", "/solutions/virtualEvents/webinars/{virtualEventWebinar-id}/registrations(email='{email}')/cancel"));
+  assert.deepEqual([cancel.target, cancel.effect, cancel.status],
+    ["organization webinar registrations by registrant email", "cancel registration", "review"]);
+  const publish = family(gap("POST", "/solutions/virtualEvents/townhalls/{}/publish", "virtualeventtownhall-publish"));
+  assert.deepEqual([publish.effect, publish.status], ["publish event to attendees", "review"]);
+  assert.match(publish.reason ?? "", /no exact pinned OpenAPI operation/);
+  const role = family(op("GET", "/solutions/virtualEvents/webinars/getByUserRole(role='{role}')", ["virtualeventwebinar-getbyuserrole"]));
+  assert.equal(role.target, "organization webinars where the signed-in user holds a role");
+});
+
+test("application-only reads cite pinned evidence while undocumented writes stay in review", () => {
+  const records = family(op("GET", "/communications/callRecords", ["callrecords-cloudcommunications-list-callrecords"]));
+  assert.deepEqual([records.status, records.status === "excluded" && records.evidence],
+    ["excluded", "callrecords-cloudcommunications-list-callrecords"]);
+  assert.equal(family(op("POST", "/communications/callRecords")).status, "review");
+  const bulk = family(op("GET", "/me/onlineMeetings/getAllRecordings(meetingOrganizerUserId='@meetingOrganizerUserId',startDateTime=@startDateTime,endDateTime=@endDateTime)"));
+  assert.deepEqual([bulk.status, bulk.status === "excluded" && bulk.evidence],
+    ["excluded", "https://learn.microsoft.com/en-us/graph/api/onlinemeeting-getallrecordings?view=graph-rest-1.0"]);
+  assert.equal(family(op("GET", "/communications/onlineMeetings", ["onlinemeeting-get"])).status, "excluded");
+  assert.equal(family(op("GET", "/me/onlineMeetings", ["onlinemeeting-get"])).status, undefined);
+  const reactions = "/communications/onlineMeetingConversations/{id}/messages/{id}/reactions";
+  const pages = ["engagementconversationdiscussionmessage-list-reactions"];
+  assert.equal(family(op("GET", reactions, pages, "v1.0")).status, "excluded");
+  assert.equal(family(op("GET", reactions, pages, "beta")).status, undefined);
+  assert.equal(family(op("GET", "/solutions/virtualEvents/webinars", ["virtualeventsroot-list-webinars"])).status, "excluded");
+  assert.equal(family(op("GET", "/me/virtualEvents/webinars", [], "beta")).status, "review");
+});
+
+test("unknown routes and other topics are not absorbed", () => {
+  assert.equal(classify(area, op("GET", "/me/onlineMeetings/{onlineMeeting-id}/unknownThing")), undefined);
+  assert.equal(classify(area, op("GET", "/me/messages")), undefined);
+  assert.equal(classify(area, { ...op("GET", "/me/onlineMeetings"), topic: "Calendar" }), undefined);
+  assert.throws(() => review(area, [op("GET", "/me/onlineMeetings", ["onlinemeeting-get"])]), /stale rules/);
+});
+test("own-meeting resolutions select v1.0 reads and pair only same-path beta alternates", () => {
+  const sources = reads.flatMap(({ transport }) => ["v1.0", "beta"].map(version => ({
+    ...op("GET", transport.path, [transport.documentation], version),
+    id: version + ":" + transport.operationId, operationId: transport.operationId, scopes: [transport.scope],
+  })));
+  const pages = new Map(reads.flatMap(({ transport }) => ["v1.0", "beta"].map(version =>
+    [version + ":api/" + transport.documentation + ".md", [transport.scope]] as const)));
+  const own = { ...area, rules: area.rules.filter(rule => ["online-meetings", "meeting-attendance", "meeting-media"].includes(rule.id)) };
+  const decisions = resolveSources(families([own], sources), pages, trustedReads(reads), new Map([["Meetings", resolutions]]));
+  assert.deepEqual(decisions.map(d => d.kind), sources.map(s => s.version === "v1.0" ? "selected" : "alternate"));
+  assert.ok(resolutions.every(r => r.kind !== "excluded" && r.path.startsWith("/me/onlineMeetings/")));
+  const withoutBeta = resolutions.filter(r => r.kind !== "alternate");
+  assert.equal(resolveSources(families([own], sources), pages, trustedReads(reads), new Map([["Meetings", withoutBeta]]))
+    .filter(d => d.kind === "pending").length, reads.length);
+});
