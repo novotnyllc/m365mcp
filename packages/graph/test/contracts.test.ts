@@ -639,3 +639,19 @@ test("read-only lists never accept an unsolicited delta state", async t => {
     Response.json({ value: [], "@odata.deltaLink": req.url + "&$deltaToken=secret" }));
   await assert.rejects(reader.read(grant, list.op, await protect(args)), { code: "provider_error" });
 });
+
+test("every registered path selector requires a protected reference, including each part of a nested path", () => {
+  for (const contract of extraReads) {
+    const { args, ids } = JSON.parse(contract.transport.preconditions);
+    for (const selector of Object.values<string>(ids ?? {})) {
+      assert.ok(args[selector] && contract.references?.consumes?.[selector], contract.transport.id + " " + selector);
+    }
+  }
+  assert.throws(() => defineRead(template));
+  assert.throws(() => defineRead({ ...list, args: { ...list.args, itemId: "id" }, ids: { ...list.ids, item: "itemId" },
+    path: list.path + "/{item}", example: { ...args, itemId: "item" } }));
+  assert.throws(() => defineRead({ ...search, args: { term: "id" } }));
+  assert.throws(() => defineRead({ ...template, path: "/me/onlineMeetings", args: { joinMeetingId: "id" }, ids: {},
+    example: { joinMeetingId: "12345" }, skipSelect: true, skipTop: true, fields: { joinMeetingIdSettings: { joinMeetingId: "id" } },
+    filter: { field: "joinMeetingIdSettings/joinMeetingId", op: "eq", arg: "joinMeetingId" } }));
+});
