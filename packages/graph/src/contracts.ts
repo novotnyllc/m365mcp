@@ -288,6 +288,26 @@ function parameters(spec: ReadSpec) {
   return { binaryHelpers, sharedMailboxHelpers, cells, schema: z.strictObject(shape), params: types.join(",") };
 }
 
+// Projection has already validated field names and bounded the depth. Include
+// wrapper and array keys in the path so a nested ID cannot pass a top-level check.
+function checkIdentifierOutputs(spec: ReadSpec, terminal: boolean) {
+  // parameters() pins the only typed, unsealed input to the meeting join-code
+  // lookup. Its equality filter also verifies the same caller-supplied code.
+  const joinCode = spec.method === "GET" && spec.op === "meetings.online.find" &&
+    spec.args?.joinMeetingId === "id" && !spec.consumes?.joinMeetingId &&
+    spec.filter?.field === "joinMeetingIdSettings/joinMeetingId" && spec.filter.arg === "joinMeetingId" &&
+    spec.filter.op === "eq";
+  function visit(field: unknown, path: string) {
+    if (identifier(field)) {
+      requireSpec(path === spec.produces?.field || (path === "id" && terminal) ||
+        (joinCode && path === "joinMeetingIdSettings/joinMeetingId" && field === "id"));
+    } else if (field && typeof field === "object") {
+      for (const [key, child] of Object.entries(field)) visit(child, path ? path + "/" + key : key);
+    }
+  }
+  visit(spec.fields, "");
+}
+
 // Only trusted, statically reviewed specs enter this compiler. No MCP arguments can supply a descriptor.
 export function defineRead(descriptor: ReadSpec) {
   const spec = structuredClone(descriptor);
@@ -324,7 +344,9 @@ export function defineRead(descriptor: ReadSpec) {
   const { produces, consumes } = spec;
   // The reader either seals the returned ID or restores the verified input
   // reference for an exact item. A raw provider ID has no place in the result.
-  if (Object.hasOwn(spec.fields, "id")) requireSpec(produces?.field === "id" || itemKey && consumes?.[itemKey]);
+  const terminal = !!(itemKey && consumes?.[itemKey]);
+  if (Object.hasOwn(spec.fields, "id")) requireSpec(produces?.field === "id" || terminal);
+  checkIdentifierOutputs(spec, terminal);
   const shape = { ...schema.shape };
   const example = { ...spec.example };
   if (produces) {

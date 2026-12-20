@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { defineRead, type ReadSpec, type ReadContract } from "../src/contracts.ts";
+import { identifiers } from "../src/projection.ts";
 import { issueReferences } from "../src/references.ts";
 import { extraReads } from "../src/registry.ts";
 import { rights } from "../src/mail.ts";
@@ -345,6 +346,11 @@ test("nested meeting ID filters verify the returned scalar and strip the passcod
     fields: { id: "id", joinMeetingIdSettings: { joinMeetingId: "id" } },
     example: { joinMeetingId: "1234567890" }, skipSelect: true, skipTop: true,
     filter: { field: "joinMeetingIdSettings/joinMeetingId", op: "eq", arg: "joinMeetingId" } } as const;
+  for (const change of [
+    { fields: { ...find.fields, alternate: { joinMeetingId: "id" } } },
+    { fields: { ...find.fields, joinMeetingIdSettings: { joinMeetingId: "id", parentId: "id" } } },
+    { args: { joinMeetingId: "text" } },
+  ] as const) assert.throws(() => defineRead({ ...find, ...change }));
   const step = defineRead(find).plan(find.example);
   assert.deepEqual(Object.fromEntries(step.url.searchParams), { $filter: "joinMeetingIdSettings/joinMeetingId eq '1234567890'" });
   const row = { id: "y", joinMeetingIdSettings: { joinMeetingId: "1234567890" } };
@@ -417,11 +423,13 @@ test("site identity requires matching tenant, site collection and web IDs before
   for (const host of ["a.b.sharepoint.com", "example.test", "-a.sharepoint.com", "name@a.sharepoint.com"]) {
     assert.throws(() => step.project({ id: [host, siteId, webId].join(","), sharepointIds }), { code: "provider_error" });
   }
-  const version = defineRead({ ...site, tenantSite: undefined, fields: { id: "versionId", item: "listItemId" } }).plan({});
-  assert.deepEqual(version.project({ id: "3.0", item: "1" }), { id: "3.0", item: "1" });
-  for (const bad of [{ id: ".." }, { id: "2" }, { item: "01" }, { item: "0" }]) {
-    assert.throws(() => version.project({ id: "1.0", item: "1", ...bad }), { code: "provider_error" });
-  }
+  const version = defineRead({ ...site, tenantSite: undefined, fields: { id: "versionId" } }).plan({});
+  const item = defineRead({ ...site, tenantSite: undefined, fields: { item: "listItemId" },
+    produces: { field: "item", kind: "fixture.listItem" } }).plan({});
+  assert.deepEqual(version.project({ id: "3.0" }), { id: "3.0" });
+  assert.deepEqual(item.project({ item: "1" }), { item: "1" });
+  for (const id of ["..", "2"]) assert.throws(() => version.project({ id }), { code: "provider_error" });
+  for (const bad of ["01", "0"]) assert.throws(() => item.project({ item: bad }), { code: "provider_error" });
 });
 
 test("notebook ownership is checked on filtered lists and on every individual result", () => {
@@ -671,4 +679,25 @@ test("projected IDs must be sealed or restored from the verified terminal input"
         references?.itemKey && references.consumes?.[references.itemKey], transport.id);
     }
   }
+});
+
+test("identifier grammars cannot leave a read as unprotected aliases or nested fields", () => {
+  const fields = { title: "string", id: "id" } as const;
+  const producer = { ...list, fields, produces };
+  const terminal = { ...list, path: "/me/lists/{list-id}", paging: "single", fields } as const;
+  for (const kind of Object.keys(identifiers) as (keyof typeof identifiers)[]) {
+    const unsealed: ReadSpec["fields"][] = [
+      { parentId: kind }, { arbitrary: kind }, { parent: { optional: kind } },
+      { parent: { nullable: kind } }, { parents: [kind] },
+      { tree: { optional: { nullable: [{ parentId: kind }] } } },
+    ];
+    for (const field of unsealed) {
+      for (const spec of [producer, terminal]) assert.throws(() => defineRead({ ...spec, fields: { ...fields, ...field } }));
+    }
+    const alias = defineRead({ ...list, fields: { title: "string", parentId: kind },
+      produces: { field: "parentId", kind: "fixture.parent" } });
+    assert.equal(alias.references?.produces?.field, "parentId");
+  }
+  assert.throws(() => defineRead({ ...list, fields: { title: "string", parentId: "id" } }));
+  assert.throws(() => defineRead({ ...list, fields: { title: "string", joinMeetingIdSettings: { joinMeetingId: "id" } } }));
 });
