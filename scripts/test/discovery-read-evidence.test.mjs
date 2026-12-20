@@ -6,6 +6,7 @@ import { compileSelection } from "../../apps/m365/src/registration.ts";
 const { rights, discovery } = compileSelection({ reads: extraReads, changes: extraChanges, removal: true });
 
 const examples = {
+  "sharepoint.lists.list": ["Which lists does this SharePoint site contain?", "¿Qué listas están en mi sitio de SharePoint?", "このSharePointサイト内のリスト一覧を確認"],
   "sharepoint.items.file": ["File metadata for this SharePoint list item", "Metadatos del archivo de este elemento de lista de SharePoint", "SharePointのリストのこの項目のファイルの詳細"],
   "excel.drive.worksheets": ["Which sheets are in the Excel workbook selected from the file list?", "Hojas del libro Excel elegido de la lista de archivos", "ファイル一覧で選択したExcelブックのシート名を一覧で確認"],
   "excel.drive.tables": ["List tables in my Excel workbook from the file listing", "¿Qué tablas tiene el libro Excel de la lista de archivos?", "ファイル一覧で選んだExcelブックのテーブル名は？"],
@@ -87,6 +88,8 @@ for (const [op, tasks] of Object.entries(examples)) {
 // Interpreting a conflict cannot depend on which of the two rights happens
 // to be selected, or even visible. No lexical runner-up or reconnection.
 const declined = [
+  ["excel.drive.range", "excel.drive.table", "Read the table range in this Excel workbook from the file list", "Muestra el rango de la tabla del libro Excel de la lista de archivos", "ファイル一覧から選択したExcelブックのテーブル範囲を表示"],
+  ["excel.drive.range", "excel.drive.tables", "Read table cells D4:E6 in the listed workbook", "Valores de B2:C6 de la tabla del libro de la lista de archivos", "ファイル一覧で選んだブックのテーブルのセル範囲B2:C6を確認"],
   ["teams.chatMessages", "teams.posts", "Show messages in a Teams chat or channel", "Mensajes del chat o del canal de Teams", "Teamsのチャットまたはチャネルのメッセージ一覧"],
   ["meetings.transcripts.list", "meetings.recordings.list", "Show transcripts and recordings for my meeting", "Grabaciones y transcripciones de la reunión", "会議の録画と文字起こしを一覧にして"],
   ["meetings.webinars.presenters", "meetings.townhalls.presenters", "Who presents at the webinar or town hall?", "Ponentes del seminario web y la asamblea general", "ウェビナーとタウンホールの登壇者は誰？"],
