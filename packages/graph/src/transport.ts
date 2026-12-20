@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { boundedText, parseUniqueJSON } from "@m365mcp/broker/src/body.ts";
 import { isReadContract, type ReadContract } from "./contracts.ts";
 import { GraphError, object, operations, plan, rights } from "./mail.ts";
-import { taskDeltaLink } from "./task-data.ts";
+import { isTaskDelta, taskDeltaLink } from "./task-data.ts";
 import { readMedia, type MediaCall } from "./media.ts";
 import { memberDigest } from "./shared-mail.ts";
 import { fileEvidence } from "./file-evidence.ts";
@@ -323,7 +323,7 @@ export class MailReader {
     const resolved = proof?.args ?? input;
     const step = extra ? extra.plan(resolved ?? args, grant.identity) : plan(op, args);
     const pagingKey = "pagingKey" in step ? step.pagingKey : "legacy";
-    const deltaRead = "taskData" in step && step.taskData === "delta";
+    const deltaRead = "taskData" in step && isTaskDelta(step.taskData);
     const workbook = "workbook" in step && step.workbook;
     const memberLookup = "memberLookup" in step && step.memberLookup;
     const pageable = !step.single && step.method === "GET" && !workbook && !memberLookup;

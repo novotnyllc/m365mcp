@@ -4,7 +4,7 @@ import { GraphError, object, type Operation } from "./mail.ts";
 import { fieldName, identifier, identifiers, projection, type Fields } from "./projection.ts";
 import { calendarChecks, calendarWindow, namedCalendar, schedulePolicy, scheduleQuery, smtp, smtpList, windowDays } from "./calendar-guard.ts";
 import { checkHostedType, teamsMessage, tenantParticipant, validateTeams } from "./teams-text.ts";
-import { taskRow, validateTaskData, type TaskData } from "./task-data.ts";
+import { isTaskDelta, taskRow, validateTaskData, type TaskData } from "./task-data.ts";
 import { inboxSegment, mailboxProbe, memberAccount, memberDigest, memberFields, sharedMailPolicy } from "./shared-mail.ts";
 import { attachmentHelpers, attachmentParent } from "./attachment-parent.ts";
 import { mediaSpec, type Media } from "./media.ts";
@@ -304,7 +304,7 @@ export function defineRead(descriptor: ReadSpec) {
   const taskData = spec.method === "GET" ? spec.taskData : undefined;
   if (taskData !== undefined) {
     requireSpec(spec.method === "GET" && spec.skipSelect && !binary && !spec.filter &&
-      (taskData !== "delta" || spec.skipTop && spec.pagingKey === "$skipToken"));
+      (!isTaskDelta(taskData) || spec.skipTop));
     validateTaskData(spec);
   }
   requireSpec(schema.safeParse(spec.example).success);
@@ -322,6 +322,9 @@ export function defineRead(descriptor: ReadSpec) {
   if (workbook) keys.unshift("driveId");
   if (sharedMailboxHelpers && spec.consumes?.folderId) keys.push("folderId");
   const { produces, consumes } = spec;
+  // The reader either seals the returned ID or restores the verified input
+  // reference for an exact item. A raw provider ID has no place in the result.
+  if (Object.hasOwn(spec.fields, "id")) requireSpec(produces?.field === "id" || itemKey && consumes?.[itemKey]);
   const shape = { ...schema.shape };
   const example = { ...spec.example };
   if (produces) {
@@ -381,7 +384,7 @@ export function defineRead(descriptor: ReadSpec) {
   if (spec.method === "GET" && spec.fileEvidence) for (const key of fileChecks) select.add(key);
   if (memberLookup) for (const field of memberFields) select.add(field);
   const continuation = !single && method === "GET" && !workbook && !memberLookup;
-  const cursors = continuation ? ",cursor?:string" + (taskData === "delta" ? ",deltaCursor?:string" : "") : "";
+  const cursors = continuation ? ",cursor?:string" + (isTaskDelta(taskData) ? ",deltaCursor?:string" : "") : "";
   const result = `{items:${fields.type}[],complete:boolean${cursors}}`;
   const operation: Operation & { terms: string; example: Record<string, unknown> } = {
     op, right: op, effect, topic: spec.topic, source: spec.source, label: spec.label, terms: spec.terms,

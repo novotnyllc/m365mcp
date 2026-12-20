@@ -34,6 +34,9 @@ test("availability, invitations and permission changes carry distinct consequenc
 
 test("places templates preserve page meaning and nested map targets", () => {
   assert.equal(lookup("GET /places/{}", "place-list")?.task, "list places by type");
+  assert.equal(lookup("GET /places/microsoft.graph.roomlist", "place-list")?.task, "list roomLists");
+  assert.equal(lookup("GET /places/{}/microsoft.graph.roomlist/rooms", "place-list")?.target, "room list");
+  assert.equal(lookup("GET /places/microsoft.graph.roomlistOther", "place-list"), undefined);
   assert.equal(lookup("GET /places/{}", "place-get")?.task, "get place");
   assert.equal(lookup("PATCH /places/{}/graph.building/map/levels/{}/fixtures/{}")?.task, "update fixture");
   assert.equal(lookup("POST /places/{}/graph.roomList/workspaces/{}/checkIns")?.target, "room list workspace");

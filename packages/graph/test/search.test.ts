@@ -135,6 +135,7 @@ test("a new matching source grant and registration still require review for sear
     label: { en: "Notes", es: "Notas", ja: "メモ" }, terms: "notes", description: "Notes.", example: {},
     scope: "Mail.Read", version: "v1.0", method: "GET", target: "me", path: "/me/notes",
     operationId: "me.ListNotes", documentation: "user-list-notes", paging: "page", fields: { id: "id", subject: "string" },
+    produces: { field: "id", kind: "mail.note" },
   });
   const grant = { ...f.grant(notes.op), rights: [future.right] };
   assert.equal(searchOperation(grant, [future]), undefined);
