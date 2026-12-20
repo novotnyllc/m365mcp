@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { GraphError, object, type Operation } from "./mail.ts";
 import { fieldName, identifier, identifiers, projection, type Fields } from "./projection.ts";
-import { calendarChecks, calendarWindow, namedCalendar, schedulePolicy, scheduleQuery, smtp, smtpList, windowDays, occurrenceSegment, windowPath } from "./calendar-guard.ts";
+import { calendarChecks, calendarWindow, namedCalendar, schedulePolicy, scheduleQuery, smtp, smtpList, windowDays, occurrenceSegment, reminderLiteral, reminderSegment, windowPath } from "./calendar-guard.ts";
 import { checkHostedType, teamsMessage, tenantParticipant, validateTeams } from "./teams-text.ts";
 import { checkTaskContainer, isTaskDelta, taskContainerPolicy, taskRow, validateTaskData, type TaskData } from "./task-data.ts";
 import { checkLibrarySite, libraryItem, pagePart, sitePolicy, siteQuery } from "./site-guard.ts";
@@ -196,7 +196,7 @@ function parameters(spec: ReadSpec) {
   }
   for (const segment of parts) {
     if (spec.method === "GET" && spec.ownPlanner && segment === "{user-id}") continue;
-    if (window === "utc" && segment === occurrenceSegment) continue;
+    if (window === "utc" && (segment === occurrenceSegment || segment === reminderSegment)) continue;
     if (sharedMailboxHelpers && segment === inboxSegment) continue;
     if (spec.method === "GET" && spec.driveSearch && segment === searchSegment) continue;
     if (spec.method === "GET" && spec.workbook && segment === addressSegment) continue;
@@ -553,7 +553,9 @@ export function defineRead(descriptor: ReadSpec) {
         memberAccount(identity);
         return String(identity?.oid);
       }
-      if (window === "utc" && (slot === "startDateTime" || slot === "endDateTime")) return String(args[slot]);
+      if (window === "utc" && (slot === "startDateTime" || slot === "endDateTime")) {
+        return op === "calendar.personal.reminders" ? reminderLiteral(args[slot]) : String(args[slot]);
+      }
       if (spec.method === "GET" && spec.driveSearch && slot === "q") return driveLiteral(args.q);
       if (spec.workbook && slot === "address" && typeof args.address === "string") return args.address;
       const key = spec.ids?.[slot];
