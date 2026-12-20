@@ -26,9 +26,9 @@ export function documentField({ label, value }: EffectReview["fields"][number], 
 
 export function documentApproval(change: ChangeContract): ApprovedChange {
   const { op, label } = change.operation;
-  const match = /^files\.(text|docx|pptx)\.(create|replace)$/.exec(op);
+  const match = /^files\.(text|docx|pptx)\.(create|createInRoot|replace)$/.exec(op);
   if (!match) throw new Error("Unreviewed file action");
-  const create = match[2] === "create";
+  const create = match[2] !== "replace";
   const office = match[1] !== "text";
   const es = create ? "Se creará un archivo en esta carpeta. Si el nombre ya existe, la carga debe detenerse."
     : "Se reemplazará el archivo entero tras una sustitución literal de texto. Se excluirán los cambios sin guardar. Si el servicio ignora la condición de versión, podrían perderse cambios simultáneos." +

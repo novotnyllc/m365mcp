@@ -12,7 +12,7 @@ import { changes as people } from "@m365mcp/graph/src/changes/people.ts";
 import { peopleApproval } from "./approval-people.ts";
 import { changes as sites } from "@m365mcp/graph/src/changes/sharepoint.ts";
 import { siteApproval } from "./approval-sharepoint.ts";
-import { changes as documents } from "@m365mcp/graph/src/changes/documents.ts";
+import { changes as documents, rootChanges } from "@m365mcp/graph/src/changes/documents.ts";
 import { documentApproval } from "./approval-documents.ts";
 import type { ApprovedChange } from "./effects.ts";
 
@@ -195,7 +195,7 @@ const text = new Map<string, Wording>([
 
 // Only the reviewed instance can use an action's translated instructions.
 export function approvedChange(change: ChangeContract): ApprovedChange {
-  if (documents.includes(change)) return documentApproval(change);
+  if (documents.includes(change) || rootChanges.includes(change)) return documentApproval(change);
   if (people.includes(change)) return peopleApproval(change);
   if (sites.includes(change)) return siteApproval(change);
   if (notes.includes(change)) return notesApproval(change);
