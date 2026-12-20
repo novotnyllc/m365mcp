@@ -6,7 +6,11 @@ function calendarTarget(recipient: string) {
   // A meeting named in a later topic clause does not identify the addressee.
   const [target = ''] = recipient.split(/\s+(?:about|regarding|for|concerning|before|after|during|until|at|in|on|from|to|with|sobre|acerca de|para)\s+/u, 1);
   if (/\b(?:and|or|y|o|u)\b/u.test(target)) return false;
-  return /^(?:(?:the|this|that|my|la|el|esta|esa|mi) )?(?:(?:meeting|calendar) )?(?:organi[sz]er|host|organizador[a]?|anfitrion[a]?|invitacion|reunion)\b/u.test(target) ||
+  // Match the role as the head of the whole recipient phrase. A role
+  // used as a modifier does not identify the organizer of this event.
+  return /^(?:(?:the|this|that|my) )?(?:(?:meeting|calendar) )?(?:organi[sz]er|host)(?: of (?:the|this|that) (?:meeting|event|invitation))?$/u.test(target) ||
+    /^(?:(?:la|el|esta|esa|mi) )?(?:organizadora?|anfitriona?)(?: de (?:la|esta) (?:reunion|invitacion)| del evento)?$/u.test(target) ||
+    /^(?:(?:la|esta|esa|mi) )?(?:invitacion|reunion)\b/u.test(target) ||
     /^(?:(?:the|this|that|my|our|an?) )?(?:(?:meeting|calendar) )?(?:invitation|invite|meeting)$/u.test(target) ||
     // Only the invitation noun can carry a short, directly attached title.
     /^the (?:[a-z]+ ){1,2}(?:invitation|invite)$/u.test(target);
@@ -15,9 +19,13 @@ function calendarTarget(recipient: string) {
 // A calendar response goes to the organizer. An explicitly addressed
 // message must not silently substitute that role for a person or group.
 function otherAddressee(text: string, tail?: string) {
+  // An additional communication has its own recipient and content.
+  // The calendar response alone cannot satisfy both instructions.
+  if (/\b(?:and(?: then)?|then|or) (?:tell|notify|inform|message|email|send|reply|explain)\b/u.test(text) ||
+      /\b(?:y(?: luego)?|luego|o) (?:di|avisa|notifica|informa|comunica|envia|explica)(?:les?)?\b/u.test(text)) return true;
   // Parse the addressee separately from the reported attendance clause.
   // Only some response verbs can take a direct object without a preposition.
-  const [lead = ''] = text.split(/\s+(?:that|que)\s+/u, 1);
+  const [lead = ''] = text.split(/\s+(?:(?:that|que)\s+|i\b|con (?:un )?(?:si|no|quiza)\b)/u, 1);
   // Spanish personal "a" is an address marker only after a Spanish
   // directive. Otherwise "a" could be an article, as in "send a no".
   const recipient = tail?.match(/^(?:to|al?) (.+)$/u)?.[1] ??
