@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { assertReadOnlyNavigation } from "../eligibility-readonly.ts";
 import { changes } from "../../../packages/graph/src/changes/tasks.ts";
-import { reads } from "../../../packages/graph/src/reads/tasks.ts";
+import { membershipPlans, personalActivity, reads } from "../../../packages/graph/src/reads/tasks.ts";
 import type { Resolution } from "../resolution.ts";
 import type { Area, Evidence, Family, Rule, Source } from "../families.ts";
 
@@ -246,7 +246,21 @@ const formats = new Map([
 
 function generatedNavigation(row: Source, key: string) {
   if (row.kind !== "operation" || row.topic !== "Tasks" || row.documentation.length || row.scopes.length ||
-      row.id !== row.version + ":" + row.operationId || !planner.has(key)) return;
+      row.id !== row.version + ":" + row.operationId) return;
+  // The Unified overview explicitly distinguishes deep inserts from standalone
+  // CRUD. A custom value on task creation does not prove a standalone POST.
+  if (row.version === "beta" && unified.has(key)) {
+    const action = { POST: "Create", PATCH: "Update", DELETE: "Delete" }[row.method];
+    if (!action) return;
+    for (const [property, resource] of [["messages", "plannerChatMessage"], ["customFieldValues", "customFieldValue"]] as const) {
+      const item = action === "Create" ? "" : "/{" + resource + "-id}";
+      if (row.path === "/planner/tasks_v2/{task-id}/" + property + item &&
+          row.operationId === "planner.tasks_v2." + action + property[0]?.toUpperCase() + property.slice(1)) {
+        return { parent: "task", property, resource, methods: ["task-list-" + property.toLowerCase(), resource.toLowerCase() + "-get"] };
+      }
+    }
+  }
+  if (!planner.has(key)) return;
   if (row.version === "beta" &&
       (row.method === "POST" && key.endsWith("/plans/{}/historyItems") && row.operationId.endsWith(".CreateHistoryItems") ||
        row.method === "PATCH" && key.endsWith("/plans/{}/historyItems/{}") && row.operationId.endsWith(".UpdateHistoryItems") ||
@@ -281,9 +295,9 @@ export function assertEvidence(evidence: Evidence) {
     assertReadOnlyNavigation(evidence, row, expected);
     reviewed.push(JSON.stringify([row.id, row.version, row.operationId, row.method, row.path, row.parameters, row.documentation, row.scopes]));
   }
-  assert.equal(reviewed.length, 188, "Planner generated navigation count changed");
+  assert.equal(reviewed.length, 194, "Planner generated navigation count changed");
   assert.equal(createHash("sha256").update(JSON.stringify(reviewed.sort())).digest("hex"),
-    "d25c900d1509d97784bacc857275209280c41a23c67130f7060b53850716245f", "Planner navigation evidence changed");
+    "bdc0f26d11c5d2098d05c22988c3e01af37da15f6a157c7453b45c1b7ccfc01b", "Planner navigation evidence changed");
 }
 
 function rule(id: string, routes: Routes): Rule {
@@ -297,12 +311,12 @@ function rule(id: string, routes: Routes): Rule {
       return { ...family, status: "excluded", reason: "The retired baseTask API stopped returning data.",
         evidence: "https://learn.microsoft.com/en-us/graph/api/resources/tasks-overview?view=graph-rest-beta&preserve-view=true" };
     }
-    const navigation = routes === planner && generatedNavigation(row, key);
+    const navigation = (routes === planner || routes === unified) && generatedNavigation(row, key);
     if (navigation) {
       const { parent, property, resource, methods } = navigation;
       return { ...family, status: "excluded",
         reason: parent + "." + property + " is read-only. The " + resource + " method table lists only " +
-          methods.join(" and ") + ". No delegated " + row.method + " is documented for this relationship.",
+          methods.join(" and ") + ". No standalone delegated " + row.method + " is documented for this relationship.",
         evidence: "https://learn.microsoft.com/en-us/graph/api/resources/" + resource.toLowerCase() +
           "?view=graph-rest-" + row.version + (row.version === "beta" ? "&preserve-view=true" : "") + "#methods" };
     }
@@ -336,7 +350,7 @@ export const area: Area = { topic: "Tasks", rules: [
   rule("planner-unified", unified), rule("rosters", roster), rule("business-scenarios", scenario),
 ] };
 
-const selections = new Map(reads.map(({ transport }) => [
+const selections = new Map([...reads, personalActivity, membershipPlans].map(({ transport }) => [
   transport.operationId.includes(":api/") ? transport.operationId : transport.version + ":" + transport.operationId,
   transport,
 ]));
@@ -413,14 +427,20 @@ export const resolutions: readonly Resolution[] = [
   equivalentRead("beta:me.todo.lists.tasks.ListChecklistItems", "Same parent pair, Tasks.Read and queryless checklist page."),
   equivalentRead("beta:me.todo.lists.tasks.ListLinkedResources", "Same parent pair, Tasks.Read and paged display and app names."),
   equivalentRead("beta:me.todo.lists.tasks.ListAttachments", "Same parent pair, Tasks.Read and paged name, size and type fields."),
+  selected("beta:groups.planner.ListPlans", "Recheck direct Microsoft 365 group membership before and after reading. Match the group container type and ID, and return summaries only."),
   selected("v1.0:groups.planner.ListPlans", "The team resource equates team and group IDs. Match the owner to a joined team before returning basic plan summaries."),
-  selected("beta:teams.channels.planner.ListPlans", "Require a channel from the same joined team. The shared channel API forbids query options. Return summaries only."),
+  selected("beta:api/plannerplan-delta.md#GET /groups/{}/planner/plans/delta",
+    "Require the joined team and the matching group container. Bind the documented OData group key and delta state to the same group."),
+  selected("beta:teams.channels.planner.ListPlans", "Require the joined team and a channel from it. Check the composite teamsChannel key on the queryless response."),
+  selected("beta:users.planner.ListPlans_v2", "The documented users path is fixed to the signed-in account. Issue only Unified plan references."),
+  selected("beta:users.planner.ListTasks_v2", "Read Unified assignments only for the signed-in account. No user selector or Basic task authority."),
   selected("beta:groups.planner.ListPlans_v2", "Use a joined team as its backing group. Check planContainer.containerId and issue only Unified plan references."),
   selected("beta:teams.channels.planner.ListPlans_v2", "Check the channel reference against its joined team and the Unified container against the selected channel."),
   selected("beta:planner.GetPlans_v2", "The plan resource has a unique ID. Require a sealed Unified plan and recheck its ID on the direct route."),
   selected("beta:planner.plans_v2.ListBuckets", "Bind the immutable planId of every Unified bucket to the original plan. Omit IDs and extensions."),
   selected("beta:planner.plans_v2.ListTasks", "Check the planId for each task before issuing references restricted to Unified tasks."),
   selected("beta:planner.GetTasks_v2", "The task resource has a unique ID. Check it against the Unified reference and retain all upstream read requirements."),
+  selected("beta:me.GetPlanner", "Count only returned favorite references. Restrict app-maintained access times to the last day and discard every title and ID."),
   selected("v1.0:me.planner.ListTasks", "Use the assigned-to-me collection directly without returning assignee maps."),
   selected("beta:me.planner.ListMyDayTasks", "Only My Day includes both user selections and due-today tasks."),
   selected("v1.0:me.planner.ListPlans", "Use the signed-in user's shared basic plans as the plan ID source."),

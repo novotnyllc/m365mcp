@@ -95,12 +95,34 @@ const inUnifiedPlan = {
   args: { unifiedPlanId: "id" }, ids: { "plan-id": "unifiedPlanId" },
   consumes: { unifiedPlanId: {
     kind: unifiedPlanRef.kind, global: true,
-    from: ["tasks.planner.unifiedGroupPlans", "tasks.planner.unifiedChannelPlans"],
+    from: ["tasks.planner.unifiedGroupPlans", "tasks.planner.unifiedChannelPlans", "tasks.planner.unifiedPlans"],
   } },
   example: { unifiedPlanId: "00000000-0000-4000-8000-000000000002" },
 } as const;
 export const bindings = { inList, inTodoTask, inPlan, inPlannerTask, inBucket };
 const taskReference = { field: "id", kind: "tasks.planner.task" } as const;
+
+// Evidence only. Activity history needs its own explicit local consent.
+export const personalActivity = defineRead({
+  ...mine, version: "beta", op: "tasks.planner.personalActivity", paging: "single", skipSelect: true,
+  operationId: "me.GetPlanner", documentation: "planneruser-get", path: "/me/planner",
+  fields: taskFields("activity"), taskData: "activity",
+  label: { en: "Check my Planner activity history", es: "Ver mi historial de actividad en Planner", ja: "自分の Planner アクティビティ履歴を確認" },
+  description: "Count returned favorite references and show last access times reported by apps in the past 24 hours. History can be incomplete.",
+  terms: "Planner history recent access favorites historial acceso favoritos 履歴 最近のアクセス お気に入り", example: {},
+});
+
+export const membershipPlans = defineRead({
+  ...planner, version: "beta", target: "groups", groupMail: true, op: "tasks.planner.membershipPlans",
+  operationId: "groups.planner.ListPlans", documentation: "plannergroup-list-plans",
+  path: "/groups/{group-id}/planner/plans", args: { groupId: "guid" }, ids: { "group-id": "groupId" },
+  consumes: { groupId: { kind: "mail.group", from: ["mail.groups.memberships"] } },
+  fields: planSummary, matchArgs: { "container.containerId": "groupId" },
+  label: { en: "List plans for a group I belong to", es: "Ver planes de un grupo al que pertenezco", ja: "所属グループのプラン一覧" },
+  description: "Read basic plan titles and creation dates for a Microsoft 365 group after checking direct membership.",
+  terms: "Planner group membership plans planes grupo pertenencia グループ メンバー プラン",
+  example: { groupId: "00000000-0000-4000-8000-000000000001" },
+});
 
 export const reads: readonly ReadContract[] = [
   defineRead({
@@ -206,7 +228,16 @@ export const reads: readonly ReadContract[] = [
     terms: "group owner team equipo grupo 所有 グループ チーム",
   }),
   defineRead({
-    ...planner, ...joinedChannel, ...noQuery, version: "beta", op: "tasks.planner.channelPlans",
+    ...planner, ...joinedGroup, ...noQuery, version: "beta", op: "tasks.planner.groupPlanDelta",
+    documentation: "plannerplan-delta", operationId: "beta:api/plannerplan-delta.md#GET /groups/{}/planner/plans/delta",
+    path: "/groups/{group-id}/planner/plans/delta", pagingKey: "$skipToken", matchArgs: { "container.containerId": "teamId" },
+    fields: taskFields("groupPlanDelta"), taskData: "groupPlanDelta", produces: { field: "id", kind: "tasks.planner.deltaGroupPlan" },
+    label: { en: "Track group plan changes", es: "Ver cambios de planes del grupo", ja: "グループのプラン変更を確認" },
+    description: "Read basic plan changes for a joined team’s group. Use cursor for more pages and deltaCursor for a later round. IDs are temporary.",
+    terms: "group plans changes delta planes grupo cambios グループ プラン 変更 差分",
+  }),
+  defineRead({
+    ...planner, ...joinedChannel, ...noQuery, version: "beta", revision: "2", op: "tasks.planner.channelPlans",
     operationId: "teams.channels.planner.ListPlans", documentation: "teamschannelplanner-list-plans",
     path: "/teams/{team-id}/channels/{channel-id}/planner/plans", fields: planSummary,
     label: { en: "List shared channel plans", es: "Ver planes del canal compartido", ja: "共有チャネルのプラン一覧" },
@@ -214,7 +245,23 @@ export const reads: readonly ReadContract[] = [
     terms: "channel shared Teams canal compartido チャネル 共有",
   }),
   defineRead({
-    ...unified, ...joinedGroup, op: "tasks.planner.unifiedGroupPlans", operationId: "groups.planner.ListPlans_v2",
+    ...unified, target: "users", ownPlanner: true, op: "tasks.planner.unifiedPlans",
+    operationId: "users.planner.ListPlans_v2", documentation: "planneruser-list-plans_v2",
+    path: "/users/{user-id}/planner/plans_v2", fields: unifiedPlan, produces: unifiedPlanRef,
+    label: { en: "List my Unified plans", es: "Ver mis planes unificados", ja: "自分の統合プラン一覧" },
+    description: "Read the names of Planner Unified plans associated with your signed-in account.",
+    terms: "Planner Unified my plans mis planes unificados 自分の統合プラン", example: { limit: 5 },
+  }),
+  defineRead({
+    ...unified, target: "users", ownPlanner: true, op: "tasks.planner.unifiedAssigned",
+    operationId: "users.planner.ListTasks_v2", documentation: "planneruser-list-tasks_v2",
+    path: "/users/{user-id}/planner/tasks_v2", fields: unifiedTask, produces: unifiedTaskRef,
+    label: { en: "List my assigned Unified tasks", es: "Ver mis tareas unificadas asignadas", ja: "自分に割り当てられた統合タスク一覧" },
+    description: "Read names and status of Planner Unified tasks assigned to your signed-in account.",
+    terms: "Planner Unified assigned to me tareas asignadas 自分に割り当て 統合タスク", example: { limit: 5 },
+  }),
+  defineRead({
+    ...unified, ...joinedGroup, revision: "2", op: "tasks.planner.unifiedGroupPlans", operationId: "groups.planner.ListPlans_v2",
     documentation: "plannergroup-list-plans_v2", path: "/groups/{group-id}/planner/plans_v2",
     fields: unifiedPlan, produces: unifiedPlanRef, matchArgs: { "container.containerId": "teamId" },
     label: { en: "List Unified group plans", es: "Ver planes unificados del grupo", ja: "グループの統合プラン一覧" },
@@ -222,7 +269,7 @@ export const reads: readonly ReadContract[] = [
     terms: "Planner Unified group plans grupo planes unificados グループ 統合プラン",
   }),
   defineRead({
-    ...unified, ...joinedChannel, op: "tasks.planner.unifiedChannelPlans",
+    ...unified, ...joinedChannel, revision: "2", op: "tasks.planner.unifiedChannelPlans",
     operationId: "teams.channels.planner.ListPlans_v2", documentation: "teamschannelplanner-list-plans_v2",
     path: "/teams/{team-id}/channels/{channel-id}/planner/plans_v2",
     fields: unifiedPlan, produces: unifiedPlanRef, matchArgs: { "container.containerId": "channelId" },
@@ -258,7 +305,7 @@ export const reads: readonly ReadContract[] = [
     ...unified, op: "tasks.planner.unifiedTask", paging: "single", operationId: "planner.GetTasks_v2",
     documentation: "task-get", path: "/planner/tasks_v2/{task-id}",
     args: { unifiedTaskId: "id" }, ids: { "task-id": "unifiedTaskId" },
-    consumes: { unifiedTaskId: { kind: unifiedTaskRef.kind, global: true, from: ["tasks.planner.unifiedTasks"] } },
+    consumes: { unifiedTaskId: { kind: unifiedTaskRef.kind, global: true, from: ["tasks.planner.unifiedTasks", "tasks.planner.unifiedAssigned"] } },
     example: { unifiedTaskId: "00000000-0000-4000-8000-000000000003" },
     fields: { ...unifiedTask, percentComplete: "number", priority: "number", completedDateTime: text },
     label: { en: "Check a Unified task", es: "Consultar una tarea unificada", ja: "統合タスクの確認" },
