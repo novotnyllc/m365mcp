@@ -243,3 +243,36 @@ test("photo bytes require separate rights and exact original references, and rej
     await assert.rejects(reader.read(grant, "people.profile.image", {}));
   }
 });
+
+test("work profile reads keep metadata separate from notes, authors, IDs and nested links", async t => {
+  const { read } = setup(t);
+  const label = { displayName: "Example" };
+  const issued = { ...label, issuedDate: null, issuingAuthority: "Example" };
+  for (const [op, path, select, expected] of [
+    ["names", "names", "displayName,languageTag", { ...label, languageTag: "es" }],
+    ["emails", "emails", "address,type", { address: "work@example.invalid", type: "work" }],
+    ["phones", "phones", "number,type", { number: "555-0100", type: "business" }],
+    ["projects", "projects", "displayName", label],
+    ["interests", "interests", "displayName", label],
+    ["certifications", "certifications", "displayName,issuedDate,issuingAuthority", issued],
+    ["awards", "awards", "displayName,issuedDate,issuingAuthority", issued],
+    ["patents", "patents", "displayName,isPending,issuedDate", { ...label, isPending: true, issuedDate: null }],
+    ["publications", "publications", "displayName,publishedDate,publisher", { ...label, publishedDate: null, publisher: null }],
+  ] as const) {
+    const result = await read("profile." + op, {}, "beta/me/profile/" + path, select, {
+      ...expected, createdBy: { id: "PRIVATE" }, inference: "PRIVATE", colleagues: ["PRIVATE"],
+      description: "PRIVATE", certificationId: "PRIVATE", notes: "PRIVATE",
+    });
+    assert.deepEqual(result.items, [expected]);
+  }
+  const positions = await read("profile.positions", {}, "beta/me/profile/positions", "isCurrent,detail", {
+    isCurrent: true, manager: "PRIVATE", detail: {
+      jobTitle: "Editor", employeeId: "PRIVATE", company: { ...label, address: "PRIVATE", webUrl: "PRIVATE" },
+    },
+  });
+  assert.deepEqual(positions.items, [{ isCurrent: true, detail: { jobTitle: "Editor", company: label } }]);
+  const education = await read("profile.education", {}, "beta/me/profile/educationalActivities", "institution,program", {
+    institution: { ...label, webUrl: "PRIVATE" }, program: { ...label, grade: "PRIVATE", notes: "PRIVATE" },
+  });
+  assert.deepEqual(education.items, [{ institution: label, program: label }]);
+});

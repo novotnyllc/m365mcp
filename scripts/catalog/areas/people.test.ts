@@ -57,3 +57,26 @@ test("a selected user cannot stand in for a shared folder grant", () => {
   assert.equal(decide("GET " + folder + "/contacts/{}/photo")?.reason, undefined);
   assert(!resolutions.some(proof => proof.kind !== "excluded" && proof.path.startsWith("/users/")));
 });
+
+test("approved contacts changes have no directory target, delivery, sharing or unguarded deletion", () => {
+  const writes = resolutions.filter(proof => proof.kind !== "excluded" && proof.effect === "write");
+  assert.equal(writes.length, 7);
+  for (const proof of writes) {
+    assert(proof.kind === "selected");
+    assert.equal(proof.scope, "Contacts.ReadWrite");
+    assert.equal(proof.target, "me");
+    const plan = JSON.parse(proof.preconditions);
+    assert.deepEqual(plan.fields, proof.method === "DELETE" ? [] :
+      proof.method === "POST" && proof.path.endsWith("/contacts") ? ["givenName", "surname"] : ["displayName"]);
+    if (proof.method === "DELETE") assert.equal(plan.guard, "etag");
+    if (proof.method === "PATCH") assert.equal(plan.guard, "reread");
+    const reviews = proof.preflights ?? [];
+    assert.equal(reviews.length, proof.path.includes("{") ? 1 : 0);
+    for (const get of reviews) {
+      assert.equal(get.scope, "Contacts.Read");
+      assert.equal(get.consumer, proof.sourceId.split(":")[1]);
+      assert.equal(get.sourceId, proof.version === "beta" ? "beta:me.GetContactFolders" : "v1.0:me.GetContacts");
+      if (proof.version === "beta") assert.equal(JSON.parse(get.preconditions).customContactFolder, true);
+    }
+  }
+});
