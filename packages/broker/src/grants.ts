@@ -37,6 +37,7 @@ export type BrokerOptions = {
   rights: readonly Right[];
   baseScopes?: readonly string[];
   handle(request: Request, grant: Grant): Promise<Response>;
+  subtitle?: Summary;
   startSummary?: Summary;
   describeChoice?(right: Right, language: string | null): Pick<Right, 'label' | 'description'>;
   review?(selected: readonly Right[], prior: readonly Right[], language: string | null):
