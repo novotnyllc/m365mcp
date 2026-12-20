@@ -40,7 +40,7 @@ export class Broker {
     await vault.schedule(options.nextExpiry?.());
   }
 
-  async #token(request: Request, revoking: boolean) {
+  async #token(request: Request, revoking: boolean, browser: Browser) {
     const params = await form(request);
     requireValid(!request.headers.has('Authorization'));
     if (params.get('client_id') !== client) return Response.json({ error: 'invalid_client' }, { status: 400 });
@@ -52,17 +52,23 @@ export class Broker {
     }
     binding(params, this.#resource);
     const shared = ['grant_type', 'client_id', 'resource', 'scope'];
+    let minted;
     switch (required(params, 'grant_type')) {
       case 'authorization_code':
         parameters(params, [...shared, 'code', 'redirect_uri', 'code_verifier']);
-        return Response.json(this.#authority.exchange(required(params, 'code'),
-          required(params, 'redirect_uri'), required(params, 'code_verifier')));
+        minted = this.#authority.exchange(required(params, 'code'),
+          required(params, 'redirect_uri'), required(params, 'code_verifier'));
+        break;
       case 'refresh_token':
         parameters(params, [...shared, 'refresh_token']);
-        return Response.json(await this.#authority.refresh(required(params, 'refresh_token')));
+        minted = await this.#authority.refresh(required(params, 'refresh_token'));
+        break;
       default:
         return Response.json({ error: 'unsupported_grant_type' }, { status: 400 });
     }
+    const { recheck, ...tokens } = minted;
+    browser.release = recheck;
+    return Response.json(tokens);
   }
 
   async #mcp(request: Request, browser: Browser) {
@@ -133,7 +139,7 @@ export class Broker {
           break;
         case '/token':
         case '/revoke':
-          response = await this.#token(request, path === '/revoke');
+          response = await this.#token(request, path === '/revoke', browser);
           break;
         case '/mcp':
           response = await this.#mcp(request, browser);

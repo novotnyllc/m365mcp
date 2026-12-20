@@ -1,0 +1,127 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { opaque } from '../src/clients.ts';
+import { auth, cookie, csrf, fixture, issuer, location, other, post, resource } from './flow.mjs';
+
+test('SF1 discovery advertises exact resource, pinned public clients, PKCE and issuer, no registration', async t => {
+  const { broker } = fixture(t);
+  const get = path => broker.fetch(new Request(issuer + path));
+  const challenge = await get('/mcp');
+  assert.equal(challenge.status, 401);
+  assert.ok(challenge.headers.get('WWW-Authenticate').includes(issuer + '/.well-known/oauth-protected-resource/mcp'));
+  assert.equal((await broker.fetch(new Request(resource, { headers: { Origin: 'null' } }))).status, 403);
+  const metadata = await (await get('/.well-known/oauth-protected-resource/mcp')).json();
+  assert.equal(metadata.resource, resource);
+  assert.deepEqual(metadata.authorization_servers, [issuer]);
+  const server = await (await get('/.well-known/oauth-authorization-server')).json();
+  assert.equal(server.issuer, issuer);
+  assert.equal(server.authorization_response_iss_parameter_supported, true);
+  assert.equal(server.client_id_metadata_document_supported, true);
+  assert.deepEqual(server.token_endpoint_auth_methods_supported, ['none']);
+  assert.deepEqual(server.code_challenge_methods_supported, ['S256']);
+  assert.equal(server.revocation_endpoint, issuer + '/revoke');
+  assert.ok(!server.registration_endpoint);
+  assert.equal((await get('/register')).status, 404);
+});
+
+test('SF1 reject bad redirects, account hints, client, method, resource and duplicates before storage', async t => {
+  const f = fixture(t);
+  for (const params of [
+    ...['https://localhost:4000/callback', 'http://localhost:65536/callback', 'http://localhost:0/callback',
+      'http://localhost/callback', 'http://localhost:3288/callback?extra', 'http://127.0.0.1:3333/not-callback',
+      'http://localhost:8@foreign.example/callback', 'http://127.0.0.1:5555/callback#fragment'].map(redirect_uri => ({ redirect_uri })),
+    { client_id: auth.client_id + '/' }, { resource: resource + '/' }, { scope: 'Mail.Read' }, { state: '' },
+    { code_challenge_method: 'plain' }, { code_challenge: 'short' }, { prior: 'chosen' }, { response_type: 'token' },
+  ]) {
+    const result = await f.start(params);
+    assert.equal(result.status, 400);
+    assert.equal(location(result), null);
+  }
+  const query = new URLSearchParams(auth);
+  query.append('state', 'second');
+  assert.equal((await f.broker.fetch(new Request(issuer + '/authorize?' + query))).status, 400);
+  assert.equal(f.db.sql.exec('SELECT * FROM broker_records').length, 0);
+  assert.equal(f.upstream.calls.length, 0);
+  assert.equal((await f.start({ redirect_uri: 'http://localhost:4000/callback' })).status, 200);
+});
+
+test('SF1 isolate tabs, require one-use cookie + CSRF, bind both OAuth legs', async t => {
+  const f = fixture(t);
+  const a = await f.start();
+  const b = await f.start();
+  assert.match(a.headers.get('Content-Security-Policy'), /frame-ancestors 'none'/);
+  assert.match(a.headers.get('Set-Cookie'), /Secure; HttpOnly; SameSite=Lax/);
+  assert.notEqual(cookie(a), cookie(b));
+  assert.equal((await f.consent(a, [], 'allow', { Cookie: cookie(b) })).status, 400);
+  assert.equal((await f.consent(a, [], 'allow', { Origin: 'https://foreign.example' })).status, 400);
+  const login = await f.consent(a);
+  assert.equal((await f.consent(a)).status, 400);
+  const second = await f.consent(b);
+  const callback = f.callback(login);
+  const swapped = new Request(callback, { headers: { Cookie: cookie(second) } });
+  assert.equal((await f.broker.fetch(swapped)).status, 400);
+  assert.equal(f.upstream.calls.length, 0);
+  const choices = await f.broker.fetch(callback);
+  assert.equal((await f.broker.fetch(callback)).status, 400);
+  const html = await choices.clone().text();
+  assert.match(html, /&lt;signed&gt;/);
+  assert.doesNotMatch(html, /<signed>|checked|forbidden/);
+  assert.match(html, /administrator approval/);
+  const review = await f.consent(choices, ['read', 'file']);
+  assert.match(await review.clone().text(), /ReadWrite, openid/);
+  const delegated = await f.consent(review);
+  for (const key of ['nonce', 'state', 'code_challenge']) {
+    assert.notEqual(new URL(location(login)).searchParams.get(key), new URL(location(delegated)).searchParams.get(key));
+  }
+  const result = await f.broker.fetch(f.callback(delegated, { oid: other }));
+  assert.ok(result.status >= 400);
+  assert.equal(location(result), null);
+  assert.equal(f.db.sql.exec("SELECT * FROM broker_records WHERE kind='code'").length, 0);
+});
+
+test('SF2 membership invitation, tenant and permission choices fail closed', async t => {
+  const f = fixture(t);
+  for (const claims of [{ oid: crypto.randomUUID() }, { tid: crypto.randomUUID() }, { acct: 1 }]) {
+    const result = await f.choices(undefined, claims);
+    assert.ok(result.status >= 400);
+    assert.doesNotMatch(await result.text(), /signed|ReadWrite/);
+  }
+  for (const choices of [['read', 'read'], ['unknown'], ['pending'], ['forbidden']]) {
+    assert.equal((await f.review(choices)).status, 400);
+  }
+  const empty = await f.consent(await f.review([]));
+  assert.equal(new URL(location(empty)).searchParams.get('error'), 'access_denied');
+  const cancel = await f.consent(await f.start(), [], 'cancel');
+  assert.equal(new URL(location(cancel)).searchParams.get('state'), auth.state);
+  assert.equal(new URL(location(cancel)).searchParams.get('iss'), issuer);
+});
+
+test('SF5 failed code proof is harmless, proven replay revokes the winner', async t => {
+  const f = fixture(t);
+  const code = await f.code();
+  for (const input of [{ resource: issuer }, { client_id: 'other' }, { redirect_uri: 'http://localhost:2/callback' },
+    { code_verifier: opaque() }]) assert.equal((await f.exchange(code, input)).status, 400);
+  const result = await f.exchange(code);
+  assert.equal(result.status, 200);
+  const grant = await result.json();
+  assert.equal(grant.scope, 'mcp');
+  assert.equal(grant.expires_in, 900);
+  assert.equal((await f.exchange(code, { code_verifier: opaque() })).status, 400);
+  assert.equal((await f.call(grant.access_token)).status, 200);
+  assert.equal((await f.exchange(code)).status, 400);
+  f.restart();
+  assert.equal((await f.call(grant.access_token)).status, 401);
+  assert.equal((await f.refresh(grant.refresh_token)).status, 400);
+});
+
+test('SF7 admission bounded before serving additional forms and duplicate POST parameters rejected', async t => {
+  const f = fixture(t);
+  const page = await f.start();
+  const request = post(issuer + '/oauth/consent',
+    [['csrf', await csrf(page)], ['decision', 'allow'], ['decision', 'cancel']], { Cookie: cookie(page), Origin: issuer });
+  assert.equal((await f.broker.fetch(request)).status, 400);
+  for (let i = 1; i < 256; i++) assert.equal((await f.start()).status, 200);
+  assert.equal((await f.start()).status, 400);
+  assert.equal(f.db.sql.exec('SELECT * FROM broker_records').length, 256);
+  assert.equal(f.upstream.calls.length, 0);
+});
