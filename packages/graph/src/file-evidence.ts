@@ -5,12 +5,12 @@ import { documentMime } from "./documents.ts";
 import { identifiers } from "./projection.ts";
 
 export const fileChecks = ["id", "name", "size", "file", "folder", "package", "remoteItem", "parentReference",
-  "sharepointIds", "eTag", "cTag", "audio", "video", "image", "photo"] as const;
-export const rootChecks = ["root", ...fileChecks, "shared", "deleted", "malware", "pendingOperations",
-  "specialFolder", "bundle"] as const;
+  "sharepointIds", "eTag", "cTag", "audio", "video", "image", "photo", "shared", "deleted", "malware",
+  "pendingOperations", "specialFolder", "bundle"] as const;
+export const rootChecks = ["root", ...fileChecks] as const;
 export const fileStamp = z.strictObject({
   kind: z.enum(["text", "docx", "xlsx", "pptx"]), size: z.int().positive(),
-  digest: z.string().regex(/^[a-zA-Z0-9_-]{43}$/),
+  parentId: identifiers.driveItemId.optional(), digest: z.string().regex(/^[a-zA-Z0-9_-]{43}$/),
 });
 export type FileStamp = z.infer<typeof fileStamp>;
 
@@ -59,11 +59,56 @@ export function rootEvidence(row: unknown, tid: string, driveId: string) {
   return createHash("sha256").update(JSON.stringify([realm, driveId, row.id])).digest("base64url");
 }
 
+function localEntry(row: Record<string, unknown>, parent: Record<string, unknown>) {
+  return parent.id !== row.id && parent.shareId == null && (parent.driveType == null || parent.driveType === "business") &&
+    ["root", "remoteItem", "shared", "deleted", "malware", "pendingOperations", "specialFolder", "bundle",
+      "package", "audio", "video", "image", "photo", "@odata.nextLink", "@odata.deltaLink"].every(key => row[key] == null);
+}
+
+// Breadcrumbs corroborate location only. Never use a returned path to make a request.
+function folderName(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && value.length <= 255 && value === value.trim() &&
+    !value.endsWith(".") && !/[/\\%:?#\p{Cc}\p{Cs}]/u.test(value);
+}
+
+function breadcrumb(path: unknown, driveId: string): string[] | undefined {
+  const root = "/drives/" + driveId + "/root:";
+  if (path === root) return [];
+  if (typeof path !== "string" || path.length > 4096 || !path.startsWith(root + "/")) return;
+  try {
+    const parts = path.slice(root.length + 1).split("/").map(decodeURIComponent);
+    if (parts.every(folderName)) return parts;
+  } catch { return; }
+}
+
+// Only authenticated root/children may establish a root parent. A nested
+// listing must corroborate the sealed folder, including its realm and path.
+export function listedEvidence(row: unknown, tid: string, driveId: string, folder?: { id: unknown; digest?: string }) {
+  if (!object(row) || !object(row.parentReference) || !localEntry(row, row.parentReference)) return;
+  const parent = row.parentReference;
+  const bare = guid(parent.siteId);
+  if (!bare && !object(row.folder)) return { file: fileEvidence(row, tid) };
+  const parentId = folder ? folder.id : parent.id;
+  if (typeof parentId !== "string") return;
+  const expected = { driveId, parentId };
+  const realm = fileRealm(row, tid, expected);
+  const parts = breadcrumb(parent.path, driveId);
+  if (!realm || !parts || !identifiers.driveItemId.safeParse(row.id).success) return;
+  const digest = (id: unknown, names: string[]) =>
+    createHash("sha256").update(JSON.stringify([realm, driveId, id, names])).digest("base64url");
+  if (folder ? !parts.length || folder.digest !== digest(parentId, parts) : parts.length !== 0) return;
+  if (parts.length && parent.name != null && parent.name !== parts.at(-1)) return;
+  if (object(row.folder) && row.file == null && folderName(row.name)) {
+    return { directory: digest(row.id, [...parts, row.name]) };
+  }
+  return { file: fileEvidence(row, tid, expected) };
+}
+
 // A metadata listing can include folders and other workloads. Only an exact
 // classification receives a content proof. Store no names, URLs or raw tags.
 export function fileEvidence(row: unknown, tid: string, expected?: VerifiedParent): FileStamp | undefined {
   if (!object(row) || !object(row.file) || !object(row.parentReference) || !object(row.sharepointIds) ||
-      ["remoteItem", "folder", "package", "audio", "video", "image", "photo"].some(key => row[key] != null) ||
+      !localEntry(row, row.parentReference) || row.folder != null ||
       typeof row.name !== "string" || !/^[^./\\\p{Cc}\p{Cs}]{1,255}\.[a-zA-Z]{3,4}$/u.test(row.name) ||
       !identifiers.driveItemId.safeParse(row.id).success || !identifiers.driveId.safeParse(row.parentReference.driveId).success ||
       !identifiers.driveItemId.safeParse(row.parentReference.id).success ||
@@ -76,7 +121,8 @@ export function fileEvidence(row: unknown, tid: string, expected?: VerifiedParen
   const ext = row.name.split(".")[1]?.toLowerCase();
   const kind = ext === "txt" ? "text" : ext === "docx" || ext === "pptx" || ext === "xlsx" ? ext : undefined;
   if (!kind || row.file.mimeType !== types[kind]) return;
+  const pinned = expected && guid(parent.siteId);
   const digest = createHash("sha256").update(JSON.stringify([tid, site, web, list, parent.siteId, parent.driveId,
-    parent.id, row.id, row.name, row.size, row.file.mimeType, row.eTag, row.cTag])).digest("base64url");
-  return { kind, size: row.size, digest };
+    parent.id, row.id, row.name, row.size, row.file.mimeType, row.eTag, row.cTag, ...(pinned ? [parent.path] : [])])).digest("base64url");
+  return { kind, size: row.size, digest, ...(pinned ? { parentId: expected.parentId } : {}) };
 }
