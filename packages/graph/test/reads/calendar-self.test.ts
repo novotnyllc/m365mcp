@@ -254,3 +254,50 @@ test("an event calendar role stays bound to the exact mailbox event and cannot s
   assert.deepEqual(item.items[0], { ...entry, id: permissionId, emailAddress: { name: "Jordan" } });
   assert.doesNotMatch(JSON.stringify(item), /PRIVATE|Role=|Event=/);
 });
+
+test("each owned calendar detail revalidates the current selection without disclosing ownership markers", () => {
+  const ids = ["calendar.personal.calendar", "calendar.groups.calendar", "calendar.self.calendar", "calendar.self.groupCalendar"];
+  const expected = { isSharedWithMe: false, canShare: true, isDefaultCalendar: false };
+  for (const id of ids) {
+    const read = evidenceReads.find(r => r.right.id === id);
+    assert.ok(read);
+    assert.equal(read.right.revision, "2");
+    assert.deepEqual(read.right.scopes, ["Calendars.ReadBasic"]);
+    assert.deepEqual(JSON.parse(read.transport.preconditions).calendarOwner, expected);
+    const args = { calendarId: calendar.id, ...("calendarGroupId" in read.operation.example && { calendarGroupId: "Group=" }) };
+    const { url, project } = read.plan(args, identity);
+    assert.equal(url.searchParams.get("$select"), "id,name,color,isSharedWithMe,canShare,isDefaultCalendar");
+    assert.deepEqual(project(calendar), { id: calendar.id, name: calendar.name, color: calendar.color });
+    assert.throws(() => project({ ...calendar, id: "Also=" }), { code: "provider_error" });
+    for (const [key, value] of Object.entries(expected)) {
+      assert.throws(() => project({ ...calendar, [key]: !value }), { code: "unavailable" });
+      for (const malformed of [undefined, null, String(value), Number(value)]) {
+        assert.throws(() => project({ ...calendar, [key]: malformed }), { code: "provider_error" });
+      }
+    }
+  }
+});
+
+test("all eight calendar attachment reads keep bounded document names and substitute unsafe labels", () => {
+  const attachments = evidenceReads.filter(r => r.transport.documentation === "event-list-attachments");
+  assert.equal(attachments.length, 8);
+  for (const read of attachments) {
+    assert.equal(read.right.revision, read.right.id === "calendar.groups.attachments" ? "3" : "2");
+    assert.deepEqual(read.right.scopes, ["Calendars.Read"]);
+    assert.equal(JSON.parse(read.transport.preconditions).calendarAttachmentLabel, "calendar-document-v1");
+    const values: Record<string, string> = { calendarGroupId: "Group=", calendarId: calendar.id, eventId: master.id };
+    const args = Object.fromEntries(Object.keys(read.operation.example).map(key => [key, values[key]]));
+    const { url, project } = read.plan(args, identity);
+    assert.equal(url.searchParams.get("$select"), "name,contentType,size,isInline");
+    const file = { contentType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", size: 44, isInline: false };
+    for (const name of ["Agenda.pdf", "agenda.txt", "Résumé_会議 2026 (2).DOCX", "Minutes", "a".repeat(251) + ".csv"]) {
+      assert.deepEqual(project({ ...file, name, contentBytes: "PRIVATE", sourceUrl: "PRIVATE" }), { ...file, name });
+    }
+    for (const name of ["", " ", "https://example.com", "www.example.com.pdf", "test@example.com", "javascript:run",
+      "<a>link</a>", "&#46;", "%2Ffile", "a/b", "a\\b", "example．com", "link：target", "a\nb", "a\u202eb",
+      "a\ufe0fb", "report.pdf.exe", "demo.url", "a".repeat(252) + ".csv"]) {
+      assert.deepEqual(project({ ...file, name, contentType: "text/html;url=https://example.com", contentId: "PRIVATE" }),
+        { ...file, name: "Attachment name hidden", contentType: null });
+    }
+  }
+});

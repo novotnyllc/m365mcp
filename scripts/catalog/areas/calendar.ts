@@ -408,7 +408,27 @@ export function assertAvailabilityEvidence(input: Evidence) {
   }
 }
 
+// The signed-in /users delta routes accept identifiers selected through
+// /me. Each version must still describe the same unique keys and owner flags.
+export function assertCalendarOwnerEvidence(input: Evidence) {
+  const properties = [
+    ["calendar", "id", "String", "The calendar's unique identifier."],
+    ["calendargroup", "id", "String", "The group's unique identifier."],
+    ["calendar", "isSharedWithMe", "Boolean", "This property is always `false` for a calendar owner."],
+    ["calendar", "canShare", "Boolean", "Only the user who created the calendar can share it."],
+    ["calendar", "isDefaultCalendar", "Boolean", "`true` if this is the default calendar where new events are created by default, `false` otherwise."],
+  ] as const;
+  for (const version of ["v1.0", "beta"]) for (const [resource, name, type, statement] of properties) {
+    const page = version + ":resources/" + resource + ".md";
+    const rows = input.resourcePages?.get(page)?.split(/\r?\n/).map(line => line.split("|").map(cell => cell.trim()))
+      .filter(row => row[1] === name);
+    assert(rows?.length === 1 && rows[0]?.[2] === type && rows[0]?.[3]?.includes(statement),
+      "review calendar ownership evidence " + page + "#" + name);
+  }
+}
+
 export function assertEvidence(input: Evidence) {
+  assertCalendarOwnerEvidence(input);
   assertAvailabilityEvidence(input);
   assertCalendarOperations(input);
   assertDeltaEvidence(input);

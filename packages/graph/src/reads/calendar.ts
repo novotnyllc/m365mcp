@@ -97,7 +97,7 @@ export const reads: readonly ReadContract[] = [
     terms: "owned calendars in group calendarios propios en grupo グループ内 自分の予定表",
   }),
   defineRead({
-    ...group, ...groupCalendar, op: "calendar.groups.calendar", path: groupedPath, operationId: "me.calendarGroups.GetCalendars",
+    ...group, ...groupCalendar, revision: "2", op: "calendar.groups.calendar", path: groupedPath, operationId: "me.calendarGroups.GetCalendars",
     documentation: "calendar-get", fields: calendar, paging: "single",
     label: { en: "Check your calendar in a group", es: "Consultar tu calendario de un grupo", ja: "グループ内の自分の予定表を確認" },
     description: "Read the name and color of an additional calendar you listed in this group.",
@@ -148,7 +148,7 @@ export const reads: readonly ReadContract[] = [
     description: "List non-default calendars that you created and can share.", terms: "named calendars calendarios propios 自分の予定表", example: {},
   }),
   defineRead({
-    ...read, ...inCalendar, op: "calendar.personal.calendar", path: namedPath, operationId: "me.GetCalendars",
+    ...read, ...inCalendar, revision: "2", op: "calendar.personal.calendar", path: namedPath, operationId: "me.GetCalendars",
     documentation: "calendar-get", fields: calendar, paging: "single",
     label: { en: "Get one of your other calendars", es: "Consultar otro calendario propio", ja: "自分の他の予定表を確認" },
     description: "Check the name and color of an additional calendar you listed.", terms: "calendar color calendario color 予定表 色",
@@ -225,19 +225,19 @@ export const reads: readonly ReadContract[] = [
     terms: "recurrence instances exceptions serie instancias excepciones 定期的な予定 例外",
   }),
   defineRead({
-    ...read, ...defaultEvent, ...attachments, op: "calendar.personal.attachments", path: "/me/calendar/events/{event-id}/attachments",
+    ...read, ...defaultEvent, ...attachments, revision: "2", op: "calendar.personal.attachments", path: "/me/calendar/events/{event-id}/attachments",
     operationId: "me.calendar.events.ListAttachments",
     label: { en: "List default event attachments", es: "Ver adjuntos de un evento predeterminado", ja: "既定の予定表の予定の添付ファイルを一覧表示" },
     description: "Read attachment names, types, sizes and inline status for a default calendar event. File contents are omitted.",
   }),
   defineRead({
-    ...read, ...namedEvent, ...attachments, op: "calendar.personal.namedAttachments", path: namedPath + "/events/{event-id}/attachments",
+    ...read, ...namedEvent, ...attachments, revision: "2", op: "calendar.personal.namedAttachments", path: namedPath + "/events/{event-id}/attachments",
     operationId: "me.calendars.events.ListAttachments",
     label: { en: "List event attachments on another calendar", es: "Ver adjuntos de un evento de otro calendario propio", ja: "自分の他の予定表の予定の添付ファイルを一覧表示" },
     description: "Read attachment names, types, sizes and inline status for an event on another calendar you own. File contents are omitted.",
   }),
   defineRead({
-    ...group, ...groupEvent, ...attachments, revision: "2", op: "calendar.groups.attachments", path: groupedPath + "/events/{event-id}/attachments",
+    ...group, ...groupEvent, ...attachments, revision: "3", op: "calendar.groups.attachments", path: groupedPath + "/events/{event-id}/attachments",
     operationId: "me.calendarGroups.calendars.events.ListAttachments",
     label: { en: "List event attachments in a calendar group", es: "Ver adjuntos de un evento en un grupo de calendarios", ja: "予定表グループ内の予定の添付ファイルを一覧表示" },
     description: "Read attachment names, types, sizes and inline status for an event on your calendar in this group. File contents are omitted.",

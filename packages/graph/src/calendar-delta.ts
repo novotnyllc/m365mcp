@@ -10,6 +10,11 @@ const marker = { marker: "string", removed: "boolean" } as const;
 const times = { ...marker, type: text, start: time, end: time } as const;
 const view = { ...times, subject: text, originalStart: text, isCancelled: { nullable: "boolean" } } as const;
 const calendar = { ...marker, name: text, color: text } as const;
+// The signed-in /users selector uses only grant.identity.oid. profile.ts
+// checks GET /me.id against that OID. references.ts binds each /me issuer
+// to the same tenant, actor and grant, including the exact group parent.
+// The user-get and event-delta pages document these user selectors. Neither
+// a caller-provided user nor a shared-calendar issuer is interchangeable.
 const named = {
   args: { calendarId: "id" }, ids: { "calendar-id": "calendarId" },
   consumes: { calendarId: { kind: "calendar.owned", from: ["calendar.personal.calendars"] } },

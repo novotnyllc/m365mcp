@@ -52,10 +52,10 @@ function setup(t: TestContext) {
     assert.ok(replies.length);
     return Response.json(replies.shift());
   });
-  async function pick(grouped: boolean, id = calendar.id) {
+  async function pick(grouped: boolean, id = calendar.id, groupId = "Group=") {
     const parents: Record<string, unknown> = {};
     if (grouped) {
-      replies.push({ value: [{ id: "Group=", name: "Group" }] });
+      replies.push({ value: [{ id: groupId, name: "Group" }] });
       parents.calendarGroupId = (await reader.read(grant, "calendar.groups.list", {})).items[0]?.id;
     }
     replies.push({ value: [{ ...calendar, id }] });
@@ -120,6 +120,39 @@ for (const self of [false, true]) for (const [name, version, path, visible] of r
   });
 }
 
+test("signed-in user delta accepts only same-account /me references with the original group and issuer rights", async t => {
+  const { reader, grant, calls, replies, pick } = setup(t);
+  const named = await pick(false);
+  const grouped = await pick(true);
+  const other = await pick(true, calendar.id, "OtherGroup=");
+  assert.deepEqual(calls.map(call => new URL(call.url).pathname), [
+    "/v1.0/me/calendars", "/v1.0/me/calendarGroups", "/v1.0/me/calendarGroups/Group%3D/calendars",
+    "/v1.0/me/calendarGroups", "/v1.0/me/calendarGroups/OtherGroup%3D/calendars",
+  ]);
+  for (const [name, version, path] of routes) {
+    if (!path.includes("Calendar%3D")) continue;
+    const group = name === "groupedEvents";
+    const op = "calendar.selfDelta." + name;
+    const args = { ...(group ? grouped : named).args, ...(name === "namedView" && range) };
+    const issuers = group ? ["calendar.groups.list", "calendar.groups.calendars"] : ["calendar.personal.calendars"];
+    const count = calls.length;
+    for (const change of [{ identity: { ...identity, oid: identity.tid } }, { identity: { ...identity, tid: identity.oid } },
+      { lineage: "other" }, { clientId: "other" }, { generation: 2 }, { revision: 2 },
+      ...issuers.map(id => ({ rights: grant.rights.filter(r => r.id !== id) }))]) {
+      await assert.rejects(reader.read({ ...grant, ...change }, op, args));
+    }
+    for (const change of [{ userId: identity.oid }, { calendarId: (group ? named : grouped).args.calendarId },
+      ...(group ? [{ ...other.args, calendarId: grouped.args.calendarId }, { calendarId: other.args.calendarId }] : [])]) {
+      await assert.rejects(reader.read(grant, op, { ...args, ...change }), { code: "invalid_arguments" });
+    }
+    assert.equal(calls.length, count);
+    const target = origin + version + "/users/" + identity.oid + path;
+    replies.push({ value: [], "@odata.deltaLink": target + "?$deltatoken=done" });
+    await reader.read(grant, op, args);
+    assert.equal(calls.at(-1)?.url.split("?")[0], target);
+  }
+});
+
 test("calendar delta refuses incomplete pages, conflicting times and manufactured state links", async t => {
   const { reader, grant, replies, calls } = setup(t);
   const op = "calendar.delta.view";
@@ -151,6 +184,12 @@ test("calendar delta compiler reserves operation names, signed-in paths, parent 
     };
     const spec = { ...descriptor, label: { en: "Test", es: "Test", ja: "Test" }, terms: "test", description: "Test", example };
     assert.doesNotThrow(() => defineRead(spec));
+    if ("consumes" in descriptor) {
+      const { consumes } = descriptor;
+      for (const rule of [{ from: ["calendar.shared.calendars"] }, { parents: ["eventId"] }, { global: true }] as const) {
+        assert.throws(() => defineRead({ ...spec, consumes: { ...consumes, calendarId: { ...consumes.calendarId, ...rule } } }));
+      }
+    }
     for (const override of [{ skipTop: undefined }, { scope: "Calendars.Read.Shared" }, { outlookDelta: undefined },
       { fields: { webLink: "string" } }, { path: "/users/{user-id}/events/delta" }, { ownCalendar: descriptor.target === "me" ? true : undefined }] as const) {
       if ("path" in override && override.path === descriptor.path) continue;
