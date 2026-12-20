@@ -25,7 +25,7 @@ function notebook(q: string) {
   const source = group ? 'onenote.groups.' : site ? 'onenote.sites.' : 'onenote.me.';
   if (/\b(?:attachments?|adjuntos?|jpeg)\b|添付/.test(q))
     return (group || site) && /\b(?:text|texto|jpeg)\b|テキスト/.test(q) ? source + 'resource' : null;
-  if (/\b(?:content|text|body|texto|contenido)\b|本文|テキスト|内容/.test(q))
+  if (/\b(?:content|text|body|says?|written|texto|contenido|pone|dice)\b|本文|テキスト|内容|書いてある|書かれ/.test(q))
     return (group || site) && /\b(?:page|pagina)\b|ページ/.test(q) ? source + 'text' : null;
   // Remove the location before interpreting a nested parent. A Microsoft
   // 365 group is not itself a OneNote section group.
@@ -46,8 +46,9 @@ function notebook(q: string) {
     if (section) return accessible ? null : source + 'groupSections';
     return source + (many ? book ? 'notebookGroups' : 'sectionGroups' : 'sectionGroup');
   }
+  if (section && book && /ノートブック(?:に|内|の中|配下)(?!.*(?:この|その|選択した)セクション).*セクション/.test(q)) return source + 'notebookSections';
   if (section) return source + (many ? book ? 'notebookSections' : 'sections' : 'section');
-  if (group && /グループの(?:onenote)?ノートブックを/.test(q) && !/(?:この|その|特定の|選択した)ノートブック/.test(q)) return source + 'notebooks';
+  if (group && /グループ(?:の|内の?|にある)(?:onenote)?ノートブックを/.test(q) && !/(?:この|その|特定の|選択した)ノートブック/.test(q)) return source + 'notebooks';
   if (!accessible && /\b(?:notebooks?|blocs?)\b|ノートブック/.test(q)) return source + (many ? 'notebooks' : 'notebook');
   return null;
 }
@@ -110,7 +111,13 @@ export function scopedRead(text: string) {
   if (/\b(?:my chat list|mi lista de chats?|chat de mi lista)\b|自分のチャット一覧/.test(q) &&
       /\b(?:participants?|participates|members?|participantes?|miembros?)\b|参加者|メンバー/.test(q))
     targets.push('teams.myChatMembers');
-  if (/\b(?:channel|canal)\b|チャネル/.test(q) && /\b(?:access|acceso)\b|アクセス/.test(q)) {
+  const channel = /\b(?:channel|canal)\b|チャネル/.test(q);
+  // The teams a channel is shared with and channels shared with a team
+  // use opposite reference directions.
+  if (channel && /\b(?:share[ds]?|compart\w*)\b|共有/.test(q) &&
+      /\b(?:which|what|other) (?:other )?teams\b(?! channel)|\b(?:que|otros) (?:otros )?equipos\b|どのチーム|共有先のチーム/.test(q)) {
+    targets.push(/member|miembro|メンバー|chat|チャット/.test(q) ? null : 'teams.sharedWith');
+  } else if (channel && /\b(?:access|acceso)\b|アクセス/.test(q)) {
     if (/\b(?:other|another|otro|otra|usuario|user)\b|ほかの|他の/.test(q)) targets.push(null);
     else if (/\b(?:my (?:channel )?access|can i|do i|mi acceso|tengo|puedo)\b|(?:自分|私)(?:が|の|は)/.test(q))
       targets.push('teams.myChannelAccess');

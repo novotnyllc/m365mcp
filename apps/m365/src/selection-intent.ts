@@ -53,6 +53,8 @@ export function selectionIntent(text: string, keys: ReadonlySet<string>): Reques
   // determines the references required to select it.
   if (has('webinar') || has('townhall')) {
     const kind = has('webinar') ? 'webinar' : 'townhall';
+    if (has('attendance') && has('duration'))
+      return request('meetings.' + kind + 's', [kind + 'Id', 'sessionId', 'reportId'], 'duration');
     if (/\b(?:waitlist|waiting list|capacity|registration limit|approval|lista de espera|aforo|plazas|aprobacion)\b|定員|承認|キャンセル待ち/.test(q))
       return request('meetings.' + kind + 's', [kind + 'Id'], 'registration');
   }
