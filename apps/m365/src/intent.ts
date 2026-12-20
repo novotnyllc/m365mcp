@@ -1,6 +1,6 @@
 import { actionsIn, plain } from './action-terms.ts';
 import { withdrawn, maskValues, requestClause, disposition, inspection as describesAction } from './routing-policy.ts';
-import { calendarIntent, shortResponse } from './calendar-intent.ts';
+import { acceptance, calendarIntent, shortResponse } from './calendar-intent.ts';
 import { scopedChange, requiresDirective } from './scoped-change-intent.ts';
 
 // Concepts are retrieval evidence only. Effects and access always come from
@@ -181,7 +181,7 @@ function homeDocument(text: string, keys: ReadonlySet<string>, acts: ReadonlySet
   ].filter(Boolean);
   if (targets.length !== 1 || ['move', 'delete', 'rename', 'send', 'share'].some(action => acts.has(action))) return;
   // Changing two literal operands inside a document is a text replacement.
-  const operandsOnly = /\b(?:change|cambiar?) value (?:to|por) value\b/.test(text);
+  const operandsOnly = /\b(?:change|cambiar?) (?:(?:the text|el texto) )?value (?:to|por) value\b/.test(text);
   const replace = operandsOnly || /\b(?:replace|substitute|reemplazar?|sustituir|sustituye)\b|置換|置き換|書き換|差し替/u.test(text);
   if (replace === acts.has('create')) return;
   if (!replace && (!/\b(?:create|make|write|new|crear?|preparar?|nuev[oa]|escrib(?:e|ir))\b|作成|作っ|新規|新しい|保存して/u.test(text) ||
@@ -214,12 +214,16 @@ function workbookChange(text: string, keys: ReadonlySet<string>, acts: ReadonlyS
   if (target.test(text)) return 'excel.worksheets.add';
 }
 
+function readMailboxTopic(request: string) {
+  return /\b(?:look in|search|find|busca en)\b.*\b(?:mail|email|correo|inbox)\b.*\b(?:message|mensaje) (?:about|sobre)\b/u.test(request);
+}
+
 export function intent(text: string, tokens: string[]) {
   const original = plain(text).replaceAll('’', "'");
   // Quoted reaction labels are bounded values, not free-form commands.
   // Preserve them only as arguments of an explicit reaction directive.
   const reaction = original.replace(/^(pon|agrega|anade|put|add) ((?:un|a) )?["“«](like|me gusta)["”»](?= (?:on|en) )/u, '$1 $2$3')
-    .replace(/「いいね」(?=を(?:付け|つけ)て)/gu, 'いいね');
+    .replace(/「いいね」(?=を(?:付け|つけ|外し|削除し)て)/gu, 'いいね');
   const request = maskValues(reaction).replace(/^(?:(?:please|could you|would you|can you|would like to|i would like to|i'd like to|i want to|i need to|por favor|quiero|me gustaria|necesito|podrias|puedes)[, ]+)+/u, '');
   const delivery = withoutDelivery(request);
   const noDelivery = delivery !== request;
@@ -247,7 +251,7 @@ export function intent(text: string, tokens: string[]) {
   if (keys.has('calendar') && (/\b(?:calendar (?:named|called)|calendario (?:llamado|que se llama|con el nombre))\b|(?:value\s*(?:という|の)?|用の)(?:カレンダー|予定表)|\b(?:value calendar|calendario value)\b/u.test(request) ||
       /\b(?:in|on|from|to) (?:my|the) (?!Main |Default |Primary |Regular |Usual |Outlook |Microsoft |Teams |Shared )[\p{Lu}][\p{L}\d-]*(?: [\p{Lu}][\p{L}\d-]*){0,2} calendar\b|\b(?:del|al|en el) calendario (?!Principal\b|Predeterminado\b)[\p{Lu}][\p{L}\d-]*\b/u.test(maskValues(text))))
     keys.add('named');
-  if (keys.has('files') && /(?:onedrive|ドライブ)の一番上/u.test(normalized)) keys.add('root');
+  if (keys.has('files') && /(?:onedrive|ドライブ)の一番上|\bonedrive(?:'s)? top folder\b/u.test(normalized)) keys.add('root');
   // 共有する is an instruction to share, not a delegated owner.
   if (keys.has('shared') && /共有し(?:て|たい)(?:ください)?$/.test(normalized) && !dimensions(normalized.replace(/共有し/gu, '')).has('shared'))
     keys.delete('shared');
@@ -345,6 +349,7 @@ export function intent(text: string, tokens: string[]) {
       /@|\b(?:who|whose|quien|quienes)\b|誰/.test(normalized)) keys.add('lookup');
   if (keys.has('teams') && (keys.has('status') || /\bavailability\b/.test(normalized)) && !keys.has('chat') && !keys.has('channel')) keys.add('presence');
   if (keys.has('calendar') || keys.has('contact') || keys.has('lookup') && !keys.has('shared')) keys.delete('mail');
+  if (readMailboxTopic(request)) keys.add('mail');
   if (keys.has('mail') && keys.has('shared')) keys.add('delegatedInbox');
   // Ignore politeness markers as action words (notably “would like to”).
   // The infinitive describing the work in a task is not an instruction
@@ -517,12 +522,32 @@ export function intent(text: string, tokens: string[]) {
   const inspectObject = retrieval || /^(?:identify|find out|verify|inspect|look at|comprueba|averigua|verifica|consulta|mira)\b/u.test(normalized) ||
     /^check\b/.test(normalized) && (!keys.has('step') || stepCollection ||
       /\bchecklist\b/.test(normalized) && !/\b(?:step|entry|item)\b/.test(normalized)) && !/\boff\b/.test(normalized);
+  if (keys.has('chat') && /(?:また|再び|もう一度)表示して$/u.test(normalized)) {
+    acts.delete('hide');
+    acts.add('unhide');
+  }
   const readContent = !acts.has('unhide') && /(?:並べて|列挙して|一覧(?:にし(?:て|たい)|で|表示して)|探して|検索して|抽出して|読んで|読ませて|読み上げ(?:て|たい)?|表示して|教えて|見せて|調べて|確認して)(?:ください|下さい|ほしい)?[。.!]?$/.test(normalized);
-  const inspection = readContent || inspectObject || /^(?:check|see|determine|confirm|revisa)\s+(?:whether|if|that|si|que|el estado)\b|か(?:どうか|知りたい|確認|調べ)/u.test(normalized);
+  // A resource or time adjunct can precede the interrogative. State
+  // words like "start" and "change" do not request a transition here.
+  const embeddedQuestion = /(?:^|[,;:]\s*|\band |\by )(?:how (?:large|big|long|often)|what time|when (?:do|did|does)|a que hora|cuando (?:se|empieza))\b|(?:プレビューして|できる設定[?？])[。.!]?$/u.test(request);
+  const inspection = embeddedQuestion || readContent || inspectObject || /^(?:check|see|determine|confirm|revisa)\s+(?:whether|if|that|si|que|el estado)\b|か(?:どうか|知りたい|確認|調べ)/u.test(normalized);
   const stateTime = /(?:作成|変更|チェック|更新|削除|追加|完了)(?:した|された)?(?:日|日時|時間|時刻)|(?:はいつ|いつ.*(?:した|された))/u.test(normalized);
   const question = /(?:どこ|誰|どれ|何|いつ|どう)[^。?!]*[?？]$/u.test(normalized) || keys.has('count') && /(?:教え|表示|数え|調べ|知りたい)/.test(normalized) || /^(?:how (?:much|far|often|many|long)|¿(?!puedes\b|podrias\b|quieres\b))|(?:何(?:件|人|個|回)|いくつ|どこまで|どれだけ|いつから|どんな|どうなっ)|(?:た|る|い|す|か)\?$/u.test(normalized);
   const inquiry = question || stateTime || stateQuestion || inspection || /^(?:[¿]?(?:can i|may i|could i|am i|are we|is|does|has|was|were|puedo|puede|se puede|es posible|esta permitido|como puedo)\b)|\b(?:possible|supported|supports|ability|permission|permissions|allowed|permitido|permite|posible)\b|可能|でき(?:ますか|るか|る？)|対応して|可否|権限|許可/u.test(normalized);
-  const specific = scopedChange(request);
+  // Keep a retention qualifier attached to a copy, and a disabled
+  // state attached to a new rule. Neither authorizes a second operation.
+  const directive = request
+    .replace(/(?: and (?:keep|leave) the original (?:where it is|in place|unchanged)| y deja el original (?:donde esta|en su lugar)|[、,]?元のメールはそのままにして)[.!。]?$/u, '')
+    .replace(/(?:,? but leave (?:it|the rule) disabled| y dejala desactivada|、無効のままにしておいて)[.!。]?$/u, ' disabled');
+  if (keys.has('excel') && keys.has('comment') && /\b(?:pon|coloca|inserta)\b[^.;]+\b(?:como|en un) comentario\b/u.test(normalized))
+    acts.add('post');
+  if (keys.has('worksheet') && /シートを(?:[一1]枚)?増やして$/u.test(normalized)) acts.add('create');
+  if (keys.has('files') && keys.has('root') && /新しい.*(?:文書|ファイル)にして.*(?:置いて|保存して)$/u.test(normalized)) acts.add('create');
+  if (keys.has('onenote') && keys.has('page')) {
+    if (/^(?:extend|append)\b|^(?:pon|coloca)\b.*\bpagina nueva\b/u.test(normalized)) acts.add('create');
+    if (!keys.has('task') && !keys.has('planner') && !keys.has('todo')) keys.delete('step');
+  }
+  const specific = scopedChange(directive, keys, acts);
   // Only these complete directives use a negative word to name a state.
   const stateText = specific === 'tasks.planner.moveUnassigned' ? normalized.replace(/sin asignar|未割り当て/u, 'unassigned') :
     specific === 'teams.markUnreadAfter' ? normalized.replace('no leidos', 'unread') : normalized;
@@ -572,19 +597,26 @@ export function intent(text: string, tokens: string[]) {
   // A recording, transcript or attendance report belongs to a meeting
   // but deleting or moving it is never a change to the meeting itself.
   const artifact = keys.has('recording') || keys.has('transcript') || keys.has('attendance') && keys.has('report');
-  const calendarAction = artifact || keys.has('room') ? undefined : calendarIntent(normalized, acts, readOnly, virtualEvent);
+  // An invitation verb may follow a source clause. Preserve that
+  // ownership evidence separately from the governing imperative.
+  const invitation = /^(?:from|using|on) [^,]+\bcalendar\b[^,]*,\s*(invite\b.*)$/u.exec(request);
+  const calendarAction = specific || artifact || keys.has('room') ? undefined : calendarIntent(acceptance(invitation?.[1] ?? normalized), acts, readOnly, virtualEvent);
   // A non-default calendar has its own consent and identity. Do not
   // substitute a default calendar when the requested owner is absent.
-  const otherCalendar = (keys.has('calendar') && keys.has('named')) || /\b(?:(?:other|another|secondary|additional|named|non-default) calendar|otro calendario|calendario (?:secundario|adicional))\b|(?:別の|他の|既定以外の)(?:予定表|カレンダー)/u.test(normalized);
+  const otherCalendar = /(?:サブ|副)(?:の)?(?:カレンダー|予定表)/u.test(normalized) || (keys.has('calendar') && keys.has('named')) || /\b(?:(?:other|another|secondary|additional|named|non-default) calendar|otro calendario|calendario (?:secundario|adicional))\b|(?:別の|他の|既定以外の)(?:予定表|カレンダー)/u.test(normalized);
   // A qualifying noun without a reliable title or explicit default
   // is insufficient evidence for a change on the primary calendar.
   const uncertainOwner = !otherCalendar && /\b(?:on|from|in|to) (?:my|the) (?!(?:outlook|primary|default|main|regular|usual|personal) calendar\b)[\p{L}\d-]+ calendar\b/u.test(request);
   const calendar = calendarAction && (uncertainOwner || keys.has('shared') || keys.has('group') || keys.has('reminder') ? 'unsupported' :
     (otherCalendar ? 'named.' : '') + calendarAction);
   const newPage = /\b(?:create|make|start|crear?|haz|inicia) (?:a |the |una? |la )?(?:new |nueva |onenote )?(?:page|pagina)\b|\b(?:new|fresh|another|create|start|nueva|otra|crear?)\s+(?:onenote |de )?(?:page|pagina)\b|新(?:規|しい)ページ|ページを(?:作成|作っ)/.test(normalized);
-  const append = !newPage && /\b(?:append|appendix|paragraph|at the (?:end|bottom)|(?:at|to) the foot|existing (?:\w+ )?page|pagina existente|al pie|notes? to|line to|text to|texto a|parrafo|al final|texto|page content)\b|追記|書き足|付け足|最後に|末尾|最下部|既存のページ|文章|段落|テキスト/u.test(normalized);
+  const append = !newPage && /^(?:extend|append)\b|\b(?:append|appendix|paragraph|at the (?:end|bottom)|(?:at|to) the foot|existing (?:\w+ )?page|pagina existente|al pie|notes? to|line to|text to|texto a|parrafo|al final|texto|page content)\b|追記|書き足|付け足|最後に|末尾|最下部|既存のページ|文章|段落|テキスト/u.test(normalized);
   if (append && keys.has('page') && !readOnly && /\bappend\b|追記|書き足/.test(normalized)) acts.add('create');
   const document = !readOnly && (homeDocument(normalized, keys, acts) || workbookChange(normalized, keys, acts));
+  // Composition requires a requested message, not just a mailbox
+  // and a polysemous verb (start time, a setting, or an archived file).
+  const composing = keys.has('draft') || noDelivery ||
+    /\b(?:compose|draft|write|prepare|start|create|save|redacta|escribe|prepara|crea|guarda)\b.{0,36}\b(?:email|mail|message|correo|mensaje)\b|(?:メール|メッセージ).*(?:作成して|書いて|作って)/u.test(normalized);
   const directed = !!specific || !!document || !!calendar || ['share', 'disable', 'hide', 'unhide', 'delete', 'rename', 'create', 'edit', 'move', 'react', 'unreact', 'forward', 'send',
     'recolor', 'quote', 'mention', 'unsubscribe', 'recall', 'organize'].some(verb => acts.has(verb)) ||
     (acts.has('complete') && keys.has('task')) || (acts.has('check') && keys.has('step')) ||
@@ -608,15 +640,15 @@ export function intent(text: string, tokens: string[]) {
     ? quotedDraft(normalized, keys, acts, noDelivery) : undefined;
   // Keep independent bulk and account checks. Only the bound recipient
   // quantifier (or the noun for a forward draft) has a different role.
-  const policyRequest = specific ? stateText : draftVariant === 'mail.createReplyAll' ? request.replace(replyAll, 'reply') :
+  const policyRequest = specific ? (directive !== request ? directive : stateText) : draftVariant === 'mail.createReplyAll' ? request.replace(replyAll, 'reply') :
     draftVariant === 'mail.createForward' ? request.replace(/\b(?:reenvio|forwarding)\b/u, 'forward') : request;
   // Both quotes and naming clauses mask titles. After identifying a
   // calendar command, use original nouns only to veto a conflicting target.
   const targets = calendarAction && normalized !== original ? dimensions(original) : keys;
-  const outcome = withdrawn(request) ? 'paused' : (artifact || stepCollection && acts.has('check')) && directed ? 'unsupported' : calendarAction === 'statement' ? 'paused' :
+  const outcome = withdrawn(specific ? directive : request, directed) ? 'paused' : specific === null ? 'unsupported' : (artifact || stepCollection && acts.has('check')) && directed ? 'unsupported' : calendarAction === 'statement' ? 'paused' :
     draftConflict || calendarAction === 'conflict' || calendarAction && (targets.has('webinar') || targets.has('townhall')) ? 'ambiguous' :
     disposition(policyRequest, { keys, acts, directed, calendar, readOnly, bulk, noDelivery });
-  return { keys, acts, outcome, specific, draftVariant, contactAction, document, readOnly, directed, noDelivery, taskTarget, calendar, append, filing, bulk, existingNotebook };
+  return { keys, acts, outcome, composing, specific, draftVariant, contactAction, document, readOnly, directed, noDelivery, taskTarget, calendar, append, filing, bulk, existingNotebook };
 }
 
 type Intent = ReturnType<typeof intent>;
@@ -739,14 +771,14 @@ export function changeIntent(query: Intent, id: string, contextMatched = false) 
       return id === query.draftVariant && !has('meetings') && !has('folder') && !has('category');
     if (target === 'reply') return (has('mail') || has('draft') || has('message') || query.noDelivery) && acts.has('reply') && !has('automatic') && !has('meetings');
     if (acts.has('unsubscribe')) return command === 'unsubscribe' && (has('mail') || has('message') || has('subscription'));
-    if (target === 'draft') return !acts.has('organize') && !has('flag') && !acts.has('reply') && !acts.has('send') &&
+    if (target === 'draft') return query.composing && !has('hours') && !has('locale') && !has('rule') && !acts.has('organize') && !has('flag') && !acts.has('reply') && !acts.has('send') &&
       (has('draft') || command === 'create' && (has('mail') || has('message')) && !has('folder') && !has('category'));
     if (keys.has('folder')) return has('mail') && has('folder') && !has('contact') && !has('files') &&
       !has('sharepoint') && (verb !== 'create' || (target === 'child') === has('child'));
     if (keys.has('category')) return (has('mail') || command === 'recolor') && has('category') && !has('message') &&
       (command === 'recolor' || !acts.has('organize') && !acts.has('recolor'));
     if (keys.has('note')) return has('mail') && has('note') && !has('onenote');
-    if (command === 'organize') return !acts.has('recolor') && (has('message') || has('mail')) && (has('flag') || has('category'));
+    if (command === 'organize') return !has('folder') && !acts.has('recolor') && (has('message') || has('mail')) && (has('flag') || has('category'));
     if (command === 'recall' || command === 'unsubscribe') return has('mail') || has('message') || command === 'unsubscribe';
     if (command === 'move') return !has('files') && !has('contact') && !has('excel') &&
       (has('mail') || has('message') || query.filing);

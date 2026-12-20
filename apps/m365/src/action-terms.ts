@@ -7,6 +7,10 @@ const verbs = {
   check: 'uncheck cross_off tachar チェック外 tick untick mark marcar desmarcar チェックを チェックし チェックする',
   recolor: 'recolour recolorear',
   organize: 'unflag categorize flag classify categorize tag organize categorizar clasificar organizar marcar フラグを 分類する',
+  copy: 'duplicate copiar duplicar コピー 複製',
+  dismiss: 'dismiss descartar 解除 消去',
+  snooze: 'pospon postpone posponer aplazar スヌーズ 延期',
+  assign: '付けて apply asignar aplicar 適用 割り当て',
   move: 'refile llevar relocate transfer file_selected file_the_selected archive 移す 移さ 移動さ file_this file_that file_mail file_the_message mover archivar trasladar pasar 移動 移し 仕分け',
   recall: 'deshacer_el_envío undo_sending withdrawal retirada retract recall undo_send pull_back withdraw recuperar 撤回 取り戻 take_back unsend retirar anular 取り消 取消',
   unsubscribe: '配信解除 購読中止 get_me_off take_me_off opt_out unsubscribe stop_receiving darme_de_baja anular_suscripción desuscribir 購読をやめ 配信を止 配信を停止 購読を解除 cancelar_suscripción dar_de_baja darse_de_baja baja 配信停止 登録解除 購読解除',
@@ -24,7 +28,7 @@ const verbs = {
   share: 'compartir 共有し',
   // The calendar parser resolves the target and response polarity.
   // Keep its clause heads available even outside calendar requests.
-  calendar: 'schedule arrange programar cancel reschedule accept decline invite cancelar reprogramar aceptar rechazar invitar 中止 承諾 辞退 招待',
+  calendar: 'draft アーカイブ 変えて schedule arrange programar cancel reschedule accept decline invite cancelar reprogramar aceptar rechazar invitar 中止 承諾 辞退 招待',
 };
 
 export function plain(value: string) {
@@ -52,7 +56,7 @@ export function actionsIn(text: string, words: string[], boundary = false) {
   const bare = boundary ? phrase.replace(/([aei]r)(?:(?:se|me|nos)?l[oa]s?|les?|me|nos)_/gu, '$1_') : phrase;
   const acts = new Set<string>();
   for (const [verb, aliases] of commands) {
-    if (!boundary && verb === 'calendar') continue;
+    if (!boundary && ['calendar', 'copy', 'dismiss', 'snooze', 'assign'].includes(verb)) continue;
     if (aliases.some(word => {
       if (word.includes('_')) return boundary ? bare.startsWith('_' + word + '_') : phrase.includes('_' + word + '_');
       if (/[^a-z]/.test(word)) {

@@ -44,6 +44,15 @@ function otherAddressee(text: string, tail?: string) {
   return /[にへ][^。!?]*(?:返信|回答|返答|返事|答え|伝え|連絡|通知|送っ|送信)/u.test(remaining);
 }
 
+// Accept already sends the organizer an affirmative RSVP. Bind only
+// that same recipient and polarity, never a separate message or reason.
+export function acceptance(text: string) {
+  if (/^(?:accept|acepta)\b/u.test(text)) return text
+    .replace(/ and (?:tell|notify|inform) the organi[sz]er (?:that )?i(?:'ll| will) (?:attend|join)$/u, '')
+    .replace(/ y (?:avisa|notifica|informa) (?:al organizador|a la organizadora) (?:de )?que (?:voy|asistire|participare)$/u, '');
+  return text.replace(/(招待(?:状)?を(?:承諾|受諾)して) (?:出席|参加)すると(?:主催者|開催者)[にへ](?:知らせて|伝えて)$/u, '$1');
+}
+
 // Calendar changes distinguish personal events, organizers and attendees.
 // This classifier supplies retrieval evidence only for an already registered
 // choice. It cannot create rights or substitute for event-state validation.
