@@ -150,10 +150,16 @@ export function defineCalendarChange(spec: CalendarChangeSpec) {
   const eventRule = named
     ? { kind: "calendar.namedEvent", from: ["calendar.personal.namedEvents", "calendar.personal.namedView"], parents: ["calendarId"] }
     : { kind: "calendar.defaultEvent", from: ["calendar.personal.events", "calendar.personal.view"] };
+  const instanceRule = named
+    ? { kind: "calendar.namedInstance", from: ["calendar.personal.namedInstances"], parents: ["calendarId", "eventId"] }
+    : { kind: "calendar.defaultInstance", from: ["calendar.personal.instances"], parents: ["eventId"] };
   const shape: Record<string, z.ZodType> = { calendarId: ref.describe("Reference from " + calendarRule.from.join(" or ")) };
   if (create) Object.assign(shape, { subject, ...dates,
     weeklyCount: z.int().min(2).max(12).optional().describe("Total weekly occurrences, including the first") });
-  else shape.eventId = ref.describe("Reference from " + eventRule.from.join(" or "));
+  else {
+    shape.eventId = ref.describe("Reference from " + eventRule.from.join(" or ") + ". For a series, also supply occurrenceId.");
+    shape.occurrenceId = ref.optional().describe("One occurrence from " + instanceRule.from[0] + " for the series in eventId.");
+  }
   if (update) Object.assign(shape, dates);
   if (invite) shape.attendees = smtpList;
   const schema = z.strictObject(shape);
@@ -161,6 +167,9 @@ export function defineCalendarChange(spec: CalendarChangeSpec) {
   const example = { calendarId: referenceExample, ...(create ? { subject: "Planning" } : { eventId: referenceExample }),
     ...((create || update) && exampleDates), ...(invite && { attendees: ["person@example.org"] }) };
   const consumes: Consumes = { calendarId: calendarRule, ...(!create && { eventId: eventRule }) };
+  // Optional lookups are checked alongside their parent at use time. Requiring
+  // this issuer for an unrelated single event would expand the requested grant.
+  const occurrence = { occurrenceId: instanceRule };
   const requiresRights = Object.freeze<string[]>([]);
   const operationId = create ? entity + ".CreateEvents" : update ? entity + ".UpdateEvents" :
     remove ? entity + ".DeleteEvents" : (named ? "me.calendars.calendar.events.event." : "me.calendar.events.event.") + action;
@@ -178,7 +187,7 @@ export function defineCalendarChange(spec: CalendarChangeSpec) {
     id: op + ".preflight2", authority: op, target: "me", version, path: item, method: "GET", operationId: entity + ".GetEvents",
     documentation: "event-get", scope: "Calendars.Read", paging: "single", effect: "read" as const,
     role: "preflight" as const, consumer: operationId, projection: JSON.stringify(eventFields),
-    preconditions: JSON.stringify({ match: "eventId", etag: true, recipientLimit: 5, seriesMaster: false }),
+    preconditions: JSON.stringify({ match: "eventId", etag: true, recipientLimit: 5, seriesMaster: false, occurrenceMatch: "seriesMasterId" }),
   })])]);
   const transport = Object.freeze({
     id: op, authority: op, target: "me", version, path, method, operationId,
@@ -188,7 +197,7 @@ export function defineCalendarChange(spec: CalendarChangeSpec) {
     preconditions: JSON.stringify({ guard: "calendar", calendarAction: action, ...(named && { named }), args, consumes, fields, status,
       role: create ? "owner" : response ? "attendee" : "organizer", timeZone: "UTC", requiresRights, preflights,
       ...(create ? { pattern: "weekly", attendeeType: invite ? "required" : null }
-        : { ifMatch: true, ...(response && { sendResponse: true }) }) }),
+        : { ifMatch: true, seriesMatch: true, occurrence, ...(response && { sendResponse: true }) }) }),
   });
   const guidance = Object.freeze({ consequence,
     changed: "Check the calendar and event again before requesting fresh approval.",
@@ -197,10 +206,10 @@ export function defineCalendarChange(spec: CalendarChangeSpec) {
       "Check the event time and any updates in Outlook.") + " Do not repeat the action while its outcome is uncertain.",
   });
   const limits = digest([1, transport, guidance, en]);
-  const right = Object.freeze({ id: op, revision: "1", effect, label: en, description: consequence, scopes: Object.freeze([scope]), limits });
+  const right = Object.freeze({ id: op, revision: create ? "1" : "2", effect, label: en, description: consequence, scopes: Object.freeze([scope]), limits });
   const params = "calendarId:string," + (create ? "subject:string,startDateTime:string,endDateTime:string" +
     (invite ? ",attendees:string[]" : "") + ",weeklyCount?:number" :
-    "eventId:string" + (update ? ",startDateTime:string,endDateTime:string" : ""));
+    "eventId:string" + (update ? ",startDateTime:string,endDateTime:string" : "") + ",occurrenceId?:string");
   const result = "{intentId:string,status:string,approvalUrl?:string,guidance?:string}";
   const operation = Object.freeze({ op, right: op, effect, topic: "calendar.personal", source: "Calendar",
     label: Object.freeze({ en, es, ja }), terms: [en, es, ja].join(" "), example, args, result, signature: op + "(" + params + ") -> " + result });
@@ -215,7 +224,9 @@ export function defineCalendarChange(spec: CalendarChangeSpec) {
     const parsed = schema.safeParse(input);
     if (!parsed.success) throw new GraphError("invalid_arguments");
     const data = parsed.data;
-    const refs = { calendarId: data.calendarId, ...(!create && { eventId: data.eventId }) };
+    const instance = Object.hasOwn(data, "occurrenceId");
+    const refs = { calendarId: data.calendarId, ...(!create && { eventId: data.eventId }),
+      ...(instance && { occurrenceId: data.occurrenceId }) };
     const created = create ? proposal(data) : undefined;
     const moved = update ? interval(data) : undefined;
     const payload = created ?? moved ?? (response ? { sendResponse: true } : cancel ? {} : null);
@@ -226,7 +237,7 @@ export function defineCalendarChange(spec: CalendarChangeSpec) {
       authorize();
       requireState(!prepared);
       current = undefined;
-      const proof = await reader.resolveChange(grant, consumes, refs);
+      const proof = await reader.resolveChange(grant, instance ? { ...consumes, ...occurrence } : consumes, refs);
       function recheck() {
         authorize();
         proof.recheck();
@@ -262,10 +273,12 @@ export function defineCalendarChange(spec: CalendarChangeSpec) {
       if (created) {
         requireState(!roster(created.attendees).some(person => person.address.toLowerCase() === owner.data.toLowerCase()));
       } else {
-        const eventId = proof.args.eventId;
+        const eventId = instance ? proof.args.occurrenceId : proof.args.eventId;
         requireState(typeof eventId === "string" && id.test(eventId));
         const encoded = encodeURIComponent(eventId);
         const inspected = await inspect(new URL(target + "/events/" + encoded), eventFields);
+        if (instance) requireState(inspected.data.seriesMasterId === proof.args.eventId &&
+          (inspected.data.type === "occurrence" || inspected.data.type === "exception"));
         event = { eventId, ...inspectEvent(inspected.data, eventId, owner.data, inspected.tag, { response, appointment, update, cancel }) };
         if (moved) requireState(Date.parse(event.start) !== Date.parse(String(data.startDateTime)) ||
           Date.parse(event.end) !== Date.parse(String(data.endDateTime)));

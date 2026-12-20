@@ -11,7 +11,7 @@ const hidden = {
 };
 const own = { id: "Own=", name: "Training", color: "lightBlue", canShare: true, isSharedWithMe: false, isDefaultCalendar: false };
 const shared = { ...own, id: "Shared=", name: "Projects", sharingLevel: "full", calendarGroupId: "Group=",
-  canShare: false, isSharedWithMe: true };
+  canShare: false, isSharedWithMe: true, canViewPrivateItems: false, canEdit: true };
 const event = {
   id: "Series=", subject: "Practice", type: "seriesMaster", isAllDay: false, isCancelled: false,
   start: { dateTime: "2030-02-04T08:00:00", timeZone: "UTC" }, end: { dateTime: "2030-02-04T08:30:00", timeZone: "UTC" },
@@ -92,18 +92,25 @@ test("an explicitly shared calendar stays inside its listed group and separate f
   const calendarGroupId = reference(await get("groups.list", {}, "v1.0/me/calendarGroups", groupQuery, group));
   const selected = await get("groups.get", { calendarGroupId }, "v1.0/me/calendarGroups/Group%3D", { $select: "id,name" }, group);
   assert.deepEqual(selected.items, [{ id: calendarGroupId, name: group.name }]);
+  const limited = { ...shared, id: "Limited=", name: "Times", sharingLevel: "availability", canEdit: false };
   const page = await get("shared.calendars", { calendarGroupId }, "beta/me/calendarGroups/Group%3D/calendars",
-    { $select: "id,name,color,sharingLevel,calendarGroupId," + checks, $top: "5" }, own, shared);
+    { $select: "id,name,color,sharingLevel,canEdit,canViewPrivateItems,calendarGroupId," + checks, $top: "5" }, own, shared, limited);
   const calendarId = reference(page);
-  assert.deepEqual(page.items, [{ id: calendarId, name: shared.name, color: shared.color, sharingLevel: shared.sharingLevel }]);
+  assert.match(String(page.items[1]?.id), /^ref_/);
+  assert.deepEqual(page.items, [
+    { id: calendarId, name: shared.name, color: shared.color, sharingLevel: "full", canEdit: true, canViewPrivateItems: false },
+    { id: page.items[1]?.id, name: limited.name, color: limited.color, sharingLevel: "availability", canEdit: false, canViewPrivateItems: false },
+  ]);
   await deny("personal.namedEvents", { calendarId });
   await deny("groups.events", { calendarGroupId, calendarId });
   await deny("shared.calendars", { calendarGroupId: group.id });
   await deny("shared.calendars", { calendarGroupId }, "unavailable", {
     ...grant, rights: grant.rights.filter(right => !right.scopes.includes("Calendars.Read.Shared")),
   });
-  reply({ value: [{ ...shared, calendarGroupId: "Other" }] });
-  await assert.rejects(reader.read(grant, "calendar.shared.calendars", { calendarGroupId }), { code: "provider_error" });
+  for (const change of [{ calendarGroupId: "Other" }, { canViewPrivateItems: null }, { canEdit: "true" }]) {
+    reply({ value: [{ ...shared, ...change }] });
+    await assert.rejects(reader.read(grant, "calendar.shared.calendars", { calendarGroupId }), { code: "provider_error" });
+  }
 });
 
 test("default calendar references bind event details and expanded occurrences to their source", async t => {

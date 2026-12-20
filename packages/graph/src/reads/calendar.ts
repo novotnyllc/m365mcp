@@ -161,13 +161,14 @@ export const reads: readonly ReadContract[] = [
     description: "Check the name and color of an additional calendar you listed.", terms: "calendar color calendario color 予定表 色",
   }),
   defineRead({
-    ...read, ...inGroup, version: "beta", topic: "calendar.shared", op: "calendar.shared.calendars",
+    ...read, ...inGroup, version: "beta", revision: "2", topic: "calendar.shared", op: "calendar.shared.calendars",
     path: groupPath + "/calendars", operationId: "me.calendarGroups.ListCalendars", documentation: "calendargroup-list-calendars",
     scope: "Calendars.Read.Shared", calendarShared: true, matchArgs: { calendarGroupId: "calendarGroupId" },
-    fields: { ...calendar, sharingLevel: "string" }, produces: { field: "id", kind: "calendar.sharedCopy" },
+    fields: { ...calendar, sharingLevel: "string", canEdit: "boolean", canViewPrivateItems: "boolean" },
+    produces: { field: "id", kind: "calendar.sharedCopy" },
     label: { en: "List shared calendars in a group", es: "Ver calendarios compartidos en un grupo", ja: "グループ内の共有予定表を一覧表示" },
-    description: "See shared calendars in one listed group and their event visibility levels. This grants no edit or delegate actions.",
-    terms: "shared calendar visibility calendario compartido visibilidad 共有予定表 公開範囲",
+    description: "Check Outlook event visibility, private item access and edit permission for each shared calendar in a group. No events are read or changed.",
+    terms: "shared calendar visibility private items edit permission calendario compartido visibilidad privados permiso edición 共有予定表 公開範囲 非公開 編集権限",
   }),
   defineRead({
     ...read, op: "calendar.personal.events", path: "/me/calendar/events", operationId: "me.calendar.ListEvents",
