@@ -161,7 +161,8 @@ function parameters(spec: ReadSpec) {
   const parts = spec.path.split("/");
   requireSpec(parts.shift() === "" && fieldName(spec.target) && parts[0] === spec.target);
   sitePolicy(spec, bound);
-  if ("ownPlanner" in spec || spec.op.startsWith("tasks.planner.unified") || /^\/users\/[^/]+\/planner\//i.test(spec.path)) {
+  if ("ownPlanner" in spec || spec.op === "tasks.planner.unifiedAssigned" || spec.op === "tasks.planner.unifiedPlans" ||
+      /^\/users\/[^/]+\/planner\//i.test(spec.path)) {
     validateOwnPlanner(spec);
   }
   if (spec.path === "/me/drive/root" || spec.op === "files.drive.root.get" ||
