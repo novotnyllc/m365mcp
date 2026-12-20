@@ -3,6 +3,10 @@ import type { EffectReview } from "@m365mcp/graph/src/effects.ts";
 import type { ApprovedChange } from "./effects.ts";
 
 const labels = new Map<string, [string, string, string]>([
+  ["Destination", ["Your default OneNote location", "Tu ubicación predeterminada de OneNote", "自分の OneNote の既定の保存先"]],
+  ["New notebook name", ["New notebook name", "Nombre del nuevo bloc de notas", "新しいノートブック名"]],
+  ["New section name", ["New section name", "Nombre de la nueva sección", "新しいセクション名"]],
+  ["New section group name", ["New section group name", "Nombre del nuevo grupo de secciones", "新しいセクション グループ名"]],
   ["Notebook", ["Notebook you own", "Bloc de notas de tu propiedad", "自分が所有するノートブック"]],
   ["Notebook ID", ["Notebook ID", "Id. del bloc de notas", "ノートブック ID"]],
   ["Shared with others", ["Shared with others", "Compartido con otras personas", "他のユーザーと共有"]],
@@ -29,6 +33,29 @@ export function notesField({ label, value }: EffectReview["fields"][number], loc
 
 export function notesApproval(change: ChangeContract): ApprovedChange {
   const { op, label } = change.operation;
+  if (op === "onenote.createNotebook" || op === "onenote.createSection" || op === "onenote.createSectionGroup") {
+    const root = op === "onenote.createNotebook";
+    const section = op === "onenote.createSection";
+    const es = root ? "un bloc de notas" : section ? "una sección" : "un grupo de secciones";
+    const ja = root ? "ノートブック" : section ? "セクション" : "セクション グループ";
+    return {
+      change, scope: root ? "personal" : "shared", submitLabel: label,
+      translations: {
+        es: {
+          consequence: root ? "Se creará un bloc de notas en tu ubicación predeterminada de OneNote. No se cambiarán los permisos para compartir."
+            : "Se creará " + es + " en el bloc de notas seleccionado. Quienes tengan acceso a ese bloc podrán ver el nombre.",
+          changed: "Comprueba el destino y el nombre en OneNote antes de solicitar otra aprobación.",
+          reconcile: "Comprueba en OneNote si ya existe " + es + " con este nombre. No repitas la acción si el resultado sigue siendo incierto.",
+        },
+        ja: {
+          consequence: root ? "自分の OneNote の既定の保存先にノートブックを作成します。共有設定は変更しません。"
+            : "選択したノートブックに" + ja + "を作成します。ノートブックにアクセスできる人に名前が表示されます。",
+          changed: "OneNote で保存先と名前を確認してから、改めて承認を依頼してください。",
+          reconcile: "OneNote で同じ名前の" + ja + "があるか確認してください。結果が不明な間は作成を繰り返さないでください。",
+        },
+      },
+    };
+  }
   const create = op === "onenote.createPage";
   if (!create && op !== "onenote.appendPage") throw new Error("Unreviewed OneNote action");
   return {
