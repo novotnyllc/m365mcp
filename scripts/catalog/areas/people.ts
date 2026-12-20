@@ -336,7 +336,10 @@ export function assertEvidence(input: Evidence) {
     for (const { transport: t } of [...personalPeopleReads, ...photoReads]) {
       const page = version + ":api/" + t.documentation + ".md";
       const request = "GET " + t.path.replace(/\{[\w-]+\}/g, "{}");
-      assert(input.apiRequests?.get(page)?.has(request) && input.pageScopes.get(page)?.includes(t.scope),
+      const child = t.operationId.startsWith("me.contactFolders.childFolders.");
+      const shape = child ? request.replace("/childFolders/{}/contacts", "/childFolders/{}/.../contacts") : request;
+      assert(input.apiRequests?.get(page)?.has(shape) && input.pageScopes.get(page)?.includes(t.scope) &&
+        (!child || input.pageScopes.get(page + "#" + version + ":" + t.operationId)?.includes(t.scope)),
         "review personal People route and permission " + page + " " + request);
     }
   }

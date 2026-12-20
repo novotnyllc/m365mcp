@@ -5,6 +5,7 @@ const root = "/users/{user-id}";
 const folders = root + "/contactFolders";
 const folder = folders + "/{contactFolder-id}";
 const child = folder + "/childFolders/{contactFolder-id1}";
+const myChild = "/me/contactFolders/{contactFolder-id}/childFolders/{contactFolder-id1}/contacts";
 const lower = root + "/contactfolders/{contactFolder-id}/contacts";
 const item = "/{contact-id}";
 const own = {
@@ -91,6 +92,15 @@ const specs = [
     args: { ...inChild.args, ...contact.args }, ids: { ...inChild.ids, ...contact.ids },
     matchArgs: { parentFolderId: "childId" }, consumes: { ...inChild.consumes, contactId: {
       kind: "people.personal.childContact", from: ["people.personal.childContacts"], parents: ["folderId", "childId"],
+    } } },
+  { ...own, ...inChild, op: "people.contacts.childCompanies", operationId: "me.contactFolders.childFolders.ListContacts",
+    documentation: "user-list-contacts", path: myChild, fields: { ...named, companyName: text },
+    matchArgs: { parentFolderId: "childId" }, produces: { field: "id", kind: "people.personal.childCompany" } },
+  { ...own, op: "people.contacts.childCategories", operationId: "me.contactFolders.childFolders.GetContacts",
+    documentation: "contact-get", path: myChild + item, fields: { ...named, categories: ["string"] }, paging: "single",
+    args: { ...inChild.args, ...contact.args }, ids: { ...inChild.ids, ...contact.ids },
+    matchArgs: { parentFolderId: "childId" }, consumes: { ...inChild.consumes, contactId: {
+      kind: "people.personal.childCompany", from: ["people.contacts.childCompanies"], parents: ["folderId", "childId"],
     } } },
   { ...lists, op: "people.personal.lists", operationId: "users.ListDistributionLists", path: root + "/distributionLists",
     documentation: "user-list-distributionlists", fields: changed, produces: { field: "id", kind: "people.personal.list" } },
