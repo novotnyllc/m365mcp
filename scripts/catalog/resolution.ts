@@ -4,6 +4,7 @@ import { isChangeContract } from "../../packages/graph/src/change.ts";
 import { isReadContract } from "../../packages/graph/src/contracts.ts";
 import { operations, rights } from "../../packages/graph/src/mail.ts";
 import { effectRights } from "../../packages/graph/src/mail-effect-contracts.ts";
+import { mediaEvidence, stream, transcript } from "./resolution-media.ts";
 import { actionProof } from "./resolution-actions.ts";
 import { eligibility } from "./eligibility.ts";
 import { verifyWorkbookChain, workbookEvidence } from "./resolution-workbook.ts";
@@ -21,8 +22,8 @@ export type ChangeTransport = Transport & {
   role: "change"; preflights: readonly (Transport & { role: "preflight"; consumer: string })[];
 };
 export type SiblingProof = Candidate & {
-  kind: "selected"; sourceId: string; transportId: string; reason: string;
-  familyEffect: string; preflights: readonly PreflightProof[];
+  kind: "selected" | "omission"; sourceId: string; transportId: string; reason: string;
+  familyEffect?: string; preflights?: readonly PreflightProof[];
 };
 export type Resolution = { sourceId: string; reason: string } & (
   | (Candidate & { kind: "selected" | "alternate" | "alias" | "omission" | "twin" | "reuse"; transportId: string;
@@ -149,7 +150,9 @@ function verifyBinding(binding: Binding, proof: Exclude<Resolution, { kind: "exc
     assert(proof.familyEffect === group.effect && eligible,
       "unreviewed change effect");
   } else {
-    assert(proof.familyEffect === undefined && group.effect === "read" && transport.effect === "read",
+    const recording = source.id === transcript && group.effect === "read recorded content" &&
+      JSON.parse(transport.preconditions).binary === "transcript" && proof.kind === "selected";
+    assert(proof.familyEffect === undefined && (recording || group.effect === "read") && transport.effect === "read",
       "source effect mismatch");
   }
   for (const key of ["topic", "task", "target", "effect"] as const) {
@@ -203,7 +206,7 @@ function checkSibling(first: Exclude<Resolution, { kind: "excluded" }>, second: 
   for (const key of ["ids", "consumes", "guard", "status"]) {
     assert.deepEqual(a[key], b[key], "sibling target or guard mismatch");
   }
-  assert(first.preflights?.[0]?.sourceId === second.preflights[0]?.sourceId, "different sibling preflight target");
+  assert(first.preflights?.[0]?.sourceId === second.preflights?.[0]?.sourceId, "different sibling preflight target");
 }
 
 const folderPreflight = "v1.0:me.GetMailFolders";
@@ -247,6 +250,8 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
     assert(anchor && anchor.group.status === "review", "untrusted or excluded transport source");
     const { source } = anchor;
     checkRoute(source, transport);
+    const media = mediaEvidence(transport, source, byId, id => members.get(id), pages);
+    if (media) helpers.set(source.id, media);
     const ids = workbookEvidence(transport, source.topic, id => members.get(id), pages);
     if (ids) {
       verifyWorkbookChain(transport, byId);
@@ -254,7 +259,7 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
     }
     assert("role" in transport ? transport.role === "change" && (transport.effect === "write" || transport.effect === "send") :
       transport.effect === "read", "invalid primary role");
-    assert(!anchors.has(source.id) || taskEdits.has(source.id), "overlapping transport selections");
+    assert(!anchors.has(source.id) || taskEdits.has(source.id) || source.id === stream, "overlapping transport selections");
     anchors.add(source.id);
     registry.set(transport.id, { transport, anchor });
   }
@@ -311,16 +316,31 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
       }
       validateSelection(binding, proof);
       if (proof.siblings) {
-        const [second] = proof.siblings;
-        assert(second && proof.siblings.length === 1, "expected exactly one sibling");
-        checkSibling(proof, second);
-        validateSelection(binding, second);
+        assert(proof.siblings.length, "empty sibling list");
+        const authorities = new Set([proof.transportId]);
+        const formats = new Set<string>();
+        if (proof.sourceId === stream) {
+          assert(proof.kind === "selected" && JSON.parse(proof.preconditions).binary === "textRange",
+            "expected text range primary");
+        } else assert(proof.siblings.length === 1, "expected exactly one sibling");
+        for (const second of proof.siblings) {
+          assert(second.sourceId === proof.sourceId && second.kind === proof.kind && !("siblings" in second) &&
+            text(second.reason) && !authorities.has(second.transportId), "invalid sibling authorization");
+          authorities.add(second.transportId);
+          if (proof.sourceId === stream) {
+            const format = JSON.parse(second.preconditions).binary;
+            assert(["docx", "pptx", "xlsx"].includes(format) && !formats.has(format), "duplicate or invalid document format");
+            formats.add(format);
+          } else checkSibling(proof, second);
+          validateSelection(binding, second);
+        }
       }
       decisions.set(proof.sourceId, { sourceId: proof.sourceId, kind: proof.kind, transportId: proof.transportId,
         reason: proof.reason, evidence: proof.documentation,
         ...(helpers.has(proof.sourceId) && { preflights: helpers.get(proof.sourceId) }),
         ...(proof.siblings && { siblings: proof.siblings.map(p => p.transportId) }),
-        ...(proof.preflights && { preflights: proof.preflights.map(p => p.sourceId) }) });
+        ...(proof.preflights && { preflights: [...new Set([...proof.preflights,
+          ...(proof.siblings ?? []).flatMap(s => s.preflights ?? [])].map(p => p.sourceId))] }) });
     }
   }
   for (const { transport, anchor } of registry.values()) {
