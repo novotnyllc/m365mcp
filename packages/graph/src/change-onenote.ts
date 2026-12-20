@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { EffectOutcome, EffectPlan, EffectReview } from "./effects.ts";
 import { GraphError, id, object } from "./mail.ts";
+import { confirmsNoteText } from "./reads/onenote-text.ts";
 import { referenceExample, referencePattern, type Consumes } from "./references.ts";
 import { backoff, graphObject, type GraphGrant, type MailReader } from "./transport.ts";
 
@@ -60,7 +61,7 @@ function matchesNotebook(parent: unknown, notebookId: string) {
   return object(parent) && parent.id === notebookId;
 }
 
-async function outcome(response: Response, status: number, title: string | undefined,
+async function outcome(response: Response, status: number, values: Record<string, string>,
   { sectionId, notebookId }: { sectionId: string; notebookId: string }): Promise<EffectOutcome> {
   if (response.redirected || response.status !== status) return rejected(response);
   if (status === 204) {
@@ -69,9 +70,11 @@ async function outcome(response: Response, status: number, title: string | undef
     const data = await graphObject(response, 201);
     const section = data.parentSection;
     if (typeof data.id === "string" && id.test(data.id) && data.id !== sectionId && data.id !== notebookId &&
-        data.title === title && !Object.hasOwn(data, "@odata.nextLink") && object(section) && section.id === sectionId &&
+        values.title && values.text && data.title === values.title && !Object.hasOwn(data, "@odata.nextLink") &&
+        object(section) && section.id === sectionId &&
         (data.parentNotebook === undefined || matchesNotebook(data.parentNotebook, notebookId)) &&
-        (section.parentNotebook === undefined || matchesNotebook(section.parentNotebook, notebookId))) {
+        (section.parentNotebook === undefined || matchesNotebook(section.parentNotebook, notebookId)) &&
+        confirmsNoteText(data.content, values.title, values.text)) {
       return { status: "Completed" };
     }
   }
@@ -230,7 +233,7 @@ export function defineOneNoteChange(spec: OneNoteChangeSpec) {
       return reader.prepareMail(grant, controller, async (throttle): Promise<EffectOutcome> => {
         current.recheck();
         try {
-          return await outcome(await send(request, throttle), status, values.title, current);
+          return await outcome(await send(request, throttle), status, values, current);
         } catch {
           return { status: "Unknown" };
         }
