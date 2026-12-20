@@ -5,6 +5,7 @@ import { oid, tid } from "@m365mcp/broker/test/flow.mjs";
 import { changes, reminderChanges } from "@m365mcp/graph/src/changes/calendar.ts";
 import { reads, pendingCalendarReads } from "@m365mcp/graph/src/reads/calendar.ts";
 import { approvedChange } from "../src/approval-registrations.ts";
+import { release } from "../src/release-selection.ts";
 import { setup } from "./effect-fixture.mjs";
 
 const primary = "calendar.personal.default";
@@ -168,7 +169,9 @@ for (const change of reminderChanges) {
   test(op + " discloses the reminder and timing limits in all three languages and rechecks before dispatch", async t => {
     const view = "calendar.personal.reminders";
     const producers = [...reads.filter(r => r.right.id === primary), ...pendingCalendarReads];
-    const { connect, preview, f, calls } = setup(t, producers, [approvedChange(change)]);
+    const selected = release.changes.find(c => c.change === change);
+    assert.ok(selected);
+    const { connect, preview, f, calls, restart } = setup(t, producers, [selected]);
     const now = Math.floor(Date.now() / 1000) * 1000;
     const at = minutes => new Date(now + minutes * 60000).toISOString().replace(".000Z", "Z");
     const time = minutes => ({ dateTime: at(minutes).slice(0, -1), timeZone: "UTC" });
@@ -188,6 +191,9 @@ for (const change of reminderChanges) {
     const eventId = (await account.read(view, { startDateTime: at(-10), endDateTime: at(100) })).items[0].eventId;
     const snooze = op === "calendar.snoozeReminder";
     const args = { calendarId, eventId, ...(snooze && { newReminderTime: at(10) }) };
+    const declined = await account.propose({ op, args });
+    await f.consent(await preview(declined), [], "cancel");
+    assert.equal(calls.filter(r => r.method === "POST").length, 0);
     const proposal = await account.propose({ op, args });
     for (const [lang, expected, caution] of [["en", "Reminder time in UTC", "does not confirm"],
       ["es", "Hora del recordatorio en UTC", "no confirma"], ["ja", "リマインダーの時刻（UTC）", "確認できません"]]) {
@@ -203,5 +209,15 @@ for (const change of reminderChanges) {
     }
     assert.equal(calls.filter(request => request.method === "POST").length, snooze ? 1 : 0);
     if (snooze) assert.equal((await account.status(proposal.intentId)).status, "Accepted");
+    const read = f.graph;
+    f.graph = request => {
+      if (request.method === "POST") throw Error("response lost");
+      return read(request);
+    };
+    const pending = await account.propose({ op, args });
+    await f.consent(await preview(pending));
+    restart();
+    assert.equal((await account.propose({ op, args }, pending.intentId)).status, "Unknown");
+    assert.equal(calls.filter(r => r.method === "POST").length, snooze ? 2 : 1);
   });
 }

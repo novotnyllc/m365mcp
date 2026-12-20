@@ -970,6 +970,11 @@ export const releasePins = {
     ["excel.worksheets.add","1","vlk1bAvv9Ffif9G9hMmKJhbixVAdZ2cjbuDFDd5HcqQ",["Files.ReadWrite"]],
     ["mail.createReplyAll","1","5TyyveQjPdN8uO1A1_x5Dbwtjb6fqqFm-RAdpYY7nkQ",["Mail.ReadWrite"]],
     ["mail.createForward","1","ZSb7vBYiV4_K6Wl-EzxOaa2F9Vs6QUkclyuTy_PRT_M",["Mail.ReadWrite"]],
+    ["mail.folders.categorize","1","QtSs4JrYOY8amhUC5rLOCt9FNV6JbEluDk-NNixWrM4",["Mail.ReadWrite"]],
+    ["mail.folders.flag","1","wDhpV90tHmwuEO_nR3qZBXWcB7MrkSAH1jGaAfPwfRM",["Mail.ReadWrite"]],
+    ["mail.rules.createCategory","1","MCRx0WhuVxBcN-sRZjnGIH46y5IvS-WB4jntawzmil8",["MailboxSettings.ReadWrite"]],
+    ["calendar.dismissReminder","1","i3jNNm_yW4sZ6MfCTSIh6uvDWjeHlY54n0kSu54plpo",["Calendars.ReadWrite"]],
+    ["calendar.snoozeReminder","1","hDBuQaxwcgsJ75zU4xGYQ9DJx0lJeYRNgk_fJz_jngY",["Calendars.ReadWrite"]],
   ],
   programReads: [
     "calendar.groups.list",
@@ -1208,5 +1213,5 @@ export const releasePins = {
     ["teams.chats.programs","JIHjOPn5q83zJ3-I-O2WvHXuY20ST_N6Tb0qFhqCpSw",null,[]],
   ],
   search: "FaAfJZIpRXtQ91kkPnvFeXJMuKXzvrOhuiEi_m5AG6g",
-  authority: "D2jyuklvxiTRx6X-judWHXPAr7s-pc8HW8Sv_-QVlBI",
+  authority: "ncTA7mNhaD7lMqdVmHrP2WXl-mY8cj-7L7_9SqWRzrc",
 } as const satisfies ReleasePins;

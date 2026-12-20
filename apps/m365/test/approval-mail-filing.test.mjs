@@ -93,8 +93,8 @@ for (const change of filingChanges) {
     flag ? ["Change flag", "Cambiar marca", "フラグを変更"] : ["Change category", "Cambiar categoría", "分類項目を変更"];
   for (const remove of rule ? [false] : [false, true]) {
     test(op + (remove ? " removes" : " adds") + " only the selected metadata after localized review", async t => {
-      assert.ok(evidenceChanges.includes(change) && !extraChanges.includes(change));
-      assert.ok(!release.changes.some(c => c.change === change));
+      assert.ok(evidenceChanges.includes(change) && extraChanges.includes(change));
+      assert.ok(release.changes.some(c => c.change === change));
       assert.throws(() => approvedChange({ ...change }));
       assert.deepEqual(change.right.scopes, [rule ? "MailboxSettings.ReadWrite" : "Mail.ReadWrite"]);
       assert.deepEqual(change.right.requiresRights, rule ? ["mail.rules.list"] : undefined);

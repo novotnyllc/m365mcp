@@ -159,7 +159,7 @@ export function defineCalendarChange(spec: CalendarChangeSpec) {
   if (create) Object.assign(shape, { subject, ...dates,
     weeklyCount: z.int().min(2).max(12).optional().describe("Total weekly occurrences, including the first") });
   else if (reminder) {
-    shape.eventId = ref.describe("Reference from calendar.personal.reminders for one nonrecurring default calendar event.");
+    shape.eventId = ref.describe("Reference from calendar.personal.reminders.");
     if (snooze) shape.newReminderTime = utc.describe("Future UTC time ending in Z, before the event starts.");
   } else {
     shape.eventId = ref.describe("Reference from " + eventRule.from.join(" or ") + ". For a series, also supply occurrenceId.");

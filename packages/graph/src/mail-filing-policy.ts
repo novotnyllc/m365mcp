@@ -13,8 +13,8 @@ const name = z.string().min(1).max(255).regex(/^[^\p{Cc}\p{Cs}\p{Zl}\p{Zp}\p{Def
   .refine(s => s === s.trim() && /[\p{L}\p{N}\p{P}\p{S}]/u.test(s));
 const categoryId = z.string().regex(referencePattern).describe("Category reference from mail.categories.get.");
 const target = {
-  folderId: z.string().regex(referencePattern).describe("Folder reference from mail.folders.get."),
-  messageId: z.string().regex(referencePattern).describe("Reference from mail.folders.message in that folder."),
+  folderId: z.string().regex(referencePattern).describe("Folder reference from mail.folders.get for the selected message."),
+  messageId: z.string().regex(referencePattern).describe("Reference from mail.folders.message."),
 };
 export const schemas = {
   [categorize]: z.strictObject({ ...target, categoryId, action: z.enum(["add", "remove"]) }),
