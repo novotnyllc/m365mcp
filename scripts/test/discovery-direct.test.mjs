@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { evidenceReads, extraReads } from "@m365mcp/graph/src/registry.ts";
-import { createWorkloadDiscovery, discoveryOption } from "../../apps/m365/src/discovery.ts";
+import { release } from "../../apps/m365/src/release-selection.ts";
+import { selectors } from "./discovery-selectors.mjs";
+import { selectorOnly } from "../../apps/m365/src/selector-read-intent.ts";
 import { directOnly } from "../../apps/m365/src/direct-read-intent.ts";
 
 const scopes = new Map();
@@ -156,16 +158,16 @@ for (const [id, ...phrase] of [
   ["tasks.todo.listDelta", "Changes in To Do lists", "Cambios de listas de To Do", "To Doリストの差分"],
 ]) add(id, phrase);
 
-const candidates = evidenceReads.filter(r => scopes.has(r.right.id) || extraReads.includes(r));
-const options = candidates.map(discoveryOption);
-const discovery = createWorkloadDiscovery(options);
-const rights = candidates.map(r => r.right);
+const allTasks = new Map([...scopes, ...selectors]);
+const { discovery, reads: candidates } = release;
+const rights = [...release.rights, ...release.programRights];
 const locales = ["en", "es", "ja"];
 const notices = ["Wait for administrator approval.", "Espera la aprobación del administrador.", "管理者の承認をお待ちください。"];
 async function run(task, locale, id, state) {
+  const excluded = new Set(Array.isArray(id) ? id : [id]);
   const grant = {
-    rev: "test", rights: rights.filter(r => state === "on" || r.id !== id),
-    eligible: rights.filter(r => state !== "hidden" || r.id !== id).map(r => ({ ...r, status: r.id === id ? state : "on" })),
+    rev: "test", rights: rights.filter(r => state === "on" || !excluded.has(r.id)),
+    eligible: rights.filter(r => state !== "hidden" || !excluded.has(r.id)).map(r => ({ ...r, status: r.id === id ? state : "on" })),
     recheck() {}, dispatch() { assert.fail("No dispatch expected"); },
   };
   return discovery.discover(grant, { task, locale }, {}).catch(e => {
@@ -178,14 +180,14 @@ test("the direct read grammar covers the reviewed producer families", () => {
   assert.equal(scopes.size, 138);
   const held = [
     "files.owner.users.textDownload", "files.owner.me.textDownload",
-    "calendar.mailbox.view", "calendar.mailbox.reminders", "calendar.self.reminders",
-    "calendar.self.permissions", "calendar.self.permission", "calendar.self.eventPermissions", "calendar.self.eventPermission",
   ];
-  const direct = reads => new Set(reads.filter(r => directOnly.test(r.right.id)).map(r => r.right.id));
-  assert.deepEqual(direct(evidenceReads), new Set([...scopes.keys(), ...held]));
-  assert.deepEqual(direct(extraReads), new Set(scopes.keys()));
+  assert.equal(selectors.size, 83);
+  const direct = reads => new Set(reads.filter(r => directOnly.test(r.right.id) || selectorOnly.test(r.right.id)).map(r => r.right.id));
+  assert.deepEqual(direct(evidenceReads), new Set([...allTasks.keys(), ...held]));
+  assert.deepEqual(direct(extraReads), new Set(allTasks.keys()));
+  assert.deepEqual(direct(candidates), new Set(allTasks.keys()));
 });
-for (const [id, prompts] of scopes) {
+for (const [id, prompts] of allTasks) {
   test("match only the requested producer and projection for " + id, async () => {
     const { operation } = candidates.find(r => r.right.id === id);
     for (const [i, locale] of locales.entries()) {
@@ -221,11 +223,11 @@ test("partial authority or conflicting sources cannot select a direct read, a pr
 });
 
 test("an otherwise selected direct read never substitutes another producer", async () => {
-  for (const [id, prompts] of scopes) {
+  for (const [id, prompts] of allTasks) {
     const right = rights.find(r => r.id === id);
     const parents = right.requiresAny?.at(-1);
-    if (parents?.length !== 1) continue;
-    const output = await run(prompts[0], "en", parents[0], "hidden");
+    if (!parents?.length) continue;
+    const output = await run(prompts[0], "en", parents, "hidden");
     assert.doesNotMatch(output, /\w+\.\w+| -> |intentId|JavaScript/, id);
   }
 });
@@ -257,6 +259,27 @@ test("ordinary presence reads remain distinct from Communications presence", asy
       const result = await run(operation.label[locale], locale, "teams.participantStatus", "on");
       assert.equal(result.split("\n")[1]?.split("(")[0], id);
       assert.doesNotMatch(result, /teams\.participantStatus/);
+    }
+  }
+});
+
+test("read selectors reject unrelated targets and unsupported projections", async () => {
+  for (const [id, ...prompts] of [
+    ["people.colleague.emails.select", "Pick a colleague's work email address", "Elegir la dirección de correo laboral del colega", "同僚の勤務先メールアドレスを選択"],
+    ["people.colleague.phones.select", "Pick a colleague's business phone number", "Elegir el número de teléfono laboral de un colega", "同僚の勤務先電話番号を選択"],
+    ["people.colleague.projects.select", "Pick a colleague's project and skill", "Elegir un proyecto y una aptitud de este colega", "同僚のプロジェクトとスキルを選択"],
+    ["people.colleague.languages.select", "Pick a language from my profile and a colleague's profile", "Elegir un idioma de mi perfil y del colega", "自分のプロフィールと同僚の言語を選択"],
+    ["sharepoint.columns.siteFormat", "Check the date format of a SharePoint site or list column", "Formato de fecha de columna del sitio o lista de SharePoint", "SharePointサイト列またはリスト列の日付書式"],
+    ["files.shared.default.children", "List folders in the default library of this group or site", "Contenido de la carpeta de la biblioteca predeterminada del grupo o sitio", "グループとサイトの既定ライブラリのフォルダー内一覧"],
+    ["tasks.planner.bucketOrder", "Planner order in bucket and progress views", "Orden de Planner por depósito y progreso", "Plannerの進捗とバケットの並び順"],
+    ["onenote.groups.resource", "Read the PDF attachment on a Microsoft 365 group OneNote page", "Adjunto PDF de la página de OneNote del grupo de Microsoft 365", "Microsoft 365グループのOneNoteページの添付PDF"],
+    ["mail.shared.preview", "Preview this delegated calendar", "Vista previa del calendario delegado", "代理アクセス先の予定表のプレビュー"],
+    ["people.colleague.skills.select", "Select a colleague's skill using my signed-in ID", "Elegir una aptitud del colega con el identificador de mi sesión", "サインイン中のIDで同僚のスキルを選択"],
+    ["mail.attachments.folderDetail", "Download this selected attachment in a mail folder", "Descargar el adjunto seleccionado de la carpeta de correo", "メールフォルダー内で選択した添付をダウンロード"],
+  ]) {
+    for (const [i, locale] of locales.entries()) for (const state of ["on", "off", "admin-pending", "hidden"]) {
+      const result = await run(prompts[i], locale, id, state);
+      assert.doesNotMatch(result, /\w+\.\w+| -> |intentId|JavaScript| off\n|admin-pending/, prompts[i]);
     }
   }
 });
