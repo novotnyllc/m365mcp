@@ -9,9 +9,9 @@ import { setup } from "./effect-fixture.mjs";
 
 const [change] = changes;
 
-export async function excelFixture(t, add = false, named = false) {
+export async function excelFixture(t, add = false, named = false, additionalReads = []) {
   const selected = approvedChange(add ? changes[1] : change);
-  const needed = [listDrives, ...(named ? [driveRootGet, rootByName] : [rootChildren]), ...(add ? [] : [listWorksheets])];
+  const needed = [listDrives, ...(named ? [driveRootGet, rootByName] : [rootChildren]), ...(add ? [] : [listWorksheets]), ...additionalReads];
   const state = setup(t, needed, [selected]);
   const { f, connect } = state;
   const account = await connect([...needed.map(r => r.right.id), selected.change.right.id]);
@@ -43,6 +43,7 @@ export async function excelFixture(t, add = false, named = false) {
   };
   if (add) return { ...state, selected, item, sheet, account,
     request: { op: selected.change.operation.op, args: { driveId, driveItemId, name: "Forecast" } } };
+  const readWorkbook = f.graph;
   const worksheetId = (await account.read(listWorksheets.right.id, { driveId, driveItemId })).items[0].id;
   const args = { driveId, driveItemId, worksheetId, address: "B7", content: "Please check these totals." };
   f.graph = request => {
@@ -51,7 +52,7 @@ export async function excelFixture(t, add = false, named = false) {
     if (path.includes("/range(")) return Response.json({ address: sheet.name + "!B7", rowCount: 1, columnCount: 1, cellCount: 1 });
     return Response.json(path.includes("/worksheets/") ? sheet : item);
   };
-  return { ...state, selected, item, sheet, account, request: { op: selected.change.operation.op, args } };
+  return { ...state, selected, item, sheet, account, readWorkbook, request: { op: selected.change.operation.op, args } };
 }
 
 export function saveWorksheet({ f, sheet, item }) {

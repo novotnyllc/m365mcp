@@ -53,7 +53,7 @@ export const releasePins = {
     ["calendar.availability.schedule","1","KEli2HyEUdZgi7k0gez9s9e78NSW0mnBBBVGvDjQXEM",["Calendars.ReadBasic"]],
     ["calendar.work.occurrences","1","7TYLz_daSX_C9X-VNOWLpa8boE_Di7Ix0LZ3qtvyYZw",["Calendars.Read"]],
     ["calendar.work.recurrences","1","lu0mZmoxjQnj1P2DTUASNmfuM0cOehwOmXvRDtoUnpc",["Calendars.Read"]],
-    ["excel.worksheets.list","1","2yU38Iyz44JRZ6FYHRs0XUemjMrtu70xn4AA2iuawUw",["Files.ReadWrite"]],
+    ["excel.worksheets.list","2","m52EVVNpZVpmYNf9YwlYiCpo9t4a607K3Arn0FxSM2I",["Files.ReadWrite"]],
     ["excel.tables.list","1","kTq97Y1Mt8ANwza6oA1L7nYfWVTMildr0i1sh5eC4_4",["Files.ReadWrite"]],
     ["excel.names.list","1","RHgKbf8wYB7JvLymMV5TNbf-MkhJ6EerrZUMCrxxhwA",["Files.ReadWrite"]],
     ["excel.worksheet.get","1","H_0zZukObP5uKRBqE_EMEfI66_nXvIplhS6PdTLHe0Y",["Files.ReadWrite"]],
@@ -648,8 +648,8 @@ export const releasePins = {
     ["files.text.replaceInRoot","6","6NhFIY4lyjVINr-NGSNAU0YneSw8LyZsk7_hxk6szy0",["Files.ReadWrite"]],
     ["files.docx.replaceInRoot","6","OXd7xp1D1DwGkLLwF2NM5vDs26aRHYy20NQAs5u-E9o",["Files.ReadWrite"]],
     ["files.pptx.replaceInRoot","6","IkOwyrMpUaz8lHk-pC8BHryMWc3zMI2YYMHjpjOTJOo",["Files.ReadWrite"]],
-    ["excel.comments.create","1","lpOC5EaNY0kcaosLfCwUTlCGQMSt-JAdqTF8JoamIEI",["Files.ReadWrite"]],
-    ["excel.worksheets.add","1","chIpF7UziK4QqcAiW8QC6A4GbxtLAq9c6U4to-Gx1bA",["Files.ReadWrite"]],
+    ["excel.comments.create","1","KS2Wh8wX-9Nxdni5Xb8huTySk9iEg-nx7LpW9YaOOuw",["Files.ReadWrite"]],
+    ["excel.worksheets.add","1","vlk1bAvv9Ffif9G9hMmKJhbixVAdZ2cjbuDFDd5HcqQ",["Files.ReadWrite"]],
   ],
   programReads: [
     "calendar.groups.list",
@@ -888,5 +888,5 @@ export const releasePins = {
     ["teams.chats.programs","JIHjOPn5q83zJ3-I-O2WvHXuY20ST_N6Tb0qFhqCpSw",null,[]],
   ],
   search: "FaAfJZIpRXtQ91kkPnvFeXJMuKXzvrOhuiEi_m5AG6g",
-  authority: "slWIDRpP6t1gIV4OGQHGXRtqh7_DVxaKswXnfQ_Zmpk",
+  authority: "NSBt6v_y3GoFbNHlouvzl-uInZsdETxDkfQ9GHKyHY8",
 } as const satisfies ReleasePins;

@@ -930,3 +930,71 @@ test("changing file reference producers retires old consumer and topic grants ac
   assert.deepEqual(await inspect(original), retained.toSorted());
   assert.deepEqual(await inspect(fresh), retained.toSorted());
 });
+
+const sheets = "excel.worksheets.list";
+const addSheet = "excel.worksheets.add";
+const postComment = "excel.comments.create";
+const bookActions = [sheets, addSheet, postComment];
+
+test("an exact workbook lookup allows only the three selected Excel consumers", async t => {
+  const catalog = release.rights.filter(r => r.id.startsWith("excel.") || rootLookup.includes(r.id));
+  const requiringName = catalog.filter(r => r.requiresAny?.some(group => group.includes(byName)));
+  assert.deepEqual(requiringName.map(r => r.id).sort(), bookActions.toSorted());
+  const selected = (...ids) => ({ rights: catalog.filter(r => ids.includes(r.id)) });
+  const grant = selected(...rootLookup, ...bookActions);
+  assert.equal(release.canRead(grant, sheets), true);
+  assert.equal(release.canPropose(grant, postComment), true);
+  assert.equal(release.canPropose(selected(...rootLookup, addSheet), addSheet), true);
+  assert.equal(release.canPropose(selected(...rootLookup, postComment), postComment), false);
+  assert.equal(release.canPropose(selected(...rootLookup, sheets)), false);
+  for (const required of rootLookup) {
+    const missing = { rights: grant.rights.filter(r => r.id !== required) };
+    assert.equal(release.canRead(missing, sheets), false);
+    assert.equal(release.canPropose(missing), false);
+  }
+  const all = { rights: [...catalog, ...release.programRights] };
+  for (const { id } of catalog.filter(r => r.id.startsWith("excel.") && r.effect === "read"))
+    assert.equal(release.canRead(all, id), id === sheets, id);
+  for (const id of [byName, ...bookActions]) assert.ok(!release.allowedPrograms(all).has(id));
+  const f = configure(t, catalog);
+  const consent = await f.review([...rootLookup, postComment]);
+  assert.ok((await consent.text()).includes('role="alert"'));
+  for (const id of [sheets, addSheet]) {
+    const ids = [...rootLookup, id];
+    const grant = await f.connect(ids);
+    assert.deepEqual((await (await f.call(grant.access_token)).json()).rights.sort(), ids.toSorted());
+  }
+});
+
+test("upgrades and rollbacks retire only the three changed Excel authorities", async t => {
+  const old = new Map([
+    [sheets, "2yU38Iyz44JRZ6FYHRs0XUemjMrtu70xn4AA2iuawUw"],
+    [postComment, "lpOC5EaNY0kcaosLfCwUTlCGQMSt-JAdqTF8JoamIEI"],
+    [addSheet, "chIpF7UziK4QqcAiW8QC6A4GbxtLAq9c6U4to-Gx1bA"],
+  ]);
+  const kept = [...rootLookup, rootList, "excel.tables.list"];
+  const ids = [...kept, ...bookActions];
+  const current = release.rights.filter(r => ids.includes(r.id));
+  const previous = current.map(right => {
+    const limits = old.get(right.id);
+    if (!limits) return right;
+    return { ...right, revision: "1", limits,
+      requiresAny: right.requiresAny.map(group => group.filter(source => source !== byName)) };
+  });
+  const f = configure(t, previous);
+  const inspect = async grant => (await (await f.call(grant.access_token)).json()).rights.sort();
+  const original = await f.connect(ids);
+  assert.deepEqual(await inspect(original), ids.toSorted());
+  f.options.rights = current;
+  f.restart();
+  assert.deepEqual(await inspect(original), kept.toSorted());
+  const renewed = await f.connect(ids);
+  assert.deepEqual(await inspect(renewed), ids.toSorted());
+  f.options.rights = previous;
+  f.restart();
+  assert.deepEqual(await inspect(renewed), kept.toSorted());
+  assert.deepEqual(await inspect(original), kept.toSorted());
+  f.options.rights = current;
+  f.restart();
+  assert.deepEqual(await inspect(renewed), kept.toSorted());
+});

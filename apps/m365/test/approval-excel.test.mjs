@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { Keyring } from "@m365mcp/broker/src/state.ts";
+import { rootChildren } from "@m365mcp/graph/src/reads/files.ts";
+import { MailReader } from "@m365mcp/graph/src/transport.ts";
+import { cursors } from "../src/cursors.ts";
+import { release } from "../src/release-selection.ts";
 import { exampleDriveId } from "@m365mcp/graph/src/drive-example.ts";
 import { changes } from "@m365mcp/graph/src/changes/excel.ts";
 import { extraChanges } from "@m365mcp/graph/src/registry.ts";
@@ -107,3 +112,26 @@ for (const add of [true, false]) {
     assert.equal(calls.filter(r => r.method === "POST" && r.url.endsWith(add ? "/worksheets/add" : "/comments")).length, 1);
   });
 }
+
+test("worksheet search still rejects an exact-name result when the grant also includes a listing", async t => {
+  const { f, account, request, calls, sql, item, readWorkbook } = await fixture(t, false, true, [rootChildren]);
+  const { driveId, driveItemId } = request.args;
+  const op = "excel.worksheets.list";
+  const { grant } = account;
+  assert.ok(grant.rights.some(right => right.id === rootChildren.right.id));
+  assert.ok(release.canRead(grant, op));
+  const pages = cursors(sql, new Keyring(f.env, f.options.audience));
+  const reader = new MailReader(g => pages.store(g, "mail"), sql, release.reads);
+  const before = calls.length;
+  const args = { query: "Summary", limit: 2, sources: [{ op, args: { driveId, driveItemId } }] };
+  await assert.rejects(release.search(grant, reader, pages.store(grant, "search"), args), { code: "unavailable" });
+  assert.equal(calls.length, before);
+
+  // The same workbook, grant and search become valid with a listing-issued reference.
+  f.graph = () => Response.json({ value: [item] });
+  const listed = await account.read(rootChildren.right.id, { driveId });
+  args.sources[0].args.driveItemId = listed.items[0].id;
+  f.graph = readWorkbook;
+  const result = await release.search(grant, reader, pages.store(grant, "search"), args);
+  assert.deepEqual(result.items.map(i => [i.op, i.title]), [[op, "Summary"]]);
+});
