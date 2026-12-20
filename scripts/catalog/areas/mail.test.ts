@@ -126,7 +126,7 @@ test("Mail proofs use named own-mailbox GETs and preserve the documented Inbox a
         row.projection === proof.projection && row.preconditions === proof.preconditions));
     }
   }
-  const omissions = [...resolutions, ...deltaResolutions].filter(r => r.kind === "omission" && r.effect === "read" && r.target === "me")
+  const omissions = resolutions.filter(r => r.kind === "omission" && r.effect === "read" && r.target === "me")
     .map(r => r.sourceId);
   assert.deepEqual(omissions, [
     "v1.0:api/mailfolder-list-messagerules.md#GET /me/mailFolders/inbox/messageRules",
@@ -137,14 +137,15 @@ test("Mail proofs use named own-mailbox GETs and preserve the documented Inbox a
     "v1.0:api/message-delta.md#GET /me/mailFolders/{}/messages/delta",
     "v1.0:api/note-delta.md#GET /me/notes/delta",
   ]);
-  assert.deepEqual([...resolutions, ...deltaResolutions].filter(r => r.kind === "alternate" && r.sourceId.startsWith("beta:api/")).map(r => r.sourceId),
+  assert.deepEqual(resolutions.filter(r => r.kind === "alternate" && r.sourceId.startsWith("beta:api/")).map(r => r.sourceId),
     omissions.map(id => id.replace("v1.0:", "beta:")));
 });
 
 test("Mail changes require an independent item check except for the two fixed root creations", () => {
   const seen: string[] = [];
   for (const proof of resolutions) {
-    if (proof.kind === "excluded" || proof.effect === "read" || actionResolutions.includes(proof) || proof === ruleResolution) continue;
+    if (proof.kind === "excluded" || proof.effect === "read" || actionResolutions.includes(proof) ||
+        proof === ruleResolution || proof === copyResolution) continue;
     assert.equal(proof.effect, "write");
     assert.equal(proof.familyEffect, "write");
     assert.equal(proof.target, "me");
@@ -305,8 +306,15 @@ test("every mail delta proof binds the reviewed projection and temporary marker 
 
 test("copy requires one own-mailbox action with independent source, alias, ancestry and preservation proofs", () => {
   const proof = copyResolution;
+  assert.ok(resolutions.includes(proof));
   assert.ok(proof.kind === "selected" && proof.preflights);
   assert.equal(proof.familyEffect, "copy");
+  assert.equal(operation(proof.method, proof.path, [proof.documentation], proof.version)?.effect, proof.familyEffect);
+  assert.equal(proof.effect, "write");
+  assert.equal(proof.method, "POST");
+  assert.equal(proof.target, "me");
+  assert.equal(proof.scope, "Mail.ReadWrite");
+  assert.equal(proof.path, "/me/messages/{message-id}/copy");
   assert.equal(proof.sourceId, "v1.0:me.messages.message.copy");
   const [candidate] = trustedChanges([copy], []);
   assert.ok(candidate);

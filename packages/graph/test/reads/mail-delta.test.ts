@@ -4,6 +4,7 @@ import test, { type TestContext } from "node:test";
 import { mailDeltaLink, mailDeltaSpecs, mailNextLink, validateMailDelta } from "../../src/mail-delta.ts";
 import { reads } from "../../src/reads/mail.ts";
 import { mailDeltaReads } from "../../src/reads/mail-delta.ts";
+import { evidenceReads, extraReads } from "../../src/registry.ts";
 import { referencePattern } from "../../src/references.ts";
 import { MailReader, pageExpiry, type CursorStore, type GraphGrant } from "../../src/transport.ts";
 
@@ -160,5 +161,13 @@ test("mail continuation rejects drift, ambiguous rounds, overlapping keys and ma
     validateMailDelta(base);
     assert.throws(() => validateMailDelta({ ...base, version: "beta" }));
     assert.throws(() => validateMailDelta({ ...base, fields: { ...spec.fields, body: "string" } }));
+  }
+});
+
+test("only offline source evidence can select the three temporary change feeds", () => {
+  assert.equal(mailDeltaReads.length, 3);
+  for (const read of mailDeltaReads) {
+    assert.ok(evidenceReads.includes(read));
+    assert.ok(!extraReads.some(registered => registered.right.id === read.right.id));
   }
 });

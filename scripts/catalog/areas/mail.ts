@@ -535,4 +535,5 @@ export const deltaResolutions = [
 
 export const resolutions: readonly Resolution[] = [
   ...mailboxResolutions, ...actionResolutions, ruleResolution, ...sharedResolutions, ...groupResolutions,
+  ...deltaResolutions, copyResolution,
 ];

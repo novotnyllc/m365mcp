@@ -3,6 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { defineChange } from "../../src/change.ts";
 import { copy } from "../../src/changes/mail-actions.ts";
+import { evidenceChanges, extraChanges } from "../../src/registry.ts";
 import { rights } from "../../src/mail.ts";
 import { reads } from "../../src/reads/mail.ts";
 import { MailReader, type CursorStore, type GraphGrant } from "../../src/transport.ts";
@@ -79,6 +80,8 @@ async function setup(t: TestContext) {
 
 test("copy binds the verified destination, both paths and senders and verifies preservation after the sole POST", async t => {
   const { plan, calls, responses } = await setup(t);
+  assert.ok(evidenceChanges.includes(copy));
+  assert.ok(!extraChanges.some(change => change.right.id === copy.right.id));
   assert.deepEqual(copy.right.requiresRights, ["mail.read"]);
   assert.deepEqual(copy.right.requiresAny, [["mail.messages.targets"], ["mail.folders.get"]]);
   assert.equal(copy.operation.right, "mail.copy");

@@ -87,10 +87,11 @@ function setup(t: TestContext, selected = contracts) {
   return { grant, reader, store, calls, queue, pass, read, members };
 }
 
-test("only the reviewed direct group metadata reads are eligible as offline evidence", () => {
+test("group directory proofs stay out of the approved group mail candidates", () => {
   assert.equal(contracts.length, 12);
   assert.equal(groupDirectoryReads.length, 3);
   for (const read of groupDirectoryReads) {
+    assert.ok(evidenceReads.includes(read));
     assert.ok(!extraReads.some(registered => registered.right.id === read.right.id));
     assert.equal(read.operation.effect, "read");
     assert.deepEqual(read.right.scopes, ["GroupMember.Read.All"]);
@@ -98,7 +99,7 @@ test("only the reviewed direct group metadata reads are eligible as offline evid
   }
   for (const read of contracts) {
     assert.ok(evidenceReads.includes(read));
-    assert.ok(!extraReads.includes(read));
+    assert.ok(extraReads.includes(read));
     assert.equal(read.operation.effect, "read");
     assert.equal(read.operation.args.additionalProperties, false);
     assert.deepEqual(read.right.scopes, [read === groupMembership ? "GroupMember.Read.All" : "Group-Conversation.Read.All"]);
