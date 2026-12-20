@@ -6,6 +6,7 @@ import { calendarChecks, calendarWindow, namedCalendar, schedulePolicy, schedule
 import { checkHostedType, teamsMessage, tenantParticipant, validateTeams } from "./teams-text.ts";
 import { isTaskDelta, taskRow, validateTaskData, type TaskData } from "./task-data.ts";
 import { pagePart, sitePolicy, siteQuery } from "./site-guard.ts";
+import { sharedPolicy, type Workload } from "./shared-peer.ts";
 import { inboxSegment, mailboxProbe, memberAccount, memberDigest, memberFields, sharedMailPolicy } from "./shared-mail.ts";
 import { attachmentHelpers, attachmentParent } from "./attachment-parent.ts";
 import { mediaSpec, type Media } from "./media.ts";
@@ -33,7 +34,7 @@ export type ReadSpec = ReferenceRules & {
   fields: Fields; paging: "single" | "page"; args?: Readonly<Record<string, Arg>>; ids?: Bindings;
 } & (
   { method: "GET"; driveSearch?: true; mailAttachmentParent?: true; taskData?: TaskData; binary?: Media; skipSelect?: true; skipTop?: true; pagingKey?: "$skip" | "$skiptoken" | "$skipToken";
-    sharedMailbox?: true; sharedMailboxMember?: true;
+    sharedMailbox?: true; sharedMailboxMember?: true; sharedMember?: Workload; sharedResource?: Workload;
     teamsText?: true; teamsUser?: true;
     calendarWindow?: true; calendarShared?: boolean;
     workbook?: true; expandParent?: "parentNotebook" | "parentSectionGroup" | "parentSection";
@@ -108,14 +109,16 @@ function validateRoot(spec: ReadSpec) {
 function parameters(spec: ReadSpec) {
   validateTeams(spec);
   const { args = {}, ids = {} } = spec;
+  const bound = new Set<string>();
+  const shared = sharedPolicy(spec, bound);
   const shape: Record<string, z.ZodType> = {};
   const types: string[] = [];
   for (const [key, type] of Object.entries(args)) {
     requireSpec(fieldName(key) && Object.hasOwn(inputs, type) &&
       !/^((account|tenant|profile|grant|client)(Id)?|revision|rev|op|url|path|method|version|scope|cursor|limit|filter)$/i.test(key));
-    // All resource IDs are opaque handles. The sole user-entered identifier is
-    // the documented join code lookup, never an online meeting resource path.
-    if (identifier(type) && !Object.hasOwn(spec.consumes ?? {}, key)) {
+    // Only two external selectors enter dedicated lookup routes: a meeting
+    // join code or a known contacts folder under a verified member.
+    if (identifier(type) && !Object.hasOwn(spec.consumes ?? {}, key) && !(shared?.knownFolder && key === "knownFolder")) {
       requireSpec(key === "joinMeetingId" && type === "id" && spec.method === "GET" &&
         spec.op === "meetings.online.find" && spec.path === "/me/onlineMeetings" && spec.version === "v1.0" &&
         spec.operationId === "me.ListOnlineMeetings" && spec.documentation === "onlinemeeting-get" &&
@@ -125,7 +128,7 @@ function parameters(spec: ReadSpec) {
     }
     if (type === "a1") requireSpec(key === "address" && spec.method === "GET" && spec.workbook);
     if (type === "number") requireSpec(spec.method === "POST" && spec.workbook);
-    if (type === "smtp" && !(spec.method === "GET" && spec.sharedMailboxMember)) requireSpec(key === "email" && spec.method === "GET" && spec.path === "/users" &&
+    if (type === "smtp" && !(spec.method === "GET" && (spec.sharedMailboxMember || spec.sharedMember))) requireSpec(key === "email" && spec.method === "GET" && spec.path === "/users" &&
       spec.version === "v1.0" && spec.documentation === "user-list" && spec.scope === "User.ReadBasic.All" &&
       spec.filter?.field === "mail" && spec.filter.arg === key && spec.filter.op === "eq" &&
       spec.fields.mail === "string" && !spec.skipSelect && Object.keys(spec.fields).every(k => k === "mail" || k === "displayName"));
@@ -137,7 +140,6 @@ function parameters(spec: ReadSpec) {
     const scalar = type === "integer" ? "number" : type === "boolean" || type === "number" ? type : "string";
     types.push(key + ":" + (type === "smtpList" ? "string[]" : scalar));
   }
-  const bound = new Set<string>();
   const slots = new Set<string>();
   let cells: "range" | "row" | undefined;
   const parts = spec.path.split("/");
@@ -166,7 +168,8 @@ function parameters(spec: ReadSpec) {
     const slot = /^\{([a-zA-Z][\w-]*|id\|name)\}$/.exec(segment)?.[1];
     requireSpec(slot && Object.hasOwn(ids, slot));
     const key = ids[slot];
-    requireSpec(key && identifier(args[key]) && spec.consumes?.[key]);
+    requireSpec(key && identifier(args[key]) && (spec.consumes?.[key] ||
+      shared?.knownFolder && slot === "contactFolder-id" && key === "knownFolder"));
     if (slot === "id|name") requireSpec(args[key] === "bracedGuid" || spec.workbook && args[key] === "id");
     slots.add(slot);
     bound.add(key);
@@ -266,7 +269,18 @@ function parameters(spec: ReadSpec) {
         spec.produces?.field === "id" && !spec.fields.owner);
     }
     if (spec.fileEvidence !== undefined) {
+      const folder = spec.consumes?.driveItemId;
       requireSpec(spec.fileEvidence === true && spec.localItem && !spec.skipSelect &&
+        spec.version === "v1.0" && spec.scope === "Files.Read" && spec.paging === "page" &&
+        spec.documentation === "driveitem-list-children" && spec.ids?.["drive-id"] === "driveId" &&
+        spec.consumes?.driveId?.from.join() === "files.drives.list" &&
+        (spec.op === "files.drive.root.children.list" ?
+          spec.path === "/drives/{drive-id}/root/children" && !folder &&
+          spec.operationId === "v1.0:resources/onedrive.md#GET /drives/{}/root/children" :
+          spec.op === "files.drive.item.children.list" && spec.operationId === "drives.items.ListChildren" &&
+          spec.path === "/drives/{drive-id}/items/{driveItem-id}/children" && spec.ids["driveItem-id"] === "driveItemId" &&
+          folder?.kind === "files.driveItem" && folder.parents?.join() === "driveId" && !folder.global &&
+          folder.from.every(op => op === "files.drive.root.children.list" || op === "files.drive.item.children.list")) &&
         spec.produces?.kind === "files.driveItem" && spec.produces.field === "id" && spec.fields.id === "driveItemId" &&
         fileChecks.every(key => ["id", "name", "size"].includes(key) || !spec.fields[key]) &&
         spec.consumes?.driveId?.kind === "files.drive" && spec.matchArgs?.["parentReference.driveId"] === "driveId");
@@ -303,18 +317,17 @@ function parameters(spec: ReadSpec) {
     }
   }
   requireSpec(bound.size === Object.keys(args).length);
-  if (spec.paging === "page" && !(spec.method === "GET" ? spec.skipTop || spec.sharedMailboxMember : spec.schedule)) {
+  if (spec.paging === "page" && !(spec.method === "GET" ? spec.skipTop || spec.sharedMailboxMember || spec.sharedMember : spec.schedule)) {
     shape.limit = z.int().min(1).max(10).optional();
     types.push("limit?:number");
   }
-  return { binaryHelpers, sharedMailboxHelpers, window, cells, schema: z.strictObject(shape), params: types.join(",") };
+  return { binaryHelpers, sharedMailboxHelpers, shared, window, cells, schema: z.strictObject(shape), params: types.join(",") };
 }
 
 // Projection has already validated field names and bounded the depth. Include
 // wrapper and array keys in the path so a nested ID cannot pass a top-level check.
 function checkIdentifierOutputs(spec: ReadSpec, terminal: boolean) {
-  // parameters() pins the only typed, unsealed input to the meeting join-code
-  // lookup. Its equality filter also verifies the same caller-supplied code.
+  // A join code may only echo its verified, caller-supplied value.
   const joinCode = spec.method === "GET" && spec.op === "meetings.online.find" &&
     spec.args?.joinMeetingId === "id" && !spec.consumes?.joinMeetingId &&
     spec.filter?.field === "joinMeetingIdSettings/joinMeetingId" && spec.filter.arg === "joinMeetingId" &&
@@ -338,8 +351,8 @@ export function defineRead(descriptor: ReadSpec) {
   requireSpec((version === "v1.0" || version === "beta") && (method === "GET" || method === "POST") &&
     (paging === "page" || paging === "single") && operationId.trim() && /^[\w.-]+$/.test(documentation) &&
     /^[a-zA-Z][\w-]*(?:\.[\w-]+)+$/.test(scope));
-  const { schema, params, binaryHelpers, sharedMailboxHelpers, window, cells } = parameters(spec);
-  const memberLookup = spec.method === "GET" && spec.sharedMailboxMember;
+  const { schema, params, binaryHelpers, sharedMailboxHelpers, shared, window, cells } = parameters(spec);
+  const memberLookup = spec.method === "GET" && (spec.sharedMailboxMember || !!spec.sharedMember);
   const mailAttachmentHelpers = spec.method === "GET" && spec.mailAttachmentParent !== undefined ?
     attachmentHelpers(spec) : undefined;
   const binary = spec.method === "GET" ? spec.binary : undefined;
@@ -359,7 +372,8 @@ export function defineRead(descriptor: ReadSpec) {
   if (itemKey) requireSpec(spec.fields.id === spec.args?.[itemKey] ||
     (spec.fields.id === "id" && spec.args?.[itemKey] === "guid"));
   const termSet = spec.method === "GET" && spec.termSet;
-  const keys = [...new Set(Object.values(spec.ids ?? {}))];
+  const keys = [...new Set(Object.values(spec.ids ?? {}))].filter(key => !(shared?.knownFolder && key === "knownFolder"));
+  if (shared?.calendarId) keys.push("calendarId");
   const workbook = spec.workbook;
   const root = spec.method === "GET" && spec.rootEvidence;
   if (workbook || root) keys.unshift("driveId");
@@ -430,6 +444,8 @@ export function defineRead(descriptor: ReadSpec) {
   if (spec.method === "GET" && spec.workbookEvidence) for (const key of workbookFields) select.add(key);
   if (spec.method === "GET" && spec.fileEvidence) for (const key of fileChecks) select.add(key);
   if (memberLookup) for (const field of memberFields) select.add(field);
+  if (spec.method === "GET" && spec.sharedMember) select.add("accountEnabled");
+  for (const field of shared?.adapter.select ?? []) select.add(field);
   const continuation = !single && method === "GET" && !workbook && !memberLookup;
   const cursors = continuation ? ",cursor?:string" + (isTaskDelta(taskData) ? ",deltaCursor?:string" : "") : "";
   const result = `{items:${fields.type}[],complete:boolean${cursors}}`;
@@ -445,6 +461,7 @@ export function defineRead(descriptor: ReadSpec) {
     preconditions: JSON.stringify({ args: spec.args, ids: spec.ids, produces, consumes,
       ...(spec.method === "GET" ? { filter: spec.filter, skipSelect: spec.skipSelect,
         sharedMailboxMember: spec.sharedMailboxMember, sharedMailbox: spec.sharedMailbox, sharedMailboxHelpers,
+        sharedMember: spec.sharedMember, sharedResource: spec.sharedResource, sharedHelpers: shared?.helpers,
         teamsText: spec.teamsText, teamsUser: spec.teamsUser,
         binary, binaryHelpers, mailAttachmentHelpers, taskData, deltaExpand: taskData === "delta" ? "details" : undefined, calendarWindowDays: spec.calendarWindow && windowDays, calendarShared: spec.calendarShared,
         workbookHelpers: workbook ? workbookHelpers(operationId, op) : undefined,
@@ -503,7 +520,7 @@ export function defineRead(descriptor: ReadSpec) {
       body = scheduled?.body ?? JSON.stringify(Object.fromEntries(Object.entries(spec.body).map(([name, key]) => [name, args[key]])));
       if (new TextEncoder().encode(body).length > 16_384) throw new GraphError("too_large");
     }
-    const shared = spec.method === "GET" ? spec.calendarShared : undefined;
+    const sharedCalendar = spec.method === "GET" ? spec.calendarShared : undefined;
     function constrain(rows: unknown[]) {
       if (scheduled) return scheduled.order(rows);
       if (memberLookup && rows.length > 1) throw new GraphError("provider_error");
@@ -512,7 +529,7 @@ export function defineRead(descriptor: ReadSpec) {
         if (role !== null && typeof role !== "string") throw new GraphError("provider_error");
         return role === null;
       });
-      if (shared !== undefined) return rows.filter(row => namedCalendar(row, shared));
+      if (sharedCalendar !== undefined) return rows.filter(row => namedCalendar(row, sharedCalendar));
       return rows;
     }
     function project(row: unknown) {
@@ -545,7 +562,10 @@ export function defineRead(descriptor: ReadSpec) {
       if (spec.method === "GET" && spec.ownNotebook && property(row, ["userRole"]) !== "Owner") {
         throw new GraphError("provider_error");
       }
-      if (memberLookup) memberDigest(row, identity);
+      if (memberLookup) {
+        if (spec.sharedMember && property(row, ["accountEnabled"]) !== true) throw new GraphError("provider_error");
+        memberDigest(row, identity);
+      }
       if (cells) checkCells(cells, row, args.address);
       if (spec.documentation === "chatmessage-list-hostedcontents") checkHostedType(row);
       if (spec.method === "GET" && spec.teamsUser) tenantParticipant(row, identity?.tid);
@@ -569,9 +589,10 @@ export function defineRead(descriptor: ReadSpec) {
     const pagingKey = spec.method === "GET" && spec.channelToken ? "channel" :
       spec.method === "GET" ? spec.pagingKey ?? "graph" : "graph";
     const verifyParent = mailAttachmentHelpers ? attachmentParent(args) : undefined;
-    const verifyMember = sharedMailboxHelpers ? mailboxProbe(args.userId, identity) : undefined;
+    const verifyMember = sharedMailboxHelpers || shared ? mailboxProbe(args.userId, identity, shared?.lookup) : undefined;
+    const resource = shared && { args, adapter: shared.adapter, authority: shared.parent };
     return { url, method, body, single, size, project, constrain, skipTop, pagingKey, workbook, binary, taskData,
-      verifyParent, verifyMember, memberLookup };
+      verifyParent, verifyMember, memberLookup, resource };
   }
 
   const contract = Object.freeze({ operation: Object.freeze(operation), right, transport: Object.freeze(transport), plan, references });
