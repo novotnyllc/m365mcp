@@ -15,10 +15,14 @@ export class M365Broker extends DurableObject<BrokerEnv> {
   constructor(ctx: DurableObjectState, env: BrokerEnv) {
     super(ctx, env);
     const { sql } = ctx.storage;
-    const { store, invalidate, expire, nextExpiry } = cursors(sql, new Keyring(env, audience));
+    const { store, invalidate: purgeCursors, expire, nextExpiry } = cursors(sql, new Keyring(env, audience));
     const mail = new MailReader(grant => store(grant, "mail"), sql);
     this.#broker = new Broker(ctx.storage, env, {
-      name: "Microsoft 365", audience, rights, baseScopes, renderChoices, invalidate, expire, nextExpiry,
+      name: "Microsoft 365", audience, rights, baseScopes, renderChoices, expire, nextExpiry,
+      invalidate(lineage) {
+        mail.invalidate(lineage);
+        purgeCursors(lineage);
+      },
       handle: (request, grant) => mcp(request, grant, mail, store(grant, "discovery")),
     });
   }
