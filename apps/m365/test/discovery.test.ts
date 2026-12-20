@@ -85,6 +85,22 @@ test('mail signatures and details match real argument validation without invokin
   }
 });
 
+test('each localized operation label ranks its authorized signature first', async () => {
+  const store = storage();
+  for (const action of operations) {
+    for (const [locale, task] of Object.entries(action.label)) {
+      const result = await discover(grant(), { task, locale }, store);
+      assert.ok(result.split('\n')[1]?.startsWith(action.signature), task);
+    }
+  }
+  const mixed = await discover(grant(), { task: '  VER MENSAJES  ', locale: 'ja' }, store);
+  assert.match(mixed, /^rev opaque\nmail\.list\(/);
+  await assert.rejects(discover(grant([]), { task: 'Ver mensajes' }, store), { code: 'unavailable' });
+  const off = await discover(grant([], [read]), { task: 'Ver mensajes' }, store);
+  assert.match(off, /mail.read Read mail off/);
+  assert.doesNotMatch(off, /mail\.list|Outlook/);
+});
+
 test('ranked first three across languages, including unsegmented and mixed prompts', async () => {
   const tasks = [
     ['search', 'Find invoice matches', 'Busca las facturas', '請求書を探して'],

@@ -3,8 +3,9 @@ import test from "node:test";
 import { measure } from "./context-budget.mjs";
 
 test("two-account mail retrieval and complete JSON-RPC costs", async () => {
-  const { retrieval, startup, profiles, journeys, optionalProfiles } = await measure();
+  const { retrieval, exactLabels, startup, profiles, journeys, optionalProfiles } = await measure();
   assert.equal(retrieval.length, 12);
+  assert.deepEqual(exactLabels.map(row => [row.locale, row.hits]), [["en", 8], ["es", 8], ["ja", 8]]);
   assert.equal(journeys.length, 6);
   const tokens = frames => frames.reduce((n, frame) => n + frame.request.tokens + frame.response.tokens, 0);
   assert.equal(optionalProfiles.tokens, tokens(profiles));

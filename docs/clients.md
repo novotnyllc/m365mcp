@@ -1,6 +1,6 @@
 # Qualifying a Microsoft 365 MCP client
 
-Codex CLI 0.179.0 is a candidate based on source and public metadata. Live qualification is pending. Test each plugin, manual server, connector and host version separately. A successful login or a direct protocol test alone cannot establish which credential a host sends.
+Codex CLI 0.179.0 passed a loopback routing check with two named entries, one URL and distinct synthetic bearer credentials. Live OAuth and cross-tenant qualification are pending. Test each plugin, manual server, connector and host version separately. A successful login or a direct protocol test alone cannot establish which credential a host sends.
 
 ## Public preflight
 
@@ -37,16 +37,27 @@ codex mcp login mail_a --oauth-client-registration cimd --scopes mcp --no-browse
 codex mcp login mail_b --oauth-client-registration cimd --scopes mcp --no-browser
 ```
 
-With one invited identity, create independent grants for that identity and expect the same profile ID. Leave one grant Off and enable only the approved read on the other. This tests grant isolation only. To qualify simultaneous accounts, repeat with two invited synthetic identities in different organizations. With permission, enable the narrow read on both for the routing test and use distinct synthetic markers. Keep invitation changes and live mailbox data out of the test.
+Before granting access, submit consent with no selection. Expect `access_denied` and no authenticated connection. Then sign in twice with the same invited identity and enable the approved read independently on each entry. Expect the same profile ID and different grant revisions. This tests grant isolation only. To qualify simultaneous accounts, repeat with two invited synthetic identities in different organizations. With permission, enable the narrow read on both for the routing test and use distinct synthetic markers. Keep invitation changes and live mailbox data out of the test.
 
 ## Observe the host
 
-Use an already authorized native host tool surface with explicit server selection. The CLI administration commands above cannot call tools. If the surface cannot exercise both named entries, mark the run incomplete. Do not export credentials to a separate HTTP client.
+Use an authorized native host surface with explicit server selection. Do not export credentials to a separate HTTP client. If the surface cannot exercise both named entries, mark the run incomplete.
+
+For Codex, the [administrative protocol](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/app-server-protocol/src/protocol/v2/mcp.rs) supports the following sequence without a model turn. Keep responses in memory. Restrict network access to the approved test endpoints. Use only the isolated host profile, with analytics disabled and a static offline catalog. Never attach to an existing user thread or socket.
+
+1. Connect over private `codex app-server --stdio` pipes. Send `initialize` with a client name and version, then the `initialized` notification.
+2. Request `mcpServerStatus/list` separately with `{"serverName":"mail_a"}` and `{"serverName":"mail_b"}`. Check each listing before relying on the host cache.
+3. Request `thread/start` with `{"ephemeral":true,"approvalPolicy":"never","sandbox":"read-only"}` from the isolated test directory. Verify the returned thread is ephemeral with no saved path. Use only its ID for `mcpServer/tool/call` with `{"threadId":"<temporary ID>","server":"mail_a","tool":"get_me","arguments":{}}`. Repeat on B then A. Close the pipes after the test. Never issue `turn/start`.
+
+The loopback run returned the expected `structuredContent` on all three calls. Codex initialized with MCP `2025-06-18` and sent that version header on subsequent requests. Calls included `_meta.threadId` and `_meta.progressToken`. Treat these as untrusted client metadata. The fixture used no OAuth or Graph access and verified only explicit routing.
+
+## Live acceptance checks
 
 1. Inspect each host listing before use. Expect only `get_me`, `microsoft365_discover` and `microsoft365_execute`. Record whether the host honors `_meta["openai/profile"]`, calls automatically or needs explicit `get_me({})`. Check the structured profile against the intended identity in memory. IDs differ across accounts and survive label changes and reconnect. Optional labels can be absent. Reject extra selectors. Stop on a wrong valid profile and record a routing failure. Never retry on the other account.
-2. Alternate A, B, A. Discover with `{"topic":"mail.messages"}` on each. Use only an advertised read with its own revision and a controlled synthetic fixture. Verify the expected mailbox marker privately. In the isolation test, check Off hides the operation and rejects execution. Cross-connection revisions, cursors, approvals and receipts must fail before dispatch wherever supported.
+2. Alternate A, B, A. Discover with `{"topic":"mail.messages"}` on each. Use only an advertised read with its own revision and a controlled synthetic fixture. Verify the expected mailbox marker privately. Swap revisions and require rejection before dispatch. Obtain a cursor from a paged read on A. Repeat its operation and arguments on B with B’s valid revision and A’s cursor. Require denial, then verify the cursor still works on A. If no cursor is available mark that check untested. Check cross-grant approvals and receipts wherever supported.
 3. Repeat after token renewal and a cold host restart. Confirm actual refresh and the selected grant on each request with redacted broker evidence. Compare the initial warm listing, results after a grant change, a host refresh and a cold listing. Record stale labels, rights or operations and whether a manual refresh was needed. Cached entries must never retain authority.
-4. Revoke A at the broker while it remains configured. Verify A cannot read or renew even after restart and B is unaffected. [Local logout](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/cli/src/mcp_cmd.rs#L682-L695) deletes credentials. It cannot qualify immediate withdrawal on disconnect. Run `codex mcp logout mail_a`, repeat A's login and verify fresh consent starting Off, unchanged profile ID and rejected old revisions. Cancel a fresh authorization after revocation and verify no access returns.
-5. Revoke all test grants, confirm denial, then log out both entries and retire the disposable profile. Follow [operator recovery](recovery.md) for any uncertain cutoff.
+4. [Codex logout](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/cli/src/mcp_cmd.rs#L682-L695) deletes local credentials. Selective broker revocation and immediate withdrawal on disconnect remain unqualified for this client. Never extract tokens from the keyring. Only with a client supporting individual revocation, revoke A at the broker and verify A cannot read or renew after restart while B remains usable.
+5. With separate authorization, withdraw the disposable test identity’s invitation. This affects **both** connections for that identity. Confirm both lose read and renewal access. Verify old revisions remain invalid after eligibility is restored. Arrange this cutoff before local deletion so no orphaned grants remain.
+6. Run `codex mcp logout mail_a` and repeat A’s login. Verify consent starts with no selection, cancellation leaves access denied and a fresh grant preserves the profile ID without restoring the old revision. Repeat the authorized cutoff for remaining grants before logging out both entries and retiring the test profile. Follow [operator recovery](recovery.md) if cutoff is uncertain.
 
 Record only host and build versions, test mode, timings, counts and pass/fail/untested for profile handling, routing, isolation, renewal, cache refresh, local deletion, broker cutoff and reconnect. Exclude account identifiers, tool arguments, results and raw traces. Keep single-identity and cross-tenant outcomes separate.

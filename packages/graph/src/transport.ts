@@ -115,6 +115,18 @@ export class MailReader {
   }
 
   // Include the entire oldest minute so no rolling ten-minute interval can exceed the limit.
+  expire(now: number) {
+    this.#sql.exec("DELETE FROM mail_quota WHERE minute < ? AND blocked <= ?", Math.floor(now / 60_000) - 10, now);
+  }
+
+  nextExpiry() {
+    const [row] = this.#sql.exec("SELECT min(max((minute + 11) * 60000, blocked)) AS due FROM mail_quota");
+    if (row?.due === null) return null;
+    if (typeof row?.due !== "number") throw new GraphError("unavailable");
+    // Coalesce different Retry-After deadlines into a single cleanup per minute.
+    return Math.ceil(row.due / 60_000) * 60_000;
+  }
+
   #reserve(mailbox: string) {
     const now = Date.now();
     const minute = Math.floor(now / 60_000);
@@ -122,7 +134,7 @@ export class MailReader {
     for (const active of this.#active.values()) {
       if (active.mailbox === mailbox && ++count >= 4) throw new GraphError("throttled", 1);
     }
-    this.#sql.exec("DELETE FROM mail_quota WHERE minute < ? AND blocked <= ?", minute - 10, now);
+    this.expire(now);
     const [state] = this.#sql.exec(`SELECT coalesce(sum(requests),0) AS total, coalesce(max(blocked),0) AS untilMs
       FROM mail_quota WHERE mailbox = ?`, mailbox);
     if (typeof state?.total !== "number" || typeof state.untilMs !== "number") throw new GraphError("unavailable");
