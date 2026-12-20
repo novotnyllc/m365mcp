@@ -7,7 +7,7 @@ import { boundedText, parseUniqueJSON } from "@m365mcp/broker/src/body.ts";
 import type { Grant } from "@m365mcp/broker/src/oauth.ts";
 import { object } from "@m365mcp/graph/src/mail.ts";
 import type { CursorStore, MailReader } from "@m365mcp/graph/src/transport.ts";
-import { call, message, tools } from "./tools.ts";
+import { call, message, tools, type Changes } from "./tools.ts";
 
 const current = "2026-07-28";
 const legacy = ["2025-11-25", "2025-06-18"];
@@ -47,7 +47,7 @@ function accepts(headers: Headers) {
 }
 
 // SDK v1 handles the legacy envelopes. Modern HTTP carries metadata on each request, without a session.
-export async function mcp(request: Request, grant: Grant, mail: Pick<MailReader, "read">, store: CursorStore) {
+export async function mcp(request: Request, grant: Grant, mail: Pick<MailReader, "read">, store: CursorStore, changes?: Changes) {
   const { headers } = request;
   if (headers.has("origin") && headers.get("origin") !== new URL(request.url).origin) {
     return new Response(null, { status: 403, headers: privateHeaders });
@@ -107,7 +107,7 @@ export async function mcp(request: Request, grant: Grant, mail: Pick<MailReader,
     const invocationParams = invocation.safeParse(params);
     if (!invocationParams.success) return invalid();
     const { name, arguments: input = {} } = invocationParams.data;
-    const result = await call(grant, mail, store, name, input);
+    const result = await call(grant, mail, store, name, input, changes, meta.data["openai/readOnly"]);
     if (!result) return invalid();
     const limit = name !== "microsoft365_discover" ? 32768 : "op" in input ? 12288 : 4096;
     return done(result, limit);

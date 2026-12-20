@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import type { Grant, Right } from '@m365mcp/broker/src/oauth.ts';
-import { GraphError, operations, rights, type Operation } from '@m365mcp/graph/src/mail.ts';
+import { GraphError, type Operation } from '@m365mcp/graph/src/mail.ts';
+import { operations, rights } from '@m365mcp/graph/src/catalog.ts';
+import { newIntentId } from './effects.ts';
 import type { CursorStore } from '@m365mcp/graph/src/transport.ts';
 
 export type DiscoveryQuery = { topic?: string; op?: string; cursor?: string; task?: string; locale?: string };
@@ -16,7 +18,7 @@ type Option = {
   labels: Operation['label'];
   terms: string;
   context?: string;
-  actions: readonly (Omit<Operation, 'effect'> & { effect: string; terms: string; example: unknown })[];
+  actions: readonly (Omit<Operation, 'effect' | 'js'> & { effect: string; terms: string; example: unknown })[];
 };
 type Choice = Option & { status: Grant['eligible'][number]['status'] };
 const continuation = z.strictObject({
@@ -46,18 +48,47 @@ const mail: Option = {
   }),
 };
 
+const effectTerms: Record<string, string> = {
+  'mail.move': 'move file relocate mover archivar trasladar 移動 仕分け',
+  'mail.createDraft': 'create_draft create_a_draft new_draft draft_message draft_an_email compose crear_borrador nuevo_borrador redactar 下書きを作成 新規下書き',
+  'mail.createReply': 'reply respond response respuesta responder contestar 返信 返事',
+  'mail.editDraft': 'edit update modify change editar modificar cambiar actualizar 編集 修正 変更',
+  'mail.send': 'send enviar envía enviar_correo 送信 送って',
+};
+
+const changes: Option[] = operations.flatMap(action => {
+  if (action.effect === 'read') return [];
+  const right = rights.find(r => r.id === action.right);
+  const terms = effectTerms[action.op];
+  if (!right || !terms) throw new Error('Missing proposal metadata');
+  return [{
+    right, terms, labels: action.label,
+    ...(action.op === 'mail.editDraft' && { context: 'draft drafts borrador borradores 下書き' }),
+    actions: [{ ...action, terms }],
+  }];
+});
+
 const guidance = {
   en: {
+    propose: 'Approval required. Get a fresh intentId from op details.',
+    send: 'New messages only. Send drafts and prepared replies manually in Outlook.',
+    intent: 'Use this intentId within 10 minutes for one change only. Check {status:intentId} for its receipt. Never retry an uncertain change.',
     off: 'For the requested option only, reconnect Microsoft 365 in this client and select it. On fresh sign-in reselect any access to keep. Refresh tools and ask again. Enabling alone runs nothing.',
     pending: 'Wait for administrator approval.',
     clarify: 'Clarify which option is needed before changing access.',
   },
   es: {
+    propose: 'Requiere aprobación. Obtén un nuevo intentId en los detalles de la operación.',
+    send: 'Solo mensajes nuevos. Envía los borradores y las respuestas preparadas manualmente en Outlook.',
+    intent: 'Usa este intentId en 10 minutos para un solo cambio. Consulta {status:intentId} para ver el resultado. No repitas un cambio con resultado incierto.',
     off: 'Solo para la opción solicitada, vuelve a conectar Microsoft 365 en este cliente y selecciónala. Al iniciar sesión de nuevo, vuelve a elegir los permisos que quieras conservar. Actualiza las herramientas y pregunta otra vez. Activarla no ejecuta nada.',
     pending: 'Espera la aprobación del administrador.',
     clarify: 'Aclara qué opción necesitas antes de cambiar el acceso.',
   },
   ja: {
+    propose: '承認が必要です。操作の詳細から新しい intentId を取得してください。',
+    send: '新規メール専用です。下書きや作成済みの返信は Outlook で手動送信してください。',
+    intent: 'この intentId は10分以内に1つの変更にのみ使用してください。結果は {status:intentId} で確認してください。結果が不明な変更を再試行しないでください。',
     off: '必要な場合のみ、このクライアントで Microsoft 365 に再接続し、該当項目を選択してください。新規サインイン時は維持する権限も再選択し、ツールを更新して再度質問してください。有効にしただけでは実行されません。',
     pending: '管理者の承認をお待ちください。',
     clarify: 'アクセスを変更する前に必要な項目を確認してください。',
@@ -70,7 +101,10 @@ function row(choice: Choice, lang: Language) {
 }
 
 function signature(action: Option['actions'][number], lang: Language) {
-  return `${action.signature} | ${action.effect} ${action.source} · ${action.label[lang]}`;
+  const line = `${action.signature} | ${action.effect} ${action.source} · ${action.label[lang]}`;
+  if (action.effect === 'read') return line;
+  const manual = action.op === 'mail.send';
+  return `${line} ${guidance[lang].propose}${manual ? ' ' + guidance[lang].send : ''}`;
 }
 
 function rank(task: string, choices: Choice[], lang: Language): string {
@@ -88,10 +122,14 @@ function rank(task: string, choices: Choice[], lang: Language): string {
     return terms.split(' ').filter(term => term && (/\p{Script=Latin}/u.test(term)
       ? `_${words}_`.includes(`_${term}_`) : text.includes(term))).length;
   }
+  if (choices.some(c => c.right.id === 'mail.send' || c.right.id === 'mail.createReply') &&
+      score('', 'send enviar envía 送信 送って') && score('', 'draft drafts reply replies borrador borradores respuesta respuestas 下書き 返信')) {
+    return guidance[lang].send;
+  }
   const matches = choices.flatMap(choice => {
     const context = choice.context ? score(choice.right.id, choice.context) : 0;
     if (choice.context && !context) return [];
-    const base = score(choice.right.id, choice.terms);
+    const base = Object.values(choice.labels).some(value => normalize(value) === text) ? 100 : score(choice.right.id, choice.terms);
     if (choice.status !== 'on') return [{ choice, score: base && (base + context) * 2, line: row(choice, lang) }];
     // A broad workload match is only a fallback when no action matches.
     return choice.actions.map(a => {
@@ -154,7 +192,9 @@ export function createDiscovery(additions: readonly Option[]) {
           signature(action, locale),
           `requires ${choice.right.id} ${choice.right.scopes.join(' ')}`,
           `args ${JSON.stringify(action.args)}`,
-          `example ${JSON.stringify({ rev: grant.rev, op: action.op, args: action.example })}`,
+          ...(action.effect === 'read' ? [] : [guidance[locale].intent]),
+          `example ${JSON.stringify({ rev: grant.rev, op: action.op, args: action.example,
+            ...(action.effect !== 'read' && { intentId: newIntentId() }) })}`,
         ].join('\n'), detail);
       }
       throw new GraphError('unavailable');
@@ -222,4 +262,4 @@ export function createDiscovery(additions: readonly Option[]) {
   return { discover, topics, localizedLabel };
 }
 
-export const { discover, topics, localizedLabel } = createDiscovery([]);
+export const { discover, topics, localizedLabel } = createDiscovery(changes);

@@ -11,7 +11,8 @@ import { JSON_SCHEMA, load } from "js-yaml";
 
 const versions = ["v1.0", "beta"];
 type Selection = {
-  purpose: "mail" | "sign-in";
+  purpose: "mail" | "sign-in" | "mail-effect";
+  scope?: string;
   version: string;
   method: string;
   path: string;
@@ -65,7 +66,23 @@ const identity = new Map([
   ["/organization", "organization.organization.ListOrganization"],
 ]);
 
+const mailEffects = new Map([
+  ["POST /me/messages/{message-id}/move", "Mail.ReadWrite"],
+  ["POST /me/messages", "Mail.ReadWrite"],
+  ["POST /me/messages/{message-id}/createReply", "Mail.ReadWrite"],
+  ["PATCH /me/messages/{message-id}", "Mail.ReadWrite"],
+  ["POST /me/sendMail", "Mail.Send"],
+  ["GET /me/mailFolders/{mailFolder-id}", "Mail.ReadWrite"],
+]);
+
 export function checkPurpose(selection: Selection) {
+  const grant = mailEffects.get(selection.method + " " + selection.path);
+  if (grant || selection.purpose === "mail-effect") {
+    assert(grant && selection.purpose === "mail-effect" && selection.version === "v1.0" &&
+      selection.scope === grant, "invalid mail effect selection");
+    return;
+  }
+  assert.equal(selection.scope, undefined, "unexpected scope");
   const id = identity.get(selection.path);
   if (id) {
     assert(selection.purpose === "sign-in" && selection.method === "GET" &&
@@ -117,6 +134,7 @@ export function inventory(
       const deny = policy.excluded.find(s => s.method === method && path.endsWith(s.suffix))?.reason ?? reason;
       if (allow) {
         assert(!deny, "excluded route selected");
+        if (allow.purpose === "mail") assert.equal(method, "GET", "unexpected mail write");
         assert.equal(operationId, allow.operationId);
         assert(allow.reason.trim() && allow.documentation.trim(), "missing selection evidence");
       }
@@ -158,6 +176,7 @@ export function inventory(
     pendingDocs += pending.length;
     for (const gap of pending) gaps.push({ topic: gap.topic, subgroup: gap.subgroup, scopes });
     for (const s of selected.filter(s => s.documentation === slug)) {
+      if (s.scope) assert(scopes.includes(s.scope), "missing delegated scope in " + slug);
       assert(requests.has(template(s.method, s.path)), "missing documented request in " + slug);
     }
     const unresolved = pending.length > 0;
@@ -191,6 +210,7 @@ function check(stable: string, beta: string, archive: string, mode?: string) {
     });
     assert.equal(blob(readFileSync(join(dir, permissions))), lock.docs.permissionsBlob);
     for (const path of identity.keys()) assert(lock.selected.some(s => s.path === path), "missing sign-in selection");
+    assert.equal(lock.selected.filter(s => s.purpose === "mail-effect").length, mailEffects.size, "missing mail effect");
     assert(lock.selected.every(s => versions.includes(s.version)), "unrecognized selection version");
     assert(lock.omissions?.every(s => versions.includes(s.version)), "unrecognized exception version");
     const rows: Row[] = [];
