@@ -196,3 +196,23 @@ test("unsupported contact photo deletion and administrator methods do not remove
   assert.equal(classify(area, { ...tenant, version: "beta" })?.status, "excluded");
   assert.notEqual(classify(area, tenant)?.status, "excluded");
 });
+
+test("self profile visibility reads use their own item route, grant and protected collection", () => {
+  for (const name of ["account", "addresses", "anniversaries", "notes", "webAccounts", "websites"]) {
+    const op = "people.profile." + name;
+    const list = resolutions.find(row => row.kind !== "excluded" && row.transportId === op);
+    const item = resolutions.find(row => row.kind !== "excluded" && row.transportId === op + ".visibility");
+    assert(list?.kind === "selected" && item?.kind === "selected");
+    for (const proof of [list, item]) {
+      assert.equal(proof.method, "GET");
+      assert.equal(proof.scope, "User.Read");
+      assert.equal(proof.target, "me");
+      assert.equal(proof.version, "beta");
+    }
+    assert.equal(list.path, "/me/profile/" + name);
+    assert(item.path.startsWith(list.path + "/{"));
+    assert.deepEqual(JSON.parse(list.preconditions).produces, { field: "id", kind: op });
+    assert.deepEqual(JSON.parse(item.preconditions).consumes, { entryId: { kind: op, from: [op] } });
+    assert.deepEqual(Object.keys(JSON.parse(item.projection)), ["id", "allowedAudiences", "lastModifiedDateTime"]);
+  }
+});

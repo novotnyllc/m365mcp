@@ -4,6 +4,7 @@ import test, { type TestContext } from "node:test";
 import { evidenceReads, extraReads } from "../src/registry.ts";
 import { calendarMemberLookup, sharedCalendarReads } from "../src/reads/calendar-shared.ts";
 import { memberLookup as peopleMemberLookup, sharedPeopleReads } from "../src/reads/people-shared.ts";
+import { groupMembership, groupMailReads } from "../src/reads/mail-groups.ts";
 import { groupMailSpecs } from "../src/group-mail.ts";
 import { peopleRoute } from "../src/shared-people.ts";
 import { defineRead, type ReadContract } from "../src/contracts.ts";
@@ -166,10 +167,11 @@ test("a known contact folder seals only after member and access checks, and both
   assert.doesNotMatch(JSON.stringify(result), /Folder=|other|peer@example/);
 });
 
-test("delegated calendar and colleague contracts have evidence without default registration", () => {
-  for (const entry of [calendarMemberLookup, ...sharedCalendarReads, peopleMemberLookup, ...sharedPeopleReads]) {
+test("delegated calendar, colleague and group contracts have a single reviewed candidate for each authority", () => {
+  for (const entry of [calendarMemberLookup, ...sharedCalendarReads, peopleMemberLookup, ...sharedPeopleReads,
+    groupMembership, ...groupMailReads]) {
     assert.ok(evidenceReads.includes(entry));
-    assert.ok(!extraReads.some(read => read.operation.op === entry.operation.op));
+    assert.deepEqual(extraReads.filter(read => read.operation.op === entry.operation.op), [entry]);
   }
 });
 

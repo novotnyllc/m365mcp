@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { assertReadOnlyNavigation } from "../eligibility-readonly.ts";
 import { changes } from "../../../packages/graph/src/changes/tasks.ts";
-import { reads } from "../../../packages/graph/src/reads/tasks.ts";
+import { membershipPlans, personalActivity, reads } from "../../../packages/graph/src/reads/tasks.ts";
 import type { Resolution } from "../resolution.ts";
 import type { Area, Evidence, Family, Rule, Source } from "../families.ts";
 
@@ -350,7 +350,7 @@ export const area: Area = { topic: "Tasks", rules: [
   rule("planner-unified", unified), rule("rosters", roster), rule("business-scenarios", scenario),
 ] };
 
-const selections = new Map(reads.map(({ transport }) => [
+const selections = new Map([...reads, personalActivity, membershipPlans].map(({ transport }) => [
   transport.operationId.includes(":api/") ? transport.operationId : transport.version + ":" + transport.operationId,
   transport,
 ]));
@@ -427,6 +427,7 @@ export const resolutions: readonly Resolution[] = [
   equivalentRead("beta:me.todo.lists.tasks.ListChecklistItems", "Same parent pair, Tasks.Read and queryless checklist page."),
   equivalentRead("beta:me.todo.lists.tasks.ListLinkedResources", "Same parent pair, Tasks.Read and paged display and app names."),
   equivalentRead("beta:me.todo.lists.tasks.ListAttachments", "Same parent pair, Tasks.Read and paged name, size and type fields."),
+  selected("beta:groups.planner.ListPlans", "Recheck direct Microsoft 365 group membership before and after reading. Match the group container type and ID, and return summaries only."),
   selected("v1.0:groups.planner.ListPlans", "The team resource equates team and group IDs. Match the owner to a joined team before returning basic plan summaries."),
   selected("beta:api/plannerplan-delta.md#GET /groups/{}/planner/plans/delta",
     "Require the joined team and the matching group container. Bind the documented OData group key and delta state to the same group."),
@@ -439,6 +440,7 @@ export const resolutions: readonly Resolution[] = [
   selected("beta:planner.plans_v2.ListBuckets", "Bind the immutable planId of every Unified bucket to the original plan. Omit IDs and extensions."),
   selected("beta:planner.plans_v2.ListTasks", "Check the planId for each task before issuing references restricted to Unified tasks."),
   selected("beta:planner.GetTasks_v2", "The task resource has a unique ID. Check it against the Unified reference and retain all upstream read requirements."),
+  selected("beta:me.GetPlanner", "Count only returned favorite references. Restrict app-maintained access times to the last day and discard every title and ID."),
   selected("v1.0:me.planner.ListTasks", "Use the assigned-to-me collection directly without returning assignee maps."),
   selected("beta:me.planner.ListMyDayTasks", "Only My Day includes both user selections and due-today tasks."),
   selected("v1.0:me.planner.ListPlans", "Use the signed-in user's shared basic plans as the plan ID source."),

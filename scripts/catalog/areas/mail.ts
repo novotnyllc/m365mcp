@@ -1,5 +1,6 @@
 import { recall, unsubscribe } from "../../../packages/graph/src/changes/mail-actions.ts";
 import { changes, disableRule } from "../../../packages/graph/src/changes/mail.ts";
+import { groupMailReads } from "../../../packages/graph/src/reads/mail-groups.ts";
 import { sharedInboxReads } from "../../../packages/graph/src/reads/mail-shared.ts";
 import { reads } from "../../../packages/graph/src/reads/mail.ts";
 import type { Resolution } from "../resolution.ts";
@@ -320,7 +321,7 @@ export const area: Area = { topic: "Mail", rules: [
 
 // Bind the exact projected signature to each reviewed source. No continuation or retry can switch versions.
 function select(op: string, sourceId: string, reason: string, alternate?: string): Resolution[] {
-  const transport = [...reads, ...sharedInboxReads].find(entry => entry.operation.op === op)?.transport;
+  const transport = [...reads, ...sharedInboxReads, ...groupMailReads].find(entry => entry.operation.op === op)?.transport;
   if (!transport) throw new Error("Missing mail read " + op);
   const { id: transportId, operationId, ...candidate } = transport;
   const omission = sourceId === operationId;
@@ -482,6 +483,28 @@ export const sharedResolutions: readonly Resolution[] = [
     "Check the exact member, Inbox and listed message. A message attachment indicator does not grant access to attachments."),
 ];
 
+// Each nested chain has its own bound selectors. Do not equate a group-wide
+// thread with a thread reached through a particular conversation.
+const groupPairs = [
+  ["conversations", "groups.ListConversations", "Select topic, latest delivery and attachment flag. Omit top."],
+  ["threads", "groups.ListThreads", "Page the joined group's threads by topic, delivery and attachment status."],
+  ["thread", "groups.GetThreads", "Verify one group thread and its lock state."],
+  ["posts", "groups.threads.ListPosts", "Select only post metadata and match the original thread. Omit top."],
+  ["post", "groups.threads.GetPosts", "Match the group thread and post before returning dates and categories."],
+  ["attachments", "groups.threads.posts.ListAttachments", "Keep the group, thread and listed post. Select base attachment metadata only."],
+  ["conversationThreads", "groups.conversations.ListThreads", "Select thread metadata for one conversation. Omit top."],
+  ["conversationThread", "groups.conversations.GetThreads", "Verify one thread from the selected conversation and return its lock state."],
+  ["conversationPosts", "groups.conversations.threads.ListPosts", "Verify thread and conversation on every listed post. Omit top."],
+  ["conversationPost", "groups.conversations.threads.GetPosts", "Verify conversation, thread and post before returning dates and categories."],
+  ["conversationAttachments", "groups.conversations.threads.posts.ListAttachments", "Keep all four selectors from the verified post chain. Select only attachment metadata."],
+] as const;
+
+export const groupResolutions = groupPairs.flatMap(([op, operation, detail]) => select(
+  "mail.groups." + op, "v1.0:" + operation,
+  "Both references document the same delegated group GET. Require direct Unified membership before and after each stable request. " + detail,
+  "beta:" + operation,
+));
+
 export const resolutions: readonly Resolution[] = [
-  ...mailboxResolutions, ...actionResolutions, ruleResolution, ...sharedResolutions,
+  ...mailboxResolutions, ...actionResolutions, ruleResolution, ...sharedResolutions, ...groupResolutions,
 ];

@@ -70,7 +70,8 @@ async function connection(t, selection, ids) {
   const choices = await app.fetch(f.callback(await submit(login)));
   const html = await choices.clone().text();
   assert.equal(html.match(/name="right" value="/g)?.length, (selection?.rights ?? rights).length);
-  assert.ok(!html.includes(" checked") && !html.includes('value="mail.programs"'));
+  assert.doesNotMatch(html, /<input\b[^>]*\schecked(?=[\s=/>])/i);
+  assert.ok(!html.includes('value="mail.programs"'));
   const review = await submit(choices, ids);
   assert.ok((await review.clone().text()).includes('data-stage="review"'));
   const forward = await app.fetch(f.callback(await submit(review)));
@@ -181,6 +182,26 @@ test("shared provider scopes cannot substitute for local actions or protected pr
   assert.ok(!("intentId" in tools[2].inputSchema.properties));
   assert.equal(await execute({ op: tasks, args: {} }), "unavailable");
   assert.equal(await execute({ op: folder, args: {}, intentId: newIntentId() }), "unavailable");
+  assert.deepEqual(calls, []);
+});
+
+test("the release keeps group, profile and organizer reads separate under an approved scope union", async t => {
+  const selected = ["mail.groups.memberships", "people.directory.member", "people.profile.addresses",
+    "meetings.webinars.organizer", "tasks.planner.personalActivity"];
+  const unselected = ["mail.groups.conversations", "tasks.planner.membershipPlans", "people.shared.folder",
+    "people.colleague.photo", "calendar.shared.lookup", "calendar.shared.events", "people.profile.addresses.visibility",
+    "people.profile.anniversaries", "meetings.webinars.coOrganizer", "meetings.townhalls.organizer"];
+  const { discover, execute, calls } = await connection(t, release, selected);
+  for (const op of [...selected, ...unselected]) {
+    assert.equal(release.rights.find(right => right.id === op)?.readChoice.separate, true, op);
+    assert.ok(!release.programReads.some(read => read.right.id === op), op);
+    const detail = await discover({ op });
+    if (selected.includes(op)) assert.ok(detail.includes(op), op);
+    else {
+      assert.equal(detail, "unavailable", op);
+      assert.equal(await execute({ op, args: {} }), "unavailable", op);
+    }
+  }
   assert.deepEqual(calls, []);
 });
 

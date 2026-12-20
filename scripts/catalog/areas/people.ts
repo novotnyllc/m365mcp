@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { changes } from "../../../packages/graph/src/changes/people.ts";
+import { profileReads } from "../../../packages/graph/src/reads/people-profile.ts";
 import { sharedPeopleReads } from "../../../packages/graph/src/reads/people-shared.ts";
 import { reads } from "../../../packages/graph/src/reads/people.ts";
 import type { Resolution } from "../resolution.ts";
@@ -373,7 +374,7 @@ export const area: Area = {
   ],
 };
 
-const selections = new Map([...reads, ...sharedPeopleReads].map(({ transport }) => [
+const selections = new Map([...reads, ...sharedPeopleReads, ...profileReads].map(({ transport }) => [
   transport.operationId.includes(":") ? transport.operationId : transport.version + ":" + transport.operationId,
   transport,
 ]));
@@ -463,6 +464,18 @@ export const resolutions: readonly Resolution[] = [
     "Use the documented lowercase route and Contacts.Read for a JPEG bound to the original custom folder and contact."),
   primary("v1.0:me.GetPhoto", "Use the signed-in user’s existing User.Read scope for profile photo dimensions."),
   primary("v1.0:me.ListPhotos", "List sizes on the signed-in user’s profile with User.Read."),
+  primary("beta:me.profile.ListAccount", "Only region, account category and a protected account-entry reference are needed."),
+  primary("beta:me.profile.GetAccount", "Read the selected account entry’s audience and modification time without sign-in identifiers."),
+  primary("beta:me.profile.ListAddresses", "List address labels and general locations. Exclude street, postal code and mailbox details."),
+  primary("beta:me.profile.GetAddresses", "Use the selected address reference for its audience and modification time only."),
+  primary("beta:me.profile.ListAnniversaries", "Read the signed-in user’s anniversary dates and types without who created them."),
+  primary("beta:me.profile.GetAnniversaries", "Read the audience and modification time of the selected anniversary."),
+  primary("beta:me.profile.ListNotes", "Keep the selected user’s own profile note titles separate from messages and note bodies."),
+  primary("beta:me.profile.GetNotes", "Read profile note visibility and modification time without opening the note body."),
+  primary("beta:me.profile.ListWebAccounts", "Use web service names without web IDs, links, status messages or descriptions."),
+  primary("beta:me.profile.GetWebAccounts", "Read visibility and modification time for the selected web account entry."),
+  primary("beta:me.profile.ListWebsites", "Use website names without descriptions, linked destinations or creator details."),
+  primary("beta:me.profile.GetWebsites", "Check the selected website entry’s audience and modification time."),
   primary("beta:me.profile.ListNames", "Profile-specific display names and language tags omit other name forms and attribution."),
   primary("beta:me.profile.ListEmails", "Read typed email addresses on the personal profile without account identifiers."),
   primary("beta:me.profile.ListPhones", "Read personal profile numbers and types independently of Outlook contacts."),
