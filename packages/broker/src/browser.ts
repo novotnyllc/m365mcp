@@ -81,13 +81,14 @@ export class Browser {
     const { vault, version } = this.authority;
     const stamp = this.#bound(page.intent);
     const prior = stamp && this.authority.current(stamp);
+    const retired = page.intent.kind === 'connect' ? page.intent.retired : undefined;
     const secret = opaque();
     const seconds = Math.floor((page.expires - Date.now()) / 1000);
     requireValid(seconds > 0);
     vault.admit();
     vault.put('browser', digest(key), {
-      lineage: prior?.lineage ?? (page.intent.kind === 'connect' ? page.intent.retired?.lineage : undefined) ?? digest(key),
-      generation: prior?.generation ?? 0,
+      lineage: prior?.lineage ?? retired?.lineage ?? digest(key),
+      generation: prior?.generation ?? retired?.generation ?? 0,
       subject: prior?.subject ?? (page.identity ? subject(page.identity) : ''),
       expires: page.expires,
     }, { ...page, cookieHash: digest(secret), policy: version });
@@ -107,6 +108,7 @@ export class Browser {
     });
     const stamp = this.#bound(page.intent);
     if (stamp) this.authority.current(stamp);
+    if (page.intent.kind === 'connect' && page.intent.retired) this.authority.review(offer(page));
     return page;
   }
 
@@ -165,6 +167,7 @@ export class Browser {
 
   #finish(intent: Intent, code?: string) {
     if (intent.kind === 'approval') return new Response('Canceled. No change approved.');
+    if (intent.retired && !code) this.authority.cancelReplacement(intent.retired);
     const params = new URLSearchParams({ state: intent.auth.state, iss: this.authority.issuer });
     if (code) params.set('code', code);
     else params.set('error', 'access_denied');
@@ -208,37 +211,50 @@ export class Browser {
 
   async post() {
     requireValid(this.request.headers.get('Origin') === this.authority.issuer && !this.url.search);
-    const params = parameters(await form(this.request), ['csrf', 'decision', 'right'], 'right');
+    const params = parameters(await form(this.request), ['csrf', 'decision', 'right', 'acknowledgment'], 'right');
     const key = required(params, 'csrf');
     const page = this.#take(key, false);
     const { intent, stage, expires } = page;
     const decision = required(params, 'decision');
     requireValid(decision === 'cancel' || decision === 'allow');
+    const acknowledgment = params.get('acknowledgment');
+    requireValid(acknowledgment === null || (stage === 'confirm' && acknowledgment.length <= 512));
     let response: Response;
-    if (decision === 'cancel') {
+    if (stage === 'confirm') {
+      const { approval } = this.authority.options;
+      requireValid(intent.kind === 'approval' && approval && page.identity && !params.has('right'));
+      const grant = this.authority.approval(intent.ticket);
+      requireValid(subject(page.identity) === subject(grant.identity));
+      this.release = grant.recheck;
+      if (decision === 'cancel') {
+        this.authority.vault.storage.transactionSync(() => {
+          grant.recheck();
+          requireValid(approval.cancel?.(intent.ticket.ref, grant) === undefined);
+        });
+        response = this.#finish(intent);
+      } else {
+        response = await approval.confirm(intent.ticket.ref, grant, acknowledgment ?? undefined);
+      }
+    } else if (decision === 'cancel') {
       response = this.#finish(intent);
     } else if (stage === 'start') {
       if (intent.kind === 'approval') {
-        this.authority.vault.consume<Ticket>('ticket', intent.id, ticket =>
-          requireValid(ticket.stamp.rev === intent.ticket.stamp.rev && ticket.ref === intent.ticket.ref));
+        this.authority.vault.consume<Ticket>('ticket', intent.id, ticket => {
+          this.authority.current(ticket.stamp);
+          requireValid(ticket.stamp.lineage === intent.ticket.stamp.lineage &&
+            ticket.ref === intent.ticket.ref && ticket.expires === intent.ticket.expires);
+        });
       }
       response = this.#login({ stage, intent, expires });
     } else if (stage === 'choices') {
       response = this.#review({ ...page, selected: params.getAll('right') });
-    } else if (stage === 'review') {
-      requireValid(intent.kind === 'connect');
+    } else {
+      requireValid(stage === 'review' && intent.kind === 'connect');
       const saved = this.authority.save(offer(page));
       response = saved ? this.#login({
-        stage, expires, intent: { ...intent, prior: saved.prior, retired: saved.retired },
+        stage, expires: saved.expires, intent: { ...intent, prior: saved.prior, retired: saved.retired },
         identity: saved.identity, selected: saved.selected,
       }, this.authority.scopes(this.authority.review(saved))) : this.#finish(intent);
-    } else {
-      const { approval } = this.authority.options;
-      requireValid(stage === 'confirm' && intent.kind === 'approval' && approval && page.identity);
-      const grant = this.authority.approval(intent.ticket);
-      requireValid(subject(page.identity) === subject(grant.identity));
-      this.release = grant.recheck;
-      response = await approval.confirm(intent.ticket.ref, grant);
     }
     response.headers.append('Set-Cookie', cookie(key, '', 0));
     return response;
