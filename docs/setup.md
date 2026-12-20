@@ -4,12 +4,12 @@ Use Node 26, `npm ci --ignore-scripts`, Azure CLI and a private operator termina
 
 | Registration | Web callback | Static delegated permissions |
 | --- | --- | --- |
-| M365 startup (`mail-read`) | M365 origin + `/oauth/callback` | Graph `openid profile offline_access User.Read Mail.Read` |
-| M365 expanded (`catalog`) | Same M365 callback | Startup permissions plus `Mail.ReadWrite Mail.Send` |
+| Microsoft 365 startup (`mail-read`) | Microsoft 365 origin + `/oauth/callback` | Graph `openid profile offline_access User.Read Mail.Read` |
+| Microsoft 365 expanded (`catalog`) | Same Microsoft 365 callback | Startup permissions plus `Mail.ReadWrite Mail.Send` |
 | Scope Ferry | Ferry origin + `/oauth/callback` | Graph `openid profile offline_access` and the fixture API's `Fixture.Read Fixture.Write` |
 | Fixture API | None | None. Exposes two admin-only delegated scopes at `api://<backend-app-id>` |
 
-Choose the M365 row matching the actual registration. New installations use `catalog`. Existing read-only installations can stay on `mail-read` until a reviewed upgrade. The [M365 catalog](../packages/graph/src/catalog.ts) supplies the Graph workload union. The [setup script](../scripts/setup-entra.ts) resolves enabled delegated permission IDs on the intended resource and checks the fixture definitions. Review the catalog revision together with the generated diff. There is no free-form scope option. Run `node --test scripts/setup-entra.test.ts` for the synthetic CLI checks.
+Choose the Microsoft 365 row matching the actual registration. New installations use `catalog`. Existing read-only installations can stay on `mail-read` until a reviewed upgrade. The [Microsoft 365 catalog](../packages/graph/src/catalog.ts) supplies the Graph workload union. The [setup script](../scripts/setup-entra.ts) resolves enabled delegated permission IDs on the intended resource and checks the fixture definitions. Review the catalog revision together with the generated diff. There is no free-form scope option. Run `node --test scripts/setup-entra.test.ts` for the synthetic CLI checks.
 
 ## Pin the operator
 
@@ -35,7 +35,16 @@ setup_m365() { setup_entra --kind m365 --name "$M365_NAME" --origin "$M365_ORIGI
 
 ## Register and review
 
-Use unique display names and distinct canonical HTTPS origins, without paths or trailing slashes. Skip the fixture and Ferry steps for M365 alone. For **each** command below first read the JSON diff. Check the target, permissions, callback and any trust against the deployment inventory. Only after approval, repeat that exact command with `--apply "$REVIEWED_DIGEST"`, using its displayed digest. Never pipe a fresh digest into apply. The digest covers the plan and a fingerprint of current consent. Review the grant count and reconcile existing grants independently before enabling federation. The script checks consent again immediately before attaching trust and on readback. Graph offers no atomic transaction across these objects.
+For new Entra Web registrations, use the public display names below. Keep publisher information in the publisher field. Use “Works with Microsoft 365” in compatibility text.
+
+| Variable | Production | Staging |
+| --- | --- | --- |
+| `M365_NAME` | Productivity Connector | Productivity Connector (Staging) |
+| `FERRY_NAME` | Sample Workspace | Sample Workspace (Staging) |
+
+Give the fixture API its own distinct `BACKEND_NAME`. For an existing registration, retain its verified name and client ID during readback. A rename requires separate review. The setup script never renames a registration.
+
+Use distinct canonical HTTPS origins, without paths or trailing slashes. Skip the fixture and Ferry steps for Microsoft 365 alone. For **each** command below first read the JSON diff. Check the target, permissions, callback and any trust against the deployment inventory. Only after approval, repeat that exact command with `--apply "$REVIEWED_DIGEST"`, using its displayed digest. Never pipe a fresh digest into apply. The digest covers the plan and a fingerprint of current consent. Review the grant count and reconcile existing grants independently before enabling federation. The script checks consent again immediately before attaching trust and on readback. Graph offers no atomic transaction across these objects.
 
 1. Run `setup_backend` to create only the API registration. Save the returned `client` as `BACKEND_ID`. Run `setup_backend --client-id "$BACKEND_ID"` to set its identifier URI and create its service principal. Verify v2 access tokens with the optional [acct claim](https://learn.microsoft.com/en-us/entra/identity-platform/optional-claims-reference).
 2. Run `setup_ferry` and `setup_m365` separately. Save each returned `client` as `FERRY_ID` or `M365_ID`. Check that all application IDs differ. Expect organizational multitenant confidential Web clients, `acct` in ID tokens, one matching callback each on the app and its [service principal](https://learn.microsoft.com/en-us/graph/api/resources/serviceprincipal), no implicit grant, public client, app roles, passwords or certificates.
@@ -55,7 +64,7 @@ An administrator can approve the entire reviewed delegated union **once per clie
 
 If authorization itself must be limited to one member, use [individual consent](individual-consent.md) instead. For tenant consent proceed to [admin approval](#obtain-tenant-approval-separately) unless you are expanding an existing registration.
 
-## Upgrade an existing read-only M365 registration
+## Upgrade an existing read-only Microsoft 365 registration
 
 Use this procedure only for an existing, fully configured installation of the [mail-read manifest](../packages/graph/src/mail.ts). Skip it for new registrations.
 
@@ -74,7 +83,7 @@ Use this procedure only for an existing, fully configured installation of the [m
 
 ## Obtain tenant approval separately
 
-Prepare each Web client separately in its home tenant with the pinned setup operator. The fixture API needs no separate approval as a client. Keep other directory writers paused. Choose the manifest deliberately. Use `mail-read` for the original M365 registration or `catalog` after expansion. Ferry always uses `catalog`.
+Prepare each Web client separately in its home tenant with the pinned setup operator. The fixture API needs no separate approval as a client. Keep other directory writers paused. Choose the manifest deliberately. Use `mail-read` for the original Microsoft 365 registration or `catalog` after expansion. Ferry always uses `catalog`.
 
 ```sh
 setup_m365 --client-id "$M365_ID" --issuer "$M365_CF_ISSUER" --subject "$M365_CF_SUBJECT" --prepare-admin-consent --manifest mail-read
@@ -107,16 +116,31 @@ Record the verified manifest and approved ceiling privately. A second approval i
 3. Pin the deployed Ferry account issuer and exact production Worker subject reported during deployment as `BACKEND_OIDC_ISSUER` and `BACKEND_OIDC_SUBJECT` on the fixture. Redeploy it. Verify its account JWKS is reachable. Repeat the [SF4 ingress checks](security/scope-ferry.md) with the same delegated bearer and identical binding properties on a sibling. Restrict testing to authorized synthetic accounts.
 4. Open access only after both deployments enforce `fixture-v2`. The contract change retires existing fixture grants. Verify old access and refresh tokens fail, then reconnect and approve new choices. For rollback, close access and retain the Worker identity checks on both sides.
 
+## Pin the tenant name before opening sign-in
+
+Client enrollment reads [the organization's ID and display name](https://learn.microsoft.com/en-us/graph/api/organization-list) through the authenticated operator. The response must have exactly one directory with the pinned tenant ID and a readable name of at most 128 characters. A GUID, missing name, control character or direction override blocks enrollment. This requires no new permissions on either client application.
+
+After verifying consent, repeat the matching `--verify-consent` command with `--show-tenant-label` in a private, unrecorded terminal. This example checks the startup manifest.
+
+```sh
+setup_entra --kind m365 --origin "$M365_ORIGIN" --client-id "$M365_ID" --verify-consent --consent tenant --manifest mail-read --show-tenant-label
+```
+
+Compare `tenant` and `tenantLabel` with the tenant ID and actual directory name in the Entra admin center. Stage that exact name privately as `BROKER_POLICY.tenants[tenantId].label` for the matching tenant only. Use a JSON serializer and a native Worker secret binding. Keep the name out of shell arguments, traces, logs, CI and source control. The explicit display option requires a private terminal and successful verification. Ordinary verification omits the label.
+
+Repeat for each client and each enrolled tenant using that tenant's authenticated operator. Keep sign-in closed on any mismatch or lookup failure. Never substitute an application name, domain or GUID. Recheck on a directory rename, increment the policy version and verify the name displayed before the user chooses permissions.
+
 ## Configure and qualify access
 
 - Use native Worker secret bindings. Generate independent random 32-byte keys privately. `BROKER_KEYS` holds an `active` key ID and a `keys` map from ID to unpadded base64url key. For rotation retain the old key, activate the new one and exercise the authority to re-encrypt state. Verify existing grants and rollback compatibility before retiring old keys. Follow [recovery](recovery.md) for compromise.
-- Begin with `BROKER_POLICY` set to `{"version":"closed","tenants":{}}`. After approval, add only the invited organization's tenant GUID and **one** verified member object ID. Require positive membership evidence (`acct=0`). Use this synthetic shape for M365. For Ferry substitute `Fixture.Read` and `Fixture.Write` in both scope lists, and `fixture.read` and `fixture.write` in rights. Increment the private policy version on every change.
+- Begin with `BROKER_POLICY` set to `{"version":"closed","tenants":{}}`. After approval, add only the invited organization's tenant GUID and **one** verified member object ID. Require positive membership evidence (`acct=0`). Use this synthetic shape for Microsoft 365. For Ferry substitute `Fixture.Read` and `Fixture.Write` in both scope lists, and `fixture.read` and `fixture.write` in rights. Increment the private policy version on every change.
 
 ```json
 {
   "version": "staging-1",
   "tenants": {
     "11111111-1111-4111-8111-111111111111": {
+      "label": "North Example",
       "invited": ["22222222-2222-4222-8222-222222222222"],
       "approved": ["User.Read", "Mail.Read"],
       "reviewed": ["User.Read", "Mail.Read", "Mail.ReadWrite", "Mail.Send"],

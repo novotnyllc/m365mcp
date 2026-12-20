@@ -5,7 +5,7 @@ import { rights } from "@m365mcp/graph/src/mail.ts";
 import type { GraphGrant } from "@m365mcp/graph/src/transport.ts";
 import { programs } from "../../../apps/m365/src/loader.ts";
 import { programRight } from "../../../apps/m365/src/program-policy.ts";
-import { calculation, cpu } from "./cpu.ts";
+import { calculation, cpu, positiveControl } from "./cpu.ts";
 import { simulatedReads } from "./reads.ts";
 
 type Env = { PROBE: DurableObjectNamespace<ProgramProbe>; PROBE_ORIGIN?: string; PROBE_SHA256?: string };
@@ -117,10 +117,11 @@ export class ProgramProbe extends DurableObject<Env & { LOADER: WorkerLoader }> 
     const appRejectedEarly = await run(calculation).then(() => false, () => Date.now() - start < 2500);
     if (!cpuCode) return new Response(null, { status: 503, headers });
     const native = await cpu(LOADER, cpuCode);
-    const recovery = await run('return {data: (await read("mail.unread", {})).items.length}')
-      .then(result => result.data === 1 && result.coverage.complete, () => false);
+    const recovered = await run(positiveControl).catch(() => undefined);
+    const recovery = recovered?.coverage.complete === true && recovered.coverage.calls === 1;
+    const control = recovered?.data === -657812715;
     return Response.json({
-      disabled, first, second, cancellation, deadline, appRejectedEarly, ...native, recovery,
+      disabled, first, second, cancellation, deadline, appRejectedEarly, ...native, recovery, control,
       attempts: attempts === 7, reads: reads.length === 3 && reads.every(call => call.signal?.aborted),
     }, { headers });
   }

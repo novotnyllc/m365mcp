@@ -1,4 +1,6 @@
+import { reads } from "../../../packages/graph/src/reads/meetings.ts";
 import type { Area, Family, Rule, Source } from "../families.ts";
+import type { Resolution } from "../resolution.ts";
 
 // Meetings keeps five sources of meeting data apart:
 // - online meetings, whether scheduled from a calendar event or created standalone through the
@@ -292,3 +294,17 @@ function rule(id: string, decide: Decide): Rule {
 }
 
 export const area: Area = { topic: "Meetings", rules: decisions.map(([id, decide]) => rule(id, decide)) };
+
+// Each own-meeting read selects its v1.0 source. The beta row of the same path is an alternate only
+// because the pinned page, scope, query support and projected properties are identical in both versions.
+export const resolutions: readonly Resolution[] = reads.flatMap(({ transport }): Resolution[] => {
+  const { id: transportId, operationId, method, path, scope, documentation, target, effect, authority, projection, paging,
+    preconditions } = transport;
+  const candidate = { transportId, method, path, scope, documentation, target, effect, authority, projection, paging, preconditions };
+  return [
+    { ...candidate, kind: "selected", version: "v1.0", sourceId: "v1.0:" + operationId,
+      reason: "Exact documented delegated route with the reviewed projection" },
+    { ...candidate, kind: "alternate", version: "beta", sourceId: "beta:" + operationId,
+      reason: "Same path, page, scope, query support and projected properties in beta" },
+  ];
+});
