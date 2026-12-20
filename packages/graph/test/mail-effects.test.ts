@@ -561,7 +561,7 @@ test("raw or mismatched selectors and stale producer grants cannot reach preview
     grant.rights = [...effectRights, { ...rights[0], revision }];
     await assert.rejects(effect("mail.editDraft", { id: refs.draft, subject: "New" }).review(), { code: "unavailable" });
   }
-  for (const [op, revision] of [["mail.move", "1"], ["mail.createDraft", "1"], ["mail.createReply", "2"], ["mail.editDraft", "2"]] as const) {
+  for (const [op, revision] of [["mail.move", "1"], ["mail.createDraft", "2"], ["mail.createReply", "2"], ["mail.editDraft", "2"]] as const) {
     grant.rights = effectRights.map(right => right.id === op ? { ...right, revision } : right);
     assert.throws(() => effect(op, effectOperations.find(item => item.op === op)!.example), { code: "unavailable" });
   }
@@ -702,4 +702,48 @@ test("a draft creation receipt with no thread still requires verifiable move pre
     "id,changeKey,isDraft,subject,parentFolderId,conversationId,internetMessageId");
   assert.deepEqual(await move.prepare(review, "synthetic")(), { status: "Unknown" });
   assert.equal(calls.filter(r => r.method === "POST").length, 1);
+});
+
+test("only a draft can omit all addresses with explicit empty To and no Cc or Bcc", async t => {
+  const op = "mail.createDraft";
+  const empty = { ...compose, to: [] };
+  const saved = { ...createdDraft, toRecipients: [], body: { contentType: "Text", content: compose.body } };
+  const { calls, effect, run } = await fixture(t, ...[0, 1].map(() => Response.json(saved, { status: 201 })));
+  for (const args of [{ subject: compose.subject, body: compose.body }, { ...empty, to: null },
+    { ...empty, cc: compose.to }, { ...empty, bcc: compose.to }, { ...empty, to: [""] }]) {
+    for (const key of [op, "mail.send"]) assert.throws(() => effect(key, args), { code: "invalid_arguments" });
+  }
+  assert.equal(calls.length, 0);
+  for (const args of [empty, { ...empty, cc: [], bcc: [] }]) {
+    assert.throws(() => effect("mail.send", args), { code: "invalid_arguments" });
+    const { review, result } = await run(op, args);
+    assert.deepEqual(review.fields.slice(0, 3), ["TO", "CC", "BCC"].map(label => ({ label, value: "(none)" })));
+    assert.deepEqual(result, { status: "Completed", id: saved.id });
+  }
+  assert.equal(calls.length, 2);
+  for (const request of calls) {
+    assert.equal(request.method, "POST");
+    assert.equal(request.url, origin + "messages");
+    assert.deepEqual(await request.json(), { subject: compose.subject, body: saved.body,
+      toRecipients: [], ccRecipients: [], bccRecipients: [] });
+  }
+  const args = effectOperations.find(item => item.op === op)?.args;
+  assert.deepEqual(args?.required, ["to", "subject", "body"]);
+  assert.deepEqual(args?.anyOf, [
+    { properties: { to: { minItems: 1 } } },
+    { properties: { to: { maxItems: 0 }, cc: { maxItems: 0 }, bcc: { maxItems: 0 } } },
+  ]);
+  assert.equal(JSON.parse(mailTransportRevision(op))[0], 5);
+  assert.equal(JSON.parse(mailTransportRevision("mail.send"))[0], 2);
+});
+
+test("an unaddressed draft requires explicit evidence of all three empty recipient lists", async t => {
+  const saved = { ...createdDraft, toRecipients: [], body: { contentType: "Text", content: compose.body } };
+  const replies = ["toRecipients", "ccRecipients", "bccRecipients"].flatMap(key =>
+    [[recipient("unexpected@example.test")], undefined].map(list => Response.json({ ...saved, [key]: list }, { status: 201 })));
+  const { run, calls } = await fixture(t, ...replies);
+  for (const _ of replies) {
+    assert.deepEqual((await run("mail.createDraft", { ...compose, to: [] })).result, { status: "Unknown" });
+  }
+  assert.equal(calls.length, replies.length);
 });

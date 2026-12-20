@@ -247,7 +247,8 @@ export function mailEffect(grant: GraphGrant, op: string, args: unknown, reader:
       const { subject, body, to, cc = [], bcc = [] } = action.args;
       const list = { to, cc, bcc };
       fields.push(...recipientFields(list), { label: "Subject", value: subject }, { label: "Plain text", value: body });
-      const message = { subject, body: { contentType: "Text", content: body }, ...recipientBody(action.args) };
+      const unaddressed = action.op === "mail.createDraft" && to.length === 0;
+      const message = { subject, body: { contentType: "Text", content: body }, ...recipientBody(unaddressed ? list : action.args) };
       if (action.op === "mail.send") return finish("Send new message", send, { message });
       return finish("Create unsent draft", create, message, data =>
         data.subject === subject && noAttachments(data) && matches(data, list, message.body));
@@ -377,6 +378,7 @@ export function mailEffect(grant: GraphGrant, op: string, args: unknown, reader:
 
 export function mailTransportRevision(op: string): string {
   if (!effectRights.some(item => item.id === op)) throw new GraphError("unavailable");
+  if (op === "mail.createDraft") return JSON.stringify([5, effectRoutes, detail]);
   if (op === "mail.send") return JSON.stringify([2, effectRoutes, detail, receiptRevision]);
   return JSON.stringify(op === "mail.move" ? [6, effectRoutes, detail, "msgfolderroot", "deleteditems", removalRight] :
     [4, effectRoutes, detail]);

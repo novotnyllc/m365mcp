@@ -46,7 +46,7 @@ test("temporary Mail references revise local authority without broadening delega
   assert.deepEqual(mailScopes, ["User.Read", "Mail.Read", "Mail.ReadWrite", "Mail.Send"]);
   for (const [id, revision, scope] of [
     ["mail.read", "2", "Mail.Read"], ["mail.move", "2", "Mail.ReadWrite"],
-    ["mail.createDraft", "2", "Mail.ReadWrite"], ["mail.createReply", "3", "Mail.ReadWrite"],
+    ["mail.createDraft", "3", "Mail.ReadWrite"], ["mail.createReply", "3", "Mail.ReadWrite"],
     ["mail.editDraft", "3", "Mail.ReadWrite"], ["mail.send", "1", "Mail.Send"],
   ]) {
     const row = rights.find(item => item.id === id);
