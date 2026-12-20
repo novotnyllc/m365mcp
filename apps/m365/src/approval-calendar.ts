@@ -21,6 +21,7 @@ const labels = new Map<string, [string, string]>([
   ["Notices", ["Avisos", "通知"]],
   ["Notify", ["Notificar a", "通知先"]],
   ["Version check", ["Control de versión", "バージョン確認"]],
+  ["Other calendar", ["Otro calendario propio", "自分の他の予定表"]],
   ["Default calendar", ["Calendario predeterminado", "既定のカレンダー"]],
   ["Owner", ["Propietario", "所有者"]],
   ["Subject", ["Asunto", "件名"]],
@@ -90,6 +91,10 @@ const actions = new Map<string, [string, string, [string, string]]>([
     "既定のカレンダーに個人の予定を追加します。招待は送信しません。", create]],
   ["calendar.invite", ["Se creará una reunión en tu calendario predeterminado y se enviarán invitaciones a todas las direcciones indicadas.",
     "既定のカレンダーに会議を作成し、表示されたすべてのアドレスに招待を送信します。", create]],
+  ["calendar.named.appointment", ["Se agregará una cita al otro calendario de tu propiedad que seleccionaste sin enviar invitaciones.",
+    "選択した自分の他の予定表に個人の予定を追加します。招待は送信しません。", create]],
+  ["calendar.named.invite", ["Se creará una reunión en el otro calendario de tu propiedad que seleccionaste y se enviarán invitaciones a todas las direcciones indicadas.",
+    "選択した自分の他の予定表に会議を作成し、表示されたすべてのアドレスに招待を送信します。", create]],
   ["calendar.rescheduleAppointment", ["Se cambiará la hora de esta cita o de esta única instancia sin enviar invitaciones.",
     "この予定または繰り返し予定のこの回だけの日時を変更します。招待は送信しません。", move]],
   ["calendar.rescheduleMeeting", ["Se cambiará la hora de esta reunión o instancia que organizas y se notificará a todos los asistentes.",
@@ -108,7 +113,8 @@ const actions = new Map<string, [string, string, [string, string]]>([
 
 export function calendarApproval(change: ChangeContract): ApprovedChange {
   const { op, label } = change.operation;
-  const action = actions.get(op);
+  // Event changes use the same role, occurrence and notification rules on each owned calendar.
+  const action = actions.get(op) ?? (op.startsWith("calendar.named.") ? actions.get(op.replace("calendar.named.", "calendar.")) : undefined);
   if (!action) throw new Error("Unreviewed calendar action");
   const [es, ja, verify] = action;
   return {
