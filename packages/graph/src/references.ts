@@ -17,10 +17,12 @@ export const referenceExample = "ref_" + "a".repeat(43) + "." + "b".repeat(22);
 const ttl = 600_000;
 const stamp = z.strictObject({ id: z.string(), revision: z.string(), limits: z.string() });
 type Stamp = z.infer<typeof stamp>;
+const digestStamp = z.string().regex(/^[A-Za-z0-9_-]{43}$/).optional();
 const record = z.strictObject({
   type: z.literal("graph-reference-v1"), binding: z.string(), expiresAt: z.int(),
   producer: stamp, ancestors: z.array(stamp).max(16), kind: z.string(), parents: z.string(),
-  items: z.array(z.strictObject({ peer: z.string().regex(/^[A-Za-z0-9_-]{43}$/).optional(), file: fileStamp.optional(), business: z.literal(true).optional(), workbook: z.string().regex(/^[A-Za-z0-9_-]{43}$/).optional(),
+  items: z.array(z.strictObject({ root: digestStamp, peer: digestStamp, workbook: digestStamp,
+    file: fileStamp.optional(), business: z.literal(true).optional(),
     key: z.string().regex(/^[A-Za-z0-9_-]{22}$/), value: z.string().max(514) })).min(1).max(10),
 });
 
@@ -74,6 +76,7 @@ export async function resolveReferences(grant: GraphGrant, store: CursorStore, c
   const resolved = { ...args };
   const files = new Map<string, FileStamp>();
   const business = new Set<string>();
+  const roots = new Map<string, string>();
   const peers = new Map<string, string>();
   const workbooks = new Map<string, string>();
   const ancestors = new Map<string, Stamp>();
@@ -94,6 +97,7 @@ export async function resolveReferences(grant: GraphGrant, store: CursorStore, c
     resolved[arg] = item.value;
     if (item.file) files.set(arg, Object.freeze(item.file));
     if (item.business) business.add(arg);
+    if (item.root) roots.set(arg, item.root);
     if (item.peer) peers.set(arg, item.peer);
     if (item.workbook) workbooks.set(arg, item.workbook);
     expiresAt = Math.min(expiresAt, saved.expiresAt);
@@ -114,14 +118,14 @@ export async function resolveReferences(grant: GraphGrant, store: CursorStore, c
     for (const issuer of ancestors.values()) if (!active(issuer)) throw new GraphError("unavailable");
   }
   recheck();
-  return { args: resolved, expiresAt, business, files, workbooks, peers, ancestors: [...ancestors.values()], recheck };
+  return { args: resolved, expiresAt, business, files, workbooks, peers, roots, ancestors: [...ancestors.values()], recheck };
 }
 
 // All IDs in a page share one bounded sealed record. An independent random suffix
 // lets the caller present just one reference without selecting siblings by ordinal.
 export async function issueReferences(grant: GraphGrant, store: CursorStore, right: Stamp,
   produces: Producer, keys: readonly string[], args: Record<string, unknown>, items: Record<string, unknown>[],
-  proof: { expiresAt: number; recheck(): void; ancestors: Stamp[] }, evidence?: { peer?: string; workbook?: string; business?: true; file?: FileStamp }[]) {
+  proof: { expiresAt: number; recheck(): void; ancestors: Stamp[] }, evidence?: { root?: string; peer?: string; workbook?: string; business?: true; file?: FileStamp }[]) {
   if (!items.length) return;
   const refs = items.map((row, index) => {
     const value = row[produces.field];
