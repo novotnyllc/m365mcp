@@ -111,6 +111,7 @@ test("organization-wide permissions require separate consent even beside ordinar
     }
     assert.ok(!choices.includes(" checked"));
     assert.ok(choices.includes(broader));
+    assert.notEqual(describeChoice(separate[0], language).description, describeChoice(separate[1], language).description);
     const only = review([catalog[0]], [], language);
     assert.ok(!only.disclosure.includes(broader));
     const page = await f.consent(await f.choices(), [separate[0].id], "allow", { "Accept-Language": language });

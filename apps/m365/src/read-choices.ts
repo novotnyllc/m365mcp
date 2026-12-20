@@ -80,7 +80,7 @@ const topics = new Map<string, Topic>([
   ["excel.workbook", {
     separate: true,
     title: { en: "Inspect workbook structure", es: "Consultar la estructura de un libro", ja: "ブックの構成を確認" },
-    impact: { es: "Microsoft exige Files.ReadWrite, que permite modificar archivos. El libro se abre en una sesión temporal que se cierra sin guardar los cambios.", ja: "Microsoft はファイルを変更できる Files.ReadWrite を要求します。ブックは一時セッションで開き、保存せずに閉じます。" },
+    impact: { es: "Microsoft exige Files.ReadWrite, que permite modificar archivos. El libro de tu OneDrive del trabajo o centro educativo se abre en una sesión temporal que se cierra sin guardar los cambios.", ja: "Microsoft はファイルを変更できる Files.ReadWrite を要求します。職場または学校の OneDrive のブックを一時セッションで開き、保存せずに閉じます。" },
   }],
   ["files.drives", {
     title: { en: "Find my drives", es: "Buscar mis unidades", ja: "自分のドライブを探す" },
@@ -192,8 +192,12 @@ export function readChoices(reads: readonly ReadContract[]): readonly ReadChoice
       throw new Error("Missing or ambiguous read choice");
     }
     seen.add(right.id);
+    const impact = right.id === "people.reporting.directReports" ? {
+      es: "Ver los nombres y correos de quienes dependen de ti. Microsoft exige acceso a los datos básicos de los perfiles de toda la organización.",
+      ja: "直属の部下の名前とメールアドレスを表示します。Microsoft は組織全体のプロフィールの基本情報を読み取る権限を要求します。",
+    } : section.impact;
     return Object.freeze({
-      ...right, readChoice: Object.freeze({ ...section, topic: operation.topic, label: operation.label }),
+      ...right, readChoice: Object.freeze({ ...section, impact, topic: operation.topic, label: operation.label }),
     });
   });
 }
