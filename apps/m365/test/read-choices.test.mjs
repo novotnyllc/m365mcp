@@ -323,6 +323,16 @@ test("directory, transcript speakers and JPEG content need individual permission
   }
 });
 
+test("mixed workbook cells require exact reviewed fields and separate content selection", () => {
+  const values = JSON.stringify({ values: [["cell"]] });
+  assert.throws(() => contentProjection("excel.table.rows.list", values), /Separate/);
+  assert.equal(contentProjection("excel.table.rows.list", values, true), true);
+  assert.throws(() => contentProjection("excel.table.rows.list", "{}", true), /projection changed/);
+  assert.throws(() => contentProjection("excel.table.rows.list", '{"values":[["string"]]}', true), /Unreviewed/);
+  assert.throws(() => contentProjection("excel.table.get", '{"name":[["cell"]]}', true), /Unreviewed/);
+  assert.throws(() => contentProjection("excel.table.range.get", values, true), /projection changed/);
+});
+
 test("a large Excel series shares one explanation but keeps a separate checkbox per calculation", () => {
   const roots = pick("files.drives.list", "files.drive.root.children.list");
   const rows = readChoices(calculations);

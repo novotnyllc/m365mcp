@@ -7,6 +7,16 @@ type Text = ReadContract["operation"]["label"];
 type Topic = { title: Text; photo?: true; separate?: true; impact: Pick<Text, "es" | "ja"> & { en?: string } };
 export type ReadChoice = Right & { readChoice: Topic & { topic: string; label: Text; content: boolean } };
 
+const workbookAccess = {
+  es: "Microsoft exige Files.ReadWrite, que permite modificar archivos. El libro de tu OneDrive del trabajo o centro educativo se abre en una sesión temporal que se cierra o caduca sin guardar los cambios.",
+  ja: "Microsoft はファイルを変更できる Files.ReadWrite を要求します。職場または学校の OneDrive のブックを一時セッションで開き、保存せずに閉じるか、セッションの期限切れを待ちます。",
+};
+
+const gridAccess = {
+  es: "Leer valores, texto visible, formatos numéricos y fórmulas como texto almacenado. Hasta 100 filas, 100 columnas y 2500 celdas en total. Si el contenido no cabe en un resultado, no se devuelve nada. " + workbookAccess.es,
+  ja: "セルの値、表示テキスト、数値の書式と、保存されている数式のテキストを取得します。最大 100 行、100 列、合計 2,500 セルまでです。1 回で返せない場合は何も返しません。" + workbookAccess.ja,
+};
+
 // Titles and impact are reviewed by topic. Every action retains its own grant and localized label.
 const topics = new Map<string, Topic>([
   ["calendar.places", {
@@ -104,7 +114,20 @@ const topics = new Map<string, Topic>([
   ["excel.workbook", {
     separate: true,
     title: { en: "Inspect workbook structure", es: "Consultar la estructura de un libro", ja: "ブックの構成を確認" },
-    impact: { es: "Microsoft exige Files.ReadWrite, que permite modificar archivos. El libro de tu OneDrive del trabajo o centro educativo se abre en una sesión temporal que se cierra o caduca sin guardar los cambios.", ja: "Microsoft はファイルを変更できる Files.ReadWrite を要求します。職場または学校の OneDrive のブックを一時セッションで開き、保存せずに閉じるか、セッションの期限切れを待ちます。" },
+    impact: workbookAccess,
+  }],
+  ["excel.ranges", {
+    separate: true,
+    title: { en: "Inspect cell ranges", es: "Consultar rangos de celdas", ja: "セル範囲を確認" },
+    impact: {
+      es: "Ver las propiedades de formato seleccionadas de un rango sin leer los valores de las celdas. " + workbookAccess.es,
+      ja: "指定した範囲の選択した書式を確認します。セルの値は取得しません。" + workbookAccess.ja,
+    },
+  }],
+  ["excel.tables", {
+    separate: true,
+    title: { en: "Read table contents", es: "Leer contenido de tablas", ja: "テーブルの内容を読む" },
+    impact: gridAccess,
   }],
   ["files.drives", {
     title: { en: "Find my drives", es: "Buscar mis unidades", ja: "自分のドライブを探す" },
@@ -428,6 +451,12 @@ const actionImpacts = new Map<string, Topic["impact"]>([
   ["tasks.planner.goal", {
     es: "Consultar el nombre, el estado, la prioridad y las fechas de un objetivo de Planner.",
     ja: "Planner の目標 1 件の名前、状態、優先度と日付を確認します。",
+  }],
+  ["excel.worksheet.usedRange.get", gridAccess],
+  ["excel.worksheet.range.get", gridAccess],
+  ["excel.table.rows.list", {
+    es: "Leer valores de las primeras 10 filas y hasta 100 columnas de una tabla. Si el contenido no cabe en un resultado, no se devuelve nada. " + workbookAccess.es,
+    ja: "テーブルの先頭から最大 10 行、100 列までのセルの値を取得します。1 回で返せない場合は何も返しません。" + workbookAccess.ja,
   }],
   ["teams.chatViews", {
     es: "Ver el tipo, la última actualización y si cada chat está oculto en tu lista.",

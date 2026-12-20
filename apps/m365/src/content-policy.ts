@@ -1,5 +1,5 @@
 // Checked against the compiler's field schema, not operation names, labels or live data.
-// New string paths need an explicit metadata classification or a separate content decision.
+// New strings and mixed-type cells need a metadata review or a separate content decision.
 const metadata = new Set(`
   activity actor.application.displayName actor.user.displayName allowedPresenters applicationName
   assignments.assignedDateTime attendanceIntervals.joinDateTime attendanceIntervals.leaveDateTime
@@ -33,10 +33,24 @@ const specificMetadata = new Map<string, string[]>([
   ["people.profile.awards", ["issuedDate", "issuingAuthority"]],
   ["people.profile.patents", ["issuedDate"]],
   ["people.profile.publications", ["publishedDate", "publisher"]],
+  ["excel.range.format.get", ["horizontalAlignment", "verticalAlignment"]],
+  ["excel.range.font.get", ["underline"]],
+  ["excel.range.borders.list", ["sideIndex", "weight"]],
+  ["excel.table.sort.get", ["method"]],
 ]);
 
+// A workbook cell may contain text even when the column has numeric values.
+// Keep those paths distinct from scalar strings, including displayed cell text.
+const grid = ["address", "text", "cell:values", "cell:formulas", "cell:numberFormat"];
 const messageFields = ["text", "mentions.mentionText", "attachments.name", "attachments.contentType"];
 const content = new Map<string, string[]>([
+  ["excel.worksheet.usedRange.get", grid],
+  ["excel.worksheet.range.get", grid],
+  ["excel.table.range.get", grid],
+  ["excel.table.headerRowRange.get", grid],
+  ["excel.table.dataBodyRange.get", grid],
+  ["excel.table.totalRowRange.get", grid],
+  ["excel.table.rows.list", ["cell:values"]],
   ["tasks.planner.details", ["description", "checklist.title", "references.alias"]],
   ["tasks.planner.comments", ["text"]],
   ["teams.chat", ["topic"]],
@@ -61,8 +75,9 @@ export function contentProjection(op: string, projection: string, separate = fal
   const individual = expected.size > 0;
   if (individual && !separate) throw new Error("Separate content permission required");
   function visit(value: unknown, path: string) {
-    if (value === "string") {
-      if (!metadata.has(path) && !specificMetadata.get(op)?.includes(path) && !expected.delete(path)) throw new Error("Unreviewed content field");
+    if (value === "cell" || value === "string") {
+      if (value === "string" && (metadata.has(path) || specificMetadata.get(op)?.includes(path))) return;
+      if (!expected.delete(value === "cell" ? "cell:" + path : path)) throw new Error("Unreviewed content field");
     } else if (Array.isArray(value)) {
       for (const field of value) visit(field, path);
     } else if (value && typeof value === "object") {
