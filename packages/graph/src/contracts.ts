@@ -441,7 +441,8 @@ export function defineRead(descriptor: ReadSpec) {
   if (consumes) {
     // Only path selectors parent the new set reference. The group's issuer
     // remains in the transitive proof even though children use site + set.
-    validateConsumers(consumes, termSet ? [...keys, "groupId"] : keys);
+    validateConsumers(consumes, termSet ? [...keys, "groupId"] : keys,
+      spec.op === "teams.replyHostedItem" ? spec.op : undefined);
     for (const [key, rule] of Object.entries(consumes)) {
       shape[key] = z.string().regex(referencePattern).describe("Reference from " + rule.from.join(" or "));
       example[key] = referenceExample;
@@ -631,7 +632,7 @@ export function defineRead(descriptor: ReadSpec) {
         memberDigest(row, identity);
       }
       if (cells) checkCells(cells, row, args.address);
-      if (spec.documentation === "chatmessage-list-hostedcontents") checkHostedType(row);
+      if (spec.documentation === "chatmessage-list-hostedcontents" || spec.documentation === "chatmessagehostedcontent-get") checkHostedType(row);
       if (spec.method === "GET" && spec.teamsUser) tenantParticipant(row, identity?.tid);
       const item = fields.project(taskData ? taskRow(taskData, row, identity?.oid) :
         spec.method === "GET" && spec.teamsText ? teamsMessage(row, op) : row);

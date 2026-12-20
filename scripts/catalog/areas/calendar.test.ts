@@ -22,6 +22,8 @@ test("calendar ownership and navigation remain separate throughout review", () =
 
 test("availability, invitations and permission changes carry distinct consequences", () => {
   assert.equal(lookup("POST /me/calendar/getSchedule")?.effect, "read");
+  assert.equal(lookup("GET /me/reminderView(startDateTime='{}',endDateTime='{}')", "user-reminderview")?.target, "signed-in mailbox");
+  assert.equal(lookup("GET /me/reminderView(endDateTime='{}',startDateTime='{}')", "user-reminderview"), undefined);
   assert.equal(lookup("POST /me/findMeetingTimes")?.effect, "read");
   assert.equal(lookup("POST /me/findMeetingLocations")?.status, "review");
   assert.equal(lookup("POST /me/calendar/calendarPermissions")?.effect, "share and potentially notify");
