@@ -193,10 +193,10 @@ export function effects(sql: SqlStorage, keys: Keyring, reader: MailReader, sele
       return { intentId, status: "Unknown", guidance: copy.reconcile };
     }
     if (receipt.status === "NotSent") return { intentId, status: "NotSent", guidance: unconfirmed };
-    // Earlier copy receipts also checked only metadata. Preserve the sealed record
-    // while describing the same limited evidence, without releasing a provider ID.
+    // A historical Completed receipt does not attest to the current copy checks.
     if (receipt.right === "mail.copy" && receipt.status === "Completed") {
-      return { intentId, status: "Accepted", guidance: accepted(receipt.right, copy.reconcile) };
+      return { intentId, status: "Accepted",
+        guidance: "This older receipt cannot confirm the original message’s state or what was copied. " + copy.reconcile };
     }
     const guidance = receipt.status === "Accepted" ? accepted(receipt.right, copy.reconcile)
       : receipt.conflict ? copy.changed : undefined;
