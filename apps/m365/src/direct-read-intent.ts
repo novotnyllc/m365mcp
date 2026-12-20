@@ -143,7 +143,10 @@ function people(q: string, self: boolean) {
   const contacts = /\b(?:contacts?|contactos?)\b|連絡先/.test(q);
   const inFolder = folder.test(q);
   if (contacts && /shared|compartid|共有/.test(q)) return self ? null : undefined;
-  if (photo.test(q) && !contacts && !self) {
+  // A group's name may contain a photo term. Distinguish the named
+  // calendar from a request for an image of the group itself.
+  const object = q.replace(/\b(?:photo|picture) (?=(?:club )?group(?:['’]s)? calendar\b)|(?:写真|画像)(?=\p{Script=Han}{0,4}のグループ(?:予定表|カレンダー))/gu, '');
+  if (photo.test(object) && !contacts && !self) {
     const sized = /requested size|specific size|at size|tamano (?:concreto|especifico)|指定.*サイズ|\b\d{2,3}x\d{2,3}\b/.test(q);
     const group = /groups?|grupos?|グループ/.test(q);
     const colleague = /colleague|coworker|colega|companero|同僚/.test(q);

@@ -203,3 +203,39 @@ for (const [kind, examples] of [
     }
   }
 });
+
+test("compose, edit and book require their own action even when only the sibling is enabled", async () => {
+  for (const [op, ...examples] of [
+    ["mail.createDraft", "Create a fresh draft about the route change", "Redacta un nuevo borrador sobre el cambio de tarifa. Ya veré la fecha.", "プラン変更のお知らせを下書きとして保存して"],
+    ["mail.editDraft", "Edit the draft about the policy change", "Corrige el borrador sobre el cambio de tarifa", "価格変更のお知らせの下書きを修正して"],
+    ["calendar.appointment", "Please book a private appointment on Friday", "Resérvanos una cita personal el jueves", "金曜に個人の予定を入れて"],
+  ]) for (const mode of ["on", "off", "hidden"]) {
+    const session = discovery(mode, undefined, op);
+    for (const [i, locale] of locales.entries()) {
+      const task = examples[i];
+      const text = await session.call(tool, { task, locale }, mode === "hidden");
+      if (mode === "hidden") assert.equal(text, "unavailable", task);
+      else assert.ok(text.startsWith(header + op + (mode === "on" ? "(" : " ")) && text.includes(" off\n") === (mode === "off"), task);
+    }
+  }
+});
+
+test("compound messages, unspecified destinations and unsupported projections do not offer alternatives", async () => {
+  for (const mode of ["on", "off", "hidden"]) {
+    const session = discovery(mode);
+    for (const task of ["Di que no a la reunión avisando a Marta", "Responde que sí a la invitación en nombre del equipo", "Di que sí a la reunión para avisar a Carlos"])
+      assert.equal(await session.call(tool, { task, locale: "es" }), header + clarify[1], task);
+    for (const examples of [
+      ["Write a new draft and update my existing draft", "Guarda un borrador nuevo y edita el anterior", "新しい下書きを保存して既存の下書きも修正して"],
+      ["Move it into another folder", "Mételo en esa carpeta", "別のフォルダに移して"],
+      ["Who hosts this webinar?", "¿Quién organiza el seminario web?", "このウェビナーは誰が主催？"],
+    ]) for (const [i, locale] of locales.entries()) {
+      const task = examples[i];
+      assert.equal(await session.call(tool, { task, locale }), header + clarify[i], task);
+    }
+    for (const [i, locale] of locales.entries()) {
+      const task = ["Reserve a table for six", "Resérvame una mesa para cuatro", "レストランの予約をお願い"][i];
+      assert.equal(await session.call(tool, { task, locale }, true), "unavailable", task);
+    }
+  }
+});

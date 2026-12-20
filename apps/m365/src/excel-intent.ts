@@ -276,6 +276,24 @@ function typedIntent(text: string, quoted: readonly string[]) {
   return { name: [...candidates][0]!, score: 96, standalone };
 }
 
+// Natural-language conversions need two ordered bases. Never infer a
+// direction from an isolated adjective or a list of alternatives.
+function radixConversion(text: string) {
+  if (!/\b(?:excel|formula|function|funcion)\b|エクセル|関数/.test(text) ||
+      !/\b(?:converts?|conversion|convertir|convierte|pasar)\b|変換|換算/.test(text)) return;
+  const bases = [...text.matchAll(/\b(?:binary|binari[oa]|octal|decimal|hexadecimal)\b|(?<![0-9])(?:2|8|10|16)進(?:数|法)/g)];
+  if (bases.length < 2) return;
+  const [from, to] = bases;
+  if (!from || !to || bases.length !== 2 ||
+      /\b(?:or|either|o|and|y|cell|celda|sheet|hoja|range|rango|[a-z]{1,3}[1-9]\d*)\b|または|あるいは|セル|シート|範囲|[=()$]/.test(text)) return null;
+  const between = text.slice(from.index + from[0].length, to.index);
+  if (!/\b(?:to|into|a)\s*$/.test(between) && !/(?:を|から)\s*$/.test(between)) return null;
+  const code = (word: string) => /^(?:2|bin)/.test(word) ? 'Bin' : /^(?:8|oct)/.test(word) ? 'Oct' :
+    /^(?:16|hex)/.test(word) ? 'Hex' : 'Dec';
+  const name = code(from[0]).toLowerCase() + '2' + code(to[0]);
+  return Object.hasOwn(textFunctions, name) ? { name, score: 80 } : null;
+}
+
 // Keep punctuation in identifiers. Never split an unknown formula name into
 // shorter function names (for example, LOG in an unsupported LOG.* name).
 export function calculatorDecision(raw: string): { name: string; score: number; standalone?: boolean } | null | undefined {
@@ -294,6 +312,8 @@ export function calculatorDecision(raw: string): { name: string; score: number; 
   const text = input.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').normalize('NFC');
   const typed = typedIntent(text, quoted);
   if (typed !== undefined) return typed;
+  const conversion = radixConversion(text);
+  if (conversion !== undefined) return conversion;
   const bare = text.replace(/^excel\.functions\./, '');
   const exact = names.get(bare);
   if (exact) return { name: exact, score: 99 };

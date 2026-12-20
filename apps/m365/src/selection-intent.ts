@@ -47,7 +47,7 @@ export function selectionIntent(text: string, keys: ReadonlySet<string>): Reques
   const request = (workload: string, references: string[], role: keyof typeof properties): Request =>
     ({ workload, references, fields: properties[role], shared: has('shared') });
   const timestamp = /\b(when|date|time|timestamp|cuando|fecha|hora|dia)\b|日時|いつ|時刻/.test(q);
-  const many = has('enumerate') || /\b(messages|posts|replies|mensajes|publicaciones|respuestas|all|todos|todas)\b|一覧|すべて/.test(q);
+  const many = /(?:投稿|内容|メッセージ)への返信/.test(q) || has('enumerate') || /\b(messages|posts|replies|mensajes|publicaciones|respuestas|all|todos|todas)\b|一覧|すべて/.test(q);
   const body = /\b(body|wording|contents?|text|says?|written|quoted|dice|decia|texto|contenido|cuerpo)\b|本文|文面|内容|書いて|書かれ/.test(q);
   // A property identifies the result shape, while the requested parent
   // determines the references required to select it.

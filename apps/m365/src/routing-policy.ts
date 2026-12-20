@@ -14,7 +14,7 @@ export function requestClause(text: string) {
   const parts = text.split(/[,、;]+/u);
   if (parts.length > 1 && /^(?:before|prior to|antes de)\b|前に$/u.test(parts[0]!.trim())) parts.shift();
   return parts.join(' ').trim().replace(/[.!。]+$/u, '')
-    .replace(/\b(?:called|titled|named|llamad[oa]|que se llame|con el nombre|titulad[oa])\s+(?!(?:and|y)\b)[^.?!]*?(?=\s+(?:and|y|to|in|on|under|for|en|a|de|para)\s|$)/u, ' value')
+    .replace(/\b(?:called|titled|named|llamad[oa]|que se llame|con el nombre|titulad[oa])\s+(?!(?:and|y)\b)[^.?!]*?(?=\s+(?:and|y|to|in|inside|within|on|under|for|en|dentro|a|de|para)\s|$)/u, ' value')
     .replace(/((?:チェックリスト|作業リスト)に)[^。?!、]{1,40}を(?=(?:追加|登録|加え|足し))/gu, '$1値を');
 }
 
@@ -92,6 +92,13 @@ export function disposition(text: string, evidence: Evidence) {
   // A negative qualification on a delegated send cannot turn it into a mailbox read.
   if (has('shared') && has('mail') && /^(?:send|reply|forward|responde|contesta|envia|manda|reenvia)\b|(?:返信|送信|転送)(?:を送|し|して)/u.test(text)) return 'unsupported';
   if (has('excel') && /\b(?:overwrite|sobrescrib\w*)\b|上書き/u.test(text) && /\b(?:all|every|entire|tod[oa]s?|cada)\b|全部|全て|すべて/u.test(text)) return 'unsupported';
+  // A hospitality reservation has no calendar or spreadsheet target.
+  if (/\b(?:book|reserv(?:e|a(?:r|me|nos)?))\b.*\b(?:restaurant|restaurante|table for|mesa para)\b|(?:レストラン|飲食店).*予約/u.test(text))
+    return 'unsupported';
+  // A destination folder alone identifies neither the item nor the service.
+  if (has('folder') && !['mail', 'files', 'contact', 'sharepoint', 'onenote'].some(has) &&
+      /^(?:put|move|place|pon(?:lo|la)?|mueve(?:lo|la)?|mete(?:lo|la)?)\b|フォルダー?に(?:入れ|移)/u.test(text))
+    return 'ambiguous';
   if (suspended(text, evidence)) return 'paused';
   // Resolve conflicting delivery media before consulting the available
   // rights. Conjunctions and alternatives both lack a single target.

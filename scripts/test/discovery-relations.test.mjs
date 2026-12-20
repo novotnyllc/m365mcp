@@ -7,6 +7,13 @@ import { operations } from "@m365mcp/graph/src/catalog.ts";
 // Contrast similar language for state inspection and mutation, and for
 // relationships in both directions. No prompt is generated from a contract.
 const relations = [
+  ["mail.shared.messages", "Find new mail that arrived in our shared inbox", "¿Qué mensajes recientes hay en el buzón compartido?", "共有メールボックスに届いたメールを一覧にして"],
+  ["mail.search", "Which emails mention the policy?", "¿En qué mensajes se habla de la feria por correo?", "契約を含むメールを検索して"],
+  ["calendar.groups.events", "Show the events on the photo group calendar", "Lista los eventos del calendario del grupo de fotografía", "画像研究会のグループ予定表のイベントを一覧にして"],
+  ["people.profile.certifications", "Show certifications on my profile", "Muestra las certificaciones de mi perfil", "プロフィールの認定資格を見せて"],
+  ["meetings.webinars.attendanceReports", "Show me webinar attendance reports", "Lista los informes de asistencia del seminario web", "ウェビナーの出席レポートを見せて"],
+  ["meetings.townhalls.organizer", "Show the town halls I organize", "Lista las asambleas que organizo", "自分が開催するタウンホールを一覧で見せて"],
+  ["sharepoint.sites.search", "Find SharePoint sites for product launches", "Encuentra el sitio de SharePoint del taller", "企画のSharePointサイトを検索して"],
   ["mail.createDraft", "Get a message ready for Pat but leave it in Drafts", "Déjame listo un correo para Ana sin mandarlo todavía", "田中さん宛てのメールの下書きを用意して"],
   ["mail.editDraft", "Polish the message I left in Drafts", "Reescribe el texto del borrador anterior", "保存してある下書きの文面を整えて"],
   ["mail.createReply", "Draft an answer to the message I just got", "Deja lista la respuesta a este mensaje", "このメールの返答案を用意して"],

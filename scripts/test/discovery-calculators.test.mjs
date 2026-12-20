@@ -178,3 +178,18 @@ test("file-listed workbook choices use reviewed localized descriptions for each 
     }
   }
 });
+
+test("natural radix conversion depends on both bases in order", async () => {
+  for (const [name, locale, task] of [
+    ["bin2Oct", "en", "In Excel convert binary 110 to octal"],
+    ["oct2Hex", "es", "Convierte el número octal 27 a hexadecimal en Excel"],
+    ["dec2Bin", "ja", "Excelで10進数の27を2進数に変換して"],
+  ]) {
+    const op = "excel.functions." + name;
+    assert.equal((await discover({ task, locale }, op)).split("\n")[1]?.split("(")[0], op);
+    assert.match(await discover({ task, locale }, op, "off"), / off\n/);
+    assert.equal(await discover({ task, locale }, op, "hidden"), "");
+  }
+  for (const task of ["Convert decimal to binary or octal in Excel", "Convierte una celda de Excel de octal a decimal", "Excelで2進数と16進数を変換"])
+    assert.equal(await discover({ task }, "excel.functions.hex2Dec"), "");
+});

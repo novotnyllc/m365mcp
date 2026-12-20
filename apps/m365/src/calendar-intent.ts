@@ -4,13 +4,13 @@ export const shortResponse = /^(?:(?:reply|respond|answer|say|rsvp)(?: with an?)
 
 function calendarTarget(recipient: string) {
   // A meeting named in a later topic clause does not identify the addressee.
-  const [target = ''] = recipient.split(/\s+(?:about|regarding|for|concerning|before|after|during|until|at|in|on|from|to|with|sobre|acerca de|para)\s+/u, 1);
+  const [target = ''] = recipient.split(/\s+(?:about|regarding|for|concerning|before|after|during|until|at|in|on|from|to|with|sobre|acerca de)\s+/u, 1);
   if (/\b(?:and|or|y|o|u)\b/u.test(target)) return false;
   // Match the role as the head of the whole recipient phrase. A role
   // used as a modifier does not identify the organizer of this event.
   return /^(?:(?:the|this|that|my) )?(?:(?:meeting|calendar) )?(?:organi[sz]er|host)(?: of (?:the|this|that) (?:meeting|event|invitation))?$/u.test(target) ||
     /^(?:(?:la|el|esta|esa|mi) )?(?:organizadora?|anfitriona?)(?: de (?:la|esta) (?:reunion|invitacion)| del evento)?$/u.test(target) ||
-    /^(?:(?:la|esta|esa|mi) )?(?:invitacion|reunion)\b/u.test(target) ||
+    /^(?:(?:la|esta|esa|mi) )?(?:invitacion|reunion)(?: (?:de|del) (?:la )?[a-z]+(?: [a-z]+)?)?$/u.test(target) ||
     /^(?:(?:the|this|that|my|our|an?) )?(?:(?:meeting|calendar) )?(?:invitation|invite|meeting)$/u.test(target) ||
     // Only the invitation noun can carry a short, directly attached title.
     /^the (?:[a-z]+ ){1,2}(?:invitation|invite)$/u.test(target);
@@ -119,7 +119,7 @@ export function calendarIntent(text: string, acts: ReadonlySet<string>, readOnly
     /\b(?:an? (?:new )?meeting invit(?:ation|e)|una (?:nueva )?invitacion)\b/.test(text) &&
     !/\b(?:existing|original|this|that|esta|esa|originales)\b|既存|この招待/.test(text);
   const create = acts.has('create') || issue || invite || block || (scheduling && meeting && invitation) ||
-    /\b(?:book|block|bloquea(?:r)?|reserve|arrange|set up|schedule (?:a|an|my|the|our|this|new|weekly)|put .+ on|programa(?:r)?|reserva(?:r)?|agenda(?:r|me)? una|pon(?:me)? (?:una |la )?cita|crea(?:r)?)\b|入れて|押さえ|確保|設定し|作成|登録し|予定を立て|予定にし/u.test(text);
+    /\b(?:book|block|bloquea(?:r)?|reserve|arrange|set up|schedule (?:a|an|my|the|our|this|new|weekly)|put .+ on|programa(?:r)?|reserva(?:r|me|nos)?|agenda(?:r|me)? una|pon(?:me)? (?:una |la )?cita|crea(?:r)?)\b|入れて|押さえ|確保|設定し|作成|登録し|予定を立て|予定にし/u.test(text);
   if (!reschedule && !cancel && !create) return;
   if (invitation && !meeting && !create && !privateEvent) return 'unsupported';
   const appointment = privateEvent || noGuests || block ||
