@@ -243,13 +243,22 @@ test("transcripts and notebook pages require separate source proofs and exact co
     consumes: { meetingId: { kind: "meetings.online", from: ["meetings.online.find"] },
       transcriptId: { kind: "meetings.transcript", from: ["meetings.transcripts.list"], parents: ["meetingId"] } } } as const;
   const notes = { ...base, op: "onenote.text", target: "me", paging: "single", binary: "noteText",
-    scope: "Notes.Read", documentation: "page-get", path: "/me/onenote/pages/{onenotePage-id}/content",
+    scope: "Notes.Read", operationId: "me.onenote.GetPagesContent", documentation: "page-get", path: "/me/onenote/pages/{onenotePage-id}/content",
     fields: { text: "string" }, args: { pageId: "id" }, ids: { "onenotePage-id": "pageId" }, example: { pageId: "page" },
     consumes: { pageId: { kind: "onenote.page", from: ["onenote.pages"], global: true } } } as const;
   assert.throws(() => defineRead({ ...transcript, consumes: undefined }));
   assert.throws(() => defineRead({ ...transcript, scope: "CallTranscripts.Read.All" }));
   assert.throws(() => defineRead({ ...notes, path: "/me/onenote/resources/{onenotePage-id}/content" }));
-  const parse = (spec: typeof notes | typeof transcript, response: Response) => {
+  const shared = { ...notes, op: "onenote.sharedText", scope: "Notes.Read.All",
+    consumes: { pageId: { kind: "onenote.sharedPage", from: ["onenote.sharedPages"], global: true } } } as const;
+  assert.deepEqual(defineRead(shared).right.requiresAny, [["onenote.sharedPages"]]);
+  for (const spec of [
+    { ...shared, scope: notes.scope }, { ...shared, consumes: notes.consumes }, { ...notes, consumes: shared.consumes },
+    { ...shared, op: notes.op }, { ...shared, operationId: "other" },
+    { ...shared, consumes: { pageId: { ...shared.consumes.pageId, from: ["onenote.pages", "onenote.sharedPages"] } } },
+    { ...shared, consumes: { pageId: { ...shared.consumes.pageId, global: undefined } } },
+  ]) assert.throws(() => defineRead(spec));
+  const parse = (spec: typeof notes | typeof shared | typeof transcript, response: Response) => {
     const step = defineRead(spec).plan(spec.example);
     return readMedia(spec.binary, step.url, tid, spec.example, undefined, async () => assert.fail(), call => {
       assert.equal(call.url.includes("?"), false);
@@ -261,7 +270,7 @@ test("transcripts and notebook pages require separate source proofs and exact co
   assert.deepEqual(await parse(transcript, streamed([vtt], { "Content-Type": "text/vtt" })), { text: vtt });
   await assert.rejects(parse(transcript, streamed([vtt])), { code: "provider_error" });
   await assert.rejects(parse(transcript, new Response("denied", { status: 403 })), { code: "unavailable" });
-  assert.deepEqual(await parse(notes, streamed(["<html><body>Page<img src='https://example.invalid'/></body></html>"],
+  for (const page of [notes, shared]) assert.deepEqual(await parse(page, streamed(["<html><body>Page<img src='https://example.invalid'/></body></html>"],
     { "Content-Type": "text/html" })), { text: "Page" });
 });
 

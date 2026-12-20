@@ -1,0 +1,81 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { defineRead } from "../src/contracts.ts";
+
+const common = {
+  method: "GET", version: "v1.0", effect: "read", topic: "teams.chats", source: "Teams", revision: "1",
+  terms: "messages", label: { en: "Show", es: "Mostrar", ja: "表示" }, description: "Show details.",
+  target: "chats", paging: "single", skipSelect: true,
+} as const;
+const chatId = "19:example@thread.v2";
+const chat = { kind: "teams.chat", from: ["teams.chats"] };
+const nullable = { nullable: "string" } as const;
+const message = {
+  ...common, teamsText: true, op: "teams.chatMessage", operationId: "chats.GetMessages",
+  documentation: "chatmessage-get", path: "/chats/{chat-id}/messages/{chatMessage-id}", scope: "Chat.Read",
+  args: { chatId: "teamsChatId", messageId: "id" }, ids: { "chat-id": "chatId", "chatMessage-id": "messageId" },
+  example: { chatId, messageId: "123" }, matchArgs: { chatId: "chatId" },
+  consumes: { chatId: chat, messageId: { kind: "teams.chatMessage", from: ["teams.chatMessages"], parents: ["chatId"] } },
+  fields: { id: "id", text: "string", createdDateTime: nullable, lastModifiedDateTime: nullable,
+    mentions: [{ mentionText: "string" }], attachments: [{ name: nullable, contentType: nullable }] },
+} as const;
+const raw = {
+  id: "123", chatId, messageType: "message", deletedDateTime: null, createdDateTime: "2026-12-12T04:00:00Z",
+  lastModifiedDateTime: null, body: { contentType: "html", content: '<p>Hello <at id="1">you</at></p>' +
+    '<p><a href="https://invalid/">hidden</a><script>hidden</script><img src="hidden"><x>hidden</x>Read this.</p>' },
+  mentions: [{ mentionText: "you", mentioned: { user: { id: "hidden" } } }],
+  attachments: [{ name: "file.txt", contentType: "text/plain", contentUrl: "https://invalid/", content: "hidden" }],
+  webUrl: "hidden", text: "hidden",
+};
+
+test("Teams message text is generated only from a verified message in the selected chat", () => {
+  const read = defineRead(message);
+  assert.equal(JSON.parse(read.transport.preconditions).teamsText, true);
+  assert.throws(() => read.references?.parse(message.example), { code: "invalid_arguments" });
+  assert.deepEqual(read.right.requiresAny, [["teams.chats"], ["teams.chatMessages"]]);
+  const { project, url } = read.plan(message.example);
+  assert.equal(url.search, "");
+  assert.deepEqual(project(raw), { id: "123", text: "Hello you\nRead this.", createdDateTime: raw.createdDateTime,
+    lastModifiedDateTime: null, mentions: [{ mentionText: "you" }], attachments: [{ name: "file.txt", contentType: "text/plain" }] });
+  const plain = (content: string) => ({ content, contentType: "text" });
+  assert.equal(project({ ...raw, body: plain("x".repeat(4096)) }).text, "x".repeat(4096));
+  for (const change of [
+    { chatId: "other" }, { id: "wrong" }, { messageType: "systemEventMessage" }, { deletedDateTime: "now" },
+    { eventDetail: {} }, { body: { contentType: "other", content: "unknown" } }, { body: plain("<p>html</p>") },
+    { body: { contentType: "html", content: "<span hidden>hidden</span>" } },
+    { body: { contentType: "html", content: "<b>&lt;script&gt;</b>" } },
+    { body: plain("https://invalid/") }, { createdDateTime: "hidden" }, { mentions: [{ mentionText: "sig=hidden" }] },
+    { attachments: [{ name: "file", contentType: "text/html?authkey=hidden" }] },
+  ]) assert.throws(() => project({ ...raw, ...change }), { code: "provider_error" });
+  for (const body of [plain("x".repeat(4097)), { contentType: "html", content: "<script>" + "é".repeat(32768) + "</script>ok" }]) {
+    assert.throws(() => project({ ...raw, body }), { code: "too_large" });
+  }
+  for (const change of [
+    { teamsText: undefined }, { scope: "Chat.ReadBasic" }, { matchArgs: undefined },
+    { fields: { ...message.fields, webUrl: "string" } as const },
+    { consumes: { ...message.consumes, messageId: { ...message.consumes.messageId, parents: [] } } },
+  ]) assert.throws(() => defineRead({ ...message, ...change }));
+});
+
+test("only an in-tenant AAD chat participant can supply a protected user reference", () => {
+  const member = {
+    ...common, teamsUser: true, op: "teams.chatMember", operationId: "chats.GetMembers",
+    documentation: "chat-get-members", path: "/chats/{chat-id}/members/{conversationMember-id}", scope: "Chat.ReadBasic",
+    args: { chatId: "teamsChatId", memberId: "id" }, ids: { "chat-id": "chatId", "conversationMember-id": "memberId" },
+    example: { chatId, memberId: "abc" },
+    consumes: { chatId: chat, memberId: { kind: "teams.chatMember", from: ["teams.chatMembers"], parents: ["chatId"] } },
+    fields: { id: "id", displayName: nullable, roles: [nullable], userId: "guid" },
+    produces: { field: "userId", kind: "teams.participant" },
+  } as const;
+  const tid = "12345678-1234-1234-1234-123456789abc";
+  const row = { id: "abc", displayName: null, roles: [], userId: "22345678-1234-1234-1234-123456789abc",
+    tenantId: tid, "@odata.type": "#microsoft.graph.aadUserConversationMember" };
+  const read = defineRead(member);
+  const { project } = read.plan(member.example, { tid });
+  assert.deepEqual(project(row), { id: "abc", displayName: null, roles: [], userId: row.userId });
+  for (const change of [{ tenantId: row.userId }, { userId: "abc" }, { "@odata.type": "unknown" }]) {
+    assert.throws(() => project({ ...row, ...change }), { code: "provider_error" });
+  }
+  assert.throws(() => read.plan(member.example).project(row), { code: "provider_error" });
+  assert.throws(() => defineRead({ ...member, teamsUser: undefined }));
+});
