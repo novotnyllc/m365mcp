@@ -23,15 +23,15 @@ Merge these fields into a private copy of the Worker config for the synthetic en
 {
   "worker_loaders": [{ "binding": "LOADER" }],
   "vars": {
-    "PROGRAMS_VERIFIED": "c0334a6e0ec027a03b78c63688ea17630266b60d38b369dbf3d6307a41005dcb",
+    "PROGRAMS_VERIFIED": "c0334a6e0ec027a03b78c63688ea17630266b60d38b369dbf3d6307a41005dcb.3ff24401971f0814fc90057f7ba49d3d4c10ec8536ecad1a6675c82f9c8b586e",
     "PROGRAMS_MONTHLY_LIMIT": "20"
   }
 }
 ```
 
-The verification value must exactly match the [metered binary digest](../apps/m365/src/program-version.ts). A previous boolean flag cannot enable execution. The digest selects the qualified interpreter build. It does not authenticate the host, configuration or account. Requalify changes to any of those components even if the interpreter stays the same.
+The verification value must exactly match the [two build digests](../apps/m365/src/program-version.ts). The build checks the SHA-256 of the metered WebAssembly bytes and the SHA-256 of the exact UTF-8 `main.js` source supplied to the Loader. Join those lowercase hexadecimal strings in that order with a single dot. A boolean flag or a binary digest alone cannot enable execution. Requalify any change to the host, configuration or account even when both digests stay the same.
 
-1. Confirm a missing binding, missing or mismatched digest or invalid limit leaves execution unavailable. Verify direct reads still work. Use the synthetic fixture to check that two successive runs cannot share a canary and that network, caches, logs, environment access and module loading fail. Check platform diagnostics for canaries.
+1. Confirm a missing binding, missing or mismatched digest or invalid limit leaves execution unavailable. Verify direct reads still work. Use the [closed probe](../scripts/fixtures/program-probe/README.md) to verify freshness and explicit network denial against the approved anonymous staging metadata endpoint. Check that access to caches, logs, the environment and third-party modules fails. Check platform diagnostics for canaries.
 2. Verify CPU-bound programs stop on the fuel counter before the deadline, idle programs stop, abandoned calls close, and disconnection, revocation and timeout prevent delayed reads. Include renewal in flight. Compare direct and guest pagination, including incomplete results. Verify normal reads during shutdown and a subsequent guest after cleanup. Confirm failed launches count toward the budget, including across restart.
 3. Only after those checks pass and the cost ceiling is authorized, include the binding and verification flag in the qualified private deployment. Explicitly set a decimal monthly limit from `"1"` to `"1000"`. Begin with a single invited user. One authority shares a single active slot and a UTC monthly reservation counter across all its connections. Other runs are throttled while that slot is occupied. The authority waits for the SQLite reservation to persist, then rechecks cancellation, deadline and grant before launch. Reservations include failed launches and are never refunded. Split the approved ceiling across staging, production and any probes. Each authority has a separate counter and cannot enforce the combined account ceiling. Cloud costs also depend on usage and pricing.
 4. In [tenant policy](setup.md), allow `mail.programs` alongside `mail.read` only for approved tenants. The program option asks for no Microsoft permission of its own. Selecting it alone grants no mailbox access. Users must select **Read mail** and **Run JavaScript on mail** on the intended connection and refresh the client's tool list. Preserve any other needed selections when reconnecting. Removing either permission blocks runs.

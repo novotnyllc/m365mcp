@@ -3,7 +3,7 @@ import type { z } from "zod";
 import { GraphError } from "@m365mcp/graph/src/mail.ts";
 import type { GraphGrant, MailReader } from "@m365mcp/graph/src/transport.ts";
 import { bridge, program } from "./bridge.ts";
-import { PROGRAM_WASM_SHA256 } from "./program-version.ts";
+import { PROGRAM_SEAL } from "./program-version.ts";
 import { disposeRPC } from "./program-rpc.ts";
 import { canRun } from "./program-policy.ts";
 
@@ -25,7 +25,7 @@ export function programs(storage: Pick<DurableObjectStorage, "sql" | "sync">, en
   guestModules: () => WorkerLoaderWorkerCode["modules"]) {
   const { sql } = storage;
   const { LOADER, PROGRAMS_VERIFIED, PROGRAMS_MONTHLY_LIMIT } = env;
-  const enabled = !!LOADER && PROGRAMS_VERIFIED === PROGRAM_WASM_SHA256 && typeof PROGRAMS_MONTHLY_LIMIT === "string" &&
+  const enabled = !!LOADER && PROGRAMS_VERIFIED === PROGRAM_SEAL && typeof PROGRAMS_MONTHLY_LIMIT === "string" &&
     /^(?:[1-9]\d{0,2}|1000)$/.test(PROGRAMS_MONTHLY_LIMIT);
   if (enabled) sql.exec("CREATE TABLE IF NOT EXISTS program_budget(id INTEGER PRIMARY KEY, month TEXT, used INTEGER)");
   let active: { lineage: string; controller: AbortController; deadline: number } | undefined;

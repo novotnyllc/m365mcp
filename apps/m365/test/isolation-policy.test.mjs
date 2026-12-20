@@ -1,4 +1,4 @@
-import { PROGRAM_WASM_SHA256 } from "../src/program-version.ts";
+import { PROGRAM_SEAL, PROGRAM_WASM_SHA256 } from "../src/program-version.ts";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
@@ -18,7 +18,7 @@ const grant = {
 const input = { rev: grant.rev, code: "return {data:null}", reads: ["mail.list"] };
 const request = JSON.stringify({ op: "mail.list", args: {} });
 const result = '{"data":null}';
-const enabled = { PROGRAMS_VERIFIED: PROGRAM_WASM_SHA256, PROGRAMS_MONTHLY_LIMIT: "5" };
+const enabled = { PROGRAMS_VERIFIED: PROGRAM_SEAL, PROGRAMS_MONTHLY_LIMIT: "5" };
 
 function fixture(t, execute, reader) {
   const db = new DatabaseSync(":memory:");
@@ -45,7 +45,9 @@ test("operator and grant gates precede reservation, admission survives restart",
   const { runner, loads, disposed, handles, sql } = fixture(t, async () => result);
   const signal = new AbortController().signal;
   for (const env of [
-    {}, { ...enabled, PROGRAMS_VERIFIED: "true" }, { ...enabled, PROGRAMS_VERIFIED: "0".repeat(64) },
+    {}, { ...enabled, PROGRAMS_VERIFIED: PROGRAM_WASM_SHA256 },
+    { ...enabled, PROGRAMS_VERIFIED: PROGRAM_WASM_SHA256 + "." + "0".repeat(64) },
+    { ...enabled, PROGRAMS_VERIFIED: "true" }, { ...enabled, PROGRAMS_VERIFIED: "0".repeat(64) },
     { ...enabled, LOADER: undefined }, { ...enabled, PROGRAMS_VERIFIED: "1" },
     ...["", "0", "-1", "001", "1001", "1e1", 5].map(n => ({ ...enabled, PROGRAMS_MONTHLY_LIMIT: n })),
   ]) {
