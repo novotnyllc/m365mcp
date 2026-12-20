@@ -129,3 +129,17 @@ test("withdrawal requires the exact beta operation, bulletin, date and explicit 
     assert.equal(result(row, { operationEvidence: new Map([[row.id, { ...notice, ...change }]]) }).kind, "pending");
   }
 });
+
+test("Intune administration follows versioned method evidence and leaves user lookups alone", () => {
+  const metadata = operation("/me/exportDeviceAndAppManagementData(skip={skip},top={top})");
+  assert.equal(result(metadata).evidence, "v1.0:resources/intune-onboarding-user.md");
+  const doc = documentationSource("beta", "intune-shared-user-getmanageddeviceswithappfailures", [], {
+    topic: "Cross-workload review", subgroup: "users", request: "GET /users/{}/getManagedDevicesWithAppFailures",
+  });
+  assert.equal(result(doc).evidence, "beta:resources/intune-troubleshooting-user.md");
+  assert.equal(result(operation("/users/{user-id}/wipeAndBlockManagedApps", "POST", "beta")).kind, "excluded");
+  for (const path of ["/me/wipeAndBlockManagedApps", "/me/exportDeviceAndAppManagementData(other={other})",
+    "/users/{user-id}/getManagedAppPolicies()/tasks", "/users/{user-id}", "/me"]) {
+    assert.equal(result(operation(path)).kind, "pending");
+  }
+});
