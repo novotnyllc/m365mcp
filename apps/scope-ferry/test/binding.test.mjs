@@ -18,7 +18,7 @@ const backend = config(fixture);
 const { ISSUER, ENTRA_CLIENT_ID, BACKEND_APP_ID } = gateway.vars;
 const client_id = "https://chatgpt.com/oauth/codex/client.json";
 const resource = ISSUER + "/mcp";
-const redirect_uri = "http://localhost:3000/callback";
+const check = ISSUER + "/clients/connection-check.json";
 const scopes = ["Fixture.Read", "Fixture.Write"];
 
 async function bundle(entry) {
@@ -29,7 +29,8 @@ async function bundle(entry) {
   return outputFiles[0].text;
 }
 
-async function connect(dispatch, microsoft, choices, locale) {
+async function connect(dispatch, microsoft, choices, locale, pin = client_id) {
+  const redirect_uri = pin === check ? "http://127.0.0.1:3000/callback" : "http://localhost:3000/callback";
   const send = (path, init) => dispatch(path, { ...init, headers: { ...init?.headers, "Accept-Language": locale } });
   const [startText, readLabel, writeLabel, warning] = {
     en: ["sample data", "Read the sample", "Simulate a write", "No data is changed."],
@@ -38,7 +39,7 @@ async function connect(dispatch, microsoft, choices, locale) {
   }[locale];
   const code_verifier = opaque();
   const params = new URLSearchParams({
-    resource, client_id, redirect_uri, state: "client-state", scope: "mcp", response_type: "code",
+    resource, client_id: pin, redirect_uri, state: "client-state", scope: "mcp", response_type: "code",
     code_challenge_method: "S256", code_challenge: digest(code_verifier),
   });
   const cookie = res => res.headers.getSetCookie()[0].split(";")[0];
@@ -46,6 +47,8 @@ async function connect(dispatch, microsoft, choices, locale) {
     assert.equal(page.status, 200);
     const html = await page.text();
     assert.ok(html.includes(" · Sample Workspace</title>"));
+    assert.equal(html.includes("Connection check"), pin === check);
+    assert.equal(html.includes("Codex"), pin === client_id);
     assert.ok(html.includes(`<html lang="${locale}"`));
     if (page === start) {
       assert.ok(html.includes(startText));
@@ -72,7 +75,7 @@ async function connect(dispatch, microsoft, choices, locale) {
   const finish = await callback(await allow(review));
   assert.equal(finish.status, 303);
   const code = new URL(finish.headers.get("location")).searchParams.get("code");
-  const body = new URLSearchParams({ grant_type: "authorization_code", code, code_verifier, resource, client_id, redirect_uri });
+  const body = new URLSearchParams({ grant_type: "authorization_code", code, code_verifier, resource, client_id: pin, redirect_uri });
   const exchange = await send("/token", { method: "POST", body });
   assert.equal(exchange.status, 200);
   return exchange.json();
@@ -190,6 +193,15 @@ test("workerd orders standalone SQLite grants and dispatches through the private
     const reader = await connect(send, microsoft, ["fixture.read"], "en");
     const writer = await connect(send, microsoft, policy.rights, "es");
     await connect(send, microsoft, policy.rights, "ja");
+    assert.equal((await (await send("/clients/connection-check.json")).json()).client_id, check);
+    const operator = await connect(send, microsoft, ["fixture.read"], "ja", check);
+    const wrongClient = new URLSearchParams({ client_id, token: operator.refresh_token });
+    assert.equal((await send("/revoke", { method: "POST", body: wrongClient })).status, 200);
+    assert.deepEqual((await (await read(operator)).json()).result.content, [{ type: "text", text: "sample" }]);
+    assert.equal((await (await write(operator)).json()).error.code, -32602);
+    const revokeCheck = new URLSearchParams({ client_id: check, token: operator.refresh_token });
+    assert.equal((await send("/revoke", { method: "POST", body: revokeCheck })).status, 200);
+    assert.equal((await read(operator)).status, 401);
     assert.deepEqual((await (await read(reader)).json()).result.content, [{ type: "text", text: "sample" }]);
     assert.equal((await (await write(reader)).json()).error.code, -32602);
     assert.deepEqual((await (await write(writer)).json()).result.content, [{ type: "text", text: "simulated" }]);
@@ -202,7 +214,7 @@ test("workerd orders standalone SQLite grants and dispatches through the private
     const revoke = new URLSearchParams({ client_id, token: writer.refresh_token });
     assert.equal((await send("/revoke", { method: "POST", body: revoke })).status, 200);
     assert.equal((await write(writer)).status, 401);
-    assert.equal(issued, 3);
+    assert.equal(issued, 4);
     for (const [name, identity] of [
       [backend.name], ["sibling"], ["sibling", await assertion("worker:other")],
       ["sibling", await assertion(subject + ":preview:test", "preview")],
