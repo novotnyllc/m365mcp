@@ -689,7 +689,10 @@ test("delegated calendar and people permissions require their own member and res
       if (language !== "en") assert.notEqual(description, row.description);
       if (ids.includes(row.id)) assert.match(description, /all user profiles|todos los perfiles|全員のプロフィール/);
       if (row.id.startsWith("calendar.shared.event")) assert.match(description, /confidential|confidenciales|社外秘/);
-      if (row.id === "people.colleague.photo") assert.match(description, /dimensions|dimensiones|縦横/);
+      if (row.id === "people.colleague.photo") {
+        assert.match(description, /dimensions|dimensiones|縦横/);
+        assert.match(description, /administrator|administrador|管理者/i);
+      }
     }
   }
   const f = configure(t, choices);
@@ -717,6 +720,7 @@ test("group mail and Planner history require explicit consent with direct member
       const { description } = describeChoice(row, language);
       assert.ok(html.includes(description), row.id);
       if (row === choices[0]) assert.match(description, /directly|directamente|直接/);
+      if (row.id.startsWith("mail.groups.")) assert.match(description, /administrator|administrador|管理者/i);
       if (row.scopes.includes("Group-Conversation.Read.All")) {
         assert.match(description, /broader|más amplio|幅広い/);
         if (row.readChoice.content) assert.match(description, /untrusted|confianza|信頼/);

@@ -475,9 +475,9 @@ independent({ en: "Check a colleague’s profile", es: "Consultar el perfil de u
     ja: "選択した同僚の直属の部下の名前とメールアドレスを確認します。",
   },
   "people.colleague.photo": {
-    en: "Microsoft requires access to profile photos across the organization. Only the selected colleague’s photo dimensions are returned.",
-    es: "Microsoft exige acceso a las fotos de perfil de toda la organización. Solo se devuelven las dimensiones de la foto del colega seleccionado.",
-    ja: "Microsoft は組織全体のプロフィール写真の読み取り権限を要求します。選択した同僚の写真の縦横のサイズだけを返します。",
+    en: "An administrator must approve access to user and group photos. Only the selected colleague’s photo dimensions are returned.",
+    es: "Un administrador debe aprobar el acceso a las fotos de usuarios y grupos. Solo se devuelven las dimensiones de la foto del colega seleccionado.",
+    ja: "ユーザーとグループのプロフィール写真の読み取りには管理者の同意が必要です。選択した同僚の写真の縦横のサイズだけを返します。",
   },
   "people.colleague.skills": {
     es: "Ver aptitudes y niveles de dominio del perfil de trabajo del colega seleccionado.",
@@ -577,9 +577,9 @@ for (const [key, impact] of Object.entries(profileEntries)) {
 
 independent({ en: "Check my Microsoft 365 groups", es: "Ver mis grupos de Microsoft 365", ja: "自分の Microsoft 365 グループを確認" }, {
   "mail.groups.memberships": {
-    en: "List names of Microsoft 365 groups you belong to directly. Microsoft requires broader access to group memberships across your organization.",
-    es: "Ver nombres de grupos de Microsoft 365 a los que perteneces directamente. Microsoft exige acceso más amplio a la pertenencia a grupos de toda la organización.",
-    ja: "自分が直接所属する Microsoft 365 グループの名前を表示します。Microsoft は組織全体のグループ所属情報の読み取り権限を要求します。",
+    en: "List names of Microsoft 365 groups you belong to directly. An administrator must approve access to memberships and basic details for all groups you can access.",
+    es: "Ver nombres de grupos de Microsoft 365 a los que perteneces directamente. Un administrador debe aprobar el acceso a los miembros y datos básicos de todos los grupos a los que tienes acceso.",
+    ja: "自分が直接所属する Microsoft 365 グループの名前を表示します。アクセス可能な全グループの所属情報と基本情報の読み取りには管理者の同意が必要です。",
   },
 });
 
@@ -852,9 +852,9 @@ export function programLabels(right: Right): Text {
 }
 
 const groupMailAccess = {
-  en: " Microsoft requests broader group conversation access. Only selected fields from your groups are available here.",
-  es: " Microsoft solicita acceso más amplio a las conversaciones de grupo. Aquí solo se devuelven los datos seleccionados de tus grupos.",
-  ja: "Microsoft はグループの会話の幅広い読み取り権限を要求します。ここでは所属グループの選択した情報だけを取得します。",
+  en: " Administrator approval covers a broader set of group conversations. Only selected fields from your groups are available here.",
+  es: " El administrador debe aprobar un acceso más amplio a las conversaciones de grupo. Aquí solo se devuelven los datos seleccionados de tus grupos.",
+  ja: "グループの会話の幅広い読み取りには管理者の同意が必要です。ここでは所属グループの選択した情報だけを取得します。",
 };
 
 // Pass only reviewed, explicitly selected registrations. This module never imports the offline catalog.
