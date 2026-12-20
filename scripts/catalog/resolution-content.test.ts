@@ -32,3 +32,16 @@ test("page appends require owner ancestry, a fixed body target and a fresh expan
   assert.throws(() => actionProof({ ...t, id: "sharepoint.items.rename" }), /page/);
   assert.throws(() => actionProof({ ...t, id: "sharepoint.items.rename", preconditions: "{}" }), /title/);
 });
+
+test("personal notebook creation requires a private owner receipt and no caller-supplied parent", () => {
+  const p = { guard: "create", notesAction: "createNotebook", ids: {}, consumes: {}, requiresRights: [],
+    fields: ["displayName"], encoding: "application/json", status: 201 };
+  const notebook = { ...base, method: "POST", path: "/me/onenote/notebooks", id: "onenote.createNotebook",
+    authority: "onenote.createNotebook", scope: "Notes.Create", operationId: "me.onenote.CreateNotebooks",
+    documentation: "onenote-post-notebooks", preflights: [], preconditions: JSON.stringify(p),
+    projection: JSON.stringify({ id: "id", displayName: "string", userRole: "Owner", isShared: false }) };
+  assert.equal(actionProof(notebook)?.checks.length, 0);
+  assert.throws(() => actionProof({ ...notebook, projection: notebook.projection.replace("false", "true") }));
+  assert.throws(() => actionProof({ ...notebook, preconditions: JSON.stringify({ ...p, fields: ["displayName", "userRole"] }) }));
+  assert.throws(() => actionProof({ ...notebook, id: "onenote.createSection" }));
+});
