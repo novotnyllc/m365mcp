@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { defineRead } from "../../src/contracts.ts";
-import { groupMailSpecs } from "../../src/group-mail.ts";
-import { groupMailReads, groupMembership } from "../../src/reads/mail-groups.ts";
+import { groupDirectorySpecs, groupMailSpecs } from "../../src/group-mail.ts";
+import { groupDirectoryReads, groupMailReads, groupMembership } from "../../src/reads/mail-groups.ts";
 import { referencePattern } from "../../src/references.ts";
 import { evidenceReads, extraReads } from "../../src/registry.ts";
 import { MailReader, pageExpiry, type CursorStore, type GraphGrant } from "../../src/transport.ts";
@@ -22,7 +22,7 @@ const attachment = { id: "ATT=", name: "Report", contentType: "text/plain", size
 const root = "/v1.0/groups/" + group.id;
 const nested = root + "/conversations/CONV%3D";
 
-function setup(t: TestContext) {
+function setup(t: TestContext, selected = contracts) {
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
   const store = new Map<string, string>();
@@ -41,7 +41,7 @@ function setup(t: TestContext) {
   const queue: unknown[] = [];
   const grant: GraphGrant = {
     identity: { tid: "tenant", oid: "member" }, clientId: "client", lineage: "current",
-    revision: 1, generation: 1, rev: "rev", policyVersion: "one", rights: contracts.map(c => c.right),
+    revision: 1, generation: 1, rev: "rev", policyVersion: "one", rights: selected.map(c => c.right),
     recheck() {},
     async dispatch(op, prepare) {
       authorities.push(op);
@@ -50,7 +50,7 @@ function setup(t: TestContext) {
   };
   const reader = new MailReader(() => cursors, {
     exec(query, ...args) { return db.prepare(query).all(...args); },
-  }, contracts);
+  }, selected);
   t.mock.method(globalThis, "fetch", async (req: Request) => {
     assert.equal(req.method, "GET");
     assert.equal(req.body, null);
@@ -89,6 +89,13 @@ function setup(t: TestContext) {
 
 test("only the reviewed direct group metadata reads are eligible as offline evidence", () => {
   assert.equal(contracts.length, 12);
+  assert.equal(groupDirectoryReads.length, 3);
+  for (const read of groupDirectoryReads) {
+    assert.ok(!extraReads.some(registered => registered.right.id === read.right.id));
+    assert.equal(read.operation.effect, "read");
+    assert.deepEqual(read.right.scopes, ["GroupMember.Read.All"]);
+    assert.doesNotMatch(JSON.stringify(read.operation.example), /11111111/);
+  }
   for (const read of contracts) {
     assert.ok(evidenceReads.includes(read));
     assert.ok(!extraReads.includes(read));
@@ -97,7 +104,7 @@ test("only the reviewed direct group metadata reads are eligible as offline evid
     assert.deepEqual(read.right.scopes, [read === groupMembership ? "GroupMember.Read.All" : "Group-Conversation.Read.All"]);
     assert.doesNotMatch(JSON.stringify(read.operation.example), /11111111/);
   }
-  for (const spec of groupMailSpecs()) {
+  for (const spec of [...groupMailSpecs(), ...groupDirectorySpecs()]) {
     const descriptor = { ...spec, label: groupMembership.operation.label, terms: "test", description: "test",
       source: "Outlook", topic: "mail.groups", example: {} };
     for (const drift of [{ skipSelect: true }, { path: "/groups" }, { scope: "Group.Read.All" },
@@ -167,3 +174,51 @@ test("reject role-only and ambiguous memberships, mismatched post parents and me
   await assert.rejects(reader.read(grant, "mail.groups.posts", { ...args, threadId: page.items[0]!.id }), { code: "provider_error" });
   assert.equal(store.size, before);
 });
+
+test("the group directory summary returns the original reference only for that exact current Unified group", async t => {
+  const { members, calls, read, reader, grant, pass, queue } = setup(t, [groupMembership, ...groupDirectoryReads]);
+  const { first: groupId } = await members();
+  const summary = { ...group, visibility: "Private", description: "PRIVATE" };
+  const args = { groupId };
+  const page = await read("summary", args, root, summary);
+  assert.deepEqual(Object.keys(page.items[0]!).sort(), ["displayName", "id", "visibility"]);
+  assert.equal(page.items[0]!.id, groupId);
+  assert.equal(page.items[0]!.visibility, "Private");
+  assert.equal(calls.at(-2)!.searchParams.get("$select"), "id,displayName,visibility,groupTypes");
+  for (const patch of [{ id: another.id }, { groupTypes: [] }, { "@odata.type": "#microsoft.graph.user" }]) {
+    queue.push(pass, { ...summary, ...patch }, pass);
+    await assert.rejects(reader.read(grant, "mail.groups.summary", args), { code: "provider_error" });
+  }
+});
+
+for (const role of ["members", "owners"]) {
+  test("group " + role + " return only directly listed user names after current direct membership checks", async t => {
+    const op = "mail.groups." + role;
+    const descriptor = groupDirectoryReads.find(r => r.operation.op === op)!;
+    const { members, calls, queue, grant, reader, pass } = setup(t, [groupMembership, descriptor]);
+    const { first: groupId } = await members();
+    const args = { groupId };
+    const user = { "@odata.type": "#microsoft.graph.user", id: another.id, displayName: "User", mail: "PRIVATE" };
+    const service = { ...user, "@odata.type": "#microsoft.graph.servicePrincipal", displayName: "PRIVATE" };
+    const value = [user, service, group, { ...user, displayName: null }];
+    queue.push(pass, { value }, pass);
+    const page = await reader.read(grant, op, args);
+    assert.deepEqual(page.items.map(row => Object.entries(row)), [[["displayName", "User"]], [["displayName", null]]]);
+    const call = calls.at(-2)!;
+    assert.equal(call.pathname, root + "/" + role);
+    assert.deepEqual(Object.fromEntries(call.searchParams), { $top: "5", $select: "displayName" });
+    assert.deepEqual(descriptor.right.scopes, ["GroupMember.Read.All"]);
+    assert.doesNotMatch(JSON.stringify(page), /PRIVATE|22222222|11111111/);
+    for (const malformed of [[{ displayName: "Missing type" }], Array(6).fill(service)]) {
+      queue.push(pass, { value: malformed }, pass);
+      await assert.rejects(reader.read(grant, op, args), { code: "provider_error" });
+    }
+    queue.push(pass, { value }, { value: [another] });
+    await assert.rejects(reader.read(grant, op, args));
+    const count = calls.length;
+    await assert.rejects(reader.read(grant, op, { groupId: group.id }));
+    await assert.rejects(reader.read({ ...grant, rights: [descriptor.right] }, op, args));
+    await assert.rejects(reader.read({ ...grant, rights: [groupMembership.right] }, op, args));
+    assert.equal(calls.length, count);
+  });
+}
