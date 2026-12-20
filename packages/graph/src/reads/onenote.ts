@@ -42,6 +42,9 @@ const byPage = {
   consumes: { pageId: { kind: "onenote.page", from: ["onenote.pages"], global: true } },
   example: { pageId: "1-00000000-0000-4000-8000-000000000004" },
 } as const;
+const sharedPage = {
+  ...byPage, consumes: { pageId: { kind: "onenote.sharedPage", from: ["onenote.sharedPages"], global: true } },
+} as const;
 const inNotebook = {
   ...byNotebook, expandParent: "parentNotebook", matchArgs: { "parentNotebook.id": "notebookId" },
 } as const;
@@ -241,12 +244,19 @@ export const reads: readonly ReadContract[] = [
     produces: { field: "id", kind: "onenote.sharedPage" },
   }),
   defineRead({
-    ...sharedItem, ...byPage, op: "onenote.sharedPage", topic: "onenote.sharedPages",
+    ...sharedItem, ...sharedPage, op: "onenote.sharedPage", topic: "onenote.sharedPages",
     label: { en: "Check shared page details", es: "Consultar una página compartida", ja: "共有ページの詳細を確認" },
     description: "Read one shared page’s title and dates. Page bodies are excluded.",
     terms: "shared page details página compartida detalles 共有 ページ 詳細",
     path: "/me/onenote/pages/{onenotePage-id}", fields: { ...page, createdDateTime: date },
     operationId: "me.onenote.GetPages", documentation: "page-get",
-    consumes: { pageId: { kind: "onenote.sharedPage", from: ["onenote.sharedPages"], global: true } },
+  }),
+  defineRead({
+    ...sharedItem, ...sharedPage, op: "onenote.sharedText", topic: "onenote.sharedPages",
+    label: { en: "Read shared OneNote page text", es: "Leer texto de una página compartida de OneNote", ja: "共有 OneNote ページの本文を読む" },
+    description: "Read plain text from one page shared with you. Links, images, attachments and complex formatting are excluded.",
+    terms: "shared page body text texto de página compartida 共有 ページ 本文 テキスト",
+    path: "/me/onenote/pages/{onenotePage-id}/content", operationId: "me.onenote.GetPagesContent", documentation: "page-get",
+    binary: "noteText", fields: { text: "string" },
   }),
 ];

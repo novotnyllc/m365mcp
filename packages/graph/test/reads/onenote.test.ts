@@ -84,11 +84,11 @@ function fixture(t: TestContext) {
       { displayName: "Travel", isShared: true, isDefault: true });
     return { notebookId: id };
   }
-  async function text(pageId: string, response: Response) {
+  async function text(pageId: string, response: Response, op = "onenote.text") {
     reply = response;
     const before = calls.length;
     try {
-      return await reader.read(grant, "onenote.text", { pageId });
+      return await reader.read(grant, op, { pageId });
     } finally {
       assert.equal(calls.length, before + 1);
       const call = calls[before];
@@ -196,6 +196,7 @@ test("OneNote text requires its own right and an owner-derived page, with strict
   }
   await assert.rejects(text(pageId, new Response(new Uint8Array([0xff]), { headers })), { code: "provider_error" });
   await assert.rejects(text(pageId, new Response("x".repeat(65_537), { headers })), { code: "too_large" });
+  await denied("sharedText", { pageId });
   await denied("text", { pageId: page.id });
   await denied("text", { pageId: sectionId });
   await denied("text", { pageId, includeIDs: true });
@@ -205,7 +206,7 @@ test("OneNote text requires its own right and an owner-derived page, with strict
 });
 
 test("shared-in notebook roles, scopes and references stay separate through every metadata step", async t => {
-  const { root, request, denied, reject, grant } = fixture(t);
+  const { root, request, denied, reject, grant, text } = fixture(t);
   const owner = await root();
   const scope = "Notes.Read.All";
   const shared = { ...notebook, userRole: "Reader" };
@@ -235,6 +236,14 @@ test("shared-in notebook roles, scopes and references stay separate through ever
     { ...page, parentSection: section }, { title: "Itinerary", lastModifiedDateTime: dates.lastModifiedDateTime });
   await request("sharedPage", { pageId }, pages + "/1-page", { $select: "id,title,lastModifiedDateTime,createdDateTime" },
     { ...page, ...dates }, { id: pageId, title: "Itinerary", ...dates });
+  const html = "<html><body><p>Shared text</p><a href='https://example.test'>hidden</a><object data='hidden'></object></body></html>";
+  const response = new Response(html, { headers: { "content-type": "text/html" } });
+  assert.deepEqual(await text(pageId, response, "onenote.sharedText"), { items: [{ text: "Shared text" }], complete: true });
+  for (const missing of ["sharedNotebooks", "sharedGroupSections", "sharedPages", "sharedText"]) {
+    await denied("sharedText", { pageId }, { ...grant, rights: grant.rights.filter(r => r.id !== "onenote." + missing) });
+  }
+  await denied("sharedText", { pageId: page.id });
+  await denied("sharedText", { pageId, url: "https://example.test" });
   await denied("sharedNotebookSections", owner);
   await denied("notebookGroups", { notebookId });
   await denied("groupSections", { groupId });
