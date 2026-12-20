@@ -191,3 +191,25 @@ export function ownRootEvidence(page: string, { sources, pageScopes }: Evidence)
   assert(!sources.some(s => s.version === "v1.0" && s.method === "GET" && s.path === source.path), "root already indexed");
   return { pageId, example, source };
 }
+
+// The example uses quoted lower-case parameter names on /me. Neither the
+// unquoted /users template nor the generated upper-case path is an alias.
+export function reminderEvidence(version: string, page: string, { sources, pageScopes }: Evidence) {
+  const pageId = version + ":api/user-reminderview.md";
+  const example = "user_reminderview";
+  const path = "/me/reminderView(startDateTime='{}',endDateTime='{}')";
+  const block = ['# [HTTP](#tab/http)', '<!-- {', '  "blockType": "request",', '  "name": "user_reminderview"',
+    '}-->', '```msgraph-interactive', 'GET https://graph.microsoft.com/' + version +
+      "/me/reminderView(startDateTime='2017-06-05T10:00:00.0000000',endDateTime='2017-06-11T11:00:00.0000000')", '```'].join("\n");
+  assert((version === "beta" || version === "v1.0") && page.split(block).length === 2 &&
+    pageScopes.get(pageId)?.includes("Calendars.ReadBasic") &&
+    ["startDateTime", "endDateTime"].every(key => page.split("\n").some(line =>
+      line.startsWith("|" + key + "|String|") && line.includes("ISO 8601 format"))),
+  "review signed-in reminder request, date parameters or permission");
+  assert(!sources.some(row => row.version === version && row.method === "GET" &&
+    row.path && template("GET", row.path) === "GET " + path), "reminder request already inventoried");
+  const source = documentationSource(version, "user-reminderview", ["Calendars.ReadBasic"], {
+    topic: "Calendar", subgroup: "calendar", request: "GET " + path,
+  });
+  return { pageId, example, source };
+}
