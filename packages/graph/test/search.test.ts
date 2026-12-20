@@ -100,7 +100,7 @@ test("only explicitly supported registered reads with reachable producers are di
   const all = searchOperation(full, extraReads);
   assert.ok(all);
   assert.deepEqual(all, searchOperation(full, extraReads.toReversed()));
-  assert.equal(all.sources.length, 67);
+  assert.equal(all.sources.length, 66);
   assert.equal(new Set(all.sources.map(s => s.op.split(".")[0])).size, 10);
   for (const source of all.sources) {
     if (source.op === mail.op) continue;
@@ -112,6 +112,27 @@ test("only explicitly supported registered reads with reachable producers are di
   }
   assert.throws(() => searchOperation(g, [{ ...contract(root) }]), { code: "unavailable" });
   assert.throws(() => searchOperation(g, [contract(root), contract(root)]), { code: "unavailable" });
+});
+
+test("shared calendar permissions and SharePoint column details remain direct reads only", async t => {
+  const f = fixture(t, () => assert.fail("unexpected Graph request"));
+  const grant = { ...f.grant(), rights: extraReads.map(c => c.right) };
+  const sources = searchOperation(grant, extraReads)?.sources;
+  assert.ok(sources);
+  for (const op of ["calendar.shared.calendars", "sharepoint.columns.siteColumn", "sharepoint.columns.listColumn",
+    "sharepoint.columns.siteTypeColumn", "sharepoint.columns.listTypeColumn"]) {
+    const c = contract(op);
+    assert.equal(c.right.revision, "2");
+    assert.equal(sources.some(source => source.op === op), false);
+    await assert.rejects(f.run(grant, { ...term, sources: [{ op, args: c.operation.example }] }), { code: "unavailable" });
+  }
+  for (const suffix of ["site", "list", "siteType", "listType"]) {
+    const op = "sharepoint.columns." + suffix;
+    assert.equal(contract(op).right.revision, "1");
+    assert.deepEqual(sources.find(s => s.op === op), { op, mode: "scan", field: "name" });
+  }
+  assert.equal(f.gets(), 0);
+  assert.deepEqual(f.dispatches, []);
 });
 
 test("meeting search requires the current revision and the selected join ID producer", async t => {

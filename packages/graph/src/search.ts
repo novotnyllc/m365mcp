@@ -13,7 +13,6 @@ import { pageExpiry, type CursorStore, type GraphGrant, type MailReader, type Pa
 const columns = [
   ["calendar.groups.list", "1", "name"],
   ["calendar.personal.calendars", "1", "name"],
-  ["calendar.shared.calendars", "1", "name"],
   ["calendar.personal.events", "1", "subject"],
   ["calendar.personal.namedEvents", "1", "subject"],
   ["calendar.personal.view", "1", "subject"],
