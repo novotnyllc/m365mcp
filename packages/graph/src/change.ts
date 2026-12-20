@@ -137,7 +137,7 @@ function compileChange(descriptor: ChangeSpec) {
   check(schema.safeParse(example).success && (!partial || fields.some(key => key in example)));
   const read = preflight && defineRead({
     op, revision, scope: preflight.scope ?? scope, target, version, topic, source, terms, label, description,
-    method: "GET", effect: "read", paging: "single", ids, fields: projected,
+    method: "GET", effect: "read", paging: "single", ids, consumes, fields: projected,
     path: preflight.path, operationId: preflight.operationId, documentation: preflight.documentation,
     skipSelect: preflight.skipSelect, args: Object.fromEntries(keys.map(key => [key, "id"])),
     example: Object.fromEntries(keys.map(key => [key, spec.example[key]])),
