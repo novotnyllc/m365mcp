@@ -270,7 +270,7 @@ export function renderApproval(
   function localize(field: EffectReview["fields"][number]) {
     if (mailApprovals.has(op)) return mailField(field.label, field.value, locale);
     if (chatVisibility(op)) return visibilityField(field, locale);
-    if (op === "excel.comments.create") return excelField(field, locale);
+    if (op === "excel.comments.create" || op === "excel.worksheets.add") return excelField(field, locale);
     if (op.startsWith("files.")) return documentField(field, locale);
     if (op.startsWith("people.contacts.")) return peopleField(op, field, locale);
     if (op.startsWith("sharepoint.")) return siteField(field, locale);
