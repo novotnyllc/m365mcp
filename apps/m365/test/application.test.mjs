@@ -22,7 +22,7 @@ const folder = "mail.folders.create";
 
 // Exercise the production broker, graph pipeline, and approval ledger. Only the
 // identity provider, network and Durable Object storage are local fixtures.
-async function connection(t, selection, ids) {
+async function connection(t, selection, ids, graph) {
   const f = fixture(t);
   t.after(() => f.db.db.close());
   const provider = f.upstream.fetch;
@@ -33,6 +33,7 @@ async function connection(t, selection, ids) {
     if (pathname === "/v1.0/me") return Response.json({ id: oid });
     if (pathname === "/v1.0/organization") return Response.json({ value: [{ id: tid }] });
     calls.push(request.method + " " + pathname);
+    if (graph) return graph(pathname, searchParams);
     if (pathname === "/v1.0/me/messages" || pathname === "/v1.0/me/messages/PrivateMessage") {
       const mail = { id: "PrivateMessage", subject: "Travel", conversationId: "PrivateConversation",
         receivedDateTime: "2026-01-01T00:00:00Z", isRead: true, from: null,
@@ -388,4 +389,37 @@ test("program topic choices require selected operations and describe the effecti
   const readsNow = kept.split('class="coverage"')[1].split("</div>")[0];
   assert.ok(readsNow.includes(list.label) && readsNow.includes(more.label));
   assert.match(readsNow, /<em>/);
+});
+
+test("Files sharing requires an owner listing and an independent check before the roles read", async t => {
+  const list = "files.drives.list", root = "files.drive.root.children.list";
+  const status = "files.sharing.status", roles = "files.sharing.roles";
+  const drive = { id: "b!fixture", name: "Work", driveType: "business", owner: { user: { id: oid } } };
+  const parent = { id: "Root", driveId: drive.id, path: "/drives/b!fixture/root:", siteId: crypto.randomUUID() };
+  const item = { id: "PrivateItem", name: "Sample", size: 12, eTag: "PrivateVersion", shared: { owner: drive.owner },
+    parentReference: parent, sharepointIds: { tenantId: tid, siteId: parent.siteId, webId: crypto.randomUUID(), listId: crypto.randomUUID() } };
+  const itemPath = "/v1.0/drives/b!fixture/items/PrivateItem";
+  const rolePath = "/beta/drives/b!fixture/items/PrivateItem/permissions";
+  const graph = (path, params) => {
+    if (path === "/v1.0/me/drives") return Response.json({ value: [drive] });
+    if (path === "/v1.0/drives/b!fixture/root/children") return Response.json({ value: [item] });
+    if (path === itemPath) return Response.json(item);
+    assert.equal(path, rolePath);
+    assert.equal(params.get("$select"), "roles");
+    return Response.json({ value: [{ roles: ["read"], grantedToV2: drive.owner, link: { webUrl: "PrivateLink" } }] });
+  };
+  const { execute, calls } = await connection(t, release, [list, root, status, roles], graph);
+  const read = async (op, args) => JSON.parse(await execute({ op, args }, true)).items[0];
+  const driveId = (await read(list, {})).id;
+  const driveItemId = (await read(root, { driveId })).id;
+  const args = { driveId, driveItemId };
+  assert.equal(await execute({ op: roles, args }), "invalid_arguments");
+  assert.equal(await execute({ op: "files.drive.item.get", args }), "unavailable");
+  assert.equal(calls.length, 2);
+  const checked = await read(status, args);
+  assert.deepEqual(checked, { id: checked.id, sharedIndicator: true });
+  assert.match(checked.id, /^ref_/);
+  assert.notEqual(checked.id, driveItemId);
+  assert.deepEqual(await read(roles, { driveId, driveItemId: checked.id }), { roles: ["read"] });
+  assert.deepEqual(calls.slice(2), [itemPath, itemPath, rolePath, itemPath].map(path => "GET " + path));
 });

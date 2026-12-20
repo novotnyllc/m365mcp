@@ -75,7 +75,7 @@ const bucket = { id: "Bucket0123456789012345678901", name: "Next", planId: plan.
 
 test("To Do attachment content requires the exact reviewed text and reference policy", () => {
   assert.ok(evidenceReads.includes(attachmentText));
-  assert.ok(!extraReads.includes(attachmentText));
+  assert.ok(extraReads.includes(attachmentText));
   const t = attachmentText.transport;
   const { args, ids, consumes } = JSON.parse(t.preconditions);
   const spec: ReadSpec = {
@@ -322,7 +322,7 @@ test("recent and favorite plans cannot supply targets and category labels omit s
 
 test("Planner requirements use the beta task details route with an independent read on a sealed Basic task", async t => {
   assert.ok(evidenceReads.includes(plannerRequirements));
-  assert.ok(!extraReads.includes(plannerRequirements));
+  assert.ok(extraReads.includes(plannerRequirements));
   const { grant, reader, calls, read, respond } = fixture(t);
   const op = plannerRequirements.right.id;
   const page = await read("planner.assigned", {}, "v1.0/me/planner/tasks", assigned, taskFields);

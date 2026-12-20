@@ -630,12 +630,12 @@ test("channel access and locale fix identity to the grant and expose only the Bo
   await f.denied("teams.myLocale", {}, { ...f.grant, identity: { ...f.grant.identity, oid: "unknown" } });
 });
 
-test("the four Teams membership and context reads are held outside runtime and program candidates", () => {
+test("Teams membership reads use existing permissions and the additional locale scope stays held", () => {
   assert.deepEqual(heldTeamsReads.map(r => r.right.id),
     ["teams.associatedTeams", "teams.myChatMembers", "teams.myChannelAccess", "teams.myLocale"]);
   for (const r of heldTeamsReads) {
     assert.ok(evidenceReads.includes(r));
-    assert.ok(!extraReads.some(active => active.right.id === r.right.id));
+    assert.equal(extraReads.includes(r), r.right.id !== "teams.myLocale");
     assert.ok(!existing.includes(r) && !pendingTeamsReads.includes(r));
   }
 });

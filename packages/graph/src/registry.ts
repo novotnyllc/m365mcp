@@ -36,10 +36,8 @@ import { driveWorkbookSpecs } from "./workbook-drive.ts";
 
 const driveWorkbooks = driveWorkbookSpecs().map(spec => defineRead(spec));
 const typedCalculations = [...booleanCalculations, ...dateCalculations, ...textCalculations];
-const pendingReads: readonly ReadContract[] = [
-  ...noteLocations, ...generalTermReads, ...heldBranchReads, ...heldTeamsReads, attachmentText, plannerRequirements,
-  ...sharingReads,
-];
+const membershipChecks = new Set(["teams.associatedTeams", "teams.myChatMembers", "teams.myChannelAccess"]);
+const pendingReads = heldTeamsReads.filter(read => !membershipChecks.has(read.right.id));
 
 // Eligible for separate consent and review in the application release snapshot.
 const candidates: readonly ReadContract[] = [
@@ -50,6 +48,8 @@ const candidates: readonly ReadContract[] = [
   ...profileReads,
   ...groupDirectoryReads, ...mailDeltaReads, ...profileSelectors, ...profileVisibility, ...contactDetails,
   ...typedCalculations,
+  ...noteLocations, ...generalTermReads, ...heldBranchReads, ...heldTeamsReads.filter(read => membershipChecks.has(read.right.id)),
+  attachmentText, plannerRequirements, ...sharingReads,
 ];
 
 // Explicit catalog evidence only. Runtime grants are selected independently.

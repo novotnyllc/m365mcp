@@ -45,10 +45,10 @@ test("only selected term actions can witness a task and their original scope and
   assert.ok("blocked" in termTask("beta", path, routes, registry));
 });
 
-test("general taxonomy stays held, with an independent beta page, model and permission per selector", () => {
+test("general taxonomy requires an independent beta page, model and permission per selector", () => {
   assert.equal(generalTermReads.length, 11);
   for (const read of generalTermReads) {
-    assert.ok(!extraReads.includes(read));
+    assert.ok(extraReads.includes(read));
     const t = read.transport;
     assert.ok(generalTermSelections.some(s => s.kind === "selected" && s.transportId === t.id &&
       s.sourceId === "beta:" + t.operationId && s.scope === "TermStore.Read.All" && s.preconditions === t.preconditions));
@@ -83,7 +83,7 @@ test("site descendant rights preserve approved wire fields and original summary 
     const sibling = primary.siblings?.[0];
     assert.ok(sibling && primary.siblings?.length === 1);
     const t = registry.get(sibling.transportId)!;
-    assert.ok(!extraReads.some(r => r.transport.id === t.id));
+    assert.ok(extraReads.some(r => r.transport.id === t.id));
     siteBranchPair(primary, sibling, t);
     assert.throws(() => siteBranchPair(primary, { ...sibling, authority: primary.authority }, t));
     assert.throws(() => siteBranchPair(primary, { ...sibling, sourceId: "beta:" + t.operationId }, t));
