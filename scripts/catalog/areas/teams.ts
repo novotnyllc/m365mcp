@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { changes, unreadAfter } from "../../../packages/graph/src/changes/teams.ts";
+import { scheduleReads } from "../../../packages/graph/src/reads/teams-schedule.ts";
 import { channelRosterReads, familyTeamsReads, heldTeamsReads, pendingTeamsReads, reads } from "../../../packages/graph/src/reads/teams.ts";
 import type { Area, Family, Rule, Source } from "../families.ts";
 import type { Resolution, SiblingProof, Transport } from "../resolution.ts";
@@ -617,7 +618,30 @@ function action(name: string, familyEffect: string, reason: string, mention?: st
     "The send route also supports a single member mention. Require separate authority, the underlying send right and a fresh member check.")] }) };
 }
 
+// A direct joined team is the only parent. Neither generated group navigation
+// nor schedule templates establish an equivalent delegated route.
+function scheduleProofs(): Resolution[] {
+  return scheduleReads.flatMap(({ transport: t }): Resolution[] => {
+    const proof = evidence(t);
+    const { shifts } = JSON.parse(t.preconditions);
+    const reason = "Use an existing schedule under a joined team. " +
+      (shifts.owner ? "Require the signed-in user's " + shifts.owner + ". " : "") +
+      (shifts.published ? "Require a published " + shifts.published + " and omit drafts. " : "") +
+      (t.paging === "page" ? "Issue typed references on bounded pages." :
+        t.operationId === "teams.GetSchedule" ? "Read only status and time zone." :
+        "Match the selected ID from this team's collection.");
+    const documentation = t.operationId === "teams.schedule.ListDayNotes" ? "daynote-list" :
+      t.operationId === "teams.schedule.ListTimeCards" ? "timecard-list" : t.documentation;
+    return [
+      { ...proof, kind: "selected", reason },
+      { ...proof, kind: "alternate", sourceId: "beta:" + t.operationId, version: "beta", documentation,
+        reason: "The same fields, restrictions and delegated read are available in beta. " + reason },
+    ];
+  });
+}
+
 export const resolutions: readonly Resolution[] = [
+  ...scheduleProofs(),
   ...pair("me.ListJoinedTeams",
     "Direct teams of the signed-in user supply team references, names and archive state without OData options."),
   ...pair("me.GetPresence",

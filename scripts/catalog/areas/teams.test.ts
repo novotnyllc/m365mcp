@@ -113,10 +113,39 @@ test("unexpected verbs, parents, actions and documentation-only paths fail close
     operation("GET", "/users/{id}/chats/getAllMessages")]) assert.equal(classify(area, row), undefined);
 });
 
+test("Shifts proof pairs use the exact joined team, owner, publication state and typed collection", () => {
+  const rows = resolutions.filter(r => r.kind === "selected" && r.transportId.startsWith("teams.schedule."));
+  assert.equal(rows.length, 21);
+  for (const proof of rows) {
+    assert.ok(proof.kind === "selected");
+    assert.equal(proof.scope, "Schedule.Read.All");
+    assert.match(proof.path, /^\/teams\/\{team-id\}\/schedule(?:\/|$)/);
+    assert.doesNotMatch(proof.path, /offerShiftRequests/);
+    assert.doesNotMatch(proof.projection, /userId|senderUserId|draft|ReasonId|Message|location|notes/i);
+    const { consumes, produces, shifts, pagingKey, skipTop, skipSelect } = JSON.parse(proof.preconditions);
+    assert.deepEqual(consumes.teamId, { kind: "teams.team", from: ["teams.joined"] });
+    assert.equal(shifts.owner, shifts.resource.endsWith("Request") ? "senderUserId" :
+      ["shift", "timeOff", "timeCard"].includes(shifts.resource) ? "userId" : undefined);
+    const published = new Map([["shift", "sharedShift"], ["timeOff", "sharedTimeOff"], ["dayNote", "sharedDayNote"], ["openShift", "sharedOpenShift"]]);
+    assert.equal(shifts.published, published.get(shifts.resource));
+    assert.equal(skipSelect, true);
+    if (proof.paging === "page") {
+      assert.equal(pagingKey, shifts.resource === "timeCard" ? "$skipToken" : undefined);
+      assert.equal(skipTop, shifts.resource === "timeCard" ? undefined : true);
+      assert.deepEqual(produces, { field: "id", kind: "teams.schedule." + shifts.resource });
+    } else if (shifts.resource !== "schedule") {
+      const list = rows.find(r => r.kind === "selected" && r.path === proof.path.slice(0, proof.path.lastIndexOf("/")));
+      assert.ok(list?.kind === "selected");
+      assert.deepEqual(consumes.entryId, { kind: proof.transportId, from: [list.transportId], parents: ["teamId"] });
+      assert.deepEqual(JSON.parse(list.preconditions).shifts, shifts);
+    }
+  }
+});
+
 test("reviewed read pairs preserve authority, projection and request shape across versions", () => {
   const reads = resolutions.filter(r => r.kind !== "excluded" && r.kind !== "alias" && r.effect === "read");
   const selected = reads.filter(r => r.kind === "selected");
-  assert.equal(selected.length, 68);
+  assert.equal(selected.length, 89);
   const betaOnly = ["teams.channelTags", "teams.channelTag", "teams.channelTagMembers", "teams.channelTagMember",
     "teams.sections", "teams.section", "teams.sectionItems", "teams.accessMembers", "teams.accessMember"];
   const stableOnly = ["teams.tags", "teams.tagMembers", "teams.allChannelMembers"];
@@ -196,7 +225,9 @@ test("reviewed read pairs preserve authority, projection and request shape acros
       continue;
     }
     assert.ok(other && other.kind === "alternate");
-    assert.deepEqual(other, { ...proof, kind: "alternate", version: "beta", sourceId: other.sourceId, reason: other.reason });
+    const documentation = proof.transportId === "teams.schedule.timeCards" ? "timecard-list" :
+      proof.transportId === "teams.schedule.dayNotes" ? "daynote-list" : proof.documentation;
+    assert.deepEqual(other, { ...proof, documentation, kind: "alternate", version: "beta", sourceId: other.sourceId, reason: other.reason });
   }
   const check = (path: string, scope: string, documentation: string) => {
     const match = selected.find(row => row.kind === "selected" && row.path === path);

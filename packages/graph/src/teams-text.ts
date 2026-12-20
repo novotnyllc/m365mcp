@@ -281,6 +281,8 @@ function plain(value: unknown, body = false) {
   return value;
 }
 
+export { plain as plainTeamsText };
+
 // System-defined sections cannot be queried for items. Exclude them before
 // issuing references and reject any unrecognized classification.
 export function customSection(row: unknown) {
