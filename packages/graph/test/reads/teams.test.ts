@@ -148,10 +148,10 @@ test("hosted, primary and incoming channel metadata retain different authority",
     { ...extra, id: "19:skypespaces_example@thread.skype", displayName: "Main", membershipType: "standard" });
   assert.ok(reference(primary));
   const direct = await f.request("teams.channelMembers", { teamId, channelId }, channelPath + "/members",
-    { $select: "displayName,roles", $top: "5" }, { value: [{ ...member, ...extra }] });
+    { $select: "id,displayName,roles", $top: "5" }, { value: [{ ...member, ...extra, id: "member=" }] });
   const all = await f.request("teams.allChannelMembers", { teamId, channelId }, channelPath + "/allMembers",
     { $select: "displayName,roles" }, { value: [{ ...member, ...extra }] });
-  assert.deepEqual(direct.items, [member]);
+  assert.deepEqual(direct.items, [{ id: reference(direct), ...member }]);
   assert.deepEqual(all.items, [member]);
   await f.denied("teams.channelMembers", { teamId: otherTeam, channelId });
   await f.denied("teams.allChannelMembers", { teamId, channelId }, {
@@ -165,12 +165,12 @@ test("own chat handles cannot address team channels or a different chat", async 
   const chatId = await ownChat(f);
   const { teamId, channelId } = await hosted(f);
   const members = await f.request("teams.chatMembers", { chatId }, chatPath + "/members", {},
-    { value: [{ ...member, ...extra }] });
-  assert.deepEqual(members.items, [member]);
+    { value: [{ ...member, ...extra, id: "member=" }] });
+  assert.deepEqual(members.items, [{ id: reference(members), ...member }]);
   const message = { ...metadata, ...extra, chatId: chat, id: post };
   const result = await f.request("teams.chatMessages", { chatId }, chatPath + "/messages",
     { $top: "5" }, { value: [message] });
-  assert.deepEqual(result.items, [metadata]);
+  assert.deepEqual(result.items, [{ id: reference(result), ...metadata }]);
   await f.wrongResponse("teams.chatMessages", { chatId }, { ...message, chatId: "19:other@thread.v2" });
   await f.denied("teams.chatMessages", { chatId: channelId });
   await f.denied("teams.chatMessages", { chatId: chat });
@@ -191,7 +191,7 @@ test("channel posts and replies verify the parent chain and withhold content and
   const ids = { ...args, messageId };
   const replies = await f.request("teams.replies", ids, channelPath + "/messages/" + post + "/replies",
     { $top: "5" }, { value: [{ ...row, id: "1620000000001", replyToId: post }] });
-  assert.deepEqual(replies.items, [metadata]);
+  assert.deepEqual(replies.items, [{ id: reference(replies), ...metadata }]);
   await f.denied("teams.replies", { ...ids, channelId: otherChannel });
   await f.denied("teams.replies", { ...ids, messageId: post });
   await f.denied("teams.replies", ids, { ...f.grant, identity: { ...f.grant.identity, oid: "different" } });
@@ -219,15 +219,28 @@ test("a chat continuation preserves the source thread and exposes only a cursor"
   const args = { chatId: await ownChat(f), limit: 1 };
   const path = "/chats/" + chat + "/messages";
   const next = "https://graph.microsoft.com/v1.0" + path + "?$top=1&$skiptoken=opaque";
-  const value = [{ ...metadata, chatId: chat, ...extra }];
+  const value = [{ ...metadata, chatId: chat, id: post, ...extra }];
   const page = await f.request("teams.chatMessages", args, chatPath + "/messages",
     { $top: "1" }, { value, "@odata.nextLink": next });
   assert.ok(page.cursor && !page.complete);
-  assert.deepEqual(page.items, [metadata]);
+  assert.deepEqual(page.items, [{ id: reference(page), ...metadata }]);
   const final = await f.request("teams.chatMessages", args, path, { $top: "1", $skiptoken: "opaque" },
     { value }, page.cursor);
-  assert.deepEqual(final, { items: [metadata], complete: true });
+  assert.deepEqual(final, { items: [{ id: reference(final), ...metadata }], complete: true });
   for (const link of [next.replace(chat, "19:other@thread.v2"), next.replace("$top=1&", "")]) {
     await f.badPage("teams.chatMessages", args, { value, "@odata.nextLink": link }, "provider_error");
   }
+});
+
+test("channel post paging requires the original bound query and one canonical token range", async t => {
+  const f = fixture(t);
+  const { teamId, channelId } = await hosted(f);
+  const args = { teamId, channelId };
+  const token = JSON.stringify([{ token: "+RID:~opaque==#RT:1", range: { min: "00000000000001", max: "00000000000010" } }]);
+  const path = channelPath + "/messages";
+  const next = "https://graph.microsoft.com/v1.0" + path + "?$top=5&$skiptoken=" + encodeURIComponent(token);
+  const page = await f.request("teams.posts", args, path, { $top: "5" }, { value: [], "@odata.nextLink": next });
+  assert.ok(page.cursor);
+  await f.request("teams.posts", args, path, { $top: "5", $skiptoken: token }, { value: [] }, page.cursor);
+  await f.badPage("teams.posts", args, { value: [], "@odata.nextLink": next.replace("$top=5&", "") }, "provider_error");
 });

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { defineRead, type ReadSpec } from "./contracts.ts";
 import type { EffectGuidance, EffectOutcome, EffectPlan, EffectReview } from "./effects.ts";
+import { defineTeamsChange, type TeamsChangeSpec } from "./change-teams.ts";
 import { compileMailAction, type MailActionSpec } from "./mail-action.ts";
 import { GraphError, id, object } from "./mail.ts";
 import { checkMail, checkMailState, mailInputs } from "./change-mail.ts";
@@ -257,18 +258,33 @@ function compileChange(descriptor: ChangeSpec) {
     requiresProof: guard !== "create", requiresRights: Object.freeze<string[]>([]) });
 }
 
-export function defineChange(descriptor: ChangeSpec | MailActionSpec) {
-  const contract = "mailAction" in descriptor ? compileMailAction(descriptor) : compileChange(descriptor);
+export function defineChange(descriptor: ChangeSpec | MailActionSpec | TeamsChangeSpec) {
+  const contract = "teamsAction" in descriptor ? defineTeamsChange(descriptor) :
+    "mailAction" in descriptor ? compileMailAction(descriptor) : compileChange(descriptor);
   const { right, operation, transport, guidance } = contract;
   check(transport.authority === operation.op && operation.op === right.id && operation.right === right.id &&
     transport.id === right.id && operation.effect === right.effect && transport.effect === right.effect &&
     right.limits === digest([1, transport, guidance, operation.label.en]));
   check([contract, right, right.scopes, operation, operation.label, transport, guidance, contract.requiresRights,
     contract.preflights, ...contract.preflights].every(Object.isFrozen));
-  const pinned = JSON.parse(contract.transport.preconditions).requiresRights ?? [];
-  check(JSON.stringify(pinned) === JSON.stringify(contract.requiresRights));
-  contracts.add(contract);
-  return contract;
+  const { consumes = {}, destination = {}, requiresRights = [] } = JSON.parse(transport.preconditions);
+  check(JSON.stringify(requiresRights) === JSON.stringify(contract.requiresRights));
+  // Require one selected producer for every protected input, including the destination of a forward.
+  const producers = [...Object.values(consumes), ...Object.values(destination)].map(rule => {
+    check(object(rule) && Array.isArray(rule.from) && rule.from.length);
+    return Object.freeze(rule.from.map((id: unknown) => {
+      check(typeof id === "string" && id);
+      return id;
+    }));
+  });
+  check(contract.requiresProof === (producers.length > 0));
+  const authority = Object.freeze({ ...right,
+    ...(producers.length && { requiresAny: Object.freeze(producers) }),
+    ...(contract.requiresRights.length && { requiresRights: contract.requiresRights }),
+  });
+  const trusted = Object.freeze({ ...contract, right: authority });
+  contracts.add(trusted);
+  return trusted;
 }
 
 function request(url: URL, controller: AbortController, bearer: string, method: string, body?: string, tag?: string) {
