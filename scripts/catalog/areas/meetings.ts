@@ -1,5 +1,6 @@
 import { eventReadContracts, reads } from "../../../packages/graph/src/reads/meetings.ts";
 import { eventRoleOps } from "../../../packages/graph/src/event-roles.ts";
+import { changes as meetingChanges } from "../../../packages/graph/src/changes/meetings.ts";
 import type { Area, Family, Rule, Source } from "../families.ts";
 import type { Resolution, SiblingProof } from "../resolution.ts";
 
@@ -347,3 +348,19 @@ const roleLookups = (["webinars", "townhalls"] as const).map((kind): Resolution 
 // Event evidence is independent of the pinned release selection.
 export const eventResolutions: readonly Resolution[] = [...routine(eventReadContracts), ...roleLookups];
 export const resolutions: readonly Resolution[] = [...routine(reads), ...eventResolutions];
+
+// Build-only change proofs until the shared registry and localized approvals include them.
+function changeProof(op: string, familyEffect: string, reason: string): Resolution {
+  const contract = meetingChanges.find(c => c.operation.op === op);
+  if (!contract) throw new Error("missing meeting change " + op);
+  const t = contract.transport;
+  const preflights = contract.preflights.map(read => ({ ...read, sourceId: read.version + ":" + read.operationId, transportId: read.id,
+    reason: "Bind the meeting, its current options and the signed-in organizer to the approval." }));
+  return { ...t, sourceId: t.version + ":" + t.operationId, transportId: t.id, kind: "selected", familyEffect, reason, preflights };
+}
+export const changeResolutions: readonly Resolution[] = [
+  changeProof("meetings.online.create", "create",
+    "Create one standalone meeting with a subject and UTC times only. No calendar event, attendees or invitations."),
+  changeProof("meetings.online.options", "update",
+    "Change recording, transcription or presenter options of a verified meeting you organize. Schedule and attendees are unchanged."),
+];
