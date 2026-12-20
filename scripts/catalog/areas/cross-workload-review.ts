@@ -7,11 +7,13 @@ import type { Resolution } from "../resolution.ts";
 import type { Area, Evidence, Family, Rule, Source } from "../families.ts";
 
 import { groupDirectoryProofs, groupMailProofs } from "./group-mail.proofs.ts";
+import { assertGovernanceReferences } from "./cross-workload.governance.ts";
 import { administration, assertAdministrativeSources } from "./cross-workload.metadata.ts";
 import { disposition, assertEvidence as assertResources } from "./cross-workload.evidence.ts";
 export function assertEvidence(input: Evidence) {
   assertResources(input);
   assertAdministrativeSources(input.sources);
+  assertGovernanceReferences(input);
 }
 
 const names = (words: string) => new Set(words.trim().split(/\s+/));
