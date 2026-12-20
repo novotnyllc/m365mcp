@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { trustedReads } from "../../../../scripts/catalog/resolution.ts";
-import { itemVersions, officeReads, reads } from "../../src/reads/files.ts";
+import { buildOnlyReads, itemVersions, officeReads, pendingSearchReads, reads } from "../../src/reads/files.ts";
 
 function at(index: number) {
   const read = reads[index];
@@ -16,7 +16,7 @@ const oid = "11111111-2222-4333-8444-555555555555";
 const drive = "b!ISJs1WRro0y0EWgkUYcktDa0mE8zSlFEqFzqRn70Zwp1CEtDEBZgQICPkRbil_5Z";
 const owned = { id: drive, name: "OneDrive", driveType: "personal", owner: { user: { id: oid } } };
 
-test("seven build-only Files reads, each a documented GET with Files.Read", () => {
+test("seven shared Files reads, each a documented GET with Files.Read", () => {
   assert.equal(reads.length, 7);
   for (const read of reads) {
     assert.equal(read.transport.method, "GET");
@@ -93,4 +93,15 @@ test("Office text reads stay out of the shared array and are offline-only", () =
   assert.equal(reads.includes(officeReads[0]!), false);
   assert.equal(officeReads.length, 3);
   assert.equal(trustedReads(officeReads).length, 3);
+});
+
+test("the redirect read is build-only evidence inside the shared evidence array", () => {
+  assert.equal(buildOnlyReads.length, 1);
+  assert.equal(reads.includes(buildOnlyReads[0]!), true);
+  assert.equal(trustedReads(buildOnlyReads).length, 1);
+});
+
+test("the offline search read is pending m365 pin and stays out of the shared array", () => {
+  assert.equal(pendingSearchReads.length, 1);
+  assert.equal(reads.includes(pendingSearchReads[0]!), false);
 });
