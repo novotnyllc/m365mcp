@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { fixture as brokerFixture } from "@m365mcp/broker/test/flow.mjs";
 import { baseScopes, delegatedScopes, rights } from "@m365mcp/graph/src/catalog.ts";
-import { choiceAssets, renderChoices } from "../src/consent.ts";
+import { acceptedSummary, choiceAssets, describeChoice, renderChoices, review, startSummary } from "../src/consent.ts";
+import { serverInfo } from "../src/mcp.ts";
 import { programRight } from "../src/program-policy.ts";
 
 const all = [...rights, programRight];
@@ -11,7 +12,7 @@ function fixture(t, policy = {}) {
   const f = brokerFixture(t);
   t.after(() => f.db.db.close());
   Object.assign(f.options, {
-    baseScopes, rights: all, audience: "https://graph.microsoft.com", renderChoices, choiceAssets,
+    baseScopes, rights: all, audience: "https://graph.microsoft.com", renderChoices, choiceAssets, describeChoice, review, startSummary,
   });
   Object.assign(f.tenant, {
     rights: all.map(r => r.id), approved: delegatedScopes, reviewed: delegatedScopes, ...policy,
@@ -47,3 +48,52 @@ test("JavaScript alone stays a separate opt-in when Read mail is eligible", asyn
   assert.deepEqual(rights, ["mail.programs"]);
   assert.equal(eligible["mail.read"], "off");
 });
+
+const read = rights.find(r => r.id === "mail.read");
+const send = rights.find(r => r.id === "mail.send");
+const active = [read, programRight];
+const dormant = [programRight];
+
+test("every nonempty selection discloses profile sharing and only the access actually selected", () => {
+  assert.equal(startSummary(null), serverInfo.description);
+  for (const selection of [[read], [send], active, dormant, all]) {
+    const { disclosure } = review(selection, [], null);
+    assert.match(disclosure, /Codex and its model can see your results and account ID/);
+    assert.match(disclosure, /ID stays the same after reconnecting/);
+    assert.match(disclosure, /Tool descriptions automatically share your name, email and organization when available/);
+    assert.equal(disclosure.includes("without asking again"), selection.includes(read));
+    assert.equal(disclosure.includes("approve each change separately"), selection.includes(send));
+  }
+  assert.equal(review([], all, "en").disclosure, "");
+  assert.equal(review([], [], "en").disclosure, "");
+});
+
+test("a retained JavaScript selection can change effective access in either direction", () => {
+  assert.match(review(active, [], "en").changes[0], /programs can read your mail/);
+  assert.match(review(dormant, [], "en").changes[0], /inactive/);
+  assert.match(review(dormant, active, "en").changes[0], /stops JavaScript programs immediately.*turn back on/);
+  assert.match(review(active, dormant, "en").changes[0], /also turns on.*clear Run JavaScript on mail/);
+  assert.equal(review([read], dormant, "en").changes, undefined);
+  assert.equal(review([read], active, "en").changes, undefined);
+});
+
+for (const [locale, profile, ongoing, approval, resumes, stops, delivery] of [
+  ["es-MX,en;q=0.5", "comparten automáticamente", "sin volver a preguntar", "aprobación por separado", "activa también", "detiene de inmediato", "entrega"],
+  ["ja-JP", "自動的に共有", "再確認せず", "毎回承認", "以前選択した", "直ちに停止", "配信は未確認"],
+]) {
+  test(`consent, profile, program changes and send outcome use ${locale}`, () => {
+    const { disclosure, changes } = review(all, dormant, locale);
+    assert.ok(disclosure.includes(profile) && disclosure.includes(ongoing) && disclosure.includes(approval));
+    assert.ok(changes[0].includes(resumes));
+    assert.ok(review(dormant, all, locale).changes[0].includes(stops));
+    assert.ok(acceptedSummary(locale).includes(delivery));
+    assert.notEqual(startSummary(locale), serverInfo.description);
+    const html = renderChoices({}, all, { selected: [], pending: [], language: locale });
+    for (const right of all) {
+      const { label, description } = describeChoice(right, locale);
+      assert.notEqual(label, describeChoice(right, "en").label);
+      assert.notEqual(description, describeChoice(right, "en").description);
+      assert.ok(html.includes(label) && html.includes(description));
+    }
+  });
+}
