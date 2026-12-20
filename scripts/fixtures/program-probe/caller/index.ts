@@ -3,8 +3,8 @@ import { boundedText, parseUniqueJSON } from "@m365mcp/broker/src/body.ts";
 
 type Env = { TARGET: Fetcher; SINGLE_USE: string };
 const fields = [
-  "disabled", "first", "second", "cancellation", "deadline", "appRejectedEarly",
-  "cpuEnforced", "cpuCompleted", "nativeWall250", "nativeWall1000", "control", "recovery", "attempts", "reads",
+  "disabled", "first", "second", "cancellation", "deadline", "fuel", "asyncFuel",
+  "control", "recovery", "attempts", "reads",
 ];
 const failed = { status: 0 };
 
