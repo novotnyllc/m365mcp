@@ -2,8 +2,8 @@ import { defineRead, type ReadSpec } from "../contracts.ts";
 import { eventFields, roleSegment } from "../event-roles.ts";
 
 // Own online meetings only (/me). A calendar event is never treated as an online meeting, and no
-// file, drive or calendar route offers alternate access: every meeting ID comes from
-// meetings.online.find (the numeric join meeting ID a person types to join), and every report,
+// file, drive or calendar route offers alternate access. Only the terminal personal GET can also
+// use a sealed creation receipt. Artifacts require meetings.online.find by numeric join ID. Every report,
 // recording and transcript ID comes from a listing of that same meeting. Recording and transcript
 // reads exclude standalone meetings created without a calendar event, as documented. Content
 // streams, join links, passcodes, content URLs, email addresses and directory identifiers are

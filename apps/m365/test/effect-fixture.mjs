@@ -40,7 +40,13 @@ export function setup(t, reads = [], changes = [], permissions = []) {
     reader = new MailReader(grant => pages.store(grant, "mail"), sql, reads);
     f.options.signals = new Signals(f.db);
     const ledger = effects(sql, keys, reader, changes, f.options.signals);
-    Object.assign(f.options, ledger);
+    Object.assign(f.options, ledger, {
+      invalidate(lineage, retire) {
+        reader.invalidate(lineage);
+        pages.invalidate(lineage);
+        ledger.invalidate(lineage, retire);
+      },
+    });
     f.restart();
     return ledger;
   }
