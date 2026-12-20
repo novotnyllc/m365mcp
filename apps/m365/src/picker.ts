@@ -102,6 +102,7 @@ const js = `(() => {
     if (!invalid) return;
     event.preventDefault();
     expand(invalid.closest("[data-workload]").querySelector("[data-expand]"), true);
+    invalid.closest("details")?.setAttribute("open", "");
     invalid.focus();
   });
   picker.addEventListener("click", event => {
@@ -216,6 +217,10 @@ const css = `
 .access-picker [data-separate] { padding-block: 10px; font-size: .875rem }
 .access-picker .pick-head:has([aria-expanded=true]) + [data-separate] { display: none }
 .access-picker .pick-note { margin: 4px var(--pick-space); font-size: .875rem; color: var(--muted) }
+.access-picker .pick-series { margin: 12px var(--pick-space) var(--pick-space) }
+.access-picker .pick-series > div { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)) }
+.access-picker .pick-series .pick-row { grid-template-columns: 20px minmax(0,1fr) }
+.access-picker .pick-series summary:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px }
 .access-picker .pick-info { margin: 14px 0 0 }
 .access-picker .pick-info strong { display: block; color: var(--ink); margin-bottom: 4px }
 .access-picker .pick-pending { padding: 14px var(--pick-space); font-size: .875rem }

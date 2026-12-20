@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { build } from "esbuild";
+import { PROGRAM_SEAL } from "../apps/m365/src/program-version.ts";
 import { meterQuickJS } from "./meter-quickjs.mjs";
 
 const app = resolve(import.meta.dirname, "../apps/m365");
@@ -25,6 +27,8 @@ async function assemble() {
   ]);
   const wasm = await meterQuickJS(await readFile(require.resolve("@jitl/quickjs-wasmfile-release-sync/wasm")));
   assert(WebAssembly.validate(wasm));
+  const hash = bytes => createHash("sha256").update(bytes).digest("hex");
+  assert.equal(hash(wasm) + "." + hash(outputFiles[0].text), PROGRAM_SEAL, "Program assets need requalification");
   return { source: "export default " + JSON.stringify(outputFiles[0].text) + ";", wasm };
 }
 

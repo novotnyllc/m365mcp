@@ -7,10 +7,11 @@ Use Node 26, `npm ci --ignore-scripts`, Azure CLI and a private operator termina
 | Microsoft 365 startup (`mail-read`) | Microsoft 365 origin + `/oauth/callback` | Graph `openid profile offline_access User.Read Mail.Read` |
 | Microsoft 365 mail only (`mail`) | Same Microsoft 365 callback | Startup permissions plus `Mail.ReadWrite Mail.Send` |
 | Microsoft 365 current (`catalog`) | Same Microsoft 365 callback | Graph `openid profile offline_access` plus the full delegated union from the reviewed catalog revision |
+| Microsoft 365 expanded candidate (`release`) | Same Microsoft 365 callback | Graph `openid profile offline_access` plus the exact delegated union from [the compiled release selection](../apps/m365/src/release-selection.ts) |
 | Scope Ferry | Ferry origin + `/oauth/callback` | Graph `openid profile offline_access` and the fixture API's `Fixture.Read Fixture.Write` |
 | Fixture API | None | None. Exposes two admin-only delegated scopes at `api://<backend-app-id>` |
 
-Choose the Microsoft 365 row matching the actual registration. New installations use `catalog`. The `mail-read` and `mail` rows are fixed baselines for existing installations. A mail-only build can have identical `mail` and `catalog` rows. The [Microsoft 365 catalog](../packages/graph/src/catalog.ts) supplies the Graph workload union. The [setup script](../scripts/setup-entra.ts) resolves enabled delegated permission IDs on the intended resource and checks the fixture definitions. Review the catalog revision together with the generated diff. There is no free-form scope option. Run `node --test scripts/setup-entra.test.ts` for the synthetic CLI checks.
+Choose the Microsoft 365 row matching the actual registration. The default remains `catalog`. The expanded selection is an offline candidate. Checking its installer input does not activate any Worker operation. Only for an independently reviewed release installation, add `--manifest release` to both Microsoft 365 registration and finalization commands and use it throughout tenant verification. It cannot target Sample Workspace or its API. The `mail-read` and `mail` rows are fixed baselines for existing installations. A mail-only build can have identical `mail` and `catalog` rows. The [active Microsoft 365 catalog](../packages/graph/src/catalog.ts) supplies the default union. The [setup script](../scripts/setup-entra.ts) resolves enabled delegated permission IDs on the intended resource and checks the fixture definitions. Review the catalog revision together with the generated diff. There is no free-form scope option. Run `node --test scripts/setup-entra.test.ts` for the synthetic CLI checks.
 
 ## Pin the operator
 
@@ -90,9 +91,9 @@ If authorization itself must be limited to one member, use [individual consent](
 
 ## Upgrade an existing Microsoft 365 registration
 
-Use only for an existing, fully configured `mail-read` or `mail` installation. Skip it for new registrations.
+Use this procedure for a fully configured tenant-approved installation. Keep the [individual grant procedure](individual-consent.md) separate. Skip this section for new registrations. A staged name change must complete independently first.
 
-1. Pin the intended build and review its entire [catalog](../packages/graph/src/catalog.ts) and [delegated permissions](https://learn.microsoft.com/en-us/graph/permissions-reference). For example, moving from startup to mail only adds `Mail.ReadWrite` (create, modify and delete messages) and `Mail.Send` (send as the user). A broader build can add more. Review each operation and scope before proceeding.
+1. Pin the intended build and review its [active catalog](../packages/graph/src/catalog.ts) or [expanded selection](../apps/m365/src/release-selection.ts) and [delegated permissions](https://learn.microsoft.com/en-us/graph/permissions-reference). For example, moving from startup to mail only adds `Mail.ReadWrite` (create, modify and delete messages) and `Mail.Send` (send as the user). A broader build can add more. Review each operation and scope before proceeding.
 2. Qualify the expanded `reviewed` ceiling on **both serving and rollback builds** before new consent. Keep `approved` and `rights` at their previously verified settings. For startup, these are `User.Read` and `Mail.Read`, and only `mail.read`. Verify the original grant can renew and read when Microsoft includes additional reviewed scopes. An old ceiling can cause the broker to retire the grant.
 3. Preview with the original finalization pins. Use `--upgrade-from mail` instead if the existing registration and tenant grant match the complete mail-only row.
 
@@ -100,15 +101,34 @@ Use only for an existing, fully configured `mail-read` or `mail` installation. S
    setup_m365 --client-id "$M365_ID" --issuer "$M365_CF_ISSUER" --subject "$M365_CF_SUBJECT" --upgrade-from mail-read --consent tenant
    ```
 
+   The example targets the active catalog. To review an expanded candidate instead, append `--manifest release`. For a subsequent expansion from an already verified release, use the prior home tenant’s saved `manifestFingerprint` from a successful `--verify-consent` with `--manifest release`. The installer recovers the previous union from the exact tenant grant. No scope list or manifest file is accepted.
+
+   ```sh
+   setup_m365 --client-id "$M365_ID" --issuer "$M365_CF_ISSUER" --subject "$M365_CF_SUBJECT" \
+     --manifest release --upgrade-from release --prior-manifest-sha256 "$PRIOR_MANIFEST_SHA256" --consent tenant
+   ```
+
    Match `previous` against the exact prior grant. Review **every** entry in `resources` (the entire proposed union), `additions` (the new permissions that will need approval) and `changes` (the resolved delegated IDs). Expect one [application PATCH](https://learn.microsoft.com/en-us/graph/api/application-update) to `requiredResourceAccess`, or no change if already registered. The script rejects removals, duplicate IDs, unrelated drift and manifests exceeding Microsoft's registration or [delegated grant](https://learn.microsoft.com/en-us/graph/api/resources/oauth2permissiongrant) limits.
 
 4. Only after review, repeat the same command with `--apply "$REVIEWED_DIGEST"` for a pending change. The script compares trust and the grant fingerprint before writing and on readback. It never writes consent. Repeat without `--apply` and require an empty diff while the original grant remains in place.
-5. Obtain the separate approval below with `--manifest catalog`. Until each tenant passes `--verify-consent` for that union, keep additions disabled. After approval, omit `--upgrade-from`, record the verified `approved` list privately and enable only reviewed local rights. Users still choose new rights and approve each proposed effect.
+5. Obtain the separate approval below with the same target, `--manifest catalog` or `--manifest release`. When a prior expanded tenant grant remains in place, include its `--prior-manifest-sha256` on the read-only preparation command. Omit the prior pin after the grant changes. Until each tenant passes `--verify-consent` for that union, keep additions disabled. After approval, omit `--upgrade-from`, record the verified `approved` list privately and enable only reviewed local rights. Users still choose new rights and approve each proposed effect.
 6. To roll back, keep the expanded `reviewed` list, restore the qualified prior build and local restrictions, and check renewal and denial of newly disabled operations. Review upstream consent separately with the tenant administrator.
+
+### Expanded release checks and rollback
+
+Record `scopeFingerprint` for comparison across builds. It is SHA-256 of the JSON array of sorted scope names including the three identity scopes. The separate `manifestFingerprint` also binds the tenant, origin, client and owner, service principals, Graph application and permission IDs. Save it for the next upgrade **only** after the home registration and full tenant consent both verify. A preview digest authorizes only its exact registration diff. Keep the consent fingerprint to detect grant replacement.
+
+| Directory state | Required check | Serving and rollback policy |
+| --- | --- | --- |
+| Existing approval | Verify the prior manifest with its pinned build | Qualify the expanded `reviewed` ceiling on both builds. Retain prior `approved` and `rights`. |
+| Registration expanded, grant unchanged | Verify prior consent still succeeds and expanded verification fails | Keep additions disabled. Never grant a right based on a returned extra scope. |
+| Expanded tenant grant | Require complete new verification in each tenant | Permit only individually selected operations within local policy. Existing grants stay frozen. |
+| Serving build reverted | Verify wider consent using the expanded installer and test renewal on the rollback build | Keep the wider reviewed ceiling and restore the prior local restrictions. No automatic directory downgrade. |
+| Missing or clipped grant, changed identity or unexpected permission | Stop and reconcile the verified directory state | Remove affected local access. Do not generate a replacement fingerprint from drift. |
 
 ## Obtain tenant approval separately
 
-Prepare each Web client separately in its home tenant with the pinned setup operator. The fixture API needs no separate approval as a client. Keep other directory writers paused. Choose the manifest deliberately. Use `mail-read` for startup, `mail` for a fixed mail-only registration or `catalog` for the full current build. Replace `mail-read` in both examples below with that selection. Ferry always uses `catalog`.
+Prepare each Web client separately in its home tenant with the pinned setup operator. The fixture API needs no separate approval as a client. Keep other directory writers paused. Choose the manifest deliberately. Use `mail-read` for startup, `mail` for a fixed mail-only registration, `catalog` for the active build or `release` for the exact reviewed expanded build. Replace `mail-read` in both examples below with that selection. Ferry always uses `catalog`.
 
 ```sh
 setup_m365 --client-id "$M365_ID" --issuer "$M365_CF_ISSUER" --subject "$M365_CF_SUBJECT" --prepare-admin-consent --manifest mail-read
@@ -118,8 +138,10 @@ setup_ferry --client-id "$FERRY_ID" --issuer "$FERRY_CF_ISSUER" --subject "$FERR
 These read-only checks require the exact registered permissions, callback, Worker trust, service principal and resource IDs. They reject application roles, unrecognized scopes and inconsistent grants. Keep the output private.
 
 - `already-approved` with `verifiedConsent: true` means Graph returned the exact tenant grants. Skip the prompt.
-- `approval-required` means the administrator needs to approve this application. `upgrade-required` means the registered permissions have expanded beyond an exact prior mail grant.
+- `approval-required` means the administrator needs to approve this application. `upgrade-required` means the registered permissions have expanded beyond a verified mail or expanded grant.
 - For either pending status, an interactive private terminal outside CI prints `adminConsentUrl`. Use the link only with the reviewed broker version that handles the `admin.` return state. Do not send, log or bookmark the URL. If the deployment lacks that handler, use the portal below.
+
+For a Sample Workspace installation restricted to one member’s read grant, keep the [individual check](individual-consent.md#authorization-and-verification) instead of requesting tenant approval. Its application can register both fixture permissions while the member holds only the three Graph identity scopes and `Fixture.Read`. Recheck that narrower authorization and the unchanged application manifest after a rename. A Productivity Connector upgrade must leave both Sample Workspace resources unchanged.
 
 The administrator opens the link and confirms the intended directory, publisher, client and **entire** delegated permission list. Stop on any mismatch. The [Microsoft v2 admin consent request](https://learn.microsoft.com/en-us/entra/identity-platform/v2-admin-consent) uses the tenant GUID, exact client ID, registered callback and `https://graph.microsoft.com/.default`. This [static consent request](https://learn.microsoft.com/en-us/entra/identity-platform/scopes-oidc#the-default-scope) covers all permissions configured on that client across resources, including both Ferry resources. It does not select every Graph permission. The return page only directs the operator back to verification. Neither the state nor any browser response authorizes access.
 

@@ -13,7 +13,7 @@ export function cursors(sql: SqlStorage, keys: Keyring) {
     sql.exec("DELETE FROM m365_cursors WHERE expires <= ?", now);
   }
 
-  function store(grant: GraphGrant, purpose: "discovery" | "mail"): CursorStore {
+  function store(grant: GraphGrant, purpose: "discovery" | "mail" | "search"): CursorStore {
     const { identity, clientId, lineage, generation, revision, rev, policyVersion } = grant;
     const aad = (id: string, expires: number) => [
       "m365:cursor:v1", purpose, id, expires, clientId, identity.tid, identity.oid,
