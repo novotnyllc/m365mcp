@@ -482,4 +482,6 @@ export const sharedResolutions: readonly Resolution[] = [
     "Check the exact member, Inbox and listed message. A message attachment indicator does not grant access to attachments."),
 ];
 
-export const resolutions: readonly Resolution[] = [...mailboxResolutions, ...actionResolutions, ruleResolution];
+export const resolutions: readonly Resolution[] = [
+  ...mailboxResolutions, ...actionResolutions, ruleResolution, ...sharedResolutions,
+];
