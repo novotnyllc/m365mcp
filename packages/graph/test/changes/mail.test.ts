@@ -59,18 +59,25 @@ async function fixture(t: TestContext, op: string, target?: Target) {
   const reader = new MailReader(() => cursors, {
     exec(query, ...params) { return db.prepare(query).all(...params); },
   }, reads);
+  const upstream = target?.producer.endsWith(".get") ? target.producer.replace(/get$/, "list") :
+    target?.producer === "mail.folders.childTargets" ? "mail.folders.targets" : undefined;
   const grant: GraphGrant = {
     identity: { tid: "t", oid: "o" }, clientId: "client", lineage: "one", generation: 1, revision: 1, rev: "current",
-    rights: [entry.right, ...reads.filter(r => r.right.id === target?.producer).map(r => r.right)],
+    rights: [entry.right, ...reads.filter(r => r.right.id === target?.producer || r.right.id === upstream).map(r => r.right)],
     policyVersion: "p", recheck() {}, async dispatch(_, prepare) { return prepare("synthetic")(); },
   };
   const calls: Request[] = [];
   const state = { ...target?.current, body: "PRIVATE", attachments: ["PRIVATE"], internetMessageHeaders: ["PRIVATE"] };
   let issuing = true;
+  let listing = !!upstream;
   const answers: Response[] = [];
   t.mock.method(globalThis, "fetch", async (request: Request) => {
     if (issuing) {
       assert.equal(request.method, "GET");
+      if (listing) {
+        const parent = { id: target?.current.parentFolderId, displayName: "Inbox", wellKnownName: "inbox" };
+        return Response.json({ value: [upstream === "mail.folders.targets" ? parent : state] });
+      }
       return Response.json(target?.producer.endsWith(".get") ? state : { value: [state] });
     }
     calls.push(request);
@@ -81,12 +88,23 @@ async function fixture(t: TestContext, op: string, target?: Target) {
   });
   const ref: Row = {};
   if (target) {
-    const input = target.producer.endsWith(".get") ? { [target.arg]: target.current.id } :
-      target.producer === "mail.folders.childTargets" ? { folderId: target.current.parentFolderId } : {};
+    const input = upstream ? { [target.arg]: (await reader.read(grant, upstream, {})).items[0]?.id } : {};
+    listing = false;
+    if (upstream && upstream !== "mail.folders.targets") {
+      const body = cases.find(item => item.op === op)?.body;
+      const bypass = entry.plan(grant, { ...input, ...body }, reader);
+      await assert.rejects(bypass.review(), { code: "invalid_arguments" });
+    }
     ref[target.arg] = (await reader.read(grant, target.producer, input)).items[0]?.id;
     assert.match(String(ref[target.arg]), /^ref_/);
   }
   issuing = false;
+  if (upstream) {
+    const reduced = { ...grant, rights: grant.rights.filter(r => r.id !== upstream) };
+    const body = cases.find(item => item.op === op)?.body;
+    await assert.rejects(entry.plan(reduced, { ...ref, ...body }, reader).review(), { code: "unavailable" });
+    assert.equal(calls.length, 0);
+  }
   return { calls, answers, state, entry, grant, ref, reader, plan: (body: Row) => entry.plan(grant, { ...ref, ...body }, reader) };
 }
 

@@ -17,7 +17,7 @@ const grant = { rights: [...direct, ...permissions] };
 const task = "tasks.todo.task";
 
 test("each topic needs its exact program opt-in, selected reads and reachable producers", () => {
-  assert.equal(selected.length, 189);
+  assert.equal(selected.length, 190);
   const offline = evidenceReads.find(c => c.right.id === "files.textDownload");
   assert.ok(offline);
   assert.equal(extraReads.includes(offline), false);
@@ -199,7 +199,15 @@ const sharepointIds = { tenantId: "00000000-0000-0000-0000-000000000001",
   listId: "00000000-0000-0000-0000-000000000004", siteId, webId };
 const file = { id: "item", name: "notes.txt", file: { mimeType: "text/plain" }, size: 8,
   parentReference: { driveId: "b!drive", id: "folder" }, sharepointIds, eTag: "HiddenTag", cTag: "HiddenVersion" };
+const folder = { id: "HiddenFolder", displayName: "Inbox", wellKnownName: "inbox" };
+const message = { id: "HiddenMessage", parentFolderId: folder.id, subject: "Subject", isRead: true, isDraft: false };
 const rows = {
+  "/mailFolders": [folder],
+  "/mailFolders/HiddenFolder": { ...folder, isHidden: false, childFolderCount: 0, totalItemCount: 1, unreadItemCount: 0 },
+  "/mailFolders/HiddenFolder/messages": [message],
+  "/mailFolders/HiddenFolder/messages/HiddenMessage": message,
+  "/mailFolders/HiddenFolder/messages/HiddenMessage/attachments": [{ id: "HiddenAttachment", name: "file.txt",
+    isInline: false, contentType: "text/plain", size: 4, contentBytes: "HiddenContent" }],
   "/presence": { availability: "Available", activity: "Available" },
   "/sites/root": { id: "example.sharepoint.com," + siteId + "," + webId, displayName: "Example", sharepointIds },
   "/onenote/notebooks": [{ id: "HiddenBook", displayName: "Notes", isShared: false, isDefault: true, userRole: "Owner" }],
@@ -263,7 +271,7 @@ async function setup(t, override) {
   async function invoke(body) {
     const response = await runtime.dispatchFetch("https://fixture.invalid/", { method: "POST", body: JSON.stringify(body) });
     const text = await response.text();
-    assert.doesNotMatch(text, /Hidden|graph.microsoft.com|files.1drv.com|sharepointIds|owner|scheduleItems|@odata/);
+    assert.doesNotMatch(text, /Hidden[A-Z]|graph.microsoft.com|files.1drv.com|sharepointIds|owner|scheduleItems|@odata/);
     return JSON.parse(text);
   }
   const run = (reads, code, options) => invoke({ input: { rev: "r", reads, code }, ...options });
@@ -403,4 +411,40 @@ test("Office extraction uses three charged Graph calls and returns only the save
   assert.equal(requests.length - before, 3);
   assert.ok((await run([op], code, { denied: "files.drive.root.children.list" })).error);
   assert.equal(requests.length - before, 3);
+});
+
+test("typed Outlook attachments require their complete producer chain and charge both parent checks", async t => {
+  let checks = 0, moved = false;
+  const { direct, run, requests } = await setup(t, (path, request) => {
+    if (path !== "/mailFolders/HiddenFolder/messages/HiddenMessage") return;
+    assert.equal(new URL(request.url).searchParams.get("$select"), "id,parentFolderId");
+    if (moved && ++checks === 2) return Response.json({ ...message, parentFolderId: "other" });
+  });
+  const root = (await direct("mail.folders.targets", {})).items[0].id;
+  const folderId = (await direct("mail.folders.get", { folderId: root })).items[0].id;
+  const messages = await run(["mail.folders.messages"],
+    'return {data:await read("mail.folders.messages",' + JSON.stringify({ folderId }) + ')}');
+  const messageId = messages.data.items[0].id;
+  assert.match(messageId, /^ref_/);
+  const op = "mail.attachments.inFolder", args = { folderId, messageId };
+  const page = await direct(op, args);
+  const call = "await read(" + JSON.stringify(op) + "," + JSON.stringify(args) + ")";
+  const code = "return {data:" + call + "}";
+  let before = requests.length;
+  for (const denied of ["mail.folders.targets", "mail.folders.get", "mail.folders.messages", op, "mail.attachments.programs"]) {
+    assert.ok((await run([op], code, { denied })).error);
+  }
+  assert.equal(requests.length, before);
+  const result = await run([op], code, { denied: "mail.folders.programs" });
+  assert.deepEqual(result.coverage, { calls: 1, complete: true });
+  assert.match(result.data.items[0].id, /^ref_/);
+  result.data.items[0].id = page.items[0].id;
+  assert.deepEqual(result.data, page);
+  assert.equal(requests.length - before, 3);
+  before = requests.length;
+  assert.ok((await run([op], "for(let i=0;i<3;i++) " + call + "; return {data:true}")).error);
+  assert.equal(requests.length - before, 8);
+  moved = true;
+  assert.ok((await run([op], code)).error);
+  assert.equal(checks, 2);
 });
