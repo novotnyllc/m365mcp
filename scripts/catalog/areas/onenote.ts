@@ -1,3 +1,5 @@
+import { reads } from "../../../packages/graph/src/reads/onenote.ts";
+import type { Resolution } from "../resolution.ts";
 import type { Area, Family, Rule, Source } from "../families.ts";
 
 const ID = "\\{[^{}/]*\\}";
@@ -174,3 +176,48 @@ export const area: Area = {
     return resolved?.group === id ? resolved.family : undefined;
   } })),
 };
+
+// Pin the two source rows independently. Never infer support for a grouped
+// navigation, a different principal, or a content endpoint from these routes.
+function pair(op: string, selected: string, alternate: string, boundary: string, betaPage?: string): Resolution[] {
+  const read = reads.find(entry => entry.operation.op === op);
+  if (!read) throw new Error("Missing OneNote contract " + op);
+  const { transport } = read;
+  const evidence = {
+    transportId: op, method: "GET", path: transport.path, target: "me", effect: "read", scope: "Notes.Read",
+    authority: op, projection: transport.projection, paging: transport.paging, preconditions: transport.preconditions,
+  };
+  return [
+    {
+      ...evidence, sourceId: selected, kind: "selected", version: "v1.0", documentation: transport.documentation,
+      reason: "The documented /me GET supports delegated Notes.Read. " + boundary,
+    },
+    {
+      ...evidence, sourceId: alternate, kind: "alternate", version: "beta", documentation: betaPage ?? transport.documentation,
+      reason: "Beta has the same /me GET, Notes.Read scope, fields, paging and reference checks. " + boundary,
+    },
+  ];
+}
+
+export const resolutions: readonly Resolution[] = [
+  ...pair("onenote.notebooks", "v1.0:me.onenote.ListNotebooks", "beta:me.onenote.ListNotebooks",
+    "Filter and verify Owner on each notebook before issuing references, regardless of the sharing flag."),
+  ...pair("onenote.notebook", "v1.0:me.onenote.GetNotebooks", "beta:me.onenote.GetNotebooks",
+    "Match the selected notebook ID and recheck Owner before returning metadata."),
+  ...pair("onenote.notebookGroups", "v1.0:me.onenote.notebooks.ListSectionGroups", "beta:me.onenote.notebooks.ListSectionGroups",
+    "Match each section group’s parentNotebook to the listed notebook."),
+  ...pair("onenote.childGroups", "v1.0:me.onenote.sectionGroups.ListSectionGroups", "beta:me.onenote.sectionGroups.ListSectionGroups",
+    "Match each nested group’s parentSectionGroup to the selected group."),
+  ...pair("onenote.group", "v1.0:me.onenote.GetSectionGroups", "beta:me.onenote.GetSectionGroups",
+    "Match the unique ID of a group reached through the notebook hierarchy."),
+  ...pair("onenote.notebookSections", "v1.0:me.onenote.notebooks.ListSections", "beta:me.onenote.notebooks.ListSections",
+    "Match each section’s parentNotebook to the listed notebook."),
+  ...pair("onenote.groupSections", "v1.0:me.onenote.sectionGroups.ListSections", "beta:me.onenote.sectionGroups.ListSections",
+    "Match each section’s parentSectionGroup to the selected group."),
+  ...pair("onenote.section", "v1.0:me.onenote.GetSections", "beta:me.onenote.GetSections",
+    "Both section references return onenoteSection by its unique ID despite the page name change.", "section-get"),
+  ...pair("onenote.pages", "v1.0:me.onenote.sections.ListPages", "beta:me.onenote.sections.ListPages",
+    "Match parentSection before releasing page titles and modification times."),
+  ...pair("onenote.page", "v1.0:me.onenote.GetPages", "beta:me.onenote.GetPages",
+    "Only the selected page’s metadata route is covered. Content and resources remain separate."),
+];
