@@ -83,3 +83,32 @@ test("General lacks channel-owned tags while team and explicitly addressed chann
   input.resourcePages.delete("beta:resources/team.md");
   assert.throws(() => check(row, input), /resource evidence/);
 });
+
+test("personal OneDrive bundles require the drive restriction and three explicit delegated denials", () => {
+  const row = { ...operation("/drives/{drive-id}/bundles/{driveItem-id}/content", "PUT"), topic: "Files" };
+  const list = "beta:api/bundle-list.md";
+  const get = "beta:api/bundle-get.md";
+  const create = "beta:api/drive-post-bundles.md";
+  const input = {
+    models: new Map([[row.id, {parent: "microsoft.graph.driveItem"}]]),
+    pageScopes: new Map([[list, []], [get, []], [create, []]]),
+    unsupported: new Set([list, get, create]),
+    apiRequests: new Map([[list, new Set(["GET /drive/bundles"])], [get, new Set(["GET /drive/bundles/{}"])],
+      [create, new Set(["POST /drive/bundles"])]]),
+    resourcePages: new Map([
+      ["beta:resources/drive.md", "Collection of [bundles][bundle] (albums and multi-select-shared sets of items). Only in personal OneDrive."],
+      ["beta:resources/bundle.md", "The `bundles` collection on a [drive][] is of type [driveItem][], not `bundle`."],
+    ]),
+  };
+  assert.equal(check(row, input).kind, "excluded");
+  assert.equal(check({ ...row, path: row.path.replace("/bundles/", "/items/") }, input).kind, "pending");
+  assert.equal(check({ ...row, method: "POST", path: "/drive/bundles/{}/archive" }, input).kind, "pending");
+  assert.equal(check({ ...row, scopes: ["Files.ReadWrite"] }, input).kind, "pending");
+  for (const page of input.unsupported) {
+    const supported = new Set(input.unsupported);
+    supported.delete(page);
+    assert.throws(() => check(row, { ...input, unsupported: supported }), /work-account denial/);
+  }
+  input.resourcePages.delete("beta:resources/drive.md");
+  assert.throws(() => check(row, input), /resource evidence/);
+});

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { documentedRequests, restrictedNavigation } from "./eligibility-restrictions.ts";
-import { pageStream } from "./eligibility-onenote.ts";
-export { assertEligibleCounterparts } from "./eligibility-onenote.ts";
+import { assertEligibleCounterparts as assertPageTasks, pageStream } from "./eligibility-onenote.ts";
+import { assertStatusReads, statusMutation } from "./eligibility-status.ts";
 import { templateActivity } from "./eligibility-template.ts";
 import { administrativeAction } from "./eligibility-administration.ts";
 import { storeSetCount } from "./eligibility-platform.ts";
@@ -386,7 +386,8 @@ function assess(row: Source, input: Evidence, documented: ReadonlySet<string>): 
   const limit = resourceLimit({ path, version, method }) ?? applicationData(row, input.resourcePages) ??
     administrativeAction(row, input, hint) ?? embeddedAdministration(row, input) ??
     templateActivity(row, input, documented) ?? restrictedNavigation(row, input, documented) ??
-    pageStream(row, input, documented) ?? storeSetCount(row, input) ?? modelLimit(row, input.resourcePages);
+    pageStream(row, input, documented) ?? statusMutation(row, input, documented) ??
+    storeSetCount(row, input) ?? modelLimit(row, input.resourcePages);
   if (limit) return limit;
   if (pages.length) {
     return { kind: "pending", evidence: pages.join(", "), reason: scopes.length
@@ -472,4 +473,10 @@ export function eligibility(input: Evidence) {
   }
   if (input.groupSchemas) comparisons(input, findings);
   return Array.from(findings, ([sourceId, finding]) => ({ sourceId, ...finding }));
+}
+
+// Checked by the catalog after alternate selection, against all decisions.
+export function assertEligibleCounterparts(decisions: readonly { sourceId: string; kind: string; transportId?: string }[]) {
+  assertPageTasks(decisions);
+  assertStatusReads(decisions);
 }
