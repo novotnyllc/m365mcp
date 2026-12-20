@@ -83,8 +83,7 @@ export const itemVersions = defineRead({
   paging: "page", args: { driveId: "driveId", driveItemId: "driveItemId" },
   ids: { "drive-id": "driveId", "driveItem-id": "driveItemId" },
   consumes: itemRefs,
-  fields: { id: "id", size: "number" },
+  fields: { id: "versionId", size: "number" },
 });
 
-// itemVersions is kept as a candidate: version ids such as 2.0 are rejected by the shared id grammar, see the work log.
-export const reads = Object.freeze([listDrives, rootChildren, itemGet, itemChildren]);
+export const reads = Object.freeze([listDrives, rootChildren, itemGet, itemChildren, itemVersions]);
