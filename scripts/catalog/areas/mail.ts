@@ -330,7 +330,7 @@ function change(op: string, sourceId: string, reason: string, review?: [sourceId
   return [{ ...candidate, transportId, reason, familyEffect: "write", sourceId, kind: "selected", preflights }];
 }
 
-export const resolutions: readonly Resolution[] = [
+const mailboxResolutions: readonly Resolution[] = [
   ...select("mail.notes.list", "v1.0:me.ListNotes",
     "Stable metadata and the Notes reference support paged title and timestamp selection. Beta has no matching operation."),
   ...select("mail.notes.get", "v1.0:me.GetNotes",
@@ -431,3 +431,5 @@ export const actionResolutions: readonly Resolution[] = [
     ],
   },
 ];
+
+export const resolutions: readonly Resolution[] = [...mailboxResolutions, ...actionResolutions];

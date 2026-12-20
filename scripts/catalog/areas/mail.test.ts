@@ -126,7 +126,7 @@ test("Mail proofs use named own-mailbox GETs and preserve the documented Inbox a
         row.projection === proof.projection && row.preconditions === proof.preconditions));
     }
   }
-  const omissions = resolutions.filter(r => r.kind === "omission").map(r => r.sourceId);
+  const omissions = resolutions.filter(r => r.kind === "omission" && r.effect === "read").map(r => r.sourceId);
   assert.deepEqual(omissions, [
     "v1.0:api/mailfolder-list-messagerules.md#GET /me/mailFolders/inbox/messageRules",
     "v1.0:api/messagerule-get.md#GET /me/mailFolders/inbox/messageRules/{}",
@@ -140,7 +140,7 @@ test("Mail proofs use named own-mailbox GETs and preserve the documented Inbox a
 test("Mail changes require an independent item check except for the two fixed root creations", () => {
   const seen: string[] = [];
   for (const proof of resolutions) {
-    if (proof.kind === "excluded" || proof.effect === "read") continue;
+    if (proof.kind === "excluded" || proof.effect === "read" || actionResolutions.includes(proof)) continue;
     assert.equal(proof.effect, "write");
     assert.equal(proof.familyEffect, "write");
     assert.equal(proof.target, "me");
@@ -194,6 +194,7 @@ test("only named recall and unsubscribe approvals pair with the exact ordered lo
     ["recall", "messages", "folders", "message-actions"].includes(r.id)) }], source);
   const resolve = (proof: readonly Resolution[], entries = selected) =>
     resolveSources(groups, pages, entries, new Map([[topic, proof]]));
+  assert.ok(actionResolutions.every(proof => resolutions.includes(proof)));
   const result = resolve(actionResolutions);
   assert.deepEqual(result.map(r => r.kind), ["omission", "pending", "pending", "selected"]);
   const [first, second] = actionResolutions;
