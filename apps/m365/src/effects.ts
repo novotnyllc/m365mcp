@@ -5,13 +5,14 @@ import { subject, type Keyring } from "@m365mcp/broker/src/state.ts";
 import { GraphError } from "@m365mcp/graph/src/mail.ts";
 import { mailEffect, type MailOutcome, type MailReview } from "@m365mcp/graph/src/mail-effects.ts";
 import type { MailReader } from "@m365mcp/graph/src/transport.ts";
-import { reconcile, renderApproval } from "./approval.ts";
+import { localeFor } from "@m365mcp/broker/src/screen.ts";
+import { accepted, mailApprovals, renderApproval } from "./approval.ts";
 
 const lifetime = 600_000;
 const retention = 30 * 86_400_000;
 export const intentPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-const changed = "The target changed or could not be verified. Check Outlook and request a fresh review.";
-const unconfirmed = "This change did not go out. Request a fresh review if it is still needed.";
+const unavailable = "Check the destination before taking further action. Never retry an uncertain change.";
+const unconfirmed = "No change was made. Request a fresh review if it is still needed.";
 
 // A first-use time bound prevents a replay after the last duplicate guard expires.
 export function newIntentId() {
@@ -81,11 +82,12 @@ export function effects(sql: SqlStorage, keys: Keyring, reader: MailReader) {
       const approvalUrl = effect ? grant.approvalLink(proposal.ref) : undefined;
       return { intentId, status: "Proposed", approvalUrl };
     }
+    const copy = mailApprovals.get(receipt.right)?.en;
     if (receipt.status === "Dispatching" || receipt.status === "Unknown") {
-      return { intentId, status: "Unknown", guidance: reconcile };
+      return { intentId, status: "Unknown", guidance: copy?.reconcile ?? unavailable };
     }
     if (receipt.status === "NotSent") return { intentId, status: "NotSent", guidance: unconfirmed };
-    return { intentId, status: receipt.status, id: receipt.id, guidance: receipt.conflict ? changed : undefined };
+    return { intentId, status: receipt.status, id: receipt.id, guidance: receipt.conflict ? copy?.changed : undefined };
   }
 
   async function propose(grant: Grant, input: Input): Promise<Result> {
@@ -147,8 +149,11 @@ export function effects(sql: SqlStorage, keys: Keyring, reader: MailReader) {
     sql.exec("UPDATE m365_effects SET deadline=NULL,ref=NULL,proposal=NULL WHERE ref=?", digest(ref));
   }
 
-  async function confirm(ref: string, grant: Grant, checked?: string) {
+  async function confirm(ref: string, grant: Grant, checked?: string, language?: string | null) {
     const { row, proposal, effect, hash } = pending(ref, grant);
+    const copy = mailApprovals.get(proposal.op);
+    requireValid(copy);
+    const { changed, reconcile } = copy[localeFor(language)];
     const { mailbox, id } = row;
     requireValid(!active.has(mailbox) && acknowledgment(mailbox, ref) === checked);
     active.add(mailbox);
@@ -173,7 +178,8 @@ export function effects(sql: SqlStorage, keys: Keyring, reader: MailReader) {
         WHERE id=? AND expires=? AND receipt IS NOT NULL AND unresolved=1 RETURNING id`,
         keys.seal(binding({ ...row, expires }, grant), receipt), outcome.status === "Unknown" ? 1 : 0, id, expires).one();
       grant.recheck();
-      const guidance = outcome.status === "Unknown" ? reconcile : outcome.conflict ? changed : "";
+      const guidance = outcome.status === "Unknown" ? reconcile : outcome.conflict ? changed :
+        outcome.status === "Accepted" && right !== "mail.send" ? accepted(language) : "";
       return new Response(`${outcome.status}. ${guidance}`);
     } catch {
       grant.recheck();
@@ -189,13 +195,13 @@ export function effects(sql: SqlStorage, keys: Keyring, reader: MailReader) {
   return {
     propose,
     async status(grant: Grant, intentId: string): Promise<Result> {
-      return lookup(grant, intentId) ?? { intentId, status: "Unavailable", guidance: reconcile };
+      return lookup(grant, intentId) ?? { intentId, status: "Unavailable", guidance: unavailable };
     },
     approval: {
-      async preview(ref: string, grant: Grant) {
+      async preview(ref: string, grant: Grant, language?: string | null) {
         const { proposal, row } = pending(ref, grant);
         requireValid(!active.has(row.mailbox));
-        return renderApproval(grant, proposal, acknowledgment(row.mailbox, ref));
+        return renderApproval(grant, proposal, acknowledgment(row.mailbox, ref), language);
       },
       confirm,
       cancel(ref: string, grant: Grant) {
