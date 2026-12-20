@@ -173,3 +173,12 @@ test("only the two documented member GETs with default-only issuers can share a 
       assert.notEqual(classify(area, { ...source, ...changes })?.target, target);
   }
 });
+
+test("reminder proofs use only the reviewed, case-sensitive time literals on both pins", () => {
+  const path = "/me/reminderView(startDateTime='{}',endDateTime='{}')";
+  const proofs = resolutions.filter(p => p.kind !== "excluded" && p.transportId === "calendar.personal.reminders");
+  assert.deepEqual(proofs.map(p => [p.kind, p.sourceId, p.kind !== "excluded" && p.path]), [
+    ["omission", "v1.0:api/user-reminderview.md#GET " + path, path],
+    ["alternate", "beta:api/user-reminderview.md#GET " + path, path],
+  ]);
+});

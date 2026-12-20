@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { GraphError, object, type Operation } from "./mail.ts";
 import { fieldName, identifier, identifiers, projection, type Fields } from "./projection.ts";
-import { calendarChecks, calendarWindow, namedCalendar, schedulePolicy, scheduleQuery, smtp, smtpList, windowDays, occurrenceSegment, windowPath } from "./calendar-guard.ts";
+import { calendarChecks, calendarWindow, namedCalendar, schedulePolicy, scheduleQuery, smtp, smtpList, windowDays, occurrenceSegment, reminderLiteral, reminderSegment, windowPath } from "./calendar-guard.ts";
 import { checkHostedType, teamsMessage, tenantParticipant, validateTeams } from "./teams-text.ts";
 import { checkTaskContainer, isTaskDelta, taskContainerPolicy, taskRow, validateTaskData, type TaskData } from "./task-data.ts";
 import { checkLibrarySite, libraryItem, pagePart, sitePolicy, siteQuery } from "./site-guard.ts";
@@ -161,7 +161,8 @@ function parameters(spec: ReadSpec) {
       spec.fields.mail === "string" && !spec.skipSelect && Object.keys(spec.fields).every(k => k === "mail" || k === "displayName"));
     if (type === "smtpList") requireSpec(spec.method === "POST" && spec.schedule && key === "schedules");
     const range = spec.method === "GET" && (spec.binary === "textRange" || spec.binary === "textDownload");
-    shape[key] = range && key === "offset" ? z.int().nonnegative() : range && key === "length" ?
+    shape[key] = spec.method === "GET" && spec.binary === "noteResource" && key === "index" ? z.int().min(1).max(10) :
+      range && key === "offset" ? z.int().nonnegative() : range && key === "length" ?
       z.int().min(1).max(8192) : spec.method === "GET" && spec.driveSearch && key === "q" ? driveQuery :
       spec.method === "GET" && spec.siteSearch && key === "query" ? siteQuery : inputs[type];
     const scalar = type === "integer" ? "number" : type === "boolean" || type === "number" ? type : "string";
@@ -185,6 +186,9 @@ function parameters(spec: ReadSpec) {
   const sharedMailboxHelpers = sharedMailPolicy(spec, bound);
   if (spec.path === "/users") requireSpec(args.email === "smtp");
   const binaryHelpers = spec.method === "GET" && spec.binary !== undefined ? mediaSpec(spec, bound) : undefined;
+  if (spec.path === "/me/onenote/resources/{onenoteResource-id}/content" || spec.operationId === "me.onenote.GetResourcesContent") {
+    requireSpec(spec.method === "GET" && spec.binary === "noteResource");
+  }
   const roleLookup = eventRoleRoute(spec);
   if (spec.method === "GET" && spec.driveSearch !== undefined) {
     validateDriveSearch(spec);
@@ -192,10 +196,11 @@ function parameters(spec: ReadSpec) {
   }
   for (const segment of parts) {
     if (spec.method === "GET" && spec.ownPlanner && segment === "{user-id}") continue;
-    if (window === "utc" && segment === occurrenceSegment) continue;
+    if (window === "utc" && (segment === occurrenceSegment || segment === reminderSegment)) continue;
     if (sharedMailboxHelpers && segment === inboxSegment) continue;
     if (spec.method === "GET" && spec.driveSearch && segment === searchSegment) continue;
     if (spec.method === "GET" && spec.workbook && segment === addressSegment) continue;
+    if (segment === "{onenoteResource-id}" && spec.method === "GET" && spec.binary === "noteResource") continue;
     if (segment === "$value" && spec.method === "GET" && spec.binary === "photo") continue;
     if (roleLookup && segment === roleLookup && segment === parts.at(-1)) continue;
     if (/^[a-zA-Z][a-zA-Z0-9_.-]*$/.test(segment)) continue;
@@ -416,6 +421,7 @@ export function defineRead(descriptor: ReadSpec) {
     (spec.fields.id === "id" && spec.args?.[itemKey] === "guid"));
   const termSet = spec.method === "GET" && spec.termSet;
   const keys = [...new Set(Object.values(spec.ids ?? {}))].filter(key => !(shared?.knownFolder && key === "knownFolder"));
+  if (binary === "noteResource") keys.push("notebookId", "sectionId", "pageId");
   if (shared?.calendarId) keys.push("calendarId");
   const workbook = spec.workbook;
   const root = spec.method === "GET" && spec.rootEvidence;
@@ -540,12 +546,16 @@ export function defineRead(descriptor: ReadSpec) {
     if (!parsed.success) throw new GraphError("invalid_arguments");
     const args = parsed.data;
     if (window) calendarWindow(args, window === "utc");
-    const resolved = path.replace(/\{([\w-]+|id\|name)\}/g, (_, slot: string) => {
+    // A resource ID is derived privately from the selected page's returned HTML.
+    const resolved = binary === "noteResource" ? "/me/onenote/pages/" + encodeURIComponent(String(args.pageId)) :
+      path.replace(/\{([\w-]+|id\|name)\}/g, (_, slot: string) => {
       if (spec.method === "GET" && spec.ownPlanner && slot === "user-id") {
         memberAccount(identity);
         return String(identity?.oid);
       }
-      if (window === "utc" && (slot === "startDateTime" || slot === "endDateTime")) return String(args[slot]);
+      if (window === "utc" && (slot === "startDateTime" || slot === "endDateTime")) {
+        return op === "calendar.personal.reminders" ? reminderLiteral(args[slot]) : String(args[slot]);
+      }
       if (spec.method === "GET" && spec.driveSearch && slot === "q") return driveLiteral(args.q);
       if (spec.workbook && slot === "address" && typeof args.address === "string") return args.address;
       const key = spec.ids?.[slot];

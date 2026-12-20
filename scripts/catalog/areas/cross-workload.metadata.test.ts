@@ -53,3 +53,21 @@ test("a GitHub citation binds only its exact repository, revision, file, schema 
   assert.throws(() => assertAdministrativeModels("beta", revision, "", {}, {}), /review operation/);
   assert.throws(() => assertAdministrativeSources([agent]), /review administrative sources/);
 });
+
+test("retention controls, device provisioning and organization settings do not cover user operations", () => {
+  for (const version of ["v1.0", "beta"]) {
+    for (const [path, name] of [["/security/triggers", "Triggers"], ["/security/triggerTypes", "TriggerTypes"]] as const) {
+      for (const [method, verb] of [["GET", "Get"], ["PATCH", "Update"], ["DELETE", "Delete"]] as const) {
+        const control = row(method, path, "security." + verb + name, version);
+        assert.equal(classify(area, control)?.status, "excluded");
+        assert.equal(administration({ ...control, path: "/security/informationProtection" }), undefined);
+      }
+    }
+    for (const [path, name] of [["/templates", "templates.template.GetTemplate"],
+      ["/workplace", "workplace.workplace.GetWorkplace"], ["/copilot/settings", "copilot.GetSettings"]] as const) {
+      assert.equal(classify(area, row("GET", path, name, version))?.status === "excluded", version === "beta");
+    }
+    assert.equal(administration(row("GET", "/me/settings", "me.GetSettings", version)), undefined);
+    assert.equal(administration(row("POST", "/copilot/retrieval", "copilot.retrieval", version)), undefined);
+  }
+});
