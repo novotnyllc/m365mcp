@@ -273,3 +273,98 @@ test("changed recipient, timing or version invalidates approval and a provider c
   assert.deepEqual(await effect.prepare(await effect.review(), "synthetic")(), { status: "Rejected", conflict: true });
   assert.equal(calls.filter(req => req.method === "POST").length, 1);
 });
+
+const other = { ...calendar, id: "Other=", name: "Workshops", isDefaultCalendar: false };
+const namedPath = "https://graph.microsoft.com/v1.0/me/calendars/Other%3D";
+
+async function namedFixture(t: TestContext) {
+  const f = await fixture(t);
+  f.queue({ value: [calendar, other, { ...other, id: "Another=" }] }, { value: [occurrence] });
+  const calendars = await f.reader.read(f.grant, "calendar.personal.calendars", {});
+  const calendarId = calendars.items[0]?.id;
+  const otherId = calendars.items[1]?.id;
+  assert.ok(typeof calendarId === "string" && typeof otherId === "string");
+  const listed = await f.reader.read(f.grant, "calendar.personal.namedView", { calendarId, ...dates });
+  const eventId = listed.items[0]?.id;
+  assert.ok(typeof eventId === "string");
+  f.calls.length = 0;
+  return { ...f, selected: { calendarId, eventId }, otherId };
+}
+
+test("named calendar appointment and weekly invitation require separate authority and a current creator check", async t => {
+  const { queue, plan, calls, selected, grant } = await namedFixture(t);
+  const args = { ...appointment, calendarId: selected.calendarId };
+  const requested = { ...args, attendees: recipients, weeklyCount: 3 };
+  assert.throws(() => plan("named.appointment", requested), { code: "invalid_arguments" });
+  assert.throws(() => plan("named.invite", requested, {
+    ...grant, rights: grant.rights.filter(r => r.id !== "calendar.named.invite"),
+  }), { code: "unavailable" });
+  await assert.rejects(plan("named.appointment", appointment).review());
+  await assert.rejects(plan("appointment", args).review());
+  assert.equal(calls.length, 0);
+  for (const change of [{ isDefaultCalendar: true }, { canShare: false }, { canEdit: false }, { isSharedWithMe: true },
+    { id: calendar.id }, { owner: null }]) {
+    queue({ ...other, ...change });
+    await assert.rejects(plan("named.appointment", args).review());
+  }
+  assert.ok(calls.every(r => r.method === "GET"));
+  for (const invite of [false, true]) {
+    const effect = invite ? plan("named.invite", requested) : plan("named.appointment", args);
+    const expected = { subject: appointment.subject, ...times, attendees: invite ? attendees : [], ...(invite && { recurrence: weekly }) };
+    queue(other, Response.json({ ...occurrence, ...expected, type: invite ? "seriesMaster" : "singleInstance" }, { status: 201 }));
+    const review = await effect.review();
+    assert.deepEqual(review.fields[0], { label: "Other calendar", value: other.name });
+    assert.doesNotMatch(JSON.stringify(review.fields), /default calendar/i);
+    assert.equal(review.fields.filter(f => f.label === "Required attendee").length, invite ? 2 : 0);
+    if (invite) assert.match(JSON.stringify(review.fields), /2030-02-04, 2030-02-11, 2030-02-18/);
+    assert.equal(calls.at(-1)?.url.split("?")[0], namedPath);
+    assert.deepEqual(await effect.prepare(review, "synthetic")(), { status: "Completed" });
+    const request = calls.at(-1);
+    assert.ok(request && request.method === "POST");
+    assert.equal(request.url, namedPath + "/events");
+    assert.deepEqual(await request.json(), expected);
+  }
+});
+
+test("named occurrence changes bind calendar, event, preflight version, role and notice recipients", async t => {
+  const { queue, plan, calls, selected, otherId } = await namedFixture(t);
+  const item = namedPath + "/events/Event%3D";
+  await assert.rejects(plan("named.cancel", { ...selected, calendarId: otherId }).review());
+  await assert.rejects(plan("cancel", { eventId: selected.eventId }).review());
+  assert.equal(calls.length, 0);
+  for (const [action, current] of [["cancel", invitation], ["decline", meeting], ["deleteAppointment", meeting]] as const) {
+    queue(other, current);
+    await assert.rejects(plan("named." + action, selected).review());
+  }
+  const changed = plan("named.cancel", selected);
+  queue(other, meeting, { ...other, changeKey: "new" }, meeting);
+  const prior = await changed.review();
+  await changed.review();
+  assert.throws(() => changed.prepare(prior, "synthetic"));
+  assert.ok(calls.every(r => r.method === "GET"));
+  for (const action of ["accept", "decline", "tentativelyAccept", "cancel", "deleteAppointment", "rescheduleAppointment", "rescheduleMeeting"]) {
+    const move = action.startsWith("reschedule");
+    const remove = action === "deleteAppointment";
+    const privateItem = remove || action === "rescheduleAppointment";
+    const respond = !remove && !move && action !== "cancel";
+    const event = { ...(privateItem ? personal : respond ? invitation : meeting),
+      type: "occurrence", seriesMasterId: "Series=", originalStart: dates.startDateTime };
+    queue(other, event, move ? { ...event, ...newTimes, type: "exception" } : new Response(null, { status: remove ? 204 : 202 }));
+    const effect = plan("named." + action, { ...selected, ...(move && newDates) });
+    const review = await effect.review();
+    assert.equal(review.target, prior.target);
+    assert.equal(calls.at(-2)?.url.split("?")[0], namedPath);
+    assert.equal(calls.at(-1)?.url.split("?")[0], item);
+    assert.match(JSON.stringify(review.fields), /Only this occurrence/);
+    assert.deepEqual(review.fields.filter(f => f.label === "Notify").map(f => f.value),
+      privateItem ? [] : respond ? ["host@example.org"] : recipients);
+    assert.deepEqual(await effect.prepare(review, "synthetic")(), { status: move || remove ? "Completed" : "Accepted" });
+    const request = calls.at(-1);
+    assert.ok(request);
+    assert.equal(request.url, move || remove ? item : item + "/" + action);
+    assert.equal(request.headers.get("If-Match"), personal["@odata.etag"]);
+    assert.equal(request.method, move ? "PATCH" : remove ? "DELETE" : "POST");
+    if (remove) assert.equal(request.body, null);
+    else assert.deepEqual(await request.json(), move ? newTimes : respond ? { sendResponse: true } : {});
+  }
+});

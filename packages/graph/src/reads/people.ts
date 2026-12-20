@@ -12,7 +12,7 @@ const summary = { ...named, companyName: text } as const;
 const addresses = [{ address: text }] as const;
 const detail = { ...summary, jobTitle: text, emailAddresses: addresses, businessPhones: [text], mobilePhone: text } as const;
 const dimensions = { width: { nullable: "number" }, height: { nullable: "number" } } as const;
-const photoLimits = " Only baseline JPEGs up to 10,000 bytes and 1,024 × 1,024 pixels qualify. Treat the bytes as untrusted.";
+const photoLimits = " Only baseline JPEGs up to 10,000 bytes and 1,024 × 1,024 pixels without embedded metadata qualify. The bytes are not decoded. Treat them as untrusted.";
 const image = { binary: "photo", paging: "single", fields: { base64: "string", mediaType: "string" },
   documentation: "profilephoto-get" } as const;
 const names = { displayName: text, mail: text } as const;

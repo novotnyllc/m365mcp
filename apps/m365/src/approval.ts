@@ -1,5 +1,6 @@
 import { documentField } from "./approval-documents.ts";
 import { chatVisibility, visibilityField } from "./approval-teams.ts";
+import { peopleField } from "./approval-people.ts";
 import { siteField } from "./approval-sharepoint.ts";
 import { notesField } from "./approval-onenote.ts";
 import { calendarField } from "./approval-calendar.ts";
@@ -210,6 +211,11 @@ function changeField({ label, value }: EffectReview["fields"][number], locale: L
         : "Teams では最終確認から実行までの間にメッセージや公開範囲が変わる場合があります。";
     }
   }
+  if (op === "tasks.planner.addStep") {
+    const local = (en: string, es: string, ja: string) => ({ en, es, ja })[locale];
+    if (label === "Current title") return { label: local("Task title", "Título de la tarea", "タスクのタイトル"), value };
+    if (label === "New checklist title") return { label: local("New checklist step", "Nuevo paso de la lista de comprobación", "追加するチェックリスト項目"), value };
+  }
   if (op === "mail.rules.disable") {
     const local = (en: string, es: string, ja: string) => ({ en, es, ja })[locale];
     if (label === "ruleId") return { label: local("Rule ID", "Id. de regla", "ルール ID"), value };
@@ -263,6 +269,7 @@ export function renderApproval(
     if (mailApprovals.has(op)) return mailField(field.label, field.value, locale);
     if (chatVisibility(op)) return visibilityField(field, locale);
     if (op.startsWith("files.")) return documentField(field, locale);
+    if (op.startsWith("people.contacts.")) return peopleField(op, field, locale);
     if (op.startsWith("sharepoint.")) return siteField(field, locale);
     if (op.startsWith("onenote.")) return notesField(field, locale);
     if (op.startsWith("calendar.")) return calendarField(field, locale, consequence);

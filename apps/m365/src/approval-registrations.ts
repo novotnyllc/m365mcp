@@ -8,6 +8,8 @@ import { changes as calendar } from "@m365mcp/graph/src/changes/calendar.ts";
 import { calendarApproval } from "./approval-calendar.ts";
 import { changes as notes } from "@m365mcp/graph/src/changes/onenote.ts";
 import { notesApproval } from "./approval-onenote.ts";
+import { changes as people } from "@m365mcp/graph/src/changes/people.ts";
+import { peopleApproval } from "./approval-people.ts";
 import { changes as sites } from "@m365mcp/graph/src/changes/sharepoint.ts";
 import { siteApproval } from "./approval-sharepoint.ts";
 import { changes as documents } from "@m365mcp/graph/src/changes/documents.ts";
@@ -166,6 +168,12 @@ const text = new Map<string, Wording>([
     consequence: ["Se cambiará el nombre del depósito en el panel del plan.", "プランのボード上のバケット名を変更します。"],
     verify: ["el nombre del depósito en el panel", "ボード上のバケット名"],
   }],
+  ["tasks.planner.addStep", {
+    button: ["Add checklist step", "Agregar paso a la lista de comprobación", "チェックリストに項目を追加"],
+    consequence: ["Se agregará un paso sin marcar a la lista de comprobación de esta tarea. Planner puede cambiar el orden de los pasos.",
+      "このタスクのチェックリストに未完了の項目を 1 件追加します。Planner が項目の順序を変更する場合があります。"],
+    verify: ["si la lista de comprobación de la tarea ya contiene este paso", "タスクのチェックリストに同じ項目があるか"],
+  }],
   ["tasks.planner.postComment", {
     button: ["Post comment", "Publicar comentario", "コメントを投稿"],
     consequence: ["Se publicará este comentario en tu nombre en la tarea seleccionada de Planner.",
@@ -188,6 +196,7 @@ const text = new Map<string, Wording>([
 // Only the reviewed instance can use an action's translated instructions.
 export function approvedChange(change: ChangeContract): ApprovedChange {
   if (documents.includes(change)) return documentApproval(change);
+  if (people.includes(change)) return peopleApproval(change);
   if (sites.includes(change)) return siteApproval(change);
   if (notes.includes(change)) return notesApproval(change);
   if (calendar.includes(change)) return calendarApproval(change);
