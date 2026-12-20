@@ -932,3 +932,55 @@ test("the beta access roster binds a direct or indirect member to the same perso
     await f.denied(op, args, { ...f.grant, rights: f.grant.rights.filter(r => r.id !== id) });
   }
 });
+
+test("participant lookups use the same-tenant account verified at issuance and inherit the original chat deadline", async t => {
+  const f = fixture(t);
+  const tenantId = "42345678-1234-4123-8123-123456789abc";
+  const userId = "52345678-1234-4123-8123-123456789abc";
+  const oid = "62345678-1234-4123-8123-123456789abc";
+  f.grant.identity = { tid: tenantId, oid };
+  const start = Date.now();
+  let now = start;
+  t.mock.method(Date, "now", () => now);
+  const chatId = await ownChat(f);
+  const person = { ...member, userId, tenantId, id: "member=", "@odata.type": "#microsoft.graph.aadUserConversationMember" };
+  const roster = await f.request("teams.chatMembers", { chatId }, chatPath + "/members", {}, { value: [person] });
+  const args = { chatId, memberId: reference(roster) };
+  const selected = chatPath + "/members/member%3D";
+  for (const change of [{ "@removed": { reason: "deleted" } }, { userId: null }, { tenantId: null },
+    { tenantId: oid }, { id: "someoneElse" }]) {
+    await f.badPage("teams.chatMember", args, { ...person, ...change }, "provider_error");
+  }
+  now += 540_000;
+  const verified = await f.request("teams.chatMember", args, selected, {}, person);
+  const ref = verified.items[0]?.userId;
+  assert.ok(typeof ref === "string" && ref.startsWith("ref_"));
+  const query = { userId: ref };
+  // A later roster with no entries does not refresh, prolong or retarget
+  // the original reference. Each subsequent request is one directory GET.
+  await f.request("teams.chatMembers", { chatId }, chatPath + "/members", {}, { value: [] });
+  const presence = { id: userId, availability: "Busy", activity: "InAMeeting" };
+  const targets = [
+    ["teams.participantTeams", "/users/" + userId + "/joinedTeams", {
+      value: [{ tenantId, displayName: "Team", isArchived: false }],
+    }],
+    ["teams.memberPresence", "/users/" + userId + "/presence", presence],
+    ["teams.participantStatus", "/communications/presences/" + userId, presence],
+  ] as const;
+  for (const [op, path, result] of targets) {
+    await f.request(op, query, path, {}, result);
+    for (const identity of [{ tid: tenantId, oid: team }, { tid: team, oid }]) {
+      await f.denied(op, query, { ...f.grant, identity });
+    }
+    await f.denied(op, query, { ...f.grant, lineage: "other" });
+    await f.denied(op, query, { ...f.grant, revision: 2 });
+    await f.denied(op, { ...query, chatId });
+    for (const id of ["teams.chats", "teams.chatMembers", "teams.chatMember", op]) {
+      for (const change of [{ scopes: ["User.Read"] }, { limits: "changed" }, { revision: "changed" }]) {
+        await f.denied(op, query, { ...f.grant, rights: f.grant.rights.map(r => r.id === id ? { ...r, ...change } : r) });
+      }
+    }
+  }
+  now = start + 600_000;
+  for (const [op] of targets) await f.denied(op, query);
+});

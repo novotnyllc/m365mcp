@@ -1035,3 +1035,28 @@ test("drive workbook metadata and ranges need a file listing and matching sheet 
   const account = await f.connect(selected);
   assert.deepEqual((await (await f.call(account.access_token)).json()).rights.sort(), selected.toSorted());
 });
+
+test("Teams participant consent distinguishes an issued reference from current chat membership", () => {
+  const rights = release.rights.filter(r => r.id.startsWith("teams."));
+  const participants = ["teams.chatMember", "teams.memberPresence", "teams.participantStatus", "teams.participantTeams"];
+  for (const [language, tenant, timing, duration] of [
+    ["en", /your Microsoft 365 tenant/, /without rechecking chat membership/, /up to 10 minutes/],
+    ["es", /tu inquilino de Microsoft 365/, /sin volver a comprobar la pertenencia al chat/, /máximo de 10 minutos/],
+    ["ja", /同じ Microsoft 365 テナント/, /チャットへの参加を再確認せず/, /最長 10 分間/],
+  ]) {
+    const html = select(rights, { language, selected: [] });
+    for (const id of participants) {
+      const right = rights.find(r => r.id === id);
+      assert.ok(right);
+      const { description } = describeChoice(right, language);
+      assert.ok(html.includes(description), id);
+      assert.match(description, tenant);
+      assert.match(description, timing);
+      assert.match(description, duration);
+      if (id === "teams.participantTeams") assert.match(description, /haven’t joined|no formas parte|参加していない/);
+      if (right.scopes.includes("Presence.Read.All")) assert.match(description, /organization|organización|組織全体/);
+      if (id !== "teams.chatMember") assert.deepEqual(right.requiresAny, [["teams.chatMember"]]);
+    }
+    assert.doesNotMatch(describeChoice(rights.find(r => r.id === "teams.chatMembers"), language).description, timing);
+  }
+});

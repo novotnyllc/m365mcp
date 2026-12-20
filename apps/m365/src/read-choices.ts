@@ -1045,8 +1045,9 @@ const actionImpacts = new Map<string, Topic["impact"]>([
     ja: "選択したチャットでピン留めされたメッセージの保護された参照を確認します。本文の取得には別の許可が必要です。",
   }],
   ["teams.chatMember", {
-    es: "Ver el nombre y los roles de un participante de tu organización. Consultar su disponibilidad requiere un permiso independiente.",
-    ja: "組織内のチャット参加者 1 人の名前と役割を確認します。プレゼンスの取得には別の許可が必要です。",
+    en: "Show a chat member’s name and roles. Checking their presence or teams requires separate permission.",
+    es: "Ver el nombre y los roles de un miembro del chat. Para consultar su presencia o sus equipos se requiere un permiso independiente.",
+    ja: "チャット参加者の名前と役割を表示します。プレゼンスや所属チームの確認には別途許可が必要です。",
   }],
   ["teams.chatHosted", inlineItems],
   ["teams.postHosted", inlineItems],
@@ -1338,6 +1339,15 @@ independent({ en: "Planner completion requirements", es: "Requisitos para comple
   },
 });
 
+// These directory reads use a user selected through the chat roster. The
+// membership check occurs at issuance, independently of the lookup grant.
+const participantReads = new Set(["teams.chatMember", "teams.memberPresence", "teams.participantStatus", "teams.participantTeams"]);
+const participantAccess = {
+  en: " We check chat membership and require an account in your Microsoft 365 tenant when issuing the reference. Later lookups use that reference for up to 10 minutes without rechecking chat membership.",
+  es: " Al emitir la referencia, verificamos que la cuenta pertenezca a tu inquilino de Microsoft 365 y participe en el chat. Las consultas posteriores usan esa referencia durante un máximo de 10 minutos sin volver a comprobar la pertenencia al chat.",
+  ja: "参照の発行時に、同じ Microsoft 365 テナントのアカウントであることとチャットへの参加を確認します。その後は最長 10 分間、その参照を使ってチャットへの参加を再確認せずに照会します。",
+};
+
 const groupMailAccess = {
   en: " Administrator approval covers a broader set of group conversations. Only selected fields from your groups are available here.",
   es: " El administrador debe aprobar un acceso más amplio a las conversaciones de grupo. Aquí solo se devuelven los datos seleccionados de tus grupos.",
@@ -1358,10 +1368,12 @@ export function readChoices(reads: readonly ReadContract[]): readonly ReadChoice
     const body = contentProjection(right.id, contract.transport.projection, section.separate);
     seen.add(right.id);
     const copy = actionImpacts.get(right.id) ?? section.impact;
-    const impact = right.scopes.includes("Group-Conversation.Read.All") ? {
-      en: (copy.en ?? right.description) + groupMailAccess.en,
-      es: copy.es + groupMailAccess.es,
-      ja: copy.ja + groupMailAccess.ja,
+    const access = participantReads.has(right.id) ? participantAccess :
+      right.scopes.includes("Group-Conversation.Read.All") ? groupMailAccess : undefined;
+    const impact = access ? {
+      en: (copy.en ?? right.description) + access.en,
+      es: copy.es + access.es,
+      ja: copy.ja + access.ja,
     } : copy;
     return Object.freeze({
       ...right, readChoice: Object.freeze({ ...section, impact, content: body, topic: operation.topic, label: operation.label }),
