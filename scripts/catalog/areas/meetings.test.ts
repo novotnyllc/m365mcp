@@ -5,9 +5,10 @@ import { resolveSources, trustedChanges, trustedReads, type Resolution, type Sib
 import { changes as meetingChanges } from "../../../packages/graph/src/changes/meetings.ts";
 import { eventRoleOps } from "../../../packages/graph/src/event-roles.ts";
 import { eventReadContracts, reads as registered } from "../../../packages/graph/src/reads/meetings.ts";
-import { area, changeResolutions, eventResolutions, resolutions } from "./meetings.ts";
+import { area, changeResolutions, eventResolutions, resolutions as allResolutions } from "./meetings.ts";
 
 const reads = [...registered, ...eventReadContracts];
+const resolutions = allResolutions.filter(proof => !changeResolutions.includes(proof));
 
 function op(method: string, path: string, documentation: readonly string[] = [], version = "v1.0"): Source {
   return {
@@ -181,6 +182,7 @@ test("standalone meeting creation and organizer option changes resolve with exac
   const transports = [...registry, ...trustedChanges(meetingChanges, registry)];
   const resolve = (proofs: readonly Resolution[]) =>
     resolveSources(families([scoped], sources), pages, transports, new Map([["Meetings", [...resolutions, ...proofs]]]));
+  assert.deepEqual(allResolutions, [...resolutions, ...changeResolutions]);
   const decisions = resolve(changeResolutions);
   assert.deepEqual(decisions.filter(d => /^v1\.0:me\.(Get|Create|Update)OnlineMeetings$/.test(d.sourceId))
     .map(d => [d.sourceId, d.kind, d.transportId, d.preflights ?? []]), [

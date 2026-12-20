@@ -347,9 +347,9 @@ const roleLookups = (["webinars", "townhalls"] as const).map((kind): Resolution 
 });
 // Event evidence is independent of the pinned release selection.
 export const eventResolutions: readonly Resolution[] = [...routine(eventReadContracts), ...roleLookups];
-export const resolutions: readonly Resolution[] = [...routine(reads), ...eventResolutions];
 
-// Build-only change proofs until the shared registry and localized approvals include them.
+
+// These change proofs support evidence review independently of release approvals.
 function changeProof(op: string, familyEffect: string, reason: string): Resolution {
   const contract = meetingChanges.find(c => c.operation.op === op);
   if (!contract) throw new Error("missing meeting change " + op);
@@ -364,3 +364,5 @@ export const changeResolutions: readonly Resolution[] = [
   changeProof("meetings.online.options", "update",
     "Change recording, transcription or presenter options of a verified meeting you organize. Schedule and attendees are unchanged."),
 ];
+
+export const resolutions: readonly Resolution[] = [...routine(reads), ...eventResolutions, ...changeResolutions];
