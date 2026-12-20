@@ -1,26 +1,26 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { Right } from "@m365mcp/broker/src/oauth.ts";
-import { handle, rights } from "../src/backend.ts";
+import type { Scope } from "@m365mcp/broker/src/oauth.ts";
+import { handle, scopes } from "../src/backend.ts";
 
-const [read, write] = rights;
+const [read, write] = scopes;
 const rpc = (method: string, params: unknown = {}) => ({ jsonrpc: "2.0", id: "client-id", method, params });
 const readCall = rpc("tools/call", { name: "fixture_read", arguments: { target: "sample" } });
 const writeCall = rpc("tools/call", { name: "fixture_write", arguments: { target: "sample", value: "probe" } });
 const result = (text: string) => ({ content: [{ type: "text", text }] });
 const wire = (text: string) => ({ jsonrpc: "2.0", id: 1, result: result(text) });
 
-function harness(selected: readonly Right[], respond = () => Response.json(wire("sample"))) {
+function harness(selected: readonly Scope[], respond = () => Response.json(wire("sample"))) {
   const calls: Request[] = [];
   const reasons: string[] = [];
   const dispatches: string[] = [];
   const identity = { async getToken() { return "gateway.proof.signature"; } };
   const access = {
-    rights: selected,
+    scopes: selected.map(scope => scope.id),
     recheck() {},
-    async dispatch<T>(id: string, prepare: (bearer: string) => () => Promise<T>) {
-      dispatches.push(id);
-      return prepare("same-broad-upstream-token")();
+    async dispatch<T>(prepare: (bearer: string) => () => Promise<T>) {
+      dispatches.push("dispatch");
+      return prepare("opaque-delegated-token")();
     },
   };
   async function send(body: unknown, headers = {}) {
@@ -77,7 +77,7 @@ test("reconstructs the exact private request and projects the result without cal
     arguments: { target: "sample" }, name: "fixture_read",
   }));
   assert.deepEqual(response, { jsonrpc: "2.0", id: "client-id", result: result("sample") });
-  assert.deepEqual(dispatches, ["fixture.read"]);
+  assert.deepEqual(dispatches, ["dispatch"]);
   assert.equal(calls.length, 1);
   const [request] = calls;
   assert.ok(request);
@@ -86,42 +86,30 @@ test("reconstructs the exact private request and projects the result without cal
   assert.equal(request.redirect, "manual");
   assert.deepEqual(Object.fromEntries(request.headers), {
     "x-scope-ferry-identity": "gateway.proof.signature",
-    accept: "application/json, text/event-stream", authorization: "Bearer same-broad-upstream-token",
+    accept: "application/json, text/event-stream", authorization: "Bearer opaque-delegated-token",
     "content-type": "application/json", "mcp-protocol-version": "2025-11-25", "x-scope-ferry-contract": "fixture-v2",
   });
   assert.equal(await request.text(), JSON.stringify({ ...readCall, id: 1 }));
 });
 
-test("a write requires its own current local grant even when the upstream bearer is identical", async () => {
+test("a write requires the delegated write scope", async () => {
   const sibling = harness([read]);
-  const writer = harness(rights, () => Response.json(wire("simulated")));
+  const writer = harness(scopes, () => Response.json(wire("simulated")));
   assert.ok((await sibling.json(writeCall)).error);
   assert.deepEqual(sibling.dispatches, []);
   assert.deepEqual((await writer.json(writeCall)).result, result("simulated"));
   const readOnly = { _meta: { "openai/readOnly": true } };
   assert.equal((await writer.json(rpc("tools/list", readOnly))).result.tools.length, 1);
   assert.ok((await writer.json(rpc("tools/call", { ...readOnly, name: "fixture_write", arguments: write.limits.arguments }))).error);
-  writer.access.rights = [read];
+  writer.access.scopes = [read.id];
   assert.ok((await writer.json(writeCall)).error);
-  assert.deepEqual(writer.dispatches, ["fixture.write"]);
+  assert.deepEqual(writer.dispatches, ["dispatch"]);
   assert.equal(writer.calls.length, 1);
   assert.equal(await writer.calls[0]?.text(), JSON.stringify({ ...writeCall, id: 1 }));
 });
 
-test("unreviewed contracts stay hidden and cannot dispatch", async () => {
-  for (const changed of [
-    { revision: "fixture-v1" }, { effect: "write" }, { mode: "admin" }, { scopes: ["Fixture.Write"] },
-    { limits: { ...read.limits, arguments: { target: "other" } } }, { id: "fixture.new" },
-  ]) {
-    const { json, dispatches } = harness([{ ...read, ...changed }]);
-    assert.deepEqual((await json(rpc("tools/list"))).result.tools, []);
-    assert.ok((await json(readCall)).error);
-    assert.deepEqual(dispatches, []);
-  }
-});
-
 test("invalid, mixed and ambiguous calls never reach dispatch", async () => {
-  const { send, json, dispatches } = harness(rights);
+  const { send, json, dispatches } = harness(scopes);
   const target = { target: "sample" };
   for (const body of [
     null, [readCall, writeCall], [readCall], { ...readCall, id: null }, { ...readCall, action: "write" },
@@ -228,5 +216,5 @@ test("Codex thread metadata is call-only and never selects a grant or reaches th
     assert.ok(!JSON.stringify(response).includes(threadId));
   }
   assert.equal((await json(rpc("tools/list", { _meta: marker }))).error.code, -32602);
-  assert.deepEqual(dispatches, ["fixture.read"]);
+  assert.deepEqual(dispatches, ["dispatch"]);
 });

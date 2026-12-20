@@ -79,7 +79,7 @@ function fixture(t: TestContext, audience = graph) {
     }).setProtectedHeader({ alg: "RS256", kid: provider.kid }).sign(provider.signer);
     return Response.json({
       id_token, token_type: "Bearer", access_token: "opaque-access", refresh_token: "refresh",
-      expires_in: 3600, scope: "openid profile " + reviewed.map(s => audience + "/" + s).join(" "),
+      expires_in: 3600, scope: body.get("scope"),
       ...provider.fields,
     }, { status: provider.status });
   });
@@ -110,6 +110,7 @@ test("a second allowed organization gets its own authority, signing keys and rev
   const alternate = { ...config, tenants: { ...config.tenants, [other]: ["Mail.Read"] } };
   const leg = { ...second, identity: secondIdentity, scopes: ["Mail.Read"] };
   provider.claims = { tid: other, iss: login + other + "/v2.0" };
+  provider.fields.scope = "Mail.Read User.Read";
   await assert.rejects(redeem(alternate, leg, "code", verifier), failure);
   provider.fields.scope = "Mail.Read";
   const { credential } = await redeem(alternate, leg, "code", verifier);
@@ -169,7 +170,7 @@ test("fresh assertions, opaque Graph access, narrowed refresh and rotation witho
   assert.equal(credential.accessToken, "opaque-access");
   assert.deepEqual(credential.scopes, second.scopes);
   provider.claims = { nonce: undefined };
-  provider.fields = { refresh_token: "rotation", scope: "Mail.Read Calendars.Read User.Read" };
+  provider.fields = { refresh_token: "rotation", scope: "Mail.Read" };
   const narrowed = await renew(config, identity, credential, ["Mail.Read"]);
   assert.deepEqual(narrowed.scopes, ["Mail.Read"]);
   assert.equal(narrowed.refreshToken, "rotation");
@@ -292,7 +293,7 @@ test("only verified loss of membership or scope retires the prior authority", as
     await assert.rejects(refresh(), InteractionRequired);
   }
   provider.claims = {};
-  for (const scope of [undefined, "User.Read", "Mail.Read User.Read Mail.Send", "User.Read " + backend + "/Mail.Read"]) {
+  for (const scope of [undefined, "User.Read", "Mail.Read User.Read Calendars.Read", "Mail.Read User.Read Mail.Send", "User.Read " + backend + "/Mail.Read"]) {
     provider.fields = { scope };
     await assert.rejects(refresh(), InteractionRequired);
   }
