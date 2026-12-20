@@ -68,7 +68,7 @@ const columns = [
   ["sharepoint.taxonomy.groups", "1", "displayName"],
   ["tasks.todo.lists", "1", "displayName"],
   ["tasks.todo.tasks", "1", "title"],
-  ["tasks.todo.references", "2", "displayName"],
+  ["tasks.todo.references", "3", "displayName"],
   ["tasks.todo.attachments", "2", "name"],
   ["tasks.planner.assigned", "1", "title"],
   ["tasks.planner.myDay", "1", "title"],

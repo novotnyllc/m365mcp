@@ -3,6 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { groupMembership } from "../../src/reads/mail-groups.ts";
 import { attachmentText, heldTaskReads, membershipPlans, plannerRequirements, personalActivity, reads } from "../../src/reads/tasks.ts";
+import { search } from "../../src/search.ts";
 import { taskSelfSpecs } from "../../src/task-self.ts";
 import { defineRead, type ReadSpec } from "../../src/contracts.ts";
 import { evidenceReads, extraReads } from "../../src/registry.ts";
@@ -204,6 +205,69 @@ test("To Do exposes shared list flags and binds the task to its original list", 
     { ...args, account: "another" }, { ...args, limit: 2 }]) {
     await assert.rejects(reader.read(grant, "tasks.todo.checklist", invalid));
   }
+  assert.equal(calls.length, before);
+});
+
+test("ordinary and account To Do list and detail reads filter both reference labels identically", async t => {
+  const { grant, read } = fixture(t);
+  grant.identity = { tid: team.id, oid: unifiedPlan.id };
+  const fields = "id,displayName,applicationName";
+  for (const [prefix, root] of [["todo.", "v1.0/me"], ["todo.self.", "v1.0/users/" + grant.identity.oid]] as const) {
+    const lists = root + "/todo/lists";
+    const todoListId = ref(await read(prefix + "lists", {}, lists, list, listFields));
+    const tasks = lists + "/ListA%3D/tasks";
+    const todoTaskId = ref(await read(prefix + "tasks", { todoListId }, tasks, todo, todoFields));
+    const links = tasks + "/TaskA%3D/linkedResources";
+    const args = { todoListId, todoTaskId };
+    for (const [label, expected] of [
+      ["Résumé — 設計 (2)", "Résumé — 設計 (2)"], ["A".repeat(4096), "A".repeat(4096)],
+      [null, null], ["", null], ["https://PRIVATE.invalid/?item=x", null], ["PRIVATE.invalid", null],
+      ["ＰＲＩＶＡＴＥ．ｉｎｖａｌｉｄ", null], ["PRIVATE%3A%2F%2Fhost", null], ["<b>PRIVATE</b>", null],
+      ["&lt;PRIVATE&gt;", null], ["PRIVATE@example.invalid", null], ["PRIV\u200bate", null],
+    ] as const) {
+      const safe = "Design notes";
+      const row = { id: "LinkA", externalId: "PRIVATE", webUrl: "https://PRIVATE.invalid" };
+      for (const key of ["displayName", "applicationName"]) {
+        const data = { ...row, displayName: safe, applicationName: safe, [key]: label };
+        const page = await read(prefix + "references", args, links, data, fields);
+        const referenceId = ref(page);
+        assert.deepEqual(page.items, [{ id: referenceId, displayName: safe, applicationName: safe, [key]: expected }]);
+        const detail = await read(prefix + "reference", { ...args, referenceId }, links + "/LinkA", data, fields, true);
+        assert.deepEqual(detail.items, page.items);
+      }
+    }
+    for (const invalid of ["A".repeat(4097), 123]) {
+      await assert.rejects(read(prefix + "references", args, links,
+        { id: "LinkA", displayName: invalid, applicationName: "Docs" }, fields), { code: "provider_error" });
+    }
+  }
+});
+
+test("search matches only projected To Do labels and rejects stale reference rights before reading", async t => {
+  const { grant, reader, read, respond, calls } = fixture(t);
+  const todoListId = ref(await read("todo.lists", {}, "v1.0/me/todo/lists", list, listFields));
+  const todoTaskId = ref(await read("todo.tasks", { todoListId }, "v1.0/me/todo/lists/ListA%3D/tasks", todo, todoFields));
+  const op = "tasks.todo.references";
+  const args = { todoListId, todoTaskId };
+  const request = { query: "project", limit: 5, sources: [{ op, args }] };
+  const store = { async get() { throw Error("unexpected cursor"); }, async put() { throw Error("unexpected cursor"); } };
+  respond({ value: [
+    { id: "A", displayName: "https://project.invalid", applicationName: "Docs" },
+    { id: "B", displayName: "<b>Project</b>", applicationName: "Docs" },
+    { id: "C", displayName: "Project notes", applicationName: "https://PRIVATE.invalid" },
+    { id: "D", displayName: "Notes", applicationName: "Project" },
+  ] });
+  const page = await search(grant, reader, reads, store, request);
+  assert.equal(page.complete, true);
+  assert.deepEqual(page.items.map(item => item.title), ["Project notes"]);
+  const referenceId = page.items[0]?.id;
+  assert.match(String(referenceId), /^ref_/);
+  respond({ id: "C", displayName: "https://project.invalid", applicationName: "<b>Project</b>" });
+  const detail = await reader.read(grant, "tasks.todo.reference", { ...args, referenceId });
+  assert.deepEqual(detail.items, [{ id: referenceId, displayName: null, applicationName: null }]);
+  const stale = { ...grant, rights: grant.rights.map(r => r.id === op ? { ...r, revision: "2" } : r) };
+  const before = calls.length;
+  await assert.rejects(search(stale, reader, reads, store, request), { code: "unavailable" });
   assert.equal(calls.length, before);
 });
 

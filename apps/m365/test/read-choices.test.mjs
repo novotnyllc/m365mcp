@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { fixture } from "@m365mcp/broker/test/flow.mjs";
+import { searchOperation } from "@m365mcp/graph/src/search.ts";
 import { extraReads } from "@m365mcp/graph/src/registry.ts";
 import { calendarMemberLookup, pendingSharedCalendarReads, sharedCalendarReads } from "@m365mcp/graph/src/reads/calendar-shared.ts";
 import { memberLookup as peopleMemberLookup, sharedPeopleReads } from "@m365mcp/graph/src/reads/people-shared.ts";
@@ -648,6 +649,54 @@ test("additional Planner roots and descendants stay independent of existing pres
   for (const row of actions) {
     assert.equal(row.readChoice.separate, true);
     assert.equal(new Set(["en", "es", "ja"].map(language => describeChoice(row, language).description)).size, 3);
+  }
+});
+
+test("To Do reference and program approvals retire on upgrade and rollback without removing parent reads", async t => {
+  const list = "tasks.todo.references";
+  const detail = "tasks.todo.reference";
+  const programs = "tasks.todo.programs";
+  const previous = new Map([[list, "2"], [detail, "1"], [programs, "SUn_HyFHeJ4F76vqMUUPuwoooeZnFkCldaipqwh52_w"]]);
+  const retained = ["tasks.todo.lists", "tasks.todo.tasks"];
+  const ids = [...retained, ...previous.keys()];
+  const program = release.programRights.find(r => r.id === programs);
+  const current = [...pick(...program.requiresAny[0]), program];
+  function older(...stale) {
+    return current.map(r => stale.includes(r.id) ? { ...r, revision: previous.get(r.id) } : r);
+  }
+  const prior = older(...previous.keys());
+  const searchable = rights => searchOperation({ rights, recheck() {} }, release.reads).sources.some(s => s.op === list);
+  assert.equal(searchable(current), true);
+  assert.equal(searchable(older(list)), false);
+  assert.equal(searchable(older(programs)), true);
+  for (const op of [list, detail]) {
+    assert.equal(release.canRead({ rights: current }, op), true);
+    assert.equal(release.canRead({ rights: older(list) }, op), false);
+    assert.equal(release.allowedPrograms({ rights: current }).has(op), true);
+    for (const stale of new Set([list, programs, op])) assert.equal(release.allowedPrograms({ rights: older(stale) }).has(op), false);
+  }
+  assert.equal(release.canRead({ rights: older(detail) }, detail), false);
+  const f = configure(t, prior);
+  const inspect = async grant => (await (await f.call(grant.access_token)).json()).rights.sort();
+  const restart = catalog => {
+    f.options.rights = catalog;
+    f.restart();
+  };
+  const original = await f.connect(ids);
+  assert.deepEqual(await inspect(original), ids.toSorted());
+  restart(current);
+  assert.deepEqual(await inspect(original), retained);
+  const fresh = await f.connect(ids);
+  assert.deepEqual(await inspect(fresh), ids.toSorted());
+  for (const catalog of [prior, current]) {
+    restart(catalog);
+    for (const grant of [original, fresh]) {
+      const allowed = await inspect(grant);
+      assert.deepEqual(allowed, retained);
+      const rights = catalog.filter(r => allowed.includes(r.id));
+      assert.equal(searchable(rights), false);
+      assert.equal(release.allowedPrograms({ rights }).size, 0);
+    }
   }
 });
 

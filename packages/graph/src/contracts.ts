@@ -8,7 +8,7 @@ import { fieldName, identifier, identifiers, projection, type Fields } from "./p
 import { validateAvailability, meetingPolicy, meetingQuery } from "./calendar-availability.ts";
 import { calendarChecks, calendarWindow, namedCalendar, schedulePolicy, scheduleQuery, smtp, smtpList, windowDays, occurrenceSegment, reminderLiteral, reminderSegment, typedReminderSegment, windowPath } from "./calendar-guard.ts";
 import { accessSegment, checkHostedType, checkTeamsView, customSection, teamsMessage, tenantParticipant, validateTeams } from "./teams-text.ts";
-import { checkTaskSelf, projectTaskSelf } from "./task-self.ts";
+import { checkTaskSelf, projectTodoMetadata } from "./task-self.ts";
 import { checkPlannerParent, plannerPredicate, plannerQuery, checkTaskContainer, isTaskDelta, taskContainerPolicy, taskRow, validateTaskData, type TaskData } from "./task-data.ts";
 import { siteNavigationPolicy, siteNavigationQuery, siteNavigationRow } from "./site-navigation.ts";
 import { branch, checkSiteBranch, siteBranchPolicy } from "./site-term-branches.ts";
@@ -804,7 +804,7 @@ export function defineRead(descriptor: ReadSpec) {
       const item = fields.project(sharing ? sharingRow(row, sharing.status) : taskData ? taskRow(taskData, row, identity?.oid) :
         spec.method === "GET" && spec.teamsText ? teamsMessage(row, op) : row);
       if (op === "mail.shared.preview") checkInboxPreview(item);
-      if (spec.method === "GET" && spec.taskSelf) projectTaskSelf(op, item);
+      if (spec.method === "GET" && op.startsWith("tasks.todo.")) projectTodoMetadata(op, item);
       if (spec.method === "GET" && spec.tenantSite) {
         const ids = property(row, ["sharepointIds"]);
         const [, site, web] = String(item.id).toLowerCase().split(",");
