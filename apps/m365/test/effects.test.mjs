@@ -744,8 +744,9 @@ test("aggregate counters distinguish denial, acceptance, rejection and uncertain
   });
 });
 
-test("only a resolved Deleted Items move uses the removal approval and receipt permission", async t => {
-  const { f, connect, preview, calls, restart } = setup(t, [], [], [removalRight]);
+function removalFixture(t) {
+  const state = setup(t, [], [], [removalRight]);
+  const { f } = state;
   const request = { op: "mail.move", args: { id: "source", destinationId: "removedFolder" } };
   const target = { id: "removedFolder", displayName: "Local name", parentFolderId: "rootId" };
   f.graph = request => {
@@ -763,6 +764,11 @@ test("only a resolved Deleted Items move uses the removal approval and receipt p
     }, { status: 201 });
     return new Response(null, { status: 403 });
   };
+  return { ...state, request };
+}
+
+test("only a resolved Deleted Items move uses the removal approval and receipt permission", async t => {
+  const { f, connect, preview, calls, restart, request } = removalFixture(t);
   const filing = await connect([request.op, "mail.send", "mail.createDraft"]);
   await assert.rejects(filing.propose(request), /unavailable/);
   const ordinary = await filing.propose({ ...request, args: { ...request.args, destinationId: "ordinary" } });
@@ -786,6 +792,44 @@ test("only a resolved Deleted Items move uses the removal approval and receipt p
   const reduced = await connect([request.op], account.access);
   assert.equal((await reduced.status(proposal.intentId)).status, "Unavailable");
   await assert.rejects(reduced.propose(request, proposal.intentId), /unavailable/);
+  assert.equal(calls.filter(r => r.method === "POST").length, 1);
+});
+
+test("an uncertain removal survives a rights reduction, canceled draft and retirement without revealing the old receipt", async t => {
+  const { f, connect, preview, calls, restart, request, row } = removalFixture(t);
+  const draft = { ...send, op: "mail.createDraft" };
+  const original = await connect([request.op, removalRight.id, draft.op]);
+  const lookup = f.graph;
+  f.graph = req => {
+    if (req.method === "POST") throw Error("lost reply");
+    return lookup(req);
+  };
+  const proposal = await original.propose(request);
+  assert.match(await (await f.consent(await preview(proposal))).text(), /Unknown/);
+  assert.equal((await original.status(proposal.intentId)).status, "Unknown");
+  const reduced = await connect([request.op, draft.op], original.access);
+  assert.equal((await reduced.status(proposal.intentId)).status, "Unavailable");
+  await assert.rejects(reduced.propose(request, proposal.intentId), /unavailable/);
+  const canceled = await reduced.propose(draft);
+  const review = await preview(canceled);
+  assert.match(await review.clone().text(), /required name="acknowledgment"/);
+  await f.consent(review, [], "cancel");
+  assert.equal((await reduced.status(canceled.intentId)).status, "NotSent");
+  await f.revoke(reduced.access);
+  restart();
+  const guard = row(proposal.intentId);
+  assert.equal(guard.unresolved, 1);
+  assert.equal(guard.receipt, null);
+  const independent = await connect([draft.op]);
+  const page = await preview(await independent.propose(draft));
+  const html = await page.clone().text();
+  assert.match(html, /required name="acknowledgment"/);
+  assert.match(html, /Create draft/);
+  assert.match(html, /It stays unsent/);
+  assert.doesNotMatch(html, /Move to Deleted Items|removedFolder|Local name|Send message now/);
+  assert.ok(!html.includes(proposal.intentId));
+  assert.equal((await f.consent(page)).status, 400);
+  assert.equal(row(proposal.intentId).unresolved, 1);
   assert.equal(calls.filter(r => r.method === "POST").length, 1);
 });
 
