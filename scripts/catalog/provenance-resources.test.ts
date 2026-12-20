@@ -93,8 +93,9 @@ test("OneNote page content proof rejects a different selector, $value and absent
     method: "GET", path: "/me/onenote/pages/{onenotePage-id}/content", topic: "OneNote", subgroup: "pages",
     scopes: [], documentation: [], selector: "me", parameters: [], grouped: [], unusual: false, body: false,
   };
-  const evidence = { sources: [source], pageScopes: new Map([["v1.0:api/page-get.md", ["Notes.Read"]]]) };
-  assert.deepEqual(noteEvidence("v1.0", page, evidence).source.scopes, ["Notes.Read"]);
+  const evidence = { sources: [source], pageScopes: new Map([["v1.0:api/page-get.md", ["Notes.Read", "Notes.Read.All"]]]) };
+  assert.deepEqual(noteEvidence("v1.0", page, evidence).source.scopes, ["Notes.Read", "Notes.Read.All"]);
+  assert.throws(() => noteEvidence("v1.0", page, { ...evidence, pageScopes: new Map([["v1.0:api/page-get.md", ["Notes.Read"]]]) }), /shared/);
   assert.throws(() => noteEvidence("v1.0", page.replace("/me/", "/users/{id}/"), evidence));
   assert.throws(() => noteEvidence("v1.0", page.replace("/content", "/$value"), evidence));
   assert.throws(() => noteEvidence("v1.0", page, { ...evidence, pageScopes: new Map() }));

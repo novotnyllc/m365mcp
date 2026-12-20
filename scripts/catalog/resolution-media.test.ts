@@ -82,6 +82,11 @@ test("page text is restricted to a protected page reference and the bound v1.0 c
   verify({});
   assert.throws(() => verify({ version: "beta" }));
   assert.throws(() => verify({ preconditions: t.preconditions.replace("onenote.pages", "other") }));
+  const shared = { id: "onenote.sharedText", authority: "onenote.sharedText", scope: "Notes.Read.All",
+    preconditions: t.preconditions.replaceAll("onenote.page", "onenote.sharedPage") };
+  verify(shared);
+  assert.throws(() => verify({ ...shared, scope: "Notes.Read" }));
+  assert.throws(() => verify({ ...shared, preconditions: t.preconditions }));
 });
 
 test("protected mail attachments require the exact message parent and the independently cited Mail.Read permission", () => {
