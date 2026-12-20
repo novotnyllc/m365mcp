@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
-import { reads } from "../../src/reads/tasks.ts";
+import { groupMembership } from "../../src/reads/mail-groups.ts";
+import { membershipPlans, personalActivity, reads } from "../../src/reads/tasks.ts";
+import { evidenceReads } from "../../src/registry.ts";
 import { reads as teams } from "../../src/reads/teams.ts";
 import { MailReader, type GraphGrant, type Page } from "../../src/transport.ts";
 
@@ -9,7 +11,8 @@ function fixture(t: TestContext) {
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
   const records = new Map<string, string>();
-  const contracts = [...reads, ...teams.filter(t => ["teams.joined", "teams.channels", "teams.primaryChannel"].includes(t.right.id))];
+  const contracts = [...reads, personalActivity, groupMembership, membershipPlans,
+    ...teams.filter(t => ["teams.joined", "teams.channels", "teams.primaryChannel"].includes(t.right.id))];
   const reader = new MailReader(() => ({
     async get(_, key) { return records.get(key); },
     async put(_, value) {
@@ -27,7 +30,7 @@ function fixture(t: TestContext) {
   let response: unknown;
   t.mock.method(globalThis, "fetch", async (request: Request) => {
     calls.push(request);
-    return Response.json(response);
+    return Response.json(typeof response === "function" ? response(request) : response);
   });
   async function read(op: string, args: object, path: string, row: object, select?: string, single = false) {
     const injected = { content: "PRIVATE", ...row, body: "PRIVATE", createdBy: { id: "PRIVATE" },
@@ -519,5 +522,98 @@ test("group plan delta checks group ownership, original issuer and the exact ODa
     state.replace("groups/", "x/../groups/"), state.replace("257e", "2526")]) {
     respond({ value: [], "@odata.deltaLink": link });
     await assert.rejects(reader.read(grant, op, { teamId }), { code: "provider_error" });
+  }
+});
+
+test("personal activity counts only returned references and strips plan identifiers and historical titles", async t => {
+  assert.ok(evidenceReads.includes(personalActivity));
+  assert.equal(personalActivity.right.id, "tasks.planner.personalActivity");
+  assert.equal(personalActivity.transport.authority, personalActivity.right.id);
+  assert.deepEqual(personalActivity.right.scopes, ["Tasks.Read"]);
+  assert.equal(personalActivity.right.requiresAny, undefined);
+  assert.equal(personalActivity.references, undefined);
+  const { reader, grant, respond, calls } = fixture(t);
+  const actor = { ...grant, identity: { ...grant.identity, oid: team.id } };
+  const op = personalActivity.right.id;
+  const now = Date.parse("2030-01-02T12:00:00Z");
+  t.mock.method(Date, "now", () => now);
+  const recent = "2030-01-02T10:11:12.000Z";
+  const entry = { planTitle: "PRIVATE", orderHint: "PRIVATE", lastAccessedDateTime: recent };
+  const user = { id: team.id, favoritePlanReferences: {
+    "@odata.type": "microsoft.graph.plannerFavoritePlanReferenceCollection", [plan.id]: entry,
+  }, recentPlanReferences: { [plan.id]: entry, [assigned.id]: { ...entry, lastAccessedDateTime: "2030-01-01T11:59:59Z" } } };
+  for (const response of [user, { value: user }]) {
+    respond(response);
+    const page = await reader.read(actor, op, {});
+    assert.equal(calls.at(-1)?.url, "https://graph.microsoft.com/beta/me/planner");
+    assert.deepEqual(page.items, [{ favoriteReferencesReturned: 1, lastAccessedInPastDay: [recent] }]);
+  }
+  for (const bad of [{ value: user, ...user }, { value: { ...user, "@odata.nextLink": "PRIVATE" } },
+    { ...user, id: unifiedPlan.id }, { ...user, favoritePlanReferences: null },
+    { ...user, recentPlanReferences: { [plan.id]: { lastAccessedDateTime: "2030-02-31T00:00:00Z" } } },
+    { ...user, recentPlanReferences: { [plan.id]: { lastAccessedDateTime: "2030-01-03T00:00:00Z" } } },
+    { ...user, recentPlanReferences: { "@odata.nextLink": "PRIVATE" } }]) {
+    respond(bad);
+    await assert.rejects(reader.read(actor, op, {}), { code: "provider_error" });
+  }
+  const before = calls.length;
+  await assert.rejects(reader.read({ ...actor, rights: actor.rights.filter(r => r.id !== op) }, op, {}), { code: "unavailable" });
+  await assert.rejects(reader.read(actor, op, { userId: team.id }));
+  assert.equal(calls.length, before);
+});
+
+test("membership plans recheck direct Microsoft 365 group membership around the protected read", async t => {
+  assert.ok(evidenceReads.includes(membershipPlans));
+  assert.equal(membershipPlans.right.id, "tasks.planner.membershipPlans");
+  assert.equal(membershipPlans.transport.authority, membershipPlans.right.id);
+  assert.deepEqual(membershipPlans.right.scopes, ["Tasks.Read"]);
+  assert.deepEqual(membershipPlans.right.requiresAny, [["mail.groups.memberships"]]);
+  assert.deepEqual(groupMembership.right.scopes, ["GroupMember.Read.All"]);
+  const proof = JSON.parse(membershipPlans.transport.preconditions);
+  assert.deepEqual(proof.consumes, { groupId: { kind: "mail.group", from: ["mail.groups.memberships"] } });
+  assert.equal(proof.taskContainer, "basicGroup");
+  assert.equal(proof.groupMail, true);
+  assert.deepEqual(proof.groupMailHelpers, [{
+    operationId: "me.ListMemberOf", method: "GET", version: "v1.0", path: "/me/memberOf",
+    documentation: "user-list-memberof", scope: "GroupMember.Read.All", authority: "mail.groups.memberships",
+    body: null, select: ["id", "groupTypes"], top: 999, consumer: "groups.planner.ListPlans",
+  }]);
+  const { reader, grant, respond, calls } = fixture(t);
+  const op = membershipPlans.right.id;
+  const group = { "@odata.type": "#microsoft.graph.group", id: team.id, displayName: "Design", groupTypes: ["Unified"] };
+  respond({ value: [group] });
+  const groupId = ref(await reader.read(grant, "mail.groups.memberships", {}));
+  const row = { ...plan, container: { type: "group", containerId: team.id }, owner: "PRIVATE" };
+  const member = { value: [group] };
+  const probe = "https://graph.microsoft.com/v1.0/me/memberOf?%24select=id%2CgroupTypes&%24top=999";
+  const steps = [member, { value: [row] }, member];
+  respond(() => steps.shift());
+  const page = await reader.read(grant, op, { groupId });
+  assert.deepEqual(page.items, [{ title: plan.title, createdDateTime: plan.createdDateTime }]);
+  assert.deepEqual(calls.slice(1).map(r => r.url), [probe,
+    "https://graph.microsoft.com/beta/groups/" + team.id + "/planner/plans?%24select=title%2CcreatedDateTime%2Ccontainer&%24top=5", probe]);
+  respond({ value: [team] });
+  const teamId = ref(await reader.read(grant, "teams.joined", {}));
+  const before = calls.length;
+  await assert.rejects(reader.read(grant, op, { groupId: teamId }));
+  await assert.rejects(reader.read(grant, op, { groupId: team.id }));
+  await assert.rejects(reader.read(grant, "tasks.planner.groupPlans", { teamId: groupId }));
+  for (const revoked of ["mail.groups.memberships", op]) {
+    await assert.rejects(reader.read({ ...grant, rights: grant.rights.filter(r => r.id !== revoked) }, op, { groupId }));
+  }
+  assert.equal(calls.length, before);
+  for (const container of [undefined, { containerId: team.id, type: "user" }, { containerId: unifiedPlan.id, type: "group" }]) {
+    const replies = [member, { value: [{ ...row, container }] }, member];
+    respond(() => replies.shift());
+    await assert.rejects(reader.read(grant, op, { groupId }), { code: "provider_error" });
+  }
+  for (const missing of [{ value: [] }, { value: [{ ...group, groupTypes: [] }] }]) {
+    for (const replies of [[missing], [member, { value: [row] }, missing]]) {
+      const start = calls.length;
+      const expected = replies.length;
+      respond(() => replies.shift());
+      await assert.rejects(reader.read(grant, op, { groupId }), { code: "provider_error" });
+      assert.equal(calls.length - start, expected);
+    }
   }
 });

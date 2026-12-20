@@ -11,8 +11,8 @@ const steps = [
   ["POST", item + "/workbook/closeSession", "workbook-closesession", "Excel", "close session", null],
 ] as const;
 
-// These calls are private to a single non-persistent workbook read. They do not
-// grant a file read or independently authorize either session endpoint.
+// Only non-persistent reads use sessions. The comment action checks private
+// file metadata without opening a session or granting a standalone read.
 export function workbookEvidence(transport: Transport, topic: string,
   lookup: (id: string) => { source: Source; group: { status: string; effect: string } } | undefined,
   pages: ReadonlyMap<string, readonly string[]>) {
@@ -21,10 +21,17 @@ export function workbookEvidence(transport: Transport, topic: string,
     assert(workbookHelpers === undefined, "unexpected workbook helpers");
     return;
   }
-  assert(transport.path.startsWith(item + "/workbook/") && (transport.method === "GET" || numericFunction(transport)) &&
-    transport.version === "v1.0" && transport.scope === "Files.ReadWrite" && transport.effect === "read" &&
+  const comment = transport.id === "excel.comments.create" && transport.method === "POST" &&
+    transport.path === item + "/workbook/comments" && transport.version === "beta" && transport.effect === "write" &&
+    transport.operationId === "beta:api/workbookcomment-post-comments.md#POST /me/drive/items/{}/workbook/comments";
+  const add = transport.id === "excel.worksheets.add" && transport.method === "POST" &&
+    transport.path === item + "/workbook/worksheets/add" && transport.version === "v1.0" && transport.effect === "write" &&
+    transport.operationId === "v1.0:api/worksheetcollection-add.md#POST /me/drive/items/{}/workbook/worksheets/add";
+  const read = transport.path.startsWith(item + "/workbook/") && (transport.method === "GET" || numericFunction(transport)) &&
+    transport.version === "v1.0" && transport.effect === "read";
+  assert((comment || add || read) && transport.scope === "Files.ReadWrite" &&
     transport.target === "me" && transport.authority === transport.id, "unreviewed workbook consumer");
-  const expected = steps.map(([method, path, documentation, area, effect, body]) => {
+  const expected = (read ? steps : [steps[0]]).map(([method, path, documentation, area, effect, body]) => {
     const normalized = path.replace("{driveItem-id}", "{}");
     const page = "v1.0:api/" + documentation + ".md";
     const operationId = page + "#" + method + " " + normalized;
@@ -87,6 +94,7 @@ export function workbookTemplate(t: Transport, registry: ReadonlyMap<string, Tra
   if (!t.path.startsWith(item + "/workbook/")) return;
   const tail = t.path.slice((item + "/workbook/").length);
   const [collection, slot, ...parts] = tail.split("/");
+  if (t.id === "excel.worksheets.add" && tail === "worksheets/add" && t.method === "POST") return;
   if (slot === undefined || (collection !== "worksheets" && collection !== "tables")) return;
   const sheet = collection === "worksheets";
   const range = parts[0] === "range(address='{address}')";
