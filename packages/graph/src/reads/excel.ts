@@ -217,7 +217,7 @@ export const selections = Object.freeze([
 // the service's error text. Labels and terms keep the pinned function name as written.
 type Family = {
   input: (key: string) => "number" | "boolean" | "text"; result: (name: string) => "number" | "boolean" | "string";
-  given: string; carried: string; topic?: string; note?: string; terms?: string;
+  given: string; carried: string; topic?: string; note?: string; terms?: string; local?: (key: string) => string;
 };
 
 // A text example that every text argument accepts. It is a word, a Roman numeral and never starts like a formula.
@@ -226,11 +226,12 @@ const written = (key: string) => sample[key] ?? (key.startsWith("inumber") ? "3+
 
 function calculator(name: string, keys: readonly string[], family: Family) {
   const kind = family.input;
+  const local = family.local ?? (key => key);
   return defineRead({
     ...shared, topic: family.topic ?? "excel.functions", method: "POST", paging: "single", op: "excel.functions." + name,
     label: { en: "Calculate " + name, es: "Calcular " + name, ja: name + " を計算" },
     description: "Calculate the Excel worksheet function " + name + " from the " + family.given + " you give for " +
-      keys.join(", ") + ". An Excel workbook in your work or school OneDrive only hosts the calculation. The request" +
+      keys.map(local).join(", ") + ". An Excel workbook in your work or school OneDrive only hosts the calculation. The request" +
       " carries those " + family.carried + " alone and names no cell, range or formula, so it sends no edit to the" +
       " workbook." + (family.note ?? "") + disclosure,
     terms: "excel worksheet function calculate " + name + " función calcular hoja 関数 計算 ワークシート" + (family.terms ?? ""),
@@ -238,9 +239,9 @@ function calculator(name: string, keys: readonly string[], family: Family) {
     operationId: "v1.0:resources/workbook.md#POST /me/drive/items/{}/workbook/functions/" + name,
     sideEffectFree: "Evaluate only explicit scalar arguments in a non-persistent workbook session.",
     example: { ...shared.example, ...Object.fromEntries(keys.map(key =>
-      [key, kind(key) === "number" ? 1 : kind(key) === "text" ? written(key) : true])) },
-    args: { ...shared.args, ...Object.fromEntries(keys.map(key => [key, kind(key)] as const)) },
-    body: Object.fromEntries(keys.map(key => [key, key])),
+      [local(key), kind(key) === "number" ? 1 : kind(key) === "text" ? written(key) : true])) },
+    args: { ...shared.args, ...Object.fromEntries(keys.map(key => [local(key), kind(key)] as const)) },
+    body: Object.fromEntries(keys.map(key => [key, local(key)])),
     fields: { value: { nullable: family.result(name) }, error: { nullable: "string" } },
   });
 }
@@ -261,7 +262,10 @@ export const booleanCalculations = Object.freeze(Object.entries(booleanFunctions
 // Calculators over date and time serial numbers. Every argument and result is a plain number, except calcMethod,
 // which takes true or false. A serial number counts days in the date system of the hosting workbook, so each
 // description says that the same number can name another day elsewhere. days360 is left out here, because its
-// third argument has a name that a caller cannot pass. They stay out of the registered set until each is reviewed.
+// third argument has a name that a caller cannot pass, and it is built on its own below. They stay out of the
+// registered set until each is reviewed.
+const dateNote = " Dates and times are serial numbers counted in the date system of that workbook, which starts in 1900 or" +
+  " in 1904, so the same number can mean a different day in another workbook.";
 export const dateCalculations = Object.freeze(Object.entries(dateFunctions).filter(([name]) => name !== "days360")
   .map(([name, keys]) => {
     const flagged = keys.includes("calcMethod");
@@ -269,10 +273,22 @@ export const dateCalculations = Object.freeze(Object.entries(dateFunctions).filt
       input: key => key === "calcMethod" ? "boolean" : "number", result: () => "number",
       given: flagged ? "numbers and true or false values" : "numbers", carried: flagged ? "values" : "numbers",
       topic: "excel.functions.dates", terms: " date time serial fecha hora 日付 時刻",
-      note: " Dates and times are serial numbers counted in the date system of that workbook, which starts in 1900 or" +
-        " in 1904, so the same number can mean a different day in another workbook.",
+      note: dateNote,
     });
   }));
+
+// days360 counts the days between two dates on a 360-day year. The service names its third argument method, a
+// name no caller argument may carry, so this one calculator takes it as european and sends it under the service
+// name. It is true or false and nothing else. It stays apart from the other date calculators and out of the
+// registered set until it is reviewed.
+export const dayCountCalculation = calculator("days360", dateFunctions.days360 ?? [], {
+  input: key => key === "method" ? "boolean" : "number", result: () => "number",
+  local: key => key === "method" ? "european" : key,
+  given: "numbers and true or false value", carried: "values",
+  topic: "excel.functions.dates", terms: " date time serial fecha hora 日付 時刻 30/360 european",
+  note: " Give european as true to count with the European 30/360 method, or as false to count with the US (NASD)" +
+    " method." + dateNote,
+});
 
 // Calculators that take or return one piece of text. The listed text arguments are short typed text and every
 // other argument is a plain number. The text travels to the service as written, and text that starts like a

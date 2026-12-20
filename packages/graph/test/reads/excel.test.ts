@@ -10,7 +10,8 @@ import { textFunctions } from "../../src/text-functions.ts";
 import type { ReadContract } from "../../src/contracts.ts";
 import { MailReader, type GraphGrant } from "../../src/transport.ts";
 import {
-  booleanCalculations, calculations, dateCalculations, listNames, listTables, listWorksheets, reads, selections, textCalculations,
+  booleanCalculations, calculations, dateCalculations, dayCountCalculation, listNames, listTables, listWorksheets, reads, selections,
+  textCalculations,
 } from "../../src/reads/excel.ts";
 import { rootChecks } from "../../src/file-evidence.ts";
 import { driveRootGet, itemChildren, listDrives, rootByName, rootChildren } from "../../src/reads/files.ts";
@@ -1215,6 +1216,101 @@ test("date and text calculators add 97 distinct rights and leave days360 and unb
   assert.equal(textCalculations.filter(read => /value:string/.test(read.operation.js)).length, 39);
   assert.equal(textCalculations.filter(read => /value:boolean/.test(read.operation.js)).length, 1);
   assert.equal(dateCalculations.filter(read => /:boolean[,}]/.test(read.operation.js.split("Promise")[0]!)).length, 1);
+});
+
+test("days360 is one held calculator whose flag is given as european and sent as method", () => {
+  const read = dayCountCalculation;
+  const { transport, operation, right } = read;
+  const every = [...reads, ...booleanCalculations, ...dateCalculations, ...textCalculations];
+  assert.equal(every.some(other => other.operation.op === operation.op || other.right.id === right.id), false);
+  assert.deepEqual(dateFunctions.days360, ["startDate", "endDate", "method"]);
+  assert.equal(operation.op, "excel.functions.days360");
+  assert.equal(operation.topic, "excel.functions.dates");
+  assert.deepEqual([transport.method, transport.version, transport.target, transport.effect, transport.paging, transport.scope],
+    ["POST", "v1.0", "me", "read", "single", "Files.ReadWrite"]);
+  assert.equal(transport.path, "/me/drive/items/{driveItem-id}/workbook/functions/days360");
+  assert.equal(transport.documentation, "workbook");
+  assert.equal(transport.operationId, "v1.0:resources/workbook.md#POST /me/drive/items/{}/workbook/functions/days360");
+  assert.equal(transport.sideEffectFree, "Evaluate only explicit scalar arguments in a non-persistent workbook session.");
+  assert.equal(transport.projection, JSON.stringify({ value: { nullable: "number" }, error: { nullable: "string" } }));
+  assert.deepEqual(right.scopes, ["Files.ReadWrite"]);
+  assert.deepEqual(right.requiresAny, [["files.drives.list"], ["files.drive.root.children.list", "files.drive.item.children.list"]]);
+  assert.ok(right.description.startsWith("Calculate the Excel worksheet function days360 from the numbers and true or false" +
+    " value you give for startDate, endDate, european. "));
+  assert.match(right.description, /Give european as true to count with the European 30\/360 method, or as false to count with the US \(NASD\) method\./);
+  assert.match(right.description, /date system of that workbook, which starts in 1900 or in 1904/);
+  assert.match(right.description, /alone and names no cell, range or formula, so it sends no edit to the workbook\./);
+  assert.match(right.description, /Files\.ReadWrite, a permission that can also change your files/);
+  assert.match(right.description, /temporary session that never saves\. It is closed afterwards or left to expire\./);
+  assert.deepEqual(operation.label, { en: "Calculate days360", es: "Calcular days360", ja: "days360 を計算" });
+  assert.equal(operation.js, "\"excel.functions.days360\"(args:{driveId:string,driveItemId:string,startDate:number," +
+    "endDate:number,european:boolean}):Promise<{items:{value:number|null,error:string|null}[],complete:boolean}>");
+  assert.deepEqual(operation.args.required, ["driveId", "driveItemId", "startDate", "endDate", "european"]);
+  assert.equal(operation.args.additionalProperties, false);
+  const bound = pinned(read, { startDate: "number", endDate: "number", european: "boolean" });
+  assert.deepEqual(Object.entries(bound.body), [["startDate", "startDate"], ["endDate", "endDate"], ["method", "european"]]);
+  assert.equal(bound.produces, undefined);
+
+  const values = { startDate: 45000, endDate: 45030.5 };
+  for (const european of [true, false]) {
+    const step = read.plan({ ...args, ...values, european });
+    assert.equal(step.url.href, "https://graph.microsoft.com" + item + "/workbook/functions/days360");
+    assert.equal(step.method, "POST");
+    assert.equal(step.single, true);
+    assert.equal(step.body, JSON.stringify({ ...values, method: european }));
+  }
+  for (const european of ["european", "us", "TRUE", 1, 0, null, [true], { value: true }, undefined]) {
+    assert.throws(() => read.plan({ ...args, ...values, european }), { message: "invalid_arguments" }, JSON.stringify(european));
+  }
+  for (const key of ["startDate", "endDate"]) {
+    for (const value of refused.number) {
+      assert.throws(() => read.plan({ ...args, ...values, european: true, [key]: value }), { message: "invalid_arguments" },
+        key + " " + JSON.stringify(value));
+    }
+  }
+  for (const bad of [{ ...args, ...values, method: true }, { ...args, ...values, european: true, method: true },
+    { ...args, ...values, european: true, method: false }, { ...args, ...values, european: true, extra: 1 },
+    { ...args, ...values, european: true, formula: "=DAYS360(1,2)" }, { ...args, ...values, european: true, address: "A1" },
+    { ...values, european: true, driveItemId: book }]) {
+    assert.throws(() => read.plan(bad), { message: "invalid_arguments" }, JSON.stringify(bad));
+  }
+});
+
+test("days360 runs in one unsaved session, sends the flag as method and returns only a number", async t => {
+  const read = dayCountCalculation;
+  const { reader, grant, calls, around, refs } = await fixture(t, "business", file, [read]);
+  const values = { startDate: 45000, endDate: 45030 };
+  for (const european of [true, false]) {
+    const from = calls.length;
+    around(() => Response.json({ "@odata.type": "#microsoft.graph.workbookFunctionResult", error: null, value: 30 }));
+    assert.deepEqual(await reader.read(grant, read.operation.op, { ...refs, ...values, european }),
+      { complete: true, items: [{ value: 30, error: null }] });
+    assert.deepEqual(calls.slice(from).map(req => [req.method, req.url, req.headers.get("Workbook-Session-Id")]), [
+      ["GET", check, null], ["POST", origin + item + "/workbook/createSession", null],
+      ["POST", origin + item + "/workbook/functions/days360", session],
+      ["POST", origin + item + "/workbook/closeSession", session], ["GET", check, null],
+    ]);
+    assert.equal(await calls[from + 1]?.text(), "{\"persistChanges\":false}");
+    assert.equal(await calls[from + 2]?.text(), JSON.stringify({ ...values, method: european }));
+  }
+  for (const other of [true, "30", [[30]], { value: 30 }]) {
+    around(() => Response.json({ error: null, value: other }));
+    await assert.rejects(reader.read(grant, read.operation.op, { ...refs, ...values, european: true }), { code: "provider_error" },
+      JSON.stringify(other));
+  }
+  around(() => Response.json({ value: null, error: "#VALUE! in Sheet1!$A$1" }));
+  assert.deepEqual(await reader.read(grant, read.operation.op, { ...refs, ...values, european: false }),
+    { complete: true, items: [{ value: null, error: "calculation_failed" }] });
+  const before = calls.length;
+  for (const bad of [{ ...refs, ...values }, { ...refs, ...values, method: true }, { ...refs, ...values, european: 1 },
+    { ...refs, ...values, european: true, method: true }]) {
+    await assert.rejects(reader.read(grant, read.operation.op, bad), { code: "invalid_arguments" }, JSON.stringify(bad));
+  }
+  assert.equal(calls.length, before);
+  await assert.rejects(reader.read({ ...grant, rights: grant.rights.filter(right => right.id !== read.right.id) },
+    read.operation.op, { ...refs, ...values, european: true }), { code: "unavailable" });
+  assert.equal(calls.length, before);
+  assert.ok(calls.every(req => !req.headers.has("Prefer") && req.redirect === "manual"));
 });
 
 test("a text calculator refuses text that starts like a formula before any workbook request and accepts an empty answer", async t => {
