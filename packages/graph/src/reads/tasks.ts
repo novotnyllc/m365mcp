@@ -41,6 +41,12 @@ const inPlannerTask = {
   } },
   example: { plannerTaskId: "Task012345678901234567890123" },
 } as const;
+const inBucket = {
+  args: { plannerBucketId: "id" }, ids: { "plannerBucket-id": "plannerBucketId" },
+  consumes: { plannerBucketId: { kind: "tasks.planner.bucket", from: ["tasks.planner.buckets"], global: true } },
+  example: { plannerBucketId: "Bucket0123456789012345678901" },
+} as const;
+export const bindings = { inList, inTodoTask, inPlan, inPlannerTask, inBucket };
 const taskReference = { field: "id", kind: "tasks.planner.task" } as const;
 
 export const reads: readonly ReadContract[] = [
@@ -80,7 +86,8 @@ export const reads: readonly ReadContract[] = [
     ...todo, ...inTodoTask, ...noQuery, op: "tasks.todo.checklist",
     operationId: "me.todo.lists.tasks.ListChecklistItems", documentation: "todotask-list-checklistitems",
     path: "/me/todo/lists/{todoTaskList-id}/tasks/{todoTask-id}/checklistItems",
-    fields: { displayName: text, isChecked: { nullable: "boolean" } },
+    fields: { id: "id", displayName: text, isChecked: { nullable: "boolean" } },
+    produces: { field: "id", kind: "tasks.todo.step" },
     label: { en: "Read To Do checklist", es: "Ver pasos de To Do", ja: "To Do のチェックリスト" },
     description: "Read checklist steps and check marks on the selected To Do task.",
     terms: "steps checklist pasos subtareas ステップ チェックリスト",
@@ -145,12 +152,10 @@ export const reads: readonly ReadContract[] = [
   defineRead({
     ...planner, op: "tasks.planner.bucketTasks", operationId: "planner.buckets.ListTasks",
     documentation: "plannerbucket-list-tasks", path: "/planner/buckets/{plannerBucket-id}/tasks",
-    args: { plannerBucketId: "id" }, ids: { "plannerBucket-id": "plannerBucketId" },
-    consumes: { plannerBucketId: { kind: "tasks.planner.bucket", from: ["tasks.planner.buckets"], global: true } },
-    matchArgs: { bucketId: "plannerBucketId" }, fields: task, produces: taskReference,
+    ...inBucket, matchArgs: { bucketId: "plannerBucketId" }, fields: task, produces: taskReference,
     label: { en: "List tasks in a Planner bucket", es: "Ver tareas de un depósito de Planner", ja: "Planner バケット内のタスク一覧" },
     description: "Read tasks and progress in the selected Planner bucket, including other people’s assignments.",
-    terms: "bucket tasks tareas del depósito バケット タスク", example: { plannerBucketId: "Bucket0123456789012345678901" },
+    terms: "bucket tasks tareas del depósito バケット タスク",
   }),
   defineRead({
     ...planner, ...inPlannerTask, op: "tasks.planner.task", paging: "single",
