@@ -1,6 +1,10 @@
 import { numericFunctions } from '@m365mcp/graph/src/numeric-functions.ts';
+import { booleanFunctions } from '@m365mcp/graph/src/boolean-functions.ts';
+import { dateFunctions } from '@m365mcp/graph/src/date-functions.ts';
+import { textFunctions } from '@m365mcp/graph/src/text-functions.ts';
 
-// These are names for discovery only. The numeric function registry owns the callable set.
+// Names are vocabulary only. Discovery intersects the result with the
+// eligible operations, independent of which contracts have been registered.
 const names = new Map<string, string>();
 for (const name of Object.keys(numericFunctions)) {
   const key = name.toLowerCase();
@@ -187,11 +191,61 @@ function arithmetic(text: string) {
   }
 }
 
+const typedNames = new Map<string, string>();
+for (const family of [booleanFunctions, dateFunctions, textFunctions]) {
+  for (const name of Object.keys(family)) {
+    if (name === 'days360') continue;
+    const key = name.toLowerCase();
+    typedNames.set(key, name);
+    typedNames.set(key.replaceAll('_', '.'), name);
+  }
+}
+
+// Ordinary words such as DATE, NOT, FIND, LEFT and REPLACE are common in
+// requests for other tools. Require an operator position, never a substring,
+// workbook mention, quoted value, or an argument to another function.
+function typedIntent(text: string) {
+  const exact = typedNames.get(text.replace(/^excel\.functions\./, ''));
+  if (exact && /[._]/.test(text)) return { name: exact, score: 99, standalone: true };
+  const tokens = [...text.matchAll(/[a-z][a-z0-9_]*(?:\.[a-z0-9_]+)*/g)];
+  const candidates = new Set<string>();
+  let standalone = false;
+  for (const token of tokens) {
+    const key = token[0];
+    const name = typedNames.get(key.replace(/^excel\.functions\./, ''));
+    if (!name) continue;
+    const left = text.slice(0, token.index).trim();
+    const right = text.slice(token.index + key.length).trim();
+    const call = right.startsWith('(');
+    if (call && (!right.endsWith(')') || !right.slice(1, -1).split(/[,;]/).every(arg =>
+      /^(?:▫|true|false|[-+]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)$/.test(arg.trim())))) return null;
+    const label = /^(?:calculate|calcular)$/.test(left) && !right || !left && right === 'を計算';
+    const named = /\b(?:function|funcion)(?: (?:de )?excel)?$|関数$/.test(left) ||
+      /^(?:function\b|funcion\b|関数)/.test(right) || key.startsWith('excel.functions.');
+    if (!call && !label && !named) continue;
+    candidates.add(name);
+    standalone ||= label || call && (!left || left === '=');
+  }
+  if (!candidates.size) return;
+  // A single scalar function is supported. No cell references, nested
+  // formulas, output destinations or selection between competing names.
+  if (candidates.size !== 1 || /\b[a-z]{1,3}\$?[1-9]\d*\b|\b(?:or|either|instead|o|entre)\b|または|あるいは/.test(text) ||
+      tokens.filter(t => text.slice(t.index + t[0].length).trimStart().startsWith('(')).length > 1) return null;
+  return { name: [...candidates][0]!, score: 96, standalone };
+}
+
 // Keep punctuation in identifiers. Never split an unknown formula name into
 // shorter function names (for example, LOG in an unsupported LOG.* name).
-export function excelIntent(raw: string) {
-  const input = raw.normalize('NFKC').trim();
+export function calculatorDecision(raw: string): { name: string; score: number; standalone?: boolean } | null | undefined {
+  // Keep a non-word marker so a quoted value cannot complete a phrase
+  // such as "present value", nor can a quoted identifier become an operator.
+  const input = raw.normalize('NFKC')
+    .replace(/"[^"\n]*"|“[^”\n]*”|「[^」\n]*」|『[^』\n]*』|«[^»\n]*»|‘[^’\n]*’|\x60[^\x60\n]*\x60|(?<![\p{L}\p{N}])'[^'\n]*'(?![\p{L}\p{N}])/gu, ' ▫ ')
+    .replace(/\s+/gu, ' ').trim();
   const text = input.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').normalize('NFC');
+  const typed = typedIntent(text);
+  if (typed !== undefined) return typed;
+  if (/^(?:excel\.functions\.|(?:excel )?(?:function|funcion)(?: de excel)? |=)?days360\b/.test(text)) return null;
   const bare = text.replace(/^excel\.functions\./, '');
   const exact = names.get(bare);
   if (exact) return { name: exact, score: 99 };
@@ -223,9 +277,14 @@ export function excelIntent(raw: string) {
   }
 }
 
+export function excelIntent(raw: string) {
+  return calculatorDecision(raw) ?? undefined;
+}
+
 export function scoreExcel(task: string, op: string): number {
   const prefix = 'excel.functions.';
-  if (!op.startsWith(prefix) || !Object.hasOwn(numericFunctions, op.slice(prefix.length))) return 0;
+  const name = op.slice(prefix.length);
+  if (!op.startsWith(prefix) || !(Object.hasOwn(numericFunctions, name) || typedNames.get(name.toLowerCase()) === name)) return 0;
   const result = excelIntent(task);
   if (!result) return 0;
   return op === prefix + result.name ? result.score : -1;
