@@ -172,4 +172,18 @@ export const changes: readonly ChangeContract[] = [
     guidance: planGuidance("Remove this task, its assignments and its checklist from the plan.",
       "check whether the task remains in the plan."),
   }),
+  defineChange({
+    ...onPlannerTask, ...create, version: "beta", op: "tasks.planner.postComment", path: plannerTask + "/messages",
+    operationId: "planner.tasks.CreateMessages", documentation: "plannertask-post-messages",
+    fields: ["content"], parentField: "parentEntityId",
+    label: { en: "Post a Planner comment", es: "Publicar un comentario en Planner", ja: "Planner にコメントを投稿" },
+    terms: "post comment message publicar comentario mensaje コメント 投稿",
+    description: "Post one plain comment on a shared Planner task. Plan members may receive notifications.",
+    example: { ...inPlannerTask.example, content: "I checked the estimates." },
+    guidance: {
+      consequence: "Post this comment as you on the selected Planner task. People with access to the plan can read it and may receive notifications.",
+      changed: "Refresh the task and review its title and the comment before requesting fresh approval.",
+      reconcile: "Open the task in Planner and check its comments for your text. Do not post again while the outcome is uncertain.",
+    },
+  }),
 ];

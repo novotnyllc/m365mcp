@@ -348,4 +348,6 @@ export const resolutions: readonly Resolution[] = [
     siblings: [change(...plannerEdit, "tasks.planner.completeTask", "Set only percentComplete to 100 under that task's ETag.")] },
   change("v1.0:planner.DeleteTasks", "delete", "v1.0:planner.GetTasks", "tasks.planner.deleteTask",
     "Allow deletion only with separate destructive authority and the task's own If-Match value."),
+  change("beta:planner.tasks.CreateMessages", "post", "beta:planner.GetTasks", "tasks.planner.postComment",
+    "Verify the task title before posting one reviewed comment without mentions. Require the returned task ID and exact text."),
 ];
