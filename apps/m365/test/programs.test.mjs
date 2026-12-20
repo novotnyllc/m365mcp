@@ -9,6 +9,7 @@ import { client, digest, opaque } from "@m365mcp/broker/src/clients.ts";
 import { auth, cookie, csrf, fixture as brokerFixture, issuer, location, oid, resource, tid } from "@m365mcp/broker/test/flow.mjs";
 import { provider } from "@m365mcp/broker/test/provider.mjs";
 import { baseScopes, delegatedScopes, rights } from "@m365mcp/graph/src/catalog.ts";
+import { release } from "../src/release-selection.ts";
 import { tools } from "../src/tools.ts";
 import { canRun, programRight } from "../src/program-policy.ts";
 
@@ -20,14 +21,21 @@ const config = JSON.parse(readFileSync(resolve(app, "wrangler.jsonc"), "utf8"));
 
 // Exercise the actual Worker, OAuth exchange, DO, SQLite, Loader, Graph reader and proposal store.
 // Only OIDC and provider HTTP are synthetic. All outbound requests are intercepted locally.
-async function fixture(t, activate) {
+async function fixture(t, activate, staged = false) {
   assert.equal(config.worker_loaders, undefined);
   assert.equal(config.vars?.PROGRAMS_VERIFIED, undefined);
   assert.ok(config.compatibility_flags.includes("request_signal_passthrough"));
   const clientId = crypto.randomUUID();
   const microsoft = provider(null, { tid, oid, clientId });
-  const tenant = { invited: [oid], rights: all, approved: delegatedScopes, reviewed: delegatedScopes };
-  const { modules } = await buildWorker({ entryPoints: [resolve(app, config.main)] });
+  assert.equal(config.main, "src/index.ts");
+  const catalog = staged ? release.rights : rights;
+  const union = staged ? release.delegatedScopes : delegatedScopes;
+  const tenant = { invited: [oid], rights: [...catalog, programRight].map(r => r.id), approved: union, reviewed: union };
+  const main = staged ? "src/release.ts" : config.main;
+  const { modules, metafile } = await buildWorker({ entryPoints: [resolve(app, main)] });
+  for (const path of ["/graph/src/registry.ts", "/m365/src/release-selection.ts", "/graph/src/search.ts"]) {
+    assert.equal(Object.keys(metafile.inputs).some(input => input.endsWith(path)), staged);
+  }
   const worker = { modules: true, compatibilityDate: config.compatibility_date };
   const [object] = config.durable_objects.bindings;
   const calls = [];
@@ -54,6 +62,9 @@ async function fixture(t, activate) {
         if (origin !== "https://graph.microsoft.com" || request.method !== "GET") return new Response(null, { status: 403 });
         if (pathname === "/v1.0/me") return Response.json({ id: oid });
         if (pathname === "/v1.0/organization") return Response.json({ value: [{ id: tid }] });
+        if (pathname === "/v1.0/me/todo/lists") return Response.json({ value: [
+          { id: "ListA=", displayName: "Travel", isOwner: true, isShared: false, wellknownListName: "none" },
+        ] });
         if (pathname !== "/v1.0/me/messages") return new Response(null, { status: 403 });
         await onRead?.();
         return Response.json({ value: [{ id: "one", conversationId: "thread", from: null, subject: "Mail",
@@ -109,8 +120,8 @@ async function fixture(t, activate) {
     assert.equal(response.status, 200);
     const { access_token } = await response.json();
     const requested = microsoft.calls.at(-1).get("scope");
-    const expected = rights.filter(r => selected.includes(r.id)).flatMap(r => r.scopes);
-    for (const permission of delegatedScopes) {
+    const expected = catalog.filter(r => selected.includes(r.id)).flatMap(r => r.scopes);
+    for (const permission of union) {
       const present = requested.split(" ").some(scope => scope === permission || scope.endsWith("/" + permission));
       assert.equal(present, baseScopes.includes(permission) || expected.includes(permission));
     }
@@ -269,4 +280,17 @@ test("long display labels and every active mode fit one private listing", () => 
     const reduced = { ...grant, rights: current.filter(r => r !== required) };
     assert.equal(tools(reduced, true)[2].inputSchema.properties.code, undefined);
   }
+});
+
+test("release Worker starts offline with registered reads, scoped search and no implicit guest access", async t => {
+  const { connect, calls } = await fixture(t, false, true);
+  const op = "tasks.todo.lists";
+  const { rpc, rev } = await connect([op]);
+  assert.doesNotMatch(JSON.stringify(await rpc()), /JavaScript|"code"|"reads"/);
+  assert.match(await rpc(discover, { op }), /tasks\.todo\.lists/);
+  assert.equal((await rpc(execute, { rev, op, args: {} })).items[0].displayName, "Travel");
+  assert.equal((await rpc(execute, { rev, op: "tasks.todo.tasks", args: {} })).isError, true);
+  const page = await rpc(execute, { rev, op: "search.permitted", args: { query: "Travel", limit: 3, sources: [{ op }] } });
+  assert.equal(page.items[0].title, "Travel");
+  assert.equal(calls.filter(path => path === "GET /v1.0/me/todo/lists").length, 2);
 });
