@@ -39,7 +39,7 @@ function competingInstructions(clause: string) {
   // Reported speech before と is payload when followed by an explicit
   // message object and its delivery verb, not a second request.
   clause = clause.replace(/(?:確認|検討|調査)してほしいと(?=(?:メッセージ|メール)を送)/gu, '内容と');
-  const parts = clause.split(/\s+(?:and(?: then)?|then|or|e|y(?: luego)?|luego|o|despues)\s+|[.!?。;、,]\s*|(?<=して|んで|って|せて)(?!ある|くれ|いた|いる|ほしい|ください|おり|もら)(?:から|その後)?\s*/u);
+  const parts = clause.split(/\s+(?:and(?: then)?|then|or|e|y(?: luego)?|luego|o|despues)\s+|[.!?。;、,]\s*|(?<=して|んで|って|せて|けて|えて)(?!ある|くれ|いた|いる|ほしい|ください|おり|もら)(?:から|その後)?\s*/u);
   if (parts.length === 1) return false;
   const commands = parts.map(part => part.trim().replace(/^(?:(?:please|also|then|can you|could you|would you|por favor|tambien|ademas|despues|puedes|podrias) |次に|そして|さらに|それから)+/u, '')).filter(Boolean);
   if (commands.length < 2) return false;
@@ -83,13 +83,30 @@ function sameOperation(first: string, second: string, left: Set<string>, right: 
 // Use the masked request with its original boundaries, before dropping
 // background clauses or choosing an operation. A negative object modifier
 // ("unread", "without an attachment") is not itself a withdrawal.
-export function withdrawn(text: string) {
+export function withdrawn(text: string, directed = false) {
+  if (/\b(?:formerly|previously|earlier|yesterday|antes|ayer)? ?(?:i|we|you|they) (?:had )?(?:asked|requested|wanted|told)\b|\b(?:pedi|pedimos|habia pedido|solicite|queria)\b|(?:頼んだ|依頼した|お願いした)(?:けど|が|件|こと)/u.test(text)) return true;
+  if (/^(?:just (?:wondering|asking)|solo (?:pregunto|consulto)|(?:i|we) (?:might|could|may|am considering|was considering)|quizas?|tal vez)\b|(?:かもしれない|かどうか迷|しようかな)/u.test(text)) return true;
+  if (/\b(?:not yet|not now|after (?:approval|confirmation|i (?:approve|confirm))|only when|todavia no|aun no|no (?:ahora|por ahora)|tras (?:confirmar|aprobar)|despues de (?:la )?(?:aprobacion|confirmacion))\b|まだ(?:実行|操作)?しない|(?:承認|確認)(?:後に|を待って|してから)/u.test(text)) return true;
   const clauses = text.split(/[.!?。;、,]+/u).map(c => c.trim()
     .replace(/^[¡¿]?(?:(?:please|actually|on second thought|after all|por favor|mejor|al final|ahora|todavia|aun) )*/u, ''));
+  // Revoke a previous instruction, including its entire infinitive
+  // complement. A quoted request was already removed before this pass.
+  if (/\b(?:forget|cancel|withdraw|retract|disregard|ignore|revoke|olvida|cancela|retira|anula|ignora) (?:about |lo de )?(?:(?:my|the|that|previous|earlier|last|mi|la|el|esa|anterior) )*(?:request|instruction|order|plan|peticion|solicitud|instruccion|orden|pedido)\b|(?:依頼|指示|お願い|要求|操作|命令)(?:を|は)(?:やっぱり)?(?:取り消|取消|撤回|中止|やめ)/u.test(text)) return true;
+  if (/\b(?:i was going to|we were going to|i had planned to|iba a|ibamos a|tenia pensado|let me decide|dejame decidir|haven't made up my mind)\b|(?:つもりだった|決めさせて)/u.test(text)) return true;
+  if (clauses.some(c => /^(?:but |pero )?(?:leave|keep|deja|manten)\b.{0,60}\b(?:alone|as (?:it is|is)|unchanged|como esta|sin cambios)\b/u.test(c))) return true;
+  // Conditions do not constitute unconditional authority. Distinguish
+  // Spanish affirmative sí and reported questions from an initial if.
+  if (/^(?:if|unless|provided|once|when|si|cuando|a menos que)\b.*[,;]|\b(?:only if|unless|provided that|solo si|siempre que)\b|(?:場合(?:にだけ|のみ|は)|ならば|(?:許可|承認|同意).{0,8}たら|だったら|次第)[、,]?/u.test(text)) return true;
+  // Reported instructions and conditions describe a possible future
+  // action. Neither a mentioned action nor its object grants authority.
+  if (/^(?:(?:i|we) (?:was|were|have been) (?:asked|told|instructed) to|(?:me|nos) (?:pidieron|dijeron|han pedido) que)\b|(?:と|って)(?:言われ|頼まれ|指示され)(?:た|ました)|てはいけない|必要は(?:もう)?ない/u.test(text)) return true;
+  if (/\b(?:but (?:keep|leave)\b.{0,60}\b(?:alone|unchanged|as is)|pero (?:deja|manten)(?:l[ao])?\b.{0,60}\b(?:como esta|sin cambios))\b/u.test(text)) return true;
+  if (directed && (/\b(?:if|unless|provided that|siempre que|a condicion de)\b|(?:たら|なら)(?:ば|、|[^。!?]+て)/u.test(text) &&
+      !/\b(?:ask|asking|check|see|tell|know|mention|find out) if\b/u.test(text))) return true;
   if (clauses.some((c, i) => i > 0 && /^(?:wait|stop|espera|alto)\b/u.test(c))) return true;
   if (clauses.some(c => /^(?:never mind|nevermind|forget (?:it|that)|scratch (?:it|that)|leave it alone|i changed my mind|olvida(?:lo|la| eso| lo de)|dejalo como esta|he cambiado de opinion)\b/u.test(c) ||
       /^(?:wait|stop|espera|alto|un momento|(?:やっぱり)?(?:待って|やめて|中止して)(?:ください)?)$/u.test(c) ||
-      /^(?:don't|do not|no) (?:send|forward|post|create|edit|mark|envi\w+|mand\w+|publiqu\w+|reenvi\w+|marqu\w+|crees|edites)\b/u.test(c) &&
+      /^(?:don't|do not|no) (?:copy|copies|send|forward|post|create|edit|mark|envi\w+|mand\w+|publiqu\w+|reenvi\w+|marqu\w+|crees|edites)\b/u.test(c) &&
         !/\b(?:draft|borrador|instead|but|pero)\b/u.test(text) ||
       /(?:取りやめ|取り消し|やめた|のままにして|しないで|らないで|さないで)(?:ください)?$/u.test(c) && !/下書き|せずに/u.test(text) && !/(?:は|を)(?:出さ|表示し|見せ)ないで/u.test(c)))
     return true;
@@ -149,6 +166,8 @@ function suspended(text: string, evidence: Evidence) {
   if (/\b(?:no action|no decision|still deciding|haven't (?:agreed|decided)|have not (?:agreed|decided)|undecided|no (?:he|hemos) (?:decidido|dado|aceptado)|sin decidir)\b|(?:同意|承認)していない|決めていない|実行は不要|まだ未定|考え中/u.test(clause)) return true;
   if (/\b(?:decision|decide|decidir)\b/.test(clause) && /\b(?:later|defer|postpone|despues|luego|aplaza)\b/.test(clause)) return true;
   if (/\b(?:do nothing|(?:do not|don't) (?:act|proceed|do anything)|hold (?:off|on)|wait (?:until|for)|no hagas nada|no actues|espera (?:a|hasta))\b|何もしない|何もせず|待って|保留にして/u.test(clause)) return true;
+  if (/(?:^|[.!?。]\s*)(?:no (?:lo |la |me |nos )?(?:copies|compruebes|busques|revises|hagas|elimines|borres|renombres|cambies|invites)|(?:do not|don't) (?:copy|check|look|delete|invite))\b/u.test(clause) &&
+      !/\b(?:instead|but|pero|draft|borrador)\b/u.test(clause)) return true;
   const negative = /(?:^|[.!?。]\s*(?:(?:not yet|please|aun|todavia|por ahora) )?)(?:don't|do not|not|never|no|nunca)\b|(?:しないで|さないで|らないで|ないこと)(?:ください)?[。.!]?$/u.test(clause);
   if (!negative || evidence.noDelivery && evidence.directed && !evidence.readOnly) return false;
   // Inspection can be a separate positive clause. An object such as

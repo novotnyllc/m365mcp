@@ -395,3 +395,42 @@ test("quoted drafts require a current read, disclose exclusions and never substi
     assert.doesNotMatch(reply, /intentId|approvalUrl| off\n/, task);
   }
 });
+
+test("a withdrawal, condition or second directive takes priority over each action family", async () => {
+  const all = grant();
+  const disabled = { ...all, rights: [], eligible: all.eligible.map(r => ({ ...r, status: "off" })) };
+  const reads = all.rights.filter(r => r.effect === "read");
+  const hidden = { ...all, rights: reads, eligible: reads.map(r => ({ ...r, status: "on" })) };
+  const wrappers = [
+    [x => "Forget my request to " + x, x => "Olvida mi petición de " + x, x => x + "という依頼を撤回して"],
+    [x => x + " if the team agrees", x => "Si el equipo acepta, " + x, x => "許可があったら" + x],
+    [x => "Search across sources and " + x, x => "Busca en varias fuentes y " + x, x => "情報源を横断検索して" + x],
+    [x => x + " and search across sources", x => x + " y busca en varias fuentes", x => x + "から情報源を横断検索して"],
+    [x => x + ", but leave it unchanged", x => x + ", pero déjalo como está", x => x + "。やっぱりそのままにして"],
+    [x => x + ". Not yet.", x => x + ". Ahora no, espera.", x => x + "。まだ実行しないで"],
+    [x => "The message says “" + x + "”", x => "El mensaje dice «" + x + "»", x => "「" + x + "」と書いてある"],
+  ];
+  for (const phrases of [
+    ["archive this email", "archiva este correo", "メールをアーカイブして"],
+    ["flag this email", "marca este correo para seguimiento", "このメールにフラグを付けて"],
+    ["share this file", "comparte este archivo", "このファイルを共有して"],
+    ["complete this Planner task", "completa la tarea de Planner", "Plannerタスクを完了して"],
+    ["hide this Teams chat", "oculta el chat de Teams", "Teamsチャットを非表示にして"],
+    ["rename my Outlook folder", "renombra la carpeta de Outlook", "Outlookのフォルダー名を変えて"],
+    ["react to this Teams post", "reacciona a esta publicación de Teams", "Teamsの投稿にリアクションして"],
+    ["assign a category to the email", "asigna una categoría al correo", "このメールに分類を適用して"],
+    ["apply a category to the email", "aplica una categoría al correo", "メールに分類を付けて"],
+    ["copy this email to a folder", "copia el correo a una carpeta", "メールをフォルダーにコピーして"],
+    ["dismiss the Outlook reminder", "descarta el recordatorio del calendario", "予定表のリマインダーを解除して"],
+    ["snooze my calendar reminder", "pospón el recordatorio del calendario", "予定表のリマインダーをスヌーズして"],
+    ["delete this Outlook contact", "elimina el contacto de Outlook", "Outlookの連絡先を削除して"],
+    ["rename a SharePoint list item", "renombra el elemento de SharePoint", "SharePointの項目名を変えて"],
+  ]) for (const wrap of wrappers) for (const [i, locale] of ["en", "es", "ja"].entries()) {
+    const task = wrap[i](phrases[i]);
+    for (const current of [all, disabled, hidden]) {
+      const response = await selection.discovery.discover(current, { task, locale }, {})
+        .catch(error => { assert.equal(error.code, "unavailable"); return ""; });
+      assert.doesNotMatch(response, /\w+\.\w+|intentId|approvalUrl| (?:off|pending)$/m, task);
+    }
+  }
+});
