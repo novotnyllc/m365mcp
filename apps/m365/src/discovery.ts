@@ -370,7 +370,10 @@ function rank(task: string, choices: Choice[], lang: Language, room: number, opt
   // calculator is absent, or infer its availability from the shared scope.
   const phrase = '_' + words.join('_') + '_';
   const identifier = !request.keys.has('exactRoot') && /^[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}\p{M}_-]+)+$/u.test(text);
-  const source = !identifier && !formula ? scopedRead(text) : undefined;
+  // A complete Planner reorder directive already selects a single change.
+  // It cannot also name an order-view read, even when the change is hidden.
+  const reorder = request.specific?.startsWith('tasks.planner.move');
+  const source = !identifier && !formula && !reorder ? scopedRead(text) : undefined;
   if (source !== undefined) {
     if (!source || request.calendar) throw new GraphError('unavailable');
     const nouns = readNouns(text, source);

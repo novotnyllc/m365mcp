@@ -156,6 +156,27 @@ test("change families keep the requested operation and right across languages", 
   assert.equal(misses.length, 0, JSON.stringify(misses));
 });
 
+test("Planner reorder requests cannot offer order reads or a substitute action", async () => {
+  const all = grant();
+  const off = { ...all, rights: [], eligible: all.eligible.map(r => ({ ...r, status: "off" })) };
+  for (const [locale, task] of [
+    ["en", "Reorder a bucket in Planner. Never mind."],
+    ["es", "Reordena un depósito de Planner. Olvídalo."],
+    ["en", "Reorder this Planner task within its bucket and delete it"],
+    ["es", "Reordena la tarea de Planner en su depósito y elimina la tarea"],
+    ["en", "Reorder this Planner task into a different bucket"],
+    ["es", "Reordena esta tarea de Planner en otro depósito"],
+    ["en", "Do not reorder a Planner task in its progress column"],
+    ["es", "No reordenes una tarea de Planner en su columna de progreso"],
+  ]) {
+    for (const current of [all, off]) {
+      const response = await selection.discovery.discover(current, { task, locale }, {})
+        .catch(error => { assert.equal(error.code, "unavailable"); return ""; });
+      assert.doesNotMatch(response, /\w+\.\w+|intentId|approvalUrl| (?:off|pending)$/m, task);
+    }
+  }
+});
+
 test("hidden exact change labels cannot substitute a read, another change or unrelated access", async () => {
   for (const [op] of scopedCases) {
     const option = effects.find(o => o.op === op);

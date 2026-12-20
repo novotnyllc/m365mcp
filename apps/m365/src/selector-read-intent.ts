@@ -125,6 +125,8 @@ export function selectorRead(q: string, self: boolean) {
     else if (/roles?|役割/.test(q)) hits.push('teams.accessMember');
   }
   if (/\bplanner\b/.test(q) && /order|orden|順序|並び順/.test(q)) {
+    // A reorder command outside the recognized changes is not a view request.
+    if (/\b(?:reorder|reorden\w*)\b/.test(q)) return null;
     const views = [/bucket|deposito|バケット/, /progress|progreso|進捗/, /assignment|asignacion|担当者/];
     const viewsFound = views.filter(view => view.test(q));
     hits.push(viewsFound.length === 1 ? 'tasks.planner.' + ['bucket', 'progress', 'assignment'][views.indexOf(viewsFound[0]!)] + 'Order' : null);
