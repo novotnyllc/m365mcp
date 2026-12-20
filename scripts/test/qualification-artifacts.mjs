@@ -253,6 +253,10 @@ export function checkSettings(version, config, phase, namespace) {
   }
   const byName = (a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
   assert(isDeepStrictEqual(version.bindings.toSorted(byName), expected.sort(byName)), "Version binding drift");
+  if (version.env !== undefined) {
+    const aliases = Object.fromEntries(expected.map(({ name, ...binding }) => [name, binding]));
+    assert(isDeepStrictEqual(version.env, aliases), "Conflicting version bindings");
+  }
   return summary;
 }
 

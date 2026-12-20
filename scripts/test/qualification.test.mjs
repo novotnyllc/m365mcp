@@ -325,6 +325,14 @@ test("bootstrap and pinned installations require distinct exact secret sets for 
       delete version.compatibility_date;
       delete version.compatibility_flags;
       check();
+      version.env = Object.fromEntries(version.bindings.map(({ name, ...binding }) => [name, binding]));
+      check();
+      version.env.EXTRA = { type: "secret_text" };
+      assert.throws(check);
+      delete version.env.EXTRA;
+      version.env[version.bindings[0].name].type = "plain_text";
+      assert.throws(check);
+      delete version.env;
       version.bindings.push({ name: "PROGRAMS_VERIFIED", type: "secret_text" });
       assert.throws(check);
     }
