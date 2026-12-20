@@ -1,0 +1,37 @@
+# Scope Ferry and shared broker
+
+[Review criteria](../../SECURITY.md) · [Recovery](../recovery.md)
+
+An untrusted MCP client reads resource and authorization metadata, opens browser authorization and presents opaque credentials at the Worker. The invited user approves the client and signs in through Entra. The broker handles the callback, code exchange, refresh and revocation. A single SQLite Durable Object per installation orders grant changes, dispatch and result release. Trust Entra for identity, tenant administrators for consent, and Cloudflare and the operator for runtime and build integrity.
+
+- **Standalone** forwards only to one independently protected MCP backend. Trust that backend to enforce delegated authorization and protect its own bearer and responses. It needs no M365 service or Graph catalog.
+- **Embedded** dispatches directly to [Microsoft Graph](m365.md) from the object. The standalone ingress rules apply only to the independent backend.
+- Share code only. Separate Worker identities, OAuth issuers, resources, app registrations, storage and keys. Try each installation’s credentials at the other. Require rejection before workload access.
+
+## Shared checks
+
+| ID, likelihood and impact | Exercise and pass condition | Signal and remaining exposure |
+| --- | --- | --- |
+| SF1 · Medium · stolen authorization | Pin reviewed client metadata, exact redirect and resource. Reject dynamic registration and arbitrary metadata retrieval. Show client, destination, redirect and scopes before Entra. Require an unframeable, CSRF-protected approval POST. Separate the two OAuth legs with independent state and S256 PKCE. Swap tabs, change redirect, verifier or resource and replay callbacks. No invalid transaction yields credentials or an untrusted redirect. | Review callback binding denials. An approved client can misuse its access. |
+| SF2 · High · wrong tenant or subject | Check signed ID token, issuer, audience, time and nonce. Require allowed tenant, invited tenant and object ID pair and signed member status. Pin subsequent authority. Try a guest, absent membership claim, foreign issuer and account switch. Deny each without connection disclosure. | Review identity denials. External policy changes can lag. |
+| SF3 · Medium · Worker impersonation | Pin RS256 Worker OIDC to the exact Cloudflare account issuer, production Worker subject and `api://AzureADTokenExchange`. Obtain a fresh assertion for delegated redemption and refresh. Prove both in two authorized tenants. Fail closed for wrong issuer, subject, algorithm, audience, preview, sibling or missing binding. No app-only or secret fallback. | Compare federation settings and exchange failures. A copied assertion can survive until expiry. Redeployed code retains Worker identity. |
+| SF5 · Medium · replay or stale access | Race rotating refreshes, revocation, restart and delayed renewal. Serialize renewal outside storage transactions. Require one rotation winner and atomic family cutoff on proven reuse or client-bound access or refresh revocation. Unknown and revoked tokens give the same success response. Recheck invitation, policy, scopes, expiry, generation and revision after waits, immediately before dispatch and before release. No resurrection on rollback or late output. | Review reuse and stale denials. A stolen bearer works until cutoff. |
+| SF8 · High · unintended replacement | Give one person two grants in one client. Fresh authorization is independent. Never select a predecessor by cookie, URL, label, profile or client ID. Require proof of the exact grant and matching subject, client and resource. Compare generation, revision, policy and reviewed selection atomically at redemption. Race two replacements. Only one succeeds and retires its predecessor. Cancellation leaves existing rights unchanged. | Review replacement conflicts. Client-only deletion gives no server signal and may leave a live family. |
+| SF6 · Low · key, build or backup compromise | Restrict deployment, key and log access by role. Require MFA and review privileged changes, pinned dependencies, build inputs and configuration. Reject unexpected dependency or binding changes. Swap encrypted records, rotate keys and restore stale state offline. Require authentication failure on substitution and no recovery of withdrawn rights. | Inspect access history, configuration differences and decryption failures. Trusted code can read plaintext. |
+| SF7 · Medium · denial of service | Bound requests and pending state before allocation. Saturate a fixture, interrupt Entra, storage and upstream calls separately. Require bounded admission, no unchecked access or speculative retry, and recovery with restrictions intact. | Inspect quota, timeout and admission counts. One object outage can pause every tenant. |
+
+## SF4 · Standalone only · Medium · direct backend access or excess authority
+
+Require a private service binding restricted to this broker alone or broker-specific mTLS enforced at the HTTPS origin. Close public, preview and alternate paths. Neither user bearer nor caller headers establish transport identity. If this cannot be enforced, leave the route disabled.
+
+1. Install independently. With a valid synthetic backend bearer, require success through the authorized broker and denial directly, through sibling bindings and alternate routes. Require the backend to reject Graph and MCP tokens, wrong audience and insufficient scopes even over trusted transport.
+2. Validate returned delegated scopes on exchange and renewal. Intersect the frozen grant with current policy. Filter listings and enforce the reviewed method, tool, action argument, effect and target map on every call. With identical upstream scopes, try a sibling grant’s write, a mixed batch, changed tool and alternate selector. Repeat after removal, renewal and disconnect. Require zero forbidden forwards.
+3. Strip caller credentials. Send only the backend bearer to the pinned destination. Reject redirects. Seed synthetic token markers and inspect success, errors and logs for disclosure. Review route denials and backend ingress records together. A compromised backend can retain its bearer and data.
+
+## Custody checks
+
+Use an opaque secure session cookie. Keep one-use purpose, state, return target, nonce and PKCE material server-side for at most ten minutes. Clear on use or invalidation. Keep Worker assertions in request memory only.
+
+Store only digests of opaque MCP credentials. Enforce a one-use 60-second code, 15-minute access and rotating refresh with 30 days idle and 90 days absolute. Retain replay digests through family expiry. Test each cutoff at equality with cleanup paused. Honor earlier provider expiry.
+
+Keep invitations and policy until withdrawn. Limit connection state to grant life except bounded replay and receipt records. Use versioned authenticated encryption for stored upstream credentials bound to resource, client, tenant, subject, lineage and generation. Keep keys outside the object. Erase retired credentials. Verify provider retention, backup expiry and processing regions before enrollment.
