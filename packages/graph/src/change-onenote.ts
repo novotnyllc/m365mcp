@@ -1,7 +1,9 @@
+import { effectReceipt } from "./effect-receipt.ts";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { EffectOutcome, EffectPlan, EffectReview } from "./effects.ts";
 import { GraphError, id, object } from "./mail.ts";
+import { confirmsNoteText } from "./reads/onenote-text.ts";
 import { referenceExample, referencePattern, type Consumes } from "./references.ts";
 import { backoff, graphObject, type GraphGrant, type MailReader } from "./transport.ts";
 
@@ -47,33 +49,23 @@ async function send(request: Request, throttle: (wait: number) => void) {
   return response;
 }
 
-function rejected(response: Response): EffectOutcome {
-  void response.body?.cancel().catch(() => {});
-  if (!response.redirected) {
-    if ([404, 409, 410, 412].includes(response.status)) return { status: "Rejected", conflict: true };
-    if ([400, 401, 403, 405, 413, 415, 422, 429].includes(response.status)) return { status: "Rejected" };
-  }
-  return { status: "Unknown" };
-}
-
 function matchesNotebook(parent: unknown, notebookId: string) {
   return object(parent) && parent.id === notebookId;
 }
 
-async function outcome(response: Response, status: number, title: string | undefined,
+async function outcome(response: Response, url: string, status: number, values: Record<string, string>,
   { sectionId, notebookId }: { sectionId: string; notebookId: string }): Promise<EffectOutcome> {
-  if (response.redirected || response.status !== status) return rejected(response);
-  if (status === 204) {
-    if (!response.body) return { status: "Completed" };
-  } else {
-    const data = await graphObject(response, 201);
-    const section = data.parentSection;
-    if (typeof data.id === "string" && id.test(data.id) && data.id !== sectionId && data.id !== notebookId &&
-        data.title === title && !Object.hasOwn(data, "@odata.nextLink") && object(section) && section.id === sectionId &&
-        (data.parentNotebook === undefined || matchesNotebook(data.parentNotebook, notebookId)) &&
-        (section.parentNotebook === undefined || matchesNotebook(section.parentNotebook, notebookId))) {
-      return { status: "Completed" };
-    }
+  const receipt = await effectReceipt(response, url, status);
+  if (receipt) return receipt;
+  const data = await graphObject(response, 201);
+  const section = data.parentSection;
+  if (typeof data.id === "string" && id.test(data.id) && data.id !== sectionId && data.id !== notebookId &&
+      values.title && values.text && data.title === values.title && !Object.hasOwn(data, "@odata.nextLink") &&
+      object(section) && section.id === sectionId &&
+      (data.parentNotebook === undefined || matchesNotebook(data.parentNotebook, notebookId)) &&
+      (section.parentNotebook === undefined || matchesNotebook(section.parentNotebook, notebookId)) &&
+      confirmsNoteText(data.content, values.title, values.text)) {
+    return { status: "Completed" };
   }
   return { status: "Unknown" };
 }
@@ -148,7 +140,7 @@ export function defineOneNoteChange(spec: OneNoteChangeSpec) {
     changed: "The section or its notebook changed. Check the destination and review a fresh proposal.",
   } : {
     consequence: "Append a paragraph to the selected page. Everyone who can access the notebook may see the added text.",
-    reconcile: "If the result is unknown, check the end of the page before trying again to avoid a duplicate.",
+    reconcile: "Check the end of the page in OneNote for the new paragraph. Do not repeat the request.",
     changed: "The page or its notebook changed. Check the destination and review a fresh proposal.",
   });
   const limits = digest([1, transport, guidance, label.en]);
@@ -230,7 +222,7 @@ export function defineOneNoteChange(spec: OneNoteChangeSpec) {
       return reader.prepareMail(grant, controller, async (throttle): Promise<EffectOutcome> => {
         current.recheck();
         try {
-          return await outcome(await send(request, throttle), status, values.title, current);
+          return await outcome(await send(request, throttle), request.url, status, values, current);
         } catch {
           return { status: "Unknown" };
         }
@@ -380,7 +372,8 @@ function defineContainerChange(notesAction: keyof typeof containers) {
         current.recheck();
         try {
           const response = await send(request, throttle);
-          if (response.status !== 201 || response.redirected) return rejected(response);
+          const receipt = await effectReceipt(response, request.url, 201);
+          if (receipt) return receipt;
           const data = await graphObject(response, 201);
           if (typeof data.id === "string" && id.test(data.id) && data.id !== current.notebookId &&
               data.displayName === values.displayName && !Object.hasOwn(data, "@odata.nextLink") &&

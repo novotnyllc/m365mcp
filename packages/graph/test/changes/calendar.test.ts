@@ -230,13 +230,32 @@ test("appointment edits require no recipients and delete never falls back to mee
   assert.equal(preview.fields.find(f => f.label === "Notices")?.value, "None");
   assert.deepEqual(await patch.prepare(preview, "synthetic")(), { status: "Completed" });
   const remove = plan("deleteAppointment", { eventId });
-  assert.deepEqual(await remove.prepare(await remove.review(), "synthetic")(), { status: "Completed" });
+  assert.deepEqual(await remove.prepare(await remove.review(), "synthetic")(), { status: "Accepted" });
   const request = calls.at(-1);
   assert.ok(request);
   assert.equal(request.url, exact);
   assert.equal(request.method, "DELETE");
   assert.equal(request.body, null);
   assert.equal(request.headers.get("If-Match"), personal["@odata.etag"]);
+});
+
+test("calendar notifications and deletions cannot exchange receipts or trust another URL", async t => {
+  const { queue, plan, calls, eventId } = await existing(t);
+  for (const [action, item, status] of [["deleteAppointment", personal, 204], ["decline", invitation, 202]] as const) {
+    for (const response of [
+      new Response(null, { status: status === 204 ? 202 : 204 }),
+      new Response(null, { status, headers: { "Content-Length": "7" } }),
+      Object.defineProperty(new Response(null, { status }), "url", { value: exact + "/other" }),
+    ]) {
+      queue(calendar, item, response);
+      const effect = plan(action, { eventId });
+      const run = effect.prepare(await effect.review(), "synthetic");
+      assert.deepEqual(await run(), { status: "Unknown" });
+      await assert.rejects(run());
+    }
+  }
+  assert.deepEqual(calls.filter(call => call.method !== "GET").map(call => call.method),
+    ["DELETE", "DELETE", "DELETE", "POST", "POST", "POST"]);
 });
 
 test("neither a role mismatch nor a hidden, incomplete or ambiguous audience permits dispatch", async t => {
@@ -358,7 +377,7 @@ test("named occurrence changes bind calendar, event, preflight version, role and
     assert.match(JSON.stringify(review.fields), /Only this occurrence/);
     assert.deepEqual(review.fields.filter(f => f.label === "Notify").map(f => f.value),
       privateItem ? [] : respond ? ["host@example.org"] : recipients);
-    assert.deepEqual(await effect.prepare(review, "synthetic")(), { status: move || remove ? "Completed" : "Accepted" });
+    assert.deepEqual(await effect.prepare(review, "synthetic")(), { status: move ? "Completed" : "Accepted" });
     const request = calls.at(-1);
     assert.ok(request);
     assert.equal(request.url, move || remove ? item : item + "/" + action);

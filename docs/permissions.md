@@ -69,23 +69,23 @@ The [catalog](../packages/graph/src/catalog.ts) uses delegated permissions for t
 | Choice | Local right | Graph scope | What it enables |
 | --- | --- | --- | --- |
 | Read mail | `mail.read` | `Mail.Read` | The eight reads below, including message text |
-| File mail | `mail.move` | `Mail.ReadWrite` | Move one message to a different folder by ID. Use the returned **new** message ID. |
+| File mail | `mail.move` | `Mail.ReadWrite` | Move one message using a message reference and a folder reference. Use the **new** reference after the move. |
 | Create new drafts | `mail.createDraft` | `Mail.ReadWrite` | Save a plain-text message in Drafts |
 | Draft replies | `mail.createReply` | `Mail.ReadWrite` | Create an unsent reply to a non-draft in its conversation. Check Reply-To or, when absent, the sender. |
 | Edit existing drafts | `mail.editDraft` | `Mail.ReadWrite` | Change selected fields of an existing unsent draft in place |
 | Send new message | `mail.send` | `Mail.Send` | Submit a new plain-text message for delivery |
 
-Keeping any one of the four `Mail.ReadWrite` choices requires that scope. Selecting **File mail** alone permits the target and destination checks for a move. It leaves general mailbox reads, drafting, editing and sending disabled. Enable **Read mail** separately to find messages and folders. Send prepared drafts and replies manually in Outlook. No operation sends an existing draft.
+Keeping any one of the four `Mail.ReadWrite` choices requires that scope. To file mail, select both **File mail** and **Read mail**. Only the folder reads can supply the destination reference. Moving into Deleted Items or one of its subfolders also requires the separate removal choice in a build that offers it. Review both folder paths before approving. Outlook must supply a stable Internet message ID before a move, even for a draft. If this check fails before dispatch, file the message manually in Outlook. If the move was dispatched and the result cannot be matched to the original message, follow the [receipt checks](recovery.md#mail-receipts) before taking any further action. Send prepared drafts and replies manually in Outlook. No operation sends an existing draft.
 
 ## Exact changes
 
-Each [change](../packages/graph/src/mail-effect-contracts.ts) takes explicit arguments. New messages and new drafts require To, subject and body. Cc and Bcc are optional. A reply takes a source message ID and plain text. Inspect the resulting draft in Outlook before delivery. A move takes a message ID and destination folder ID. The [transport](../packages/graph/src/mail-effects.ts) uses fixed v1.0 routes and makes no automatic write retries.
+Each [change](../packages/graph/src/mail-effect-contracts.ts) takes explicit arguments. New messages and new drafts require To, subject and body. Cc and Bcc are optional. A reply takes a source message reference and plain text. Inspect the resulting draft in Outlook before delivery. For a move, pass the message reference as `id` and the folder reference as `destinationId`. The [transport](../packages/graph/src/mail-effects.ts) uses fixed v1.0 routes and makes no automatic write retries.
 
-For an edit, supply the draft ID and at least one change. A subject-only edit reads the draft version, subject and recipients without requesting the body, then patches only the subject. Each supplied recipient list replaces that entire list. An empty list clears it. Omitted lists stay unchanged.
+For an edit, supply the draft reference and at least one change. A subject-only edit reads the draft version, subject and recipients without requesting the body, then patches only the subject. Each supplied recipient list replaces that entire list. An empty list clears it. Omitted lists stay unchanged.
 
 A body edit replaces one unique, case-sensitive literal using `{"find":"Monday","replace":"Tuesday"}`. The service splices the original source, shows both versions and submits the entire resulting body field. For HTML the match must fit in one supported text node. The replacement is escaped and surrounding source, including line endings, is preserved. Only a limited set of typography rules is supported. Tags, attributes, entities, hidden or ambiguous targets, external stylesheets and unsupported styling can prevent an edit. Complex HTML may require editing in Outlook. The [body parser](../packages/graph/src/draft-body.ts) refuses sources over 120,000 UTF-16 units or HTML with more than 4,096 opening angle brackets. The complete proposal must also fit within 256 KiB before encryption.
 
-The service reads the draft and its ETag before the review. The update sends that exact tag in an `If-Match` header, and a draft without a usable tag cannot be edited. A 412 response is recorded as a rejected conflict and needs a fresh review. A successful response must show a new change key and only the approved fields. **Finish and sync other edits first.** A save that Outlook has yet to sync is invisible to this check, so one of the two versions can still be lost. Enforcement of the condition by Outlook for body and recipient edits remains unverified.
+The service reads the draft and its ETag before the review. The update sends that exact tag in an `If-Match` header, and a draft without a usable tag cannot be edited. A 412 response is recorded as a rejected conflict and needs a fresh review. A successful response must show a new change key and match the reviewed changes. In a [controlled test](security/m365.md#mail-checks-for-m2m4-and-m6) on one recipient-free draft in one organization, Outlook rejected a stale subject edit and preserved the newer version. **Finish and sync other edits first.** A save that Outlook has yet to sync is invisible to this check, so one of the two versions can still be lost. Enforcement of the condition by Outlook for body and recipient edits remains unverified.
 
 ## Read mail
 
@@ -102,7 +102,13 @@ The [read catalog](../packages/graph/src/mail.ts) defines the operations. The [r
 | `mail.children` | List visible direct children of a folder from either folder listing | [mailFolders/{id}/childFolders](https://learn.microsoft.com/en-us/graph/api/mailfolder-list-childfolders?view=graph-rest-1.0) |
 | `mail.folderMessages` | Read summaries in that folder using its `id` | [mailFolders/{id}/messages](https://learn.microsoft.com/en-us/graph/api/mailfolder-list-messages?view=graph-rest-1.0) |
 
-Summaries contain a message ID, conversation ID, subject, sender address, receipt time and read status. Folder results include ID, display name and counts of children and unread items. Only `mail.get` returns text, with a `truncated` flag when the body exceeds 4,096 UTF-16 code units. The service rejects HTML in place of the requested plain text. Treat all returned content as untrusted. The host and its model may retain released data.
+Summaries contain a message reference, conversation reference, subject, sender address, receipt time and read status. Folder results include a folder reference, display name and counts of children and unread items. Only `mail.get` returns text, with a `truncated` flag when the body exceeds 4,096 UTF-16 code units. The service rejects HTML in place of the requested plain text. Treat all returned content as untrusted. The host and its model may retain released data.
+
+### Using mail references
+
+Copy `id` or `conversationId` exactly from the matching result. These are temporary references beginning with `ref_`. Raw Outlook identifiers and references for another connection, account or resource type fail. The same item can have different references in different results. Confirm the target from the returned details. For example, pass a matching `mail.search` result’s `id` to `mail.get`, then pass its `conversationId` to `mail.thread`. A folder-scoped message must still match its folder when opened or reviewed.
+
+A reference lasts at most ten minutes. Paging and follow-up reads inherit the earlier deadline. Keep the original choice enabled and use the same grant revision. When a reference expires, rerun the authorized read. A [completed move or draft change](recovery.md#mail-receipts) can issue a fresh message reference for a direct read or another separately approved change. For example, with **Create new drafts** and **Edit existing drafts**, you can edit a draft from its creation receipt without granting general mailbox reads. [JavaScript programs](programs.md) accept only read-issued references.
 
 ## Paging and incomplete results
 
@@ -114,6 +120,10 @@ The object shares [Outlook limits](https://learn.microsoft.com/en-us/graph/throt
 
 ## Maintaining consent
 
-Keep the eight operations in revision 1 of `mail.read` fixed. Put new capabilities and broader targets, fields or effects behind separate opt-ins even when their delegated scopes overlap. Retain the original narrow operations. Translations leave grants intact. Bump the transport revision when changing how a step reaches Graph. Check the locked route and wire fixtures before shipping.
+The earlier mail contracts had no ordinary production use. Existing test connections may need to [reconnect](consent.md). This update changes local rights to `mail.read` revision 2, `mail.move` and `mail.createDraft` revision 2, and `mail.createReply` and `mail.editDraft` revision 3. It adds no Microsoft scopes. `mail.send` stays at revision 1.
+
+On activation the broker drops choices with changed contracts. It retires a connection that has no remaining choices. Unchanged eligible choices can remain active with a new execution revision. [Rollback](recovery.md#mail-receipts) does not restore dropped choices. After reconnecting, refresh the tool list, discover the operation again and obtain new references.
+
+Keep the eight operations in revision 2 of `mail.read` fixed. Put new capabilities and broader targets, fields or effects behind separate opt-ins even when their delegated scopes overlap. Retain the original narrow operations. Translations leave grants intact. Bump the transport revision when changing how a step reaches Graph. Check the locked route and wire fixtures before shipping.
 
 Shared mailbox access, attachments and MIME import have no operation here. No application permissions are requested. The wire tests use synthetic responses. Tenant consent, mailbox availability and provider behavior require separate verification.

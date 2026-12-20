@@ -5,6 +5,12 @@ export type ReadOnlyNavigation = {
   parent: string; property: string; resource: string; methods: readonly string[];
 };
 
+export function inheritedOwner({ parent, property, resource }: ReadOnlyNavigation) {
+  if (parent === "virtualEventSession" && property === "attendanceReports" && resource === "meetingAttendanceReport") {
+    return "onlinemeetingbase";
+  }
+}
+
 function section(page: string, heading: string) {
   const matches = page.split(/\r?\n(?=## )/).filter(part => part.split(/\r?\n/, 1)[0]?.trim() === "## " + heading);
   assert(matches.length === 1 && matches[0], "missing or ambiguous " + heading);
@@ -13,7 +19,22 @@ function section(page: string, heading: string) {
 
 // The container Methods tables also cover child creation and copy actions.
 // Pin the destination of each supported POST and leave those actions alone.
-const noteActions = new Map([
+const childActions = new Map([
+  ["chartlineformat-clear", "/line/clear"],
+  ["chartfill-clear", "/fill/clear"],
+  ["chartfill-setsolidcolor", "/fill/setSolidColor"],
+  ["chartseries-post-points", "/series/{}/points"],
+  ["filter-apply", "/filter/apply"],
+  ["filter-clear", "/filter/clear"],
+  ["rangeformat-autofitcolumns", "/format/autofitColumns"],
+  ["rangeformat-autofitrows", "/format/autofitRows"],
+  ["rangeformat-post-borders", "/format/borders"],
+  ["rangesort-apply", "/sort/apply"],
+  ["tablesort-apply", "/sort/apply"],
+  ["tablesort-clear", "/sort/clear"],
+  ["tablesort-reapply", "/sort/reapply"],
+  ["worksheetprotection-protect", "/protection/protect"],
+  ["worksheetprotection-unprotect", "/protection/unprotect"],
   ["notebook-getnotebookfromweburl", "/onenote/notebooks/GetNotebookFromWebUrl"],
   ["notebook-post-sectiongroups", "/onenote/notebooks/{}/sectionGroups"],
   ["notebook-post-sections", "/onenote/notebooks/{}/sections"],
@@ -27,8 +48,13 @@ const noteActions = new Map([
   ["onenote-post-pages", "/onenote/pages"],
 ]);
 
-function checkMethods(page: string, expected: readonly string[], source: Source, evidence: Evidence) {
+function checkMethods(page: string, rule: ReadOnlyNavigation, source: Source, evidence: Evidence) {
+  const { resource, methods: expected } = rule;
   const rows = section(page.replace(/<!--[\s\S]*?-->/g, ""), "Methods");
+  if (resource.startsWith("workbookChart") && !expected.length) {
+    assert.deepEqual(rows, ["None"], "expected explicit absence of chart methods");
+    return;
+  }
   assert(/^\|\s*Method\s*\|/i.test(rows[0] ?? "") && /^\|[\s:|-]+$/.test(rows[1] ?? ""), "invalid Methods table");
   const methods = rows.slice(2).map(line => {
     const slug = /^\|\s*\[[^\]]+\]\(\.\.\/api\/([\w-]+)\.md\)\s*\|/.exec(line)?.[1];
@@ -41,16 +67,17 @@ function checkMethods(page: string, expected: readonly string[], source: Source,
     const key = source.version + ":api/" + slug + ".md";
     const requests = evidence.apiRequests?.get(key);
     assert(requests?.size, "missing method evidence " + key);
-    const child = noteActions.get(slug);
+    const child = childActions.get(slug);
     for (const request of requests) {
       if (child) {
         assert(["PATCH", "DELETE"].includes(source.method ?? "") && request.startsWith("POST ") && request.endsWith(child),
-          "changed OneNote child action " + request);
+          "changed documented child action " + request);
         continue;
       }
-      // Planner details can be updated in place. This cannot disprove PATCH
-      // or creation, and applies only to a separately reviewed deletion.
-      assert(request.startsWith("GET ") || (source.method === "DELETE" && slug.startsWith("planner") && request.startsWith("PATCH ")),
+      // A documented PATCH remains a distinct task even when a generated
+      // deletion of the same object fails the method inventory check.
+      const update = resource.startsWith("workbook") ? resource.slice(8) : resource;
+      assert(request.startsWith("GET ") || (source.method === "DELETE" && slug === update.toLowerCase() + "-update" && request.startsWith("PATCH ")),
         "conflicting target method " + request);
     }
   }
@@ -65,7 +92,7 @@ export function targetSlug(version: string, { parent, resource }: ReadOnlyNaviga
 // This is a guard for independently reviewed source groups. It does not decide
 // that a read-only reference to a resource forbids editing the resource.
 export function assertReadOnlyNavigation(evidence: Evidence, source: Source, expected: ReadOnlyNavigation) {
-  const { parent, property, resource, methods } = expected;
+  const { parent, property, resource } = expected;
   const stream = resource === "Stream";
   const verbs = stream ? ["PUT", "DELETE"] : ["DELETE", "PATCH", "POST"];
   assert(source.kind === "operation" && verbs.includes(source.method) &&
@@ -74,7 +101,9 @@ export function assertReadOnlyNavigation(evidence: Evidence, source: Source, exp
   assert(!source.documentation.length && !source.scopes.length && !evidence.operationEvidence?.get(source.id)?.url,
     "unexpected operation evidence " + source.id);
   const model = evidence.models?.get(source.id);
-  assert(model?.parent === "microsoft.graph." + parent, "changed navigation parent " + source.id);
+  const range = parent === "workbookRange" && (property === "format" || property === "sort");
+  assert(model && (range ? model.propertyOwner === "microsoft.graph.workbookRange" && !model.parent :
+    model.parent === "microsoft.graph." + parent), "changed navigation parent " + source.id);
   const target = "microsoft.graph." + resource;
   const post = source.method === "POST";
   const deletion = source.method === "DELETE";
@@ -95,17 +124,30 @@ export function assertReadOnlyNavigation(evidence: Evidence, source: Source, exp
   const slug = targetSlug(source.version, expected);
   const page = evidence.resourcePages?.get(prefix + slug + ".md");
   assert(owner && page, "missing read-only resource evidence");
-  const rows = section(owner, stream ? "Properties" : "Relationships").map(line => line.split("|").map(cell => cell.trim()))
+  const base = inheritedOwner(expected);
+  let declaration = owner;
+  if (base) {
+    const reference = "[onlineMeetingBase](../resources/onlinemeetingbase.md).";
+    const inherited = evidence.resourcePages?.get(prefix + base + ".md");
+    const props = section(owner, "Relationships").filter(line => line.split("|")[1]?.trim() === property);
+    assert(inherited && owner.includes("Inherits from " + reference) && props.length === 1 &&
+      props[0] === "|attendanceReports|[meetingAttendanceReport](../resources/meetingattendancereport.md) collection|" +
+        "Attendance reports of this virtual event session. Inherited from " + reference + "|", "changed attendance inheritance");
+    declaration = inherited;
+  }
+  const rows = section(declaration, stream ? "Properties" : "Relationships").map(line => line.split("|").map(cell => cell.trim()))
     .filter(fields => fields[1] === property);
   const row = rows[0];
   assert(rows.length === 1 && row?.[2] && /(?:^|\. +)Read-only\.(?: |$)/.test(row[3] ?? ""), "missing read-only relationship " + property);
   const type = /^\[([\w]+)\]\((?:\.\.\/resources\/)?([\w]+)\.md\)( collection)?$/.exec(row[2]);
-  // Stable notebook and section group tables capitalize the link label.
-  const label = source.version === "v1.0" && ["notebook", "sectionGroup", "group"].includes(parent) &&
-    ["onenote", "sectionGroup", "onenoteSection"].includes(resource) ? resource.charAt(0).toUpperCase() + resource.slice(1) : resource;
+  // A few pinned relationship tables capitalize the Markdown link label.
+  const capital = (source.version === "v1.0" && ["notebook", "sectionGroup", "group"].includes(parent) &&
+    ["onenote", "sectionGroup", "onenoteSection"].includes(resource)) ||
+    (source.version === "beta" && parent === "group" && resource === "endpoint");
+  const label = capital ? resource.charAt(0).toUpperCase() + resource.slice(1) : resource;
   assert(stream ? row[2] === "Stream" : type?.[1] === label && type[2]?.toLowerCase() === slug &&
     Boolean(type[3]) === (post || member), "changed relationship type " + property);
-  checkMethods(page, methods, source, evidence);
+  checkMethods(page, expected, source, evidence);
 
   // A documented mutation may use a shorter parent selector than the generated
   // operation. Compare the terminal parent, relationship and item, including

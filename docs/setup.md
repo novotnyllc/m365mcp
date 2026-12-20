@@ -94,7 +94,7 @@ If authorization itself must be limited to one member, use [individual consent](
 Use this procedure for a fully configured tenant-approved installation. Keep the [individual grant procedure](individual-consent.md) separate. Skip this section for new registrations. A staged name change must complete independently first.
 
 1. Pin the intended build and review its [active catalog](../packages/graph/src/catalog.ts) or [expanded selection](../apps/m365/src/release-selection.ts) and [delegated permissions](https://learn.microsoft.com/en-us/graph/permissions-reference). For example, moving from startup to mail only adds `Mail.ReadWrite` (create, modify and delete messages) and `Mail.Send` (send as the user). A broader build can add more. Review each operation and scope before proceeding.
-2. Qualify the expanded `reviewed` ceiling on **both serving and rollback builds** before new consent. Keep `approved` and `rights` at their previously verified settings. For startup, these are `User.Read` and `Mail.Read`, and only `mail.read`. Verify the original grant can renew and read when Microsoft includes additional reviewed scopes. An old ceiling can cause the broker to retire the grant.
+2. Qualify the expanded `reviewed` ceiling on **both serving and rollback builds** before new consent. Keep `approved` and `rights` at their previously verified settings. For startup, these are `User.Read` and `Mail.Read`, and only `mail.read`. For an unchanged local contract, verify the original grant can renew and read when Microsoft includes additional reviewed scopes. If the [mail revision changed](permissions.md#maintaining-consent), test retirement of the old read-only grant and reconnect before checking reads. An old ceiling can cause the broker to retire the grant.
 3. Preview with the original finalization pins. Use `--upgrade-from mail` instead if the existing registration and tenant grant match the complete mail-only row.
 
    ```sh
@@ -112,9 +112,11 @@ Use this procedure for a fully configured tenant-approved installation. Keep the
 
 4. Only after review, repeat the same command with `--apply "$REVIEWED_DIGEST"` for a pending change. The script compares trust and the grant fingerprint before writing and on readback. It never writes consent. Repeat without `--apply` and require an empty diff while the original grant remains in place.
 5. Obtain the separate approval below with the same target, `--manifest catalog` or `--manifest release`. When a prior expanded tenant grant remains in place, include its `--prior-manifest-sha256` on the read-only preparation command. Omit the prior pin after the grant changes. Until each tenant passes `--verify-consent` for that union, keep additions disabled. After approval, omit `--upgrade-from`, record the verified `approved` list privately and enable only reviewed local rights. Users still choose new rights and approve each proposed effect.
-6. To roll back, keep the expanded `reviewed` list, restore the qualified prior build and local restrictions, and check renewal and denial of newly disabled operations. Review upstream consent separately with the tenant administrator.
+6. To roll back, keep the expanded `reviewed` list, restore the qualified recovery build and local restrictions, and check renewal for surviving rights and denial of disabled operations. Follow [contract recovery](recovery.md#recover-after-a-contract-change) for retired choices. Review upstream consent separately with the tenant administrator.
 
 ### Expanded release checks and rollback
+
+Use the [expanded and recovery entries](deploy.md#select-and-verify-the-microsoft-365-build) from the qualified checkout. Copy the reviewed inventory’s `delegatedScopes` into the per-tenant `reviewed` ceiling on both. Include the three identity scopes in registration and consent verification. Exclude them from local workload lists. Compare the complete `scopeUnion` to the proposed registration. Record the separate `policyFingerprint` for changes to operations even when the Microsoft permissions stay the same.
 
 Record `scopeFingerprint` for comparison across builds. It is SHA-256 of the JSON array of sorted scope names including the three identity scopes. The separate `manifestFingerprint` also binds the tenant, origin, client and owner, service principals, Graph application and permission IDs. Save it for the next upgrade **only** after the home registration and full tenant consent both verify. A preview digest authorizes only its exact registration diff. Keep the consent fingerprint to detect grant replacement.
 
@@ -122,7 +124,7 @@ Record `scopeFingerprint` for comparison across builds. It is SHA-256 of the JSO
 | --- | --- | --- |
 | Existing approval | Verify the prior manifest with its pinned build | Qualify the expanded `reviewed` ceiling on both builds. Retain prior `approved` and `rights`. |
 | Registration expanded, grant unchanged | Verify prior consent still succeeds and expanded verification fails | Keep additions disabled. Never grant a right based on a returned extra scope. |
-| Expanded tenant grant | Require complete new verification in each tenant | Permit only individually selected operations within local policy. Existing grants stay frozen. |
+| Expanded tenant grant | Require complete new verification in each tenant | Permit only individually selected operations within local policy. Existing grants can lose obsolete rights and never acquire additions automatically. |
 | Serving build reverted | Verify wider consent using the expanded installer and test renewal on the rollback build | Keep the wider reviewed ceiling and restore the prior local restrictions. No automatic directory downgrade. |
 | Missing or clipped grant, changed identity or unexpected permission | Stop and reconcile the verified directory state | Remove affected local access. Do not generate a replacement fingerprint from drift. |
 
@@ -134,6 +136,17 @@ Prepare each Web client separately in its home tenant with the pinned setup oper
 setup_m365 --client-id "$M365_ID" --issuer "$M365_CF_ISSUER" --subject "$M365_CF_SUBJECT" --prepare-admin-consent --manifest mail-read
 setup_ferry --client-id "$FERRY_ID" --issuer "$FERRY_CF_ISSUER" --subject "$FERRY_CF_SUBJECT" --prepare-admin-consent --manifest catalog
 ```
+
+For an expanded Microsoft 365 upgrade, after the registration diff is empty, use the following pair in the home tenant. Run the first command before the administrator decision and the second after it. When upgrading a previous expanded grant, append its verified `--prior-manifest-sha256` value to the first command while the old grant remains.
+
+```sh
+setup_m365 --client-id "$M365_ID" --issuer "$M365_CF_ISSUER" --subject "$M365_CF_SUBJECT" --prepare-admin-consent --manifest release
+setup_entra --kind m365 --origin "$M365_ORIGIN" --client-id "$M365_ID" --verify-consent --consent tenant --manifest release
+```
+
+Review the whole union in a single administrator decision per tenant for this client. Skip a new decision on verified `already-approved`. Recheck after any expansion. A rollback to the mail entry still uses the expanded installer and grant for readback.
+
+On delegated grant readback the installer accepts leading and trailing ASCII spaces. It requires one space between scopes and rejects duplicates. Never repair grant text by hand to pass verification.
 
 These read-only checks require the exact registered permissions, callback, Worker trust, service principal and resource IDs. They reject application roles, unrecognized scopes and inconsistent grants. Keep the output private.
 
@@ -179,8 +192,8 @@ Repeat for each client and each enrolled tenant using that tenant's authenticate
 
 ## Configure and qualify access
 
-- Use native Worker secret bindings. Generate independent random 32-byte keys privately. `BROKER_KEYS` holds an `active` key ID and a `keys` map from ID to unpadded base64url key. For rotation retain the old key, activate the new one and exercise the authority to re-encrypt state. Verify existing grants and rollback compatibility before retiring old keys. Follow [recovery](recovery.md) for compromise.
-- Begin with `BROKER_POLICY` set to `{"version":"closed","tenants":{}}`. After approval, add only the invited organization's tenant GUID and **one** verified member object ID. Require positive membership evidence (`acct=0`). Use this synthetic shape for Microsoft 365. For Ferry substitute `Fixture.Read` and `Fixture.Write` in both scope lists, and `fixture.read` and `fixture.write` in rights. Increment the private policy version on every change.
+- Use native Worker secret bindings. Generate independent random 32-byte keys privately. `BROKER_KEYS` holds an `active` key ID and a `keys` map from ID to unpadded base64url key. Follow [key rotation](operations.md#rotate-storage-keys) before retiring an old key. Activation rewrites broker records but other encrypted data can still depend on the old key. Follow [recovery](recovery.md) for compromise.
+- Begin with `BROKER_POLICY` set to `{"version":"closed","tenants":{}}`. After approval, add only the invited organization's tenant GUID and **one** verified member object ID. Require positive membership evidence (`acct=0`). Use this synthetic shape for Microsoft 365. For individual Ferry read access use only `Fixture.Read` in both scope lists and `fixture.read` in rights. Add `Fixture.Write` and `fixture.write` only after separate authorization and verification. Increment the private policy version on every change.
 
 ```json
 {

@@ -1,3 +1,4 @@
+import { effectReceipt } from "./effect-receipt.ts";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { parseUniqueJSON } from "@m365mcp/broker/src/body.ts";
@@ -152,6 +153,9 @@ function inspectRoutes(op: string, r: Route) {
 }
 
 const plain = z.string().min(1).max(1500).regex(/^[^\p{Cc}\p{Cs}\p{Cf}]+$/u).refine(s => !!s.trim());
+// The documented quote wrapper shows literal text only. Do not approve text
+// that would need an unverified HTML transformation to match the receipt.
+const quoteReply = plain.regex(/^[^&<>]+$/u).describe("Reply text without &, < or >.");
 const emojis = z.enum(["👍", "❤️", "💘", "😂", "😮", "😢", "😡"]);
 function safe(value: unknown) {
   const parsed = plain.safeParse(value);
@@ -167,7 +171,7 @@ function html(text: string) {
   return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 }
 type Snapshot = Record<string, unknown>;
-type Quote = { text: string; authorId: string; author: string; tenant?: string };
+type Quote = { text: string; authorId: string; author: string; tenant: string };
 type VerifyCreated = (row: Snapshot) => void;
 
 function preview(r: Route, ids: Snapshot, args: Snapshot, snapshots: Snapshot[], grant: GraphGrant) {
@@ -221,12 +225,16 @@ function preview(r: Route, ids: Snapshot, args: Snapshot, snapshots: Snapshot[],
       m.eventDetail == null && (m.hostedContents == null || Array.isArray(m.hostedContents) && !m.hostedContents.length) &&
       Array.isArray(m.attachments) && !m.attachments.length && Array.isArray(m.mentions) && !m.mentions.length);
     if (r.action === "quote") {
-      const tenant = m.from.user.tenantId;
-      check(tenant == null || typeof tenant === "string" && identifiers.guid.safeParse(tenant).success);
-      quote = { text: safe(m.body.content), authorId: safe(m.from.user.id), author: safe(m.from.user.displayName), tenant: tenant ?? undefined };
+      const sender = aadUser(m.from);
+      // The roster has already been checked for valid tenant and user IDs.
+      // Bind both to the source without inferring a tenant from the chat.
+      const author = roster.find(person => person.id === sender.id && person.tenant === sender.tenantId);
+      check(author && author.tenant !== "00000000-0000-0000-0000-000000000000");
+      quote = { text: safe(m.body.content), authorId: author.id, author: safe(sender.displayName), tenant: author.tenant };
     }
     show("Message", { id: m.id, parent: m.replyToId, author: safe(m.from.user.displayName),
-      authorId: m.from.user.id, modified: safe(m.lastModifiedDateTime), version: safe(m.etag),
+      authorId: m.from.user.id, ...(quote && { authorTenant: quote.tenant }),
+      modified: safe(m.lastModifiedDateTime), version: safe(m.etag),
       subject: m.subject == null ? null : safe(m.subject), summary: m.summary == null ? null : safe(m.summary),
       text: safe(m.body.content) });
   }
@@ -266,8 +274,7 @@ function preview(r: Route, ids: Snapshot, args: Snapshot, snapshots: Snapshot[],
   // Keep the receipt comparison bound to the same private snapshot and payload
   // as the single request. The caller only receives a clone of the review.
   const verifyCreated: VerifyCreated = row => {
-    const sender = aadUser(row.from);
-    check(sender.id === oid && (sender.tenantId === undefined || sender.tenantId === tid));
+    check(receiptUser(row.from, tid).id === oid);
     checkCreated(row, ids, payload, quote, mentionTenant);
   };
   return { fields, payload, verifyCreated, quoteTenant: quote?.tenant,
@@ -291,6 +298,12 @@ function aadUser(value: unknown) {
   return value.user;
 }
 
+function receiptUser(value: unknown, tenant: string) {
+  const person = aadUser(value);
+  check(identifiers.guid.safeParse(tenant).success && person.tenantId === tenant);
+  return person;
+}
+
 // replyWithQuote wraps the reply in HTML and supplies a messageReference.
 // The wrapper, reference, original preview and sender must all agree. No
 // fuzzy matching of truncated previews, rewritten text or extra attachments.
@@ -307,8 +320,8 @@ function checkQuote(row: Snapshot, id: unknown, payload: Snapshot, quote: Quote)
   const reference = parseUniqueJSON(item.content);
   check(object(reference) && reference.messageId === id && reference.messagePreview === quote.text &&
     Object.keys(reference).every(key => ["messageId", "messagePreview", "messageSender"].includes(key)));
-  const sender = aadUser(reference.messageSender);
-  check(sender.id === quote.authorId && sender.displayName === quote.author && sender.tenantId === quote.tenant);
+  const sender = receiptUser(reference.messageSender, quote.tenant);
+  check(sender.id === quote.authorId && sender.displayName === quote.author);
 }
 
 function checkCreated(row: Snapshot, ids: Snapshot, payload: Snapshot, quote?: Quote, mentionTenant?: string) {
@@ -332,31 +345,22 @@ function checkCreated(row: Snapshot, ids: Snapshot, payload: Snapshot, quote?: Q
     check(Array.isArray(payload.mentions) && payload.mentions.length === 1);
     const expected = payload.mentions[0];
     check(object(actual) && object(expected) && actual.id === expected.id && actual.mentionText === expected.mentionText);
-    const person = aadUser(actual.mentioned), selected = aadUser(expected.mentioned);
-    check(person.id === selected.id && person.displayName === selected.displayName &&
-      (person.tenantId === undefined || person.tenantId === mentionTenant));
+    const person = receiptUser(actual.mentioned, mentionTenant), selected = aadUser(expected.mentioned);
+    check(person.id === selected.id && person.displayName === selected.displayName);
   }
 }
 
-async function outcome(response: Response, status: number, ids: Snapshot, verifyCreated: VerifyCreated): Promise<EffectOutcome> {
-  if (response.redirected || response.status !== status) {
+async function outcome(response: Response, url: string, status: number, verifyCreated: VerifyCreated): Promise<EffectOutcome> {
+  const receipt = await effectReceipt(response, url, status);
+  if (receipt) return receipt;
+  if (status === 200) {
+    // forwardToChatResult identifies neither the source nor the actor. The
+    // approved action does not authorize reading the new destination message.
     void response.body?.cancel().catch(() => {});
-    if (!response.redirected && [404, 409, 410, 412].includes(response.status)) return { status: "Rejected", conflict: true };
-    if (!response.redirected && [400, 401, 403, 405, 413, 415, 422, 429].includes(response.status)) return { status: "Rejected" };
     return { status: "Unknown" };
   }
-  if (status === 204) {
-    check(!response.body);
-  } else {
-    const row = await graphObject(response, status);
-    check(!Object.hasOwn(row, "@odata.nextLink"));
-    if (status === 200) {
-      check(Array.isArray(row.value) && row.value.length === 1);
-      const item = row.value[0];
-      check(object(item) && item.targetChatId === ids.targetChatId && item.error === null &&
-        identifiers.id.safeParse(item.forwardedMessageId).success);
-    } else verifyCreated(row);
-  }
+  check(status === 201);
+  verifyCreated(await graphObject(response, status));
   return { status: "Completed" };
 }
 
@@ -387,7 +391,7 @@ function compile(teamsAction: TeamsChangeSpec["teamsAction"]) {
     shape.reactionType = emojis;
     example.reactionType = "👍";
   } else if (!forward && !r.visibility) {
-    shape.text = plain;
+    shape.text = r.action === "quote" ? quoteReply : plain;
     example.text = "Thanks for the update.";
   }
   const fields = forward || r.visibility ? [] : reactionAction ? ["reactionType"] : r.action === "mention" ? ["text", "mentionId"] : ["text"];
@@ -406,7 +410,7 @@ function compile(teamsAction: TeamsChangeSpec["teamsAction"]) {
   const transport = Object.freeze({
     id: op, authority: op, target, version, path: r.path, method: "POST" as const, operationId: r.operationId,
     documentation: r.documentation, scope: r.scope, paging: "single", effect: "write" as const, role: "change" as const,
-    projection: JSON.stringify(status === 204 ? {} : forward ? { value: ["targetChatId", "forwardedMessageId", "error"] }
+    projection: JSON.stringify(status !== 201 ? {}
       : ["id", "chatId", "channelIdentity", "replyToId", "from", "body", "mentions", "attachments", "messageType",
         "deletedDateTime", "lastEditedDateTime", "subject", "summary", "importance", "onBehalfOf", "policyViolation",
         "eventDetail", "hostedContents"]),
@@ -419,9 +423,13 @@ function compile(teamsAction: TeamsChangeSpec["teamsAction"]) {
     changed: "Check the chat and its current visibility in Teams before requesting fresh approval.",
     reconcile: "Check your chat list in Teams. Do not repeat this action while its outcome is uncertain.",
   } : {
-    consequence: en + ". People with access to the destination may see this and receive notifications.",
+    consequence: en + ". People with access to the destination may see this and receive notifications." +
+      (forward ? " The Microsoft receipt cannot confirm which message was forwarded, who sent it, or the exact content shown in the destination chat." : ""),
     changed: "Check the current conversation, message and audience in Teams before requesting fresh approval.",
-    reconcile: "Check the destination in Teams. Do not repeat this action while its outcome is uncertain.",
+    reconcile: forward
+      ? "In Teams, check whether the exact text of the selected message appears under your name in the destination chat. Do not repeat the forward while its outcome is uncertain."
+      : reactionAction ? "Check your reaction on the selected message in Teams. Do not repeat this action while its outcome is uncertain."
+      : "Check the destination in Teams. Do not repeat this action while its outcome is uncertain.",
   });
   const limits = hash([1, transport, guidance, en]);
   const right = Object.freeze({ id: op, revision: "1", label: en, description: r.visibility ? guidance.consequence : en +
@@ -459,7 +467,7 @@ export function defineTeamsChange(spec: TeamsChangeSpec) {
     const args = parsed.data;
     const refs = Object.fromEntries(Object.keys(consumes).map(key => [key, args[key]]));
     let prepared = false;
-    let state: { approved: string; values: Snapshot; url: URL; json: string; verifyCreated: VerifyCreated; recheck(): void } | undefined;
+    let state: { approved: string; url: URL; json: string; verifyCreated: VerifyCreated; recheck(): void } | undefined;
     async function review(): Promise<EffectReview> {
       authorize();
       check(!prepared);
@@ -495,7 +503,7 @@ export function defineTeamsChange(spec: TeamsChangeSpec) {
       const review = { title: operation.label.en, fields, target,
         expiresAt: Math.min(source.expiresAt, dest?.expiresAt ?? Infinity),
         preconditions: { ids: values, payload, ...(quoteTenant && { quoteTenant }), version: transport.version, operationId: transport.operationId } };
-      state = { approved: JSON.stringify(review), values, url: url(transport.version, r.path, ids, values),
+      state = { approved: JSON.stringify(review), url: url(transport.version, r.path, ids, values),
         json: JSON.stringify(payload), verifyCreated, recheck };
       return structuredClone(review);
     }
@@ -510,7 +518,7 @@ export function defineTeamsChange(spec: TeamsChangeSpec) {
       return reader.prepareMail(grant, controller, async (throttle): Promise<EffectOutcome> => {
         current.recheck();
         try {
-          return await outcome(await send(request, throttle), status, current.values, current.verifyCreated);
+          return await outcome(await send(request, throttle), request.url, status, current.verifyCreated);
         } catch {
           return { status: "Unknown" };
         }

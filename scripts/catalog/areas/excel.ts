@@ -378,10 +378,69 @@ function calculator(name: string, keys: readonly string[]): Resolution {
   };
 }
 
+// A worksheet, table or range read names its worksheet or table only by a typed reference that the registered list
+// read of the same workbook produced. An addressed route also takes one bounded plain A1 address. Each proof restates
+// the request of its own page, and a page that documents further request lines keeps those rows pending.
+const grid = {
+  address: "string", rowCount: "number", columnCount: "number", cellCount: "number", rowIndex: "number", columnIndex: "number",
+  values: [["cell"]], text: [["string"]], formulas: [["cell"]], numberFormat: [["cell"]],
+};
+const slots = {
+  sheet: { base: "worksheets/{}", arg: "worksheetId", leaf: "bracedGuid", kind: "excel.worksheet", from: "excel.worksheets.list",
+    named: "worksheet", addressed: false },
+  cells: { base: "worksheets/{}/range(address='<address>')", arg: "worksheetId", leaf: "bracedGuid", kind: "excel.worksheet",
+    from: "excel.worksheets.list", named: "worksheet", addressed: true },
+  table: { base: "tables/{}", arg: "tableId", leaf: "id", kind: "excel.table", from: "excel.tables.list", named: "table",
+    addressed: false },
+} as const;
+// The beta page matches the v1.0 page for the one request the read sends, and nothing beyond that request is claimed.
+const sameRequestOnly = " The equivalence covers delegated work or school accounts only, and the read never serves" +
+  " personal accounts. It is limited to the single request with the same projection and no continuation. A direct beta" +
+  " operation is not proven, and nothing was verified live.";
+
+function selection(slot: keyof typeof slots, tail: string, suffix: string, primary: string, projection: object,
+  repeats: readonly (readonly ["alternate" | "twin", "v1.0" | "beta", string])[] = [],
+  options: { skipSelect?: true; reference?: string } = {}): Resolution[] {
+  const { base, arg, leaf, kind, from, named, addressed } = slots[slot];
+  const transportId = "excel." + suffix;
+  const path = "/me/drive/items/{}/workbook/" + base + tail;
+  const consumer = "v1.0:api/" + primary + ".md#GET " + path;
+  const reference = options.reference ?? "{id|name}";
+  const preconditions = JSON.stringify({
+    args: { driveId: "driveId", driveItemId: "driveItemId", [arg]: leaf, ...(addressed && { address: "a1" }) },
+    ids: { "driveItem-id": "driveItemId", "id|name": arg },
+    consumes: { ...consumes, [arg]: { kind, from: [from], parents: ["driveId", "driveItemId"] } },
+    ...(options.skipSelect && { skipSelect: true }), workbookHelpers: helpers(consumer, transportId),
+  });
+  const listed = suffix.endsWith(".list");
+  const proof = (decision: "omission" | "alternate" | "twin", version: "v1.0" | "beta", documentation: string,
+    reason: string): Resolution => ({
+    sourceId: version + ":api/" + documentation + ".md#GET " + path, kind: decision, transportId, reason, version, method: "GET",
+    path, scope: "Files.ReadWrite", documentation, target: "me", effect: "read", authority: transportId,
+    projection: JSON.stringify(projection), paging: listed ? "page" : "single", preconditions,
+  });
+  return [
+    proof("omission", "v1.0", primary, "Pinned v1.0 " + primary + " documents GET /me/drive/items/{id}/workbook/" +
+      base.replace("{}", reference) + tail + " with Files.ReadWrite for delegated work or school accounts and an optional" +
+      " Workbook-Session-Id header. The " + named + " is named only by a typed reference from the registered " + from +
+      " read of the same workbook." +
+      (options.reference ? " The page spells that reference " + reference + ", and the read only ever sends a " + named + " ID." : "") +
+      (addressed ? " The address is one bounded plain A1 address." : "") +
+      (options.skipSelect ? " The page carries no OData query parameter statement, so no $select is sent." : "") +
+      (listed ? " The list is a single request that fails on any continuation link." : "") + session +
+      " Nothing was verified live."),
+    ...repeats.map(([decision, version, documentation]) => proof(decision, version, documentation,
+      "Pinned " + version + " " + documentation + repeat[decision] + (decision === "alternate" ? sameRequestOnly : ""))),
+  ];
+}
+
 // Not proven here and still pending: v1.0 workbook-list-tables, whose page offers Files.Read only, beta
-// workbook-list-tables, which has no proven page of its own name on v1.0, the beta second pages worksheet-list and
-// nameditem-list, every comments page, every worksheet function outside the listed numeric set and every function
-// row addressed through /drives.
+// workbook-list-tables, which has no proven page of its own name on v1.0, the beta second pages worksheet-list,
+// nameditem-list, table-list on the worksheet route, chart-list, tablecolumn-list, tablerow-list and
+// rangeformat-list-borders, the beta used range, header row, data body and total row pages, whose requests spell the
+// last segment differently, every request line that reaches a table through a worksheet, a table column or a named
+// item, every comments page, every worksheet function outside the listed numeric set and every row addressed through
+// /drives.
 export const resolutions: readonly Resolution[] = Object.freeze([
   ...candidate("worksheets", "workbook-list-worksheets", { id: "bracedGuid", name: "string", position: "number", visibility: "string" },
     "excel.worksheet", "Files.ReadWrite and an optional Workbook-Session-Id header.",
@@ -393,4 +452,43 @@ export const resolutions: readonly Resolution[] = Object.freeze([
     undefined, "Files.ReadWrite and an optional Workbook-Session-Id header.",
     [["alternate", "beta", "workbook-list-names"], ["twin", "v1.0", "nameditem-list"]]),
   ...Object.entries(numericFunctions).map(([name, keys]) => calculator(name, keys)),
+  ...selection("sheet", "", "worksheet.get", "worksheet-get",
+    { id: "bracedGuid", name: "string", position: "number", visibility: "string" }, [["alternate", "beta", "worksheet-get"]]),
+  ...selection("sheet", "/tables", "worksheet.tables.list", "worksheet-list-tables",
+    { name: "string", showHeaders: "boolean", showTotals: "boolean", style: "string" },
+    [["alternate", "beta", "worksheet-list-tables"], ["twin", "v1.0", "table-list"]]),
+  ...selection("sheet", "/charts", "worksheet.charts.list", "worksheet-list-charts",
+    { name: "string", height: "number", width: "number", left: "number", top: "number" },
+    [["alternate", "beta", "worksheet-list-charts"], ["twin", "v1.0", "chart-list"]]),
+  ...selection("sheet", "/pivotTables", "worksheet.pivotTables.list", "workbookworksheet-list-pivottables", { name: "string" },
+    [["alternate", "beta", "workbookworksheet-list-pivottables"]], { reference: "{id}" }),
+  ...selection("sheet", "/protection", "worksheet.protection.get", "worksheetprotection-get", { protected: "boolean" },
+    [["alternate", "beta", "worksheetprotection-get"]]),
+  ...selection("sheet", "/usedRange", "worksheet.usedRange.get", "worksheet-usedrange", grid, [], { skipSelect: true }),
+  ...selection("cells", "", "worksheet.range.get", "range-get", grid, [["alternate", "beta", "range-get"]]),
+  ...selection("cells", "/format", "range.format.get", "rangeformat-get", {
+    columnWidth: { nullable: "number" }, rowHeight: { nullable: "number" }, horizontalAlignment: { nullable: "string" },
+    verticalAlignment: { nullable: "string" }, wrapText: { nullable: "boolean" },
+  }, [["alternate", "beta", "rangeformat-get"]]),
+  ...selection("cells", "/format/font", "range.font.get", "rangefont-get", {
+    bold: { nullable: "boolean" }, color: { nullable: "string" }, italic: { nullable: "boolean" }, name: { nullable: "string" },
+    size: { nullable: "number" }, underline: { nullable: "string" },
+  }, [["alternate", "beta", "rangefont-get"]]),
+  ...selection("cells", "/format/fill", "range.fill.get", "rangefill-get", { color: { nullable: "string" } },
+    [["alternate", "beta", "rangefill-get"]]),
+  ...selection("cells", "/format/borders", "range.borders.list", "rangeborder-list",
+    { sideIndex: "string", color: { nullable: "string" }, style: { nullable: "string" }, weight: { nullable: "string" } },
+    [["alternate", "beta", "rangeborder-list"], ["twin", "v1.0", "rangeformat-list-borders"]]),
+  ...selection("table", "", "table.get", "table-get",
+    { id: "id", name: "string", showHeaders: "boolean", showTotals: "boolean", style: "string" }, [["alternate", "beta", "table-get"]]),
+  ...selection("table", "/columns", "table.columns.list", "table-list-columns", { index: "number", name: "string" },
+    [["alternate", "beta", "table-list-columns"], ["twin", "v1.0", "tablecolumn-list"]]),
+  ...selection("table", "/rows", "table.rows.list", "table-list-rows", { index: "number", values: [["cell"]] },
+    [["alternate", "beta", "table-list-rows"], ["twin", "v1.0", "tablerow-list"]]),
+  ...selection("table", "/range", "table.range.get", "table-range", grid, [["alternate", "beta", "table-range"]], { skipSelect: true }),
+  ...selection("table", "/headerRowRange", "table.headerRowRange.get", "table-headerrowrange", grid, [], { skipSelect: true }),
+  ...selection("table", "/dataBodyRange", "table.dataBodyRange.get", "table-databodyrange", grid, [], { skipSelect: true }),
+  ...selection("table", "/totalRowRange", "table.totalRowRange.get", "table-totalrowrange", grid, [], { skipSelect: true }),
+  ...selection("table", "/sort", "table.sort.get", "tablesort-get", { matchCase: "boolean", method: "string" },
+    [["alternate", "beta", "tablesort-get"]]),
 ]);
