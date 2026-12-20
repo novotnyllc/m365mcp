@@ -97,7 +97,7 @@ test("unknown owners, segments and methods stay unclassified", () => {
 test("OneNote metadata proofs keep both role hierarchies separate and preserve the alternate section page", () => {
   const transports = trustedReads(reads);
   assert.equal(transports.length, 22);
-  assert.equal(resolutions.length, 23);
+  assert.equal(resolutions.length, 26);
   assert.equal(new Set(resolutions.map(proof => proof.sourceId)).size, resolutions.length);
   for (const transport of transports) {
     const { id, path, operationId, documentation } = transport;
@@ -156,5 +156,36 @@ test("OneNote creation and append retain separate proofs, scopes and owner prefl
     assert.ok(get && get.sourceId === lookup && get.scope === scope);
     assert.equal(JSON.parse(get.preconditions).userRole, "Owner");
     assert.doesNotMatch(proof.preconditions, /onenote\.shared/);
+  }
+});
+
+test("Only notebook creation uses the personal root without an existing notebook reference", () => {
+  for (const [id, source, doc] of [
+    ["onenote.createNotebook", "v1.0:me.onenote.CreateNotebooks", "onenote-post-notebooks"],
+    ["onenote.createSection", "v1.0:me.onenote.notebooks.CreateSections", "notebook-post-sections"],
+    ["onenote.createSectionGroup", "v1.0:me.onenote.notebooks.CreateSectionGroups", "notebook-post-sectiongroups"],
+  ] as const) {
+    const proof = resolutions.find(row => row.sourceId === source);
+    assert.ok(proof?.kind === "selected");
+    assert.equal(proof.transportId, id);
+    assert.equal(proof.documentation, doc);
+    assert.equal(proof.method, "POST");
+    assert.equal(proof.scope, "Notes.Create");
+    assert.equal(proof.familyEffect, "create");
+    const conditions = JSON.parse(proof.preconditions);
+    assert.deepEqual(conditions.fields, ["displayName"]);
+    if (id === "onenote.createNotebook") {
+      assert.equal(proof.path, "/me/onenote/notebooks");
+      assert.equal(conditions.guard, "create");
+      assert.deepEqual(conditions.consumes, {});
+      assert.deepEqual(proof.preflights, []);
+    } else {
+      assert.equal(conditions.guard, "reread");
+      assert.deepEqual(conditions.consumes, { notebookId: { kind: "onenote.notebook", from: ["onenote.notebooks"] } });
+      assert.equal(proof.preflights?.length, 1);
+      const get = proof.preflights[0];
+      assert.ok(get && get.sourceId === "v1.0:me.onenote.GetNotebooks" && get.scope === "Notes.Create");
+      assert.equal(JSON.parse(get.preconditions).userRole, "Owner");
+    }
   }
 });
