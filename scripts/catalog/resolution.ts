@@ -4,7 +4,7 @@ import { isChangeContract } from "../../packages/graph/src/change.ts";
 import { isReadContract } from "../../packages/graph/src/contracts.ts";
 import { operations, rights } from "../../packages/graph/src/mail.ts";
 import { effectRights, removalRight } from "../../packages/graph/src/mail-effect-contracts.ts";
-import { workPlans } from "./provenance-self.ts";
+import { ownChats, workPlans } from "./provenance-self.ts";
 import { numericFunction } from "./provenance-functions.ts";
 import { membershipEvidence } from "./resolution-membership.ts";
 import { profilePair, profilePairs } from "./resolution-profile.ts";
@@ -331,8 +331,10 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
     assert(entry, "unregistered transport");
     validateCandidate(binding.source, proof, pages);
     if (proof.kind === "alias" && proof.target === "users" && entry.transport.target === "me") {
-      const row = workPlans.find(plan => proof.sourceId === proof.version + ":" + plan.user);
-      const canonical = byTopic.get("Calendar")?.find(candidate => candidate.sourceId === proof.version + ":" + row?.own);
+      const chats = proof.sourceId === proof.version + ":" + ownChats.user;
+      const topic = chats ? "Teams" : "Calendar";
+      const row = chats ? ownChats : workPlans.find(plan => proof.sourceId === proof.version + ":" + plan.user);
+      const canonical = byTopic.get(topic)?.find(candidate => candidate.sourceId === proof.version + ":" + row?.own);
       const { transport, anchor } = entry;
       const args = JSON.parse(transport.preconditions);
       assert(row && canonical && canonical.kind === (proof.version === "v1.0" ? "selected" : "alternate") &&
@@ -342,10 +344,16 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
         proof.path === row.alias && transport.path === row.path && transport.operationId === row.own &&
         transport.version === "v1.0" && transport.method === "GET" && transport.effect === "read" &&
         !args.ids && !args.consumes && !proof.familyEffect && !proof.siblings && !proof.preflights &&
-        binding.group.topic === "Calendar" && binding.group.target === "specified user mailbox" &&
-        anchor.group.target === "signed-in mailbox" && binding.group.task === anchor.group.task &&
-        binding.group.effect === "read", "unverified signed-in work plan alias");
-      assert.deepEqual(args, row.authority === "calendar.work.occurrences"
+        binding.group.topic === topic && anchor.group.topic === topic &&
+        binding.group.target === (chats ? "selected user / chats" : "specified user mailbox") &&
+        anchor.group.target === (chats ? "signed-in user / chats" : "signed-in mailbox") && binding.group.task === anchor.group.task &&
+        binding.group.effect === "read", "unverified signed-in selector alias");
+      if (chats) {
+        assert(transport.paging === "page" && transport.scope === ownChats.scope);
+        assert.deepEqual(JSON.parse(transport.projection), { id: "teamsChatId", chatType: "string",
+          lastUpdatedDateTime: { nullable: "string" }, viewpoint: { isHidden: "boolean" } });
+        assert.deepEqual(args, { produces: { field: "id", kind: "teams.chat" }, skipSelect: true, pagingKey: "$skiptoken" });
+      } else assert.deepEqual(args, row.authority === "calendar.work.occurrences"
         ? { args: { startDateTime: "dateTime", endDateTime: "dateTime" }, calendarWindowDays: 31 } : {});
       compare(binding.source, { ...proof, target: "me" }, transport);
       return;

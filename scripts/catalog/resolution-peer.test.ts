@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { calendarMemberLookup, sharedCalendarReads } from "../../packages/graph/src/reads/calendar-shared.ts";
+import { calendarMemberLookup, pendingSharedCalendarReads, sharedCalendarReads } from "../../packages/graph/src/reads/calendar-shared.ts";
 import { memberLookup, sharedPeopleReads } from "../../packages/graph/src/reads/people-shared.ts";
 import type { Source } from "./families.ts";
 import { peerEvidence } from "./resolution-peer.ts";
 import { directory } from "./resolution-shared-mail.ts";
 import type { Transport } from "./resolution.ts";
 
-const all = [calendarMemberLookup, memberLookup, ...sharedCalendarReads, ...sharedPeopleReads].map(c => c.transport);
+const all = [calendarMemberLookup, memberLookup, ...sharedCalendarReads, ...pendingSharedCalendarReads, ...sharedPeopleReads].map(c => c.transport);
 const registry = new Map(all.map(t => [t.id, t]));
 const member = "v1.0:users.user.GetUser";
 const folder = registry.get("people.shared.folder")!.operationId;
@@ -41,4 +41,18 @@ test("delegation preserves the active member and independently authorized parent
     assert.deepEqual(verify(t), [member, parent]);
     assert.throws(() => verify(t, new Map([["v1.0:api/user-get.md", ["User.Read.All"]]])));
   }
+});
+
+test("shared calendar windows retain the issuer, sensitivity and occurrence constraints", () => {
+  for (const { transport } of pendingSharedCalendarReads) {
+    assert.deepEqual(verify(transport), [member, calendar]);
+    const p = JSON.parse(transport.preconditions);
+    for (const patch of [{ sharedSelect: [] }, { calendarWindowDays: 32 }, { produces: { kind: "calendar.sharedEvent" } }]) {
+      assert.throws(() => verify({ ...transport, preconditions: JSON.stringify({ ...p, ...patch }) }));
+    }
+    assert.throws(() => verify({ ...transport, id: "other", preconditions: "{}" }));
+  }
+  const incomplete = new Map(registry);
+  incomplete.delete("calendar.shared.events");
+  assert.throws(() => verify(registry.get("calendar.shared.instances")!, pages, incomplete), /series issuer/);
 });

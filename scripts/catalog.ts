@@ -1,7 +1,7 @@
 import { assertEligibleCounterparts } from "./catalog/eligibility.ts";
-import { calendarDelegation, contactDelegation, sharedCalendar, sharedContacts } from "./catalog/provenance-delegated.ts";
+import { calendarDelegation, calendarWindowDelegation, contactDelegation, sharedCalendar, sharedContacts } from "./catalog/provenance-delegated.ts";
 import { reviewedVersions } from "./catalog/resolution-versions.ts";
-import { selfEvidence } from "./catalog/provenance-self.ts";
+import { chatSelfEvidence, selfEvidence } from "./catalog/provenance-self.ts";
 import { modelIndex } from "./catalog/provenance-models.ts";
 import assert from "node:assert/strict";
 import { assertAdministrativeModels } from "./catalog/areas/cross-workload.metadata.ts";
@@ -274,7 +274,10 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
   const sharedContactLinks = contactDelegation(file("../../../concepts/" + sharedContacts + ".md"));
   for (const { source } of [...functionLinks, ...sharedMailLinks, ...sharedContactLinks]) pageScopes.set(source.id, source.scopes);
   const placeLinks = versions.flatMap(v => placeEvidence(v, readFileSync(join(resourceDir(v), "../api/place-list.md"), "utf8"), evidence));
-  const selfLinks = versions.flatMap(v => selfEvidence(v, slug => readFileSync(join(resourceDir(v), "../api/" + slug + ".md"), "utf8"), evidence));
+  const selfLinks = versions.flatMap(v => {
+    const page = (slug: string) => readFileSync(join(resourceDir(v), "../api/" + slug + ".md"), "utf8");
+    return [...selfEvidence(v, page, evidence), chatSelfEvidence(v, page("chat-list"), evidence)];
+  });
   for (const link of selfLinks) pageScopes.set(link.key, [link.scope]);
   const rootLinks = [ownRootEvidence(file("../api/driveitem-get.md"), evidence)];
   const reminderLinks = versions.map(v => reminderEvidence(v, readFileSync(join(resourceDir(v), "../api/user-reminderview.md"), "utf8"), evidence));
@@ -290,8 +293,10 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
   assert.equal(calendarLinks.length, 28, "changed calendar evidence set");
   for (const link of calendarLinks) pageScopes.set(link.page, link.scopes);
   const matrix = new Map(calendarLinks.map(link => [link.source.id, link.source]));
-  const sharedCalendarLinks = calendarDelegation(file("../../../concepts/" + sharedCalendar + ".md"),
-    { pageScopes, sources: sources.map(s => matrix.get(s.id) ?? s) });
+  const guide = file("../../../concepts/" + sharedCalendar + ".md");
+  const owners = { pageScopes, sources: sources.map(s => matrix.get(s.id) ?? s) };
+  const sharedCalendarLinks = [...calendarDelegation(guide, owners),
+    ...calendarWindowDelegation(guide, slug => file("../api/" + slug + ".md"), owners)];
   for (const link of sharedCalendarLinks) pageScopes.set(link.page, link.scopes);
   const pins = { metadata: lock.metadata.commit, docs: lock.docs.commit, digest, resources, siteLinks, calendarLinks, noteLinks, functionLinks, attachmentLinks, sharedMailLinks, placeLinks, rootLinks, reminderLinks, selfLinks, sharedContactLinks, sharedCalendarLinks };
   if (mode === "--provenance") return {
