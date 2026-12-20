@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { groupMembership } from "../../src/reads/mail-groups.ts";
-import { attachmentText, membershipPlans, plannerRequirements, personalActivity, reads } from "../../src/reads/tasks.ts";
+import { attachmentText, heldTaskReads, membershipPlans, plannerRequirements, personalActivity, reads } from "../../src/reads/tasks.ts";
 import { defineRead, type ReadSpec } from "../../src/contracts.ts";
 import { evidenceReads, extraReads } from "../../src/registry.ts";
 import { reads as teams } from "../../src/reads/teams.ts";
@@ -12,7 +12,7 @@ function fixture(t: TestContext) {
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
   const records = new Map<string, string>();
-  const contracts = [...reads, attachmentText, plannerRequirements, personalActivity, groupMembership, membershipPlans,
+  const contracts = [...reads, ...heldTaskReads, attachmentText, plannerRequirements, personalActivity, groupMembership, membershipPlans,
     ...teams.filter(t => ["teams.joined", "teams.channels", "teams.primaryChannel"].includes(t.right.id))];
   const reader = new MailReader(() => ({
     async get(_, key) { return records.get(key); },
@@ -432,6 +432,61 @@ test("assignment summaries compare the signed-in identity without disclosing use
   await assert.rejects(reader.read(grant, op, { ...args, oid: other }), { code: "invalid_arguments" });
   await assert.rejects(reader.read({ ...grant, rights: grant.rights.filter(r => r.id !== op) }, op, args), { code: "unavailable" });
   assert.equal(calls.length, before);
+});
+
+test("held Task reads require separate registration", () => {
+  for (const read of heldTaskReads) {
+    assert.ok(evidenceReads.includes(read));
+    assert.ok(!extraReads.includes(read));
+  }
+});
+
+test("To Do list delta binds the delegated read, isolates deleted lists and distinguishes next and later rounds", async t => {
+  const { grant, reader, calls, respond, records } = fixture(t);
+  const op = "tasks.todo.listDelta";
+  const root = "https://graph.microsoft.com/v1.0/me/todo/lists/delta";
+  const next = root + "?$skiptoken=page";
+  const state = root + "?%24deltatoken=round";
+  const contract = heldTaskReads.find(r => r.right.id === op);
+  assert.ok(contract);
+  assert.deepEqual(contract.right.scopes, ["Tasks.ReadWrite"]);
+  assert.equal(contract.right.effect, "read");
+  assert.equal(JSON.parse(contract.transport.preconditions).taskDeltaPrefer, "odata.maxpagesize=10");
+  respond({ value: [{ ...list, tasks: ["PRIVATE"] }], "@odata.nextLink": next });
+  const page = await reader.read(grant, op, {});
+  assert.ok(page.cursor && !page.deltaCursor);
+  assert.deepEqual(page.items, [{ id: ref(page), displayName: list.displayName, isOwner: false, isShared: true, removed: false }]);
+  respond({ value: [{ ...list, displayName: "PRIVATE", "@removed": { reason: "deleted" } }], "@odata.deltaLink": state });
+  const end = await reader.read(grant, op, {}, page.cursor);
+  assert.deepEqual(end.items, [{ id: ref(end), removed: true }]);
+  assert.ok(end.deltaCursor && !end.cursor);
+  assert.doesNotMatch(JSON.stringify([page, end]), /PRIVATE|ListA|microsoft|skiptoken|deltatoken/);
+  respond({ value: [], "@odata.deltaLink": state });
+  await reader.read(grant, op, {}, end.deltaCursor);
+  assert.deepEqual(calls.map(r => r.url), [root, next, state]);
+  for (const call of calls) {
+    assert.equal(call.method, "GET");
+    assert.equal(call.headers.get("Prefer"), "odata.maxpagesize=10");
+  }
+  for (const result of [page, end]) {
+    await assert.rejects(reader.read(grant, "tasks.todo.taskDelta", { todoListId: ref(result) }));
+  }
+  for (const other of [{ generation: 2 }, { identity: { ...grant.identity, oid: "other" } },
+    { rights: grant.rights.filter(r => r.id !== op) },
+    { rights: grant.rights.map(r => r.id === op ? { ...r, scopes: ["Tasks.Read"] } : r) }]) {
+    await assert.rejects(reader.read({ ...grant, ...other }, op, {}, end.deltaCursor));
+  }
+  await assert.rejects(reader.read(grant, op, { limit: 10 }));
+  assert.equal(calls.length, 3);
+  const size = records.size;
+  for (const link of [next, state + "&x", state.replace("/me/", "/users/other/"), state.replace("v1.0", "beta"),
+    state.replace("lists/", "lists/ListA/tasks/"), state.replace("round", "a%2526b")]) {
+    respond({ value: [list], "@odata.deltaLink": link });
+    await assert.rejects(reader.read(grant, op, {}), { code: "provider_error" });
+  }
+  respond({ value: Array(11).fill(list), "@odata.deltaLink": state });
+  await assert.rejects(reader.read(grant, op, {}), { code: "too_large" });
+  assert.equal(records.size, size);
 });
 
 test("To Do changes use only the sealed list, including the documented unescaped ID padding", async t => {

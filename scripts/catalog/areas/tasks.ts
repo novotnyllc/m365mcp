@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { assertReadOnlyNavigation } from "../eligibility-readonly.ts";
 import { changes } from "../../../packages/graph/src/changes/tasks.ts";
-import { attachmentText, membershipPlans, plannerRequirements, personalActivity, reads } from "../../../packages/graph/src/reads/tasks.ts";
+import { attachmentText, heldTaskReads, membershipPlans, plannerRequirements, personalActivity, reads } from "../../../packages/graph/src/reads/tasks.ts";
 import type { Resolution } from "../resolution.ts";
 import type { Area, Evidence, Family, Rule, Source } from "../families.ts";
 
@@ -372,7 +372,7 @@ export const area: Area = { topic: "Tasks", rules: [
   rule("planner-unified", unified), rule("rosters", roster), rule("business-scenarios", scenario),
 ] };
 
-const selections = new Map([...reads, attachmentText, plannerRequirements, personalActivity, membershipPlans].map(({ transport }) => [
+const selections = new Map([...reads, ...heldTaskReads, attachmentText, plannerRequirements, personalActivity, membershipPlans].map(({ transport }) => [
   transport.operationId.includes(":api/") ? transport.operationId : transport.version + ":" + transport.operationId,
   transport,
 ]));
@@ -388,7 +388,8 @@ function selected(sourceId: string, reason: string): Resolution {
 
 function equivalentRead(sourceId: string, reason: string): Resolution {
   const transport = selections.get(sourceId.replace(/^beta:/, "v1.0:"));
-  assert(transport && transport.effect === "read" && transport.scope === "Tasks.Read", "missing stable Tasks read " + sourceId);
+  const scope = sourceId === "beta:api/todotasklist-delta.md#GET /me/todo/lists/delta" ? "Tasks.ReadWrite" : "Tasks.Read";
+  assert(transport && transport.effect === "read" && transport.scope === scope, "missing stable Tasks read " + sourceId);
   const path = sourceId.includes(":api/") ? transport.path.replace(/\{[\w-]+\}/g, "{}") : transport.path;
   return { ...transport, path, version: "beta", sourceId, transportId: transport.id, kind: "alternate", reason };
 }
@@ -428,6 +429,10 @@ export const resolutions: readonly Resolution[] = [
   selected("v1.0:me.todo.ListLists", "Return ownership and sharing flags on the signed-in user's lists with Tasks.Read."),
   selected("v1.0:me.todo.GetLists", "Recheck a list from that collection by exact ID under the same account."),
   selected("v1.0:me.todo.lists.ListTasks", "Project only task summaries inside the selected list."),
+  selected("v1.0:api/todotasklist-delta.md#GET /me/todo/lists/delta",
+    "List delta requires Tasks.ReadWrite for GET. Request ten lists per page and isolate temporary removals from list selection."),
+  equivalentRead("beta:api/todotasklist-delta.md#GET /me/todo/lists/delta",
+    "Same signed-in list delta fields, Tasks.ReadWrite and state tokens. The fixed page preference also meets the beta minimum of ten."),
   selected("v1.0:api/todotask-delta.md#GET /me/todo/lists/{}/tasks/delta",
     "Use the documented To Do delta path with one verified list, Tasks.Read and separate skiptoken and deltatoken state."),
   equivalentRead("beta:api/todotask-delta.md#GET /me/todo/lists/{}/tasks/delta",

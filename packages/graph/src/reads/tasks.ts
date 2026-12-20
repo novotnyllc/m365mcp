@@ -144,6 +144,18 @@ export const attachmentText = defineRead({
   terms: "attachment plain text content adjunto texto sin formato 添付ファイル プレーンテキスト",
 });
 
+export const heldTaskReads: readonly ReadContract[] = [
+  defineRead({
+    ...todo, ...noQuery, op: "tasks.todo.listDelta", scope: "Tasks.ReadWrite", documentation: "todotasklist-delta",
+    operationId: "v1.0:api/todotasklist-delta.md#GET /me/todo/lists/delta",
+    path: "/me/todo/lists/delta", pagingKey: "$skiptoken", taskData: "listDelta", fields: taskFields("listDelta"),
+    produces: { field: "id", kind: "tasks.todo.deltaList" }, example: {},
+    label: { en: "Track To Do list changes", es: "Ver cambios en listas de To Do", ja: "To Do リストの変更を確認" },
+    description: "Read changes to your lists and their sharing flags. Microsoft requires Tasks.ReadWrite for this read. IDs are temporary.",
+    terms: "list changes removed delta listas eliminadas cambios リスト 変更 削除 差分",
+  }),
+];
+
 export const reads: readonly ReadContract[] = [
   defineRead({
     ...todo, op: "tasks.todo.lists", operationId: "me.todo.ListLists", documentation: "todo-list-lists",

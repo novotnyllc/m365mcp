@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { classify, type Source } from "../families.ts";
-import { attachmentText, membershipPlans, plannerRequirements, personalActivity, reads } from "../../../packages/graph/src/reads/tasks.ts";
+import { attachmentText, heldTaskReads, membershipPlans, plannerRequirements, personalActivity, reads } from "../../../packages/graph/src/reads/tasks.ts";
 import { changes } from "../../../packages/graph/src/changes/tasks.ts";
 import { trustedChanges, trustedReads } from "../resolution.ts";
 import { mediaEvidence } from "../resolution-media.ts";
@@ -109,7 +109,7 @@ test("To Do text proof binds the original delegated scope, path, projection and 
 });
 
 test("Tasks evidence binds every read to one primary and keeps alternate versions within their original workload", () => {
-  const transports = trustedReads([...reads, attachmentText, plannerRequirements, personalActivity, membershipPlans]);
+  const transports = trustedReads([...reads, ...heldTaskReads, attachmentText, plannerRequirements, personalActivity, membershipPlans]);
   assert.equal(new Set(resolutions.map(proof => proof.sourceId)).size, resolutions.length);
   assert.equal(resolutions.filter(proof => (proof.kind === "selected" || proof.kind === "omission") && proof.effect === "read").length, transports.length);
   for (const transport of transports) {
@@ -123,7 +123,7 @@ test("Tasks evidence binds every read to one primary and keeps alternate version
     }
     assert.equal(primary.transportId, transport.id);
     assert.equal(primary.authority, transport.id);
-    assert.equal(primary.scope, "Tasks.Read");
+    assert.equal(primary.scope, transport.id === "tasks.todo.listDelta" ? "Tasks.ReadWrite" : "Tasks.Read");
     assert.equal(primary.method, "GET");
     assert.equal(primary.effect, "read");
     assert.equal(decision(primary.path, primary.method, primary.version).effect, "read");

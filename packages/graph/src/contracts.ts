@@ -426,6 +426,8 @@ export function defineRead(descriptor: ReadSpec) {
   if (op === "tasks.planner.requirements" || version === "beta" && operationId === "planner.tasks.GetDetails") {
     requireSpec(taskData === "requirements");
   }
+  if (op === "tasks.todo.listDelta" || path === "/me/todo/lists/delta") requireSpec(taskData === "listDelta");
+  const taskDeltaPrefer = taskData === "listDelta" ? "odata.maxpagesize=10" : undefined;
   if (taskData !== undefined) {
     requireSpec(spec.method === "GET" && spec.skipSelect && !binary && !spec.filter &&
       (!isTaskDelta(taskData) || spec.skipTop));
@@ -551,7 +553,7 @@ export function defineRead(descriptor: ReadSpec) {
         groupMail: spec.groupMail, groupMailHelpers: groupMail?.helpers, groupMailSelect: groupMail?.select,
         sharedMember: spec.sharedMember, sharedResource: spec.sharedResource, sharedSelect: shared?.adapter.select, sharedHelpers: shared?.helpers,
         ownPlanner: spec.ownPlanner, teamsText: spec.teamsText, teamsUser: spec.teamsUser, teamsSelf: spec.teamsSelf,
-        binary, binaryHelpers, mailAttachmentHelpers, taskContainer, taskData, deltaExpand: taskData === "delta" ? "details" : undefined, calendarWindowDays: spec.calendarWindow && windowDays, calendarShared: spec.calendarShared,
+        binary, binaryHelpers, mailAttachmentHelpers, taskContainer, taskData, taskDeltaPrefer, deltaExpand: taskData === "delta" ? "details" : undefined, calendarWindowDays: spec.calendarWindow && windowDays, calendarShared: spec.calendarShared,
         workbookHelpers: workbook && target === "drives" ? driveHelpers(operationId, op) :
           workbook ? workbookHelpers(operationId, op, version) : undefined,
         siteSearch: spec.siteSearch, listTitle: spec.listTitle,
@@ -724,7 +726,7 @@ export function defineRead(descriptor: ReadSpec) {
         authority: library.authority, peer: false as const } :
       groupMail && { args, adapter: groupMail, authority: "mail.groups.memberships", peer: false as const };
     return { url, method, body, single, size, project, constrain, skipTop, pagingKey, workbook, binary, taskData,
-      verifyParent, verifyMember, memberLookup, resource, library, sharing, mailDelta, mailDeltaPrefer };
+      verifyParent, verifyMember, memberLookup, resource, library, sharing, mailDelta, mailDeltaPrefer: mailDeltaPrefer ?? taskDeltaPrefer };
   }
 
   const contract = Object.freeze({ operation: Object.freeze(operation), right, transport: Object.freeze(transport), plan, references });

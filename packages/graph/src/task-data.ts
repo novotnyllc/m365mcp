@@ -4,9 +4,9 @@ import type { ReadSpec } from "./contracts.ts";
 import { GraphError, object } from "./mail.ts";
 import { identifiers, type Fields } from "./projection.ts";
 
-export type TaskData = "activity" | "assignments" | "requirements" | "details" | "comments" | "delta" | "todoDelta" | "bucketDelta" | "groupPlanDelta";
+export type TaskData = "activity" | "assignments" | "requirements" | "details" | "comments" | "delta" | "listDelta" | "todoDelta" | "bucketDelta" | "groupPlanDelta";
 export function isTaskDelta(kind?: TaskData) {
-  return kind === "delta" || kind === "todoDelta" || kind === "bucketDelta" || kind === "groupPlanDelta";
+  return kind === "listDelta" || kind === "delta" || kind === "todoDelta" || kind === "bucketDelta" || kind === "groupPlanDelta";
 }
 
 const text = { nullable: "string" } as const;
@@ -27,6 +27,10 @@ const fields = {
     references: [{ alias: text, type: text }],
   },
   comments: { messageType: "string", createdDateTime: "string", deletedTime: text, text },
+  listDelta: {
+    id: "id", removed: "boolean", displayName: { optional: text },
+    isShared: { optional: { nullable: "boolean" } }, isOwner: { optional: { nullable: "boolean" } },
+  },
   todoDelta: {
     id: "id", removed: "boolean", title: { optional: text }, status: { optional: text },
     importance: { optional: text }, lastModifiedDateTime: { optional: text },
@@ -79,6 +83,17 @@ const taskPath = "/planner/tasks/{plannerTask-id}";
 
 export function validateTaskData(spec: ReadSpec & { taskData?: TaskData }) {
   const kind = spec.taskData;
+  if (kind === "listDelta") {
+    if (spec.method === "GET" && spec.skipSelect && spec.skipTop && !spec.filter &&
+        spec.scope === "Tasks.ReadWrite" && spec.source === "To Do" && spec.topic === "tasks.todo" &&
+        spec.op === "tasks.todo.listDelta" && spec.version === "v1.0" && spec.target === "me" &&
+        spec.path === "/me/todo/lists/delta" && spec.documentation === "todotasklist-delta" &&
+        spec.operationId === "v1.0:api/todotasklist-delta.md#GET /me/todo/lists/delta" &&
+        !spec.args && !spec.ids && !spec.matchArgs && !spec.consumes && spec.produces?.field === "id" &&
+        spec.produces.kind === "tasks.todo.deltaList" && spec.paging === "page" && spec.pagingKey === "$skiptoken" &&
+        JSON.stringify(spec.fields) === JSON.stringify(fields.listDelta)) return;
+    throw new Error("Invalid To Do list delta contract");
+  }
   if (spec.method === "GET" && spec.skipSelect && !spec.filter && spec.scope === "Tasks.Read" &&
       (kind === "todoDelta" || kind === "bucketDelta") && spec.paging === "page" && spec.skipTop &&
       JSON.stringify(spec.fields) === JSON.stringify(fields[kind]) && spec.produces?.field === "id") {
@@ -161,6 +176,10 @@ export function taskDeltaLink(value: unknown, first: URL, code: "invalid_cursor"
   const index = value.indexOf("?");
   const url = value.slice(0, index);
   const query = value.slice(index + 1);
+  // The examples put a skip token in a delta link. Only accept the documented
+  // end-of-round token here. A skip token belongs to a next link.
+  if (first.pathname === "/v1.0/me/todo/lists/delta" && url === first.href &&
+      /^(?:%24|\$)deltatoken=[a-zA-Z0-9_-]+={0,2}$/.test(query)) return value;
   if (first.href === deltaUrl && url === deltaUrl &&
       /^(?:(?:%24|\$)expand=details&)?(?:%24|\$)delta[Tt]oken=[a-zA-Z0-9._~-]+(?:%257[eE][a-zA-Z0-9._~-]+)?$/
         .test(query)) return value;
@@ -340,6 +359,10 @@ export function taskRow(kind: TaskData, row: unknown, oid?: string): unknown {
   }
   if (kind === "groupPlanDelta") return { id: row.id, removed: false, title: row.title };
   if (kind === "bucketDelta") return { id: row.id, removed: false, name: row.name };
+  if (kind === "listDelta") {
+    const { id, displayName, isShared, isOwner } = row;
+    return { id, removed: false, displayName, isShared, isOwner };
+  }
   if (kind === "todoDelta") {
     const { id, title, status, importance, lastModifiedDateTime } = row;
     return { id, title, status, importance, lastModifiedDateTime, removed: false };
