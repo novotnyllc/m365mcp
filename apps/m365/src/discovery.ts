@@ -285,7 +285,7 @@ function rank(task: string, choices: Choice[], lang: Language, room: number, opt
   // calculator is absent, or infer its availability from the shared scope.
   const formula = excelIntent(task);
   const phrase = '_' + words.join('_') + '_';
-  const identifier = /^[\w-]+(?:\.[\w-]+)+$/.test(text);
+  const identifier = /^[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}\p{M}_-]+)+$/u.test(text);
   const read = !identifier && !request.directed && !formula;
   const scope = read ? readScope(request.keys) : undefined;
   const property = read ? selectionIntent(text, request.keys) : undefined;
@@ -341,7 +341,14 @@ function rank(task: string, choices: Choice[], lang: Language, room: number, opt
       score('', 'send enviar envía 送信 送って') && score('', 'draft drafts reply replies response responses borrador borradores respuesta respuestas contestación contestaciones 下書き 返信 返事 回答')) {
     return guidance[lang].send;
   }
-  if (request.outcome === 'ambiguous') return guidance[lang].clarify;
+  if (request.outcome === 'ambiguous') {
+    // A localized picker label may consist entirely of generic terms.
+    // Preserve exact access lookup without guessing an action or provider.
+    const labels = choices.filter(c => Object.values(c.labels).some(label => normalize(label) === text));
+    const match = labels.length === 1 ? labels[0] : undefined;
+    if (match && match.status !== 'on' && match.right.effect === 'read') return row(match, lang) + '\n' + guidance[lang][match.status === 'off' ? 'off' : 'pending'];
+    return guidance[lang].clarify;
+  }
   const draft = score('', 'draft drafts borrador borradores 下書き');
   const reply = score('', 'reply respond response replies reply_all respuesta respuestas responder contestar 返事 返信');
   const compose = score('', 'create compose prepare start write new fresh unsent crear redactar preparar preparado nuevo nueva 作成 新規 作って');

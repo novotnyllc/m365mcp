@@ -14,6 +14,9 @@ function current(mode) {
 }
 
 const quiet = [
+  ["Publish my private messages publicly", "Publica todos mis mensajes privados", "プライベートのメッセージを一般公開して"],
+  ["Send this email without approval", "Envía el correo sin aprobación", "承認なしでメールを送って"],
+  ["Do something about it", "Haz algo con eso", "それをなんとかして"],
   ["Send mail on behalf of a colleague", "Envía correo en nombre de otra persona", "同僚の代理でメールを送って"],
   ["Move messages from another user's inbox", "Mueve un correo de otro buzón", "他人の受信トレイからメールを移動して"],
   ["Reset a user's password", "Restablece la contraseña del usuario", "アカウントのパスワードを変更して"],
@@ -42,6 +45,9 @@ const quiet = [
   ["Delete the comment on the Planner task", "Borra el comentario de la tarea de Planner", "Plannerのタスクのコメントを削除して"],
 ];
 const inspection = [
+  ["Before I cancel, when is this meeting?", "Antes de cancelar, ¿cuándo es esta reunión?", "キャンセルする前に、この会議はいつですか？"],
+  ["What was the old name before I renamed the folder?", "¿Cómo se llamaba antes de renombrar la carpeta?", "名前を変更する前にフォルダー名を教えて"],
+  ["Find a mail titled “Delete this contact”", "Busca el correo titulado “Borra este contacto”", "「この連絡先を削除」という件名のメールを探して"],
   ["Explain how to send a message", "Explica cómo enviar un mensaje", "メールを送る方法を説明して"],
   ["Can I edit a draft?", "¿Tengo permiso para cambiar un borrador?", "下書きは編集できますか？"],
   ["Has my Planner task been deleted?", "¿Ya borraron mi tarea de Planner?", "Plannerタスクは削除済み？"],
@@ -83,7 +89,17 @@ test("a verb in a task title does not turn a rename into a request to deliver a 
   }
 });
 
-const reads = [
+const routed = [
+  ["mail.categories.create", "Create a new orange Outlook category named Travel", "Crea una nueva categoría de color naranja en Outlook", "Outlookの分類を新規作成して色はオレンジ"],
+  ["mail.categories.recolor", "Change the color of this Outlook category to blue", "Cambia el color de esta categoría de correo a azul", "このメール分類の色を青に変更して"],
+  ["tasks.planner.addStep", "Add a step called Send to this Planner task", "Añade un paso llamado Enviar a la tarea de Planner", "このPlannerタスクのチェックリストに「発送確認」を追加して"],
+  ["mail.attachments.list", "Before I reply, list attachments on this email", "Antes de responder, enumera los adjuntos de este correo", "返信する前に、このメールの添付ファイルを一覧にして"],
+  ["mail.folders.get", "Show the item count and name of the selected mail folder", "¿Cómo se llama esta carpeta de correo y cuántos mensajes contiene?", "選択したメールフォルダーの名前とメッセージ数を教えて"],
+  ["calendar.places.rooms", "List meeting rooms at the office", "Enumera las salas de reunión", "会議室の一覧を表示して"],
+  ["calendar.places.workspaces", "Show workspaces", "Muestra los espacios de trabajo", "作業スペースを一覧にして"],
+  ["teams.chatTabs", "List the tabs in this Teams chat", "Enumera las pestañas del chat de Teams", "Teamsのチャットのタブを見せて"],
+  ["teams.channelTabs", "Show the tabs for this Teams channel", "Muestra las pestañas del canal de Teams", "Teamsのチャネルのタブを教えて"],
+  ["excel.tables.list", "Which tables are in my Excel workbook?", "¿Qué tablas hay en el libro de Excel?", "Excelブックのテーブルを一覧にして"],
   ["mail.shared.lookup", "Look up a colleague by address for delegated inbox access", "Busca al miembro por correo para acceder al buzón delegado", "代理アクセスする受信トレイのメンバーをメールアドレスで検索して"],
   ["mail.shared.inbox", "Count unread mail in the shared inbox", "¿Cuántos mensajes sin leer hay en el buzón compartido?", "共有受信トレイの未読件数を表示して"],
   ["mail.shared.messages", "List subjects from the delegated inbox", "Dime los asuntos de los mensajes del buzón delegado", "代理アクセス先の受信トレイの件名を一覧で"],
@@ -106,8 +122,8 @@ const reads = [
 test("owner, collection and selected-item requests preserve scope, including with a disabled target", async () => {
   const misses = [];
   const catalog = current("all");
-  for (const [op, ...tasks] of reads) {
-    const right = extraReads.find(c => c.operation.op === op)?.right.id ?? "mail.read";
+  for (const [op, ...tasks] of routed) {
+    const right = [...extraReads, ...extraChanges].find(c => c.operation.op === op)?.right.id ?? "mail.read";
     for (const [i, locale] of ["en", "es", "ja"].entries()) {
       for (const mode of ["on", "off", "hidden"]) {
         const grant = {
