@@ -292,16 +292,21 @@ function equivalentRead(sourceId: string, reason: string): Resolution {
   return { ...transport, path, version: "beta", sourceId, transportId: transport.id, kind: "alternate", reason };
 }
 
-function change(sourceId: string, familyEffect: string, preflightId: string | null, op: string, reason: string) {
+function change(sourceId: string, familyEffect: string, preflightId: string | readonly string[] | null, op: string, reason: string) {
   const contract = changes.find(entry => entry.right.id === op);
   assert(contract, "missing reviewed Tasks change " + op);
-  const { transport, preflights: [read] } = contract;
-  if (!preflightId) assert(op === "tasks.todo.createList" && !read);
-  else assert(read);
+  const { transport, preflights } = contract;
+  const checks = typeof preflightId === "string" ? [preflightId] : preflightId ?? [];
+  assert.equal(checks.length, preflights.length);
+  assert(checks.length || op === "tasks.todo.createList");
   return {
     ...transport, kind: "selected" as const, sourceId, familyEffect, transportId: op, reason,
-    preflights: read && preflightId ? [{ ...read, sourceId: preflightId, transportId: read.id,
-      reason: "Verify the selected " + read.documentation + " ID, display fields and available version before " + op + "." }] : [],
+    preflights: preflights.map((read, index) => {
+      const sourceId = checks[index];
+      assert(sourceId);
+      return { ...read, sourceId, transportId: read.id,
+        reason: "Verify the selected " + read.documentation + " ID, display fields and available version before " + op + "." };
+    }),
   };
 }
 
@@ -405,6 +410,8 @@ export const resolutions: readonly Resolution[] = [
     "Add a named bucket to the verified plan with the documented fixed order hint. Require the matching plan ID in the receipt."),
   change("v1.0:planner.UpdateBuckets", "update", "v1.0:planner.GetBuckets", "tasks.planner.renameBucket",
     "Check the bucket's own name and ETag and update only name."),
+  change("v1.0:planner.tasks.UpdateDetails", "update", ["v1.0:planner.GetTasks", "v1.0:planner.tasks.GetDetails"],
+    "tasks.planner.addStep", "Verify the task title and its details ETag. Add only one fresh unchecked entry under a generated key."),
   { ...change(...plannerEdit, "tasks.planner.renameTask", "Send only title against the verified Planner task ETag."),
     siblings: [change(...plannerEdit, "tasks.planner.completeTask", "Set only percentComplete to 100 under that task's ETag.")] },
   change("v1.0:planner.DeleteTasks", "delete", "v1.0:planner.GetTasks", "tasks.planner.deleteTask",

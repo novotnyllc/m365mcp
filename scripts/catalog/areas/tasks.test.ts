@@ -176,6 +176,14 @@ test("each Tasks change proves its exact field authority and preflight separatel
       assert.equal(proof.path, "/me/todo/lists");
       continue;
     }
+    if (transport.id === "tasks.planner.addStep") {
+      assert.deepEqual(proof.preflights?.map(p => p.sourceId), ["v1.0:planner.GetTasks", "v1.0:planner.tasks.GetDetails"]);
+      const details = proof.preflights?.[1];
+      assert.equal(details?.authority, proof.authority);
+      assert.equal(details?.scope, proof.scope);
+      assert.equal(details?.path, proof.path);
+      assert.equal(details?.consumer, transport.operationId);
+    }
     const [preflight] = proof.preflights ?? [];
     assert.ok(preflight);
     assert.equal(preflight.sourceId, prefix + transport.preflights[0]?.operationId);
