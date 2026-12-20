@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { policy } from "@m365mcp/broker/src/state.ts";
+import { fixture } from "@m365mcp/broker/test/flow.mjs";
 import { deploymentPolicy, packPolicy, unpackPolicy } from "../src/deployed-policy.ts";
 import { programRight } from "../src/program-policy.ts";
 import { releasePins } from "../src/release-pins.ts";
@@ -61,16 +62,22 @@ test("the deployed inventory is a bounded, release-specific encoding of only the
 
 test("ambiguous sources, unsupported authority, duplicate fields and oversized UTF-8 all fail closed", () => {
   for (const values of [["*"], ["all"], ["Mail.Read"], ["mail.read", "mail.read"], ["unknown.action"], [null]]) {
-    assert.throws(() => packPolicy(JSON.stringify(plain(values))), /Invalid deployed policy/);
+    const source = JSON.stringify(plain(values));
+    assert.throws(() => packPolicy(source), /Invalid deployed policy/);
+    assert.throws(() => deploymentPolicy(source), /Invalid deployed policy/);
   }
   for (const patch of [
-    { approved: ["not.reviewed"] }, { reviewed: ["Unknown.Scope"], approved: [] },
+    { approved: ["Mail.Send"], reviewed: ["User.Read"] },
+    { approved: ["Unknown.Scope"], reviewed: ["Unknown.Scope"] },
+    ...["*", "profile", "openid", "offline_access", "email", "Mail.Read Mail.Send",
+      "https://graph.microsoft.com/Mail.Read"].map(scope => ({ reviewed: [scope], approved: [] })),
     { invited: [identity, identity] }, { invited: ["anyone"] }, { label: "" }, { label: "unsafe\nname" },
     { unexpected: true }, { approved: ["Mail.Read", "Mail.Read"] },
   ]) {
     const source = plain();
     Object.assign(source.tenants[tenant], patch);
     assert.throws(() => packPolicy(JSON.stringify(source)), /Invalid deployed policy/);
+    assert.throws(() => deploymentPolicy(JSON.stringify(source)), /Invalid deployed policy/);
   }
   for (const value of [
     raw.replace('"version":', '"version":"test","version":'),
@@ -83,6 +90,54 @@ test("ambiguous sources, unsupported authority, duplicate fields and oversized U
     assert.throws(() => deploymentPolicy(value));
   }
   assert.throws(() => packPolicy(raw.replace("synthetic", "語".repeat(1000))));
+});
+
+test("plain recovery can retain a wider token ceiling without restoring dropped rights on upgrade", async t => {
+  const f = fixture(t);
+  t.after(() => f.db.db.close());
+  const read = release.rights.find(r => r.id === "mail.read");
+  const retired = { ...read, id: "prior.read", scopes: ["Prior.Read"] };
+  const local = ["User.Read", "Mail.Read"];
+  const wider = [...local, "Prior.Read"];
+  Object.assign(f.options, { audience: "https://graph.microsoft.com", baseScopes: ["User.Read"], rights: [read, retired] });
+  Object.assign(f.tenant, { rights: [read.id, retired.id], approved: wider, reviewed: wider });
+  f.upstream.fields.expires_in = 300;
+  f.restart(); // Simulate the previous release whose catalog included both operations.
+  const prior = await f.connect(f.tenant.rights);
+  const source = () => JSON.stringify(f.policy);
+  assert.throws(() => deploymentPolicy(source()), /Invalid deployed policy/);
+  f.tenant.rights = [read.id];
+  assert.throws(() => deploymentPolicy(source()), /Invalid deployed policy/);
+  f.tenant.approved = local;
+  f.policy.version = "recovery";
+  assert.equal(deploymentPolicy(source()), source());
+  assert.throws(() => packPolicy(source()), /Invalid deployed policy/);
+  f.options.rights = [read];
+  f.restart();
+  f.upstream.fields.scope = wider.join(" ");
+  const renewed = await f.refresh(prior.refresh_token);
+  assert.equal(renewed.status, 200);
+  const request = f.upstream.calls.at(-1);
+  assert.equal(request.get("grant_type"), "refresh_token");
+  assert.equal(request.get("scope"), local.map(s => f.options.audience + "/" + s).join(" ") + " openid profile offline_access");
+  const { access_token } = await renewed.json();
+  const retained = await (await f.call(access_token)).json();
+  assert.deepEqual(retained.rights, [read.id]);
+  assert.deepEqual(retained.eligible, { [read.id]: "on" });
+
+  // Even a later catalog reintroducing the operation does not inherit approval.
+  f.options.rights = [read, retired];
+  f.restart();
+  assert.deepEqual((await (await f.call(access_token)).json()).eligible, retained.eligible);
+  assert.equal((await f.review([retired.id])).status, 400);
+  f.tenant.rights = [read.id, retired.id];
+  f.restart();
+  assert.deepEqual((await (await f.call(access_token)).json()).eligible, { [read.id]: "on", [retired.id]: "admin-pending" });
+  f.tenant.approved = wider;
+  f.restart();
+  const restored = await (await f.call(access_token)).json();
+  assert.deepEqual(restored.eligible, { [read.id]: "on", [retired.id]: "off" });
+  assert.deepEqual(restored.rights, [read.id]);
 });
 
 test("snapshot or map drift, stale integrity, altered bits and noncanonical representations are rejected", () => {
