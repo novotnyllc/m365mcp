@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { classify } from "./families.ts";
 import { area } from "./areas/files.ts";
-import { resourceEvidence, siteEvidence } from "./provenance-resources.ts";
+import { calendarEvidence, resourceEvidence, siteEvidence } from "./provenance-resources.ts";
 import type { Source } from "./families.ts";
 
 const root = "/drives/{drive-id}/root/children";
@@ -62,4 +62,26 @@ test("site ID link requires the same operation, selector, documented key and del
   assert.throws(() => siteEvidence(version, resource, api.replace(key, "root"), evidence));
   assert.throws(() => siteEvidence(version, resource.replace("siteId", "path"), api, evidence));
   assert.throws(() => siteEvidence(version, resource, api, { ...evidence, pageScopes: new Map() }));
+});
+
+test("calendar matrix never mixes a user's delegated permissions with a group's", () => {
+  const page = [
+    "| Calendar | Delegated (work or school account) | Application |",
+    "| user calendar | Calendars.ReadBasic, Calendars.Read, Calendars.ReadWrite | Other.Read |",
+    "| group calendar | Group.Read.All, Group.ReadWrite.All | Other.Read |",
+  ].join("\n");
+  const user: Source = {
+    id: "beta:me.GetCalendar", version: "beta", kind: "operation", operationId: "me.GetCalendar",
+    topic: "Calendar", subgroup: "calendar", method: "GET", path: "/me/calendar", documentation: ["calendar-get"],
+    grouped: [], selector: "me", parameters: [], body: false, unusual: false, scopes: [],
+  };
+  const group = { ...user, path: "/groups/{group-id}/calendar", id: "beta:groups.GetCalendar" };
+  const evidence = { sources: [user, group], pageScopes: new Map([["beta:api/calendar-get.md", []]]) };
+  const [a, b] = calendarEvidence("beta", "calendar-get", page, evidence);
+  assert.deepEqual(a?.scopes, ["Calendars.ReadBasic", "Calendars.Read", "Calendars.ReadWrite"]);
+  assert.deepEqual(b?.scopes, ["Group.Read.All", "Group.ReadWrite.All"]);
+  assert.notEqual(a?.page, b?.page);
+  assert.throws(() => calendarEvidence("beta", "calendar-get", page.replace("Delegated", "Other"), evidence));
+  assert.throws(() => calendarEvidence("beta", "calendar-get", page.replace("Calendars.ReadBasic", "Group.Read.All"), evidence));
+  assert.throws(() => calendarEvidence("beta", "calendar-get", page, { ...evidence, sources: [{ ...user, path: "/me/events" }] }));
 });

@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { documentationSource, families, type Area, type Evidence, type Source } from "./catalog/families.ts";
 import { extraChanges, extraReads } from "../packages/graph/src/registry.ts";
 import { resolvePending, resolveSources, trustedChanges, trustedReads, verifyCoverage, type Resolution } from "./catalog/resolution.ts";
-import { resourceEvidence, siteEvidence } from "./catalog/provenance-resources.ts";
+import { calendarEvidence, resourceEvidence, siteEvidence } from "./catalog/provenance-resources.ts";
 import { provenance } from "./catalog/provenance.ts";
 import { scope } from "./catalog/scope.ts";
 import { reference, reconcile, template, verbs, type Omission } from "./catalog/docs.ts";
@@ -244,7 +244,11 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
   const resourceSources = resources.map(row => row.source);
   const siteLinks = versions.map(v => siteEvidence(v, readFileSync(join(resourceDir(v), "site.md"), "utf8"),
     readFileSync(join(resourceDir(v), "../api/site-get.md"), "utf8"), evidence));
-  const pins = { metadata: lock.metadata.commit, docs: lock.docs.commit, digest, resources, siteLinks };
+  const calendarLinks = versions.flatMap(v => (["calendar-get", "calendar-list-events"] as const).flatMap(slug =>
+    calendarEvidence(v, slug, readFileSync(join(resourceDir(v), "../api/" + slug + ".md"), "utf8"), evidence)));
+  assert.equal(calendarLinks.length, 28, "changed calendar evidence set");
+  for (const link of calendarLinks) pageScopes.set(link.page, link.scopes);
+  const pins = { metadata: lock.metadata.commit, docs: lock.docs.commit, digest, resources, siteLinks, calendarLinks };
   if (mode === "--provenance") return {
     ...pins, candidates: provenance(evidence),
     locked: lock.selected.map(s => ({
@@ -263,7 +267,7 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
     proofs.set(area.topic, resolutions);
   }
   if (mode === "--families") return { ...pins, pageScopes: Object.fromEntries(pageScopes), families: families(areas, sources) };
-  const linked = new Map(siteLinks.map(link => [link.source.id, link.source]));
+  const linked = new Map([...siteLinks, ...calendarLinks].map(link => [link.source.id, link.source]));
   const groups = families(areas, [...sources.map(s => linked.get(s.id) ?? s), ...resourceSources]);
 
   const reads = trustedReads(extraReads);

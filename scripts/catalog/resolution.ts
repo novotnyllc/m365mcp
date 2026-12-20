@@ -87,8 +87,9 @@ function validateCandidate(source: Source, candidate: Candidate, pages: Readonly
     text(method) && method === source.method && text(path) && path === source.path, "source route mismatch");
   assert(candidate.target === path.split("/")[1], "source target mismatch");
   assert(text(documentation) && matchesPage(source, documentation), "unrelated documentation");
-  assert(text(scope) && source.scopes.includes(scope) &&
-    pages.get(version + ":api/" + documentation + ".md")?.includes(scope), "missing delegated scope on cited page");
+  const page = version + ":api/" + documentation + ".md";
+  const scopes = pages.get(page + "#" + source.id) ?? pages.get(page);
+  assert(text(scope) && source.scopes.includes(scope) && scopes?.includes(scope), "missing delegated scope on cited page");
 }
 
 function compare(source: Source, proof: Candidate, transport: Transport) {
