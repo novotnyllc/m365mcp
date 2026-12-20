@@ -167,3 +167,52 @@ test("missing or stale versions, completed tasks and ambiguous receipts never ca
   await assert.rejects(send());
   assert.deepEqual(calls.filter(call => call.method !== "GET").map(call => call.method), ["DELETE", "POST"]);
 });
+
+test("posting a Planner comment requires its own right and a current task review", async t => {
+  const { calls, queue, change, grant, plannerTaskId, todoTaskId } = await fixture(t);
+  const op = "planner.postComment";
+  const content = "I checked the estimates.";
+  const args = { plannerTaskId, content };
+  const rights = grant.rights.filter(right => right.id !== "tasks." + op);
+  assert.ok(rights.some(right => right.id === "tasks.planner.renameTask" && right.scopes.includes("Tasks.ReadWrite")));
+  assert.throws(() => change(op, args, { ...grant, rights }), { code: "unavailable" });
+  for (const value of ["<b>Hello</b>", "a&amp;b", "@team", "a.test", "https://a.test", "a\nb", "a".repeat(1025)]) {
+    assert.throws(() => change(op, { ...args, content: value }), { code: "invalid_arguments" });
+  }
+  assert.throws(() => change(op, { ...args, plannerTaskId: planner.id }));
+  assert.throws(() => change(op, { ...args, mentions: [] }));
+  await assert.rejects(change(op, { ...args, plannerTaskId: todoTaskId }).review());
+  assert.equal(calls.length, 0);
+  queue.push(current(planner), current({ ...planner, title: "Different" }));
+  const stale = change(op, args);
+  const prior = await stale.review();
+  await stale.review();
+  assert.throws(() => stale.prepare(prior, "synthetic"));
+  assert.ok(calls.splice(0).every(call => call.method === "GET"));
+
+  const receipt = { id: "newComment", parentEntityId: planner.id, content, mentions: [] };
+  for (const response of [receipt, { ...receipt, parentEntityId: "other" }, { ...receipt, mentions: [{}] },
+    { ...receipt, content: "Other" }, undefined]) {
+    queue.push(current(planner));
+    if (response) queue.push(Response.json(response, { status: 201 }));
+    const action = change(op, args);
+    const review = await action.review();
+    assert.deepEqual(review.fields.map(field => field.label), ["plannerTaskId", "Current title", "New content", "Concurrency"]);
+    assert.equal(review.fields[2]?.value, JSON.stringify(content));
+    const send = action.prepare(review, "synthetic");
+    assert.deepEqual(await send(), response === receipt ? { status: "Completed", id: receipt.id } : { status: "Unknown" });
+    assert.throws(() => action.prepare(review, "synthetic"));
+    await assert.rejects(send());
+    assert.equal(calls.length, 2);
+    const [get, post] = calls.splice(0);
+    assert.ok(get && post);
+    const task = "https://graph.microsoft.com/beta" + plannerPath;
+    assert.equal(decodeURIComponent(get.url), task + "?$select=id,title");
+    assert.equal(get.method, "GET");
+    assert.equal(post.url, task + "/messages");
+    assert.equal(post.method, "POST");
+    assert.equal(post.redirect, "manual");
+    assert.equal(post.headers.get("If-Match"), null);
+    assert.equal(await post.text(), JSON.stringify({ content }));
+  }
+});

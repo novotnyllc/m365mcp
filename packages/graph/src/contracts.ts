@@ -3,6 +3,7 @@ import { z } from "zod";
 import { GraphError, object, type Operation } from "./mail.ts";
 import { fieldName, identifier, identifiers, projection, type Fields } from "./projection.ts";
 import { calendarChecks, calendarWindow, namedCalendar, schedulePolicy, scheduleQuery, smtp, smtpList, windowDays } from "./calendar-guard.ts";
+import { taskRow, validateTaskData, type TaskData } from "./task-data.ts";
 import { mediaSpec, type Media } from "./media.ts";
 import { fileChecks } from "./file-evidence.ts";
 import { workbookFields, workbookHelpers } from "./workbook.ts";
@@ -24,7 +25,7 @@ export type ReadSpec = ReferenceRules & {
   version: "v1.0" | "beta"; path: string; operationId: string; documentation: string;
   fields: Fields; paging: "single" | "page"; args?: Readonly<Record<string, Arg>>; ids?: Bindings;
 } & (
-  { method: "GET"; binary?: Media; skipSelect?: true; skipTop?: true; pagingKey?: "$skip" | "$skiptoken" | "$skipToken";
+  { method: "GET"; taskData?: TaskData; binary?: Media; skipSelect?: true; skipTop?: true; pagingKey?: "$skip" | "$skiptoken" | "$skipToken";
     calendarWindow?: true; calendarShared?: boolean;
     workbook?: true; expandParent?: "parentNotebook" | "parentSectionGroup" | "parentSection";
     tenantSite?: true; ownNotebook?: true; sharedNotebook?: true; customContactFolder?: true;
@@ -226,6 +227,12 @@ export function defineRead(descriptor: ReadSpec) {
     /^[a-zA-Z][\w-]*(?:\.[\w-]+)+$/.test(scope));
   const { schema, params, binaryHelpers } = parameters(spec);
   const binary = spec.method === "GET" ? spec.binary : undefined;
+  const taskData = spec.method === "GET" ? spec.taskData : undefined;
+  if (taskData !== undefined) {
+    requireSpec(spec.method === "GET" && spec.skipSelect && !binary && !spec.filter &&
+      (taskData !== "delta" || spec.skipTop && spec.pagingKey === "$skipToken"));
+    validateTaskData(spec);
+  }
   requireSpec(schema.safeParse(spec.example).success);
   if (spec.method === "GET" && spec.calendarWindow) calendarWindow(spec.example);
   if (spec.method === "POST" && spec.schedule) scheduleQuery(spec.example);
@@ -294,7 +301,8 @@ export function defineRead(descriptor: ReadSpec) {
   if (spec.method === "GET" && spec.workbookEvidence) for (const key of workbookFields) select.add(key);
   if (spec.method === "GET" && spec.fileEvidence) for (const key of fileChecks) select.add(key);
   const continuation = !single && method === "GET" && !workbook;
-  const result = `{items:${fields.type}[],complete:boolean${continuation ? ",cursor?:string" : ""}}`;
+  const cursors = continuation ? ",cursor?:string" + (taskData === "delta" ? ",deltaCursor?:string" : "") : "";
+  const result = `{items:${fields.type}[],complete:boolean${cursors}}`;
   const operation: Operation & { terms: string; example: Record<string, unknown> } = {
     op, right: op, effect, topic: spec.topic, source: spec.source, label: spec.label, terms: spec.terms,
     example, args: z.toJSONSchema(external), result, signature: `${op}(${params}) -> ${result}`,
@@ -306,7 +314,7 @@ export function defineRead(descriptor: ReadSpec) {
     ...(spec.method === "POST" && { sideEffectFree: spec.sideEffectFree }),
     preconditions: JSON.stringify({ args: spec.args, ids: spec.ids, produces, consumes,
       ...(spec.method === "GET" ? { filter: spec.filter, skipSelect: spec.skipSelect,
-        binary, binaryHelpers, calendarWindowDays: spec.calendarWindow && windowDays, calendarShared: spec.calendarShared,
+        binary, binaryHelpers, taskData, deltaExpand: taskData === "delta" ? "details" : undefined, calendarWindowDays: spec.calendarWindow && windowDays, calendarShared: spec.calendarShared,
         workbookHelpers: workbook ? workbookHelpers(operationId, op) : undefined,
         expandParent: spec.expandParent, tenantSite: spec.tenantSite, ownNotebook: spec.ownNotebook,
         customContactFolder: spec.customContactFolder, sharedNotebook: spec.sharedNotebook,
@@ -391,7 +399,7 @@ export function defineRead(descriptor: ReadSpec) {
       if (spec.method === "GET" && spec.ownNotebook && property(row, ["userRole"]) !== "Owner") {
         throw new GraphError("provider_error");
       }
-      const item = fields.project(row);
+      const item = fields.project(taskData ? taskRow(taskData, row) : row);
       if (spec.method === "GET" && spec.tenantSite) {
         const ids = property(row, ["sharepointIds"]);
         const [, site, web] = String(item.id).toLowerCase().split(",");
@@ -409,7 +417,7 @@ export function defineRead(descriptor: ReadSpec) {
     }
     const pagingKey = spec.method === "GET" && spec.channelToken ? "channel" :
       spec.method === "GET" ? spec.pagingKey ?? "graph" : "graph";
-    return { url, method, body, single, size, project, constrain, skipTop, pagingKey, workbook, binary };
+    return { url, method, body, single, size, project, constrain, skipTop, pagingKey, workbook, binary, taskData };
   }
 
   const contract = Object.freeze({ operation: Object.freeze(operation), right, transport: Object.freeze(transport), plan, references });

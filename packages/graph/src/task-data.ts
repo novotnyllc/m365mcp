@@ -1,0 +1,129 @@
+import { parseFragment, type DefaultTreeAdapterTypes as Tree } from "parse5";
+import type { ReadSpec } from "./contracts.ts";
+import { GraphError, object } from "./mail.ts";
+import type { Fields } from "./projection.ts";
+
+export type TaskData = "details" | "comments" | "delta";
+const text = { nullable: "string" } as const;
+const fields = {
+  details: {
+    description: text,
+    checklist: [{ title: "string", isChecked: "boolean" }],
+    references: [{ alias: text, type: text }],
+  },
+  comments: { messageType: "string", createdDateTime: "string", deletedTime: text, text },
+  delta: {
+    id: "id", removed: "boolean", title: { optional: text },
+    percentComplete: { optional: { nullable: "number" } }, dueDateTime: { optional: text },
+  },
+} as const satisfies Record<TaskData, Fields>;
+
+export function taskFields(kind: TaskData): Fields {
+  return structuredClone(fields[kind]);
+}
+
+const deltaPath = "/me/planner/tasks/delta";
+const deltaUrl = "https://graph.microsoft.com/beta" + deltaPath;
+const taskPath = "/planner/tasks/{plannerTask-id}";
+
+export function validateTaskData(spec: ReadSpec & { taskData?: TaskData }) {
+  const kind = spec.taskData;
+  if (spec.method === "GET" && spec.skipSelect && !spec.filter && spec.scope === "Tasks.Read" &&
+      spec.source === "Planner" && kind && Object.hasOwn(fields, kind) &&
+      JSON.stringify(spec.fields) === JSON.stringify(fields[kind])) {
+    if (kind === "delta") {
+      if (spec.op === "tasks.planner.assignedDelta" && spec.version === "beta" && spec.target === "me" &&
+          spec.path === deltaPath && spec.documentation === "plannertask-delta" &&
+          spec.operationId === "beta:api/plannertask-delta.md#GET " + deltaPath &&
+          !spec.args && !spec.ids && !spec.matchArgs && !spec.consumes && spec.produces?.field === "id" &&
+          spec.produces.kind === "tasks.planner.deltaTask" && spec.paging === "page" &&
+          spec.skipTop && spec.pagingKey === "$skipToken") return;
+    } else if (spec.target === "planner" && spec.ids?.["plannerTask-id"] === "plannerTaskId" &&
+        spec.consumes?.plannerTaskId?.kind === "tasks.planner.task" && spec.consumes.plannerTaskId.global &&
+        !spec.produces) {
+      if (kind === "details" && spec.op === "tasks.planner.details" && spec.version === "v1.0" &&
+          spec.operationId === "planner.tasks.GetDetails" && spec.documentation === "plannertaskdetails-get" &&
+          spec.path === taskPath + "/details" && spec.matchArgs?.id === "plannerTaskId" && spec.paging === "single") return;
+      if (kind === "comments" && spec.op === "tasks.planner.comments" && spec.version === "beta" &&
+          spec.operationId === "planner.tasks.ListMessages" && spec.documentation === "plannertask-list-messages" &&
+          spec.path === taskPath + "/messages" && spec.matchArgs?.parentEntityId === "plannerTaskId" &&
+          spec.paging === "page" && spec.skipTop && spec.pagingKey === "$skipToken") return;
+    }
+  }
+  throw new Error("Invalid Planner data contract");
+}
+
+// The assigned-task example returns a fixed details expansion in the state URL.
+// Preserve its spelling byte for byte and never project the expanded details.
+export function taskDeltaLink(value: unknown, first: URL, code: "invalid_cursor" | "provider_error"): string {
+  if (first.href !== deltaUrl || typeof value !== "string" || !value.startsWith(deltaUrl + "?") ||
+      value.length > 8192 ||
+      !/^(?:(?:%24|\$)expand=details&)?(?:%24|\$)delta[Tt]oken=[a-zA-Z0-9._~-]+(?:%257[eE][a-zA-Z0-9._~-]+)?$/
+        .test(value.slice(deltaUrl.length + 1))) throw new GraphError(code);
+  return value;
+}
+
+function plain(value: unknown) {
+  if (typeof value !== "string" || !value.isWellFormed()) throw new GraphError("provider_error");
+  if (value.length > 4096) throw new GraphError("too_large");
+  // Never promote a URL or markup to display text via an alias or decoded entity.
+  return /[<>]|(?:[a-z][\w+.-]*:|%3a)?(?:\/\/|%2f%2f)|\b(?:www\.|mailto:|data:|javascript:)|[\p{Cf}\p{Cc}]/iu
+    .test(value.replace(/[\n\r\t]/g, "")) ? null : value;
+}
+
+function comment(value: unknown) {
+  if (typeof value !== "string" || !value.isWellFormed()) throw new GraphError("provider_error");
+  if (value.length > 8192) throw new GraphError("too_large");
+  let text = "";
+  const queue: Tree.Node[] = [parseFragment(value)];
+  for (let node = queue.pop(); node; node = queue.pop()) {
+    if ("value" in node) text += node.value;
+    if ("tagName" in node) {
+      if (!/^(div|p|br|b|strong|i|em|u|span|ul|ol|li|a)$/.test(node.tagName) ||
+          node.attrs.some(a => node.tagName !== "a" || a.name !== "href")) return null;
+      if (/^(div|p|br|li)$/.test(node.tagName)) text += "\n";
+    }
+    if ("childNodes" in node) queue.push(...node.childNodes.slice().reverse());
+  }
+  return plain(text.trim());
+}
+
+function entries(value: unknown) {
+  if (!object(value)) throw new GraphError("provider_error");
+  const entries = Object.entries(value);
+  if (entries.length > 100) throw new GraphError("too_large");
+  return entries;
+}
+
+export function taskRow(kind: TaskData, row: unknown): unknown {
+  if (!object(row)) throw new GraphError("provider_error");
+  if (kind === "details") {
+    return {
+      description: row.description == null ? null : plain(row.description),
+      checklist: entries(row.checklist).map(([key, step]) => {
+        if (!/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(key) || !object(step)) throw new GraphError("provider_error");
+        return { title: plain(step.title), isChecked: step.isChecked };
+      }),
+      references: entries(row.references).map(([key, ref]) => {
+        if (!/^https?(?:%3a|:)\/\/[^\s]+$/i.test(key) || !object(ref)) throw new GraphError("provider_error");
+        return { alias: ref.alias == null ? null : plain(ref.alias), type: ref.type == null ? null : plain(ref.type) };
+      }),
+    };
+  }
+  if (kind === "comments") {
+    // The beta list example uses deletedTime and the schema uses deletedDateTime.
+    // Require explicit evidence that the message is live before displaying text.
+    const { messageType, createdDateTime } = row;
+    const deletedTime = row.deletedTime ?? row.deletedDateTime ?? null;
+    const live = deletedTime === null && (row.deletedTime === null || row.deletedDateTime === null);
+    return { messageType, createdDateTime, deletedTime,
+      text: live && messageType === "richTextHtml" && row.content != null ? comment(row.content) : null };
+  }
+  const removed = row["@removed"];
+  if (removed !== undefined) {
+    if (!object(removed) || (removed.reason !== "deleted" && removed.reason !== "changed")) throw new GraphError("provider_error");
+    return { id: row.id, removed: true };
+  }
+  const { id, title, percentComplete, dueDateTime } = row;
+  return { id, title, percentComplete, dueDateTime, removed: false };
+}
