@@ -1,10 +1,11 @@
 import type { Right } from "@m365mcp/broker/src/oauth.ts";
 import { isReadContract, type ReadContract } from "@m365mcp/graph/src/contracts.ts";
+import { contentProjection } from "./content-policy.ts";
 import { workload } from "./discovery.ts";
 
 type Text = ReadContract["operation"]["label"];
 type Topic = { title: Text; separate?: true; impact: Pick<Text, "es" | "ja"> & { en?: string } };
-export type ReadChoice = Right & { readChoice: Topic & { topic: string; label: Text } };
+export type ReadChoice = Right & { readChoice: Topic & { topic: string; label: Text; content: boolean } };
 
 // Titles and impact are reviewed by topic. Every action retains its own grant and localized label.
 const topics = new Map<string, Topic>([
@@ -252,12 +253,24 @@ const content = new Map<string, Topic>([
     title: { en: "Read text ranges", es: "Leer fragmentos de texto", ja: "テキストの範囲を読む" },
     impact: { es: "Leer un intervalo limitado de bytes de tus archivos .txt locales.", ja: "自分のローカル .txt ファイルから指定範囲のバイトを読み取ります。" },
   }],
-  ["files.textDownload", {
+  ["tasks.planner.details", {
     separate: true,
-    title: { en: "Download text ranges", es: "Descargar fragmentos de texto", ja: "テキストの範囲をダウンロード" },
-    impact: { es: "Descargar un intervalo limitado de bytes de tus archivos .txt locales.", ja: "自分のローカル .txt ファイルから指定範囲のバイトをダウンロードします。" },
+    title: { en: "Read task details", es: "Leer detalles de tareas", ja: "タスクの詳細を読む" },
+    impact: { es: "Leer la descripción, los títulos y el estado de la lista de comprobación y las etiquetas de referencia de una tarea de Planner. No se incluyen enlaces ni identidades.", ja: "Planner タスクの説明、チェックリストの項目名と状態、参照ラベルを読み取ります。リンクや個人の識別情報は含みません。" },
+  }],
+  ["tasks.planner.comments", {
+    separate: true,
+    title: { en: "Read task comments", es: "Leer comentarios de tareas", ja: "タスクのコメントを読む" },
+    impact: { es: "Leer el texto y las horas de los comentarios de una tarea de Planner. Se oculta el texto eliminado o no compatible.", ja: "Planner タスクのコメント本文と投稿時刻を読み取ります。削除済みのメッセージや未対応の形式の本文は表示しません。" },
   }],
 ]);
+
+export function programLabels(id: string): Text {
+  const topic = id.endsWith(".programs") && topics.get(id.slice(0, -".programs".length));
+  if (!topic) throw new Error("Unreviewed program topic");
+  const { en, es, ja } = topic.title;
+  return { en: "Run JavaScript · " + en, es: "Ejecutar JavaScript · " + es, ja: "JavaScript を実行 · " + ja };
+}
 
 // Pass only reviewed, explicitly selected registrations. This module never imports the offline catalog.
 export function readChoices(reads: readonly ReadContract[]): readonly ReadChoice[] {
@@ -270,13 +283,14 @@ export function readChoices(reads: readonly ReadContract[]): readonly ReadChoice
         operation.effect !== "read" || right.effect !== "read" || seen.has(right.id)) {
       throw new Error("Missing or ambiguous read choice");
     }
+    const body = contentProjection(right.id, contract.transport.projection, section.separate);
     seen.add(right.id);
     const impact = right.id === "people.reporting.directReports" ? {
       es: "Ver los nombres y correos de quienes dependen de ti. Microsoft exige acceso a los datos básicos de los perfiles de toda la organización.",
       ja: "直属の部下の名前とメールアドレスを表示します。Microsoft は組織全体のプロフィールの基本情報を読み取る権限を要求します。",
     } : section.impact;
     return Object.freeze({
-      ...right, readChoice: Object.freeze({ ...section, impact, topic: operation.topic, label: operation.label }),
+      ...right, readChoice: Object.freeze({ ...section, impact, content: body, topic: operation.topic, label: operation.label }),
     });
   });
 }
