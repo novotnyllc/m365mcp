@@ -25,7 +25,8 @@ function route(version: string, method: string, path: string) {
   return version + " " + method + " " + path;
 }
 
-export function provenance({ sources, unsupported, pageScopes }: Evidence) {
+export function provenance({ sources, unsupported, pageScopes, operationEvidence }: Evidence) {
+  const byId = new Map(sources.map(s => [s.id, s]));
   const exact = Map.groupBy(sources, source => source.method && source.path
     ? route(source.version, source.method, source.path) : undefined);
   const workbooks = Map.groupBy(sources, shape);
@@ -43,10 +44,15 @@ export function provenance({ sources, unsupported, pageScopes }: Evidence) {
       ? exact.get(route(source.version, source.method, source.path))?.filter(r => r.id !== source.id).map(r => r.id) ?? [] : [];
     const navigation = source.kind === "operation" ? source.grouped.flatMap(path =>
       exact.get(route(source.version, source.method, path))?.filter(r => r.id !== source.id).map(r => r.id) ?? []) : [];
+    const scopeConflicts = [...twins, ...alternates].filter(id => {
+      const other = byId.get(id);
+      return other && source.scopes.length && other.scopes.length && !other.scopes.some(s => source.scopes.includes(s));
+    });
     const key = shape(source);
     const related = key ? workbooks.get(key)?.filter(r => r.kind !== source.kind).map(r => r.id) : undefined;
     return {
-      sourceId: source.id, topic: source.topic, references,
+      sourceId: source.id, topic: source.topic, references, operationEvidence: operationEvidence?.get(source.id),
+      ...(scopeConflicts.length && { scopeConflicts }),
       alternates, twins, navigation, workbookCandidates: related,
       evidence: !references.length ? "generated-unlinked" :
         references.every(r => r.workAccount === "unsupported") ? "delegation-unsupported" :

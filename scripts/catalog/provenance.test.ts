@@ -16,15 +16,18 @@ test("Excel hints preserve selector, version, verb, nesting and argument boundar
   }
   const request = "GET /me/drive/items/{}/workbook/worksheets/{}/Range(<address>)";
   const first = page(request);
-  const twin = page(request, "another");
+  const twin = { ...page(request, "another"), scopes: ["Files.Read"] };
   const alternate = page(request, "sheet", "beta");
   const [record, document] = provenance({
+    operationEvidence: new Map([[operation.id, { url: "https://learn.microsoft.com/graph/api/example" }]]),
     sources: [operation, first, twin, alternate, page(request.replace("GET", "PATCH")),
       page(request.replace("worksheets/{}/", "")), page(request.replace("(<address>)", "()"))],
     pageScopes: new Map([["v1.0:api/sheet.md", ["Files.ReadWrite"]]]),
   });
   assert.deepEqual(record?.workbookCandidates, [first.id, twin.id]);
   assert.deepEqual(record?.references, []);
+  assert.equal(record?.operationEvidence?.url, "https://learn.microsoft.com/graph/api/example");
+  assert.deepEqual(document?.scopeConflicts, [twin.id]);
   assert.equal(record?.evidence, "generated-unlinked");
   assert.deepEqual(document?.twins, [twin.id]);
   assert.deepEqual(document?.alternates, [alternate.id]);
