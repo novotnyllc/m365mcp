@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { boundedText, parseUniqueJSON } from "@m365mcp/broker/src/body.ts";
-import { GraphError, object, plan, rights } from "./mail.ts";
+import { isReadContract, type ReadContract } from "./contracts.ts";
+import { GraphError, object, operations, plan, rights } from "./mail.ts";
 
 export { GraphError };
 
@@ -12,7 +13,7 @@ export type GraphGrant = {
   revision: number;
   rev: string;
   policyVersion: string;
-  rights: readonly { id: string; revision: string; effect: string; scopes: readonly string[] }[];
+  rights: readonly { id: string; revision: string; effect: string; scopes: readonly string[]; limits?: unknown }[];
   recheck(): void;
   dispatch<T>(id: string, prepare: (bearer: string) => () => Promise<T>): Promise<T>;
 };
@@ -32,6 +33,7 @@ const cursorPattern = /^[A-Za-z0-9_-]{22,128}$/;
 const ttl = 600_000;
 const encoder = new TextEncoder();
 const [read] = rights;
+type ReadStep = ReturnType<typeof plan> | ReturnType<ReadContract["plan"]>;
 
 function nextLink(value: unknown, first: URL, code: "invalid_cursor" | "provider_error") {
   if (typeof value !== "string" || value.length > 8192 || /[^!-~]|[#;\\]|%(?![0-9a-f]{2})/i.test(value)) {
@@ -97,7 +99,17 @@ export class MailReader {
   readonly #sql: Sql;
   readonly #active = new Map<AbortController, { mailbox: string; lineage: string }>();
 
-  constructor(storeFor: (grant: GraphGrant) => CursorStore, sql: Sql) {
+  readonly #extra = new Map<string, ReadContract>();
+
+  constructor(storeFor: (grant: GraphGrant) => CursorStore, sql: Sql, extraReads: readonly ReadContract[] = []) {
+    for (const contract of extraReads) {
+      if (!isReadContract(contract)) throw new Error("Untrusted Graph read contract");
+      const { op } = contract.operation;
+      if (this.#extra.has(op) || read.id === op || operations.some(item => item.op === op)) {
+        throw new Error("Duplicate Graph read operation");
+      }
+      this.#extra.set(op, contract);
+    }
     this.#storeFor = storeFor;
     this.#sql = sql;
     sql.exec(`CREATE TABLE IF NOT EXISTS mail_quota (
@@ -164,21 +176,24 @@ export class MailReader {
     };
   }
 
-  async #fetch(grant: GraphGrant, step: ReturnType<typeof plan>, page: { url: string; expiresAt: number }, signal?: AbortSignal) {
+  async #fetch(grant: GraphGrant, right: string, step: ReadStep, page: { url: string; expiresAt: number }, signal?: AbortSignal) {
     const deadline = Date.now() + 12_000;
     for (let attempt = 0; ; attempt++) {
       signal?.throwIfAborted();
-      const result = await grant.dispatch(read.id, bearer => {
+      const result = await grant.dispatch(right, bearer => {
         signal?.throwIfAborted();
         const headers = new Headers({ Authorization: `Bearer ${bearer}`, Accept: "application/json" });
-        if (step.single) headers.set("Prefer", 'outlook.body-content-type="text"');
+        const body = "body" in step ? step.body : undefined;
+        if (body !== undefined) headers.set("Content-Type", "application/json");
+        if (right === read.id && step.single) headers.set("Prefer", 'outlook.body-content-type="text"');
         const controller = new AbortController();
         const request = new Request(page.url, {
-          method: step.method, headers, redirect: "manual",
+          method: step.method, headers, body, redirect: "manual",
           signal: AbortSignal.any([controller.signal, AbortSignal.timeout(Math.max(1, deadline - Date.now())),
             ...(signal ? [signal] : [])]),
         });
         return this.prepareMail(grant, controller, async throttle => {
+          signal?.throwIfAborted();
           if (Date.now() >= page.expiresAt) throw new GraphError("invalid_cursor");
           if (Date.now() >= deadline) throw new GraphError("provider_error");
           try {
@@ -210,22 +225,28 @@ export class MailReader {
 
   async read(grant: GraphGrant, op: string, args: unknown, cursor?: string, signal?: AbortSignal): Promise<Page> {
     grant.recheck();
-    if (!grant.rights.some(r => r.id === read.id && r.effect === read.effect && r.revision === read.revision &&
-        read.scopes.every(s => r.scopes.includes(s)))) throw new GraphError("unavailable");
-    const step = plan(op, args);
+    const extra = this.#extra.get(op);
+    const right = extra?.right ?? read;
+    if (!grant.rights.some(r => r.id === right.id && r.effect === "read" && r.revision === right.revision &&
+        right.scopes.every(s => r.scopes.includes(s)) && (!extra || r.limits === extra.right.limits))) {
+      throw new GraphError("unavailable");
+    }
+    const step = extra ? extra.plan(args) : plan(op, args);
+    const pageable = !step.single && step.method === "GET";
     const { tid, oid } = grant.identity;
     const binding = JSON.stringify([grant.lineage, grant.generation, grant.revision, grant.rev, grant.policyVersion,
-      tid, oid, grant.clientId, read.id, read.revision, transportRevision, op, step.url.href]);
+      tid, oid, grant.clientId, right.id, right.revision, transportRevision, op, step.url.href,
+      ...(extra ? [extra.right.limits] : [])]);
     let page = { url: step.url.href, expiresAt: Infinity, seen: 0 };
     if (cursor !== undefined) {
-      if (step.single || typeof cursor !== "string" || !cursorPattern.test(cursor)) throw new GraphError("invalid_cursor");
+      if (!pageable || typeof cursor !== "string" || !cursorPattern.test(cursor)) throw new GraphError("invalid_cursor");
       page = resume(await this.#storeFor(grant).get(grant.lineage, cursor), binding, step.url);
     }
-    const data = await this.#fetch(grant, step, page, signal);
+    const data = await this.#fetch(grant, right.id, step, page, signal);
     signal?.throwIfAborted();
     const rows = step.single ? [data] : data.value;
     const link = data["@odata.nextLink"];
-    if (!Array.isArray(rows) || rows.length > step.size || (step.single && link !== undefined)) {
+    if (!Array.isArray(rows) || rows.length > step.size || (!pageable && link !== undefined)) {
       throw new GraphError("provider_error");
     }
     const next = link === undefined ? undefined : nextLink(link, step.url, "provider_error");
@@ -242,6 +263,7 @@ export class MailReader {
       result.cursor = await this.#storeFor(grant).put(grant.lineage, record, expiresAt, () => grant.recheck());
       if (!cursorPattern.test(result.cursor)) throw new GraphError("provider_error");
     }
+    signal?.throwIfAborted();
     grant.recheck();
     return result;
   }

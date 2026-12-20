@@ -7,6 +7,7 @@ import { operations, rights } from "@m365mcp/graph/src/catalog.ts";
 import { effects } from "../../apps/m365/src/effects.ts";
 import { plan, rights as readRights } from "@m365mcp/graph/src/mail.ts";
 import { createDiscovery } from "../../apps/m365/src/discovery.ts";
+import { topicSchema } from "../../apps/m365/src/tools.ts";
 import { mcp } from "../../apps/m365/src/mcp.ts";
 
 const version = "2026-07-28";
@@ -241,14 +242,17 @@ async function expanded(grant, list, summary) {
       const id = group + ".read";
       return {
         right: { ...rights[0], id }, labels: { ja: "項目".repeat(18) },
-        actions: [{ topic: group + ".items" }],
+        actions: [{ op: id, right: id, effect: "read", topic: group + ".items" }],
       };
     });
   const directory = createDiscovery(additions);
   const all = [...readRights, ...additions.map(option => option.right)];
   const current = { ...grant, rights: all, eligible: all.map(right => ({ ...right, status: "on" })) };
   const descriptors = structuredClone(list);
-  descriptors.tools[1].inputSchema.properties.topic.enum.push(...additions.map(o => o.actions[0].topic));
+  const properties = descriptors.tools[1].inputSchema.properties;
+  const expandedTopics = [...new Set([...properties.topic.enum, ...directory.topics(current)])];
+  properties.topic = topicSchema(expandedTopics);
+  assert.deepEqual(properties.topic, { type: "string", minLength: 1, maxLength: 128 });
   const text = await directory.discover(current, { locale: "ja" }, {});
   for (const right of all) assert.ok(text.includes("\n" + right.id + " "));
   const frame = result => size(JSON.stringify({ jsonrpc: "2.0", id: 1, result }));
@@ -288,6 +292,7 @@ export async function measure() {
     }
     assert.equal(Boolean(list.tools[2].inputSchema.properties.intentId), grant.rights === rights);
     const enabled = permitted(grant);
+    assert.deepEqual(list.tools[1].inputSchema.properties.topic.enum, [...new Set(enabled.map(a => a.topic))]);
     for (const locale of ["en", "es", "ja"]) {
       const prompts = enabled.map(action => [action.op, action.label[locale]]);
       exactLabels.push(await score(grant, "warm", locale, prompts));
