@@ -325,3 +325,39 @@ test("a substituted proposal, stale execution revision or changed contract canno
   assert.ok(!(await f.consent(old)).ok);
   assert.equal(calls.length, 0);
 });
+
+test("an ambiguous beta dispatch retains its receipt without a fallback after route replacement", async t => {
+  const { f, connect, preview, calls, restart } = setup(t);
+  const account = await connect();
+  const route = effectRoutes.find(entry => entry.path === "/me/sendMail");
+  const original = route.version;
+  const intentId = newIntentId();
+  try {
+    route.version = "beta";
+    f.graph = () => new Response(null, { status: 503 });
+    const proposal = await account.propose(send, intentId);
+    assert.match(await (await f.consent(await preview(proposal))).text(), /Unknown/);
+  } finally {
+    route.version = original;
+  }
+  restart();
+  assert.equal((await account.propose(send, intentId)).status, "Unknown");
+  assert.deepEqual(calls.map(request => new URL(request.url).pathname), ["/beta/me/sendMail"]);
+});
+
+test("a reduction after dispatch withholds the result and preserves the claim across a revision change", async t => {
+  const { f, connect, preview, calls, ledger } = setup(t);
+  const account = await connect(["mail.read", send.op]);
+  const page = await f.review([send.op], account.access);
+  const proposal = await account.propose();
+  f.graph = async () => {
+    await f.consent(page);
+    return accepted();
+  };
+  const response = await f.consent(await preview(proposal));
+  assert.equal(response.status, 400);
+  assert.doesNotMatch(await response.text(), /Accepted|Unknown/);
+  f.options.handle = async (_, grant) => Response.json(await ledger.status(grant, proposal.intentId));
+  assert.equal((await (await f.call(account.access)).json()).status, "Unknown");
+  assert.equal(calls.length, 1);
+});
