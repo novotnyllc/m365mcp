@@ -3,7 +3,7 @@ import test from "node:test";
 import { fixture } from "@m365mcp/broker/test/flow.mjs";
 import { extraReads } from "@m365mcp/graph/src/registry.ts";
 import { calculations } from "@m365mcp/graph/src/reads/excel.ts";
-import { officeReads, textRange } from "@m365mcp/graph/src/reads/files.ts";
+import { officeReads, rootSearch, textRange } from "@m365mcp/graph/src/reads/files.ts";
 import { actions } from "@m365mcp/graph/src/changes/mail-actions.ts";
 import { removalRight } from "@m365mcp/graph/src/mail-effect-contracts.ts";
 import { rights } from "@m365mcp/graph/src/catalog.ts";
@@ -211,6 +211,28 @@ test("unsubscribe needs a message reference, reading, sending and removal as fou
   assert.deepEqual(result.rights.sort(), ids.sort());
 });
 
+test("drive search requires its own choice and explains the limits of the metadata returned", async t => {
+  const [search] = readChoices([rootSearch]);
+  const browse = pick("files.drives.list", "files.drive.root.children.list");
+  assert.ok(!select([search]).includes('name="right"'));
+  assert.equal(search.readChoice.separate, true);
+  assert.equal(search.readChoice.content, false);
+  const options = [...browse, search];
+  for (const [language, warning, metadata] of [
+    ["en", "name-only", "metadata"], ["es", "más que el nombre", "metadatos"], ["ja", "名前以外", "メタデータ"],
+  ]) {
+    const html = select(options, { language, selected: browse.map(r => r.id) });
+    assert.match(html, /data-access="individual"[^>]*name="right" value="files\.drive\.root\.search"/);
+    assert.ok(!html.includes('value="files.drive.root.search" checked'));
+    const { description } = describeChoice(search, language);
+    assert.ok(html.includes(description) && description.includes(warning) && description.includes(metadata));
+  }
+  const f = configure(t, options);
+  const ids = browse.map(r => r.id);
+  const grant = await f.connect(ids);
+  assert.deepEqual((await (await f.call(grant.access_token)).json()).rights.sort(), ids.sort());
+});
+
 test("file browsing never opts into byte ranges or any saved Office format", async t => {
   const roots = pick("files.drives.list", "files.drive.root.children.list");
   const contracts = [textRange, ...officeReads];
@@ -299,6 +321,81 @@ test("shared notebooks and private page text require separate, matching producer
   }
 });
 
+test("shared OneNote metadata and personal page text never enable shared page text", async t => {
+  const path = pick("onenote.sharedNotebooks", "onenote.sharedNotebookSections", "onenote.sharedPages");
+  const [shared] = pick("onenote.sharedText");
+  const personal = registered.filter(r => r.id.startsWith("onenote.") && !r.id.startsWith("onenote.shared"));
+  const choices = [...path, ...personal, shared];
+  assert.deepEqual(shared.requiresAny, [["onenote.sharedPages"]]);
+  for (const missing of path) {
+    assert.ok(!select(choices.filter(r => r !== missing)).includes('value="onenote.sharedText"'));
+  }
+  const ids = choices.filter(r => r !== shared).map(r => r.id);
+  for (const language of ["en", "es", "ja"]) {
+    const html = select(choices, { language, selected: ids });
+    assert.match(html, /data-access="individual"[^>]*name="right" value="onenote\.sharedText"/);
+    assert.ok(!html.includes('value="onenote.sharedText" checked'));
+    const { description } = describeChoice(shared, language);
+    assert.match(description, /shared|compartido|共有/);
+    assert.match(description, /links|enlaces|リンク/i);
+    assert.ok(html.includes(description));
+  }
+  const f = configure(t, choices);
+  const grant = await f.connect(ids);
+  assert.deepEqual((await (await f.call(grant.access_token)).json()).rights.sort(), ids.sort());
+});
+
+test("a chat topic is a separate decision from chats, rosters and inline metadata", () => {
+  const [topic] = pick("teams.chat");
+  const hosted = pick("teams.chatHosted", "teams.postHosted", "teams.replyHosted");
+  const metadata = registered.filter(r => r.id.startsWith("teams.") && !r.readChoice.separate);
+  assert.ok(topic.readChoice.content && topic.readChoice.separate);
+  assert.ok(!select([topic]).includes('value="teams.chat"'));
+  for (const language of ["en", "es", "ja"]) {
+    const html = select([...metadata, topic], { language, selected: metadata.map(r => r.id) });
+    assert.ok(!html.includes('value="teams.chat" checked'));
+    const { description } = describeChoice(topic, language);
+    assert.match(description, /topic|tema|トピック/);
+    assert.match(description, /untrusted|confianza|信頼/);
+    assert.ok(html.includes(description));
+    for (const row of hosted) {
+      const detail = describeChoice(row, language).description;
+      assert.match(detail, /without downloading|sin descargar|ダウンロード/);
+      assert.ok(html.includes(detail));
+    }
+  }
+});
+
+test("Teams rosters and message lists do not authorize presence or any of the three message bodies", async t => {
+  const options = registered.filter(r => r.id.startsWith("teams."));
+  const metadata = options.filter(r => !r.readChoice.separate);
+  const ids = metadata.map(r => r.id);
+  const messages = pick("teams.chatMessage", "teams.post", "teams.reply");
+  const [presence] = pick("teams.memberPresence");
+  assert.deepEqual(presence.scopes, ["Presence.Read.All"]);
+  assert.deepEqual(presence.requiresAny, [["teams.chatMember"]]);
+  assert.ok(!select(options.filter(r => r.id !== "teams.chatMembers")).includes('value="teams.memberPresence"'));
+  for (const language of ["en", "es", "ja"]) {
+    const html = select(options, { language, selected: ids });
+    for (const row of [presence, ...messages]) {
+      assert.ok(row.readChoice.separate);
+      assert.ok(html.includes(`value="${row.id}"`) && !html.includes(`value="${row.id}" checked`));
+      const { description } = describeChoice(row, language);
+      assert.ok(html.includes(description));
+      if (row === presence) assert.match(description, /organization|organización|組織/);
+      else {
+        assert.ok(row.readChoice.content);
+        assert.match(description, /mentions|menciones|メンション/);
+        assert.match(description, /attachment|adjuntos|添付/);
+        assert.match(description, /untrusted|confianza|信頼/);
+      }
+    }
+  }
+  const f = configure(t, options);
+  const grant = await f.connect(ids);
+  assert.deepEqual((await (await f.call(grant.access_token)).json()).rights.sort(), ids.sort());
+});
+
 test("site terminology requires both its own selection and a visible site lookup", () => {
   const terms = registered.filter(r => r.readChoice.topic === "sharepoint.taxonomy");
   assert.ok(terms.length >= 4 && terms.every(r => r.readChoice.separate && r.scopes.includes("TermStore.Read.All")));
@@ -309,7 +406,7 @@ test("site terminology requires both its own selection and a visible site lookup
 
 test("every projected string is classified and content needs an independent decision", () => {
   assert.ok(!registered.some(r => r.id === "files.textDownload"));
-  const body = pick("tasks.planner.details", "tasks.planner.comments", "onenote.text", "meetings.transcripts.content");
+  const body = pick("tasks.planner.details", "tasks.planner.comments", "onenote.text", "onenote.sharedText", "meetings.transcripts.content");
   const metadata = registered.filter(r => !r.readChoice.separate);
   for (const language of ["en", "es", "ja"]) {
     const html = select(registered, { language, selected: metadata.map(r => r.id) });

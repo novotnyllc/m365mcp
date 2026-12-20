@@ -5,7 +5,7 @@ import { GraphError, id, object } from "./mail.ts";
 import { referenceExample, referencePattern, type Consumes } from "./references.ts";
 import { backoff, graphObject, type GraphGrant, type MailReader } from "./transport.ts";
 
-export type OneNoteChangeSpec = { notesAction: "createPage" | "appendPage" };
+export type OneNoteChangeSpec = { notesAction: "createPage" | "appendPage" | keyof typeof containers };
 
 const section = "/me/onenote/sections/{onenoteSection-id}";
 const page = "/me/onenote/pages/{onenotePage-id}";
@@ -34,9 +34,9 @@ function escape(value: string) {
     .replaceAll('"', "&quot;").replaceAll("'", "&#39;").replaceAll("\n", "<br/>");
 }
 
-function wire(url: URL, bearer: string, controller: AbortController, method: "GET" | "POST" | "PATCH", body?: string) {
+function wire(url: URL, bearer: string, controller: AbortController, method: "GET" | "POST" | "PATCH", body?: string, json = false) {
   const headers = new Headers({ Authorization: "Bearer " + bearer, Accept: "application/json" });
-  if (method !== "GET") headers.set("Content-Type", method === "POST" ? "text/html; charset=utf-8" : "application/json");
+  if (method !== "GET") headers.set("Content-Type", method === "POST" && !json ? "text/html; charset=utf-8" : "application/json");
   return new Request(url, { method, ...(method !== "GET" && { body }), headers, redirect: "manual",
     signal: AbortSignal.any([controller.signal, AbortSignal.timeout(12_000)]) });
 }
@@ -47,14 +47,18 @@ async function send(request: Request, throttle: (wait: number) => void) {
   return response;
 }
 
+function rejected(response: Response): EffectOutcome {
+  void response.body?.cancel().catch(() => {});
+  if (!response.redirected) {
+    if ([404, 409, 410, 412].includes(response.status)) return { status: "Rejected", conflict: true };
+    if ([400, 401, 403, 405, 413, 415, 422, 429].includes(response.status)) return { status: "Rejected" };
+  }
+  return { status: "Unknown" };
+}
+
 async function outcome(response: Response, status: number, title: string | undefined, sectionId: string): Promise<EffectOutcome> {
-  if (response.redirected || response.status !== status) {
-    void response.body?.cancel().catch(() => {});
-    if (!response.redirected) {
-      if ([404, 409, 410, 412].includes(response.status)) return { status: "Rejected", conflict: true };
-      if ([400, 401, 403, 405, 413, 415, 422, 429].includes(response.status)) return { status: "Rejected" };
-    }
-  } else if (status === 204) {
+  if (response.redirected || response.status !== status) return rejected(response);
+  if (status === 204) {
     if (!response.body) return { status: "Completed" };
   } else {
     const data = await graphObject(response, 201);
@@ -66,9 +70,12 @@ async function outcome(response: Response, status: number, title: string | undef
 }
 
 export function defineOneNoteChange(spec: OneNoteChangeSpec) {
-  requireValid(Object.keys(spec).length === 1 && Object.hasOwn(spec, "notesAction") &&
-    (spec.notesAction === "createPage" || spec.notesAction === "appendPage"));
+  requireValid(Object.keys(spec).length === 1 && Object.hasOwn(spec, "notesAction"));
   const { notesAction } = spec;
+  if (notesAction !== "createPage" && notesAction !== "appendPage") {
+    requireValid(typeof notesAction === "string" && Object.hasOwn(containers, notesAction));
+    return defineContainerChange(notesAction);
+  }
   const create = notesAction === "createPage";
   const op = "onenote." + notesAction;
   const scope = create ? "Notes.Create" : "Notes.ReadWrite";
@@ -223,4 +230,163 @@ export function defineOneNoteChange(spec: OneNoteChangeSpec) {
     return { right: op, transportRevision: limits, args: structuredClone(values), lock: digest([section, refs.sectionId]), review, prepare };
   }
   return Object.freeze({ right, operation, transport, preflights, guidance, plan, requiresRights, requiresProof: true });
+}
+
+const notebooks = "/me/onenote/notebooks";
+const notebookPath = notebooks + "/{notebook-id}";
+const containers = {
+  createNotebook: {
+    noun: "notebook", topic: "onenote.notebooks", path: notebooks,
+    operationId: "me.onenote.CreateNotebooks", documentation: "onenote-post-notebooks",
+    label: { en: "Create a OneNote notebook", es: "Crear un bloc de OneNote", ja: "OneNote ノートブックを作成" },
+  },
+  createSection: {
+    noun: "section", topic: "onenote.sections", path: notebookPath + "/sections",
+    operationId: "me.onenote.notebooks.CreateSections", documentation: "notebook-post-sections",
+    label: { en: "Create a OneNote section", es: "Crear una sección de OneNote", ja: "OneNote セクションを作成" },
+  },
+  createSectionGroup: {
+    noun: "section group", topic: "onenote.groups", path: notebookPath + "/sectionGroups",
+    operationId: "me.onenote.notebooks.CreateSectionGroups", documentation: "notebook-post-sectiongroups",
+    label: { en: "Create a OneNote section group", es: "Crear un grupo de secciones de OneNote", ja: "OneNote セクション グループを作成" },
+  },
+} as const;
+
+function defineContainerChange(notesAction: keyof typeof containers) {
+  const root = notesAction === "createNotebook";
+  const { noun, topic, path, operationId, documentation, label } = containers[notesAction];
+  const op = "onenote." + notesAction;
+  const displayName = name.max(root ? 128 : 50).regex(root ? /^[^?*\\/:<>|'"\n]+$/u : /^[^?*\\/:<>|&#'"%~\n]+$/u)
+    .refine(value => value === value.trim() && !value.endsWith("."));
+  const schema = root ? z.strictObject({ displayName }) : z.strictObject({
+    notebookId: z.string().regex(referencePattern).describe("Reference from onenote.notebooks"), displayName,
+  });
+  const args = z.toJSONSchema(schema);
+  const ids = root ? {} : { "notebook-id": "notebookId" };
+  const consumes: Consumes = root ? {} : { notebookId: { kind: "onenote.notebook", from: ["onenote.notebooks"] } };
+  const requiresRights = Object.freeze(root ? [] : ["onenote.notebooks"]);
+  const common = { authority: op, version: "v1.0", target: "me", scope: "Notes.Create", paging: "single" } as const;
+  const select = "id,displayName,lastModifiedDateTime,userRole,isShared";
+  const preflights = Object.freeze(root ? [] : [Object.freeze({
+    ...common, id: op + ".preflight", role: "preflight" as const, consumer: operationId, method: "GET" as const,
+    path: notebookPath, operationId: "me.onenote.GetNotebooks", documentation: "notebook-get", effect: "read" as const,
+    projection: JSON.stringify({ fields: select.split(",") }),
+    preconditions: JSON.stringify({ ids, select, userRole: "Owner", consumes }),
+  })]);
+  const transport = Object.freeze({
+    ...common, id: op, role: "change" as const, method: "POST" as const, effect: "write" as const,
+    path, operationId, documentation,
+    projection: JSON.stringify({ id: "id", displayName: "string", ...(root && { userRole: "Owner", isShared: false }) }),
+    preconditions: JSON.stringify({ guard: root ? "create" : "reread", notesAction, args, ids, consumes,
+      fields: ["displayName"], status: 201, encoding: "application/json", requiresRights, preflights }),
+  });
+  const result = "{intentId:string,status:string,approvalUrl?:string,guidance?:string}";
+  const operation = Object.freeze({
+    op, right: op, effect: "write" as const, topic, source: "OneNote", label: Object.freeze(label), args,
+    example: { ...(!root && { notebookId: referenceExample }), displayName: "Travel plans" },
+    terms: Object.values(label).join(" "), result,
+    signature: op + "(" + (root ? "" : "notebookId:string,") + "displayName:string) -> " + result,
+  });
+  const guidance = Object.freeze({
+    consequence: root ? "Create a notebook in your default OneNote location. This does not change sharing."
+      : "Create a " + noun + " in the selected notebook. Everyone with access to the notebook may see its name.",
+    reconcile: "If the result is unknown, check OneNote for the new " + noun + " before trying again to avoid a duplicate.",
+    changed: "Check the destination and name in OneNote before requesting fresh approval.",
+  });
+  const limits = digest([1, transport, guidance, label.en]);
+  const right = Object.freeze({ id: op, revision: "1", effect: "write" as const, label: label.en,
+    description: guidance.consequence, scopes: Object.freeze([common.scope]), limits });
+  const currentBook = parentNotebook.extend({ lastModifiedDateTime: z.iso.datetime({ offset: true }) });
+
+  function plan(grant: GraphGrant, input: unknown, reader: MailReader): EffectPlan {
+    function authorize() {
+      grant.recheck();
+      requireValid(grant.rights.some(r => r.id === op && r.effect === "write" && r.revision === right.revision &&
+        r.limits === limits && r.scopes.length === 1 && r.scopes[0] === common.scope));
+    }
+    authorize();
+    const parsed = schema.safeParse(input);
+    if (!parsed.success) throw new GraphError("invalid_arguments");
+    const values = parsed.data;
+    const body = JSON.stringify({ displayName: values.displayName });
+    let prepared = false;
+    let state: { approved: string; url: URL; notebookId?: string; recheck(): void } | undefined;
+    async function review(): Promise<EffectReview> {
+      authorize();
+      requireValid(!prepared);
+      state = undefined;
+      const proof = "notebookId" in values ? await reader.resolveChange(grant, consumes, { notebookId: values.notebookId }) : undefined;
+      requireValid(root || proof);
+      function recheck() { authorize(); proof?.recheck(); }
+      let current: z.infer<typeof currentBook> | undefined;
+      if (proof) {
+        const notebookId = proof.args.notebookId;
+        requireValid(typeof notebookId === "string" && id.test(notebookId));
+        const url = new URL("https://graph.microsoft.com/v1.0" + notebooks + "/" + encodeURIComponent(notebookId));
+        url.searchParams.set("$select", select);
+        current = await grant.dispatch(op, bearer => {
+          recheck();
+          const controller = new AbortController();
+          const request = wire(url, bearer, controller, "GET");
+          return reader.prepareMail(grant, controller, async throttle => {
+            recheck();
+            const data = await graphObject(await send(request, throttle), 200);
+            const checked = currentBook.safeParse(data);
+            requireValid(checked.success && checked.data.id === notebookId && !Object.hasOwn(data, "@odata.nextLink"));
+            return checked.data;
+          });
+        });
+      }
+      recheck();
+      const review = {
+        title: label.en, target: current ? digest(["onenote", "notebook", current.id])
+          : digest(["onenote", "notebooks", grant.identity.tid, grant.identity.oid]),
+        ...(proof && { expiresAt: proof.expiresAt }),
+        fields: [
+          ...(current ? [
+            { label: "Notebook", value: current.displayName },
+            { label: "Notebook ID", value: current.id },
+            { label: "Shared with others", value: String(current.isShared) },
+            { label: "Last modified", value: current.lastModifiedDateTime },
+            { label: "Concurrency", value: "The destination can change after the last check. There is no atomic version check." },
+          ] : [{ label: "Destination", value: notebooks }]),
+          { label: "New " + noun + " name", value: values.displayName },
+        ],
+        preconditions: { ...(current && { current }), operationId, displayName: values.displayName },
+      };
+      const resolved = current ? path.replace("{notebook-id}", encodeURIComponent(current.id)) : path;
+      state = { approved: JSON.stringify(review), url: new URL("https://graph.microsoft.com/v1.0" + resolved),
+        notebookId: current?.id, recheck };
+      return structuredClone(review);
+    }
+    function prepare(approved: EffectReview, bearer: string) {
+      const current = state;
+      state = undefined;
+      requireValid(!prepared && current && JSON.stringify(approved) === current.approved);
+      prepared = true;
+      current.recheck();
+      const controller = new AbortController();
+      const request = wire(current.url, bearer, controller, "POST", body, true);
+      return reader.prepareMail(grant, controller, async (throttle): Promise<EffectOutcome> => {
+        current.recheck();
+        try {
+          const response = await send(request, throttle);
+          if (response.status !== 201 || response.redirected) return rejected(response);
+          const data = await graphObject(response, 201);
+          if (typeof data.id === "string" && id.test(data.id) && data.id !== current.notebookId &&
+              data.displayName === values.displayName && !Object.hasOwn(data, "@odata.nextLink") &&
+              (root ? data.userRole === "Owner" && data.isShared === false :
+                data.parentNotebook === undefined || object(data.parentNotebook) && data.parentNotebook.id === current.notebookId)) {
+            return { status: "Completed" };
+          }
+        } catch {
+          // An unreadable confirmation does not establish whether creation succeeded.
+        }
+        return { status: "Unknown" };
+      });
+    }
+    return { right: op, transportRevision: limits, args: structuredClone(values),
+      lock: digest([notebooks, "notebookId" in values ? values.notebookId : "me"]), review, prepare };
+  }
+  return Object.freeze({ right, operation, transport, preflights, guidance, plan, requiresRights, requiresProof: !root });
 }

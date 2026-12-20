@@ -116,7 +116,7 @@ test("unexpected verbs, parents, actions and documentation-only paths fail close
 test("reviewed read pairs preserve authority, projection and request shape across versions", () => {
   const reads = resolutions.filter(r => r.kind !== "excluded" && r.effect === "read");
   const selected = reads.filter(r => r.kind === "selected");
-  assert.equal(selected.length, 13);
+  assert.equal(selected.length, 29);
   assert.equal(reads.length, selected.length * 2);
   for (const route of selected) {
     assert.ok(route.kind === "selected");
@@ -126,7 +126,12 @@ test("reviewed read pairs preserve authority, projection and request shape acros
     assert.ok(reason.length > 0);
     assert.equal(proof.method, "GET");
     assert.equal(proof.effect, "read");
-    assert.doesNotMatch(proof.path, /users|groups|filesFolder|deletedTeams|targetedMessages/);
+    if (proof.transportId === "teams.memberPresence") {
+      assert.equal(proof.path, "/users/{user-id}/presence");
+      assert.equal(proof.scope, "Presence.Read.All");
+      assert.deepEqual(JSON.parse(proof.preconditions).consumes,
+        { userId: { kind: "teams.participant", from: ["teams.chatMember"], global: true } });
+    } else assert.doesNotMatch(proof.path, /users|groups|filesFolder|deletedTeams|targetedMessages/);
     const other = resolutions.find(r => r.sourceId === sourceId.replace(/^v1\.0:/, "beta:"));
     assert.ok(other && other.kind === "alternate");
     assert.deepEqual(other, { ...proof, kind: "alternate", version: "beta", sourceId: other.sourceId, reason: other.reason });
@@ -149,10 +154,10 @@ test("reviewed read pairs preserve authority, projection and request shape acros
 
 test("selected actions prove separate mention authorities and one explicit forward destination", () => {
   const actions = resolutions.flatMap(r => r.kind === "selected" && r.effect === "write" ? [r] : []);
-  assert.equal(actions.length, 13);
+  assert.equal(actions.length, 15);
   const all = actions.flatMap(r => [r, ...r.siblings ?? []]);
-  assert.equal(all.length, 16);
-  assert.equal(new Set(all.map(a => a.authority)).size, 16);
+  assert.equal(all.length, 18);
+  assert.equal(new Set(all.map(a => a.authority)).size, 18);
   for (const proof of all) {
     assert.equal(proof.method, "POST");
     assert.equal(proof.authority, proof.transportId);

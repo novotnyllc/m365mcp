@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
-import { changes } from "../../src/changes/mail.ts";
+import { changes, disableRule } from "../../src/changes/mail.ts";
 import { reads } from "../../src/reads/mail.ts";
 import { MailReader, type CursorStore, type GraphGrant } from "../../src/transport.ts";
 
@@ -15,6 +15,10 @@ const folder = {
 const message = {
   producer: "mail.messages.targets", arg: "messageId", select: "id,subject,categories,flag",
   current: { id: "M=", subject: "Plan", categories: ["Travel"], flag: { flagStatus: "notFlagged" } },
+};
+const rule = {
+  producer: "mail.rules.get", arg: "ruleId", select: "id,displayName,isEnabled",
+  current: { id: "R=", displayName: "Receipts", sequence: 3, isEnabled: true, hasError: false, isReadOnly: false },
 };
 const mail = "Mail.ReadWrite";
 const settings = "MailboxSettings.ReadWrite";
@@ -34,10 +38,12 @@ const cases: Case[] = [
       current: { id: "N=", subject: "Trip", createdDateTime: null, lastModifiedDateTime: null, categories: [], hasAttachments: true } } },
   { op: "mail.messages.organize", method: "PATCH", scope: mail, path: "beta/me/messages/M%3D",
     body: { categories: [], flag: { flagStatus: "flagged" } }, target: message },
+  { op: "mail.rules.disable", method: "PATCH", scope: settings, path: "v1.0/me/mailFolders/inbox/messageRules/R%3D",
+    body: { isEnabled: false }, target: rule },
 ];
 
 function contract(op: string) {
-  const entry = changes.find(item => item.operation.op === op);
+  const entry = [...changes, disableRule].find(item => item.operation.op === op);
   assert.ok(entry);
   return entry;
 }
@@ -109,7 +115,7 @@ async function fixture(t: TestContext, op: string, target?: Target) {
 }
 
 test("only the reviewed personal Mail changes are compiled", () => {
-  assert.deepEqual(changes.map(c => c.right.id), cases.map(item => item.op));
+  assert.deepEqual([...changes, disableRule].map(c => c.right.id), cases.map(item => item.op));
   for (const change of changes) {
     assert.equal(change.right.effect, "write");
     assert.deepEqual(Object.keys(change.operation.label), ["en", "es", "ja"]);
@@ -140,7 +146,7 @@ for (const { op, method, scope, path, body, target } of cases) {
       assert.equal(url.origin + url.pathname, "https://graph.microsoft.com/" + path.replace(/\/childFolders$/, ""));
       assert.deepEqual(Object.fromEntries(url.searchParams), { $select: target.select });
       const previous = { ...state };
-      Object.assign(state, target === folder || target.arg === "categoryId" ? { displayName: "Changed" } : { subject: "Changed" });
+      Object.assign(state, target === folder || target === rule || target.arg === "categoryId" ? { displayName: "Changed" } : { subject: "Changed" });
       assert.notDeepEqual(await effect.review(), review);
       assert.throws(() => effect.prepare(review, "synthetic"), { code: "unavailable" });
       Object.assign(state, previous);
@@ -201,4 +207,32 @@ test("organizing a message leaves omitted fields alone and refuses to drop an ex
     assert.deepEqual(await calls.at(-1)?.json(), patch);
     Object.assign(state, { flag: { flagStatus: "notFlagged" } });
   }
+});
+
+test("rule approval can only turn off an enabled Inbox rule and cannot assert success on a contradictory result", async t => {
+  const { calls, answers, plan, state } = await fixture(t, "mail.rules.disable", rule);
+  const off = { isEnabled: false };
+  for (const wrong of [{}, { isEnabled: true }, { isEnabled: 0 }, { isEnabled: "false" },
+    { ...off, sequence: 1 }, { ...off, actions: { forwardTo: [] } }, { ...off, conditions: {} }]) {
+    assert.throws(() => plan(wrong), { code: "invalid_arguments" });
+  }
+  assert.equal(calls.length, 0);
+  for (const displayName of ["", "   ", "\u200b", "Rule\u202e", "Name\nOther", "a".repeat(256)]) {
+    Object.assign(state, { displayName });
+    await assert.rejects(plan(off).review(), { code: "unavailable" });
+  }
+  Object.assign(state, { displayName: "領収書" });
+  const effect = plan(off);
+  const approved = await effect.review();
+  assert.deepEqual(approved.fields.filter(field => /isEnabled/.test(field.label)), [
+    { label: "Current isEnabled", value: "true" }, { label: "New isEnabled", value: "false" },
+  ]);
+  Object.assign(state, off);
+  await assert.rejects(effect.review(), { code: "unavailable" });
+  assert.throws(() => effect.prepare(approved, "synthetic"), { code: "unavailable" });
+  Object.assign(state, { isEnabled: true });
+  const ready = plan(off);
+  answers.push(Response.json(state));
+  assert.deepEqual(await ready.prepare(await ready.review(), "synthetic")(), { status: "Unknown" });
+  assert.equal(calls.filter(c => c.method === "PATCH").length, 1);
 });
