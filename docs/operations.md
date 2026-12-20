@@ -1,0 +1,64 @@
+# Operate the two brokers
+
+Treat M365, Scope Ferry and the private fixture as separate deployments. Keep a private inventory of the account, zone, Worker IDs, active versions, approved code and config digests, SQLite namespaces and migration tags, client and resource IDs, key IDs, policy revisions and rollback targets. Keep secret values in the secret manager. Review every change against the current deployment and the [security contacts](../SECURITY.md).
+
+## Publish a reviewed version
+
+Use the [deployment environment and secret pipe](deploy.md#supply-bindings-once-per-version). Recheck the selected account, Worker name, configuration path and secret item together. Freeze concurrent changes. Verify the existing deployment, live routes and namespace identities before uploading. Keep any restriction already in force. Do not upload a policy that silently restores old invitations or approvals.
+
+For an existing Worker without a pending Durable Object migration, run the following from the approved checkout.
+
+```sh
+"$W" versions upload --dry-run --config "$CFG"
+worker_secrets | "$W" versions upload --config "$CFG" --secrets-file /dev/stdin
+```
+
+Inspect the returned version ID using [binding verification](deploy.md#verify-identity-and-bindings). Before activation, compare the reviewed artifact with the uploaded modules when available. An ETag identifies provider content but does not by itself prove a local build match. If the result is ambiguous, check versions and deployments before considering another upload.
+
+Set `VERSION` to the reviewed upload ID. Confirm that the active version has not changed. Do not split traffic between policy versions sharing the same authority.
+
+```sh
+"$W" versions deploy "$VERSION@100" --config "$CFG"
+```
+
+Require one active version at 100%. [Versions and deployments](https://developers.cloudflare.com/workers/configuration/versions-and-deployments/) handle code and bindings. Check routes and triggers separately. A pending [Durable Object migration](https://developers.cloudflare.com/durable-objects/reference/durable-objects-migrations/) needs an independently reviewed full deploy during closure. Test schema compatibility and recovery first. Never edit applied tags, delete a class to revert code or recreate a Worker to recover its ID.
+
+For the brokers, send a clean request to the protected-resource metadata endpoint through the verified origin to activate the authority. Check the resource, denial cases and current version again. Policy reconciliation happens on authority activation. Uploading a version alone leaves that work pending. A policy change can invalidate outstanding authorizations and require reconnection.
+
+## Close and roll back
+
+1. For a single withdrawal, remove the member or right from the current policy, use a new policy version and activate it. Test denial with previously issued credentials, including refresh. Verify the intended scope of the change across all connections. Restoring an invitation must not restore old grants.
+2. For full suspension of trusted code, publish a new policy with empty `tenants` and activate it under controlled ingress. This invalidates **every grant** in that installation. Expect fresh consent after recovery. Verify denial, then detach ingress. If code or identity is suspect, cut ingress first, suspend federation and follow [incident recovery](recovery.md). Never reopen an untrusted service just to activate policy.
+3. To reverse a domain switch, detach only the affected Custom Domain, check the resulting records and restore the reviewed original record with its exact target, TTL and proxy mode. Remove the binding from the deployment config too. Check TLS and the old destination independently. A prior destination must meet current access restrictions before receiving traffic. Otherwise keep the hostname offline. DNS caches can temporarily send traffic to either origin.
+4. Rebuild the last compatible, reviewed code with **current** keys, restrictions, federation, backend pins and schema. Publish it as a new closed version. A direct version rollback can restore old secrets and policy. Keep the deployed Worker and storage identities. Keep both Ferry identity checks even when reverting the fixture. If current revocations or migration compatibility cannot be established, leave the installation closed and [reconcile offline](recovery.md#dry-review).
+5. Prove the closed policy ran before adding invitations. Under restricted access, retry revoked access and refresh credentials, consumed codes and withdrawn choices. Require continued denial after restart and after a new invitation. Test a new authorized connection separately. For an uncertain downstream effect, reconcile at the destination before resuming. Never repeat a write to diagnose a timeout.
+
+## Limit access during an incident
+
+- Freeze new enrollment by halting invitation changes. Existing invitees can still authorize. To stop their access too, withdraw the affected invitations and activate the new policy.
+- Remove effectful rights such as `fixture.write` while retaining only reviewed reads. Verify denial before dispatch and confirm the read control still works.
+- For a build with guest execution, disable guest admission and remove the loader from the reviewed serving config. Check direct reads separately. If isolated shutdown cannot be verified, suspend the installation.
+
+## Monitor privately
+
+Review provider metrics by Worker and namespace during every rollout and regularly thereafter. Compare requests, failures, CPU, latency, Durable Object duration, storage, row activity and throttling against the prior baseline. Check deployment history, DNS, Worker references and directory trust after administrative changes. Investigate unexpected activity on the private fixture, denied exchanges, repeated refresh failure or rising quota usage. Stop affected access on unexplained changes.
+
+Keep invocation logging, request tails and payload capture disabled. Provider metrics cannot explain every application denial. Use controlled synthetic checks for missing signals. Retain only aggregate counts, coarse reasons, random event IDs, version and timestamps for at most 30 days. Exclude user identifiers, query strings, headers, content, assertions and credentials. Before opening access, record an operator, escalation path, numeric error and cost thresholds, review interval and observation window. Verify any approved alert delivery separately. Use manual checks during the agreed window if alerts are unavailable. A single unexpected dispatch, cross-account result or isolation failure warrants immediate suspension and incident review.
+
+## Cost and capacity
+
+Recheck live rates and the account's existing consumption before launch. The [Workers Paid Standard](https://developers.cloudflare.com/workers/platform/pricing/) minimum is USD 5 per account per month. Monthly allowances are shared. [Durable Object pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/) rounds excess usage to billing units.
+
+| Meter | Included per month | Additional USD |
+| --- | ---: | ---: |
+| Worker requests | 10 million | 0.30 per million |
+| Worker CPU | 30 million ms | 0.02 per million ms |
+| Durable Object requests | 1 million | 0.15 per million |
+| Durable Object duration | 400,000 GB-s | 12.50 per million GB-s |
+| SQLite rows read | 25 billion | 0.001 per million |
+| SQLite rows written | 50 million | 1 per million |
+| SQLite storage | 5 GB-month | 0.20 per GB-month |
+
+[Dynamic Workers](https://developers.cloudflare.com/dynamic-workers/pricing/) require Paid. Each distinct ID and code combination counts once per day. The first 1,000 creations per month are included, then USD 0.002 each. With the full allowance available, 10,000 distinct creations add USD 18 before other usage. CPU and requests also consume Workers allowances. Keep guest execution disabled without a reviewed loader, isolation evidence and enforced admission limits. Never change plans or increase limits automatically.
+
+Each broker uses one named authority. Watch for contention and storage growth even below account allowances. The M365 mail transport limits each mailbox to four concurrent requests and a 10,000-request window using minute buckets. Respect provider throttling and retry delays. These checks do not cap total spend. Count failed requests and retries too. Set a private spending ceiling and review threshold. Reduce invitations, narrow enabled rights or suspend access before exhaustion. Use reviewed edge rate limits and CPU limits where available. Test that authorization callbacks, revocation and recovery still work under those controls.
