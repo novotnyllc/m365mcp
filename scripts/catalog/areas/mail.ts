@@ -1,5 +1,6 @@
 import { recall, unsubscribe } from "../../../packages/graph/src/changes/mail-actions.ts";
 import { changes, disableRule } from "../../../packages/graph/src/changes/mail.ts";
+import { sharedInboxReads } from "../../../packages/graph/src/reads/mail-shared.ts";
 import { reads } from "../../../packages/graph/src/reads/mail.ts";
 import type { Resolution } from "../resolution.ts";
 import type { Area, Family, Rule, Source } from "../families.ts";
@@ -319,7 +320,7 @@ export const area: Area = { topic: "Mail", rules: [
 
 // Bind the exact projected signature to each reviewed source. No continuation or retry can switch versions.
 function select(op: string, sourceId: string, reason: string, alternate?: string): Resolution[] {
-  const transport = reads.find(entry => entry.operation.op === op)?.transport;
+  const transport = [...reads, ...sharedInboxReads].find(entry => entry.operation.op === op)?.transport;
   if (!transport) throw new Error("Missing mail read " + op);
   const { id: transportId, operationId, ...candidate } = transport;
   const omission = sourceId === operationId;
@@ -456,8 +457,6 @@ export const actionResolutions: readonly Resolution[] = [
   },
 ];
 
-export const resolutions: readonly Resolution[] = [...mailboxResolutions, ...actionResolutions];
-
 function disableProof(): Resolution {
   const { operationId: sourceId, id: transportId, ...patch } = disableRule.transport;
   const [check] = disableRule.preflights;
@@ -472,3 +471,15 @@ function disableProof(): Resolution {
   };
 }
 export const ruleResolution = disableProof();
+
+const sharedProof = "v1.0:concepts/outlook-share-messages-folders.md#GET " + sharedInbox;
+export const sharedResolutions: readonly Resolution[] = [
+  ...select("mail.shared.inbox", sharedProof,
+    "Use the selected member's documented Inbox only. Check current membership and require delegated Inbox access separately."),
+  ...select("mail.shared.messages", sharedProof + "/messages",
+    "Bind each message to the selected member and Inbox. Select subjects, categories and follow-up flags without message bodies."),
+  ...select("mail.shared.message", sharedProof + "/messages/{}",
+    "Check the exact member, Inbox and listed message. A message attachment indicator does not grant access to attachments."),
+];
+
+export const resolutions: readonly Resolution[] = [...mailboxResolutions, ...actionResolutions, ruleResolution];

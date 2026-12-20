@@ -20,12 +20,13 @@ const reaction = "teams.team.channels.channel.messages.chatMessage";
 const chatSend = "ChatMessage.Send";
 const channelSend = "ChannelMessage.Send";
 type Source = "chat" | "channel" | "chatMessage" | "post" | "reply";
-type Action = "post" | "reply" | "mention" | "quote" | "react" | "unreact" | "forward";
+type Action = "post" | "reply" | "mention" | "quote" | "react" | "unreact" | "forward" | "hide" | "unhide";
 
 function route(source: Source, action: Action, path: string, operationId: string, documentation: string) {
   const chatSource = source === "chat" || source === "chatMessage";
   return { source, action, path, operationId, documentation, chatSource,
-    scope: chatSource || action === "forward" ? chatSend : channelSend };
+    visibility: action === "hide" || action === "unhide",
+    scope: action === "hide" || action === "unhide" ? "Chat.ReadWrite" : chatSource || action === "forward" ? chatSend : channelSend };
 }
 function react(source: "chatMessage" | "post" | "reply", remove: boolean) {
   const name = remove ? "unsetReaction" : "setReaction";
@@ -35,6 +36,8 @@ function react(source: "chatMessage" | "post" | "reply", remove: boolean) {
   return route(source, remove ? "unreact" : "react", path + "/" + name, parent + "." + name, "chatmessage-" + name.toLowerCase());
 }
 const routes = {
+  hideChat: route("chat", "hide", chat + "/hideForUser", "chats.chat.hideForUser", "chat-hideforuser"),
+  unhideChat: route("chat", "unhide", chat + "/unhideForUser", "chats.chat.unhideForUser", "chat-unhideforuser"),
   postChat: route("chat", "post", chatMessages, "chats.CreateMessages", "chat-post-messages"),
   postChannel: route("channel", "post", messages, "teams.channels.CreateMessages", "channel-post-messages"),
   replyChannel: route("post", "reply", replies, "teams.channels.messages.CreateReplies", "chatmessage-post-replies"),
@@ -52,6 +55,8 @@ type Route = ReturnType<typeof route>;
 export type TeamsChangeSpec = { teamsAction: keyof typeof routes };
 
 const copy: Record<keyof typeof routes, [string, string, string]> = {
+  hideChat: ["Hide this chat for me", "Ocultar este chat para mí", "自分の一覧でこのチャットを非表示にする"],
+  unhideChat: ["Unhide this chat for me", "Volver a mostrar este chat para mí", "自分の一覧にこのチャットを再表示する"],
   postChat: ["Send a message to this chat", "Enviar mensaje al chat", "チャットに送信"],
   postChannel: ["Publish a post in this channel", "Publicar en el canal", "チャネルに投稿"],
   replyChannel: ["Reply to this channel post", "Responder a la publicación", "チャネル投稿に返信"],
@@ -123,7 +128,8 @@ function inspectRoutes(op: string, r: Route) {
   }
   function conversation(destination: boolean) {
     return [
-      get(chat, "chats.chat.GetChat", "chat-get", "Chat.ReadBasic", "id,chatType,topic", false, destination),
+      get(chat, "chats.chat.GetChat", "chat-get", "Chat.ReadBasic",
+        r.visibility ? "id,chatType,topic,viewpoint.isHidden" : "id,chatType,topic", false, destination),
       get(chat + "/members", "chats.ListMembers", "chat-list-members", "Chat.ReadBasic", "@odata.type,userId,tenantId,displayName", false, destination),
     ];
   }
@@ -174,6 +180,10 @@ function preview(r: Route, ids: Snapshot, args: Snapshot, snapshots: Snapshot[],
     const current = take();
     check(current.id === chatId && ["oneOnOne", "group", "meeting"].includes(safe(current.chatType)));
     show(label, { chat: chatId, type: current.chatType, topic: current.topic == null ? null : safe(current.topic) });
+    if (r.visibility) {
+      check(object(current.viewpoint) && current.viewpoint.isHidden === (r.action === "unhide"));
+      show("Visibility", current.viewpoint.isHidden ? "hidden" : "visible");
+    }
     const { value } = take();
     check(Array.isArray(value) && value.length > 0 && value.length <= 10);
     const roster = value.map(user).sort((a, b) => a.id.localeCompare(b.id));
@@ -209,6 +219,7 @@ function preview(r: Route, ids: Snapshot, args: Snapshot, snapshots: Snapshot[],
       text: safe(m.body.content) });
   }
   function body() {
+    if (r.visibility) return { user: { id: grant.identity.oid, tenantId: grant.identity.tid } };
     if (forward) {
       check(ids.targetChatId !== ids.chatId);
       participants(ids.targetChatId, "Destination");
@@ -236,7 +247,8 @@ function preview(r: Route, ids: Snapshot, args: Snapshot, snapshots: Snapshot[],
   }
   const payload = body();
   check(!snapshots.length);
-  show("Concurrency", "Teams can change the message or audience after the last check. This action has no atomic version check.");
+  show("Concurrency", r.visibility ? "The chat or its visibility can change after the last check. There is no atomic version check."
+    : "Teams can change the message or audience after the last check. This action has no atomic version check.");
   const target = ids.targetChatId ?? ids.chatId;
   return { fields, payload, target: hash(target ? ["chats", target] : ["teams", ids.teamId, "channels", ids.channelId]) };
 }
@@ -285,7 +297,7 @@ function compile(teamsAction: TeamsChangeSpec["teamsAction"]) {
   const [en, es, ja] = copy[teamsAction];
   const forward = r.action === "forward";
   const reactionAction = r.action === "react" || r.action === "unreact";
-  const status = forward ? 200 : reactionAction ? 204 : 201;
+  const status = forward ? 200 : reactionAction || r.visibility ? 204 : 201;
   const version = forward ? "beta" as const : "v1.0" as const;
   const target = r.chatSource ? "chats" : "teams";
   const consumes = consumers(r);
@@ -305,11 +317,11 @@ function compile(teamsAction: TeamsChangeSpec["teamsAction"]) {
   if (reactionAction) {
     shape.reactionType = emojis;
     example.reactionType = "👍";
-  } else if (!forward) {
+  } else if (!forward && !r.visibility) {
     shape.text = plain;
     example.text = "Thanks for the update.";
   }
-  const fields = forward ? [] : reactionAction ? ["reactionType"] : r.action === "mention" ? ["text", "mentionId"] : ["text"];
+  const fields = forward || r.visibility ? [] : reactionAction ? ["reactionType"] : r.action === "mention" ? ["text", "mentionId"] : ["text"];
   const schema = z.strictObject(shape);
   const args = z.toJSONSchema(schema);
   const params = Object.keys(shape).map(key => key + ":string").join(",");
@@ -328,15 +340,20 @@ function compile(teamsAction: TeamsChangeSpec["teamsAction"]) {
     projection: JSON.stringify(status === 204 ? {} : forward ? { value: ["targetChatId", "forwardedMessageId", "error"] }
       : r.chatSource ? ["id", "chatId", "channelIdentity"] : ["id", "channelIdentity", "replyToId"]),
     preconditions: JSON.stringify({ guard: "teams", teamsAction, args, ids, consumes, destination, fields, status,
-      requiresRights, preflights }),
+      ...(r.visibility && { viewer: "self", requireHidden: r.action === "unhide" }), requiresRights, preflights }),
   });
-  const guidance = Object.freeze({
+  const guidance = Object.freeze(r.visibility ? {
+    consequence: r.action === "hide" ? "Hide this chat from your chat list. New activity can make it visible again."
+      : "Show this chat in your chat list again.",
+    changed: "Check the chat and its current visibility in Teams before requesting fresh approval.",
+    reconcile: "Check your chat list in Teams. Do not repeat this action while its outcome is uncertain.",
+  } : {
     consequence: en + ". People with access to the destination may see this and receive notifications.",
     changed: "Check the current conversation, message and audience in Teams before requesting fresh approval.",
     reconcile: "Check the destination in Teams. Do not repeat this action while its outcome is uncertain.",
   });
   const limits = hash([1, transport, guidance, en]);
-  const right = Object.freeze({ id: op, revision: "1", label: en, description: en +
+  const right = Object.freeze({ id: op, revision: "1", label: en, description: r.visibility ? guidance.consequence : en +
     ". Review the conversation, audience and any selected message text before approval.",
     scopes: Object.freeze([r.scope]), effect: "write" as const, limits });
   return { r, schema, ids, consumes, destination, status, operation, preflights, transport, guidance, right, requiresRights };
