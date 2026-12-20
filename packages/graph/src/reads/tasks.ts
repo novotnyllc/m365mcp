@@ -124,6 +124,26 @@ export const membershipPlans = defineRead({
   example: { groupId: "00000000-0000-4000-8000-000000000001" },
 });
 
+export const plannerRequirements = defineRead({
+  ...planner, ...inPlannerTask, version: "beta", op: "tasks.planner.requirements", paging: "single", skipSelect: true,
+  operationId: "planner.tasks.GetDetails", documentation: "plannertaskdetails-get",
+  path: "/planner/tasks/{plannerTask-id}/details", taskData: "requirements",
+  matchArgs: { id: "plannerTaskId" }, fields: taskFields("requirements"),
+  label: { en: "Check Planner task requirements", es: "Ver requisitos de una tarea de Planner", ja: "Planner タスクの完了条件を確認" },
+  description: "Read reported approval and checklist requirements, check marks, reference labels and modification times. Other requirements may apply.",
+  terms: "required checklist approval references completion requisitos aprobación lista de comprobación 必須 チェックリスト 承認 参照",
+});
+
+export const attachmentText = defineRead({
+  ...todo, ...todoChild("attachmentId", "attachmentBase-id", "tasks.todo.attachment", "tasks.todo.attachments"),
+  op: "tasks.todo.attachmentText", operationId: "me.todo.lists.tasks.GetAttachmentsContent",
+  documentation: "taskfileattachment-get", path: todoTaskPath + "/attachments/{attachmentBase-id}/$value",
+  paging: "single", binary: "todoText", fields: { text: "string" },
+  label: { en: "Read To Do attachment text", es: "Leer el texto de un adjunto de To Do", ja: "To Do の添付テキストを読む" },
+  description: "Read one To Do attachment as untrusted UTF-8 plain text up to 4 KiB. Links and markup are rejected.",
+  terms: "attachment plain text content adjunto texto sin formato 添付ファイル プレーンテキスト",
+});
+
 export const reads: readonly ReadContract[] = [
   defineRead({
     ...todo, op: "tasks.todo.lists", operationId: "me.todo.ListLists", documentation: "todo-list-lists",

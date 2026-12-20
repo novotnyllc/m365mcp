@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { classify, type Source } from "../families.ts";
-import { membershipPlans, personalActivity, reads } from "../../../packages/graph/src/reads/tasks.ts";
+import { attachmentText, membershipPlans, plannerRequirements, personalActivity, reads } from "../../../packages/graph/src/reads/tasks.ts";
 import { changes } from "../../../packages/graph/src/changes/tasks.ts";
 import { trustedChanges, trustedReads } from "../resolution.ts";
+import { mediaEvidence } from "../resolution-media.ts";
 import { area, resolutions } from "./tasks.ts";
 
 function operation(path: string, method = "GET", version = "beta"): Source {
@@ -86,8 +87,29 @@ test("unknown actions, parent navigation and methods do not inherit a family", (
   assert.equal(classify(area, operation("/planner/plans/{}/getUsageRights", "POST")), undefined);
 });
 
+test("To Do text proof binds the original delegated scope, path, projection and all parent references", () => {
+  const [t] = trustedReads([attachmentText]);
+  assert.ok(t);
+  const fixture = operation(t.path, "GET", "v1.0");
+  assert.equal(fixture.kind, "operation");
+  const source = { ...fixture, selector: "me", id: "v1.0:" + t.operationId, operationId: t.operationId,
+    documentation: [t.documentation], scopes: [t.scope], parameters: ["todoTaskList-id", "todoTask-id", "attachmentBase-id"] };
+  const pages = new Map([["v1.0:api/taskfileattachment-get.md", ["Tasks.Read"]]]);
+  const check = (transport = t, row = source, evidence = pages) =>
+    mediaEvidence(transport, row, new Map(), () => undefined, evidence);
+  check();
+  assert.throws(() => check(t, source, new Map()));
+  assert.throws(() => check(t, { ...source, selector: "users" }));
+  assert.throws(() => check(t, { ...source, body: true }));
+  assert.throws(() => check(t, { ...source, scopes: ["Tasks.ReadWrite"] }));
+  assert.throws(() => check({ ...t, projection: JSON.stringify({ text: "string", webUrl: "string" }) }));
+  assert.throws(() => check({ ...t, authority: "tasks.todo.attachments" }));
+  assert.throws(() => check({ ...t, preconditions: t.preconditions.replace("todoText", "photo") }));
+  assert.throws(() => check({ ...t, preconditions: t.preconditions.replace("tasks.todo.attachments", "tasks.todo.references") }));
+});
+
 test("Tasks evidence binds every read to one primary and keeps alternate versions within their original workload", () => {
-  const transports = trustedReads([...reads, personalActivity, membershipPlans]);
+  const transports = trustedReads([...reads, attachmentText, plannerRequirements, personalActivity, membershipPlans]);
   assert.equal(new Set(resolutions.map(proof => proof.sourceId)).size, resolutions.length);
   assert.equal(resolutions.filter(proof => (proof.kind === "selected" || proof.kind === "omission") && proof.effect === "read").length, transports.length);
   for (const transport of transports) {
@@ -109,7 +131,7 @@ test("Tasks evidence binds every read to one primary and keeps alternate version
     if (primary.version === "beta") {
       assert.ok(["plannergroup-list-plans", "planneruser-get", "plannerplan-delta", "planneruser-list-plans_v2", "planneruser-list-tasks_v2", "teamschannelplanner-list-plans", "plannergroup-list-plans_v2", "teamschannelplanner-list-plans_v2",
         "plan-get", "plan-list-buckets", "plan-list-tasks", "task-get", "planneruser-list-mydaytasks", "plannergoal-get", "plannerplan-list-goals", "plannerplan-list-historyitems",
-        "plannerbucket-delta", "plannerplan-getusagerights", "plannertask-delta", "plannertask-get", "planneruser-list-favoriteplans", "planneruser-list-recentplans", "plannertask-list-messages"].includes(primary.documentation));
+        "plannerbucket-delta", "plannerplan-getusagerights", "plannertask-delta", "plannertask-get", "planneruser-list-favoriteplans", "planneruser-list-recentplans", "plannertask-list-messages", "plannertaskdetails-get"].includes(primary.documentation));
     }
   }
   for (const proof of resolutions) {
@@ -150,7 +172,7 @@ test("Planner equivalents preserve plan, bucket and task bindings without granti
     ? [proof.transportId] : []);
   assert.deepEqual(planner.sort(), [
     "tasks.planner.assigned", "tasks.planner.bucket", "tasks.planner.bucketTasks", "tasks.planner.buckets",
-    "tasks.planner.details", "tasks.planner.labels", "tasks.planner.plan", "tasks.planner.planTasks", "tasks.planner.plans",
+    "tasks.planner.labels", "tasks.planner.plan", "tasks.planner.planTasks", "tasks.planner.plans",
   ]);
   const assignments = resolutions.find(proof => proof.sourceId === "beta:planner.GetTasks");
   assert.equal(assignments?.kind, "selected");

@@ -4,13 +4,13 @@ import { readBytes, readFileBytes } from "./bytes.ts";
 import { documentByteLimit, documentMime, readDocument, type DocumentKind } from "./documents.ts";
 import { namedRoot } from "./root-name.ts";
 import { checkNamedFile, fileChecks, rootChecks, fileEvidence, type FileStamp } from "./file-evidence.ts";
-import { GraphError, object } from "./mail.ts";
+import { GraphError, id, object } from "./mail.ts";
 import { noteResourceHelpers, readNoteResource } from "./onenote-resource.ts";
 import { extractNoteText } from "./reads/onenote-text.ts";
 import type { ReadSpec } from "./contracts.ts";
 import type { resolveReferences } from "./references.ts";
 
-export type Media = "textRange" | "textDownload" | DocumentKind | "photo" | "noteText" | "noteResource" | "transcript";
+export type Media = "textRange" | "textDownload" | DocumentKind | "todoText" | "photo" | "noteText" | "noteResource" | "transcript";
 const item = "/drives/{drive-id}/items/{driveItem-id}";
 const output = { base64: "string", mediaType: "string" };
 const text = { text: "string" };
@@ -32,6 +32,21 @@ export function mediaSpec(spec: ReadSpec, bound: Set<string>) {
     return rule?.kind === kind && rule.from.every(op => from.includes(op)) &&
       (parent ? rule.parents?.length === 1 && rule.parents[0] === parent && !rule.global : !rule.parents?.length);
   };
+  if (binary === "todoText") {
+    reviewed(spec.op === "tasks.todo.attachmentText" && spec.revision === "1" && spec.target === "me" &&
+      spec.topic === "tasks.todo" && spec.source === "To Do" && scope === "Tasks.Read" && version === "v1.0" &&
+      spec.operationId === "me.todo.lists.tasks.GetAttachmentsContent" && documentation === "taskfileattachment-get" &&
+      path === "/me/todo/lists/{todoTaskList-id}/tasks/{todoTask-id}/attachments/{attachmentBase-id}/$value" &&
+      !spec.skipSelect && !spec.skipTop && !spec.pagingKey && same(fields, text) &&
+      same(args, { todoListId: "id", todoTaskId: "id", attachmentId: "id" }) &&
+      same(ids, { "todoTaskList-id": "todoListId", "todoTask-id": "todoTaskId", "attachmentBase-id": "attachmentId" }) &&
+      JSON.stringify(consumes) === JSON.stringify({
+        todoListId: { kind: "tasks.todo.list", from: ["tasks.todo.lists"] },
+        todoTaskId: { kind: "tasks.todo.task", from: ["tasks.todo.tasks"], parents: ["todoListId"] },
+        attachmentId: { kind: "tasks.todo.attachment", from: ["tasks.todo.attachments"], parents: ["todoListId", "todoTaskId"] },
+      }));
+    return;
+  }
   if (binary === "photo") {
     reviewed(version === "v1.0" && documentation === "profilephoto-get" && same(fields, output));
     if (path === "/me/photo/$value") reviewed(scope === "User.Read");
@@ -117,6 +132,31 @@ function utf8(bytes: Uint8Array) {
   }
 }
 
+function todoAttachment(url: URL, args: unknown, proof: Awaited<ReturnType<typeof resolveReferences>> | undefined): MediaCall {
+  const keys = ["todoListId", "todoTaskId", "attachmentId"];
+  if (!proof || !object(args) || Object.keys(args).length !== keys.length ||
+      !keys.every(key => typeof args[key] === "string" && id.test(args[key]) && args[key] === proof.args[key]) ||
+      !["tasks.todo.lists", "tasks.todo.tasks", "tasks.todo.attachments"].every(op => proof.ancestors.some(a => a.id === op))) {
+    throw new GraphError("invalid_arguments");
+  }
+  const [list, task, attachment] = keys.map(key => encodeURIComponent(String(args[key])));
+  if (url.href !== "https://graph.microsoft.com/v1.0/me/todo/lists/" + list + "/tasks/" + task +
+      "/attachments/" + attachment + "/$value") throw new GraphError("invalid_arguments");
+  const accept = "text/plain";
+  return { url: url.href, accept, async parse(response, signal, check) {
+    if (response.status === 403) {
+      void response.body?.cancel().catch(() => {});
+      throw new GraphError("unavailable");
+    }
+    const body = utf8(await readBytes(response, { limit: 4096, accept: [accept] }, signal, check));
+    // Inspect normalized text for disguised links. Return the original as inert data only.
+    const normalized = body.normalize("NFKC");
+    if (!normalized.trim() || /[^\p{L}\p{M}\p{N}\p{Zs}\t\n\r.,!?'"‘’“”()\-–—]/u.test(normalized) ||
+        /[\p{L}\p{N}]\.[\p{L}\p{N}]/u.test(normalized)) invalid();
+    return { text: body };
+  } };
+}
+
 function simpleMedia(binary: "photo" | "noteText" | "transcript", url: string): MediaCall {
   const accept = binary === "photo" ? ["image/jpeg", "image/jpg"] : binary === "noteText" ? ["text/html"] : ["text/vtt"];
   return { url, accept: accept.join(", "), async parse(response, signal, check) {
@@ -151,6 +191,7 @@ function partial(url: string, download: boolean, stamp: FileStamp, offset: numbe
 export async function readMedia(binary: Media, url: URL, tid: string, args: unknown,
   proof: Awaited<ReturnType<typeof resolveReferences>> | undefined,
   metadata: (url: string) => Promise<Data>, send: (call: MediaCall) => Promise<Data>) {
+  if (binary === "todoText") return send(todoAttachment(url, args, proof));
   if (binary === "noteResource") return readNoteResource(url, args, proof, metadata, send);
   if (binary === "photo" || binary === "noteText" || binary === "transcript") return send(simpleMedia(binary, url.href));
   const stamp = proof?.files.get("driveItemId");

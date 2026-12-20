@@ -23,6 +23,36 @@ test("Planner open maps release labels and checks without keys, destinations or 
   assert.throws(() => project("details", { ...details, references }), { code: "too_large" });
 });
 
+test("Planner requirements preserve unknown flags and suppress URL-like labels, raw keys and metadata", () => {
+  const id = "00000000-0000-4000-8000-00000000000a";
+  const step = { title: "Read", isChecked: true };
+  const data = { checklist: { [id]: step } };
+  const expected = { title: "Read", isChecked: true, lastModifiedDateTime: null };
+  const projectRow = (row: object) => project("requirements", row);
+  assert.deepEqual(projectRow({}), { approvalRequired: null, checklist: null, references: null });
+  assert.deepEqual(projectRow(data), {
+    approvalRequired: null, checklist: [{ ...expected, required: null }], references: null,
+  });
+  assert.deepEqual(projectRow({ ...data, completionRequirements: {
+    approvalRequirement: { isApprovalRequired: false }, checklistRequirement: { requiredChecklistItemIds: [] },
+  } }), { approvalRequired: false, checklist: [{ ...expected, required: false }], references: null });
+  for (const label of ["https://example.invalid", "http%253A%252F%252Fhidden", "example.invalid", "a@b", "x&amp;y", "＜b＞"]) {
+    assert.deepEqual(projectRow({ checklist: { [id]: { title: label } }, references: { "https%3A//SECRET": { alias: label, type: label } } }),
+      { approvalRequired: null, checklist: [{ title: null, isChecked: null, required: null, lastModifiedDateTime: null }],
+        references: [{ alias: null, type: null, lastModifiedDateTime: null }] });
+  }
+  const withIds = (requiredChecklistItemIds: unknown) => ({
+    ...data, completionRequirements: { checklistRequirement: { requiredChecklistItemIds } },
+  });
+  for (const invalid of [withIds("invalid"), withIds(["bad"]), withIds([id, id.toUpperCase()]), withIds([id.replace("a", "b")]),
+    { checklist: { [id]: step, [id.toUpperCase()]: step } }, { checklist: { [id]: { isChecked: "false" } } },
+    { checklist: { [id]: { lastModifiedDateTime: "bad" } } }, { references: { "https://example.invalid": { lastModifiedDateTime: "bad" } } },
+    { completionRequirements: { approvalRequirement: { isApprovalRequired: "false" } } }, { completionRequirements: [] }]) {
+    assert.throws(() => projectRow(invalid), { code: "provider_error" });
+  }
+  assert.throws(() => projectRow(withIds(Array(101).fill(id))), { code: "too_large" });
+});
+
 test("Planner comments use bounded plain text and suppress deleted, unsupported or linked text", () => {
   const base = { messageType: "richTextHtml", createdDateTime: "2026-01-01", deletedTime: null, from: "SECRET" };
   const render = (content: string, other = {}) => project("comments", { ...base, content, ...other });

@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { assertReadOnlyNavigation } from "../eligibility-readonly.ts";
 import { changes } from "../../../packages/graph/src/changes/tasks.ts";
-import { membershipPlans, personalActivity, reads } from "../../../packages/graph/src/reads/tasks.ts";
+import { attachmentText, membershipPlans, plannerRequirements, personalActivity, reads } from "../../../packages/graph/src/reads/tasks.ts";
 import type { Resolution } from "../resolution.ts";
 import type { Area, Evidence, Family, Rule, Source } from "../families.ts";
 
@@ -287,6 +287,28 @@ export function assertEvidence(evidence: Evidence) {
     "review Planner relationship and method evidence for the new documentation archive");
   assert.equal(pins.metadata.commit, "3b4f454d217534ce29fe01d4132dd17a3ce3f415",
     "review Planner generated routes for the new metadata revision");
+  for (const version of ["v1.0", "beta"]) {
+    const page = version + ":api/taskfileattachment-get.md";
+    assert(evidence.apiRequests?.get(page)?.has("GET /me/todo/lists/{}/tasks/{}/attachments/{}/$value") &&
+      evidence.pageScopes.get(page)?.includes("Tasks.Read"), "missing delegated raw To Do attachment route");
+  }
+  assert(evidence.apiRequests?.get("beta:api/plannertaskdetails-get.md")?.has("GET /planner/tasks/{}/details") &&
+    evidence.models?.get("beta:planner.tasks.GetDetails")?.response === "microsoft.graph.plannerTaskDetails",
+  "missing beta task details model");
+  const properties = [
+    ["plannertaskdetails", "completionRequirements", "[plannerTaskCompletionRequirementDetails](plannertaskcompletionrequirementdetails.md)"],
+    ["plannertaskcompletionrequirementdetails", "checklistRequirement", "[plannerChecklistRequirement](plannerchecklistrequirement.md)"],
+    ["plannertaskcompletionrequirementdetails", "approvalRequirement", "[plannerApprovalRequirement](plannerapprovalrequirement.md)"],
+    ["plannerchecklistrequirement", "requiredChecklistItemIds", "String collection"],
+    ["plannerapprovalrequirement", "isApprovalRequired", "Boolean"],
+    ["plannerchecklistitem", "lastModifiedDateTime", "DateTimeOffset"],
+    ["plannerexternalreference", "lastModifiedDateTime", "DateTimeOffset"],
+  ] as const;
+  for (const [page, name, type] of properties) {
+    const rows = evidence.resourcePages?.get("beta:resources/" + page + ".md")?.split(/\r?\n/)
+      .map(row => row.split("|").map(cell => cell.trim())).filter(row => row[1] === name);
+    assert(rows?.length === 1 && rows[0]?.[2] === type, "changed beta Planner property " + page + "." + name);
+  }
   const reviewed: string[] = [];
   for (const row of evidence.sources) {
     if (row.kind !== "operation" || row.topic !== "Tasks") continue;
@@ -350,7 +372,7 @@ export const area: Area = { topic: "Tasks", rules: [
   rule("planner-unified", unified), rule("rosters", roster), rule("business-scenarios", scenario),
 ] };
 
-const selections = new Map([...reads, personalActivity, membershipPlans].map(({ transport }) => [
+const selections = new Map([...reads, attachmentText, plannerRequirements, personalActivity, membershipPlans].map(({ transport }) => [
   transport.operationId.includes(":api/") ? transport.operationId : transport.version + ":" + transport.operationId,
   transport,
 ]));
@@ -413,6 +435,10 @@ export const resolutions: readonly Resolution[] = [
   selected("v1.0:me.todo.lists.GetTasks", "Bind both list and task for a schedule and completion check."),
   selected("v1.0:me.todo.lists.tasks.ListChecklistItems", "The checklist page forbids OData options. Bound and project steps locally."),
   selected("v1.0:me.todo.lists.tasks.ListLinkedResources", "Return names and apps for the selected task without links or external IDs."),
+  selected("v1.0:me.todo.lists.tasks.GetAttachmentsContent",
+    "The raw content route uses the original file type. Require all three To Do references and accept only bounded plain text."),
+  equivalentRead("beta:me.todo.lists.tasks.GetAttachmentsContent",
+    "Same signed-in task attachment path, raw original file type, Tasks.Read and protected list, task and file bindings."),
   selected("v1.0:me.todo.lists.tasks.ListAttachments", "Read selected task attachment metadata without content or download paths."),
   selected("v1.0:me.todo.lists.tasks.GetChecklistItems", "Check timing and completion on the exact step under its original list and task."),
   selected("v1.0:me.todo.lists.tasks.GetLinkedResources", "Require the original list, task and reference. Omit destination and external ID."),
@@ -462,8 +488,8 @@ export const resolutions: readonly Resolution[] = [
     "plannerbucket-list-tasks keeps the same bucketId check, including case, and the same task summary fields and paging."),
   equivalentRead("beta:planner.plans.GetDetails",
     "plannerplandetails-get keeps the same plan ID and all 25 category labels. The projection omits sharedWith and context details."),
-  equivalentRead("beta:planner.tasks.GetDetails",
-    "plannertaskdetails-get keeps the plain description, checklist title and check mark, and reference alias and type. Rich notes stay hidden."),
+  selected("beta:planner.tasks.GetDetails",
+    "The beta task details model adds completionRequirements. Match required checklist IDs locally and omit links, identities, notes and approval data beyond the required flag."),
   selected("v1.0:planner.plans.ListTasks", "Use the plan-specific collection and verify each task's plan ID."),
   selected("v1.0:planner.buckets.ListTasks", "A Planner bucket ID identifies the bucket directly. Verify it on every task."),
   selected("v1.0:planner.GetTasks", "A Planner task ID directly addresses its summary, completion and checklist counts."),

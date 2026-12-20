@@ -80,6 +80,29 @@ export function mediaEvidence(t: Transport, source: Source, registry: ReadonlyMa
       return key;
     });
   }
+  const todo = "me.todo.lists.tasks.GetAttachmentsContent";
+  if (binary === "todoText" || t.id === "tasks.todo.attachmentText" || t.operationId === todo || source.id === "v1.0:" + todo) {
+    assert(binary === "todoText" && t.id === "tasks.todo.attachmentText" && t.authority === t.id &&
+      t.operationId === todo && t.documentation === "taskfileattachment-get" && t.method === "GET" &&
+      t.version === "v1.0" && t.target === "me" && t.scope === "Tasks.Read" && t.paging === "single" &&
+      t.effect === "read" && t.path === "/me/todo/lists/{todoTaskList-id}/tasks/{todoTask-id}/attachments/{attachmentBase-id}/$value" &&
+      source.id === "v1.0:" + todo && source.kind === "operation" && source.operationId === todo && source.topic === "Tasks" &&
+      source.path === t.path && source.method === "GET" && source.selector === "me" && source.version === t.version &&
+      !source.body && source.documentation.includes(t.documentation) && source.scopes.includes(t.scope) &&
+      pages.get("v1.0:api/taskfileattachment-get.md")?.includes(t.scope), "invalid To Do attachment text authority");
+    assert.deepEqual(source.parameters, ["todoTaskList-id", "todoTask-id", "attachmentBase-id"]);
+    assert.deepEqual(JSON.parse(t.preconditions), {
+      args: { todoListId: "id", todoTaskId: "id", attachmentId: "id" },
+      ids: { "todoTaskList-id": "todoListId", "todoTask-id": "todoTaskId", "attachmentBase-id": "attachmentId" },
+      consumes: {
+        todoListId: { kind: "tasks.todo.list", from: ["tasks.todo.lists"] },
+        todoTaskId: { kind: "tasks.todo.task", from: ["tasks.todo.tasks"], parents: ["todoListId"] },
+        attachmentId: { kind: "tasks.todo.attachment", from: ["tasks.todo.attachments"], parents: ["todoListId", "todoTaskId"] },
+      }, binary,
+    });
+    assert.deepEqual(JSON.parse(t.projection), { text: "string" });
+    return;
+  }
   if (!binary) {
     assert(binaryHelpers === undefined, "orphan media helper");
     assert(!photos.has(source.id) && source.id !== transcript && source.id !== stream &&
