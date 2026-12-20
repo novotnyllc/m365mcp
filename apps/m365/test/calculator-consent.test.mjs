@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { fixture } from "@m365mcp/broker/test/flow.mjs";
 import { booleanCalculations, calculations, dateCalculations, textCalculations } from "@m365mcp/graph/src/reads/excel.ts";
+import { searchOperation } from "@m365mcp/graph/src/search.ts";
 import { textFunctions } from "@m365mcp/graph/src/text-functions.ts";
 import { choiceAssets, describeChoice, renderChoices, review } from "../src/consent.ts";
 import { contentProjection } from "../src/content-policy.ts";
@@ -88,4 +89,46 @@ test("typed functions disclose their exact payload class and preserve individual
   f.restart();
   const grant = await f.connect(selected);
   assert.deepEqual((await (await f.call(grant.access_token)).json()).rights.sort(), selected.toSorted());
+});
+
+
+test("typed calculators require an individually selected operation and a listing-issued reference", () => {
+  const ids = new Set(added.map(c => c.right.id));
+  const all = { rights: [...release.rights, ...release.programRights] };
+  const named = { rights: release.rights.filter(r => ids.has(r.id) ||
+    ["files.drives.list", "files.drive.root.get", "files.drive.root.byName.get"].includes(r.id)) };
+  const allowed = release.allowedPrograms(all);
+  const search = new Set(searchOperation({ ...all, recheck() {} }, release.reads)?.sources.map(s => s.op));
+  for (const contract of added) {
+    const { id } = contract.right;
+    assert.ok(release.reads.includes(contract));
+    assert.ok(!allowed.has(id) && !search.has(id));
+    assert.ok(!release.canRead(named, id));
+    assert.ok(release.canRead({ rights: [...roots, contract.right] }, id));
+  }
+});
+
+test("catalog growth never grants a calculator or restores it after withdrawal", async t => {
+  const f = fixture(t);
+  t.after(() => f.db.db.close());
+  const full = [...release.rights, ...release.programRights];
+  const typed = new Set(added.map(c => c.right.id));
+  const previous = full.filter(r => !typed.has(r.id));
+  const ids = rights => rights.map(r => r.id).sort();
+  const inspect = async grant => (await (await f.call(grant.access_token)).json()).rights.sort();
+  Object.assign(f.options, { rights: previous, choiceAssets, renderChoices, describeChoice, review });
+  Object.assign(f.tenant, { rights: ids(full), reviewed: release.delegatedScopes, approved: release.delegatedScopes });
+  f.restart();
+  const before = await f.connect(ids(previous));
+  f.options.rights = full;
+  f.restart();
+  assert.deepEqual(await inspect(before), ids(previous));
+  const renewed = await f.connect(ids(full));
+  assert.deepEqual(await inspect(renewed), ids(full));
+  f.options.rights = previous;
+  f.restart();
+  assert.deepEqual(await inspect(renewed), ids(previous));
+  f.options.rights = full;
+  f.restart();
+  assert.deepEqual(await inspect(renewed), ids(previous));
 });
