@@ -24,6 +24,7 @@ const snapshot = { optional: { nullable: {
   startDateTime: { optional: text }, dueDateTime: { optional: text }, completedDateTime: { optional: text },
 } } } as const;
 const actorName = { optional: { nullable: { displayName: { optional: text } } } } as const;
+const goal = { id: "id", displayName: "string", status: "string", priority: nullableNumber, startDate: text, finishDate: text } as const;
 const task = { id: "id", title: "string", percentComplete: nullableNumber, dueDateTime: text } as const;
 
 const listRef = { kind: "tasks.todo.list", from: ["tasks.todo.lists"] } as const;
@@ -279,12 +280,21 @@ export const reads: readonly ReadContract[] = [
     terms: "task details priority checklist detalles prioridad lista de comprobación タスク詳細 優先度 チェックリスト",
   }),
   defineRead({
-    ...planner, ...inPlan, version: "beta", op: "tasks.planner.goals", operationId: "planner.plans.ListGoals",
+    ...planner, ...inPlan, version: "beta", revision: "2", op: "tasks.planner.goals", operationId: "planner.plans.ListGoals",
     documentation: "plannerplan-list-goals", path: "/planner/plans/{plannerPlan-id}/goals",
-    fields: { displayName: "string", status: "string", priority: nullableNumber, startDate: text, finishDate: text },
+    fields: goal, produces: { field: "id", kind: "tasks.planner.goal" },
     label: { en: "List Planner goals", es: "Ver objetivos de Planner", ja: "Planner の目標一覧" },
     description: "Read goal names, status, priority and dates in a selected Planner plan.",
     terms: "goals objectives objetivos metas 目標 ゴール",
+  }),
+  defineRead({
+    ...planner, version: "beta", op: "tasks.planner.goal", paging: "single", operationId: "planner.GetGoals",
+    documentation: "plannergoal-get", path: "/planner/goals/{plannerGoal-id}", fields: goal,
+    args: { plannerGoalId: "id" }, ids: { "plannerGoal-id": "plannerGoalId" },
+    consumes: { plannerGoalId: { kind: "tasks.planner.goal", from: ["tasks.planner.goals"], global: true } },
+    label: { en: "Check a Planner goal", es: "Consultar un objetivo de Planner", ja: "Planner の目標を確認" },
+    description: "Check the current name, status, priority and dates of a selected Planner goal.",
+    terms: "goal objective progress status objetivo progreso estado 目標 進捗 状態", example: { plannerGoalId: "Goal012345678901234567890123" },
   }),
   defineRead({
     ...planner, ...inPlan, ...noQuery, version: "beta", revision: "2", op: "tasks.planner.history",

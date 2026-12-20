@@ -362,6 +362,7 @@ export const resolutions: readonly Resolution[] = [
   selected("v1.0:planner.GetTasks", "A Planner task ID directly addresses its summary, completion and checklist counts."),
   selected("beta:planner.GetTasks", "Read only assignment counts, matching the signed-in user and assignment times. Suppress all user IDs."),
   selected("beta:planner.plans.ListGoals", "Plan goals expose status and dates independently of task progress."),
+  selected("beta:planner.GetGoals", "The goal resource has a unique ID. Accept only a goal from the verified plan collection and check its ID."),
   selected("beta:planner.plans.ListHistoryItems", "Bind plan history to its plan. Project task changes and actor names without identity keys or raw records."),
   selected("beta:api/plannerbucket-delta.md#GET /planner/plans/{}/buckets/delta",
     "Bind the bucket feed to one plan. Only the identical plan may appear in the documented parenthesized continuation."),

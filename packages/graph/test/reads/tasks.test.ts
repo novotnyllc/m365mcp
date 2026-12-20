@@ -160,9 +160,21 @@ test("Planner verifies plan and bucket membership and keeps history distinct fro
   const args = { plannerPlanId };
   const path = "/planner/plans/" + plan.id;
   const goals = { displayName: "Launch", status: "onTrack", priority: 1, startDate: null, finishDate: null };
-  const goalPage = await read("planner.goals", args, "beta" + path + "/goals", { ...goals, planId: plan.id },
-    "displayName,status,priority,startDate,finishDate,planId");
-  assert.deepEqual(goalPage.items, [goals]);
+  const goalPage = await read("planner.goals", args, "beta" + path + "/goals", { ...goals, id: "GoalA", planId: plan.id },
+    "id,displayName,status,priority,startDate,finishDate,planId");
+  const plannerGoalId = ref(goalPage);
+  assert.deepEqual(goalPage.items, [{ ...goals, id: plannerGoalId }]);
+  const currentGoal = await read("planner.goal", { plannerGoalId }, "beta/planner/goals/GoalA",
+    { ...goals, id: "GoalA", planId: plan.id }, "id,displayName,status,priority,startDate,finishDate", true);
+  assert.deepEqual(currentGoal.items, goalPage.items);
+  respond({ ...goals, id: "Other" });
+  await assert.rejects(reader.read(grant, "tasks.planner.goal", { plannerGoalId }), { code: "provider_error" });
+  const callCount = calls.length;
+  await assert.rejects(reader.read(grant, "tasks.planner.goal", { plannerGoalId: "GoalA" }));
+  await assert.rejects(reader.read(grant, "tasks.planner.goal", { plannerGoalId: plannerPlanId }));
+  await assert.rejects(reader.read({ ...grant, rights: grant.rights.filter(r => r.id !== "tasks.planner.plans") },
+    "tasks.planner.goal", { plannerGoalId }));
+  assert.equal(calls.length, callCount);
   const event = { entityType: "task", eventType: "updated", occurredDateTime: "2026-01-12T14:16:26Z" };
   const snapshot = { title: "First", priority: 3, percentComplete: 0 };
   const actor = { user: { displayName: "Reviewer" } };
