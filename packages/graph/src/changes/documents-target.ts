@@ -20,13 +20,42 @@ export function fileName(format: Format) {
     .regex(/^(?!(?:con|prn|aux|nul|com[0-9]|lpt[0-9])\.)/i).regex(/^(?!.*_vti_)/i);
 }
 
+function displayName(name: unknown): asserts name is string {
+  check(typeof name === "string" && name.length > 0 && name.length <= 255 && name === name.trim() &&
+    !name.startsWith("~") && !name.endsWith(".") && !/[/\\*<>?:|#%"\p{Cc}\p{Cs}\p{Cf}\u2028\u2029]/u.test(name));
+}
+
+// itemReference.path is an encoded breadcrumb relative to the verified drive.
+// Decode each segment once for review only. Never use it to address a request.
+function parentPath(parent: Record<string, unknown>, drive: string) {
+  const path = parent.path;
+  check(typeof path === "string" && path.length <= 8192 && parent.shareId == null &&
+    (parent.driveType == null || parent.driveType === "business"));
+  const root = path.startsWith("/drive/root:") ? "/drive/root:" : "/drives/" + drive + "/root:";
+  check(path.startsWith(root));
+  const suffix = path.slice(root.length);
+  if (!suffix || suffix === "/") return "/";
+  check(suffix.startsWith("/"));
+  const parts = suffix.slice(1).split("/").map(part => {
+    check(/^[a-zA-Z0-9._~!$&'()+,;=@%-]+$/.test(part));
+    let name;
+    try { name = decodeURIComponent(part); } catch { throw new GraphError("unavailable"); }
+    displayName(name);
+    return name;
+  });
+  check(parent.name == null || parent.name === parts.at(-1));
+  const decoded = "/" + parts.join("/");
+  check(decoded.length <= 400);
+  return decoded;
+}
+
 export function inspectItem(data: Record<string, unknown>, tenant: string, drive: string) {
   const { id, name, eTag, parentReference: parent, sharepointIds: ids } = data;
   check(!Object.hasOwn(data, "@odata.nextLink") &&
     ["remoteItem", "shared", "deleted", "malware", "pendingOperations", "specialFolder", "bundle",
       "audio", "video", "image", "photo", "package"].every(key => data[key] == null));
+  displayName(name);
   check(typeof id === "string" && identifiers.driveItemId.safeParse(id).success &&
-    typeof name === "string" && /^[^/\\\p{Cc}\p{Cs}\p{Cf}\u2028\u2029]{1,255}$/u.test(name) &&
     typeof eTag === "string" && /^"[!#-~]{1,512}"$/.test(eTag));
   check(object(parent) && parent.driveId === drive && typeof parent.id === "string" && parent.id !== id &&
     identifiers.driveItemId.safeParse(parent.id).success && object(ids));
@@ -38,7 +67,15 @@ export function inspectItem(data: Record<string, unknown>, tenant: string, drive
     const parsed = identifiers.siteId.safeParse(parent.siteId);
     check(parsed.success && parsed.data.toLowerCase().endsWith(("," + siteId + "," + webId).toLowerCase()));
   }
-  return { id, name, eTag, parentId: parent.id, site: parent.siteId ?? null, tenantId, siteId, webId, listId };
+  return { id, name, eTag, parentId: parent.id, parentPath: parentPath(parent, drive),
+    site: parent.siteId ?? null, tenantId, siteId, webId, listId };
+}
+
+export function folderPath(item: ReturnType<typeof inspectItem>, create: boolean) {
+  if (!create) return item.parentPath;
+  const path = (item.parentPath === "/" ? "" : item.parentPath) + "/" + item.name;
+  check(path.length <= 400);
+  return path;
 }
 
 type Expected = {
@@ -61,7 +98,7 @@ export async function outcome(response: Response, expected: Expected) {
   const saved = inspectItem(data, tenant, drive);
   check(saved.name === name && data.size === size && fileEvidence(data, tenant)?.kind === format &&
     saved.siteId === item.siteId && saved.webId === item.webId && saved.listId === item.listId &&
-    saved.site === item.site && (create ? saved.parentId === item.id :
+    saved.site === item.site && saved.parentPath === folderPath(item, create) && (create ? saved.parentId === item.id :
       saved.id === item.id && saved.parentId === item.parentId && saved.eTag !== item.eTag && data.cTag !== expected.cTag));
   // Never release a raw item ID or provider-supplied links as a new reference.
   return { status: "Completed" } as const;
