@@ -7,6 +7,7 @@ import { boundedText, parseUniqueJSON } from "@m365mcp/broker/src/body.ts";
 import type { Grant } from "@m365mcp/broker/src/oauth.ts";
 import { object } from "@m365mcp/graph/src/mail.ts";
 import type { CursorStore, MailReader } from "@m365mcp/graph/src/transport.ts";
+import type { Programs } from "./loader.ts";
 import { call, message, tools, type Changes } from "./tools.ts";
 
 const current = "2026-07-28";
@@ -47,7 +48,10 @@ function accepts(headers: Headers) {
 }
 
 // SDK v1 handles the legacy envelopes. Modern HTTP carries metadata on each request, without a session.
-export async function mcp(request: Request, grant: Grant, mail: Pick<MailReader, "read">, store: CursorStore, changes?: Changes) {
+export async function mcp(
+  request: Request, grant: Grant, mail: Pick<MailReader, "read">, store: CursorStore,
+  changes?: Changes, programs?: Pick<Programs, "enabled" | "run">,
+) {
   const { headers } = request;
   if (headers.has("origin") && headers.get("origin") !== new URL(request.url).origin) {
     return new Response(null, { status: 403, headers: privateHeaders });
@@ -107,7 +111,9 @@ export async function mcp(request: Request, grant: Grant, mail: Pick<MailReader,
     const invocationParams = invocation.safeParse(params);
     if (!invocationParams.success) return invalid();
     const { name, arguments: input = {} } = invocationParams.data;
-    const result = await call(grant, mail, store, name, input, changes, meta.data["openai/readOnly"]);
+    const result = await call(grant, mail, store, name, input, {
+      changes, programs, signal: request.signal, readOnly: meta.data["openai/readOnly"],
+    });
     if (!result) return invalid();
     const limit = name !== "microsoft365_discover" ? 32768 : "op" in input ? 12288 : 4096;
     return done(result, limit);
@@ -118,7 +124,7 @@ export async function mcp(request: Request, grant: Grant, mail: Pick<MailReader,
     return done({ supportedVersions: supported, capabilities, instructions, ...cache, _meta: { "io.modelcontextprotocol/serverInfo": serverInfo } });
   }
   if (method === "ping") return done({});
-  if (method === "tools/list") return done({ tools: tools(grant), ...(modern && cache) });
+  if (method === "tools/list") return done({ tools: tools(grant, programs?.enabled), ...(modern && cache) });
   return error(modern ? 404 : 200, -32601, "Method not found", id);
 
   function done(value: object, limit = 32768) {

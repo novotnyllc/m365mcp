@@ -7,22 +7,27 @@ import { MailReader } from "@m365mcp/graph/src/transport.ts";
 import { renderChoices } from "./consent.ts";
 import { cursors } from "./cursors.ts";
 import { effects } from "./effects.ts";
+import { programs, type ProgramEnv } from "./loader.ts";
+import { programRight } from "./program-policy.ts";
 import { mcp } from "./mcp.ts";
 
+type Env = BrokerEnv & ProgramEnv;
 const audience = "https://graph.microsoft.com";
 
-export class M365Broker extends DurableObject<BrokerEnv> {
+export class M365Broker extends DurableObject<Env> {
   readonly #broker: Broker;
 
-  constructor(ctx: DurableObjectState, env: BrokerEnv) {
+  constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     const { sql } = ctx.storage;
     const keys = new Keyring(env, audience);
     const pages = cursors(sql, keys);
     const mail = new MailReader(grant => pages.store(grant, "mail"), sql);
     const changes = effects(sql, keys, mail);
+    const runtime = programs(sql, env, mail);
     this.#broker = new Broker(ctx.storage, env, {
-      name: "Microsoft 365", audience, rights, baseScopes, renderChoices,
+      name: "Microsoft 365", audience, baseScopes, renderChoices,
+      rights: runtime.enabled ? [...rights, programRight] : rights,
       profile: signInProfile, approval: changes.approval,
       expire(now) {
         pages.expire(now);
@@ -34,11 +39,12 @@ export class M365Broker extends DurableObject<BrokerEnv> {
         return times.length ? Math.min(...times) : null;
       },
       invalidate(lineage, retire) {
+        runtime.invalidate(lineage);
         mail.invalidate(lineage);
         pages.invalidate(lineage);
         changes.invalidate(lineage, retire);
       },
-      handle: (request, grant) => mcp(request, grant, mail, pages.store(grant, "discovery"), changes),
+      handle: (request, grant) => mcp(request, grant, mail, pages.store(grant, "discovery"), changes, runtime),
     });
   }
 

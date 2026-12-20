@@ -8,8 +8,8 @@ export const programRight = {
   mode: "program",
   effect: "read",
   label: "Run JavaScript on mail",
-  description: "Requires Read mail. Run isolated code over permitted mail results. Changes still require separate access and approval.",
-  scopes: read.scopes,
+  description: "Select Read mail too. This option alone grants no mail access. Changes require separate access and approval.",
+  scopes: [],
 } as const;
 
 export function canRun(grant: GraphGrant): boolean {

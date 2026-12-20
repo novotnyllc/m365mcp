@@ -1,0 +1,270 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import test from "node:test";
+import { build } from "esbuild";
+import { convertV4MiniflareOptions, Miniflare, Response } from "miniflare";
+import { client, digest, opaque } from "@m365mcp/broker/src/clients.ts";
+import { auth, cookie, csrf, fixture as brokerFixture, issuer, location, oid, resource, tid } from "@m365mcp/broker/test/flow.mjs";
+import { provider } from "@m365mcp/broker/test/provider.mjs";
+import { baseScopes, delegatedScopes, rights } from "@m365mcp/graph/src/catalog.ts";
+import { tools } from "../src/tools.ts";
+import { canRun, programRight } from "../src/program-policy.ts";
+
+const discover = "microsoft365_discover";
+const execute = "microsoft365_execute";
+const all = [...rights, programRight].map(r => r.id);
+const app = resolve(import.meta.dirname, "..");
+const config = JSON.parse(readFileSync(resolve(app, "wrangler.jsonc"), "utf8"));
+
+// Exercise the actual Worker, OAuth exchange, DO, SQLite, Loader, Graph reader and proposal store.
+// Only OIDC and provider HTTP are synthetic. All outbound requests are intercepted locally.
+async function fixture(t, activate) {
+  assert.equal(config.worker_loaders, undefined);
+  assert.equal(config.vars?.PROGRAMS_VERIFIED, undefined);
+  assert.ok(config.compatibility_flags.includes("request_signal_passthrough"));
+  const clientId = crypto.randomUUID();
+  const microsoft = provider(null, { tid, oid, clientId });
+  const tenant = { invited: [oid], rights: all, approved: delegatedScopes, reviewed: delegatedScopes };
+  const { outputFiles } = await build({
+    entryPoints: [resolve(app, config.main)], bundle: true, format: "esm", write: false,
+    external: ["node:*", "cloudflare:*"],
+  });
+  const worker = { modules: true, compatibilityDate: config.compatibility_date };
+  const [object] = config.durable_objects.bindings;
+  const calls = [];
+  let onRead;
+  const runtime = new Miniflare(convertV4MiniflareOptions({
+    cf: false, host: "127.0.0.1", workers: [{
+      ...worker, name: config.name, script: outputFiles[0].text, compatibilityFlags: config.compatibility_flags,
+      durableObjects: { [object.name]: { className: object.class_name, useSQLite: true } },
+      ...(activate && { workerLoaders: { LOADER: {} } }),
+      bindings: {
+        ISSUER: issuer, ENTRA_CLIENT_ID: clientId,
+        BROKER_KEYS: JSON.stringify({ active: "test", keys: { test: opaque() } }),
+        BROKER_POLICY: JSON.stringify({ version: "test", tenants: { [tid]: tenant } }),
+        ...(activate && { PROGRAMS_VERIFIED: "true", PROGRAMS_MONTHLY_LIMIT: "20" }),
+      },
+      serviceBindings: { ENTRA_OIDC: "oidc" },
+      async outboundService(request) {
+        const { origin, pathname } = new URL(request.url);
+        if (origin === "https://login.microsoftonline.com") {
+          const response = await microsoft.fetch(request);
+          return Response.json(await response.json(), { status: response.status });
+        }
+        calls.push(request.method + " " + pathname);
+        if (origin !== "https://graph.microsoft.com" || request.method !== "GET") return new Response(null, { status: 403 });
+        if (pathname === "/v1.0/me") return Response.json({ id: oid });
+        if (pathname === "/v1.0/organization") return Response.json({ value: [{ id: tid }] });
+        if (pathname !== "/v1.0/me/messages") return new Response(null, { status: 403 });
+        await onRead?.();
+        return Response.json({ value: [{ id: "one", conversationId: "thread", from: null, subject: "Mail",
+          receivedDateTime: "2026-12-17T00:00:00Z", isRead: false }] });
+      },
+    }, {
+      ...worker, name: "oidc",
+      script: `import { WorkerEntrypoint } from "cloudflare:workers";
+        export default class extends WorkerEntrypoint {
+          async getToken() { return (await this.env.ISSUE.fetch("https://fixture.invalid/")).text(); }
+        }`,
+      serviceBindings: { ISSUE: async () => new Response(await microsoft.assertion.getToken()) },
+    }],
+  }));
+  t.after(() => runtime.dispose());
+
+  function post(path, fields, headers) {
+    return runtime.dispatchFetch(issuer + path, { method: "POST", redirect: "manual",
+      body: new URLSearchParams(fields).toString(),
+      headers: { "Content-Type": "application/x-www-form-urlencoded", ...headers } });
+  }
+  async function submit(page, selected = []) {
+    assert.equal(page.status, 200);
+    return post("/oauth/consent", [
+      ["csrf", await csrf(page)], ["decision", "allow"], ...selected.map(id => ["right", id]),
+    ], { Cookie: cookie(page), Origin: issuer });
+  }
+  function callback(page) {
+    assert.equal(page.status, 303);
+    return runtime.dispatchFetch(microsoft.callback(location(page)), { redirect: "manual", headers: { Cookie: cookie(page) } });
+  }
+  async function connect(selected) {
+    const verifier = opaque();
+    const login = await runtime.dispatchFetch(issuer + "/authorize?" + new URLSearchParams({
+      ...auth, code_challenge: digest(verifier),
+    }));
+    const choices = await callback(await submit(login));
+    const html = await choices.clone().text();
+    assert.equal(html.includes('value="mail.programs"'), activate);
+    assert.doesNotMatch(html, / checked/);
+    const review = await submit(choices, selected);
+    const forwarded = await callback(await submit(review));
+    assert.equal(forwarded.status, 303);
+    const code = new URL(location(forwarded)).searchParams.get("code");
+    const response = await post("/token", {
+      grant_type: "authorization_code", client_id: client, redirect_uri: auth.redirect_uri,
+      code_verifier: verifier, code, resource,
+    });
+    assert.equal(response.status, 200);
+    const { access_token } = await response.json();
+    const requested = microsoft.calls.at(-1).get("scope");
+    const expected = rights.filter(r => selected.includes(r.id)).flatMap(r => r.scopes);
+    for (const permission of delegatedScopes) {
+      const present = requested.split(" ").some(scope => scope === permission || scope.endsWith("/" + permission));
+      assert.equal(present, baseScopes.includes(permission) || expected.includes(permission));
+    }
+    async function rpc(name, input, readOnly = false, status = 200) {
+      const result = await runtime.dispatchFetch(resource, {
+        method: "POST", headers: {
+          Accept: "application/json, text/event-stream", "Content-Type": "application/json",
+          Authorization: "Bearer " + access_token, "MCP-Protocol-Version": "2025-06-18",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0", id: 1, method: name ? "tools/call" : "tools/list",
+          params: name ? { name, arguments: input, _meta: {
+            threadId: crypto.randomUUID(), progressToken: 3, "openai/readOnly": readOnly,
+          } } : {},
+        }),
+      });
+      assert.equal(result.status, status);
+      if (status === 401) return assert.equal(await result.text(), "");
+      const raw = await result.text();
+      const { result: answer } = JSON.parse(raw);
+      if (!name) {
+        assert.ok(Buffer.byteLength(raw) < 5000);
+        return answer.tools;
+      }
+      if (answer.isError) return answer;
+      const text = answer.content[0].text;
+      return name === execute ? JSON.parse(text) : text;
+    }
+    const summary = await rpc(discover, {});
+    const revoke = () => post("/revoke", { client_id: client, token: access_token });
+    return { revoke, rpc, summary, rev: summary.split("\n")[0].slice(4) };
+  }
+  return { connect, calls, pauseReads(callback) { onRead = callback; } };
+}
+
+const op = "mail.unread";
+const program = { reads: [op], code: 'return {data:(await read("mail.unread", {})).items.length}' };
+
+test("unconfigured Worker and ordinary grants keep the original mail contract", async t => {
+  const { connect } = await fixture(t, false);
+  const { rpc, rev, summary } = await connect(["mail.read"]);
+  assert.doesNotMatch(summary, /mail\.programs/);
+  assert.doesNotMatch(JSON.stringify(await rpc()), /JavaScript|"code"|"reads"/);
+  assert.equal((await rpc(execute, { rev, ...program })).isError, true);
+  assert.equal((await rpc(execute, { rev, op, args: {} })).items.length, 1);
+});
+
+test("a real Loader requires opt-in and only returns a separately reviewable proposal", async t => {
+  const { calls, connect } = await fixture(t, true);
+  const alone = await connect(["mail.programs"]);
+  assert.match(alone.summary, /mail\.programs .* off/);
+  assert.doesNotMatch(JSON.stringify(await alone.rpc()), /JavaScript|"code"|"reads"/);
+  assert.equal((await alone.rpc(execute, { rev: alone.rev, ...program })).isError, true);
+  assert.equal((await alone.rpc(execute, { rev: alone.rev, op, args: {} })).isError, true);
+  const ordinary = await connect(["mail.read"]);
+  assert.match(ordinary.summary, /mail\.programs .* off/);
+  assert.doesNotMatch(await ordinary.rpc(discover, { op }), /JavaScript/);
+  assert.equal((await ordinary.rpc(execute, { rev: ordinary.rev, ...program })).isError, true);
+  const reader = await connect(["mail.read", "mail.programs"]);
+  assert.doesNotMatch(await reader.rpc(discover, { op }), /optional proposal/i);
+  assert.deepEqual(await reader.rpc(execute, { ...program, rev: reader.rev }), { data: 1, coverage: { calls: 1, complete: true } });
+  const { rpc, rev, summary } = await connect(all);
+  assert.match(summary, /mail\.programs .* on/);
+  assert.match(await rpc(discover, { task: "javascript" }), /mail\.programs/);
+  assert.match(await rpc(discover, { op }), /read\(op:"mail\.unread",args:/);
+  const tools = await rpc();
+  assert.deepEqual(tools.map(tool => tool.name), ["get_me", discover, execute]);
+  assert.ok(tools[2].inputSchema.properties.code);
+  calls.length = 0;
+  const input = { rev, ...program };
+  for (const invalid of [
+    { rev: ordinary.rev }, { reads: [] }, { reads: [op, op] }, { reads: ["mail.send"] }, { reads: ["mail.other"] },
+    { code: " " }, { code: "図".repeat(3000) }, { code: "return import('node:process')" },
+    { account: "other" }, { op }, { args: {} }, { cursor: opaque() }, { status: opaque() }, { intentId: opaque() },
+  ]) assert.equal((await rpc(execute, { ...input, ...invalid })).isError, true);
+  assert.deepEqual(calls, []);
+  assert.deepEqual(await rpc(execute, input, true), { data: 1, coverage: { calls: 1, complete: true } });
+  assert.deepEqual(calls, ["GET /v1.0/me/messages"]);
+  const detail = await rpc(discover, { op: "mail.send" });
+  const { op: send, args, intentId } = JSON.parse(detail.split("example ")[1]);
+  function propose(extra = {}) {
+    return { ...input, code: "return " + JSON.stringify({ data: 1, proposal: { op: send, args, intentId, ...extra } }) };
+  }
+  assert.equal((await rpc(execute, propose(), true)).isError, true);
+  assert.equal((await reader.rpc(execute, { ...propose(), rev: reader.rev })).isError, true);
+  for (const extra of [{ rev }, { op }, { intentId: "bad" }, { args: { ...args, account: "other" } }]) {
+    assert.equal((await rpc(execute, propose(extra))).isError, true);
+  }
+  assert.equal((await rpc(execute, { status: intentId })).status, "Unavailable");
+  const { proposal, coverage } = await rpc(execute, propose());
+  assert.deepEqual(coverage, { calls: 0, complete: false });
+  assert.equal(proposal.status, "Proposed");
+  assert.equal(proposal.intentId, intentId);
+  assert.ok(proposal.approvalUrl.startsWith(issuer + "/approve?ticket="));
+  assert.equal((await rpc(execute, { status: intentId })).status, "Proposed");
+  assert.deepEqual(calls, ["GET /v1.0/me/messages"]);
+});
+
+test("saving a Read mail reduction disables programs before replacement finishes", async t => {
+  const f = brokerFixture(t);
+  t.after(() => f.db.db.close());
+  Object.assign(f.options, {
+    baseScopes, rights: [...rights, programRight], audience: "https://graph.microsoft.com",
+    async handle(_request, grant) {
+      return Response.json({ active: canRun(grant), rev: grant.rev, advertised: !!tools(grant, true)[2].inputSchema.properties.code });
+    },
+  });
+  Object.assign(f.tenant, { rights: all, approved: delegatedScopes, reviewed: delegatedScopes });
+  f.restart();
+  const { access_token } = await f.connect(["mail.read", "mail.programs"]);
+  const before = await (await f.call(access_token)).json();
+  assert.ok(before.active && before.advertised);
+  const review = await f.review(["mail.programs"], access_token);
+  assert.equal((await f.consent(review)).status, 303);
+  const after = await (await f.call(access_token)).json();
+  assert.equal(after.active, false);
+  assert.equal(after.advertised, false);
+  assert.notEqual(after.rev, before.rev);
+});
+
+test("revocation during a guest read blocks further calls and challenges the original request", async t => {
+  const { connect, calls, pauseReads } = await fixture(t, true);
+  const { revoke, rpc, rev } = await connect(["mail.read", "mail.programs"]);
+  calls.length = 0;
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  pauseReads(() => {
+    entered.resolve();
+    return release.promise;
+  });
+  const pending = rpc(execute, {
+    rev, reads: [op], code: 'await read("mail.unread", {}); return {data:await read("mail.unread", {})}',
+  }, false, 401);
+  try {
+    await Promise.race([entered.promise, pending.then(() => assert.fail("no read"))]);
+    assert.equal((await revoke()).status, 200);
+  } finally {
+    release.resolve();
+  }
+  await pending;
+  assert.deepEqual(calls, ["GET /v1.0/me/messages"]);
+});
+
+test("long display labels and every active mode fit one private listing", () => {
+  const current = [...rights, programRight];
+  const grant = {
+    rights: current, eligible: current.map(r => ({ ...r, status: "on" })), recheck() {},
+    identity: { name: "社".repeat(80), nickname: "山".repeat(80), email: "周".repeat(117) + "@例.社" },
+    profileId: "pr_test",
+  };
+  const result = { resultType: "complete", cacheScope: "private", ttlMs: 0, tools: tools(grant, true) };
+  const raw = JSON.stringify({ jsonrpc: "2.0", id: "a".repeat(126), result });
+  assert.ok(Buffer.byteLength(raw) < 5000);
+  assert.ok(raw.includes(grant.identity.email));
+  for (const required of [programRight, rights[0]]) {
+    const reduced = { ...grant, rights: current.filter(r => r !== required) };
+    assert.equal(tools(reduced, true)[2].inputSchema.properties.code, undefined);
+  }
+});
