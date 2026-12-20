@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { classify, documentationSource } from "../families.ts";
-import { area } from "./calendar.ts";
+import { reads } from "../../../packages/graph/src/reads/calendar.ts";
+import { trustedReads } from "../resolution.ts";
+import { area, resolutions } from "./calendar.ts";
 
 function lookup(request: string, slug = "example") {
   return classify(area, documentationSource("v1.0", slug, [], { request, topic: "Calendar", subgroup: "calendar" }));
@@ -42,4 +44,30 @@ test("new methods, actions and selectors require review", () => {
   for (const request of ["PUT /me/events/{}", "POST /me/calendarView", "POST /me/events/{}/send",
     "GET /me/events/{}/attachments/{}/unknown", "GET /sites/{}/events", "GET /places/{}/graph.campus", "unknown"])
     assert.equal(lookup(request), undefined);
+});
+
+test("calendar proofs preserve user selectors, delegated scope and independent authority", () => {
+  const transports = trustedReads(reads);
+  assert.equal(transports.length, 16);
+  assert.equal(new Set(resolutions.map(proof => proof.sourceId)).size, resolutions.length);
+  for (const transport of transports) {
+    const { path, method, id, operationId } = transport;
+    assert.match(path, /^\/me\//);
+    assert.equal(lookup(method + " " + path)?.effect, "read");
+    assert.equal(transport.authority, id);
+    const shared = id === "calendar.shared.calendars";
+    assert.equal(transport.scope, shared ? "Calendars.Read.Shared" :
+      id === "calendar.work.recurrences" ? "Calendars.Read" : "Calendars.ReadBasic");
+    assert.equal(transport.version, shared ? "beta" : "v1.0");
+    assert.equal(method, id === "calendar.availability.schedule" ? "POST" : "GET");
+    const proofs = resolutions.filter(row => row.kind !== "excluded" && row.transportId === id);
+    assert.equal(proofs.length, shared ? 1 : 2);
+    for (const row of proofs) {
+      assert.ok(row.kind === "selected" || row.kind === "alternate");
+      assert.equal(row.sourceId, row.version + ":" + operationId);
+      assert.equal(row.kind, row.version === transport.version ? "selected" : "alternate");
+      for (const key of ["target", "method", "path", "scope", "authority", "projection", "paging", "effect", "preconditions"] as const)
+        assert.equal(row[key], transport[key]);
+    }
+  }
 });
