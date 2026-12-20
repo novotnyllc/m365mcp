@@ -4,7 +4,7 @@ import { actions, reviewedActions } from "../../../packages/graph/src/changes/ma
 import { reads } from "../../../packages/graph/src/reads/mail.ts";
 import { resolveSources, trustedChanges, trustedReads, verifyPrerequisites, type Resolution } from "../resolution.ts";
 import { classify, documentationSource, families, type Source } from "../families.ts";
-import { actionResolutions, area, resolutions, ruleResolution } from "./mail.ts";
+import { actionResolutions, area, resolutions, ruleResolution, sharedResolutions } from "./mail.ts";
 
 function operation(method: string, path: string, pages: string[] = [], version = "beta") {
   const row: Source = {
@@ -114,7 +114,7 @@ test("Mail proofs use named own-mailbox GETs and preserve the documented Inbox a
   assert.equal(new Set(resolutions.map(proof => proof.sourceId)).size, resolutions.length);
   for (const proof of resolutions) {
     assert.ok(proof.kind !== "excluded");
-    if (proof.effect !== "read") continue;
+    if (proof.effect !== "read" || sharedResolutions.includes(proof)) continue;
     assert.equal(proof.method, "GET");
     assert.equal(proof.target, "me");
     assert.match(proof.path, /^\/me\//);
@@ -126,7 +126,8 @@ test("Mail proofs use named own-mailbox GETs and preserve the documented Inbox a
         row.projection === proof.projection && row.preconditions === proof.preconditions));
     }
   }
-  const omissions = resolutions.filter(r => r.kind === "omission" && r.effect === "read").map(r => r.sourceId);
+  const omissions = resolutions.filter(r => r.kind === "omission" && r.effect === "read" && r.target === "me")
+    .map(r => r.sourceId);
   assert.deepEqual(omissions, [
     "v1.0:api/mailfolder-list-messagerules.md#GET /me/mailFolders/inbox/messageRules",
     "v1.0:api/messagerule-get.md#GET /me/mailFolders/inbox/messageRules/{}",
@@ -140,7 +141,7 @@ test("Mail proofs use named own-mailbox GETs and preserve the documented Inbox a
 test("Mail changes require an independent item check except for the two fixed root creations", () => {
   const seen: string[] = [];
   for (const proof of resolutions) {
-    if (proof.kind === "excluded" || proof.effect === "read" || actionResolutions.includes(proof)) continue;
+    if (proof.kind === "excluded" || proof.effect === "read" || actionResolutions.includes(proof) || proof === ruleResolution) continue;
     assert.equal(proof.effect, "write");
     assert.equal(proof.familyEffect, "write");
     assert.equal(proof.target, "me");
@@ -225,6 +226,7 @@ test("only the three documented, separately delegated Inbox requests have shared
 
 test("disabling an Inbox rule binds the exact documented PATCH to a separate GET", () => {
   const proof = ruleResolution;
+  assert.ok(resolutions.includes(proof));
   assert.equal(proof.kind, "omission");
   assert.equal(proof.sourceId, "v1.0:api/messagerule-update.md#PATCH /me/mailFolders/inbox/messageRules/{}");
   assert.equal(proof.familyEffect, "automate future mail");
@@ -238,4 +240,24 @@ test("disabling an Inbox rule binds the exact documented PATCH to a separate GET
   assert.equal(check?.sourceId, "v1.0:api/messagerule-get.md#GET /me/mailFolders/inbox/messageRules/{}");
   assert.equal(check?.scope, "MailboxSettings.Read");
   assert.equal(check?.consumer, proof.sourceId);
+});
+
+test("delegated Inbox proofs use checked identities and Mail.Read.Shared only", () => {
+  const ids: string[] = [];
+  for (const proof of sharedResolutions) {
+    assert.ok(resolutions.includes(proof));
+    assert.equal(proof.kind, "omission");
+    assert.equal(proof.target, "users");
+    assert.equal(proof.scope, "Mail.Read.Shared");
+    assert.equal(proof.method, "GET");
+    assert.equal(proof.sourceId, "v1.0:concepts/outlook-share-messages-folders.md#GET " + proof.path);
+    const pre = JSON.parse(proof.preconditions);
+    assert.equal(pre.sharedMailbox, true);
+    assert.deepEqual(pre.consumes.userId.from, ["mail.shared.lookup"]);
+    assert.equal(pre.sharedMailboxHelpers[0].authority, "mail.shared.lookup");
+    assert.equal(pre.sharedMailboxHelpers[0].scope, "User.Read.All");
+    assert.equal(pre.sharedMailboxHelpers[0].consumer, proof.sourceId);
+    ids.push(proof.transportId);
+  }
+  assert.deepEqual(ids, ["mail.shared.inbox", "mail.shared.messages", "mail.shared.message"]);
 });
