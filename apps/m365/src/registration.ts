@@ -10,15 +10,23 @@ import type { CursorStore, MailReader } from "@m365mcp/graph/src/transport.ts";
 import { approvedChange } from "./approval-registrations.ts";
 import { describeChoice } from "./consent.ts";
 import { createWorkloadDiscovery, discoveryOption } from "./discovery.ts";
-import { readChoices } from "./read-choices.ts";
+import { programAccess, programPermissions } from "./program-policy.ts";
+import { programLabels, readChoices } from "./read-choices.ts";
 
 export type Selection = {
   reads: readonly ReadContract[];
   changes: readonly ChangeContract[];
   removal?: boolean;
   search?: boolean;
+  programReads?: readonly ReadContract[];
 };
 export type Registration = ReturnType<typeof compileSelection>;
+
+const programImpact = {
+  en: "Programs can combine the supported reads you select, including ones you add later. They cannot change data or propose changes.",
+  es: "Los programas pueden combinar las consultas que selecciones, incluidas las que añadas más adelante. No pueden cambiar datos ni proponer cambios.",
+  ja: "選択した読み取り操作を組み合わせて実行できます。後から追加した操作も対象です。データの変更や変更の提案はできません。",
+};
 
 // Offline preflight. Only exact reviewed instances can be selected. Production
 // does not import this module or derive a selection from policy or a request.
@@ -36,14 +44,22 @@ export function compileSelection(selection: Selection) {
   effectRegistry(selected);
   const changeChoices = changes.map(({ change, translations }) => Object.freeze({
     ...change.right,
-    changeChoice: {
+    individualChoice: {
       label: change.operation.label,
       impact: { en: change.guidance.consequence, es: translations.es.consequence, ja: translations.ja.consequence },
     },
   }));
   const rights: readonly Right[] = Object.freeze([...mailRights, ...readChoices(reads),
     ...(removal ? [removalRight] : []), ...changeChoices]);
-  if (new Set(rights.map(r => r.id)).size !== rights.length || reachable(rights, "eligible").length !== rights.length) {
+  const programReads = Object.freeze([...(selection.programReads ?? [])]);
+  const allowedPrograms = programAccess(programReads, reads);
+  const programRights = Object.freeze(programPermissions(programReads).map(right => {
+    const label = programLabels(right.id);
+    return Object.freeze({ ...right, label: label.en, description: programImpact.en,
+      individualChoice: { label, impact: programImpact } });
+  }));
+  const all = [...rights, ...programRights];
+  if (new Set(all.map(r => r.id)).size !== all.length || reachable(all, "eligible").length !== all.length) {
     throw new Error("Duplicate or unreachable registration");
   }
 
@@ -54,8 +70,12 @@ export function compileSelection(selection: Selection) {
     options.push({ right: removalRight, labels: { en: label("en"), es: label("es"), ja: label("ja") },
       terms: "", actions: [] });
   }
+  for (const right of programRights) {
+    options.push({ right, labels: right.individualChoice.label, terms: "javascript js", actions: [] });
+  }
   const searchEnabled = selection.search === true;
-  const discovery = createWorkloadDiscovery(options, searchEnabled ? grant => searchOperation(grant, reads) : undefined);
+  const discovery = createWorkloadDiscovery(options, searchEnabled ? grant => searchOperation(grant, reads) : undefined,
+    (grant, op) => allowedPrograms(grant).has(op));
   const readIds = new Set(reads.map(contract => contract.right.id));
   const changeIds = new Set(selected.map(contract => contract.right.id));
   const byId = new Map(rights.map(r => [r.id, r]));
@@ -71,7 +91,7 @@ export function compileSelection(selection: Selection) {
     return reachable(effective, "selected").some(r => ids.has(r.id) && (!op || op === r.id));
   }
   return Object.freeze({
-    rights, delegatedScopes, reads, changes, discovery,
+    rights, delegatedScopes, reads, changes, discovery, programReads, programRights, allowedPrograms,
     search: searchEnabled ? (grant: Grant, reader: Pick<MailReader, "read">, store: CursorStore, args: unknown, signal: AbortSignal) =>
       search(grant, reader, reads, store, args, signal) : undefined,
     canRead: (grant: Grant, op: string) => available(grant, readIds, op),

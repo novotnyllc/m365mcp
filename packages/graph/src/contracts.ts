@@ -4,6 +4,7 @@ import { GraphError, object, type Operation } from "./mail.ts";
 import { fieldName, identifier, identifiers, projection, type Fields } from "./projection.ts";
 import { calendarChecks, calendarWindow, namedCalendar, schedulePolicy, scheduleQuery, smtp, smtpList, windowDays } from "./calendar-guard.ts";
 import { taskRow, validateTaskData, type TaskData } from "./task-data.ts";
+import { attachmentHelpers, attachmentParent } from "./attachment-parent.ts";
 import { mediaSpec, type Media } from "./media.ts";
 import { fileChecks } from "./file-evidence.ts";
 import { validateCalculation, workbookFields, workbookHelpers } from "./workbook.ts";
@@ -26,7 +27,7 @@ export type ReadSpec = ReferenceRules & {
   version: "v1.0" | "beta"; path: string; operationId: string; documentation: string;
   fields: Fields; paging: "single" | "page"; args?: Readonly<Record<string, Arg>>; ids?: Bindings;
 } & (
-  { method: "GET"; taskData?: TaskData; binary?: Media; skipSelect?: true; skipTop?: true; pagingKey?: "$skip" | "$skiptoken" | "$skipToken";
+  { method: "GET"; mailAttachmentParent?: true; taskData?: TaskData; binary?: Media; skipSelect?: true; skipTop?: true; pagingKey?: "$skip" | "$skiptoken" | "$skipToken";
     calendarWindow?: true; calendarShared?: boolean;
     workbook?: true; expandParent?: "parentNotebook" | "parentSectionGroup" | "parentSection";
     tenantSite?: true; termSet?: true; ownNotebook?: true; sharedNotebook?: true; customContactFolder?: true;
@@ -263,6 +264,8 @@ export function defineRead(descriptor: ReadSpec) {
     (paging === "page" || paging === "single") && operationId.trim() && /^[\w.-]+$/.test(documentation) &&
     /^[a-zA-Z][\w-]*(?:\.[\w-]+)+$/.test(scope));
   const { schema, params, binaryHelpers } = parameters(spec);
+  const mailAttachmentHelpers = spec.method === "GET" && spec.mailAttachmentParent !== undefined ?
+    attachmentHelpers(spec) : undefined;
   const binary = spec.method === "GET" ? spec.binary : undefined;
   const taskData = spec.method === "GET" ? spec.taskData : undefined;
   if (taskData !== undefined) {
@@ -355,7 +358,7 @@ export function defineRead(descriptor: ReadSpec) {
     ...(spec.method === "POST" && { sideEffectFree: spec.sideEffectFree }),
     preconditions: JSON.stringify({ args: spec.args, ids: spec.ids, produces, consumes,
       ...(spec.method === "GET" ? { filter: spec.filter, skipSelect: spec.skipSelect,
-        binary, binaryHelpers, taskData, deltaExpand: taskData === "delta" ? "details" : undefined, calendarWindowDays: spec.calendarWindow && windowDays, calendarShared: spec.calendarShared,
+        binary, binaryHelpers, mailAttachmentHelpers, taskData, deltaExpand: taskData === "delta" ? "details" : undefined, calendarWindowDays: spec.calendarWindow && windowDays, calendarShared: spec.calendarShared,
         workbookHelpers: workbook ? workbookHelpers(operationId, op) : undefined,
         expandParent, tenantSite: spec.tenantSite, termSet: spec.termSet, ownNotebook: spec.ownNotebook,
         customContactFolder: spec.customContactFolder, sharedNotebook: spec.sharedNotebook,
@@ -459,7 +462,8 @@ export function defineRead(descriptor: ReadSpec) {
     }
     const pagingKey = spec.method === "GET" && spec.channelToken ? "channel" :
       spec.method === "GET" ? spec.pagingKey ?? "graph" : "graph";
-    return { url, method, body, single, size, project, constrain, skipTop, pagingKey, workbook, binary, taskData };
+    const verifyParent = mailAttachmentHelpers ? attachmentParent(args) : undefined;
+    return { url, method, body, single, size, project, constrain, skipTop, pagingKey, workbook, binary, taskData, verifyParent };
   }
 
   const contract = Object.freeze({ operation: Object.freeze(operation), right, transport: Object.freeze(transport), plan, references });

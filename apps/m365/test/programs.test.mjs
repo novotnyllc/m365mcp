@@ -9,6 +9,7 @@ import { client, digest, opaque } from "@m365mcp/broker/src/clients.ts";
 import { auth, cookie, csrf, fixture as brokerFixture, issuer, location, oid, resource, tid } from "@m365mcp/broker/test/flow.mjs";
 import { provider } from "@m365mcp/broker/test/provider.mjs";
 import { baseScopes, delegatedScopes, rights } from "@m365mcp/graph/src/catalog.ts";
+import { newIntentId } from "../src/effects.ts";
 import { release } from "../src/release-selection.ts";
 import { tools } from "../src/tools.ts";
 import { canRun, programRight } from "../src/program-policy.ts";
@@ -28,7 +29,7 @@ async function fixture(t, activate, staged = false) {
   const clientId = crypto.randomUUID();
   const microsoft = provider(null, { tid, oid, clientId });
   assert.equal(config.main, "src/index.ts");
-  const catalog = staged ? release.rights : rights;
+  const catalog = staged ? [...release.rights, ...release.programRights] : rights;
   const union = staged ? release.delegatedScopes : delegatedScopes;
   const tenant = { invited: [oid], rights: [...catalog, programRight].map(r => r.id), approved: union, reviewed: union };
   const main = staged ? "src/release.ts" : config.main;
@@ -108,6 +109,7 @@ async function fixture(t, activate, staged = false) {
     const choices = await callback(await submit(login));
     const html = await choices.clone().text();
     assert.equal(html.includes('value="mail.programs"'), activate);
+    assert.equal(html.includes('value="tasks.todo.programs"'), staged && activate);
     assert.doesNotMatch(html, / checked/);
     const review = await submit(choices, selected);
     const forwarded = await callback(await submit(review));
@@ -293,4 +295,56 @@ test("release Worker starts offline with registered reads, scoped search and no 
   const page = await rpc(execute, { rev, op: "search.permitted", args: { query: "Travel", limit: 3, sources: [{ op }] } });
   assert.equal(page.items[0].title, "Travel");
   assert.equal(calls.filter(path => path === "GET /v1.0/me/todo/lists").length, 2);
+});
+
+test("release Loader intersects selected reads with each topic and never broadens mail programs", async t => {
+  const { connect, calls } = await fixture(t, true, true);
+  const list = "tasks.todo.lists";
+  const taskProgram = { reads: [list], code: 'return {data:(await read("tasks.todo.lists", {})).items[0].displayName}' };
+  const ordinary = await connect([list, "mail.read", "mail.programs"]);
+  assert.doesNotMatch(await ordinary.rpc(discover, { op: list }), /JavaScript/);
+  assert.equal((await ordinary.rpc(execute, { ...taskProgram, rev: ordinary.rev })).isError, true);
+  const typed = await connect([list, "tasks.todo.programs"]);
+  const details = await typed.rpc(discover, { op: list });
+  assert.match(details, /JavaScript/);
+  assert.doesNotMatch(details, /optional proposal/i);
+  assert.ok((await typed.rpc())[2].inputSchema.properties.code);
+  calls.length = 0;
+  for (const reads of [[op], ["tasks.todo.tasks"], ["search.permitted"], ["mail.send"]]) {
+    assert.equal((await typed.rpc(execute, { ...taskProgram, rev: typed.rev, reads })).isError, true);
+  }
+  assert.deepEqual(calls, []);
+  assert.deepEqual(await typed.rpc(execute, { ...taskProgram, rev: typed.rev }, true), {
+    data: "Travel", coverage: { calls: 1, complete: true },
+  });
+  assert.deepEqual(calls, ["GET /v1.0/me/todo/lists"]);
+  const both = await connect([list, "tasks.todo.programs", "mail.read", "mail.programs", "mail.send"]);
+  const mixed = { rev: both.rev, reads: [list, op], code: `return {data:[
+    (await read("tasks.todo.lists",{})).items.length,(await read("mail.unread",{})).items.length]}` };
+  assert.deepEqual(await both.rpc(execute, mixed), { data: [1, 1], coverage: { calls: 2, complete: true } });
+  const proposal = { op: "mail.send", args: { to: ["test@example.invalid"], subject: "Travel", body: "Travel" },
+    intentId: newIntentId() };
+  for (const reads of [[list], [list, op]]) {
+    const code = "return " + JSON.stringify({ data: null, proposal });
+    assert.equal((await both.rpc(execute, { rev: both.rev, code, reads })).isError, true);
+  }
+});
+
+test("full release consent, discovery and tool definitions stay bounded with the Loader enabled", async t => {
+  const { connect } = await fixture(t, true, true);
+  const selected = [...release.rights, ...release.programRights, programRight].map(r => r.id);
+  const { rpc, summary } = await connect(selected);
+  assert.ok(summary.startsWith("rev ") && Buffer.byteLength(JSON.stringify(summary)) <= 3440);
+  const listing = await rpc();
+  assert.ok(listing[2].inputSchema.properties.reads && listing[2].inputSchema.properties.intentId);
+  const allowed = new Set(release.programReads.map(c => c.right.id));
+  assert.equal(release.programRights.length, new Set(release.programReads.map(c => c.operation.topic)).size);
+  for (const { operation } of release.programReads) {
+    const detail = await rpc(discover, { op: operation.op });
+    assert.ok(typeof detail === "string" && detail.includes("JavaScript"), operation.op);
+  }
+  for (const op of ["search.permitted", "mail.send", "excel.functions.abs"]) {
+    assert.ok(!allowed.has(op));
+    assert.doesNotMatch(await rpc(discover, { op }), /JavaScript/);
+  }
 });

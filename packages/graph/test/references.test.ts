@@ -284,3 +284,55 @@ test("a site-scoped term set verifies both its sealed group and the provider par
     child.operation.op, scoped), { code: "unavailable" });
   assert.equal(count(), 7);
 });
+
+test("folder attachment metadata requires the same message and folder on both sides of every page", async t => {
+  const folder = defineRead({ ...spec, op: "mail.folders.get", produces: { field: "id", kind: "mail.folder" } });
+  const folderId = { kind: "mail.folder", from: [folder.operation.op] };
+  const messages = defineRead({ ...spec, op: "mail.folders.messages", path: "/me/mailFolders/{mailFolder-id}/messages",
+    consumes: { folderId }, args: { folderId: "id" }, ids: { "mailFolder-id": "folderId" }, example: { folderId: "F" },
+    produces: { field: "id", kind: "mail.folderMessage" } });
+  const messageId = { kind: "mail.folderMessage", from: [messages.operation.op], parents: ["folderId"] };
+  const pin = {
+    ...spec, op: "mail.attachments.inFolder", scope: "Mail.Read", mailAttachmentParent: true,
+    path: "/me/mailFolders/{mailFolder-id}/messages/{message-id}/attachments",
+    operationId: "me.mailFolders.messages.ListAttachments", documentation: "message-list-attachments",
+    consumes: { folderId, messageId }, produces: { field: "id", kind: "mail.attachment" },
+    ids: { "mailFolder-id": "folderId", "message-id": "messageId" }, args: { folderId: "id", messageId: "id" },
+    fields: { id: "id", name: { nullable: "string" }, contentType: { nullable: "string" }, size: "number", isInline: "boolean" },
+    example: { folderId: "F", messageId: "M" },
+  } as const;
+  const attachments = defineRead(pin);
+  for (const change of [{ consumes: { folderId, messageId: { ...messageId, parents: [] } } },
+    { fields: { ...pin.fields, contentBytes: "string" } }, { scope: "Mail.ReadBasic" }, { skipSelect: true }] as const) {
+    assert.throws(() => defineRead({ ...pin, ...change }));
+  }
+  const message = { id: "M=", parentFolderId: "F=" };
+  const probes: object[] = [];
+  const { reader, grant, saved, urls } = fixture(t, [folder, messages, attachments], url => {
+    if (url.pathname.endsWith("/lists")) return Response.json({ value: [{ id: "F=", name: "folder" }] });
+    if (url.pathname.endsWith("/messages")) return Response.json({ value: [{ id: "M=", name: "message" }] });
+    if (url.pathname.endsWith("/attachments")) {
+      const value = [{ id: "attachment", name: "file", contentType: null, size: 5, isInline: false, contentBytes: "hidden" }];
+      return Response.json(url.searchParams.has("$skip") ? { value } : { value, "@odata.nextLink": url.href + "&$skip=1" });
+    }
+    assert.equal(url.href, "https://graph.microsoft.com/v1.0/me/mailFolders/F%3D/messages/M%3D?%24select=id%2CparentFolderId");
+    return Response.json(probes.shift() ?? message);
+  });
+  const selected = (await reader.read(grant, folder.operation.op, {})).items[0]?.id;
+  const id = (await reader.read(grant, messages.operation.op, { folderId: selected })).items[0]?.id;
+  const args = { folderId: selected, messageId: id };
+  const first = await reader.read(grant, pin.op, args);
+  assert.ok(first.cursor);
+  assert.doesNotMatch(JSON.stringify(first), /hidden|attachment/);
+  assert.equal(urls.length, 5);
+  const count = saved.size;
+  probes.push({ ...message, id: "other" });
+  await assert.rejects(reader.read(grant, pin.op, args, first.cursor), { code: "provider_error" });
+  assert.equal(urls.length, 6);
+  probes.push(message, { ...message, parentFolderId: "moved" });
+  await assert.rejects(reader.read(grant, pin.op, args, first.cursor), { code: "provider_error" });
+  assert.equal(urls.length, 9);
+  assert.equal(saved.size, count);
+  assert.equal((await reader.read(grant, pin.op, args, first.cursor)).complete, true);
+  assert.equal(urls.length, 12);
+});
