@@ -109,7 +109,7 @@ const topics = new Map<string, Topic>([
   ["files.document", {
     separate: true,
     title: { en: "Read saved documents", es: "Leer documentos guardados", ja: "保存済みドキュメントを読む" },
-    impact: { es: "Extraer texto de tus archivos guardados del formato seleccionado. El texto puede incluir instrucciones no fiables.", ja: "選択した形式の自分の保存済みファイルからテキストを抽出します。信頼できない指示が含まれる場合があります。" },
+    impact: { es: "Extraer texto de tus archivos guardados del formato seleccionado.", ja: "選択した形式の自分の保存済みファイルからテキストを抽出します。" },
   }],
   ["mail.notes", {
     title: { en: "Find Outlook notes", es: "Buscar notas de Outlook", ja: "Outlook のメモを探す" },
@@ -265,6 +265,21 @@ const content = new Map<string, Topic>([
   }],
 ]);
 
+const actionImpacts = new Map<string, Topic["impact"]>([
+  ["people.reporting.directReports", {
+    es: "Ver los nombres y correos de quienes dependen de ti. Microsoft exige acceso a los datos básicos de los perfiles de toda la organización.",
+    ja: "直属の部下の名前とメールアドレスを表示します。Microsoft は組織全体のプロフィールの基本情報を読み取る権限を要求します。",
+  }],
+  ["mail.folders.messages", {
+    es: "Ver los asuntos de los mensajes de una carpeta, si se han leído y si son borradores. No se incluye el cuerpo.",
+    ja: "フォルダー内のメッセージの件名、既読・未読、下書きかどうかを確認します。本文は取得しません。",
+  }],
+  ["mail.folders.message", {
+    es: "Ver el asunto y las categorías de un mensaje de una carpeta, si se ha leído y si es un borrador. No se incluye el cuerpo.",
+    ja: "フォルダー内の 1 件のメッセージの件名、分類項目、既読・未読、下書きかどうかを確認します。本文は取得しません。",
+  }],
+]);
+
 export function programLabels(id: string): Text {
   const topic = id.endsWith(".programs") && topics.get(id.slice(0, -".programs".length));
   if (!topic) throw new Error("Unreviewed program topic");
@@ -285,10 +300,7 @@ export function readChoices(reads: readonly ReadContract[]): readonly ReadChoice
     }
     const body = contentProjection(right.id, contract.transport.projection, section.separate);
     seen.add(right.id);
-    const impact = right.id === "people.reporting.directReports" ? {
-      es: "Ver los nombres y correos de quienes dependen de ti. Microsoft exige acceso a los datos básicos de los perfiles de toda la organización.",
-      ja: "直属の部下の名前とメールアドレスを表示します。Microsoft は組織全体のプロフィールの基本情報を読み取る権限を要求します。",
-    } : section.impact;
+    const impact = actionImpacts.get(right.id) ?? section.impact;
     return Object.freeze({
       ...right, readChoice: Object.freeze({ ...section, impact, content: body, topic: operation.topic, label: operation.label }),
     });
