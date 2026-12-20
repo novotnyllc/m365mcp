@@ -17,7 +17,7 @@ export function mediaEvidence(t: Transport, source: Source, registry: ReadonlyMa
   pages: ReadonlyMap<string, readonly string[]>) {
   const { binary, binaryHelpers, consumes, ids, args, produces, mailAttachmentHelpers } = JSON.parse(t.preconditions);
   const attachment = "me.mailFolders.messages.ListAttachments";
-  if (mailAttachmentHelpers !== undefined || (t.operationId === attachment && (consumes || produces))) {
+  if (mailAttachmentHelpers !== undefined || t.operationId === attachment) {
     const operationId = "me.mailFolders.GetMessages";
     const key = "v1.0:" + operationId;
     const path = "/me/mailFolders/{mailFolder-id}/messages/{message-id}";

@@ -108,6 +108,7 @@ test("protected mail attachments require the exact message parent and the indepe
     new Map([["v1.0:api/message-get.md", [scope]]]));
   assert.deepEqual(verify(p), [parent.id]);
   assert.throws(() => verify(p, "Mail.ReadBasic"), /parent/);
+  assert.throws(() => verify({}));
   assert.throws(() => verify({ ...p, mailAttachmentHelpers: undefined }), /drift/);
   assert.throws(() => verify({ ...p, mailAttachmentHelpers: [{ ...p.mailAttachmentHelpers[0], select: ["id"] }] }), /drift/);
   assert.throws(() => verify({ ...p, consumes: {} }));
