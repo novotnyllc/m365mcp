@@ -92,3 +92,15 @@ test('ambiguous workloads and unsupported targets get no preferred read', () => 
     'Create a calendar event', 'Cancelar la reunión', 'カレンダーの予定を変更して', 'Anything new?', 'What time is it?', '¿Qué hay?', '何がありますか'])
     assert.equal(preference(phrase), undefined, phrase);
 });
+
+test('collection membership and available choices stay separate from container and current item details', () => {
+  assert.equal(preference('What sections belong to this OneNote section group?'), 'onenote.groupSections');
+  assert.equal(preference('¿Qué secciones hay en este grupo de OneNote?'), 'onenote.groupSections');
+  assert.equal(preference('Which OneNote section groups are in this notebook?'), 'onenote.notebookGroups');
+  assert.equal(preference("What's in this Planner bucket?"), 'tasks.planner.bucketTasks');
+  assert.equal(preference("What's this Planner bucket called?"), 'tasks.planner.bucket');
+  assert.equal(preference('¿Quién tiene acceso heredado al canal?'), 'teams.allChannelMembers');
+  assert.equal(preference('¿Quién tiene acceso directo al canal?'), 'teams.channelMembers');
+  assert.equal(preference('プロフィール写真で利用できるサイズは？'), 'people.profile.sizes');
+  assert.equal(preference('プロフィール写真の現在のサイズは？'), 'people.profile.photo');
+});
