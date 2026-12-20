@@ -210,13 +210,20 @@ export const subtitle = (language: string | null) => notices[localeFor(language)
 export const startSummary = (language: string | null) => notices[localeFor(language)].start;
 export const acceptedSummary = (language: string | null) => notices[localeFor(language)].accepted;
 
+const workbookNotice = {
+  en: "Microsoft grants broader file editing access. Here only .xlsx files in your work OneDrive without a sharing indicator qualify. The write has no version condition. ",
+  es: "Microsoft concede un permiso más amplio de edición de archivos. Aquí solo se admiten archivos .xlsx de tu OneDrive de trabajo sin indicador de uso compartido. El cambio se envía sin condición de versión. ",
+  ja: "Microsoft の権限はファイル編集全般に及びます。ここで対象になるのは自分の職場用 OneDrive にある共有表示のない .xlsx ファイルだけです。変更要求にはバージョンの条件を付けません。",
+};
+
 export const describeChoice: NonNullable<BrokerOptions["describeChoice"]> = (right: PickerRight, language) => {
   const locale = localeFor(language);
   if (right.individualChoice) {
     // The review also describes withdrawn permissions. Keep each exact
     // consequence tied to a later approval, separate from the current form.
     const approval = right.effect === "read" ? "" : notices[locale].approval;
-    return { label: right.individualChoice.label[locale], description: approval + right.individualChoice.impact[locale] };
+    const fileAccess = right.id === "excel.comments.create" || right.id === "excel.worksheets.add" ? workbookNotice[locale] : "";
+    return { label: right.individualChoice.label[locale], description: approval + fileAccess + right.individualChoice.impact[locale] };
   }
   if (right.readChoice && right.effect === "read" && !right.mode) {
     const { label, impact, photo, content } = right.readChoice;

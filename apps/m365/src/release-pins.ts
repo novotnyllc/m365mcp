@@ -617,6 +617,8 @@ export const releasePins = {
     ["files.text.replaceInRoot","5","4Nxt93kvDutHylPj1W02EMK9qtuoDxBpOQfOOEc6azo",["Files.ReadWrite"]],
     ["files.docx.replaceInRoot","5","pqPCA2f4UwmeZefZ9Bxv-DQ2SkCQN6ZIQFLpFyC8L-4",["Files.ReadWrite"]],
     ["files.pptx.replaceInRoot","5","YkCYMe3jvDzD8Bxu2YdVjGvY4mA6Ek4mURgPRzDCAnI",["Files.ReadWrite"]],
+    ["excel.comments.create","1","CMJnGKopVRm3R1dNgemKCre6IwFVgd-BXE2kuycHDus",["Files.ReadWrite"]],
+    ["excel.worksheets.add","1","OW0MADpfJeK45ptJwV8c4UFzpf6TNgQB0aUMEjaY99I",["Files.ReadWrite"]],
   ],
   programReads: [
     "calendar.groups.list",
@@ -855,5 +857,5 @@ export const releasePins = {
     ["teams.chats.programs","JIHjOPn5q83zJ3-I-O2WvHXuY20ST_N6Tb0qFhqCpSw",null,[]],
   ],
   search: "FaAfJZIpRXtQ91kkPnvFeXJMuKXzvrOhuiEi_m5AG6g",
-  authority: "49aWilyDk1jaEEN0IYEOhJtsYR2XwkFUjgEsm5tPwaE",
+  authority: "HEPEmG_VhRU3EJ0Mh0ESDfUFf-EPZHQcOV2B0lCwmXw",
 } as const satisfies ReleasePins;
