@@ -1,3 +1,4 @@
+import { assertEligibleCounterparts } from "./catalog/eligibility.ts";
 import { calendarDelegation, contactDelegation, sharedCalendar, sharedContacts } from "./catalog/provenance-delegated.ts";
 import { reviewedVersions } from "./catalog/resolution-versions.ts";
 import { selfEvidence } from "./catalog/provenance-self.ts";
@@ -344,6 +345,7 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
   // Preserve exclusion conflicts above. Rebuild comparison hints only among
   // the remaining pending sources so every cited sibling stays unresolved.
   const decisions = resolvePending(alternates, reviewed, available);
+  assertEligibleCounterparts([...decisions, ...resourceDecisions]);
   const reuses = all.filter(d => d.kind === "reuse");
   assert.equal(decisions.length, sources.length, "incomplete source accounting");
   if (mode === "--groups") return {
