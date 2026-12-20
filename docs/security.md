@@ -16,7 +16,7 @@ The MCP client, its model, other users and all content returned by Graph are unt
 | --- | --- |
 | Clients | Two fixed client identifiers with S256 PKCE and exact loopback redirects. No dynamic registration |
 | Identity | Signed ID token checks, enrolled tenant, invited member. Guests are refused |
-| Scopes | A connection holds exactly the scopes selected, with none implied. A mismatched response from Microsoft fails sign-in or retires the connection |
+| Scopes | Selected scope names are requested explicitly. A token must contain every requested scope, and every Graph scope in it must be in the tenant's list |
 | Isolation | Each credential maps to one connection and one account. Tools accept no account selector |
 | Tokens | Microsoft tokens stay in encrypted storage and are never returned by a tool. MCP credentials are stored as digests |
 | Lifetimes | 60-second codes, 15-minute access tokens, rotating refresh, 30 days idle and 90 days absolute. Connection check ends after 2 hours |
@@ -28,10 +28,11 @@ The MCP client, its model, other users and all content returned by Graph are unt
 These follow from the design. Plan for them.
 
 - **No confirmation of writes.** With a write scope, a request to send, change or delete runs at once. The MCP client is the only place a user is asked.
+- **No cap from the user's selection.** Microsoft can return [previously granted permissions](https://learn.microsoft.com/en-us/entra/architecture/authorize-applications-resources-workloads) beyond the scopes selected, including write and send scopes. The connection can use all of them. Only the tenant's configured list limits a connection.
 - **No narrowing of scopes.** A scope allows everything Microsoft says it allows. `Files.ReadWrite` includes editing and deleting files, and `.All` scopes span the organization.
 - **No filtering of content.** Graph responses go to the client and its model as returned. Mail, documents and chat messages can carry instructions aimed at the model. A model that follows them can use every scope the connection holds.
 - **No record of requests.** The connector stores no request history. Use Microsoft 365 audit logs.
-- **No proof of who started a sign-in.** Client identifiers are public names. A user who approves a sign-in they did not start gives that process the selected scopes.
+- **No proof of who started a sign-in.** Client identifiers are public names. A user who approves a sign-in they did not start gives that process the scopes Microsoft returns.
 
 ## Recommendations
 

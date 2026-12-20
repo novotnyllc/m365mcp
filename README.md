@@ -2,7 +2,7 @@
 
 Connect an MCP client to Microsoft Graph through a Cloudflare Worker. At sign-in, each person chooses from the delegated scopes their organization allows. All scopes start off. The Worker keeps Microsoft tokens out of the model and uses Cloudflare OIDC to authenticate to Entra.
 
-**Writes take effect immediately.** The MCP client must ask for confirmation before sending a write. Graph enforces the selected scopes. The connector has no separate approval step.
+**Writes take effect immediately.** The MCP client must ask for confirmation before sending a write. The connector has no separate approval step. Microsoft can also include permissions that were granted earlier, including write and send permissions that were left unchecked, and the connection can use them. See [scopes and warnings](docs/permissions.md#effective-scopes).
 
 ## Use the connector
 

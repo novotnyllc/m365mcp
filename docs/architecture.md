@@ -26,7 +26,7 @@ flowchart TB
     Secrets -.-> Worker
     Oidc -->|"short-lived assertion"| Worker
     Worker -->|"assertion in place of a secret"| Entra
-    Entra -->|"delegated token for the selected scopes"| Worker
+    Entra -->|"delegated token"| Worker
     Worker -->|"one request"| Graph
 ```
 
@@ -54,7 +54,7 @@ sequenceDiagram
     Worker->>Worker: Check invitation and tenant policy
     Worker-->>User: One page of scopes, all off
     User->>Worker: Select scopes and choose Connect
-    Worker->>Entra: Request exactly those scopes
+    Worker->>Entra: Request those scope names and the protocol scopes
     Entra-->>Worker: Authorization code
     Worker->>Entra: Redeem with a Workers OIDC assertion
     Entra-->>Worker: Delegated tokens
@@ -62,7 +62,7 @@ sequenceDiagram
     Worker-->>Client: Code, then an opaque MCP bearer
 ```
 
-The connection records the scopes it asked for. If Microsoft returns a missing, extra or duplicated Graph scope, sign-in fails. If a later renewal returns a different set, the connection is retired. No scope is implied. A user can select `Mail.Read` alone. The protocol scopes `openid`, `profile` and `offline_access` are requested for identity and renewal and are shown separately from the Graph scopes.
+The Worker names the selected Graph scopes, together with `openid`, `profile` and `offline_access`, at authorization, at the code exchange and at each refresh. It never requests `.default` and makes no attempt to narrow the token. Microsoft can return more than was requested, because a token can carry [previously granted permissions](https://learn.microsoft.com/en-us/entra/architecture/authorize-applications-resources-workloads) for the same person and application. The Worker accepts a token when every requested scope is present and every returned Graph scope is in the tenant's configured list. The connection then has every scope in the token, and `microsoft365_discover` reports them.
 
 ## A request
 
@@ -87,8 +87,8 @@ The Worker sends each request once and never retries. It does not interpret the 
 | --- | --- | --- |
 | Registered permissions | The application registration | The full list of Graph scopes the software can ever request |
 | Consent | A tenant administrator or, where the tenant allows it, the user | Microsoft's approval of those scopes for the organization or person |
-| Tenant policy | The operator | Invited tenants and members, and the scopes offered to each tenant |
-| Selected scopes | The user, for each connection | The scopes requested for this connection. All start off |
+| Tenant policy | The operator | Invited tenants and members, and the scopes each tenant's connections may hold |
+| Selected scopes | The user, for each connection | The scopes requested for this connection. Microsoft can add earlier grants, so this is a request and the token decides |
 | The user's own access | Microsoft 365 | Graph returns only what this person can already reach |
 
 The connector adds no per-operation rules and no approval step for writes. The MCP client decides when to ask the user before a write.
