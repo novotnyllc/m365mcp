@@ -393,3 +393,18 @@ test('weak matches and stale hints cannot surface a change without the right act
   assert.doesNotMatch(await narrow.discover(grant([read, send.right]), { task: 'Show sent mail' }, store),
     /mail.send|intentId/);
 });
+
+test('ambiguous draft requests need clarification and action verbs distinguish the three choices', async () => {
+  const off = grant([read], catalogRights.filter(r => r.effect !== 'read'));
+  for (const [locale, task, option] of [
+    ['es', 'Prepara un borrador para el viernes', 'mail.createDraft'],
+    ['en', 'Correct the spelling in a draft', 'mail.editDraft'],
+    ['ja', '明日の件で返信の下書きを作成して', 'mail.createReply'],
+  ] as const) {
+    const answer = await discover(off, { locale, task }, storage());
+    assert.ok(answer.includes(option + ' '));
+    assert.doesNotMatch(answer, /intentId|\(/);
+  }
+  assert.match(await discover(off, { task: 'A draft please' }, storage()), /Clarify/);
+  assert.doesNotMatch(await discover(grant(), { task: 'A draft email' }, storage()), /Clarify|reconnect/);
+});

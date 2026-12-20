@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { encode } from "gpt-tokenizer/encoding/o200k_base";
-import { extraReads } from "@m365mcp/graph/src/registry.ts";
+import { extraReads, extraChanges } from "@m365mcp/graph/src/registry.ts";
 import { operations, rights } from "@m365mcp/graph/src/catalog.ts";
 import { operations as reads, rights as readRights } from "@m365mcp/graph/src/mail.ts";
-import { createDiscovery, discoveryOption, discover, topics } from "../../apps/m365/src/discovery.ts";
+import { createDiscovery, createWorkloadDiscovery, discoveryOption, discover, topics } from "../../apps/m365/src/discovery.ts";
 import { mcp } from "../../apps/m365/src/mcp.ts";
 import { wireSession } from "./context-budget.mjs";
 import { message, topicSchema } from "../../apps/m365/src/tools.ts";
@@ -200,7 +200,9 @@ async function cost(fixture) {
   const metrics = {};
   for (const query of queries) {
     const text = await directory.discover(current, { ...query, locale: "ja" }, store);
-    const frame = size({ resultType: "complete", ...message(text) });
+    // Fix the variable UUID text without changing byte length.
+    const stable = text.replace(/"intentId":"[a-f0-9-]{36}"/g, '"intentId":"12345678-abcd-7000-8000-123456789abc"');
+    const frame = size({ resultType: "complete", ...message(stable) });
     const category = query.op ? "detail" : "browse";
     assert.ok(frame.bytes <= (query.op ? 12288 : 4096));
     const stat = metrics[category] ??= { pages: 0, peakBytes: 0, peakTokens: 0 };
@@ -212,16 +214,30 @@ async function cost(fixture) {
   return { operations: actions.length, topics: topics.length, descriptors, ...metrics };
 }
 
+async function registry() {
+  const additions = [...extraReads, ...extraChanges];
+  const fixture = {
+    directory: createWorkloadDiscovery(additions.map(discoveryOption)),
+    current: grant("registry", [...rights, ...additions.map(entry => entry.right)]),
+    actions: [...operations, ...additions.map(entry => entry.operation)],
+  };
+  const labels = {};
+  for (const locale of ["en", "es", "ja"]) {
+    labels[locale] = await score(fixture, locale, fixture.actions.map(a => [a.op, a.label[locale]]));
+  }
+  return { ...await cost(fixture), labels };
+}
+
 export async function measureDiscovery() {
   await boundaries();
   const retrieval = await cohorts();
   return {
     scope: "Offline, preselected server and grant. Cached clients reuse the task field. No host selection, approval or Graph execution.",
-    wire: "Modeled modern JSON-RPC response bodies, Japanese browse and detail, deterministic cursor lengths, o200k_base. No HTTP headers.",
+    wire: "Modeled modern JSON-RPC response bodies, Japanese browse and detail, fixed intent IDs and cursor lengths, o200k_base. No HTTP headers.",
     unscored: ["With Gmail also available, find the receipt in my work Outlook mailbox.",
       "Find the message from Sam when both accounts contain a Sam. Clarify first."],
     baseline, retrieval, passed: retrieval.every(r => r.tasks.pass && r.labels.pass),
-    compiled: await cost(expanded), synthetic: await cost(synthetic()),
+    registry: await registry(), compiled: await cost(expanded), synthetic: await cost(synthetic()),
   };
 }
 
