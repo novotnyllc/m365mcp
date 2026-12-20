@@ -24,8 +24,9 @@ const metadata = z.strictObject({
   "io.modelcontextprotocol/clientInfo": ImplementationSchema.optional(),
   "openai/readOnly": z.boolean().optional(),
   "openai/locale": z.string().max(35).optional(),
-  progressToken: z.union([z.string(), z.number()]).optional(),
+  progressToken: z.union([z.string().min(1).max(128), z.int()]).optional(),
 });
+const callMetadata = metadata.extend({ threadId: z.uuid().optional() });
 const raw = z.custom<Record<string, unknown>>(object);
 const rpc = JSONRPCRequestSchema.extend({
   id: JSONRPCRequestSchema.shape.id.optional(),
@@ -33,7 +34,7 @@ const rpc = JSONRPCRequestSchema.extend({
 });
 const empty = z.strictObject({ _meta: metadata.optional() });
 const initialize = InitializeRequestParamsSchema.strict().extend(empty.shape);
-const invocation = empty.extend({ name: z.string(), arguments: raw.optional() });
+const invocation = z.strictObject({ _meta: callMetadata.optional(), name: z.string(), arguments: raw.optional() });
 const privateHeaders = { "Cache-Control": "private, no-store" };
 
 function error(status: number, code: number, message: string, id?: number | string, data?: object) {
@@ -74,7 +75,7 @@ export async function mcp(request: Request, grant: Grant, mail: Pick<MailReader,
   }
   const invalid = () => error(400, -32602, "Invalid parameters", id);
   const mismatch = () => error(400, -32020, "Header mismatch", id);
-  const meta = metadata.safeParse(params._meta ?? {});
+  const meta = (method === "tools/call" ? callMetadata : metadata).safeParse(params._meta ?? {});
   if (!meta.success) return invalid();
   const version = headers.get("mcp-protocol-version");
   const declared = meta.data[versionField];
