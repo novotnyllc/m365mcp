@@ -99,7 +99,7 @@ const labels = new Map<string, [string, string]>([
   ["Original Reply-To", ["Dirección de respuesta original", "元の返信先（Reply-To）"]],
   ["Original TO", ["Para original", "元の宛先"]], ["Original CC", ["Cc original", "元の Cc"]],
   ["Original BCC", ["Cco original", "元の Bcc"]],
-  ["Non-inline attachments", ["Adjuntos fuera del cuerpo del mensaje", "添付ファイル（インラインを除く）"]],
+  ["Attachment indicator", ["Indicador de adjuntos", "添付ファイルの表示"]],
   ["Message version fingerprint", ["Huella de la versión del mensaje", "メッセージのバージョン識別用ハッシュ"]],
   ["Original non-inline attachments", ["Adjuntos originales fuera del cuerpo del mensaje", "元の添付ファイル（インラインを除く）"]],
   ["Reply attachments", ["Adjuntos de la respuesta", "返信の添付ファイル"]],
@@ -132,7 +132,13 @@ function mailField(label: string, value: string, locale: Locale) {
     value = index === 0
       ? "No se han solicitado adjuntos. Antes de enviar, comprueba si hay contenido insertado en el borrador de Outlook."
       : "ファイルの添付はリクエストされていません。送信前に Outlook の下書きで本文に埋め込まれた内容を確認してください。";
-  } else if ((label === "Draft" || label === "Non-inline attachments" || label === "Original non-inline attachments") && (value === "Yes" || value === "No")) {
+  } else if (label === "Attachment indicator" && value === "Outlook reports non-inline attachments. Inline images are not checked.") {
+    value = index === 0 ? "Outlook indica que hay archivos adjuntos. No se comprueban las imágenes insertadas." :
+      "Outlook では通常の添付ファイルありと表示されています。本文内の画像は確認していません。";
+  } else if (label === "Attachment indicator" && value === "Outlook reports no non-inline attachments. Inline images may still be present.") {
+    value = index === 0 ? "Outlook no indica archivos adjuntos, pero puede haber imágenes insertadas." :
+      "Outlook では通常の添付ファイルなしと表示されていますが、本文内に画像がある場合があります。";
+  } else if ((label === "Draft" || label === "Original non-inline attachments") && (value === "Yes" || value === "No")) {
     value = value === "Yes" ? (index === 0 ? "Sí" : "はい") : (index === 0 ? "No" : "いいえ");
   } else if (/(?:^| )(TO|CC|BCC|Reply-To)$/.test(label) && value === "(none)") {
     value = index === 0 ? "(ninguno)" : "（なし）";
@@ -263,6 +269,14 @@ function inert(text: string) {
 export function accepted(right: string, reconcile: string, language?: string | null) {
   // The send confirmation page has a separate localized delivery notice.
   if (right === "mail.send") return "Microsoft accepted the message for sending. Delivery is unconfirmed.";
+  if (right === "mail.copy") {
+    const evidence = {
+      en: "Outlook returned a new copy ID for the selected folder. The checked metadata matched and the original’s version was unchanged. The body, attachments and inline images were not verified.",
+      es: "Outlook devolvió un nuevo identificador de copia para la carpeta elegida. Los metadatos comprobados coincidían y la versión del original no cambió. No se verificaron el cuerpo, los adjuntos ni las imágenes insertadas.",
+      ja: "Outlook から選択したフォルダーの新しいコピー ID が返されました。確認したメタデータは一致し、元のメッセージのバージョンは変わっていません。本文、添付ファイル、本文内の画像は未検証です。",
+    };
+    return evidence[localeFor(language)] + " " + reconcile;
+  }
   return messages[localeFor(language)].accepted + " " + reconcile;
 }
 

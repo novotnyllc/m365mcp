@@ -32,3 +32,17 @@ test("copy cannot reuse the move approval or omit the post-copy read", async () 
   assert.throws(() => copyProof(input), /unverified message copy/);
   assert.throws(() => copyProof({ ...input, authority: "mail.move" }), /unverified message copy/);
 });
+
+test("copy proof pins metadata-only acceptance and rejects the superseded completion contract", async () => {
+  const { copyProof } = await import("./resolution-copy.ts");
+  const { trustedChanges } = await import("./resolution.ts");
+  const { copy } = await import("../../packages/graph/src/changes/mail-actions.ts");
+  const [item] = trustedChanges([copy], []);
+  assert.ok(item);
+  assert.equal(copyProof(item).effect, "copy");
+  assert.throws(() => copyProof({ ...item, projection: JSON.stringify({ status: "Completed" }) }));
+  const policy = JSON.parse(item.preconditions);
+  for (const patch of [{ revision: "1" }, { assurance: undefined }, { assurance: "complete" }, { status: 202 }]) {
+    assert.throws(() => copyProof({ ...item, preconditions: JSON.stringify({ ...policy, ...patch }) }));
+  }
+});

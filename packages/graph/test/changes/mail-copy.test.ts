@@ -78,7 +78,7 @@ async function setup(t: TestContext) {
   return { plan, grant, calls, folders, source, responses, args, folderId, changeOriginal(row: unknown) { after = row; } };
 }
 
-test("copy binds the verified destination, both paths and senders and verifies preservation after the sole POST", async t => {
+test("copy accepts matching metadata in the destination and checks the source version after the sole POST", async t => {
   const { plan, calls, responses } = await setup(t);
   assert.ok(evidenceChanges.includes(copy));
   assert.equal(extraChanges.find(change => change.right.id === copy.right.id), copy);
@@ -86,6 +86,9 @@ test("copy binds the verified destination, both paths and senders and verifies p
   assert.deepEqual(copy.right.requiresAny, [["mail.messages.targets"], ["mail.folders.get"]]);
   assert.equal(copy.operation.right, "mail.copy");
   assert.equal(copy.transport.scope, "Mail.ReadWrite");
+  assert.equal(copy.right.revision, "2");
+  assert.deepEqual(JSON.parse(copy.transport.projection), { status: "Accepted" });
+  assert.equal(JSON.parse(copy.transport.preconditions).assurance, "returnedCopyMetadataAndSourceVersion");
   assert.throws(() => defineChange({ mailAction: "mail.copy", path: "elsewhere" } as never));
   const p = plan();
   const review = await p.review();
@@ -93,7 +96,8 @@ test("copy binds the verified destination, both paths and senders and verifies p
   assert.doesNotMatch(JSON.stringify(review), /PRIVATE|private@example|SOURCE=|THREAD=|TO=|V1/);
   assert.match(review.fields.at(-1)!.value, /^[A-Za-z0-9_-]{12}$/);
   assert.deepEqual(review.fields.slice(0, -1).map(f => f.value),
-    ['"Paper"', "sender@example.test", "author@example.test", '"Personal" / "Archive"', '"Work" / "Archive"', "Yes"]);
+    ['"Paper"', "sender@example.test", "author@example.test", '"Personal" / "Archive"', '"Work" / "Archive"',
+      "Outlook reports non-inline attachments. Inline images are not checked."]);
   assert.deepEqual(calls.slice(0, 7).map(c => new URL(c.url).pathname.split("/").at(-1)),
     ["SOURCE%3D", "msgfolderroot", "deleteditems", "FROM%3D", "PERSONAL%3D", "TO%3D", "WORK%3D"]);
   for (const request of calls) {
@@ -110,7 +114,7 @@ test("copy binds the verified destination, both paths and senders and verifies p
   assert.equal(post.url, origin + "messages/SOURCE%3D/copy");
   assert.equal(post.headers.get("Content-Type"), "application/json");
   assert.equal(await post.text(), '{"destinationId":"TO="}');
-  assert.deepEqual(await outcome, { status: "Completed" });
+  assert.deepEqual(await outcome, { status: "Accepted" });
   assert.equal(calls.at(-1)!.url, calls[0]!.url);
   assert.equal(calls.at(-1)!.method, "GET");
   await assert.rejects(dispatch());
@@ -121,6 +125,9 @@ test("copy declines stale, forged, unverified and revoked authorities before dis
   const { grant, plan, args, calls, folderId } = await setup(t);
   for (const input of [{ ...args, messageId: message.id }, { ...args, destinationId: folder.id }, { ...args, send: true }]) {
     assert.throws(() => plan(input));
+  }
+  for (const stale of [{ revision: "1" }, { limits: "obsolete" }]) {
+    assert.throws(() => plan(args, { ...grant, rights: grant.rights.map(r => r.id === "mail.copy" ? { ...r, ...stale } : r) }));
   }
   for (const id of grant.rights.map(r => r.id)) {
     const change = { ...grant, rights: grant.rights.filter(r => r.id !== id) };
@@ -175,7 +182,7 @@ test("uncorroborated or lost copy receipts and changed originals never produce a
     assert.throws(() => p.prepare(review, "fake"));
     return result;
   }
-  for (const patch of [{ id: message.id }, { parentFolderId: "OTHER=" }, { conversationId: "OTHER=" },
+  for (const patch of [{ id: undefined }, { id: message.id }, { parentFolderId: "OTHER=" }, { conversationId: "OTHER=" },
     { internetMessageId: "other" }, { changeKey: message.changeKey }, { subject: "Other" }, { sender: message.from },
     { isDraft: true }, { hasAttachments: false }, { "@odata.nextLink": "https://example.test/" }]) {
     assert.deepEqual(await exercise(Response.json({ ...receipt, ...patch }, { status: 201 })), { status: "Unknown" });
@@ -192,3 +199,25 @@ test("uncorroborated or lost copy receipts and changed originals never produce a
     changeOriginal(undefined);
   }
 });
+
+for (const hasAttachments of [false, true]) {
+  test("copy accepts only metadata evidence when bodies and attachment evidence differ, indicator " + hasAttachments, async t => {
+    const { plan, calls, source, responses } = await setup(t);
+    source.hasAttachments = hasAttachments;
+    Object.assign(source, { attachments: [{ id: "privateOriginal", isInline: !hasAttachments }] });
+    const p = plan();
+    const review = await p.review();
+    const indicator = review.fields.find(field => field.label === "Attachment indicator")?.value;
+    assert.match(String(indicator), hasAttachments ? /Inline images are not checked/ : /Inline images may still be present/);
+    assert.doesNotMatch(JSON.stringify(review), /PRIVATE|privateOriginal/);
+    responses.push(Response.json({
+      ...receipt, hasAttachments, body: { content: "different body" },
+      attachments: [{ id: "differentFile", isInline: !hasAttachments, contentBytes: "different data" }],
+    }, { status: 201 }));
+    const once = p.prepare(review, "approved");
+    assert.deepEqual(await once(), { status: "Accepted" });
+    await assert.rejects(once());
+    assert.equal(calls.filter(req => req.method === "POST").length, 1);
+    assert.ok(calls.every(req => !/body|content|expand|\/attachments|differentFile|privateOriginal/i.test(req.url)));
+  });
+}

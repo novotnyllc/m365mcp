@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { Keyring } from "@m365mcp/broker/src/state.ts";
+import { describeChoice } from "../src/consent.ts";
 import { copy } from "@m365mcp/graph/src/changes/mail-actions.ts";
 import { release } from "../src/release-selection.ts";
 import { approvedChange } from "../src/approval-registrations.ts";
@@ -8,15 +10,29 @@ import { setup } from "./effect-fixture.mjs";
 const op = "mail.copy";
 const producers = ["mail.messages.targets", "mail.folders.targets", "mail.folders.get"];
 
-for (const lost of [true, false]) {
-  test("mail copy reviews both folder paths and preserves one " + (lost ? "uncertain" : "confirmed") + " receipt", async t => {
+const languageChecks = {
+  en: [/may include attachments, inline images.*Only message metadata is checked.*not verified/s,
+    /Inline images may still be present/, /Accepted.*new copy ID.*metadata matched.*not verified.*duplicate/s],
+  es: [/puede incluir adjuntos, imágenes insertadas.*Solo se comprueban los metadatos/s,
+    /puede haber imágenes insertadas/, /Aceptado.*nuevo identificador de copia.*metadatos.*No se verificaron.*duplicados/s],
+  ja: [/添付ファイル、本文内の画像.*メタデータのみ.*検証しません/s,
+    /本文内に画像がある場合/, /受付済み.*新しいコピー ID.*メタデータは一致.*未検証.*重複/s],
+};
+
+for (const mode of ["en", "es", "ja", "lost", "mismatch"]) {
+  test("mail copy reviews both folder paths and returns a qualified receipt once for " + mode, async t => {
+    const uncertain = mode === "lost" || mode === "mismatch";
+    const language = uncertain ? "en" : mode;
+    const hasAttachments = mode === "es";
     const entry = release.changes.find(c => c.change === copy);
     assert.ok(entry);
     assert.throws(() => approvedChange({ ...copy }));
-    const { f, calls, connect, preview, restart } = setup(t, release.reads.filter(r => producers.includes(r.right.id)), [entry]);
+    const choices = [entry];
+    const { f, calls, connect, preview, restart, row, sql } = setup(t, release.reads.filter(r => producers.includes(r.right.id)), choices);
     const account = await connect(["mail.read", ...producers, op]);
     const message = {
-      id: "SOURCE=", parentFolderId: "FROM=", subject: "Paper <quote>", isDraft: false, hasAttachments: true, categories: [], flag: null,
+      id: "SOURCE=", parentFolderId: "FROM=", subject: "Paper <quote>", isDraft: false, hasAttachments, categories: [], flag: null,
+      body: { content: "Private body" }, attachments: [{ id: "privateFile", isInline: !hasAttachments }],
       changeKey: "V1", internetMessageId: "<private@example.test>", conversationId: "THREAD=",
       from: { emailAddress: { address: "author@example.test" } }, sender: { emailAddress: { address: "sender@example.test" } },
     };
@@ -33,8 +49,10 @@ for (const lost of [true, false]) {
       if (path.endsWith("/messages")) return Response.json({ value: [message] });
       if (path.endsWith("/mailFolders")) return Response.json({ value: [folder] });
       if (request.method === "POST") {
-        if (lost) throw Error("response lost");
-        return Response.json({ ...message, id: "NEW=", parentFolderId: folder.id, changeKey: "V2" }, { status: 201 });
+        if (mode === "lost") throw Error("response lost");
+        return Response.json({ ...message, id: "NEW=", parentFolderId: folder.id, changeKey: "V2",
+          hasAttachments: mode === "mismatch" ? !hasAttachments : hasAttachments,
+          body: { content: "Different body" }, attachments: [{ id: "changedFile", isInline: !hasAttachments }] }, { status: 201 });
       }
       const key = decodeURIComponent(path.split("/").at(-1));
       return Response.json(key === message.id ? message : folders[key]);
@@ -44,21 +62,73 @@ for (const lost of [true, false]) {
     const destinationId = (await account.read("mail.folders.get", { folderId })).items[0].id;
     const request = { op, args: { messageId, destinationId } };
     await assert.rejects(account.propose({ op, args: { messageId, destinationId: folderId } }));
+    if (mode === "en") {
+      // A queued approval with superseded consequence text must not authorize
+      // dispatch under the new contract, even with the same request arguments.
+      choices[0] = { ...entry, translations: { ...entry.translations,
+        es: { ...entry.translations.es, consequence: "Texto anterior." } } };
+      restart();
+      const outdated = await account.propose(request);
+      const oldPage = await preview(outdated, {}, "es");
+      choices[0] = entry;
+      restart();
+      const count = calls.length;
+      await assert.rejects(account.propose(request, outdated.intentId), { code: "unavailable" });
+      assert.equal((await f.consent(oldPage)).status, 400);
+      assert.equal(calls.length, count);
+    }
     const stale = await preview(await account.propose(request));
     folders["WORK="].displayName = "Changed";
     await f.consent(stale);
     const proposal = await account.propose(request);
-    for (const [language, pattern] of [["en", /inline images/], ["es", /imágenes insertadas/], ["ja", /本文内の画像/]]) {
-      const page = await preview(await account.propose(request, proposal.intentId), {}, language);
-      const html = await page.clone().text();
-      assert.match(html, pattern);
-      assert.match(html, /Paper &lt;quote&gt;.*sender@example.test.*author@example.test.*Personal.*Archive.*Changed.*Archive/s);
-      assert.doesNotMatch(html, /SOURCE=|THREAD=|TO=|private@example|ref_/);
-      assert(calls.every(r => r.method === "GET"));
-      if (language === "ja") await f.consent(page);
-    }
+    const [impact, inline, accepted] = languageChecks[language];
+    const selected = release.rights.find(r => r.id === op);
+    assert.match(describeChoice(selected, language).description, impact);
+    const page = await preview(await account.propose(request, proposal.intentId), {}, language);
+    const html = await page.clone().text();
+    assert.match(html, impact);
+    if (!hasAttachments) assert.match(html, inline);
+    else assert.match(html, /No se comprueban las imágenes insertadas/);
+    assert.match(html, /Paper &lt;quote&gt;.*sender@example.test.*author@example.test.*Personal.*Archive.*Changed.*Archive/s);
+    const hidden = /SOURCE=|NEW=|THREAD=|TO=|private@example|ref_|privateFile|changedFile|Private body|Different body/;
+    assert.doesNotMatch(html, hidden);
+    assert(calls.every(r => r.method === "GET"));
+    const answer = await f.consent(page, [], "allow", { "Accept-Language": language, Accept: "text/html" });
+    const outcome = await answer.text();
+    assert.match(outcome, uncertain ? /Unknown.*both folders.*duplicate/s : accepted);
+    assert.doesNotMatch(outcome, hidden);
+    assert.doesNotMatch(outcome, /Completed|Completado|完了しました/);
     restart();
-    assert.equal((await account.propose(request, proposal.intentId)).status, lost ? "Unknown" : "Completed");
+    const { intentId } = proposal;
+    const count = calls.length;
+    for (const result of [await account.propose(request, intentId), await account.status(intentId)]) {
+      assert.equal(result.status, uncertain ? "Unknown" : "Accepted");
+      assert.equal(Object.hasOwn(result, "id"), false);
+      assert.match(result.guidance, /both folders in Outlook.*Do not repeat.*duplicate/);
+      if (uncertain) assert.doesNotMatch(result.guidance, /new copy ID|metadata matched/);
+      else assert.match(result.guidance, /new copy ID.*metadata matched.*inline images were not verified/);
+      assert.doesNotMatch(JSON.stringify(result), hidden);
+    }
+    if (mode === "en") {
+      // Existing sealed records used Completed for this same limited evidence.
+      const saved = row(intentId);
+      const keys = new Keyring(f.env, f.options.audience);
+      const binding = ["m365:receipt:v1", saved.id, saved.lineage, saved.mailbox, saved.expires, account.grant.clientId];
+      const current = keys.open(binding, saved.receipt);
+      assert.deepEqual(Object.keys(current).sort(), ["hash", "right", "status"]);
+      assert.equal(current.status, "Accepted");
+      const legacy = keys.seal(binding, { ...current, status: "Completed", id: "NEW=" });
+      sql.exec("UPDATE m365_effects SET receipt=? WHERE id=?", legacy, saved.id);
+      restart();
+      for (const result of [await account.propose(request, intentId), await account.status(intentId)]) {
+        assert.equal(result.status, "Accepted");
+        assert.match(result.guidance, /inline images were not verified/);
+        assert.doesNotMatch(JSON.stringify(result), hidden);
+      }
+      assert.equal(row(intentId).receipt, legacy);
+    }
+    assert.equal(calls.length, count);
+    assert.ok(calls.every(r => !/body|content|expand|\/attachments/i.test(r.url)));
     const writes = calls.filter(r => r.method !== "GET");
     assert.equal(writes.length, 1);
     assert.equal(writes[0].url, "https://graph.microsoft.com/v1.0/me/messages/SOURCE%3D/copy");
