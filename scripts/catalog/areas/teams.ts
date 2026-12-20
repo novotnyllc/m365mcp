@@ -554,6 +554,12 @@ function stable(operationId: string, reason: string, selector?: string) {
   return { ...evidence, kind: "selected", sourceId: "v1.0:" + operationId, version: "v1.0", reason } as const;
 }
 
+function preview(operationId: string, reason: string): Resolution {
+  const read = familyTeamsReads.find(r => r.transport.operationId === operationId);
+  assert(read?.transport.version === "beta");
+  return { ...evidence(read.transport), kind: "selected", reason };
+}
+
 function pair(operationId: string, reason: string): Resolution[] {
   const selected = stable(operationId, reason);
   return [
@@ -675,6 +681,22 @@ export const resolutions: readonly Resolution[] = [
     "Require the selected reply within its original thread. The channel permission table covers hosted item metadata."),
   ...pair("chats.GetMembers",
     "Look up an exact member without query options and seal the user ID only for a verified participant in the signed-in tenant."),
+  ...pair("communications.GetPresences",
+    "Both versions document this distinct presence path for a user GUID. Match the protected participant reference and require organization presence permission."),
+  preview("teams.channels.ListTags",
+    "Require a hosted channel in a joined team and verify both IDs on every tag. The beta page supports bounded token paging."),
+  preview("teams.channels.GetTags",
+    "Bind the selected standard channel tag to both its channel and its host team. No tag from the team-wide roster is accepted."),
+  preview("teams.channels.tags.ListMembers",
+    "Use the channel tag's own member list, bounded by top and skiptoken. Seal only verified same-tenant people without issuing user references."),
+  preview("teams.channels.tags.GetMembers",
+    "Use the membership ID from the same team, channel and tag. Recheck the person and tenant before returning a display name."),
+  preview("users.teamwork.ListSections",
+    "Use the signed-in account only, without query parameters. Exclude system sections before issuing references, since their item lists are unsupported."),
+  preview("users.teamwork.GetSections",
+    "Verify one selected custom section under the signed-in account. Omit expanded items, section order and service annotations."),
+  preview("users.teamwork.sections.ListItems",
+    "List only types and timestamps from the caller’s selected custom section, without query options or transferable conversation handles."),
   ...pair("users.GetPresence",
     "Both versions require Presence.Read.All for another user. Require the participant proof and match the returned presence ID."),
   ...pair("chats.GetMessages",

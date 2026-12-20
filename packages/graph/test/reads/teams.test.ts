@@ -59,7 +59,8 @@ function fixture(t: TestContext) {
     const url = new URL(call.url);
     assert.equal(call.method, "GET");
     assert.equal(call.redirect, "manual");
-    assert.equal(url.origin + url.pathname, "https://graph.microsoft.com/v1.0" + path);
+    const version = /^teams\.(?:section|channelTag)/.test(op) ? "beta" : "v1.0";
+    assert.equal(url.origin + url.pathname, "https://graph.microsoft.com/" + version + path);
     assert.deepEqual(Object.fromEntries(url.searchParams), query);
     assert.doesNotMatch(JSON.stringify(page), /hidden|@odata|https?:|19:|12345678-/);
     return page;
@@ -429,6 +430,15 @@ test("another person’s presence or joined teams require a protected participan
   const data = { ...extra, ...details, id: userId, workLocation: { source: "hidden" } };
   const presence = await f.request("teams.memberPresence", query, "/users/" + userId + "/presence", {}, data);
   assert.deepEqual(presence.items, [details]);
+  const status = "teams.participantStatus";
+  const communication = await f.request(status, query, "/communications/presences/" + userId, {}, data);
+  assert.deepEqual(communication.items, [{ ...details, id: ref }]);
+  await f.denied(status, { userId });
+  await f.denied(status, { userId: memberId });
+  await f.denied(status, query, { ...f.grant, rights: f.grant.rights.filter(r => r.id !== "teams.chatMember") });
+  for (const change of [{ id: tenantId }, { activity: "https://invalid/" }]) {
+    await f.badPage(status, query, { ...data, ...change }, "provider_error");
+  }
   await f.badPage("teams.memberPresence", query, { ...data, id: tenantId }, "provider_error");
   await f.badPage("teams.chatMember", args, { ...participant, tenantId: userId }, "provider_error");
   await f.badPage("teams.chatMember", args, { ...participant, "@odata.type": "guest" }, "provider_error");
@@ -649,6 +659,8 @@ test("held Teams families stay outside runtime and program candidates", () => {
   assert.deepEqual(familyTeamsReads.map(r => r.right.id), [
     "teams.members.select", "teams.member", "teams.participantTeams", "teams.userChat", "teams.userChatMembers",
     "teams.userChatMember", "teams.userMessages", "teams.userMessage", "teams.userHosted", "teams.userHostedItem",
+    "teams.participantStatus", "teams.channelTags", "teams.channelTag", "teams.channelTagMembers", "teams.channelTagMember",
+    "teams.sections", "teams.section", "teams.sectionItems",
   ]);
   for (const r of [...heldTeamsReads, ...familyTeamsReads]) {
     assert.ok(evidenceReads.includes(r));
@@ -774,4 +786,100 @@ test("user message selectors bind continuation, text and protected inline refere
   for (const id of ["teams.chatViews", list, inline, lookup]) {
     await f.denied(lookup, selection, { ...f.grant, rights: f.grant.rights.filter(r => r.id !== id) });
   }
+});
+
+test("channel tag and member references retain the original host, tag, tenant and user", async t => {
+  const f = fixture(t);
+  const tid = "42345678-1234-4123-8123-123456789abc";
+  const oid = "62345678-1234-4123-8123-123456789abc";
+  f.grant.identity = { tid, oid };
+  const { teamId, channelId, otherTeam, otherChannel } = await hosted(f);
+  const parent = { teamId, channelId };
+  const tags = "teams.channelTags";
+  const path = channelPath + "/tags";
+  const row = { ...extra, ...channelIdentity, tagType: "standard", displayName: "Design", memberCount: 3, id: "hidden=" };
+  const next = "https://graph.microsoft.com/beta" + path + "?$top=5&$skiptoken=next";
+  const page = await f.request(tags, parent, path, { $top: "5" }, {
+    value: [row, { ...row, id: "second" }], "@odata.nextLink": next,
+  });
+  assert.ok(page.cursor);
+  await f.request(tags, parent, path, { $top: "5", $skiptoken: "next" }, { value: [] }, page.cursor);
+  await f.badPage(tags, parent, { value: [row], "@odata.nextLink": next.replace("beta", "v1.0") }, "provider_error");
+  for (const change of [{ teamId: tid }, { channelId: "19:other@thread.tacv2" }, { tagType: "unknown" },
+    { displayName: "https://invalid/" }, { memberCount: -1 }]) {
+    await f.wrongResponse(tags, parent, { ...row, ...change });
+  }
+  const tagId = reference(page);
+  const args = { ...parent, tagId };
+  const result = await f.request("teams.channelTag", args, path + "/hidden%3D", {}, row);
+  assert.deepEqual(result.items, [{ id: tagId, displayName: "Design", memberCount: 3 }]);
+  await f.badPage("teams.channelTag", args, { ...row, id: "other" }, "provider_error");
+  await f.denied("teams.tag", { teamId, tagId });
+  for (const change of [{ teamId: otherTeam }, { channelId: otherChannel }, { tagId: row.id }]) {
+    await f.denied("teams.channelTag", { ...args, ...change });
+  }
+  const members = "teams.channelTagMembers";
+  const memberPath = path + "/hidden%3D/members";
+  const person = { ...extra, id: "participant=", displayName: "Adele", userId: team, tenantId: tid,
+    "@odata.type": "#microsoft.graph.teamworkTagMember" };
+  const roster = await f.request(members, args, memberPath, { $top: "5" }, { value: [person] });
+  const memberId = reference(roster);
+  assert.deepEqual(roster.items, [{ id: memberId, displayName: "Adele" }]);
+  await f.wrongResponse(members, args, { ...person, tenantId: oid });
+  await f.wrongResponse(members, args, { ...person, userId: null });
+  const memberArgs = { ...args, memberId };
+  const op = "teams.channelTagMember";
+  const check = await f.request(op, memberArgs, memberPath + "/participant%3D", {}, person);
+  assert.deepEqual(check.items, roster.items);
+  await f.denied(op, { ...memberArgs, tagId: reference(page, 1) });
+  await f.denied(op, { ...memberArgs, channelId: otherChannel });
+  await f.denied("teams.participantTeams", { userId: memberId });
+  for (const id of ["teams.joined", "teams.channels", tags, members, op]) {
+    await f.denied(op, memberArgs, { ...f.grant, rights: f.grant.rights.filter(r => r.id !== id) });
+  }
+  for (const change of [{ tenantId: oid }, { userId: oid }, { id: "changed" }, { displayName: "https://invalid/" }]) {
+    await f.badPage(op, memberArgs, { ...person, ...change }, "provider_error");
+  }
+});
+
+test("custom sections exclude system sections before issuing selectors and never grant conversation access", async t => {
+  const f = fixture(t);
+  const oid = "62345678-1234-4123-8123-123456789abc";
+  const tid = "42345678-1234-4123-8123-123456789abc";
+  f.grant.identity = { tid, oid };
+  const path = "/users/" + oid + "/teamwork/sections";
+  const list = "teams.sections";
+  const details = { displayName: "Favorites", sortType: "mostRecent", lastModifiedDateTime: metadata.lastModifiedDateTime };
+  const section = { ...extra, ...details, id: team, sectionType: "userDefined", items: [{ id: "hidden" }] };
+  const system = { ...section, sectionType: "systemDefined", displayName: "hidden", id: tid };
+  const page = await f.request(list, {}, path, {}, { value: [system, section], "@microsoft.graph.sectionsOrder": [tid, team] });
+  const sectionId = reference(page);
+  assert.deepEqual(page.items, [{ id: sectionId, displayName: "Favorites" }]);
+  const onlySystem = await f.request(list, {}, path, {}, { value: [system] });
+  assert.deepEqual(onlySystem.items, []);
+  await f.denied(list, { userId: tid });
+  await f.denied(list, { limit: 1 });
+  await f.denied(list, {}, { ...f.grant, identity: { tid, oid: "unverified" } });
+  for (const change of [{ sectionType: "unknownFutureValue" }, { displayName: "https://invalid/" },
+    { displayName: "a".repeat(51) }, { "@odata.type": "#microsoft.graph.chat" }]) {
+    await f.wrongResponse(list, {}, { ...section, ...change });
+  }
+  const args = { sectionId };
+  const selected = await f.request("teams.section", args, path + "/" + team, {}, section);
+  assert.deepEqual(selected.items, [{ id: sectionId, ...details }]);
+  for (const change of [{ sectionType: "systemDefined" }, { id: oid }, { sortType: "nameAlphabetical" }]) {
+    await f.badPage("teams.section", args, { ...section, ...change }, "provider_error");
+  }
+  const op = "teams.sectionItems";
+  const dates = { createdDateTime: metadata.createdDateTime, lastModifiedDateTime: metadata.lastModifiedDateTime };
+  const item = { ...extra, ...dates, id: chat, itemType: "chat", displayName: "hidden" };
+  const result = await f.request(op, args, path + "/" + team + "/items", {}, { value: [item, { ...item, itemType: "channel", id: channel }] });
+  assert.deepEqual(result.items, [{ ...dates, itemType: "chat" }, { ...dates, itemType: "channel" }]);
+  await f.denied(op, { sectionId: tid });
+  await f.denied(op, args, { ...f.grant, identity: { tid, oid: team } });
+  await f.denied(op, args, { ...f.grant, rights: f.grant.rights.filter(r => r.id !== list) });
+  await f.denied("teams.userChat", { chatId: sectionId });
+  await f.wrongResponse(op, args, { ...item, itemType: "unknownFutureValue" });
+  await f.wrongResponse(op, args, { ...item, createdDateTime: "invalid" });
+  await f.badPage(op, args, { value: Array(11).fill(item) }, "too_large");
 });

@@ -4,7 +4,7 @@ import { z } from "zod";
 import { GraphError, object, type Operation } from "./mail.ts";
 import { fieldName, identifier, identifiers, projection, type Fields } from "./projection.ts";
 import { calendarChecks, calendarWindow, namedCalendar, schedulePolicy, scheduleQuery, smtp, smtpList, windowDays, occurrenceSegment, reminderLiteral, reminderSegment, windowPath } from "./calendar-guard.ts";
-import { accessSegment, checkHostedType, checkTeamsView, teamsMessage, tenantParticipant, validateTeams } from "./teams-text.ts";
+import { accessSegment, checkHostedType, checkTeamsView, customSection, teamsMessage, tenantParticipant, validateTeams } from "./teams-text.ts";
 import { checkTaskContainer, isTaskDelta, taskContainerPolicy, taskRow, validateTaskData, type TaskData } from "./task-data.ts";
 import { checkLibrarySite, libraryItem, pagePart, sitePolicy, siteQuery } from "./site-guard.ts";
 import { mailDeltaRow, mailDeltaSelect, validateMailDelta } from "./mail-delta.ts";
@@ -550,6 +550,7 @@ export function defineRead(descriptor: ReadSpec) {
         library: spec.library, librarySelect: library?.select, libraryHelpers: library?.membership?.helpers,
         groupMail: spec.groupMail, groupMailHelpers: groupMail?.helpers, groupMailSelect: groupMail?.select,
         sharedMember: spec.sharedMember, sharedResource: spec.sharedResource, sharedSelect: shared?.adapter.select, sharedHelpers: shared?.helpers,
+        sectionType: op === "teams.sections" || op === "teams.section" ? "userDefined" : undefined,
         ownPlanner: spec.ownPlanner, teamsText: spec.teamsText, teamsUser: spec.teamsUser, teamsSelf: spec.teamsSelf,
         binary, binaryHelpers, mailAttachmentHelpers, taskContainer, taskData, deltaExpand: taskData === "delta" ? "details" : undefined, calendarWindowDays: spec.calendarWindow && windowDays, calendarShared: spec.calendarShared,
         workbookHelpers: workbook && target === "drives" ? driveHelpers(operationId, op) :
@@ -626,6 +627,7 @@ export function defineRead(descriptor: ReadSpec) {
     const sharedCalendar = spec.method === "GET" ? spec.calendarShared : undefined;
     function constrain(rows: unknown[]) {
       if (scheduled) return scheduled.order(rows);
+      if (op === "teams.sections") return rows.filter(customSection);
       if (spec.documentation === "user-list-manager" || spec.documentation === "user-list-directreports") {
         return reportingUsers(rows, args.userId ?? identity?.oid, single);
       }

@@ -154,7 +154,42 @@ const participantTeams = {
   fields: { displayName: "string", isArchived: { nullable: "boolean" } },
 };
 
+const sectionPath = "/users/{user-id}/teamwork/sections";
+const section = {
+  args: { sectionId: "id" }, ids: { "teamworkSection-id": "sectionId" },
+  consumes: { sectionId: { kind: "teams.section", from: ["teams.sections"] } },
+};
+const sections = [
+  {
+    op: "teams.sections", operationId: "users.teamwork.ListSections", path: sectionPath,
+    documentation: "userteamwork-list-sections", args: undefined, ids: undefined, consumes: undefined,
+    produces: { field: "id", kind: "teams.section" }, fields: { id: "id", displayName: "string" },
+  },
+  {
+    ...section, op: "teams.section", operationId: "users.teamwork.GetSections", path: sectionPath + "/{teamworkSection-id}",
+    documentation: "teamworksection-get", paging: "single", skipTop: undefined, produces: undefined,
+    fields: { id: "id", displayName: "string", sortType: "string", lastModifiedDateTime: "string" },
+  },
+  {
+    ...section, op: "teams.sectionItems", operationId: "users.teamwork.sections.ListItems",
+    path: sectionPath + "/{teamworkSection-id}/items", documentation: "teamworksection-list-items", produces: undefined,
+    fields: { itemType: "string", createdDateTime: "string", lastModifiedDateTime: "string" },
+  },
+];
+
 export function validateTeams(spec: ReadSpec) {
+  const custom = sections.find(r => r.op === spec.op || r.operationId === spec.operationId || r.path === spec.path);
+  if (custom) {
+    const expected = {
+      source: "Teams", target: "users", method: "GET", version: "beta", scope: "TeamworkSection.Read",
+      paging: "page", skipSelect: true, skipTop: true, teamsSelf: true, teamsText: undefined, teamsUser: undefined,
+      pagingKey: undefined, filter: undefined, matchArgs: undefined, expandParent: undefined, ...custom,
+    };
+    if (Object.entries(expected).some(([key, value]) => JSON.stringify(spec[key as keyof typeof spec]) !== JSON.stringify(value))) {
+      throw new Error("Invalid Teams section selector");
+    }
+    return;
+  }
   const user = [...userChats, participantTeams].find(r => r.op === spec.op || r.operationId === spec.operationId || r.path === spec.path);
   if (user) {
     const expected = {
@@ -246,7 +281,18 @@ function plain(value: unknown, body = false) {
   return value;
 }
 
+// System-defined sections cannot be queried for items. Exclude them before
+// issuing references and reject any unrecognized classification.
+export function customSection(row: unknown) {
+  if (!object(row) || row["@removed"] !== undefined ||
+      (row["@odata.type"] !== undefined && row["@odata.type"] !== "#microsoft.graph.teamworkSection") ||
+      (row.sectionType !== "userDefined" && row.sectionType !== "systemDefined")) invalid();
+  return row.sectionType === "userDefined";
+}
+
 const checkedViews = new Set([
+  "teams.sections", "teams.section", "teams.sectionItems", "teams.participantStatus",
+  "teams.channelTag", "teams.channelTags", "teams.channelTagMembers", "teams.channelTagMember",
   "teams.myLocale", "teams.associatedTeams", "teams.myChatMembers", "teams.members.select", "teams.member",
   "teams.userChat", "teams.userChatMembers", "teams.userChatMember", "teams.userMessages", "teams.participantTeams",
 ]);
@@ -254,8 +300,28 @@ const checkedViews = new Set([
 export function checkTeamsView(row: unknown, op: string, tid?: string) {
   if (!checkedViews.has(op)) return;
   if (!object(row)) invalid();
-  if (row["@removed"] !== undefined && (op.startsWith("teams.user") || op === "teams.participantTeams" ||
-      op === "teams.member" || op === "teams.members.select")) invalid();
+  if (row["@removed"] !== undefined && !["teams.myLocale", "teams.associatedTeams", "teams.myChatMembers"].includes(op)) invalid();
+  if (op === "teams.sections" || op === "teams.section") {
+    if (!customSection(row) || typeof row.displayName !== "string" || row.displayName.length > 50 || !row.displayName.trim()) invalid();
+    if (op === "teams.section" && ((row.sortType !== "mostRecent" && row.sortType !== "userDefinedCustomOrder") ||
+        !timestamp.safeParse(row.lastModifiedDateTime).success)) invalid();
+  }
+  if (op === "teams.sectionItems") {
+    if ((row["@odata.type"] !== undefined && row["@odata.type"] !== "#microsoft.graph.teamworkSectionItem") ||
+        typeof row.itemType !== "string" || !["chat", "channel", "meeting", "community"].includes(row.itemType) ||
+        !timestamp.safeParse(row.createdDateTime).success || !timestamp.safeParse(row.lastModifiedDateTime).success) invalid();
+    return;
+  }
+  if (op === "teams.channelTags" || op === "teams.channelTag") {
+    if (row.tagType !== "standard" || typeof row.memberCount !== "number" ||
+        !Number.isSafeInteger(row.memberCount) || row.memberCount < 0) invalid();
+  }
+  if (op === "teams.participantStatus") {
+    for (const value of [row.activity, row.availability]) {
+      if (value !== null && (typeof value !== "string" || !/^[a-zA-Z]{1,64}$/.test(value))) invalid();
+    }
+    return;
+  }
   if (op === "teams.participantTeams" && (typeof row.tenantId !== "string" ||
       !identifiers.guid.safeParse(row.tenantId).success || row.tenantId.toLowerCase() !== tid?.toLowerCase())) invalid();
   if (op === "teams.userChat") {

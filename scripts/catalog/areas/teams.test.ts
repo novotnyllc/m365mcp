@@ -116,15 +116,34 @@ test("unexpected verbs, parents, actions and documentation-only paths fail close
 test("reviewed read pairs preserve authority, projection and request shape across versions", () => {
   const reads = resolutions.filter(r => r.kind !== "excluded" && r.kind !== "alias" && r.effect === "read");
   const selected = reads.filter(r => r.kind === "selected");
-  assert.equal(selected.length, 58);
+  assert.equal(selected.length, 66);
+  const betaOnly = ["teams.channelTags", "teams.channelTag", "teams.channelTagMembers", "teams.channelTagMember",
+    "teams.sections", "teams.section", "teams.sectionItems"];
   const stableOnly = ["teams.tags", "teams.tagMembers"];
-  assert.equal(reads.length, selected.length * 2 - stableOnly.length);
+  assert.equal(reads.length, selected.length * 2 - stableOnly.length - betaOnly.length);
   for (const route of selected) {
     assert.ok(route.kind === "selected");
     const { kind, version, sourceId, reason, siblings, ...proof } = route;
     if (proof.transportId === "teams.members") assert.deepEqual(siblings?.map(s => s.transportId), ["teams.members.select"]);
     else assert.equal(siblings, undefined);
     assert.equal(kind, "selected");
+    if (betaOnly.includes(proof.transportId)) {
+      assert.equal(version, "beta");
+      assert.equal(resolutions.find(r => r.sourceId === sourceId.replace(/^beta:/, "v1.0:")), undefined);
+      assert.equal(proof.method, "GET");
+      const pre = JSON.parse(proof.preconditions);
+      if (proof.transportId.startsWith("teams.section")) {
+        assert.equal(pre.teamsSelf, true);
+        assert.equal(proof.scope, "TeamworkSection.Read");
+        if (proof.transportId !== "teams.sectionItems") assert.equal(pre.sectionType, "userDefined");
+        if (proof.transportId !== "teams.sections") assert.deepEqual(pre.consumes.sectionId.from, ["teams.sections"]);
+      } else {
+        assert.equal(proof.scope, "TeamworkTag.Read");
+        assert.deepEqual(pre.consumes.channelId.parents, ["teamId"]);
+        if (proof.paging === "page") assert.equal(pre.pagingKey, "$skiptoken");
+      }
+      continue;
+    }
     assert.equal(version, "v1.0");
     assert.ok(reason.length > 0);
     assert.equal(proof.method, "GET");
@@ -173,6 +192,7 @@ test("reviewed read pairs preserve authority, projection and request shape acros
   check(channel + "/doesUserHaveAccess(userId='@userId',tenantId='@tenantId',userPrincipalName='@userPrincipalName')",
     "ChannelMember.Read.All", "channel-doesuserhaveaccess");
   check("/me/presence", "Presence.Read", "presence-get");
+  check("/communications/presences/{presence-id}", "Presence.Read.All", "presence-get");
   check("/me/chats/{chat-id}", "Chat.ReadBasic", "chat-get");
   check("/me/chats/{chat-id}/messages", "Chat.Read", "chat-list-messages");
   check("/me/chats/{chat-id}/messages/{chatMessage-id}", "Chat.Read", "chatmessage-get");

@@ -184,3 +184,19 @@ test("user chat messages can never become an arbitrary user or delegated Inbox r
     { fields: { ...spec.fields, webUrl: "string" } as const },
   ]) assert.throws(() => defineRead({ ...spec, ...change }));
 });
+
+test("only the signed-in custom section picker can supply an item selector", () => {
+  const spec = {
+    ...common, version: "beta", op: "teams.sectionItems", topic: "teams.sections", target: "users",
+    path: "/users/{user-id}/teamwork/sections/{teamworkSection-id}/items", scope: "TeamworkSection.Read",
+    operationId: "users.teamwork.sections.ListItems", documentation: "teamworksection-list-items",
+    paging: "page", skipTop: true, teamsSelf: true, args: { sectionId: "id" }, ids: { "teamworkSection-id": "sectionId" },
+    consumes: { sectionId: { kind: "teams.section", from: ["teams.sections"] } }, example: { sectionId: "selected" },
+    fields: { itemType: "string", createdDateTime: "string", lastModifiedDateTime: "string" },
+  } as const;
+  assert.deepEqual(defineRead(spec).right.requiresAny, [["teams.sections"]]);
+  for (const change of [
+    { teamsSelf: undefined }, { skipTop: undefined }, { skipSelect: undefined }, { scope: "TeamworkSection.ReadWrite" },
+    { version: "v1.0" as const }, { consumes: { sectionId: chat } }, { fields: { ...spec.fields, id: "id" } as const },
+  ]) assert.throws(() => defineRead({ ...spec, ...change }));
+});
