@@ -14,6 +14,7 @@ const notices = {
     subtitle: "For Microsoft 365",
     find: "Find a permission", clear: "Clear", noResults: "No matching permissions. Try another name or clear the search.",
     reads: "Content and other individual reads", changes: "Changes requiring approval", programs: "Run JavaScript",
+    approval: "Each action needs separate approval. ",
     request: "These choices let Codex request a change. Nothing is sent, posted or changed here.",
     go: "Go to Files", options: "Show supported reads", chooseRead: "Select at least one supported read in this topic.",
     start: "Connect your Microsoft 365 work account.",
@@ -44,6 +45,7 @@ const notices = {
     subtitle: "Para Microsoft 365",
     find: "Buscar un permiso", clear: "Borrar", noResults: "No hay permisos que coincidan. Prueba otro nombre o borra la búsqueda.",
     reads: "Contenido y otras consultas individuales", changes: "Cambios que requieren aprobación", programs: "Ejecutar JavaScript",
+    approval: "La acción requiere aprobación aparte. ",
     request: "Estas opciones permiten a Codex solicitar cambios. Aquí no se envía, publica ni modifica nada.",
     go: "Ir a Archivos", options: "Ver consultas compatibles", chooseRead: "Selecciona al menos una consulta compatible de este tema.",
     start: "Conecta tu cuenta de trabajo de Microsoft 365.",
@@ -74,6 +76,7 @@ const notices = {
     subtitle: "Microsoft 365 向け",
     find: "権限を検索", clear: "クリア", noResults: "一致する権限はありません。別の名前を試すか、検索をクリアしてください。",
     reads: "コンテンツとその他の個別の読み取り", changes: "承認が必要な変更", programs: "JavaScript を実行",
+    approval: "実行には別途承認が必要です。",
     request: "選択すると Codex が変更を提案できます。ここでは送信、投稿、変更は行いません。",
     go: "ファイルに移動", options: "対応する読み取りを表示", chooseRead: "この項目の対応する読み取り操作を 1 つ以上選択してください。",
     start: "Microsoft 365 の職場アカウントを接続します。",
@@ -209,9 +212,12 @@ export const acceptedSummary = (language: string | null) => notices[localeFor(la
 
 export const describeChoice: NonNullable<BrokerOptions["describeChoice"]> = (right: PickerRight, language) => {
   const locale = localeFor(language);
-  if (right.individualChoice) return {
-    label: right.individualChoice.label[locale], description: right.individualChoice.impact[locale],
-  };
+  if (right.individualChoice) {
+    // The review also describes withdrawn permissions. Keep each exact
+    // consequence tied to a later approval, separate from the current form.
+    const approval = right.effect === "read" ? "" : notices[locale].approval;
+    return { label: right.individualChoice.label[locale], description: approval + right.individualChoice.impact[locale] };
+  }
   if (right.readChoice && right.effect === "read" && !right.mode) {
     const { label, impact, photo, content } = right.readChoice;
     const notice = photo ? notices[locale].photo : content ? notices[locale].untrusted : "";
