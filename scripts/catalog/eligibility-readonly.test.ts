@@ -159,5 +159,54 @@ test("documented OneNote child posts cannot justify a container edit or disappea
     assert.equal(eligibility({ ...input, sources: [{ ...source, ...change }] })[0]?.kind, "pending");
   }
   input.apiRequests.set(page, new Set(["POST /me/onenote/sections"]));
-  assert.throws(() => eligibility(input), /changed OneNote child action/);
+  assert.throws(() => eligibility(input), /changed documented child action/);
+});
+
+const workbook = "/drives/{drive-id}/items/{driveItem-id}/workbook";
+
+test("a chart component must explicitly declare no methods before excluding generated object writes", () => {
+  const path = workbook + "/worksheets/{workbookWorksheet-id}/charts/{workbookChart-id}/axes";
+  const source = { ...row, path, topic: "Excel" };
+  const page = "beta:resources/workbookchartaxes.md";
+  const input = {
+    sources: [source], pageScopes: new Map(),
+    models: new Map([[source.id, { parent: "microsoft.graph.workbookChart", target: "microsoft.graph.workbookChartAxes" }]]),
+    resourcePages: new Map([
+      ["beta:resources/workbookchart.md", "## Relationships\n|axes|[workbookChartAxes](workbookchartaxes.md)|Read-only.|"],
+      [page, "## Methods\nNone\n## Relationships\n|categoryAxis|Axis|Read-only.|"],
+    ]),
+    apiRequests: new Map([[read, new Set(["GET /me/drive/items/{}/workbook/worksheets/{}/charts/{}/axes/categoryAxis"])]]),
+  };
+  assert.equal(eligibility(input)[0]?.kind, "excluded");
+  for (const change of [{ method: "GET" }, { path: path + "/categoryAxis", method: "PATCH" }]) {
+    assert.equal(eligibility({ ...input, sources: [{ ...source, ...change }] })[0]?.kind, "pending");
+  }
+  for (const changed of ["## Methods\n", "## Methods\n|[Update](../api/axes-update.md)|Axis|Edit.|", "## Properties\nNone"]) {
+    input.resourcePages.set(page, changed);
+    assert.throws(() => eligibility(input), /Methods|chart methods/);
+  }
+});
+
+test("range sort requires the corroborated range owner and preserves the documented apply operation", () => {
+  const path = workbook + "/worksheets/{workbookWorksheet-id}/usedRange()/sort";
+  const source = { ...row, path, topic: "Excel", body: true, method: "PATCH" };
+  const target = "microsoft.graph.workbookRangeSort";
+  const schema = { request: target, response: target, target };
+  const api = "beta:api/rangesort-apply.md";
+  const input = {
+    sources: [source], pageScopes: new Map(),
+    models: new Map([[source.id, { ...schema, propertyOwner: "microsoft.graph.workbookRange" }]]),
+    resourcePages: new Map([
+      ["beta:resources/workbookrange.md", "## Relationships\n|sort|[workbookRangeSort](workbookrangesort.md)|Read-only.|"],
+      ["beta:resources/workbookrangesort.md", table + "|[Apply](../api/rangesort-apply.md)|None|Sort.|"],
+    ]),
+    apiRequests: new Map([[api, new Set(["POST /me/drive/items/{}/workbook/worksheets/{}/usedRange/sort/apply"])]]),
+  };
+  assert.equal(eligibility(input)[0]?.kind, "excluded");
+  assert.throws(() => eligibility({ ...input, models: new Map([[source.id, schema]]) }), /navigation parent/);
+  for (const change of [{ path: path + "/apply", method: "POST" }, { path: path.replace("/sort", "/format") }]) {
+    assert.equal(eligibility({ ...input, sources: [{ ...source, ...change }] })[0]?.kind, "pending");
+  }
+  input.apiRequests.set(api, new Set(["POST /me/drive/items/{}/workbook/worksheets/{}/usedRange/sort"]));
+  assert.throws(() => eligibility(input), /child action/);
 });
