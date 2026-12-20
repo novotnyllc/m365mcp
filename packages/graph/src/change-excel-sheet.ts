@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { check } from "./changes/documents-target.ts";
-import { fileChecks } from "./file-evidence.ts";
+import { homeSelect } from "./changes/documents-home.ts";
 import { identifiers } from "./projection.ts";
 import { referenceExample, referencePattern } from "./references.ts";
 import { workbookHelpers } from "./workbook.ts";
@@ -36,7 +36,7 @@ const transport = Object.freeze({
   ...common, id: op, operationId, role: "change" as const, method: "POST" as const, paging: "single" as const,
   documentation: "worksheetcollection-add", path: path + "/add", effect: "write" as const,
   projection: JSON.stringify(fields),
-  preconditions: JSON.stringify({ guard: "newWorksheet", args, consumes, status: 201, fields: ["name"], metadata: fileChecks,
+  preconditions: JSON.stringify({ guard: "newWorksheet", args, consumes, status: 201, fields: ["name"], metadata: homeSelect,
     workbookHelpers: workbookHelpers(operationId, op).slice(0, 1), preflights }),
 });
 const label = Object.freeze({

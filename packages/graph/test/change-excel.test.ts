@@ -12,7 +12,7 @@ const change = changes[0]!;
 const tid = "00000000-0000-4000-8000-000000000001";
 const oid = "00000000-0000-4000-8000-000000000002";
 const book = {
-  id: "01BOOK", name: "Budget.xlsx", size: 100, eTag: '"version1"', cTag: '"content1"',
+  id: "01BOOK", name: "Budget.xlsx", createdBy: { user: { id: oid } }, lastModifiedBy: { user: { id: oid } }, size: 100, eTag: '"version1"', cTag: '"content1"',
   file: { mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" },
   parentReference: { driveId: drive, id: "01ROOT", path: "/drive/root:" },
   sharepointIds: { tenantId: tid, siteId: tid, webId: oid, listId: tid },
@@ -267,4 +267,24 @@ test("shared items cannot issue a file stamp for Excel writes", async t => {
 
 test("another owner's business drive cannot issue an Excel target", async t => {
   await assert.rejects(fixture(t, book, change, false, tid), { code: "provider_error" });
+});
+
+test("both metadata checks require the signed-in creator and last editor", async t => {
+  const { plan, pending, calls } = await fixture(t);
+  for (const field of ["createdBy", "lastModifiedBy"]) {
+    for (const actor of [undefined, { user: { id: tid } }, { application: { id: oid } }]) {
+      for (const before of [true, false]) {
+        if (!before) pending.push(Response.json(book), Response.json(sheet), Response.json(cell));
+        pending.push(Response.json({ ...book, [field]: actor }));
+        await assert.rejects(plan().review());
+        assert.equal(pending.length, 0);
+      }
+    }
+  }
+  const requests = calls.slice(7);
+  assert(requests.every(r => r.method === "GET"));
+  for (const req of requests.filter(r => new URL(r.url).pathname.endsWith("/01BOOK"))) {
+    const keys = new URL(req.url).searchParams.get("$select")?.split(",");
+    assert(keys?.includes("createdBy") && keys.includes("lastModifiedBy"));
+  }
 });

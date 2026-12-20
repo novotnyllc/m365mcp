@@ -4,7 +4,8 @@ import { inspectItem, check } from "./changes/documents-target.ts";
 import { addition, newWorksheet } from "./change-excel-sheet.ts";
 import { effectReceipt } from "./effect-receipt.ts";
 import type { EffectOutcome, EffectPlan, EffectReview } from "./effects.ts";
-import { fileChecks, fileEvidence } from "./file-evidence.ts";
+import { fileEvidence } from "./file-evidence.ts";
+import { homeActor, homeSelect } from "./changes/documents-home.ts";
 import { GraphError } from "./mail.ts";
 import { identifiers } from "./projection.ts";
 import { referenceExample, referencePattern } from "./references.ts";
@@ -76,7 +77,7 @@ const transport = Object.freeze({
   documentation: "workbookcomment-post-comments", path: itemPath + "/workbook/comments", effect: "write" as const,
   projection: JSON.stringify(["id", "cellAddress", "content", "contentType", "richContent", "mentions"]),
   preconditions: JSON.stringify({ guard: "workbookComment", args, consumes, status: 201,
-    fixed: { contentType: "plain" }, fields: ["address", "content"], metadata: fileChecks,
+    fixed: { contentType: "plain" }, fields: ["address", "content"], metadata: homeSelect,
     workbookHelpers: workbookHelpers(operationId, op).slice(0, 1), preflights }),
 });
 const label = Object.freeze({
@@ -170,9 +171,10 @@ function plan(action: typeof comment | typeof addition, grant: GraphGrant, input
     }
     // Match the sealed file and its realm on both sides of the workbook lookups.
     async function metadata() {
-      const row = await get(itemPath, fileChecks);
+      const row = await get(itemPath, homeSelect);
       const parent = stamp?.parentId ? { driveId, parentId: stamp.parentId } : undefined;
-      const tenant = grant.identity.tid;
+      const { tid: tenant, oid } = grant.identity;
+      check(homeActor(row.createdBy, oid) && homeActor(row.lastModifiedBy, oid));
       check(row.id === driveItemId && workbookDigest(row) === snapshot &&
         fileEvidence(row, tenant, parent)?.digest === stamp?.digest);
       return inspectItem(row, tenant, driveId, parent);
