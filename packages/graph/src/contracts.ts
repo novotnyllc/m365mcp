@@ -7,6 +7,7 @@ import { checkHostedType, teamsMessage, tenantParticipant, validateTeams } from 
 import { checkTaskContainer, isTaskDelta, taskContainerPolicy, taskRow, validateTaskData, type TaskData } from "./task-data.ts";
 import { checkLibrarySite, libraryItem, pagePart, sitePolicy, siteQuery } from "./site-guard.ts";
 import { mailDeltaRow, mailDeltaSelect, validateMailDelta } from "./mail-delta.ts";
+import { libraryPolicy, type Library } from "./file-locations.ts";
 import { groupMailPolicy } from "./group-mail.ts";
 import { sharedPolicy, type Workload } from "./shared-peer.ts";
 import { inboxSegment, mailboxProbe, memberAccount, memberDigest, memberFields, sharedMailPolicy } from "./shared-mail.ts";
@@ -37,7 +38,7 @@ export type ReadSpec = ReferenceRules & {
   fields: Fields; paging: "single" | "page"; args?: Readonly<Record<string, Arg>>; ids?: Bindings;
 } & (
   { method: "GET"; driveSearch?: true; mailAttachmentParent?: true; taskData?: TaskData; binary?: Media; skipSelect?: true; skipTop?: true; pagingKey?: "$skip" | "$skiptoken" | "$skipToken";
-    mailDelta?: true; groupMail?: true; sharedMailbox?: true; sharedMailboxMember?: true; sharedMember?: Workload; sharedResource?: Workload;
+    library?: Library; mailDelta?: true; groupMail?: true; sharedMailbox?: true; sharedMailboxMember?: true; sharedMember?: Workload; sharedResource?: Workload;
     ownPlanner?: true; teamsText?: true; teamsUser?: true;
     calendarWindow?: true; calendarShared?: boolean;
     workbook?: true; expandParent?: "parentNotebook" | "parentSectionGroup" | "parentSection";
@@ -130,12 +131,13 @@ function parameters(spec: ReadSpec) {
   const { args = {}, ids = {} } = spec;
   const bound = new Set<string>();
   const shared = sharedPolicy(spec, bound);
+  const library = libraryPolicy(spec, bound);
   const groupMail = spec.method === "GET" && spec.groupMail === true ? groupMailPolicy(spec) : undefined;
   if ("groupMail" in spec || spec.op.startsWith("mail.groups.") || spec.op === "tasks.planner.membershipPlans" ||
       spec.produces?.kind.startsWith("mail.group") ||
       Object.values(spec.consumes ?? {}).some(rule => rule.kind.startsWith("mail.group")) ||
       /^\/me\/memberOf(?:\/|$)|^\/groups\/[^/]+(?:$|\/(?:members|owners|conversations|threads|posts)(?:\/|$))/i.test(spec.path)) {
-    requireSpec(groupMail);
+    requireSpec(groupMail || library?.library === "shared");
   }
   const shape: Record<string, z.ZodType> = {};
   const types: string[] = [];
@@ -362,7 +364,7 @@ function parameters(spec: ReadSpec) {
     shape.limit = z.int().min(1).max(10).optional();
     types.push("limit?:number");
   }
-  return { binaryHelpers, sharedMailboxHelpers, shared, groupMail, window, cells, schema: z.strictObject(shape), params: types.join(",") };
+  return { binaryHelpers, sharedMailboxHelpers, shared, groupMail, library, window, cells, schema: z.strictObject(shape), params: types.join(",") };
 }
 
 // Projection has already validated field names and bounded the depth. Include
@@ -392,7 +394,7 @@ export function defineRead(descriptor: ReadSpec) {
   requireSpec((version === "v1.0" || version === "beta") && (method === "GET" || method === "POST") &&
     (paging === "page" || paging === "single") && operationId.trim() && /^[\w.-]+$/.test(documentation) &&
     /^[a-zA-Z][\w-]*(?:\.[\w-]+)+$/.test(scope));
-  const { schema, params, binaryHelpers, sharedMailboxHelpers, shared, groupMail, window, cells } = parameters(spec);
+  const { schema, params, binaryHelpers, sharedMailboxHelpers, shared, groupMail, library, window, cells } = parameters(spec);
   const mailDelta = spec.method === "GET" && spec.mailDelta;
   if ("mailDelta" in spec || /^mail\.(?:messages|folders|notes)\.delta$/.test(op) ||
       /^\/me\/(?:notes|mailFolders(?:\/[^/]+\/messages)?)\/delta$/i.test(path)) validateMailDelta(spec);
@@ -422,6 +424,7 @@ export function defineRead(descriptor: ReadSpec) {
   const termSet = spec.method === "GET" && spec.termSet;
   const keys = [...new Set(Object.values(spec.ids ?? {}))].filter(key => !(shared?.knownFolder && key === "knownFolder"));
   if (binary === "noteResource") keys.push("notebookId", "sectionId", "pageId");
+  if (library?.root) keys.unshift(library.key);
   if (shared?.calendarId) keys.push("calendarId");
   const workbook = spec.workbook;
   const root = spec.method === "GET" && spec.rootEvidence;
@@ -496,6 +499,7 @@ export function defineRead(descriptor: ReadSpec) {
     select.add("driveType");
   }
   if (spec.method === "GET" && spec.localItem) select.add("remoteItem");
+  for (const field of library?.select ?? []) select.add(field);
   if (op === libraryItem) select.add("deleted");
   if (spec.method === "GET" && spec.workbookEvidence) for (const key of workbookFields) select.add(key);
   if (spec.method === "GET" && spec.fileEvidence) for (const key of fileChecks) select.add(key);
@@ -521,6 +525,7 @@ export function defineRead(descriptor: ReadSpec) {
         sharedMailboxMember: spec.sharedMailboxMember, sharedMailbox: spec.sharedMailbox, sharedMailboxHelpers,
         mailDelta: spec.mailDelta, mailDeltaSelect: deltaSelect, mailDeltaPrefer,
         mailDeltaMarker: mailDelta ? "series-v1" : undefined,
+        library: spec.library, librarySelect: library?.select, libraryHelpers: library?.membership?.helpers,
         groupMail: spec.groupMail, groupMailHelpers: groupMail?.helpers, groupMailSelect: groupMail?.select,
         sharedMember: spec.sharedMember, sharedResource: spec.sharedResource, sharedSelect: shared?.adapter.select, sharedHelpers: shared?.helpers,
         ownPlanner: spec.ownPlanner, teamsText: spec.teamsText, teamsUser: spec.teamsUser,
@@ -679,9 +684,11 @@ export function defineRead(descriptor: ReadSpec) {
     const verifyParent = mailAttachmentHelpers ? attachmentParent(args) : undefined;
     const verifyMember = sharedMailboxHelpers || shared ? mailboxProbe(args.userId, identity, shared?.lookup) : undefined;
     const resource = shared ? { args, adapter: shared.adapter, authority: shared.parent, peer: true as const } :
+      library?.membership ? { args: { ...args, tenant: identity?.tid?.toLowerCase() }, adapter: library.membership,
+        authority: library.authority, peer: false as const } :
       groupMail && { args, adapter: groupMail, authority: "mail.groups.memberships", peer: false as const };
     return { url, method, body, single, size, project, constrain, skipTop, pagingKey, workbook, binary, taskData,
-      verifyParent, verifyMember, memberLookup, resource, mailDelta, mailDeltaPrefer };
+      verifyParent, verifyMember, memberLookup, resource, library, mailDelta, mailDeltaPrefer };
   }
 
   const contract = Object.freeze({ operation: Object.freeze(operation), right, transport: Object.freeze(transport), plan, references });

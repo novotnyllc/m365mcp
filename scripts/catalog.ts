@@ -1,3 +1,4 @@
+import { librarySources } from "./catalog/resolution-libraries.ts";
 import { assertEligibleCounterparts } from "./catalog/eligibility.ts";
 import { calendarDelegation, calendarWindowDelegation, contactDelegation, sharedCalendar, sharedContacts } from "./catalog/provenance-delegated.ts";
 import { reviewedVersions } from "./catalog/resolution-versions.ts";
@@ -268,6 +269,8 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
   const file = (name: string) => readFileSync(join(resourceDir("v1.0"), name), "utf8");
   const functionLinks = functionEvidence(evidence, file("excel.md"), file("workbook.md"),
     file("../../../concepts/excel-use-functions.md"), file("../../../concepts/workbook-best-practice.md"));
+  const driveApi = (slug: string) => readFileSync(join(resourceDir("beta"), "../api/" + slug + ".md"), "utf8");
+  librarySources(file("team.md"), driveApi("drive-list"), driveApi("drive-get"));
   copyAliases(file("mailfolder.md"));
   callDelegationNotice(file("../../includes/call-delegation-deprecation.md"));
   const sharedMailLinks = sharedInboxEvidence(file("../../../concepts/outlook-share-messages-folders.md"));
