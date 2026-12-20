@@ -323,7 +323,7 @@ test("signed-in and group Calendar version matches require the same request, del
     const requests = apiRequests.get(page) ?? new Set<string>();
     requests.add(request);
     apiRequests.set(page, requests);
-    pageScopes.set(proof.documentation === "calendar-get" ? page + "#" + proof.sourceId : page, [proof.scope]);
+    pageScopes.set(proof.documentation === "calendar-get" || proof.sourceId === "v1.0:me.ListCalendarView" ? page + "#" + proof.sourceId : page, [proof.scope]);
     const preconditions = JSON.parse(proof.preconditions);
     assert.equal(preconditions.ownCalendar, proof.target === "users" ? true : undefined);
     assert.equal(preconditions.args?.userId, undefined);
@@ -335,7 +335,7 @@ test("signed-in and group Calendar version matches require the same request, del
       selector: proof.target, id: proof.sourceId, operationId: proof.sourceId.split(":").slice(1).join(":"), version: proof.version,
       documentation: [proof.documentation], method: "GET", path: proof.path, scopes: [proof.scope] });
   }
-  assert.equal(sources.length, 64);
+  assert.equal(sources.length, 65);
   const input = { sources, pageScopes, apiRequests };
   assertCalendarOperations(input);
   assert.throws(() => assertCalendarOperations({ ...input, pageScopes: new Map(pageScopes)

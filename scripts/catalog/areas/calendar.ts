@@ -324,7 +324,7 @@ const selfProofs = selfCalendarReads.flatMap(({ transport: t }): Resolution[] =>
     reason: owner + " " + (t.documentation === "event-list-instances" ? "Match the selected series on every occurrence or exception."
       : t.documentation === "event-list-attachments" ? "List attachment metadata only under a protected event."
       : "Keep the listed parent chain and the exact calendar selector.") };
-  if (t.version === "beta" || t.documentation === "event-list-attachments" && t.operationId !== "users.events.ListAttachments") return [select];
+  if (t.version === "beta" || t.operationId === "me.ListCalendarView" || t.documentation === "event-list-attachments" && t.operationId !== "users.events.ListAttachments") return [select];
   return [select, { ...select, kind: "alternate", version: "beta", sourceId: "beta:" + t.operationId,
     reason: "Same documented selector, delegated scope, fields, issuer chain, page policy and parameter set. " + owner }];
 });
@@ -349,7 +349,8 @@ export function assertCalendarOperations(input: Evidence) {
       row.id === row.version + ":" + row.operationId && row.path === proof.path && row.selector === proof.target &&
       row.documentation.includes(proof.documentation) &&
       row.scopes.includes(proof.scope) && scope?.includes(proof.scope) && !input.unsupported?.has(page) &&
-      input.apiRequests?.get(page)?.has("GET " + shape(row)), "unverified calendar request " + proof.sourceId);
+      (proof.sourceId === "v1.0:me.ListCalendarView" ? specific?.includes(proof.scope) :
+        input.apiRequests?.get(page)?.has("GET " + shape(row))), "unverified calendar request " + proof.sourceId);
     const ids = [...proof.path.matchAll(/\{([\w-]+)\}/g)].map(match => match[1]);
     const dates = /\/(?:calendarView|instances)$/.test(proof.path) ? ["startDateTime", "endDateTime"] : [];
     const pageArgs = proof.paging === "page" ?

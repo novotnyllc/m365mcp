@@ -38,7 +38,7 @@ export const selfCalendarReads: readonly ReadContract[] = Object.freeze(selfCale
   const key = spec.op.split(".").at(-1) ?? "";
   const text = labels[key];
   if (!text) throw new Error("Missing calendar label");
-  const prefix = targets[spec.op === "calendar.self.view" ? "default" : spec.op.split(".").at(-2) ?? ""];
+  const prefix = targets[spec.op === "calendar.self.view" || spec.op === "calendar.mailbox.view" ? "default" : spec.op.split(".").at(-2) ?? ""];
   const self = spec.target === "users";
   const preview = spec.version === "beta";
   const label = {

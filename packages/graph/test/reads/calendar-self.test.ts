@@ -20,7 +20,7 @@ const master = { id: "Event=", type: "seriesMaster", isAllDay: false, isCancelle
 const instance = { ...master, id: "Exception=", seriesMasterId: master.id, type: "exception", originalStart: range.startDateTime };
 
 test("all signed-in calendar routes stay held, with a closed authority and selector", () => {
-  assert.equal(selfCalendarReads.length, 31);
+  assert.equal(selfCalendarReads.length, 32);
   for (const spec of selfCalendarSpecs()) {
     const read = selfCalendarReads.find(r => r.transport.id === spec.op);
     assert.ok(read && evidenceReads.includes(read) && !extraReads.includes(read));
