@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { defineChange, isChangeContract } from "../../src/change.ts";
 import { changes, rootChanges, homeChanges } from "../../src/changes/documents.ts";
+import { copyRootText } from "../../src/changes/documents-transfer.ts";
 import { createRootWorkbook } from "../../src/changes/documents-xlsx.ts";
 import { createWorkbook } from "../../src/documents-workbook.ts";
 import type { Format } from "../../src/changes/documents-target.ts";
@@ -926,4 +927,154 @@ test("XLSX creation refuses ordinary folders, raw IDs, changed root evidence and
   grant.rights = grant.rights.filter(r => r.id !== "files.drive.root.get");
   assert.throws(() => prepared.prepare(approved, "fixture"), { code: "unavailable" });
   assert.ok(calls.every(req => req.method === "GET"));
+});
+
+async function copyFixture(t: TestContext) {
+  const fixture = await setup(t, "text", false, "business", true, true);
+  const { grant, reader, lookup, args, before, result, stream } = fixture;
+  grant.rights = [...grant.rights.filter(r => r.effect === "read"), copyRootText.right];
+  const target = { ...result, id: "newFile", name: "Copied note.txt", size: before.length };
+  const input = { driveId: lookup.driveId, driveItemId: lookup.driveItemId, sourceItemId: args.driveItemId, name: target.name };
+  const receipt = () => Response.json(target, { status: 201 });
+  const readback = [() => Response.json(target), () => stream(before), () => Response.json(target)];
+  return { ...fixture, target, input, receipt, readback,
+    plan: (value: unknown = input) => copyRootText.plan(grant, value, reader) };
+}
+
+test("text copy binds separate root and source proofs to a new name and the approved saved bytes", async t => {
+  const { grant, plan, checks, responses, calls, before, file, target, receipt, readback } = await copyFixture(t);
+  assert.ok(isChangeContract(copyRootText));
+  assert.ok(!homeChanges.some(c => c.operation.op === copyRootText.operation.op));
+  assert.deepEqual(copyRootText.requiresRights, ["files.drive.root.get", "files.drive.item.get", "files.textRange"]);
+  assert.ok(grant.rights.every(r => r.effect === "read" || r === copyRootText.right));
+  assert.deepEqual(copyRootText.preflights.map(p => [p.version, p.method, p.path]), [
+    ["v1.0", "GET", "/me/drive/root"],
+    ["v1.0", "GET", "/drives/{drive-id}/items/{driveItem-id}"],
+    ["beta", "GET", "/drives/{drive-id}/items/{driveItem-id}/contentStream"],
+  ]);
+  const conditions = JSON.parse(copyRootText.transport.preconditions);
+  assert.equal(conditions.guard, "fail");
+  assert.equal(conditions.copySnapshot.requireReceiptVersion, true);
+  responses.push(...checks, ...checks, receipt, ...readback);
+  const approved = await plan().review();
+  const fields = Object.fromEntries(approved.fields.map(f => [f.label, f.value]));
+  assert.equal(fields["Source file"], file.name);
+  assert.equal(fields["New file"], target.name);
+  assert.equal(fields["Folder path"], "/");
+  assert.equal(fields["Current SHA-256"], hash(before));
+  assert.equal(fields["New SHA-256"], hash(before));
+  assert.equal(fields["Copied text (JSON)"], '"\\uFEFFDraft note\\r\\n"');
+  assert.doesNotMatch(JSON.stringify(approved), /https:|downloadUrl|hidden|ref_/);
+  const execution = plan();
+  assert.deepEqual(await execution.review(), approved);
+  assert.deepEqual(await execution.prepare(approved, "fixture")(), { status: "Completed" });
+  assert.equal(calls.length, 15);
+  const put = calls[11];
+  assert.ok(put);
+  assert.equal(put.url, resource + "root:/Copied%20note.txt:/content?@microsoft.graph.conflictBehavior=fail");
+  assert.equal(put.method, "PUT");
+  assert.equal(put.headers.get("Content-Type"), "text/plain");
+  assert.equal(put.headers.get("If-Match"), null);
+  assert.deepEqual(new Uint8Array(await put.arrayBuffer()), before);
+  assert.deepEqual(calls.slice(12).map(req => req.url.split("?")[0]), [
+    resource + target.id, resource.replace("/v1.0/", "/beta/") + target.id + "/contentStream", resource + target.id,
+  ]);
+  for (const req of calls) {
+    assert.equal(req.redirect, "manual");
+    assert.equal(new URL(req.url).origin, "https://graph.microsoft.com");
+    assert.ok(!req.url.endsWith("/copy"));
+    if (req !== put) assert.equal(req.method, "GET");
+  }
+  assert.throws(() => execution.prepare(approved, "fixture"));
+});
+
+test("text copy rejects raw, misbound, same-name, moved, unowned and unapproved sources", async t => {
+  const { plan, input, checks, file, responses, calls, grant, before, stream } = await copyFixture(t);
+  for (const patch of [{ sourceItemId: file.id }, { driveItemId: root.id }, { overwrite: true }, { name: "other.docx" },
+    { name: "../else.txt" }, { name: "Other.txt", text: "injected" }, { sourceItemId: undefined }]) {
+    assert.throws(() => plan({ ...input, ...patch }), { code: "invalid_arguments" });
+  }
+  await assert.rejects(plan({ ...input, sourceItemId: input.driveItemId }).review());
+  await assert.rejects(plan({ ...input, driveItemId: input.sourceItemId }).review());
+  assert.equal(calls.length, 3);
+  responses.push(...checks.slice(0, 2));
+  await assert.rejects(plan({ ...input, name: "FIRST NOTE.txt" }).review());
+  for (const patch of [{ id: "alias" }, { remoteItem: {} }, { folder: {} }, { shared: {} }, { createdBy: {} },
+    { lastModifiedBy: {} }, { file: { mimeType: "application/octet-stream" } }, { eTag: undefined }, { cTag: "changed" },
+    { parentReference: { ...file.parentReference, id: "elsewhere" } },
+    { parentReference: { ...file.parentReference, path: "/drives/b!drive/root:/Nested" } }]) {
+    responses.push(() => Response.json(root), () => Response.json({ ...file, ...patch }));
+    await assert.rejects(plan().review());
+    assert.equal(responses.length, 0);
+  }
+  responses.push(...checks.slice(0, 3), () => Response.json({ ...file, eTag: '"new"' }));
+  await assert.rejects(plan().review());
+  for (const byte of [0, 255]) {
+    const bad = before.slice();
+    bad[4] = byte;
+    responses.push(...checks.slice(0, 2), () => stream(bad), ...checks.slice(3));
+    await assert.rejects(plan().review());
+  }
+  const changed = before.slice();
+  changed[4] = 97;
+  responses.push(...checks, ...checks.slice(0, 2), () => stream(changed), ...checks.slice(3));
+  const approved = await plan().review();
+  const fresh = plan();
+  assert.notDeepEqual(await fresh.review(), approved);
+  assert.throws(() => fresh.prepare(approved, "fixture"));
+  responses.push(...checks);
+  const pending = plan();
+  const reviewed = await pending.review();
+  grant.rights = grant.rights.filter(r => r.id !== textRange.right.id);
+  assert.throws(() => pending.prepare(reviewed, "fixture"));
+  assert.throws(() => plan());
+  assert.ok(calls.every(req => req.method === "GET"));
+});
+
+test("text copy requires a distinct target identity and receipt versions, never an async monitor or retry", async t => {
+  const { plan, checks, target, file, responses, calls } = await copyFixture(t);
+  const location = "https://fixture.invalid/monitor?private";
+  for (const response of [
+    () => new Response(null, { status: 202, headers: { Location: location } }),
+    () => new Response(null, { status: 202 }),
+    () => Response.redirect(location),
+    () => Response.json(target, { status: 201, headers: { Location: location } }),
+    () => Response.json(target, { status: 200 }),
+    ...[{ id: file.id }, { id: file.id.toUpperCase() }, { id: root.id }, { eTag: undefined }, { eTag: 'W/"weak"' },
+      { cTag: undefined }, { name: file.name }, { shared: {} }, { lastModifiedBy: {} }].map(patch =>
+      () => Response.json({ ...target, ...patch }, { status: 201 })),
+  ]) {
+    const start = calls.length;
+    responses.push(...checks, response);
+    const execute = plan();
+    assert.deepEqual(await execute.prepare(await execute.review(), "fixture")(), { status: "Unknown" });
+    assert.deepEqual(calls.slice(start).map(r => r.method), ["GET", "GET", "GET", "GET", "PUT"]);
+    assert.ok(calls.every(req => req.url.startsWith("https://graph.microsoft.com/")));
+  }
+  for (const status of [409, 412]) {
+    responses.push(...checks, () => new Response(null, { status }));
+    const execute = plan();
+    assert.deepEqual(await execute.prepare(await execute.review(), "fixture")(), { status: "Rejected", conflict: true });
+    assert.equal(calls.at(-1)?.method, "PUT");
+  }
+});
+
+test("text copy confirms both metadata reads and the exact target bytes, including after receipt loss", async t => {
+  const { plan, checks, target, responses, calls, before, receipt, readback, stream } = await copyFixture(t);
+  const corrupt = before.slice();
+  corrupt[4] = 0;
+  for (const sequence of [
+    [() => { throw Error("lost"); }],
+    [receipt, () => Response.json({ ...target, createdBy: {} })],
+    [receipt, () => Response.json({ ...target, cTag: "other" })],
+    [receipt, ...readback.slice(0, 1), () => stream(corrupt)],
+    [receipt, ...readback.slice(0, 2), () => Response.json({ ...target, eTag: '"other"' })],
+  ]) {
+    const start = calls.length;
+    responses.push(...checks, ...sequence);
+    const execute = plan();
+    assert.deepEqual(await execute.prepare(await execute.review(), "fixture")(), { status: "Unknown" });
+    assert.equal(calls.slice(start).filter(r => r.method === "PUT").length, 1);
+    assert.equal(responses.length, 0);
+  }
 });

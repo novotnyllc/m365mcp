@@ -12,6 +12,9 @@ const labels = new Map<string, [string, string, string]>([
   ["Item ID", ["Item ID", "Id. del elemento", "項目 ID"]],
   ["Version", ["Current version", "Versión actual", "現在のバージョン"]],
   ["Current SHA-256", ["Current SHA-256", "SHA-256 actual", "現在の SHA-256"]],
+  ["Source file", ["Source file", "Archivo de origen", "コピー元ファイル"]],
+  ["Source version SHA-256", ["Source version fingerprint", "Huella de la versión de origen", "コピー元のバージョンのハッシュ"]],
+  ["Copied text (JSON)", ["Copied text (JSON string)", "Texto copiado (cadena JSON)", "コピーするテキスト（JSON 文字列）"]],
   ["New file", ["New file name", "Nombre del archivo nuevo", "新しいファイル名"]],
   ["Data cells", ["Values on the Data sheet", "Valores de la hoja Data", "Data シートの値"]],
   ["Text", ["File text", "Texto del archivo", "ファイルのテキスト"]],
@@ -29,14 +32,17 @@ export function documentApproval(change: ChangeContract): ApprovedChange {
   const { op, label } = change.operation;
   const match = /^files\.(text|docx|pptx)\.(create|createInRoot|replace|replaceInRoot)$/.exec(op);
   const workbook = op === "files.xlsx.createInRoot";
-  if (!match && !workbook) throw new Error("Unreviewed file action");
-  const create = workbook || match?.[2]?.startsWith("create");
+  const copy = op === "files.text.copyInRoot";
+  if (!match && !workbook && !copy) throw new Error("Unreviewed file action");
+  const create = copy || workbook || match?.[2]?.startsWith("create");
   const home = op.endsWith("InRoot");
   const office = match?.[1] !== "text";
-  const es = create ? "Se creará un archivo en esta carpeta. Si el nombre ya existe, la carga debe detenerse."
+  const es = copy ? "Se creará un archivo nuevo con el texto revisado y se conservará el original. No se incluirán cambios posteriores ni el historial. Si el nombre ya existe, se detendrá la carga." :
+    create ? "Se creará un archivo en esta carpeta. Si el nombre ya existe, la carga debe detenerse."
     : "Se reemplazará el archivo entero tras una sustitución literal de texto. Se excluirán los cambios sin guardar. Si el servicio ignora la condición de versión, podrían perderse cambios simultáneos." +
       (office ? " Se reconstruirá el archivo de Office y el diseño podría cambiar." : "");
-  const ja = create ? "このフォルダーにファイルを 1 件作成します。同じ名前がある場合、アップロードは中止される必要があります。"
+  const ja = copy ? "確認したテキストを新しいファイルにコピーし、元のファイルは変更しません。後の変更やバージョン履歴は含まれません。同じ名前がある場合、アップロードは中止されます。" :
+    create ? "このフォルダーにファイルを 1 件作成します。同じ名前がある場合、アップロードは中止される必要があります。"
     : "指定した文字列を 1 か所置換し、ファイル全体を置き換えます。未保存の変更は含まれません。サービスがバージョン条件を無視した場合、同時編集の内容が失われることがあります。" +
       (office ? "Office ファイルを再構築するため、レイアウトが変わる場合があります。" : "");
   return {

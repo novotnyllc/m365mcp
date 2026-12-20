@@ -91,6 +91,7 @@ export function folderPath(item: Destination, create: boolean) {
 export type Expected = {
   item: Destination; drive: string; format: UploadFormat; tenant: string;
   name: string; size: number; create: boolean; cTag?: string;
+  copySourceId?: string;
   home?: { root: ReturnType<typeof inspectRoot>; subject: string };
 };
 

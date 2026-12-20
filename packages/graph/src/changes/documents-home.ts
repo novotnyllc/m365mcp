@@ -39,6 +39,10 @@ export async function homeOutcome(response: Response, url: string, expected: Exp
   const receipt = await graphObject(response, status);
   const tag = responseTag(response, receipt);
   const id = uploadReceipt(receipt, expected);
+  if (expected.copySourceId) {
+    check(create && format === "text" && id.toLowerCase() !== expected.copySourceId.toLowerCase() &&
+      id.toLowerCase() !== home.root.id.toLowerCase() && tag && receipt.eTag === tag && typeof receipt.cTag === "string");
+  }
   check(!("@odata.deltaLink" in receipt) && (item.root || tag !== item.eTag));
   for (const actor of ["createdBy", "lastModifiedBy"]) {
     if (actor in receipt) check(homeActor(receipt[actor], home.subject));
