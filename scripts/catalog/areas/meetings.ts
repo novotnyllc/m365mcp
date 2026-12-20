@@ -1,6 +1,7 @@
-import { reads } from "../../../packages/graph/src/reads/meetings.ts";
+import { eventReadContracts, reads } from "../../../packages/graph/src/reads/meetings.ts";
+import { eventRoleOps } from "../../../packages/graph/src/event-roles.ts";
 import type { Area, Family, Rule, Source } from "../families.ts";
-import type { Resolution } from "../resolution.ts";
+import type { Resolution, SiblingProof } from "../resolution.ts";
 
 // Meetings keeps five sources of meeting data apart:
 // - online meetings, whether scheduled from a calendar event or created standalone through the
@@ -317,13 +318,32 @@ export const area: Area = { topic: "Meetings", rules: decisions.map(([id, decide
 // The beta page omits the join meeting ID filter, and transcript content is reviewed for v1.0 only,
 // so those beta rows stay pending.
 const betaUndocumented = new Set(["meetings.online.find", "meetings.transcripts.content"]);
-export const resolutions: readonly Resolution[] = reads.flatMap(({ transport }): Resolution[] => {
-  const { id: transportId, operationId, method, path, scope, documentation, target, effect, authority, projection, paging,
-    preconditions } = transport;
-  const candidate = { transportId, method, path, scope, documentation, target, effect, authority, projection, paging, preconditions };
-  const selected: Resolution = { ...candidate, kind: "selected", version: "v1.0", sourceId: "v1.0:" + operationId,
+function candidate(transport: (typeof reads)[number]["transport"], path = transport.path) {
+  const { id: transportId, method, scope, documentation, target, effect, authority, projection, paging, preconditions } = transport;
+  return { transportId, method, path, scope, documentation, target, effect, authority, projection, paging, preconditions };
+}
+const routine = (contracts: typeof reads) => contracts.filter(({ transport }) => !eventRoleOps.has(transport.id)).flatMap(({ transport }): Resolution[] => {
+  const selected: Resolution = { ...candidate(transport), kind: "selected", version: "v1.0", sourceId: "v1.0:" + transport.operationId,
     reason: "Exact documented delegated route with the reviewed projection" };
-  return betaUndocumented.has(transportId) ? [selected] : [selected,
-    { ...candidate, kind: "alternate", version: "beta", sourceId: "beta:" + operationId,
+  return betaUndocumented.has(transport.id) ? [selected] : [selected,
+    { ...candidate(transport), kind: "alternate", version: "beta", sourceId: "beta:" + transport.operationId,
       reason: "Same path, page, scope, query support and projected properties in beta" }];
 });
+// One documented role lookup per event kind, closed to its two documented roles. The organizer
+// right is primary and the co-organizer right is its sibling; the source keeps the {role} slot.
+// Beta role lookups stay pending: sibling proofs exist only for v1.0 selections.
+const roleLookups = (["webinars", "townhalls"] as const).map((kind): Resolution => {
+  const find = (role: string) => eventReadContracts.find(({ transport }) => transport.id === "meetings." + kind + "." + role)?.transport;
+  const organizer = find("organizer");
+  const coOrganizer = find("coOrganizer");
+  if (!organizer || !coOrganizer) throw new Error("missing role lookup");
+  const template = "/solutions/virtualEvents/" + kind + "/getByUserRole(role='{role}')";
+  const sourceId = "v1.0:solutions.virtualEvents." + kind + ".getByUserRole";
+  const sibling: SiblingProof = { ...candidate(coOrganizer, template), kind: "selected", version: "v1.0", sourceId,
+    reason: "Documented coOrganizer role value pinned in the closed path" };
+  return { ...candidate(organizer, template), kind: "selected", version: "v1.0", sourceId, siblings: [sibling],
+    reason: "Documented organizer role value pinned in the closed path; delegated access only" };
+});
+export const resolutions: readonly Resolution[] = routine(reads);
+// Build-only proofs for the unregistered webinar and town hall reads.
+export const eventResolutions: readonly Resolution[] = [...routine(eventReadContracts), ...roleLookups];

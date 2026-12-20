@@ -11,6 +11,7 @@ import { notebookPair, notebooks } from "./resolution-notebooks.ts";
 import { itemSource, titlePair } from "./resolution-content.ts";
 import { calendarPairs } from "./resolution-calendar.ts";
 import { mentions } from "./resolution-teams.ts";
+import { eventRolePairs, rolePath } from "./resolution-roles.ts";
 import { mediaEvidence, stream, transcript } from "./resolution-media.ts";
 import { actionProof } from "./resolution-actions.ts";
 import { eligibility } from "./eligibility.ts";
@@ -145,7 +146,8 @@ function compare(source: Source, proof: Candidate, transport: Transport) {
 
 function checkRoute(source: Source, transport: Transport, template?: string) {
   // Documentation templates omit placeholder names. Keep every literal and the full selector.
-  const path = source.kind === "documentation" ? template ?? transport.path.replace(/\{[\w-]+\}/g, "{}") : transport.path;
+  const path = rolePath(source, transport) ??
+    (source.kind === "documentation" ? template ?? transport.path.replace(/\{[\w-]+\}/g, "{}") : transport.path);
   assert(transport.operationId === (source.kind === "operation" ? source.operationId : source.id) &&
     transport.version === source.version && path === source.path && transport.method === source.method,
   "transport route mismatch");
@@ -308,7 +310,8 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
     assert("role" in transport ? transport.role === "change" && (transport.effect === "write" || transport.effect === "send") :
       transport.effect === "read", "invalid primary role");
     assert(!anchors.has(source.id) || taskEdits.has(source.id) || source.id === stream ||
-      source.id === directory || source.id === itemSource || notebooks.has(source.id) || calendarPairs.has(source.id) || mentions.has(source.id), "overlapping transport selections");
+      source.id === directory || source.id === itemSource || notebooks.has(source.id) || calendarPairs.has(source.id) || mentions.has(source.id) ||
+      eventRolePairs.has(source.id), "overlapping transport selections");
     anchors.add(source.id);
     registry.set(transport.id, { transport, anchor });
   }
@@ -418,6 +421,8 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
             assert.deepEqual([proof.transportId, second.transportId], calendarPairs.get(proof.sourceId), "invalid calendar pair");
           } else if (mentions.has(proof.sourceId)) {
             assert.deepEqual([proof.transportId, second.transportId], mentions.get(proof.sourceId), "invalid mention pair");
+          } else if (eventRolePairs.has(proof.sourceId)) {
+            assert.deepEqual([proof.transportId, second.transportId], eventRolePairs.get(proof.sourceId), "invalid role pair");
           } else checkSibling(proof, second);
           validateSelection(binding, second);
         }

@@ -190,6 +190,18 @@ const topics = new Map<string, Topic>([
     title: { en: "Check mailbox settings", es: "Consultar la configuración del buzón", ja: "メール設定を確認" },
     impact: { es: "Consultar esta opción de Outlook sin modificarla.", ja: "Outlook の設定を変更せずに確認します。" },
   }],
+  ["meetings.events", {
+    separate: true,
+    title: {
+      en: "Webinars and town halls you organize or co-organize",
+      es: "Seminarios web y asambleas que organizas o coorganizas",
+      ja: "自分が主催または共同主催するウェビナーとタウンホール",
+    },
+    impact: {
+      es: "Ver título, estado, audiencia y horario de eventos que organizas o coorganizas. Microsoft requiere aprobación del administrador.",
+      ja: "主催または共同主催するイベントのタイトル、状態、対象者、日時を確認します。Microsoft の管理者の同意が必要です。",
+    },
+  }],
   ["meetings.online", {
     title: { en: "Look up meetings", es: "Buscar reuniones", ja: "会議を探す" },
     impact: { es: "Ver los detalles de una reunión en línea a la que tienes acceso.", ja: "参加または主催するオンライン会議の情報を確認します。" },
@@ -575,6 +587,37 @@ const actionImpacts = new Map<string, Topic["impact"]>([
     ja: "フォルダー内の 1 件のメッセージの件名、分類項目、既読・未読、下書きかどうかを確認します。本文は取得しません。",
   }],
 ]);
+
+for (const family of ["meetings.webinars.", "meetings.townhalls."]) {
+  const session = {
+    es: "Ver asunto, horario y configuración de grabación y transcripción de sesiones. No incluye grabaciones ni transcripciones.",
+    ja: "セッションの件名、日時、録画と文字起こしの設定を確認します。録画や文字起こしの内容は取得しません。",
+  };
+  const report = {
+    es: "Ver las horas de inicio y fin y el número de participantes de una sesión que organizas o coorganizas.",
+    ja: "主催または共同主催するセッションの開始・終了時刻と参加者数を確認します。",
+  };
+  actionImpacts.set(family + "session", session);
+  actionImpacts.set(family + "sessions", session);
+  actionImpacts.set(family + "attendanceReport", report);
+  actionImpacts.set(family + "attendanceReports", report);
+  actionImpacts.set(family + "attendanceRecords", {
+    es: "Ver nombres, roles, horas de entrada y salida y duración de la asistencia a una sesión que organizas o coorganizas.",
+    ja: "主催または共同主催するセッションの参加者名、役割、入退室の時刻と合計出席時間を取得します。",
+  });
+  actionImpacts.set(family + "presenters", {
+    es: "Ver los nombres, empresas y cargos de los presentadores del evento.",
+    ja: "イベントの発表者の氏名、勤務先、役職を確認します。",
+  });
+  actionImpacts.set(family + "registrationSettings", {
+    es: "Consultar capacidad, aprobación y lista de espera del registro. No incluye el enlace de registro.",
+    ja: "登録の定員、承認、キャンセル待ちの設定を確認します。登録リンクは取得しません。",
+  });
+  actionImpacts.set(family + "registrationQuestions", {
+    es: "Ver las preguntas de registro y las opciones de respuesta, sin las respuestas de los asistentes.",
+    ja: "登録時の質問と選択肢を確認します。参加者の回答は取得しません。",
+  });
+}
 
 export function programLabels(right: Right): Text {
   const { id } = right;
