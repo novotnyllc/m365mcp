@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import type { Evidence, Source } from "./families.ts";
 import { assertReadOnlyNavigation, targetSlug, type ReadOnlyNavigation } from "./eligibility-readonly.ts";
+import { workbookMutation } from "./eligibility-workbook.ts";
 import { verifyRoutes } from "./eligibility-routes.ts";
 
 // Only these typed routes were reviewed. The validator then independently
@@ -132,7 +133,8 @@ verifyRoutes(teams, "7b203fcc7e2fa591ce35825d7e1126e21219a76545505450c2ba6047f04
 
 export function generatedMutation(row: Source, evidence: Evidence) {
   if (row.kind !== "operation" || !evidence.models || !evidence.resourcePages || !evidence.apiRequests) return;
-  const rule = routes.get([row.version, row.kind, row.method, row.path].join(" "));
+  const key = [row.version, row.kind, row.method, row.path].join(" ");
+  const rule = routes.get(key) ?? workbookMutation(key);
   if (!rule) return;
   assertReadOnlyNavigation(evidence, row, rule);
   const prefix = row.version + ":resources/";
