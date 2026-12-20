@@ -146,7 +146,7 @@ export function defineChange(descriptor: ChangeSpec) {
       const target = digest(url.pathname.slice(version.length + 1));
       if (method === "POST") url.pathname += suffix;
       const review = {
-        title: label.en, target,
+        title: label.en, target, expiresAt: proof.expiresAt,
         fields: [
           ...keys.map(key => ({ label: key, value: String(proof.args[key]) })),
           ...Object.entries(current).filter(([key]) => key !== "id")
