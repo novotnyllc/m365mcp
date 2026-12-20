@@ -6,7 +6,7 @@ import { GraphError, type Operation } from '@m365mcp/graph/src/mail.ts';
 import { referenceExample } from '@m365mcp/graph/src/reference-format.ts';
 import { operations, rights } from '@m365mcp/graph/src/catalog.ts';
 import { selectionIntent, propertyScore } from './selection-intent.ts';
-import { libraryIntent, readEvidence, readIntent, readScope } from './read-intent.ts';
+import { readDecision, readEvidence } from './read-intent.ts';
 import { excelIntent } from './excel-intent.ts';
 import { intent, affinity, changeIntent } from './intent.ts';
 import { canRun, programRight } from './program-policy.ts';
@@ -170,6 +170,12 @@ const guidance = {
   },
 };
 
+const listedWorkbookHelp = {
+  en: 'Select a file from a drive listing. Name lookup results cannot be used. This read opens a temporary session without saving. Files.ReadWrite also allows file changes.',
+  es: 'Elige el archivo en una lista de la unidad. La búsqueda por nombre no sirve. La sesión temporal no guarda cambios. Files.ReadWrite también permite modificar archivos.',
+  ja: 'ドライブのファイル一覧から選んでください。名前検索の結果は使えません。一時セッションで読み取り、保存しません。Files.ReadWrite はファイルの変更も許可します。',
+};
+
 const mailReferences = {
   en: {
     temporary: 'Replace each ref_ placeholder with a result from this connection. References expire within 10 minutes.',
@@ -181,6 +187,8 @@ const mailReferences = {
     missing: 'No destination folder lookup is available with this access.',
     receipt: 'A completed change can also return a new id.',
     prior: 'Use the id returned by a completed change on this connection.',
+    unsent: 'Choose a non-draft message without attachments. Save only, with no attachments or Bcc. Check the quoted text and recipients in Outlook.',
+    noCopy: 'For forwarding, set cc to [].',
     draft: 'The selected message must be a draft.',
   },
   es: {
@@ -193,6 +201,8 @@ const mailReferences = {
     missing: 'Este acceso no permite buscar la carpeta de destino.',
     receipt: 'Un cambio completado también puede devolver un nuevo id.',
     prior: 'Usa el id devuelto por un cambio completado en esta conexión.',
+    unsent: 'Elige un mensaje sin adjuntos que no sea un borrador. Solo se guarda, sin adjuntos ni Cco. Revisa la cita y los destinatarios en Outlook.',
+    noCopy: 'Para el reenvío usa cc igual a [].',
     draft: 'El mensaje elegido debe ser un borrador.',
   },
   ja: {
@@ -205,6 +215,8 @@ const mailReferences = {
     missing: '現在のアクセス権では移動先のフォルダーを検索できません。',
     receipt: '完了した変更の結果からも新しい id を取得できる場合があります。',
     prior: 'この接続で完了した変更の結果の id を使います。',
+    unsent: '添付のない下書き以外のメールを選びます。添付と Bcc なしで保存し、送信しません。引用文と宛先は Outlook で確認してください。',
+    noCopy: '転送時は cc に [] を指定してください。',
     draft: '選択するメッセージは下書きである必要があります。',
   },
 };
@@ -219,6 +231,9 @@ function mailReferenceHelp(op: string, choices: Choice[], language: Language, pr
     case 'mail.folderMessages': return readHelp(text.folder);
     case 'mail.thread': return readHelp(text.conversation);
     case 'mail.get': return readHelp(text.message);
+    case 'mail.createReplyAll':
+    case 'mail.createForward':
+      return [...readHelp(text.message), text.unsent, ...(op === 'mail.createForward' ? [text.noCopy] : [])];
     case 'mail.move':
     case 'mail.createReply':
     case 'mail.editDraft': {
@@ -291,12 +306,12 @@ function rank(task: string, choices: Choice[], lang: Language, room: number, opt
   const phrase = '_' + words.join('_') + '_';
   const identifier = !request.keys.has('exactRoot') && /^[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}\p{M}_-]+)+$/u.test(text);
   const read = !identifier && !request.directed && !formula;
-  const library = read ? libraryIntent(text) : undefined;
-  if (library === null) return guidance[lang].clarify;
   const readKeys = read ? readEvidence(text, request.keys) : request.keys;
-  const scope = read ? readScope(readKeys) : undefined;
-  const property = read ? selectionIntent(text, readKeys) : undefined;
-  const preferred = read ? library ?? readIntent(text, readKeys) : undefined;
+  const decision = read ? readDecision(text, readKeys) : undefined;
+  if (decision?.kind === 'ambiguous') return guidance[lang].clarify;
+  if (decision?.kind === 'unsupported') throw new GraphError('unavailable');
+  const { scope, library, preferred } = decision ?? {};
+  const property = read && scope !== 'excel.drive.' ? selectionIntent(text, readKeys) : undefined;
   const japanese = (word: string) => /[\p{Script=Han}\p{Script=Katakana}\p{Script=Hiragana}]/u.test(word);
   const fold = (word: string) => word.normalize('NFD').replace(/\p{M}/gu, '');
   const latin = words.filter(word => /\p{Script=Latin}/u.test(word)).map(fold);
@@ -423,6 +438,11 @@ function rank(task: string, choices: Choice[], lang: Language, room: number, opt
     return off ? hits.sort((a,b) => b.score - a.score).slice(0, 1) : hits;
   }).filter(m => m.score > 0).sort((a, b) => b.score - a.score);
   const first = matches[0];
+  // Question words and requests for content alone do not identify a
+  // workload. A matching field name cannot supply the missing entity.
+  if (first && first.score < 100 && read && !preferred && !property && readKeys.size &&
+      [...readKeys].every(key => ['content', 'count', 'detail', 'enumerate'].includes(key)))
+    return guidance[lang].clarify;
   // An incidental match in a description is insufficient for a
   // recommendation, even when the permission happens to be on.
   if (first && first.choice.right.mode !== 'program' && read && !request.keys.size && !preferred && !property && first.score < 4 && !readKeys.has('search'))
@@ -605,6 +625,7 @@ export function createDiscovery(additions: readonly Option[], search?: Search, p
           `requires ${choice.right.id} ${[...choice.right.scopes, ...(choice.right.requiresRights ?? [])].join(' ')}`,
           `args ${argumentSchema(action, choices)}`,
           ...mailReferenceHelp(action.op, choices, locale, mailProgram),
+          ...(action.op.startsWith('excel.drive.') ? [listedWorkbookHelp[locale]] : []),
           ...(action.effect === 'read' ? [] : [guidance[locale].intent]),
           ...((mailProgram || typedProgram) && action.js ? [
             'JavaScript {rev,reads,code} — declare 1–8 distinct read op IDs. Async body ≤8192 UTF-8 bytes, no import or export keywords.',
