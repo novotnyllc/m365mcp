@@ -73,9 +73,9 @@ function compile(action: DocumentChangeSpec["documentAction"]) {
   const create = root || action.endsWith(".create");
   const consumes = root ? { driveId: itemSources.driveId,
     driveItemId: { kind: "files.driveRoot", from: ["files.drive.root.get"], parents: ["driveId"] } } :
-    home ? { driveId: itemSources.driveId, driveItemId: { kind: "files.driveItem", from: ["files.drive.root.children.list"], parents: ["driveId"] } } : itemSources;
+    home ? { driveId: itemSources.driveId, driveItemId: { kind: "files.driveItem", from: ["files.drive.root.children.list", "files.drive.root.byName.get"], parents: ["driveId"] } } : itemSources;
   const refs = home ? { ...itemRefs, driveItemId: z.string().regex(referencePattern).describe(
-    root ? "Reference from files.drive.root.get" : "Reference from files.drive.root.children.list") } : itemRefs;
+    root ? "Reference from files.drive.root.get" : "Reference from files.drive.root.children.list or files.drive.root.byName.get") } : itemRefs;
   const op = "files." + action;
   const limit = format === "text" ? 8192 : documentByteLimit;
   const schema = create ? z.strictObject({ ...refs, name: fileName(format), text }) :
@@ -138,7 +138,7 @@ function compile(action: DocumentChangeSpec["documentAction"]) {
     reconcile: "Check the file name, contents and version history in OneDrive. Do not repeat the upload while its outcome is uncertain.",
   });
   const limits = digest([1, transport, guidance, en]);
-  const right = Object.freeze({ id: op, effect: "write" as const, revision: home ? "5" : "4", label: en, scopes: Object.freeze([scope]),
+  const right = Object.freeze({ id: op, effect: "write" as const, revision: home ? create ? "5" : "6" : "4", label: en, scopes: Object.freeze([scope]),
     limits, description: en + " in your own business drive. " + consequence });
   return { operation, transport, right, requiresRights, guidance, preflights, required, schema, create, root, home, consumes, format, limit, content };
 }
@@ -223,7 +223,7 @@ export function defineDocumentChange(spec: DocumentChangeSpec) {
       const location = rootRow && rootDigest ? {
         root: inspectRoot(rootRow, tenant, drive, rootDigest), subject: grant.identity.oid,
       } : undefined;
-      // Only the sealed listing can supply a parent for a bare site GUID.
+      // Only a sealed file producer can supply a parent for a bare site GUID.
       // Corroborate the complete stamp on both sides of the content read.
       const parent = stamp?.parentId ? { driveId: drive, parentId: stamp.parentId } : undefined;
       const read = async () => {

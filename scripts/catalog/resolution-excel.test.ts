@@ -2,12 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { changes } from "../../packages/graph/src/changes/excel.ts";
 import { listWorksheets } from "../../packages/graph/src/reads/excel.ts";
-import { reads } from "../../packages/graph/src/reads/files.ts";
+import { driveRootGet, reads, rootByName } from "../../packages/graph/src/reads/files.ts";
 import { trustedChanges, trustedReads, verifyPrerequisites } from "./resolution.ts";
 import { actionProof } from "./resolution-actions.ts";
 import { verifyWorkbookChain, workbookTemplate } from "./resolution-workbook.ts";
 
-const producers = trustedReads([...reads, listWorksheets]);
+const producers = trustedReads([...reads, driveRootGet, rootByName, listWorksheets]);
 const entry = trustedChanges(changes, producers)[0]!;
 const registry = new Map(producers.map(r => [r.id, r]));
 const sheet = "/me/drive/items/{}/workbook/worksheets/{}";

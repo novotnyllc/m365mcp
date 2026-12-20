@@ -14,6 +14,7 @@ import { inboxSegment, mailboxProbe, memberAccount, memberDigest, memberFields, 
 import { attachmentHelpers, attachmentParent } from "./attachment-parent.ts";
 import { mediaSpec, type Media } from "./media.ts";
 import { checkDriveHit, driveLiteral, driveQuery, searchSegment, validateDriveSearch } from "./drive-search.ts";
+import { exactRootName, namedRoot, namedSegment, rootName, rootNamePolicy } from "./root-name.ts";
 import { fileChecks, rootChecks, rootEvidence } from "./file-evidence.ts";
 import { a1, addressSegment, checkCells, validateNameProducer, workbookAsset, workbookName, workbookSelection } from "./workbook-selection.ts";
 import { validateCalculation, workbookFields, workbookHelpers } from "./workbook.ts";
@@ -130,6 +131,7 @@ function parameters(spec: ReadSpec) {
   validateTeams(spec);
   const { args = {}, ids = {} } = spec;
   const bound = new Set<string>();
+  const named = rootNamePolicy(spec, bound);
   const shared = sharedPolicy(spec, bound);
   const library = libraryPolicy(spec, bound);
   const groupMail = spec.method === "GET" && spec.groupMail === true ? groupMailPolicy(spec) : undefined;
@@ -163,7 +165,8 @@ function parameters(spec: ReadSpec) {
       spec.fields.mail === "string" && !spec.skipSelect && Object.keys(spec.fields).every(k => k === "mail" || k === "displayName"));
     if (type === "smtpList") requireSpec(spec.method === "POST" && spec.schedule && key === "schedules");
     const range = spec.method === "GET" && (spec.binary === "textRange" || spec.binary === "textDownload");
-    shape[key] = spec.method === "GET" && spec.binary === "noteResource" && key === "index" ? z.int().min(1).max(10) :
+    shape[key] = named && key === "name" ? rootName :
+      spec.method === "GET" && spec.binary === "noteResource" && key === "index" ? z.int().min(1).max(10) :
       range && key === "offset" ? z.int().nonnegative() : range && key === "length" ?
       z.int().min(1).max(8192) : spec.method === "GET" && spec.driveSearch && key === "q" ? driveQuery :
       spec.method === "GET" && spec.siteSearch && key === "query" ? siteQuery : inputs[type];
@@ -197,6 +200,7 @@ function parameters(spec: ReadSpec) {
     bound.add("q");
   }
   for (const segment of parts) {
+    if (named && (segment === "root:" || segment === "{item-path}")) continue;
     if (spec.method === "GET" && spec.ownPlanner && segment === "{user-id}") continue;
     if (window === "utc" && (segment === occurrenceSegment || segment === reminderSegment)) continue;
     if (sharedMailboxHelpers && segment === inboxSegment) continue;
@@ -311,7 +315,7 @@ function parameters(spec: ReadSpec) {
       requireSpec(spec.ownDrive === true && spec.path === "/me/drives" && spec.fields.id === "driveId" &&
         spec.produces?.field === "id" && !spec.fields.owner);
     }
-    if (spec.fileEvidence !== undefined) {
+    if (!named && spec.fileEvidence !== undefined) {
       const folder = spec.consumes?.driveItemId;
       requireSpec(spec.fileEvidence === true && spec.localItem && !spec.skipSelect &&
         spec.version === "v1.0" && spec.scope === "Files.Read" && spec.paging === "page" &&
@@ -343,7 +347,7 @@ function parameters(spec: ReadSpec) {
     for (const [path, key] of Object.entries(spec.matchArgs ?? {})) {
       const parts = path.split(".");
       requireSpec(parts.length <= 6 && parts.every(fieldName) &&
-        (Object.values(ids).includes(key) || spec.termSet && key === "groupId" ||
+        (Object.values(ids).includes(key) || spec.termSet && key === "groupId" || named && key === "driveItemId" ||
           sharedMailboxHelpers && key === "folderId" || spec.rootEvidence && key === "driveId"));
     }
     if (spec.filter) {
@@ -450,7 +454,7 @@ export function defineRead(descriptor: ReadSpec) {
   if (consumes) {
     // Only path selectors parent the new set reference. The group's issuer
     // remains in the transitive proof even though children use site + set.
-    validateConsumers(consumes, termSet ? [...keys, "groupId"] : keys,
+    validateConsumers(consumes, termSet ? [...keys, "groupId"] : op === namedRoot ? [...keys, "driveItemId"] : keys,
       spec.op === "teams.replyHostedItem" ? spec.op : undefined);
     for (const [key, rule] of Object.entries(consumes)) {
       shape[key] = z.string().regex(referencePattern).describe("Reference from " + rule.from.join(" or "));
@@ -502,7 +506,7 @@ export function defineRead(descriptor: ReadSpec) {
   for (const field of library?.select ?? []) select.add(field);
   if (op === libraryItem) select.add("deleted");
   if (spec.method === "GET" && spec.workbookEvidence) for (const key of workbookFields) select.add(key);
-  if (spec.method === "GET" && spec.fileEvidence) for (const key of fileChecks) select.add(key);
+  if (spec.method === "GET" && spec.fileEvidence) for (const key of op === namedRoot ? rootChecks : fileChecks) select.add(key);
   if (memberLookup) for (const field of memberFields) select.add(field);
   if (spec.method === "GET" && spec.sharedMember) select.add("accountEnabled");
   for (const field of shared?.adapter.select ?? []) select.add(field);
@@ -561,6 +565,7 @@ export function defineRead(descriptor: ReadSpec) {
       if (window === "utc" && (slot === "startDateTime" || slot === "endDateTime")) {
         return op === "calendar.personal.reminders" ? reminderLiteral(args[slot]) : String(args[slot]);
       }
+      if (op === namedRoot && slot === "item-path") return namedSegment(args.name);
       if (spec.method === "GET" && spec.driveSearch && slot === "q") return driveLiteral(args.q);
       if (spec.workbook && slot === "address" && typeof args.address === "string") return args.address;
       const key = spec.ids?.[slot];
@@ -621,6 +626,7 @@ export function defineRead(descriptor: ReadSpec) {
       if (root && (!identity?.tid || typeof args.driveId !== "string" || !rootEvidence(row, identity.tid, args.driveId))) {
         throw new GraphError("provider_error");
       }
+      if (op === namedRoot && !exactRootName(row, args.name)) throw new GraphError("provider_error");
       if (spec.method === "GET" && spec.driveSearch) checkDriveHit(row);
       if (op === libraryItem) checkLibrarySite(row, args.siteId, identity?.tid);
       if (spec.method === "GET" && spec.localItem && property(row, ["remoteItem"]) != null) {
