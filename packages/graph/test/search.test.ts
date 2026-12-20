@@ -754,3 +754,21 @@ test("raw or unissued native mail hits cannot appear in a search result", async 
     assert.doesNotMatch(JSON.stringify(page), /privateMessage|hidden|ref_/);
   }
 });
+
+test("an exact root lookup alone cannot search worksheets or list a folder", async t => {
+  const f = fixture(t, () => assert.fail("unexpected Graph request"));
+  const op = "excel.worksheets.list";
+  const file = "files.drive.root.byName.get";
+  const selected = [drives.op, "files.drive.root.get", file];
+  for (const grant of [f.grant(...selected), f.grant(...selected, op)]) {
+    assert.deepEqual(searchOperation(grant, extraReads)?.sources.map(s => s.op), [drives.op]);
+    for (const target of [op, file, root]) {
+      await assert.rejects(f.run(grant, { ...term, sources: [{ op: target, args: contract(target).operation.example }] }),
+        { code: "unavailable" });
+    }
+  }
+  const sources = searchOperation(f.grant(...selected, root, op), extraReads)?.sources;
+  assert.deepEqual(sources?.filter(s => s.op.startsWith("excel.")), [{ op, mode: "scan", field: "name" }]);
+  assert.equal(f.gets(), 0);
+  assert.deepEqual(f.dispatches, []);
+});

@@ -3,28 +3,37 @@ import { changes } from "@m365mcp/graph/src/changes/excel.ts";
 import { exampleDriveId as drive } from "@m365mcp/graph/src/drive-example.ts";
 import { documentMime } from "@m365mcp/graph/src/documents.ts";
 import { listWorksheets } from "@m365mcp/graph/src/reads/excel.ts";
-import { listDrives, rootChildren } from "@m365mcp/graph/src/reads/files.ts";
+import { driveRootGet, listDrives, rootByName, rootChildren } from "@m365mcp/graph/src/reads/files.ts";
 import { approvedChange } from "../src/approval-registrations.ts";
 import { setup } from "./effect-fixture.mjs";
 
 const [change] = changes;
-const readers = [listDrives, rootChildren, listWorksheets];
 
-export async function excelFixture(t, add = false) {
+export async function excelFixture(t, add = false, named = false) {
   const selected = approvedChange(add ? changes[1] : change);
-  const needed = add ? [listDrives, rootChildren] : readers;
+  const needed = [listDrives, ...(named ? [driveRootGet, rootByName] : [rootChildren]), ...(add ? [] : [listWorksheets])];
   const state = setup(t, needed, [selected]);
   const { f, connect } = state;
   const account = await connect([...needed.map(r => r.right.id), selected.change.right.id]);
   const item = { id: "01BOOK", name: "Budget.xlsx", createdBy: { user: { id: oid } }, lastModifiedBy: { user: { id: oid } }, size: 128, file: { mimeType: documentMime.xlsx },
-    parentReference: { driveId: drive, id: "01ROOT", path: "/drive/root:" }, eTag: '"internal-version"', cTag: '"c1"',
+    parentReference: { driveId: drive, id: "01ROOT", path: named ? "/drives/" + drive + "/root:" : "/drive/root:" }, eTag: '"internal-version"', cTag: '"c1"',
     sharepointIds: { tenantId: tid, siteId: "00000000-0000-0000-0000-000000000002",
       webId: "00000000-0000-0000-0000-000000000003", listId: "00000000-0000-0000-0000-000000000004" } };
   const sheet = { id: "{FC034FA8-F8CC-4D24-9C0A-02A81B7792A0}", name: "Summary", visibility: "Visible" };
   f.graph = () => Response.json({ value: [{ id: drive, name: "Work", driveType: "business", owner: { user: { id: oid } } }] });
   const driveId = (await account.read(listDrives.right.id)).items[0].id;
-  f.graph = () => Response.json({ value: [item] });
-  const driveItemId = (await account.read(rootChildren.right.id, { driveId })).items[0].id;
+  async function selectItem() {
+    if (!named) {
+      f.graph = () => Response.json({ value: [item] });
+      return account.read(rootChildren.right.id, { driveId });
+    }
+    f.graph = () => Response.json({ id: "01ROOT", root: {}, folder: {}, parentReference: { driveId: drive },
+      sharepointIds: item.sharepointIds });
+    const root = (await account.read(driveRootGet.right.id, { driveId })).items[0].id;
+    f.graph = () => Response.json(item);
+    return account.read(rootByName.right.id, { driveId, driveItemId: root, name: item.name });
+  }
+  const driveItemId = (await selectItem()).items[0].id;
   f.graph = request => {
     const path = new URL(request.url).pathname;
     if (path.endsWith("/createSession")) return Response.json({ id: "session", persistChanges: false }, { status: 201 });
