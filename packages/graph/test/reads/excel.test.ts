@@ -4,8 +4,15 @@ import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { trustedReads } from "../../../../scripts/catalog/resolution.ts";
 import { numericFunctions } from "../../src/numeric-functions.ts";
+import { booleanFunctions } from "../../src/boolean-functions.ts";
+import { dateFunctions } from "../../src/date-functions.ts";
+import { textFunctions } from "../../src/text-functions.ts";
+import type { ReadContract } from "../../src/contracts.ts";
 import { MailReader, type GraphGrant } from "../../src/transport.ts";
-import { calculations, listNames, listTables, listWorksheets, reads, selections } from "../../src/reads/excel.ts";
+import {
+  booleanCalculations, calculations, dateCalculations, dayCountCalculation, listNames, listTables, listWorksheets, reads, selections,
+  textCalculations,
+} from "../../src/reads/excel.ts";
 import { rootChecks } from "../../src/file-evidence.ts";
 import { driveRootGet, itemChildren, listDrives, rootByName, rootChildren } from "../../src/reads/files.ts";
 
@@ -199,12 +206,13 @@ const session = "cluster=A.session=opaque";
 const origin = "https://graph.microsoft.com";
 const check = origin + item + "?%24select=id%2Cname%2Cfile%2Cfolder%2CremoteItem%2CparentReference%2CeTag%2Cpackage%2CcTag";
 
-async function fixture(t: TestContext, driveType = "business", listed: Record<string, unknown> = file) {
+async function fixture(t: TestContext, driveType = "business", listed: Record<string, unknown> = file,
+  held: readonly ReadContract[] = []) {
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
   const saved = new Map<string, string>();
   const calls: Request[] = [];
-  const all = [listDrives, rootChildren, listWorksheets, listTables, listNames, ...selections, ...calculations];
+  const all = [listDrives, rootChildren, listWorksheets, listTables, listNames, ...selections, ...calculations, ...held];
   const reader = new MailReader(() => ({
     async get(_, key) { return saved.get(key); },
     async put(_, value, _expires, verify) {
@@ -941,4 +949,406 @@ test("a named workbook that changed, moved, pages or is another file type return
   assert.match(String(other.refs.driveItemId), /^ref_/);
   await assert.rejects(other.reader.read(other.grant, op, other.refs), { code: "invalid_arguments" });
   assert.equal(other.calls.length, 3);
+});
+// Calculators with true or false values. They are built and checked like the numeric ones and are not registered.
+const flagNames = Object.keys(booleanFunctions);
+const flag = (key: string) => ["cumulative", "noSwitch", "logical"].includes(key);
+const answers = (name: string) => ["isEven", "isOdd", "not"].includes(name);
+
+test("18 calculators with true or false values are full-arity POSTs outside the registered set", () => {
+  assert.equal(booleanCalculations.length, 18);
+  assert.equal(Object.isFrozen(booleanCalculations), true);
+  assert.deepEqual(booleanCalculations.map(read => read.operation.op), flagNames.map(name => "excel.functions." + name));
+  const registered = new Set(reads.map(read => read.operation.op));
+  assert.equal(reads.length, 138);
+  assert.equal(booleanCalculations.some(read => registered.has(read.operation.op)), false);
+  assert.equal(new Set([...reads, ...booleanCalculations].map(read => read.right.id)).size, 156);
+  for (const [index, read] of booleanCalculations.entries()) {
+    const name = flagNames[index]!;
+    const keys = booleanFunctions[name]!;
+    const kind = (key: string) => flag(key) ? "boolean" : "number";
+    const value = answers(name) ? "boolean" : "number";
+    const { transport, operation, right } = read;
+    assert.equal(operation.topic, "excel.functions");
+    assert.deepEqual([transport.method, transport.version, transport.target, transport.effect, transport.paging, transport.scope],
+      ["POST", "v1.0", "me", "read", "single", "Files.ReadWrite"]);
+    assert.equal(transport.path, "/me/drive/items/{driveItem-id}/workbook/functions/" + name);
+    assert.equal(transport.documentation, "workbook");
+    assert.equal(transport.operationId, "v1.0:resources/workbook.md#POST /me/drive/items/{}/workbook/functions/" + name);
+    assert.equal(transport.sideEffectFree, "Evaluate only explicit scalar arguments in a non-persistent workbook session.");
+    assert.equal(transport.projection, JSON.stringify({ value: { nullable: value }, error: { nullable: "string" } }));
+    assert.deepEqual(right.scopes, ["Files.ReadWrite"]);
+    assert.deepEqual(right.requiresAny, [["files.drives.list"], ["files.drive.root.children.list", "files.drive.item.children.list"]]);
+    assert.ok(right.description.startsWith("Calculate the Excel worksheet function " + name +
+      " from the numbers and true or false values you give for " + keys.join(", ") + ". "), name);
+    assert.match(right.description, /carries those values alone and names no cell, range or formula, so it sends no edit to the workbook\./);
+    assert.match(right.description, /Files\.ReadWrite, a permission that can also change your files/);
+    assert.match(right.description, /temporary session that never saves\. It is closed afterwards or left to expire\./);
+    assert.deepEqual(operation.label, { en: "Calculate " + name, es: "Calcular " + name, ja: name + " を計算" });
+    assert.equal(operation.js, JSON.stringify(operation.op) + "(args:{driveId:string,driveItemId:string," +
+      keys.map(key => key + ":" + kind(key)).join(",") + "}):Promise<{items:{value:" + value +
+      "|null,error:string|null}[],complete:boolean}>");
+    assert.deepEqual(operation.args.required, ["driveId", "driveItemId", ...keys]);
+    assert.equal(operation.args.additionalProperties, false);
+    const bound = pinned(read, Object.fromEntries(keys.map(key => [key, kind(key)])));
+    assert.deepEqual(Object.entries(bound.body), keys.map(key => [key, key]));
+    assert.equal(bound.produces, undefined);
+  }
+  assert.equal(booleanCalculations.filter(read => /value:boolean/.test(read.operation.js)).length, 3);
+  assert.equal(booleanCalculations.filter(read => /:boolean[,}]/.test(read.operation.js.split("Promise")[0]!)).length, 16);
+});
+
+test("a calculator with true or false values keeps each argument to its own type and order", () => {
+  for (const [index, read] of booleanCalculations.entries()) {
+    const name = flagNames[index]!;
+    const keys = booleanFunctions[name]!;
+    const values = Object.fromEntries(keys.map((key, position) => [key, flag(key) ? position % 2 === 0 : position + 0.5]));
+    const step = read.plan({ ...args, ...values });
+    assert.equal(step.url.href, "https://graph.microsoft.com" + item + "/workbook/functions/" + name);
+    assert.equal(step.method, "POST");
+    assert.equal(step.single, true);
+    assert.equal(step.body, JSON.stringify(values));
+    for (const key of keys) {
+      const wrong = flag(key) ? [1, 0, "true", "TRUE", null, [true], { value: true }, undefined]
+        : [true, false, "1", "=1+1", "A1", null, [1], { address: "A1" }, Infinity, NaN, 1e308, undefined];
+      for (const value of wrong) {
+        assert.throws(() => read.plan({ ...args, ...values, [key]: value }), { message: "invalid_arguments" },
+          name + " " + key + " " + JSON.stringify(value));
+      }
+    }
+    for (const bad of [{ ...args, ...values, extra: true }, { ...args, ...values, address: "A1" },
+      { ...args, ...values, formula: "=TRUE()" }, { ...args, ...values, sessionId: "cluster=A" },
+      { ...args, ...values, persistChanges: true }, { ...values, driveItemId: book }, { ...values, driveId: drive }]) {
+      assert.throws(() => read.plan(bad), { message: "invalid_arguments" }, name + " " + JSON.stringify(bad));
+    }
+  }
+  const dist = booleanCalculations[flagNames.indexOf("norm_Dist")]!;
+  assert.equal(dist.plan({ ...args, cumulative: false, standardDev: 2, mean: 10, x: 12 }).body,
+    '{"x":12,"mean":10,"standardDev":2,"cumulative":false}');
+});
+
+test("every calculator with true or false values runs in one unsaved session and returns only its own result type", async t => {
+  const { reader, grant, calls, around, refs } = await fixture(t, "business", file, booleanCalculations);
+  for (const [index, read] of booleanCalculations.entries()) {
+    const name = flagNames[index]!;
+    const values = Object.fromEntries(booleanFunctions[name]!.map((key, position) => [key, flag(key) ? true : position + 1]));
+    const value = answers(name) ? index % 2 === 0 : index + 0.25;
+    const from = calls.length;
+    around(() => Response.json({ "@odata.type": "#microsoft.graph.workbookFunctionResult", error: null, value }));
+    assert.deepEqual(await reader.read(grant, read.operation.op, { ...refs, ...values }),
+      { complete: true, items: [{ value, error: null }] }, name);
+    assert.deepEqual(calls.slice(from).map(req => [req.method, req.url, req.headers.get("Workbook-Session-Id")]), [
+      ["GET", check, null], ["POST", origin + item + "/workbook/createSession", null],
+      ["POST", origin + item + "/workbook/functions/" + name, session],
+      ["POST", origin + item + "/workbook/closeSession", session], ["GET", check, null],
+    ]);
+    assert.equal(await calls[from + 1]?.text(), "{\"persistChanges\":false}");
+    assert.equal(await calls[from + 2]?.text(), JSON.stringify(values));
+    for (const other of [answers(name) ? 1 : true, "TRUE", [[value]], { value }]) {
+      around(() => Response.json({ error: null, value: other }));
+      await assert.rejects(reader.read(grant, read.operation.op, { ...refs, ...values }), { code: "provider_error" },
+        name + " " + JSON.stringify(other));
+    }
+    around(() => Response.json({ value: null, error: "#NUM! in Sheet1!$A$1" }));
+    assert.deepEqual(await reader.read(grant, read.operation.op, { ...refs, ...values }),
+      { complete: true, items: [{ value: null, error: "calculation_failed" }] });
+  }
+  assert.ok(calls.every(req => !req.headers.has("Prefer") && req.redirect === "manual"));
+});
+
+test("a calculator with true or false values is unavailable without its own right and unknown when not supplied", async t => {
+  const not = booleanCalculations[flagNames.indexOf("not")]!;
+  const isEven = booleanCalculations[flagNames.indexOf("isEven")]!;
+  const { reader, grant, calls, refs } = await fixture(t, "business", file, booleanCalculations);
+  const files = [listDrives.right, rootChildren.right];
+  for (const rights of [files, [...files, isEven.right], [...files, ...calculations.map(read => read.right)], [not.right]]) {
+    await assert.rejects(reader.read({ ...grant, rights }, not.operation.op, { ...refs, logical: true }), { code: "unavailable" });
+  }
+  for (const bad of [{ ...refs, logical: 1 }, { ...refs, logical: "true" }, { ...refs }, { ...args, logical: true }]) {
+    await assert.rejects(reader.read(grant, not.operation.op, bad), { code: "invalid_arguments" }, JSON.stringify(bad));
+  }
+  assert.equal(calls.length, 2);
+  const plain = await fixture(t);
+  await assert.rejects(plain.reader.read({ ...plain.grant, rights: [...plain.grant.rights, not.right] }, not.operation.op,
+    { ...plain.refs, logical: true }));
+  assert.equal(plain.calls.length, 2);
+});
+// Calculators over date serial numbers and over short text. They are built and checked like the numeric ones and
+// are not registered.
+type Kind = "number" | "boolean" | "text";
+const families = [
+  {
+    title: "date", held: dateCalculations, topic: "excel.functions.dates", names: Object.keys(dateFunctions).filter(name => name !== "days360"),
+    keys: (name: string) => dateFunctions[name]!, kind: (_: string, key: string): Kind => key === "calcMethod" ? "boolean" : "number",
+    value: () => "number",
+  },
+  {
+    title: "text", held: textCalculations, topic: "excel.functions.text", names: Object.keys(textFunctions),
+    keys: (name: string) => textFunctions[name]!.keys,
+    kind: (name: string, key: string): Kind => textFunctions[name]!.text.includes(key) ? "text" : "number",
+    value: (name: string) => textFunctions[name]!.result === "text" ? "string" : textFunctions[name]!.result,
+  },
+] as const;
+const typed = { number: "number", boolean: "boolean", text: "string" } as const;
+const given = (kind: Kind, position: number) => kind === "text" ? "T" + position : kind === "boolean" ? position % 2 === 0 : position + 0.5;
+const refused: Record<Kind, unknown[]> = {
+  number: [true, false, "1", "=1+1", "A1", null, [1], { address: "A1" }, Infinity, NaN, 1e308, undefined],
+  boolean: [1, 0, "true", "TRUE", null, [true], { value: true }, undefined],
+  text: [1, true, "", "x".repeat(257), "a\u0000b", "a\nb", "\ud800", null, ["a"], { text: "a" }, undefined],
+};
+
+for (const family of families) {
+  test(family.held.length + " " + family.title + " calculators are full-arity POSTs on their own topic outside the registered set", () => {
+    assert.equal(family.held.length, family.title === "date" ? 43 : 54);
+    assert.equal(Object.isFrozen(family.held), true);
+    assert.deepEqual(family.held.map(read => read.operation.op), family.names.map(name => "excel.functions." + name));
+    const registered = new Set([...reads, ...booleanCalculations].map(read => read.operation.op));
+    assert.equal(family.held.some(read => registered.has(read.operation.op)), false);
+    for (const [index, read] of family.held.entries()) {
+      const name = family.names[index]!;
+      const keys = family.keys(name);
+      const kinds = keys.map(key => family.kind(name, key));
+      const value = family.value(name);
+      const { transport, operation, right } = read;
+      assert.equal(operation.topic, family.topic);
+      assert.deepEqual([transport.method, transport.version, transport.target, transport.effect, transport.paging, transport.scope],
+        ["POST", "v1.0", "me", "read", "single", "Files.ReadWrite"]);
+      assert.equal(transport.path, "/me/drive/items/{driveItem-id}/workbook/functions/" + name);
+      assert.equal(transport.documentation, "workbook");
+      assert.equal(transport.operationId, "v1.0:resources/workbook.md#POST /me/drive/items/{}/workbook/functions/" + name);
+      assert.equal(transport.sideEffectFree, "Evaluate only explicit scalar arguments in a non-persistent workbook session.");
+      assert.equal(transport.projection, JSON.stringify({ value: { nullable: value }, error: { nullable: "string" } }));
+      assert.deepEqual(right.scopes, ["Files.ReadWrite"]);
+      assert.deepEqual(right.requiresAny, [["files.drives.list"], ["files.drive.root.children.list", "files.drive.item.children.list"]]);
+      const mixed = new Set(kinds).size > 1;
+      const words = mixed ? (kinds.includes("text") ? "text and numbers" : "numbers and true or false values")
+        : kinds[0] === "text" ? "text" : "numbers";
+      assert.ok(right.description.startsWith("Calculate the Excel worksheet function " + name + " from the " + words +
+        " you give for " + keys.join(", ") + ". "), name);
+      assert.match(right.description, /alone and names no cell, range or formula, so it sends no edit to the workbook\./);
+      assert.match(right.description, /Files\.ReadWrite, a permission that can also change your files/);
+      assert.match(right.description, /temporary session that never saves\. It is closed afterwards or left to expire\./);
+      assert.equal(/date system of that workbook, which starts in 1900 or in 1904/.test(right.description), family.title === "date", name);
+      assert.equal(/sent to Microsoft as written, and text that starts with =, \+, - or @ is refused\./.test(right.description),
+        kinds.includes("text"), name);
+      assert.equal(/The answer is text and can follow the regional settings of that workbook\./.test(right.description),
+        value === "string", name);
+      assert.deepEqual(operation.label, { en: "Calculate " + name, es: "Calcular " + name, ja: name + " を計算" });
+      assert.equal(operation.js, JSON.stringify(operation.op) + "(args:{driveId:string,driveItemId:string," +
+        keys.map((key, position) => key + ":" + typed[kinds[position]!]).join(",") + "}):Promise<{items:{value:" + value +
+        "|null,error:string|null}[],complete:boolean}>");
+      assert.deepEqual(operation.args.required, ["driveId", "driveItemId", ...keys]);
+      assert.equal(operation.args.additionalProperties, false);
+      const bound = pinned(read, Object.fromEntries(keys.map((key, position) => [key, kinds[position]!])));
+      assert.deepEqual(Object.entries(bound.body), keys.map(key => [key, key]));
+      assert.equal(bound.produces, undefined);
+    }
+  });
+
+  test("a " + family.title + " calculator keeps each argument to its own type and order", () => {
+    for (const [index, read] of family.held.entries()) {
+      const name = family.names[index]!;
+      const keys = family.keys(name);
+      const values = Object.fromEntries(keys.map((key, position) => [key, given(family.kind(name, key), position)]));
+      const step = read.plan({ ...args, ...values });
+      assert.equal(step.url.href, "https://graph.microsoft.com" + item + "/workbook/functions/" + name);
+      assert.equal(step.method, "POST");
+      assert.equal(step.single, true);
+      assert.equal(step.body, JSON.stringify(values));
+      for (const key of keys) {
+        for (const value of refused[family.kind(name, key)]) {
+          assert.throws(() => read.plan({ ...args, ...values, [key]: value }), { message: "invalid_arguments" },
+            name + " " + key + " " + JSON.stringify(value));
+        }
+      }
+      for (const bad of [{ ...args, ...values, extra: true }, { ...args, ...values, address: "A1" },
+        { ...args, ...values, formula: "=TRUE()" }, { ...args, ...values, sessionId: "cluster=A" },
+        { ...args, ...values, persistChanges: true }, { ...values, driveItemId: book }, { ...values, driveId: drive }]) {
+        assert.throws(() => read.plan(bad), { message: "invalid_arguments" }, name + " " + JSON.stringify(bad));
+      }
+    }
+  });
+
+  test("every " + family.title + " calculator runs in one unsaved session and returns only its own result type", async t => {
+    const { reader, grant, calls, around, refs } = await fixture(t, "business", file, family.held);
+    for (const [index, read] of family.held.entries()) {
+      const name = family.names[index]!;
+      const values = Object.fromEntries(family.keys(name).map((key, position) => [key, given(family.kind(name, key), position)]));
+      const kind = family.value(name);
+      const value = kind === "string" ? name + " é 文字 1,5" : kind === "boolean" ? index % 2 === 0 : index + 0.25;
+      const from = calls.length;
+      around(() => Response.json({ "@odata.type": "#microsoft.graph.workbookFunctionResult", error: null, value }));
+      assert.deepEqual(await reader.read(grant, read.operation.op, { ...refs, ...values }),
+        { complete: true, items: [{ value, error: null }] }, name);
+      assert.deepEqual(calls.slice(from).map(req => [req.method, req.url, req.headers.get("Workbook-Session-Id")]), [
+        ["GET", check, null], ["POST", origin + item + "/workbook/createSession", null],
+        ["POST", origin + item + "/workbook/functions/" + name, session],
+        ["POST", origin + item + "/workbook/closeSession", session], ["GET", check, null],
+      ]);
+      assert.equal(await calls[from + 1]?.text(), "{\"persistChanges\":false}");
+      assert.equal(await calls[from + 2]?.text(), JSON.stringify(values));
+      const others = kind === "string" ? [1, true, [[value]], { value }, "a\u0007b", "x".repeat(1025)]
+        : kind === "boolean" ? [1, "TRUE", [[value]], { value }] : [true, "1", [[value]], { value }];
+      for (const other of others) {
+        around(() => Response.json({ error: null, value: other }));
+        await assert.rejects(reader.read(grant, read.operation.op, { ...refs, ...values }), { code: "provider_error" },
+          name + " " + JSON.stringify(other));
+      }
+      around(() => Response.json({ value: null, error: "#VALUE! in Sheet1!$A$1" }));
+      assert.deepEqual(await reader.read(grant, read.operation.op, { ...refs, ...values }),
+        { complete: true, items: [{ value: null, error: "calculation_failed" }] });
+    }
+    assert.ok(calls.every(req => !req.headers.has("Prefer") && req.redirect === "manual"));
+  });
+}
+
+test("date and text calculators add 97 distinct rights and leave days360 and unbounded text functions out", () => {
+  const every = [...reads, ...booleanCalculations, ...dateCalculations, ...textCalculations];
+  assert.equal(reads.length, 138);
+  assert.equal(new Set(every.map(read => read.right.id)).size, 253);
+  assert.equal(new Set(every.map(read => read.operation.op)).size, 253);
+  for (const name of ["days360", "rept", "substitute", "char", "code", "unichar", "hyperlink", "text", "value", "dateValue",
+    "timeValue", "now", "today", "networkDays", "workDay", "concatenate", "t", "clean", "fixed", "dollar"]) {
+    assert.equal(every.some(read => read.operation.op.toLowerCase() === ("excel.functions." + name).toLowerCase()), false, name);
+  }
+  assert.deepEqual([...new Set(dateCalculations.map(read => read.operation.topic))], ["excel.functions.dates"]);
+  assert.deepEqual([...new Set(textCalculations.map(read => read.operation.topic))], ["excel.functions.text"]);
+  assert.equal(textCalculations.filter(read => /value:string/.test(read.operation.js)).length, 39);
+  assert.equal(textCalculations.filter(read => /value:boolean/.test(read.operation.js)).length, 1);
+  assert.equal(dateCalculations.filter(read => /:boolean[,}]/.test(read.operation.js.split("Promise")[0]!)).length, 1);
+});
+
+test("days360 is one held calculator whose flag is given as european and sent as method", () => {
+  const read = dayCountCalculation;
+  const { transport, operation, right } = read;
+  const every = [...reads, ...booleanCalculations, ...dateCalculations, ...textCalculations];
+  assert.equal(every.some(other => other.operation.op === operation.op || other.right.id === right.id), false);
+  assert.deepEqual(dateFunctions.days360, ["startDate", "endDate", "method"]);
+  assert.equal(operation.op, "excel.functions.days360");
+  assert.equal(operation.topic, "excel.functions.dates");
+  assert.deepEqual([transport.method, transport.version, transport.target, transport.effect, transport.paging, transport.scope],
+    ["POST", "v1.0", "me", "read", "single", "Files.ReadWrite"]);
+  assert.equal(transport.path, "/me/drive/items/{driveItem-id}/workbook/functions/days360");
+  assert.equal(transport.documentation, "workbook");
+  assert.equal(transport.operationId, "v1.0:resources/workbook.md#POST /me/drive/items/{}/workbook/functions/days360");
+  assert.equal(transport.sideEffectFree, "Evaluate only explicit scalar arguments in a non-persistent workbook session.");
+  assert.equal(transport.projection, JSON.stringify({ value: { nullable: "number" }, error: { nullable: "string" } }));
+  assert.deepEqual(right.scopes, ["Files.ReadWrite"]);
+  assert.deepEqual(right.requiresAny, [["files.drives.list"], ["files.drive.root.children.list", "files.drive.item.children.list"]]);
+  assert.ok(right.description.startsWith("Calculate the Excel worksheet function days360 from the numbers and true or false" +
+    " value you give for startDate, endDate, european. "));
+  assert.match(right.description, /Give european as true to count with the European 30\/360 method, or as false to count with the US \(NASD\) method\./);
+  assert.match(right.description, /date system of that workbook, which starts in 1900 or in 1904/);
+  assert.match(right.description, /alone and names no cell, range or formula, so it sends no edit to the workbook\./);
+  assert.match(right.description, /Files\.ReadWrite, a permission that can also change your files/);
+  assert.match(right.description, /temporary session that never saves\. It is closed afterwards or left to expire\./);
+  assert.deepEqual(operation.label, { en: "Calculate days360", es: "Calcular days360", ja: "days360 を計算" });
+  assert.equal(operation.js, "\"excel.functions.days360\"(args:{driveId:string,driveItemId:string,startDate:number," +
+    "endDate:number,european:boolean}):Promise<{items:{value:number|null,error:string|null}[],complete:boolean}>");
+  assert.deepEqual(operation.args.required, ["driveId", "driveItemId", "startDate", "endDate", "european"]);
+  assert.equal(operation.args.additionalProperties, false);
+  const bound = pinned(read, { startDate: "number", endDate: "number", european: "boolean" });
+  assert.deepEqual(Object.entries(bound.body), [["startDate", "startDate"], ["endDate", "endDate"], ["method", "european"]]);
+  assert.equal(bound.produces, undefined);
+
+  const values = { startDate: 45000, endDate: 45030.5 };
+  for (const european of [true, false]) {
+    const step = read.plan({ ...args, ...values, european });
+    assert.equal(step.url.href, "https://graph.microsoft.com" + item + "/workbook/functions/days360");
+    assert.equal(step.method, "POST");
+    assert.equal(step.single, true);
+    assert.equal(step.body, JSON.stringify({ ...values, method: european }));
+  }
+  for (const european of ["european", "us", "TRUE", 1, 0, null, [true], { value: true }, undefined]) {
+    assert.throws(() => read.plan({ ...args, ...values, european }), { message: "invalid_arguments" }, JSON.stringify(european));
+  }
+  for (const key of ["startDate", "endDate"]) {
+    for (const value of refused.number) {
+      assert.throws(() => read.plan({ ...args, ...values, european: true, [key]: value }), { message: "invalid_arguments" },
+        key + " " + JSON.stringify(value));
+    }
+  }
+  for (const bad of [{ ...args, ...values, method: true }, { ...args, ...values, european: true, method: true },
+    { ...args, ...values, european: true, method: false }, { ...args, ...values, european: true, extra: 1 },
+    { ...args, ...values, european: true, formula: "=DAYS360(1,2)" }, { ...args, ...values, european: true, address: "A1" },
+    { ...values, european: true, driveItemId: book }]) {
+    assert.throws(() => read.plan(bad), { message: "invalid_arguments" }, JSON.stringify(bad));
+  }
+});
+
+test("days360 runs in one unsaved session, sends the flag as method and returns only a number", async t => {
+  const read = dayCountCalculation;
+  const { reader, grant, calls, around, refs } = await fixture(t, "business", file, [read]);
+  const values = { startDate: 45000, endDate: 45030 };
+  for (const european of [true, false]) {
+    const from = calls.length;
+    around(() => Response.json({ "@odata.type": "#microsoft.graph.workbookFunctionResult", error: null, value: 30 }));
+    assert.deepEqual(await reader.read(grant, read.operation.op, { ...refs, ...values, european }),
+      { complete: true, items: [{ value: 30, error: null }] });
+    assert.deepEqual(calls.slice(from).map(req => [req.method, req.url, req.headers.get("Workbook-Session-Id")]), [
+      ["GET", check, null], ["POST", origin + item + "/workbook/createSession", null],
+      ["POST", origin + item + "/workbook/functions/days360", session],
+      ["POST", origin + item + "/workbook/closeSession", session], ["GET", check, null],
+    ]);
+    assert.equal(await calls[from + 1]?.text(), "{\"persistChanges\":false}");
+    assert.equal(await calls[from + 2]?.text(), JSON.stringify({ ...values, method: european }));
+  }
+  for (const other of [true, "30", [[30]], { value: 30 }]) {
+    around(() => Response.json({ error: null, value: other }));
+    await assert.rejects(reader.read(grant, read.operation.op, { ...refs, ...values, european: true }), { code: "provider_error" },
+      JSON.stringify(other));
+  }
+  around(() => Response.json({ value: null, error: "#VALUE! in Sheet1!$A$1" }));
+  assert.deepEqual(await reader.read(grant, read.operation.op, { ...refs, ...values, european: false }),
+    { complete: true, items: [{ value: null, error: "calculation_failed" }] });
+  const before = calls.length;
+  for (const bad of [{ ...refs, ...values }, { ...refs, ...values, method: true }, { ...refs, ...values, european: 1 },
+    { ...refs, ...values, european: true, method: true }]) {
+    await assert.rejects(reader.read(grant, read.operation.op, bad), { code: "invalid_arguments" }, JSON.stringify(bad));
+  }
+  assert.equal(calls.length, before);
+  await assert.rejects(reader.read({ ...grant, rights: grant.rights.filter(right => right.id !== read.right.id) },
+    read.operation.op, { ...refs, ...values, european: true }), { code: "unavailable" });
+  assert.equal(calls.length, before);
+  assert.ok(calls.every(req => !req.headers.has("Prefer") && req.redirect === "manual"));
+});
+
+test("a text calculator refuses text that starts like a formula before any workbook request and accepts an empty answer", async t => {
+  const names = Object.keys(textFunctions);
+  const upper = textCalculations[names.indexOf("upper")]!;
+  const replace = textCalculations[names.indexOf("replace")]!;
+  const left = textCalculations[names.indexOf("left")]!;
+  const { reader, grant, calls, around, refs } = await fixture(t, "business", file, textCalculations);
+  for (const text of ["=1+1", "=SUM(A1:A9)", "+1", "-1", "@SUM(A1)", "  =A1", "＝A1", "＋1", "－1", "＠A1", "=cmd|' /C calc'!A0"]) {
+    await assert.rejects(reader.read(grant, upper.operation.op, { ...refs, text }), { code: "invalid_arguments" }, text);
+    await assert.rejects(reader.read(grant, replace.operation.op, { ...refs, oldText: "plain", startNum: 1, numChars: 1, newText: text }),
+      { code: "invalid_arguments" }, text);
+  }
+  assert.equal(calls.length, 2);
+  around(() => Response.json({ error: null, value: "" }));
+  assert.deepEqual(await reader.read(grant, left.operation.op, { ...refs, text: "a = b + c - d @ e", numChars: 0 }),
+    { complete: true, items: [{ value: "", error: null }] });
+  assert.equal(await calls[4]?.text(), '{"text":"a = b + c - d @ e","numChars":0}');
+});
+
+test("a date or text calculator is unavailable without its own right and unknown when not supplied", async t => {
+  const upper = textCalculations[Object.keys(textFunctions).indexOf("upper")]!;
+  const edate = dateCalculations.find(read => read.operation.op === "excel.functions.edate")!;
+  const { reader, grant, calls, refs } = await fixture(t, "business", file, [...dateCalculations, ...textCalculations]);
+  const files = [listDrives.right, rootChildren.right];
+  for (const rights of [files, [...files, edate.right], [...files, ...calculations.map(read => read.right)], [upper.right]]) {
+    await assert.rejects(reader.read({ ...grant, rights }, upper.operation.op, { ...refs, text: "abc" }), { code: "unavailable" });
+  }
+  for (const rights of [files, [...files, upper.right], [edate.right]]) {
+    await assert.rejects(reader.read({ ...grant, rights }, edate.operation.op, { ...refs, startDate: 45000, months: 1 }),
+      { code: "unavailable" });
+  }
+  for (const bad of [{ ...refs, text: 1 }, { ...refs }, { ...args, text: "abc" }, { ...refs, text: "abc", numChars: 1 }]) {
+    await assert.rejects(reader.read(grant, upper.operation.op, bad), { code: "invalid_arguments" }, JSON.stringify(bad));
+  }
+  assert.equal(calls.length, 2);
+  const plain = await fixture(t);
+  await assert.rejects(plain.reader.read({ ...plain.grant, rights: [...plain.grant.rights, upper.right] }, upper.operation.op,
+    { ...plain.refs, text: "abc" }));
+  assert.equal(plain.calls.length, 2);
 });

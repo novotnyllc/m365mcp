@@ -7,7 +7,7 @@ import { isReadContract } from "../../packages/graph/src/contracts.ts";
 import { operations, rights } from "../../packages/graph/src/mail.ts";
 import { effectRights, removalRight } from "../../packages/graph/src/mail-effect-contracts.ts";
 import { ownChats, workPlans } from "./provenance-self.ts";
-import { numericFunction } from "./provenance-functions.ts";
+import { scalarFunction } from "./provenance-functions.ts";
 import { membershipEvidence } from "./resolution-membership.ts";
 import { profilePair, profilePairs } from "./resolution-profile.ts";
 import { peerEvidence } from "./resolution-peer.ts";
@@ -204,7 +204,7 @@ function verifyBinding(binding: Binding, proof: Exclude<Resolution, { kind: "exc
   } else {
     const recording = source.id === transcript && group.effect === "read recorded content" &&
       JSON.parse(transport.preconditions).binary === "transcript" && proof.kind === "selected";
-    const effect = numericFunction(transport)
+    const effect = scalarFunction(transport)
       ? group.topic === "Excel" && group.effect === "calculate" && proof.kind === "omission"
       : recording || group.effect === "read";
     assert(proof.familyEffect === undefined && effect && transport.effect === "read",

@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createRootWorkbook } from "@m365mcp/graph/src/changes/documents-xlsx.ts";
-import { extraChanges } from "@m365mcp/graph/src/registry.ts";
+import { evidenceChanges, extraChanges } from "@m365mcp/graph/src/registry.ts";
 import { documentApproval, documentField } from "../src/approval-documents.ts";
 import { approvedChange } from "../src/approval-registrations.ts";
 import { release } from "../src/release-selection.ts";
 
 test("workbook creation has localized review fields but no release authority", () => {
   const { operation } = createRootWorkbook;
+  assert.ok(evidenceChanges.includes(createRootWorkbook));
   assert.ok(!extraChanges.some(c => c.right.id === operation.op));
   assert.ok(!release.rights.some(r => r.id === operation.op));
   assert.throws(() => approvedChange(createRootWorkbook));

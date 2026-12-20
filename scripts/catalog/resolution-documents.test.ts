@@ -1,3 +1,4 @@
+import { createRootWorkbook } from "../../packages/graph/src/changes/documents-xlsx.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { changes, homeChanges } from "../../packages/graph/src/changes/documents.ts";
@@ -6,7 +7,7 @@ import { documentProof, documentSiblings, documentSources } from "./resolution-d
 
 const entries = trustedChanges(homeChanges, []);
 
-test("only the six exact root upload contracts may use the reviewed PUT sources", () => {
+test("the six existing root upload contracts may use the reviewed PUT sources", () => {
   for (const t of trustedChanges(changes, [])) assert.throws(() => documentProof(t));
   for (const t of entries) {
     const action = documentProof(t);
@@ -46,4 +47,22 @@ test("the two overwrite sources require distinct complete TXT, DOCX and PPTX app
     assert.throws(() => documentSiblings(first, [first, ...rest.slice(1)]));
     assert.throws(() => documentSiblings(first, rest.map(proof => ({ ...proof, authority: first.authority }))));
   }
+});
+
+test("XLSX is restricted to a separately approved literal-cell create in the business root", () => {
+  const [t] = trustedChanges([createRootWorkbook], []);
+  assert(t);
+  const action = documentProof(t);
+  assert(action?.sourceId.includes("#PUT"));
+  const p = JSON.parse(t.preconditions);
+  for (const change of [{ formulas: true }, { sheet: "Other" }, { origin: "B1" }, { condition: "replace" },
+    { guard: "etag" }, { fields: ["name", "text"] }, { requiresRights: [] },
+    { verifySaved: { ...p.verifySaved, exactBytes: false } }]) {
+    assert.throws(() => documentProof({ ...t, preconditions: JSON.stringify({ ...p, ...change }) }));
+  }
+  p.args.properties.rows.maxItems++;
+  assert.throws(() => documentProof({ ...t, preconditions: JSON.stringify(p) }), /workbook creation/);
+  const id = "files.xlsx.replaceInRoot";
+  assert.throws(() => documentProof({ ...t, authority: id, id, path: "/drives/{drive-id}/items/{driveItem-id}/content",
+    operationId: "drives.UpdateItemsContent" }), /workbook creation/);
 });

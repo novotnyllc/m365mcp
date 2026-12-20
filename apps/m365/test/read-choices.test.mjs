@@ -998,3 +998,40 @@ test("upgrades and rollbacks retire only the three changed Excel authorities", a
   f.restart();
   assert.deepEqual(await inspect(renewed), kept.toSorted());
 });
+
+test("drive workbook metadata and ranges need a file listing and matching sheet or table references", async t => {
+  const requires = ["files.drives.list", rootList];
+  const names = ["worksheets", "tables", "worksheet", "table", "range"].map(key => "excel.drive." + key);
+  const ids = [...requires, ...names];
+  const catalog = pick(...ids);
+  const grants = (...ids) => ({ rights: pick(...ids) });
+  const sheets = names[0], tables = names[1];
+  for (const id of names) {
+    const [right] = pick(id);
+    assert.deepEqual(right.scopes, ["Files.ReadWrite"]);
+    assert.equal(right.readChoice.separate, true);
+    assert.equal(right.readChoice.content, id === "excel.drive.range");
+    assert.ok(release.canRead(grants(...ids), id));
+    assert.ok(!release.canRead(grants(...rootLookup, ...names), id));
+    assert.ok(!release.allowedPrograms({ rights: [...catalog, ...release.programRights] }).has(id));
+    for (const locale of ["en", "es", "ja"]) {
+      const { label, description } = describeChoice(right, locale);
+      assert.match(label, /file list|lista de archivos|ファイル一覧/);
+      assert.match(description, /Files\.ReadWrite/);
+      if (locale === "es") assert.match(description, /Files\.ReadWrite, que permite modificar archivos/);
+      if (locale === "ja") assert.match(description, /ファイルを変更できる Files\.ReadWrite/);
+      if (right.readChoice.content) assert.match(description, /formulas|fórmulas|数式/);
+    }
+  }
+  for (const [op, parent, alternative] of [
+    [names[2], sheets, "excel.worksheets.list"], [names[3], tables, "excel.tables.list"],
+    [names[4], sheets, "excel.worksheets.list"],
+  ]) {
+    assert.ok(release.canRead(grants(...requires, parent, op), op));
+    assert.ok(!release.canRead(grants(...requires, alternative, op), op));
+  }
+  const f = configure(t, catalog);
+  const selected = [...requires, sheets, names[4]];
+  const account = await f.connect(selected);
+  assert.deepEqual((await (await f.call(account.access_token)).json()).rights.sort(), selected.toSorted());
+});

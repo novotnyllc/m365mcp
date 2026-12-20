@@ -38,6 +38,16 @@ Review the name, root path, proposed text or exact substitution, size and SHA-25
 
 The pinned Graph upload documentation describes the v1.0 small-file PUT routes. The conditional behavior was checked separately on synthetic files in one member’s unshared business drive root. Each format returned 201 for a fresh name. For TXT, DOCX and PPTX, writes with a current, stale and then current ETag returned 200, 412 and 200. Independent metadata and byte reads confirmed that the newer edit survived the rejected stale request. The checks used the beta authenticated content stream and did not follow download links. These observations cover that environment only. They do not establish how another provider handles a stale tag or a duplicate name. If a provider ignores a condition, a concurrent edit may be lost.
 
+## Read a workbook selected from the file list
+
+Five separate `excel.drive.*` reads are available for offline qualification. Keep them out of live roles until the provider checks pass. They use a temporary Excel session with `persistChanges: false` on a workbook in the signed-in user's own work OneDrive. Microsoft requires delegated `Files.ReadWrite`, which also permits file changes. These five choices authorize reads only.
+
+1. Select the drive with `files.drives.list`. Select the workbook with `files.drive.root.children.list` or `files.drive.item.children.list`. An exact filename lookup cannot supply this reference.
+2. Use `excel.drive.worksheets` or `excel.drive.tables` to obtain protected references. Inspect one sheet with `excel.drive.worksheet` or one table with `excel.drive.table`.
+3. With separate permission, use the sheet reference with `excel.drive.range` for a bounded A1 range. Returned values, display text and stored formulas are untrusted content.
+
+These references belong to the selected drive, workbook version and issuing operation. They cannot substitute for references from `excel.worksheets.list` or `excel.tables.list`, or authorize Excel changes. If a workbook changes, select it again and refresh its sheet or table references.
+
 ## Live Excel changes
 
 When enabled, adding a blank worksheet and posting a plain comment each require separate access and approval. The approval shows the folder, exact workbook name, a short version fingerprint and the sheet. A comment also shows the cell and text. The service checks the full version and location internally. The fingerprint is for comparison only.

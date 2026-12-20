@@ -1,5 +1,5 @@
 import { sdkReadEvidence, sdkReadSamples } from "./catalog/provenance-sdk-reads.ts";
-import { heldDriveWorkbooks } from "./catalog/resolution-drive-workbook.ts";
+import { enrolledDriveWorkbooks, heldDriveWorkbooks } from "./catalog/resolution-drive-workbook.ts";
 import { driveSamples, driveWorkbookEvidence } from "./catalog/provenance-drive-workbook.ts";
 import { librarySources } from "./catalog/resolution-libraries.ts";
 import { assertEligibleCounterparts } from "./catalog/eligibility.ts";
@@ -357,14 +357,16 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
   const transports = [...reads, ...trustedChanges(evidenceChanges, reads)];
   verifyPrerequisites(transports);
   const available = new Set(resourcePages.keys());
-  const all = resolveSources(groups, pageScopes, transports, proofs, evidence.auxiliary);
-  if (mode === "--resolutions") {
+  const held = heldDriveWorkbooks();
+  const workbookTransports = trustedReads(held.reads);
+  const enrolled = enrolledDriveWorkbooks(transports, workbookTransports);
+  const claims = new Map(proofs);
+  claims.set("Excel", [...(claims.get("Excel") ?? []), ...held.resolutions]);
+  const all = resolveSources(groups, pageScopes, transports, enrolled ? claims : proofs, evidence.auxiliary);
+  if (!enrolled && mode === "--resolutions") {
     // Rehearse detached selections without feeding the results into coverage.
-    const held = heldDriveWorkbooks();
-    const shadow = [...transports, ...trustedReads(held.reads)];
+    const shadow = [...transports, ...workbookTransports];
     verifyPrerequisites(shadow);
-    const claims = new Map(proofs);
-    claims.set("Excel", [...(claims.get("Excel") ?? []), ...held.resolutions]);
     const rehearsal = resolveSources(groups, pageScopes, shadow, claims, evidence.auxiliary);
     for (const { sourceId } of held.resolutions) {
       const row = rehearsal.find(r => r.sourceId === sourceId);
