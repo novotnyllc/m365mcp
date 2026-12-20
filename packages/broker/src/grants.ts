@@ -283,12 +283,12 @@ export class Authority {
     this.vault.recordToken('access', digest(access_token), family, accessExpiry);
     this.vault.recordToken('refresh', digest(refresh_token), family, family.expires);
     const recheck = () => {
-      const current = this.current(family);
-      requireValid(current.credential.expiresAt > Date.now());
-      for (const [kind, token] of [['access', access_token], ['refresh', refresh_token]] as const) {
-        const row = this.vault.token(digest(token));
-        requireValid(row?.kind === kind && row.lineage === current.lineage && row.generation === current.generation);
-      }
+      // Unlike workload results, opaque credentials inherit reductions within a generation.
+      const current = this.#fromToken(digest(access_token), 'access');
+      const refresh = this.vault.token(digest(refresh_token));
+      requireValid(current.lineage === family.lineage && current.generation === family.generation &&
+        current.credential.expiresAt > Date.now() && refresh?.kind === 'refresh' &&
+        refresh.lineage === family.lineage && refresh.generation === family.generation);
     };
     return { token_type: 'Bearer', access_token, refresh_token, expires_in, scope: 'mcp', recheck };
   }
