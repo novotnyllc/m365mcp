@@ -55,7 +55,7 @@ test("a selected user cannot stand in for a shared folder grant", () => {
   }
   assert.equal(decide("GET /me/contactFolders/{}/contacts")?.reason, undefined);
   assert.equal(decide("GET " + folder + "/contacts/{}/photo")?.reason, undefined);
-  const shared = resolutions.filter(proof => proof.kind !== "excluded" && proof.path.includes("/contactFolders") && proof.target === "users");
+  const shared = resolutions.filter(proof => proof.kind !== "excluded" && proof.path.includes("/contactFolders") && proof.target === "users" && proof.scope === "Contacts.Read.Shared");
   assert.equal(shared.length, 3);
   for (const proof of shared) {
     assert(proof.kind === "omission");
@@ -237,5 +237,38 @@ test("entry visibility uses distinct selector authorities on exactly thirteen ex
     assert.deepEqual(JSON.parse(item.preconditions).consumes,
       { entryId: { kind: selector.transportId, from: [selector.transportId] } });
     assert.deepEqual(Object.keys(JSON.parse(item.projection)), ["id", "allowedAudiences", "lastModifiedDateTime"]);
+  }
+});
+
+test("personal mailbox and suggestion alternatives preserve every field, right, prerequisite and target", () => {
+  const rows = resolutions.filter(proof => proof.kind !== "excluded" &&
+    (proof.transportId.startsWith("people.personal.") ||
+      /^people\.contacts\.(?:folderNames?|categories|folderChanges|changes)$/.test(proof.transportId)));
+  assert.equal(rows.length, 46);
+  assert.equal(rows.filter(row => row.kind === "alternate").length, 22);
+  assert.equal(rows.filter(row => row.kind === "omission").length, 9);
+  assert.equal(rows.filter(row => row.kind === "selected").length, 15);
+  for (const row of rows) {
+    assert(row.kind !== "excluded");
+    assert.equal(row.scope, row.transportId === "people.personal.suggestions" ? "People.Read" : "Contacts.Read");
+    assert.equal(row.method, "GET");
+    assert.equal(row.effect, "read");
+    const p = JSON.parse(row.preconditions);
+    assert.equal(p.ownPeople, row.target === "users" ? true : undefined);
+    assert.equal(p.sharedResource, undefined);
+    assert.equal(p.args?.userId, undefined);
+    assert.equal(p.ids?.["user-id"], undefined);
+    if (row.path.endsWith("/delta")) {
+      assert.equal(p.outlookDelta, "contacts");
+      assert.equal(p.outlookDeltaMarker, "series-v1");
+      assert.equal(p.skipTop, true);
+      assert.equal(p.pagingKey, "$skiptoken");
+      assert.equal(p.mailDeltaPrefer, "odata.maxpagesize=10");
+    }
+    if (row.kind !== "alternate") continue;
+    const original = rows.find(stable => stable.sourceId === row.sourceId.replace(/^beta:/, "v1.0:"));
+    assert(original?.kind === "selected" || original?.kind === "omission");
+    for (const key of ["target", "path", "projection", "preconditions", "transportId", "scope", "documentation",
+      "method", "paging", "effect", "authority"] as const) assert.equal(row[key], original[key]);
   }
 });

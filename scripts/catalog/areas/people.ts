@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { changes } from "../../../packages/graph/src/changes/people.ts";
+import { personalPeopleReads } from "../../../packages/graph/src/reads/people-personal.ts";
 import { profileReads, profileSelectors, profileVisibility } from "../../../packages/graph/src/reads/people-profile.ts";
 import { sharedPeopleReads } from "../../../packages/graph/src/reads/people-shared.ts";
 import { contactDetails, reads } from "../../../packages/graph/src/reads/people.ts";
@@ -316,6 +317,26 @@ export function assertEvidence(input: Evidence) {
     flag?.includes("|flagStatus|String|") && flag.includes("|dueDateTime|**dateTimeTimeZone**|") &&
     time?.includes("|dateTime|String|") && time.includes("|timeZone|String|"), "review contact follow-up fields");
   assert(person?.includes("|isFavorite|Boolean|") && person.includes("|mailboxType|String|"), "review People suggestion fields");
+  for (const version of ["v1.0", "beta"]) {
+    const properties = {
+      contactfolder: ["id|String", "displayName|String", "parentFolderId|String"],
+      contact: ["id|String", "displayName|String", "parentFolderId|String", "companyName|String", "department|String",
+        "jobTitle|String", "categories|String collection", "lastModifiedDateTime|DateTimeOffset"],
+      distributionlist: ["displayName|String", "id|String", "lastModifiedDateTime|DateTimeOffset", "categories|String collection"],
+      profilephoto: ["width|int32", "height|int32"],
+      person: ["displayName|String", "companyName|String"],
+    };
+    for (const [name, fields] of Object.entries(properties)) {
+      const page = input.resourcePages?.get(version + ":resources/" + name + ".md");
+      for (const field of fields) assert(page?.includes("|" + field + "|"), "review " + version + " " + name + " " + field);
+    }
+    for (const { transport: t } of personalPeopleReads) {
+      const page = version + ":api/" + t.documentation + ".md";
+      const request = "GET " + t.path.replace(/\{[\w-]+\}/g, "{}");
+      assert(input.apiRequests?.get(page)?.has(request) && input.pageScopes.get(page)?.includes(t.scope),
+        "review personal People route and permission " + page + " " + request);
+    }
+  }
   const facet = beta("itemfacet");
   assert(facet?.includes("|allowedAudiences|allowedAudiences|") && facet.includes("|lastModifiedDateTime|DateTimeOffset|"),
     "review profile visibility metadata");
@@ -390,7 +411,7 @@ export const area: Area = {
   ],
 };
 
-const selections = new Map([...reads, ...contactDetails, ...sharedPeopleReads, ...profileReads, ...profileVisibility].map(({ transport }) => [
+const selections = new Map([...reads, ...personalPeopleReads, ...contactDetails, ...sharedPeopleReads, ...profileReads, ...profileVisibility].map(({ transport }) => [
   transport.operationId.includes(":") ? transport.operationId : transport.version + ":" + transport.operationId,
   transport,
 ]));
@@ -436,7 +457,22 @@ function change(sourceId: string, op: string, familyEffect: string, reason: stri
 
 const delegated = "v1.0:concepts/outlook-get-shared-contacts-folders.md#GET /users/{}/contactFolders/{}";
 
+function personalResolutions(): Resolution[] {
+  return personalPeopleReads.flatMap(({ transport: t, right }) => {
+    const id = t.operationId.includes(":") ? t.operationId : t.version + ":" + t.operationId;
+    const owner = t.target === "users" ? "The authenticated user alone fills the user slot. " : "";
+    const stable = primary(id, owner + right.description);
+    // The preview /me folder routes separately identify a custom folder.
+    if (id === "v1.0:me.ListContactFolders" || id === "v1.0:me.GetContactFolders") return [stable];
+    const other = alternate(id.replace(/^v1\.0:/, "beta:"), owner +
+      "Both versions document the same GET and fields. Keep the stable " + t.scope +
+      " selection, its protected inputs and its " + (t.paging === "single" ? "single result." : "bounded paging."));
+    return [stable, other];
+  });
+}
+
 export const resolutions: readonly Resolution[] = [
+  ...personalResolutions(),
   primary("beta:me.GetContacts", "Read only the preview follow-up flag and due date for the protected default-folder contact."),
   primary("beta:api/contact-get.md#GET /me/contactfolders/{}/contacts/{}",
     "Use the documented contactfolders spelling and verify the parent for a selected custom-folder contact’s follow-up."),
