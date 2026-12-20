@@ -1,5 +1,5 @@
 import { Broker, type BrokerEnv } from "@m365mcp/broker/src/oauth.ts";
-import { handle, rights, type BackendBindings } from "./backend.ts";
+import { handle, rights, serverInfo, type BackendBindings } from "./backend.ts";
 
 const graphAppId = "00000003-0000-0000-c000-000000000000";
 
@@ -18,7 +18,7 @@ export class ScopeFerryAuthority implements DurableObject {
       throw Error("Invalid backend configuration");
     }
     this.broker = new Broker(ctx.storage, env, {
-      name: "Sample Workspace",
+      name: serverInfo.title,
       audience: "api://" + env.BACKEND_APP_ID,
       rights,
       handle: (request, grant) => handle(request, grant, env),
