@@ -5,6 +5,7 @@ import { defineRead } from "../src/contracts.ts";
 import { createDocument, documentMime } from "../src/documents.ts";
 import { MailReader, type GraphGrant } from "../src/transport.ts";
 import { reads as meetingReads } from "../src/reads/meetings.ts";
+import { validateJpeg } from "../src/jpeg.ts";
 import { readMedia } from "../src/media.ts";
 import { readFileBytes } from "../src/bytes.ts";
 import { fileEvidence } from "../src/file-evidence.ts";
@@ -222,9 +223,10 @@ test("Office content can only reach the exact document projection and never the 
 test("profile photos require an unredirected JPEG and never return partial data", async t => {
   const { reader, grant, responses, calls } = fixture(t);
   const jpg = (data: Uint8Array) => new Response(new Uint8Array(data), { headers: { "Content-Type": "image/jpg" } });
-  responses.push(() => jpg(Uint8Array.of(255, 216, 255, 217)), () => jpg(Uint8Array.of(255, 216, 255)),
-    () => jpg(new Uint8Array(10_001)));
-  assert.deepEqual((await reader.read(grant, photo.operation.op, {})).items, [{ base64: "/9j/2Q==", mediaType: "image/jpeg" }]);
+  const sample = photoBytes();
+  responses.push(() => jpg(sample), () => jpg(Uint8Array.of(255, 216, 255, 217)), () => jpg(new Uint8Array(10_001)));
+  assert.deepEqual((await reader.read(grant, photo.operation.op, {})).items,
+    [{ base64: Buffer.from(sample).toString("base64"), mediaType: "image/jpeg" }]);
   assert.equal(calls[0]?.url, "https://graph.microsoft.com/v1.0/me/photo/$value");
   await assert.rejects(reader.read(grant, photo.operation.op, {}), { code: "provider_error" });
   await assert.rejects(reader.read(grant, photo.operation.op, {}), { code: "too_large" });
@@ -283,4 +285,44 @@ test("the transcript reader preserves all 12,000 UTF-8 bytes and fails closed ab
   await assert.rejects(read(), { code: "too_large" });
   await assert.rejects(read(), { code: "too_large" });
   assert.equal(calls.length, 6);
+});
+
+function photoBytes() {
+  // Three 8x8 constant components. Each block has one zero DC code and one EOB.
+  return Uint8Array.of(
+    0xff, 0xd8,
+    0xff, 0xe0, 0, 16, 74, 70, 73, 70, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0,
+    0xff, 0xdb, 0, 67, 0, ...Array<number>(64).fill(1),
+    0xff, 0xc0, 0, 17, 8, 0, 8, 0, 8, 3, 1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0,
+    0xff, 0xc4, 0, 38, 0, 1, ...Array<number>(16).fill(0), 0x10, 1, ...Array<number>(16).fill(0),
+    0xff, 0xda, 0, 12, 3, 1, 0, 2, 0, 3, 0, 0, 63, 0, 3, 0xff, 0xd9,
+  );
+}
+
+test("photo structure requires one bounded baseline frame, declared tables, a scan and exact end", () => {
+  const sample = photoBytes();
+  validateJpeg(sample);
+  const deny = (bytes: Uint8Array) => assert.throws(() => validateJpeg(bytes), { code: "provider_error" });
+  for (let n = 0; n < sample.length; n++) deny(sample.slice(0, n));
+  deny(Uint8Array.of(0xff, 0xd8, 0xff, 0xd9));
+  deny(Uint8Array.of(...sample, 0));
+  deny(Uint8Array.of(...sample, ...sample));
+  deny(Uint8Array.of(...sample.slice(0, -3), 0xff, 0xd9));
+  deny(Uint8Array.of(...sample.slice(0, -2), 0xff, 0xd0, 0xff, 0xd9));
+  for (const marker of [0xe0, 0xe1, 0xe2, 0xed, 0xfe]) {
+    deny(Uint8Array.of(0xff, 0xd8, 0xff, marker, 0, 5, 1, 2, 3, ...sample.slice(2)));
+  }
+  const frame = sample.indexOf(0xc0);
+  const table = sample.indexOf(0xc4);
+  const scan = sample.indexOf(0xda);
+  for (const [offset, value] of [
+    [5, 255], [19, 1], [24, 16], [25, 0], [frame, 0xc2], [frame + 3, 12],
+    [frame + 5, 0], [frame + 6, 5], [frame + 7, 250], [frame + 8, 4], [frame + 10, 0],
+    [frame + 11, 3], [table + 4, 2], [table + 20, 255], [scan + 3, 0], [scan + 5, 0x11],
+    [scan + 6, 1], [scan + 11, 64], [scan + 12, 1],
+  ] as const) {
+    const changed = sample.slice();
+    changed[offset] = value;
+    deny(changed);
+  }
 });
