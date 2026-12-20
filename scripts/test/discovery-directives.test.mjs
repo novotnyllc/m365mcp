@@ -38,6 +38,9 @@ for (const [kind, cases] of [
     ["I'm not sure I want to send this email", "No estoy segura de querer enviar este correo", "このメールの送信は頼んでいない"],
     ["Nobody asked you to send an email", "Nadie te pidió que enviaras un correo", "メールを送ってとは頼んでいません"],
     ["I wouldn't want you to send an email", "No quisiera que mandaras un correo", "メールを送るよう頼んでいない"],
+    ["Morgan hasn't asked me to send the email", "Pedro no ha pedido que envíes el correo", "メールを送るよう頼んでいなかった"],
+    ["She doesn't want you to send a message in Teams", "No quiere que mandes un mensaje de Teams", "Teamsのチャットに投稿するよう頼んでおりません"],
+    ["I'd rather you didn't send an email", "Preferiría que no enviaras ese correo", "メールの送信は依頼しておりません"],
     ["Please don't send an email", "No envíes el correo", "メールは送らないで"],
     ["Do not confirm the meeting invitation", "No confirmes mi asistencia", "会議の出席は承諾しないで"],
   ]],
@@ -60,6 +63,9 @@ test("a request to communicate attendance retains the intended polarity", async 
     for (const [op, ...tasks] of [
       ["calendar.accept", "Reply to the organizer that I'll join the call", "Dile al organizador que asistiré a la reunión", "主催者に会議に参加すると伝えて"],
       ["mail.send", "Send an email saying 'RSVP yes to the webinar'", "Envía un correo que diga «confirma la asistencia al seminario web»", "「ウェビナーに参加と回答して」とメールを送って"],
+      ["calendar.appointment", "Schedule a personal appointment with no guests", "Crea una cita sin invitados", "参加者なしで個人の予定を入れて"],
+      ["calendar.invite", "Schedule a meeting and invite Pat", "Convoca una reunión con Ana", "会議を設定して山田さんを招待して"],
+      ["calendar.accept", "Answer the organizer that I'll attend the meeting", "Di al organizador que asistiré a la reunión", "主催者へ会議に出席と連絡して"],
       ["calendar.accept", "Reply that I will attend the meeting", "Confirma mi asistencia a la reunión", "会議に出席で回答して"],
       ["calendar.decline", "Tell the organizer I cannot attend", "Dile al organizador que no asistiré", "会議の招待に欠席で返信して"],
       ["calendar.tentativelyAccept", "Respond maybe to this meeting invitation", "Acepta provisionalmente la invitación", "招待に仮承諾で回答して"],
@@ -82,6 +88,10 @@ test("virtual event or third-party recipients cannot supply an RSVP target", asy
     ["Decline the “town hall” invitation", "Rechaza la invitación a la ‘asamblea’", "『タウンホール』の招待を辞退して"],
     ["Reply to Alice that I'll join the call", "Dile a Marta que asistiré a la reunión", "田中さんに会議に参加すると伝えて"],
     ["Tell Joe I can't attend the meeting", "Responde a Juan que no asistiré a la reunión", "会議に欠席とサラに返信して"],
+    ["Answer Alex that I'll join the meeting", "Di a Luis que asistiré a la reunión", "吉田さんへ会議に参加すると伝えて"],
+    ["Confirm to Jo that I will attend the meeting", "Avisa a Pedro que asistiré a la reunión", "会議に参加すると同僚へ返信して"],
+    ["Reply back to Ruth that I can't attend the meeting", "Responde a Carla que no asistiré a la reunión", "上司へ会議に欠席で回答して"],
+    ["Accept the invitation named Spring webinar", "Acepta la invitación llamada Asamblea general", "タウンホールという会議の招待を承諾して"],
     ["RSVP yes to the webinar", "Confirma mi asistencia al seminario web", "ウェビナーに参加と回答して"],
     ["RSVP no to the town hall", "Rechaza la invitación a la asamblea", "タウンホールの招待に欠席で返信して"],
     ["RSVP maybe to this town-hall meeting", "Acepta provisionalmente la reunión general", "タウンホールの会議に仮承諾で回答して"],
@@ -105,6 +115,7 @@ test("conflicting delivery targets cannot be resolved by the visible workload", 
     for (const workload of [undefined, "mail", "teams"]) {
       const session = discovery(mode, workload);
       for (const tasks of [
+        ["Send an email and a Teams message", "Manda un correo y un mensaje por Teams", "メールとTeamsメッセージを送って"],
         ["Send an email and a Teams chat", "Envía un correo y un chat de Teams", "メールとTeamsチャットに送信して"],
         ["Send by email or post in the channel", "Publica en el canal u opta por correo", "チャネルかメールで送って"],
         ["Send a chat or email", "Envíalo al chat o por correo", "チャットかメールで送信して"],

@@ -44,12 +44,16 @@ function suspended(text: string, evidence: Evidence) {
   // Denying a request negates its entire complement, even if that
   // complement contains a clear imperative or a delivery instruction.
   // Negation can govern the speaker, a modal, or the request verb.
+  // Normalize contracted auxiliaries before testing the scope of negation.
+  const polarity = clause.replace(/\b[a-z]+n['’]t\b/gu, 'not');
   const denied = /\b(?:no one|nobody|neither of us|nadie)(?: (?:has|ever|te|le|ha))* (?:asked|requested|authorized|told|pidio|solicito|autorizo)\b/u;
   const uncertain = /\b(?:not (?:yet )?(?:sure|certain|convinced)|unsure|uncertain|no (?:estoy|estamos) segur[oa]s?|no se si|tengo dudas)\b/u;
-  if (denied.test(clause) || uncertain.test(clause) || /頼(?:んで(?:い)?(?:ない|ません)|みません|んだわけではない)/u.test(clause)) return true;
-  if (/\b(?:not|never|(?:did|do|have|was|is|are|would|could|should|had)n['’]t) (?:actually |really |yet )?(?:ask(?:ing|ed)?|request(?:ing|ed)?|tell(?:ing)?|instruct(?:ing|ed)?|authoriz(?:e|ing|ed)|want|a request|an instruction)\b/u.test(clause) ||
-      /\b(?:no|nunca) (?:(?:te|le|estoy|estamos|he|hemos|es|una) )*(?:pido|pedi|pidiendo|pedido|solicito|solicitando|solicitud|autorizo|quiero|quisiera|querria)\b/u.test(clause) ||
-      /(?:依頼|指示|お願い|要求|承認)(?:では|じゃ|して|し|したわけでは)(?:ない|いない|いません|ありません)|(?:を|て)ほしいわけではない/u.test(clause)) return true;
+  if (denied.test(clause) || uncertain.test(polarity)) return true;
+  const preference = /\b(?:rather|prefer) (?:that )?(?:you |we )?(?:[a-z]+ )?not\b|\bpreferir(?:ia|iamos) que no\b/u;
+  const english = /\b(?:not|never) (?:actually |really |yet )?(?:ask(?:ing|ed)?|request(?:ing|ed)?|tell(?:ing)?|instruct(?:ing|ed)?|authoriz(?:e|ing|ed)|want|a request|an instruction)\b/u;
+  const spanish = /\b(?:no|nunca) (?:(?:te|le|me|nos|estoy|estamos|he|ha|hemos|han|es|una) )*(?:pido|pedi|pidiendo|pedido|solicito|solicitando|solicitud|autorizo|quiero|quiere|quieren|quisiera|querria)\b/u;
+  const japanese = /(?:頼んで|(?:依頼|指示|お願い|要求|承認)して)(?:い|おり)?(?:ない|なかった|ません(?:でした)?)|頼(?:みません|んだわけではない)|(?:依頼|指示|お願い|要求|承認)(?:では|じゃ|し|したわけでは)(?:ない|いない|いません|ありません)|(?:を|て)ほしいわけではない/u;
+  if (preference.test(polarity) || english.test(polarity) || spanish.test(clause) || japanese.test(clause)) return true;
   // First-person plans describe the speaker's own action. They are not
   // delegated requests. Quoted bodies have already been removed.
   if (evidence.directed && /^(?:i(?:'ll| will| plan to| intend to| am going to|'m going to| won't| will not)|we(?:'ll| will| plan to)|(?:yo )?(?:voy a|pienso|planeo|tengo pensado))\b/u.test(clause)) return true;
@@ -93,7 +97,8 @@ export function disposition(text: string, evidence: Evidence) {
   // rights. Conjunctions and alternatives both lack a single target.
   // An email conversation is a thread, unless chat is separately named.
   const chat = has('chat') && (!has('thread') || has('teams') || /\bchats?\b|チャット/u.test(text));
-  if (has('mail') && (chat || has('channel'))) return 'ambiguous';
+  const teamsMessage = has('teams') && has('message') && (acts.has('send') || acts.has('post'));
+  if (has('mail') && (chat || has('channel') || teamsMessage)) return 'ambiguous';
   if (!keys.size && /\bvalue\b/.test(text) || /^value (?:is|es) (?:an? |una? )?(?:example|quote|ejemplo|cita)\b/.test(text)) return 'ambiguous';
   // A date, anaphora or a vague request is not a resource selector.
   if (/\b(?:thing|asunto|cosa)\b|よろしく|お願い/u.test(text) && !keys.size ||
