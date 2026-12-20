@@ -82,6 +82,11 @@ const topics = new Map<string, Topic>([
     title: { en: "Check content types", es: "Consultar tipos de contenido", ja: "コンテンツタイプを確認" },
     impact: { es: "Ver información de los tipos de contenido seleccionados.", ja: "選択したコンテンツタイプの情報を表示します。" },
   }],
+  ["excel.functions", {
+    separate: true,
+    title: { en: "Calculate with Excel functions", es: "Calcular con funciones de Excel", ja: "Excel 関数で計算" },
+    impact: { es: "Microsoft exige Files.ReadWrite, que permite modificar archivos. Un libro de tu OneDrive del trabajo o centro educativo solo aloja el cálculo en una sesión temporal que se cierra o caduca sin guardar cambios. La solicitud solo lleva los números indicados, sin celdas, rangos ni fórmulas.", ja: "Microsoft はファイルを変更できる Files.ReadWrite を要求します。職場または学校の OneDrive のブックは一時セッションで計算を実行するだけで、保存せずに閉じるか期限切れを待ちます。リクエストには指定した数値だけを含め、セル、範囲、数式は指定しません。" },
+  }],
   ["excel.workbook", {
     separate: true,
     title: { en: "Inspect workbook structure", es: "Consultar la estructura de un libro", ja: "ブックの構成を確認" },
