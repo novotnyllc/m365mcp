@@ -455,7 +455,7 @@ function pair(stable: string, beta: string, reason: string): Resolution[] {
   assert.equal(chosen.version, "v1.0");
   assert.equal(beta, stable.replace(/^v1\.0:/, "beta:"));
   return [chosen, { ...chosen, version: "beta", sourceId: beta, kind: "alternate",
-    reason: reason + " Both versions have the same path, Sites.Read.All grant, metadata and page controls." }];
+    reason: reason + " Both versions have the same path, " + chosen.scope + " grant, metadata and page controls." }];
 }
 
 function titleChange(): Resolution {
@@ -547,4 +547,29 @@ export const resolutions: readonly Resolution[] = [
     "Read definitions from a list content type under its list and site."),
   ...pair("v1.0:sites.lists.contentTypes.GetColumns", "beta:sites.lists.contentTypes.GetColumns",
     "Check a column reference bound to its list type, list and site."),
+  ...pair("v1.0:api/horizontalsection-list.md#GET /sites/{}/pages/{}/microsoft.graph.sitePage/canvasLayout/horizontalSections",
+    "beta:api/horizontalsection-list.md#GET /sites/{}/pages/{}/microsoft.graph.sitePage/canvasLayout/horizontalSections",
+    "List the selected page’s horizontal sections without expanding web parts."),
+  ...pair("v1.0:api/horizontalsection-get.md#GET /sites/{}/pages/{}/microsoft.graph.sitePage/canvasLayout/horizontalSections/{}",
+    "beta:api/horizontalsection-get.md#GET /sites/{}/pages/{}/microsoft.graph.sitePage/canvasLayout/horizontalSections/{}",
+    "Check the section ID and layout under its page and site."),
+  ...pair("v1.0:api/horizontalsectioncolumn-list.md#GET /sites/{}/pages/{}/microsoft.graph.sitePage/canvasLayout/horizontalSections/{}/columns",
+    "beta:api/horizontalsectioncolumn-list.md#GET /sites/{}/pages/{}/microsoft.graph.sitePage/canvasLayout/horizontalSections/{}/columns",
+    "Read section column widths under a verified horizontal section."),
+  ...pair("v1.0:api/horizontalsectioncolumn-get.md#GET /sites/{}/pages/{}/microsoft.graph.sitePage/canvasLayout/horizontalSections/{}/columns/{}",
+    "beta:api/horizontalsectioncolumn-get.md#GET /sites/{}/pages/{}/microsoft.graph.sitePage/canvasLayout/horizontalSections/{}/columns/{}",
+    "Check a page column on its full site, page and section path."),
+  ...pair("v1.0:api/verticalsection-get.md#GET /sites/{}/pages/{}/microsoft.graph.sitePage/canvasLayout/verticalSection",
+    "beta:api/verticalsection-get.md#GET /sites/{}/pages/{}/microsoft.graph.sitePage/canvasLayout/verticalSection",
+    "Check only the vertical section’s emphasis on the selected site page."),
+  ...pair("v1.0:sites.ListOperations", "beta:sites.ListOperations",
+    "Read progress on this site without operation results, error details or URLs."),
+  ...pair("v1.0:sites.lists.ListOperations", "beta:sites.lists.ListOperations",
+    "Read progress for this list without links or resource identifiers."),
+  ...pair("v1.0:sites.GetTermStore", "beta:sites.GetTermStore",
+    "Read language settings only through the verified site’s term store."),
+  selection("v1.0:sites.termStore.ListGroups", "The site-scoped request lists visible term group names and scopes."),
+  ...pair("v1.0:sites.termStore.GetGroups", "beta:sites.termStore.GetGroups",
+    "Require a group issued for the selected site before checking its name and scope."),
+  selection("v1.0:sites.termStore.groups.ListSets", "Read localized set names within a group verified on this site."),
 ];
