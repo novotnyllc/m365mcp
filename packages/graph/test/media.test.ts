@@ -4,6 +4,7 @@ import test, { type TestContext } from "node:test";
 import { defineRead } from "../src/contracts.ts";
 import { createDocument, documentMime } from "../src/documents.ts";
 import { MailReader, type GraphGrant } from "../src/transport.ts";
+import { itemChildren, listDrives, rootChildren, textRange } from "../src/reads/files.ts";
 import { reads as meetingReads } from "../src/reads/meetings.ts";
 import { validateJpeg } from "../src/jpeg.ts";
 import { readMedia } from "../src/media.ts";
@@ -87,6 +88,7 @@ const base = {
 const drive = defineRead({ ...base, ownDrive: true, produces: { field: "id", kind: "files.drive" } });
 const driveRule = { kind: "files.drive", from: [base.op] } as const;
 const children = defineRead({ ...base, op: "files.drive.root.children.list", target: "drives",
+  operationId: "v1.0:resources/onedrive.md#GET /drives/{}/root/children", documentation: "driveitem-list-children",
   path: "/drives/{drive-id}/root/children", args: { driveId: "driveId" }, ids: { "drive-id": "driveId" },
   example: { driveId }, localItem: true, matchArgs: { "parentReference.driveId": "driveId" },
   fileEvidence: true, fields: { id: "driveItemId" }, consumes: { driveId: driveRule },
@@ -108,13 +110,12 @@ const docx = defineRead({ ...range, op: "files.document", binary: "docx", args: 
 const photo = defineRead({ ...base, op: "people.profile.image", paging: "single", binary: "photo", scope: "User.Read",
   path: "/me/photo/$value", documentation: "profilephoto-get", fields: { base64: "string", mediaType: "string" } });
 
-function fixture(t: TestContext) {
+function fixture(t: TestContext, reads = [drive, children, direct, download, docx, photo, ...meetingReads]) {
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
   const saved = new Map<string, string>();
   const calls: Request[] = [];
   const responses: (() => Response)[] = [];
-  const reads = [drive, children, direct, download, docx, photo, ...meetingReads];
   const reader = new MailReader(() => ({
     async get(_, key) { return saved.get(key); },
     async put(_, value, _expires, check) {
@@ -140,8 +141,8 @@ function fixture(t: TestContext) {
     calls.push(req);
     return responses.shift()?.() ?? new Response(null, { status: 500 });
   });
-  async function bind(item = file) {
-    responses.push(() => Response.json({ value: [{ id: driveId, owner: { user: { id: grant.identity.oid } }, driveType: "business" }] }),
+  async function bind(item: unknown = file, driveType = "business") {
+    responses.push(() => Response.json({ value: [{ id: driveId, name: "Drive", owner: { user: { id: grant.identity.oid } }, driveType }] }),
       () => Response.json({ value: [item] }));
     const selected = (await reader.read(grant, base.op, {})).items[0]?.id;
     const entry = (await reader.read(grant, children.operation.op, { driveId: selected })).items[0]?.id;
@@ -338,5 +339,85 @@ test("photo structure requires one bounded baseline frame, declared tables, a sc
     const changed = sample.slice();
     changed[offset] = value;
     deny(changed);
+  }
+});
+
+const rootPath = "/drives/" + driveId + "/root:";
+const rootParent = { driveId, id: "rootId", path: rootPath, siteId, driveType: "business" };
+const pinned = { ...file, parentReference: rootParent };
+const realFiles = [listDrives, rootChildren, itemChildren, textRange];
+
+test("a business root listing seals a bare site GUID only for exact by-ID checks before and after content", async t => {
+  const { reader, grant, calls, responses, saved, bind } = fixture(t, realFiles);
+  assert.equal(fileEvidence(pinned, tid), undefined);
+  const args = { ...await bind(pinned), offset: 1, length: 4 };
+  const current = () => Response.json(pinned);
+  responses.push(current, partial, current);
+  assert.equal((await reader.read(grant, range.op, args)).items[0]?.base64, "YmNkZQ==");
+  assert.deepEqual(calls.map(call => new URL(call.url).pathname), [
+    "/v1.0/me/drives", "/v1.0/drives/b!drive/root/children", "/v1.0/drives/b!drive/items/item",
+    "/beta/drives/b!drive/items/item/contentStream", "/v1.0/drives/b!drive/items/item",
+  ]);
+  for (const i of [1, 2, 4]) {
+    const select = new URL(calls[i]!.url).searchParams.get("$select")?.split(",");
+    for (const field of ["parentReference", "sharepointIds", "shared", "remoteItem", "pendingOperations"]) {
+      assert.ok(select?.includes(field));
+    }
+  }
+  assert.doesNotMatch([...saved.values()].join(), /root:|notes\.txt|version|00000000-0000/);
+  for (const patch of [{ id: "other" }, { shared: {} }, { eTag: "other" }, { "@odata.deltaLink": "other" },
+    ...["webId", "siteId", "listId", "tenantId"].map(key => ({ sharepointIds: { ...file.sharepointIds, [key]: key === "siteId" ? webId : siteId } })),
+    ...[{ id: "other" }, { siteId: null }, { driveId: "b!other" }, { path: rootPath + "/Moved" },
+      { driveType: "personal" }, { shareId: "alias" }].map(parent => ({ parentReference: { ...rootParent, ...parent } }))]) {
+    const altered = () => Response.json({ ...pinned, ...patch });
+    const before = calls.length;
+    responses.push(altered, current, partial, altered);
+    await assert.rejects(reader.read(grant, range.op, args), { code: "provider_error" });
+    assert.equal(calls.length, before + 1);
+    await assert.rejects(reader.read(grant, range.op, args), { code: "provider_error" });
+    assert.equal(calls.length, before + 4);
+  }
+  const before = calls.length;
+  await assert.rejects(reader.read({ ...grant, rights: [listDrives.right, textRange.right] }, range.op, args), { code: "unavailable" });
+  assert.equal(calls.length, before);
+});
+
+test("unverified root selectors and mixed items never receive bare-GUID content evidence", async t => {
+  const { reader, grant, calls, bind } = fixture(t, realFiles);
+  for (const item of [pinned, { ...pinned, shared: {} }, { ...pinned, deleted: {} }, { ...pinned, bundle: {} },
+    { ...pinned, sharepointIds: { ...file.sharepointIds, listId: undefined } },
+    ...[{ siteId: listId }, { id: "../other" }, { id: file.id }, { shareId: "alias" }, { driveType: "personal" },
+      ...[undefined, "/drive/root:", rootPath + "/", rootPath + "/Moved", "/drives/b!other/root:"].map(path => ({ path }))]
+      .map(parent => ({ ...pinned, parentReference: { ...rootParent, ...parent } }))]) {
+    const args = { ...await bind(item, item === pinned ? "personal" : "business"), offset: 1, length: 4 };
+    const before = calls.length;
+    await assert.rejects(reader.read(grant, range.op, args), { code: "invalid_arguments" });
+    assert.equal(calls.length, before);
+  }
+});
+
+test("nested bare site IDs require a sealed local folder in the same drive, path and SharePoint realm", async t => {
+  const { reader, grant, calls, responses, bind, saved } = fixture(t, realFiles);
+  const folder = { id: "folder", name: "My folder", size: 0, folder: {}, parentReference: rootParent, sharepointIds: file.sharepointIds };
+  const parent = { ...rootParent, id: folder.id, path: rootPath + "/My%20folder" };
+  const nested = { ...pinned, parentReference: parent };
+  async function child(args: Awaited<ReturnType<typeof bind>>, item: unknown) {
+    responses.push(() => Response.json({ value: [item] }));
+    const result = await reader.read(grant, itemChildren.operation.op, args);
+    return { ...args, driveItemId: result.items[0]?.id, offset: 1, length: 4 };
+  }
+  const selected = await bind(folder);
+  const token = await child(selected, nested);
+  responses.push(() => Response.json(nested), partial, () => Response.json(nested));
+  assert.equal((await reader.read(grant, range.op, token)).items[0]?.base64, "YmNkZQ==");
+  assert.doesNotMatch([...saved.values()].join(), /My folder|My%20folder/);
+  await assert.rejects(child(selected, pinned), { code: "provider_error" });
+  for (const args of [await child(await bind({ ...folder, shared: {} }), nested),
+    await child(selected, { ...nested, sharepointIds: { ...file.sharepointIds, listId: webId } }),
+    await child(selected, { ...nested, parentReference: { ...parent, path: rootPath + "/Other" } }),
+    await child(selected, { ...nested, parentReference: { ...parent, path: rootPath + "/%2E%2E" } })]) {
+    const before = calls.length;
+    await assert.rejects(reader.read(grant, range.op, args), { code: "invalid_arguments" });
+    assert.equal(calls.length, before);
   }
 });

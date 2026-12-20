@@ -266,7 +266,18 @@ function parameters(spec: ReadSpec) {
         spec.produces?.field === "id" && !spec.fields.owner);
     }
     if (spec.fileEvidence !== undefined) {
+      const folder = spec.consumes?.driveItemId;
       requireSpec(spec.fileEvidence === true && spec.localItem && !spec.skipSelect &&
+        spec.version === "v1.0" && spec.scope === "Files.Read" && spec.paging === "page" &&
+        spec.documentation === "driveitem-list-children" && spec.ids?.["drive-id"] === "driveId" &&
+        spec.consumes?.driveId?.from.join() === "files.drives.list" &&
+        (spec.op === "files.drive.root.children.list" ?
+          spec.path === "/drives/{drive-id}/root/children" && !folder &&
+          spec.operationId === "v1.0:resources/onedrive.md#GET /drives/{}/root/children" :
+          spec.op === "files.drive.item.children.list" && spec.operationId === "drives.items.ListChildren" &&
+          spec.path === "/drives/{drive-id}/items/{driveItem-id}/children" && spec.ids["driveItem-id"] === "driveItemId" &&
+          folder?.kind === "files.driveItem" && folder.parents?.join() === "driveId" && !folder.global &&
+          folder.from.every(op => op === "files.drive.root.children.list" || op === "files.drive.item.children.list")) &&
         spec.produces?.kind === "files.driveItem" && spec.produces.field === "id" && spec.fields.id === "driveItemId" &&
         fileChecks.every(key => ["id", "name", "size"].includes(key) || !spec.fields[key]) &&
         spec.consumes?.driveId?.kind === "files.drive" && spec.matchArgs?.["parentReference.driveId"] === "driveId");

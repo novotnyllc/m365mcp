@@ -7,7 +7,7 @@ export { mailItemKey } from "./mail-references.ts";
 import { isTaskDelta, taskDeltaLink } from "./task-data.ts";
 import { readMedia, type MediaCall } from "./media.ts";
 import { memberDigest } from "./shared-mail.ts";
-import { fileEvidence, rootEvidence } from "./file-evidence.ts";
+import { listedEvidence, rootEvidence } from "./file-evidence.ts";
 import { calculationResult, readWorkbook, workbookDigest, type WorkbookCall } from "./workbook.ts";
 import { issueReferences, resolveReferences, validateConsumers, type Consumes } from "./references.ts";
 
@@ -429,7 +429,9 @@ export class MailReader {
           peer: memberLookup ? memberDigest(row, grant.identity) : undefined,
           workbook: refs.workbookEvidence ? workbookDigest(row) : workbook ? proof?.workbooks.get("driveItemId") : undefined,
           business: refs.ownDrive && object(row) && row.driveType === "business" ? true : undefined,
-          file: refs.fileEvidence ? fileEvidence(row, tid) : undefined,
+          ...refs.fileEvidence && proof?.business.has("driveId") && typeof resolved.driveId === "string" &&
+            listedEvidence(row, tid, resolved.driveId, op === "files.drive.item.children.list" ?
+              { id: resolved.driveItemId, digest: proof.directories.get("driveItemId") } : undefined),
         })));
       recheck();
     }
