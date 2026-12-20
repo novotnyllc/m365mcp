@@ -1,0 +1,303 @@
+import assert from "node:assert/strict";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import test from "node:test";
+import { build } from "esbuild";
+import { Miniflare, Response, convertV4MiniflareOptions } from "miniflare";
+import { chromium } from "playwright-core";
+import { provider } from "@m365mcp/broker/test/provider.mjs";
+
+// Run with node scripts/test/browser-consent.mjs after installing Playwright's Chromium headless shell.
+const issuer = "https://broker.invalid";
+const login = "https://login.microsoftonline.com";
+const graph = "https://graph.microsoft.com";
+const resource = issuer + "/mcp";
+const client_id = "https://chatgpt.com/oauth/codex/client.json";
+const redirect_uri = "http://127.0.0.1:45000/callback";
+const clientId = randomUUID();
+const oid = randomUUID();
+const otherUser = randomUUID();
+const name = "Alex Example";
+const first = randomUUID();
+const second = randomUUID();
+const scopes = ["User.Read", "Mail.Read"];
+const policy = { invited: [oid, otherUser], approved: scopes, reviewed: scopes, rights: ["mail.read"] };
+const op = "mail.search";
+const args = { query: "invoice", limit: 1 };
+const opaque = () => randomBytes(32).toString("base64url");
+
+async function worker(microsoft, reads) {
+  const app = resolve(import.meta.dirname, "../../apps/m365");
+  const config = JSON.parse(readFileSync(resolve(app, "wrangler.jsonc"), "utf8"));
+  const [object] = config.durable_objects.bindings;
+  const [oidc] = config.oidc_tokens;
+  assert.deepEqual(config.migrations[0].new_sqlite_classes, [object.class_name]);
+  assert.equal(oidc.audience, "api://AzureADTokenExchange");
+  assert.equal(oidc.alg, "RS256");
+  assert.ok(config.compatibility_flags.includes("fetch_redirect_error"));
+  const { outputFiles } = await build({
+    entryPoints: [resolve(app, config.main)], bundle: true, format: "esm", write: false,
+    external: ["node:*", "cloudflare:*"],
+  });
+  const runtime = { modules: true, compatibilityDate: config.compatibility_date };
+  const mailboxes = new Map();
+  return new Miniflare(convertV4MiniflareOptions({
+    cf: false, host: "127.0.0.1",
+    workers: [{
+      ...runtime, name: config.name, script: outputFiles[0].text, compatibilityFlags: config.compatibility_flags,
+      durableObjects: { [object.name]: { className: object.class_name, useSQLite: true } },
+      bindings: {
+        ISSUER: issuer, ENTRA_CLIENT_ID: clientId,
+        BROKER_KEYS: JSON.stringify({ active: "test", keys: { test: opaque() } }),
+        BROKER_POLICY: JSON.stringify({ version: "test", tenants: { [first]: policy, [second]: policy } }),
+      },
+      serviceBindings: { [oidc.binding]: "oidc" },
+      async outboundService(request) {
+        const url = new URL(request.url);
+        if (url.origin === login) {
+          const response = await microsoft.fetch(request);
+          const data = await response.json();
+          if (data.access_token) mailboxes.set("Bearer " + data.access_token, url.pathname.split("/")[1]);
+          return Response.json(data, { status: response.status });
+        }
+        const tenant = mailboxes.get(request.headers.get("authorization"));
+        reads.push(tenant);
+        assert.ok(tenant === first || tenant === second);
+        assert.equal(request.method, "GET");
+        assert.equal(url.origin + url.pathname, graph + "/v1.0/me/messages");
+        assert.equal(url.searchParams.get("$search"), '"invoice"');
+        assert.equal(url.searchParams.get("$top"), "1");
+        const next = !url.searchParams.has("$skip");
+        url.searchParams.set("$skip", "1");
+        return Response.json({
+          value: [{
+            id: next ? "one" : "two", conversationId: "thread", subject: "Invoice " + tenant,
+            receivedDateTime: "2025-01-01T00:00:00Z", isRead: false, from: null,
+          }],
+          ...(next && { "@odata.nextLink": url.href }),
+        });
+      },
+    }, {
+      ...runtime, name: "oidc",
+      script: `import { WorkerEntrypoint } from "cloudflare:workers";
+        export default class extends WorkerEntrypoint {
+          async getToken() { return (await this.env.ISSUE.fetch("https://fixture.invalid/")).text(); }
+        }`,
+      serviceBindings: { ISSUE: async () => new Response(await microsoft.assertion.getToken()) },
+    }],
+  }));
+}
+
+// CDP intercepts every redirect hop, including the cross-origin 303s missed by page.route.
+async function intercept(page, handler) {
+  const session = await page.context().newCDPSession(page);
+  await session.send("Fetch.enable");
+  session.on("Fetch.requestPaused", async ({ requestId, request }) => {
+    const response = await handler(new URL(request.url), request);
+    const responseHeaders = [...response.headers].filter(([key]) => key !== "set-cookie");
+    for (const cookie of response.headers.getSetCookie()) responseHeaders.push(["set-cookie", cookie]);
+    await session.send("Fetch.fulfillRequest", {
+      requestId, responseCode: response.status,
+      responseHeaders: responseHeaders.map(([name, value]) => ({ name, value })),
+      body: Buffer.from(await response.arrayBuffer()).toString("base64"),
+    });
+  });
+}
+
+function form(send, path, fields, headers) {
+  return send(path, { method: "POST", headers, body: new URLSearchParams(fields) });
+}
+
+async function connect(browser, send, microsoft, tid, mode = "allow") {
+  const page = await browser.newPage({ locale: "en-US" });
+  page.setDefaultTimeout(5000);
+  const state = opaque();
+  const code_verifier = opaque();
+  const params = new URLSearchParams({
+    resource, client_id, redirect_uri, state, scope: "mcp", response_type: "code",
+    code_challenge_method: "S256", code_challenge: createHash("sha256").update(code_verifier).digest("base64url"),
+  });
+  let legs = 0;
+  try {
+    await intercept(page, async (url, { method, headers, postData }) => {
+      if (url.origin === issuer) return send(url.pathname + url.search, { method, headers, body: postData });
+      if (url.origin === login) {
+        assert.equal(method, "GET");
+        const delegated = ++legs === 2;
+        assert.equal(url.pathname, "/" + (delegated ? tid : "organizations") + "/oauth2/v2.0/authorize");
+        const expected = ["openid", "profile"];
+        if (delegated) expected.push("offline_access", ...scopes.map(scope => graph + "/" + scope));
+        assert.deepEqual(url.searchParams.get("scope").split(" ").sort(), expected.sort());
+        const location = microsoft.callback(url.href, { tid, oid: delegated && mode === "switch" ? otherUser : oid });
+        return new Response(null, { status: 303, headers: { location } });
+      }
+      assert.equal(url.origin + url.pathname, redirect_uri);
+      assert.equal(method, "GET");
+      return new Response("Complete");
+    });
+    const start = await page.goto(issuer + "/authorize?" + params);
+    assert.equal(start.status(), 200);
+    const [cookie] = await page.context().cookies();
+    assert.ok(cookie.name.startsWith("__Host-") && cookie.httpOnly && cookie.secure && cookie.sameSite === "Lax");
+    const csrf = await page.locator('input[name="csrf"]').inputValue();
+    const headers = { Origin: issuer, Cookie: cookie.name + "=" + cookie.value };
+    const post = (token, h) => form(send, "/oauth/consent", { csrf: token, decision: "allow" }, h);
+    assert.equal((await post(csrf, { Origin: issuer })).status, 400);
+    assert.equal((await post(opaque(), headers)).status, 400);
+    assert.equal((await post(csrf, { ...headers, Origin: "https://foreign.invalid" })).status, 400);
+
+    const allow = page.locator('button[value="allow"]');
+    await allow.click();
+    assert.equal(legs, 1);
+    assert.equal((await post(csrf, headers)).status, 400);
+    const choice = page.getByRole("checkbox", { name: /Read mail/ });
+    assert.ok((await page.locator("main").innerText()).includes(tid));
+    assert.equal(await choice.isChecked(), false);
+    await choice.check();
+    await allow.click();
+    assert.match(await page.locator("main").innerText(), /Mail\.Read/);
+    if (mode === "cancel") await page.locator('button[value="cancel"]').click();
+    else await allow.click();
+    const result = new URL(page.url());
+    if (mode === "switch") {
+      assert.equal(legs, 2);
+      assert.equal(result.origin + result.pathname, issuer + "/oauth/callback");
+      assert.match(await page.locator("body").innerText(), /temporarily_unavailable|invalid_request/);
+      return;
+    }
+    assert.equal(result.origin + result.pathname, redirect_uri);
+    assert.equal(result.searchParams.get("state"), state);
+    assert.equal(result.searchParams.get("iss"), issuer);
+    if (mode === "cancel") {
+      assert.equal(legs, 1);
+      assert.equal(result.searchParams.get("error"), "access_denied");
+      assert.ok(!result.searchParams.has("code"));
+      return;
+    }
+    assert.equal(legs, 2);
+    const code = result.searchParams.get("code");
+    assert.ok(code);
+    const exchange = await form(send, "/token", {
+      resource, client_id, grant_type: "authorization_code", redirect_uri, code,
+      code_verifier: mode === "bad-pkce" ? opaque() : code_verifier,
+    });
+    if (mode === "bad-pkce") {
+      assert.equal(exchange.status, 400);
+      assert.equal((await exchange.json()).error, "invalid_grant");
+      return;
+    }
+    assert.equal(exchange.status, 200);
+    return exchange.json();
+  } finally {
+    await page.close();
+  }
+}
+
+async function rpc(send, tokens, method, params, status = 200) {
+  const response = await send("/mcp", {
+    method: "POST",
+    headers: {
+      Authorization: "Bearer " + tokens.access_token, "MCP-Protocol-Version": "2025-06-18",
+      Accept: "application/json, text/event-stream", "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", method, params, id: 1 }),
+  });
+  assert.equal(response.status, status);
+  if (status === 401) {
+    assert.ok(response.headers.get("www-authenticate").includes(issuer + "/.well-known/oauth-protected-resource/mcp"));
+    return;
+  }
+  assert.match(response.headers.get("cache-control"), /no-store/);
+  const envelope = await response.json();
+  assert.equal(envelope.id, 1);
+  assert.ok(envelope.result);
+  return envelope.result;
+}
+
+test("Chromium consent and two same-name accounts through the M365 SQLite Worker", async t => {
+  const microsoft = provider(null, { tid: first, oid, name, clientId });
+  // Force a real upstream renewal during client refresh, while keeping the first read valid.
+  microsoft.fields = { expires_in: 300 };
+  const reads = [];
+  const mf = await worker(microsoft, reads);
+  t.after(() => mf.dispose());
+  const browser = await chromium.launch({
+    headless: true, args: ["--host-resolver-rules=MAP * ~NOTFOUND", "--no-proxy-server"],
+  });
+  t.after(() => browser.close());
+  const send = (path, init) => mf.dispatchFetch(issuer + path, { ...init, redirect: "manual" });
+  const signIn = (tid, mode) => connect(browser, send, microsoft, tid, mode);
+  const call = (tokens, name, input = {}) => rpc(send, tokens, "tools/call", { name, arguments: input });
+  const search = (tokens, rev, cursor) => call(tokens, "microsoft365_execute", { rev, op, args, cursor });
+  const refresh = ({ refresh_token }) => form(send, "/token", { resource, client_id, grant_type: "refresh_token", refresh_token });
+  async function inspect(tokens) {
+    const { tools } = await rpc(send, tokens, "tools/list", {});
+    assert.deepEqual(tools.map(tool => tool.name).sort(), ["get_me", "microsoft365_discover", "microsoft365_execute"]);
+    const account = (await call(tokens, "get_me")).structuredContent;
+    assert.equal(account.name, name);
+    assert.ok(account.id);
+    const discovery = await call(tokens, "microsoft365_discover", { topic: "mail.messages" });
+    const text = discovery.content[0].text;
+    assert.ok(text.includes(op));
+    const rev = /^rev (\S+)\n/.exec(text)?.[1];
+    assert.ok(rev);
+    return { id: account.id, rev };
+  }
+  async function read(tokens, rev, expected, cursor) {
+    const result = await search(tokens, rev, cursor);
+    assert.equal(result.isError, false);
+    const page = JSON.parse(result.content[0].text);
+    assert.equal(page.items[0].subject, "Invoice " + expected);
+    assert.equal(page.items[0].id, cursor ? "two" : "one");
+    assert.equal(page.complete, !!cursor);
+    return page.cursor;
+  }
+
+  const a = await signIn(first);
+  const b = await signIn(second);
+  const profileA = await inspect(a);
+  const profileB = await inspect(b);
+  assert.notEqual(profileA.id, profileB.id);
+  assert.notEqual(profileA.rev, profileB.rev);
+  assert.deepEqual(reads, []);
+  const cursor = await read(a, profileA.rev, first);
+  assert.ok(cursor);
+  assert.equal((await search(b, profileA.rev)).isError, true);
+  assert.equal((await search(b, profileB.rev, cursor)).isError, true);
+  assert.deepEqual(reads, [first]);
+  await read(b, profileB.rev, second);
+
+  await mf.unsafeEvictDurableObject("m365mcp", "M365Broker", { name: "authority" });
+  const before = microsoft.calls.length;
+  const rotation = await refresh(a);
+  assert.equal(rotation.status, 200);
+  const renewed = await rotation.json();
+  assert.notEqual(renewed.access_token, a.access_token);
+  assert.notEqual(renewed.refresh_token, a.refresh_token);
+  assert.equal(microsoft.calls.length, before + 1);
+  assert.equal(microsoft.calls.at(-1).get("grant_type"), "refresh_token");
+  assert.deepEqual(await inspect(renewed), profileA);
+  await read(renewed, profileA.rev, first, cursor);
+  const revoked = await form(send, "/revoke", { resource, client_id, token: renewed.refresh_token });
+  assert.equal(revoked.status, 200);
+  for (const token of [a, renewed]) {
+    await rpc(send, token, "tools/list", {}, 401);
+    assert.equal((await refresh(token)).status, 400);
+  }
+  await signIn(first, "cancel");
+  await signIn(first, "switch");
+  await signIn(first, "bad-pkce");
+  await rpc(send, renewed, "tools/list", {}, 401);
+  const fresh = await signIn(first);
+  const again = await inspect(fresh);
+  assert.equal(again.id, profileA.id);
+  assert.notEqual(again.rev, profileA.rev);
+  assert.equal((await search(fresh, profileA.rev)).isError, true);
+  assert.equal((await search(fresh, again.rev, cursor)).isError, true);
+  assert.deepEqual(await inspect(b), profileB);
+  await read(b, profileB.rev, second);
+  await read(fresh, again.rev, first);
+  assert.deepEqual(reads, [first, second, first, second, first]);
+  assert.equal(new Set(microsoft.calls.map(body => body.get("client_assertion"))).size, microsoft.calls.length);
+});
