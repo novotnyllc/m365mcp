@@ -174,7 +174,7 @@ export const textDownload = defineRead({
 export const rootSearch = defineRead({
   op: "files.drive.root.search", topic: "files.drive", source: "Files",
   label: { en: "Search drive files", es: "Buscar archivos de la unidad", ja: "ドライブ内のファイルを検索" },
-  description: "Search the root of a drive you can access by name.",
+  description: "Search the root of a drive you can access. The response contains metadata only: name, size, file type, or child count. Matches are not guaranteed to be name-only.",
   terms: "search find files drive buscar archivos ファイル 検索", example: { driveId: drive, q: "report" },
   revision: "1", scope: "Files.Read", target: "drives", effect: "read",
   version: "v1.0", method: "GET", path: "/drives/{drive-id}/root/search(q='{q}')",
