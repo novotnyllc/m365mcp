@@ -84,16 +84,35 @@ test("To Do exposes shared list flags and binds the task to its original list", 
   const step = { id: "StepA", displayName: "Outline", isChecked: true };
   const checklist = await read("todo.checklist", args, item + "/checklistItems", step);
   assert.deepEqual(checklist.items, [{ ...step, id: ref(checklist) }]);
+  const timing = { createdDateTime: "2026-01-01T08:00:00Z", checkedDateTime: "2026-01-02T09:00:00Z" };
+  const selected = await read("todo.step", { ...args, stepId: ref(checklist) }, item + "/checklistItems/StepA",
+    { ...step, ...timing }, "id,displayName,isChecked,createdDateTime,checkedDateTime", true);
+  assert.deepEqual(selected.items, [{ ...step, id: ref(checklist), ...timing }]);
   respond({ value: Array(11).fill(step) });
   await assert.rejects(reader.read(grant, "tasks.todo.checklist", args), { code: "too_large" });
   const link = { displayName: "Brief", applicationName: "Docs" };
-  const refs = await read("todo.references", args, item + "/linkedResources", { ...link, externalId: "PRIVATE" },
-    "displayName,applicationName");
-  assert.deepEqual(refs.items, [link]);
+  const refs = await read("todo.references", args, item + "/linkedResources", { ...link, id: "LinkA", externalId: "PRIVATE" },
+    "id,displayName,applicationName");
+  const referenceId = ref(refs);
+  assert.deepEqual(refs.items, [{ ...link, id: referenceId }]);
+  const linked = await read("todo.reference", { ...args, referenceId }, item + "/linkedResources/LinkA",
+    { ...link, id: "LinkA", externalId: "PRIVATE" }, "id,displayName,applicationName", true);
+  assert.deepEqual(linked.items, refs.items);
   const file = { name: "brief.pdf", size: 34, contentType: "application/pdf" };
-  const files = await read("todo.attachments", args, item + "/attachments", { ...file, contentBytes: "PRIVATE" },
-    "name,size,contentType");
-  assert.deepEqual(files.items, [file]);
+  const files = await read("todo.attachments", args, item + "/attachments", { ...file, id: "FileA", contentBytes: "PRIVATE" },
+    "id,name,size,contentType");
+  const attachmentId = ref(files);
+  assert.deepEqual(files.items, [{ ...file, id: attachmentId }]);
+  const detailFile = await read("todo.attachment", { ...args, attachmentId }, item + "/attachments/FileA",
+    { ...file, id: "FileA", lastModifiedDateTime: null, contentBytes: "PRIVATE" }, "id,name,size,contentType,lastModifiedDateTime", true);
+  assert.deepEqual(detailFile.items, [{ ...file, id: attachmentId, lastModifiedDateTime: null }]);
+  const another = ref(await read("todo.tasks", { todoListId }, path + "/tasks", { ...todo, id: "TaskB" }, todoFields));
+  const count = calls.length;
+  await assert.rejects(reader.read(grant, "tasks.todo.attachment", { ...args, attachmentId: referenceId }));
+  await assert.rejects(reader.read(grant, "tasks.todo.step", { ...args, stepId: ref(checklist), todoTaskId: another }));
+  await assert.rejects(reader.read(grant, "tasks.todo.reference", { ...args, referenceId, todoTaskId: another }));
+  await assert.rejects(reader.read(grant, "tasks.todo.attachment", { ...args, attachmentId, todoTaskId: another }));
+  assert.equal(calls.length, count);
   const other = ref(await read("todo.lists", {}, "v1.0/me/todo/lists", { ...list, id: "ListB" }, listFields));
   const before = calls.length;
   for (const invalid of [{ ...args, todoListId: other }, { ...args, todoTaskId: todo.id },
