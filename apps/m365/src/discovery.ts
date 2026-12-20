@@ -345,7 +345,7 @@ function rank(task: string, choices: Choice[], lang: Language, room: number, opt
   }
   if (!request.calendar && !request.noDelivery && !request.readOnly && !request.keys.has('chat') && !request.keys.has('channel') &&
       choices.some(c => c.right.id === 'mail.send' || c.right.id === 'mail.createReply') &&
-      score('', 'send enviar envía 送信 送って') && score('', 'draft drafts reply replies response responses borrador borradores respuesta respuestas contestación contestaciones 下書き 返信 返事 回答')) {
+      request.acts.has('send') && (request.keys.has('draft') || request.keys.has('reply') || request.acts.has('reply'))) {
     return guidance[lang].send;
   }
   if (request.outcome === 'ambiguous') {
@@ -372,7 +372,7 @@ function rank(task: string, choices: Choice[], lang: Language, room: number, opt
   if (categories && score('', 'note nota メモ')) contextual.add('mail.notes.get');
   if (attachments && score('', 'to_do')) contextual.add('tasks.todo.attachments');
 
-  if (draft && !request.keys.has('folder') && !reply && !compose && !request.acts.has('create') && !request.acts.has('edit') && !request.readOnly &&
+  if (draft && request.keys.has('draft') && !request.keys.has('folder') && !reply && !compose && !request.acts.has('create') && !request.acts.has('edit') && !request.readOnly &&
       !score('', 'status check list read show estado ver leer mostrar 一覧 確認 状態') &&
       choices.some(c => c.right.id === 'mail.editDraft' || c.right.id === 'mail.createDraft')) {
     return guidance[lang].clarify;

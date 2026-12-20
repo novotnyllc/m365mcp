@@ -6,8 +6,8 @@ import { wireSession } from "./context-budget.mjs";
 
 // Use the public discovery call. Exercise the actual order of search,
 // catalog, clarification and ranking without allowing provider actions.
-function discovery(mode) {
-  const visible = release.rights.filter(r => mode !== "hidden" || r.effect === "read");
+function discovery(mode, workload) {
+  const visible = release.rights.filter(r => (!workload || r.id.startsWith(workload + ".")) && (mode !== "hidden" || r.effect === "read"));
   const enabled = r => mode === "on" || r.effect === "read";
   const grant = {
     identity: { tid: "test", oid: "test" }, profileId: "test", clientId: "test",
@@ -19,6 +19,9 @@ function discovery(mode) {
 }
 
 const locales = ["en", "es", "ja"];
+const paused = ["No action requested.", "No se ha solicitado ninguna acción.", "操作は要求されていません。"];
+const clarify = ["Clarify which option is needed before changing access.", "Aclara qué opción necesitas antes de cambiar el acceso.", "アクセスを変更する前に必要な項目を確認してください。"];
+const header = "rev " + "x".repeat(43) + "\n";
 const tool = "microsoft365_discover";
 for (const [kind, cases] of [
   ["attendance declarations", [
@@ -32,6 +35,9 @@ for (const [kind, cases] of [
     ["I didn't ask you to accept the invitation", "No he pedido que aceptes la invitación", "招待の承諾をお願いしていません"],
     ["I will send the email myself", "Voy a mandar el correo yo mismo", "メール送信は依頼していません"],
     ["Could you please not send this email?", "No quiero que envíes el correo", "メールを送ってほしいわけではない"],
+    ["I'm not sure I want to send this email", "No estoy segura de querer enviar este correo", "このメールの送信は頼んでいない"],
+    ["Nobody asked you to send an email", "Nadie te pidió que enviaras un correo", "メールを送ってとは頼んでいません"],
+    ["I wouldn't want you to send an email", "No quisiera que mandaras un correo", "メールを送るよう頼んでいない"],
     ["Please don't send an email", "No envíes el correo", "メールは送らないで"],
     ["Do not confirm the meeting invitation", "No confirmes mi asistencia", "会議の出席は承諾しないで"],
   ]],
@@ -42,30 +48,40 @@ for (const [kind, cases] of [
       for (const tasks of cases) for (const [i, locale] of locales.entries()) {
         const task = tasks[i];
         const text = await session.call(tool, { task, locale });
-        assert.doesNotMatch(text, /\n[\w.]+\(| (?:off|admin-pending)$|reconnect|reconect|再接続|approvalUrl|intentId/im, mode + " " + task);
+        assert.equal(text, header + paused[i], mode + " " + task);
       }
     }
   });
 }
 
 test("a request to communicate attendance retains the intended polarity", async () => {
-  for (const mode of ["on", "off"]) {
+  for (const mode of ["on", "off", "hidden"]) {
     const session = discovery(mode);
     for (const [op, ...tasks] of [
+      ["calendar.accept", "Reply to the organizer that I'll join the call", "Dile al organizador que asistiré a la reunión", "主催者に会議に参加すると伝えて"],
+      ["mail.send", "Send an email saying 'RSVP yes to the webinar'", "Envía un correo que diga «confirma la asistencia al seminario web»", "「ウェビナーに参加と回答して」とメールを送って"],
       ["calendar.accept", "Reply that I will attend the meeting", "Confirma mi asistencia a la reunión", "会議に出席で回答して"],
       ["calendar.decline", "Tell the organizer I cannot attend", "Dile al organizador que no asistiré", "会議の招待に欠席で返信して"],
       ["calendar.tentativelyAccept", "Respond maybe to this meeting invitation", "Acepta provisionalmente la invitación", "招待に仮承諾で回答して"],
     ]) for (const [i, locale] of locales.entries()) {
       const task = tasks[i];
-      const text = await session.call(tool, { task, locale });
+      const text = await session.call(tool, { task, locale }, mode === "hidden");
+      if (mode === "hidden") {
+        assert.equal(text, "unavailable", task);
+        continue;
+      }
       assert.ok(text.includes("\n" + op + (mode === "on" ? "(" : " ")), task);
       assert.equal(text.includes(" off\n"), mode === "off");
     }
   }
 });
 
-test("a virtual event cannot supply the target for a calendar response", async () => {
+test("virtual event or third-party recipients cannot supply an RSVP target", async () => {
   const conflicts = [
+    ["RSVP yes to the 'webinar' invitation", "Acepta la invitación de «seminario web»", "「ウェビナー」の招待を承諾して"],
+    ["Decline the “town hall” invitation", "Rechaza la invitación a la ‘asamblea’", "『タウンホール』の招待を辞退して"],
+    ["Reply to Alice that I'll join the call", "Dile a Marta que asistiré a la reunión", "田中さんに会議に参加すると伝えて"],
+    ["Tell Joe I can't attend the meeting", "Responde a Juan que no asistiré a la reunión", "会議に欠席とサラに返信して"],
     ["RSVP yes to the webinar", "Confirma mi asistencia al seminario web", "ウェビナーに参加と回答して"],
     ["RSVP no to the town hall", "Rechaza la invitación a la asamblea", "タウンホールの招待に欠席で返信して"],
     ["RSVP maybe to this town-hall meeting", "Acepta provisionalmente la reunión general", "タウンホールの会議に仮承諾で回答して"],
@@ -79,8 +95,23 @@ test("a virtual event cannot supply the target for a calendar response", async (
     for (const tasks of conflicts) for (const [i, locale] of locales.entries()) {
       const task = tasks[i];
       const text = await session.call(tool, { task, locale });
-      assert.match(text, /\n(?:Clarify |Aclara |アクセスを変更する前に)/, mode + " " + task);
-      assert.doesNotMatch(text, /\n[\w.]+\(| (?:off|admin-pending)$|approvalUrl|intentId/im);
+      assert.equal(text, header + clarify[i], mode + " " + task);
+    }
+  }
+});
+
+test("conflicting delivery targets cannot be resolved by the visible workload", async () => {
+  for (const mode of ["on", "off", "hidden"]) {
+    for (const workload of [undefined, "mail", "teams"]) {
+      const session = discovery(mode, workload);
+      for (const tasks of [
+        ["Send an email and a Teams chat", "Envía un correo y un chat de Teams", "メールとTeamsチャットに送信して"],
+        ["Send by email or post in the channel", "Publica en el canal u opta por correo", "チャネルかメールで送って"],
+        ["Send a chat or email", "Envíalo al chat o por correo", "チャットかメールで送信して"],
+      ]) for (const [i, locale] of locales.entries()) {
+        const task = tasks[i];
+        assert.equal(await session.call(tool, { task, locale }), header + clarify[i], mode + " " + workload + " " + task);
+      }
     }
   }
 });

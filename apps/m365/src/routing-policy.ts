@@ -6,7 +6,7 @@ type Evidence = { keys: ReadonlySet<string>; acts: ReadonlySet<string>; directed
 // Identify the governing request, not verbs in background clauses,
 // labels, or message payloads. Mask payloads before interpreting punctuation or negation.
 export function maskValues(text: string) {
-  return text.replace(/["“「『«][^"”」』»\n]+["”」』»]|(?<![\p{L}\p{N}])'[^'\n]+'(?![\p{L}\p{N}])/gu, ' value ')
+  return text.replace(/["“「『«][^"”」』»\n]+["”」』»]|(?<![\p{L}\p{N}])['‘][^'’\n]+['’](?![\p{L}\p{N}])/gu, ' value ')
     .replace(/\s+/gu, ' ').trim();
 }
 
@@ -43,8 +43,12 @@ function suspended(text: string, evidence: Evidence) {
   const clause = requestClause(text);
   // Denying a request negates its entire complement, even if that
   // complement contains a clear imperative or a delivery instruction.
-  if (/\b(?:not|never|didn't|don't|haven't|wasn't|isn't|aren't) (?:actually |really |yet )?(?:ask(?:ing|ed)?|request(?:ing|ed)?|tell(?:ing)?|instruct(?:ing|ed)?|authoriz(?:e|ing|ed)|want|a request|an instruction)\b/u.test(clause) ||
-      /\b(?:no|nunca) (?:(?:te|le|estoy|estamos|he|hemos|es|una) )*(?:pido|pedi|pidiendo|pedido|solicito|solicitando|solicitud|autorizo|quiero)\b/u.test(clause) ||
+  // Negation can govern the speaker, a modal, or the request verb.
+  const denied = /\b(?:no one|nobody|neither of us|nadie)(?: (?:has|ever|te|le|ha))* (?:asked|requested|authorized|told|pidio|solicito|autorizo)\b/u;
+  const uncertain = /\b(?:not (?:yet )?(?:sure|certain|convinced)|unsure|uncertain|no (?:estoy|estamos) segur[oa]s?|no se si|tengo dudas)\b/u;
+  if (denied.test(clause) || uncertain.test(clause) || /頼(?:んで(?:い)?(?:ない|ません)|みません|んだわけではない)/u.test(clause)) return true;
+  if (/\b(?:not|never|(?:did|do|have|was|is|are|would|could|should|had)n['’]t) (?:actually |really |yet )?(?:ask(?:ing|ed)?|request(?:ing|ed)?|tell(?:ing)?|instruct(?:ing|ed)?|authoriz(?:e|ing|ed)|want|a request|an instruction)\b/u.test(clause) ||
+      /\b(?:no|nunca) (?:(?:te|le|estoy|estamos|he|hemos|es|una) )*(?:pido|pedi|pidiendo|pedido|solicito|solicitando|solicitud|autorizo|quiero|quisiera|querria)\b/u.test(clause) ||
       /(?:依頼|指示|お願い|要求|承認)(?:では|じゃ|して|し|したわけでは)(?:ない|いない|いません|ありません)|(?:を|て)ほしいわけではない/u.test(clause)) return true;
   // First-person plans describe the speaker's own action. They are not
   // delegated requests. Quoted bodies have already been removed.
@@ -84,9 +88,13 @@ export function disposition(text: string, evidence: Evidence) {
   // A negative qualification on a delegated send cannot turn it into a mailbox read.
   if (has('shared') && has('mail') && /^(?:send|reply|forward|responde|contesta|envia|manda|reenvia)\b|(?:返信|送信|転送)(?:を送|し|して)/u.test(text)) return 'unsupported';
   if (has('excel') && /\b(?:overwrite|sobrescrib\w*)\b|上書き/u.test(text) && /\b(?:all|every|entire|tod[oa]s?|cada)\b|全部|全て|すべて/u.test(text)) return 'unsupported';
-  if (has('chat') && has('mail') && /\b(?:or|either|o)\b|または|それとも|あるいは/u.test(text)) return 'ambiguous';
-  if (!keys.size && /\bvalue\b/.test(text) || /^value (?:is|es) (?:an? |una? )?(?:example|quote|ejemplo|cita)\b/.test(text)) return 'ambiguous';
   if (suspended(text, evidence)) return 'paused';
+  // Resolve conflicting delivery media before consulting the available
+  // rights. Conjunctions and alternatives both lack a single target.
+  // An email conversation is a thread, unless chat is separately named.
+  const chat = has('chat') && (!has('thread') || has('teams') || /\bchats?\b|チャット/u.test(text));
+  if (has('mail') && (chat || has('channel'))) return 'ambiguous';
+  if (!keys.size && /\bvalue\b/.test(text) || /^value (?:is|es) (?:an? |una? )?(?:example|quote|ejemplo|cita)\b/.test(text)) return 'ambiguous';
   // A date, anaphora or a vague request is not a resource selector.
   if (/\b(?:thing|asunto|cosa)\b|よろしく|お願い/u.test(text) && !keys.size ||
       /\b(?:it|eso|esto|that one|the one|el de|la de)\b/.test(text) && !keys.size ||

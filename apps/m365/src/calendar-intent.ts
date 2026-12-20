@@ -1,3 +1,14 @@
+// A calendar response goes to the organizer. An explicitly addressed
+// message must not silently substitute that role for a person or group.
+function otherAddressee(text: string) {
+  const recipient = text.match(/^(?:reply to|respond to|tell|say to|(?:dile|responde|contesta|comunica) al?) (.+)$/u)?.[1];
+  if (recipient && !/^(?:(?:the|this|that|my|la|el|esta|esa|mi) )?(?:(?:meeting|calendar) )?(?:organi[sz]er|host|invitation|invite|meeting|organizador[a]?|anfitrion[a]?|invitacion|reunion)\b/u.test(recipient)) return true;
+  // Japanese addresses may precede the response or follow the quoted
+  // attendance clause. Exclude the invitation itself and the host.
+  const address = text.replace(/(?:主催者|開催者|オーガナイザー|会議|ミーティング|招待|招待状|予定表|カレンダー)に/gu, ' ');
+  return /に[^。!?]*(?:返信|回答|返事|伝え|連絡|通知)/u.test(address);
+}
+
 // Calendar changes distinguish personal events, organizers and attendees.
 // This classifier supplies retrieval evidence only for an already registered
 // choice. It cannot create rights or substitute for event-state validation.
@@ -57,6 +68,7 @@ export function calendarIntent(text: string, acts: ReadonlySet<string>, readOnly
   const recipient = meeting || invitation || single || privateEvent;
   if (recipient && (yes || no || declineReply || tentative)) {
     if (!response) return 'statement';
+    if (otherAddressee(text)) return 'conflict';
     if (scope || (yes && no)) return 'unsupported';
     return no || declineReply ? 'decline' : tentative ? 'tentativelyAccept' : 'accept';
   }

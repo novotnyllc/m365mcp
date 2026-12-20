@@ -504,6 +504,9 @@ export function intent(text: string, tokens: string[]) {
   const question = /(?:どこ|誰|どれ|何|いつ|どう)[^。?!]*[?？]$/u.test(normalized) || keys.has('count') && /(?:教え|表示|数え|調べ|知りたい)/.test(normalized) || /^(?:how (?:much|far|often|many|long)|¿(?!puedes\b|podrias\b|quieres\b))|(?:何(?:件|人|個|回)|いくつ|どこまで|どれだけ|いつから|どんな|どうなっ)|(?:た|る|い|す|か)\?$/u.test(normalized);
   const inquiry = question || stateTime || stateQuestion || inspection || /^(?:[¿]?(?:can i|may i|could i|am i|are we|is|does|has|was|were|puedo|puede|se puede|es posible|esta permitido|como puedo)\b)|\b(?:possible|supported|supports|ability|permission|permissions|allowed|permitido|permite|posible)\b|可能|でき(?:ますか|るか|る？)|対応して|可否|権限|許可/u.test(normalized);
   const polarity = normalized
+    // In a reported attendance response the negation belongs to the
+    // attendee. Preserve the recipient for the calendar conflict check.
+    .replace(/^(dile|responde|contesta|comunica) (a(?:l)? [^.?!]+? que) no (?=asistire|puedo asistir|voy a asistir)/u, '$1 $2 ')
     .replace(/\b(rsvp|reply|respond|say|send (?:a|an)|(?:responde|contesta|dile|di)(?: al organizador)? que) no\b/g, '$1')
     .replace(/\b(?:without|no|sin) (?:any |sending |enviar )?(?:invit\w*|guests|attendees|asistentes|participants|participantes)\b/g, '')
     .replace(/\b(?:without|sin) (?:attachments?|adjuntos?|archivos adjuntos|copies|cc|copias)\b/g, '')
@@ -552,8 +555,11 @@ export function intent(text: string, tokens: string[]) {
     inFolder ? acts.has('create') && 'createInFolder' :
     acts.has('rename') ? 'renameFolder' : acts.has('create') && (keys.has('child') ? 'createChildFolder' : 'createFolder') :
     acts.has('rename') ? 'update' : acts.has('delete') ? 'delete' : acts.has('create') && 'create';
+  // A quoted title can veto a calendar target, but can never supply a
+  // command. Inspect the original nouns only after detecting an action.
+  const targets = calendarAction && request.includes('value') ? dimensions(original) : keys;
   const outcome = calendarAction === 'statement' ? 'paused' :
-    virtualEvent && calendarAction ? 'ambiguous' :
+    calendarAction === 'conflict' || calendarAction && (targets.has('webinar') || targets.has('townhall')) ? 'ambiguous' :
     disposition(request, { keys, acts, directed, calendar, readOnly, bulk, noDelivery });
   return { keys, acts, outcome, contactAction, document, readOnly, directed, noDelivery, taskTarget, calendar, append, filing, bulk, existingNotebook };
 }
