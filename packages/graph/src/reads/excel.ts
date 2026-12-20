@@ -26,9 +26,12 @@ const shared = {
   },
 } as const;
 
-// Worksheet IDs are brace-wrapped GUIDs. Cell content is never selected.
+// Worksheet IDs are brace-wrapped GUIDs. Cell content is never selected. This is the only workbook read that also
+// accepts an item reference from the exact root filename lookup. Every other read keeps the listing-only sources.
 export const listWorksheets = defineRead({
-  ...shared, op: "excel.worksheets.list",
+  ...shared, op: "excel.worksheets.list", revision: "2",
+  consumes: { ...shared.consumes,
+    driveItemId: { ...shared.consumes.driveItemId, from: [...shared.consumes.driveItemId.from, "files.drive.root.byName.get"] } },
   label: { en: "List worksheets", es: "Ver hojas de cálculo", ja: "ワークシートを表示" },
   description: "List the worksheets of an Excel workbook in your work or school OneDrive." + disclosure,
   terms: "excel workbook worksheets sheets tabs hojas libro ワークシート シート ブック",

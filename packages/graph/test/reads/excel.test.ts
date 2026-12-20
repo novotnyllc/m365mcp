@@ -6,7 +6,7 @@ import { trustedReads } from "../../../../scripts/catalog/resolution.ts";
 import { numericFunctions } from "../../src/numeric-functions.ts";
 import { MailReader, type GraphGrant } from "../../src/transport.ts";
 import { calculations, listNames, listTables, listWorksheets, reads, selections } from "../../src/reads/excel.ts";
-import { listDrives, rootChildren } from "../../src/reads/files.ts";
+import { listDrives, rootByName, rootChildren } from "../../src/reads/files.ts";
 
 const book = "01ABCDEF";
 const args = { driveId: drive, driveItemId: book };
@@ -80,6 +80,7 @@ test("projections keep sheet, table and name metadata and drop cell content, for
 
 // The file references and the three private steps every workbook request carries, bound to that request alone.
 type Slot = readonly [arg: string, kind: string, producer: string, leaf: string];
+const listings = [rootChildren.operation.op, "files.drive.item.children.list"];
 function pinned(read: (typeof reads)[number] | (typeof selections)[number], extra: Record<string, string> = {}, slot?: Slot) {
   const { transport } = read;
   const bound = JSON.parse(transport.preconditions);
@@ -87,7 +88,9 @@ function pinned(read: (typeof reads)[number] | (typeof selections)[number], extr
   assert.deepEqual(bound.ids, { "driveItem-id": "driveItemId", ...(slot ? { "id|name": slot[0] } : {}) });
   assert.deepEqual(bound.consumes, {
     driveId: { kind: "files.drive", from: [listDrives.operation.op] },
-    driveItemId: { kind: "files.driveItem", from: [rootChildren.operation.op, "files.drive.item.children.list"], parents: ["driveId"] },
+    // The worksheet list alone also accepts the exact root filename lookup.
+    driveItemId: { kind: "files.driveItem", from: read === listWorksheets ? [...listings, rootByName.operation.op] : listings,
+      parents: ["driveId"] },
     ...(slot ? { [slot[0]]: { kind: slot[1], from: [slot[2]], parents: ["driveId", "driveItemId"] } } : {}),
   });
   const root = "/me/drive/items/{driveItem-id}";
@@ -783,4 +786,16 @@ test("a range, row or list reply that differs from what was asked, is too large,
   const quiet = calls.length;
   await assert.rejects(reader.read(grant, selections[asked]!.operation.op, typed(asked)), { code: "throttled" });
   assert.equal(calls.length, quiet);
+});
+
+test("only the worksheet list accepts the exact root filename lookup as its file source", () => {
+  const named = rootByName.operation.op;
+  const accepting = [...reads, ...selections].filter(read =>
+    Object.values(JSON.parse(read.transport.preconditions).consumes as Record<string, { from: string[] }>)
+      .some(source => source.from.includes(named)) || (read.right.requiresAny ?? []).flat().includes(named));
+  assert.deepEqual(accepting, [listWorksheets]);
+  assert.equal(listWorksheets.right.revision, "2");
+  assert.deepEqual(listWorksheets.right.requiresAny, [[listDrives.operation.op], [...listings, named]]);
+  assert.deepEqual(listWorksheets.right.scopes, ["Files.ReadWrite"]);
+  for (const read of [listTables, listNames]) assert.deepEqual(read.right.requiresAny, [[listDrives.operation.op], listings]);
 });

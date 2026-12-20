@@ -315,6 +315,12 @@ const consumes = {
 };
 const session = " The read runs inside one session opened with persistChanges false on an .xlsx item bound to the" +
   " signed-in user's own business drive.";
+// Only the worksheet list also accepts an item from the exact root filename lookup. The lookup is a registered Files
+// read with its own Files.Read proof, and it grants nothing here beyond naming the one file to open.
+const byName = "files.drive.root.byName.get";
+const exactName = " The item comes from a registered listing of the drive or, for this read alone, from the registered" +
+  " lookup of one exact filename in the root of that drive, whose sealed file metadata is checked again on both sides" +
+  " of the session. No other workbook read accepts an item or a worksheet reached through that lookup.";
 const repeat = {
   alternate: " documents the same request with its own Files.ReadWrite evidence, so the v1.0 read is the equivalent proof.",
   twin: " documents the same request on a second page with its own Files.ReadWrite evidence and the same session header.",
@@ -333,14 +339,17 @@ const helpers = (consumer: string, authority: string) => steps.map(([method, suf
 }));
 
 function candidate(tail: string, primary: string, projection: Record<string, string>, produces: string | undefined,
-  detail: string, repeats: readonly (readonly ["alternate" | "twin", "v1.0" | "beta", string, string?])[]): Resolution[] {
+  detail: string, repeats: readonly (readonly ["alternate" | "twin", "v1.0" | "beta", string, string?])[],
+  named = false): Resolution[] {
   const transportId = "excel." + tail + ".list";
   const path = "/me/drive/items/{}/workbook/" + tail;
   const consumer = "v1.0:api/" + primary + ".md#GET " + path;
   const workbookHelpers = helpers(consumer, transportId);
+  const sources = named
+    ? { ...consumes, driveItemId: { ...consumes.driveItemId, from: [...consumes.driveItemId.from, byName] } } : consumes;
   const preconditions = JSON.stringify({
     args: { driveId: "driveId", driveItemId: "driveItemId" }, ids: { "driveItem-id": "driveItemId" },
-    ...(produces && { produces: { field: "id", kind: produces } }), consumes, workbookHelpers,
+    ...(produces && { produces: { field: "id", kind: produces } }), consumes: sources, workbookHelpers,
   });
   const proof = (kind: "omission" | "alternate" | "twin", version: "v1.0" | "beta", documentation: string,
     reason: string): Resolution => ({
@@ -350,9 +359,10 @@ function candidate(tail: string, primary: string, projection: Record<string, str
   });
   return [
     proof("omission", "v1.0", primary, "Pinned v1.0 " + primary + " documents GET /me/drive/items/{id}/workbook/" + tail +
-      " with " + detail + session),
+      " with " + detail + session + (named ? exactName : "")),
     ...repeats.map(([kind, version, documentation, boundary = ""]) =>
-      proof(kind, version, documentation, "Pinned " + version + " " + documentation + repeat[kind] + boundary)),
+      proof(kind, version, documentation, "Pinned " + version + " " + documentation + repeat[kind] + boundary +
+        (named ? exactName : ""))),
   ];
 }
 
@@ -485,7 +495,7 @@ export const changeProofs: readonly Resolution[] = Object.freeze([
 export const resolutions: readonly Resolution[] = Object.freeze([
   ...candidate("worksheets", "workbook-list-worksheets", { id: "bracedGuid", name: "string", position: "number", visibility: "string" },
     "excel.worksheet", "Files.ReadWrite and an optional Workbook-Session-Id header.",
-    [["alternate", "beta", "workbook-list-worksheets"], ["twin", "v1.0", "worksheet-list"]]),
+    [["alternate", "beta", "workbook-list-worksheets"], ["twin", "v1.0", "worksheet-list"]], true),
   ...candidate("tables", "table-list", { id: "id", name: "string", showHeaders: "boolean", showTotals: "boolean", style: "string" },
     "excel.table", "Files.ReadWrite only, an optional Workbook-Session-Id header and no personal-account support.",
     [["alternate", "beta", "table-list", workAccountsOnly]]),
