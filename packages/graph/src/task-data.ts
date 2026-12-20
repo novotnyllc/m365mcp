@@ -1,15 +1,17 @@
 import { parseFragment, type DefaultTreeAdapterTypes as Tree } from "parse5";
+import { z } from "zod";
 import type { ReadSpec } from "./contracts.ts";
 import { GraphError, object } from "./mail.ts";
 import { identifiers, type Fields } from "./projection.ts";
 
-export type TaskData = "assignments" | "details" | "comments" | "delta" | "todoDelta" | "bucketDelta" | "groupPlanDelta";
+export type TaskData = "activity" | "assignments" | "details" | "comments" | "delta" | "todoDelta" | "bucketDelta" | "groupPlanDelta";
 export function isTaskDelta(kind?: TaskData) {
   return kind === "delta" || kind === "todoDelta" || kind === "bucketDelta" || kind === "groupPlanDelta";
 }
 
 const text = { nullable: "string" } as const;
 const fields = {
+  activity: { favoriteReferencesReturned: "number", lastAccessedInPastDay: ["string"] },
   assignments: {
     id: "id", assignedToMe: "boolean", assigneeCount: "number",
     assignments: [{ me: "boolean", assignedDateTime: text }],
@@ -92,7 +94,11 @@ export function validateTaskData(spec: ReadSpec & { taskData?: TaskData }) {
   if (spec.method === "GET" && spec.skipSelect && !spec.filter && spec.scope === "Tasks.Read" &&
       spec.source === "Planner" && kind && Object.hasOwn(fields, kind) &&
       JSON.stringify(spec.fields) === JSON.stringify(fields[kind])) {
-    if (kind === "groupPlanDelta") {
+    if (kind === "activity") {
+      if (spec.op === "tasks.planner.personalActivity" && spec.version === "beta" && spec.target === "me" &&
+          spec.path === "/me/planner" && spec.documentation === "planneruser-get" && spec.operationId === "me.GetPlanner" &&
+          !spec.args && !spec.ids && !spec.matchArgs && !spec.consumes && !spec.produces && spec.paging === "single") return;
+    } else if (kind === "groupPlanDelta") {
       const parent = spec.consumes?.teamId;
       if (spec.op === "tasks.planner.groupPlanDelta" && spec.version === "beta" && spec.target === "groups" &&
           spec.path === "/groups/{group-id}/planner/plans/delta" && spec.documentation === "plannerplan-delta" &&
@@ -184,8 +190,42 @@ function entries(value: unknown) {
   return entries;
 }
 
+// These app-maintained maps can contain obsolete titles and IDs. Neither is
+// evidence of current access. Count only returned references and never join
+// an access time to a plan or infer an authoritative activity log.
+const accessTime = z.iso.datetime();
+function activity(data: Record<string, unknown>, oid?: string) {
+  if (!oid || !identifiers.guid.safeParse(oid).success) throw new GraphError("unavailable");
+  // planneruser-get illustrates a value wrapper around a single object.
+  const user = Object.hasOwn(data, "value") ? data.value : data;
+  if (!object(user) || typeof user.id !== "string" || user.id.toLowerCase() !== oid.toLowerCase() ||
+      user !== data && ("id" in data || "favoritePlanReferences" in data || "recentPlanReferences" in data) ||
+      Object.keys(user).some(key => key.endsWith("@odata.nextLink") || key.endsWith("@odata.deltaLink"))) {
+    throw new GraphError("provider_error");
+  }
+  function references(value: unknown) {
+    const rows = entries(value).filter(([key]) => key !== "@odata.type");
+    return rows.map(([key, record]) => {
+      if (!/^[a-zA-Z0-9_-]{28}$/.test(key) || !object(record)) throw new GraphError("provider_error");
+      return record;
+    });
+  }
+  const favorites = references(user.favoritePlanReferences);
+  const now = Date.now();
+  const recent = references(user.recentPlanReferences).flatMap(record => {
+    const at = record.lastAccessedDateTime;
+    if (at === null) return [];
+    if (typeof at !== "string" || at.length > 28 || !accessTime.safeParse(at).success) throw new GraphError("provider_error");
+    const time = Date.parse(at);
+    if (!Number.isFinite(time) || time > now) throw new GraphError("provider_error");
+    return now - time <= 86_400_000 ? [new Date(time).toISOString()] : [];
+  });
+  return { favoriteReferencesReturned: favorites.length, lastAccessedInPastDay: recent.sort().reverse() };
+}
+
 export function taskRow(kind: TaskData, row: unknown, oid?: string): unknown {
   if (!object(row)) throw new GraphError("provider_error");
+  if (kind === "activity") return activity(row, oid);
   if (kind === "assignments") {
     if (!oid || !identifiers.guid.safeParse(oid).success) throw new GraphError("unavailable");
     const seen = new Set<string>();

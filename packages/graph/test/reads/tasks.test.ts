@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
-import { reads } from "../../src/reads/tasks.ts";
+import { personalActivity, reads } from "../../src/reads/tasks.ts";
+import { evidenceReads, extraReads } from "../../src/registry.ts";
 import { reads as teams } from "../../src/reads/teams.ts";
 import { MailReader, type GraphGrant, type Page } from "../../src/transport.ts";
 
@@ -9,7 +10,7 @@ function fixture(t: TestContext) {
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
   const records = new Map<string, string>();
-  const contracts = [...reads, ...teams.filter(t => ["teams.joined", "teams.channels", "teams.primaryChannel"].includes(t.right.id))];
+  const contracts = [...reads, personalActivity, ...teams.filter(t => ["teams.joined", "teams.channels", "teams.primaryChannel"].includes(t.right.id))];
   const reader = new MailReader(() => ({
     async get(_, key) { return records.get(key); },
     async put(_, value) {
@@ -520,4 +521,37 @@ test("group plan delta checks group ownership, original issuer and the exact ODa
     respond({ value: [], "@odata.deltaLink": link });
     await assert.rejects(reader.read(grant, op, { teamId }), { code: "provider_error" });
   }
+});
+
+test("offline activity counts only returned references and strips plan identifiers and historical titles", async t => {
+  assert.ok(evidenceReads.includes(personalActivity));
+  assert.ok(!extraReads.includes(personalActivity));
+  const { reader, grant, respond, calls } = fixture(t);
+  const actor = { ...grant, identity: { ...grant.identity, oid: team.id } };
+  const op = personalActivity.right.id;
+  const now = Date.parse("2030-01-02T12:00:00Z");
+  t.mock.method(Date, "now", () => now);
+  const recent = "2030-01-02T10:11:12.000Z";
+  const entry = { planTitle: "PRIVATE", orderHint: "PRIVATE", lastAccessedDateTime: recent };
+  const user = { id: team.id, favoritePlanReferences: {
+    "@odata.type": "microsoft.graph.plannerFavoritePlanReferenceCollection", [plan.id]: entry,
+  }, recentPlanReferences: { [plan.id]: entry, [assigned.id]: { ...entry, lastAccessedDateTime: "2030-01-01T11:59:59Z" } } };
+  for (const response of [user, { value: user }]) {
+    respond(response);
+    const page = await reader.read(actor, op, {});
+    assert.equal(calls.at(-1)?.url, "https://graph.microsoft.com/beta/me/planner");
+    assert.deepEqual(page.items, [{ favoriteReferencesReturned: 1, lastAccessedInPastDay: [recent] }]);
+  }
+  for (const bad of [{ value: user, ...user }, { value: { ...user, "@odata.nextLink": "PRIVATE" } },
+    { ...user, id: unifiedPlan.id }, { ...user, favoritePlanReferences: null },
+    { ...user, recentPlanReferences: { [plan.id]: { lastAccessedDateTime: "2030-02-31T00:00:00Z" } } },
+    { ...user, recentPlanReferences: { [plan.id]: { lastAccessedDateTime: "2030-01-03T00:00:00Z" } } },
+    { ...user, recentPlanReferences: { "@odata.nextLink": "PRIVATE" } }]) {
+    respond(bad);
+    await assert.rejects(reader.read(actor, op, {}), { code: "provider_error" });
+  }
+  const before = calls.length;
+  await assert.rejects(reader.read({ ...actor, rights: actor.rights.filter(r => r.id !== op) }, op, {}), { code: "unavailable" });
+  await assert.rejects(reader.read(actor, op, { userId: team.id }));
+  assert.equal(calls.length, before);
 });

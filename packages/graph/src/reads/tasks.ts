@@ -102,6 +102,16 @@ const inUnifiedPlan = {
 export const bindings = { inList, inTodoTask, inPlan, inPlannerTask, inBucket };
 const taskReference = { field: "id", kind: "tasks.planner.task" } as const;
 
+// Evidence only. Activity history needs its own explicit local consent.
+export const personalActivity = defineRead({
+  ...mine, version: "beta", op: "tasks.planner.personalActivity", paging: "single", skipSelect: true,
+  operationId: "me.GetPlanner", documentation: "planneruser-get", path: "/me/planner",
+  fields: taskFields("activity"), taskData: "activity",
+  label: { en: "Check my Planner activity history", es: "Ver mi historial de actividad en Planner", ja: "自分の Planner アクティビティ履歴を確認" },
+  description: "Count returned favorite references and show last access times reported by apps in the past 24 hours. History can be incomplete.",
+  terms: "Planner history recent access favorites historial acceso favoritos 履歴 最近のアクセス お気に入り", example: {},
+});
+
 export const reads: readonly ReadContract[] = [
   defineRead({
     ...todo, op: "tasks.todo.lists", operationId: "me.todo.ListLists", documentation: "todo-list-lists",
