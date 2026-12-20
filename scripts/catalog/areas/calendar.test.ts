@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { classify, documentationSource, families, type Source } from "../families.ts";
-import { reads } from "../../../packages/graph/src/reads/calendar.ts";
+import { reminderChanges } from "../../../packages/graph/src/changes/calendar.ts";
+import { reads, reminderView } from "../../../packages/graph/src/reads/calendar.ts";
 import { calendarMemberLookup, sharedCalendarReads, pendingSharedCalendarReads } from "../../../packages/graph/src/reads/calendar-shared.ts";
-import { resolveSources, trustedReads, verifyPrerequisites } from "../resolution.ts";
+import { eligibility } from "../eligibility.ts";
+import { resolveSources, trustedChanges, trustedReads, verifyPrerequisites } from "../resolution.ts";
 import { area, resolutions } from "./calendar.ts";
 
 function lookup(request: string, slug = "example") {
@@ -189,4 +191,68 @@ test("reminder proofs use only the reviewed, case-sensitive time literals on bot
     ["omission", "v1.0:api/user-reminderview.md#GET " + path, path],
     ["alternate", "beta:api/user-reminderview.md#GET " + path, path],
   ]);
+});
+
+test("reminder changes require both independent issuers and the exact signed-in event and reminder checks", () => {
+  const primary = reads.find(r => r.right.id === "calendar.personal.default");
+  assert.ok(primary);
+  const issuers = trustedReads([primary, reminderView]);
+  const actions = trustedChanges(reminderChanges, issuers);
+  assert.deepEqual(actions.map(a => a.id).sort(), ["calendar.dismissReminder", "calendar.snoozeReminder"]);
+  for (const action of actions) {
+    verifyPrerequisites([...issuers, action]);
+    for (const issuer of issuers) {
+      assert.throws(() => verifyPrerequisites([issuer, action]), /missing or incompatible producer/);
+    }
+    assert.throws(() => verifyPrerequisites([...trustedReads(reads), action]), /missing or incompatible producer/);
+    const proofs = resolutions.filter(r => r.kind !== "excluded" && r.transportId === action.id);
+    assert.equal(proofs.length, 1);
+    const [proof] = proofs;
+    assert.ok(proof?.kind === "selected");
+    assert.equal(proof.sourceId, "v1.0:me.calendar.events.event." + action.id.slice("calendar.".length));
+    assert.equal(proof.method, "POST");
+    assert.equal(proof.target, "me");
+    assert.equal(proof.scope, "Calendars.ReadWrite");
+    assert.equal(proof.effect, "write");
+    assert.equal(proof.preconditions, action.preconditions);
+    assert.deepEqual(proof.preflights?.map(r => [r.sourceId, r.scope]), [
+      ["v1.0:me.GetCalendar", "Calendars.ReadBasic"],
+      ["v1.0:me.calendar.GetEvents", "Calendars.Read"],
+      [reminderView.transport.operationId, "Calendars.ReadBasic"],
+    ]);
+  }
+});
+
+test("the group event reminder restriction never discharges user calendar routes", () => {
+  for (const version of ["v1.0", "beta"]) {
+    for (const action of ["dismissReminder", "snoozeReminder"]) {
+      const routes = [
+        ["groups.group", "/groups/{group-id}"],
+        ["groups.group.calendar", "/groups/{group-id}/calendar"],
+        ["me", "/me"],
+        ["me.calendar", "/me/calendar"],
+        ["me.calendars.calendar", "/me/calendars/{calendar-id}"],
+        ["me.calendarGroups.calendarGroup.calendars.calendar", "/me/calendarGroups/{calendarGroup-id}/calendars/{calendar-id}"],
+        ["users.user", "/users/{user-id}"],
+        ["users.user.calendar", "/users/{user-id}/calendar"],
+        ["users.user.calendars.calendar", "/users/{user-id}/calendars/{calendar-id}"],
+        ["users.user.calendarGroups.calendarGroup.calendars.calendar", "/users/{user-id}/calendarGroups/{calendarGroup-id}/calendars/{calendar-id}"],
+      ] as const;
+      const sources: Source[] = routes.map(([entity, prefix]) => {
+        const path = prefix + "/events/{event-id}/" + action;
+        const operationId = entity + ".events.event." + action;
+        return { kind: "operation", topic: "Calendar", subgroup: "calendar", version, method: "POST", path,
+          id: version + ":" + operationId, operationId, selector: prefix.split("/")[1]!, body: action === "snoozeReminder",
+          parameters: Array.from(path.matchAll(/\{([\w-]+)\}/g), match => match[1]!), scopes: [], documentation: [], grouped: [], unusual: false };
+      });
+      const decisions = eligibility({ sources, pageScopes: new Map() });
+      assert.equal(decisions.length, sources.length);
+      for (const decision of decisions) {
+        if (decision.sourceId.startsWith(version + ":groups.")) {
+          assert.equal(decision.kind, "excluded");
+          assert.equal(decision.evidence, version + ":resources/event.md");
+        } else assert.equal(decision.kind, "pending");
+      }
+    }
+  }
 });
