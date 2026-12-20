@@ -1,4 +1,4 @@
-import { requestClause, disposition, inspection as describesAction } from './routing-policy.ts';
+import { maskValues, requestClause, disposition, inspection as describesAction } from './routing-policy.ts';
 import { calendarIntent } from './calendar-intent.ts';
 
 // Concepts are retrieval evidence only. Effects and access always come from
@@ -226,7 +226,7 @@ function workbookChange(text: string, keys: ReadonlySet<string>, acts: ReadonlyS
 
 export function intent(text: string, tokens: string[]) {
   const original = plain(text).replaceAll('’', "'");
-  const request = original.replace(/^(?:(?:please|could you|would you|can you|would like to|i would like to|i'd like to|i want to|i need to|por favor|quiero|me gustaria|necesito|podrias|puedes)[, ]+)+/u, '');
+  const request = maskValues(original).replace(/^(?:(?:please|could you|would you|can you|would like to|i would like to|i'd like to|i want to|i need to|por favor|quiero|me gustaria|necesito|podrias|puedes)[, ]+)+/u, '');
   const delivery = withoutDelivery(request);
   const noDelivery = delivery !== request;
   // A Japanese title, quoted message, or purpose can contain a second
@@ -237,7 +237,7 @@ export function intent(text: string, tokens: string[]) {
     // Japanese reported speech ending in と supplies message content.
     // The governing action follows the quotation.
     .replace(/(?:確認|検討|調査|閲覧|承認)(?:した|済み|しました)と(?=[^。?!]{0,32}(?:メール|伝え|連絡|通知|送信))/gu, '文と')
-    .replace(/((?:名前|名称|タイトル|名)を)[^。?!]{1,64}?(に(?:変え|変更|し))/gu, '$1値$2')
+    .replace(/((?:名前|名称|タイトル|名)を)(?!一覧)[^。?!]{1,64}?(に(?:変え|変更|し))/gu, '$1値$2')
     .replace(/(?:確認|検討|閲覧|見直し|チェック)(?:用|のため)(?=に|の)/gu, '')
     .replace(/(?:確認|見せ|知りたい|読みたい|履歴)(?=[^。?!]{0,24}と(?:コメント|返信|返事|投稿|書き込))/gu, '文');
   const keys = dimensions(normalized);
@@ -259,7 +259,11 @@ export function intent(text: string, tokens: string[]) {
   if (/\b(?:deja|dejame|tener) lista\b/.test(normalized)) keys.delete('list');
   // Spanish quantifier vs the product name, and descriptive rule
   // predicates vs references to actual files.
-  if (/\btodo (?:mi|el|su|este|lo|un)\b/.test(normalized) && !/\bto do\b/.test(normalized)) keys.delete('todo');
+  if (/\btodo (?:mi|el|su|este|lo|un|onedrive|outlook|sharepoint|teams)\b/.test(normalized) && !/\bto do\b/.test(normalized)) keys.delete('todo');
+  if (keys.has('sharepoint') && keys.has('list') && /\bentradas?\b/.test(normalized)) {
+    keys.add('item');
+    if (!/\bbandeja\b/.test(normalized)) keys.delete('mail');
+  }
   if (keys.has('rule') && /\b(?:that|which) files\b/.test(normalized)) keys.delete('files');
   if (keys.has('todo') && keys.has('item') && !keys.has('step')) keys.add('task');
   if (keys.has('link') && /\battached\b/.test(normalized) && !/\battachments?\b/.test(normalized)) keys.delete('attachment');
@@ -299,15 +303,21 @@ export function intent(text: string, tokens: string[]) {
   if (keys.has('photo') && !keys.has('sizes')) keys.add('image');
   if (keys.has('photo') && !keys.has('contact')) keys.add('profile');
   if (keys.has('subscription') && !keys.has('automatic')) keys.add('status');
+  // A unit of time alone is not an attendance record.
+  if (keys.has('duration') && !keys.has('meetings') && !keys.has('attendance') && !keys.has('report') &&
+      /\b(?:minutes|minutos)\b/.test(normalized) && !/\b(?:joined|attended|participants?|participantes?)\b/.test(normalized)) {
+    keys.delete('records');
+    keys.delete('duration');
+  }
   if ((keys.has('report') || keys.has('records') || keys.has('meetings') && keys.has('count') && !keys.has('room')) && !keys.has('direct')) keys.add('attendance');
   // A recording's duration is not a participant's attendance time.
   if (keys.has('recording') || keys.has('transcript')) keys.delete('attendance');
   if (keys.has('attendance') && keys.has('count') && !keys.has('duration')) keys.add('detail');
   if (keys.has('speech') && keys.has('meetings')) keys.add('transcript');
   if (keys.has('folder') && keys.has('count')) keys.add('detail');
-  if (keys.has('calendar') && /\b(?:second|additional|alternate|non-default) calendar|calendario (?:alternativo|adicional|secundario)|サブ(?:カレンダー|予定表)|既定以外/.test(normalized)) keys.add('named');
+  if (keys.has('calendar') && /\b(?:second|additional|alternate|non-default) calendar|segundo calendario|calendario (?:alternativo|adicional|secundario)|サブ(?:カレンダー|予定表)|既定以外/.test(normalized)) keys.add('named');
   if (keys.has('event') && /\b(location|where|reminder|this|that|esta|este|donde|lugar|recordatorio)\b|場所|通知|この予定/.test(normalized)) keys.add('detail');
-  if (keys.has('view') && /\b(schedule|agenda|calendar|calendario|outlook)\b|予定/.test(normalized)) keys.add('calendar');
+  if (keys.has('view') && (/\b(schedule|agenda|calendar|calendario)\b|予定/.test(normalized) || !keys.has('note') && /\boutlook\b/.test(normalized))) keys.add('calendar');
   if (keys.has('direct')) keys.delete('member');
   if (keys.has('instances')) keys.delete('detail');
   if (keys.has('view') && keys.has('calendar') && !/\b(free|busy|availability|disponibilidad)\b|空き/.test(normalized)) keys.delete('schedule');
@@ -325,18 +335,24 @@ export function intent(text: string, tokens: string[]) {
   if (keys.has('calendar') || keys.has('contact') || keys.has('lookup') && !keys.has('shared')) keys.delete('mail');
   if (keys.has('mail') && keys.has('shared')) keys.add('delegatedInbox');
   // Ignore politeness markers as action words (notably “would like to”).
-  const words = normalized === original ? tokens.map(plain) : normalized.match(/[a-z0-9]+/g) ?? [];
+  // The infinitive describing the work in a task is not an instruction
+  // to perform that work when updating a checklist.
+  let commandText = keys.has('step') ? normalized.replace(/\b(?:tarea|paso) de [a-z]+[aei]r\b/g, '') : normalized;
+  // Metadata compounds describe the message. Keep any separate delivery verb.
+  commandText = commandText.replace(/送信(?=(?:した|された)?(?:日|時刻|時間|者|済み?|元|先|履歴|状況|状態))/gu, '');
+  const words = commandText === original ? tokens.map(plain) : commandText.match(/[a-z0-9]+/g) ?? [];
   const phrase = '_' + words.join('_') + '_';
   const acts = new Set<string>();
   for (const [verb, aliases] of commands) {
     if (aliases.some(word => {
       if (word.includes('_')) return phrase.includes('_' + word + '_');
-      if (/[^a-z]/.test(word)) return normalized.includes(word);
+      if (/[^a-z]/.test(word)) return commandText.includes(word);
       if (words.includes(word)) return true;
       if (word.length < 5 || !/[aei]r$/.test(word)) return false;
       const imperative = word.replace(/[ei]r$/, 'e').replace(/ar$/, 'a');
       return words.some(token => {
-        const stem = token.replace(/(?:les?|me|nos|s)$/, '');
+        // Spanish imperatives may carry both indirect and direct object pronouns.
+        const stem = token.replace(/(?:(?:se|me|nos)?l[oa]s?|les?|me|nos|s)$/, '');
         return token === imperative || stem === imperative || stem.replace('ue', 'o').replace('ie', 'e') === imperative;
       });
     })) acts.add(verb);
@@ -346,6 +362,7 @@ export function intent(text: string, tokens: string[]) {
   if (keys.has('rule') && /仕分け(?:の)?ルール/.test(normalized) && !/移動|移し|仕分けし/.test(normalized))
     acts.delete('move');
   if (noDelivery) acts.delete('send');
+  if (keys.has('chat') && acts.has('quote') && !keys.has('channel')) keys.delete('reply');
   if ((keys.has('message') || keys.has('mail')) && /\b(?:get|have|leave|make)\b.*\bready\b/.test(normalized))
     acts.add('create');
   if (keys.has('rule') && /\b(turn|switch)\b.*\boff\b/.test(normalized)) acts.add('disable');
@@ -397,7 +414,7 @@ export function intent(text: string, tokens: string[]) {
   // Naming has a direct object and a result value. "Call" on its
   // own can instead refer to a meeting or a phone call.
   const nameable = ['task', 'bucket', 'plan', 'step', 'folder', 'note', 'list', 'item', 'category'].some(k => keys.has(k));
-  const nameResult = /^(?:call|name|title|llama(?:r)?(?: a)?|nombra) (?:the|this|that|my|our|esta|este|esa|ese|mi|la|el)\b|\b(?:ponle|dale|asigna|give)\b.*\b(?:nombre|titulo|name|title)\b|(?:名|名称|タイトル|名前)を.+(?:にし|に変更|とし)|(?:という|の)(?:名称|名前|タイトル)にし|と名付け/u.test(normalized);
+  const nameResult = /\b(?:ponle|dale) value a\b|\b(?:debe|tiene que) llamarse\b|を\s*value\s*に(?:変更|変え)|^(?:call|name|title|llama(?:r)?(?: a)?|nombra) (?:the|this|that|my|our|esta|este|esa|ese|mi|la|el)\b|\b(?:ponle|dale|asigna|give)\b.*\b(?:nombre|titulo|name|title)\b|(?:名|名称|タイトル|名前)を.+(?:にし|に変更|とし)|(?:という|の)(?:名称|名前|タイトル)にし|と名付け/u.test(normalized);
   if (nameable && nameResult && !acts.has('create')) acts.add('rename');
   if (keys.has('task') && /\bcross\b.*\boff\b|\b(?:tachar|tacha|terminar|termina)\b|完了に|済みに/u.test(normalized)) acts.add('complete');
   if (keys.has('comment') && /コメント(?:を(?:入れ|付け|残)|し|する)/.test(normalized)) acts.add('post');
@@ -418,7 +435,7 @@ export function intent(text: string, tokens: string[]) {
     acts.add('reply');
     acts.delete('edit');
   }
-  if (!noDelivery && /^email\s.*\bto\b/.test(text)) acts.add('send');
+  if (!noDelivery && /^email\s.*\bto\b/.test(normalized)) acts.add('send');
   if (/^draft\s/.test(text)) acts.add('create');
   if (keys.has('reply') && acts.has('create')) acts.add('reply');
   // In noun phrases, post/reply/reaction describe an existing object.
@@ -454,7 +471,7 @@ export function intent(text: string, tokens: string[]) {
     !(keys.has('mail') && acts.has('recall') || keys.has('draft') && acts.has('edit'));
   const inspectObject = retrieval || /^(?:identify|find out|verify|inspect|look at|comprueba|averigua|verifica|consulta|mira)\b/u.test(normalized) ||
     /^check\b/.test(normalized) && !keys.has('step') && !(keys.has('task') && /\boff\b/.test(normalized));
-  const readContent = !acts.has('unhide') && /(?:読んで|読ませて|読み上げ(?:て|たい)?|表示して|教えて|見せて|調べて|確認して)(?:ください|下さい|ほしい)?[。.!]?$/.test(normalized);
+  const readContent = !acts.has('unhide') && /(?:一覧(?:にし(?:て|たい)|で|表示して)|探して|検索して|抽出して|読んで|読ませて|読み上げ(?:て|たい)?|表示して|教えて|見せて|調べて|確認して)(?:ください|下さい|ほしい)?[。.!]?$/.test(normalized);
   const inspection = readContent || inspectObject || /^(?:check|see|determine|confirm|revisa)\s+(?:whether|if|that|si|que|el estado)\b|か(?:どうか|知りたい|確認|調べ)/u.test(normalized);
   const stateTime = /(?:作成|変更|チェック|更新|削除|追加|完了)(?:した|された)?(?:日|日時|時間|時刻)|(?:はいつ|いつ.*(?:した|された))/u.test(normalized);
   const question = /(?:どこ|誰|どれ|何|いつ|どう)[^。?!]*[?？]$/u.test(normalized) || keys.has('count') && /(?:教え|表示|数え|調べ|知りたい)/.test(normalized) || /^(?:how (?:much|far|often|many|long)|¿(?!puedes\b|podrias\b|quieres\b))|(?:何(?:件|人|個|回)|いくつ|どこまで|どれだけ|いつから|どんな|どうなっ)|(?:た|る|い|す|か)\?$/u.test(normalized);
@@ -468,7 +485,7 @@ export function intent(text: string, tokens: string[]) {
     !keys.has('todo') && !keys.has('planner');
   const prerequisite = /\b(?:before|prior to|antes de)\b|前に/u.test(request) &&
     /[?¿]|(?:check|see|find|show|dime|ver|busca|comprueba)\b|確認|見て|調べ|教えて/u.test(request);
-  const readOnly = prerequisite || describesAction(polarity) || inquiry || enumerate || /^(?:[¿]?(?:what|when|where|which|who|whose|why|did|has|have|should|show|tell me|let me see|see|know|look up|list|find|read|view|que|quienes?|cual|cuales|cuando|cuant[oa]s?|donde|muestrame|muestra|ver|busca|lee|ensename|dime|consulta)\b|how\s+(?:many|did|long|has))|\b(?:never|do not|don't|without|sin|no)\b|(?:した(?:の|か|時|履歴|？|$)|された(?:の|か|時|履歴|？|$)|している|ですか|見せ|確認|読みたい|知りたい|見たい|しない|せず|しなく|履歴)/u.test(polarity);
+  const readOnly = prerequisite || describesAction(polarity) || inquiry || enumerate || /^(?:[¿]?(?:what|when|where|which|who|whose|why|did|has|have|should|show|tell me|let me see|see|know|look up|list|find|search|read|view|que|quienes?|cual|cuales|cuando|cuant[oa]s?|donde|muestrame|muestra|ver|busca|lee|ensename|dime|consulta)\b|how\s+(?:many|did|long|has))|\b(?:never|do not|don't|without|sin|no)\b|(?:した(?:の|か|時|履歴|？|$)|された(?:の|か|時|履歴|？|$)|している|ですか|見せ|確認|読みたい|知りたい|見たい|しない|せず|しなく|履歴)/u.test(polarity);
   // A descriptive adjective or an object is insufficient evidence for a change.
   if (acts.has('edit') && keys.has('draft')) acts.delete('create');
   const existingNotebook = keys.has('notebook') && keys.has('note') && !keys.has('page') && !keys.has('section') &&
@@ -484,7 +501,7 @@ export function intent(text: string, tokens: string[]) {
   const otherCalendar = (keys.has('calendar') && keys.has('named')) || /\b(?:(?:other|another|secondary|additional|named|non-default) calendar|otro calendario|calendario (?:secundario|adicional))\b|(?:別の|他の|既定以外の)(?:予定表|カレンダー)/u.test(normalized);
   const calendar = calendarAction && (keys.has('shared') || keys.has('group') || keys.has('reminder') ? 'unsupported' :
     (otherCalendar ? 'named.' : '') + calendarAction);
-  const newPage = /\b(?:new|fresh|another|create|start|nueva|otra|crear?)\s+(?:onenote |de )?(?:page|pagina)\b|新(?:規|しい)ページ|ページを(?:作成|作っ)/.test(normalized);
+  const newPage = /\b(?:create|make|start|crear?|haz|inicia) (?:a |the |una? |la )?(?:new |nueva |onenote )?(?:page|pagina)\b|\b(?:new|fresh|another|create|start|nueva|otra|crear?)\s+(?:onenote |de )?(?:page|pagina)\b|新(?:規|しい)ページ|ページを(?:作成|作っ)/.test(normalized);
   const append = !newPage && /\b(?:append|appendix|paragraph|at the (?:end|bottom)|(?:at|to) the foot|existing (?:\w+ )?page|pagina existente|al pie|notes? to|line to|text to|texto a|parrafo|al final|texto|page content)\b|追記|書き足|末尾|最下部|既存のページ|文章|段落|テキスト/u.test(normalized);
   if (append && keys.has('page') && !readOnly && /\bappend\b|追記|書き足/.test(normalized)) acts.add('create');
   const document = !readOnly && (homeDocument(normalized, keys, acts) || workbookChange(normalized, keys, acts));

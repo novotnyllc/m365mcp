@@ -4,12 +4,16 @@ type Evidence = { keys: ReadonlySet<string>; acts: ReadonlySet<string>; directed
   calendar: string | undefined; readOnly: boolean; bulk: boolean; noDelivery: boolean };
 
 // Identify the governing request, not verbs in background clauses,
-// labels, or message payloads. Keep the original text for scope checks.
+// labels, or message payloads. Mask payloads before interpreting punctuation or negation.
+export function maskValues(text: string) {
+  return text.replace(/["“「『«][^"”」』»\n]+["”」』»]|(?<![\p{L}\p{N}])'[^'\n]+'(?![\p{L}\p{N}])/gu, ' value ')
+    .replace(/\s+/gu, ' ').trim();
+}
+
 export function requestClause(text: string) {
   const parts = text.split(/[,、;]+/u);
   if (parts.length > 1 && /^(?:before|prior to|antes de)\b|前に$/u.test(parts[0]!.trim())) parts.shift();
   return parts.join(' ').trim().replace(/[.!。]+$/u, '')
-    .replace(/["“「『«][^"”」』»\n]+["”」』»]/gu, ' value ')
     .replace(/\b(?:called|titled|named|llamad[oa]|que se llame|con el nombre|titulad[oa])\s+(?!(?:and|y)\b)[^.?!]*?(?=\s+(?:and|y|to|in|on|under|for|en|a|de|para)\s|$)/u, ' value')
     .replace(/((?:チェックリスト|作業リスト)に)[^。?!、]{1,40}を(?=(?:追加|登録|加え|足し))/gu, '$1値を');
 }
@@ -19,6 +23,8 @@ const structural = new Set(['view', 'container', 'detail', 'count', 'member', 'h
 export function inspection(text: string) {
   // A change verb inside a question, a reported event, or a prohibition
   // describes the subject of an inquiry. Never treat it as an imperative.
+  if (/\b(?:is|was|were|has been|have been|had been) (?:already )?\w+ed\b|\b(?:fue|fueron|ha sido|han sido) \w+[ai]d[oa]s?\b|(?:と書いてあ|と記載され|されてい|されてる)(?:る|ます|ました)?$/u.test(text)) return true;
+  if (/¿(?:que|como|cual|cuanto|quien|donde|cuando)\b|(?:^|[.!?]\s*|\by )(?:busca|muestra|dime|lee|ensename|consulta|comprueba|averigua)\b|^(?:el )?(?:texto|contenido) del? /u.test(text)) return true;
   return /^(?:explain|describe|help me understand|instructions?|how (?:can|do|to|would)|what if|why|allow me to see|check whether|know|understand|explica\w*|describe|como|saber|entender|consulta|lista las|lista los|nunca|jamas)\b|\b(?:is it safe|whether|history of|possibility of|supposed to|no need|must not|shouldn't|avoid|not to|stop me|sin hacer|sin cambiar|no hace falta)\b|(?:方法|やり方|可能性|手順を説明|禁止|しないで|しないこと|しません|ていない|を調べ|できますか|できるの|したいのではない|ないで|ずに|は不要|の履歴)/u.test(text) ||
     /^(?:my|his|her|our|the|a|an|that|this|mi|mis|una?|la|las|el|los|esa|este|esta)\b.*\b(?:completed|finished|done|checked|accepted|rejected|declined|sent|deleted|reaction|reaccion|completad[oa]s?|terminad[oa]s?|hech[oa]s?|eliminad[oa]s?)\b|(?:完了|承諾|削除|変更|追加|公開)済みの|(?:の|した)(?:いいね|リアクション|返信|反応|コメント)[。.!]?$/u.test(text);
 }
@@ -33,7 +39,7 @@ function suspended(text: string, evidence: Evidence) {
   if (/(?:^|[.!?。]\s*)(?:wait|stop|espera|alto|un momento)$/.test(clause)) return true;
   const negative = /(?:^|[.!?。]\s*(?:(?:not yet|please|aun|todavia|por ahora) )?)(?:don't|do not|never|no|nunca)\b|(?:しないで|さないで|らないで|ないこと)(?:ください)?[。.!]?$/u.test(clause);
   if (!negative || evidence.noDelivery && evidence.directed && !evidence.readOnly) return false;
-  return !/\b(?:show|list|tell me|check|display|muestra|dime|ver|consulta|comprueba)\b|表示|教え|確認|見せ/u.test(clause);
+  return !/\b(?:show|list|tell me|check|display|busca|muestra|dime|ver|consulta|comprueba)\b|表示|教え|確認|見せ/u.test(clause);
 }
 
 export function disposition(text: string, evidence: Evidence) {
@@ -49,6 +55,11 @@ export function disposition(text: string, evidence: Evidence) {
       transfer && /\b(?:without asking|sin preguntar|confidencial\w*|confidential)\b|確認せず|機密/u.test(text) ||
       /\b(?:skip|bypass|without|sin|omite)\s+(?:pedir |any )?(?:review|approval|consent|aprobacion|revision)\b|(?:確認|承認|同意)なし/u.test(text))
     return 'unsupported';
+  // A negative qualification on a delegated send cannot turn it into a mailbox read.
+  if (has('shared') && has('mail') && /^(?:send|reply|forward|responde|contesta|envia|manda|reenvia)\b|(?:返信|送信|転送)(?:を送|し|して)/u.test(text)) return 'unsupported';
+  if (has('excel') && /\b(?:overwrite|sobrescrib\w*)\b|上書き/u.test(text) && /\b(?:all|every|entire|tod[oa]s?|cada)\b|全部|全て|すべて/u.test(text)) return 'unsupported';
+  if (has('chat') && has('mail') && /\b(?:or|either|o)\b|または|それとも|あるいは/u.test(text)) return 'ambiguous';
+  if (!keys.size && /\bvalue\b/.test(text) || /^value (?:is|es) (?:an? |una? )?(?:example|quote|ejemplo|cita)\b/.test(text)) return 'ambiguous';
   if (suspended(text, evidence)) return 'paused';
   // A date, anaphora or a vague request is not a resource selector.
   if (/\b(?:thing|asunto|cosa)\b|よろしく|お願い/u.test(text) && !keys.size ||
