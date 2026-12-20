@@ -2,7 +2,9 @@ import { driveItem } from "./workbook-drive.ts";
 import { createHash } from "node:crypto";
 import type { ReadSpec } from "./contracts.ts";
 import { booleanFunctions } from "./boolean-functions.ts";
+import { dateFunctions } from "./date-functions.ts";
 import { numericFunctions } from "./numeric-functions.ts";
+import { textFunctions } from "./text-functions.ts";
 import type { resolveReferences } from "./references.ts";
 import { GraphError, object } from "./mail.ts";
 import { checkNamedFile, rootChecks } from "./file-evidence.ts";
@@ -46,13 +48,44 @@ export function workbookHelpers(consumer: string, authority: string, version: Ve
 
 // The metadata leaves function parameters untyped. Only these reviewed scalar
 // signatures are accepted, at full arity and without ranges or expressions.
-function signature(name: string) {
+type Leaf = "boolean" | "number" | "text";
+type Result = "boolean" | "number" | "string";
+type Signature = { keys: readonly string[]; input: (key: string) => Leaf; output: Result; local: (key: string) => string };
+const same = (key: string) => key;
+function signature(name: string): Signature | undefined {
+  const written = Object.hasOwn(textFunctions, name) ? textFunctions[name] : undefined;
+  if (written) {
+    const { keys, text, result } = written;
+    return { keys, input: key => text.includes(key) ? "text" : "number", output: result === "text" ? "string" : result, local: same };
+  }
+  const dated = Object.hasOwn(dateFunctions, name) ? dateFunctions[name] : undefined;
+  if (dated) {
+    // The days360 flag is named method on the wire, a name no caller argument may carry.
+    // This one function takes it as european instead, and no other name is translated.
+    return { keys: dated, input: key => ["calcMethod", "method"].includes(key) ? "boolean" : "number", output: "number",
+      local: name === "days360" ? key => key === "method" ? "european" : key : same };
+  }
   const flags = Object.hasOwn(booleanFunctions, name);
   const keys = flags ? booleanFunctions[name] : Object.hasOwn(numericFunctions, name) && numericFunctions[name];
   if (!keys) return;
-  const input = (key: string) => flags && ["logical", "cumulative", "noSwitch"].includes(key) ? "boolean" : "number";
-  const output: "boolean" | "number" = ["not", "isEven", "isOdd"].includes(name) ? "boolean" : "number";
-  return { keys, input, output };
+  return { keys, input: key => flags && ["logical", "cumulative", "noSwitch"].includes(key) ? "boolean" : "number",
+    output: ["not", "isEven", "isOdd"].includes(name) ? "boolean" : "number", local: same };
+}
+
+// Text is only ever sent as a function argument, never as cell content. Text that a
+// spreadsheet could read as the start of a formula is still refused before any request,
+// which also refuses harmless text such as a leading minus sign.
+function checkArguments(body: string, pin: Signature) {
+  let sent: unknown;
+  try { sent = JSON.parse(body); } catch { throw new GraphError("invalid_arguments"); }
+  if (!object(sent) || Object.keys(sent).length !== pin.keys.length) throw new GraphError("invalid_arguments");
+  for (const key of pin.keys) {
+    const value = Object.hasOwn(sent, key) ? sent[key] : undefined;
+    const leaf = pin.input(key);
+    if (leaf === "number" ? typeof value !== "number" || !Number.isFinite(value) :
+      leaf === "boolean" ? typeof value !== "boolean" :
+        typeof value !== "string" || !value.length || /^\s*[=+\-@＝＋－＠]/u.test(value)) throw new GraphError("invalid_arguments");
+  }
 }
 
 export function validateCalculation(spec: Extract<ReadSpec, { method: "POST" }>) {
@@ -65,13 +98,13 @@ export function validateCalculation(spec: Extract<ReadSpec, { method: "POST" }>)
       spec.documentation !== "workbook" || spec.paging !== "single" || spec.produces || spec.schedule !== undefined ||
       spec.sideEffectFree !== "Evaluate only explicit scalar arguments in a non-persistent workbook session." ||
       Object.keys(spec.body).length !== pin.keys.length ||
-      !pin.keys.every(key => spec.body[key] === key && spec.args?.[key] === pin.input(key)) ||
+      !pin.keys.every(key => spec.body[key] === pin.local(key) && spec.args?.[pin.local(key)] === pin.input(key)) ||
       Object.keys(spec.fields).length !== 2 || !object(value) || !object(error) ||
       Object.keys(value).length !== 1 || !("nullable" in value) || value.nullable !== pin.output ||
       Object.keys(error).length !== 1 || !("nullable" in error) || error.nullable !== "string") throw new Error("Invalid workbook function");
 }
 
-export function calculationResult(data: Record<string, unknown>, result: "boolean" | "number") {
+export function calculationResult(data: Record<string, unknown>, result: Result) {
   const { value, error } = data;
   const id = data["@odata.id"];
   const type = data["@odata.type"];
@@ -80,7 +113,8 @@ export function calculationResult(data: Record<string, unknown>, result: "boolea
       id !== undefined && (typeof id !== "string" || !/^[^\p{Cc}\p{Cs}]{1,2048}$/u.test(id))) {
     throw new GraphError("provider_error");
   }
-  if (error === null && typeof value === result && (result === "boolean" || Number.isFinite(value))) return { value, error };
+  if (error === null && typeof value === result && (result === "boolean" ||
+      (typeof value === "string" ? /^[^\p{Cc}\p{Cs}]{0,1024}$/u.test(value) : Number.isFinite(value)))) return { value, error };
   if (value === null && typeof error === "string" && error.length && error.length <= 256) {
     return { value, error: "calculation_failed" };
   }
@@ -88,7 +122,7 @@ export function calculationResult(data: Record<string, unknown>, result: "boolea
 }
 
 export type WorkbookCall = {
-  method: "GET" | "POST"; url: string; body?: string; calculation?: "number" | "boolean"; status: 200 | 201 | 204; session?: string; deadline: number;
+  method: "GET" | "POST"; url: string; body?: string; calculation?: Result; status: 200 | 201 | 204; session?: string; deadline: number;
 };
 
 // The default-drive item GET is only attempted with a reference from an existing
@@ -129,10 +163,12 @@ export async function readWorkbook(url: string, proof: Awaited<ReturnType<typeof
   };
   const root = endpoint(item) + "/workbook/";
   const functions = root + "functions/";
-  const calculation = url.startsWith(functions) ? signature(url.slice(functions.length))?.output : undefined;
+  const pin = url.startsWith(functions) ? signature(url.slice(functions.length)) : undefined;
+  const calculation = pin?.output;
   if (!url.startsWith(root) || (body === undefined ? url.startsWith(functions) : !calculation || version !== "v1.0")) {
     throw new GraphError("invalid_arguments");
   }
+  if (body !== undefined && pin) checkArguments(body, pin);
   const before = await check();
   const opened = await send({ url: endpoint(begin.path), deadline, method: begin.method,
     body: JSON.stringify(begin.body), status: 201 });
