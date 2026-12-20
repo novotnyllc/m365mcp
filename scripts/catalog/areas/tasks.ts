@@ -288,15 +288,16 @@ function equivalentRead(sourceId: string, reason: string): Resolution {
   return { ...transport, version: "beta", sourceId, transportId: transport.id, kind: "alternate", reason };
 }
 
-function change(sourceId: string, familyEffect: string, preflightId: string, op: string, reason: string) {
+function change(sourceId: string, familyEffect: string, preflightId: string | null, op: string, reason: string) {
   const contract = changes.find(entry => entry.right.id === op);
   assert(contract, "missing reviewed Tasks change " + op);
   const { transport, preflights: [read] } = contract;
-  assert(read);
+  if (!preflightId) assert(op === "tasks.todo.createList" && !read);
+  else assert(read);
   return {
     ...transport, kind: "selected" as const, sourceId, familyEffect, transportId: op, reason,
-    preflights: [{ ...read, sourceId: preflightId, transportId: read.id,
-      reason: "Verify the selected " + read.documentation + " ID, display fields and available version before " + op + "." }],
+    preflights: read && preflightId ? [{ ...read, sourceId: preflightId, transportId: read.id,
+      reason: "Verify the selected " + read.documentation + " ID, display fields and available version before " + op + "." }] : [],
   };
 }
 
@@ -348,6 +349,8 @@ export const resolutions: readonly Resolution[] = [
     "Follow only the documented signed-in assignment route. Keep state private and discard details even when the service expands them."),
   selected("v1.0:planner.tasks.GetDetails", "Verify the task ID and project bounded checklist and reference values without exposing map keys."),
   selected("beta:planner.tasks.ListMessages", "Check the parent, restrict skipToken paging and display plain text only from live messages."),
+  change("v1.0:me.todo.CreateLists", "create", null, "tasks.todo.createList",
+    "Create only a named list in the signed-in account. Require a new ID and matching display name without accepting a parent."),
   change("v1.0:me.todo.UpdateLists", "update", "v1.0:me.todo.GetLists", "tasks.todo.renameList",
     "Update only displayName on the signed-in list route after checking the current name."),
   change("v1.0:me.todo.lists.CreateTasks", "create", "v1.0:me.todo.GetLists", "tasks.todo.createTask",
@@ -364,6 +367,10 @@ export const resolutions: readonly Resolution[] = [
     "tasks.todo.deleteStep", "The delete metadata exposes If-Match. Reject any step without its own ETag."),
   change("v1.0:planner.UpdatePlans", "rename", "v1.0:planner.GetPlans", "tasks.planner.renamePlan",
     "The plan update reference requires If-Match even though the generated header list omits it. Send title only."),
+  change("v1.0:planner.CreateTasks", "create or assign", "v1.0:planner.GetPlans", "tasks.planner.createTask",
+    "Bind planId to the verified plan and add only the title. No assignee or bucket input is accepted."),
+  change("v1.0:planner.CreateBuckets", "create", "v1.0:planner.GetPlans", "tasks.planner.createBucket",
+    "Add a named bucket to the verified plan with the documented fixed order hint. Require the matching plan ID in the receipt."),
   change("v1.0:planner.UpdateBuckets", "update", "v1.0:planner.GetBuckets", "tasks.planner.renameBucket",
     "Check the bucket's own name and ETag and update only name."),
   { ...change(...plannerEdit, "tasks.planner.renameTask", "Send only title against the verified Planner task ETag."),

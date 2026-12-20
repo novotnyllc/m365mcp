@@ -6,6 +6,7 @@ const labels = new Map<string, [string, string, string]>([
   ["Drive", ["Your business drive ID", "Id. de tu unidad de trabajo", "自分の職場用ドライブ ID"]],
   ["Site", ["Site ID", "Id. del sitio", "サイト ID"]],
   ["Parent ID", ["Parent ID", "Id. del elemento superior", "親項目 ID"]],
+  ["Folder path", ["Folder path in this drive", "Ruta de la carpeta en esta unidad", "このドライブ内のフォルダーのパス"]],
   ["Folder", ["Destination folder", "Carpeta de destino", "保存先フォルダー"]],
   ["File", ["File to replace", "Archivo que se reemplazará", "置き換えるファイル"]],
   ["Item ID", ["Item ID", "Id. del elemento", "項目 ID"]],
