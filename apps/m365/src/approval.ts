@@ -210,6 +210,17 @@ function changeField({ label, value }: EffectReview["fields"][number], locale: L
         : "Teams では最終確認から実行までの間にメッセージや公開範囲が変わる場合があります。";
     }
   }
+  if (op === "mail.rules.disable") {
+    const local = (en: string, es: string, ja: string) => ({ en, es, ja })[locale];
+    if (label === "ruleId") return { label: local("Rule ID", "Id. de regla", "ルール ID"), value };
+    if (label === "Current displayName") return { label: local("Inbox rule", "Regla de la bandeja de entrada", "受信トレイのルール"), value };
+    if (label === "Current isEnabled" || label === "New isEnabled") {
+      const current = label === "Current isEnabled";
+      if (value !== String(current)) throw new Error("Unexpected rule state");
+      return current ? { label: local("Current state", "Estado actual", "現在の状態"), value: local("Enabled", "Activada", "有効") }
+        : { label: local("New state", "Nuevo estado", "変更後の状態"), value: local("Disabled", "Desactivada", "無効") };
+    }
+  }
   if (op === "tasks.planner.createTask" || op === "tasks.planner.createBucket") {
     const translated = plannerCreateLabels.get(label);
     if (translated) return { label: translated[index], value };
