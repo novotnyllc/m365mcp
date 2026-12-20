@@ -36,7 +36,8 @@ export function mailbox() {
       }
       const body = await request.json();
       writes.push({ method, pathname, body });
-      if (pathname === sendPath) return new Response(null, { status: this.sendStatus });
+      // Miniflare would otherwise frame a null body as chunked, an ambiguous acknowledgment.
+      if (pathname === sendPath) return new Response(null, { status: this.sendStatus, headers: { "Content-Length": "0" } });
       assert.equal(pathname, draftPath);
       assert.equal(method, "PATCH");
       assert.equal(request.headers.get("If-Match"), current["@odata.etag"]);
@@ -117,10 +118,11 @@ export async function approvalChecks({ mail, call, sender, sibling, editor, read
   assert.match(await review(reissued, "cancel", verifySend), /canceled/i);
   await status(sender, send, "NotSent");
   assert.equal((await execute(sender, send)).status, "NotSent");
-  for (const [locale, name, warning, canceled] of [
-    ["es-ES", "Enviar mensaje ahora", /Para, Cc y Cco/, /Revisión cancelada/],
-    ["ja-JP", "今すぐ送信", /宛先、Cc、Bcc/, /確認をキャンセルしました/],
-  ]) {
+  const localized = [
+    ["es-ES", "Enviar mensaje ahora", /Para, Cc y Cco/, /Revisión cancelada/, /Aceptado.*La entrega no está confirmada/s],
+    ["ja-JP", "今すぐ送信", /宛先、Cc、Bcc/, /確認をキャンセルしました/, /受付済み.*配信は未確認です/s],
+  ];
+  for (const [locale, name, warning, canceled] of localized) {
     const preview = await input(sender, "mail.send", message);
     const receipt = await review(await execute(sender, preview), "cancel", async page => {
       await consequence(page, name, warning);
@@ -185,6 +187,15 @@ export async function approvalChecks({ mail, call, sender, sibling, editor, read
   assert.equal(mail.writes.length, 3);
   assert.equal(mail.calls, 9); // Three writes and two version checks for each draft proposal.
 
+  for (const [locale, name, warning, , acceptedText] of localized) {
+    const request = await input(sender, "mail.send", message);
+    const result = await review(await execute(sender, request), "allow",
+      page => consequence(page, name, warning), locale);
+    assert.match(result, acceptedText);
+    await status(sender, request, "Accepted");
+  }
+  assert.deepEqual(mail.writes.slice(3), localized.map(() => mail.writes[0]));
+
   // An uncertain write must not be retried. Native validation blocks the next approval, never Cancel.
   mail.sendStatus = 502;
   const uncertain = await input(sender, "mail.send", message);
@@ -201,5 +212,5 @@ export async function approvalChecks({ mail, call, sender, sibling, editor, read
     assert.ok(await check.evaluate(box => box.validity.valueMissing));
   }), /canceled/i);
   await status(sender, another, "NotSent");
-  assert.equal(mail.writes.length, 4);
+  assert.equal(mail.writes.length, 4 + localized.length);
 }
