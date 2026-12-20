@@ -125,7 +125,7 @@ const decisions: readonly (readonly [string, Decide])[] = [
     if (!base) return;
     if (at.method === "GET" && at.rest === "/onlineMeetings" && (at.root === "communications" || at.root === "app"))
       return { ...base, task: "find online meeting by video teleconference ID",
-        exclude: { slug: "onlinemeeting-get", reason: "video teleconference ID lookup supports only an application token" } };
+        exclude: { slug: "onlinemeeting-get", reason: "request-specific footnote on a shared page: video teleconference ID lookup supports only an application token" } };
     if (at.method === "POST") return { ...base, task: "create standalone online meeting",
       note: "standalone meetings are not on a calendar; recording and transcript APIs exclude them" };
     return { ...base, note: "organizer and invited attendee tokens can read a meeting; writes are organizer-only" };
@@ -148,8 +148,9 @@ const decisions: readonly (readonly [string, Decide])[] = [
     if (!found) return;
     const base = crud(at, sourceKind(at.rest) + " " + found[2]);
     return base && { ...base, note: found[1] === "adhocCalls"
-      ? "ad hoc call media uses call recording and transcript permissions separate from meeting media"
-      : "delegated content download is organizer-only; standalone meetings have no media through this API" };
+      ? "shared page with meetings; ad hoc call media uses separate call recording and transcript permissions"
+      : "delegated content download is organizer-only; standalone meetings have no media through this API" +
+        (found[2] === "transcripts" ? "; a tenant administrator can turn off transcript access" : "") };
   }],
   ["live-event-media", at => {
     if (!/^(\/onlineMeetingConversations\/\{\}\/onlineMeeting|\/onlineMeetings\/\{\})\/(recording|alternativeRecording|broadcastRecording|attendeeReport)$/.test(at.rest)) return;
@@ -159,7 +160,7 @@ const decisions: readonly (readonly [string, Decide])[] = [
   ["meeting-attendance", at => {
     if (!/^\/onlineMeetings\/\{\}\/(attendanceReports(\/\$count|\/\{\}(\/attendanceRecords(\/\$count|\/\{\})?)?)?|meetingAttendanceReport(\/attendanceRecords(\/\$count|\/\{\})?)?)$/.test(at.rest)) return;
     const base = crud(at, "online meeting attendance");
-    return base && { ...base, note: "identifies attendees with email addresses, roles and join or leave times" };
+    return base && { ...base, note: "shared page with virtual events; identifies attendees with email addresses, roles and join or leave times" };
   }],
   ["meeting-ai-insights", at => {
     if (!/^\/onlineMeetings\/\{\}\/aiInsights(\/\$count|\/\{\})?$/.test(at.rest)) return;
@@ -206,7 +207,8 @@ const decisions: readonly (readonly [string, Decide])[] = [
       "POST reactions": ["react to conversation message", "add reaction"], "DELETE reactions": ["remove reaction", "remove reaction"] });
     if (!base) return;
     if (row.version === "v1.0" && at.method === "GET" && at.rest === "/onlineMeetingConversations/{}/messages/{}/reactions")
-      return { ...base, exclude: { slug: "engagementconversationdiscussionmessage-list-reactions", reason: "v1.0 " + appOnly } };
+      return { ...base, exclude: { slug: "engagementconversationdiscussionmessage-list-reactions",
+        reason: "v1.0 delegated permissions are listed as not available; application only" } };
     return { ...base, note: "Q&A posts are visible to event participants" };
   }],
   ["virtual-events-root", at => at.rest === "/virtualEvents" ? crud(at, "virtual events root") : undefined],
@@ -217,7 +219,7 @@ const decisions: readonly (readonly [string, Decide])[] = [
     if (at.root === "solutions" && at.method === "GET" && /^\/virtualEvents\/(webinars|townhalls)$/.test(at.rest))
       return { ...base, task: "list all " + eventKind(at.rest) + "s in organization",
         exclude: { slug: "virtualeventsroot-list-" + leaf(at.rest)?.name, reason: "organization-wide listing; " + appOnly } };
-    return base;
+    return at.method === "PATCH" && at.root === "solutions" ? { ...base, note: "only the organizer and co-organizer can change the event" } : base;
   }],
   ["virtual-event-role-lookup", at => {
     const found = /^\/virtualEvents\/(webinars|townhalls)\/getByUser(IdAnd)?Role\(/.exec(at.rest);
@@ -235,7 +237,8 @@ const decisions: readonly (readonly [string, Decide])[] = [
     const [task, effect] = found[2] === "cancel" ? ["cancel " + kind, "cancel event for attendees"]
       : found[2] === "publish" ? ["publish " + kind, "publish event to attendees"] : ["set external event information for " + kind, "link external event"];
     return { task, target: target(at, kind + "s"), effect,
-      note: found[1] === "events" ? "generic event path; pinned docs cover webinar and town hall paths" : "organizer lifecycle action" };
+      note: found[1] === "events" ? "generic event path; pinned docs cover webinar and town hall paths"
+        : found[2] === "setExternalEventInformation" ? "organizer lifecycle action" : "only the organizer can " + found[2] + " the event" };
   }],
   ["virtual-event-presenters", at => /^\/virtualEvents\/(events|webinars|townhalls)\/\{\}\/presenters(\/\$count|\/\{\})?$/.test(at.rest)
     ? crud(at, eventKind(at.rest) + " presenters", {
@@ -248,7 +251,7 @@ const decisions: readonly (readonly [string, Decide])[] = [
   ["virtual-event-session-attendance", at => {
     if (!/^\/virtualEvents\/(events|webinars|townhalls)\/\{\}\/sessions\/\{\}\/attendanceReports(\/\$count|\/\{\}(\/attendanceRecords(\/\$count|\/\{\})?)?)?$/.test(at.rest)) return;
     const base = crud(at, eventKind(at.rest) + " session attendance");
-    return base && { ...base, note: "identifies attendees with email addresses and join or leave times" };
+    return base && { ...base, note: "only the organizer or co-organizer can read; identifies attendees with email addresses and join or leave times" };
   }],
   ["virtual-event-session-roster", at => /^\/virtualEvents\/(events|webinars|townhalls)\/\{\}\/sessions\/\{\}\/(presenters|registrations)(\/\$count|\/\{\}|\((email|userId)='\{\}'\))?$/.test(at.rest)
     ? crud(at, eventKind(at.rest) + " session " + (at.rest.includes("/presenters") ? "presenters" : "registrations")) : undefined],
@@ -262,7 +265,11 @@ const decisions: readonly (readonly [string, Decide])[] = [
       ? { task: "cancel registration", target: target(at, container), effect: "cancel registration", note: "removes a registrant's seat" } : undefined;
     const base = crud(at, container, {
       "POST registrations": ["register participant", "register participant"], "DELETE registrations": ["delete registration", "delete registration"] });
-    return base && { ...base, note: "registrations hold names, email addresses and answers of other people" };
+    if (!base) return;
+    if (at.root === "solutions" && at.method === "GET" && at.rest.endsWith("/registrations"))
+      return { ...base, task: "list all registrations of " + eventKind(at.rest),
+        exclude: { slug: "virtualeventregistration-list", reason: "registrant listing; " + appOnly } };
+    return { ...base, note: "registrations hold names, email addresses and answers of other people" };
   }],
   ["virtual-event-registration-sessions", at => {
     if (!/^\/virtualEvents\/(events|webinars|townhalls)\/\{\}\/registrations\/\{\}\/sessions(\/\$count|\/\{\}|\(joinWebUrl='\{\}'\))?$/.test(at.rest)) return;
@@ -296,15 +303,16 @@ function rule(id: string, decide: Decide): Rule {
 export const area: Area = { topic: "Meetings", rules: decisions.map(([id, decide]) => rule(id, decide)) };
 
 // Each own-meeting read selects its v1.0 source. The beta row of the same path is an alternate only
-// because the pinned page, scope, query support and projected properties are identical in both versions.
+// where the pinned beta page documents the same request, scope, query support and projected properties.
+// The beta page omits the join meeting ID filter, so that lookup keeps its beta row pending.
+const betaUndocumented = new Set(["meetings.online.find"]);
 export const resolutions: readonly Resolution[] = reads.flatMap(({ transport }): Resolution[] => {
   const { id: transportId, operationId, method, path, scope, documentation, target, effect, authority, projection, paging,
     preconditions } = transport;
   const candidate = { transportId, method, path, scope, documentation, target, effect, authority, projection, paging, preconditions };
-  return [
-    { ...candidate, kind: "selected", version: "v1.0", sourceId: "v1.0:" + operationId,
-      reason: "Exact documented delegated route with the reviewed projection" },
+  const selected: Resolution = { ...candidate, kind: "selected", version: "v1.0", sourceId: "v1.0:" + operationId,
+    reason: "Exact documented delegated route with the reviewed projection" };
+  return betaUndocumented.has(transportId) ? [selected] : [selected,
     { ...candidate, kind: "alternate", version: "beta", sourceId: "beta:" + operationId,
-      reason: "Same path, page, scope, query support and projected properties in beta" },
-  ];
+      reason: "Same path, page, scope, query support and projected properties in beta" }];
 });
