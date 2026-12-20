@@ -1,3 +1,4 @@
+import { draftAction, draftProof } from "./resolution-mail-drafts.ts";
 import assert from "node:assert/strict";
 import { documentProof } from "./resolution-documents.ts";
 import { copyProof } from "./resolution-copy.ts";
@@ -28,6 +29,7 @@ export function actionProof(t: ChangeTransport): Action | undefined {
   if (p.guard === "calendar" || t.id.startsWith("calendar.")) return calendarProof(t);
   if (p.guard === "meeting" || t.id.startsWith("meetings.")) return meetingProof(t);
   if (p.guard === "teams" || t.id.startsWith("teams.")) return teamsProof(t);
+  if (draftAction(t.id)) return draftProof(t);
   if (t.id === "mail.copy") return copyProof(t);
   if (t.id === "mail.rules.disable") {
     const sourceId = "v1.0:api/messagerule-update.md#PATCH /me/mailFolders/inbox/messageRules/{}";

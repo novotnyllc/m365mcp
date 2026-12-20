@@ -1,3 +1,5 @@
+import { compileMailDraft } from "./mail-drafts.ts";
+import type { DraftOp } from "./mail-draft-review.ts";
 import { compileMailCopy } from "./mail-copy.ts";
 import { once, request } from "./mail-action-wire.ts";
 import { changeResult, effectReceipt, receiptRevision } from "./effect-receipt.ts";
@@ -13,7 +15,7 @@ import { graphObject, type GraphGrant, type MailReader } from "./transport.ts";
 const recall = "mail.recall";
 const unsubscribe = "mail.unsubscribe";
 const bulk = "mail.folders.markRead";
-export type MailActionSpec = { mailAction: typeof recall | typeof unsubscribe | typeof bulk | "mail.copy" };
+export type MailActionSpec = { mailAction: typeof recall | typeof unsubscribe | typeof bulk | "mail.copy" | DraftOp };
 
 const version = "beta";
 const method = "POST";
@@ -78,6 +80,7 @@ const folder = { id: "id", displayName: "string", wellKnownName: { nullable: "st
 export function compileMailAction(spec: MailActionSpec) {
   const op = spec.mailAction;
   check(Object.keys(spec).length === 1 && Object.hasOwn(spec, "mailAction"));
+  if (op === "mail.createReplyAll" || op === "mail.createForward") return compileMailDraft(op);
   if (op === "mail.copy") return compileMailCopy();
   check(Object.hasOwn(descriptors, op));
   const descriptor = descriptors[op];
