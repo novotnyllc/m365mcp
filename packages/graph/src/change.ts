@@ -133,6 +133,8 @@ function compileChange(descriptor: ChangeSpec) {
     if (method === "PATCH" && key !== "subject") projected[key] = scalar(key);
   }
   if (complete) projected[complete] = complete === "status" ? "string" : "number";
+  const ruleGuard = op === "mail.rules.disable" ? { isReadOnly: false, hasError: false } : undefined;
+  if (ruleGuard) Object.assign(projected, { isReadOnly: "boolean", hasError: "boolean" });
   const schema = z.strictObject(shape);
   check(schema.safeParse(example).success && (!partial || fields.some(key => key in example)));
   const read = preflight && defineRead({
@@ -149,7 +151,7 @@ function compileChange(descriptor: ChangeSpec) {
     id: op, version, method, path, operationId, documentation, scope, target, effect: "write" as const, authority: op,
     role: "change" as const, paging: "single", projection: JSON.stringify(status === 204 ? {} :
       { id: "id", ...(parentField && { [parentField]: "id" }), ...(postComment && { mentions: [] }), ...Object.fromEntries(fields.map(key => [key, scalar(key)])), ...(complete && { [complete]: projected[complete] }) }),
-    preconditions: JSON.stringify({ args, ids, consumes, fields, fixed: bucketBody ?? fixed,
+    preconditions: JSON.stringify({ args, ids, consumes, fields, ruleGuard, fixed: bucketBody ?? fixed,
       parentField, planIdFrom: inPlan ? "plannerPlanId" : undefined, guard, status, preflights }),
   });
   const limits = digest([1, transport, guidance, label.en]);
@@ -192,6 +194,11 @@ function compileChange(descriptor: ChangeSpec) {
           check(!Object.hasOwn(data, "@odata.nextLink"));
           const current = step.project(data);
           checkMailState(path, data, body);
+          if (ruleGuard) {
+            check(current.isReadOnly === false && current.hasError === false);
+            delete current.isReadOnly;
+            delete current.hasError;
+          }
           if (postComment || inPlan) check(text.safeParse(current.title).success && String(current.title).trim());
           if (complete) {
             const before = current[complete];
