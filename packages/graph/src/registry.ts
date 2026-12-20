@@ -24,7 +24,10 @@ import { reads as sharepoint } from "./reads/sharepoint.ts";
 import { membershipPlans, personalActivity, reads as tasks } from "./reads/tasks.ts";
 import { reads as teams } from "./reads/teams.ts";
 
-const pendingReads: readonly ReadContract[] = [
+const pendingReads: readonly ReadContract[] = [];
+
+// Eligible for separate consent and review in the application release snapshot.
+const candidates: readonly ReadContract[] = [
   personalActivity, membershipPlans,
   groupMembership, ...groupMailReads,
   calendarMemberLookup, ...sharedCalendarReads, peopleMemberLookup, ...sharedPeopleReads,
@@ -34,10 +37,10 @@ const pendingReads: readonly ReadContract[] = [
 // Explicit catalog evidence only. Runtime grants are selected independently.
 export const evidenceReads: readonly ReadContract[] = Object.freeze([
   ...calendar, ...excel, ...files, driveRootGet, ...officeReads, ...mail, memberLookup, ...sharedInboxReads,
-  ...meetings, ...eventReadContracts, ...onenote, ...people, ...sharepoint, ...tasks, ...teams, ...pendingReads,
+  ...meetings, ...eventReadContracts, ...onenote, ...people, ...sharepoint, ...tasks, ...teams, ...candidates, ...pendingReads,
 ]);
 
-// Keep pending reads out of the release alongside the root and redirect transports.
+// The app independently selects from the approved candidates.
 export const extraReads = Object.freeze(evidenceReads.filter(read =>
   read !== textDownload && read !== driveRootGet && !pendingReads.includes(read)));
 export const extraChanges: readonly ChangeContract[] = Object.freeze([
