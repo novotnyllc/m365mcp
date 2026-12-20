@@ -127,4 +127,9 @@ test("only creation and option changes exist; schedule edits, deletion and notif
       c.operation.op === "meetings.online.create");
   }
   assert.deepEqual(JSON.parse(create.transport.preconditions).fields, ["subject", "startDateTime", "endDateTime"]);
+  assert.deepEqual(JSON.parse(create.transport.preconditions).sealedResult,
+    { kind: "meetings.online", consumer: "meetings.online.get", lifetime: 600_000 });
+  assert.equal(JSON.parse(options.transport.preconditions).sealedResult, undefined);
+  assert.match(create.operation.result, /id\?:string/);
+  assert.doesNotMatch(options.operation.result, /id\?/);
 });
