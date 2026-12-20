@@ -303,7 +303,8 @@ export function checkTeamsView(row: unknown, op: string, tid?: string) {
   if (row["@removed"] !== undefined && !["teams.myLocale", "teams.associatedTeams", "teams.myChatMembers"].includes(op)) invalid();
   if (op === "teams.sections" || op === "teams.section") {
     if (!customSection(row) || typeof row.displayName !== "string" || row.displayName.length > 50 || !row.displayName.trim()) invalid();
-    if (op === "teams.section" && ((row.sortType !== "mostRecent" && row.sortType !== "userDefinedCustomOrder") ||
+    if (op === "teams.section" && ((row.sortType !== "mostRecent" && row.sortType !== "unreadThenMostRecent" &&
+        row.sortType !== "userDefinedCustomOrder") ||
         !timestamp.safeParse(row.lastModifiedDateTime).success)) invalid();
   }
   if (op === "teams.sectionItems") {

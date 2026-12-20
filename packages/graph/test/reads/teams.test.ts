@@ -867,7 +867,19 @@ test("custom sections exclude system sections before issuing selectors and never
   const args = { sectionId };
   const selected = await f.request("teams.section", args, path + "/" + team, {}, section);
   assert.deepEqual(selected.items, [{ id: sectionId, ...details }]);
-  for (const change of [{ sectionType: "systemDefined" }, { id: oid }, { sortType: "nameAlphabetical" }]) {
+  // beta/api/teamworksection-get.md example 1, with each valid custom sort
+  // order from beta/resources/teamworksection.md (sectionSortType).
+  const example = { "@odata.type": "#microsoft.graph.teamworkSection", id: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+    displayName: "Favorites", sectionType: "userDefined", isHierarchicalViewEnabled: false,
+    createdDateTime: "2025-01-15T10:30:00Z", lastModifiedDateTime: "2025-03-01T14:22:00Z" };
+  const picked = { sectionId: reference(await f.request(list, {}, path, {}, { value: [example] })) };
+  for (const sortType of ["mostRecent", "unreadThenMostRecent", "userDefinedCustomOrder"]) {
+    const item = await f.request("teams.section", picked, path + "/" + example.id, {}, { ...example, sortType });
+    assert.deepEqual(item.items, [{ id: picked.sectionId, displayName: example.displayName, sortType,
+      lastModifiedDateTime: example.lastModifiedDateTime }]);
+  }
+  for (const change of [{ sectionType: "systemDefined" }, { id: oid }, { sortType: "nameAlphabetical" },
+    { sortType: "unknownFutureValue" }, { sortType: "unexpected" }]) {
     await f.badPage("teams.section", args, { ...section, ...change }, "provider_error");
   }
   const op = "teams.sectionItems";
