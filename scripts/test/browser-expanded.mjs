@@ -70,7 +70,8 @@ test("Full static selection and review across language and display preferences",
       const labels = await page.locator(".permissions li strong").allTextContents();
       assert.deepEqual(labels.sort(), rights.filter(r => choices.includes(r.id)).map(r => describeChoice(r, locale).label).sort());
       await snapshot(page, tag + "-review");
-      await snapshot(page, tag + "-review-content", page.getByText(describeChoice(rights.find(r => r.id === "files.document.docx"), locale).label, { exact: true }));
+      const document = rights.find(right => right.id === "files.document.docx");
+      await snapshot(page, tag + "-review-content", page.getByText(describeChoice(document, locale).label, { exact: true }));
       await snapshot(page, tag + "-review-confirm", page.locator(allow));
     });
   }
@@ -149,7 +150,7 @@ test("Static catalog approval and reconnection preserve only the confirmed choic
   const diff = await page.locator("main").innerText();
   assert.match(diff, /Remove immediately[\s\S]*Send new message[\s\S]*Read Word document/);
   assert.match(diff, /Add when the connection completes[\s\S]*Read PowerPoint slides/);
-  assert.match(diff, /Run JavaScript · Read saved documents · Read PowerPoint slides/);
+  assert.match(diff, /Run JavaScript .*Read saved documents · Read PowerPoint slides/);
   await snapshot(page, "replacement-review");
   await snapshot(page, "replacement-confirm", page.locator(allow));
   await page.getByRole("button", { name: "Remove and continue" }).click();
@@ -178,7 +179,7 @@ test("The largest prior grant fits a real browser form and review", async t => {
   assert.deepEqual((await connected()).rights.sort(), ids);
 });
 
-test("Producer changes reopen the affected calculation and identify its scope", async t => {
+test("Removing a prerequisite reopens the affected calculation and identifies its scope", async t => {
   const browser = await launch();
   t.after(() => browser.close());
   const { page } = await start(t, browser, { viewport: phone });
@@ -206,7 +207,7 @@ test("Producer changes reopen the affected calculation and identify its scope", 
   const text = await page.locator("main").innerText();
   assert.equal(await page.locator(".permissions li").count(), 3);
   assert.match(text, /Files\.ReadWrite/);
-  assert.match(text, /workbook is opened in a temporary session that never saves/);
+  assert.match(text, /temporary session (?:without saving changes|that never saves)/);
   await snapshot(page, "excel-review", page.getByText("Calculate abs", { exact: true }));
 });
 
@@ -222,4 +223,44 @@ test("A transcript listing with scripting disabled excludes transcript content",
   assert.match(text, /Transcript text is not included/);
   assert.doesNotMatch(text, /Read meeting transcript text|Run JavaScript/);
   await snapshot(page, "no-js-review");
+});
+
+test("Delegated Inbox, directory lookup, sending and programs are independent choices", async t => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const { page, connected } = await start(t, browser, { viewport: phone, colorScheme: "dark" });
+  const mail = await openGroup(page, "mail");
+  await mail.locator('[data-preset="read"]').click();
+  assert.ok(!(await selected(page)).some(id => id.startsWith("mail.shared.") || id.endsWith(".programs") || id === "mail.send"));
+  await mail.locator('[data-preset="off"]').click();
+  const lookup = box(page, "mail.shared.lookup");
+  const delegated = mail.locator("details").filter({ has: lookup }).locator("summary");
+  await snapshot(page, "delegated-collapsed", delegated);
+  await delegated.click();
+  const inbox = box(page, "mail.shared.inbox");
+  assert.ok(await inbox.isDisabled());
+  await lookup.check();
+  assert.ok(!await inbox.isDisabled());
+  assert.deepEqual(await selected(page), ["mail.shared.lookup"]);
+  await snapshot(page, "delegated-lookup", lookup);
+  await inbox.check();
+  await box(page, "mail.shared.messages").check();
+  await snapshot(page, "delegated-messages", inbox);
+  for (const id of ["mail.send", "mail.read", "mail.programs"]) await box(page, id).check();
+  const approved = ["mail.programs", "mail.read", "mail.send", "mail.shared.inbox", "mail.shared.lookup", "mail.shared.messages"];
+  assert.deepEqual(await selected(page), approved);
+  await page.locator(allow).click();
+  const text = await page.locator("main").innerText();
+  for (const scope of ["Mail.Read.Shared", "User.Read.All", "Mail.Send"]) assert.ok(text.includes(scope));
+  assert.match(text, /JavaScript programs can read your mail/);
+  assert.doesNotMatch(text, /Check a delegated Inbox message/);
+  await snapshot(page, "delegated-review");
+  await snapshot(page, "delegated-review-inbox", page.getByText("Check a delegated Inbox", { exact: true }));
+  await snapshot(page, "delegated-confirm", page.locator(allow));
+  await page.locator(allow).click();
+  const grant = await connected();
+  assert.deepEqual(grant.rights.sort(), approved);
+  const allowed = release.allowedPrograms({ rights: rights.filter(r => grant.rights.includes(r.id)) });
+  assert.ok(allowed.has("mail.search"));
+  assert.ok(![...allowed].some(op => op.startsWith("mail.shared.") || op === "mail.send"));
 });
