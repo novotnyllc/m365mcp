@@ -315,7 +315,10 @@ const repeat = {
 // The beta page matches the v1.0 page for work or school accounts only, so the equivalence is claimed for those alone.
 const workAccountsOnly = " The equivalence covers delegated work or school accounts only. The beta page also lists" +
   " personal accounts, which the v1.0 page does not support and the read never serves, and the $top paging note exists" +
-  " only on the v1.0 page where the read runs.";
+  " only on the v1.0 page where the read runs. The equivalence is limited to the single request with the same" +
+  " projection and no continuation. The beta page carries only the generic OData query parameter statement and no" +
+  " explicit $top detail, so multi-page equivalence and a direct beta operation are not proven, and nothing was" +
+  " verified live.";
 
 function candidate(tail: string, primary: string, projection: Record<string, string>, produces: string | undefined,
   detail: string, repeats: readonly (readonly ["alternate" | "twin", "v1.0" | "beta", string, string?])[]): Resolution[] {

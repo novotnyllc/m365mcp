@@ -210,6 +210,9 @@ test("candidate proofs name only the eight list pages that carry their own Files
   const boundary = candidates.filter(proof => /work or school accounts only/.test(proof.reason));
   assert.deepEqual(boundary.map(proof => proof.sourceId), ["beta:api/table-list.md#" + lists.tables]);
   assert.match(boundary[0]?.reason ?? "", /personal accounts, which the v1\.0 page does not support and the read never serves/);
+  assert.match(boundary[0]?.reason ?? "", /single request with the same projection and no continuation/);
+  assert.match(boundary[0]?.reason ?? "", /no explicit \$top detail, so multi-page equivalence and a direct beta operation are not proven/);
+  assert.match(boundary[0]?.reason ?? "", /nothing was verified live/);
 });
 
 test("each candidate proof equals the compiled read it names", () => {
