@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { fixture } from "@m365mcp/broker/test/flow.mjs";
 import { extraReads } from "@m365mcp/graph/src/registry.ts";
+import { calendarMemberLookup, sharedCalendarReads } from "@m365mcp/graph/src/reads/calendar-shared.ts";
+import { memberLookup as peopleMemberLookup, sharedPeopleReads } from "@m365mcp/graph/src/reads/people-shared.ts";
+import { programSupported } from "../src/program-policy.ts";
 import { calculations, selections } from "@m365mcp/graph/src/reads/excel.ts";
 import { officeReads, rootSearch, textRange } from "@m365mcp/graph/src/reads/files.ts";
 import { memberLookup, sharedInboxReads } from "@m365mcp/graph/src/reads/mail-shared.ts";
@@ -666,4 +669,34 @@ test("adding new Planner sources retires all four old descendant grants, includi
     f.restart();
     assert.deepEqual(await inspect(), roots.toSorted());
   }
+});
+
+test("delegated calendar and people permissions require their own member and resource checks", async t => {
+  const contracts = [calendarMemberLookup, ...sharedCalendarReads, peopleMemberLookup, ...sharedPeopleReads];
+  assert.ok(!contracts.some(programSupported));
+  const choices = readChoices(contracts);
+  const ids = [calendarMemberLookup.right.id, peopleMemberLookup.right.id];
+  for (const language of ["en", "es", "ja"]) {
+    const html = select(choices, { language, selected: ids });
+    for (const row of choices) {
+      const { label, description } = describeChoice(row, language);
+      assert.ok(row.readChoice.separate, row.id);
+      assert.ok(html.includes(label) && html.includes(description), row.id);
+      if (!ids.includes(row.id)) assert.ok(!html.includes(`value="${row.id}" checked`));
+      if (language !== "en") assert.notEqual(description, row.description);
+      if (ids.includes(row.id)) assert.match(description, /all user profiles|todos los perfiles|全員のプロフィール/);
+      if (row.id.startsWith("calendar.shared.event")) assert.match(description, /confidential|confidenciales|社外秘/);
+      if (row.id === "people.colleague.photo") assert.match(description, /dimensions|dimensiones|縦横/);
+    }
+  }
+  const f = configure(t, choices);
+  for (const denied of [
+    [ids[0], "people.colleague.manager"], [ids[1], "calendar.shared.primary"],
+    [...ids, "calendar.shared.event"], [...ids, "people.shared.contact"],
+  ]) {
+    const draft = await f.review(denied);
+    assert.ok((await draft.text()).includes('role="alert"'));
+  }
+  const grant = await f.connect(ids);
+  assert.deepEqual((await (await f.call(grant.access_token)).json()).rights.sort(), ids.toSorted());
 });
