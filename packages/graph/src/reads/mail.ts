@@ -19,6 +19,10 @@ const inFolder = {
   args: { ...folder.args, ...message.args }, ids: { ...folder.ids, ...message.ids },
   example: { ...folder.example, ...message.example },
 };
+const location = {
+  ...own, scope: "Mail.ReadBasic", version: "beta", paging: "page", topic: "mail.folders",
+  produces: { field: "id", kind: "mail.folder" }, fields: { id: "id", displayName: "string", wellKnownName: text },
+} as const;
 const note = { args: { noteId: "id" }, ids: { "note-id": "noteId" }, example: { noteId: "noteId" } } as const;
 
 export const reads: readonly ReadContract[] = [
@@ -29,9 +33,9 @@ export const reads: readonly ReadContract[] = [
     paging: "page", example: { limit: 5 }, fields: { id: "id", subject: text, lastModifiedDateTime: text },
   }),
   defineRead({
-    ...notes, ...note, op: "mail.notes.get", path: "/me/notes/{note-id}", operationId: "me.GetNotes", documentation: "note-get",
+    ...notes, ...note, op: "mail.notes.get", revision: "2", produces: { field: "id", kind: "mail.note" }, path: "/me/notes/{note-id}", operationId: "me.GetNotes", documentation: "note-get",
     label: { en: "Read Outlook note details", es: "Ver detalles de una nota de Outlook", ja: "Outlook メモの詳細を表示" },
-    terms: "note details nota detalles メモ 詳細", description: "Read a note title, dates, categories and attachment status.",
+    terms: "note details nota detalles メモ 詳細", description: "Read a note title, dates, categories and attachment status with a temporary reference for review.",
     paging: "single", fields: {
       id: "id", subject: text, createdDateTime: text, lastModifiedDateTime: text, categories: ["string"], hasAttachments: flag,
     },
@@ -51,10 +55,11 @@ export const reads: readonly ReadContract[] = [
     paging: "page", fields: category, example: { limit: 5 },
   }),
   defineRead({
-    ...settings, op: "mail.categories.get", topic: "mail.categories", path: "/me/outlook/masterCategories/{outlookCategory-id}",
+    ...settings, op: "mail.categories.get", revision: "2", topic: "mail.categories",
+    produces: { field: "id", kind: "mail.category" }, path: "/me/outlook/masterCategories/{outlookCategory-id}",
     operationId: "me.outlook.GetMasterCategories", documentation: "outlookcategory-get",
     label: { en: "Look up an Outlook category", es: "Consultar una categoría de Outlook", ja: "Outlook の分類項目を確認" },
-    terms: "category color categoría color 分類 色", description: "Look up one of your Outlook category names and its color code.",
+    terms: "category color categoría color 分類 色", description: "Look up one Outlook category name and color code with a temporary reference for review.",
     paging: "single", fields: category, args: { categoryId: "id" }, ids: { "outlookCategory-id": "categoryId" },
     example: { categoryId: "categoryId" },
   }),
@@ -157,5 +162,29 @@ export const reads: readonly ReadContract[] = [
     terms: "automatic replies out of office respuestas automáticas ausencia 自動応答 不在",
     description: "Check the automatic reply setting and schedule. Reply text is discarded.",
     fields: { status: "string", scheduledStartDateTime: instant, scheduledEndDateTime: instant },
+  }),
+  defineRead({
+    ...location, op: "mail.folders.targets", path: "/me/mailFolders",
+    operationId: "me.ListMailFolders", documentation: "user-list-mailfolders",
+    label: { en: "Find top-level mail folders", es: "Buscar carpetas de correo principales", ja: "最上位のメールフォルダーを検索" },
+    terms: "folder names carpetas nombres フォルダー 名前", example: { limit: 5 },
+    description: "List top-level folder names and built-in names with temporary references for review.",
+  }),
+  defineRead({
+    ...location, ...folder, op: "mail.folders.childTargets", path: "/me/mailFolders/{mailFolder-id}/childFolders",
+    operationId: "me.mailFolders.ListChildFolders", documentation: "mailfolder-list-childfolders",
+    label: { en: "Find mail subfolders", es: "Buscar subcarpetas de correo", ja: "メールのサブフォルダーを検索" },
+    terms: "children subfolders subcarpetas フォルダー 子階層", matchArgs: { parentFolderId: "folderId" },
+    description: "List child folder names and built-in names with temporary references for review.",
+  }),
+  defineRead({
+    ...own, op: "mail.messages.targets", topic: "mail.messages", scope: "Mail.ReadBasic", version: "beta",
+    path: "/me/messages", operationId: "me.ListMessages", documentation: "user-list-messages", paging: "page",
+    label: { en: "List message flags and categories", es: "Ver marcas y categorías de mensajes", ja: "メッセージのフラグと分類項目を確認" },
+    terms: "categories flags followup categorías marcas seguimiento フラグ 分類", example: { limit: 5 },
+    description: "List message subjects, categories and follow-up flags with temporary references for review.",
+    produces: { field: "id", kind: "mail.message" }, fields: {
+      id: "id", subject: text, categories: ["string"], flag: { nullable: { flagStatus: "string" } },
+    },
   }),
 ];
