@@ -15,11 +15,11 @@ export const transcript = "v1.0:me.onlineMeetings.GetTranscriptsContent";
 export function mediaEvidence(t: Transport, source: Source, registry: ReadonlyMap<string, Transport>,
   lookup: (id: string) => { source: Source; group: { status: string; effect: string } } | undefined,
   pages: ReadonlyMap<string, readonly string[]>) {
-  const { binary, binaryHelpers, consumes, ids } = JSON.parse(t.preconditions);
+  const { binary, binaryHelpers, consumes, ids, args } = JSON.parse(t.preconditions);
   if (!binary) {
     assert(binaryHelpers === undefined, "orphan media helper");
     assert(!photos.has(source.id) && source.id !== transcript && source.id !== stream &&
-      source.id !== "v1.0:drives.GetItemsContent", "missing media contract");
+      source.id !== "v1.0:drives.GetItemsContent" && source.id !== "v1.0:me.onenote.GetPagesContent", "missing media contract");
     return;
   }
   assert(t.method === "GET" && t.effect === "read" && t.paging === "single" && t.authority === t.id,
@@ -28,6 +28,15 @@ export function mediaEvidence(t: Transport, source: Source, registry: ReadonlyMa
     assert(photos.get(source.id) === t.scope && t.documentation === "profilephoto-get" &&
       !binaryHelpers && (source.id === "v1.0:me.GetPhotoContent" || consumes?.contactId), "invalid photo binding");
     assert.deepEqual(JSON.parse(t.projection), { base64: "string", mediaType: "string" });
+    return;
+  }
+  if (binary === "noteText") {
+    assert(source.id === "v1.0:me.onenote.GetPagesContent" && t.documentation === "page-get" &&
+      t.scope === "Notes.Read" && t.version === "v1.0" && binaryHelpers === undefined, "invalid page text binding");
+    assert.deepEqual(ids, { "onenotePage-id": "pageId" });
+    assert.deepEqual(args, { pageId: "id" });
+    assert.deepEqual(consumes, { pageId: { kind: "onenote.page", from: ["onenote.pages"], global: true } });
+    assert.deepEqual(JSON.parse(t.projection), { text: "string" });
     return;
   }
   if (binary === "transcript") {
@@ -43,6 +52,9 @@ export function mediaEvidence(t: Transport, source: Source, registry: ReadonlyMa
     source.id === (download ? "v1.0:drives.GetItemsContent" : stream) &&
     t.documentation === (download ? "driveitem-get-content" : "driveitem-get-contentstream"),
   "unexpected file content source");
+  assert.equal(t.authority, office ? "files.document." + binary : "files." + binary, "wrong file format authority");
+  assert.deepEqual(args, { driveId: "driveId", driveItemId: "driveItemId",
+    ...(!office && { offset: "integer", length: "integer" }) }, "unexpected file arguments");
   assert.deepEqual(ids, { "drive-id": "driveId", "driveItem-id": "driveItemId" });
   assert.deepEqual(JSON.parse(t.projection), office ?
     { format: "string", text: "string", truncated: "boolean", source: "string" } :
