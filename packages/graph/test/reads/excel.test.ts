@@ -950,12 +950,13 @@ test("a named workbook that changed, moved, pages or is another file type return
   await assert.rejects(other.reader.read(other.grant, op, other.refs), { code: "invalid_arguments" });
   assert.equal(other.calls.length, 3);
 });
-// Calculators with true or false values. They are built and checked like the numeric ones and are not registered.
+// Calculators with true or false values. They are built and checked like the numeric ones. They are
+// candidates listed apart from the workbook reads, and the release pins select which of them are offered.
 const flagNames = Object.keys(booleanFunctions);
 const flag = (key: string) => ["cumulative", "noSwitch", "logical"].includes(key);
 const answers = (name: string) => ["isEven", "isOdd", "not"].includes(name);
 
-test("18 calculators with true or false values are full-arity POSTs outside the registered set", () => {
+test("18 calculators with true or false values are full-arity POST candidates listed apart from the workbook reads", () => {
   assert.equal(booleanCalculations.length, 18);
   assert.equal(Object.isFrozen(booleanCalculations), true);
   assert.deepEqual(booleanCalculations.map(read => read.operation.op), flagNames.map(name => "excel.functions." + name));
@@ -1073,8 +1074,8 @@ test("a calculator with true or false values is unavailable without its own righ
     { ...plain.refs, logical: true }));
   assert.equal(plain.calls.length, 2);
 });
-// Calculators over date serial numbers and over short text. They are built and checked like the numeric ones and
-// are not registered.
+// Calculators over date serial numbers and over short text. They are built and checked like the numeric ones.
+// They are candidates listed apart from the workbook reads, and the release pins select which of them are offered.
 type Kind = "number" | "boolean" | "text";
 const families = [
   {
@@ -1098,7 +1099,7 @@ const refused: Record<Kind, unknown[]> = {
 };
 
 for (const family of families) {
-  test(family.held.length + " " + family.title + " calculators are full-arity POSTs on their own topic outside the registered set", () => {
+  test(family.held.length + " " + family.title + " calculators are full-arity POST candidates on their own topic, listed apart from the workbook reads", () => {
     assert.equal(family.held.length, family.title === "date" ? 43 : 54);
     assert.equal(Object.isFrozen(family.held), true);
     assert.deepEqual(family.held.map(read => read.operation.op), family.names.map(name => "excel.functions." + name));
