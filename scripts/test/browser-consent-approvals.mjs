@@ -7,7 +7,7 @@ const message = {
   subject: "Review <proposal>", body: "First line\n<img src=x> & text\n" + "LongField".repeat(35),
 };
 const draft = {
-  id: "draft", changeKey: "initial", isDraft: true, subject: "Original",
+  id: "draft", "@odata.etag": 'W/"EQA+1=="', changeKey: "initial", isDraft: true, subject: "Original",
   toRecipients: message.to.map(recipient), ccRecipients: message.cc.map(recipient), bccRecipients: message.bcc.map(recipient),
   body: { contentType: "html", content: '<p>Dear Alex</p><img src="cid:sig"><blockquote>Quoted history</blockquote>' },
 };
@@ -34,7 +34,8 @@ export function mailbox() {
       if (pathname === sendPath) return new Response(null, { status: this.sendStatus });
       assert.equal(pathname, draftPath);
       assert.equal(method, "PATCH");
-      Object.assign(current, body, { changeKey: crypto.randomUUID() });
+      assert.equal(request.headers.get("If-Match"), current["@odata.etag"]);
+      Object.assign(current, body, { changeKey: crypto.randomUUID(), "@odata.etag": 'W/"' + crypto.randomUUID() + '"' });
       return Response.json(current);
     },
   };
@@ -142,7 +143,7 @@ export async function approvalChecks({ mail, call, sender, sibling, editor, read
     await consequence(page, "Update draft", /Simultaneous edits.*may be lost/);
     assert.equal(details["New subject"], edit.args.subject);
     assert.equal(details["Resulting BCC"], message.bcc[0]);
-    assert.match(details["Concurrent edits"], /Outlook cannot be locked/);
+    assert.match(details["Concurrent edits"], /checks the reviewed version.*unsynced Outlook save/);
   }), /Completed/);
   assert.equal((await status(editor, edit, "Completed")).id, draft.id);
   assert.deepEqual(mail.writes[1], { method: "PATCH", pathname: draftPath, body: { subject: edit.args.subject } });
@@ -162,9 +163,10 @@ export async function approvalChecks({ mail, call, sender, sibling, editor, read
   assert.match(await review(waiting, "allow", async page => {
     assert.equal((await fields(page))["New subject"], stale.args.subject);
     mail.current.changeKey = "externalSave";
+    mail.current["@odata.etag"] = 'W/"EQA+3=="';
   }), /Not sent.*fresh review/);
   await status(editor, stale, "NotSent");
-  assert.deepEqual(mail.current, { ...draft, subject: edit.args.subject, body: updated, changeKey: "externalSave" });
+  assert.deepEqual(mail.current, { ...draft, subject: edit.args.subject, body: updated, changeKey: "externalSave", "@odata.etag": 'W/"EQA+3=="' });
   assert.equal(mail.writes.length, 3);
   assert.equal(mail.calls, 9); // Three writes and two version checks for each draft proposal.
 
