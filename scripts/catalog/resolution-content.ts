@@ -4,8 +4,38 @@ import type { Action } from "./resolution-actions.ts";
 
 const appendPage = "v1.0:api/page-update.md#PATCH /me/onenote/pages/{}/content";
 
+const containers = new Map([
+  ["onenote.createNotebook", ["me.onenote.CreateNotebooks", "onenote-post-notebooks"]],
+  ["onenote.createSection", ["me.onenote.notebooks.CreateSections", "notebook-post-sections"]],
+  ["onenote.createSectionGroup", ["me.onenote.notebooks.CreateSectionGroups", "notebook-post-sectiongroups"]],
+]);
+
 export function pageProof(t: ChangeTransport): Action {
   const p = JSON.parse(t.preconditions);
+  const container = containers.get(t.id);
+  if (container) {
+    const root = t.id === "onenote.createNotebook";
+    assert(t.version === "v1.0" && t.target === "me" && t.method === "POST" && t.effect === "write" &&
+      t.scope === "Notes.Create" && t.operationId === container[0] && t.documentation === container[1] &&
+      t.id === "onenote." + p.notesAction && p.status === 201 && p.encoding === "application/json" &&
+      p.guard === (root ? "create" : "reread") && p.fixed === undefined, "invalid OneNote container creation");
+    assert.deepEqual(p.fields, ["displayName"]);
+    assert.deepEqual(p.ids, root ? {} : { "notebook-id": "notebookId" });
+    assert.deepEqual(p.consumes, root ? {} : { notebookId: { kind: "onenote.notebook", from: ["onenote.notebooks"] } });
+    assert.deepEqual(p.requiresRights, root ? [] : ["onenote.notebooks"]);
+    assert.deepEqual(JSON.parse(t.projection), { id: "id", displayName: "string", ...(root && { userRole: "Owner", isShared: false }) });
+    const checks = [];
+    assert.equal(t.preflights.length, root ? 0 : 1);
+    if (!root) {
+      const [lookup] = t.preflights;
+      const fields = ["id", "displayName", "lastModifiedDateTime", "userRole", "isShared"];
+      assert(lookup && lookup.path === "/me/onenote/notebooks/{notebook-id}", "missing notebook parent");
+      assert.deepEqual(JSON.parse(lookup.projection), { fields });
+      assert.deepEqual(JSON.parse(lookup.preconditions), { ids: p.ids, select: fields.join(","), userRole: "Owner", consumes: p.consumes });
+      checks.push({ scope: t.scope, sourceId: "v1.0:me.onenote.GetNotebooks", documentation: "notebook-get" });
+    }
+    return { sourceId: "v1.0:" + t.operationId, topic: "OneNote", effect: "create", checks };
+  }
   const append = t.id === "onenote.appendPage";
   const operation = append ? appendPage : "me.onenote.sections.CreatePages";
   assert((append || t.id === "onenote.createPage") && t.version === "v1.0" && t.target === "me" &&

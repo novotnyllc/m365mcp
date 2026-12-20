@@ -58,7 +58,7 @@ async function fixture(t: TestContext) {
     assert.ok(change);
     return change.plan(grant, args, reader);
   };
-  return { calls, replies, grant, create, append, sharedId, otherId, plan };
+  return { calls, replies, grant, create, append, sharedId, otherId, plan, reader };
 }
 
 test("static OneNote page descriptors compile with narrow scopes and disjoint effects", () => {
@@ -270,4 +270,14 @@ test("unknown ownership blocks creation, and ambiguous responses stay unknown", 
   replies.push(Response.json(current), Response.json({ id: "1-group", displayName: "Travel" }, { status: 200 }));
   assert.deepEqual(await effect.prepare(await effect.review(), "synthetic")(), { status: "Unknown" });
   assert.equal(calls.filter(r => r.method === "POST").length, 4);
+});
+
+test("a missing notebook proof cannot change the destination to the personal root", async t => {
+  const { plan, calls, create, reader } = await fixture(t);
+  t.mock.method(reader, "resolveChange", async () => undefined);
+  for (const action of ["createSection", "createSectionGroup"] as const) {
+    const effect = plan(action, { notebookId: create.notebookId, displayName: "Travel" });
+    await assert.rejects(effect.review(), { code: "unavailable" });
+  }
+  assert.equal(calls.length, 0);
 });

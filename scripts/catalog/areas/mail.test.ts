@@ -4,7 +4,7 @@ import { actions, reviewedActions } from "../../../packages/graph/src/changes/ma
 import { reads } from "../../../packages/graph/src/reads/mail.ts";
 import { resolveSources, trustedChanges, trustedReads, verifyPrerequisites, type Resolution } from "../resolution.ts";
 import { classify, documentationSource, families, type Source } from "../families.ts";
-import { actionResolutions, area, resolutions } from "./mail.ts";
+import { actionResolutions, area, resolutions, ruleResolution } from "./mail.ts";
 
 function operation(method: string, path: string, pages: string[] = [], version = "beta") {
   const row: Source = {
@@ -202,4 +202,40 @@ test("only named recall and unsubscribe approvals pair with the exact ordered lo
   assert.throws(() => resolve([{ ...first, preflights: first.preflights?.toReversed() }, second]));
   assert.throws(() => resolve([{ ...first, transportId: second.transportId }, second]));
   assert.throws(() => resolve(actionResolutions, trustedChanges(actions, [])));
+});
+
+test("only the three documented, separately delegated Inbox requests have shared mailbox evidence", () => {
+  for (const suffix of ["", "/messages", "/messages/{}"]) {
+    const path = "/users/{}/mailfolders('Inbox')" + suffix;
+    const request = "GET " + path;
+    const source: Source = {
+      kind: "documentation", topic: "Mail", subgroup: "shared-inbox", version: "v1.0",
+      id: "v1.0:concepts/outlook-share-messages-folders.md#" + request, method: "GET", request, path,
+      documentation: "outlook-share-messages-folders", scopes: ["Mail.Read.Shared"],
+    };
+    const family = classify(area, source);
+    assert.equal(family?.target, "named user mailbox / shared Inbox");
+    assert.equal(family?.effect, "read");
+    for (const changed of [{ scopes: ["Mail.Read"] }, { scopes: ["Calendars.Read.Shared"] }, { version: "beta" },
+      { id: "unverified" }, { request: "GET /me/messages" }, { method: "POST" }]) {
+      assert.equal(classify(area, { ...source, ...changed }), undefined);
+    }
+  }
+});
+
+test("disabling an Inbox rule binds the exact documented PATCH to a separate GET", () => {
+  const proof = ruleResolution;
+  assert.equal(proof.kind, "omission");
+  assert.equal(proof.sourceId, "v1.0:api/messagerule-update.md#PATCH /me/mailFolders/inbox/messageRules/{}");
+  assert.equal(proof.familyEffect, "automate future mail");
+  assert.equal(proof.scope, "MailboxSettings.ReadWrite");
+  const pre = JSON.parse(proof.preconditions);
+  assert.equal(pre.args.properties.isEnabled.const, false);
+  assert.deepEqual(pre.fields, ["isEnabled"]);
+  assert.deepEqual(pre.consumes.ruleId, { kind: "mail.rule", from: ["mail.rules.get"] });
+  assert.equal(proof.preflights?.length, 1);
+  const check = proof.preflights?.[0];
+  assert.equal(check?.sourceId, "v1.0:api/messagerule-get.md#GET /me/mailFolders/inbox/messageRules/{}");
+  assert.equal(check?.scope, "MailboxSettings.Read");
+  assert.equal(check?.consumer, proof.sourceId);
 });

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { classify } from "./families.ts";
 import { area } from "./areas/files.ts";
-import { calendarEvidence, noteEvidence, resourceEvidence, siteEvidence } from "./provenance-resources.ts";
+import { calendarEvidence, messageAttachmentEvidence, sharedInboxEvidence, noteEvidence, resourceEvidence, siteEvidence } from "./provenance-resources.ts";
 import type { Source } from "./families.ts";
 
 const root = "/drives/{drive-id}/root/children";
@@ -99,4 +99,40 @@ test("OneNote page content proof rejects a different selector, $value and absent
   assert.throws(() => noteEvidence("v1.0", page.replace("/me/", "/users/{id}/"), evidence));
   assert.throws(() => noteEvidence("v1.0", page.replace("/content", "/$value"), evidence));
   assert.throws(() => noteEvidence("v1.0", page, { ...evidence, pageScopes: new Map() }));
+});
+
+test("message attachment work scope is local to the exact operation and its containing resource", () => {
+  const operationId = "me.messages.GetAttachments";
+  const row: Source = { kind: "operation", version: "v1.0", id: "v1.0:" + operationId, operationId,
+    topic: "Mail", subgroup: "attachments", method: "GET", path: "/me/messages/{message-id}/attachments/{attachment-id}",
+    documentation: ["attachment-get"], scopes: [], grouped: [], selector: "me", body: false, unusual: false, parameters: [] };
+  const page = [
+    "## Permissions", "| Supported resource | Delegated (work or school account) | Delegated (personal Microsoft account) | Application |",
+    "| [message](../resources/message.md) | Mail.Read | Mail.Read | Mail.Read |", "## HTTP request",
+    "GET /me/messages/{id}/attachments/{id}",
+  ].join("\n");
+  const check = (text: string, source = row) => messageAttachmentEvidence("v1.0", text, { sources: [source], pageScopes: new Map() });
+  assert.equal(check(page).page, "v1.0:api/attachment-get.md#" + row.id);
+  assert.deepEqual(check(page).source.scopes, ["Mail.Read"]);
+  assert.deepEqual(row.scopes, []);
+  assert.throws(() => check(page.replace("Mail.Read", "Not supported")));
+  assert.throws(() => check(page.replace("[message]", "[event]")));
+  assert.throws(() => check(page.replace("/me/", "/users/{id}/")));
+  assert.throws(() => check(page, { ...row, path: row.path + "/$value" }));
+});
+
+test("delegated mail concept evidence binds three literal Inbox examples and preserves denial", () => {
+  const prefix = "GET users/{Garth-userId | Garth-userPrincipalName}/mailfolders('Inbox')";
+  const page = [
+    "Use the delegated permissions, `Mail.Read.Shared` or `Mail.ReadWrite.Shared`, to respectively read or write messages in a shared or delegated folder.",
+    "hasn't shared his Inbox nor has he delegated his mailbox those GET operations return an error in Microsoft Graph v1.0",
+    prefix, prefix + "/messages", prefix + "/messages/{id}",
+  ].join("\n");
+  const rows = sharedInboxEvidence(page).map(link => link.source);
+  assert.deepEqual(rows.map(row => row.path), ["", "/messages", "/messages/{}"].map(s => "/users/{}/mailfolders('Inbox')" + s));
+  assert(rows.every(row => row.scopes.length === 1 && row.scopes[0] === "Mail.Read.Shared"));
+  for (const change of ["Mail.Read.Shared", "those GET operations return an error", "Inbox')/messages", "v1.0"]) {
+    assert.throws(() => sharedInboxEvidence(page.replace(change, "unknown")));
+  }
+  assert.throws(() => sharedInboxEvidence(page + "\n" + prefix));
 });

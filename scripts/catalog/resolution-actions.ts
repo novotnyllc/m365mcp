@@ -19,6 +19,26 @@ export function actionProof(t: ChangeTransport): Action | undefined {
   if (t.id.startsWith("sharepoint.")) return titleProof(t);
   if (p.guard === "calendar" || t.id.startsWith("calendar.")) return calendarProof(t);
   if (p.guard === "teams" || t.id.startsWith("teams.")) return teamsProof(t);
+  if (t.id === "mail.rules.disable") {
+    const sourceId = "v1.0:api/messagerule-update.md#PATCH /me/mailFolders/inbox/messageRules/{}";
+    const lookup = "v1.0:api/messagerule-get.md#GET /me/mailFolders/inbox/messageRules/{}";
+    const [get] = t.preflights;
+    assert(t.version === "v1.0" && t.method === "PATCH" && t.operationId === sourceId && t.effect === "write" &&
+      t.documentation === "messagerule-update" && t.scope === "MailboxSettings.ReadWrite" &&
+      t.path === "/me/mailFolders/inbox/messageRules/{messageRule-id}" && p.status === 200 && p.guard === "reread" &&
+      p.fixed === undefined && p.args?.additionalProperties === false && get && get.path === t.path &&
+      get.operationId === lookup && get.scope === "MailboxSettings.Read", "unverified Inbox rule update");
+    assert.deepEqual(p.args.properties.isEnabled, { type: "boolean", const: false });
+    assert.deepEqual(p.args.required, ["ruleId", "isEnabled"]);
+    assert.deepEqual(p.ids, { "messageRule-id": "ruleId" });
+    assert.deepEqual(p.consumes, { ruleId: { kind: "mail.rule", from: ["mail.rules.get"] } });
+    assert.deepEqual(p.fields, ["isEnabled"]);
+    assert.deepEqual(JSON.parse(t.projection), { id: "id", isEnabled: "boolean" });
+    assert.deepEqual(JSON.parse(get.preconditions), { args: { ruleId: "id" }, ids: p.ids, consumes: p.consumes });
+    assert.deepEqual(JSON.parse(get.projection), { id: "id", displayName: "string", isEnabled: "boolean" });
+    return { topic: "Mail", effect: "automate future mail", sourceId,
+      checks: [{ sourceId: lookup, scope: "MailboxSettings.Read", documentation: "messagerule-get" }] };
+  }
   if (t.id === "tasks.todo.createList") {
     assert(t.version === "v1.0" && t.effect === "write" && t.method === "POST" && t.scope === "Tasks.ReadWrite" &&
       t.path === "/me/todo/lists" && t.operationId === "me.todo.CreateLists" && t.documentation === "todo-post-lists" &&
