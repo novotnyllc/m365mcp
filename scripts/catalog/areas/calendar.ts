@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { sharedCalendarReads, pendingSharedCalendarReads } from "../../../packages/graph/src/reads/calendar-shared.ts";
+import { selfCalendarReads } from "../../../packages/graph/src/reads/calendar-self.ts";
+import { calendarDeltaReads } from "../../../packages/graph/src/reads/calendar-delta.ts";
 import { reads, reminderView } from "../../../packages/graph/src/reads/calendar.ts";
 import { changes, reminderChanges } from "../../../packages/graph/src/changes/calendar.ts";
 import type { Resolution, SiblingProof } from "../resolution.ts";
-import type { Area, Family, Source } from "../families.ts";
+import type { Area, Evidence, Family, Source } from "../families.ts";
 
 // Pattern normalization groups review tasks only. It never supplies a transport or scope.
 function shape(row: Source) {
@@ -294,7 +296,77 @@ const reminderProof = {
   ...reminders, transportId: reminders.id, path: reminders.path.replace(/\{[\w-]+\}/g, "{}"),
 };
 
+// calendar-delta and event-delta document unparenthesized requests. The
+// generated /delta() functions do not inherit their proofs. A /users route
+// binds the signed-in object ID and has its own authority, never a /me alias.
+const deltaProofs = calendarDeltaReads.flatMap(({ transport: t }): Resolution[] => {
+  const path = t.path.replace(/\{[\w-]+\}/g, "{}");
+  const proof = { ...t, transportId: t.id, path };
+  const owner = t.target === "users" ? "Fix the selector to the signed-in user’s object ID." : "Use the signed-in mailbox.";
+  const reason = t.documentation === "calendar-delta" ? "Track calendar names, colors and removals only."
+    : path.endsWith("/calendarView/delta") ? "Track occurrences and exceptions in a fixed 31-day maximum window. A removal need not mean deletion."
+    : "Track only event and series times on this exact collection. Do not expand instances.";
+  const rows: Resolution[] = [{ ...proof, kind: "omission", sourceId: t.operationId, reason: owner + " " + reason }];
+  if (t.version === "v1.0") {
+    assert(t.documentation === "calendar-delta" || path.endsWith("/calendarView/delta"));
+    rows.push({ ...proof, version: "beta", kind: "alternate", sourceId: t.operationId.replace(/^v1\.0:/, "beta:"),
+      reason: "Same documented owner selector, scope, projection, range and opaque token paging. " + reason });
+  }
+  return rows;
+});
+
+// The default /users routes on v1.0 and two /me/events child routes already
+// have narrower reviewed bindings. Keep those anchors and their issuers intact.
+const selfProofs = selfCalendarReads.flatMap(({ transport: t }): Resolution[] => {
+  const owner = t.target === "users" ? "Use the signed-in user’s object ID only." : "Use the signed-in mailbox.";
+  const select: Resolution = { ...t, kind: "selected", sourceId: t.version + ":" + t.operationId, transportId: t.id,
+    reason: owner + " " + (t.documentation === "event-list-instances" ? "Match the selected series on every occurrence or exception."
+      : t.documentation === "event-list-attachments" ? "List attachment metadata only under a protected event."
+      : "Keep the listed parent chain and the exact calendar selector.") };
+  if (t.version === "beta" || t.documentation === "event-list-attachments" && t.operationId !== "users.events.ListAttachments") return [select];
+  return [select, { ...select, kind: "alternate", version: "beta", sourceId: "beta:" + t.operationId,
+    reason: "Same documented selector, delegated scope, fields, issuer chain, page policy and parameter set. " + owner }];
+});
+
+export function assertSelfEvidence(input: Evidence) {
+  const sources = new Map(input.sources.map(row => [row.id, row]));
+  for (const proof of selfProofs) {
+    assert(proof.kind === "selected" || proof.kind === "alternate");
+    const row = sources.get(proof.sourceId);
+    const page = proof.version + ":api/" + proof.documentation + ".md";
+    const scope = input.pageScopes.get(page + "#" + proof.sourceId) ?? input.pageScopes.get(page);
+    assert(row?.kind === "operation" && row.method === "GET" && row.version === proof.version && !row.body &&
+      row.id === row.version + ":" + row.operationId && row.path === proof.path && row.selector === proof.target &&
+      row.documentation.includes(proof.documentation) &&
+      row.scopes.includes(proof.scope) && scope?.includes(proof.scope) && !input.unsupported?.has(page) &&
+      input.apiRequests?.get(page)?.has("GET " + shape(row)), "unverified signed-in calendar request " + proof.sourceId);
+    const ids = [...proof.path.matchAll(/\{([\w-]+)\}/g)].map(match => match[1]);
+    const dates = /\/(?:calendarView|instances)$/.test(proof.path) ? ["startDateTime", "endDateTime"] : [];
+    const pageArgs = proof.paging === "page" ?
+      [...["top", "skip", "search", "filter", "count"].map(k => "#/components/parameters/" + k), "$orderby"] : [];
+    assert.deepEqual(row.parameters, [...ids, ...dates, ...pageArgs, "$select", "$expand"], "calendar parameters " + row.id);
+  }
+}
+
+export function assertEvidence(input: Evidence) {
+  assertSelfEvidence(input);
+  assertDeltaEvidence(input);
+}
+
+export function assertDeltaEvidence(input: Evidence) {
+  for (const proof of deltaProofs) {
+    assert(proof.kind === "omission" || proof.kind === "alternate");
+    const page = proof.version + ":api/" + proof.documentation + ".md";
+    const request = "GET " + proof.path;
+    assert(proof.sourceId === page + "#" + request && input.apiRequests?.get(page)?.has(request) &&
+      input.pageScopes.get(page)?.includes(proof.scope) && !input.unsupported?.has(page),
+    "unverified calendar delta request " + proof.sourceId);
+  }
+}
+
 export const resolutions: readonly Resolution[] = [
+  ...deltaProofs,
+  ...selfProofs,
   action("dismissReminder", "update", "Dismiss one due reminder for a corroborated event in the default calendar."),
   action("snoozeReminder", "update", "Move one due reminder to an approved future UTC time before the event starts."),
   { ...reminderProof, kind: "omission", sourceId: reminders.operationId,

@@ -61,7 +61,7 @@ const meetingGet = "meetings.online.get";
 const meetingFind = "meetings.online.find";
 const encoder = new TextEncoder();
 const [read] = rights;
-type ReadStep = { method: string; single: boolean; body?: string; mailDeltaPrefer?: string };
+type ReadStep = { method: string; single: boolean; body?: string; mailDeltaPrefer?: string; outlookDelta?: "contacts" | "calendar" };
 
 // channel-list-messages also uses a single, percent-encoded token/range array.
 // Keep the provider's bytes verbatim. Reject extra fields, escapes and alternate encodings.
@@ -272,7 +272,7 @@ export class MailReader {
         if (media?.range) headers.set("Range", media.range);
         const { body } = step;
         if (workbook?.session) headers.set("Workbook-Session-Id", workbook.session);
-        if (body !== undefined) headers.set("Content-Type", "application/json");
+        if (body !== undefined || step.outlookDelta === "calendar") headers.set("Content-Type", "application/json");
         if (step.mailDeltaPrefer) headers.set("Prefer", step.mailDeltaPrefer);
         if (right === read.id && step.single) headers.set("Prefer", 'outlook.body-content-type="text"');
         const controller = new AbortController();
