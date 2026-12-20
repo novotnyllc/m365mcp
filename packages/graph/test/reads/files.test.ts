@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { trustedReads } from "../../../../scripts/catalog/resolution.ts";
-import { buildOnlyReads, itemVersions, officeReads, reads } from "../../src/reads/files.ts";
+import { buildOnlyReads, itemVersions, officeReads, pendingSearchReads, reads } from "../../src/reads/files.ts";
 
 function at(index: number) {
   const read = reads[index];
@@ -95,8 +95,13 @@ test("Office text reads stay out of the shared array and are offline-only", () =
   assert.equal(trustedReads(officeReads).length, 3);
 });
 
-test("the redirect read is build-only and absent from the shared array", () => {
+test("the redirect read is build-only evidence inside the shared evidence array", () => {
   assert.equal(buildOnlyReads.length, 1);
-  assert.equal(reads.includes(buildOnlyReads[0]!), false);
+  assert.equal(reads.includes(buildOnlyReads[0]!), true);
   assert.equal(trustedReads(buildOnlyReads).length, 1);
+});
+
+test("the offline search read is pending m365 pin and stays out of the shared array", () => {
+  assert.equal(pendingSearchReads.length, 1);
+  assert.equal(reads.includes(pendingSearchReads[0]!), false);
 });
