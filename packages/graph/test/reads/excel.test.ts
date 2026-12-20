@@ -6,7 +6,8 @@ import { trustedReads } from "../../../../scripts/catalog/resolution.ts";
 import { numericFunctions } from "../../src/numeric-functions.ts";
 import { MailReader, type GraphGrant } from "../../src/transport.ts";
 import { calculations, listNames, listTables, listWorksheets, reads, selections } from "../../src/reads/excel.ts";
-import { listDrives, rootByName, rootChildren } from "../../src/reads/files.ts";
+import { rootChecks } from "../../src/file-evidence.ts";
+import { driveRootGet, itemChildren, listDrives, rootByName, rootChildren } from "../../src/reads/files.ts";
 
 const book = "01ABCDEF";
 const args = { driveId: drive, driveItemId: book };
@@ -798,4 +799,146 @@ test("only the worksheet list accepts the exact root filename lookup as its file
   assert.deepEqual(listWorksheets.right.requiresAny, [[listDrives.operation.op], [...listings, named]]);
   assert.deepEqual(listWorksheets.right.scopes, ["Files.ReadWrite"]);
   for (const read of [listTables, listNames]) assert.deepEqual(read.right.requiresAny, [[listDrives.operation.op], listings]);
+});
+
+// A workbook found by its exact name in the drive root: the lookup seals the file's own checked metadata, so no listing is needed.
+const tid = "00000000-0000-0000-0000-000000000001";
+const sharepointIds = { tenantId: tid, siteId: "00000000-0000-0000-0000-000000000002", webId: "00000000-0000-0000-0000-000000000003",
+  listId: "00000000-0000-0000-0000-000000000004" };
+const rootItem = { id: "01ROOT", root: {}, folder: {}, parentReference: { driveId: drive }, sharepointIds };
+const namedFile = { ...meta, sharepointIds,
+  parentReference: { id: rootItem.id, driveId: drive, path: "/drives/" + drive + "/root:", siteId: sharepointIds.siteId } };
+const namedCheck = origin + item + "?%24select=" + encodeURIComponent(rootChecks.join(","));
+
+async function namedFixture(t: TestContext, found: Record<string, unknown> = namedFile) {
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  const saved = new Map<string, string>();
+  const calls: Request[] = [];
+  const all = [listDrives, driveRootGet, rootByName, rootChildren, itemChildren, listWorksheets, listTables, listNames, ...selections,
+    ...calculations];
+  const reader = new MailReader(() => ({
+    async get(_, key) { return saved.get(key); },
+    async put(_, value, _expires, verify) {
+      verify();
+      const key = String(saved.size + 1).padStart(43, "x");
+      saved.set(key, value);
+      return key;
+    },
+  }), { exec(query, ...params) { return db.prepare(query).all(...params); } }, all);
+  const grant: GraphGrant = {
+    identity: { tid, oid }, clientId: "app", lineage: "first", generation: 1,
+    revision: 1, rev: "current", policyVersion: "v1", rights: all.map(c => c.right),
+    recheck() {},
+    async dispatch(_id, prepare) { return prepare("synthetic")(); },
+  };
+  const responses: (() => Response)[] = [
+    () => Response.json({ value: [{ id: drive, name: "OneDrive", driveType: "business", owner: { user: { id: oid } } }] }),
+    () => Response.json(rootItem), () => Response.json(found),
+  ];
+  t.mock.method(globalThis, "fetch", async (req: Request) => {
+    calls.push(req);
+    return responses.shift()?.() ?? new Response(null, { status: 500 });
+  });
+  const driveId = (await reader.read(grant, listDrives.operation.op, {})).items[0]?.id;
+  const rootId = (await reader.read(grant, driveRootGet.operation.op, { driveId })).items[0]?.id;
+  const driveItemId = (await reader.read(grant, rootByName.operation.op, { driveId, driveItemId: rootId, name: found.name })).items[0]?.id;
+  const around = (read: () => Response, after: Record<string, unknown> = found, before: Record<string, unknown> = found) =>
+    responses.splice(0, responses.length,
+      () => Response.json(before), () => Response.json({ id: session, persistChanges: false }, { status: 201 }), read,
+      () => new Response(null, { status: 204 }), () => Response.json(after));
+  return { reader, grant, calls, saved, around, responses, refs: { driveId, driveItemId } };
+}
+
+test("a workbook found by exact root name lists its sheets inside one unsaved session bound to the same checked file", async t => {
+  const { reader, grant, calls, saved, around, refs } = await namedFixture(t);
+  assert.equal(calls.length, 3);
+  assert.match(String(refs.driveItemId), /^ref_/);
+  around(() => Response.json({ value: [sheet] }));
+  const result = await reader.read(grant, listWorksheets.operation.op, refs);
+  assert.equal(result.complete, true);
+  assert.equal("cursor" in result, false);
+  assert.deepEqual(result.items.map(row => [row.name, row.position, row.visibility]), [["Sheet1", 0, "Visible"]]);
+  assert.match(String(result.items[0]?.id), /^ref_/);
+  assert.doesNotMatch(JSON.stringify(result), /odata|FC034FA8|opaque|c:\{1\}|01ROOT|Budget/);
+  assert.deepEqual(calls.slice(3).map(req => [req.method, req.url, req.headers.get("Workbook-Session-Id")]), [
+    ["GET", namedCheck, null], ["POST", origin + item + "/workbook/createSession", null],
+    ["GET", origin + item + "/workbook/worksheets?%24select=id%2Cname%2Cposition%2Cvisibility&%24top=5", session],
+    ["POST", origin + item + "/workbook/closeSession", session], ["GET", namedCheck, null],
+  ]);
+  assert.equal(await calls[4]?.text(), "{\"persistChanges\":false}");
+  assert.ok(calls.every(req => !req.headers.has("Prefer") && req.redirect === "manual"));
+  // The root folder is a sealed reference here, and the file record binds that same parent. No name, tag or session is stored.
+  const records = [...saved.values()].map(record => JSON.parse(record));
+  assert.doesNotMatch(JSON.stringify(records), /opaque|c:\{1\}|Budget\.xlsx/);
+  assert.deepEqual(records.map(record => [record.kind, record.producer.id, JSON.stringify(record).includes("01ROOT")]), [
+    ["files.drive", "files.drives.list", false], ["files.driveRoot", "files.drive.root.get", true],
+    ["files.driveItem", "files.drive.root.byName.get", true], ["excel.worksheet", "excel.worksheets.list", false],
+  ]);
+  assert.deepEqual([records[2].items[0].file.kind, records[2].items[0].file.parentId], ["xlsx", "01ROOT"]);
+});
+
+test("a named workbook reference opens no other workbook read, and its sheets never cross to a listed reference", async t => {
+  const { reader, grant, calls, around, responses, refs } = await namedFixture(t);
+  around(() => Response.json({ value: [sheet] }));
+  const worksheetId = (await reader.read(grant, listWorksheets.operation.op, refs)).items[0]?.id;
+  const quiet = calls.length;
+  for (const read of [listTables, listNames]) await assert.rejects(reader.read(grant, read.operation.op, refs), { code: "invalid_arguments" });
+  for (const [index, read] of calculations.entries()) {
+    const values = Object.fromEntries(numericFunctions[names[index]!]!.map(key => [key, 1]));
+    await assert.rejects(reader.read(grant, read.operation.op, { ...refs, ...values }), { code: "invalid_arguments" });
+  }
+  for (const [index, read] of selections.entries()) {
+    if (!onSheet(index)) continue;
+    const input = { ...refs, worksheetId, ...(addressed(index) ? { address: "A1:B2" } : {}) };
+    await assert.rejects(reader.read(grant, read.operation.op, input), { code: "invalid_arguments" });
+  }
+  assert.equal(calls.length, quiet);
+
+  // The same file listed from the root is a separate reference: each one keeps its own sheets.
+  responses.splice(0, responses.length, () => Response.json({ value: [namedFile] }));
+  const listed = { driveId: refs.driveId, driveItemId: (await reader.read(grant, rootChildren.operation.op, { driveId: refs.driveId })).items[0]?.id };
+  assert.notEqual(listed.driveItemId, refs.driveItemId);
+  around(() => Response.json({ value: [sheet] }));
+  const listedSheet = (await reader.read(grant, listWorksheets.operation.op, listed)).items[0]?.id;
+  assert.equal(calls.at(-1)?.url, check);
+  const sheetGet = selections[0]!.operation.op;
+  const before = calls.length;
+  await assert.rejects(reader.read(grant, sheetGet, { ...listed, worksheetId }), { code: "invalid_arguments" });
+  await assert.rejects(reader.read(grant, sheetGet, { ...refs, worksheetId: listedSheet }), { code: "invalid_arguments" });
+  assert.equal(calls.length, before);
+  around(() => Response.json(sheet));
+  assert.equal((await reader.read(grant, sheetGet, { ...listed, worksheetId: listedSheet })).items[0]?.name, "Sheet1");
+});
+
+test("a named workbook that changed, moved, pages or is another file type returns nothing", async t => {
+  const { reader, grant, calls, around, refs } = await namedFixture(t);
+  const op = listWorksheets.operation.op;
+  const page = () => Response.json({ value: [sheet] });
+  const moved = { ...namedFile, parentReference: { ...namedFile.parentReference, path: "/drives/" + drive + "/root:/Moved" } };
+  const cases = [
+    [1, namedFile, { ...namedFile, eTag: "\"{1},2\"" }], [1, namedFile, { ...namedFile, cTag: "\"c:{1},2\"" }], [1, namedFile, moved],
+    [1, namedFile, { ...namedFile, id: "01OTHER" }], [1, namedFile, { ...namedFile, name: "Budget.xlsm" }],
+    [5, { ...namedFile, eTag: "\"{1},2\"" }, namedFile], [5, { ...namedFile, cTag: "\"c:{1},2\"" }, namedFile], [5, moved, namedFile],
+  ] as const;
+  for (const [sent, after, first] of cases) {
+    const from = calls.length;
+    around(page, after, first);
+    await assert.rejects(reader.read(grant, op, refs), { code: "provider_error" });
+    assert.equal(calls.length - from, sent);
+    if (sent === 5) assert.equal(calls[from + 3]?.url, origin + item + "/workbook/closeSession");
+  }
+  const from = calls.length;
+  around(() => Response.json({ value: [sheet], "@odata.nextLink": origin + item + "/workbook/worksheets?$skip=5" }));
+  await assert.rejects(reader.read(grant, op, refs), { code: "provider_error" });
+  assert.equal(calls[from + 3]?.url, origin + item + "/workbook/closeSession");
+  around(page);
+  assert.equal((await reader.read(grant, op, refs)).items.length, 1);
+
+  const document = { ...namedFile, name: "Budget.docx",
+    file: { mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" } };
+  const other = await namedFixture(t, document);
+  assert.match(String(other.refs.driveItemId), /^ref_/);
+  await assert.rejects(other.reader.read(other.grant, op, other.refs), { code: "invalid_arguments" });
+  assert.equal(other.calls.length, 3);
 });
