@@ -5,9 +5,10 @@ import { auth, cookie, csrf, fixture, issuer, location, oid, post, resource, tid
 import { baseScopes, delegatedScopes, rights } from "@m365mcp/graph/src/catalog.ts";
 import { changes as documentChanges } from "@m365mcp/graph/src/changes/documents.ts";
 import { actions } from "@m365mcp/graph/src/changes/mail-actions.ts";
-import { extraChanges as changes, extraReads as reads } from "@m365mcp/graph/src/registry.ts";
+import { textDownload } from "@m365mcp/graph/src/reads/files.ts";
+import { evidenceReads, extraChanges as changes, extraReads as reads } from "@m365mcp/graph/src/registry.ts";
 import { createApplication } from "../src/application.ts";
-import { describeChoice } from "../src/consent.ts";
+import { describeChoice, renderChoices, review } from "../src/consent.ts";
 import { newIntentId } from "../src/effects.ts";
 import { release, delegatedScopes as releaseScopes } from "../src/release-selection.ts";
 import { compileSelection } from "../src/registration.ts";
@@ -111,6 +112,9 @@ test("selection preflight rejects duplicates, missing producers, clones and unre
   for (const candidates of [[reads[0], reads[0]], [{ ...reads[0] }], [reads.find(c => c.right.id === tasks)]]) {
     assert.throws(() => compileSelection({ reads: candidates, changes: [] }));
   }
+  assert.ok(evidenceReads.includes(textDownload) && !release.reads.includes(textDownload));
+  assert.ok(!release.programReads.includes(textDownload));
+  assert.throws(() => compileSelection({ reads: evidenceReads, changes: [], removal: false }), /Unreviewed registration/);
   assert.throws(() => compileSelection({ reads, changes }), /Removal/);
   assert.throws(() => compileSelection({ reads, changes: [], removal: true }), /Removal/);
   for (const change of documentChanges) {
@@ -132,6 +136,8 @@ test("wide policy alone cannot expose a staged read, change or programmability",
 
 test("ten workloads fit consent and MCP framing, with authority preserved through every stage", async t => {
   const { summary, discover, execute, approve, calls } = await connection(t, staged, all);
+  assert.equal(await discover({ op: "files.textDownload" }), "unavailable");
+  assert.equal(await execute({ op: "files.textDownload", args: {} }), "unavailable");
   const cursor = /cursor ([\w-]+)/.exec(summary)?.[1];
   assert.ok(cursor && (await discover({ cursor })).startsWith("rev "));
   for (const { operation } of [...reads, ...changes]) {
@@ -204,4 +210,40 @@ test("search is bound to registered and selected reads, with encrypted per-sourc
   assert.equal(final.complete, true);
   assert.equal(final.coverage[0].continued, true);
   assert.deepEqual(calls, ["GET /v1.0/me/todo/lists", "GET /v1.0/me/todo/lists"]);
+  const incomplete = JSON.parse(await execute({ op: search, args: { ...next, sources: [...next.sources, { op: "unknown" }] } }));
+  assert.equal(incomplete.complete, false);
+  assert.equal(incomplete.coverage[0].status, "end");
+  assert.doesNotMatch(JSON.stringify(incomplete), /unknown/);
+});
+
+test("program topic choices require selected operations and describe the effective intersection", async t => {
+  const topic = "tasks.todo.programs";
+  const program = release.programRights.find(right => right.id === topic);
+  const list = release.rights.find(right => right.id === lists);
+  const more = release.rights.find(right => right.id === tasks);
+  const choices = [list, more, program];
+  assert.ok(program && list && more);
+  assert.deepEqual(program.scopes, []);
+  assert.throws(() => compileSelection({ reads: [], changes: [], programReads: release.programReads }));
+  assert.throws(() => compileSelection({ reads, changes: [], programReads: [reads.find(c => c.right.id === "excel.functions.abs")] }));
+  for (const locale of ["en", "es", "ja"]) {
+    const html = renderChoices({}, choices, { language: locale, selected: [lists], pending: [] });
+    assert.ok(html.includes('data-access="individual"') && html.includes('value="tasks.todo.programs"'));
+    assert.ok(!html.includes('value="tasks.todo.programs" checked'));
+    const before = review([program, list], [], locale).changes[0];
+    const after = review(choices, [program, list], locale).changes[0];
+    assert.ok(before.includes("JavaScript") && before.includes(describeChoice(list, locale).label));
+    assert.ok(!before.includes(describeChoice(more, locale).label));
+    assert.ok(after.includes(describeChoice(more, locale).label));
+  }
+  const f = fixture(t);
+  t.after(() => f.db.db.close());
+  Object.assign(f.options, { rights: choices, renderChoices, describeChoice, review });
+  Object.assign(f.tenant, { rights: choices.map(r => r.id), reviewed: list.scopes, approved: list.scopes });
+  f.restart();
+  const page = await f.review([topic]);
+  const body = await page.clone().text();
+  assert.ok(body.includes('data-stage="choices"') && body.includes('role="alert"') && !body.includes('value="tasks.todo.lists" checked'));
+  const next = await f.consent(page, [topic, lists]);
+  assert.ok((await next.text()).includes('data-stage="review"'));
 });

@@ -36,7 +36,7 @@ function fixture(t, execute, reader) {
       } };
     },
   };
-  const mail = reader ?? new MailReader(() => assert.fail("unexpected cursor"), sql);
+  const mail = reader ? { pageExpiry: () => Infinity, ...reader } : new MailReader(() => assert.fail("unexpected cursor"), sql);
   const runner = (env = enabled, signals) => programs(storage, { LOADER, ...env }, mail, () => ({ "main.js": "trusted" }), signals);
   return { loads, disposed, handles, runner, mail, sql, storage };
 }
