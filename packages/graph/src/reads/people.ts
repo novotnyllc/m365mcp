@@ -8,11 +8,12 @@ const reporting = { ...own, source: "Directory", topic: "people.reporting", exam
 const profile = { ...own, source: "Profile", topic: "people.profile", scope: "User.Read" } as const;
 const text = { nullable: "string" } as const;
 const named = { id: "id", displayName: text } as const;
-const folder = { ...named, wellKnownName: { optional: text } } as const;
 const summary = { ...named, companyName: text } as const;
 const addresses = [{ address: text }] as const;
 const detail = { ...summary, jobTitle: text, emailAddresses: addresses, businessPhones: [text], mobilePhone: text } as const;
 const dimensions = { width: { nullable: "number" }, height: { nullable: "number" } } as const;
+const image = { binary: "photo", paging: "single", fields: { base64: "string", mediaType: "string" },
+  documentation: "profilephoto-get" } as const;
 const names = { displayName: text, mail: text } as const;
 const inFolder = {
   args: { folderId: "id" }, ids: { "contactFolder-id": "folderId" },
@@ -34,6 +35,15 @@ const folderContact = {
 } as const;
 
 export const reads: readonly ReadContract[] = [
+  defineRead({
+    ...own, op: "people.directory.lookup", operationId: "users.user.ListUser", documentation: "user-list",
+    topic: "people.directory", source: "Directory", target: "users", path: "/users", scope: "User.ReadBasic.All",
+    args: { email: "smtp" }, filter: { field: "mail", op: "eq", arg: "email" }, example: { email: "pat@example.invalid" },
+    fields: { displayName: text, mail: "string" }, pagingKey: "$skiptoken",
+    label: { en: "Find a colleague by email", es: "Buscar a un colega por correo", ja: "メールアドレスで同僚を検索" },
+    description: "Check a single work email for matching names. Microsoft requires basic profile access across the organization.",
+    terms: "colleague directory email colega directorio correo 同僚 ディレクトリ メール",
+  }),
   defineRead({
     ...contacts, op: "people.contacts.list", operationId: "me.ListContacts",
     documentation: "contactfolder-list-contacts", path: "/me/contacts",
@@ -57,18 +67,18 @@ export const reads: readonly ReadContract[] = [
     terms: "contact photo size foto contacto tamaño 連絡先 写真 サイズ",
   }),
   defineRead({
-    ...contacts, version: "beta", op: "people.contacts.folders", operationId: "me.ListContactFolders",
+    ...contacts, customContactFolder: true, version: "beta", op: "people.contacts.folders", operationId: "me.ListContactFolders",
     documentation: "user-list-contactfolders", path: "/me/contactFolders",
-    fields: folder, produces: { field: "id", kind: "people.folder" },
-    label: { en: "List my contact folders", es: "Ver mis carpetas de contactos", ja: "連絡先フォルダー一覧" },
-    description: "Read your Outlook contact folder names and identify the default folder when marked.",
+    fields: named, produces: { field: "id", kind: "people.folder" },
+    label: { en: "List my custom contact folders", es: "Ver mis carpetas de contactos personalizadas", ja: "カスタム連絡先フォルダー一覧" },
+    description: "List the names of your custom Outlook contact folders. Excludes the default folder.",
     terms: "contact folders carpetas contactos 連絡先 フォルダー",
   }),
   defineRead({
-    ...contacts, ...inFolder, version: "beta", op: "people.contacts.folder", operationId: "me.GetContactFolders",
-    documentation: "contactfolder-get", path: "/me/contactFolders/{contactFolder-id}", paging: "single", fields: folder,
-    label: { en: "Check a contact folder", es: "Consultar una carpeta de contactos", ja: "連絡先フォルダーの確認" },
-    description: "Check the current name and default folder marker of a listed contact folder.",
+    ...contacts, ...inFolder, customContactFolder: true, version: "beta", op: "people.contacts.folder", operationId: "me.GetContactFolders",
+    documentation: "contactfolder-get", path: "/me/contactFolders/{contactFolder-id}", paging: "single", fields: named,
+    label: { en: "Check a custom contact folder", es: "Consultar una carpeta de contactos", ja: "連絡先フォルダーの確認" },
+    description: "Check the name of a custom contact folder and verify it remains separate from your default folder.",
     terms: "contact folder name nombre carpeta contactos 連絡先 フォルダー名",
   }),
   defineRead({
@@ -76,15 +86,15 @@ export const reads: readonly ReadContract[] = [
     documentation: "contactfolder-list-childfolders", path: "/me/contactFolders/{contactFolder-id}/childFolders",
     fields: { displayName: text }, matchArgs: { parentFolderId: "folderId" },
     label: { en: "List contact subfolders", es: "Ver subcarpetas de contactos", ja: "連絡先のサブフォルダー一覧" },
-    description: "List the immediate subfolder names in one of your contact folders.",
+    description: "List the immediate subfolder names in one of your custom contact folders.",
     terms: "contact subfolders subcarpetas contactos 連絡先 サブフォルダー",
   }),
   defineRead({
     ...contacts, ...inFolder, op: "people.contacts.inFolder", operationId: "me.contactFolders.ListContacts",
     documentation: "contactfolder-list-contacts", path: "/me/contactFolders/{contactFolder-id}/contacts",
     fields: summary, matchArgs: { parentFolderId: "folderId" }, produces: { field: "id", kind: "people.folderContact" },
-    label: { en: "List contacts in a folder", es: "Ver contactos de una carpeta", ja: "フォルダー内の連絡先一覧" },
-    description: "Read names and companies in any listed contact folder, including your default folder.",
+    label: { en: "List contacts in a custom folder", es: "Ver contactos de una carpeta", ja: "フォルダー内の連絡先一覧" },
+    description: "Read names and companies in a selected custom contact folder.",
     terms: "contacts in folder contactos carpeta フォルダー内 連絡先",
   }),
   defineRead({
@@ -92,8 +102,8 @@ export const reads: readonly ReadContract[] = [
     operationId: "v1.0:api/contact-get.md#GET /me/contactfolders/{}/contacts/{}",
     documentation: "contact-get", path: "/me/contactfolders/{contactFolder-id}/contacts/{contact-id}",
     fields: detail, matchArgs: { parentFolderId: "folderId" },
-    label: { en: "Read a folder contact", es: "Consultar un contacto de una carpeta", ja: "フォルダー内の連絡先の詳細" },
-    description: "Read one contact’s name, company, job title, email, work and mobile numbers in any listed folder, including the default.",
+    label: { en: "Read a custom folder contact", es: "Consultar un contacto de una carpeta", ja: "フォルダー内の連絡先の詳細" },
+    description: "Read one contact’s name, company, job title, email, work and mobile numbers in a selected custom folder.",
     terms: "folder contact email phone carpeta contacto correo teléfono フォルダー 連絡先 電話",
   }),
   defineRead({
@@ -103,7 +113,7 @@ export const reads: readonly ReadContract[] = [
     fields: dimensions,
     label: { en: "Check a folder contact’s photo size", es: "Ver el tamaño de la foto de un contacto de carpeta",
       ja: "フォルダー内の連絡先の写真サイズ" },
-    description: "Read a contact’s photo dimensions in any listed folder, including the default.",
+    description: "Read a contact’s photo dimensions in a selected custom folder.",
     terms: "folder contact photo foto contacto carpeta フォルダー 連絡先 写真",
   }),
   defineRead({
@@ -173,5 +183,28 @@ export const reads: readonly ReadContract[] = [
     label: { en: "List my profile languages", es: "Ver los idiomas de mi perfil", ja: "自分のプロフィールの言語一覧" },
     description: "Read the language names and language tags on your work profile.",
     terms: "profile languages idiomas perfil プロフィール 言語",
+  }),
+  defineRead({
+    ...profile, ...image, op: "people.profile.image", operationId: "me.GetPhotoContent",
+    path: "/me/photo/$value", example: {},
+    label: { en: "Read my profile photo", es: "Ver mi foto de perfil", ja: "自分のプロフィール写真を取得" },
+    description: "Read the JPEG image of your profile photo, up to 10,000 bytes.",
+    terms: "profile photo image foto imagen perfil プロフィール 写真 画像",
+  }),
+  defineRead({
+    ...contacts, ...defaultContact, ...image, op: "people.contacts.image", operationId: "me.contacts.GetPhotoContent",
+    path: "/me/contacts/{contact-id}/photo/$value",
+    label: { en: "Read a contact photo", es: "Ver la foto de un contacto", ja: "連絡先の写真を取得" },
+    description: "Read the JPEG photo of a selected contact in your default folder, up to 10,000 bytes.",
+    terms: "contact photo image foto imagen contacto 連絡先 写真 画像",
+  }),
+  defineRead({
+    ...contacts, ...folderContact, ...image, op: "people.contacts.folderImage",
+    operationId: "v1.0:api/profilephoto-get.md#GET /me/contactfolders/{}/contacts/{}/photo/$value",
+    path: "/me/contactfolders/{contactFolder-id}/contacts/{contact-id}/photo/$value",
+    label: { en: "Read a custom folder contact photo", es: "Ver la foto de un contacto de carpeta personalizada",
+      ja: "カスタムフォルダー内の連絡先の写真を取得" },
+    description: "Read the JPEG photo of a selected contact in a custom contact folder, up to 10,000 bytes.",
+    terms: "folder contact photo image foto imagen carpeta contacto フォルダー 連絡先 写真",
   }),
 ];
