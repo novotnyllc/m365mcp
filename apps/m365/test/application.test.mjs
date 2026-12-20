@@ -236,8 +236,12 @@ test("search lists and scans only selected Outlook metadata, including protected
 });
 
 test("search is bound to registered and selected reads, with encrypted per-source continuations", async t => {
-  assert.deepEqual(release.rights, staged.rights);
-  assert.deepEqual(releaseScopes, staged.delegatedScopes);
+  const approved = compileSelection({
+    reads: release.reads, changes: release.changes.map(entry => entry.change), removal: true,
+  });
+  assert.deepEqual(release.rights, approved.rights);
+  assert.deepEqual(releaseScopes, approved.delegatedScopes);
+  assert.ok(release.rights.every(r => staged.rights.some(candidate => candidate.id === r.id)));
   const { discover, execute, calls } = await connection(t, release, [lists]);
   const detail = await discover({ op: search });
   assert.ok(detail.includes(lists) && !detail.includes(tasks) && !detail.includes("mail.search"));

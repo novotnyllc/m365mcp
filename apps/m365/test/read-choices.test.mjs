@@ -5,6 +5,7 @@ import { extraReads } from "@m365mcp/graph/src/registry.ts";
 import { calculations, selections } from "@m365mcp/graph/src/reads/excel.ts";
 import { officeReads, rootSearch, textRange } from "@m365mcp/graph/src/reads/files.ts";
 import { memberLookup, sharedInboxReads } from "@m365mcp/graph/src/reads/mail-shared.ts";
+import { eventReadContracts } from "@m365mcp/graph/src/reads/meetings.ts";
 import { actions } from "@m365mcp/graph/src/changes/mail-actions.ts";
 import { removalRight } from "@m365mcp/graph/src/mail-effect-contracts.ts";
 import { rights } from "@m365mcp/graph/src/catalog.ts";
@@ -568,6 +569,27 @@ test("shared calendar flags, SharePoint column choices and web part titles requi
       }
     }
   }
+});
+
+test("organizer and co-organizer meeting permissions preserve every separate attendance and registration choice", () => {
+  const rows = readChoices(eventReadContracts);
+  assert.equal(rows.length, 22);
+  for (const language of ["en", "es", "ja"]) {
+    const html = select(rows, { language });
+    assert.doesNotMatch(html, /data-preset=| checked/);
+    for (const right of rows) {
+      assert.ok(right.readChoice.separate);
+      assert.equal(right.readChoice.topic, "meetings.events");
+      assert.equal(right.readChoice.content, right.id.endsWith(".registrationQuestions"));
+      assert.ok(html.includes(`value="${right.id}"`));
+      assert.deepEqual(right.scopes, [right.id.includes(".attendance") ? "OnlineMeetingArtifact.Read.All" : "VirtualEvent.Read"]);
+      const { description } = describeChoice(right, language);
+      if (right.readChoice.content) assert.match(description, /untrusted|confianza|信頼/);
+      if (right.id.endsWith(".attendanceRecords")) assert.match(description, /display name|nombres|参加者名/);
+    }
+  }
+  const withoutRoles = rows.filter(r => !r.id.endsWith(".organizer") && !r.id.endsWith(".coOrganizer"));
+  assert.doesNotMatch(select(withoutRoles), /name="right"/);
 });
 
 test("site terminology requires both its own selection and a visible site lookup", () => {

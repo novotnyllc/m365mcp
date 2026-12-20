@@ -6,11 +6,13 @@ import { operations, rights } from "../../packages/graph/src/mail.ts";
 import { effectRights, removalRight } from "../../packages/graph/src/mail-effect-contracts.ts";
 import { workPlans } from "./provenance-self.ts";
 import { numericFunction } from "./provenance-functions.ts";
+import { peerEvidence } from "./resolution-peer.ts";
 import { directory, directoryPair, sharedMailEvidence } from "./resolution-shared-mail.ts";
 import { notebookPair, notebooks } from "./resolution-notebooks.ts";
 import { itemSource, titlePair } from "./resolution-content.ts";
 import { calendarPairs } from "./resolution-calendar.ts";
 import { mentions } from "./resolution-teams.ts";
+import { eventRolePairs, rolePath } from "./resolution-roles.ts";
 import { mediaEvidence, stream, transcript } from "./resolution-media.ts";
 import { actionProof } from "./resolution-actions.ts";
 import { eligibility } from "./eligibility.ts";
@@ -132,6 +134,7 @@ function validateCandidate(source: Source, candidate: Candidate, pages: Readonly
   assert(text(documentation) && matchesPage(source, documentation), "unrelated documentation");
   const page = version + ":api/" + documentation + ".md";
   const scopes = source.id.startsWith("v1.0:resources/workbook.md#") ||
+    source.id.startsWith("v1.0:concepts/outlook-get-shared-contacts-folders.md#") ||
     source.id.startsWith("v1.0:concepts/outlook-share-messages-folders.md#") ? pages.get(source.id) :
     pages.get(page + "#" + source.id) ?? pages.get(page);
   assert(text(scope) && source.scopes.includes(scope) && scopes?.includes(scope), "missing delegated scope on cited page");
@@ -145,7 +148,8 @@ function compare(source: Source, proof: Candidate, transport: Transport) {
 
 function checkRoute(source: Source, transport: Transport, template?: string) {
   // Documentation templates omit placeholder names. Keep every literal and the full selector.
-  const path = source.kind === "documentation" ? template ?? transport.path.replace(/\{[\w-]+\}/g, "{}") : transport.path;
+  const path = rolePath(source, transport) ??
+    (source.kind === "documentation" ? template ?? transport.path.replace(/\{[\w-]+\}/g, "{}") : transport.path);
   assert(transport.operationId === (source.kind === "operation" ? source.operationId : source.id) &&
     transport.version === source.version && path === source.path && transport.method === source.method,
   "transport route mismatch");
@@ -297,6 +301,8 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
     const { source } = anchor;
     checkRoute(source, transport, workbookTemplate(transport, byId));
     const shared = sharedMailEvidence(transport, source, byId, id => members.get(id), pages);
+    const peer = peerEvidence(transport, source, byId, id => members.get(id), pages);
+    if (peer) helpers.set(source.id, peer);
     if (shared) helpers.set(source.id, shared);
     const media = mediaEvidence(transport, source, byId, id => members.get(id), pages);
     if (media) helpers.set(source.id, media);
@@ -308,7 +314,8 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
     assert("role" in transport ? transport.role === "change" && (transport.effect === "write" || transport.effect === "send") :
       transport.effect === "read", "invalid primary role");
     assert(!anchors.has(source.id) || taskEdits.has(source.id) || source.id === stream ||
-      source.id === directory || source.id === itemSource || notebooks.has(source.id) || calendarPairs.has(source.id) || mentions.has(source.id), "overlapping transport selections");
+      source.id === directory || source.id === itemSource || notebooks.has(source.id) || calendarPairs.has(source.id) || mentions.has(source.id) ||
+      eventRolePairs.has(source.id), "overlapping transport selections");
     anchors.add(source.id);
     registry.set(transport.id, { transport, anchor });
   }
@@ -396,7 +403,8 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
         if (proof.sourceId === stream) {
           assert(proof.kind === "selected" && JSON.parse(proof.preconditions).binary === "textRange",
             "expected text range primary");
-        } else assert(proof.siblings.length === 1, "expected exactly one sibling");
+        } else if (proof.sourceId === directory) assert(proof.siblings.length <= 3);
+        else assert(proof.siblings.length === 1, "expected exactly one sibling");
         for (const second of proof.siblings) {
           assert(second.sourceId === proof.sourceId && second.kind === proof.kind && !("siblings" in second) &&
             text(second.reason) && !authorities.has(second.transportId), "invalid sibling authorization");
@@ -418,6 +426,8 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
             assert.deepEqual([proof.transportId, second.transportId], calendarPairs.get(proof.sourceId), "invalid calendar pair");
           } else if (mentions.has(proof.sourceId)) {
             assert.deepEqual([proof.transportId, second.transportId], mentions.get(proof.sourceId), "invalid mention pair");
+          } else if (eventRolePairs.has(proof.sourceId)) {
+            assert.deepEqual([proof.transportId, second.transportId], eventRolePairs.get(proof.sourceId), "invalid role pair");
           } else checkSibling(proof, second);
           validateSelection(binding, second);
         }
