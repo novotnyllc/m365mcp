@@ -5,6 +5,9 @@ const guid = "[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}";
 export const identifiers = {
   id: z.string().regex(id),
   guid: z.guid(),
+  bracedGuid: z.string().regex(new RegExp(`^[{]${guid}[}]$`)),
+  driveId: z.string().regex(/^b![A-Za-z0-9_-]{1,512}$/),
+  driveItemId: z.string().regex(/^[A-Za-z0-9_-]{1,256}(?:![A-Za-z0-9_-]{1,128})?$/),
   teamsChatId: z.string().regex(new RegExp(
     `^19:(?:[A-Za-z0-9_-]{1,256}@thread[.]v2|${guid}_${guid}@unq[.]gbl[.]spaces)$`)),
   teamsChannelId: z.string().regex(/^19:[A-Za-z0-9_-]{1,256}@thread\.(?:tacv2|skype)$/),

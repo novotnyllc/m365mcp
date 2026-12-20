@@ -258,7 +258,7 @@ export class MailReader {
     const input = refs?.parse(args);
     const proof = input && refs?.consumes ? await this.#resolve(grant, refs.consumes, input) : undefined;
     const resolved = proof?.args ?? input;
-    const step = extra ? extra.plan(resolved ?? args) : plan(op, args);
+    const step = extra ? extra.plan(resolved ?? args, grant.identity) : plan(op, args);
     const pagingKey = "pagingKey" in step ? step.pagingKey : "legacy";
     const pageable = !step.single && step.method === "GET";
     const { tid, oid } = grant.identity;
