@@ -13,7 +13,50 @@ export type Right = {
   mode?: string;
   // Gate eligibility, never select or grant the prerequisite implicitly.
   requiresEligible?: string;
+  // Protected references need one selected read producer per group.
+  requiresAny?: readonly (readonly string[])[];
 };
+function producer(right: Right) {
+  return right.effect === 'read' && right.mode === undefined && right.requiresEligible === undefined;
+}
+
+// Start from independently reachable reads. A cycle alone never proves access.
+// An eligibility gate (such as a dormant program opt-in) is not a required selection.
+export function reachable<T extends Right>(rights: readonly T[], mode: 'eligible' | 'selected'): T[] {
+  const reads = new Set<string>();
+  const ready = (right: Right) =>
+    (mode === 'selected' || !right.requiresEligible || reads.has(right.requiresEligible)) &&
+    (!right.requiresAny || right.requiresAny.every(group => group.some(id => reads.has(id))));
+  let size;
+  do {
+    size = reads.size;
+    for (const right of rights) {
+      if (producer(right) && !reads.has(right.id) && ready(right)) reads.add(right.id);
+    }
+  } while (size !== reads.size);
+  return rights.filter(ready);
+}
+
+// Group order and alternative order carry no authority. Missing producers in a
+// staged catalog are unavailable, never permission to bypass the requirement.
+function dependencies(groups: NonNullable<Right['requiresAny']>, catalog: Map<string, Right>) {
+  requireValid(Array.isArray(groups) && groups.length);
+  const sorted = Array.from(groups, group => {
+    requireValid(Array.isArray(group) && group.length && new Set(group).size === group.length);
+    for (const id of group) {
+      requireValid(typeof id === 'string' && id.length && !/[\s\p{Cc}\p{Cf}]/u.test(id));
+      const right = catalog.get(id);
+      requireValid(!right || producer(right));
+    }
+    return Object.freeze([...group].sort());
+  });
+  return Object.freeze(sorted.sort((a, b) => {
+    const left = JSON.stringify(a);
+    const right = JSON.stringify(b);
+    return left < right ? -1 : left > right ? 1 : 0;
+  }));
+}
+
 export type Eligible = Right & { status: 'on' | 'off' | 'admin-pending' };
 export type Grant = {
   identity: Identity;
@@ -95,6 +138,7 @@ export class Authority {
   readonly policy: Policy;
   readonly version: string;
   readonly issuer: string;
+  readonly #catalog: readonly Right[];
   readonly #contracts = new Map<string, string>();
   readonly #renewals = new Map<string, Promise<void>>();
 
@@ -109,15 +153,24 @@ export class Authority {
       tenants: Object.fromEntries(Object.entries(this.policy.tenants).map(([tid, tenant]) => [tid, tenant.reviewed])),
       audience: options.audience,
     };
-    for (const { id, revision, effect, limits, mode, scopes, requiresEligible } of options.rights) {
+    const catalog = new Map(options.rights.map(right => [right.id, right]));
+    this.#catalog = options.rights.map(right => {
+      const { id, revision, effect, limits, mode, scopes, requiresEligible, requiresAny } = right;
       requireValid(id && revision && effect && !this.#contracts.has(id));
       const contract = [revision, effect, limits, mode, scopes, options.baseScopes];
+      const snapshot = { ...right, scopes: Object.freeze([...scopes]) };
       if (requiresEligible !== undefined) {
-        requireValid(requiresEligible && options.rights.some(r => r.id === requiresEligible && r.requiresEligible === undefined));
+        const prerequisite = catalog.get(requiresEligible);
+        requireValid(requiresEligible && prerequisite && producer(prerequisite) && requiresAny === undefined);
         contract.push(requiresEligible);
       }
+      if (requiresAny !== undefined) {
+        snapshot.requiresAny = dependencies(requiresAny, catalog);
+        contract.push(snapshot.requiresAny);
+      }
       this.#contracts.set(id, digest(JSON.stringify(contract)));
-    }
+      return Object.freeze(snapshot);
+    });
     this.version = digest(JSON.stringify([this.policy, Array.from(this.#contracts)]));
     this.vault = new Vault(storage, env, options.audience, options.invalidate);
     this.vault.reconcile(this.policy, this.version, id => this.#reconcile(id));
@@ -133,23 +186,36 @@ export class Authority {
     const tenant = this.invited(identity);
     const permitted = new Set(tenant.rights);
     const enabled = new Set(active);
-    const eligible: Eligible[] = this.options.rights.filter(right => permitted.has(right.id)).map(right => ({
-      ...right, status: this.scopes([right]).every(scope => tenant.approved.includes(scope))
-        ? enabled.has(right.id) ? 'on' : 'off'
-        : 'admin-pending',
-    }));
-    const available = new Set(eligible.filter(right => right.status !== 'admin-pending').map(right => right.id));
-    return eligible.filter(right => !right.requiresEligible || available.has(right.requiresEligible));
+    const visible = reachable(this.#catalog.filter(right => permitted.has(right.id)), 'eligible');
+    const approved = reachable(visible.filter(right =>
+      this.scopes([right]).every(scope => tenant.approved.includes(scope))), 'eligible');
+    const available = new Set(approved.map(right => right.id));
+    const visibleIds = new Set(visible.map(right => right.id));
+    return visible.filter(right => !right.requiresEligible || available.has(right.requiresEligible)).map(right => {
+      const pending = !available.has(right.id);
+      const exposed = pending ? visibleIds : available;
+      const choice: Eligible = { ...right, status: pending ? 'admin-pending' : enabled.has(right.id) ? 'on' : 'off' };
+      if (right.requiresAny) {
+        choice.requiresAny = right.requiresAny.map(group => group.filter(id => exposed.has(id)));
+      }
+      return choice;
+    });
   }
 
   scopes(rights: readonly Right[]) {
     return [...new Set([...(this.options.baseScopes ?? []), ...rights.flatMap(right => right.scopes)])];
   }
 
-  selection(identity: Identity, selected: readonly string[]) {
+  draft(identity: Identity, selected: readonly string[]) {
     const ids = new Set(selected);
     const rights = this.eligible(identity).filter(right => ids.has(right.id) && right.status !== 'admin-pending');
     requireValid(rights.length === selected.length);
+    return reachable(rights, 'selected').length === rights.length ? rights : undefined;
+  }
+
+  selection(identity: Identity, selected: readonly string[]) {
+    const rights = this.draft(identity, selected);
+    requireValid(rights);
     return rights;
   }
 
@@ -163,11 +229,11 @@ export class Authority {
 
   #effective(family: Family) {
     const frozen = new Map(family.frozen);
-    const permitted = new Set(this.eligible(family.identity)
-      .filter(right => right.status !== 'admin-pending').map(right => right.id));
-    return this.options.rights.filter(right => permitted.has(right.id) && frozen.has(right.id) &&
+    const current = this.eligible(family.identity).filter(right =>
+      right.status !== 'admin-pending' && frozen.has(right.id) &&
       frozen.get(right.id) === this.#contracts.get(right.id) &&
       this.scopes([right]).every(scope => family.credential.scopes.includes(scope)));
+    return reachable(current, 'selected').map(({ status: _status, ...right }) => right);
   }
 
   #save(family: Family) {
@@ -234,7 +300,8 @@ export class Authority {
       this.review(offer);
       if (!offer.prior) return offer.selected.length ? offer : undefined;
       const family = this.current(offer.prior);
-      const retained = family.frozen.map(([id]) => id).filter(id => offer.selected.includes(id));
+      const retained = reachable(this.#effective(family).filter(right => offer.selected.includes(right.id)),
+        'selected').map(right => right.id);
       if (retained.length === family.frozen.length) return offer;
       if (offer.selected.length && !retained.length) {
         // No common rights. Remove the family now, keeping revocation-only digests until redemption or timeout.
