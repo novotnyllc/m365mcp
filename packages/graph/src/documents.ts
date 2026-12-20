@@ -1,3 +1,4 @@
+import { hiddenColumns, hiddenContent, hiddenRow } from "./documents-visibility.ts";
 import { build } from "./documents-create.ts";
 import { GraphError } from "./mail.ts";
 import { bounded, pack, requirePart, unpack } from "./documents-archive.ts";
@@ -31,18 +32,33 @@ function append(output: Output, text: string) {
 function paragraphs(kind: "docx" | "pptx", path: string, xml: string, output: Output, edit?: Edit) {
   const docx = kind === "docx";
   const ns = docx ? word : drawing;
+  const { hidden, hiddenSlide } = hiddenContent(xml, docx);
+  if (hiddenSlide) return;
   let bodies = 0;
+  const before = output.text.length;
+  const skipped = new Set<number>();
+  let paragraphStart = before;
   walk(xml, ({ tag, text, begin, end }, parents) => {
     if (!parents.length) requirePart(tag.uri === (docx ? word : slides) && tag.local === (docx ? "document" : "sld"));
     if (parents.length === 1 && tag.uri === (docx ? word : slides) && tag.local === (docx ? "body" : "cSld")) bodies++;
     const body = parents[1]?.tag;
     if (tag.uri !== ns || body?.uri !== (docx ? word : slides) || body.local !== (docx ? "body" : "cSld")) return;
-    if (tag.local === "p") append(output, "\n");
+    if (parents.some(p => hidden.has(p.begin) ||
+        (p.tag.uri === word && ["del", "moveFrom"].includes(p.tag.local)))) {
+      const paragraph = parents.findLast(p => p.tag.uri === ns && p.tag.local === "p");
+      if (paragraph) skipped.add(paragraph.begin);
+      return;
+    }
+    if (tag.local === "p") {
+      if (!skipped.has(begin) || output.text.length !== paragraphStart) append(output, "\n");
+      paragraphStart = output.text.length;
+    }
     if (tag.local === "br") append(output, "\n");
     if (tag.local === "tab") append(output, "\t");
     const run = parents.at(-1)?.tag;
     if (tag.local !== "t" || run?.uri !== ns || run.local !== "r") return;
     requirePart(parents.some(p => p.tag.uri === ns && p.tag.local === "p"));
+    if (!docx && before > 0 && output.text.length === before && text) append(output, "\n");
     append(output, text);
     if (!edit || !text.includes(edit.find)) return;
     const closing = xml.lastIndexOf("</", end - 1);
@@ -80,6 +96,7 @@ function strings(pkg: Package) {
 }
 
 function cells(xml: string, name: string, shared: string[], output: Output) {
+  const hiddenColumn = hiddenColumns(xml);
   let value: string | undefined;
   let inline = false;
   const seen = new Set<string>();
@@ -109,7 +126,7 @@ function cells(xml: string, name: string, shared: string[], output: Output) {
     seen.add(id);
     bounded(seen.size <= 10_000);
     // A formula without a saved value contributes no cell. Never return its source.
-    if (value === undefined || value === "") {
+    if (hiddenRow(row) || hiddenColumn(address[1]) || value === undefined || value === "") {
       value = undefined;
       return;
     }
@@ -151,11 +168,13 @@ function project(kind: DocumentKind, pkg: Package, edit?: Edit) {
         pkg.partTypes.get(link.path) === mime + (excel ? "spreadsheetml.worksheet+xml" : "presentationml.slide+xml"));
       seen.add(link.path);
       if (excel) {
+        const state = tag.attributes.state?.value ?? "visible";
+        if (state === "hidden" || state === "veryHidden") return;
+        requirePart(state === "visible");
         const name = attribute(tag, "name");
         requirePart(name.length <= 31);
         cells(pkg.get(link.path), name, shared, output);
       } else {
-        if (seen.size > 1) append(output, "\n");
         paragraphs("pptx", link.path, pkg.get(link.path), output, edit);
       }
     });
