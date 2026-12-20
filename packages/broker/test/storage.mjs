@@ -25,6 +25,7 @@ export function storage() {
         });
       },
     },
+    async transaction(fn) { return fn(this); },
     transactionSync(fn) {
       const name = 'test' + ++serial;
       db.exec('SAVEPOINT ' + name);

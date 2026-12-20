@@ -1,6 +1,7 @@
 import { Buffer } from 'node:buffer';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { client, digest, opaque, requireValid } from './clients.ts';
+import type { Signals } from './signals.ts';
 import type { Identity } from './entra.ts';
 
 export type BrokerEnv = {
@@ -101,10 +102,13 @@ export class Vault {
   readonly storage: DurableObjectStorage;
   readonly sql: SqlStorage;
   readonly #keys: Keyring;
+  readonly signals: Signals;
   readonly #invalidate?: (lineage: string, retire: boolean) => void;
 
-  constructor(storage: DurableObjectStorage, env: BrokerEnv, audience: string, invalidate?: (lineage: string, retire: boolean) => void) {
+  constructor(storage: DurableObjectStorage, env: BrokerEnv, audience: string, signals: Signals,
+    invalidate?: (lineage: string, retire: boolean) => void) {
     this.storage = storage;
+    this.signals = signals;
     this.sql = storage.sql;
     this.#invalidate = invalidate;
     this.#keys = new Keyring(env, audience);
@@ -117,6 +121,18 @@ export class Vault {
       CREATE INDEX IF NOT EXISTS broker_token_lineage ON broker_tokens(lineage);
       CREATE INDEX IF NOT EXISTS broker_token_expiry ON broker_tokens(expires);
       CREATE TABLE IF NOT EXISTS broker_profiles(subject TEXT PRIMARY KEY, profile TEXT UNIQUE)`);
+  }
+
+  // A winning exchange deletes sibling codes. Observe that conflict without
+  // retaining proofs or attaching another identifier to a denied request.
+  competingCode(lineage: string, id: string) {
+    try {
+      return this.sql.exec(`SELECT 1 FROM broker_records
+        WHERE lineage=? AND kind='code' AND id!=? AND expires>? LIMIT 1`,
+      lineage, id, Date.now()).toArray().length > 0;
+    } catch {
+      return false;
+    }
   }
 
   #aad({ id, kind, lineage, generation, subject, expires, kid }: Omit<Sealed, 'body'>) {
@@ -132,7 +148,12 @@ export class Vault {
   }
 
   #open<T>(row: Sealed): T {
-    return this.#keys.open<T>(this.#aad(row), row.body);
+    try {
+      return this.#keys.open<T>(this.#aad(row), row.body);
+    } catch (error) {
+      this.signals.count('decrypt');
+      throw error;
+    }
   }
 
   read<T>(kind: Kind, id: string): T | undefined {
@@ -157,11 +178,12 @@ export class Vault {
     const { count, starts } = this.sql.exec<{ count: number; starts: number }>(`
       SELECT count(*) AS count, count(CASE WHEN kind='browser' AND subject='' THEN 1 END) AS starts
       FROM broker_records WHERE kind!='family' AND expires>?`, Date.now()).one();
-    requireValid(count < 256 && (!publicStart || starts < 192));
+    this.signals.check(count < 256 && (!publicStart || starts < 192), 'admission');
   }
 
   checkPolicy(version: string) {
-    requireValid(this.sql.exec<{ version: string }>('SELECT version FROM broker_policy WHERE id=1').one().version === version);
+    this.signals.check(this.sql.exec<{ version: string }>(
+      'SELECT version FROM broker_policy WHERE id=1').one().version === version, 'stale');
   }
 
   profile(identity: Identity) {
