@@ -7,6 +7,7 @@ import { excelProof } from "./resolution-excel.ts";
 import { calendarProof } from "./resolution-calendar.ts";
 import { meetingProof } from "./resolution-meetings.ts";
 import { contactProof } from "./resolution-contacts.ts";
+import { plannerProof } from "./resolution-planner.ts";
 import { teamsProof } from "./resolution-teams.ts";
 import type { ChangeTransport } from "./resolution.ts";
 
@@ -88,6 +89,8 @@ export function actionProof(t: ChangeTransport): Action | undefined {
     return { topic: "Tasks", effect: bucket ? "create" : "create or assign", sourceId: "v1.0:" + operation,
       checks: [{ sourceId: "v1.0:planner.GetPlans", documentation: "plannerplan-get", scope: "Tasks.ReadWrite" }] };
   }
+  if (p.plannerAction !== undefined || /^tasks\.planner\.(?:moveInBucket|moveInProgress|moveUnassigned|checkStep)$/.test(t.id) ||
+      /^planner\.tasks\.Update(?:Bucket|Progress|AssignedTo)TaskBoardFormat$/.test(t.operationId)) return plannerProof(t);
   if (t.id === "tasks.planner.addStep" || p.checklist !== undefined || t.operationId === "planner.tasks.UpdateDetails") {
     const [task, details] = t.preflights;
     const path = "/planner/tasks/{plannerTask-id}";
