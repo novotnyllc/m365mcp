@@ -1,5 +1,5 @@
 import { actionsIn, plain } from './action-terms.ts';
-import { withdrawn, maskValues, requestClause, disposition, inspection as describesAction } from './routing-policy.ts';
+import { withdrawalOutcome, maskValues, requestClause, disposition, inspection as describesAction } from './routing-policy.ts';
 import { acceptance, calendarIntent, shortResponse } from './calendar-intent.ts';
 import { scopedChange, requiresDirective } from './scoped-change-intent.ts';
 
@@ -616,7 +616,7 @@ export function intent(text: string, tokens: string[]) {
   // Composition requires a requested message, not just a mailbox
   // and a polysemous verb (start time, a setting, or an archived file).
   const composing = keys.has('draft') || noDelivery ||
-    /\b(?:compose|draft|write|prepare|start|create|save|redacta|escribe|prepara|crea|guarda)\b.{0,36}\b(?:email|mail|message|correo|mensaje)\b|(?:メール|メッセージ).*(?:作成して|書いて|作って)/u.test(normalized);
+    /\b(?:compose|draft|write|prepare|start|create|save|redactar?|escribe|prepara|crea|guarda)\b.{0,36}\b(?:email|mail|message|correo|mensaje)\b|(?:メール|メッセージ).*(?:作成して|書いて|作って)/u.test(normalized);
   const directed = !!specific || !!document || !!calendar || ['share', 'disable', 'hide', 'unhide', 'delete', 'rename', 'create', 'edit', 'move', 'react', 'unreact', 'forward', 'send',
     'recolor', 'quote', 'mention', 'unsubscribe', 'recall', 'organize'].some(verb => acts.has(verb)) ||
     (acts.has('complete') && keys.has('task')) || (acts.has('check') && keys.has('step')) ||
@@ -645,9 +645,9 @@ export function intent(text: string, tokens: string[]) {
   // Both quotes and naming clauses mask titles. After identifying a
   // calendar command, use original nouns only to veto a conflicting target.
   const targets = calendarAction && normalized !== original ? dimensions(original) : keys;
-  const outcome = withdrawn(specific ? directive : request, directed) ? 'paused' : specific === null ? 'unsupported' : (artifact || stepCollection && acts.has('check')) && directed ? 'unsupported' : calendarAction === 'statement' ? 'paused' :
+  const outcome = withdrawalOutcome(specific ? directive : request, directed) ?? (specific === null ? 'unsupported' : (artifact || stepCollection && acts.has('check')) && directed ? 'unsupported' : calendarAction === 'statement' ? 'paused' :
     draftConflict || calendarAction === 'conflict' || calendarAction && (targets.has('webinar') || targets.has('townhall')) ? 'ambiguous' :
-    disposition(policyRequest, { keys, acts, directed, calendar, readOnly, bulk, noDelivery });
+    disposition(policyRequest, { keys, acts, directed, calendar, readOnly, bulk, noDelivery }));
   return { keys, acts, outcome, composing, specific, draftVariant, contactAction, document, readOnly, directed, noDelivery, taskTarget, calendar, append, filing, bulk, existingNotebook };
 }
 

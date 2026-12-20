@@ -83,7 +83,14 @@ function sameOperation(first: string, second: string, left: Set<string>, right: 
 // Use the masked request with its original boundaries, before dropping
 // background clauses or choosing an operation. A negative object modifier
 // ("unread", "without an attachment") is not itself a withdrawal.
-export function withdrawn(text: string, directed = false) {
+export function withdrawalOutcome(text: string, directed: boolean) {
+  if (!withdrawn(text, directed)) return;
+  // A request to inspect an object and then act on it needs clarification.
+  // Both outcomes stop routing before any operation is suggested.
+  return /を確認してから/u.test(text) && competingInstructions(requestClause(text, '; ')) ? 'compound' : 'paused';
+}
+
+function withdrawn(text: string, directed: boolean) {
   if (/\b(?:formerly|previously|earlier|yesterday|antes|ayer)? ?(?:i|we|you|they) (?:had )?(?:asked|requested|wanted|told)\b|\b(?:pedi|pedimos|habia pedido|solicite|queria)\b|(?:頼んだ|依頼した|お願いした)(?:けど|が|件|こと)/u.test(text)) return true;
   if (/^(?:just (?:wondering|asking)|solo (?:pregunto|consulto)|(?:i|we) (?:might|could|may|am considering|was considering)|quizas?|tal vez)\b|(?:かもしれない|かどうか迷|しようかな)/u.test(text)) return true;
   if (/\b(?:not yet|not now|after (?:approval|confirmation|i (?:approve|confirm))|only when|todavia no|aun no|no (?:ahora|por ahora)|tras (?:confirmar|aprobar)|despues de (?:la )?(?:aprobacion|confirmacion))\b|まだ(?:実行|操作)?しない|(?:承認|確認)(?:後に|を待って|してから)/u.test(text)) return true;
