@@ -106,10 +106,14 @@ test("unsupported scopes, ambiguous targets and questions never trigger proposal
   const readOnly = { ...choices, rights: choices.rights.filter(r => r.effect === "read"),
     eligible: choices.eligible.map(r => r.effect === "read" ? r : { ...r, status: "off" }) };
   for (const task of [
+    "Delete private file", "Delete my personal calendar", "Create a personal document", "Add everyone to my group",
+    "Delete my private SharePoint page", "Send this meeting invitation via email",
     "Move this spreadsheet row", "Move all messages into this folder", "Elimina todas las tareas de Planner",
     "Cancel all meetings in this series", "Cancela toda la serie de reuniones", "会議シリーズ全体をキャンセルして",
     "Create a calendar", "Crea otro calendario", "予定表を追加して",
     "Book a daily meeting", "Cancel the meeting without notifying anyone", "Cancel the meeting series",
+    "Can I reply no to the meeting invitation?", "Can I RSVP no to this meeting?",
+    "Do not reply no to the meeting invitation", "Would like to know who sent this chat",
     "Is my meeting invitation accepted?", "¿Puedo rechazar la invitación?", "会議の招待に返信できますか？",
     "When was this meeting moved?", "Show my draft reply", "Tell me about the Teams chat reactions",
     "Don't send an invitation", "No canceles la reunión", "会議をキャンセルしないで",
@@ -145,4 +149,23 @@ test("numeric requests admit only the recognized function on the current grant",
   const spanish = await selection.discovery.discover(grant(), { task: "CORREOS SIN LEER", locale: "es" }, {});
   assert.match(spanish, /mail\.unread\(/);
   assert.doesNotMatch(spanish, /excel\.functions/);
+});
+
+test("reply polarity and implicit destinations do not select an unrelated mail operation", async () => {
+  for (const [op, ...tasks] of [
+    ["calendar.accept", "Reply yes to this invitation", "明日の会議に参加すると伝えて"],
+    ["calendar.decline", "Respond no to the meeting invitation", "Contesta que no a la invitación"],
+    ["calendar.tentativelyAccept", "会議の招待は仮で受けておいて"],
+    ["calendar.invite", "Agéndame una reunión semanal con Carlos"],
+    ["mail.move", "メールをフォルダーに入れて", "Put this message into my mail folder"],
+    ["mail.messages.status", "Check if I can unsubscribe from this email"],
+    ["teams.mentionChannel", "Send a message on a Teams channel mentioning a colleague"],
+    ["teams.replyChannel", "Respond to this Teams thread"],
+    ["tasks.todo.completeTask", "Mark this task as finished in To Do"],
+  ]) {
+    for (const task of tasks) {
+      const result = await selection.discovery.discover(grant(), { task }, {});
+      assert.ok(result.split("\n")[1].startsWith(op + "("), task);
+    }
+  }
 });
