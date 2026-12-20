@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { sharedCalendarReads, pendingSharedCalendarReads } from "../../../packages/graph/src/reads/calendar-shared.ts";
+import { unsupportedGroupEvents } from "../provenance-calendar.ts";
 import { groupCalendarReads } from "../../../packages/graph/src/reads/calendar-group.ts";
 import { selfCalendarReads } from "../../../packages/graph/src/reads/calendar-self.ts";
 import { calendarDeltaReads } from "../../../packages/graph/src/reads/calendar-delta.ts";
@@ -376,6 +377,8 @@ export function assertDeltaEvidence(input: Evidence) {
 }
 
 export const resolutions: readonly Resolution[] = [
+  ...unsupportedGroupEvents.map((sourceId): Resolution => ({ kind: "excluded", sourceId, evidence: "event-delta",
+    reason: "The beta event-delta comparison explicitly rules out group event collections. Group calendar views have separate support." })),
   ...deltaProofs,
   ...selfProofs,
   ...groupProofs,

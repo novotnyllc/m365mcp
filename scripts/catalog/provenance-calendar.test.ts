@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { calendarViewEvidence } from "./provenance-calendar.ts";
+import { calendarViewEvidence, groupDeltaEvidence, unsupportedGroupEvents } from "./provenance-calendar.ts";
 
 test("the interactive mailbox view example proves exactly its stable URL with two required time bounds", () => {
   const sample = `provide the following required query parameters
@@ -31,4 +31,41 @@ GET https://graph.microsoft.com/v1.0/me/calendarView?startDateTime=2020-01-01T19
   assert.throws(() => calendarViewEvidence(sample, { ...input, operationEvidence: new Map() }));
   assert.throws(() => calendarViewEvidence(sample, { ...input, pageScopes: new Map([[page, ["Calendars.Read.Shared"]]]) }));
   assert.throws(() => calendarViewEvidence(sample, { ...input, sources: [{ ...source, path: "/me/calendar/calendarView" }] }));
+});
+
+test("only the two explicitly unsupported group event collections get a scope-free exclusion link", () => {
+  const page = `| Delta function on events  | Delta function on calendarView  |
+| Applies to events in user calendars but not group calendars. | Applies to events in user and group calendars. |
+<!-- Add back and fix html when group calendars are supported
+GET /groups/{id}/events/delta
+GET /groups/{id}/calendar/events/delta
+-->`;
+  const key = "beta:api/event-delta.md";
+  const sources = ["", "/calendar"].flatMap(segment => {
+    const operationId = segment ? "groups.group.calendar.events.delta" : "groups.group.events.delta";
+    const path = "/groups/{}" + segment + "/events/delta";
+    const request = "GET " + path;
+    const common = { topic: "Calendar", version: "beta", method: "GET", scopes: [], subgroup: "calendar" } as const;
+    return [
+      { ...common, id: "beta:" + operationId, kind: "operation", path: path.replace("{}", "{group-id}") + "()",
+        operationId, documentation: [], selector: "groups", grouped: [], unusual: true, parameters: [], body: false },
+      { ...common, id: key + "#" + request, kind: "documentation", path, documentation: "event-delta", request },
+    ] as const;
+  });
+  const url = "https://learn.microsoft.com/graph/api/event-delta?view=graph-rest-beta";
+  const input = { sources, operationEvidence: new Map(sources.map(row => [row.id, { url }])), pageScopes: new Map([[key, ["Calendars.ReadBasic"]]]) };
+  assert.deepEqual(sources.map(s => s.id), unsupportedGroupEvents);
+  const links = groupDeltaEvidence(page, input);
+  assert.equal(links.length, 2);
+  for (const link of links) {
+    assert.deepEqual(link.scopes, []);
+    assert.deepEqual(link.source.scopes, []);
+    assert.deepEqual(link.source.documentation, ["event-delta"]);
+  }
+  for (const patch of [page.replace("but not", "and"), page.replace("<!--", ""), page.replace("events/delta", "calendarView/delta"),
+    page + "\nGET /groups/{id}/events/delta"]) assert.throws(() => groupDeltaEvidence(patch, input));
+  assert.throws(() => groupDeltaEvidence(page, { ...input, operationEvidence: new Map() }));
+  for (const path of ["/me/events/delta()", "/groups/{group-id}/calendarView/delta()", "/groups/{group-id}/events/{event-id}/instances/delta()"]) {
+    assert.throws(() => groupDeltaEvidence(page, { ...input, sources: sources.map(s => ({ ...s, path })) }));
+  }
 });

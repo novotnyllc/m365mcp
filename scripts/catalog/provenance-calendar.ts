@@ -22,3 +22,37 @@ export function calendarViewEvidence(page: string, input: Evidence) {
   const scopes = ["Calendars.ReadBasic"];
   return { page: key + "#" + route, scopes, source: { ...row, scopes, documentation: ["user-list-calendarview"] } };
 }
+
+// This restriction concerns the event collection. The comparison explicitly
+// permits change tracking on a group calendarView. Never extend it to views,
+// series instances, user calendars or an unreviewed release.
+const groupDelta = [
+  { operation: "groups.group.events.delta", root: "/events" },
+  { operation: "groups.group.calendar.events.delta", root: "/calendar/events" },
+];
+export const unsupportedGroupEvents = groupDelta.flatMap(({ operation, root }) => [
+  "beta:" + operation, "beta:api/event-delta.md#GET /groups/{}" + root + "/delta",
+]);
+
+export function groupDeltaEvidence(page: string, input: Evidence) {
+  const key = "beta:api/event-delta.md";
+  const table = "| Applies to events in user calendars but not group calendars. | Applies to events in user and group calendars. |";
+  const hidden = page.split("<!-- Add back and fix html when group calendars are supported")[1]?.split("-->")[0];
+  assert(input.pageScopes.has(key) && hidden && page.split(table).length === 2 &&
+    page.indexOf("| Delta function on events  | Delta function on calendarView  |") >= 0,
+  "review group event delta support");
+  return groupDelta.map(({ operation, root }) => {
+    const request = "GET /groups/{}" + root + "/delta";
+    const line = "GET /groups/{id}" + root + "/delta";
+    const doc = input.sources.find(s => s.id === key + "#" + request);
+    const row = input.sources.find(s => s.id === "beta:" + operation);
+    assert(hidden.split("\n").some(s => s.trim() === line) && page.split("\n").filter(s => s.trim() === line).length === 1 &&
+      doc?.kind === "documentation" && doc.topic === "Calendar" && doc.method === "GET" && doc.version === "beta" &&
+      doc.documentation === "event-delta" && doc.request === request && doc.path === request.slice(4) &&
+      row?.kind === "operation" && row.version === "beta" && row.topic === "Calendar" && row.selector === "groups" &&
+      row.method === "GET" && row.path === "/groups/{group-id}" + root + "/delta()" && row.operationId === operation &&
+      !row.body && !row.documentation.length && !row.scopes.length && input.operationEvidence?.get(row.id)?.url ===
+      "https://learn.microsoft.com/graph/api/event-delta?view=graph-rest-beta", "review exact group event delta selectors");
+    return { page: key + "#" + row.id, scopes: [] as string[], source: { ...row, documentation: ["event-delta"], scopes: [] as string[] } };
+  });
+}
