@@ -119,7 +119,7 @@ test("each SharePoint read has a distinct right, an exact source and a complete 
   assert.equal(new Set(resolutions.map(r => r.sourceId)).size, resolutions.length);
   for (const transport of contracts) {
     assert.equal(transport.method, "GET");
-    assert.equal(transport.scope, "Sites.Read.All");
+    assert.equal(transport.scope, transport.path.includes("/termStore") ? "TermStore.Read.All" : "Sites.Read.All");
     const { path, version, operationId } = transport;
     const sourceId = operationId.startsWith(version + ":api/") ? operationId : version + ":" + operationId;
     const selected = resolutions.find(r => r.sourceId === sourceId);
