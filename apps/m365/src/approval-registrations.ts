@@ -168,6 +168,12 @@ const text = new Map<string, Wording>([
     consequence: ["Se cambiará el nombre del depósito en el panel del plan.", "プランのボード上のバケット名を変更します。"],
     verify: ["el nombre del depósito en el panel", "ボード上のバケット名"],
   }],
+  ["tasks.planner.addStep", {
+    button: ["Add checklist step", "Agregar paso a la lista de comprobación", "チェックリストに項目を追加"],
+    consequence: ["Se agregará un paso sin marcar a la lista de comprobación de esta tarea. Planner puede cambiar el orden de los pasos.",
+      "このタスクのチェックリストに未完了の項目を 1 件追加します。Planner が項目の順序を変更する場合があります。"],
+    verify: ["si la lista de comprobación de la tarea ya contiene este paso", "タスクのチェックリストに同じ項目があるか"],
+  }],
   ["tasks.planner.postComment", {
     button: ["Post comment", "Publicar comentario", "コメントを投稿"],
     consequence: ["Se publicará este comentario en tu nombre en la tarea seleccionada de Planner.",

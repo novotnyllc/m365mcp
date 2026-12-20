@@ -542,7 +542,7 @@ test("offline action copy is tied to the reviewed descriptor, never to the propo
   assert.equal(new Set(all.map(change => change.right.id)).size, all.length);
   assert.equal(mailChanges.length, 7);
   assert.equal(mailActions.length, 3);
-  assert.equal(taskChanges.length, 18);
+  assert.equal(taskChanges.length, 19);
   assert.equal(teamChanges.length, 18);
   assert.throws(() => approvedChange(rename), /Unreviewed/);
   assert.throws(() => approvedChange({ ...mailChanges[0] }), /Unreviewed/);
@@ -662,6 +662,47 @@ test("Planner creation distinguishes the selected plan from the new task or buck
     }
   }
   assert.ok(calls.every(request => request.method === "GET"));
+});
+
+test("a Planner step shows the parent task, fixed unchecked value and order warning before a versioned update", async t => {
+  const op = "tasks.planner.addStep";
+  const source = "tasks.planner.assigned";
+  const reads = taskReads.filter(read => read.right.id === source);
+  const { f, connect, calls, preview } = setup(t, reads, taskChanges.map(approvedChange));
+  const account = await connect([source, op]);
+  const task = { id: "Task012345678901234567890123", title: "Release", percentComplete: 0, dueDateTime: null };
+  const details = { id: task.id, "@odata.etag": 'W/"v1"', checklist: {} };
+  f.graph = request => {
+    const path = new URL(request.url).pathname;
+    if (request.method !== "GET") return new Response(null, { status: 204 });
+    if (path.endsWith("/tasks")) return Response.json({ value: [task] });
+    return Response.json(path.endsWith("/details") ? details : task);
+  };
+  const plannerTaskId = (await account.read(source, { limit: 5 })).items[0].id;
+  const args = { plannerTaskId, title: "Ask Jo" };
+  const request = { op, args };
+  await assert.rejects(account.propose({ op, args: { ...args, isChecked: true } }), /invalid_arguments/);
+  await assert.rejects(account.propose({ op: "tasks.planner.renameTask", args }), /unavailable/);
+  for (const lang of ["es", "ja", "en"]) {
+    const page = await preview(await account.propose(request), {}, lang);
+    const html = await page.clone().text();
+    assert.match(html, /Release.*Ask Jo/);
+    assert.match(html, /Unchecked|Sin marcar|チェックなし/);
+    assert.match(html, /reorder|cambiar el orden|順序を変更/);
+    if (lang === "en") {
+      assert.ok(calls.every(r => r.method === "GET"));
+      assert.match(await (await f.consent(page)).text(), /Completed/);
+    } else {
+      if (lang === "es") details["@odata.etag"] = 'W/"v2"';
+      else task.title = "Release update";
+      assert.match(await (await f.consent(page)).text(), /Not sent/);
+    }
+  }
+  const writes = calls.filter(r => r.method === "PATCH");
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].headers.get("If-Match"), 'W/"v2"');
+  const { checklist } = await writes[0].json();
+  assert.deepEqual(Object.values(checklist).map(item => [item.title, item.isChecked]), [["Ask Jo", false]]);
 });
 
 test("typed completion and clearing fields cannot reinterpret user-provided titles", () => {
