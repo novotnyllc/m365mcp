@@ -96,6 +96,18 @@ test("event actions bind the exact actor, guarded event and notification decisio
     const other = named(t);
     assert.equal(actionProof(other)?.checks[1]?.sourceId, "v1.0:me.calendars.GetEvents");
     assert.throws(() => actionProof({ ...other, operationId }));
+    for (const [change, occurrenceId] of [
+      [t, { kind: "calendar.defaultInstance", from: ["calendar.personal.instances"], parents: ["eventId"] }],
+      [other, { kind: "calendar.namedInstance", from: ["calendar.personal.namedInstances"], parents: ["calendarId", "eventId"] }],
+    ] as const) {
+      const state = { ...JSON.parse(change.preconditions), seriesMatch: true, occurrence: { occurrenceId } };
+      const series = { ...change, preconditions: JSON.stringify(state), preflights: change.preflights.map((item, index) =>
+        index ? { ...item, preconditions: JSON.stringify({ ...JSON.parse(item.preconditions), occurrenceMatch: "seriesMasterId" }) } : item) };
+      assert.deepEqual(actionProof(series), actionProof(change));
+      assert.throws(() => actionProof({ ...series, preflights: change.preflights }));
+      assert.throws(() => actionProof({ ...series, preconditions: JSON.stringify({ ...state,
+        occurrence: { occurrenceId: { ...occurrenceId, parents: [] } } }) }));
+    }
     const unbound = JSON.parse(other.preconditions);
     delete unbound.consumes.eventId.parents;
     assert.throws(() => actionProof({ ...other, preconditions: JSON.stringify(unbound) }));

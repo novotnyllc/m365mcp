@@ -93,9 +93,10 @@ export function trustedChanges(entries: readonly unknown[], reads: readonly Tran
 export function verifyPrerequisites(transports: readonly Transport[]) {
   const reached = new Set<string>([removalRight.id, ...rights.map(r => r.id), ...effectRights.map(r => r.id)]);
   const inputs = transports.map(t => {
-    const { requiresRights = [], consumes, destination, produces } = JSON.parse(t.preconditions);
+    const { requiresRights = [], consumes, destination, occurrence, produces } = JSON.parse(t.preconditions);
     const required: string[] = requiresRights;
-    const rules: { kind: string; from: string[] }[] = Object.values({ ...consumes, ...destination });
+    const rules: { kind: string; from: string[] }[] = [consumes, destination, occurrence].flatMap(group =>
+      Object.values<{ kind: string; from: string[] }>(group ?? {}));
     assert(Array.isArray(required) && required.every(text) && new Set(required).size === required.length,
       "invalid right dependencies");
     return { id: t.id, required, rules, output: produces?.kind };
