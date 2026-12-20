@@ -152,8 +152,7 @@ export class Browser {
         <dt>Client scope</dt><dd>mcp</dd>
         <dt>Sign-in scopes</dt><dd>openid, profile</dd>
       </dl></details>
-      ${prior ? '' : '<details><summary>Replacing an existing connection?</summary><p>Revoke it first. Removing it locally may leave access active. If you cancel after revoking, you’ll need to sign in again.</p></details>'}`,
-      'Continue to Microsoft');
+      ${prior ? '' : '<details><summary>Replacing an existing connection?</summary><p>Revoke it first. Removing it locally may leave access active. If you cancel after revoking, you’ll need to sign in again.</p></details>'}`);
   }
 
   approve() {
@@ -165,8 +164,7 @@ export class Browser {
     return this.#form({ stage: 'start', intent: { kind: 'approval', ticket, id }, expires: ticket.expires },
       'Review a requested change', `<p>Continue only if you requested this change in <strong>${clientName}</strong>. Sign in with the connected account to review it.</p>
       <details><summary>Sign-in details</summary><dl><dt>Client ID</dt><dd>${client}</dd>
-      <dt>Sign-in scopes</dt><dd>openid, profile</dd></dl></details>`,
-      'Continue to Microsoft');
+      <dt>Sign-in scopes</dt><dd>openid, profile</dd></dl></details>`);
   }
 
   #login(page: Page, scopes?: readonly string[]) {
