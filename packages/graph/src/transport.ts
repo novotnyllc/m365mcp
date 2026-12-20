@@ -2,9 +2,10 @@ import { createHash } from "node:crypto";
 import { boundedText, parseUniqueJSON } from "@m365mcp/broker/src/body.ts";
 import { isReadContract, type ReadContract } from "./contracts.ts";
 import { GraphError, object, operations, plan, rights } from "./mail.ts";
+import { taskDeltaLink } from "./task-data.ts";
 import { readMedia, type MediaCall } from "./media.ts";
 import { fileEvidence } from "./file-evidence.ts";
-import { readWorkbook, workbookDigest, type WorkbookCall } from "./workbook.ts";
+import { calculationResult, readWorkbook, workbookDigest, type WorkbookCall } from "./workbook.ts";
 import { issueReferences, resolveReferences, validateConsumers, type Consumes } from "./references.ts";
 
 export { GraphError };
@@ -22,7 +23,7 @@ export type GraphGrant = {
   dispatch<T>(id: string, prepare: (bearer: string) => () => Promise<T>): Promise<T>;
 };
 
-export type Page = { items: Record<string, unknown>[]; cursor?: string; complete: boolean };
+export type Page = { items: Record<string, unknown>[]; cursor?: string; deltaCursor?: string; complete: boolean };
 
 // The DO seals values for this grant and invokes recheck synchronously at commit.
 export type CursorStore = {
@@ -80,12 +81,16 @@ function nextLink(value: unknown, first: URL, code: "invalid_cursor" | "provider
   return value;
 }
 
-function resume(raw: string | undefined, binding: string, first: URL, pagingKey: string) {
+function resume(raw: string | undefined, binding: string, first: URL, pagingKey: string, deltaRead: boolean) {
   try {
     const record = raw && parseUniqueJSON(raw);
     if (object(record) && record.binding === binding && typeof record.expiresAt === "number" &&
         record.expiresAt > Date.now() && record.expiresAt <= Date.now() + ttl &&
         typeof record.seen === "number" && Number.isSafeInteger(record.seen) && record.seen >= 0) {
+      if (Object.hasOwn(record, "delta")) {
+        if (!deltaRead || Object.hasOwn(record, "next")) throw new GraphError("invalid_cursor");
+        return { url: taskDeltaLink(record.delta, first, "invalid_cursor"), expiresAt: record.expiresAt, seen: 0 };
+      }
       return { url: nextLink(record.next, first, "invalid_cursor", pagingKey), expiresAt: record.expiresAt, seen: record.seen };
     }
   } catch {
@@ -101,15 +106,21 @@ export function backoff(value: string | null, attempt: number) {
   return Number.isSafeInteger(ms) ? Math.max(fallback, ms) : fallback;
 }
 
-export async function graphObject(response: Response, status: number) {
+export function graphObject(response: Response, status: number) {
+  return graphResponse(response, status, false);
+}
+
+async function graphResponse(response: Response, status: number, calculation: boolean): Promise<Record<string, unknown>> {
   try {
     if (response.status !== status || response.redirected ||
         response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
       void response.body?.cancel().catch(() => {});
       throw new GraphError("provider_error");
     }
-    const parsed = parseUniqueJSON(await boundedText(response, 1_048_576));
-    if (!object(parsed) || Object.hasOwn(parsed, "error")) throw new GraphError("provider_error");
+    const parsed = parseUniqueJSON(await boundedText(response, calculation ? 4096 : 1_048_576));
+    if (!object(parsed)) throw new GraphError("provider_error");
+    if (calculation) return calculationResult(parsed);
+    if (Object.hasOwn(parsed, "error")) throw new GraphError("provider_error");
     return parsed;
   } catch (error) {
     throw new GraphError(error instanceof Error && error.message === "Body too large" ? "too_large" : "provider_error");
@@ -241,7 +252,7 @@ export class MailReader {
             if (workbook?.status === 204 && response.status === 204 && !response.redirected && !response.body) {
               return { parsed: {} };
             }
-            return { parsed: await graphObject(response, workbook?.status ?? 200) };
+            return { parsed: await graphResponse(response, workbook?.status ?? 200, workbook?.calculation === true) };
           } catch (error) {
             if (error instanceof GraphError) throw error;
             throw new GraphError("provider_error");
@@ -292,6 +303,7 @@ export class MailReader {
     const resolved = proof?.args ?? input;
     const step = extra ? extra.plan(resolved ?? args, grant.identity) : plan(op, args);
     const pagingKey = "pagingKey" in step ? step.pagingKey : "legacy";
+    const deltaRead = "taskData" in step && step.taskData === "delta";
     const workbook = "workbook" in step && step.workbook;
     const pageable = !step.single && step.method === "GET" && !workbook;
     const { tid, oid } = grant.identity;
@@ -301,7 +313,7 @@ export class MailReader {
     let page = { url: step.url.href, expiresAt: Infinity, seen: 0 };
     if (cursor !== undefined) {
       if (!pageable || typeof cursor !== "string" || !cursorPattern.test(cursor)) throw new GraphError("invalid_cursor");
-      page = resume(await this.#storeFor(grant).get(grant.lineage, cursor), binding, step.url, pagingKey);
+      page = resume(await this.#storeFor(grant).get(grant.lineage, cursor), binding, step.url, pagingKey, deltaRead);
     }
     proof?.recheck();
     const until = Date.now() + 12_000;
@@ -319,10 +331,15 @@ export class MailReader {
       if (Date.now() >= call.deadline) throw new GraphError("provider_error");
       return this.#fetch(grant, right.id, { method: call.method, body: call.body, single: true },
         { url: call.url, expiresAt: Infinity }, signal, proof?.recheck, call);
-    }) : await this.#fetch(grant, right.id, step, page, signal, proof?.recheck);
+    }, "body" in step ? step.body : undefined) : await this.#fetch(grant, right.id, step, page, signal, proof?.recheck);
     signal?.throwIfAborted();
     const rows = step.single ? [data] : data.value;
     const link = data["@odata.nextLink"];
+    const deltaLink = data["@odata.deltaLink"];
+    if (deltaRead ? (deltaLink === undefined) === (link === undefined) : deltaLink !== undefined) {
+      throw new GraphError("provider_error");
+    }
+    const delta = deltaLink === undefined ? undefined : taskDeltaLink(deltaLink, step.url, "provider_error");
     if ("skipTop" in step && step.skipTop && Array.isArray(rows) && rows.length > step.size) throw new GraphError("too_large");
     if (!Array.isArray(rows) || rows.length > step.size || (!pageable && link !== undefined)) {
       throw new GraphError("provider_error");
@@ -347,12 +364,17 @@ export class MailReader {
     }
     const json = JSON.stringify(result);
     if (encoder.encode(json + JSON.stringify(json)).length > 31_500) throw new GraphError("too_large");
-    if (next && !capped) {
+    if ((next || delta) && !capped) {
       const expiresAt = Math.min(Date.now() + ttl, proof?.expiresAt ?? Infinity);
-      const record = JSON.stringify({ binding, next, expiresAt, seen });
+      const record = JSON.stringify({ binding, next, delta, expiresAt, seen });
       if (encoder.encode(record).length > 16_384) throw new GraphError("too_large");
-      result.cursor = await this.#storeFor(grant).put(grant.lineage, record, expiresAt, () => grant.recheck());
-      if (!cursorPattern.test(result.cursor)) throw new GraphError("provider_error");
+      const token = await this.#storeFor(grant).put(grant.lineage, record, expiresAt, () => {
+        grant.recheck();
+        proof?.recheck();
+      });
+      if (!cursorPattern.test(token)) throw new GraphError("provider_error");
+      if (delta) result.deltaCursor = token;
+      else result.cursor = token;
     }
     signal?.throwIfAborted();
     grant.recheck();
