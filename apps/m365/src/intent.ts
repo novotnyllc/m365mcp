@@ -34,7 +34,7 @@ const objects = {
   favorites: 'favorite starred pinned favorito favoritos destacados お気に入り ピン留め',
   goal: 'goals objective objectives objetivo objetivos meta metas ゴール 目標',
   label: 'labels tags etiquetas etiqueta ラベル',
-  primary: 'general main principal predeterminado メイン 一般',
+  primary: 'default predeterminada 既定 デフォルト general main principal predeterminado メイン 一般',
   lookup: 'empresa compañía organización personal_de 組織のユーザー アドレス colleague coworker directory employee staff internal 社内 組織内 勤務先 co_worker directorio compañero compañera 同僚 社員 ディレクトリ',
   suggestions: 'suggested relevant frequent recommended frecuentes sugerencias sugeridos おすすめ 候補 関連',
   image: 'pictures binary pixels imagen imagenes 画像 本体',
@@ -54,13 +54,13 @@ const objects = {
   unread: 'unopened not_read sin_leer no_leídos 未読 未開封 読んでいない',
   thread: 'conversation conversations correspondence hilo conversación スレッド やり取り 会話',
   appointment: 'appointments cita citas アポイント 予約',
-  item: 'items entry row elemento elementos fila filas 項目 アイテム 行',
+  item: 'items entry row rows elemento elementos fila filas 項目 アイテム 行',
   event: 'events booking invite invitation invitación reserva 会合 appointment appointments cita citas evento eventos 予定 イベント',
   view: 'weekend weekends fortnight fin_de_semana 週末 翌週 monday tuesday wednesday thursday friday saturday sunday lunes martes miércoles jueves viernes sábado domingo periodo timeframe 月曜 火曜 水曜 木曜 金曜 土曜 日曜 期間 今朝 日程 today tomorrow week month upcoming yesterday agenda date dates mañana hoy ayer semana mes fecha fechas 今日 明日 昨日 来週 今週 来月 今月 日付',
   named: 'another other secondary named otro otra otros otras secundario 別の 他の セカンダリ',
   instances: 'occurrences recurrence periodic recurrencia repeticiones 定例 定期開催 series recurring repeat repeating serie repite recurrente periódica 繰り返し 定期',
   schedule: 'slots free_time availability free busy free_busy available disponibilidad libre libres ocupado ocupados hueco 空き 空い 空く 都合 予定あり',
-  shared: 'comparten comparten_conmigo shared_with_me shared_by compartido compartida compartidos compartidas 共有',
+  shared: 'compartieron compartio compartieron_conmigo comparten comparten_conmigo shared_with_me shared_by compartido compartida compartidos compartidas 共有',
   group: 'groups grupo grupos グループ',
   worksheet: 'worksheets sheet sheets tab tabs hoja hojas pestaña pestañas シート タブ',
   table: 'tables tabla tablas テーブル',
@@ -112,7 +112,7 @@ const objects = {
 };
 
 const verbs = {
-  create: 'get_ready leave_ready deja_listo deja_lista dejame_listo dejame_lista alistar preparar 用意 準備 保存して add haz make put put_together draw_up jot insert save set_up turn_into crear guardar apuntar incorporar つくっ 草案を 下書きに compose prepare write start agregar añadir hacer redactar preparar escribir 作成 作っ 作り 作る 新規 追加 書いて',
+  create: '足して 足したい 加えて 加えたい get_ready leave_ready deja_listo deja_lista dejame_listo dejame_lista alistar preparar 用意 準備 保存して add haz make put put_together draw_up jot insert save set_up turn_into crear guardar apuntar incorporar つくっ 草案を 下書きに compose prepare write start agregar añadir hacer redactar preparar escribir 作成 作っ 作り 作る 新規 追加 書いて',
   delete: 'remove get_rid_of clear_out trash drop quitar descartar desaparecer 削除し 取り消す erase eliminate discard borrar eliminar suprimir 削除 消して 消す 取り除',
   rename: 'retitle relabel new_name new_title different_name different_title otro_nombre otro_título nuevo_título denominar 改め リネーム renombrar nuevo_nombre 名前変更 改名',
   edit: 'substitute sustituir sustituye reemplazar 差し替 modify improve shorter longer polish revise proofread adjust amend tweak expand refine corregir mejorar ajustar cambiar arreglar 推敲 加筆 書き換 直し 手直し 整え update change shorten rewrite reword trim fix correct replace switch set edit editar modificar actualizar corrige acortar revisar reescribir 編集 修正 変更 直す 変え 書き直 短く',
@@ -241,6 +241,11 @@ export function intent(text: string, tokens: string[]) {
     keys.delete('teams');
     keys.delete('team');
   }
+  // Infer only the class of identifier. Never store a literal address
+  // or copy one into an example or a follow-up action.
+  if (/\b(?:work|business|company|corporate|office) (?:e-?mail|address)|(?:correo|direccion) (?:laboral|corporativ[oa])|勤務先.*メール/.test(normalized) &&
+      /@|\b(?:who|whose|quien|quienes)\b|誰/.test(normalized)) keys.add('lookup');
+  if (keys.has('teams') && (keys.has('status') || /\bavailability\b/.test(normalized)) && !keys.has('chat') && !keys.has('channel')) keys.add('presence');
   if (keys.has('lookup') || keys.has('calendar') || keys.has('contact')) keys.delete('mail');
   // Ignore politeness markers as action words (notably “would like to”).
   const words = normalized === original ? tokens.map(plain) : normalized.match(/[a-z0-9]+/g) ?? [];
@@ -259,6 +264,10 @@ export function intent(text: string, tokens: string[]) {
       });
     })) acts.add(verb);
   }
+  // In Japanese the object of a request may contain a verb stem.
+  // A sorting rule is not itself a command to move a message.
+  if (keys.has('rule') && /仕分け(?:の)?ルール/.test(normalized) && !/移動|移し|仕分けし/.test(normalized))
+    acts.delete('move');
   if (noDelivery) acts.delete('send');
   if ((keys.has('message') || keys.has('mail')) && /\b(?:get|have|leave|make)\b.*\bready\b/.test(normalized))
     acts.add('create');
@@ -331,7 +340,7 @@ export function intent(text: string, tokens: string[]) {
   if (/^draft\s/.test(text)) acts.add('create');
   if (keys.has('reply') && acts.has('create')) acts.add('reply');
   // In noun phrases, post/reply/reaction describe an existing object.
-  if (/\b(?:this|that|the|a|channel|chat|my|last|previous) post\b/.test(normalized) && !/\b(?:publish|announce|send|write)\b/.test(normalized)) acts.delete('post');
+  if (/\b(?:this|that|the|a|channel|chat|teams|my|last|previous) post\b/.test(normalized) && !/\b(?:publish|announce|send|write)\b/.test(normalized)) acts.delete('post');
   if (/\b(?:this|that|the|a|channel|my|last|previous) reply\b/.test(normalized) && !acts.has('create')) acts.delete('reply');
   if (!acts.has('unreact') && /\b(?:my|the|a|this|that) reaction\b/.test(normalized) && !acts.has('create')) acts.delete('react');
   const stateQuestion = /^(?:[¿]?(?:tiene[n]?|hay|esta[n]?|existe|tengo|es|fue|se puede|tendria|trae|incluye|has|are|can we|does|do i|is there|could i|would i)\b)|(?:ある|ついてる|済み|完了|有効|です|ます|された|設定中)[?？]?$|(?:あるか|なのか|できるか|付いてい|か確認|か教え)/u.test(normalized);
@@ -352,9 +361,10 @@ export function intent(text: string, tokens: string[]) {
   }
   // Inspection governs the embedded verb ("verify ... disabled").
   // Ticking a checklist step has a distinct imperative sense of "check".
-  const inspectObject = /^(?:find out|verify|inspect|look at|comprueba|averigua|verifica|consulta|mira)\b/u.test(normalized) ||
+  const inspectObject = /^(?:identify|find out|verify|inspect|look at|comprueba|averigua|verifica|consulta|mira)\b/u.test(normalized) ||
     /^check\b/.test(normalized) && !keys.has('step') && !(keys.has('task') && /\boff\b/.test(normalized));
-  const inspection = inspectObject || /^(?:check|see|determine|confirm|revisa)\s+(?:whether|if|that|si|que|el estado)\b|か(?:どうか|知りたい|確認|調べ)/u.test(normalized);
+  const readContent = !acts.has('unhide') && /(?:読んで|読ませて|読み上げ(?:て|たい)?|表示して|教えて|見せて|調べて|確認して)(?:ください|下さい|ほしい)?[。.!]?$/.test(normalized);
+  const inspection = readContent || inspectObject || /^(?:check|see|determine|confirm|revisa)\s+(?:whether|if|that|si|que|el estado)\b|か(?:どうか|知りたい|確認|調べ)/u.test(normalized);
   const stateTime = /(?:作成|変更|チェック|更新|削除|追加|完了)(?:した|された)?(?:日|日時|時間|時刻)|(?:はいつ|いつ.*(?:した|された))/u.test(normalized);
   const question = keys.has('count') && /(?:教え|表示|数え|調べ|知りたい)/.test(normalized) || /^(?:how (?:much|far|often|many|long)|¿(?!puedes\b|podrias\b|quieres\b))|(?:何(?:件|人|個|回)|いくつ|どこまで|どれだけ|いつから|どんな|どうなっ)|(?:た|る|い|す|か)\?$/u.test(normalized);
   const inquiry = question || stateTime || stateQuestion || inspection || /^(?:[¿]?(?:can i|may i|could i|am i|are we|is|does|has|was|were|puedo|puede|se puede|es posible|esta permitido|como puedo)\b)|\b(?:possible|supported|supports|ability|permission|permissions|allowed|permitido|permite|posible)\b|可能|でき(?:ますか|るか|る？)|対応して|可否|権限|許可/u.test(normalized);
@@ -382,7 +392,7 @@ export function intent(text: string, tokens: string[]) {
   const calendar = calendarAction && (keys.has('shared') || keys.has('group') ? 'unsupported' :
     (otherCalendar ? 'named.' : '') + calendarAction);
   const newPage = /\b(?:new|fresh|another|create|start|nueva|otra|crear?)\s+(?:onenote |de )?(?:page|pagina)\b|新(?:規|しい)ページ|ページを(?:作成|作っ)/.test(normalized);
-  const append = !newPage && /\b(?:append|appendix|paragraph|at the end|existing page|notes? to|line to|text to|texto a|parrafo|al final|texto|page content)\b|追記|書き足|末尾|文章|段落|テキスト/u.test(normalized);
+  const append = !newPage && /\b(?:append|appendix|paragraph|at the (?:end|bottom)|(?:at|to) the foot|existing (?:\w+ )?page|pagina existente|al pie|notes? to|line to|text to|texto a|parrafo|al final|texto|page content)\b|追記|書き足|末尾|最下部|既存のページ|文章|段落|テキスト/u.test(normalized);
   if (append && keys.has('page') && !readOnly && /\bappend\b|追記|書き足/.test(normalized)) acts.add('create');
   const directed = !!calendar || ['disable', 'hide', 'unhide', 'delete', 'rename', 'create', 'edit', 'move', 'unreact', 'forward', 'send',
     'recolor', 'quote', 'mention', 'unsubscribe', 'recall', 'organize'].some(verb => acts.has(verb)) ||

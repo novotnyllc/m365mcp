@@ -171,3 +171,12 @@ test("delegated calendar and colleague contracts have evidence without default r
     assert.ok(!extraReads.some(read => read.operation.op === entry.operation.op));
   }
 });
+
+test("the grant binds hidden delegated visibility fields without projecting them", () => {
+  for (const read of [...sharedCalendarReads, ...sharedPeopleReads.filter(r => r.transport.version === "beta")]) {
+    const { sharedSelect } = JSON.parse(read.transport.preconditions);
+    assert.ok(Array.isArray(sharedSelect) && sharedSelect.length);
+    const projected = JSON.parse(read.transport.projection);
+    assert.ok(sharedSelect.every(key => !Object.hasOwn(projected, key)));
+  }
+});

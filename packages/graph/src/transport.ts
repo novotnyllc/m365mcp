@@ -43,7 +43,8 @@ export type CursorStore = {
 
 type Sql = { exec(query: string, ...bindings: (string | number)[]): Iterable<Record<string, unknown>> };
 
-const transportRevision = "1";
+// Additional reads pin this transport version alongside their individual limits.
+export const transportRevision = "1";
 const cursorPattern = /^[A-Za-z0-9_-]{22,128}$/;
 const ttl = 600_000;
 const encoder = new TextEncoder();
@@ -302,10 +303,10 @@ export class MailReader {
     return resolveMail(grant, this.#storeFor(grant), value, kind);
   }
 
-  async mailResult(grant: GraphGrant, op: string, id: string) {
-    const row = { id };
+  async mailResult(grant: GraphGrant, op: string, id: string, moved?: { parent: string; thread: string }) {
+    const row = { id, conversationId: moved?.thread };
     const referenceExpiresAt = Date.now() + ttl;
-    await issueMail(grant, this.#storeFor(grant), op, [row], referenceExpiresAt, () => grant.recheck());
+    await issueMail(grant, this.#storeFor(grant), op, [row], referenceExpiresAt, () => grant.recheck(), moved?.parent);
     return { id: row.id, referenceExpiresAt };
   }
 
@@ -315,6 +316,7 @@ export class MailReader {
     validateConsumers(consumes, ids);
     const proof = await this.#resolve(grant, consumes, args);
     return { args: proof.args, expiresAt: proof.expiresAt, recheck: proof.recheck,
+      workbooks: proof.workbooks as ReadonlyMap<string, string>,
       files: proof.files, business: proof.business, roots: proof.roots as ReadonlyMap<string, string> };
   }
 

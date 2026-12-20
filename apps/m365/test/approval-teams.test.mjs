@@ -65,45 +65,66 @@ for (const hide of [true, false]) {
   });
 }
 
+async function chatActions(t, actions) {
+  const producers = ["teams.chats", "teams.chatMembers", "teams.chatMessages"];
+  const { f, connect, preview, calls, row, restart } = setup(t,
+    reads.filter(r => producers.includes(r.right.id)), changes.map(approvedChange));
+  const account = await connect([...producers, "teams.postChat", ...actions]);
+  const chat = { id: "19:example@thread.v2", topic: "Source", chatType: "group", createdDateTime: null, lastUpdatedDateTime: null };
+  const target = { ...chat, id: "19:recipient@thread.v2", topic: "Destination" };
+  const self = { "@odata.type": "#microsoft.graph.aadUserConversationMember", userId: oid, tenantId: tid, displayName: "Self" };
+  const message = { id: "100", chatId: chat.id, messageType: "message", replyToId: null, deletedDateTime: null, etag: "1",
+    createdDateTime: "2026-01-01T00:00:00Z", lastModifiedDateTime: "2026-01-01T00:00:00Z",
+    from: { user: { id: oid, tenantId: tid, userIdentityType: "aadUser", displayName: "Self" } },
+    body: { contentType: "text", content: "Source message" }, attachments: [], mentions: [] };
+  f.graph = request => {
+    const path = new URL(request.url).pathname;
+    if (request.method === "POST") {
+      if (path.endsWith("/setReaction")) return new Response(null, { status: 204 });
+      return Response.json({ value: [{ targetChatId: target.id, forwardedMessageId: "103", error: null }] });
+    }
+    if (path.endsWith("/chats")) return Response.json({ value: [chat, target] });
+    if (path.endsWith("/members")) return Response.json({ value: [self] });
+    if (path.endsWith("/messages")) return Response.json({ value: [message] });
+    if (path.endsWith("/messages/100")) return Response.json(message);
+    return Response.json(path.endsWith(encodeURIComponent(target.id)) ? target : chat);
+  };
+  const { items } = await account.read("teams.chats");
+  const chatId = items[0].id;
+  const messageId = (await account.read("teams.chatMessages", { chatId })).items[0].id;
+  return { f, preview, calls, row, restart, account, chatId, messageId, message, targetChatId: items[1].id };
+}
+
+test("Teams refuses unbound quotes before issuing approval and when a reviewed source loses its tenant", async t => {
+  const { f, preview, calls, account, chatId, messageId, message } = await chatActions(t, ["teams.quoteChat"]);
+  const request = { op: "teams.quoteChat", args: { chatId, messageId, text: "Thanks" } };
+  delete message.from.user.tenantId;
+  await assert.rejects(account.propose(request), { code: "unavailable" });
+  message.from.user.tenantId = tid;
+  const proposal = await account.propose(request);
+  const page = await preview(proposal);
+  assert.match(await page.clone().text(), /authorTenant/);
+  delete message.from.user.tenantId;
+  assert.match(await (await f.consent(page)).text(), /Not sent/);
+  assert.equal((await account.status(proposal.intentId)).status, "NotSent");
+  assert.ok(calls.every(r => r.method === "GET"));
+});
+
 for (const [lang, warning, recovery, accepted] of [
-  ["en", /receipt cannot confirm/, /under your name in the destination chat/, /Completion is unconfirmed.*your reaction/],
-  ["es", /recibo no confirma/, /a tu nombre en el chat de destino/, /no se ha confirmado.*tu reacción/],
-  ["ja", /誰がどのメッセージを転送したかは確認できません/, /転送先のチャット.*自分の名前/, /完了は確認されていません.*自分のリアクション/],
+  ["en", /Microsoft receipt cannot confirm which message.*who sent it.*exact content shown/, /exact text.*under your name in the destination chat/, /Completion is unconfirmed.*your reaction/],
+  ["es", /recibo de Microsoft no confirma qué mensaje.*quién.*contenido exacto/, /texto exacto.*a tu nombre en el chat de destino/, /no se ha confirmado.*tu reacción/],
+  ["ja", /誰がどのメッセージを転送したか.*正確な内容も確認できません/, /転送先のチャット.*本文がそのまま.*自分の名前/, /完了は確認されていません.*自分のリアクション/],
 ]) {
   test("Teams " + lang + " distinguishes an accepted reaction from an unresolved forward after restart", async t => {
-    const producers = ["teams.chats", "teams.chatMembers", "teams.chatMessages"];
-    const { f, connect, preview, calls, row, restart } = setup(t,
-      reads.filter(r => producers.includes(r.right.id)), changes.map(approvedChange));
-    const account = await connect([...producers, "teams.reactChat", "teams.postChat", "teams.forwardChat"]);
-    const chat = { id: "19:example@thread.v2", topic: "Source", chatType: "group", createdDateTime: null, lastUpdatedDateTime: null };
-    const target = { ...chat, id: "19:recipient@thread.v2", topic: "Destination" };
-    const self = { "@odata.type": "#microsoft.graph.aadUserConversationMember", userId: oid, tenantId: tid, displayName: "Self" };
-    const message = { id: "100", chatId: chat.id, messageType: "message", replyToId: null, deletedDateTime: null, etag: "1",
-      createdDateTime: "2026-01-01T00:00:00Z", lastModifiedDateTime: "2026-01-01T00:00:00Z",
-      from: { user: { id: oid, tenantId: tid, userIdentityType: "aadUser", displayName: "Self" } },
-      body: { contentType: "text", content: "Source message" }, attachments: [], mentions: [] };
-    f.graph = request => {
-      const path = new URL(request.url).pathname;
-      if (request.method === "POST") {
-        if (path.endsWith("/setReaction")) return new Response(null, { status: 204 });
-        return Response.json({ value: [{ targetChatId: target.id, forwardedMessageId: "103", error: null }] });
-      }
-      if (path.endsWith("/chats")) return Response.json({ value: [chat, target] });
-      if (path.endsWith("/members")) return Response.json({ value: [self] });
-      if (path.endsWith("/messages")) return Response.json({ value: [message] });
-      if (path.endsWith("/messages/100")) return Response.json(message);
-      return Response.json(path.endsWith(encodeURIComponent(target.id)) ? target : chat);
-    };
-    const { items } = await account.read("teams.chats");
-    const chatId = items[0].id;
-    const messageId = (await account.read("teams.chatMessages", { chatId })).items[0].id;
+    const { f, preview, calls, row, restart, account, chatId, messageId, targetChatId } =
+      await chatActions(t, ["teams.reactChat", "teams.forwardChat"]);
     const reaction = await account.propose({ op: "teams.reactChat", args: { chatId, messageId, reactionType: "👍" } });
     const approve = async page => (await f.consent(page, [], "allow", { "Accept-Language": lang, Accept: "text/html" })).text();
     const result = await approve(await preview(reaction, {}, lang));
     assert.ok(result.includes('lang="' + lang + '"'));
     assert.match(result, accepted);
     assert.equal(row(reaction.intentId).unresolved, 0);
-    const request = { op: "teams.forwardChat", args: { chatId, messageId, targetChatId: items[1].id } };
+    const request = { op: "teams.forwardChat", args: { chatId, messageId, targetChatId } };
     const proposal = await account.propose(request);
     const page = await preview(proposal, {}, lang);
     assert.match(await page.clone().text(), warning);

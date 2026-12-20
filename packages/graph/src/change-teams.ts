@@ -1,3 +1,4 @@
+import { effectReceipt } from "./effect-receipt.ts";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { parseUniqueJSON } from "@m365mcp/broker/src/body.ts";
@@ -170,7 +171,7 @@ function html(text: string) {
   return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 }
 type Snapshot = Record<string, unknown>;
-type Quote = { text: string; authorId: string; author: string; tenant?: string };
+type Quote = { text: string; authorId: string; author: string; tenant: string };
 type VerifyCreated = (row: Snapshot) => void;
 
 function preview(r: Route, ids: Snapshot, args: Snapshot, snapshots: Snapshot[], grant: GraphGrant) {
@@ -224,12 +225,16 @@ function preview(r: Route, ids: Snapshot, args: Snapshot, snapshots: Snapshot[],
       m.eventDetail == null && (m.hostedContents == null || Array.isArray(m.hostedContents) && !m.hostedContents.length) &&
       Array.isArray(m.attachments) && !m.attachments.length && Array.isArray(m.mentions) && !m.mentions.length);
     if (r.action === "quote") {
-      const tenant = m.from.user.tenantId;
-      check(tenant == null || typeof tenant === "string" && identifiers.guid.safeParse(tenant).success);
-      quote = { text: safe(m.body.content), authorId: safe(m.from.user.id), author: safe(m.from.user.displayName), tenant: tenant ?? undefined };
+      const sender = aadUser(m.from);
+      // The roster has already been checked for valid tenant and user IDs.
+      // Bind both to the source without inferring a tenant from the chat.
+      const author = roster.find(person => person.id === sender.id && person.tenant === sender.tenantId);
+      check(author && author.tenant !== "00000000-0000-0000-0000-000000000000");
+      quote = { text: safe(m.body.content), authorId: author.id, author: safe(sender.displayName), tenant: author.tenant };
     }
     show("Message", { id: m.id, parent: m.replyToId, author: safe(m.from.user.displayName),
-      authorId: m.from.user.id, modified: safe(m.lastModifiedDateTime), version: safe(m.etag),
+      authorId: m.from.user.id, ...(quote && { authorTenant: quote.tenant }),
+      modified: safe(m.lastModifiedDateTime), version: safe(m.etag),
       subject: m.subject == null ? null : safe(m.subject), summary: m.summary == null ? null : safe(m.summary),
       text: safe(m.body.content) });
   }
@@ -293,7 +298,7 @@ function aadUser(value: unknown) {
   return value.user;
 }
 
-function receiptUser(value: unknown, tenant: string | undefined) {
+function receiptUser(value: unknown, tenant: string) {
   const person = aadUser(value);
   check(identifiers.guid.safeParse(tenant).success && person.tenantId === tenant);
   return person;
@@ -346,20 +351,8 @@ function checkCreated(row: Snapshot, ids: Snapshot, payload: Snapshot, quote?: Q
 }
 
 async function outcome(response: Response, url: string, status: number, verifyCreated: VerifyCreated): Promise<EffectOutcome> {
-  const misdirected = response.redirected || (response.url !== "" && response.url !== url);
-  if (misdirected || response.status !== status) {
-    void response.body?.cancel().catch(() => {});
-    if (!misdirected && [404, 409, 410, 412].includes(response.status)) return { status: "Rejected", conflict: true };
-    if (!misdirected && [400, 401, 403, 405, 413, 415, 422, 429].includes(response.status)) return { status: "Rejected" };
-    return { status: "Unknown" };
-  }
-  if (status === 204) {
-    // Reactions and visibility return no evidence of the resulting state.
-    const length = response.headers.get("Content-Length");
-    check(!response.body && (length === null || length === "0") &&
-      !response.headers.has("Transfer-Encoding") && !response.headers.has("Content-Range"));
-    return { status: "Accepted" };
-  }
+  const receipt = await effectReceipt(response, url, status);
+  if (receipt) return receipt;
   if (status === 200) {
     // forwardToChatResult identifies neither the source nor the actor. The
     // approved action does not authorize reading the new destination message.
@@ -431,10 +424,10 @@ function compile(teamsAction: TeamsChangeSpec["teamsAction"]) {
     reconcile: "Check your chat list in Teams. Do not repeat this action while its outcome is uncertain.",
   } : {
     consequence: en + ". People with access to the destination may see this and receive notifications." +
-      (forward ? " The receipt cannot confirm which message was forwarded or who sent it." : ""),
+      (forward ? " The Microsoft receipt cannot confirm which message was forwarded, who sent it, or the exact content shown in the destination chat." : ""),
     changed: "Check the current conversation, message and audience in Teams before requesting fresh approval.",
     reconcile: forward
-      ? "In Teams, check whether the selected message appears under your name in the destination chat. Do not repeat the forward while its outcome is uncertain."
+      ? "In Teams, check whether the exact text of the selected message appears under your name in the destination chat. Do not repeat the forward while its outcome is uncertain."
       : reactionAction ? "Check your reaction on the selected message in Teams. Do not repeat this action while its outcome is uncertain."
       : "Check the destination in Teams. Do not repeat this action while its outcome is uncertain.",
   });

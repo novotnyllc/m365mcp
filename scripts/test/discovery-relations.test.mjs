@@ -104,6 +104,13 @@ test("direction of relationships and reading state versus changing it", async ()
 test("an unsupported child operation cannot be replaced with a parent or a sibling change", async () => {
   const catalog = compileSelection({ reads: extraReads, changes: extraChanges, removal: true });
   for (const task of [
+    "Book a hotel room for two hours", "Resérvame una mesa durante dos horas", "会議室を2時間確保して",
+    "Show who will attend my meeting", "¿Quién asistirá a la reunión?", "会議の参加者を教えて",
+    "Is the meeting invite accepted?", "¿Puedo aceptar esta convocatoria?", "この招待は承諾済みですか？",
+    "Send an existing meeting invitation by email", "Envía la convocatoria por correo", "既存の会議招待をメールで送信して",
+    "Read this OneNote page out loud", "Lee en voz alta la página de OneNote", "OneNoteに書いてある内容を読んでください",
+    "Identify the author of this Teams post", "¿Quién escribió la publicación del canal?", "Teamsの投稿者を教えて",
+    "My meeting schedule", "Attending a meeting", "My calendar invitation", "Review the attendees for this meeting",
     "Make a list of available categories", "The mail is ready", "The task is ready for review",
     "Make a list of days on which we have a meeting", "Add a contact to my email group",
     "Create a OneNote folder", "Añade una carpeta en OneNote", "OneNoteのフォルダを追加して",

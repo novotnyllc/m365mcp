@@ -6,12 +6,12 @@ import { issueMail } from "../src/mail-references.ts";
 import { referencePattern } from "../src/reference-format.ts";
 import { removalRight } from "../src/mail-effect-contracts.ts";
 import { editBody } from "../src/draft-body.ts";
-import { effectOperations, effectRights, mailEffect } from "../src/mail-effects.ts";
+import { effectOperations, effectRights, mailEffect, mailTransportRevision } from "../src/mail-effects.ts";
 import { MailReader, type CursorStore, type GraphGrant } from "../src/transport.ts";
 
 const recipient = (address: string) => ({ emailAddress: { address } });
 const message = {
-  id: "MSG=", subject: "Hello", changeKey: "V1", isDraft: false, parentFolderId: "inboxId",
+  id: "MSG=", internetMessageId: "<original@example.test>", subject: "Hello", changeKey: "V1", isDraft: false, parentFolderId: "inboxId",
   sender: recipient("sender@example.test"), hasAttachments: true,
   toRecipients: [recipient("a@example.test")], ccRecipients: [recipient("b@example.test")], bccRecipients: [],
   conversationId: "C+/==", from: recipient("from@example.test"), replyTo: [recipient("reply@example.test")],
@@ -92,11 +92,13 @@ async function fixture(t: TestContext, ...responses: (Response | Error)[]) {
 
 test("every write requires its own exact grant, even with the same upstream permission", async t => {
   const { grant, calls, effect } = await fixture(t);
+  assert.throws(() => mailTransportRevision("mail.read"), { code: "unavailable" });
   for (const { op, args, example, effect: kind } of effectOperations) {
     assert.equal(args.additionalProperties, false);
     assert.equal(kind, op === "mail.send" ? "send" : "write");
     grant.rights = [...effectRights, ...rights];
     assert.deepEqual(effect(op, example).args, example);
+    assert.equal(effect(op, example).transportRevision, mailTransportRevision(op));
     for (const extra of ["account", "from", "sender", "headers", "url", "saveToSentItems", "attachments", "isDraft"]) {
       assert.throws(() => effect(op, { ...example, [extra]: true }), { message: "invalid_arguments" });
     }
@@ -307,7 +309,10 @@ test("a racing external save produces a conflict or unknown outcome without a se
 test("redirects, loss, nonempty 202 and unexpected successes never authorize retry or infer delivery", async t => {
   const replies = [Response.redirect("https://example.test/other", 307), new Error("lost"),
     new Response(null, { status: 204 }), new Response(null, { status: 408 }),
-    new Response("private", { status: 202 }), new Response(null, { status: 503 })];
+    new Response("private", { status: 202 }),
+    new Response(null, { status: 202, headers: { "Content-Length": "7" } }),
+    Object.defineProperty(new Response(null, { status: 202 }), "url", { value: origin + "messages" }),
+    new Response(null, { status: 503 })];
   const { calls, run } = await fixture(t, ...replies);
   for (const _ of replies) assert.deepEqual((await run("mail.send", compose)).result, { status: "Unknown" });
   assert.equal(calls.length, replies.length);
@@ -616,4 +621,85 @@ test("folder and conversation drift block preview, including re-parented destina
   await assert.rejects(move.review(), { code: "provider_error" });
   assert.ok(calls.every(call => call.method === "GET"));
   assert.match(new URL(calls[0]!.url).searchParams.get("$select")!, /conversationId,parentFolderId/);
+});
+
+test("moving a message requires exact continuity and issues a destination-bound reference", async t => {
+  const moved = { ...message, id: "NEW", changeKey: "new-version", parentFolderId: "F" };
+  const detail = { ...moved, isRead: true, receivedDateTime: "2026-01-01T00:00:00Z",
+    body: { contentType: "text", content: "Summary" } };
+  const { calls, grant, reader, refs, effect } = await fixture(t, ...filing("F", "Filed"), Response.json(moved, { status: 201 }),
+    Response.json(detail), Response.json({ ...detail, conversationId: "wrong" }), Response.json({ ...detail, parentFolderId: "wrong" }));
+  const plan = effect("mail.move", { id: refs.message, destinationId: refs.folder });
+  assert.equal(JSON.parse(plan.transportRevision)[0], 6);
+  const review = await plan.review();
+  assert.equal(new URL(calls[0]!.url).searchParams.get("$select"),
+    "id,changeKey,isDraft,subject,parentFolderId,conversationId,internetMessageId");
+  assert.doesNotMatch(JSON.stringify(review), /original@example|internetMessageId/);
+  const result = await plan.prepare(review, "synthetic")();
+  assert.equal(result.status, "Completed");
+  assert.match(String(result.id), referencePattern);
+  assert.doesNotMatch(JSON.stringify(result), /NEW|original@example|C\+/);
+  const args = { id: result.id };
+  const opened = await reader.read(grant, "mail.get", args);
+  assert.equal(opened.items[0]!.body, "Summary");
+  assert.doesNotMatch(JSON.stringify(opened), /NEW|original@example|parentFolderId|internetMessageId/);
+  await assert.rejects(reader.read(grant, "mail.get", args), { code: "provider_error" });
+  await assert.rejects(reader.read(grant, "mail.get", args), { code: "provider_error" });
+  await assert.rejects(reader.read(grant, "mail.thread", args), { code: "invalid_arguments" });
+  assert.equal(calls.filter(request => request.method !== "GET").length, 1);
+});
+
+test("a 201 missing or contradicting move evidence stays Unknown without an issued reference or retry", async t => {
+  const moved = { ...message, id: "NEW", parentFolderId: "F" };
+  const variants = [
+    { id: message.id }, { id: undefined }, { parentFolderId: "OTHER" }, { parentFolderId: undefined },
+    { isDraft: true }, { isDraft: undefined }, { conversationId: "another" }, { conversationId: undefined },
+    { internetMessageId: "<another@example.test>" }, { internetMessageId: undefined }, { internetMessageId: null },
+    { subject: "different" }, { subject: undefined },
+  ];
+  const { calls, store, refs, effect } = await fixture(t, ...variants.flatMap(delta =>
+    [...filing("F", "Filed"), Response.json({ ...moved, ...delta }, { status: 201 })]));
+  let issued = 0;
+  const put = store.put;
+  store.put = async (...args) => { issued++; return put(...args); };
+  for (const _ of variants) {
+    const plan = effect("mail.move", { id: refs.message, destinationId: refs.folder });
+    const start = plan.prepare(await plan.review(), "synthetic");
+    assert.deepEqual(await start(), { status: "Unknown" });
+    await assert.rejects(start());
+  }
+  assert.equal(issued, 0);
+  assert.equal(calls.filter(request => request.method === "POST").length, variants.length);
+});
+
+test("move refuses an unidentifiable source, including drafts and a substituted identity at confirmation", async t => {
+  const missing = [undefined, null, "", " ", "a\rb", "x".repeat(1025)];
+  const other = { ...message, internetMessageId: "<other@example.test>" };
+  const { calls, refs, effect } = await fixture(t,
+    ...missing.flatMap(internetMessageId => [message, draft].map(item => Response.json({ ...item, internetMessageId }))),
+    ...filing("F", "Filed"), Response.json(other), ...filing("F", "Filed").slice(1));
+  for (const _ of missing) for (const id of [refs.message, refs.draft]) {
+    await assert.rejects(effect("mail.move", { id, destinationId: refs.folder }).review(), { code: "provider_error" });
+  }
+  const plan = effect("mail.move", { id: refs.message, destinationId: refs.folder });
+  const approved = await plan.review();
+  const current = await plan.review();
+  assert.deepEqual(approved.fields, current.fields);
+  assert.notEqual(approved.preconditions!.continuity, current.preconditions!.continuity);
+  assert.throws(() => plan.prepare(approved, "synthetic"), { code: "unavailable" });
+  assert.ok(calls.every(call => call.method === "GET"));
+});
+
+test("a draft creation receipt with no thread still requires verifiable move preflight and response", async t => {
+  const responses = [Response.json(draft), ...filing("F", "Filed").slice(1)];
+  const { calls, grant, reader, refs, effect } = await fixture(t, ...responses, Response.json({
+    ...draft, id: "NEW", parentFolderId: "F", conversationId: "OTHER",
+  }, { status: 201 }));
+  const ref = await reader.mailResult(grant, "mail.createDraft", draft.id);
+  const move = effect("mail.move", { id: ref.id, destinationId: refs.folder });
+  const review = await move.review();
+  assert.equal(new URL(calls[0]!.url).searchParams.get("$select"),
+    "id,changeKey,isDraft,subject,parentFolderId,conversationId,internetMessageId");
+  assert.deepEqual(await move.prepare(review, "synthetic")(), { status: "Unknown" });
+  assert.equal(calls.filter(r => r.method === "POST").length, 1);
 });

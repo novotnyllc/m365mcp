@@ -14,7 +14,7 @@ import { reads as excel } from "./reads/excel.ts";
 import { reads as files, driveRootGet, officeReads, textDownload } from "./reads/files.ts";
 import { memberLookup, sharedInboxReads } from "./reads/mail-shared.ts";
 import { reads as mail } from "./reads/mail.ts";
-import { reads as meetings } from "./reads/meetings.ts";
+import { eventReadContracts, reads as meetings } from "./reads/meetings.ts";
 import { reads as onenote } from "./reads/onenote.ts";
 import { memberLookup as peopleMemberLookup, sharedPeopleReads } from "./reads/people-shared.ts";
 import { reads as people } from "./reads/people.ts";
@@ -22,19 +22,19 @@ import { reads as sharepoint } from "./reads/sharepoint.ts";
 import { reads as tasks } from "./reads/tasks.ts";
 import { reads as teams } from "./reads/teams.ts";
 
-const delegatedEvidence: readonly ReadContract[] = [
+const pendingReads: readonly ReadContract[] = [
   calendarMemberLookup, ...sharedCalendarReads, peopleMemberLookup, ...sharedPeopleReads,
 ];
 
 // Explicit catalog evidence only. Runtime grants are selected independently.
 export const evidenceReads: readonly ReadContract[] = Object.freeze([
   ...calendar, ...excel, ...files, driveRootGet, ...officeReads, ...mail, memberLookup, ...sharedInboxReads,
-  ...meetings, ...onenote, ...people, ...sharepoint, ...tasks, ...teams, ...delegatedEvidence,
+  ...meetings, ...eventReadContracts, ...onenote, ...people, ...sharepoint, ...tasks, ...teams, ...pendingReads,
 ]);
 
-// Keep pending delegated reads out of the release alongside the root and redirect transports.
+// Keep pending reads out of the release alongside the root and redirect transports.
 export const extraReads = Object.freeze(evidenceReads.filter(read =>
-  read !== textDownload && read !== driveRootGet && !delegatedEvidence.includes(read)));
+  read !== textDownload && read !== driveRootGet && !pendingReads.includes(read)));
 export const extraChanges: readonly ChangeContract[] = Object.freeze([
   ...calendarChanges, ...mailChanges, disableRule, ...reviewedActions, ...noteChanges, ...peopleChanges, ...siteChanges, ...taskChanges, ...teamChanges,
 ]);

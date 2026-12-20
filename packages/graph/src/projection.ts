@@ -15,6 +15,7 @@ export const identifiers = {
   teamsChatId: z.string().regex(new RegExp(
     `^19:(?:[A-Za-z0-9_-]{1,256}@thread[.]v2|${guid}_${guid}@unq[.]gbl[.]spaces)$`)),
   teamsChannelId: z.string().regex(/^19:[A-Za-z0-9_-]{1,256}@thread\.(?:tacv2|skype)$/),
+  virtualEventId: z.string().regex(new RegExp(`^${guid}@${guid}$`)),
 };
 export function identifier(type: unknown): type is keyof typeof identifiers {
   return typeof type === "string" && Object.hasOwn(identifiers, type);
