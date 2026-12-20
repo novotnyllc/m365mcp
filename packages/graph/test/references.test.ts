@@ -124,6 +124,7 @@ test("a derived proof cannot outlive any ancestor even across renewal or deferre
   const input = { listId: list, rowId: row };
   const proof = await reader.resolveChange(grant, single.consumes, input);
   assert.deepEqual(proof.args, { listId: "rawA", rowId: "rawRow" });
+  assert.equal(proof.expiresAt, now + 10_000);
   proof.recheck();
   grant.dispatch = async (_, prepare) => {
     now += 10_000;

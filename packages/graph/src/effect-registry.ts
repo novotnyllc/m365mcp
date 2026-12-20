@@ -1,6 +1,6 @@
 import { isChangeContract, type ChangeContract } from "./change.ts";
 import type { EffectPlan } from "./effects.ts";
-import { GraphError, rights as readRights } from "./mail.ts";
+import { GraphError } from "./mail.ts";
 import { effectRights, mailEffect } from "./mail-effects.ts";
 import type { GraphGrant, MailReader } from "./transport.ts";
 
@@ -13,8 +13,9 @@ export function effectRegistry(selected: readonly ChangeContract[]) {
     if (!isChangeContract(change)) throw new Error("Uncompiled change");
     const { operation, right, transport } = change;
     if (right.id !== operation.op || right.id !== operation.right || right.id !== transport.authority ||
-        right.effect !== "write" || changes.has(right.id) ||
-        [...readRights, ...effectRights].some(item => item.id === right.id)) throw new Error("Invalid change registration");
+        right.effect !== "write" || right.id.startsWith("mail.") || changes.has(right.id)) {
+      throw new Error("Invalid change registration");
+    }
     changes.set(right.id, change);
   }
 

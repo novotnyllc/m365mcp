@@ -10,7 +10,7 @@ import { backoff, graphObject, type GraphGrant, type MailReader } from "./transp
 const text = z.string().min(1).max(255).regex(/^[^\p{Cc}\p{Cs}]+$/u);
 const inputs = {
   title: text, displayName: text, name: text, isChecked: z.boolean(),
-  importance: z.enum(["low", "normal", "high"]), percentComplete: z.int().min(0).max(100),
+  importance: z.enum(["low", "normal", "high"]),
 };
 type Key = keyof typeof inputs;
 type Pin = Pick<ReadSpec, "path" | "operationId" | "documentation">;
@@ -21,7 +21,7 @@ export type ChangeSpec = Pick<ReadSpec, "op" | "topic" | "source" | "label" | "d
     guidance: EffectGuidance;
     preflight: Pin & { display: "title" | "displayName" | "name"; skipSelect?: true };
   } & (
-    | { method: "PATCH"; status: 200 | 204; guard: "etag" | "reread"; fields: readonly Key[] }
+    | { method: "PATCH"; status: 200 | 204; guard: "etag" | "reread"; fields: readonly Key[]; complete?: "status" | "percentComplete" }
     | { method: "POST"; status: 201; guard: "reread"; fields: readonly Key[] }
     | { method: "DELETE"; status: 204; guard: "etag"; fields: readonly [] }
   );
@@ -35,7 +35,7 @@ function digest(value: unknown) {
 }
 
 function scalar(key: Key) {
-  return key === "isChecked" ? "boolean" : key === "percentComplete" ? "number" : "string";
+  return key === "isChecked" ? "boolean" : "string";
 }
 
 // Only reviewed, compiled descriptors reach the registry. No request can supply a route or schema.
@@ -53,11 +53,18 @@ export function defineChange(descriptor: ChangeSpec) {
     status === 201 && guard === "reread" : path === preflight.path && (
       method === "DELETE" ? status === 204 && guard === "etag" :
         method === "PATCH" && (status === 200 || status === 204) && (guard === "reread" || guard === "etag")));
-  check((method === "DELETE") === (fields.length === 0) && new Set(fields).size === fields.length);
+  const complete = "complete" in spec ? spec.complete : undefined;
+  if (complete !== undefined) {
+    check(method === "PATCH" && preflight.display === "title" && scope === "Tasks.ReadWrite" &&
+      (complete === "status" ? operationId === "me.todo.lists.UpdateTasks" && path === "/me/todo/lists/{todoTaskList-id}/tasks/{todoTask-id}" :
+        complete === "percentComplete" && operationId === "planner.UpdateTasks" && path === "/planner/tasks/{plannerTask-id}"));
+  }
+  const fixed = complete ? { [complete]: complete === "status" ? "completed" : 100 } : undefined;
+  check((method === "DELETE" || !!fixed) === (fields.length === 0) && new Set(fields).size === fields.length);
   const keys = Object.values(ids);
   validateConsumers(consumes, keys);
   check(preflight.path.split("{").length === keys.length + 1 && keys.length === Object.keys(consumes).length && new Set(keys).size === keys.length &&
-    keys.every(key => Object.hasOwn(consumes, key) && !Object.hasOwn(inputs, key)));
+    keys.every(key => Object.hasOwn(consumes, key) && key !== complete && !Object.hasOwn(inputs, key)));
   const projected: Record<string, "id" | "string" | "number" | "boolean"> = { id: "id", [preflight.display]: "string" };
   const shape: Record<string, z.ZodType> = {};
   const example = { ...spec.example };
@@ -74,6 +81,7 @@ export function defineChange(descriptor: ChangeSpec) {
     params.push(key + ":" + scalar(key));
     if (method === "PATCH") projected[key] = scalar(key);
   }
+  if (complete) projected[complete] = complete === "status" ? "string" : "number";
   const schema = z.strictObject(shape);
   check(schema.safeParse(example).success);
   const read = defineRead({
@@ -89,8 +97,8 @@ export function defineChange(descriptor: ChangeSpec) {
   const transport = Object.freeze({
     id: op, version, method, path, operationId, documentation, scope, target, effect: "write" as const, authority: op,
     role: "change" as const, paging: "single", projection: JSON.stringify(status === 204 ? {} :
-      { id: "id", ...Object.fromEntries(fields.map(key => [key, scalar(key)])) }),
-    preconditions: JSON.stringify({ args, ids, consumes, fields, guard, status, preflights }),
+      { id: "id", ...Object.fromEntries(fields.map(key => [key, scalar(key)])), ...(complete && { [complete]: projected[complete] }) }),
+    preconditions: JSON.stringify({ args, ids, consumes, fields, fixed, guard, status, preflights }),
   });
   const limits = digest([1, transport, guidance, label.en]);
   const right = Object.freeze({ id: op, revision, effect: transport.effect, label: label.en,
@@ -110,7 +118,7 @@ export function defineChange(descriptor: ChangeSpec) {
     const parsed = schema.safeParse(input);
     if (!parsed.success) throw new GraphError("invalid_arguments");
     const refs = Object.fromEntries(keys.map(key => [key, parsed.data[key]]));
-    const body = Object.fromEntries(fields.map(key => [key, parsed.data[key]]));
+    const body = fixed ?? Object.fromEntries(fields.map(key => [key, parsed.data[key]]));
     let prepared = false;
     let state: { json: string; url: URL; tag?: string; currentId: unknown; recheck(): void } | undefined;
 
@@ -130,6 +138,12 @@ export function defineChange(descriptor: ChangeSpec) {
           const data = await graphObject(response, 200);
           check(!Object.hasOwn(data, "@odata.nextLink"));
           const current = step.project(data);
+          if (complete) {
+            const before = current[complete];
+            check(text.safeParse(current.title).success && String(current.title).trim() &&
+              (complete === "status" ? typeof before === "string" && ["notStarted", "inProgress", "waitingOnOthers", "deferred"].includes(before) :
+                z.int().min(0).max(99).safeParse(before).success));
+          }
           const header = response.headers.get("etag");
           const tag = data["@odata.etag"] ?? header;
           if (guard === "etag" || tag !== null) {
@@ -146,7 +160,7 @@ export function defineChange(descriptor: ChangeSpec) {
       const target = digest(url.pathname.slice(version.length + 1));
       if (method === "POST") url.pathname += suffix;
       const review = {
-        title: label.en, target,
+        title: label.en, target, expiresAt: proof.expiresAt,
         fields: [
           ...keys.map(key => ({ label: key, value: String(proof.args[key]) })),
           ...Object.entries(current).filter(([key]) => key !== "id")
@@ -188,7 +202,7 @@ export function defineChange(descriptor: ChangeSpec) {
             const data = await graphObject(response, status);
             if (!Object.hasOwn(data, "@odata.nextLink") && typeof data.id === "string" && id.test(data.id) &&
                 (method === "POST" ? data.id !== step.currentId : data.id === step.currentId) &&
-                fields.every(key => data[key] === body[key])) return { status: "Completed", id: data.id };
+                Object.entries(body).every(([key, value]) => data[key] === value)) return { status: "Completed", id: data.id };
           }
         } catch {
           // A lost or unreadable response cannot disprove a committed change.
