@@ -799,9 +799,12 @@ test("expanded upgrades pin the old grant, tenant, resource and IDs before PATCH
   assert.deepEqual(plan.previous, previous);
   assert.deepEqual(plan.additions, releaseScopes.slice(-2));
   const apply = [...args, "--apply", plan.digest];
-  d.grant.scope = previous.slice(0, -1).join(" ");
+  d.grants[0]!.scope = "  " + userGrant.scope + " ";
+  d.grant.scope = " " + previous.toReversed().join(" ") + "  ";
+  assert.deepEqual(await setup(args, d), plan);
+  d.grant.scope = " " + previous.slice(0, -1).join(" ") + " ";
   await assert.rejects(setup(apply, d), /fingerprint/);
-  d.grant.scope = previous.toReversed().join(" ");
+  d.grant.scope = " " + previous.toReversed().join(" ") + " ";
   const permission = d.exposed[0]!;
   const saved = permission.id;
   permission.id = id(655);
@@ -824,6 +827,9 @@ test("expanded upgrades pin the old grant, tenant, resource and IDs before PATCH
   assert.ok("verifiedConsent" in done && done.verifiedConsent);
   assert.equal(done.manifestFingerprint, previousReceipt(releaseScopes, d.exposed));
   assert.notEqual(done.manifestFingerprint, pin);
+  d.grants[0]!.scope = userGrant.scope;
+  d.grant.scope = "  " + releaseScopes.join(" ") + " ";
+  assert.deepEqual(await setup(verify, d), done);
   await assert.rejects(setup([...prepare, ...receipt], d), /fingerprint/);
   assert.equal(d.writes.length, 1);
 });
@@ -839,7 +845,7 @@ test("release input rejects CLI scope lists, wrong clients, malformed grants and
     await assert.rejects(setup([...d.create.map(s => s === "m365" ? kind : s), ...selection], d), /tenant consent only/);
   }
   const original = d.grant.scope;
-  for (const scope of [original + " Mail.Read", original + "  ", original.slice(0, -1), "", original + " Directory.Read.All"]) {
+  for (const scope of [original + " Mail.Read", original.replace(" ", "  "), original.slice(0, -1), "", original + " Directory.Read.All"]) {
     d.grant.scope = scope;
     await assert.rejects(setup(args, d), /Incomplete|Unexpected/);
   }
@@ -896,4 +902,36 @@ test("stage upgrades stay separate from Sample Workspace's individual read appro
   assert.deepEqual(await setup(verify, workspace), before);
   assert.deepEqual(workspace.grants, grants);
   assert.deepEqual(workspace.writes, []);
+});
+
+test("only boundary ASCII spaces may pad grant scopes across installer modes", async () => {
+  const d = await existingMail();
+  const legacy = [...d.verify, "--manifest", "mail-read"];
+  const upgrade = [...d.upgrade, ...selection];
+  const commands = [legacy, upgrade];
+  const baseline = await Promise.all(commands.map(args => setup(args, d)));
+  const original = d.grant.scope;
+  d.grant.scope = "  " + original + "  ";
+  assert.deepEqual(await Promise.all(commands.map(args => setup(args, d))), baseline);
+  for (const scope of ["", "  ", "\t" + original, original + "\r", original + "\n", original + "\u00a0",
+    original.replace(" ", "\t"), original.replace(" ", "  "), original.replace(" ", "\u2003"),
+    original + " Mail.Read", original + " mail.read", original + " Mail.Read/", original + " Directory.Read.All"]) {
+    d.grant.scope = scope;
+    for (const args of commands) await assert.rejects(setup(args, d), /Unexpected delegated scope/);
+  }
+  assert.deepEqual(d.writes, []);
+});
+
+test("individual fixture grant readback tolerates padding without accepting scope drift", async () => {
+  const d = await stage("ferry");
+  const verify = individual(d.verify);
+  const before = await setup(verify, d);
+  d.grants[0]!.scope = " openid profile offline_access ";
+  d.grants[1]!.scope = "  Fixture.Read ";
+  assert.deepEqual(await setup(verify, d), before);
+  for (const scope of [" Fixture.Read\n", " Fixture.Read Fixture.Read ", " Fixture.Write ", "  "]) {
+    d.grants[1]!.scope = scope;
+    await assert.rejects(setup(verify, d), /Unexpected delegated scope/);
+  }
+  assert.deepEqual(d.writes, []);
 });
