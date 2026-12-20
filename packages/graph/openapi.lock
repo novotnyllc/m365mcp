@@ -53,14 +53,14 @@
       "paths": 11806,
       "operations": 18243,
       "allow": 13,
-      "review": 10302,
-      "excluded": 7928,
+      "review": 10221,
+      "excluded": 8009,
       "pages": 3975,
-      "pagesForReview": 447,
-      "unmatched": 1771,
-      "unparsed": 19,
+      "pagesForReview": 418,
+      "unmatched": 1781,
+      "unparsed": 1,
       "advisory": 12,
-      "pendingDocs": 1160
+      "pendingDocs": 1131
     },
     "beta": {
       "contract": "756cdcf82f7daf47f12f1062a59eaa673ee703a5c8e4c313a11e277bc829af05",
@@ -68,14 +68,14 @@
       "paths": 19232,
       "operations": 30524,
       "allow": 0,
-      "review": 14485,
-      "excluded": 16039,
+      "review": 14299,
+      "excluded": 16225,
       "pages": 8446,
-      "pagesForReview": 860,
-      "unmatched": 4905,
-      "unparsed": 89,
+      "pagesForReview": 688,
+      "unmatched": 4914,
+      "unparsed": 15,
       "advisory": 10,
-      "pendingDocs": 1790
+      "pendingDocs": 1595
     }
   }
 }
