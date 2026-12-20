@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { sharedCalendarReads } from "../../../packages/graph/src/reads/calendar-shared.ts";
-import { reads } from "../../../packages/graph/src/reads/calendar.ts";
+import { reads, reminderView } from "../../../packages/graph/src/reads/calendar.ts";
 import { changes } from "../../../packages/graph/src/changes/calendar.ts";
 import type { Resolution, SiblingProof } from "../resolution.ts";
 import type { Area, Family, Source } from "../families.ts";
@@ -285,7 +285,16 @@ function placesProof(id: string, reason: string): Resolution[] {
   ];
 }
 
+const reminders = reminderView.transport;
+const reminderProof = {
+  ...reminders, transportId: reminders.id, path: reminders.path.replace(/\{[\w-]+\}/g, "{}"),
+};
+
 export const resolutions: readonly Resolution[] = [
+  { ...reminderProof, kind: "omission", sourceId: reminders.operationId,
+    reason: "Use the documented quoted UTC time range and project event references, subjects and times only." },
+  { ...reminderProof, kind: "alternate", version: "beta", sourceId: reminders.operationId.replace(/^v1\.0:/, "beta:"),
+    reason: "Both examples have identical signed-in target, quoted parameters, basic scope, time bounds, projection and page policy." },
   ...placesProof("rooms", "List room names, email addresses, capacities and wheelchair access only."),
   ...placesProof("roomLists", "List room list names and addresses without expanding membership."),
   ...placesProof("workspaces", "List workspace names, email addresses, capacities and wheelchair access only."),
