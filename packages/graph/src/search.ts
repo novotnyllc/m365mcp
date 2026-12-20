@@ -5,7 +5,8 @@ import { parseUniqueJSON } from "@m365mcp/broker/src/body.ts";
 import { reachable, type Right } from "@m365mcp/broker/src/grants.ts";
 import { isReadContract, type ReadContract } from "./contracts.ts";
 import { GraphError, object, operations, rights } from "./mail.ts";
-import { pageExpiry, type CursorStore, type GraphGrant, type MailReader, type Page } from "./transport.ts";
+import { referencePattern } from "./references.ts";
+import { mailItemKey, pageExpiry, type CursorStore, type GraphGrant, type MailReader, type Page } from "./transport.ts";
 
 // Search composes existing typed reads. Only these columns participate in local
 // matches. Adding a read to the registry alone never adds a search source.
@@ -129,7 +130,7 @@ function available(grant: GraphGrant, registered: readonly ReadContract[]) {
   }), "selected");
   const enabled = new Set(active.map(right => right.id));
   const sources = new Map<string, Source>();
-  if (mail && rights[0].revision === "1" && enabled.has(mail.right)) {
+  if (mail && rights[0].revision === "2" && enabled.has(mail.right)) {
     sources.set(mail.op, { op: mail.op, topic: mail.topic, field: "subject", right: rights[0], mode: "native" });
   }
   for (const [op, expectedRevision, field] of columns) {
@@ -164,7 +165,7 @@ export function searchOperation(grant: GraphGrant, registered: readonly ReadCont
       "Repeat the same query, limit and source args with that source’s cursor. " +
       "Check each status (end, more, partial or failed). Skipped sources also make complete false. " +
       "The search covers one specified target per operation, without following links or scanning nested content." +
-      (sources.has("mail.search") ? " Native mail matches sender, subject or body up to 1,000 results." : "") +
+      (sources.has("mail.search") ? " Native mail matches sender, subject or body up to 1,000 results. Use the returned reference for mail.get." : "") +
       ([...sources.keys()].some(op => op.startsWith("excel.")) ?
         " Workbook name scans open temporary unsaved sessions and cannot page. A full page is partial." : ""),
     args: schema, result,
@@ -233,20 +234,22 @@ function fold(value: string) {
 }
 
 function matches(entry: Source, page: Page, term: string) {
-  // Only projected rows reach this point. Keep IDs source-local, including
-  // opaque handles, and never infer identity from equal display text.
+  // Repeated native mail hits have independent random references. The transport
+  // gives those rows a common private key, scoped to this grant and page.
   const hits = new Map<string, Hit>();
   for (const item of page.items) {
     const id = item.id;
     const text = item[entry.field] ?? "";
     if (typeof id !== "string" || typeof text !== "string") throw new GraphError("provider_error");
+    const key = entry.mode === "native" ? mailItemKey(item) : id;
+    if (!key || (entry.mode === "native" && !referencePattern.test(id))) throw new GraphError("provider_error");
     const title = fold(text);
     const match = title === term ? "exact" : title.startsWith(term) ? "prefix" : title.includes(term) ? "contains" : "native";
     if (match === "native" && entry.mode !== "native") continue;
-    const prior = hits.get(id);
+    const prior = hits.get(key);
     if (prior && ranks[prior.match] <= ranks[match]) continue;
     const prefix = Array.from(text).slice(0, 96).join("");
-    hits.set(id, { op: entry.op, id, title: prefix, truncated: prefix.length !== text.length, match });
+    hits.set(key, { op: entry.op, id, title: prefix, truncated: prefix.length !== text.length, match });
   }
   return [...hits.values()];
 }

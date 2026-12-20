@@ -3,7 +3,9 @@ import { digest, opaque, requireValid } from "@m365mcp/broker/src/clients.ts";
 import type { Signals } from "@m365mcp/broker/src/signals.ts";
 import type { Grant } from "@m365mcp/broker/src/oauth.ts";
 import { subject, type Keyring } from "@m365mcp/broker/src/state.ts";
-import { GraphError } from "@m365mcp/graph/src/mail.ts";
+import { GraphError, rights as mailReads } from "@m365mcp/graph/src/mail.ts";
+import { effectRights, removalRight } from "@m365mcp/graph/src/mail-effect-contracts.ts";
+import { referencePattern } from "@m365mcp/graph/src/references.ts";
 import type { ChangeContract } from "@m365mcp/graph/src/change.ts";
 import type { EffectGuidance, EffectOutcome, EffectPlan, EffectReview } from "@m365mcp/graph/src/effects.ts";
 import { effectRegistry } from "@m365mcp/graph/src/effect-registry.ts";
@@ -41,7 +43,10 @@ export type ApprovedChange = {
   translations: Record<"es" | "ja", EffectGuidance>;
 };
 type Proposal = Input & { ref: string; review: EffectReview; contract: string };
-type Receipt = { hash: string; right: string; removal?: true } & (EffectOutcome | { status: "NotSent" } | { status: "Dispatching" });
+type Receipt = {
+  hash: string; right: string; removal?: true;
+  referenceGrant?: string;
+} & (EffectOutcome | { status: "NotSent" } | { status: "Dispatching" });
 type Row = {
   id: string; lineage: string; mailbox: string; expires: number; deadline: number | null;
   ref: string | null; proposal: string | null; receipt: string | null;
@@ -57,6 +62,13 @@ function binding({ id, lineage, mailbox, expires }: Row, grant: Grant) {
   return ["m365:receipt:v1", id, lineage, mailbox, expires, grant.clientId, ...(mailbox === owner ? [] : [owner])];
 }
 
+// A status can outlive the grant version that issued its reference. Old mailbox
+// receipts also used id for raw provider IDs. Neither can supply a current reference.
+function referenceGrant(grant: Grant, revision: string) {
+  return digest(JSON.stringify(["m365:mail-reference:v2", revision,
+    grant.generation, grant.revision, grant.rev, grant.policyVersion]));
+}
+
 function approvalBinding(row: Row, grant: Grant) {
   return ["m365:approval:v1", ...binding(row, grant), row.ref, row.deadline,
     grant.generation, grant.revision, grant.rev, grant.policyVersion];
@@ -68,7 +80,9 @@ export function effects(sql: SqlStorage, keys: Keyring, reader: MailReader, sele
   const copyFor = new Map(mailApprovals);
   const dependencies = new Map<string, readonly string[]>();
   const shared = new Set<string>();
-  const requiresProof = new Set<string>();
+  const requiresProof = new Set(["mail.move", "mail.createReply", "mail.editDraft"]);
+  const mailRights = new Map<string, Grant["rights"][number]>(
+    [...effectRights, ...mailReads, removalRight].map(right => [right.id, right]));
   for (const { change, scope, submitLabel, translations } of selected) {
     const { op, label } = change.operation;
     dependencies.set(op, change.requiresRights);
@@ -92,13 +106,21 @@ export function effects(sql: SqlStorage, keys: Keyring, reader: MailReader, sele
     copyFor.set(op, copy);
   }
 
+  function authorized(grant: Grant, id: string) {
+    const selected = grant.rights.find(right => right.id === id);
+    const expected = mailRights.get(id);
+    if (expected && (!selected || selected.revision !== expected.revision || selected.effect !== expected.effect ||
+        selected.scopes.length !== expected.scopes.length || !expected.scopes.every(scope => selected.scopes.includes(scope)))) return;
+    return selected;
+  }
+
   // Additional local choices are conjunctive. Shared provider scopes never stand in for them.
   function authority(grant: Grant, op: string, removal?: true) {
     if (removal && op !== "mail.move") return;
     const copy = removal ? removalApproval : copyFor.get(op);
-    const right = grant.rights.find(r => r.id === op);
+    const right = authorized(grant, op);
     if (!right || !copy) return;
-    const required = (removal ? ["mail.remove"] : dependencies.get(op) ?? []).map(id => grant.rights.find(r => r.id === id));
+    const required = (removal ? ["mail.remove"] : dependencies.get(op) ?? []).map(id => authorized(grant, id));
     if (required.includes(undefined)) return;
     return { right, copy, required };
   }
@@ -110,7 +132,8 @@ export function effects(sql: SqlStorage, keys: Keyring, reader: MailReader, sele
     return digest(JSON.stringify([right, effect.transportRevision, effect.lock, copy, shared.has(effect.right), ...required]));
   }
 
-  // The original mailbox column also holds a digest of each resolved, non-mail target.
+  // Keep the signed-in mailbox fence across connections and independently issued
+  // references. Other resources use the resolved target, never the request token.
   function lockKey(grant: Grant, op: string, review: EffectReview) {
     const owner = subject(grant.identity);
     if (mailApprovals.has(op) || op === "mail.messages.organize" || op === "mail.recall" ||
@@ -160,6 +183,12 @@ export function effects(sql: SqlStorage, keys: Keyring, reader: MailReader, sele
     if (receipt.status === "NotSent") return { intentId, status: "NotSent", guidance: unconfirmed };
     const guidance = receipt.status === "Accepted" ? accepted(receipt.right, copy.reconcile)
       : receipt.conflict ? copy.changed : undefined;
+    if (mailApprovals.has(receipt.right)) {
+      const id = receipt.status === "Completed" && receipt.id && referencePattern.test(receipt.id) &&
+        receipt.referenceGrant === referenceGrant(grant, current.right.revision) &&
+        (receipt.referenceExpiresAt ?? 0) > Date.now() ? receipt.id : undefined;
+      return { intentId, status: receipt.status, id, guidance };
+    }
     return { intentId, status: receipt.status, id: receipt.id, guidance };
   }
 
@@ -260,6 +289,12 @@ export function effects(sql: SqlStorage, keys: Keyring, reader: MailReader, sele
           keys.seal(binding({ ...row, expires }, grant), claim), expires, id, row.ref, now, row.proposal, row.receipt).one();
       });
       const receipt: Receipt = { hash, right, removal, ...outcome };
+      if (mailApprovals.has(right) && outcome.id !== undefined) {
+        const current = authority(grant, right, removal);
+        requireValid(current && outcome.status === "Completed" && referencePattern.test(outcome.id) &&
+          Number.isSafeInteger(outcome.referenceExpiresAt) && (outcome.referenceExpiresAt ?? Infinity) <= Date.now() + lifetime);
+        receipt.referenceGrant = referenceGrant(grant, current.right.revision);
+      }
       sql.exec(`UPDATE m365_effects SET receipt=?,unresolved=?
         WHERE id=? AND expires=? AND receipt IS NOT NULL AND unresolved=1 RETURNING id`,
         keys.seal(binding({ ...row, expires }, grant), receipt), outcome.status === "Unknown" ? 1 : 0, id, expires).one();

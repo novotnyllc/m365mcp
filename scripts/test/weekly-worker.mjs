@@ -1,4 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
+import { opaque } from "@m365mcp/broker/src/clients.ts";
 import { rights } from "@m365mcp/graph/src/mail.ts";
 import { MailReader } from "@m365mcp/graph/src/transport.ts";
 import { guestModules } from "../../apps/m365/src/guest-modules.ts";
@@ -24,8 +25,8 @@ export class Authority extends DurableObject {
     get: (_, id) => this.pages.get(id),
     put: (_, value, expires, recheck) => {
       recheck();
-      // Stable fixture handles keep repeated wire token counts reproducible.
-      const id = "P6yuFZy_4vMC3gtkk2B3zjSrkXU-wDrsFWSCEYSR_" + JSON.parse(value).seen;
+      // Continuations and message references share this per-grant store.
+      const id = opaque();
       this.pages.set(id, value);
       return id;
     },

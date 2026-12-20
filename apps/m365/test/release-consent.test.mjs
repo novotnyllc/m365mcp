@@ -47,6 +47,20 @@ test("only reviewed personal mail changes enter write presets in any workload or
   }
 });
 
+test("filing and draft editing disclose independent permissions and the version check's tested limits", () => {
+  const move = release.rights.find(r => r.id === "mail.move");
+  const edit = release.rights.find(r => r.id === "mail.editDraft");
+  for (const locale of locales) {
+    const filing = describeChoice(move, locale).description;
+    assert.match(filing, /Read mail|Leer correo|メールの読み取り/);
+    assert.match(filing, /Deleted Items|Elementos eliminados|削除済みアイテム/);
+    const editing = describeChoice(edit, locale).description;
+    assert.match(editing, /version check|comprueba la versión|バージョンを確認/);
+    assert.match(editing, /Only subject edits|Solo se probaron conflictos al editar el asunto|件名の編集だけ/);
+    assert.match(editing, /Unsynced|sin sincronizar|未同期/);
+  }
+});
+
 test("each eligible disabled read is findable by its localized picker label without executing anything", async () => {
   for (const { right } of release.reads) {
     const option = release.rights.find(r => r.id === right.id);

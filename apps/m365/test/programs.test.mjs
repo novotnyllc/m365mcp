@@ -1,3 +1,4 @@
+import { referencePattern } from "@m365mcp/graph/src/references.ts";
 import { PROGRAM_SEAL } from "../src/program-version.ts";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -66,10 +67,14 @@ async function fixture(t, activate, staged = false) {
         if (pathname === "/v1.0/me/todo/lists") return Response.json({ value: [
           { id: "ListA=", displayName: "Travel", isOwner: true, isShared: false, wellknownListName: "none" },
         ] });
+        const message = { id: "one", conversationId: "thread", from: null, subject: "Mail",
+          receivedDateTime: "2026-12-17T00:00:00Z", isRead: false };
+        if (pathname === "/v1.0/me/messages/one") {
+          return Response.json({ ...message, body: { contentType: "text", content: "Summary" } });
+        }
         if (pathname !== "/v1.0/me/messages") return new Response(null, { status: 403 });
         await onRead?.();
-        return Response.json({ value: [{ id: "one", conversationId: "thread", from: null, subject: "Mail",
-          receivedDateTime: "2026-12-17T00:00:00Z", isRead: false }] });
+        return Response.json({ value: [message] });
       },
     }, {
       ...worker, name: "oidc",
@@ -220,6 +225,24 @@ test("a real Loader requires opt-in and only returns a separately reviewable pro
   assert.ok(proposal.approvalUrl.startsWith(issuer + "/approve?ticket="));
   assert.equal((await rpc(execute, { status: intentId })).status, "Proposed");
   assert.deepEqual(calls, ["GET /v1.0/me/messages"]);
+});
+
+test("MCP and a disposable program can exchange read-issued mail references on one connection", async t => {
+  const { connect, calls } = await fixture(t, true);
+  const { rpc, rev } = await connect(["mail.read", "mail.programs"]);
+  calls.length = 0;
+  const direct = await rpc(execute, { rev, op: "mail.list", args: {} });
+  const { id } = direct.items[0];
+  assert.match(id, referencePattern);
+  const program = await rpc(execute, {
+    rev, reads: ["mail.get"], code: 'return {data:(await read("mail.get",' + JSON.stringify({ id }) + ')).items[0]}',
+  });
+  assert.equal(program.data.body, "Summary");
+  assert.match(program.data.id, referencePattern);
+  assert.match(program.data.conversationId, referencePattern);
+  const thread = await rpc(execute, { rev, op: "mail.thread", args: { id: program.data.conversationId } });
+  assert.equal(thread.items[0].subject, "Mail");
+  assert.deepEqual(calls, ["GET /v1.0/me/messages", "GET /v1.0/me/messages/one", "GET /v1.0/me/messages"]);
 });
 
 test("saving a Read mail reduction disables programs before replacement finishes", async t => {

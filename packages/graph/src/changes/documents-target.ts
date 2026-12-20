@@ -6,7 +6,7 @@ import { identifiers } from "../projection.ts";
 import { graphObject } from "../transport.ts";
 
 export type Format = "text" | "docx" | "pptx";
-export const select = Object.freeze([...fileChecks, "shared", "deleted", "malware", "pendingOperations", "specialFolder", "bundle"]);
+export const select = Object.freeze([...fileChecks]);
 export const targetIds = z.strictObject({ driveId: identifiers.driveId, driveItemId: identifiers.driveItemId });
 
 export function check(ok: unknown): asserts ok {
