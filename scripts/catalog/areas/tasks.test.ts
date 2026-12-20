@@ -129,6 +129,19 @@ test("Tasks evidence binds every read to one primary and keeps alternate version
   }
 });
 
+test("Planner equivalents preserve plan, bucket and task bindings without granting assignment access", () => {
+  const planner = resolutions.flatMap(proof => proof.kind === "alternate" && proof.transportId.startsWith("tasks.planner.")
+    ? [proof.transportId] : []);
+  assert.deepEqual(planner.sort(), [
+    "tasks.planner.assigned", "tasks.planner.bucket", "tasks.planner.bucketTasks", "tasks.planner.buckets",
+    "tasks.planner.details", "tasks.planner.labels", "tasks.planner.plan", "tasks.planner.planTasks", "tasks.planner.plans",
+  ]);
+  const assignments = resolutions.find(proof => proof.sourceId === "beta:planner.GetTasks");
+  assert.equal(assignments?.kind, "selected");
+  assert.equal(assignments.transportId, "tasks.planner.assignments");
+  assert.notEqual(assignments.authority, "tasks.planner.task");
+});
+
 test("each Tasks change proves its exact field authority and preflight separately", () => {
   const transports = trustedChanges(changes, trustedReads(reads));
   const proofs = resolutions.flatMap(proof => proof.kind === "selected" && proof.effect === "write"
