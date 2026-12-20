@@ -9,11 +9,23 @@ const options = ["allowRecording", "allowTranscription", "recordAutomatically", 
 export function meetingProof(t: ChangeTransport): Action {
   const p = JSON.parse(t.preconditions);
   const create = p.meetingAction === "create";
-  assert((create || p.meetingAction === "options") && p.guard === "meeting" && t.authority === t.id &&
-    t.id === (create ? "meetings.online.create" : "meetings.online.options") && t.version === "v1.0" && t.target === "me" &&
+  const reuse = p.meetingAction === "createOrGet";
+  const fresh = create || reuse;
+  assert((fresh || p.meetingAction === "options") && p.guard === "meeting" && t.authority === t.id &&
+    t.id === (create ? "meetings.online.create" : reuse ? "meetings.online.createOrGet" : "meetings.online.options") &&
+    t.version === "v1.0" && t.target === "me" &&
     t.scope === "OnlineMeetings.ReadWrite" && t.effect === "write" && t.paging === "single" && p.timeZone === "UTC" &&
-    p.calendar === "none" && p.status === (create ? 201 : 200) && p.role === (create ? "owner" : "organizer") &&
-    p.attendees === (create ? "none" : "unchanged") && p.requiresRights.length === 0, "invalid meeting authority");
+    p.calendar === "none" && p.status === (fresh ? 201 : 200) && p.role === (fresh ? "owner" : "organizer") &&
+    p.attendees === (fresh ? "none" : "unchanged") && p.requiresRights.length === 0, "invalid meeting authority");
+  if (reuse) {
+    assert(t.method === "POST" && t.path === "/me/onlineMeetings/createOrGet" && t.operationId === "me.onlineMeetings.createOrGet" &&
+      t.documentation === "onlinemeeting-createorget" && !t.preflights.length && p.existing === 200 &&
+      p.sealedResult === undefined, "invalid standalone meeting reuse");
+    assert.deepEqual(p.fields, ["externalId", "subject", "startDateTime", "endDateTime"]);
+    assert.deepEqual(p.consumes, {});
+    assert.deepEqual(JSON.parse(t.projection), ["id", "externalId", "subject", "startDateTime", "endDateTime", "participants"]);
+    return { topic: "Meetings", effect: "create or reuse", sourceId: "v1.0:me.onlineMeetings.createOrGet", checks: [] };
+  }
   if (create) {
     assert(t.method === "POST" && t.path === "/me/onlineMeetings" && t.operationId === "me.CreateOnlineMeetings" &&
       t.documentation === "application-post-onlinemeetings" && !t.preflights.length, "invalid standalone meeting creation");

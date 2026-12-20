@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { classify, families, review, type Source } from "../families.ts";
 import { resolveSources, trustedChanges, trustedReads, type Resolution, type SiblingProof } from "../resolution.ts";
-import { changes as meetingChanges } from "../../../packages/graph/src/changes/meetings.ts";
+import { changes as meetingChanges, heldChanges } from "../../../packages/graph/src/changes/meetings.ts";
 import { eventRoleOps } from "../../../packages/graph/src/event-roles.ts";
 import { eventReadContracts, reads as registered } from "../../../packages/graph/src/reads/meetings.ts";
-import { area, changeResolutions, eventResolutions, resolutions as allResolutions } from "./meetings.ts";
+import { area, changeResolutions, eventResolutions, heldChangeResolutions, resolutions as allResolutions } from "./meetings.ts";
 
 const reads = [...registered, ...eventReadContracts];
 const resolutions = allResolutions.filter(proof => !changeResolutions.includes(proof));
@@ -195,4 +195,23 @@ test("standalone meeting creation and organizer option changes resolve with exac
   assert.throws(() => resolve([{ ...created, familyEffect: "delete" }, changed]));
   assert.throws(() => resolve([created, { ...changed, preflights: [] }]), /preflight/);
   assert.throws(() => resolve([created]), /lacks primary proof/);
+});
+test("held create-or-reuse proof selects only the own createOrGet source with its exact effect", () => {
+  const sources = [...synthetic(), { ...op("POST", "/me/onlineMeetings/createOrGet", ["onlinemeeting-createorget"]),
+    id: "v1.0:me.onlineMeetings.createOrGet", operationId: "me.onlineMeetings.createOrGet", scopes: ["OnlineMeetings.ReadWrite"] }];
+  const pages = new Map([...reads.flatMap(({ transport }) => ["v1.0", "beta"].map(version =>
+    [version + ":api/" + transport.documentation + ".md", [transport.scope]] as const)),
+  ["v1.0:api/onlinemeeting-createorget.md", ["OnlineMeetings.ReadWrite"]]]);
+  const scoped = { ...area, rules: area.rules.filter(rule => [...covered, "create-or-get-meeting"].includes(rule.id)) };
+  const registry = trustedReads(reads);
+  const transports = [...registry, ...trustedChanges(heldChanges, registry)];
+  const resolve = (proofs: readonly Resolution[]) =>
+    resolveSources(families([scoped], sources), pages, transports, new Map([["Meetings", [...resolutions, ...proofs]]]));
+  const decision = resolve(heldChangeResolutions).find(d => d.sourceId === "v1.0:me.onlineMeetings.createOrGet");
+  assert.deepEqual([decision?.kind, decision?.transportId], ["selected", "meetings.online.createOrGet"]);
+  const [proof] = heldChangeResolutions;
+  assert.ok(proof && proof.kind === "selected");
+  assert.throws(() => resolve([{ ...proof, familyEffect: "create" }]));
+  assert.throws(() => resolve([]), /lacks primary proof/);
+  assert.equal(allResolutions.some(r => r.kind !== "excluded" && r.transportId === "meetings.online.createOrGet"), false);
 });

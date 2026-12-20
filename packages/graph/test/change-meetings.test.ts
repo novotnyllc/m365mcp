@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
-import { changes } from "../src/changes/meetings.ts";
+import { changes, heldChanges } from "../src/changes/meetings.ts";
 import { reads } from "../src/reads/meetings.ts";
 import { MailReader, type GraphGrant } from "../src/transport.ts";
 
@@ -51,7 +51,8 @@ test("creating a standalone meeting sends only subject and UTC times and verifie
   const { reader, grant, calls, set } = fixture(t);
   const plan = create.plan(grant, { subject: "Plan", ...when }, reader);
   const review = await plan.review();
-  assert.deepEqual(review.fields.map(f => f.label), ["Action", "Subject", "Time in UTC", "Calendar", "Invitations"]);
+  assert.deepEqual(review.fields.map(f => f.label), ["Action", "Subject", "Time in UTC", "Other options", "Calendar", "Invitations"]);
+  assert.equal(review.fields.find(f => f.label === "Other options")?.value, "Not set by this request");
   assert.equal(review.fields.find(f => f.label === "Invitations")?.value, "None");
   assert.equal(calls.length, 0);
   set(() => Response.json({ ...meeting, id: "Created_1" }, { status: 201 }));
@@ -93,8 +94,10 @@ test("meeting options change only for the verified organizer and only the approv
   assert.equal(get.pathname, "/v1.0/me/onlineMeetings/" + encodeURIComponent(meetingId));
   assert.equal(get.searchParams.get("$select"),
     "id,subject,startDateTime,endDateTime,participants,allowRecording,allowTranscription,recordAutomatically,allowedPresenters");
-  assert.deepEqual(review.fields.slice(-3), [{ label: "allowRecording", value: "true → false" },
+  assert.deepEqual(review.fields.slice(-5), [{ label: "allowRecording", value: "true → false" },
+    { label: "allowRecording in progress", value: "Applies" },
     { label: "allowedPresenters", value: "\"everyone\" → \"organizer\"" },
+    { label: "allowedPresenters in progress", value: "Applies" },
     { label: "Concurrency", value: "A simultaneous change after the final check may be lost. There is no atomic version check." }]);
   assert.doesNotMatch(JSON.stringify(review), /teams\.example/);
   set(() => Response.json({ ...meeting, allowRecording: false, allowedPresenters: "organizer" }));
@@ -168,4 +171,52 @@ test("creation without the lookup rights, or with an unverified reply, returns n
   const approved = await unverified.review();
   set(() => Response.json({ ...meeting, id: "Created_3", participants: { organizer: organizer.organizer } }, { status: 201 }));
   assert.deepEqual(await unverified.prepare(approved, "token")(), { status: "Unknown" });
+});
+test("create or reuse by external ID sends the chosen ID and never reports a differing existing meeting as done", async t => {
+  const reuse = heldChanges[0];
+  assert.ok(reuse && reuse.operation.op === "meetings.online.createOrGet");
+  assert.equal(changes.some(c => c.operation.op === reuse.operation.op), false);
+  const { reader, grant: base, calls, set } = fixture(t);
+  const grant = { ...base, rights: [...base.rights, reuse.right] };
+  const input = { externalId: "planning-2030-02-04", subject: "Plan", ...when };
+  const row = { ...meeting, id: "Reused_1", externalId: input.externalId };
+  const run = async (reply: Response) => {
+    const plan = reuse.plan(grant, input, reader);
+    const review = await plan.review();
+    set(() => reply);
+    return { review, outcome: await plan.prepare(review, "token")() };
+  };
+  const created = await run(Response.json(row, { status: 201 }));
+  assert.deepEqual(created.outcome, { status: "Completed" });
+  assert.deepEqual(created.review.fields.slice(1, 3).map(f => f.label), ["External ID", "If it exists"]);
+  assert.deepEqual(calls.at(-1), { method: "POST", url: "https://graph.microsoft.com/v1.0/me/onlineMeetings/createOrGet",
+    body: JSON.stringify(input) });
+  assert.deepEqual((await run(Response.json(row))).outcome, { status: "Completed" });
+  assert.deepEqual((await run(Response.json({ ...row, subject: "Older plan" }))).outcome, { status: "Rejected", conflict: true });
+  assert.deepEqual((await run(Response.json({ ...row, subject: "Older plan" }, { status: 201 }))).outcome, { status: "Unknown" });
+  assert.deepEqual((await run(Response.json({ ...row, externalId: "other" }))).outcome, { status: "Unknown" });
+  assert.deepEqual((await run(Response.json({ ...row, participants: { organizer: organizer.organizer } }))).outcome,
+    { status: "Rejected", conflict: true });
+  assert.deepEqual((await run(Response.json({ ...row, participants: { organizer: organizer.organizer } }, { status: 201 }))).outcome,
+    { status: "Unknown" });
+  for (const bad of [{ ...input, externalId: "has space" }, { ...input, externalId: "" }, { ...input, externalId: "x".repeat(129) },
+    { subject: "Plan", ...when }]) {
+    assert.throws(() => reuse.plan(grant, bad, reader), { code: "invalid_arguments" }, JSON.stringify(bad));
+  }
+  assert.equal(reuse.plan(grant, input, reader).lock, reuse.plan(grant, { ...input, subject: "Other" }, reader).lock);
+  assert.doesNotMatch(reuse.operation.result, /id\?/);
+  assert.equal(JSON.parse(reuse.transport.preconditions).sealedResult, undefined);
+});
+test("option changes disclose documented in-progress effects and make no notification promise", async t => {
+  const { reader, grant, meetingRef, set } = fixture(t);
+  const ref = await meetingRef();
+  set(() => Response.json(meeting));
+  const review = await options.plan(grant, { meetingId: ref, recordAutomatically: true, allowTranscription: false }, reader).review();
+  assert.deepEqual(review.fields.filter(f => f.label.endsWith(" in progress")), [
+    { label: "allowTranscription in progress", value: "Applies" },
+    { label: "recordAutomatically in progress", value: "Does not apply" },
+  ]);
+  assert.equal(options.right.revision, "2");
+  assert.doesNotMatch(options.right.description + options.guidance.consequence, /No one is notified/);
+  assert.match(options.guidance.consequence, /does not say whether participants are notified/);
 });

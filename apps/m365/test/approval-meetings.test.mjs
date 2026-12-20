@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { oid } from "@m365mcp/broker/test/flow.mjs";
-import { changes } from "@m365mcp/graph/src/changes/meetings.ts";
+import { changes, heldChanges } from "@m365mcp/graph/src/changes/meetings.ts";
 import { reads } from "@m365mcp/graph/src/reads/meetings.ts";
 import { evidenceChanges, extraChanges } from "@m365mcp/graph/src/registry.ts";
 import { approvedChange } from "../src/approval-registrations.ts";
-import { meetingField } from "../src/approval-meetings.ts";
+import { meetingApproval, meetingField } from "../src/approval-meetings.ts";
 import { compileSelection } from "../src/registration.ts";
 import { setup } from "./effect-fixture.mjs";
 
@@ -108,4 +108,32 @@ test("missing attendee evidence cannot produce a confirmed receipt or automatic 
   restart();
   assert.equal((await account.propose(request, pending.intentId)).status, "Unknown");
   assert.equal(calls.length, 1);
+});
+test("option timing follows the pinned in-progress table and the old notification promise is gone", () => {
+  for (const [label, value, lang, expected] of [
+    ["allowRecording in progress", "Applies", "es", { label: "Permitir grabaciones durante una reunión en curso", value: "Se aplica" }],
+    ["recordAutomatically in progress", "Does not apply", "ja", { label: "開催中の会議：自動録画", value: "適用されません" }],
+    ["allowedPresenters in progress", "Applies", "en", { label: "Who can present during a meeting in progress", value: "Applies" }],
+  ]) assert.deepEqual(meetingField({ label, value }, lang, ""), expected);
+  for (const [label, value] of [["recordAutomatically in progress", "Applies"], ["allowRecording in progress", "Does not apply"],
+    ["subject in progress", "Applies"], ["allowRecording in progress", "Maybe"]]) {
+    assert.throws(() => meetingField({ label, value }, "en", ""), /Unreviewed meeting/);
+  }
+  const copy = approvedChange(options).translations;
+  assert.doesNotMatch(copy.es.consequence + copy.ja.consequence + options.guidance.consequence,
+    /No se enviarán notificaciones|通知は送信されません|No one is notified/);
+  assert.match(copy.es.consequence, /no indica si se notifica/);
+  assert.match(copy.ja.consequence, /通知されるかどうかはドキュメントに記載されていません/);
+});
+
+test("held create-or-reuse has reviewed copy but is not registered", () => {
+  const [reuse] = heldChanges;
+  assert.ok(!evidenceChanges.includes(reuse) && !extraChanges.includes(reuse));
+  const copy = meetingApproval(reuse).translations;
+  assert.match(copy.es.consequence, /ID externo.*sin cambios/);
+  assert.match(copy.ja.consequence, /外部 ID.*変更せず/);
+  assert.deepEqual(meetingField({ label: "If it exists", value: "Your existing meeting with this external ID is returned unchanged" }, "es", ""),
+    { label: "Si ya existe", value: "Se devuelve sin cambios tu reunión existente con este ID externo" });
+  assert.deepEqual(meetingField({ label: "Other options", value: "Not set by this request" }, "ja", ""),
+    { label: "その他の会議オプション", value: "この要求では設定しません" });
 });
