@@ -41,12 +41,14 @@ export function documentApproval(change: ChangeContract): ApprovedChange {
       { en: "Replace entire file", es: "Reemplazar archivo completo", ja: "ファイル全体を置き換える" },
     translations: {
       es: {
-        consequence: es + " Quienes tengan acceso a la carpeta podrán ver el resultado.",
+        consequence: es + " Quienes tengan acceso a la carpeta podrán ver el resultado." +
+          " El éxito confirma que el proveedor aceptó la carga y que los metadatos coinciden. No se vuelven a leer los bytes almacenados.",
         changed: "Comprueba la carpeta, el nombre y la última versión en OneDrive antes de pedir otra revisión.",
         reconcile: "Comprueba el nombre, el contenido y el historial de versiones en OneDrive. No repitas la carga si el resultado sigue siendo incierto.",
       },
       ja: {
-        consequence: ja + "フォルダーにアクセスできる人に結果が表示されます。",
+        consequence: ja + "フォルダーにアクセスできる人に結果が表示されます。" +
+          "成功は、プロバイダーがアップロードを受け付け、ファイルのメタデータが一致したことを示します。保存されたバイト列は読み直しません。",
         changed: "OneDrive でフォルダー、名前、最新バージョンを確認してから、改めて承認を依頼してください。",
         reconcile: "OneDrive でファイル名、内容、バージョン履歴を確認してください。結果が不明な間は再アップロードしないでください。",
       },
