@@ -4,7 +4,9 @@ import { isChangeContract } from "../../packages/graph/src/change.ts";
 import { isReadContract } from "../../packages/graph/src/contracts.ts";
 import { operations, rights } from "../../packages/graph/src/mail.ts";
 import { effectRights } from "../../packages/graph/src/mail-effect-contracts.ts";
-import type { families, Source } from "./families.ts";
+import { eligibility } from "./eligibility.ts";
+import { workbookEvidence } from "./resolution-workbook.ts";
+import type { families, Source, Evidence } from "./families.ts";
 
 type Comparison = {
   target: string; effect: string; authority: string; projection: string; paging: string; preconditions: string;
@@ -213,12 +215,15 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
   }
   const registry = new Map<string, { transport: Transport | ChangeTransport; anchor: Binding }>();
   const anchors = new Set<string>();
+  const helpers = new Map<string, string[]>();
   for (const transport of transports) {
     assert(text(transport.id) && text(transport.operationId) && !registry.has(transport.id), "duplicate or missing transport id");
     const anchor = members.get(transport.version + ":" + transport.operationId) ?? members.get(transport.operationId);
     assert(anchor && anchor.group.status === "review", "untrusted or excluded transport source");
     const { source } = anchor;
     checkRoute(source, transport);
+    const ids = workbookEvidence(transport, source.topic, id => members.get(id), pages);
+    if (ids) helpers.set(source.id, ids);
     assert("role" in transport ? transport.role === "change" && transport.effect === "write" :
       transport.effect === "read", "invalid primary role");
     assert(!anchors.has(source.id) || taskEdits.has(source.id), "overlapping transport selections");
@@ -271,6 +276,7 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
       }
       decisions.set(proof.sourceId, { sourceId: proof.sourceId, kind: proof.kind, transportId: proof.transportId,
         reason: proof.reason, evidence: proof.documentation,
+        ...(helpers.has(proof.sourceId) && { preflights: helpers.get(proof.sourceId) }),
         ...(proof.siblings && { siblings: proof.siblings.map(p => p.transportId) }),
         ...(proof.preflights && { preflights: proof.preflights.map(p => p.sourceId) }) });
     }
@@ -283,6 +289,29 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
   }
   return Array.from(members.keys(), (sourceId): Decision =>
     decisions.get(sourceId) ?? { sourceId, kind: "pending" });
+}
+
+// Apply evidence-based exclusions only to still-unassigned source rows.
+export function resolvePending(decisions: readonly Decision[], evidence: Evidence, resources: ReadonlySet<string>) {
+  const pending = new Set(decisions.filter(d => d.kind === "pending").map(d => d.sourceId));
+  const sources = evidence.sources.filter(s => pending.has(s.id));
+  const findings = eligibility({ ...evidence, sources });
+  assert.equal(findings.length, pending.size, "missing eligibility inputs");
+  const reviewed = new Map<string, Decision>();
+  for (const row of findings) {
+    assert(pending.delete(row.sourceId) && text(row.reason), "unexpected eligibility decision");
+    if (row.kind === "excluded") {
+      const retirement = evidence.operationEvidence?.get(row.sourceId)?.retirement;
+      assert(text(row.evidence) && row.evidence.split(", ").every(key =>
+        resources.has(key) || evidence.pageScopes.has(key) ||
+        (retirement && key === row.sourceId + "#x-ms-deprecation/" + retirement)), "unknown eligibility reference");
+    } else assert.equal(row.kind, "pending");
+    reviewed.set(row.sourceId, row);
+  }
+  for (const d of decisions) {
+    for (const id of d.preflights ?? []) assert(reviewed.get(id)?.kind !== "excluded", "ineligible helper");
+  }
+  return decisions.map(d => reviewed.get(d.sourceId) ?? d);
 }
 
 export function verifyCoverage(decisions: readonly Decision[]) {
