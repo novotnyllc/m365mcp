@@ -8,7 +8,7 @@ import { GraphError, object } from "../mail.ts";
 import { docxDocument, itemGet, pptxDocument, textRange } from "../reads/files.ts";
 import { referenceExample, referencePattern } from "../references.ts";
 import { backoff, graphObject, type GraphGrant, type MailReader } from "../transport.ts";
-import { check, fileName, folderPath, inspectItem, inspectRoot, outcome, select, targetIds, type Format } from "./documents-target.ts";
+import { check, fileName, folderPath, inspectItem, inspectRoot, outcome, savedMetadata, select, targetIds, type Format } from "./documents-target.ts";
 
 const actions = {
   "text.createInRoot": ["text", "Create a text file in the drive root", "Crear un archivo de texto en la raíz", "ルートにテキストファイルを作成"],
@@ -106,7 +106,8 @@ function compile(action: DocumentChangeSpec["documentAction"]) {
     projection: JSON.stringify(select),
     preconditions: JSON.stringify({ args, ids: create ? { ...ids, name: "name" } : ids, consumes, fields, format, limit,
       guard: create ? "fail" : "etag", condition: create ? "@microsoft.graph.conflictBehavior=fail" : "If-Match",
-      ...(create && { verifyIncompleteCreate: { method: "GET", version: "v1.0", path: itemPath,
+      ...((create || format === "text") && { [create ? "verifyIncompleteCreate" : "verifyIncompleteTextReplacement"]:
+        { method: "GET", version: "v1.0", path: itemPath,
         operationId: "drives.GetItems", documentation: "driveitem-get", scope: "Files.Read", select } }),
       contentType: uploadContentType, storedMime: mime[format], status: create ? 201 : 200, requiresRights, preflights }),
   });
@@ -114,12 +115,13 @@ function compile(action: DocumentChangeSpec["documentAction"]) {
     "Replace the entire file after one literal text edit. Unsaved changes are not included. A concurrent edit may be lost if the service ignores the version condition." +
       (format === "text" ? "" : " The Office package is rebuilt and layout may change.");
   const guidance = Object.freeze({
-    consequence: consequence + " Anyone with access to the folder may see the result.",
+    consequence: consequence + " Anyone with access to the folder may see the result." +
+      " Success confirms provider acceptance and file metadata. Stored bytes are not read back.",
     changed: "Check the folder, name and latest version in OneDrive before requesting a fresh review.",
     reconcile: "Check the file name, contents and version history in OneDrive. Do not repeat the upload while its outcome is uncertain.",
   });
   const limits = digest([1, transport, guidance, en]);
-  const right = Object.freeze({ id: op, effect: "write" as const, revision: "3", label: en, scopes: Object.freeze([scope]),
+  const right = Object.freeze({ id: op, effect: "write" as const, revision: "4", label: en, scopes: Object.freeze([scope]),
     limits, description: en + " in your own business drive. " + consequence });
   return { operation, transport, right, requiresRights, guidance, preflights, required, schema, create, root, consumes, format, limit };
 }
@@ -263,9 +265,9 @@ export function defineDocumentChange(spec: DocumentChangeSpec) {
       const request = new Request(step.url, { method: "PUT", redirect: "manual", body: step.bytes,
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(12_000)]),
         headers });
-      const getCreated = (id: string) => {
+      const getSaved = (id: string) => {
         step.recheck();
-        check(create);
+        check(create || format === "text" && step.expected.item.id === id);
         const path = "/drives/" + encodeURIComponent(step.expected.drive) + "/items/" + encodeURIComponent(id);
         const url = new URL("https://graph.microsoft.com/v1.0" + path);
         url.searchParams.set("$select", select.join(","));
@@ -277,14 +279,17 @@ export function defineDocumentChange(spec: DocumentChangeSpec) {
           return reader.prepareMail(grant, verify, async throttle => {
             step.recheck();
             read.signal.throwIfAborted();
-            return graphObject(await send(read, throttle), 200);
+            const saved = await savedMetadata(await send(read, throttle), 200);
+            read.signal.throwIfAborted();
+            step.recheck();
+            return saved;
           });
         });
       };
       return reader.prepareMail(grant, controller, async (throttle): Promise<EffectOutcome> => {
         step.recheck();
         try {
-          const result = await outcome(await send(request, throttle), step.expected, getCreated);
+          const result = await outcome(await send(request, throttle), step.expected, getSaved);
           step.recheck();
           return result;
         } catch {

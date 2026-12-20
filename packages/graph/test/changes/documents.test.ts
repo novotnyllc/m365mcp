@@ -85,7 +85,8 @@ test("closed candidates pin the two distinct PUT sources and each selected read 
   for (const c of changes) {
     assert.ok(isChangeContract(c));
     assert.ok(c.requiresProof);
-    assert.equal(c.right.revision, "3");
+    assert.equal(c.right.revision, "4");
+    assert.match(c.guidance.consequence, /Success confirms provider acceptance and file metadata/);
     const { version, operationId, path, method, scope, documentation, preconditions } = c.transport;
     const create = c.right.id.endsWith(".create");
     assert.deepEqual([version, method, scope, documentation], ["v1.0", "PUT", "Files.ReadWrite", "driveitem-put-content"]);
@@ -94,6 +95,11 @@ test("closed candidates pin the two distinct PUT sources and each selected read 
     const transport = JSON.parse(preconditions);
     assert.equal(transport.condition, create ? "@microsoft.graph.conflictBehavior=fail" : "If-Match");
     assert.deepEqual(transport.preflights, c.preflights);
+    assert.equal(Boolean(transport.verifyIncompleteTextReplacement), c.right.id === "files.text.replace");
+    if (c.right.id === "files.text.replace") {
+      assert.equal(transport.verifyIncompleteTextReplacement.operationId, "drives.GetItems");
+      assert.equal(transport.verifyIncompleteTextReplacement.scope, "Files.Read");
+    }
     assert.deepEqual(c.preflights.map(p => [p.version, p.method, p.operationId, p.scope, p.consumer]), [
       ["v1.0", "GET", "drives.GetItems", "Files.Read", operationId],
       ...(!create ? [["beta", "GET", "drives.GetItemsContentStream", "Files.Read", operationId]] : []),
@@ -415,7 +421,6 @@ test("an authenticated root receipt accepts only the site GUID matching all inde
     [{ sharepointIds: { ...metadata.sharepointIds, tenantId: siteId } }, false],
     [{ sharepointIds: { ...metadata.sharepointIds, webId: tid } }, false],
     [{ sharepointIds: { ...metadata.sharepointIds, listId: undefined } }, false],
-    [{ sharepointIds: undefined }, false],
   ] as const) {
     const before = calls.length;
     responses.push(...checks, () => Response.json({ ...result, parentReference: parent, ...patch }, { status: 201 }));
@@ -434,3 +439,59 @@ test("an independently bound metadata read can confirm the site GUID after a spa
     assert.deepEqual(await p.prepare(await p.review(), "fixture")(), { status: valid ? "Completed" : "Unknown" });
   }
 });
+
+for (const [format, create] of [["docx", true], ["pptx", true], ["text", true], ["text", false]] as const) {
+  test(format + (create ? " root create" : " update") + " binds an unexpanded PUT receipt to one authorized metadata GET", async t => {
+    const { plan, grant, responses, checks, calls, result } = await setup(t, format, create, "business", create);
+    const parentReference = { ...result.parentReference, siteId };
+    const full = { ...result, parentReference };
+    const sparse = { ...full, sharepointIds: undefined };
+    const status = create ? 201 : 200;
+    const authorities: string[] = [];
+    grant.dispatch = async (right, prepare) => {
+      authorities.push(right);
+      return prepare("fixture")();
+    };
+    async function run(receipt: Response, readback?: Response) {
+      const before = calls.length;
+      responses.push(...checks, () => receipt);
+      if (readback) responses.push(() => readback);
+      const p = plan();
+      const outcome = await p.prepare(await p.review(), "fixture")();
+      const sent = calls.slice(before + checks.length);
+      assert.deepEqual(sent.map(c => c.method), readback ? ["PUT", "GET"] : ["PUT"]);
+      if (readback) {
+        assert.equal(authorities.at(-1), "files.drive.item.get");
+        assert.equal(sent[1]?.url.split("?")[0], resource + result.id);
+        assert.equal(sent[1]?.redirect, "manual");
+        assert.equal(sent[1]?.headers.get("Authorization"), "Bearer fixture");
+      }
+      return outcome;
+    }
+    assert.deepEqual(await run(Response.json(sparse, { status }), Response.json(full)), { status: "Completed" });
+    for (const patch of [{ parentReference: { ...parentReference, driveId: undefined } },
+      { parentReference: { ...parentReference, id: undefined } }, { parentReference: { ...parentReference, siteId: webId } },
+      { parentReference: { ...parentReference, path: "/drive/root:/Moved" } },
+      { eTag: undefined }, { cTag: undefined }, { "@odata.etag": '"different"' }, { shared: {} }, { remoteItem: {} },
+      { file: {} }, { sharepointIds: null }, { sharepointIds: { ...metadata.sharepointIds, listId: undefined } },
+      ...(!create ? [{ id: "another" }, { eTag: metadata.eTag }, { cTag: "content" }] : [])]) {
+      assert.deepEqual(await run(Response.json({ ...sparse, ...patch }, { status })), { status: "Unknown" });
+    }
+    for (const patch of [{ eTag: '"changed"' }, { cTag: "other" }, { sharepointIds: undefined },
+      { id: "unrelated" }, { size: full.size + 1 }, { file: {} }, { shared: {} }, { "@odata.etag": '"changed"' },
+      { parentReference: { ...parentReference, siteId: tid } }, { parentReference: { ...parentReference, id: "other" } },
+      ...Object.keys(metadata.sharepointIds).flatMap(key => [undefined, "00000000-0000-0000-0000-000000000008"]
+        .map(value => ({ sharepointIds: { ...metadata.sharepointIds, [key]: value } })))]) {
+      assert.deepEqual(await run(Response.json(sparse, { status }), Response.json({ ...full, ...patch })), { status: "Unknown" });
+    }
+    assert.deepEqual(await run(Response.json(sparse, { status }), Response.json(full, { headers: { etag: '"drift"' } })),
+      { status: "Unknown" });
+    responses.push(...checks, () => {
+      grant.rights = grant.rights.filter(r => r.id !== "files.drive.item.get");
+      return Response.json(sparse, { status });
+    });
+    const p = plan();
+    assert.deepEqual(await p.prepare(await p.review(), "fixture")(), { status: "Unknown" });
+    assert.equal(calls.at(-1)?.method, "PUT");
+  });
+}
