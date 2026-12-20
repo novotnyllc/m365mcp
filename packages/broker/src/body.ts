@@ -18,6 +18,9 @@ export async function boundedText(message: Request | Response, limit: number): P
       const { value, done } = await reader.read();
       if (expired) throw Error("Body timeout");
       if (done) break;
+      // Each nonterminal read must spend at least one byte of the budget.
+      // An endless sequence of immediately resolved empty reads can starve timers.
+      if (!value.byteLength) throw Error("Empty body chunk");
       if (size + value.byteLength > limit) throw Error("Body too large");
       bytes.set(value, size);
       size += value.byteLength;
