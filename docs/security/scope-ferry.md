@@ -10,6 +10,8 @@ An untrusted MCP client reads resource and authorization metadata, opens browser
 
 ## Shared checks
 
+Use the [private operator query](signals.md) before and after synthetic checks in each installation.
+
 | ID, likelihood and impact | Exercise and pass condition | Signal and remaining exposure |
 | --- | --- | --- |
 | SF1 · Medium · stolen authorization | Pin reviewed client metadata, exact redirect and resource. Reject dynamic registration and arbitrary metadata retrieval. Show client, destination, redirect and scopes before Entra. Require an unframeable, CSRF-protected approval POST. Separate the two OAuth legs with independent state and S256 PKCE. Swap tabs, change redirect, verifier or resource and replay callbacks. No invalid transaction yields credentials or an untrusted redirect. | Review callback binding denials. An approved client can misuse its access. |

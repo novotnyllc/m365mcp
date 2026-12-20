@@ -1,4 +1,5 @@
 import { Broker, type BrokerEnv } from "@m365mcp/broker/src/oauth.ts";
+import { Signals } from "@m365mcp/broker/src/signals.ts";
 import { localeFor } from "@m365mcp/broker/src/messages.ts";
 import { handle, rights, serverInfo, type BackendBindings } from "./backend.ts";
 
@@ -34,7 +35,9 @@ export class ScopeFerryAuthority implements DurableObject {
       || !env.BACKEND || !env.BACKEND_OIDC) {
       throw Error("Invalid backend configuration");
     }
+    const signals = new Signals(ctx.storage);
     this.broker = new Broker(ctx.storage, env, {
+      signals,
       name: serverInfo.title,
       startSummary: language => consent[localeFor(language)].start,
       describeChoice(right, language) {
@@ -47,7 +50,7 @@ export class ScopeFerryAuthority implements DurableObject {
       },
       audience: "api://" + env.BACKEND_APP_ID,
       rights,
-      handle: (request, grant) => handle(request, grant, env),
+      handle: (request, grant) => handle(request, grant, env, signals),
     });
   }
 

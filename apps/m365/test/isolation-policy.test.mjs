@@ -3,7 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { MailReader } from "@m365mcp/graph/src/transport.ts";
 import { rights } from "@m365mcp/graph/src/mail.ts";
-import { programs } from "../src/loader.ts";
+import { programs, ProgramFuelExhausted } from "../src/loader.ts";
 import { programRight } from "../src/program-policy.ts";
 
 const grant = {
@@ -30,12 +30,12 @@ function fixture(t, execute, reader) {
       return { getEntrypoint(name, options) {
         assert.equal(name, undefined);
         assert.deepEqual(options, { limits: { cpuMs: 50, subRequests: 10 } });
-        return { run: read => Object.assign(execute(read), { [Symbol.dispose]() { disposed.push(true); } }) };
+        return { run: (read, source) => Object.assign(execute(read, source), { [Symbol.dispose]() { disposed.push(true); } }) };
       } };
     },
   };
   const mail = reader ?? new MailReader(() => assert.fail("unexpected cursor"), sql);
-  const runner = (env = enabled) => programs(sql, { LOADER, ...env }, mail);
+  const runner = (env = enabled) => programs(sql, { LOADER, ...env }, mail, () => ({ "main.js": "trusted" }));
   return { loads, disposed, runner, mail, sql };
 }
 
@@ -60,6 +60,7 @@ test("operator and grant gates precede reservation, admission survives restart",
   assert.equal(loads[0].used, 1);
   const { config } = loads[0];
   assert.equal(config.globalOutbound, null);
+  assert.deepEqual(config.modules, { "main.js": "trusted" });
   assert.deepEqual(config.env, {});
   assert.deepEqual(config.limits, { cpuMs: 50, subRequests: 10 });
   assert.ok(config.compatibilityFlags.includes("disallow_importable_env"));
@@ -175,4 +176,20 @@ test("a late deadline timer cannot let a second program displace a pending read"
   finish.resolve();
   await host.run(grant, input, signal);
   assert.deepEqual(loads.map(load => load.used), [1, 2]);
+});
+
+test("only an on-time trusted trap is fuel evidence and source travels as RPC data", async t => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  for (const reason of ["fuel", "expired", "error", "empty"]) {
+    const { loads, runner } = fixture(t, async (_, source) => {
+      assert.equal(source, input.code);
+      if (reason === "expired") now += 5001;
+      if (reason === "error") throw Error("fuel");
+      return reason === "empty" ? "" : "fuel";
+    });
+    await assert.rejects(runner().run(grant, input, new AbortController().signal), error =>
+      error.code === "unavailable" && (error instanceof ProgramFuelExhausted) === (reason === "fuel"));
+    assert.deepEqual(loads[0].config.modules, { "main.js": "trusted" });
+  }
 });

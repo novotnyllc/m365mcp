@@ -3,7 +3,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import test from "node:test";
-import { build } from "esbuild";
+import { buildWorker } from "../guest.mjs";
 import { Miniflare, Response, convertV4MiniflareOptions } from "miniflare";
 import { capture, intercept, launch, signInButton } from "./browser-driver.mjs";
 import { provider } from "@m365mcp/broker/test/provider.mjs";
@@ -44,16 +44,13 @@ async function worker(microsoft, reads, profiles, mail) {
   assert.equal(oidc.audience, "api://AzureADTokenExchange");
   assert.equal(oidc.alg, "RS256");
   assert.ok(config.compatibility_flags.includes("fetch_redirect_error"));
-  const { outputFiles } = await build({
-    entryPoints: [resolve(app, config.main)], bundle: true, format: "esm", write: false,
-    external: ["node:*", "cloudflare:*"],
-  });
+  const { modules } = await buildWorker({ entryPoints: [resolve(app, config.main)] });
   const runtime = { modules: true, compatibilityDate: config.compatibility_date };
   const mailboxes = new Map();
   return new Miniflare(convertV4MiniflareOptions({
     cf: false, host: "127.0.0.1",
     workers: [{
-      ...runtime, name: config.name, script: outputFiles[0].text, compatibilityFlags: config.compatibility_flags,
+      ...runtime, name: config.name, modules, compatibilityFlags: config.compatibility_flags,
       durableObjects: { [object.name]: { className: object.class_name, useSQLite: true } },
       bindings: {
         ISSUER: issuer, ENTRA_CLIENT_ID: clientId, ...microsoft.pins,

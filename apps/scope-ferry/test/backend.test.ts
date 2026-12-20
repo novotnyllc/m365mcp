@@ -12,6 +12,7 @@ const wire = (text: string) => ({ jsonrpc: "2.0", id: 1, result: result(text) })
 
 function harness(selected: readonly Right[], respond = () => Response.json(wire("sample"))) {
   const calls: Request[] = [];
+  const reasons: string[] = [];
   const dispatches: string[] = [];
   const identity = { async getToken() { return "gateway.proof.signature"; } };
   const access = {
@@ -39,12 +40,12 @@ function harness(selected: readonly Right[], respond = () => Response.json(wire(
           return respond();
         },
       },
-    });
+    }, { count(reason) { reasons.push(reason); } });
   }
   async function json(body: unknown, headers = {}) {
     return JSON.parse(await (await send(body, headers)).text());
   }
-  return { calls, dispatches, access, identity, send, json };
+  return { calls, dispatches, access, identity, send, json, reasons };
 }
 
 test("initialize, ping and filtered listings are local and use the same contract as calls", async () => {
@@ -156,8 +157,9 @@ test("redirects, errors, changed results and extra bytes are never relayed or re
     () => Response.json(wire("simulated")), () => Response.json(wire("a".repeat(1024))),
     () => new Response(JSON.stringify(wire("sample"))), () => { throw Error("leak"); },
   ]) {
-    const { send, calls } = harness([read], respond);
+    const { send, calls, reasons } = harness([read], respond);
     const response = await send(readCall);
+    assert.deepEqual(reasons, ["backend_failure"]);
     assert.equal(calls.length, 1);
     assert.equal(response.headers.has("Location"), false);
     assert.equal(response.headers.has("WWW-Authenticate"), false);
@@ -181,12 +183,13 @@ test("rechecks after the body arrives and before releasing a delayed result", as
 });
 
 test("only an authorized call obtains a fresh internal assertion and rechecks before dispatch", async () => {
-  const { calls, dispatches, access, identity, send, json } = harness([read]);
+  const { calls, dispatches, access, identity, send, json, reasons } = harness([read]);
   let issued = 0;
   identity.getToken = async () => "gateway.proof." + ++issued;
   await send(rpc("tools/list"));
   await send(writeCall);
   assert.equal(issued, 0);
+  assert.deepEqual(reasons, ["backend_denied"]);
   await send(readCall);
   await send(readCall);
   assert.deepEqual(calls.map(call => call.headers.get("X-Scope-Ferry-Identity")), ["gateway.proof.1", "gateway.proof.2"]);
@@ -201,6 +204,7 @@ test("only an authorized call obtains a fresh internal assertion and rechecks be
     return "gateway.proof.late";
   };
   await assert.rejects(send(readCall), /revoked/);
+  assert.deepEqual(reasons, ["backend_denied", "backend_failure", "backend_failure"]);
   assert.equal(dispatches.length, 2);
   assert.equal(calls.length, 2);
 });
