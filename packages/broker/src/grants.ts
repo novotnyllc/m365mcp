@@ -333,7 +333,10 @@ export class Authority {
         'selected').map(right => right.id);
       if (retained.length === family.frozen.length) return offer;
       if (offer.selected.length && !retained.length) {
-        // No common rights. Remove the family now, keeping revocation-only digests until redemption or timeout.
+        // broker_records.id alone is the primary key. In this transaction put()
+        // replaces the family at the same lineage ID with a non-authorizing
+        // replacement record. The predecessor digests can still revoke it, but
+        // access and refresh both require a live record of kind family.
         this.vault.invalidate(family.lineage, 'reduce');
         const expires = Math.min(family.expires, offer.expires);
         this.vault.put('replacement', family.lineage, { ...family, expires }, {
