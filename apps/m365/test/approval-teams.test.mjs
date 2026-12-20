@@ -64,3 +64,63 @@ for (const hide of [true, false]) {
     assert.deepEqual(await writes[0].json(), { user: { id: oid, tenantId: tid } });
   });
 }
+
+for (const [lang, warning, recovery, accepted] of [
+  ["en", /receipt cannot confirm/, /under your name in the destination chat/, /Completion is unconfirmed.*your reaction/],
+  ["es", /recibo no confirma/, /a tu nombre en el chat de destino/, /no se ha confirmado.*tu reacción/],
+  ["ja", /誰がどのメッセージを転送したかは確認できません/, /転送先のチャット.*自分の名前/, /完了は確認されていません.*自分のリアクション/],
+]) {
+  test("Teams " + lang + " distinguishes an accepted reaction from an unresolved forward after restart", async t => {
+    const producers = ["teams.chats", "teams.chatMembers", "teams.chatMessages"];
+    const { f, connect, preview, calls, row, restart } = setup(t,
+      reads.filter(r => producers.includes(r.right.id)), changes.map(approvedChange));
+    const account = await connect([...producers, "teams.reactChat", "teams.postChat", "teams.forwardChat"]);
+    const chat = { id: "19:example@thread.v2", topic: "Source", chatType: "group", createdDateTime: null, lastUpdatedDateTime: null };
+    const target = { ...chat, id: "19:recipient@thread.v2", topic: "Destination" };
+    const self = { "@odata.type": "#microsoft.graph.aadUserConversationMember", userId: oid, tenantId: tid, displayName: "Self" };
+    const message = { id: "100", chatId: chat.id, messageType: "message", replyToId: null, deletedDateTime: null, etag: "1",
+      createdDateTime: "2026-01-01T00:00:00Z", lastModifiedDateTime: "2026-01-01T00:00:00Z",
+      from: { user: { id: oid, tenantId: tid, userIdentityType: "aadUser", displayName: "Self" } },
+      body: { contentType: "text", content: "Source message" }, attachments: [], mentions: [] };
+    f.graph = request => {
+      const path = new URL(request.url).pathname;
+      if (request.method === "POST") {
+        if (path.endsWith("/setReaction")) return new Response(null, { status: 204 });
+        return Response.json({ value: [{ targetChatId: target.id, forwardedMessageId: "103", error: null }] });
+      }
+      if (path.endsWith("/chats")) return Response.json({ value: [chat, target] });
+      if (path.endsWith("/members")) return Response.json({ value: [self] });
+      if (path.endsWith("/messages")) return Response.json({ value: [message] });
+      if (path.endsWith("/messages/100")) return Response.json(message);
+      return Response.json(path.endsWith(encodeURIComponent(target.id)) ? target : chat);
+    };
+    const { items } = await account.read("teams.chats");
+    const chatId = items[0].id;
+    const messageId = (await account.read("teams.chatMessages", { chatId })).items[0].id;
+    const reaction = await account.propose({ op: "teams.reactChat", args: { chatId, messageId, reactionType: "👍" } });
+    const approve = async page => (await f.consent(page, [], "allow", { "Accept-Language": lang, Accept: "text/html" })).text();
+    const result = await approve(await preview(reaction, {}, lang));
+    assert.ok(result.includes('lang="' + lang + '"'));
+    assert.match(result, accepted);
+    assert.equal(row(reaction.intentId).unresolved, 0);
+    const request = { op: "teams.forwardChat", args: { chatId, messageId, targetChatId: items[1].id } };
+    const proposal = await account.propose(request);
+    const page = await preview(proposal, {}, lang);
+    assert.match(await page.clone().text(), warning);
+    const response = await approve(page);
+    assert.ok(response.includes('lang="' + lang + '"'));
+    assert.match(response, recovery);
+    assert.equal(row(proposal.intentId).unresolved, 1);
+    assert.ok(new URL(calls.at(-1).url).pathname.endsWith("/forwardToChat"));
+    restart();
+    const count = calls.length;
+    const receipt = await account.propose(request, proposal.intentId);
+    assert.equal(receipt.status, "Unknown");
+    assert.match(receipt.guidance, /under your name.*Do not repeat/);
+    assert.equal((await account.status(reaction.intentId)).status, "Accepted");
+    assert.equal(calls.length, count);
+    const next = await preview(await account.propose(request), {}, lang);
+    assert.match(await next.text(), /required name="acknowledgment"/);
+    assert.equal(calls.filter(r => r.method === "POST").length, 2);
+  });
+}

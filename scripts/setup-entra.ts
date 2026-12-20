@@ -65,8 +65,18 @@ function azure(args: string[]): unknown {
   }
 }
 
+const scopeName = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
+
+function grantScopes(scope: unknown) {
+  // Directory grants may include U+0020 padding. Keep the single space between tokens strict.
+  check(typeof scope === "string" && scope.length <= 3850, "Unexpected delegated scope");
+  const names = scope.replace(/^ +| +$/g, "").split(" ");
+  check(names.every(name => scopeName.test(name)) && new Set(names).size === names.length, "Unexpected delegated scope");
+  return names;
+}
+
 export function reviewedAdditions(previous: readonly string[], scopes: readonly string[]) {
-  check(scopes.every(scope => typeof scope === "string" && /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(scope)), "Invalid delegated scope");
+  check(scopes.every(scope => typeof scope === "string" && scopeName.test(scope)), "Invalid delegated scope");
   check(previous.every(scope => scopes.includes(scope)), "The catalog would remove an existing permission");
   check(new Set(scopes).size === scopes.length && scopes.length <= 400 && scopes.join(" ").length <= 3850,
     "Duplicate scopes or delegated manifest exceeds Microsoft limits");
@@ -266,7 +276,7 @@ export async function setup(args: string[], { run, send, interactive, ci }: Oper
     const grants: string[] = [];
     const users = new Set<string>();
     let priorGrant = false;
-    const delegated = await list(path + "/oauth2PermissionGrants");
+    const delegated = (await list(path + "/oauth2PermissionGrants")).map(grant => ({ grant, names: grantScopes(grant.scope) }));
     const manifestHash = (names: string[]) => fingerprint({
       tenant, appId, origin, principal: sp.id, owner: guid(sp.appOwnerOrganizationId),
       resource: graph, resourcePrincipal: graphPrincipal,
@@ -275,24 +285,22 @@ export async function setup(args: string[], { run, send, interactive, ci }: Oper
     // Recover the prior union from tenant consent, never from a caller-supplied list.
     let prior: string[] | undefined;
     if (priorPin) {
-      const tenantGrants = delegated.filter(grant => grant.consentType === "AllPrincipals");
-      const grant = tenantGrants[0];
-      check(tenantGrants.length === 1 && grant && typeof grant.scope === "string", "Missing unique prior tenant grant");
-      const names = grant.scope.split(" ");
+      const tenantGrants = delegated.filter(({ grant }) => grant.consentType === "AllPrincipals");
+      const names = tenantGrants[0]?.names;
+      check(tenantGrants.length === 1 && names, "Missing unique prior tenant grant");
       prior = scopes.filter(scope => names.includes(scope));
       check(prior.length === names.length && manifestHash(prior) === priorPin,
         "Prior manifest fingerprint mismatch or removed permission");
     }
-    for (const grant of delegated) {
+    for (const { grant, names } of delegated) {
       const resource = guid(grant.resourceId), allowed = consent.get(resource);
-      check(grant.clientId === sp.id && allowed && typeof grant.scope === "string", "Unexpected delegated grant");
+      check(grant.clientId === sp.id && allowed, "Unexpected delegated grant");
       if (release) check(typeof grant.id === "string" && /^[!-~]+$/.test(grant.id), "Missing delegated grant ID");
-      const names = release ? grant.scope.split(" ") : grant.scope.trim().split(/\s+/);
       check(names.every(s => (prior ?? allowed).includes(s)), "Unexpected delegated scope");
       if (!individual && grant.consentType === "Principal") {
         if (rename) check(grant.principalId === operator, "Unexpected stage member");
         const key = resource + "/" + guid(grant.principalId);
-        check(!users.has(key) && new Set(names).size === names.length, "Duplicate individual consent");
+        check(!users.has(key), "Duplicate individual consent");
         users.add(key);
       } else {
         check(individual ? grant.consentType === "Principal" && grant.principalId === operator

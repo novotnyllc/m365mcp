@@ -53,12 +53,33 @@ const itemIdentity = z.object({
   id: identifiers.listItemId, sharepointIds: location.extend({ listItemId: identifiers.listItemId }),
 });
 const itemMetadata = itemIdentity.extend({ eTag: tag, fields: z.object({ Title: visible.nullable() }) });
+const itemParent = z.object({ siteId: identifiers.siteId.optional(), sharepointIds: location.optional() });
 const createdItem = itemIdentity.extend({
   fields: z.looseObject({ Title: title, id: identifiers.listItemId.optional() }),
-  parentReference: z.object({ siteId: identifiers.siteId.optional(), sharepointIds: location.optional() }).optional(),
+  parentReference: itemParent.optional(),
   "@odata.type": z.literal("#microsoft.graph.listItem").optional(),
   value: z.never().optional(), deleted: z.null().optional(), "@removed": z.never().optional(),
 });
+
+// The PATCH response is an open fieldValueSet. Its entity ID is not
+// documented as the list item ID. A conflicting ID makes the receipt
+// ambiguous, while a matching one never substitutes for the approved Title.
+function verifyTitle(fields: Record<string, unknown>, next: string, itemId: string) {
+  check(fields.Title === next);
+  for (const [name, value] of Object.entries(fields)) {
+    const key = name.toLowerCase();
+    if (key === "title") check(name === "Title");
+    if (key === "id" || key === "listitemid") check(value === itemId);
+  }
+}
+
+function verifyVersion(result: Record<string, unknown>, header: string | null, previous: string) {
+  const tags: unknown[] = header === null ? [] : [header];
+  for (const [name, value] of Object.entries(result)) {
+    if (["etag", "@odata.etag"].includes(name.toLowerCase())) tags.push(value);
+  }
+  for (const value of tags) check(tag.safeParse(value).success && value !== previous && value === tags[0]);
+}
 
 function request(url: URL, bearer: string, controller: AbortController, update?: { tag?: string; body: string; method: "POST" | "PATCH" }) {
   const headers = new Headers({ Authorization: "Bearer " + bearer, Accept: "application/json" });
@@ -152,7 +173,8 @@ function build(action: SharePointChangeSpec["sharepointAction"]) {
     const payload = create ? { fields: { Title: next } } : { Title: next };
     let prepared = false;
     let state: {
-      snapshot: string; url: URL; tag?: string; recheck(): void; verifyCreated(result: Record<string, unknown>): void;
+      snapshot: string; url: URL; tag?: string; recheck(): void;
+      verifyReceipt(result: Record<string, unknown>, header: string | null): void;
     } | undefined;
 
     async function review(): Promise<EffectReview> {
@@ -173,18 +195,20 @@ function build(action: SharePointChangeSpec["sharepointAction"]) {
         check(ids.tenantId.toLowerCase() === tenant && ids.siteId.toLowerCase() === collection &&
           ids.webId.toLowerCase() === web && ids.listId.toLowerCase() === listId.toLowerCase());
       }
+      function verifyParent(parent: z.infer<typeof itemParent>) {
+        if (parent.siteId !== undefined) check(parent.siteId.toLowerCase() === siteId.toLowerCase());
+        if (parent.sharepointIds) verifyLocation(parent.sharepointIds);
+      }
       // SharePoint assigns the ID. Confirm the same item in both identity
       // fields, then bind its title and location to the reviewed destination.
       function verifyCreated(result: Record<string, unknown>) {
-        check(!Object.keys(result).some(key => key.endsWith("@odata.nextLink") || key.endsWith("@odata.deltaLink")));
         const receipt = createdItem.safeParse(result);
         check(receipt.success);
         const { id, fields, sharepointIds, parentReference } = receipt.data;
-        check(id === sharepointIds.listItemId && (fields.id === undefined || fields.id === id) && fields.Title === next &&
-          Object.keys(fields).filter(key => key.toLowerCase() === "title").length === 1);
+        check(id === sharepointIds.listItemId);
+        verifyTitle(fields, next, id);
         verifyLocation(sharepointIds);
-        if (parentReference?.siteId !== undefined) check(parentReference.siteId.toLowerCase() === siteId.toLowerCase());
-        if (parentReference?.sharepointIds) verifyLocation(parentReference.sharepointIds);
+        if (parentReference) verifyParent(parentReference);
       }
       const list = "https://graph.microsoft.com/v1.0/sites/" + encodeURIComponent(siteId) + "/lists/" + listId;
       async function inspect(url: URL, pre: typeof listCheck) {
@@ -224,9 +248,9 @@ function build(action: SharePointChangeSpec["sharepointAction"]) {
       let url = list + "/items";
       let currentTitle: string | null | undefined;
       let eTag: string | undefined;
+      const itemId = "itemId" in resource.data ? resource.data.itemId : undefined;
       if (!create) {
-        check("itemId" in resource.data && typeof resource.data.itemId === "string");
-        const { itemId } = resource.data;
+        check(typeof itemId === "string");
         const item = url + "/" + itemId;
         const { data, header } = await inspect(new URL(item), itemCheck);
         const current = itemMetadata.safeParse(data);
@@ -247,7 +271,23 @@ function build(action: SharePointChangeSpec["sharepointAction"]) {
         preconditions: { ids: resource.data, column: column.data,
           ...(!create && { current: { Title: currentTitle }, tag: eTag }), payload, operationId, version: common.version },
       };
-      state = { snapshot: JSON.stringify(review), url: new URL(url), tag: eTag, recheck, verifyCreated };
+      function verifyReceipt(result: Record<string, unknown>, header: string | null) {
+        check(!Object.keys(result).some(key => key.endsWith("@odata.nextLink") || key.endsWith("@odata.deltaLink")));
+        if (create) return verifyCreated(result);
+        check(typeof itemId === "string" && eTag);
+        check((result["@odata.type"] === undefined || result["@odata.type"] === "#microsoft.graph.fieldValueSet") &&
+          !Object.hasOwn(result, "@removed") && !["deleted", "value", "fields"].some(key =>
+            result[key] !== null && typeof result[key] === "object"));
+        verifyTitle(result, next, itemId);
+        verifyVersion(result, header, eTag);
+        if (Object.hasOwn(result, "parentReference")) verifyParent(itemParent.parse(result.parentReference));
+        if (Object.hasOwn(result, "sharepointIds")) {
+          const ids = itemIdentity.shape.sharepointIds.safeParse(result.sharepointIds);
+          check(ids.success && ids.data.listItemId === itemId);
+          verifyLocation(ids.data);
+        }
+      }
+      state = { snapshot: JSON.stringify(review), url: new URL(url), tag: eTag, recheck, verifyReceipt };
       return structuredClone(review);
     }
 
@@ -267,8 +307,7 @@ function build(action: SharePointChangeSpec["sharepointAction"]) {
           const status = create ? 201 : 200;
           if (response.status === status) {
             const result = await graphObject(response, status);
-            if (create) step.verifyCreated(result);
-            else check(!Object.hasOwn(result, "@odata.nextLink") && result.Title === next);
+            step.verifyReceipt(result, response.headers.get("ETag"));
             return { status: "Completed" };
           } else {
             void response.body?.cancel().catch(() => {});

@@ -1,6 +1,6 @@
 // Keep exact named JSON declarations only. An absent model is never evidence
 // that a request is unsupported, or that another navigation is interchangeable.
-export type Models = { request?: string; response?: string; collection?: string; target?: string; parent?: string };
+export type Models = { request?: string; response?: string; collection?: string; target?: string; parent?: string; propertyOwner?: string };
 
 function object(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -15,10 +15,25 @@ export function modelIndex(paths: Record<string, unknown>, components: unknown) 
     const key = ref.slice(prefix.length);
     if (/^[\w.-]+$/.test(key) && Object.hasOwn(object(object(components)[kind]), key)) return key;
   }
-  function schema(value: unknown) {
+  function jsonSchema(value: unknown) {
     const response = name(value, "responses");
     const body = response ? object(object(components).responses)[response] : value;
-    return name(object(object(object(body).content)["application/json"]).schema);
+    return object(object(object(body).content)["application/json"]).schema;
+  }
+  function schema(value: unknown) {
+    return name(jsonSchema(value));
+  }
+  function propertyOwner(path: string, parent: string) {
+    const property = path.slice(parent.length + 1);
+    const type = "microsoft.graph.workbookRange";
+    if ((property !== "format" && property !== "sort") ||
+      object(paths[path]).description !== "Provides operations to manage the " + property + " property of the " + type + " entity.") return;
+    const op = object(object(paths[parent]).get);
+    const row = object(jsonSchema(object(op.responses)["2XX"]));
+    const pair = row.anyOf;
+    if (Object.keys(row).length === 1 && Array.isArray(pair) && pair.length === 2 &&
+      Object.keys(object(pair[0])).length === 1 && name(pair[0]) === type &&
+      Object.keys(object(pair[1])).length === 2 && pair[1]?.type === "object" && pair[1]?.nullable === true) return type;
   }
   function response(op: unknown) {
     return schema(object(object(op).responses)["2XX"]);
@@ -35,6 +50,6 @@ export function modelIndex(paths: Record<string, unknown>, components: unknown) 
     const parent = relation.slice(0, relation.lastIndexOf("/"));
     const key = response(op);
     return { request: schema(op.requestBody), response: key, collection: key && collection(key),
-      target: response(object(paths[path]).get), parent: response(object(paths[parent]).get) };
+      target: response(object(paths[path]).get), parent: response(object(paths[parent]).get), propertyOwner: propertyOwner(path, parent) };
   };
 }

@@ -128,7 +128,7 @@ function created(path: string, withMention = false) {
     body: quote ? quoteBody : withMention ? mention.body : basic.body,
     attachments: quote ? [attachment] : [],
     mentions: withMention ? mention.mentions.map(m => ({ ...m,
-      mentioned: { application: null, device: null, conversation: null, ...m.mentioned } })) : [],
+      mentioned: { application: null, device: null, conversation: null, user: { ...m.mentioned.user, tenantId: tid } } })) : [],
   };
 }
 
@@ -166,7 +166,7 @@ test("each post, quote, reply and direct mention emits one reviewed message to i
   }
 });
 
-test("adding and removing reactions use six distinct rights with a single emoji", async t => {
+test("adding and removing reactions use six distinct rights and a 204 confirms acceptance only", async t => {
   const f = await fixture(t);
   for (const [suffix, args, path] of [
     ["Chat", f.inMessage, messages + "/100"], ["Post", f.inPost, posts + "/100"], ["Reply", f.inReply, replies + "/101"],
@@ -176,7 +176,7 @@ test("adding and removing reactions use six distinct rights with a single emoji"
       const plan = f.plan(action, { ...args, reactionType: "💘" });
       const review = await plan.review();
       assert.ok(review.fields.some(field => field.label === "Message" && field.value.includes("Source message")));
-      assert.deepEqual(await plan.prepare(review, "fixture")(), { status: "Completed" });
+      assert.deepEqual(await plan.prepare(review, "fixture")(), { status: "Accepted" });
       const request = f.writes.at(-1);
       assert.equal(request?.url, origin + "/v1.0" + path + (remove ? "/unsetReaction" : "/setReaction"));
       assert.deepEqual(await request.json(), { reactionType: "💘" });
@@ -185,7 +185,7 @@ test("adding and removing reactions use six distinct rights with a single emoji"
   assert.equal(f.writes.length, 6);
 });
 
-test("forwarding binds exactly one reviewed source and destination and checks the per-chat result", async t => {
+test("forwarding binds the source and destination but 200 cannot prove the message and sender", async t => {
   const f = await fixture(t);
   const args = { targetChatId: f.recipient };
   const destinationLock = (await f.plan("postChat", { chatId: f.recipient, text }).review()).target;
@@ -201,7 +201,12 @@ test("forwarding binds exactly one reviewed source and destination and checks th
     assert.ok(approved.fields.some(field => field.label === "Destination" && field.value.includes("Recipients")));
     assert.ok(approved.fields.some(field => field.label === "Participants" && field.value.includes(userId)));
     f.respond(() => Response.json({ value: [{ targetChatId, forwardedMessageId: "103", error: null }] }));
-    assert.deepEqual(await plan.prepare(approved, "fixture")(), { status: "Completed" });
+    const before = f.calls.length;
+    const start = plan.prepare(approved, "fixture");
+    assert.deepEqual(await start(), { status: "Unknown" });
+    await assert.rejects(start(), { code: "unavailable" });
+    assert.throws(() => plan.prepare(approved, "fixture"), { code: "unavailable" });
+    assert.equal(f.calls.length, before + 1);
     const request = f.writes.at(-1);
     assert.equal(request?.url, origin + "/beta" + path + "/forwardToChat");
     assert.deepEqual(await request.json(), { messageIds: [id], targetChatIds: [targetChatId] });
@@ -217,7 +222,7 @@ test("raw targets, crossed conversations, extra effects and foreign account refe
   ]) assert.throws(() => f.plan("postChat", args), { code: "invalid_arguments" });
   assert.throws(() => f.plan("reactChat", { ...f.inMessage, reactionType: "like" }), { code: "invalid_arguments" });
   for (const plan of [
-    f.plan("quoteChat", { ...f.inMessage, chatId: f.recipient, text }),
+    f.plan("quoteChat", { ...f.inMessage, chatId: f.recipient, text: quoteText }),
     f.plan("replyChannel", { ...f.inPost, messageId: f.inMessage.messageId, text }),
     f.plan("mentionChat", { ...f.inChat, mentionId: f.channelMember, text }),
     f.plan("mentionChat", { chatId: f.recipient, mentionId: f.chatMember, text }),
@@ -313,6 +318,8 @@ test("lost or ambiguous responses never complete or repeat a forward", async t =
     () => Response.json({ value: [{ ...sent, targetChatId: chatId }] }),
     () => Response.json({ value: [{ ...sent, error: { code: "failed" } }] }),
     () => Response.json({ value: [sent, sent] }),
+    () => Response.json({ value: [{ ...sent, messageId: message.id, from: { user: { id: oid, tenantId: tid } } }] }),
+    () => new Response(null, { status: 200 }),
     () => Response.json({ value: [sent] }, { status: 201 }),
     () => new Response(null, { status: 500 }),
     () => { throw new Error("response lost"); },
@@ -357,7 +364,7 @@ test("visibility changes target only the signed-in participant and require fresh
     await assert.rejects(plan.review(), { code: "unavailable" });
     assert.throws(() => plan.prepare(review, "fixture"), { code: "unavailable" });
     f.data.set(chat, { ...state, viewpoint: { isHidden } });
-    assert.deepEqual(await plan.prepare(await plan.review(), "fixture")(), { status: "Completed" });
+    assert.deepEqual(await plan.prepare(await plan.review(), "fixture")(), { status: "Accepted" });
     const request = f.writes.at(-1);
     assert.equal(request?.url, origin + "/v1.0" + chat + path);
     assert.deepEqual(await request.json(), { user: { id: oid, tenantId: tid } });
@@ -392,7 +399,7 @@ test("201 cannot confirm an unverified author, body or conversation on any plain
       { body: { content: text, contentType: "html" } }, { mentions: undefined }, { mentions: mention.mentions },
       { attachments: undefined }, { attachments: [attachment] }, { from: undefined },
       { from: { user: { ...expected.from.user, id: userId } } },
-      { from: { user: { ...expected.from.user, tenantId: teamId } } },
+      ...[undefined, null, "", teamId].map(tenantId => ({ from: { user: { ...expected.from.user, tenantId } } })),
       { from: { ...expected.from, application: { id: userId } } }, { messageType: "systemEventMessage" },
       { deletedDateTime: "2026-01-02T00:00:00Z" }, { subject: "Unexpected" }, { policyViolation: {} },
       { "mentions@odata.nextLink": "https://example.invalid" }, { hostedContents: [{}] },
@@ -405,7 +412,7 @@ test("201 cannot confirm an unverified author, body or conversation on any plain
 
 test("201 mentions must match the reviewed HTML and exactly one selected AAD participant", async t => {
   const f = await fixture(t);
-  const selected = mention.mentions[0];
+  const selected = created(messages, true).mentions[0];
   assert.ok(selected);
   for (const [action, source, mentionId, path] of [
     ["mentionChat", f.inChat, f.chatMember, messages], ["mentionChannel", f.inChannel, f.channelMember, posts],
@@ -419,7 +426,9 @@ test("201 mentions must match the reviewed HTML and exactly one selected AAD par
       { mentions: [{ ...selected, mentionText: "Different" }] },
       { mentions: [{ ...selected, mentioned: { ...selected.mentioned, conversation: { id: chatId } } }] },
       { mentions: [{ ...selected, mentioned: { ...selected.mentioned, tag: {} } }] },
-      ...[{ id: oid }, { tenantId: userId }, { displayName: "Different" }, { userIdentityType: "unknown" }].map(change =>
+      ...[undefined, null, teamId].map(tenantId => ({ from: { user: { ...expected.from.user, tenantId } } })),
+      ...[{ id: oid }, { tenantId: undefined }, { tenantId: null }, { tenantId: userId },
+        { displayName: "Different" }, { userIdentityType: "unknown" }].map(change =>
         ({ mentions: [{ ...selected, mentioned: { user: { ...selected.mentioned.user, ...change } } }] })),
     ]) await unknownCreation(f, action, args, { ...expected, ...diff });
   }
@@ -431,6 +440,7 @@ test("a quote needs exact wrapper text and a single unambiguous reference to the
   const args = { ...f.inMessage, text: quoteText };
   for (const diff of [
     { id: message.id }, { chatId: targetChatId }, { replyToId: message.id }, { mentions: mention.mentions },
+    ...[undefined, null, teamId].map(tenantId => ({ from: { user: { ...row.from.user, tenantId } } })),
     { body: { contentType: "text", content: quoteText } },
     { body: { ...quoteBody, content: quoteBody.content.replace("100", "999") } },
     { body: { ...quoteBody, content: quoteBody.content.replace(quoteText, "Different reply") } },
@@ -439,8 +449,63 @@ test("a quote needs exact wrapper text and a single unambiguous reference to the
       { content: '{"messageId":"999",' + attachment.content.slice(1) },
       ...[{ messagePreview: "truncated" }, { messageId: "999" }, { messageSender: undefined }, { chatId: targetChatId },
         { messageSender: { user: { ...message.from.user, id: oid } } },
-        { messageSender: { user: { ...message.from.user, tenantId: teamId } } },
+        ...[undefined, null, teamId].map(tenantId => ({ messageSender: { user: { ...message.from.user, tenantId } } })),
       ].map(change => ({ content: JSON.stringify({ ...quoted, ...change }) })),
     ].map(change => ({ attachments: [{ ...attachment, ...change }] })),
   ]) await unknownCreation(f, "quoteChat", args, { ...row, ...diff });
+});
+
+test("missing tenant on both the quote source and the returned reference cannot establish the sender", async t => {
+  const f = await fixture(t);
+  const from = { user: { ...message.from.user, tenantId: undefined } };
+  f.data.set(messages + "/100", { ...message, chatId, from });
+  const row = created(messages + "/replyWithQuote");
+  const args = { ...f.inMessage, text: quoteText };
+  await unknownCreation(f, "quoteChat", args, row);
+  await unknownCreation(f, "quoteChat", args, { ...row,
+    attachments: [{ ...attachment, content: JSON.stringify({ ...quoted, messageSender: from }) }] });
+});
+
+test("a shared channel mention checks the member's own tenant separately from the sender's", async t => {
+  const f = await fixture(t);
+  const tenantId = "50000000-0000-4000-a000-000000000000";
+  f.data.set(channel + "/members/member%3D", { ...member, tenantId });
+  const args = { ...f.inChannel, mentionId: f.channelMember, text };
+  const row = created(posts, true);
+  await unknownCreation(f, "mentionChannel", args, row);
+  const selected = row.mentions[0];
+  assert.ok(selected);
+  selected.mentioned.user.tenantId = tenantId;
+  f.respond(() => Response.json(row, { status: 201 }));
+  const plan = f.plan("mentionChannel", args);
+  assert.deepEqual(await plan.prepare(await plan.review(), "fixture")(), { status: "Completed" });
+});
+
+test("quote text needing unsupported HTML transformations is refused before review or dispatch", async t => {
+  const f = await fixture(t);
+  for (const text of ["A & B", "1 < 2", "2 > 1", "&amp;"]) {
+    assert.throws(() => f.plan("quoteChat", { ...f.inMessage, text }), { code: "invalid_arguments" });
+  }
+  assert.equal(f.calls.length, 0);
+});
+
+test("only an unambiguous empty 204 proves provider acceptance of a reaction", async t => {
+  const f = await fixture(t);
+  for (const response of [
+    new Response(null, { status: 204, headers: { "Content-Length": "3" } }),
+    new Response(null, { status: 204, headers: { "Transfer-Encoding": "chunked" } }),
+    new Response(null, { status: 204, headers: { "Content-Range": "bytes 0-10/20" } }),
+    Object.defineProperty(new Response(null, { status: 204 }), "url", { value: origin + "/v1.0" + destination }),
+    Object.defineProperty(new Response(null, { status: 204 }), "redirected", { value: true }),
+    Object.defineProperty(new Response(null, { status: 204 }), "body", { value: new Response("unexpected").body }),
+    new Response(null, { status: 202 }),
+  ]) {
+    const plan = f.plan("reactChat", { ...f.inMessage, reactionType: "👍" });
+    f.respond(() => response);
+    const start = plan.prepare(await plan.review(), "fixture");
+    const before = f.calls.length;
+    assert.deepEqual(await start(), { status: "Unknown" });
+    await assert.rejects(start(), { code: "unavailable" });
+    assert.equal(f.calls.length, before + 1);
+  }
 });
