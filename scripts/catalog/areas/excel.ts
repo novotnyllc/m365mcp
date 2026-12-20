@@ -1,5 +1,6 @@
 import type { Area, Family, Source } from "../families.ts";
 import type { Resolution } from "../resolution.ts";
+import { numericFunctions } from "../../../packages/graph/src/numeric-functions.ts";
 
 // Request shapes stay distinct: drive addressing, item addressing, containers and parameter variants are never merged.
 const locations: readonly (readonly [string, string])[] = [
@@ -265,6 +266,11 @@ function group(id: string, first: readonly string[]) {
   } };
 }
 
+// The workbook resource page states that any function is called by POST with JSON arguments. A reference row
+// for one function is accepted only with this exact identity, on the own drive with the item by ID, and only
+// for a listed numeric function. Other selectors and other functions keep their own rows.
+const functionPage = "v1.0:resources/workbook.md#POST /me/drive/items/{}/workbook/functions/";
+
 export const area: Area = { topic: "Excel", rules: [
   group("workbook", ["", "application", "functions", "operations", "createSession", "refreshSession", "closeSession",
     "sessionInfoResource", "tableRowOperationResult"]),
@@ -275,7 +281,10 @@ export const area: Area = { topic: "Excel", rules: [
   { id: "worksheet-functions", classify(row) {
     const found = locate(row);
     const name = /^\/functions\/([A-Za-z]\w*)$/.exec(found?.tail ?? "")?.[1];
-    if (!found || !name || row.kind !== "operation" || found.method !== "POST") return;
+    if (!found || !name || found.method !== "POST") return;
+    if (row.kind === "documentation" && (row.id !== functionPage + name || row.version !== "v1.0" ||
+        row.documentation !== "workbook" || row.request !== "POST /me/drive/items/{}/workbook/functions/" + name ||
+        found.location !== "own drive, item by ID" || !numericFunctions[name])) return;
     return { task: "evaluate worksheet function " + name, target: found.location + ": workbook > functions", effect: "calculate" };
   } },
   { id: "malformed-templates", classify(row) {
