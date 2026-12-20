@@ -2,7 +2,9 @@ import { defineRead } from "../contracts.ts";
 import { exampleDriveId } from "../drive-example.ts";
 import type { Fields } from "../projection.ts";
 import { booleanFunctions } from "../boolean-functions.ts";
+import { dateFunctions } from "../date-functions.ts";
 import { numericFunctions } from "../numeric-functions.ts";
+import { textFunctions } from "../text-functions.ts";
 
 const item = "/me/drive/items/{driveItem-id}/workbook/";
 const source = "v1.0:api/";
@@ -214,24 +216,30 @@ export const selections = Object.freeze([
 // same file checks and unsaved session as the list reads. A failed calculation returns a fixed marker in place of
 // the service's error text. Labels and terms keep the pinned function name as written.
 type Family = {
-  input: (key: string) => "number" | "boolean"; result: (name: string) => "number" | "boolean";
-  given: string; carried: string;
+  input: (key: string) => "number" | "boolean" | "text"; result: (name: string) => "number" | "boolean" | "string";
+  given: string; carried: string; topic?: string; note?: string; terms?: string;
 };
 
+// A text example that every text argument accepts. It is a word, a Roman numeral and never starts like a formula.
+const sample: Record<string, string> = { fromUnit: "m", toUnit: "ft", suffix: "i", decimalSeparator: ".", groupSeparator: "," };
+const written = (key: string) => sample[key] ?? (key.startsWith("inumber") ? "3+4i" : key === "number" ? "101" : "MIX");
+
 function calculator(name: string, keys: readonly string[], family: Family) {
+  const kind = family.input;
   return defineRead({
-    ...shared, topic: "excel.functions", method: "POST", paging: "single", op: "excel.functions." + name,
+    ...shared, topic: family.topic ?? "excel.functions", method: "POST", paging: "single", op: "excel.functions." + name,
     label: { en: "Calculate " + name, es: "Calcular " + name, ja: name + " を計算" },
     description: "Calculate the Excel worksheet function " + name + " from the " + family.given + " you give for " +
       keys.join(", ") + ". An Excel workbook in your work or school OneDrive only hosts the calculation. The request" +
       " carries those " + family.carried + " alone and names no cell, range or formula, so it sends no edit to the" +
-      " workbook." + disclosure,
-    terms: "excel worksheet function calculate " + name + " función calcular hoja 関数 計算 ワークシート",
+      " workbook." + (family.note ?? "") + disclosure,
+    terms: "excel worksheet function calculate " + name + " función calcular hoja 関数 計算 ワークシート" + (family.terms ?? ""),
     path: item + "functions/" + name, documentation: "workbook",
     operationId: "v1.0:resources/workbook.md#POST /me/drive/items/{}/workbook/functions/" + name,
     sideEffectFree: "Evaluate only explicit scalar arguments in a non-persistent workbook session.",
-    example: { ...shared.example, ...Object.fromEntries(keys.map(key => [key, family.input(key) === "number" ? 1 : true])) },
-    args: { ...shared.args, ...Object.fromEntries(keys.map(key => [key, family.input(key)] as const)) },
+    example: { ...shared.example, ...Object.fromEntries(keys.map(key =>
+      [key, kind(key) === "number" ? 1 : kind(key) === "text" ? written(key) : true])) },
+    args: { ...shared.args, ...Object.fromEntries(keys.map(key => [key, kind(key)] as const)) },
     body: Object.fromEntries(keys.map(key => [key, key])),
     fields: { value: { nullable: family.result(name) }, error: { nullable: "string" } },
   });
@@ -249,5 +257,39 @@ export const booleanCalculations = Object.freeze(Object.entries(booleanFunctions
     result: () => ["isEven", "isOdd", "not"].includes(name) ? "boolean" : "number",
     given: "numbers and true or false values", carried: "values",
   })));
+
+// Calculators over date and time serial numbers. Every argument and result is a plain number, except calcMethod,
+// which takes true or false. A serial number counts days in the date system of the hosting workbook, so each
+// description says that the same number can name another day elsewhere. days360 is left out here, because its
+// third argument has a name that a caller cannot pass. They stay out of the registered set until each is reviewed.
+export const dateCalculations = Object.freeze(Object.entries(dateFunctions).filter(([name]) => name !== "days360")
+  .map(([name, keys]) => {
+    const flagged = keys.includes("calcMethod");
+    return calculator(name, keys, {
+      input: key => key === "calcMethod" ? "boolean" : "number", result: () => "number",
+      given: flagged ? "numbers and true or false values" : "numbers", carried: flagged ? "values" : "numbers",
+      topic: "excel.functions.dates", terms: " date time serial fecha hora 日付 時刻",
+      note: " Dates and times are serial numbers counted in the date system of that workbook, which starts in 1900 or" +
+        " in 1904, so the same number can mean a different day in another workbook.",
+    });
+  }));
+
+// Calculators that take or return one piece of text. The listed text arguments are short typed text and every
+// other argument is a plain number. The text travels to the service as written, and text that starts like a
+// formula is refused before any request. A text result is returned as plain text of bounded length. They stay
+// out of the registered set until each is reviewed.
+export const textCalculations = Object.freeze(Object.entries(textFunctions).map(([name, pin]) => {
+  const mixed = pin.text.length > 0 && pin.text.length < pin.keys.length;
+  return calculator(name, pin.keys, {
+    input: key => pin.text.includes(key) ? "text" : "number",
+    result: () => pin.result === "text" ? "string" : pin.result,
+    given: mixed ? "text and numbers" : pin.text.length ? "text" : "numbers",
+    carried: pin.text.length ? "values" : "numbers",
+    topic: "excel.functions.text", terms: " text string texto cadena 文字列 テキスト",
+    note: (pin.text.length ? " The text you give is sent to Microsoft as written, and text that starts with =, +, - or" +
+      " @ is refused." : "") + (pin.result === "text" ? " The answer is text and can follow the regional settings of" +
+      " that workbook." : ""),
+  });
+}));
 
 export const reads = Object.freeze([listWorksheets, listTables, listNames, ...selections, ...calculations]);
