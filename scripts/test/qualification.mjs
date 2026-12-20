@@ -9,11 +9,14 @@ import { dirname, join, resolve } from "node:path";
 
 const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
 const repository = resolve(import.meta.dirname, "../..");
-const runner = "scripts/test/qualification.mjs";
 const editions = { mail: "apps/m365", expanded: "apps/m365", "scope-ferry": "apps/scope-ferry", backend: "scripts/fixtures/backend" };
 const pipe = { stdio: "pipe", maxBuffer: 64 * 1024 * 1024 };
 
+// Diagnostics identify the failing stage without echoing paths, configuration or commands.
+let stage = "arguments and private configuration pin";
+
 function extract(source, commit, signers) {
+  stage = "checkout and SSH signature";
   assert.match(commit, /^[0-9a-f]{40}$/);
   assert(lstatSync(signers).isFile());
   const git = (args, input) => execFileSync("git", [
@@ -23,6 +26,7 @@ function extract(source, commit, signers) {
   const signature = git(["cat-file", "commit", commit]).toString().split("\n\n")[0];
   assert.match(signature, /^gpgsig -----BEGIN SSH SIGNATURE-----$/m);
   git(["verify-commit", commit]);
+  stage = "signed blobs and working tree";
   // Avoid archive filters, export-ignore, symlinks and untracked inputs.
   const listing = git(["ls-tree", "-rz", commit]);
   const files = listing.toString().split("\0").slice(0, -1).map(line => {
@@ -40,12 +44,16 @@ function extract(source, commit, signers) {
     offset = header + 2 + bytes.length;
     assert.equal(blobs[offset - 1], 10);
     assert.equal(createHash("sha1").update("blob " + size + "\0").update(bytes).digest("hex"), id);
+    // The operator later invokes Wrangler from the checkout. Refuse changed
+    // tracked inputs there, but only build from isolated Git objects here.
+    const local = join(repository, file.path);
+    assert(realpathSync(local) === local && lstatSync(local).isFile() && readFileSync(local).equals(bytes));
     const path = join(source, file.path);
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, bytes, { flag: "wx" });
   }
   assert.equal(offset, blobs.length);
-  assert(readFileSync(join(source, runner)).equals(readFileSync(import.meta.filename)));
+  assert(files.some(file => join(repository, file.path) === import.meta.filename));
   return {
     commit, tree: git(["rev-parse", commit + "^{tree}"]).toString().trim(),
     blobs: files.length, inventory: sha256(listing), lock: sha256(readFileSync(join(source, "package-lock.json"))),
@@ -77,13 +85,16 @@ function run([mode, commit, signers, edition, config, pin, output, version]) {
       WRANGLER_SEND_METRICS: "false", WRANGLER_WRITE_LOGS: "false", CLOUDFLARE_TELEMETRY_DISABLED: "1",
     };
     const options = { ...pipe, cwd: source, env };
+    stage = "offline locked install";
     execFileSync("npm", ["ci", "--offline", "--ignore-scripts", "--no-audit", "--no-fund"], options);
     const args = ["scripts/test/qualification-artifacts.mjs", mode, edition, file, pin, resolve(output)];
     if (version) args.push(version);
+    stage = version ? "rebuild, artifacts and provider version" : "private config, rebuild and artifacts";
     const result = execFileSync(process.execPath, args, {
       ...options, stdio: [version ? "inherit" : "ignore", "pipe", "pipe"],
     });
     assert.equal(sha256(readFileSync(file)), pin);
+    stage = "release receipt";
     const record = { ...evidence, edition, config: pin, ...JSON.parse(result) };
     const path = join(output, "qualification.json");
     const receipt = JSON.stringify(record, null, 2) + "\n";
@@ -104,7 +115,7 @@ if (import.meta.main) {
     }
     console.log(JSON.stringify(run(process.argv.slice(2)), null, 2));
   } catch {
-    console.error("Signed artifact qualification failed. Check pins, signature, offline cache, configuration and artifacts.");
+    console.error("Signed artifact qualification failed during " + stage + ".");
     process.exitCode = 1;
   }
 }
