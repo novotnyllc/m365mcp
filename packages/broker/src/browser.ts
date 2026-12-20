@@ -226,7 +226,7 @@ export class Browser {
 
   #choices(intent: Connect, identity: Identity, expires: number, draft?: string[], incomplete = false) {
     const prior = intent.prior && this.authority.current(intent.prior);
-    requireValid(!prior || prior.subject === subject(identity));
+    this.authority.signals.check(!prior || prior.subject === subject(identity), 'identity');
     const retained = prior?.frozen.map(([id]) => id) ?? [];
     const selected = draft ?? retained;
     const eligible = this.authority.eligible(identity, selected);
@@ -314,7 +314,7 @@ export class Browser {
       const { approval } = this.authority.options;
       requireValid(intent.kind === 'approval' && approval && page.identity && !params.has('right'));
       const grant = this.authority.approval(intent.ticket);
-      requireValid(subject(page.identity) === subject(grant.identity));
+      this.authority.signals.check(subject(page.identity) === subject(grant.identity), 'identity');
       this.release = grant.recheck;
       if (decision === 'cancel') {
         this.authority.vault.storage.transactionSync(() => {
@@ -374,14 +374,14 @@ export class Browser {
       return this.#finish(intent);
     }
     const { identity, credential } = await redeem(this.authority.entra, leg, required(params, 'code'), verifier, params.get('iss'));
-    requireValid(expires > Date.now());
+    this.authority.signals.check(expires > Date.now(), 'stale');
     this.authority.invited(identity);
     let response: Response;
     if (intent.kind === 'approval') {
       const { approval } = this.authority.options;
       requireValid(approval && page.stage === 'identity');
       const grant = this.authority.approval(intent.ticket);
-      requireValid(subject(grant.identity) === subject(identity));
+      this.authority.signals.check(subject(grant.identity) === subject(identity), 'identity');
       const preview = await approval.preview(intent.ticket.ref, grant, this.language);
       const { html, submitLabel, consequence } = typeof preview === 'string'
         ? { html: preview, submitLabel: this.text.approve, consequence: undefined } : preview;
@@ -392,7 +392,7 @@ export class Browser {
     } else if (page.stage === 'identity') {
       response = this.#choices(intent, identity, expires);
     } else {
-      requireValid(credential && page.identity && subject(page.identity) === subject(identity));
+      this.authority.signals.check(credential && page.identity && subject(page.identity) === subject(identity), 'identity');
       const code = await this.authority.complete({ ...offer(page), identity }, credential);
       response = this.#finish(intent, code);
     }
