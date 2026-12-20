@@ -477,7 +477,25 @@ function titleChange(): Resolution {
   };
 }
 
+function createItem(): Resolution {
+  const contract = changes.find(c => c.operation.op === "sharepoint.items.create");
+  assert(contract);
+  const { transport, preflights } = contract;
+  const [list] = preflights;
+  assert(list && preflights.length === 1);
+  return {
+    ...transport, kind: "selected", sourceId: "v1.0:sites.lists.CreateItems",
+    transportId: transport.id, familyEffect: "create",
+    reason: "Create a single list item with only fields.Title after reviewing the verified destination and its schema.",
+    preflights: [
+      { ...list, sourceId: "v1.0:sites.GetLists", transportId: list.id,
+        reason: "Require the selected visible generic list and an editable single-line Title column." },
+    ],
+  };
+}
+
 export const resolutions: readonly Resolution[] = [
+  createItem(),
   titleChange(),
   ...pair("v1.0:me.ListFollowedSites", "beta:me.ListFollowedSites",
     "Use the signed-in user’s follows and require matching tenant and site identifiers."),
