@@ -5,11 +5,12 @@ import { fieldName, identifier, identifiers, projection, type Fields } from "./p
 import { calendarChecks, calendarWindow, namedCalendar, schedulePolicy, scheduleQuery, smtp, smtpList, windowDays, occurrenceSegment, windowPath } from "./calendar-guard.ts";
 import { checkHostedType, teamsMessage, tenantParticipant, validateTeams } from "./teams-text.ts";
 import { isTaskDelta, taskRow, validateTaskData, type TaskData } from "./task-data.ts";
+import { sitePolicy, siteQuery } from "./site-guard.ts";
 import { inboxSegment, mailboxProbe, memberAccount, memberDigest, memberFields, sharedMailPolicy } from "./shared-mail.ts";
 import { attachmentHelpers, attachmentParent } from "./attachment-parent.ts";
 import { mediaSpec, type Media } from "./media.ts";
 import { checkDriveHit, driveLiteral, driveQuery, searchSegment, validateDriveSearch } from "./drive-search.ts";
-import { fileChecks } from "./file-evidence.ts";
+import { fileChecks, rootChecks, rootEvidence } from "./file-evidence.ts";
 import { a1, addressSegment, checkCells, workbookSelection } from "./workbook-selection.ts";
 import { validateCalculation, workbookFields, workbookHelpers } from "./workbook.ts";
 import { referenceExample, referencePattern, validateConsumers, type ReferenceRules } from "./references.ts";
@@ -36,8 +37,9 @@ export type ReadSpec = ReferenceRules & {
     teamsText?: true; teamsUser?: true;
     calendarWindow?: true; calendarShared?: boolean;
     workbook?: true; expandParent?: "parentNotebook" | "parentSectionGroup" | "parentSection";
+    siteSearch?: true; listTitle?: true;
     tenantSite?: true; termSet?: true; ownNotebook?: true; sharedNotebook?: true; customContactFolder?: true;
-    channelToken?: true; ownDrive?: true; localItem?: true; workbookEvidence?: true; fileEvidence?: true;
+    channelToken?: true; rootEvidence?: true; ownDrive?: true; localItem?: true; workbookEvidence?: true; fileEvidence?: true;
     matchArgs?: Bindings; filter?: { field: string; op: "eq" | "ge" | "le"; arg: string } } |
   { method: "POST"; workbook?: true; schedule?: true; sideEffectFree: string; body: Bindings }
 );
@@ -88,6 +90,21 @@ function validateTermSet(spec: Extract<ReadSpec, { method: "GET" }>) {
     setId.parents?.length === 2 && setId.parents.includes("siteId") && setId.parents.includes("groupId"));
 }
 
+// The documented /me URL omits the drive ID. Bind the root to a selected
+// own business drive, then corroborate the drive and realm on the response.
+function validateRoot(spec: ReadSpec) {
+  const drive = spec.consumes?.driveId;
+  requireSpec(spec.method === "GET" && spec.rootEvidence === true && spec.op === "files.drive.root.get" &&
+    spec.path === "/me/drive/root" && spec.operationId === "v1.0:api/driveitem-get.md#GET /me/drive/root" &&
+    spec.version === "v1.0" && spec.documentation === "driveitem-get" && spec.scope === "Files.Read" &&
+    spec.paging === "single" && spec.localItem === true && !spec.skipSelect && !spec.filter &&
+    spec.fields.id === "driveItemId" && Object.keys(spec.fields).length === 1 &&
+    spec.produces?.field === "id" && spec.produces.kind === "files.driveRoot" &&
+    spec.args?.driveId === "driveId" && spec.matchArgs?.["parentReference.driveId"] === "driveId" &&
+    Object.keys(spec.matchArgs).length === 1 && drive?.kind === "files.drive" && drive.from.length === 1 &&
+    drive.from[0] === "files.drives.list" && !drive.global && !drive.parents?.length);
+}
+
 function parameters(spec: ReadSpec) {
   validateTeams(spec);
   const { args = {}, ids = {} } = spec;
@@ -115,7 +132,8 @@ function parameters(spec: ReadSpec) {
     if (type === "smtpList") requireSpec(spec.method === "POST" && spec.schedule && key === "schedules");
     const range = spec.method === "GET" && (spec.binary === "textRange" || spec.binary === "textDownload");
     shape[key] = range && key === "offset" ? z.int().nonnegative() : range && key === "length" ?
-      z.int().min(1).max(8192) : spec.method === "GET" && spec.driveSearch && key === "q" ? driveQuery : inputs[type];
+      z.int().min(1).max(8192) : spec.method === "GET" && spec.driveSearch && key === "q" ? driveQuery :
+      spec.method === "GET" && spec.siteSearch && key === "query" ? siteQuery : inputs[type];
     const scalar = type === "integer" ? "number" : type === "boolean" || type === "number" ? type : "string";
     types.push(key + ":" + (type === "smtpList" ? "string[]" : scalar));
   }
@@ -124,6 +142,12 @@ function parameters(spec: ReadSpec) {
   let cells: "range" | "row" | undefined;
   const parts = spec.path.split("/");
   requireSpec(parts.shift() === "" && fieldName(spec.target) && parts[0] === spec.target);
+  sitePolicy(spec, bound);
+  if (spec.path === "/me/drive/root" || spec.op === "files.drive.root.get" ||
+      spec.produces?.kind === "files.driveRoot" || "rootEvidence" in spec) {
+    validateRoot(spec);
+    bound.add("driveId");
+  }
   const window = windowPath(spec);
   const sharedMailboxHelpers = sharedMailPolicy(spec, bound);
   if (spec.path === "/users") requireSpec(args.email === "smtp");
@@ -211,7 +235,7 @@ function parameters(spec: ReadSpec) {
     }
     if (spec.tenantSite !== undefined) {
       requireSpec(spec.tenantSite === true && spec.fields.id === "siteId" && !spec.fields.sharepointIds &&
-        ["/me/followedSites", "/sites/root", "/sites/{site-id}", "/sites/{site-id}/sites"].includes(spec.path));
+        ["/me/followedSites", "/sites", "/sites/root", "/sites/{site-id}", "/sites/{site-id}/sites"].includes(spec.path));
     }
     if (spec.expandParent !== undefined) {
       const parent = spec.expandParent;
@@ -253,7 +277,7 @@ function parameters(spec: ReadSpec) {
         !spec.fields.eTag && !spec.fields.file && !spec.fields.package && spec.consumes?.driveId?.kind === "files.drive" &&
         spec.matchArgs?.["parentReference.driveId"] === "driveId");
     }
-    if (spec.localItem !== undefined) {
+    if (spec.localItem !== undefined && !spec.rootEvidence) {
       const drive = spec.matchArgs?.["parentReference.driveId"];
       const slot = /^\/drives\/\{([\w-]+)\}\//.exec(spec.path)?.[1];
       requireSpec(spec.localItem === true && slot && drive && ids[slot] === drive && args[drive] === "driveId" &&
@@ -263,7 +287,7 @@ function parameters(spec: ReadSpec) {
       const parts = path.split(".");
       requireSpec(parts.length <= 6 && parts.every(fieldName) &&
         (Object.values(ids).includes(key) || spec.termSet && key === "groupId" ||
-          sharedMailboxHelpers && key === "folderId"));
+          sharedMailboxHelpers && key === "folderId" || spec.rootEvidence && key === "driveId"));
     }
     if (spec.filter) {
       const { field, op, arg } = spec.filter;
@@ -317,7 +341,8 @@ export function defineRead(descriptor: ReadSpec) {
   const termSet = spec.method === "GET" && spec.termSet;
   const keys = [...new Set(Object.values(spec.ids ?? {}))];
   const workbook = spec.workbook;
-  if (workbook) keys.unshift("driveId");
+  const root = spec.method === "GET" && spec.rootEvidence;
+  if (workbook || root) keys.unshift("driveId");
   if (sharedMailboxHelpers && spec.consumes?.folderId) keys.push("folderId");
   const { produces, consumes } = spec;
   // The reader either seals the returned ID or restores the verified input
@@ -353,6 +378,7 @@ export function defineRead(descriptor: ReadSpec) {
       spec.args?.[folder] === "driveItemId" && produces.field === "id" && spec.fields.id === "driveItemId");
   }
   const references = produces || consumes ? Object.freeze({
+    rootEvidence: root,
     ownDrive: spec.method === "GET" && spec.ownDrive,
     fileEvidence: spec.method === "GET" && spec.fileEvidence,
     workbookEvidence: spec.method === "GET" && spec.workbookEvidence,
@@ -364,11 +390,12 @@ export function defineRead(descriptor: ReadSpec) {
     },
   }) : undefined;
   const checks = Object.entries(spec.method === "GET" ? spec.matchArgs ?? {} : {});
-  const select = new Set(fields.select.split(","));
+  const select = new Set(root ? rootChecks : fields.select.split(","));
   for (const [name] of checks) select.add(name.split(".")[0] ?? "");
   if (spec.method === "GET" && spec.calendarShared !== undefined) for (const key of calendarChecks) select.add(key);
   const expandParent = spec.method === "GET" ? (termSet ? "parentGroup" : spec.expandParent) : undefined;
   if (expandParent) select.delete(expandParent);
+  if (spec.method === "GET" && spec.listTitle) select.delete("fields");
   if (spec.method === "GET" && spec.tenantSite) select.add("sharepointIds");
   if (spec.method === "GET" && (spec.ownNotebook || spec.sharedNotebook)) select.add("userRole");
   if (spec.method === "GET" && spec.sharedNotebook) select.add("isShared");
@@ -399,9 +426,10 @@ export function defineRead(descriptor: ReadSpec) {
         teamsText: spec.teamsText, teamsUser: spec.teamsUser,
         binary, binaryHelpers, mailAttachmentHelpers, taskData, deltaExpand: taskData === "delta" ? "details" : undefined, calendarWindowDays: spec.calendarWindow && windowDays, calendarShared: spec.calendarShared,
         workbookHelpers: workbook ? workbookHelpers(operationId, op) : undefined,
+        siteSearch: spec.siteSearch, listTitle: spec.listTitle,
         expandParent, tenantSite: spec.tenantSite, termSet: spec.termSet, ownNotebook: spec.ownNotebook,
         customContactFolder: spec.customContactFolder, sharedNotebook: spec.sharedNotebook,
-        ownDrive: spec.ownDrive, driveSearch: spec.driveSearch, fileEvidence: spec.fileEvidence, workbookEvidence: spec.workbookEvidence, localItem: spec.localItem, channelToken: spec.channelToken,
+        rootEvidence: spec.rootEvidence, ownDrive: spec.ownDrive, driveSearch: spec.driveSearch, fileEvidence: spec.fileEvidence, workbookEvidence: spec.workbookEvidence, localItem: spec.localItem, channelToken: spec.channelToken,
         skipTop: spec.skipTop, pagingKey: spec.pagingKey, matchArgs: spec.matchArgs } : { body: spec.body,
         workbookHelpers: workbook ? workbookHelpers(operationId, op) : undefined,
         schedule: spec.schedule && schedulePolicy }) }),
@@ -437,9 +465,11 @@ export function defineRead(descriptor: ReadSpec) {
       if (window === "query") {
         for (const key of ["startDateTime", "endDateTime"]) url.searchParams.set(key, String(args[key]));
       }
+      if (spec.siteSearch) url.searchParams.set("search", String(args.query));
       if (!spec.skipSelect && !binary) url.searchParams.set("$select", [...select].join(","));
       if (!single && !skipTop) url.searchParams.set("$top", String(size));
       if (expandParent) url.searchParams.set("$expand", expandParent);
+      if (spec.listTitle) url.searchParams.set("$expand", "fields(select=Title)");
       if (spec.sharedNotebook && !single) url.searchParams.set("$filter", "userRole eq 'Reader' or userRole eq 'Contributor'");
       if (spec.ownNotebook && !single) url.searchParams.set("$filter", "userRole eq 'Owner'");
       if (spec.filter) {
@@ -469,6 +499,9 @@ export function defineRead(descriptor: ReadSpec) {
         const type = property(row, ["driveType"]);
         if (typeof owner !== "string" || !owner || owner.toLowerCase() !== identity?.oid?.toLowerCase() ||
           (type !== "personal" && type !== "business")) throw new GraphError("provider_error");
+      }
+      if (root && (!identity?.tid || typeof args.driveId !== "string" || !rootEvidence(row, identity.tid, args.driveId))) {
+        throw new GraphError("provider_error");
       }
       if (spec.method === "GET" && spec.driveSearch) checkDriveHit(row);
       if (spec.method === "GET" && spec.localItem && property(row, ["remoteItem"]) != null) {
