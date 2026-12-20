@@ -109,7 +109,7 @@ const topics = new Map<string, Topic>([
   ["files.document", {
     separate: true,
     title: { en: "Read saved documents", es: "Leer documentos guardados", ja: "保存済みドキュメントを読む" },
-    impact: { es: "Extraer texto de tus archivos guardados del formato seleccionado. El texto puede incluir instrucciones no fiables.", ja: "選択した形式の自分の保存済みファイルからテキストを抽出します。信頼できない指示が含まれる場合があります。" },
+    impact: { es: "Extraer texto de tus archivos guardados del formato seleccionado.", ja: "選択した形式の自分の保存済みファイルからテキストを抽出します。" },
   }],
   ["mail.notes", {
     title: { en: "Find Outlook notes", es: "Buscar notas de Outlook", ja: "Outlook のメモを探す" },
@@ -221,8 +221,16 @@ const topics = new Map<string, Topic>([
   }],
 ]);
 
-// Content is a separate decision even where the provider scope and topic also cover metadata.
-const content = new Map<string, Topic>([
+// Content and broader searches are separate decisions even where the provider scope and topic also cover metadata.
+const individual = new Map<string, Topic>([
+  ["files.drive.root.search", {
+    separate: true,
+    title: { en: "Search drive files", es: "Buscar archivos de la unidad", ja: "ドライブ内のファイルを検索" },
+    impact: {
+      es: "Buscar desde la raíz de una unidad a la que tienes acceso. La búsqueda puede tener en cuenta más que el nombre. Solo se devuelven metadatos como el nombre, el tamaño, el tipo de archivo o el número de elementos.",
+      ja: "アクセス可能なドライブのルートから検索します。名前以外も検索対象になる場合があります。取得するのは名前、サイズ、ファイルの種類、フォルダー内の項目数などのメタデータだけです。",
+    },
+  }],
   ["onenote.text", {
     separate: true,
     title: { en: "Read page text", es: "Leer texto de página", ja: "ページ本文を読む" },
@@ -265,6 +273,21 @@ const content = new Map<string, Topic>([
   }],
 ]);
 
+const actionImpacts = new Map<string, Topic["impact"]>([
+  ["people.reporting.directReports", {
+    es: "Ver los nombres y correos de quienes dependen de ti. Microsoft exige acceso a los datos básicos de los perfiles de toda la organización.",
+    ja: "直属の部下の名前とメールアドレスを表示します。Microsoft は組織全体のプロフィールの基本情報を読み取る権限を要求します。",
+  }],
+  ["mail.folders.messages", {
+    es: "Ver los asuntos de los mensajes de una carpeta, si se han leído y si son borradores. No se incluye el cuerpo.",
+    ja: "フォルダー内のメッセージの件名、既読・未読、下書きかどうかを確認します。本文は取得しません。",
+  }],
+  ["mail.folders.message", {
+    es: "Ver el asunto y las categorías de un mensaje de una carpeta, si se ha leído y si es un borrador. No se incluye el cuerpo.",
+    ja: "フォルダー内の 1 件のメッセージの件名、分類項目、既読・未読、下書きかどうかを確認します。本文は取得しません。",
+  }],
+]);
+
 export function programLabels(id: string): Text {
   const topic = id.endsWith(".programs") && topics.get(id.slice(0, -".programs".length));
   if (!topic) throw new Error("Unreviewed program topic");
@@ -278,17 +301,14 @@ export function readChoices(reads: readonly ReadContract[]): readonly ReadChoice
   return reads.map(contract => {
     if (!isReadContract(contract)) throw new Error("Uncompiled read choice");
     const { operation, right } = contract;
-    const section = content.get(right.id) ?? topics.get(operation.topic);
+    const section = individual.get(right.id) ?? topics.get(operation.topic);
     if (!section || operation.topic.split(".", 1)[0] !== workload(right) || operation.right !== right.id ||
         operation.effect !== "read" || right.effect !== "read" || seen.has(right.id)) {
       throw new Error("Missing or ambiguous read choice");
     }
     const body = contentProjection(right.id, contract.transport.projection, section.separate);
     seen.add(right.id);
-    const impact = right.id === "people.reporting.directReports" ? {
-      es: "Ver los nombres y correos de quienes dependen de ti. Microsoft exige acceso a los datos básicos de los perfiles de toda la organización.",
-      ja: "直属の部下の名前とメールアドレスを表示します。Microsoft は組織全体のプロフィールの基本情報を読み取る権限を要求します。",
-    } : section.impact;
+    const impact = actionImpacts.get(right.id) ?? section.impact;
     return Object.freeze({
       ...right, readChoice: Object.freeze({ ...section, impact, content: body, topic: operation.topic, label: operation.label }),
     });

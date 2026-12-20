@@ -3,7 +3,7 @@ import test from "node:test";
 import { fixture } from "@m365mcp/broker/test/flow.mjs";
 import { extraReads } from "@m365mcp/graph/src/registry.ts";
 import { calculations } from "@m365mcp/graph/src/reads/excel.ts";
-import { officeReads, textRange } from "@m365mcp/graph/src/reads/files.ts";
+import { officeReads, rootSearch, textRange } from "@m365mcp/graph/src/reads/files.ts";
 import { actions } from "@m365mcp/graph/src/changes/mail-actions.ts";
 import { removalRight } from "@m365mcp/graph/src/mail-effect-contracts.ts";
 import { rights } from "@m365mcp/graph/src/catalog.ts";
@@ -68,6 +68,30 @@ test("approved alternatives stay explicit and hidden roots cannot appear in inst
   assert.ok(!select(pick("files.drive.item.children.list", "files.drives.list")).includes('value="files.drive.item.children.list"'));
   const mixed = select(pick("tasks.todo.lists", "tasks.todo.tasks", "tasks.planner.assigned"), { language: "ja" });
   assert.ok(mixed.includes("先に選択") && mixed.includes("To Do のリストとタスク") && mixed.includes("Planner のプランとタスク"));
+});
+
+test("folder-bound permissions retain message details in a group and require each protected source", () => {
+  const chain = pick("mail.folders.targets", "mail.folders.get", "mail.folders.messages", "mail.folders.message");
+  const attachments = pick("mail.attachments.inFolder")[0];
+  for (const missing of chain.slice(0, 3)) {
+    const html = select([...chain.filter(right => right !== missing), attachments]);
+    assert.ok(!html.includes('value="mail.attachments.inFolder"'));
+    assert.ok(!html.includes('value="mail.folders.message"'));
+    assert.ok(!html.includes('value="mail.folders.messages"'));
+  }
+  for (const [language, subject, draft, category] of [
+    ["en", "subject", "draft", "categories"], ["es", "asunto", "borrador", "categorías"], ["ja", "件名", "下書き", "分類項目"],
+  ]) {
+    const html = select([...chain, attachments], { language });
+    assert.ok(html.includes('value="mail.attachments.inFolder"'));
+    for (const row of chain.slice(2)) {
+      const { description } = describeChoice(row, language);
+      assert.ok(html.includes(description));
+      assert.ok(description.includes(subject) && description.includes(draft));
+      assert.equal(description.includes(category), row.id === "mail.folders.message");
+    }
+    assert.ok(!describeChoice(chain[1], language).description.includes(subject));
+  }
 });
 
 test("incomplete drafts stay editable, never grant a producer and never cross an admin gate", async t => {
@@ -185,6 +209,28 @@ test("unsubscribe needs a message reference, reading, sending and removal as fou
   const grant = await f.connect(ids);
   const result = await (await f.call(grant.access_token)).json();
   assert.deepEqual(result.rights.sort(), ids.sort());
+});
+
+test("drive search requires its own choice and explains the limits of the metadata returned", async t => {
+  const [search] = readChoices([rootSearch]);
+  const browse = pick("files.drives.list", "files.drive.root.children.list");
+  assert.ok(!select([search]).includes('name="right"'));
+  assert.equal(search.readChoice.separate, true);
+  assert.equal(search.readChoice.content, false);
+  const options = [...browse, search];
+  for (const [language, warning, metadata] of [
+    ["en", "name-only", "metadata"], ["es", "más que el nombre", "metadatos"], ["ja", "名前以外", "メタデータ"],
+  ]) {
+    const html = select(options, { language, selected: browse.map(r => r.id) });
+    assert.match(html, /data-access="individual"[^>]*name="right" value="files\.drive\.root\.search"/);
+    assert.ok(!html.includes('value="files.drive.root.search" checked'));
+    const { description } = describeChoice(search, language);
+    assert.ok(html.includes(description) && description.includes(warning) && description.includes(metadata));
+  }
+  const f = configure(t, options);
+  const ids = browse.map(r => r.id);
+  const grant = await f.connect(ids);
+  assert.deepEqual((await (await f.call(grant.access_token)).json()).rights.sort(), ids.sort());
 });
 
 test("file browsing never opts into byte ranges or any saved Office format", async t => {

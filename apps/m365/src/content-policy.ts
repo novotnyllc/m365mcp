@@ -7,7 +7,7 @@ const metadata = new Set(`
   companyName completedDateTime completedDateTime.dateTime completedDateTime.timeZone contentType
   contentType.name createdDateTime dateFormat daysOfWeek defaultLanguageTag deletedDateTime deletedTime
   displayName driveType dueDateTime dueDateTime.dateTime dueDateTime.timeZone emailAddresses.address
-  emphasis end.dateTime end.timeZone endDateTime endTime entityType error eventType finishDate flag.flagStatus
+  emphasis end.dateTime end.timeZone endDateTime endTime entityType error eventType file.mimeType finishDate flag.flagStatus
   format identity.displayName importance jobTitle labels.languageTag labels.name language.locale languageTag
   languageTags lastActionDateTime lastModifiedDateTime lastUpdatedDateTime layout list.template
   localizedNames.languageTag localizedNames.name mail mediaType meetingEndDateTime meetingStartDateTime
