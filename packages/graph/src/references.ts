@@ -46,9 +46,13 @@ function invalid(): never {
   throw new GraphError("invalid_arguments");
 }
 
-export function validateConsumers(consumes: Consumes, ids: readonly string[]) {
+export function validateConsumers(consumes: Consumes, ids: readonly string[], detail?: "teams.replyHostedItem") {
   const keys = Object.keys(consumes);
-  if (keys.length < 1 || keys.length > 4) invalid();
+  // Only the closed Teams inline-item read has four ancestors plus its own ID.
+  if (!keys.length || keys.length > 4 && (detail !== "teams.replyHostedItem" ||
+      keys.join(",") !== "teamId,channelId,messageId,replyId,hostedId" ||
+      consumes.hostedId?.kind !== "teams.replyHosted" ||
+      consumes.hostedId.parents?.join(",") !== "teamId,channelId,messageId,replyId")) invalid();
   for (const [key, rule] of Object.entries(consumes)) {
     const paths = rule.parents ?? [];
     if (!fieldName(key) || !ids.includes(key) || !rule.kind || !Array.isArray(rule.from) ||
@@ -68,7 +72,7 @@ function open(raw: string | undefined) {
 }
 
 // Only the trusted registry supplies the consumer rules. Sealed records retain IDs and
-// authority stamps, never the returned rows. One lookup per argument, at most four.
+// authority stamps, never the returned rows. One lookup per argument, bounded by validateConsumers.
 export async function resolveReferences(grant: GraphGrant, store: CursorStore, consumes: Consumes,
   args: Record<string, unknown>, active: (stamp: Stamp) => boolean) {
   grant.recheck();

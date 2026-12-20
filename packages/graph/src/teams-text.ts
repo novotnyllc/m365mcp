@@ -19,6 +19,13 @@ const chatMessage = {
   ids: { "chat-id": "chatId", "chatMessage-id": "messageId" }, matchArgs: { chatId: "chatId" },
   consumes: { chatId, messageId: { ...chatMessageId, from: ["teams.chatMessages", "teams.pinnedMessages"] } },
 };
+const myChatMessage = {
+  ...chatMessage, op: "teams.myChatMessage", operationId: "me.chats.GetMessages", path: "/me" + chatMessage.path,
+  consumes: {
+    chatId: { kind: "teams.chat", from: ["teams.chatViews"] },
+    messageId: { kind: "teams.myChatMessage", from: ["teams.myChatMessages"], parents: ["chatId"] },
+  },
+};
 const channelPost = {
   op: "teams.post", operationId: "teams.channels.GetMessages", path: post, scope: "ChannelMessage.Read.All",
   args: { teamId: "guid", channelId: "teamsChannelId", messageId: "id" },
@@ -67,7 +74,22 @@ const references = [
   })),
 ];
 
+const hostedItems = references.filter(route => route.documentation === "chatmessage-list-hostedcontents").map(route => ({
+  op: route.op + "Item", operationId: route.operationId.replace(".ListHostedContents", ".GetHostedContents"),
+  path: route.path + "/{chatMessageHostedContent-id}", documentation: "chatmessagehostedcontent-get",
+  scope: route.scope, args: { ...route.args, hostedId: "id" }, ids: { ...route.ids, "chatMessageHostedContent-id": "hostedId" },
+  consumes: { ...route.consumes, hostedId: { kind: route.op, from: [route.op], parents: Object.keys(route.args) } },
+  fields: { id: "id" }, produces: undefined,
+}));
+
 export function validateTeams(spec: ReadSpec) {
+  const hosted = hostedItems.find(route => route.op === spec.op || route.path === spec.path);
+  if (hosted || spec.documentation === "chatmessagehostedcontent-get") {
+    if (!hosted || spec.method !== "GET" || spec.version !== "v1.0" || spec.paging !== "single" || !spec.skipSelect ||
+        spec.teamsUser || spec.teamsText || spec.filter || spec.matchArgs || Object.entries(hosted).some(([key, value]) =>
+          JSON.stringify(spec[key as keyof typeof spec]) !== JSON.stringify(value))) throw new Error("Invalid Teams inline item");
+    return;
+  }
   const reference = references.find(route => route.op === spec.op || route.path === spec.path);
   if (reference) {
     const expected = { ...reference, fields: { id: "id" } };
@@ -76,7 +98,7 @@ export function validateTeams(spec: ReadSpec) {
           JSON.stringify(spec[key as keyof typeof spec]) !== JSON.stringify(value))) throw new Error("Invalid Teams reference list");
     return;
   }
-  const message = [chatMessage, channelPost, channelReply].find(route => route.op === spec.op || route.path === spec.path);
+  const message = [chatMessage, myChatMessage, channelPost, channelReply].find(route => route.op === spec.op || route.path === spec.path);
   const participant = spec.op === member.op || spec.path === member.path || spec.produces?.kind === member.produces.kind;
   if (!message && !participant && !("teamsText" in spec || "teamsUser" in spec)) return;
   const expected = participant ? { ...member, teamsUser: true, documentation: "chat-get-members",
@@ -138,7 +160,7 @@ export function checkHostedType(row: unknown) {
 
 export function teamsMessage(row: unknown, op: string) {
   if (!object(row) || row.messageType !== "message" || row.deletedDateTime !== null || row.eventDetail != null ||
-      row.policyViolation != null || (op === "teams.chatMessage" ? row.channelIdentity != null : row.chatId != null) ||
+      row.policyViolation != null || (op === "teams.chatMessage" || op === "teams.myChatMessage" ? row.channelIdentity != null : row.chatId != null) ||
       (op !== "teams.reply" && row.replyToId != null) || !object(row.body) ||
       !timestamp.safeParse(row.createdDateTime).success || !timestamp.safeParse(row.lastModifiedDateTime).success ||
       !Array.isArray(row.mentions) || !Array.isArray(row.attachments)) invalid();

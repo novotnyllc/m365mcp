@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { changes } from "../../../packages/graph/src/changes/teams.ts";
-import { reads } from "../../../packages/graph/src/reads/teams.ts";
+import { pendingTeamsReads, reads } from "../../../packages/graph/src/reads/teams.ts";
 import type { Area, Family, Rule, Source } from "../families.ts";
 import type { Resolution, SiblingProof, Transport } from "../resolution.ts";
 
@@ -543,16 +543,21 @@ export const area: Area = { topic: "Teams", rules: [
 
 // Only pairs checked against both request pages and both metadata pins belong
 // here. A different navigation path or projection needs a separate decision.
-function pair(operationId: string, reason: string): Resolution[] {
-  const transport = reads.find(read => read.transport.operationId === operationId)?.transport;
+function stable(operationId: string, reason: string) {
+  const transport = [...reads, ...pendingTeamsReads].find(read => read.transport.operationId === operationId)?.transport;
   assert(transport && transport.version === "v1.0");
   const { id: transportId, method, path, scope, documentation, target, effect, authority, projection,
     paging, preconditions } = transport;
   const evidence = { transportId, method, path, scope, documentation, target, effect, authority,
     projection, paging, preconditions };
+  return { ...evidence, kind: "selected", sourceId: "v1.0:" + operationId, version: "v1.0", reason } as const;
+}
+
+function pair(operationId: string, reason: string): Resolution[] {
+  const selected = stable(operationId, reason);
   return [
-    { ...evidence, kind: "selected", sourceId: "v1.0:" + operationId, version: "v1.0", reason },
-    { ...evidence, kind: "alternate", sourceId: "beta:" + operationId, version: "beta",
+    selected,
+    { ...selected, kind: "alternate", sourceId: "beta:" + operationId, version: "beta",
       reason: "Both versions support the same delegated request for this projection. " + reason },
   ];
 }
@@ -659,6 +664,30 @@ export const resolutions: readonly Resolution[] = [
     "Select tab names for a protected chat. Do not expand app details or return the configuration."),
   ...pair("teams.channels.ListTabs",
     "Both versions support selecting names of tabs for a hosted channel without app configuration or URLs."),
+  ...pair("me.GetChats",
+    "A protected chat from the signed-in visibility list verifies its ID and returns only read position and visibility without query options."),
+  ...pair("me.chats.ListMessages",
+    "Use the signed-in chat selector with bounded pages. Verify the chat on each message before issuing a metadata reference."),
+  ...pair("me.chats.GetMessages",
+    "Match chat and message against the signed-in list before extracting bounded text, mention labels and attachment names and types."),
+  ...pair("chats.messages.GetHostedContents",
+    "The chat permission table supports one inline reference under this chat and message. No bytes, MIME type, URLs or query options."),
+  ...pair("teams.channels.messages.GetHostedContents",
+    "Use the channel permission table and one protected item under the exact team, channel and post. Only confirm its ID."),
+  ...pair("teams.channels.messages.replies.GetHostedContents",
+    "Use the channel permission table and bind all four parents of the selected inline reference. No chat replies or media retrieval."),
+  ...pair("chats.GetTabs",
+    "Select only the protected tab ID and current name in one chat without expanding app configuration."),
+  ...pair("teams.channels.GetTabs",
+    "Select the ID and name of a tab issued in this hosted channel without app expansion or URLs."),
+  stable("teams.ListTags",
+    "Only the stable page documents bounded $top. Match the joined team ID on each tag before issuing team-scoped references."),
+  ...pair("teams.GetTags",
+    "The tag and joined team must both match. Read the name and member count without query options."),
+  stable("teams.tags.ListMembers",
+    "Only the stable page documents bounded $top. Issue member references confined to the joined team and selected tag."),
+  ...pair("teams.tags.GetMembers",
+    "Read one tag member's display name with the entire team and tag chain, without exposing a directory or tenant ID."),
   action("hideChat", "hide", "Hide an existing visible chat for the signed-in participant only."),
   action("unhideChat", "unhide", "Restore a hidden chat in the signed-in participant's own list."),
   action("postChat", "post", "Send plain text to a reviewed existing chat.", "mentionChat"),

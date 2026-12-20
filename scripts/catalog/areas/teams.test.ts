@@ -116,8 +116,9 @@ test("unexpected verbs, parents, actions and documentation-only paths fail close
 test("reviewed read pairs preserve authority, projection and request shape across versions", () => {
   const reads = resolutions.filter(r => r.kind !== "excluded" && r.effect === "read");
   const selected = reads.filter(r => r.kind === "selected");
-  assert.equal(selected.length, 33);
-  assert.equal(reads.length, selected.length * 2);
+  assert.equal(selected.length, 45);
+  const stableOnly = ["teams.tags", "teams.tagMembers"];
+  assert.equal(reads.length, selected.length * 2 - stableOnly.length);
   for (const route of selected) {
     assert.ok(route.kind === "selected");
     const { kind, version, sourceId, reason, ...proof } = route;
@@ -133,6 +134,12 @@ test("reviewed read pairs preserve authority, projection and request shape acros
         { userId: { kind: "teams.participant", from: ["teams.chatMember"], global: true } });
     } else assert.doesNotMatch(proof.path, /users|groups|filesFolder|deletedTeams|targetedMessages/);
     const other = resolutions.find(r => r.sourceId === sourceId.replace(/^v1\.0:/, "beta:"));
+    if (stableOnly.includes(proof.transportId)) {
+      assert.equal(other, undefined);
+      assert.equal(proof.paging, "page");
+      assert.equal(JSON.parse(proof.preconditions).skipTop, undefined);
+      continue;
+    }
     assert.ok(other && other.kind === "alternate");
     assert.deepEqual(other, { ...proof, kind: "alternate", version: "beta", sourceId: other.sourceId, reason: other.reason });
   }
@@ -144,6 +151,10 @@ test("reviewed read pairs preserve authority, projection and request shape acros
   };
   check("/me/joinedTeams", "Team.ReadBasic.All", "user-list-joinedteams");
   check("/me/presence", "Presence.Read", "presence-get");
+  check("/me/chats/{chat-id}", "Chat.ReadBasic", "chat-get");
+  check("/me/chats/{chat-id}/messages", "Chat.Read", "chat-list-messages");
+  check("/me/chats/{chat-id}/messages/{chatMessage-id}", "Chat.Read", "chatmessage-get");
+  check("/teams/{team-id}/tags", "TeamworkTag.Read", "teamworktag-list");
   check("/teams/{team-id}/members", "TeamMember.Read.All", "team-list-members");
   check(channel + "/members", "ChannelMember.Read.All", "channel-list-members");
   check(channel + "/allMembers", "ChannelMember.Read.All", "channel-list-allmembers");
