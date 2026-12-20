@@ -82,7 +82,14 @@ const comment = { content: "string", contentType: "string" };
 const commentFields = { id: "bracedGuid", ...comment };
 const chartPath = sheet + "/charts/{name}";
 const namedPath = "names/{name}";
+const taskPath = "worksheets/{worksheet-id}/tasks";
+const commentTask = "comments/{comment-id}/task";
+const taskFields = { title: "string", createdDateTime: text, completedDateTime: text, percentComplete: number, priority: number };
+const task = { id: "guid", ...taskFields };
 const assetReads = new Map<string, readonly [string, string, object]>([
+  [taskPath, ["worksheet.tasks.list", "workbookworksheet-list-tasks", task]],
+  [taskPath + "/{task-id}", ["worksheet.task.get", "workbookdocumenttask-get", task]],
+  [commentTask, ["comment.task.get", "workbookdocumenttask-get", taskFields]],
   ["comments", ["comments.list", "workbook-list-comments", commentFields]],
   ["comments/{id}", ["comment.get", "workbookcomment-get", commentFields]],
   ["comments/{id}/replies", ["comment.replies.list", "workbookcomment-list-replies", comment]],
@@ -116,7 +123,8 @@ export function workbookAsset(spec: Extract<ReadSpec, { method: "GET" }>) {
   const tail = spec.path.slice(root.length);
   const pin = assetReads.get(tail);
   const chart = tail.startsWith(chartPath);
-  const comments = tail.startsWith("comments");
+  const beta = pin?.[2] === task || tail === commentTask;
+  const comments = !beta && tail.startsWith("comments");
   const list = tail === "comments";
   const named = tail.startsWith(namedPath);
   const selector = (slot: string, key: string, type: string, kind: string, from: string, sheetParent = false) => {
@@ -125,12 +133,16 @@ export function workbookAsset(spec: Extract<ReadSpec, { method: "GET" }>) {
       rule.from.length === 1 && rule.from[0] === "excel." + from &&
       rule.parents?.join() === (sheetParent ? "driveId,driveItemId,worksheetId" : "driveId,driveItemId");
   };
-  if (!spec.path.startsWith(root) || !pin || spec.version !== "v1.0" || spec.op !== "excel." + pin[0] ||
-      spec.documentation !== pin[1] || spec.operationId !== "v1.0:api/" + pin[1] + ".md#GET " + spec.path.replace(/\{[^}]+\}/g, "{}") ||
+  const issuer = list ? "excel.comment" : tail === taskPath ? "excel.task" : undefined;
+  if (!spec.path.startsWith(root) || !pin || spec.version !== (beta ? "beta" : "v1.0") || spec.op !== "excel." + pin[0] ||
+      spec.documentation !== pin[1] || spec.operationId !== spec.version + ":api/" + pin[1] + ".md#GET " + spec.path.replace(/\{[^}]+\}/g, "{}") ||
       spec.paging !== (pin[0].endsWith(".list") ? "page" : "single") || spec.expandParent || spec.pagingKey ||
       !!spec.skipTop !== (comments && spec.paging === "page") || !!spec.skipSelect !== (comments || pin[2] === grid) ||
       JSON.stringify(spec.fields) !== JSON.stringify(pin[2]) ||
-      (list ? spec.produces?.kind !== "excel.comment" || spec.produces.field !== "id" : spec.produces) ||
+      (issuer ? spec.produces?.kind !== issuer || spec.produces.field !== "id" : spec.produces) ||
+      tail === commentTask && !selector("comment-id", "commentId", "bracedGuid", "comment", "comments.list") ||
+      pin[2] === task && (!selector("worksheet-id", "worksheetId", "bracedGuid", "worksheet", "worksheets.list") ||
+        tail !== taskPath && !selector("task-id", "taskId", "guid", "task", "worksheet.tasks.list", true)) ||
       comments && !list && !selector("id", "commentId", "bracedGuid", "comment", "comments.list") ||
       named && !selector("name", "nameRef", "workbookName", "name", "names.list") ||
       chart && !(selector("id|name", "worksheetId", "bracedGuid", "worksheet", "worksheets.list") &&

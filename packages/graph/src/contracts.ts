@@ -217,7 +217,7 @@ function parameters(spec: ReadSpec) {
   if (parts.some(part => part.toLowerCase() === "workbook")) requireSpec(spec.workbook);
   if (spec.workbook !== undefined) {
     const { driveId, driveItemId } = spec.consumes ?? {};
-    requireSpec(spec.workbook === true && spec.version === "v1.0" && spec.scope === "Files.ReadWrite" &&
+    requireSpec(spec.workbook === true && (spec.version === "v1.0" || spec.method === "GET") && spec.scope === "Files.ReadWrite" &&
       ids["driveItem-id"] === "driveItemId" && args.driveId === "driveId" && args.driveItemId === "driveItemId" &&
       driveId?.kind === "files.drive" && driveId.from.length === 1 && driveId.from[0] === "files.drives.list" &&
       !driveId.parents?.length && driveItemId?.kind === "files.driveItem" &&
@@ -256,7 +256,7 @@ function parameters(spec: ReadSpec) {
     }
     if (spec.workbook) {
       requireSpec(!spec.filter && !spec.matchArgs);
-      if (Object.hasOwn(ids, "name") || Object.hasOwn(ids, "id") || spec.path.endsWith("/workbook/comments")) {
+      if (spec.version === "beta" || Object.hasOwn(ids, "name") || Object.hasOwn(ids, "id") || spec.path.endsWith("/workbook/comments")) {
         cells = workbookAsset(spec);
       } else if (Object.hasOwn(ids, "id|name")) cells = workbookSelection(spec, bound);
       else requireSpec(spec.paging === "page" && ["worksheets", "tables", "names"].some(suffix =>
@@ -421,6 +421,7 @@ export function defineRead(descriptor: ReadSpec) {
   if (workbook || root) keys.unshift("driveId");
   if (sharedMailboxHelpers && spec.consumes?.folderId) keys.push("folderId");
   const { produces, consumes } = spec;
+  if (produces?.kind === "excel.task") requireSpec(spec.workbook && op === "excel.worksheet.tasks.list" && version === "beta");
   if (produces?.kind === "excel.comment") requireSpec(spec.workbook && op === "excel.comments.list");
   if (produces?.as !== undefined || produces?.kind === "excel.name" || produces?.kind === "excel.chart") {
     validateNameProducer(spec);
@@ -638,7 +639,14 @@ export function defineRead(descriptor: ReadSpec) {
           typeof ids.tenantId !== "string" || !identifiers.guid.safeParse(ids.tenantId).success ||
           ids.tenantId.toLowerCase() !== identity?.tid?.toLowerCase()) throw new GraphError("provider_error");
       }
-      if (workbook && op.startsWith("excel.comment") && item.contentType !== "plain") throw new GraphError("provider_error");
+      if (workbook && version === "beta") {
+        for (const [value, max] of [[item.priority, 10], [item.percentComplete, 100]] as const) {
+          if (value !== null && (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > max)) {
+            throw new GraphError("provider_error");
+          }
+        }
+      }
+      if (workbook && version === "v1.0" && op.startsWith("excel.comment") && item.contentType !== "plain") throw new GraphError("provider_error");
       if (nameKey && (item.name !== args[nameKey] || nameKey === "nameRef" && item.scope !== "Workbook")) {
         throw new GraphError("provider_error");
       }

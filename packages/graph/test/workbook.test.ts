@@ -496,3 +496,81 @@ test("comments require protected identifiers and plain text, replies never expos
   assert.throws(() => defineRead({ ...spec, consumes: worksheet.consumes }));
   assert.throws(() => get.project({ ...row, id: sheetId.replace("1111", "2222") }));
 });
+
+const taskId = "97A21473-8339-4BF0-BCB6-F55E4909FFB8";
+const taskFields = { title: "string", createdDateTime: { nullable: "string" }, completedDateTime: { nullable: "string" },
+  percentComplete: { nullable: "number" }, priority: { nullable: "number" } } as const;
+const taskList = {
+  ...worksheet, version: "beta", op: "excel.worksheet.tasks.list", documentation: "workbookworksheet-list-tasks",
+  operationId: "beta:api/workbookworksheet-list-tasks.md#GET /me/drive/items/{}/workbook/worksheets/{}/tasks",
+  path: worksheet.path + "/{worksheet-id}/tasks", ids: { ...worksheet.ids, "worksheet-id": "worksheetId" },
+  args: { ...worksheet.args, worksheetId: "bracedGuid" }, example: { ...worksheet.example, worksheetId: sheetId },
+  consumes: area.consumes, produces: { field: "id", kind: "excel.task" }, fields: { id: "guid", ...taskFields },
+} as const;
+const taskGet = {
+  ...taskList, op: "excel.worksheet.task.get", documentation: "workbookdocumenttask-get", paging: "single",
+  operationId: "beta:api/workbookdocumenttask-get.md#GET /me/drive/items/{}/workbook/worksheets/{}/tasks/{}",
+  path: taskList.path + "/{task-id}", ids: { ...taskList.ids, "task-id": "taskId" },
+  args: { ...taskList.args, taskId: "guid" }, example: { ...taskList.example, taskId }, produces: undefined,
+  consumes: { ...taskList.consumes, taskId: { kind: "excel.task", from: [taskList.op],
+    parents: ["driveId", "driveItemId", "worksheetId"] } },
+} as const;
+const taskData = { title: "Test", createdDateTime: null, completedDateTime: null, percentComplete: 50, priority: 2 };
+
+test("worksheet tasks require the exact worksheet, version and beta-only session helpers", async t => {
+  const list = defineRead(taskList), get = defineRead(taskGet);
+  for (const read of [list, get]) {
+    const helpers = JSON.parse(read.transport.preconditions).workbookHelpers;
+    assert.equal(helpers.length, 3);
+    for (const helper of helpers) {
+      assert.equal(helper.version, "beta");
+      assert.match(helper.operationId, /^beta:api\//);
+    }
+  }
+  const { reader, grant, responses, args, calls } = await fixture(t, "business", file, worksheetList, [list, get]);
+  const normal = responses.splice(0);
+  function reply(data: object) {
+    responses.push(...normal.slice(0, 2), () => Response.json(data), ...normal.slice(3));
+  }
+  reply({ value: [{ id: sheetId }, { id: sheetId.replace("1", "2") }] });
+  const [sheet, other] = (await reader.read(grant, worksheetList.operation.op, args)).items;
+  const input = { ...args, worksheetId: sheet?.id };
+  const value = { id: taskId, ...taskData, assignees: [{ id: "hidden" }] };
+  reply({ value: [value] });
+  const id = (await reader.read(grant, taskList.op, input)).items[0]?.id;
+  assert.match(String(id), /^ref_/);
+  const before = calls.length;
+  for (const bad of [{ taskId }, { taskId: id, worksheetId: other?.id }]) {
+    await assert.rejects(reader.read(grant, taskGet.op, { ...input, ...bad }), { code: "invalid_arguments" });
+  }
+  assert.equal(calls.length, before);
+  reply(value);
+  const detail = await reader.read(grant, taskGet.op, { ...input, taskId: id });
+  assert.deepEqual(detail.items, [{ id, ...taskData }]);
+  for (const request of calls.slice(-10)) assert.equal(new URL(request.url).pathname.split("/")[1], "beta");
+  assert.equal(calls.at(-3)?.headers.get("Workbook-Session-Id"), session);
+  assert.equal(new URL(calls.at(-3)!.url).pathname,
+    "/beta/me/drive/items/book/workbook/worksheets/" + encodeURIComponent(sheetId) + "/tasks/" + taskId);
+  assert.throws(() => defineRead({ ...taskList, version: "v1.0" }));
+  assert.throws(() => defineRead({ ...taskList, skipSelect: true }));
+  assert.throws(() => defineRead({ ...taskGet, consumes: taskList.consumes }));
+  assert.throws(() => defineRead({ ...worksheet, version: "beta" }));
+});
+
+test("the beta comment task projects task fields alone and never issues an independent task handle", () => {
+  const spec = {
+    ...worksheet, version: "beta", op: "excel.comment.task.get", documentation: "workbookdocumenttask-get", paging: "single",
+    operationId: "beta:api/workbookdocumenttask-get.md#GET /me/drive/items/{}/workbook/comments/{}/task",
+    path: "/me/drive/items/{driveItem-id}/workbook/comments/{comment-id}/task",
+    ids: { ...worksheet.ids, "comment-id": "commentId" }, args: { ...worksheet.args, commentId: "bracedGuid" },
+    example: { ...worksheet.example, commentId: sheetId }, fields: taskFields,
+    consumes: { ...worksheet.consumes, commentId: { kind: "excel.comment", from: ["excel.comments.list"],
+      parents: ["driveId", "driveItemId"] } },
+  } as const;
+  const plan = defineRead(spec).plan(spec.example);
+  assert.deepEqual(plan.project({ ...taskData, id: taskId, content: "hidden" }), taskData);
+  for (const change of [{ priority: 11 }, { percentComplete: 101 }, { priority: 0.5 }, { percentComplete: -1 }]) {
+    assert.throws(() => plan.project({ ...taskData, ...change }), { code: "provider_error" });
+  }
+  assert.throws(() => defineRead({ ...spec, fields: taskList.fields, produces: taskList.produces }));
+});
