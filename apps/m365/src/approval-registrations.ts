@@ -197,7 +197,7 @@ const text = new Map<string, Wording>([
 
 // Only the reviewed instance can use an action's translated instructions.
 export function approvedChange(change: ChangeContract): ApprovedChange {
-  if (change === excel[0]) return excelApproval(change);
+  if (excel.includes(change)) return excelApproval(change);
   if (documents.includes(change) || rootChanges.includes(change)) return documentApproval(change);
   if (people.includes(change)) return peopleApproval(change);
   if (sites.includes(change)) return siteApproval(change);
