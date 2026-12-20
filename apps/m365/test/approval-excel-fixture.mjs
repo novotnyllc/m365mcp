@@ -16,8 +16,8 @@ export async function excelFixture(t, add = false) {
   const state = setup(t, needed, [selected]);
   const { f, connect } = state;
   const account = await connect([...needed.map(r => r.right.id), selected.change.right.id]);
-  const item = { id: "01BOOK", name: "Budget.xlsx", size: 128, file: { mimeType: documentMime.xlsx },
-    parentReference: { driveId: drive, id: "01ROOT", path: "/drive/root:" }, eTag: '"v1"', cTag: '"c1"',
+  const item = { id: "01BOOK", name: "Budget.xlsx", createdBy: { user: { id: oid } }, lastModifiedBy: { user: { id: oid } }, size: 128, file: { mimeType: documentMime.xlsx },
+    parentReference: { driveId: drive, id: "01ROOT", path: "/drive/root:" }, eTag: '"internal-version"', cTag: '"c1"',
     sharepointIds: { tenantId: tid, siteId: "00000000-0000-0000-0000-000000000002",
       webId: "00000000-0000-0000-0000-000000000003", listId: "00000000-0000-0000-0000-000000000004" } };
   const sheet = { id: "{FC034FA8-F8CC-4D24-9C0A-02A81B7792A0}", name: "Summary", visibility: "Visible" };

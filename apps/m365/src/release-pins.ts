@@ -554,6 +554,13 @@ export const releasePins = {
     ["calendar.shared.view","1","DTcJF97j-wMlykFMeeHJ_83Lqkm6zPJlspVYaOPbEgs",["Calendars.Read.Shared"]],
     ["calendar.shared.instances","1","t8anQEewrlEfqpOtqTfo9syzF6H5V1opd351-96Sc-w",["Calendars.Read.Shared"]],
     ["files.drive.root.byName.get","1","-Uovztj031_8O98vN318LbXPOrCv-3TBB2cSIXpJHD8",["Files.Read"]],
+    ["files.teams.libraries","1","bwU-haaXfKdSJMpFVXCuIkqwEEQyeunxlr1SwtPHreg",["Files.Read"]],
+    ["files.shared.library","1","lQIOGrO5jlz0DsEK6xvJHRMkTT8vvSljM-B38cNfvmE",["Files.Read"]],
+    ["files.sharepoint.libraries","1","3u928sXGqyrEWt_DWFmPTKACOQnG2neZe91xkIifhlE",["Files.Read"]],
+    ["files.sharepoint.default","1","yERk3zl3u85CAQIYw699YNy-5mBNdS2lT4QeqdEdz8I",["Files.Read"]],
+    ["files.teams.root","1","IlJoH0AxVZGjkhLWU8ipxEGNFCGTSMIpreV2t8nd1ak",["Files.Read"]],
+    ["files.shared.root","1","qntyIza3aUu_awTCTKndBypNp9b59SB8TyjSSoke7P0",["Files.Read"]],
+    ["files.sharepoint.root","1","SLFjWe3SJ-O7RPykVeo-rTFVd86Op-oB-lLiq3jCT74",["Files.Read"]],
   ],
   changes: [
     ["calendar.appointment","1","lamqahJLJm7YRnieEa90J4NaLTw_RDWvFcYlp4h9Xf0",["Calendars.ReadWrite"]],
@@ -641,8 +648,8 @@ export const releasePins = {
     ["files.text.replaceInRoot","6","6NhFIY4lyjVINr-NGSNAU0YneSw8LyZsk7_hxk6szy0",["Files.ReadWrite"]],
     ["files.docx.replaceInRoot","6","OXd7xp1D1DwGkLLwF2NM5vDs26aRHYy20NQAs5u-E9o",["Files.ReadWrite"]],
     ["files.pptx.replaceInRoot","6","IkOwyrMpUaz8lHk-pC8BHryMWc3zMI2YYMHjpjOTJOo",["Files.ReadWrite"]],
-    ["excel.comments.create","1","CMJnGKopVRm3R1dNgemKCre6IwFVgd-BXE2kuycHDus",["Files.ReadWrite"]],
-    ["excel.worksheets.add","1","OW0MADpfJeK45ptJwV8c4UFzpf6TNgQB0aUMEjaY99I",["Files.ReadWrite"]],
+    ["excel.comments.create","1","lpOC5EaNY0kcaosLfCwUTlCGQMSt-JAdqTF8JoamIEI",["Files.ReadWrite"]],
+    ["excel.worksheets.add","1","chIpF7UziK4QqcAiW8QC6A4GbxtLAq9c6U4to-Gx1bA",["Files.ReadWrite"]],
   ],
   programReads: [
     "calendar.groups.list",
@@ -881,5 +888,5 @@ export const releasePins = {
     ["teams.chats.programs","JIHjOPn5q83zJ3-I-O2WvHXuY20ST_N6Tb0qFhqCpSw",null,[]],
   ],
   search: "FaAfJZIpRXtQ91kkPnvFeXJMuKXzvrOhuiEi_m5AG6g",
-  authority: "w2VOYOZgq9zRIkDfZVD73KdvbW0nN06eoXKNmmvPdHc",
+  authority: "slWIDRpP6t1gIV4OGQHGXRtqh7_DVxaKswXnfQ_Zmpk",
 } as const satisfies ReleasePins;

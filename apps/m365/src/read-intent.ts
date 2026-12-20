@@ -126,6 +126,29 @@ function notes(text: string, keys: Keys) {
   if (keys.has('notebook')) return keys.has('detail') && !/\b(notebooks|blocs)\b/.test(text) ? pick('notebook') : pick('notebooks');
 }
 
+// A location and its library are separate from list schemas, content types
+// and item fields. A missing library must never fall back to another origin.
+export function libraryIntent(text: string): string | null | undefined {
+  if (!/\b(librar(?:y|ies)|bibliotecas?)\b|ライブラリ/.test(text)) return;
+  if (/\b(columns?|fields?|content types?|columnas?|campos?|tipos? de contenido|list (?:and|or)|lista (?:y|o)|lists|listas)\b|列|フィールド|コンテンツタイプ|リスト/.test(text)) return;
+  const team = /\b(teams?|equipos?)\b|チーム/.test(text);
+  const group = /\b(groups?|grupos?)\b|グループ/.test(text);
+  const site = /\b(sites?|sitios?|sharepoint)\b|サイト|シェアポイント/.test(text);
+  const origins = Number(team) + Number(group) + Number(site);
+  if (origins > 1 || /\b(shared with me|compartid[ao]s? conmigo)\b|自分と共有/.test(text)) return null;
+  if (!origins) return;
+  if (/\b(contents?|download|sharing links?|contenido|descargar?|enlaces?|onedrive)\b|本文|共有リンク|ダウンロード/.test(text)) return null;
+  const root = /\b(top[ -]level|root|primer nivel|ra[ií]z)\b|最上位|ルート|直下/.test(text);
+  if (root) return team ? 'files.teams.root' : group ? 'files.shared.root' : 'files.sharepoint.root';
+  const primary = /\b(default|predeterminad[oa])\b|既定/.test(text);
+  if (primary) return site ? 'files.sharepoint.default' : group ? 'files.shared.library' : null;
+  if (/\b(libraries|bibliotecas)\b|ライブラリ(?:名)?(?:の|を)?一覧/.test(text))
+    return team ? 'files.teams.libraries' : site ? 'files.sharepoint.libraries' : null;
+  if (group) return 'files.shared.library';
+  if (team) return 'files.teams.libraries';
+  if (/ライブラリ名/.test(text)) return 'files.sharepoint.libraries';
+}
+
 function site(text: string, keys: Keys) {
   const list = /\b(lists?|libraries|library|listas?|bibliotecas?)\b|リスト|ライブラリ/.test(text.replace(/^(?:list|lista) /, ''));
   const specific = keys.has('detail') || /\b(this|one|specific|este|esta|una sola)\b|この|特定の/.test(text);
