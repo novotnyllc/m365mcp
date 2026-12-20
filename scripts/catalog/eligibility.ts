@@ -7,6 +7,10 @@ import { assertStatusReads, statusMutation } from "./eligibility-status.ts";
 import { templateActivity } from "./eligibility-template.ts";
 import { assertGovernanceTasks } from "./areas/cross-workload.governance.ts";
 import { administrativeAction } from "./eligibility-administration.ts";
+import { assertSurvivingTasks } from "./eligibility-routes.ts";
+import { applicationGrant, grantTasks } from "./eligibility-grants.ts";
+import { management, managementTasks } from "./eligibility-management.ts";
+import { folderStream, folderTasks } from "./eligibility-folder.ts";
 import { storeSetCount } from "./eligibility-platform.ts";
 import { embeddedAdministration } from "./eligibility-embedded.ts";
 import { generatedMutation } from "./eligibility-generated.ts";
@@ -390,7 +394,9 @@ function assess(row: Source, input: Evidence, documented: ReadonlySet<string>): 
     administrativeAction(row, input, hint) ?? embeddedAdministration(row, input) ??
     templateActivity(row, input, documented) ?? restrictedNavigation(row, input, documented) ??
     pageStream(row, input, documented) ?? statusMutation(row, input, documented) ??
-    projectionMutation(row, input, documented) ?? storeSetCount(row, input) ?? modelLimit(row, input.resourcePages);
+    projectionMutation(row, input, documented) ?? folderStream(row, input, documented) ??
+    management(row, input, documented) ?? applicationGrant(row, input) ??
+    storeSetCount(row, input) ?? modelLimit(row, input.resourcePages);
   if (limit) return limit;
   if (pages.length) {
     return { kind: "pending", evidence: pages.join(", "), reason: scopes.length
@@ -482,6 +488,7 @@ export function eligibility(input: Evidence, inventory: readonly Source[] = inpu
 
 // Checked by the catalog after alternate selection, against all decisions.
 export function assertEligibleCounterparts(decisions: readonly { sourceId: string; kind: string; transportId?: string }[]) {
+  assertSurvivingTasks(decisions, new Map([...folderTasks, ...grantTasks, ...managementTasks]));
   assertGovernanceTasks(decisions);
   assertPageTasks(decisions);
   assertStatusReads(decisions);
