@@ -12,7 +12,7 @@ const reviewed = {
   files: ["text.createInRoot", "docx.createInRoot", "pptx.createInRoot",
     "text.replaceInRoot", "docx.replaceInRoot", "pptx.replaceInRoot"],
   mail: ["folders.create", "folders.createChild", "folders.rename", "categories.create", "categories.recolor",
-    "notes.rename", "messages.organize", "rules.disable", "recall", "unsubscribe"],
+    "notes.rename", "messages.organize", "rules.disable", "recall", "unsubscribe", "createReplyAll", "createForward"],
   onenote: ["createPage", "appendPage", "createNotebook", "createSection", "createSectionGroup"],
   "people.contacts": ["createFolder", "create", "createChildFolder", "createInFolder", "renameFolder", "update", "delete"],
   "sharepoint.items": ["rename", "create"],

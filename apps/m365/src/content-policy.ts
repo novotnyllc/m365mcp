@@ -72,6 +72,7 @@ const partTitle = ["data.title", "data.dataVersion"];
 const messageFields = ["text", "mentions.mentionText", "attachments.name", "attachments.contentType"];
 const content = new Map<string, string[]>([
   ["calendar.personal.reminders", ["eventSubject"]],
+  ["excel.drive.range", grid],
   ["excel.worksheet.usedRange.get", grid],
   ["excel.worksheet.range.get", grid],
   ["excel.table.range.get", grid],

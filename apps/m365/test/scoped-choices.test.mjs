@@ -142,3 +142,33 @@ test("library operations cannot reuse an unrelated location or unverified site",
     }
   }
 });
+
+test("library navigation never follows from existing top-level metadata grants", async t => {
+  const oldIds = [...verified, ...libraryIds];
+  const newIds = ["teams", "shared", "sharepoint"].flatMap(origin =>
+    ["browse", "children", "get"].map(action => "files." + origin + "." + action));
+  const all = release.rights.filter(r => [...oldIds, ...newIds].includes(r.id));
+  const f = fixture(t);
+  t.after(() => f.db.db.close());
+  Object.assign(f.tenant, { rights: all.map(r => r.id), reviewed: release.delegatedScopes, approved: release.delegatedScopes });
+  Object.assign(f.options, { rights: all.filter(r => oldIds.includes(r.id)), renderChoices, describeChoice });
+  f.restart();
+  const old = await f.connect(oldIds);
+  f.options.rights = all;
+  f.restart();
+  const inspect = async grant => (await (await f.call(grant.access_token)).json()).rights.sort();
+  assert.deepEqual(await inspect(old), oldIds.toSorted());
+  const browse = "files.teams.browse", children = "files.teams.children", detail = "files.teams.get";
+  for (const id of [children, detail]) {
+    const incomplete = await f.review([...oldIds, "files.shared.browse", id]);
+    assert.ok((await incomplete.text()).includes('role="alert"'));
+  }
+  const selected = [...oldIds, browse, children];
+  const grant = await f.connect(selected);
+  assert.deepEqual(await inspect(grant), selected.toSorted());
+  const rights = all.filter(r => selected.includes(r.id));
+  for (const id of newIds) assert.equal(release.canRead({ rights }, id), selected.includes(id), id);
+  f.options.rights = all.filter(r => oldIds.includes(r.id));
+  f.restart();
+  assert.deepEqual(await inspect(grant), oldIds.toSorted());
+});
