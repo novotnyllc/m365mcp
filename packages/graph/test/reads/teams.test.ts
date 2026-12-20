@@ -910,7 +910,7 @@ test("the beta access roster binds a direct or indirect member to the same perso
   const list = "teams.accessMembers";
   const op = "teams.accessMember";
   assert.deepEqual(channelRosterReads.map(r => r.right.id), [list, op]);
-  for (const r of channelRosterReads) assert.ok(evidenceReads.includes(r) && !extraReads.includes(r));
+  for (const r of channelRosterReads) assert.ok(evidenceReads.includes(r) && extraReads.includes(r));
   const path = channelPath + "/allMembers";
   const page = await f.request(list, parent, path, {}, { value: [item, { ...item, id: "second", tenantId: f.grant.identity.tid }] });
   const memberId = reference(page);

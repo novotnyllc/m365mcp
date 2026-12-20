@@ -34,7 +34,16 @@ const specificMetadata = new Map<string, string[]>([
   ["sharepoint.items.activity", ["activityDateTime"]],
   ["sharepoint.sites.views", ["incompleteData.missingDataBeforeDateTime"]],
   ["sharepoint.sites.weekViews", ["incompleteData.missingDataBeforeDateTime"]],
-  ["calendar.personal.reminders", ["eventStartTime", "eventEndTime", "reminderFireTime"].flatMap(field => [field + ".dateTime", field + ".timeZone"])],
+  ["mail.shared.preview", ["receivedDateTime"]],
+  ["calendar.self.eventPermission", ["allowedRoles"]],
+  ["calendar.self.permission", ["allowedRoles"]],
+  ["people.colleague.languages.detail", ["spoken", "written", "reading"]],
+  ["people.colleague.positions.detail", ["detail.startMonthYear", "detail.endMonthYear"]],
+  ["people.colleague.education.detail", ["completionMonthYear"]],
+  ["people.colleague.certifications.detail", ["startDate", "endDate"]],
+  ["people.colleague.awards.detail", ["issuedDate"]],
+  ["people.colleague.patents.detail", ["issuedDate"]],
+  ["people.colleague.publications.detail", ["publishedDate"]],
   ["tasks.planner.requirements", ["checklist.lastModifiedDateTime", "references.lastModifiedDateTime"]],
   ["tasks.planner.personalActivity", ["lastAccessedInPastDay"]],
   ["mail.folders.delta", ["marker", "parentMarker"]],
@@ -62,6 +71,26 @@ const specificMetadata = new Map<string, string[]>([
   ["excel.range.borders.list", ["sideIndex", "weight"]],
   ["excel.table.sort.get", ["method"]],
 ]);
+
+for (const op of ["calendar.personal.reminders", "calendar.mailbox.reminders", "calendar.self.reminders"]) {
+  specificMetadata.set(op, ["eventStartTime", "eventEndTime", "reminderFireTime"].flatMap(field => [field + ".dateTime", field + ".timeZone"]));
+}
+for (const key of ["suggestions", "selfSuggestions"]) {
+  specificMetadata.set("calendar.availability." + key, ["meetingTimeSuggestions.start", "meetingTimeSuggestions.end"]);
+}
+for (const action of ["select", "detail"]) {
+  specificMetadata.set("people.colleague.account." + action, ["preferredLanguageTag.locale"]);
+  specificMetadata.set("people.colleague.addresses." + action, ["detail.type", "detail.countryOrRegion"]);
+}
+for (const location of ["shared", "sharepoint"]) specificMetadata.set("files." + location + ".default.delta", ["marker"]);
+for (const column of ["siteFormat", "listFormat"]) {
+  specificMetadata.set("sharepoint.columns." + column, [
+    "number.decimalPlaces", "number.displayAs", "dateTime.displayAs", "dateTime.format", "currency.locale",
+  ]);
+}
+for (const part of ["verticalPartsAt", "columnPartsAt", "verticalPartAtIndex", "columnPartAtIndex"]) {
+  specificMetadata.set("sharepoint.pages." + part, ["kind"]);
+}
 
 // Only these summaries and the sessions below treat a subject as metadata.
 // Other subject-bearing reads need a separate, explicit content decision.

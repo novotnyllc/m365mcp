@@ -3,10 +3,10 @@ import test from "node:test";
 import { boardReads } from "../../src/reads/planner-board.ts";
 import { evidenceReads, extraReads } from "../../src/registry.ts";
 
-test("held Planner board checks bind a Basic task and disclose no hints or identities", () => {
+test("Planner board checks bind a Basic task and disclose no hints or identities", () => {
   const id = "T".repeat(28);
   for (const read of boardReads) {
-    assert.ok(evidenceReads.includes(read) && !extraReads.includes(read));
+    assert.ok(evidenceReads.includes(read) && extraReads.includes(read));
     const { consumes, matchArgs } = JSON.parse(read.transport.preconditions);
     assert.deepEqual(matchArgs, { id: "plannerTaskId" });
     assert.deepEqual(consumes, { plannerTaskId: { global: true, kind: "tasks.planner.task",

@@ -247,10 +247,10 @@ const text = {
   from: { emailAddress: { address: "author@example.test" } }, sender: { emailAddress: { address: "sender@example.test" } },
   receivedDateTime: "2026-12-01T01:02:03Z", bodyPreview: "Untrusted text " + "a".repeat(240),
 };
-test("a held delegated preview is separate from message details and returns no recipient list or full body", async t => {
+test("a delegated preview is separate from message details and returns no recipient list or full body", async t => {
   const { reader, grant, replies, authorities, list, calls } = fixture(t);
   const [read] = mailPreviewReads;
-  assert.ok(read && read.right.id === preview && evidenceReads.includes(read) && !extraReads.includes(read));
+  assert.ok(read && read.right.id === preview && evidenceReads.includes(read) && extraReads.includes(read));
   assert.deepEqual(read.right.scopes, ["Mail.Read.Shared"]);
   const args = await list();
   const before = calls.length;

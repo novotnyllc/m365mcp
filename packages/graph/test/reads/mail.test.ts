@@ -314,8 +314,8 @@ test("an attachment lookup cannot switch messages or substitute another attachme
   assert.equal(calls.length, 0);
 });
 
-test("held attachment detail verifies the list issuer, message and location again before disclosing metadata", async t => {
-  assert.ok(evidenceReads.includes(folderAttachmentDetail) && !extraReads.includes(folderAttachmentDetail));
+test("attachment detail verifies the list issuer, message and location again before disclosing metadata", async t => {
+  assert.ok(evidenceReads.includes(folderAttachmentDetail) && extraReads.includes(folderAttachmentDetail));
   const { reader, grant, argumentsFor, overrides, calls, store } = fixture(t);
   const op = folderAttachmentDetail.right.id;
   const input = await argumentsFor(op);

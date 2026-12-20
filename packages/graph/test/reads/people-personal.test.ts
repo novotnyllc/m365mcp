@@ -63,7 +63,7 @@ test("each personal adapter pins its target, scope, projection and selector sour
   for (const spec of personalPeopleSpecs()) {
     const item = personalPeopleReads.find(r => r.right.id === spec.op);
     assert(item && evidenceReads.includes(item));
-    assert.equal(extraReads.includes(item), !["people.contacts.childCompanies", "people.contacts.childCategories"].includes(item.right.id));
+    assert.ok(extraReads.includes(item));
     assert.deepEqual(item.right.scopes, [spec.op === "people.personal.suggestions" ? "People.Read" : "Contacts.Read"]);
     const example = "args" in spec ? Object.fromEntries(Object.keys(spec.args).map(key => [key, "example="])) : {};
     const descriptor = { ...spec, label: item.operation.label, source: "Outlook", terms: "contact", description: "contact", example };
