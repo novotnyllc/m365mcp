@@ -170,8 +170,9 @@ function withoutDelivery(text: string) {
 
 export function intent(text: string, tokens: string[]) {
   const original = plain(text).replaceAll('’', "'");
-  const normalized = withoutDelivery(original);
-  const noDelivery = normalized !== original;
+  const request = original.replace(/^(?:(?:please|could you|would you|can you|i would like to|i'd like to|i want to|i need to|por favor|quiero|me gustaria|necesito|podrias|puedes)[, ]+)+/u, '');
+  const normalized = withoutDelivery(request);
+  const noDelivery = normalized !== request;
   const keys = dimensions(normalized);
   if (/\bfile (?:this|that|mail|the|selected)\b/.test(normalized)) keys.delete('files');
   if (keys.has('link') && /\battached\b/.test(normalized) && !/\battachments?\b/.test(normalized)) keys.delete('attachment');
@@ -201,7 +202,8 @@ export function intent(text: string, tokens: string[]) {
     keys.delete('team');
   }
   if (keys.has('lookup') || keys.has('calendar') || keys.has('contact')) keys.delete('mail');
-  const words = tokens.map(plain);
+  // Ignore politeness markers as action words (notably “would like to”).
+  const words = normalized === original ? tokens.map(plain) : normalized.match(/[a-z0-9]+/g) ?? [];
   const phrase = '_' + words.join('_') + '_';
   const acts = new Set<string>();
   for (const [verb, aliases] of commands) {
@@ -237,7 +239,7 @@ export function intent(text: string, tokens: string[]) {
   if (/\b(?:this|that|the|a|channel|my|last|previous) reply\b/.test(normalized) && !acts.has('create')) acts.delete('reply');
   if (!acts.has('unreact') && /\b(?:my|the|a|this|that) reaction\b/.test(normalized) && !acts.has('create')) acts.delete('react');
   const inquiry = /^(?:[¿]?(?:can i|may i|could i|am i|are we|is|does|has|was|were|puedo|puede|se puede|es posible|esta permitido|como puedo)\b)|\b(?:possible|supported|supports|ability|permission|permissions|allowed|permitido|permite|posible)\b|可能|でき(?:ますか|るか|る？)|対応して|可否|権限|許可/u.test(normalized);
-  const readOnly = inquiry || /^(?:[¿]?(?:what|when|where|which|who|whose|why|did|has|have|should|show|list|find|read|view|que|quienes?|cual|cuales|cuando|cuant[oa]s?|donde|muestrame|muestra|ver|busca|lee|ensename|dime|consulta)\b|how\s+(?:many|did|long|has))|\b(?:never|do not|don't|without|sin|no)\b|(?:した(?:の|か|時|履歴|？|$)|された|している|ですか|見せ|確認|読みたい|しない|せず|しなく|履歴)/u.test(normalized);
+  const readOnly = inquiry || /^(?:[¿]?(?:what|when|where|which|who|whose|why|did|has|have|should|show|tell me|let me see|see|look up|list|find|read|view|que|quienes?|cual|cuales|cuando|cuant[oa]s?|donde|muestrame|muestra|ver|busca|lee|ensename|dime|consulta)\b|how\s+(?:many|did|long|has))|\b(?:never|do not|don't|without|sin|no)\b|(?:した(?:の|か|時|履歴|？|$)|された|している|ですか|見せ|確認|読みたい|知りたい|見たい|しない|せず|しなく|履歴)/u.test(normalized);
   // A descriptive adjective or an object is insufficient evidence for a change.
   if (acts.has('edit') && keys.has('draft')) acts.delete('create');
   if (keys.has('event') && !keys.has('chat')) acts.delete('quote');
