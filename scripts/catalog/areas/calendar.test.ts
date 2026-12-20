@@ -317,7 +317,7 @@ test("signed-in and group Calendar version matches require the same request, del
   const apiRequests = new Map<string, Set<string>>();
   for (const proof of resolutions) {
     if (proof.kind === "excluded" || !reads.some(read => read.id === proof.transportId)) continue;
-    assert(proof.kind === "selected" || proof.kind === "alternate");
+    assert(proof.kind === "selected" || proof.kind === "alternate" || proof.kind === "omission");
     const page = proof.version + ":api/" + proof.documentation + ".md";
     const request = "GET " + proof.path.replace(/\{[\w-]+\}/g, "{}");
     const requests = apiRequests.get(page) ?? new Set<string>();
@@ -327,6 +327,10 @@ test("signed-in and group Calendar version matches require the same request, del
     const preconditions = JSON.parse(proof.preconditions);
     assert.equal(preconditions.ownCalendar, proof.target === "users" ? true : undefined);
     assert.equal(preconditions.args?.userId, undefined);
+    if (proof.sourceId.startsWith(page + "#")) {
+      sources.push(documentationSource(proof.version, proof.documentation, [proof.scope], { topic: "Calendar", subgroup: "calendar", request }));
+      continue;
+    }
     const parameters = [...proof.path.matchAll(/\{([\w-]+)\}/g)].map(match => String(match[1]));
     if (preconditions.calendarWindowDays) parameters.push("startDateTime", "endDateTime");
     if (proof.paging === "page") parameters.push(...["top", "skip", "search", "filter", "count"].map(k => "#/components/parameters/" + k), "$orderby");
@@ -335,7 +339,7 @@ test("signed-in and group Calendar version matches require the same request, del
       selector: proof.target, id: proof.sourceId, operationId: proof.sourceId.split(":").slice(1).join(":"), version: proof.version,
       documentation: [proof.documentation], method: "GET", path: proof.path, scopes: [proof.scope] });
   }
-  assert.equal(sources.length, 73);
+  assert.equal(sources.length, 77);
   const input = { sources, pageScopes, apiRequests };
   assertCalendarOperations(input);
   assert.throws(() => assertCalendarOperations({ ...input, pageScopes: new Map(pageScopes)

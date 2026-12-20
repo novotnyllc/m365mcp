@@ -51,7 +51,7 @@ const typedCalculations = [...booleanCalculations, ...dateCalculations, ...textC
 const membershipChecks = new Set(["teams.associatedTeams", "teams.myChatMembers", "teams.myChannelAccess"]);
 const pendingSelectors = new Set([
   "calendar.mailbox.view", "calendar.mailbox.reminders", "calendar.self.reminders",
-  "calendar.self.permissions", "calendar.self.permission",
+  "calendar.self.permissions", "calendar.self.permission", "calendar.self.eventPermissions", "calendar.self.eventPermission",
   "people.contacts.childCompanies", "people.contacts.childCategories"]);
 const pendingReads: readonly ReadContract[] = [
   ...heldSiteNavigation,
