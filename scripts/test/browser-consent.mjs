@@ -13,14 +13,19 @@ import { programRight } from "../../apps/m365/src/program-policy.ts";
 
 // Run with node scripts/test/browser-consent.mjs after installing Playwright's Chromium headless shell.
 // Add --expanded to exercise the full static release Worker with every eligible choice,
-// while still requesting and authorizing only one action per connection.
+// or --connection-check to exercise the separate native client with the same scenarios.
 const expanded = process.argv.includes("--expanded") ? (await import("../../apps/m365/src/release-selection.ts")).release : null;
 const capture = (page, name) => captureScreen(page, name, { viewportOnly: !!expanded });
 const issuer = "https://broker.invalid";
 const login = "https://login.microsoftonline.com";
 const graph = "https://graph.microsoft.com";
 const resource = issuer + "/mcp";
-const client_id = "https://chatgpt.com/oauth/codex/client.json";
+const check = process.argv.includes("--connection-check");
+const client_id = check ? issuer + "/clients/connection-check.json" : "https://chatgpt.com/oauth/codex/client.json";
+function assertClient(text) {
+  assert.ok(text.includes(check ? "Connection check" : "Codex"));
+  assert.ok(!text.includes(check ? "Codex" : "Connection check"));
+}
 const redirect_uri = "http://127.0.0.1:45000/callback";
 const clientId = randomUUID();
 const oid = randomUUID();
@@ -29,7 +34,7 @@ const name = "Alex Example";
 const email = "alex@example.invalid";
 const first = randomUUID();
 const second = randomUUID();
-const organizations = { [first]: "North", [second]: "South" };
+const organizations = { [first]: "Montréal North", [second]: "South" };
 const choices = {
   "mail.read": { label: "Read mail", scope: "Mail.Read" },
   "mail.send": { label: "Send new message", scope: "Mail.Send" },
@@ -95,7 +100,7 @@ async function worker(microsoft, reads, profiles, mail) {
         if (url.pathname === "/v1.0/organization") {
           profiles.push([tenant, "organization"]);
           assert.equal(url.searchParams.get("$select"), "id,displayName");
-          return Response.json({ value: [{ id: tenant, displayName: organizations[tenant] }] });
+          return Response.json({ value: [{ id: tenant, displayName: "  " + organizations[tenant].normalize("NFD") + "  " }] });
         }
         assert.ok(scopes.includes(graph + "/Mail.Read"));
         assert.equal(url.pathname, "/v1.0/me/messages");
@@ -173,6 +178,7 @@ async function connect(browser, send, microsoft, tid, { mode, right = "mail.read
       const startText = await page.locator("main").innerText();
       assert.ok(startText.includes("Productivity Connector") && startText.includes("Connect your Microsoft 365 work account."));
       assert.ok(startText.includes("For Microsoft 365"));
+      assertClient(startText);
       await capture(page, "mail-start");
     }
     const [cookie] = await page.context().cookies();
@@ -199,12 +205,14 @@ async function connect(browser, send, microsoft, tid, { mode, right = "mail.read
     if (mode === "cancel") await capture(page, "mail-picker");
     const choice = id => page.getByRole("checkbox", { name: choices[id].label }).and(page.locator('input[value="' + id + '"]'));
     assert.ok((await page.locator("main").textContent()).includes(tid));
+    assert.equal(await page.locator(".account").getByText(organizations[tid], { exact: true }).textContent(), organizations[tid]);
     for (const id of requested) {
       assert.equal(await choice(id).isChecked(), false);
       await choice(id).check();
     }
     await allow.click();
     const review = await page.locator("main").innerText();
+    assertClient(review);
     for (const scope of delegatedScopes) assert.ok(review.includes(scope));
     if (mode === "cancel") {
       await capture(page, "mail-review");
@@ -343,6 +351,7 @@ test("Chromium consent and two same-name accounts through the M365 SQLite Worker
         assert.ok(!(await tab.locator("main").textContent()).includes(intentId));
       }
       const signIn = await signInButton(page, locale);
+      assertClient(await page.locator("main").innerText());
       if (decision === "cancel") {
         await capture(page, prefix + "approval-start");
         if (locale === "en-US") {
@@ -359,6 +368,7 @@ test("Chromium consent and two same-name accounts through the M365 SQLite Worker
       }
       const text = await page.locator("main").textContent();
       assert.ok(text.includes(first) && text.includes(client_id) && text.includes(intentId));
+      assertClient(await page.locator("main").innerText());
       assert.equal(await page.locator("main img, main script").count(), 0);
       await verify(page);
       if (decision === "cancel") {
@@ -378,11 +388,12 @@ test("Chromium consent and two same-name accounts through the M365 SQLite Worker
       assert.equal(mail.writes.length, writes);
       await page.locator(`button[value="${decision}"]`).click();
       const result = await page.locator("body").innerText();
+      assertClient(result);
       if (decision === "cancel") await capture(page, prefix + "canceled");
       if (result.includes("Completed")) await capture(page, "completed");
       if (result.includes("Not sent")) await capture(page, "stale");
       if (result.includes("Unknown")) await capture(page, "unknown");
-      if (result.includes("Accepted")) await capture(page, "accepted");
+      if (/Accepted|Aceptado|受付済み/.test(result)) await capture(page, prefix + "accepted");
       assert.equal((await send("/oauth/consent", submitted)).status, 400);
       return result;
     } finally {
