@@ -1,6 +1,6 @@
 import type { ReadSpec } from "../contracts.ts";
 import { driveDisclosure, driveItem, drivePlace } from "../workbook-drive.ts";
-import { calculatorSpec, dayCountSignature, typedSignatures, type Place } from "./excel.ts";
+import { calculatorSpec, typedSignatures, type Place } from "./excel.ts";
 
 // Held calculators that reach the hosting workbook through a listed drive, at
 // /drives/{drive-id}/items/{driveItem-id}/workbook/functions/<name>. They reuse the reviewed function signatures of
@@ -23,10 +23,8 @@ const place: Place = {
     es: "Calcular " + name + " con un libro de la lista de archivos", ja: "ファイル一覧から選んだブックで " + name + " を計算" }),
 };
 
-// Every reviewed signature except days360, in the order numeric, true or false, date and text.
+// Every reviewed signature except days360, in the order numeric, true or false, date and text. days360 renames an
+// argument on the wire, and no check of this route by drive covers that renaming, so it has no descriptor here and
+// the drive workbook policy refuses one.
 export const driveCalculations: readonly ReadSpec[] = Object.freeze(typedSignatures.map(([name, keys, family]) =>
   Object.freeze(calculatorSpec(name, keys, family, place))));
-
-// days360 takes its third argument as european and sends it under the service name, as on the default drive. It
-// stays apart from the list above.
-export const driveDayCountCalculation: ReadSpec = Object.freeze(calculatorSpec(...dayCountSignature, place));

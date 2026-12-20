@@ -87,7 +87,9 @@ export function driveWorkbookPolicy(spec: ReadSpec, bound: Set<string>) {
   if (spec.op.startsWith(calculatorOp)) {
     const name = spec.op.slice(calculatorOp.length);
     const same = (left: unknown, right: unknown) => JSON.stringify(left) === JSON.stringify(right);
-    if (spec.method !== "POST" || spec.target !== "drives" || spec.version !== "v1.0" || spec.scope !== "Files.ReadWrite" ||
+    // days360 renames an argument on the wire and has no reviewed descriptor by drive.
+    if (name === "days360" ||
+        spec.method !== "POST" || spec.target !== "drives" || spec.version !== "v1.0" || spec.scope !== "Files.ReadWrite" ||
         spec.source !== "Excel" || spec.effect !== "read" || spec.revision !== "1" || spec.paging !== "single" ||
         spec.path !== root + "functions/" + name || spec.operationId !== action + "functions." + name ||
         !/^excel\.functions(?:\.dates|\.text)?$/.test(spec.topic) || !spec.description.endsWith(driveDisclosure) ||
