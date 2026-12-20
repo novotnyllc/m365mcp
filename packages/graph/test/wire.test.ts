@@ -177,7 +177,11 @@ test("paging binds the original grant, operation, canonical arguments and expiry
   await assert.rejects(reader.read(grant, "mail.list", { limit: 6 }, page.cursor), { code: "invalid_cursor" });
   await assert.rejects(reader.read(grant, "mail.get", { id: (await seed()).msg.id }, page.cursor), { code: "invalid_cursor" });
   const record = JSON.parse(raw);
-  for (const change of [{ expiresAt: Date.now() - 1 }, { binding: "old" }, { next: next.replace("v1.0", "beta") }]) {
+  const legacy = JSON.parse(record.binding);
+  const revision = legacy.indexOf("mail.read") + 2;
+  assert.equal(legacy[revision], "2");
+  legacy[revision] = "1";
+  for (const change of [{ expiresAt: Date.now() - 1 }, { binding: JSON.stringify(legacy) }, { binding: "old" }, { next: next.replace("v1.0", "beta") }]) {
     records.set(cursorKey, JSON.stringify({ ...record, ...change }));
     await assert.rejects(reader.read(grant, "mail.list", {}, page.cursor), { code: "invalid_cursor" });
   }
