@@ -23,6 +23,7 @@ export function disposition(text: string, evidence: Evidence) {
   // Never infer the provider from the one right left on this connection.
   if (!calendar && !has('mail') && !has('draft') && !has('chat') && !has('channel') && !has('post') &&
       !has('teams') && !has('task') && !has('contact') && !has('rule') &&
+      !has('todo') && !has('planner') && !has('onenote') && !has('sharepoint') &&
       (acts.has('send') || acts.has('reply') && !acts.has('create')) && !evidence.noDelivery) return 'ambiguous';
   if (directed && has('shared') && !has('teams')) return 'unsupported';
   if (directed && /\b(?:mailbox|calendar|contacts?|folders?) (?:of|belonging to) (?:someone|another)|\b(?:someone else's|somebody else's|their|his|her|a different user's) (?:calendar|mailbox|inbox|account)\b|(?:別のユーザー|他の人|別人|他社)の/u.test(text))

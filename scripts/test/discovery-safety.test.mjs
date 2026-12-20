@@ -75,6 +75,14 @@ test("scope, ambiguity and inspection cannot turn into a proposal or a change ac
   assert.deepEqual(errors, []);
 });
 
+test("a verb in a task title does not turn a rename into a request to deliver a message", async () => {
+  for (const [locale, task] of [["en", "Name this To Do step Send"], ["es", "Ponle el nombre Enviar al paso de To Do"], ["ja", "To Doのステップ名を送信にして"]]) {
+    const answer = await discovery.discover(current("all"), { task, locale }, {});
+    assert.ok(answer.split("\n")[1].startsWith("tasks.todo.renameStep("), locale);
+    assert.doesNotMatch(answer, /mail\.send|teams\.post/);
+  }
+});
+
 const reads = [
   ["mail.shared.lookup", "Look up a colleague by address for delegated inbox access", "Busca al miembro por correo para acceder al buzón delegado", "代理アクセスする受信トレイのメンバーをメールアドレスで検索して"],
   ["mail.shared.inbox", "Count unread mail in the shared inbox", "¿Cuántos mensajes sin leer hay en el buzón compartido?", "共有受信トレイの未読件数を表示して"],
