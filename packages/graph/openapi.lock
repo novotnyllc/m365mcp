@@ -1,0 +1,62 @@
+{
+  "metadata": {
+    "repository": "microsoftgraph/msgraph-metadata",
+    "commit": "3b4f454d217534ce29fe01d4132dd17a3ce3f415",
+    "v1.0": {
+      "path": "openapi/v1.0/openapi.yaml",
+      "blob": "84884265ed8ea21e260f10e95f089860a0d855cd",
+      "sha256": "6e5794f5885c391b0d3cee1d966451f55a283fbf947fcd2c51445ee9d8fe0497"
+    },
+    "beta": {
+      "path": "openapi/beta/openapi.yaml",
+      "blob": "6801e8ae682737e7784fc7b2c9d7478004489bff",
+      "sha256": "e806689896407722e42169e4ab880b8debc59fc32f1fdc9ab78867d1370dbdb2"
+    }
+  },
+  "docs": {
+    "repository": "microsoftgraph/microsoft-graph-docs-contrib",
+    "commit": "bb9ba2fd2eb76d168b667f522aeda0d3c22fadc1",
+    "archive": "https://codeload.github.com/microsoftgraph/microsoft-graph-docs-contrib/tar.gz/bb9ba2fd2eb76d168b667f522aeda0d3c22fadc1",
+    "sha256": "5f9947f3960628796f9ca54fb3b0f84f9e4bd89fe1e78f0d4a5536f078eb0f96",
+    "apiReferenceTree": "99cdffd9547cab3a09677954de14a6cb0986ced4",
+    "permissions": "concepts/permissions-reference.md",
+    "permissionsBlob": "a8964af3247413c169342d70fa8a7acdb52f57f2"
+  },
+  "selected": [
+    {"version":"v1.0","method":"GET","path":"/me","operationId":"me.user.GetUser","documentation":"user-get","reason":"Stable signed-in identity lookup needs no preview fields."},
+    {"version":"v1.0","method":"GET","path":"/me/messages","operationId":"me.ListMessages","documentation":"user-list-messages","reason":"Stable mailbox summaries suffice. The metadata links to an unrelated extension operation."},
+    {"version":"v1.0","method":"GET","path":"/me/messages/{message-id}","operationId":"me.GetMessages","documentation":"message-get","reason":"Stable message detail supports the required projection. The metadata links to eventMessage."},
+    {"version":"v1.0","method":"GET","path":"/me/mailFolders","operationId":"me.ListMailFolders","documentation":"user-list-mailfolders","reason":"Stable root listing returns the required folder identifiers."},
+    {"version":"v1.0","method":"GET","path":"/me/mailFolders/{mailFolder-id}/childFolders","operationId":"me.mailFolders.ListChildFolders","documentation":"mailfolder-list-childfolders","reason":"Stable traversal supports direct child listing with the same mail grant."},
+    {"version":"v1.0","method":"GET","path":"/me/mailFolders/{mailFolder-id}/messages","operationId":"me.mailFolders.ListMessages","documentation":"mailfolder-list-messages","reason":"Stable folder-scoped summaries need no additional preview fields."}
+  ],
+  "excluded": [
+    {"method":"POST","suffix":"/importMime","reason":"MIME import is out of scope and must not add Mail-Advanced.ReadWrite."}
+  ],
+  "inventory": {
+    "v1.0": {
+      "contract": "b641535ea97e1e212d26f19f3082c1955c6cd7e08adbf00479f5596d43f11a57",
+      "paths": 11806,
+      "operations": 18243,
+      "allow": 6,
+      "review": 18233,
+      "excluded": 4,
+      "pages": 3975,
+      "pagesForReview": 3975,
+      "unmatched": 1783,
+      "unparsed": 19
+    },
+    "beta": {
+      "contract": "756cdcf82f7daf47f12f1062a59eaa673ee703a5c8e4c313a11e277bc829af05",
+      "paths": 19232,
+      "operations": 30524,
+      "allow": 0,
+      "review": 30520,
+      "excluded": 4,
+      "pages": 8446,
+      "pagesForReview": 8446,
+      "unmatched": 4915,
+      "unparsed": 89
+    }
+  }
+}
