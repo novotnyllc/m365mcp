@@ -352,8 +352,15 @@ export function intent(text: string, tokens: string[]) {
   const taskTarget = (containerTarget ? ['list', 'bucket'] : ['step', 'comment', 'task', 'bucket', 'list', 'plan'])
     .find(key => keys.has(key));
   const multipleRules = keys.has('rule') && /\b(rules|reglas|every|each|all|cada|todas)\b|全部|すべて|全て|一括|複数/.test(normalized);
-  const bulk = multipleRules || /\b(?:mass|all|every|multiple|todos|todas|cada|varios|varias)\s+(?:my |the |mis |los |las )?(?:emails?|messages?|tasks?|correos?|mensajes?|tareas?)\b|一括|すべての(?:メール|タスク)|全件/u.test(normalized);
-  return { keys, acts, readOnly, directed, noDelivery, taskTarget, calendar, append, filing, bulk, existingNotebook };
+  const bulk = multipleRules || /\b(?:mass|all|every|multiple|todos|todas|cada|varios|varias)\s+(?:my |the |mis |los |las )?(?:emails?|messages?|tasks?|contacts?|correos?|mensajes?|tareas?|contactos?)\b|一括|すべての(?:メール|タスク|連絡先)|全件/u.test(normalized);
+  // Distinguish a folder for contacts from a contact placed in a folder.
+  const inFolder = /\bcontacto?\b.*\b(?:to|in|into|inside|en|a|dentro)\b.*\b(?:folder|carpeta)\b|フォルダー?.*連絡先/u.test(normalized);
+  const unsupportedField = /\b(?:phone|address|mobile|telephone|email|company|birthday|telefono|direccion|movil|correo|empresa|cumpleanos)\b|電話|住所|アドレス|会社|誕生日/u.test(normalized);
+  const contactAction = unsupportedField ? undefined : keys.has('folder') ?
+    inFolder ? acts.has('create') && 'createInFolder' :
+    acts.has('rename') ? 'renameFolder' : acts.has('create') && (keys.has('child') ? 'createChildFolder' : 'createFolder') :
+    acts.has('rename') ? 'update' : acts.has('delete') ? 'delete' : acts.has('create') && 'create';
+  return { keys, acts, contactAction, readOnly, directed, noDelivery, taskTarget, calendar, append, filing, bulk, existingNotebook };
 }
 
 type Intent = ReturnType<typeof intent>;
@@ -428,6 +435,8 @@ export function changeIntent(query: Intent, id: string) {
   if (query.calendar) return source === 'calendar' && id.slice('calendar.'.length) === query.calendar;
   if (source === 'calendar' || !acts.size) return false;
   const has = (key: string) => nouns.has(key);
+  if (source === 'people') return has('contact') && !has('group') && !has('shared') && !has('photo') &&
+    !has('files') && !has('sharepoint') && id === 'people.contacts.' + query.contactAction;
   const command = verb === 'add' || verb === 'append' ? 'create' : verb;
   if (!(acts.has(command) || (target === 'reply' && acts.has('reply') && source === 'mail'))) return false;
   if (source === 'sharepoint') {
