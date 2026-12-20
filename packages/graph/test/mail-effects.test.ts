@@ -55,7 +55,7 @@ function fixture(t: TestContext, ...responses: (Response | Error)[]) {
     const result = await grant.dispatch(action.right, bearer => action.prepare(review, bearer));
     return { result, review };
   }
-  return { calls, grant, reader, effect, run, db };
+  return { calls, grant, reader, effect, run };
 }
 
 test("every write requires its own exact grant, even with the same upstream permission", t => {
@@ -141,6 +141,7 @@ test("text splice is literal and fails closed for ambiguity, HTML markup, hidden
   assert.equal(editBody({ contentType: "text", content: "here\r\n--" }, change).content, "$& <new>\r\n--");
   for (const content of ["none", "here here", '<img alt="here">', "<!--here-->", "<script>here</script>", "<p hidden>here</p>",
     "<style>p{display:none}</style><p>here</p>", "<div style='display:none'>here</div>", "<p>&here;</p>", "<title>here</title>",
+    "<p>here</p><p>&#104;ere</p>", "<p style='color:transparent'>here</p>",
     "<template>here</template>", "<div inert>here</div>", "<p>he<b>re</b></p>"]) {
     assert.throws(() => editBody({ contentType: "html", content }, change));
   }
@@ -183,4 +184,91 @@ test("draft creation and send are separate POSTs with fixed JSON and independent
     const message = { subject: "Hello", body: { contentType: "Text", content: "Hi" }, toRecipients: draft.toRecipients };
     assert.deepEqual(await request.json(), request.url.endsWith("sendMail") ? { message } : message);
   }
+});
+
+test("stale versions, tampered review fields, sent or unverifiable drafts stop before PATCH", async t => {
+  const failures = [
+    new Response(null, { status: 404 }), Response.json({ ...draft, isDraft: false }),
+    Response.json({ ...draft, id: "another" }), Response.json({ ...draft, changeKey: null }),
+    Response.json({ ...draft, bccRecipients: null }), Response.json({ ...draft, "@odata.nextLink": "https://example.test/" }),
+    new Response('{"id":"bad","id":"D="}', { headers: { "Content-Type": "application/json" } }),
+  ];
+  const { calls, effect } = fixture(t, Response.json(draft), Response.json(changed), Response.json(draft), ...failures);
+  const action = effect("mail.editDraft", { id: draft.id, subject: "New" });
+  const stale = await action.review();
+  await action.review();
+  assert.throws(() => action.prepare(stale, "synthetic"));
+  const current = await action.review();
+  assert.throws(() => action.prepare({ ...current, fields: [] }, "synthetic"));
+  for (const _ of failures) {
+    await assert.rejects(action.review(), { message: "provider_error" });
+    assert.throws(() => action.prepare(current, "synthetic"));
+  }
+  assert.equal(calls.length, failures.length + 3);
+  assert.ok(calls.every(r => r.method === "GET"));
+});
+
+test("a racing external save produces a conflict or unknown outcome without a second dispatch", async t => {
+  const rejected = { status: "Rejected", conflict: true };
+  const unknown = { status: "Unknown" };
+  const cases: [Response | Error, object][] = [
+    [new Response(null, { status: 409 }), rejected],
+    [new Response(null, { status: 412 }), rejected],
+    [new Error("provider details"), unknown],
+    [Response.json({ ...changed, subject: "Outlook save" }), unknown],
+    [Response.json({ ...changed, id: "copy" }), unknown],
+    [Response.json({ ...changed, isDraft: false }), unknown],
+    [Response.json({ ...changed, bccRecipients: [recipient("extra@example.test")] }), unknown],
+    [Response.json({ ...changed, changeKey: draft.changeKey }), unknown],
+    [Response.json({ ...changed, error: "private" }), unknown],
+    [Response.json({ ...changed, changeKey: "V3" }), { status: "Completed", id: draft.id }],
+  ];
+  const { calls, run } = fixture(t, ...cases.flatMap(([response]) => [Response.json(draft), response]));
+  for (const [, expected] of cases) {
+    const { result, review } = await run("mail.editDraft", { id: draft.id, subject: "New" });
+    assert.match(JSON.stringify(review), /simultaneous or unsynced/);
+    assert.deepEqual(result, expected);
+  }
+  assert.equal(calls.length, 2 * cases.length);
+  assert.equal(calls.filter(r => r.method === "PATCH").length, cases.length);
+});
+
+test("redirects, loss, nonempty 202 and unexpected successes never authorize retry or infer delivery", async t => {
+  const replies = [Response.redirect("https://example.test/other", 307), new Error("lost"),
+    new Response(null, { status: 204 }), new Response(null, { status: 408 }),
+    new Response("private", { status: 202 }), new Response(null, { status: 503 })];
+  const { calls, run } = fixture(t, ...replies);
+  for (const _ of replies) assert.deepEqual((await run("mail.send", compose)).result, { status: "Unknown" });
+  assert.equal(calls.length, replies.length);
+  assert.ok(calls.every(r => r.url === origin + "sendMail" && r.redirect === "manual"));
+});
+
+test("write throttling blocks further prepare calls and reads across connections before dispatch", async t => {
+  const { calls, run, reader, grant } = fixture(t, new Response(null, {
+    status: 429, headers: { "Retry-After": "60" },
+  }));
+  assert.deepEqual((await run("mail.send", compose)).result, { status: "Rejected" });
+  const action = mailEffect({ ...grant, lineage: "other" }, "mail.send", compose, reader);
+  const review = await action.review();
+  assert.throws(() => action.prepare(review, "synthetic"), { code: "throttled" });
+  const read = { id: "mail.read", revision: "1", effect: "read", scopes: ["Mail.Read"] };
+  await assert.rejects(reader.read({ ...grant, rights: [read] }, "mail.list", {}), { code: "throttled" });
+  assert.equal(calls.length, 1);
+});
+
+test("a mismatched destination, reply thread or extra draft recipient never yields a usable ID", async t => {
+  const { run } = fixture(t, Response.json(message), Response.json({ id: "F", displayName: "Files" }),
+    Response.json(message, { status: 201 }), Response.json(message),
+    Response.json({ ...draft, conversationId: "different" }, { status: 201 }),
+    Response.json({ ...draft, ccRecipients: [recipient("other@example.test")] }, { status: 201 }));
+  assert.deepEqual((await run("mail.move", { id: message.id, destinationId: "F" })).result, { status: "Unknown" });
+  assert.deepEqual((await run("mail.createReply", { id: message.id, body: "hello" })).result, { status: "Unknown" });
+  assert.deepEqual((await run("mail.createDraft", compose)).result, { status: "Unknown" });
+});
+
+test("a provider success with a different body is uncertain, with no fallback to a new draft", async t => {
+  const { calls, run } = fixture(t, Response.json(draft), Response.json({ ...draft, changeKey: "V2" }));
+  const { result } = await run("mail.editDraft", { id: draft.id, body: { find: "Dear Pat", replace: "Hi" } });
+  assert.deepEqual(result, { status: "Unknown" });
+  assert.deepEqual(calls.map(r => r.method), ["GET", "PATCH"]);
 });

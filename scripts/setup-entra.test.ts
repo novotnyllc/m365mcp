@@ -6,7 +6,8 @@ const id = (i: number) => `00000000-0000-4000-8000-${String(i).padStart(12, "0")
 const subscription = id(1), tenant = id(2), operator = id(3), graph = "00000003-0000-0000-c000-000000000000";
 const flags = ["--subscription", subscription, "--tenant", tenant, "--operator", operator];
 const worker = ["--issuer", "https://oidc.cloudflare.com/accounts/" + "a".repeat(32), "--subject", "worker:" + id(9)];
-const graphScopes = ["openid", "profile", "offline_access", "User.Read", "Mail.Read"];
+const readScopes = ["openid", "profile", "offline_access", "User.Read", "Mail.Read"];
+const graphScopes = [...readScopes, "Mail.ReadWrite", "Mail.Send"];
 const fixtureScopes = ["Fixture.Read", "Fixture.Write"];
 type Row = Record<string, unknown>;
 
@@ -259,6 +260,78 @@ test("recheck grants between service principal creation and attaching trust", as
     }
     return response;
   };
-  await assert.rejects(setup([...d.finalize, "--apply", plan.digest], { ...d, send }), /before attaching trust/);
+  await assert.rejects(setup([...d.finalize, "--apply", plan.digest], { ...d, send }), /before write/);
   assert.equal(d.credentials.length, 0);
+});
+
+async function existingMailRead() {
+  const d = await provision("m365");
+  const app = d.applications[0]!;
+  const expanded = app.requiredResourceAccess;
+  const grant = { id: "old-grant", clientId: id(21), consentType: "AllPrincipals", principalId: null,
+    resourceId: id(4), scope: readScopes.join(" ") };
+  app.requiredResourceAccess = [{ resourceAppId: graph, resourceAccess: readScopes.map((_, i) => ({ id: id(i + 100), type: "Scope" })) }];
+  d.grants.push(grant);
+  d.writes.length = 0;
+  return { ...d, app, expanded, grant, upgrade: [...d.finalize, "--upgrade-from", "mail-read"] };
+}
+
+test("mail-read upgrade changes only the registration and requires separate tenant approval", async () => {
+  const d = await existingMailRead();
+  const original = structuredClone(d.grants);
+  await assert.rejects(setup(d.finalize, d), /drift/);
+  const plan = await setup(d.upgrade, d);
+  assert.ok("digest" in plan);
+  assert.deepEqual(plan.previous, readScopes);
+  assert.deepEqual(plan.additions, ["Mail.ReadWrite", "Mail.Send"]);
+  assert.deepEqual(plan.changes, [{ method: "PATCH", path: "applications/" + id(10), body: { requiredResourceAccess: d.expanded } }]);
+  assert.deepEqual(d.writes, []);
+  const applied = await setup([...d.upgrade, "--apply", plan.digest], d);
+  assert.ok("registered" in applied && applied.consentFingerprint === plan.consentFingerprint);
+  assert.deepEqual(d.writes, ["applications/" + id(10)]);
+  assert.deepEqual(d.app.requiredResourceAccess, d.expanded);
+  assert.deepEqual(d.grants, original);
+  const repeated = await setup(d.upgrade, d);
+  assert.ok("changes" in repeated && repeated.changes.length === 0);
+  await assert.rejects(setup(d.verify, d), /Incomplete tenant consent/);
+  d.grant.scope = graphScopes.join(" ");
+  assert.ok("verifiedConsent" in await setup(d.verify, d));
+  assert.deepEqual(d.writes, ["applications/" + id(10)]);
+});
+
+test("upgrade rejects unknown manifests, stale grants, partial consent, missing trust and scope drift", async () => {
+  const d = await existingMailRead();
+  await assert.rejects(setup([...d.finalize, "--upgrade-from", "unknown"], d), /pinned M365/);
+  await assert.rejects(setup([...d.create, "--upgrade-from", "mail-read"], d), /pinned M365/);
+  await assert.rejects(setup([...d.verify, "--upgrade-from", "mail-read"], d), /pinned M365/);
+  const plan = await setup(d.upgrade, d);
+  assert.ok("digest" in plan);
+  const apply = [...d.upgrade, "--apply", plan.digest];
+  d.grant.id = "replacement";
+  await assert.rejects(setup(apply, d), /digest mismatch/);
+  d.grant.scope = "Mail.Read";
+  await assert.rejects(setup(apply, d), /Incomplete tenant consent/);
+  d.grant.scope = graphScopes.join(" ");
+  await assert.rejects(setup(apply, d), /Unexpected delegated scope/);
+  d.grants.length = 0;
+  await assert.rejects(setup(apply, d), /Missing tenant consent/);
+  d.grants.push({ ...d.grant, scope: readScopes.join(" "), id: "old-grant" });
+  d.credentials.length = 0;
+  await assert.rejects(setup(apply, d), /existing service principal and trust/);
+  d.app.requiredResourceAccess = [];
+  await assert.rejects(setup(apply, d), /drift/);
+  assert.deepEqual(d.writes, []);
+});
+
+test("upgrade refuses to report success if the original grant changed during the PATCH", async () => {
+  const d = await existingMailRead();
+  const plan = await setup(d.upgrade, d);
+  assert.ok("digest" in plan);
+  const send = async (url: string, init: RequestInit) => {
+    const response = await d.send(url, init);
+    if (init.method === "PATCH") d.grant.id = "changed-during-update";
+    return response;
+  };
+  await assert.rejects(setup([...d.upgrade, "--apply", plan.digest], { ...d, send }), /Incomplete readback/);
+  assert.deepEqual(d.writes, ["applications/" + id(10)]);
 });

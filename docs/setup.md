@@ -4,11 +4,11 @@ Use Node 26, `npm ci --ignore-scripts`, Azure CLI and a private operator termina
 
 | Registration | Web callback | Static delegated permissions |
 | --- | --- | --- |
-| M365 | M365 origin + `/oauth/callback` | Graph `openid profile offline_access User.Read Mail.Read` |
+| M365 | M365 origin + `/oauth/callback` | Graph `openid profile offline_access User.Read Mail.Read Mail.ReadWrite Mail.Send` |
 | Scope Ferry | Ferry origin + `/oauth/callback` | Graph `openid profile offline_access` and the fixture API's `Fixture.Read Fixture.Write` |
 | Fixture API | None | None. Exposes two admin-only delegated scopes at `api://<backend-app-id>` |
 
-The [M365 catalog](../packages/graph/src/mail.ts) supplies the Graph workload union. The [setup script](../scripts/setup-entra.ts) resolves enabled delegated permission IDs on the intended resource and checks the fixture definitions. Review the catalog revision together with the generated diff. There is no free-form scope option. Run `node --test scripts/setup-entra.test.ts` for the synthetic CLI checks.
+The [M365 catalog](../packages/graph/src/catalog.ts) supplies the Graph workload union. The [setup script](../scripts/setup-entra.ts) resolves enabled delegated permission IDs on the intended resource and checks the fixture definitions. Review the catalog revision together with the generated diff. There is no free-form scope option. Run `node --test scripts/setup-entra.test.ts` for the synthetic CLI checks.
 
 ## Pin the operator
 
@@ -48,6 +48,23 @@ setup_m365 --client-id "$M365_ID" --issuer "$M365_CF_ISSUER" --subject "$M365_CF
 
 Directory replication can delay readback. On any failure stop and inspect the exact objects in Entra before retrying. Recover a missing client ID from the dedicated registration and audit trail. Never repeat a create blindly. The script refuses an existing name during bootstrap, ambiguous results and unexpected trust or scope drift. It cannot repair an existing registration or roll back a partial write. Freeze other writers during review and apply.
 
+## Upgrade an existing read-only M365 registration
+
+Use this procedure only for an existing, fully configured installation of the [mail-read manifest](../packages/graph/src/mail.ts). Skip it for new registrations.
+
+1. Review the wider [delegated permissions](https://learn.microsoft.com/en-us/graph/permissions-reference#mailreadwrite). `Mail.ReadWrite` allows message creation, modification and deletion. `Mail.Send` allows sending as the user. Review the narrower local controls for filing, drafts and sending before proceeding.
+2. First publish and qualify the expanded `reviewed` list on **both serving and rollback builds**. Keep `approved` at `User.Read` and `Mail.Read` and `rights` at `mail.read`. Verify a read-only grant can renew and read when Microsoft includes both extra scopes. A build with the old reviewed ceiling can reject that response and retire the grant.
+3. Review the upgrade with the same account and pins used at finalization.
+
+   ```sh
+   setup_m365 --client-id "$M365_ID" --issuer "$M365_CF_ISSUER" --subject "$M365_CF_SUBJECT" --upgrade-from mail-read
+   ```
+
+   Require the exact original tenant grant (`openid profile offline_access User.Read Mail.Read`), existing trust and one [application PATCH](https://learn.microsoft.com/en-us/graph/api/application-update) to `requiredResourceAccess`. The only additions are `Mail.ReadWrite` and `Mail.Send`. Any other registration drift, missing grant or unexpected scope blocks the upgrade. Repeat with the reviewed `--apply` digest. The script compares the grant fingerprint before the update and on readback. It never writes consent. Repeat without `--apply` and require an empty diff while the original grant remains in place.
+
+4. Obtain the independent approval below in each tenant. Until that tenant passes `--verify-consent` for the expanded union, leave it read-only. Use normal finalization checks without `--upgrade-from` after approval. Record the new verified `approved` list privately and enable only reviewed local rights. Existing users must still select any new rights and approve each proposed effect.
+5. To roll back, keep the expanded `reviewed` list, restrict local rights to `mail.read` and restore the qualified read-only build. Check renewal and denial of effect operations. Review upstream consent separately with the tenant administrator.
+
 ## Obtain tenant approval separately
 
 For each organization, the administrator independently confirms the publisher, tenant, client ID and the entire static union above. For an external fixture installation first provision the enterprise application for the reviewed API in that tenant. Recheck the tenant and operator there. No approval is needed for the API as a client.
@@ -86,7 +103,7 @@ Require exact tenant-wide grants for every listed resource. Individual grants ca
     "11111111-1111-4111-8111-111111111111": {
       "invited": ["22222222-2222-4222-8222-222222222222"],
       "approved": ["User.Read", "Mail.Read"],
-      "reviewed": ["User.Read", "Mail.Read"],
+      "reviewed": ["User.Read", "Mail.Read", "Mail.ReadWrite", "Mail.Send"],
       "rights": ["mail.read"]
     }
   }
