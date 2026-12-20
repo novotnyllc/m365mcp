@@ -51,7 +51,7 @@ test("new methods, actions and selectors require review", () => {
 
 test("calendar proofs preserve user selectors, delegated scope and independent authority", () => {
   const transports = trustedReads(reads);
-  assert.equal(transports.length, 27);
+  assert.equal(transports.length, 30);
   assert.equal(new Set(resolutions.map(proof => proof.sourceId)).size, resolutions.length);
   for (const transport of transports) {
     const { path, method, id, operationId } = transport;
@@ -70,7 +70,7 @@ test("calendar proofs preserve user selectors, delegated scope and independent a
     const attachments = /attachments$/i.test(id);
     assert.equal(transport.scope, id === "calendar.work.visibility" ? "MailboxSettings.Read" :
       attachments ? "Calendars.Read" : shared ? "Calendars.Read.Shared" :
-      id === "calendar.work.recurrences" ? "Calendars.Read" : "Calendars.ReadBasic");
+      id.startsWith("calendar.work.") ? "Calendars.Read" : "Calendars.ReadBasic");
     assert.equal(transport.version, shared ? "beta" : "v1.0");
     assert.equal(method, id === "calendar.availability.schedule" ? "POST" : "GET");
     const proofs = resolutions.filter(row => row.kind !== "excluded" && row.transportId === id);
