@@ -13,10 +13,12 @@ const listId = "dddddddd-1234-1234-1234-123456789012";
 const sharepointIds = { tenantId: tid, siteId, webId, listId };
 const site = "example.sharepoint.com," + siteId + "," + webId;
 
-async function fixture(t) {
+async function fixture(t, action = op) {
   const ops = ["sharepoint.sites.followed", "sharepoint.lists.list", "sharepoint.items.list"];
+  const create = action === "sharepoint.items.create";
+  if (create) ops.pop();
   const state = setup(t, reads.filter(read => ops.includes(read.right.id)), changes.map(approvedChange));
-  const account = await state.connect([...ops, op]);
+  const account = await state.connect([...ops, action]);
   const column = { id: "eeeeeeee-1234-1234-1234-123456789012", name: "Title", displayName: "Title", hidden: false, readOnly: false,
     text: { allowMultipleLines: false, appendChangesToExistingText: false, maxLength: 255 } };
   const list = { id: listId, name: "Projects", sharepointIds, list: { template: "genericList", hidden: false }, columns: [column] };
@@ -25,14 +27,14 @@ async function fixture(t) {
   const queue = [{ id: site, displayName: "Projects site", sharepointIds }, list, current];
   state.f.graph = () => Response.json({ value: [queue.shift()] });
   const args = {};
-  for (const [index, key] of ["siteId", "listId", "itemId"].entries()) {
+  for (const [index, key] of ["siteId", "listId", "itemId"].slice(0, ops.length).entries()) {
     args[key] = (await account.read(ops[index], args)).items[0].id;
   }
   state.f.graph = request => {
     if (request.method !== "GET") return new Response(null, { status: 503 });
     return Response.json(request.url.includes("/items/42") ? current : list);
   };
-  return { ...state, account, current, request: { op, args: { ...args, title: "Final draft" } } };
+  return { ...state, account, current, list, request: { op: action, args: { ...args, title: "Final draft" } } };
 }
 
 test("SharePoint discloses broad permission and automated notices while reviewing only the selected title", async t => {
@@ -67,4 +69,37 @@ test("SharePoint sends one conditional title patch and preserves the receipt acr
   assert.equal(updates.length, 1);
   assert.deepEqual(await updates[0].json(), { Title: request.args.title });
   assert.equal(updates[0].headers.get("If-Match"), '"v1"');
+});
+
+test("creating one SharePoint item discloses list defaults and workflows and rechecks the destination", async t => {
+  const { account, list, request, f, calls, preview, restart } = await fixture(t, "sharepoint.items.create");
+  await assert.rejects(account.propose({ ...request, op }), /unavailable/);
+  await assert.rejects(account.propose({ ...request, args: { ...request.args, fields: { Body: "extra" } } }), /invalid_arguments/);
+  for (const lang of ["es", "ja", "en"]) {
+    const proposal = await account.propose(request);
+    const page = await preview(proposal, {}, lang);
+    const html = await page.clone().text();
+    for (const value of [site, listId, "Projects", "Final draft"]) assert.ok(html.includes(value));
+    assert.match(html, /List defaults|valores predeterminados|既定値/);
+    assert.match(html, /workflows|flujos de trabajo|ワークフロー/);
+    assert.match(html, /If you approve this change|Si apruebas este cambio|この変更を承認すると/);
+    assert.doesNotMatch(html, /PRIVATE|Old &lt;button|Change item title/);
+    if (lang === "en") {
+      assert.ok(calls.every(r => r.method === "GET"));
+      assert.match(await (await f.consent(page)).text(), /Unknown.*new item.*SharePoint/);
+      restart();
+      assert.equal((await account.propose(request, proposal.intentId)).status, "Unknown");
+    } else {
+      if (lang === "es") list.name = "Different list";
+      else list.columns[0].readOnly = true;
+      assert.match(await (await f.consent(page)).text(), /Not sent/);
+      list.name = "Projects";
+      list.columns[0].readOnly = false;
+    }
+  }
+  const writes = calls.filter(r => r.method !== "GET");
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].method, "POST");
+  assert.ok(writes[0].url.endsWith("/lists/" + listId + "/items"));
+  assert.deepEqual(await writes[0].json(), { fields: { Title: request.args.title } });
 });

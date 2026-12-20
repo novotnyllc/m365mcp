@@ -87,8 +87,29 @@ test("Inbox rules permit only false and require the current protected rule state
   assert.equal(actionProof(t)?.checks[0]?.scope, "MailboxSettings.Read");
   const p = JSON.parse(t.preconditions);
   for (const change of [{ fields: ["conditions"] }, { consumes: {} }, { fixed: { isEnabled: true } },
+    { ruleGuard: undefined }, { ruleGuard: { isReadOnly: true, hasError: false } }, { ruleGuard: { isReadOnly: false, hasError: true } },
     { args: { ...p.args, properties: { ...p.args.properties, isEnabled: { type: "boolean", const: true } } } }]) {
     assert.throws(() => actionProof({ ...t, preconditions: JSON.stringify({ ...p, ...change }) }));
   }
   assert.throws(() => actionProof({ ...t, preflights: [] }));
+});
+
+test("one Planner checklist addition requires task identity, details ETag and a fresh unchecked key", async () => {
+  const { bindings } = await import("../../packages/graph/src/reads/tasks.ts");
+  const [t] = trustedChanges([defineChange({ ...bindings.inPlannerTask, op: "tasks.planner.addStep", source: "Planner",
+    topic: "tasks.planner", label: { en: "Add", es: "Añadir", ja: "追加" }, description: "Add one step.", terms: "step",
+    revision: "1", scope: "Tasks.ReadWrite", target: "planner", version: "v1.0", path: "/planner/tasks/{plannerTask-id}/details",
+    method: "PATCH", operationId: "planner.tasks.UpdateDetails", documentation: "plannertaskdetails-update",
+    fields: ["title"], guard: "etag", status: 204, example: { ...bindings.inPlannerTask.example, title: "Review" },
+    guidance: { consequence: "Add one step.", changed: "Check again.", reconcile: "Check Planner." },
+    preflight: { path: "/planner/tasks/{plannerTask-id}", operationId: "planner.GetTasks", documentation: "plannertask-get", display: "title" },
+  })], []);
+  assert(t);
+  assert.equal(actionProof(t)?.checks[1]?.suffix, ".details");
+  const p = JSON.parse(t.preconditions);
+  for (const change of [{ checklist: { ...p.checklist, isChecked: true } }, { checklist: { ...p.checklist, key: "existing" } },
+    { fields: ["checklist"] }, { guard: "reread" }, { consumes: {} }]) {
+    assert.throws(() => actionProof({ ...t, preconditions: JSON.stringify({ ...p, ...change }) }));
+  }
+  assert.throws(() => actionProof({ ...t, preflights: t.preflights.slice(0, 1) }));
 });

@@ -3,6 +3,7 @@ import { changes as calendarChanges } from "./changes/calendar.ts";
 import { reviewedActions } from "./changes/mail-actions.ts";
 import { changes as mailChanges, disableRule } from "./changes/mail.ts";
 import { changes as noteChanges } from "./changes/onenote.ts";
+import { changes as peopleChanges } from "./changes/people.ts";
 import { changes as siteChanges } from "./changes/sharepoint.ts";
 import { changes as taskChanges } from "./changes/tasks.ts";
 import { changes as teamChanges } from "./changes/teams.ts";
@@ -28,5 +29,5 @@ export const evidenceReads: readonly ReadContract[] = Object.freeze([
 // Redirect downloads have source evidence but still need a verified provider response.
 export const extraReads = Object.freeze(evidenceReads.filter(read => read !== textDownload));
 export const extraChanges: readonly ChangeContract[] = Object.freeze([
-  ...calendarChanges, ...mailChanges, disableRule, ...reviewedActions, ...noteChanges, ...siteChanges, ...taskChanges, ...teamChanges,
+  ...calendarChanges, ...mailChanges, disableRule, ...reviewedActions, ...noteChanges, ...peopleChanges, ...siteChanges, ...taskChanges, ...teamChanges,
 ]);

@@ -71,6 +71,8 @@ export type BrokerOptions = {
   subtitle?: Summary;
   startSummary?: Summary;
   describeChoice?(right: Right, language: string | null): Pick<Right, 'label' | 'description'>;
+  // Presentation only. The app supplies a localized service and optional static decorative SVG.
+  groupChoice?(right: Right, language: string | null): { service: string; separate?: boolean; icon?: string };
   review?(selected: readonly Right[], prior: readonly Right[], language: string | null):
     { disclosure: string; changes?: readonly string[] };
   choiceAssets?: { css: string; js: string };

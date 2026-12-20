@@ -203,3 +203,56 @@ test("the closed SharePoint descriptor accepts no injected authority and disclos
   assert.match(change.guidance.consequence, /workflows/);
   assert.equal(change.requiresProof, true);
 });
+
+test("create one plain-title item on a verified list without exposing the created identifier", async t => {
+  const f = await fixture(t);
+  const { siteId, listId: listRef, title } = f.input;
+  const input = { siteId, listId: listRef, title };
+  const create = "sharepoint.items.create";
+  const minimal = { ...f.grant, rights: f.grant.rights.filter(r => r.id !== op && r.id !== "sharepoint.items.list") };
+  const plan = prepare(minimal, create, input, f.reader);
+  f.json(list);
+  const approval = await plan.review();
+  assert.deepEqual(approval.fields.map(field => field.value), [site, "Projects", listId, '"Final draft"']);
+  assert((approval.expiresAt ?? 0) > Date.now());
+  assert.match(approval.target ?? "", /^[\w-]{43}$/);
+  assert.equal(f.calls.length, f.before + 1);
+  assert.equal(f.calls.at(-1)?.method, "GET");
+  f.responses.push(() => Response.json({ id: "43", fields: { Title: "Final draft", Body: "PRIVATE" } }, { status: 201 }));
+  const start = plan.prepare(approval, "synthetic");
+  assert.deepEqual(await start(), { status: "Completed" });
+  const wire = f.calls.at(-1);
+  assert(wire);
+  assert.equal(wire.method, "POST");
+  assert.equal(wire.redirect, "manual");
+  assert.equal(wire.url, path + "/items");
+  assert.equal(wire.headers.get("If-Match"), null);
+  assert.equal(await wire.text(), '{"fields":{"Title":"Final draft"}}');
+  await assert.rejects(start());
+  assert.equal(f.calls.length, f.before + 2);
+});
+
+test("list creation review rejects additional fields, schema drift and unexpected response shapes", async t => {
+  const f = await fixture(t);
+  const { siteId, listId, title } = f.input;
+  const args = { siteId, listId, title };
+  const create = (input: object) => prepare(f.grant, "sharepoint.items.create", input, f.reader);
+  for (const extra of [{ shared: true }, { fields: { Status: "closed" } }, { title: "<p>Text</p>" }, { itemId: f.input.itemId }]) {
+    assert.throws(() => create({ ...args, ...extra }), { code: "invalid_arguments" });
+  }
+  f.json({ ...list, list: { template: "documentLibrary", hidden: false } });
+  await assert.rejects(create(args).review());
+  const plan = create(args);
+  f.json(list);
+  const previous = await plan.review();
+  f.json({ ...list, columns: [{ ...column, text: { ...column.text, maxLength: 200 } }] });
+  const changed = await plan.review();
+  assert.notDeepEqual(previous.preconditions, changed.preconditions);
+  assert.throws(() => plan.prepare(previous, "synthetic"));
+  const retry = create(args);
+  f.json(list);
+  const approval = await retry.review();
+  f.responses.push(() => Response.json({ id: "not-an-item" }, { status: 201 }));
+  assert.deepEqual(await retry.prepare(approval, "synthetic")(), { status: "Unknown" });
+  assert.equal(f.calls.filter(call => call.method === "POST").length, 1);
+});

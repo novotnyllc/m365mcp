@@ -1,3 +1,4 @@
+import { list, reviewSections } from './review.ts';
 import { messages, type Messages } from './messages.ts';
 import { boundedText } from './body.ts';
 import { escape, screen, wantsHTML } from './screen.ts';
@@ -27,11 +28,6 @@ type Page = {
   verifier?: string;
 };
 type Pending = Page & { cookieHash: string; policy: string };
-
-function list(rights: readonly Right[]) {
-  return '<ul class="permissions">' + rights.map(r => `<li><strong>${escape(r.label)}</strong>
-    <span>${escape(r.description)}</span></li>`).join('') + '</ul>';
-}
 
 function picker(choices: readonly Right[], pending: readonly Right[], selected: readonly string[], text: Messages) {
   const options = choices.map(r => `<li><label class="option">
@@ -250,13 +246,10 @@ export class Browser {
     const previous = intent.prior && this.authority.current(intent.prior);
     const prior = previous ? this.authority.selection(identity, previous.frozen.map(([id]) => id)) : [];
     const retained = new Set(reachable(prior.filter(right => selected.includes(right.id)), 'selected').map(right => right.id));
-    const removed = prior.filter(right => !retained.has(right.id));
-    const kept = rights.filter(right => retained.has(right.id));
-    const added = rights.filter(right => !retained.has(right.id));
     const { options } = this.authority;
     const text = this.text;
-    const section = (title: string, items: Right[]) => items.length ? `<h2>${title}</h2>${list(this.#describe(items))}` : '';
-    const changes = section(text.remove, removed) + section(previous ? text.add : text.selected, added) + section(text.keep, kept);
+    const { html: changes, removing, keeping } = reviewSections(options, this.language, text,
+      this.#describe(rights), this.#describe(prior), retained, Boolean(previous));
     const scopes = [...this.authority.scopes(rights), 'openid', 'profile', 'offline_access'];
     const permissions = rights.length
       ? `<h2>${text.permissions}</h2><p>${text.effective}</p>
@@ -267,9 +260,9 @@ export class Browser {
     const review = options.review?.(rights, prior, this.language);
     const disclosure = review?.disclosure ? `<div class="disclosure">${escape(review.disclosure)}</div>` : '';
     const notices = review?.changes?.map(change => `<aside class="warning">${escape(change)}</aside>`).join('') ?? '';
-    const warning = removed.length && rights.length
-      ? `<aside class="warning">${kept.length ? '' : `<strong>${text.stops}</strong> `}${text.reduction}</aside>` : '';
-    const label = removed.length ? text.reduce : text.confirm;
+    const warning = removing && rights.length
+      ? `<aside class="warning">${keeping ? '' : `<strong>${text.stops}</strong> `}${text.reduction}</aside>` : '';
+    const label = removing ? text.reduce : text.confirm;
     return this.#form({ stage: 'review', intent, identity, selected, expires: page.expires },
       rights.length ? text.title : previous ? text.revoke : text.none,
       changes + permissions + disclosure + notices + warning, rights.length ? label : previous ? text.revokeAction : undefined);

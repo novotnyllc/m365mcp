@@ -31,7 +31,13 @@ export function calendarProof(t: ChangeTransport): Action {
     const event = t.preflights[1];
     const path = prefix + "/events/{event-id}";
     assert(event && event.path === path && p.ifMatch === true && p.timeZone === "UTC", "missing calendar event guard");
-    assert.deepEqual(JSON.parse(event.preconditions), { match: "eventId", etag: true, recipientLimit: 5, seriesMaster: false });
+    const series = p.seriesMatch === true;
+    assert(series || p.seriesMatch === undefined, "invalid occurrence guard");
+    assert.deepEqual(p.occurrence, series ? { occurrenceId: named
+      ? { kind: "calendar.namedInstance", from: ["calendar.personal.namedInstances"], parents: ["calendarId", "eventId"] }
+      : { kind: "calendar.defaultInstance", from: ["calendar.personal.instances"], parents: ["eventId"] } } : undefined);
+    assert.deepEqual(JSON.parse(event.preconditions), { match: "eventId", etag: true, recipientLimit: 5, seriesMaster: false,
+      ...(series && { occurrenceMatch: "seriesMasterId" }) });
     assert.deepEqual(p.consumes, { calendarId,
       eventId: named
         ? { kind: "calendar.namedEvent", from: ["calendar.personal.namedEvents", "calendar.personal.namedView"], parents: ["calendarId"] }
@@ -56,6 +62,7 @@ export function calendarProof(t: ChangeTransport): Action {
       cancel ? "cancel and notify" : "respond and potentially notify";
     return { topic: "Calendar", sourceId, effect, checks };
   }
+  assert(p.seriesMatch === undefined && p.occurrence === undefined, "creation cannot target an occurrence");
   const invite = p.calendarAction === "invite";
   assert(t.method === "POST" && t.path === prefix + "/events" &&
     t.operationId === entity + ".CreateEvents" && t.documentation === "user-post-events" &&

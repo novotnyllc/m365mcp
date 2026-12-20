@@ -4,9 +4,11 @@ import { isChangeContract } from "../../packages/graph/src/change.ts";
 import { isReadContract } from "../../packages/graph/src/contracts.ts";
 import { operations, rights } from "../../packages/graph/src/mail.ts";
 import { effectRights, removalRight } from "../../packages/graph/src/mail-effect-contracts.ts";
+import { workPlans } from "./provenance-self.ts";
 import { numericFunction } from "./provenance-functions.ts";
 import { directory, directoryPair, sharedMailEvidence } from "./resolution-shared-mail.ts";
 import { notebookPair, notebooks } from "./resolution-notebooks.ts";
+import { itemSource, titlePair } from "./resolution-content.ts";
 import { calendarPairs } from "./resolution-calendar.ts";
 import { mentions } from "./resolution-teams.ts";
 import { mediaEvidence, stream, transcript } from "./resolution-media.ts";
@@ -91,9 +93,10 @@ export function trustedChanges(entries: readonly unknown[], reads: readonly Tran
 export function verifyPrerequisites(transports: readonly Transport[]) {
   const reached = new Set<string>([removalRight.id, ...rights.map(r => r.id), ...effectRights.map(r => r.id)]);
   const inputs = transports.map(t => {
-    const { requiresRights = [], consumes, destination, produces } = JSON.parse(t.preconditions);
+    const { requiresRights = [], consumes, destination, occurrence, produces } = JSON.parse(t.preconditions);
     const required: string[] = requiresRights;
-    const rules: { kind: string; from: string[] }[] = Object.values({ ...consumes, ...destination });
+    const rules: { kind: string; from: string[] }[] = [consumes, destination, occurrence].flatMap(group =>
+      Object.values<{ kind: string; from: string[] }>(group ?? {}));
     assert(Array.isArray(required) && required.every(text) && new Set(required).size === required.length,
       "invalid right dependencies");
     return { id: t.id, required, rules, output: produces?.kind };
@@ -305,7 +308,7 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
     assert("role" in transport ? transport.role === "change" && (transport.effect === "write" || transport.effect === "send") :
       transport.effect === "read", "invalid primary role");
     assert(!anchors.has(source.id) || taskEdits.has(source.id) || source.id === stream ||
-      source.id === directory || notebooks.has(source.id) || calendarPairs.has(source.id) || mentions.has(source.id), "overlapping transport selections");
+      source.id === directory || source.id === itemSource || notebooks.has(source.id) || calendarPairs.has(source.id) || mentions.has(source.id), "overlapping transport selections");
     anchors.add(source.id);
     registry.set(transport.id, { transport, anchor });
   }
@@ -313,6 +316,26 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
     const entry = registry.get(proof.transportId);
     assert(entry, "unregistered transport");
     validateCandidate(binding.source, proof, pages);
+    if (proof.kind === "alias" && proof.target === "users" && entry.transport.target === "me") {
+      const row = workPlans.find(plan => proof.sourceId === proof.version + ":" + plan.user);
+      const canonical = byTopic.get("Calendar")?.find(candidate => candidate.sourceId === proof.version + ":" + row?.own);
+      const { transport, anchor } = entry;
+      const args = JSON.parse(transport.preconditions);
+      assert(row && canonical && canonical.kind === (proof.version === "v1.0" ? "selected" : "alternate") &&
+        canonical.transportId === row.authority && canonical.documentation === row.slug &&
+        proof.transportId === row.authority && proof.scope === row.scope && proof.documentation === row.slug &&
+        pages.get(proof.version + ":api/" + row.slug + ".md#self:" + proof.sourceId)?.includes(row.scope) &&
+        proof.path === row.alias && transport.path === row.path && transport.operationId === row.own &&
+        transport.version === "v1.0" && transport.method === "GET" && transport.effect === "read" &&
+        !args.ids && !args.consumes && !proof.familyEffect && !proof.siblings && !proof.preflights &&
+        binding.group.topic === "Calendar" && binding.group.target === "specified user mailbox" &&
+        anchor.group.target === "signed-in mailbox" && binding.group.task === anchor.group.task &&
+        binding.group.effect === "read", "unverified signed-in work plan alias");
+      assert.deepEqual(args, row.authority === "calendar.work.occurrences"
+        ? { args: { startDateTime: "dateTime", endDateTime: "dateTime" }, calendarWindowDays: 31 } : {});
+      compare(binding.source, { ...proof, target: "me" }, transport);
+      return;
+    }
     verifyBinding(binding, proof, entry.transport, entry.anchor);
     const { transport } = entry;
     if ("role" in transport && entry.anchor.source.id === proof.sourceId) {
@@ -360,6 +383,7 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
         decisions.set(proof.sourceId, proof);
         continue;
       }
+      if (proof.sourceId === itemSource) assert(proof.transportId === "sharepoint.items.get", "expected item metadata primary");
       if (proof.sourceId === directory) assert(proof.transportId === "people.directory.lookup", "expected basic directory lookup");
       const notebook = notebooks.get(proof.sourceId);
       if (notebook) assert(proof.transportId === "onenote." + notebook && proof.scope === "Notes.Read",
@@ -384,6 +408,8 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
             assert.deepEqual(JSON.parse(second.preconditions).consumes, JSON.parse(proof.preconditions).consumes,
               "different saved file producers");
             formats.add(format);
+          } else if (proof.sourceId === itemSource) {
+            titlePair(proof, second);
           } else if (proof.sourceId === directory) {
             directoryPair(proof, second);
           } else if (notebooks.has(proof.sourceId)) {

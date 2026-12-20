@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { changes } from "../../../packages/graph/src/changes/people.ts";
 import { reads } from "../../../packages/graph/src/reads/people.ts";
 import type { Resolution } from "../resolution.ts";
 import type { Area, Family, Source } from "../families.ts";
@@ -230,7 +231,33 @@ function alternate(sourceId: string, reason: string): Resolution {
   return { ...route, version: "beta", sourceId, kind: "alternate", path, reason, transportId: route.id };
 }
 
+function change(sourceId: string, op: string, familyEffect: string, reason: string): Resolution {
+  const action = changes.find(entry => entry.operation.op === op);
+  assert(action && sourceId === action.transport.version + ":" + action.transport.operationId);
+  const preflights = action.preflights.map(({ id, ...read }) => ({
+    ...read, transportId: id, sourceId: read.version + ":" + read.operationId,
+    reason: read.operationId === "me.GetContactFolders"
+      ? "Recheck the exact custom folder ID, name and non-default marker."
+      : "Recheck the contact ID, current name and version before changing the personal record.",
+  }));
+  return { ...action.transport, transportId: op, kind: "selected", preflights, sourceId, familyEffect, reason };
+}
+
 export const resolutions: readonly Resolution[] = [
+  change("v1.0:me.CreateContactFolders", "people.contacts.createFolder", "create",
+    "Create only a named personal contact folder. The request cannot grant access."),
+  change("v1.0:me.CreateContacts", "people.contacts.create", "create",
+    "Add given name and surname in the signed-in user’s default folder without recipients or invitations."),
+  change("beta:me.contactFolders.CreateChildFolders", "people.contacts.createChildFolder", "create",
+    "Use the preview parent marker and check the returned parent ID before confirming creation."),
+  change("beta:me.contactFolders.CreateContacts", "people.contacts.createInFolder", "create",
+    "Save the approved name only under a verified custom folder and check the returned parent ID."),
+  change("beta:me.UpdateContactFolders", "people.contacts.renameFolder", "update",
+    "Recheck the custom marker and current name. A simultaneous rename can still be lost."),
+  change("v1.0:me.UpdateContacts", "people.contacts.update", "update",
+    "Replace only displayName after a fresh review. This route has no documented atomic rename guard."),
+  change("v1.0:me.DeleteContacts", "people.contacts.delete", "delete",
+    "Require the exact listed contact and the provider version for If-Match. Never retry a failed deletion."),
   primary("v1.0:me.ListContacts", "List names and companies in the default folder and issue contact references."),
   primary("v1.0:me.GetContacts", "Use a default-folder reference and the stable contact business and mobile phone fields."),
   primary("v1.0:me.contacts.GetPhoto", "Use the contact-specific Contacts.Read row for dimensions only."),
