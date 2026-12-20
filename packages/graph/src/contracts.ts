@@ -6,6 +6,7 @@ import { fieldName, identifier, identifiers, projection, type Fields } from "./p
 import { calendarChecks, calendarWindow, namedCalendar, schedulePolicy, scheduleQuery, smtp, smtpList, windowDays, occurrenceSegment, reminderLiteral, reminderSegment, windowPath } from "./calendar-guard.ts";
 import { accessSegment, checkHostedType, checkTeamsView, teamsMessage, tenantParticipant, validateTeams } from "./teams-text.ts";
 import { checkTaskContainer, isTaskDelta, taskContainerPolicy, taskRow, validateTaskData, type TaskData } from "./task-data.ts";
+import { checkGeneralTerm, generalTermPolicy } from "./general-terms.ts";
 import { checkLibrarySite, libraryItem, pagePart, sitePolicy, siteQuery } from "./site-guard.ts";
 import { mailDeltaRow, mailDeltaSelect, validateMailDelta } from "./mail-delta.ts";
 import { sharingPolicy, sharingProbe, sharingRow } from "./file-sharing.ts";
@@ -181,6 +182,8 @@ function parameters(spec: ReadSpec) {
   const parts = spec.path.split("/");
   requireSpec(parts.shift() === "" && fieldName(spec.target) && parts[0] === spec.target);
   sitePolicy(spec, bound);
+  generalTermPolicy(spec);
+  if (spec.target === "termStore" && args.groupId) bound.add("groupId");
   if ("ownPlanner" in spec || spec.op === "tasks.planner.unifiedAssigned" || spec.op === "tasks.planner.unifiedPlans" ||
       /^\/users\/[^/]+\/planner\//i.test(spec.path)) {
     validateOwnPlanner(spec);
@@ -293,7 +296,7 @@ function parameters(spec: ReadSpec) {
         args[ids["channel-id"] ?? ""] === "teamsChannelId");
     }
     if (spec.termSet !== undefined) {
-      validateTermSet(spec);
+      if (spec.target !== "termStore") validateTermSet(spec);
       bound.add("groupId");
     }
     if (spec.tenantSite !== undefined) {
@@ -446,6 +449,9 @@ export function defineRead(descriptor: ReadSpec) {
   const keys = [...new Set(Object.values(spec.ids ?? {}))].filter(key => !(shared?.knownFolder && key === "knownFolder"));
   if (binary === "noteResource") keys.push("notebookId", "sectionId", "pageId");
   if (library?.root) keys.unshift(library.key);
+  // Unlike site taxonomy, the general store keeps its named group as an
+  // explicit parent even after that selector drops out of the wire route.
+  if (target === "termStore" && spec.consumes?.groupId && !keys.includes("groupId")) keys.unshift("groupId");
   if (shared?.calendarId) keys.push("calendarId");
   const workbook = spec.workbook;
   const root = spec.method === "GET" && spec.rootEvidence;
@@ -485,7 +491,9 @@ export function defineRead(descriptor: ReadSpec) {
   const external = consumes ? z.strictObject(shape) : schema;
   // Drive item IDs are unique within their drive, even when the listing is nested.
   // Verify the listing's immediate folder on receipt and bind the ID to its drive.
-  let folder: string | undefined;
+  // Child terms may be looked up by ID in their original set. Their
+  // issuing read remains in the proof. Never infer a parent from this ID.
+  let folder: string | undefined = op === "sharepoint.terms.children" ? "termId" : undefined;
   if (spec.method === "GET" && spec.localItem && produces &&
     path === "/drives/{drive-id}/items/{driveItem-id}/children") {
     folder = spec.ids?.["driveItem-id"];
@@ -597,6 +605,9 @@ export function defineRead(descriptor: ReadSpec) {
       // The documented userId-only overload defaults to the caller's tenant.
       resolved = resolved.replace(accessSegment, "doesUserHaveAccess(userId='" + identity?.oid + "')");
     }
+    if (op === "sharepoint.terms.groups" && (typeof args.name !== "string" || args.name.trim() !== args.name)) {
+      throw new GraphError("invalid_arguments");
+    }
     const url = new URL(`https://graph.microsoft.com/${version}${resolved}`);
     const skipTop = spec.method === "GET" && spec.skipTop;
     const scheduled = spec.method === "POST" && spec.schedule ? scheduleQuery(args) : undefined;
@@ -643,6 +654,7 @@ export function defineRead(descriptor: ReadSpec) {
         if (!series) throw new GraphError("invalid_cursor");
         return fields.project(mailDeltaRow(op, row, args, series));
       }
+      if (target === "termStore") checkGeneralTerm(op, row, args);
       if (op === "sharepoint.pages.part") row = pagePart(row, args.partId);
       if (spec.method === "GET" && spec.ownDrive) {
         const owner = property(row, ["owner", "user", "id"]);

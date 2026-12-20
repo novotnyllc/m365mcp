@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { changes } from "../../../packages/graph/src/changes/sharepoint.ts";
+import { assertGeneralTermRoutes, generalTermSelections } from "./sharepoint-general.proofs.ts";
 import { assertTermRoutes, termSelections } from "./sharepoint-terms.proofs.ts";
 import { pendingSiteReads, reads } from "../../../packages/graph/src/reads/sharepoint.ts";
 import type { Resolution } from "../resolution.ts";
@@ -431,6 +432,7 @@ function definitionChange(row: Source) {
 // definition in the same version. A similarly named method cannot stand in.
 export function assertEvidence(input: Evidence) {
   assertTermRoutes(input);
+  assertGeneralTermRoutes(input);
   const { sources, models, resourcePages } = input;
   for (const row of sources) {
     if (row.topic !== "SharePoint") continue;
@@ -692,6 +694,7 @@ export const resolutions: readonly Resolution[] = [
   selection("v1.0:sites.termStore.sets.ListChildren",
     "List localized labels for terms immediately under the verified set on this site."),
   ...termSelections,
+  ...generalTermSelections,
   selection("v1.0:sites.termStore.sets.terms.ListChildren",
     "Read child labels only within one top-level term of this site’s selected set."),
   selection("v1.0:sites.termStore.sets.ListRelations",
