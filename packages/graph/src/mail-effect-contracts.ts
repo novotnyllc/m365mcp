@@ -42,7 +42,7 @@ const contracts = [
 ] as const;
 
 export const effectRights = contracts.map(({ op, label, description, schema }) => ({
-  id: op, revision: op === "mail.createReply" ? "2" : "1", effect: op === "mail.send" ? "send" as const : "write" as const,
+  id: op, revision: op === "mail.createReply" || op === "mail.editDraft" ? "2" : "1", effect: op === "mail.send" ? "send" as const : "write" as const,
   label: label.en, description, scopes: [op === "mail.send" ? "Mail.Send" : "Mail.ReadWrite"],
   limits: z.toJSONSchema(schema, { override: ({ jsonSchema }) => { delete jsonSchema.description; } }),
 }));

@@ -14,13 +14,16 @@ const message = {
   conversationId: "C+/==", from: recipient("from@example.test"), replyTo: [recipient("reply@example.test")],
 };
 const source = '<html><body><p>Dear Pat</p><img src="cid:logo"><p>Signature</p><blockquote>Previous</blockquote></body></html>';
+const tag = 'W/"EQAAABY+123/4=="';
+const nextTag = 'W/"EQAAABY+123/5=="';
 const draft = {
+  "@odata.etag": tag,
   ...message, id: "D=", isDraft: true, toRecipients: message.replyTo, ccRecipients: [], bccRecipients: [],
   body: { contentType: "html", content: source }, attachments: [{ name: "PRIVATE" }],
 };
 const createdDraft = { ...draft, hasAttachments: false, attachments: [] };
 const compose = { subject: "Hello", body: "Hi", to: ["reply@example.test"] };
-const changed = { ...draft, changeKey: "V2", subject: "New" };
+const changed = { ...draft, "@odata.etag": nextTag, changeKey: "V2", subject: "New" };
 const origin = "https://graph.microsoft.com/v1.0/me/";
 
 function fixture(t: TestContext, ...responses: (Response | Error)[]) {
@@ -108,6 +111,7 @@ test("subject-only PATCH checks the draft, never loads or rewrites the body, and
   assert.equal(action.lock, draft.id);
   const review = await action.review();
   assert.equal(review.changeKey, "V1");
+  assert.equal(review.etag, tag);
   assert.match(JSON.stringify(review), /unsynced/);
   assert.doesNotMatch(JSON.stringify(review), /PRIVATE|Signature/);
   assert.equal(calls[0]?.headers.has("Prefer"), false);
@@ -119,7 +123,7 @@ test("subject-only PATCH checks the draft, never loads or rewrites the body, and
   assert.equal(calls.length, 2);
   assert.equal(calls[1]?.method, "PATCH");
   assert.equal(calls[1]?.url, origin + "messages/D%3D");
-  assert.equal(calls[1]?.headers.has("If-Match"), false);
+  assert.equal(calls[1]?.headers.get("If-Match"), tag);
   assert.deepEqual(await calls[1]?.json(), { subject: "New" });
 });
 
@@ -127,13 +131,14 @@ test("body and recipient edits preserve original markup, inline IDs, quote, sign
   const bcc = "copy@example.test";
   const body = { contentType: "html", content: source.replace("Dear Pat", "Hello &lt;Pat&gt; &amp; Co") };
   const { calls, run } = fixture(t, Response.json(draft), Response.json({
-    ...draft, changeKey: "V2", body, toRecipients: [], bccRecipients: [recipient(bcc)],
+    ...draft, "@odata.etag": nextTag, changeKey: "V2", body, toRecipients: [], bccRecipients: [recipient(bcc)],
   }));
   const { review, result } = await run("mail.editDraft", {
     id: draft.id, body: { find: "Dear Pat", replace: "Hello <Pat> & Co" }, to: [], bcc: [bcc],
   });
   assert.equal(result.status, "Completed");
   assert.equal(calls[0]?.headers.get("Prefer"), "outlook.allow-unsafe-html");
+  assert.equal(calls[1]?.headers.get("If-Match"), tag);
   assert.deepEqual(await calls[1]?.json(), { body, toRecipients: [], bccRecipients: [recipient(bcc)] });
   assert.equal(review.fields.find(f => f.label === "Resulting BCC")?.value, bcc);
   assert.equal(review.fields.find(f => f.label === "Resulting TO")?.value, "(none)");
@@ -208,6 +213,7 @@ test("draft creation and send are separate POSTs with fixed JSON and independent
   assert.deepEqual(calls.map(r => r.url), [origin + "messages", origin + "sendMail"]);
   for (const request of calls) {
     assert.equal(request.method, "POST");
+    assert.equal(request.headers.has("If-Match"), false);
     assert.equal(request.redirect, "manual");
     assert.equal(request.headers.get("Authorization"), "Bearer synthetic");
     assert.equal(request.headers.get("Content-Type"), "application/json");
@@ -245,22 +251,29 @@ test("a racing external save produces a conflict or unknown outcome without a se
     [new Response(null, { status: 409 }), rejected],
     [new Response(null, { status: 412 }), rejected],
     [new Error("provider details"), unknown],
+    [Response.json({ ...changed, "@odata.etag": tag }), unknown],
+    [Response.json({ ...changed, "@odata.etag": null }), unknown],
+    [Response.json({ ...changed, "@odata.etag": "*" }), unknown],
+    [Response.json(changed, { headers: { ETag: tag } }), unknown],
+    [Response.json({ ...changed, "@odata.etag": undefined }, { headers: { ETag: tag } }), unknown],
     [Response.json({ ...changed, subject: "Outlook save" }), unknown],
     [Response.json({ ...changed, id: "copy" }), unknown],
     [Response.json({ ...changed, isDraft: false }), unknown],
     [Response.json({ ...changed, bccRecipients: [recipient("extra@example.test")] }), unknown],
     [Response.json({ ...changed, changeKey: draft.changeKey }), unknown],
     [Response.json({ ...changed, error: "private" }), unknown],
+    [Response.json({ ...changed, "@odata.etag": undefined }), { status: "Completed", id: draft.id }],
     [Response.json({ ...changed, changeKey: "V3" }), { status: "Completed", id: draft.id }],
   ];
   const { calls, run } = fixture(t, ...cases.flatMap(([response]) => [Response.json(draft), response]));
   for (const [, expected] of cases) {
     const { result, review } = await run("mail.editDraft", { id: draft.id, subject: "New" });
-    assert.match(JSON.stringify(review), /simultaneous or unsynced/);
+    assert.match(JSON.stringify(review), /stale subject changes.*Body and recipient changes remain unverified.*unsynced/);
     assert.deepEqual(result, expected);
   }
   assert.equal(calls.length, 2 * cases.length);
   assert.equal(calls.filter(r => r.method === "PATCH").length, cases.length);
+  for (const call of calls) assert.equal(call.headers.get("If-Match"), call.method === "PATCH" ? tag : null);
 });
 
 test("redirects, loss, nonempty 202 and unexpected successes never authorize retry or infer delivery", async t => {
@@ -296,7 +309,7 @@ test("a mismatched destination, reply thread or extra draft recipient never yiel
 });
 
 test("a provider success with a different body is uncertain, with no fallback to a new draft", async t => {
-  const { calls, run } = fixture(t, Response.json(draft), Response.json({ ...draft, changeKey: "V2" }));
+  const { calls, run } = fixture(t, Response.json(draft), Response.json({ ...draft, "@odata.etag": nextTag, changeKey: "V2" }));
   const { result } = await run("mail.editDraft", { id: draft.id, body: { find: "Dear Pat", replace: "Hi" } });
   assert.deepEqual(result, { status: "Unknown" });
   assert.deepEqual(calls.map(r => r.method), ["GET", "PATCH"]);
@@ -451,4 +464,49 @@ test("one move review reuses common ancestors and stops before a sixteenth prefl
   await assert.rejects(move.review(), { code: "provider_error" });
   assert.equal(calls.length, 6 + 15);
   assert.throws(() => move.prepare(first, "synthetic"));
+});
+
+test("draft edits fail closed on absent, malformed, duplicate or conflicting provider validators", async t => {
+  const noTag = { ...draft, "@odata.etag": undefined };
+  const failures = [
+    ...[undefined, null, 123, "", "V1", "*", '""', 'w/"x"', '"x","y"', 'W/"x"\n', '"' + "x".repeat(513) + '"']
+      .map(value => Response.json({ ...draft, "@odata.etag": value })),
+    Response.json(noTag, { headers: { ETag: "*" } }),
+    Response.json(noTag, { headers: [["ETag", tag], ["ETag", tag]] }),
+    Response.json({ ...draft, "@odata.etag": null }, { headers: { ETag: tag } }),
+    Response.json(draft, { headers: { ETag: nextTag } }),
+  ];
+  const { effect, calls } = fixture(t, ...failures);
+  for (const _ of failures) {
+    const step = effect("mail.editDraft", { id: draft.id, subject: "New" });
+    await assert.rejects(step.review(), { code: "provider_error" });
+    assert.throws(() => step.prepare({ title: "Edit", fields: [], etag: tag }, "synthetic"), { code: "unavailable" });
+  }
+  assert.equal(calls.length, failures.length);
+  assert.ok(calls.every(req => req.method === "GET"));
+});
+
+test("only the exact draft validator from the current review reaches the single conditional PATCH", async t => {
+  const strong = '"strong-opaque-tag"';
+  const headerOnly = () => Response.json({ ...draft, "@odata.etag": undefined }, { headers: { ETag: strong } });
+  const { calls, effect, grant } = fixture(t, Response.json(draft), headerOnly(), headerOnly(),
+    Response.json(draft, { headers: { ETag: tag } }), headerOnly(), new Response(null, { status: 412 }));
+  const step = effect("mail.editDraft", { id: draft.id, subject: "New" });
+  const old = await step.review();
+  const fresh = await step.review();
+  assert.equal(fresh.changeKey, old.changeKey);
+  assert.notEqual(fresh.etag, old.etag);
+  assert.throws(() => step.prepare(old, "synthetic"), { code: "unavailable" });
+  const review = await step.review();
+  assert.throws(() => step.prepare({ ...review, etag: tag }, "synthetic"), { code: "unavailable" });
+  const revoked = step.prepare(await step.review(), "synthetic");
+  grant.rights = effectRights.filter(right => right.id !== "mail.editDraft");
+  await assert.rejects(revoked(), { code: "unavailable" });
+  grant.rights = effectRights;
+  const run = step.prepare(await step.review(), "synthetic");
+  assert.deepEqual(await run(), { status: "Rejected", conflict: true });
+  await assert.rejects(run(), { code: "unavailable" });
+  assert.deepEqual(calls.map(r => r.method), ["GET", "GET", "GET", "GET", "GET", "PATCH"]);
+  assert.equal(calls.at(-1)?.headers.get("If-Match"), strong);
+  assert.deepEqual(await calls.at(-1)?.json(), { subject: "New" });
 });
