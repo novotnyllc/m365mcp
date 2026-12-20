@@ -119,7 +119,7 @@ function choice(right: Right & { picker?: { section: string; preset: string } },
 export const renderChoices: NonNullable<BrokerOptions["renderChoices"]> = (_, rights, context) => {
   const locale = language(context.language?.split(/[,;]/)[0]?.trim());
   const text = notices[locale];
-  const available = rights.filter(right => right.id !== programRight.id || rights.some(r => r.id === "mail.read"));
+  const available = rights.filter(right => !right.requiresEligible || rights.some(r => r.id === right.requiresEligible));
   if (!available.length && !context.pending.length) return `<p lang="${locale}">${text.empty}</p>`;
   const workload = (right: Right) => right.id.split(".", 1)[0] ?? "";
   const groups = Map.groupBy([...available, ...context.pending], workload);
