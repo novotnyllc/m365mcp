@@ -26,7 +26,7 @@ const workloads = new Map<string, Operation['label']>([
   ['onenote', { en: 'OneNote', es: 'OneNote', ja: 'OneNote' }],
 ]);
 
-function workload(right: Right) {
+export function workload(right: Right) {
   return right.id.split('.', 1)[0] ?? '';
 }
 

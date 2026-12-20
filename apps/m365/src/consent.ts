@@ -2,7 +2,7 @@ import { clientName } from "@m365mcp/broker/src/clients.ts";
 import type { BrokerOptions, Right } from "@m365mcp/broker/src/oauth.ts";
 import { localeFor } from "@m365mcp/broker/src/screen.ts";
 import { rights as mailRights } from "@m365mcp/graph/src/catalog.ts";
-import { localizedGroup, localizedLabel } from "./discovery.ts";
+import { localizedGroup, localizedLabel, workload } from "./discovery.ts";
 import { canRun, programRight } from "./program-policy.ts";
 import { pickerChevron, workloadIcon } from "./workload-icons.ts";
 export { choiceAssets } from "./picker.ts";
@@ -180,7 +180,6 @@ export const renderChoices: NonNullable<BrokerOptions["renderChoices"]> = (_, ri
   const text = notices[locale];
   const available = rights.filter(right => !right.requiresEligible || rights.some(r => r.id === right.requiresEligible));
   if (!available.length && !context.pending.length) return `<p lang="${locale}">${text.empty}</p>`;
-  const workload = (right: Right) => right.id.split(".", 1)[0] ?? "";
   const groups = Map.groupBy([...available, ...context.pending], workload);
   const selected = new Set(context.selected);
   const prior = new Set(context.prior ?? context.selected);
