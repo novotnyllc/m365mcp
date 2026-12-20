@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { boundedText, parseUniqueJSON } from "@m365mcp/broker/src/body.ts";
 import { isReadContract, type ReadContract } from "./contracts.ts";
 import { GraphError, object, operations, plan, rights } from "./mail.ts";
+import { fileEvidence } from "./file-evidence.ts";
 import { readWorkbook, workbookDigest, type WorkbookCall } from "./workbook.ts";
 import { issueReferences, resolveReferences, validateConsumers, type Consumes } from "./references.ts";
 
@@ -263,7 +264,8 @@ export class MailReader {
   async resolveChange(grant: GraphGrant, consumes: Consumes, args: Record<string, unknown>, ids: readonly string[] = Object.keys(args)) {
     validateConsumers(consumes, ids);
     const proof = await this.#resolve(grant, consumes, args);
-    return { args: proof.args, expiresAt: proof.expiresAt, recheck: proof.recheck };
+    return { args: proof.args, expiresAt: proof.expiresAt, recheck: proof.recheck,
+      files: proof.files, business: proof.business };
   }
 
   async read(grant: GraphGrant, op: string, args: unknown, cursor?: string, signal?: AbortSignal): Promise<Page> {
@@ -317,8 +319,11 @@ export class MailReader {
     }
     if (extra && resolved && refs?.produces) {
       await issueReferences(grant, this.#storeFor(grant), extra.right, refs.produces, refs.parents, resolved,
-        result.items, proof, refs.workbookEvidence ? selected.map(row => ({ workbook: workbookDigest(row) })) :
-          refs.ownDrive ? selected.map(row => object(row) && row.driveType === "business" ? { business: true } : {}) : undefined);
+        result.items, proof, selected.map(row => ({
+          workbook: refs.workbookEvidence ? workbookDigest(row) : undefined,
+          business: refs.ownDrive && object(row) && row.driveType === "business" ? true : undefined,
+          file: refs.fileEvidence ? fileEvidence(row, tid) : undefined,
+        })));
     }
     const json = JSON.stringify(result);
     if (encoder.encode(json + JSON.stringify(json)).length > 31_500) throw new GraphError("too_large");

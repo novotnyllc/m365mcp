@@ -3,6 +3,7 @@ import { z } from "zod";
 import { GraphError, object, type Operation } from "./mail.ts";
 import { fieldName, identifier, identifiers, projection, type Fields } from "./projection.ts";
 import { calendarChecks, calendarWindow, namedCalendar, schedulePolicy, scheduleQuery, smtpList, windowDays } from "./calendar-guard.ts";
+import { fileChecks } from "./file-evidence.ts";
 import { workbookFields, workbookHelpers } from "./workbook.ts";
 import { referenceExample, referencePattern, validateConsumers, type ReferenceRules } from "./references.ts";
 
@@ -25,7 +26,7 @@ export type ReadSpec = ReferenceRules & {
   { method: "GET"; skipSelect?: true; skipTop?: true; pagingKey?: "$skip" | "$skiptoken" | "$skipToken";
     calendarWindow?: true; calendarShared?: boolean;
     workbook?: true; expandParent?: "parentNotebook" | "parentSectionGroup" | "parentSection";
-    tenantSite?: true; ownNotebook?: true; channelToken?: true; ownDrive?: true; localItem?: true; workbookEvidence?: true;
+    tenantSite?: true; ownNotebook?: true; channelToken?: true; ownDrive?: true; localItem?: true; workbookEvidence?: true; fileEvidence?: true;
     matchArgs?: Bindings; filter?: { field: string; op: "eq" | "ge" | "le"; arg: string } } |
   { method: "POST"; schedule?: true; sideEffectFree: string; body: Bindings }
 );
@@ -151,6 +152,12 @@ function parameters(spec: ReadSpec) {
       requireSpec(spec.ownDrive === true && spec.path === "/me/drives" && spec.fields.id === "driveId" &&
         spec.produces?.field === "id" && !spec.fields.owner);
     }
+    if (spec.fileEvidence !== undefined) {
+      requireSpec(spec.fileEvidence === true && spec.localItem && !spec.skipSelect &&
+        spec.produces?.kind === "files.driveItem" && spec.produces.field === "id" && spec.fields.id === "driveItemId" &&
+        fileChecks.every(key => ["id", "name", "size"].includes(key) || !spec.fields[key]) &&
+        spec.consumes?.driveId?.kind === "files.drive" && spec.matchArgs?.["parentReference.driveId"] === "driveId");
+    }
     if (spec.workbookEvidence !== undefined) {
       requireSpec(spec.workbookEvidence === true && spec.localItem && !spec.skipSelect &&
         spec.produces?.kind === "files.driveItem" && spec.produces.field === "id" && spec.fields.id === "driveItemId" &&
@@ -239,6 +246,7 @@ export function defineRead(descriptor: ReadSpec) {
   }
   const references = produces || consumes ? Object.freeze({
     ownDrive: spec.method === "GET" && spec.ownDrive,
+    fileEvidence: spec.method === "GET" && spec.fileEvidence,
     workbookEvidence: spec.method === "GET" && spec.workbookEvidence,
     produces, consumes, itemKey, parents: Object.freeze(keys.filter(key => key !== itemKey && key !== folder)),
     parse(value: unknown) {
@@ -260,6 +268,7 @@ export function defineRead(descriptor: ReadSpec) {
   }
   if (spec.method === "GET" && spec.localItem) select.add("remoteItem");
   if (spec.method === "GET" && spec.workbookEvidence) for (const key of workbookFields) select.add(key);
+  if (spec.method === "GET" && spec.fileEvidence) for (const key of fileChecks) select.add(key);
   const continuation = !single && method === "GET" && !workbook;
   const result = `{items:${fields.type}[],complete:boolean${continuation ? ",cursor?:string" : ""}}`;
   const operation: Operation & { terms: string; example: Record<string, unknown> } = {
@@ -276,7 +285,7 @@ export function defineRead(descriptor: ReadSpec) {
         calendarWindowDays: spec.calendarWindow && windowDays, calendarShared: spec.calendarShared,
         workbookHelpers: workbook ? workbookHelpers(operationId, op) : undefined,
         expandParent: spec.expandParent, tenantSite: spec.tenantSite, ownNotebook: spec.ownNotebook,
-        ownDrive: spec.ownDrive, workbookEvidence: spec.workbookEvidence, localItem: spec.localItem, channelToken: spec.channelToken,
+        ownDrive: spec.ownDrive, fileEvidence: spec.fileEvidence, workbookEvidence: spec.workbookEvidence, localItem: spec.localItem, channelToken: spec.channelToken,
         skipTop: spec.skipTop, pagingKey: spec.pagingKey, matchArgs: spec.matchArgs } : { body: spec.body,
         schedule: spec.schedule && schedulePolicy }) }),
   };
