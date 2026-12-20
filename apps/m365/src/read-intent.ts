@@ -30,6 +30,15 @@ export function readEvidence(text: string, keys: Keys) {
   const facts = new Set(keys);
   const q = text.replace(/\p{Script=Latin}+/gu, part => part.normalize('NFD').replace(/\p{M}/gu, ''));
   for (const [key, pattern] of Object.entries(readFacets)) if (pattern.test(q)) facts.add(key);
+  // In a mailbox search a relative clause supplies the query, not
+  // another source or result type. Keep conflicting clauses and delegated
+  // access separate, even when only personal mail is enabled.
+  if (facts.has('mail') && facts.has('search') && !facts.has('shared') &&
+      !facts.has('channel') && !facts.has('chat') && !facts.has('folder') &&
+      !/\b(?:and|or|then|y|o|luego)\b|または|さらに|その後/.test(q) &&
+      (/\b(?:e-?mails?|mailbox|messages?|correos?|mensajes?) (?:that |which |que )?(?:mentions?|mentioning|contain(?:ing|s)?|mencion[ae]n?|contienen?)\b/.test(q) ||
+       /(?:を含む|について触れ(?:ている|た)|に言及した)メール/.test(q)))
+    return new Set(['mail', 'search', 'mailQuery']);
   if (keys.has('chat') && /[一1]件|[一1]通/.test(q)) facts.add('selectedObject');
   if (facts.has('selectedObject')) facts.add('detail');
   if ((keys.has('delegatedInbox') || keys.has('chat')) && facts.has('selectedObject')) facts.add('message');
@@ -589,6 +598,7 @@ export function readIntent(text: string, keys: Keys): string | undefined {
   if (/\b(recalculate|recalcular)\b|再計算/.test(q)) return;
   const address = /\b[a-z]{1,3}[1-9]\d{0,6}\b/.test(q);
   if (!address && /\bformulas?\b|数式/.test(q)) return;
+  if (has('mailQuery')) return 'mail.search';
   if (has('exactRoot')) return 'files.drive.root.byName.get';
   if (has('room') && !has('schedule') && (!has('event') || /meeting rooms?\b/.test(q))) {
     if (/\b(workspaces?|espacios? de trabajo)\b|作業スペース|ワークスペース|作業場所/.test(q)) return 'calendar.places.workspaces';

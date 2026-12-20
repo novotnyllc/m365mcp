@@ -255,3 +255,15 @@ test("compound messages, unspecified destinations and unsupported projections do
     }
   }
 });
+
+test("a referenced subject does not expand mail search to other services or rights", async () => {
+  for (const workload of [undefined, "mail"]) {
+    const session = discovery("off", workload);
+    for (const [i, locale] of locales.entries()) {
+      const task = ["Find messages in my mailbox which mention the conference", "Busca mensajes que mencionan la reunión en mi correo", "会議について触れたメールを検索して"][i];
+      const text = await session.call(tool, { task, locale });
+      assert.ok(text.startsWith(header + "mail.search("), task);
+      assert.equal(text.trim().split("\n").length, 2, task);
+    }
+  }
+});
