@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { changes } from "../../../packages/graph/src/changes/people.ts";
 import { profileReads, profileSelectors, profileVisibility } from "../../../packages/graph/src/reads/people-profile.ts";
 import { sharedPeopleReads } from "../../../packages/graph/src/reads/people-shared.ts";
-import { reads } from "../../../packages/graph/src/reads/people.ts";
+import { contactDetails, reads } from "../../../packages/graph/src/reads/people.ts";
 import type { Resolution } from "../resolution.ts";
 import type { Area, Evidence, Family, Source } from "../families.ts";
 
@@ -308,6 +308,22 @@ export function assertEvidence(input: Evidence) {
   assert.equal(inventory.size, 2 * organizationOnly.size, "changed organization contact inventory");
   assert.equal(resources.size, 2 * (unsupportedPhotoDeletes.size + managerChanges.size) + settings.size, "changed People resource methods");
   assert.equal(actions.size, managedProfile.size + 4, "changed selected member profile actions");
+  const beta = (resource: string) => input.resourcePages?.get("beta:resources/" + resource + ".md");
+  const flag = beta("followupflag");
+  const time = beta("datetimetimezone");
+  const person = beta("person");
+  assert(beta("contact")?.includes("|flag|[followupFlag](followupflag.md)") &&
+    flag?.includes("|flagStatus|String|") && flag.includes("|dueDateTime|**dateTimeTimeZone**|") &&
+    time?.includes("|dateTime|String|") && time.includes("|timeZone|String|"), "review contact follow-up fields");
+  assert(person?.includes("|isFavorite|Boolean|") && person.includes("|mailboxType|String|"), "review People suggestion fields");
+  const facet = beta("itemfacet");
+  assert(facet?.includes("|allowedAudiences|allowedAudiences|") && facet.includes("|lastModifiedDateTime|DateTimeOffset|"),
+    "review profile visibility metadata");
+  for (const { transport } of [...profileReads, ...profileVisibility]) {
+    if (!transport.id.endsWith(".visibility")) continue;
+    const resource = transport.documentation.replace(/-get$/, "");
+    assert(beta(resource)?.includes("itemfacet.md"), "review profile facet inheritance " + resource);
+  }
 }
 
 function person(row: Source) {
@@ -374,7 +390,7 @@ export const area: Area = {
   ],
 };
 
-const selections = new Map([...reads, ...sharedPeopleReads, ...profileReads, ...profileVisibility].map(({ transport }) => [
+const selections = new Map([...reads, ...contactDetails, ...sharedPeopleReads, ...profileReads, ...profileVisibility].map(({ transport }) => [
   transport.operationId.includes(":") ? transport.operationId : transport.version + ":" + transport.operationId,
   transport,
 ]));
@@ -421,6 +437,11 @@ function change(sourceId: string, op: string, familyEffect: string, reason: stri
 const delegated = "v1.0:concepts/outlook-get-shared-contacts-folders.md#GET /users/{}/contactFolders/{}";
 
 export const resolutions: readonly Resolution[] = [
+  primary("beta:me.GetContacts", "Read only the preview follow-up flag and due date for the protected default-folder contact."),
+  primary("beta:api/contact-get.md#GET /me/contactfolders/{}/contacts/{}",
+    "Use the documented contactfolders spelling and verify the parent for a selected custom-folder contact’s follow-up."),
+  primary("beta:me.ListPeople", "The preview collection projects mailbox type alongside display name and favorite status."),
+
   primary(delegated, "Verify a single known folder under an active member with Contacts.Read.Shared. Release only a protected reference."),
   primary(delegated + "/contacts", "Recheck the member and delegated folder, then verify parentFolderId on every shared contact."),
   primary(delegated + "/contacts/{}", "Bind the selected shared contact to the same member and folder, checking both before and after."),

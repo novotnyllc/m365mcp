@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { baseScopes } from "../../src/mail.ts";
-import { reads as personal } from "../../src/reads/people.ts";
+import { contactDetails, reads as personal } from "../../src/reads/people.ts";
 import { profileReads, profileSelectors, profileVisibility } from "../../src/reads/people-profile.ts";
 import { MailReader, type GraphGrant, type Page } from "../../src/transport.ts";
 
-const reads = [...personal, ...profileReads, ...profileSelectors, ...profileVisibility];
+const reads = [...personal, ...contactDetails, ...profileReads, ...profileSelectors, ...profileVisibility];
 
 function setup(t: TestContext) {
   const db = new DatabaseSync(":memory:");
@@ -140,7 +140,7 @@ test("suggested addresses, directory relationships and profile details have dist
     const scope = ["people.reporting.directReports", "people.directory.lookup"].includes(right.id) ? "User.ReadBasic.All"
       : right.id === "people.reporting.manager" ? "User.Read.All"
       : right.id.startsWith("people.profile.") ? "User.Read"
-      : right.id === "people.suggestions.list" ? "People.Read" : "Contacts.Read";
+      : right.id.startsWith("people.suggestions.") ? "People.Read" : "Contacts.Read";
     assert.deepEqual(right.scopes, [scope]);
   }
   const person = { displayName: "Example", companyName: null, jobTitle: null };
@@ -356,4 +356,31 @@ test("profile selectors use independent grants and never accept an ordinary list
     assert.equal(calls.length, before + 2);
     other = entryId;
   }
+});
+
+test("favorite markers and contact follow-ups preserve their source and protected folder", async t => {
+  const { read, reader, grant, respond } = setup(t);
+  const favorite = { displayName: "Example", mailboxType: "GroupMailbox", isFavorite: false };
+  const suggested = await read("suggestions.favorites", {}, "beta/me/people", "displayName,mailboxType,isFavorite",
+    { ...favorite, emailAddresses: [{ address: "PRIVATE" }], sources: ["PRIVATE"] });
+  assert.deepEqual(suggested.items, [favorite]);
+
+  const flag = { flagStatus: "flagged", dueDateTime: { dateTime: "2026-08-02T15:00:00", timeZone: "UTC" } };
+  const contactId = ref(await read("contacts.list", {}, "v1.0/me/contacts", columns, summary));
+  const personal = await read("contacts.followUp", { contactId }, "beta/me/contacts/RawContact%3D", "id,flag",
+    { ...extra, flag: { ...flag, completedDateTime: "PRIVATE" } }, "single");
+  assert.deepEqual(personal.items, [{ id: contactId, flag }]);
+
+  const folderId = ref(await read("contacts.folders", {}, "beta/me/contactFolders", folderColumns, folder));
+  const row = { ...summary, parentFolderId: folder.id, flag: null };
+  const folderContact = ref(await read("contacts.inFolder", { folderId }, "v1.0/me/contactFolders/RawFolder%3D/contacts",
+    columns + ",parentFolderId", row));
+  const target = { contactId: folderContact, folderId };
+  const selected = await read("contacts.folderFollowUp", target, "beta/me/contactfolders/RawFolder%3D/contacts/RawContact%3D",
+    "id,flag,parentFolderId", row, "single");
+  assert.deepEqual(selected.items, [{ id: folderContact, flag: null }]);
+  respond({ ...row, parentFolderId: "Moved" });
+  await assert.rejects(reader.read(grant, "people.contacts.folderFollowUp", target), { code: "provider_error" });
+  await assert.rejects(reader.read(grant, "people.contacts.followUp", { contactId: folderContact }));
+  await assert.rejects(reader.read(grant, "people.contacts.folderFollowUp", { contactId, folderId }));
 });

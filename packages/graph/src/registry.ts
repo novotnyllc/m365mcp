@@ -19,12 +19,12 @@ import { eventReadContracts, reads as meetings } from "./reads/meetings.ts";
 import { reads as onenote } from "./reads/onenote.ts";
 import { profileReads, profileSelectors, profileVisibility } from "./reads/people-profile.ts";
 import { memberLookup as peopleMemberLookup, sharedPeopleReads } from "./reads/people-shared.ts";
-import { reads as people } from "./reads/people.ts";
+import { contactDetails, reads as people } from "./reads/people.ts";
 import { reads as sharepoint } from "./reads/sharepoint.ts";
 import { membershipPlans, personalActivity, reads as tasks } from "./reads/tasks.ts";
 import { reads as teams } from "./reads/teams.ts";
 
-const pendingReads: readonly ReadContract[] = [...profileSelectors, ...profileVisibility];
+const pendingReads: readonly ReadContract[] = [...profileSelectors, ...profileVisibility, ...contactDetails];
 
 // Eligible for separate consent and review in the application release snapshot.
 const candidates: readonly ReadContract[] = [
