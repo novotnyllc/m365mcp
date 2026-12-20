@@ -147,7 +147,7 @@ export function groupMailPolicy(spec: ReadSpec): Policy {
     },
   };
   return {
-    helpers: [{ ...probe, consumer: spec.operationId }],
+    ...groupMembershipProbe(spec.operationId),
     ...(expected === directoryReads[0] && { select: ["groupTypes"] }),
     check(data, args) {
       if (expected === directoryReads[0]) {
@@ -166,6 +166,12 @@ export function groupMailPolicy(spec: ReadSpec): Policy {
         });
       }
     },
+  };
+}
+
+export function groupMembershipProbe(consumer: string): Pick<Policy, "helpers" | "probe"> {
+  return {
+    helpers: [{ ...probe, consumer }],
     async probe(args, get) {
       const id = args.groupId;
       validate(typeof id === "string" && identifiers.guid.safeParse(id).success);
