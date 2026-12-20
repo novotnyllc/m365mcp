@@ -334,3 +334,30 @@ test("column and default dimension properties require their exact worksheet ance
     assert.throws(() => readDocument("xlsx", zipSync(files)), GraphError);
   }
 });
+
+test("Word rejects legacy VML shapes and textboxes on reads and edits, but permits unused declarations", () => {
+  const namespace = "urn:schemas-microsoft-com:vml";
+  const text = "<w:txbxContent><w:p><w:r><w:t>Private</w:t></w:r></w:p></w:txbxContent>";
+  for (const element of [
+    `<w:pict><v:shape xmlns:v="${namespace}" style="visibility:hidden"><v:textbox>${text}</v:textbox></v:shape></w:pict>`,
+    `<legacy:group xmlns:legacy="${namespace}" style="display:none"><legacy:shape>${text}</legacy:shape></legacy:group>`,
+    `<shape xmlns="${namespace}"><textbox>${text}</textbox></shape>`,
+    `<w:pict>${text}</w:pict>`,
+  ]) {
+    const bytes = modified("word/document.xml", xml => xml.replace("</w:p>", `<w:r>${element}</w:r></w:p>`));
+    denied(bytes);
+    for (const find of ["Before", "Private"]) {
+      assert.throws(() => updateDocument("docx", bytes, find, "After"), GraphError);
+    }
+  }
+  const visible = modified("word/document.xml", xml =>
+    xml.replace("<w:document ", `<w:document xmlns:v="${namespace}" `));
+  const parts = unzipSync(visible);
+  parts["[Content_Types].xml"] = encode(new TextDecoder().decode(parts["[Content_Types].xml"]).replace("</Types>",
+    '<Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/></Types>'));
+  parts["word/settings.xml"] = encode(`<w:settings xmlns:w="${word}" xmlns:v="${namespace}" xmlns:o="urn:schemas-microsoft-com:office:office">
+    <w:shapeDefaults><o:shapedefaults v:ext="edit"/></w:shapeDefaults></w:settings>`);
+  const ordinary = zipSync(parts);
+  assert.equal(readDocument("docx", ordinary).text, "Before");
+  assert.equal(readDocument("docx", updateDocument("docx", ordinary, "Before", "After")).text, "After");
+});

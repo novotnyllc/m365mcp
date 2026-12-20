@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import { parseUniqueJSON } from "@m365mcp/broker/src/body.ts";
 import type { EffectOutcome, EffectPlan, EffectReview } from "./effects.ts";
 import { GraphError, object } from "./mail.ts";
 import { identifiers } from "./projection.ts";
@@ -166,11 +167,17 @@ function html(text: string) {
   return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 }
 type Snapshot = Record<string, unknown>;
+type Quote = { text: string; authorId: string; author: string; tenant?: string };
+type VerifyCreated = (row: Snapshot) => void;
+
 function preview(r: Route, ids: Snapshot, args: Snapshot, snapshots: Snapshot[], grant: GraphGrant) {
   const fields: { label: string; value: string }[] = [];
   const show = (label: string, value: unknown) => fields.push({ label, value: JSON.stringify(value) });
   const forward = r.action === "forward";
   const sourceLabel = forward ? "Source" : "Destination";
+  const { oid, tid } = grant.identity;
+  let quote: Quote | undefined;
+  let mentionTenant: string | undefined;
   function take() {
     const current = snapshots.shift();
     check(current && !Object.hasOwn(current, "@odata.nextLink"));
@@ -213,6 +220,11 @@ function preview(r: Route, ids: Snapshot, args: Snapshot, snapshots: Snapshot[],
       m.from.application == null && m.from.device == null && m.onBehalfOf == null && m.policyViolation == null &&
       m.eventDetail == null && (m.hostedContents == null || Array.isArray(m.hostedContents) && !m.hostedContents.length) &&
       Array.isArray(m.attachments) && !m.attachments.length && Array.isArray(m.mentions) && !m.mentions.length);
+    if (r.action === "quote") {
+      const tenant = m.from.user.tenantId;
+      check(tenant == null || typeof tenant === "string" && identifiers.guid.safeParse(tenant).success);
+      quote = { text: safe(m.body.content), authorId: safe(m.from.user.id), author: safe(m.from.user.displayName), tenant: tenant ?? undefined };
+    }
     show("Message", { id: m.id, parent: m.replyToId, author: safe(m.from.user.displayName),
       authorId: m.from.user.id, modified: safe(m.lastModifiedDateTime), version: safe(m.etag),
       subject: m.subject == null ? null : safe(m.subject), summary: m.summary == null ? null : safe(m.summary),
@@ -236,6 +248,7 @@ function preview(r: Route, ids: Snapshot, args: Snapshot, snapshots: Snapshot[],
       check(member.id === ids.mentionId);
       const person = user(member);
       if (r.chatSource) check(roster.some(item => JSON.stringify(item) === JSON.stringify(person)));
+      mentionTenant = person.tenant;
       show("Mention", person);
       return { body: { contentType: "html", content: html(text) + ' <at id="0">' + html(person.name) + "</at>" },
         mentions: [{ id: 0, mentionText: person.name, mentioned: { user: {
@@ -250,7 +263,15 @@ function preview(r: Route, ids: Snapshot, args: Snapshot, snapshots: Snapshot[],
   show("Concurrency", r.visibility ? "The chat or its visibility can change after the last check. There is no atomic version check."
     : "Teams can change the message or audience after the last check. This action has no atomic version check.");
   const target = ids.targetChatId ?? ids.chatId;
-  return { fields, payload, target: hash(target ? ["chats", target] : ["teams", ids.teamId, "channels", ids.channelId]) };
+  // Keep the receipt comparison bound to the same private snapshot and payload
+  // as the single request. The caller only receives a clone of the review.
+  const verifyCreated: VerifyCreated = row => {
+    const sender = aadUser(row.from);
+    check(sender.id === oid && (sender.tenantId === undefined || sender.tenantId === tid));
+    checkCreated(row, ids, payload, quote, mentionTenant);
+  };
+  return { fields, payload, verifyCreated, quoteTenant: quote?.tenant,
+    target: hash(target ? ["chats", target] : ["teams", ids.teamId, "channels", ids.channelId]) };
 }
 
 function wire(url: URL, bearer: string, controller: AbortController, body?: string) {
@@ -264,7 +285,60 @@ async function send(request: Request, throttle: (time: number) => void) {
   return response;
 }
 
-async function outcome(response: Response, status: number, ids: Snapshot): Promise<EffectOutcome> {
+function aadUser(value: unknown) {
+  check(object(value) && object(value.user) && value.user.userIdentityType === "aadUser" &&
+    Object.entries(value).every(([key, item]) => key === "user" || key === "@odata.type" || item === null));
+  return value.user;
+}
+
+// replyWithQuote wraps the reply in HTML and supplies a messageReference.
+// The wrapper, reference, original preview and sender must all agree. No
+// fuzzy matching of truncated previews, rewritten text or extra attachments.
+function checkQuote(row: Snapshot, id: unknown, payload: Snapshot, quote: Quote) {
+  check(Array.isArray(payload.messageIds) && payload.messageIds.length === 1 && payload.messageIds[0] === id &&
+    object(payload.replyMessage) && object(payload.replyMessage.body) && payload.replyMessage.body.contentType === "text");
+  const text = safe(payload.replyMessage.body.content);
+  check(object(row.body) && row.body.contentType === "html" && html(text) === text &&
+    row.body.content === '<p></p>\n<attachment id="' + id + '"></attachment>\n' + text + '\n<p></p>');
+  check(Array.isArray(row.attachments) && row.attachments.length === 1);
+  const item = row.attachments[0];
+  check(object(item) && item.id === id && item.contentType === "messageReference" && item.contentUrl == null &&
+    item.thumbnailUrl == null && item.teamsAppId == null && item.name == null && typeof item.content === "string");
+  const reference = parseUniqueJSON(item.content);
+  check(object(reference) && reference.messageId === id && reference.messagePreview === quote.text &&
+    Object.keys(reference).every(key => ["messageId", "messagePreview", "messageSender"].includes(key)));
+  const sender = aadUser(reference.messageSender);
+  check(sender.id === quote.authorId && sender.displayName === quote.author && sender.tenantId === quote.tenant);
+}
+
+function checkCreated(row: Snapshot, ids: Snapshot, payload: Snapshot, quote?: Quote, mentionTenant?: string) {
+  check(identifiers.id.safeParse(row.id).success && row.id !== ids.messageId && row.messageType === "message" &&
+    row.deletedDateTime === null && row.lastEditedDateTime == null && row.subject == null && row.summary == null &&
+    (row.importance === undefined || row.importance === "normal") && row.onBehalfOf == null && row.policyViolation == null &&
+    row.eventDetail == null && (row.hostedContents == null || Array.isArray(row.hostedContents) && !row.hostedContents.length) &&
+    !Object.keys(row).some(key => key.endsWith("@odata.nextLink") || key.endsWith("@odata.deltaLink")) &&
+    Array.isArray(row.mentions) && row.mentions.length === (mentionTenant ? 1 : 0));
+  if (ids.chatId) {
+    check(row.chatId === ids.chatId && row.channelIdentity === null && row.replyToId === null);
+  } else {
+    check(row.chatId === null && object(row.channelIdentity) && row.channelIdentity.teamId === ids.teamId &&
+      row.channelIdentity.channelId === ids.channelId && row.replyToId === (ids.messageId ?? null));
+  }
+  if (quote) return checkQuote(row, ids.messageId, payload, quote);
+  check(Array.isArray(row.attachments) && !row.attachments.length && object(row.body) && object(payload.body) &&
+    row.body.contentType === payload.body.contentType && row.body.content === payload.body.content);
+  if (mentionTenant) {
+    const actual = row.mentions[0];
+    check(Array.isArray(payload.mentions) && payload.mentions.length === 1);
+    const expected = payload.mentions[0];
+    check(object(actual) && object(expected) && actual.id === expected.id && actual.mentionText === expected.mentionText);
+    const person = aadUser(actual.mentioned), selected = aadUser(expected.mentioned);
+    check(person.id === selected.id && person.displayName === selected.displayName &&
+      (person.tenantId === undefined || person.tenantId === mentionTenant));
+  }
+}
+
+async function outcome(response: Response, status: number, ids: Snapshot, verifyCreated: VerifyCreated): Promise<EffectOutcome> {
   if (response.redirected || response.status !== status) {
     void response.body?.cancel().catch(() => {});
     if (!response.redirected && [404, 409, 410, 412].includes(response.status)) return { status: "Rejected", conflict: true };
@@ -281,12 +355,7 @@ async function outcome(response: Response, status: number, ids: Snapshot): Promi
       const item = row.value[0];
       check(object(item) && item.targetChatId === ids.targetChatId && item.error === null &&
         identifiers.id.safeParse(item.forwardedMessageId).success);
-    } else {
-      check(identifiers.id.safeParse(row.id).success && row.id !== ids.messageId);
-      if (ids.chatId) check(row.chatId === ids.chatId && row.channelIdentity == null);
-      else check(object(row.channelIdentity) && row.channelIdentity.teamId === ids.teamId &&
-        row.channelIdentity.channelId === ids.channelId && row.replyToId === (ids.messageId ?? null));
-    }
+    } else verifyCreated(row);
   }
   return { status: "Completed" };
 }
@@ -338,7 +407,9 @@ function compile(teamsAction: TeamsChangeSpec["teamsAction"]) {
     id: op, authority: op, target, version, path: r.path, method: "POST" as const, operationId: r.operationId,
     documentation: r.documentation, scope: r.scope, paging: "single", effect: "write" as const, role: "change" as const,
     projection: JSON.stringify(status === 204 ? {} : forward ? { value: ["targetChatId", "forwardedMessageId", "error"] }
-      : r.chatSource ? ["id", "chatId", "channelIdentity"] : ["id", "channelIdentity", "replyToId"]),
+      : ["id", "chatId", "channelIdentity", "replyToId", "from", "body", "mentions", "attachments", "messageType",
+        "deletedDateTime", "lastEditedDateTime", "subject", "summary", "importance", "onBehalfOf", "policyViolation",
+        "eventDetail", "hostedContents"]),
     preconditions: JSON.stringify({ guard: "teams", teamsAction, args, ids, consumes, destination, fields, status,
       ...(r.visibility && { viewer: "self", requireHidden: r.action === "unhide" }), requiresRights, preflights }),
   });
@@ -388,7 +459,7 @@ export function defineTeamsChange(spec: TeamsChangeSpec) {
     const args = parsed.data;
     const refs = Object.fromEntries(Object.keys(consumes).map(key => [key, args[key]]));
     let prepared = false;
-    let state: { approved: string; values: Snapshot; url: URL; json: string; recheck(): void } | undefined;
+    let state: { approved: string; values: Snapshot; url: URL; json: string; verifyCreated: VerifyCreated; recheck(): void } | undefined;
     async function review(): Promise<EffectReview> {
       authorize();
       check(!prepared);
@@ -420,12 +491,12 @@ export function defineTeamsChange(spec: TeamsChangeSpec) {
         recheck();
         snapshots.push(current);
       }
-      const { fields, payload, target } = preview(r, values, args, snapshots, grant);
+      const { fields, payload, target, verifyCreated, quoteTenant } = preview(r, values, args, snapshots, grant);
       const review = { title: operation.label.en, fields, target,
         expiresAt: Math.min(source.expiresAt, dest?.expiresAt ?? Infinity),
-        preconditions: { ids: values, payload, version: transport.version, operationId: transport.operationId } };
+        preconditions: { ids: values, payload, ...(quoteTenant && { quoteTenant }), version: transport.version, operationId: transport.operationId } };
       state = { approved: JSON.stringify(review), values, url: url(transport.version, r.path, ids, values),
-        json: JSON.stringify(payload), recheck };
+        json: JSON.stringify(payload), verifyCreated, recheck };
       return structuredClone(review);
     }
     function prepare(approved: EffectReview, bearer: string) {
@@ -439,7 +510,7 @@ export function defineTeamsChange(spec: TeamsChangeSpec) {
       return reader.prepareMail(grant, controller, async (throttle): Promise<EffectOutcome> => {
         current.recheck();
         try {
-          return await outcome(await send(request, throttle), status, current.values);
+          return await outcome(await send(request, throttle), status, current.values, current.verifyCreated);
         } catch {
           return { status: "Unknown" };
         }
