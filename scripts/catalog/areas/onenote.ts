@@ -240,7 +240,25 @@ function pageChange(op: "onenote.createPage" | "onenote.appendPage"): Resolution
   };
 }
 
+function containerChange(op: "onenote.createNotebook" | "onenote.createSection" | "onenote.createSectionGroup", sourceId: string): Resolution {
+  const change = changes.find(entry => entry.operation.op === op);
+  if (!change) throw new Error("Missing OneNote change " + op);
+  return {
+    ...change.transport, transportId: op, kind: "selected", sourceId, familyEffect: "create",
+    reason: op === "onenote.createNotebook"
+      ? "The notebook POST accepts a display name at the signed-in user’s default OneNote location. No destination or sharing settings are accepted."
+      : "The documented notebook child POST accepts a display name. Only a notebook listed under the Owner role is eligible.",
+    preflights: change.preflights.map(read => ({
+      ...read, transportId: read.id, sourceId: "v1.0:me.onenote.GetNotebooks",
+      reason: "Check the notebook ID, Owner role, sharing status, name and modification time before approval and again before submission.",
+    })),
+  };
+}
+
 export const resolutions: readonly Resolution[] = [
+  containerChange("onenote.createNotebook", "v1.0:me.onenote.CreateNotebooks"),
+  containerChange("onenote.createSection", "v1.0:me.onenote.notebooks.CreateSections"),
+  containerChange("onenote.createSectionGroup", "v1.0:me.onenote.notebooks.CreateSectionGroups"),
   pageChange("onenote.createPage"),
   pageChange("onenote.appendPage"),
   pageText(),
