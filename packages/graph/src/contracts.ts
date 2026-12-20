@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { GraphError, object, type Operation } from "./mail.ts";
 import { fieldName, identifier, identifiers, projection, type Fields } from "./projection.ts";
+import { referenceExample, referencePattern, validateConsumers, type ReferenceRules } from "./references.ts";
 
 const inputs = {
   ...identifiers,
@@ -12,14 +13,14 @@ const inputs = {
 };
 export type Arg = keyof typeof inputs;
 type Bindings = Readonly<Record<string, string>>;
-export type ReadSpec = {
+export type ReadSpec = ReferenceRules & {
   op: string; topic: string; source: string; label: Operation["label"]; description: string;
   terms: string; example: Record<string, unknown>; revision: string; scope: string; target: string; effect: "read";
   version: "v1.0" | "beta"; path: string; operationId: string; documentation: string;
   fields: Fields; paging: "single" | "page"; args?: Readonly<Record<string, Arg>>; ids?: Bindings;
 } & (
   { method: "GET"; skipSelect?: true; skipTop?: true; pagingKey?: "$skip" | "$skiptoken" | "$skipToken";
-    matchArgs?: Bindings; filter?: { field: string; op: "eq" | "ge" | "le"; arg: string } } |
+    ownDrive?: true; localItem?: true; matchArgs?: Bindings; filter?: { field: string; op: "eq" | "ge" | "le"; arg: string } } |
   { method: "POST"; sideEffectFree: string; body: Bindings }
 );
 
@@ -42,6 +43,11 @@ function matches(actual: unknown, expected: unknown, type: Arg | undefined, op: 
     (op === "ge" ? actual >= expected : actual <= expected);
 }
 
+function property(value: unknown, parts: string[]) {
+  for (const part of parts) value = object(value) && Object.hasOwn(value, part) ? value[part] : undefined;
+  return value;
+}
+
 function parameters(spec: ReadSpec) {
   const { args = {}, ids = {} } = spec;
   const shape: Record<string, z.ZodType> = {};
@@ -58,10 +64,11 @@ function parameters(spec: ReadSpec) {
   requireSpec(parts.shift() === "" && fieldName(spec.target) && parts[0] === spec.target);
   for (const segment of parts) {
     if (/^[a-zA-Z][a-zA-Z0-9_.-]*$/.test(segment)) continue;
-    const slot = /^\{([a-zA-Z][\w-]*)\}$/.exec(segment)?.[1];
+    const slot = /^\{([a-zA-Z][\w-]*|id\|name)\}$/.exec(segment)?.[1];
     requireSpec(slot && Object.hasOwn(ids, slot));
     const key = ids[slot];
     requireSpec(key && identifier(args[key]));
+    if (slot === "id|name") requireSpec(args[key] === "bracedGuid");
     slots.add(slot);
     bound.add(key);
   }
@@ -77,15 +84,27 @@ function parameters(spec: ReadSpec) {
     requireSpec(spec.skipTop === undefined || (spec.skipTop === true && spec.paging === "page"));
     requireSpec(spec.pagingKey === undefined || (spec.paging === "page" &&
       ["$skip", "$skiptoken", "$skipToken"].includes(spec.pagingKey)));
+    if (spec.ownDrive !== undefined) {
+      requireSpec(spec.ownDrive === true && spec.path === "/me/drives" && spec.fields.id === "driveId" &&
+        spec.produces?.field === "id" && !spec.fields.owner);
+    }
+    if (spec.localItem !== undefined) {
+      const drive = spec.matchArgs?.["parentReference.driveId"];
+      const slot = /^\/drives\/\{([\w-]+)\}\//.exec(spec.path)?.[1];
+      requireSpec(spec.localItem === true && slot && drive && ids[slot] === drive && args[drive] === "driveId" &&
+        spec.consumes?.[drive] && !spec.fields.remoteItem && !spec.fields.parentReference);
+    }
     for (const [path, key] of Object.entries(spec.matchArgs ?? {})) {
       const parts = path.split(".");
       requireSpec(parts.length <= 6 && parts.every(fieldName) && Object.values(ids).includes(key));
     }
     if (spec.filter) {
       const { field, op, arg } = spec.filter;
-      requireSpec(fieldName(field) && ["eq", "ge", "le"].includes(op) && Object.hasOwn(args, arg));
+      const parts = field.split("/");
+      requireSpec(parts.length <= 6 && parts.every(key => fieldName(key) && key !== "optional" && key !== "nullable") &&
+        ["eq", "ge", "le"].includes(op) && Object.hasOwn(args, arg));
       const type = args[arg];
-      const output = spec.fields[field];
+      const output = property(spec.fields, parts);
       requireSpec(op === "eq" || type === "integer" || type === "dateTime");
       requireSpec(type === "integer" ? output === "number" : type === "boolean" ? output === "boolean" :
         output === "string" || output === "id");
@@ -112,39 +131,72 @@ export function defineRead(descriptor: ReadSpec) {
   requireSpec(schema.safeParse(spec.example).success);
   const fields = projection(spec.fields);
   const single = paging === "single";
-  const last = single && method === "GET" && /\{([\w-]+)\}$/.exec(path)?.[1];
+  const last = single && method === "GET" && /\{([\w-]+|id\|name)\}$/.exec(path)?.[1];
   const itemKey = last && spec.ids?.[last];
   if (itemKey) requireSpec(spec.fields.id === spec.args?.[itemKey] ||
     (spec.fields.id === "id" && spec.args?.[itemKey] === "guid"));
+  const keys = [...new Set(Object.values(spec.ids ?? {}))];
+  const { produces, consumes } = spec;
+  const shape = { ...schema.shape };
+  const example = { ...spec.example };
+  if (produces) {
+    requireSpec(produces.kind && identifier(spec.fields[produces.field]) && keys.length <= 4);
+    Object.freeze(produces);
+  }
+  if (consumes) {
+    validateConsumers(consumes, keys);
+    for (const [key, rule] of Object.entries(consumes)) {
+      shape[key] = z.string().regex(referencePattern).describe("Reference from " + rule.from.join(" or "));
+      example[key] = referenceExample;
+      Object.freeze(rule.from);
+      Object.freeze(rule.parents);
+      Object.freeze(rule);
+    }
+    Object.freeze(consumes);
+  }
+  const external = consumes ? z.strictObject(shape) : schema;
+  const references = produces || consumes ? Object.freeze({
+    produces, consumes, itemKey, parents: Object.freeze(keys.filter(key => key !== itemKey)),
+    parse(value: unknown) {
+      const result = external.safeParse(value);
+      if (!result.success) throw new GraphError("invalid_arguments");
+      return result.data;
+    },
+  }) : undefined;
   const checks = Object.entries(spec.method === "GET" ? spec.matchArgs ?? {} : {});
   const select = new Set(fields.select.split(","));
   for (const [name] of checks) select.add(name.split(".")[0] ?? "");
+  if (spec.method === "GET" && spec.ownDrive) {
+    select.add("owner");
+    select.add("driveType");
+  }
+  if (spec.method === "GET" && spec.localItem) select.add("remoteItem");
   const continuation = !single && method === "GET";
   const result = `{items:${fields.type}[],complete:boolean${continuation ? ",cursor?:string" : ""}}`;
   const operation: Operation & { terms: string; example: Record<string, unknown> } = {
     op, right: op, effect, topic: spec.topic, source: spec.source, label: spec.label, terms: spec.terms,
-    example: spec.example, args: z.toJSONSchema(schema), result, signature: `${op}(${params}) -> ${result}`,
+    example, args: z.toJSONSchema(external), result, signature: `${op}(${params}) -> ${result}`,
     js: `"${op}"(args:{${params}}${continuation ? ",cursor?:string" : ""}):Promise<${result}>`,
   };
   const transport = {
     id: op, version, method, path, operationId, documentation, scope, target, effect, authority: op,
     projection: JSON.stringify(spec.fields), paging,
     ...(spec.method === "POST" && { sideEffectFree: spec.sideEffectFree }),
-    preconditions: JSON.stringify({ args: spec.args, ids: spec.ids,
+    preconditions: JSON.stringify({ args: spec.args, ids: spec.ids, produces, consumes,
       ...(spec.method === "GET" ? { filter: spec.filter, skipSelect: spec.skipSelect,
-        skipTop: spec.skipTop, pagingKey: spec.pagingKey, matchArgs: spec.matchArgs } : { body: spec.body }) }),
+        ownDrive: spec.ownDrive, localItem: spec.localItem, skipTop: spec.skipTop, pagingKey: spec.pagingKey, matchArgs: spec.matchArgs } : { body: spec.body }) }),
   };
   const limits = createHash("sha256").update(JSON.stringify(transport)).digest("base64url");
   const right = Object.freeze({
     id: op, revision, effect, label: spec.label.en, description: spec.description, scopes: Object.freeze([scope]), limits,
   });
 
-  function plan(value: unknown) {
+  function plan(value: unknown, identity?: { oid: string }) {
     if (!object(value)) throw new GraphError("invalid_arguments");
     const parsed = schema.safeParse(value);
     if (!parsed.success) throw new GraphError("invalid_arguments");
     const args = parsed.data;
-    const resolved = path.replace(/\{([\w-]+)\}/g, (_, slot: string) => {
+    const resolved = path.replace(/\{([\w-]+|id\|name)\}/g, (_, slot: string) => {
       const key = spec.ids?.[slot];
       const segment = key && args[key];
       if (typeof segment !== "string") throw new GraphError("invalid_arguments");
@@ -167,16 +219,23 @@ export function defineRead(descriptor: ReadSpec) {
       if (new TextEncoder().encode(body).length > 16_384) throw new GraphError("too_large");
     }
     function project(row: unknown) {
+      if (spec.method === "GET" && spec.ownDrive) {
+        const owner = property(row, ["owner", "user", "id"]);
+        const type = property(row, ["driveType"]);
+        if (typeof owner !== "string" || !owner || owner.toLowerCase() !== identity?.oid.toLowerCase() ||
+          (type !== "personal" && type !== "business")) throw new GraphError("provider_error");
+      }
+      if (spec.method === "GET" && spec.localItem && property(row, ["remoteItem"]) != null) {
+        throw new GraphError("provider_error");
+      }
       for (const [name, key] of checks) {
-        let actual = row;
-        for (const part of name.split(".")) actual = object(actual) ? actual[part] : undefined;
-        if (actual !== args[key]) throw new GraphError("provider_error");
+        if (property(row, name.split(".")) !== args[key]) throw new GraphError("provider_error");
       }
       const item = fields.project(row);
       if (itemKey && item.id !== args[itemKey]) throw new GraphError("provider_error");
       if (spec.method === "GET" && spec.filter) {
         const { field, arg, op } = spec.filter;
-        if (!matches(item[field], args[arg], spec.args?.[arg], op)) throw new GraphError("provider_error");
+        if (!matches(property(item, field.split("/")), args[arg], spec.args?.[arg], op)) throw new GraphError("provider_error");
       }
       return item;
     }
@@ -184,7 +243,7 @@ export function defineRead(descriptor: ReadSpec) {
     return { url, method, body, single, size, project, skipTop, pagingKey };
   }
 
-  const contract = Object.freeze({ operation: Object.freeze(operation), right, transport: Object.freeze(transport), plan });
+  const contract = Object.freeze({ operation: Object.freeze(operation), right, transport: Object.freeze(transport), plan, references });
   contracts.add(contract);
   return contract;
 }

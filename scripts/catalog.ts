@@ -5,7 +5,9 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { documentationSource, families, type Area, type Evidence, type Source } from "./catalog/families.ts";
-import { resolveSources, trustedReads, verifyCoverage, type Resolution } from "./catalog/resolution.ts";
+import { extraReads } from "../packages/graph/src/registry.ts";
+import { extraChanges } from "../packages/graph/src/effect-registry.ts";
+import { resolveSources, trustedChanges, trustedReads, verifyCoverage, type Resolution } from "./catalog/resolution.ts";
 import { provenance } from "./catalog/provenance.ts";
 import { scope } from "./catalog/scope.ts";
 import { reference, reconcile, template, verbs, type Omission } from "./catalog/docs.ts";
@@ -161,6 +163,15 @@ export function inventory(
       const sink = status === "review" ? pendingSources?.sources : auxiliary ? pendingSources?.auxiliary : undefined;
       if (sink) {
         assert(parameters.every(p => typeof p === "string"), "invalid parameter evidence");
+        const detail = object(operation);
+        const url = object(detail.externalDocs ?? {}).url;
+        const { version: retirement, removalDate, description } = object(detail["x-ms-deprecation"] ?? {});
+        if (typeof url === "string" || typeof retirement === "string" || typeof removalDate === "string") {
+          pendingSources?.operationEvidence?.set(version + ":" + operationId, {
+            ...(typeof url === "string" && { url }), ...(typeof retirement === "string" && { retirement }),
+            ...(typeof removalDate === "string" && { removalDate }), ...(typeof description === "string" && { description }),
+          });
+        }
         sink.push({
           id: version + ":" + operationId, kind: "operation", version, method, path, operationId,
           topic, subgroup, grouped, selector: row.selector, unusual: row.unusual, scopes: row.scopes,
@@ -250,9 +261,8 @@ async function familyReport(evidence: Evidence, mode: string) {
   const groups = families(areas, sources);
   if (mode === "--families") return { ...pins, pageScopes: Object.fromEntries(pageScopes), families: groups };
 
-  const registry = join(import.meta.dirname, "../packages/graph/src/registry.ts");
-  assert(existsSync(registry), "missing trusted read registry");
-  const transports = trustedReads((await import(registry)).extraReads);
+  const reads = trustedReads(extraReads);
+  const transports = [...reads, ...trustedChanges(extraChanges, reads)];
   const all = resolveSources(groups, pageScopes, transports, proofs, evidence.auxiliary);
   const decisions = all.filter(d => d.kind !== "reuse");
   const reuses = all.filter(d => d.kind === "reuse");
@@ -279,7 +289,7 @@ async function check(stable: string, beta: string, archive: string, mode?: strin
     const rows: Row[] = [];
     const listing: object[] = [];
     const evidence: Evidence | undefined = mode && ["--families", "--coverage", "--resolutions", "--provenance"].includes(mode)
-      ? { sources: [], pageScopes: new Map(), unsupported: new Set(), auxiliary: [] } : undefined;
+      ? { sources: [], pageScopes: new Map(), unsupported: new Set(), auxiliary: [], operationEvidence: new Map() } : undefined;
     const gaps: Gap[] = [];
     const results = versions.map(version => {
       const tableDir = join(dir, tables(version));

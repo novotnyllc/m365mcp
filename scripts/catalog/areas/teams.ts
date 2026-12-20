@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { reads } from "../../../packages/graph/src/reads/teams.ts";
 import type { Area, Family, Rule, Source } from "../families.ts";
+import type { Resolution } from "../resolution.ts";
 
 // Index review questions by complete method and path shape. Only parameter names
 // disappear here. The compiler retains each original source, including its inputs.
@@ -537,3 +539,48 @@ export const area: Area = { topic: "Teams", rules: [
   }),
   rule("documentation", "", "documented request", gaps, "documentation"),
 ] };
+
+// Only pairs checked against both request pages and both metadata pins belong
+// here. A different navigation path or projection needs a separate decision.
+function pair(operationId: string, reason: string): Resolution[] {
+  const transport = reads.find(read => read.transport.operationId === operationId)?.transport;
+  assert(transport && transport.version === "v1.0");
+  const { id: transportId, method, path, scope, documentation, target, effect, authority, projection,
+    paging, preconditions } = transport;
+  const evidence = { transportId, method, path, scope, documentation, target, effect, authority,
+    projection, paging, preconditions };
+  return [
+    { ...evidence, kind: "selected", sourceId: "v1.0:" + operationId, version: "v1.0", reason },
+    { ...evidence, kind: "alternate", sourceId: "beta:" + operationId, version: "beta",
+      reason: "Both versions support the same delegated request for this projection. " + reason },
+  ];
+}
+
+export const resolutions: readonly Resolution[] = [
+  ...pair("me.ListJoinedTeams",
+    "Direct teams of the signed-in user supply team references, names and archive state without OData options."),
+  ...pair("me.GetPresence",
+    "The global endpoint returns the signed-in user's availability and activity in a single response."),
+  ...pair("teams.ListMembers",
+    "The joined team roster supports selecting names and roles with bounded pages."),
+  ...pair("teams.ListChannels",
+    "The joined team's visible hosted channels support selection of IDs, names and membership types without a page size."),
+  ...pair("teams.GetPrimaryChannel",
+    "The primary channel supports the same selected identity, name and membership type in one joined team."),
+  ...pair("teams.ListIncomingChannels",
+    "The recipient team can list incoming names and membership types without paging arguments or host identifiers."),
+  ...pair("teams.channels.ListMembers",
+    "The direct channel roster supports bounded name and role pages within one team and channel."),
+  ...pair("teams.channels.ListAllMembers",
+    "Direct and indirect members share the selected name and role fields. The request omits an unsupported page size."),
+  ...pair("chats.chat.ListChat",
+    "Delegated chat listing targets the signed-in user. Use bounded pages for chat references, types and timestamps."),
+  ...pair("chats.ListMembers",
+    "The signed-in user's chat reference scopes the participant names and roles. Neither version supports OData options."),
+  ...pair("chats.ListMessages",
+    "Both chat message lists support a page size and return the chat ID for verification before projecting types and times."),
+  ...pair("teams.channels.ListMessages",
+    "Top-level posts support bounded pages and identify the parent team and channel. Omit reply expansion and content."),
+  ...pair("teams.channels.messages.ListReplies",
+    "The channel reply route supports bounded pages with team, channel and post checks. Bot chat replies are distinct."),
+];

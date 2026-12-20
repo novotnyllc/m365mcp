@@ -266,3 +266,64 @@ test("queryless pages have a hard row bound and can pin one continuation spellin
   key = "$skiptoken";
   await assert.rejects(reader.read(grant, list.op, { listId: "A" }), { code: "provider_error" });
 });
+
+test("drive ownership and local parent checks run before projection or reference issuance", async t => {
+  const drive = defineRead({ ...list, path: "/me/drives", args: {}, ids: {}, filter: undefined, example: {},
+    ownDrive: true, fields: { id: "driveId", driveType: "string" }, produces: { field: "id", kind: "fixture.drive" } });
+  const id = "b!ab_-9876";
+  let owner = "other";
+  let driveType = "business";
+  const { reader, grant, calls } = fixture(t, drive, () =>
+    Response.json({ value: [{ id, driveType, owner: { user: { id: owner } } }] }));
+  await assert.rejects(reader.read(grant, list.op, {}), { code: "provider_error" });
+  owner = grant.identity.oid;
+  driveType = "documentLibrary";
+  await assert.rejects(reader.read(grant, list.op, {}), { code: "provider_error" });
+  driveType = "business";
+  const page = await reader.read(grant, list.op, {});
+  assert.doesNotMatch(JSON.stringify(page), /ab_-9876|owner|subject/);
+  assert.equal(new URL(calls[0]?.url ?? "").searchParams.get("$select"), "id,driveType,owner");
+  const files = { ...list, path: "/drives/{drive-id}/root/children", target: "drives", ids: { "drive-id": "driveId" },
+    args: { driveId: "driveId" }, filter: undefined, example: { driveId: id }, fields: { id: "driveItemId" },
+    localItem: true, consumes: { driveId: { kind: "fixture.drive", from: [list.op] } },
+    matchArgs: { "parentReference.driveId": "driveId" } } as const;
+  const step = defineRead(files).plan(files.example);
+  assert.equal(step.url.pathname, "/beta/drives/b!ab_-9876/root/children");
+  assert.equal(step.url.searchParams.get("$select"), "id,parentReference,remoteItem");
+  const item = { id: "abcd!23", parentReference: { driveId: id } };
+  assert.deepEqual(step.project(item), { id: item.id });
+  for (const bad of [{ remoteItem: {} }, { remoteItem: false }, { parentReference: { driveId: "other" } },
+    { parentReference: null }, { id: "abc!1/2" }]) {
+    assert.throws(() => step.project({ ...item, ...bad }), { code: "provider_error" });
+  }
+  assert.throws(() => defineRead({ ...files, matchArgs: {} }));
+  assert.throws(() => defineRead({ ...files, fields: { ...files.fields, remoteItem: "string" } }));
+});
+
+test("braced worksheet GUIDs stay on one path segment and cannot switch to names", () => {
+  const sheetId = "{AAAAAAAA-0000-0000-0000-000000000001}";
+  const sheet = defineRead({ ...list, path: "/me/worksheets/{id|name}", paging: "single",
+    fields: { id: "bracedGuid" }, args: { sheetId: "bracedGuid" }, ids: { "id|name": "sheetId" },
+    example: { sheetId }, filter: undefined });
+  const step = sheet.plan({ sheetId });
+  assert.equal(step.url.pathname, "/beta/me/worksheets/" + encodeURIComponent(sheetId));
+  assert.deepEqual(step.project({ id: sheetId }), { id: sheetId });
+  for (const bad of ["Sheet1", sheetId + "/table", encodeURIComponent(sheetId), sheetId.slice(1, -1)]) {
+    assert.throws(() => sheet.plan({ sheetId: bad }), { code: "invalid_arguments" });
+  }
+});
+
+test("nested meeting ID filters verify the returned scalar and strip the passcode", () => {
+  const find = { ...list, path: "/me/onlineMeetings", args: { meetingId: "id" }, ids: {},
+    fields: { id: "id", joinMeetingIdSettings: { joinMeetingId: "id" } },
+    example: { meetingId: "1234567890" }, skipSelect: true, skipTop: true,
+    filter: { field: "joinMeetingIdSettings/joinMeetingId", op: "eq", arg: "meetingId" } } as const;
+  const step = defineRead(find).plan(find.example);
+  assert.deepEqual(Object.fromEntries(step.url.searchParams), { $filter: "joinMeetingIdSettings/joinMeetingId eq '1234567890'" });
+  const row = { id: "y", joinMeetingIdSettings: { joinMeetingId: "1234567890" } };
+  assert.deepEqual(step.project({ ...row, joinMeetingIdSettings: { ...row.joinMeetingIdSettings, passcode: "SECRET" } }), row);
+  assert.throws(() => step.project({ ...row, joinMeetingIdSettings: { joinMeetingId: "other" } }), { code: "provider_error" });
+  for (const field of ["joinMeetingIdSettings/passcode", "joinMeetingIdSettings/../id", "joinMeetingIdSettings/any(x)"]) {
+    assert.throws(() => defineRead({ ...find, filter: { ...find.filter, field } }));
+  }
+});
