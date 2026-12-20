@@ -5,7 +5,7 @@ import { librarySources } from "./catalog/resolution-libraries.ts";
 import { assertEligibleCounterparts } from "./catalog/eligibility.ts";
 import { calendarDelegation, calendarWindowDelegation, contactDelegation, sharedCalendar, sharedContacts } from "./catalog/provenance-delegated.ts";
 import { reviewedVersions } from "./catalog/resolution-versions.ts";
-import { chatSelfEvidence, selfEvidence } from "./catalog/provenance-self.ts";
+import { chatSelfEvidence, recentSelfEvidence, selfEvidence } from "./catalog/provenance-self.ts";
 import { modelIndex } from "./catalog/provenance-models.ts";
 import assert from "node:assert/strict";
 import { assertGrantPages } from "./catalog/eligibility-grants.ts";
@@ -295,7 +295,8 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
   const placeLinks = versions.flatMap(v => placeEvidence(v, readFileSync(join(resourceDir(v), "../api/place-list.md"), "utf8"), evidence));
   const selfLinks = versions.flatMap(v => {
     const page = (slug: string) => readFileSync(join(resourceDir(v), "../api/" + slug + ".md"), "utf8");
-    return [...selfEvidence(v, page, evidence), chatSelfEvidence(v, page("chat-list"), evidence)];
+    return [...selfEvidence(v, page, evidence), chatSelfEvidence(v, page("chat-list"), evidence),
+      recentSelfEvidence(v, page("notebook-getrecentnotebooks"), evidence)];
   });
   for (const link of selfLinks) pageScopes.set(link.key, [link.scope]);
   const rootLinks = [ownRootEvidence(file("../api/driveitem-get.md"), evidence)];

@@ -64,3 +64,30 @@ export function chatSelfEvidence(version: string, page: string, { sources, pageS
   assert(schema && schema === groupSchemas?.get(second.id), "different chat response " + pageId);
   return { pageId, sourceId: second.id, anchorId: first.id, key: pageId + "#self:" + second.id, scope };
 }
+
+const recent = "/onenote/notebooks/getRecentNotebooks(includePersonalNotebooks={includePersonalNotebooks})";
+export const ownRecent = {
+  authority: "onenote.me.recent", slug: "notebook-getrecentnotebooks", own: "me.onenote.notebooks.getRecentNotebooks",
+  user: "users.user.onenote.notebooks.getRecentNotebooks", path: "/me" + recent, alias: "/users/{user-id}" + recent,
+  scope: "Notes.Read.All",
+};
+
+export function recentSelfEvidence(version: string, page: string, { sources, pageScopes, groupSchemas }: Evidence) {
+  const { own, user, path, alias, scope, slug } = ownRecent;
+  const pageId = version + ":api/" + slug + ".md";
+  const lines = page.split(/\r?\n/);
+  const self = "The `{id | userPrincipalName}` for the user must match the user encoded in the authorization token used to make the request.";
+  assert((version === "v1.0" || version === "beta") && lines.includes(self) && lines.includes("GET " + path) &&
+    lines.includes("GET " + alias.replace("{user-id}", "{id | userPrincipalName}")) &&
+    pageScopes.get(pageId)?.includes(scope), "missing signed-in OneNote selector evidence");
+  const a = sources.find(s => s.id === version + ":" + own);
+  const b = sources.find(s => s.id === version + ":" + user);
+  assert(a?.kind === "operation" && b?.kind === "operation" && a.path === path && b.path === alias &&
+    a.operationId === own && b.operationId === user && a.selector === "me" && b.selector === "users" &&
+    a.parameters.includes("includePersonalNotebooks") && [a, b].every(s => s.topic === "OneNote" &&
+      s.method === "GET" && !s.body && s.version === version && s.scopes.includes(scope) && s.documentation.includes(slug)));
+  assert.deepEqual(b.parameters, ["user-id", ...a.parameters]);
+  assert.deepEqual(b.scopes, a.scopes);
+  assert(groupSchemas?.get(a.id) && groupSchemas.get(a.id) === groupSchemas.get(b.id), "different recent notebook responses");
+  return { pageId, sourceId: b.id, anchorId: a.id, key: pageId + "#self:" + b.id, scope };
+}

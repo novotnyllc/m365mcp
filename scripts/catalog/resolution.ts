@@ -6,7 +6,7 @@ import { isChangeContract } from "../../packages/graph/src/change.ts";
 import { isReadContract } from "../../packages/graph/src/contracts.ts";
 import { operations, rights } from "../../packages/graph/src/mail.ts";
 import { effectRights, removalRight } from "../../packages/graph/src/mail-effect-contracts.ts";
-import { ownChats, workPlans } from "./provenance-self.ts";
+import { ownChats, ownRecent, workPlans } from "./provenance-self.ts";
 import { scalarFunction } from "./provenance-functions.ts";
 import { membershipEvidence } from "./resolution-membership.ts";
 import { profilePair, profilePairs } from "./resolution-profile.ts";
@@ -334,8 +334,9 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
     validateCandidate(binding.source, proof, pages);
     if (proof.kind === "alias" && proof.target === "users" && entry.transport.target === "me") {
       const chats = proof.sourceId === proof.version + ":" + ownChats.user;
-      const topic = chats ? "Teams" : "Calendar";
-      const row = chats ? ownChats : workPlans.find(plan => proof.sourceId === proof.version + ":" + plan.user);
+      const recent = proof.sourceId === proof.version + ":" + ownRecent.user;
+      const topic = recent ? "OneNote" : chats ? "Teams" : "Calendar";
+      const row = recent ? ownRecent : chats ? ownChats : workPlans.find(plan => proof.sourceId === proof.version + ":" + plan.user);
       const canonical = byTopic.get(topic)?.find(candidate => candidate.sourceId === proof.version + ":" + row?.own);
       const { transport, anchor } = entry;
       const args = JSON.parse(transport.preconditions);
@@ -347,10 +348,15 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
         transport.version === "v1.0" && transport.method === "GET" && transport.effect === "read" &&
         !args.ids && !args.consumes && !proof.familyEffect && !proof.siblings && !proof.preflights &&
         binding.group.topic === topic && anchor.group.topic === topic &&
-        binding.group.target === (chats ? "selected user / chats" : "specified user mailbox") &&
-        anchor.group.target === (chats ? "signed-in user / chats" : "signed-in mailbox") && binding.group.task === anchor.group.task &&
+        binding.group.target === (recent ? "OneNote of user by ID" : chats ? "selected user / chats" : "specified user mailbox") &&
+        anchor.group.target === (recent ? "own OneNote" : chats ? "signed-in user / chats" : "signed-in mailbox") && binding.group.task === anchor.group.task &&
         binding.group.effect === "read", "unverified signed-in selector alias");
-      if (chats) {
+      if (recent) {
+        assert(transport.paging === "page" && transport.scope === ownRecent.scope);
+        assert.deepEqual(JSON.parse(transport.projection), { displayName: "string" });
+        assert.deepEqual(args, { args: { includePersonalNotebooks: "boolean" }, skipSelect: true,
+          noteLocation: { expand: [], recent: true }, pagingKey: "$skip" });
+      } else if (chats) {
         assert(transport.paging === "page" && transport.scope === ownChats.scope);
         assert.deepEqual(JSON.parse(transport.projection), { id: "teamsChatId", chatType: "string",
           lastUpdatedDateTime: { nullable: "string" }, viewpoint: { isHidden: "boolean" } });

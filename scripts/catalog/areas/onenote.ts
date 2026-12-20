@@ -1,3 +1,5 @@
+import { locationReads } from "../../../packages/graph/src/reads/onenote-locations.ts";
+import { ownRecent } from "../provenance-self.ts";
 import { changes } from "../../../packages/graph/src/changes/onenote.ts";
 import { reads, resourceReads } from "../../../packages/graph/src/reads/onenote.ts";
 import type { Resolution } from "../resolution.ts";
@@ -7,7 +9,7 @@ const ID = "\\{[^{}/]*\\}";
 const BY_PATH = "/getByPath\\(path='" + ID + "'\\)";
 const isId = (segment: string) => new RegExp("^" + ID + "$").test(segment);
 
-// Owner selectors stay separate targets: no selector is treated as an alias of another.
+// Keep target classification separate even for a provably self-only function.
 const prefixes: readonly (readonly [string, string])[] = [
   ["/me", "own OneNote"],
   ["/users/" + ID, "OneNote of user by ID"],
@@ -269,7 +271,30 @@ function containerChange(op: "onenote.createNotebook" | "onenote.createSection" 
   };
 }
 
+function locationProofs(): Resolution[] {
+  const result: Resolution[] = [];
+  for (const { transport } of locationReads) {
+    const boundary = transport.target === "groups" ? "Check direct group membership before and after the read."
+      : transport.target === "sites" ? "Match the selected nonpersonal site, tenant, collection and web before and after the read."
+      : transport.id === ownRecent.authority ? "Use the signed-in recent list only, with the explicit personal notebook flag."
+      : "This separately authorized list spans accessible notebooks, including notebooks shared with the signed-in user.";
+    for (const version of ["v1.0", "beta"] as const) {
+      const documentation = version === "beta" && transport.documentation === "onenotesection-get" ? "section-get" : transport.documentation;
+      const { id, operationId, ...contract } = transport;
+      const proof = { ...contract, transportId: id, sourceId: version + ":" + operationId,
+        documentation, version, reason: "The documented GET supports delegated Notes.Read.All. " + boundary };
+      result.push({ ...proof, kind: version === "beta" ? "alternate" : "selected" });
+      if (transport.id === ownRecent.authority) result.push({
+        ...proof, kind: "alias", sourceId: version + ":" + ownRecent.user, target: "users", path: ownRecent.alias,
+        reason: "The recent notebook reference explicitly limits the user ID to the token subject. Only the signed-in route is used.",
+      });
+    }
+  }
+  return result;
+}
+
 export const resolutions: readonly Resolution[] = [
+  ...locationProofs(),
   containerChange("onenote.createNotebook", "v1.0:me.onenote.CreateNotebooks"),
   containerChange("onenote.createSection", "v1.0:me.onenote.notebooks.CreateSections"),
   containerChange("onenote.createSectionGroup", "v1.0:me.onenote.notebooks.CreateSectionGroups"),
