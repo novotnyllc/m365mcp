@@ -12,11 +12,12 @@ const textFields = {
   id: "id", text: "string", createdDateTime: nullable, lastModifiedDateTime: nullable,
   mentions: [{ mentionText: "string" }], attachments: [{ name: nullable, contentType: nullable }],
 };
+const chatMessageId = { kind: "teams.chatMessage", from: ["teams.chatMessages"], parents: ["chatId"] };
 const chatMessage = {
   op: "teams.chatMessage", operationId: "chats.GetMessages", path: chat + "/messages/{chatMessage-id}",
   scope: "Chat.Read", args: { chatId: "teamsChatId", messageId: "id" },
   ids: { "chat-id": "chatId", "chatMessage-id": "messageId" }, matchArgs: { chatId: "chatId" },
-  consumes: { chatId, messageId: { kind: "teams.chatMessage", from: ["teams.chatMessages"], parents: ["chatId"] } },
+  consumes: { chatId, messageId: { ...chatMessageId, from: ["teams.chatMessages", "teams.pinnedMessages"] } },
 };
 const channelPost = {
   op: "teams.post", operationId: "teams.channels.GetMessages", path: post, scope: "ChannelMessage.Read.All",
@@ -46,7 +47,35 @@ const member = {
   produces: { field: "userId", kind: "teams.participant" },
 };
 
+// A pin is the underlying chat message ID. Inline content IDs are a separate
+// resource and must stay opaque even when their value encodes a location.
+const references = [
+  {
+    op: "teams.pinnedMessages", operationId: "chats.ListPinnedMessages", path: chat + "/pinnedMessages",
+    documentation: "chat-list-pinnedmessages", scope: "Chat.Read", args: { chatId: "teamsChatId" },
+    ids: { "chat-id": "chatId" }, consumes: { chatId }, produces: { field: "id", kind: "teams.chatMessage" },
+  },
+  ...([
+    [chatMessage, "teams.chatHosted", "chats.messages.ListHostedContents"],
+    [channelPost, "teams.postHosted", "teams.channels.messages.ListHostedContents"],
+    [channelReply, "teams.replyHosted", "teams.channels.messages.replies.ListHostedContents"],
+  ] as const).map(([parent, op, operationId]) => ({
+    op, operationId, path: parent.path + "/hostedContents", documentation: "chatmessage-list-hostedcontents",
+    scope: parent.scope, args: parent.args, ids: parent.ids,
+    consumes: parent === chatMessage ? { chatId, messageId: chatMessageId } : parent.consumes,
+    produces: { field: "id", kind: op },
+  })),
+];
+
 export function validateTeams(spec: ReadSpec) {
+  const reference = references.find(route => route.op === spec.op || route.path === spec.path);
+  if (reference) {
+    const expected = { ...reference, fields: { id: "id" } };
+    if (spec.method !== "GET" || spec.version !== "v1.0" || spec.paging !== "page" || !spec.skipTop || !spec.skipSelect ||
+        spec.teamsUser || spec.teamsText || spec.filter || spec.matchArgs || Object.entries(expected).some(([key, value]) =>
+          JSON.stringify(spec[key as keyof typeof spec]) !== JSON.stringify(value))) throw new Error("Invalid Teams reference list");
+    return;
+  }
   const message = [chatMessage, channelPost, channelReply].find(route => route.op === spec.op || route.path === spec.path);
   const participant = spec.op === member.op || spec.path === member.path || spec.produces?.kind === member.produces.kind;
   if (!message && !participant && !("teamsText" in spec || "teamsUser" in spec)) return;
@@ -104,8 +133,7 @@ function plain(value: unknown, body = false) {
 
 const timestamp = z.iso.datetime({ offset: true }).nullable();
 export function checkHostedType(row: unknown) {
-  if (!object(row) || (row.contentType !== null && (typeof row.contentType !== "string" ||
-      !/^[a-z0-9.+_-]{1,100}\/[a-z0-9.+_-]{1,100}$/i.test(row.contentType)))) invalid();
+  if (!object(row) || row.contentType != null || row.contentBytes != null) invalid();
 }
 
 export function teamsMessage(row: unknown, op: string) {

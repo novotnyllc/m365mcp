@@ -16,7 +16,7 @@ const message = {
   documentation: "chatmessage-get", path: "/chats/{chat-id}/messages/{chatMessage-id}", scope: "Chat.Read",
   args: { chatId: "teamsChatId", messageId: "id" }, ids: { "chat-id": "chatId", "chatMessage-id": "messageId" },
   example: { chatId, messageId: "123" }, matchArgs: { chatId: "chatId" },
-  consumes: { chatId: chat, messageId: { kind: "teams.chatMessage", from: ["teams.chatMessages"], parents: ["chatId"] } },
+  consumes: { chatId: chat, messageId: { kind: "teams.chatMessage", from: ["teams.chatMessages", "teams.pinnedMessages"], parents: ["chatId"] } },
   fields: { id: "id", text: "string", createdDateTime: nullable, lastModifiedDateTime: nullable,
     mentions: [{ mentionText: "string" }], attachments: [{ name: nullable, contentType: nullable }] },
 } as const;
@@ -33,7 +33,7 @@ test("Teams message text is generated only from a verified message in the select
   const read = defineRead(message);
   assert.equal(JSON.parse(read.transport.preconditions).teamsText, true);
   assert.throws(() => read.references?.parse(message.example), { code: "invalid_arguments" });
-  assert.deepEqual(read.right.requiresAny, [["teams.chats"], ["teams.chatMessages"]]);
+  assert.deepEqual(read.right.requiresAny, [["teams.chats"], ["teams.chatMessages", "teams.pinnedMessages"]]);
   const { project, url } = read.plan(message.example);
   assert.equal(url.search, "");
   assert.deepEqual(project(raw), { id: "123", text: "Hello you\nRead this.", createdDateTime: raw.createdDateTime,
@@ -83,9 +83,26 @@ test("only an in-tenant AAD chat participant can supply a protected user referen
 });
 
 
-test("hosted item content types exclude parameters, markup and URLs", () => {
-  for (const contentType of [null, "image/png", "application/vnd.example+json"]) checkHostedType({ contentType });
-  for (const contentType of ["https://example.invalid", "<tag>", "image/png;sig=secret", undefined]) {
-    assert.throws(() => checkHostedType({ contentType }), { code: "provider_error" });
+test("hosted lists reject unexpected bytes and non-null write-only content types", () => {
+  checkHostedType({});
+  checkHostedType({ contentType: null, contentBytes: null });
+  for (const row of [{ contentType: "image/png" }, { contentType: "https://example.invalid" }, { contentBytes: "secret" }]) {
+    assert.throws(() => checkHostedType(row), { code: "provider_error" });
   }
+});
+
+test("chat pins must be unexpanded, sealed and scoped to their original chat", () => {
+  const pins = {
+    ...common, op: "teams.pinnedMessages", operationId: "chats.ListPinnedMessages", path: "/chats/{chat-id}/pinnedMessages",
+    documentation: "chat-list-pinnedmessages", scope: "Chat.Read", paging: "page", skipTop: true, args: { chatId: "teamsChatId" },
+    example: { chatId }, ids: { "chat-id": "chatId" }, consumes: { chatId: chat }, fields: { id: "id" },
+    produces: { field: "id", kind: "teams.chatMessage" },
+  } as const;
+  assert.equal(defineRead(pins).plan({ chatId }).url.search, "");
+  for (const change of [
+    { produces: undefined }, { fields: { id: "id", message: { body: "string" } } as const },
+    { consumes: { chatId: { kind: "teams.chat", from: ["teams.chatViews"] } } }, { scope: "Chat.ReadBasic" },
+  ]) assert.throws(() => defineRead({ ...pins, ...change }));
+  const other = { ...message.consumes.messageId, from: ["teams.chatHosted"] };
+  assert.throws(() => defineRead({ ...message, consumes: { ...message.consumes, messageId: other } }));
 });

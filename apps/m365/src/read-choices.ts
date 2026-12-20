@@ -211,6 +211,14 @@ const topics = new Map<string, Topic>([
     title: { en: "Planner plans and tasks", es: "Planes y tareas de Planner", ja: "Planner のプランとタスク" },
     impact: { es: "Consultar los datos seleccionados de Planner, incluidos los planes compartidos.", ja: "選択した Planner の情報を表示します。共有プランも含まれます。" },
   }],
+  ["teams.tabs", {
+    separate: true,
+    title: { en: "Find Teams tabs", es: "Buscar pestañas de Teams", ja: "Teams のタブを確認" },
+    impact: {
+      es: "Ver solo los nombres de pestañas del chat o canal seleccionado. Microsoft exige permiso para leer nombres y configuraciones de pestañas en todo Teams.",
+      ja: "選択したチャットまたはチャネルのタブ名だけを確認します。Microsoft は Teams 全体のタブ名と設定を読み取る権限を要求します。",
+    },
+  }],
   ["teams.participantPresence", {
     separate: true,
     title: { en: "Check a participant’s availability", es: "Consultar la disponibilidad de un participante", ja: "チャット参加者のプレゼンスを確認" },
@@ -314,10 +322,18 @@ const individual = new Map<string, Topic>([
 ]);
 
 const inlineItems = {
-  es: "Ver referencias a elementos insertados y sus tipos de contenido si están disponibles, sin descargar los elementos ni leer el mensaje.",
-  ja: "埋め込み項目の参照と、取得できる場合はその種類を表示します。項目のダウンロードやメッセージ本文の取得は行いません。",
+  es: "Ver referencias protegidas de los elementos insertados. Se excluyen los archivos y enlaces.",
+  ja: "埋め込み項目の保護された参照を表示します。ファイルの内容とリンクは含みません。",
 };
 const actionImpacts = new Map<string, Topic["impact"]>([
+  ["teams.chatViews", {
+    es: "Ver el tipo, la última actualización y si cada chat está oculto en tu lista.",
+    ja: "各チャットの種類、最終更新日時、自分の一覧で非表示かどうかを確認します。",
+  }],
+  ["teams.pinnedMessages", {
+    es: "Ver referencias protegidas de los mensajes anclados en el chat seleccionado. Leer el texto requiere un permiso independiente.",
+    ja: "選択したチャットでピン留めされたメッセージの保護された参照を確認します。本文の取得には別の許可が必要です。",
+  }],
   ["teams.chatMember", {
     es: "Ver el nombre y los roles de un participante de tu organización. Consultar su disponibilidad requiere un permiso independiente.",
     ja: "組織内のチャット参加者 1 人の名前と役割を確認します。プレゼンスの取得には別の許可が必要です。",
