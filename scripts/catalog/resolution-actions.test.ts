@@ -58,3 +58,24 @@ test("registry closure rejects missing rights, wrong issuer types and unseeded n
   assert.throws(() => verifyPrerequisites([producer, recursive("mail.folder", ["tree", producer.id])]), /producer/);
   verifyPrerequisites([producer, recursive("mail.message", ["tree", producer.id])]);
 });
+
+test("task creation distinguishes a personal list from protected Planner parents and fixed bucket ordering", async () => {
+  const { changes } = await import("../../packages/graph/src/changes/tasks.ts");
+  const entries = trustedChanges(changes, []);
+  for (const id of ["tasks.todo.createList", "tasks.planner.createTask", "tasks.planner.createBucket"]) {
+    const t = entries.find(entry => entry.id === id);
+    assert(t);
+    const proof = actionProof(t);
+    assert.equal(proof?.sourceId, "v1.0:" + t.operationId);
+    assert.equal(proof?.checks.length, id === "tasks.todo.createList" ? 0 : 1);
+    const p = JSON.parse(t.preconditions);
+    for (const change of [{ fields: ["planId"] }, { fixed: { orderHint: "different" } },
+      { consumes: { plannerPlanId: { kind: "tasks.planner.plan", from: ["other"] } } }]) {
+      assert.throws(() => actionProof({ ...t, preconditions: JSON.stringify({ ...p, ...change }) }));
+    }
+    if (t.preflights.length) {
+      assert.throws(() => actionProof({ ...t, preflights: [] }));
+      assert.throws(() => actionProof({ ...t, preconditions: JSON.stringify({ ...p, planIdFrom: "userInput" }) }));
+    }
+  }
+});
