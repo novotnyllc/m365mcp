@@ -82,7 +82,7 @@ function notes(text: string, keys: Keys) {
   if (keys.has('group')) {
     // A group within a group is a child group. A section group in a
     // notebook is a container, distinct from its member sections.
-    if (/\b(?:groups?|grupos?)\b.*\b(?:inside|in|under|within|dentro|de|en)\b.*\b(?:groups?|grupos?)\b|グループ.*グループ/.test(text))
+    if (/\b(?:groups?|grupos?)\b.*\b(?:inside|in|under|within|contains?|holds?|dentro|de|en|contiene[n]?)\b.*\b(?:groups?|grupos?)\b|グループ.*グループ/.test(text))
       return pick('childGroups');
     // Remove the compound parent noun before testing for an
     // independent section noun, even with intervening modifiers.
@@ -91,6 +91,7 @@ function notes(text: string, keys: Keys) {
       return pick('groupSections');
     if (/\b(?:section groups?|grupos? de secciones)\b/.test(text) && keys.has('notebook') &&
         !/\b(?:nested|subgroups?|anidados?)\b/.test(text) || /ノートブック.*セクショングループ/.test(text)) return pick('notebookGroups');
+    if (/\b(?:group|grupo)\b.*\b(?:groups|grupos)\b/.test(text)) return pick('childGroups');
     if (keys.has('child') || /\b(subgroups?|subgrupos?)\b|入れ子|サブグループ/.test(text)) return pick('childGroups');
     if (/\b(sections (?:inside|in|under|of|belong to|does|are in)|secciones (?:hay )?(?:dentro|en|del|contiene))\b|グループ(内|の|配下).*セクション/.test(text)) return pick('groupSections');
     if (keys.has('detail') && !/\b(groups|grupos)\b/.test(text)) return pick('group');
@@ -136,7 +137,7 @@ function site(text: string, keys: Keys) {
     return 'sharepoint.pages.list';
   }
   if (keys.has('version') || /\b(snapshots?|instantaneas?)\b|スナップショット/.test(text)) {
-    const single = specific && !/\b(versions|snapshots|versiones)\b/.test(text);
+    const single = specific && !/\b(versions|snapshots|versiones)\b|各バージョン|バージョン(?:一覧|ごと|履歴)/.test(text);
     if (/\b(document sets?|conjuntos? de documentos)\b|ドキュメントセット/.test(text)) return single ? 'sharepoint.versions.set' : 'sharepoint.versions.sets';
     if (keys.has('item')) return single ? 'sharepoint.versions.get' : 'sharepoint.versions.list';
     return;
@@ -144,7 +145,7 @@ function site(text: string, keys: Keys) {
   const type = /\b(content types?|tipos? de contenido)\b|コンテンツタイプ/.test(text);
   const selectedParent = childCollection(text, /サイト|リスト|ライブラリ/, /コンテンツタイプ|列|項目|フィールド/);
   if (column) {
-    const single = !selectedParent && specific && !/\b(columns|fields|columnas|campos)\b|一覧/.test(text);
+    const single = !selectedParent && specific && !/\b(columns|fields|columnas|campos|column names|field names|nombres de columna)\b|一覧|列名/.test(text);
     const scope = (list ? 'list' : 'site') + (type ? 'Type' : '');
     return 'sharepoint.columns.' + scope + (single ? 'Column' : '');
   }
@@ -154,6 +155,11 @@ function site(text: string, keys: Keys) {
 }
 
 function meeting(text: string, keys: Keys) {
+  // Meeting capabilities are properties of the meeting, distinct
+  // from a recording or transcript that has already been produced.
+  if (/\b(?:join|meeting|access) (?:code|id|number)\b|\b(?:codigo|numero|id) (?:de acceso|numerico|de (?:la )?reunion)\b|参加(?:番号|コード)|会議\s*(?:id|コード)/.test(text)) return 'meetings.online.find';
+  if (/\b(?:settings?|polic(?:y|ies)|permitted|allowed|presenters?|enable|can (?:i|we)|configuracion|permite|permitido|moderadores)\b|設定|許可|発表者|有効/.test(text) &&
+      /\b(?:online|recordings?|record|transcrib\w*|transcript\w*|en linea|graba\w*|presenters?|moderadores)\b|オンライン|録画|文字起こし|発表者/.test(text)) return 'meetings.online.get';
   const transcript = keys.has('transcript');
   const recording = keys.has('recording');
   if (transcript && recording) return;
@@ -173,7 +179,6 @@ function meeting(text: string, keys: Keys) {
     if (keys.has('report')) return 'meetings.attendance.reports';
     return 'meetings.attendance.records';
   }
-  if (/\b(join id|meeting id|id de (?:la )?reunion)\b|会議\s*id/.test(text)) return 'meetings.online.find';
   if (/\b(online meeting|reunion en linea)\b|オンライン会議/.test(text) && keys.has('detail')) return 'meetings.online.get';
 }
 
@@ -186,7 +191,8 @@ function teams(text: string, keys: Keys) {
     return member ? 'teams.chatMembers' : 'teams.chats';
   }
   if (keys.has('channel') || keys.has('post')) {
-    if (keys.has('reply')) return 'teams.replies';
+    const excluded = /\b(?:except|excluding|without|omit|skip|excepto|sin contar|sin incluir|excluye)\b.{0,32}\b(?:replies|responses|respuestas)\b|返信(?:は|を)?(?:除|含めず|抜き)/u.test(text);
+    if (keys.has('reply') && !excluded) return 'teams.replies';
     if (keys.has('post') || keys.has('message')) return 'teams.posts';
     if (member || keys.has('all')) return keys.has('all') || /\b(all|todos|including)\b|全員|すべて/.test(text) ? 'teams.allChannelMembers' : 'teams.channelMembers';
     if (keys.has('primary')) return 'teams.primaryChannel';
@@ -236,6 +242,11 @@ function calendar(text: string, keys: Keys) {
     return 'calendar.availability.schedule';
   if (keys.has('group') && !keys.has('event')) return keys.has('detail') ? 'calendar.groups.get' : 'calendar.groups.list';
   const named = keys.has('named') || /\b(non-default|additional|adicional|secundaria)\b|既定以外/.test(text);
+  // A time window including recurrences is a view. A specific series
+  // within a window needs its own instance list.
+  if (keys.has('instances') && keys.has('view') &&
+      /\b(?:include|includes|including|along with|all|inclu\w*|tambien|todos|todas)\b|含め|含む|すべて|全て/.test(text))
+    return named ? 'calendar.personal.namedView' : 'calendar.personal.view';
   if (keys.has('instances') && !/\b(pattern|rule|how often|patron|frecuencia)\b|繰り返し設定|頻度/.test(text))
     return named ? 'calendar.personal.namedInstances' : 'calendar.personal.instances';
   if (keys.has('view') && !keys.has('detail')) return named ? 'calendar.personal.namedView' : 'calendar.personal.view';
@@ -301,8 +312,12 @@ export function readIntent(text: string, keys: Keys): string | undefined {
   if (has('excel') && !(has('xlsx') && /\b(saved|stored|guardado|guardados)\b|保存済/.test(q))) return;
   if ([has('onenote'), has('sharepoint'), has('planner') || has('todo')].filter(Boolean).length > 1) return;
   if (has('onenote') || has('notebook') && !has('sharepoint') && !has('files')) return notes(q, keys);
-  if (has('sharepoint')) return site(q, keys);
+  if (has('sharepoint')) return site(q.replace(/\b(?:except|excluding|not just|excepto|sin contar|no solo)\b.*$/u, ''), keys);
   if (has('planner') || has('todo')) return task(q, keys);
+  // A calendar window or series scopes a meeting even if its title
+  // contains a directory term. Keep recording and attendance queries separate.
+  if (has('calendar') && (has('instances') || has('view')) && !has('manager') &&
+      !has('attendance') && !has('transcript') && !has('recording')) return calendar(q, keys);
   if (has('contact') || has('distribution') || has('manager') || has('direct') || has('lookup') ||
       has('suggestions') || has('profile') || has('skills')) return people(q, keys);
   if (has('meetings') && (has('attendance') || has('transcript') || has('recording') || !has('calendar') && !has('event') && !has('view')))

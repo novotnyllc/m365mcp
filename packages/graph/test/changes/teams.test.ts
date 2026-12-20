@@ -19,7 +19,7 @@ const me = { ...member, id: "self", userId: oid, displayName: "Self" };
 const message = {
   id: "100", etag: "123", messageType: "message", createdDateTime: "2026-01-01T00:00:00Z", lastModifiedDateTime: "2026-01-01T00:00:00Z",
   deletedDateTime: null, replyToId: null, body: { contentType: "text", content: "Source message" },
-  from: { user: { id: userId, userIdentityType: "aadUser", displayName: "A & B" } }, attachments: [], mentions: [],
+  from: { user: { id: userId, tenantId: tid, userIdentityType: "aadUser", displayName: "A & B" } }, attachments: [], mentions: [],
 };
 const team = "/teams/" + teamId;
 const channel = team + "/channels/" + encodeURIComponent(channelId);
@@ -108,31 +108,50 @@ async function fixture(t: TestContext) {
     recipient, reply, post, hosted, respond(next: () => Response) { respond = next; } };
 }
 
+const basic = { body: { contentType: "text", content: text } };
+const mention = { body: { contentType: "html", content: 'Review &amp; approve <at id="0">A &amp; B</at>' },
+  mentions: [{ id: 0, mentionText: member.displayName, mentioned: { user: {
+    id: userId, displayName: member.displayName, userIdentityType: "aadUser",
+  } } }] };
+const quoteText = "Thanks for the update.";
+const quoted = { messageId: message.id, messagePreview: message.body.content, messageSender: message.from };
+const attachment = { id: message.id, contentType: "messageReference", content: JSON.stringify(quoted),
+  contentUrl: null, thumbnailUrl: null, name: null, teamsAppId: null };
+const quoteBody = { contentType: "html", content: '<p></p>\n<attachment id="100"></attachment>\n' + quoteText + '\n<p></p>' };
+function created(path: string, withMention = false) {
+  const quote = path.endsWith("/replyWithQuote");
+  return {
+    id: "102", messageType: "message", deletedDateTime: null, lastEditedDateTime: null, subject: null, summary: null,
+    chatId: path.startsWith(chat) ? chatId : null, channelIdentity: path.startsWith(chat) ? null : channelIdentity,
+    replyToId: path === replies ? message.id : null,
+    from: { application: null, device: null, user: { userIdentityType: "aadUser", id: oid, tenantId: tid } },
+    body: quote ? quoteBody : withMention ? mention.body : basic.body,
+    attachments: quote ? [attachment] : [],
+    mentions: withMention ? mention.mentions.map(m => ({ ...m,
+      mentioned: { application: null, device: null, conversation: null, ...m.mentioned } })) : [],
+  };
+}
+
 test("each post, quote, reply and direct mention emits one reviewed message to its exact destination", async t => {
   const f = await fixture(t);
-  const basic = { body: { contentType: "text", content: text } };
-  const mention = { body: { contentType: "html", content: 'Review &amp; approve <at id="0">A &amp; B</at>' },
-    mentions: [{ id: 0, mentionText: member.displayName, mentioned: { user: {
-      id: userId, displayName: member.displayName, userIdentityType: "aadUser",
-    } } }] };
   const cases: [string, object, string, object][] = [
     ["postChat", f.inChat, messages, basic], ["postChannel", f.inChannel, posts, basic],
     ["replyChannel", f.inPost, replies, basic],
-    ["quoteChat", f.inMessage, messages + "/replyWithQuote", { messageIds: ["100"], replyMessage: basic }],
+    ["quoteChat", f.inMessage, messages + "/replyWithQuote", { messageIds: ["100"], replyMessage: { body: { contentType: "text", content: quoteText } } }],
     ["mentionChat", { ...f.inChat, mentionId: f.chatMember }, messages, mention],
     ["mentionChannel", { ...f.inChannel, mentionId: f.channelMember }, posts, mention],
     ["mentionReply", { ...f.inPost, mentionId: f.channelMember }, replies, mention],
   ];
   for (const [action, args, path, body] of cases) {
-    const plan = f.plan(action, { ...args, text });
+    const authored = action === "quoteChat" ? quoteText : text;
+    const plan = f.plan(action, { ...args, text: authored });
     const approved = await plan.review();
     assert.ok(approved.expiresAt && approved.expiresAt > Date.now() && approved.target);
-    assert.ok(approved.fields.some(field => field.label === "New text" && field.value.includes(text)));
+    assert.ok(approved.fields.some(field => field.label === "New text" && field.value.includes(authored)));
     assert.equal(approved.fields.some(field => field.label === "Mention"), action.startsWith("mention"));
     assert.ok(approved.fields.some(field => field.label === "Destination"));
     assert.deepEqual(await plan.review(), approved);
-    f.respond(() => Response.json({ id: "102", ...(path.startsWith(chat) ? { chatId }
-      : { channelIdentity, replyToId: path === replies ? "100" : null }) }, { status: 201 }));
+    f.respond(() => Response.json(created(path, action.startsWith("mention")), { status: 201 }));
     const before = f.writes.length;
     const start = plan.prepare(approved, "fixture");
     const result = start();
@@ -344,4 +363,84 @@ test("visibility changes target only the signed-in participant and require fresh
     assert.deepEqual(await request.json(), { user: { id: oid, tenantId: tid } });
   }
   assert.equal(f.writes.length, 2);
+});
+
+async function unknownCreation(f: Awaited<ReturnType<typeof fixture>>, action: string, args: object, row: object) {
+  const plan = f.plan(action, args);
+  const review = await plan.review();
+  f.respond(() => Response.json(row, { status: 201 }));
+  const before = f.calls.length;
+  const start = plan.prepare(review, "fixture");
+  assert.deepEqual(await start(), { status: "Unknown" });
+  await assert.rejects(start(), { code: "unavailable" });
+  assert.throws(() => plan.prepare(review, "fixture"), { code: "unavailable" });
+  assert.equal(f.calls.length, before + 1);
+  assert.equal(f.calls[before]?.method, "POST");
+}
+
+test("201 cannot confirm an unverified author, body or conversation on any plain post or reply", async t => {
+  const f = await fixture(t);
+  for (const [action, args, path] of [
+    ["postChat", f.inChat, messages], ["postChannel", f.inChannel, posts], ["replyChannel", f.inPost, replies],
+  ] as const) {
+    const expected = created(path);
+    const input = { ...args, text };
+    await unknownCreation(f, action, input, { id: "102", chatId: expected.chatId,
+      channelIdentity: expected.channelIdentity, replyToId: expected.replyToId });
+    for (const diff of [
+      { id: undefined }, { body: undefined }, { body: { ...basic.body, content: text + " " } },
+      { body: { content: text, contentType: "html" } }, { mentions: undefined }, { mentions: mention.mentions },
+      { attachments: undefined }, { attachments: [attachment] }, { from: undefined },
+      { from: { user: { ...expected.from.user, id: userId } } },
+      { from: { user: { ...expected.from.user, tenantId: teamId } } },
+      { from: { ...expected.from, application: { id: userId } } }, { messageType: "systemEventMessage" },
+      { deletedDateTime: "2026-01-02T00:00:00Z" }, { subject: "Unexpected" }, { policyViolation: {} },
+      { "mentions@odata.nextLink": "https://example.invalid" }, { hostedContents: [{}] },
+      { replyToId: "999" }, { replyToId: undefined },
+      { chatId: targetChatId }, { channelIdentity: { ...channelIdentity, teamId: userId } },
+      { channelIdentity: { ...channelIdentity, channelId: "19:other@thread.tacv2" } },
+    ]) await unknownCreation(f, action, input, { ...expected, ...diff });
+  }
+});
+
+test("201 mentions must match the reviewed HTML and exactly one selected AAD participant", async t => {
+  const f = await fixture(t);
+  const selected = mention.mentions[0];
+  assert.ok(selected);
+  for (const [action, source, mentionId, path] of [
+    ["mentionChat", f.inChat, f.chatMember, messages], ["mentionChannel", f.inChannel, f.channelMember, posts],
+    ["mentionReply", f.inPost, f.channelMember, replies],
+  ] as const) {
+    const args = { ...source, mentionId, text };
+    const expected = created(path, true);
+    for (const diff of [
+      { body: basic.body }, { body: { ...mention.body, content: mention.body.content.replace('id="0"', 'id="1"') } },
+      { mentions: [] }, { mentions: [selected, selected] }, { mentions: [{ ...selected, id: 1 }] },
+      { mentions: [{ ...selected, mentionText: "Different" }] },
+      { mentions: [{ ...selected, mentioned: { ...selected.mentioned, conversation: { id: chatId } } }] },
+      { mentions: [{ ...selected, mentioned: { ...selected.mentioned, tag: {} } }] },
+      ...[{ id: oid }, { tenantId: userId }, { displayName: "Different" }, { userIdentityType: "unknown" }].map(change =>
+        ({ mentions: [{ ...selected, mentioned: { user: { ...selected.mentioned.user, ...change } } }] })),
+    ]) await unknownCreation(f, action, args, { ...expected, ...diff });
+  }
+});
+
+test("a quote needs exact wrapper text and a single unambiguous reference to the approved source", async t => {
+  const f = await fixture(t);
+  const row = created(messages + "/replyWithQuote");
+  const args = { ...f.inMessage, text: quoteText };
+  for (const diff of [
+    { id: message.id }, { chatId: targetChatId }, { replyToId: message.id }, { mentions: mention.mentions },
+    { body: { contentType: "text", content: quoteText } },
+    { body: { ...quoteBody, content: quoteBody.content.replace("100", "999") } },
+    { body: { ...quoteBody, content: quoteBody.content.replace(quoteText, "Different reply") } },
+    { attachments: [] }, { attachments: [attachment, attachment] },
+    ...[{ id: "999" }, { content: "{" }, { contentType: "reference" }, { contentUrl: "https://example.invalid" },
+      { content: '{"messageId":"999",' + attachment.content.slice(1) },
+      ...[{ messagePreview: "truncated" }, { messageId: "999" }, { messageSender: undefined }, { chatId: targetChatId },
+        { messageSender: { user: { ...message.from.user, id: oid } } },
+        { messageSender: { user: { ...message.from.user, tenantId: teamId } } },
+      ].map(change => ({ content: JSON.stringify({ ...quoted, ...change }) })),
+    ].map(change => ({ attachments: [{ ...attachment, ...change }] })),
+  ]) await unknownCreation(f, "quoteChat", args, { ...row, ...diff });
 });
