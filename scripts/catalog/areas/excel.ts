@@ -1,0 +1,287 @@
+import type { Area, Family, Source } from "../families.ts";
+
+// Request shapes stay distinct: drive addressing, item addressing, containers and parameter variants are never merged.
+const locations: readonly (readonly [string, string])[] = [
+  ["/drives/{drive-id}/items/{driveItem-id}/workbook", "drive by ID, item by ID"],
+  ["/me/drive/items/{}/workbook", "own drive, item by ID"],
+  ["/me/drive/root:/{}:/workbook", "own drive, item by path"],
+  ["/users/{}/drive/items/{}/workbook", "drive of user by ID, item by ID"],
+  ["/users/{}/drive/root:/{}:/workbook", "drive of user by ID, item by path"],
+  ["/drive/items/{}/workbook", "unqualified drive, item by ID"],
+];
+
+// [singular, plural, methods with a matching reference request]
+const collections: Record<string, readonly [string, string, string]> = {
+  worksheets: ["worksheet", "worksheets", "PATCH DELETE"],
+  tables: ["table", "tables", "PATCH DELETE"],
+  columns: ["column", "columns", "POST PATCH DELETE"],
+  rows: ["row", "rows", "POST PATCH DELETE"],
+  charts: ["chart", "charts", "POST PATCH DELETE"],
+  series: ["series", "series", "POST PATCH"],
+  points: ["point", "points", "POST"],
+  names: ["named item", "named items", "PATCH DELETE"],
+  comments: ["comment", "comments", "POST"],
+  replies: ["reply", "replies", "POST"],
+  pivotTables: ["pivot table", "pivot tables", ""],
+  operations: ["operation", "operations", ""],
+  tasks: ["task", "tasks", ""],
+  changes: ["task change", "task changes", ""],
+  borders: ["border", "borders", ""],
+};
+const selectors: Record<string, string> = { "{}": "", "itemAt(index)": " by index", "item(name)": " by name" };
+
+// [phrase, PATCH has a matching reference request]
+const facets: Record<string, readonly [string, boolean]> = {
+  application: ["application", false], functions: ["functions", false], worksheet: ["parent worksheet", false],
+  protection: ["protection", false], sort: ["sort", false], filter: ["filter", false], axes: ["axes", false],
+  task: ["task", false], comment: ["task comment", false], fill: ["fill", false],
+  format: ["format", true], font: ["font", true], line: ["line", true], title: ["title", true],
+  legend: ["legend", true], dataLabels: ["data labels", true], categoryAxis: ["category axis", true],
+  seriesAxis: ["series axis", true], valueAxis: ["value axis", true],
+  majorGridlines: ["major gridlines", true], minorGridlines: ["minor gridlines", true],
+  fields: ["fields", false], icon: ["icon", false], majorgridlines: ["major gridlines (documented as majorgridlines)", false],
+};
+
+// [phrase, suffix for each accepted parameter list]
+const one = { "": "" }, counted = { "": "", count: " by count" };
+const functions: Record<string, readonly [string, Record<string, string>]> = {
+  range: ["range", { "": "", address: " by address" }],
+  usedRange: ["used range", { "": "", valuesOnly: " with values-only option" }],
+  dataBodyRange: ["data body range", one], headerRowRange: ["header row range", one], totalRowRange: ["total row range", one],
+  cell: ["cell", { "row,column": "" }], boundingRect: ["bounding rectangle", { anotherRange: "" }],
+  intersection: ["intersection", { anotherRange: "" }], column: ["column of range", { column: "" }], row: ["row of range", { row: "" }],
+  columnsAfter: ["columns after", counted], columnsBefore: ["columns before", counted],
+  rowsAbove: ["rows above", counted], rowsBelow: ["rows below", counted],
+  entireColumn: ["entire column", one], entireRow: ["entire row", one], lastCell: ["last cell", one],
+  lastColumn: ["last column", one], lastRow: ["last row", one], visibleView: ["visible view", one],
+  offsetRange: ["offset range", { "rowOffset,columnOffset": "" }], resizedRange: ["resized range", { "deltaRows,deltaColumns": "" }],
+  image: ["image", { "": "", width: " with width", "width,height": " with width and height",
+    "width,height,fittingMode": " with width, height and fitting mode" }],
+  sessionInfoResource: ["session creation result", { key: "" }],
+  tableRowOperationResult: ["table row creation result", { key: "" }],
+};
+
+// "<preceding context>/<action>": [task, where % is the preceding facet or range chain, effect]
+const filters = ["BottomItems", "BottomPercent", "CellColor", "Custom", "Dynamic", "FontColor", "Icon", "TopItems", "TopPercent", "Values"];
+const actions: Record<string, readonly [string, string]> = {
+  "workbook/createSession": ["create session", "create session"],
+  "workbook/refreshSession": ["refresh session", "refresh session"],
+  "workbook/closeSession": ["close session", "close session"],
+  "application/calculate": ["recalculate workbook", "recalculate"],
+  "names/addFormulaLocal": ["add named item with local formula", "create"],
+  "pivotTables/refreshAll": ["refresh all pivot tables", "refresh"],
+  "pivot table/refresh": ["refresh pivot table", "refresh"],
+  "protection/protect": ["protect worksheet", "protect"],
+  "protection/unprotect": ["unprotect worksheet", "unprotect"],
+  "table/clearFilters": ["clear table filters", "update filter"],
+  "table/reapplyFilters": ["reapply table filters", "update filter"],
+  "table/convertToRange": ["convert table to range", "convert"],
+  "chart/setData": ["set chart data", "update"],
+  "chart/setPosition": ["set chart position", "update"],
+  "sort/apply": ["apply %", "reorder"], "sort/reapply": ["reapply %", "reorder"], "sort/clear": ["clear %", "update"],
+  "filter/apply": ["apply %", "update filter"], "filter/clear": ["clear %", "update filter"],
+  ...Object.fromEntries(filters.map((name): [string, readonly [string, string]] => ["filter/apply" + name + "Filter",
+    ["apply " + name.replace(/(?!^)[A-Z]/g, " $&").toLowerCase() + " %", "update filter"]])),
+  "fill/clear": ["clear %", "update"], "fill/setSolidColor": ["set solid color of %", "update"], "line/clear": ["clear %", "update"],
+  "format/autofitColumns": ["autofit columns of %", "update"], "format/autofitRows": ["autofit rows of %", "update"],
+  "range/clear": ["clear %", "clear"], "range/delete": ["delete %", "delete"], "range/insert": ["insert %", "insert"],
+  "range/merge": ["merge %", "update"], "range/unmerge": ["unmerge %", "update"],
+};
+
+const referenceOnly = new Set(["borders", "fields", "icon", "autofitColumns", "autofitRows"]);
+const taskNames = new Set(["task", "tasks", "changes", "comment"]);
+const why = {
+  drive: "request template does not name the drive owner",
+  spelling: "reference request spells a segment differently from the OpenAPI operation and no equivalence is assumed",
+  referenceOnly: "request segment appears only in reference requests",
+  update: "range update appears only in reference requests",
+  tasks: "document tasks are published only in beta",
+  generated: "generated write has no matching reference request",
+  method: "reference request uses POST for a function-style segment",
+  comments: "stable OpenAPI lists comment creation but the stable reference has no matching page, so verify the version first",
+  malformed: "request template is malformed",
+};
+
+const malformed: Record<string, readonly [string, string, string]> = {
+  "GET /worksheets/{}/range(address='<address>'/entireRow": ["get range by address entire row", "worksheet", "read"],
+  "GET /worksheets/{}/tables/{}/rows/itemAt(index={})range": ["get range", "worksheet > table > row by index", "read"],
+  "POST /worksheets/{}/range/resizedRange(deltaRows={},": ["get range resized range", "worksheet", "read"],
+  "POST /worksheets/{}/charts/": ["create chart", "worksheet", "create"],
+};
+
+function locate(row: Source) {
+  if (row.path === null) return;
+  for (const [prefix, location] of locations) {
+    if (row.path !== prefix && !row.path.startsWith(prefix + "/")) continue;
+    return { location, tail: row.path.slice(prefix.length), method: row.method ?? "" };
+  }
+}
+
+function token(segment: string) {
+  if (/^\{[^{}]*\}$/.test(segment)) return { name: "{}", key: "{}" };
+  const match = /^([A-Za-z$]+)(?:\(([^()]*)\))?$/.exec(segment);
+  const name = match?.[1];
+  if (!name) return;
+  const params = match[2]?.split(",").filter(Boolean).map(part => part.split("=")[0]?.trim()).join(",");
+  return { name, params, key: params === undefined ? name : name + "(" + params + ")" };
+}
+
+function decide(row: Source, location: string, tail: string, method: string): Family | undefined {
+  const documented = row.kind === "documentation";
+  const reasons = new Set<string>();
+  const target = ["workbook"];
+  let subject: string[] = [];
+  // kind of the last segment, its vocabulary name and the context an action would act on
+  let end: { kind: "root" | "entity" | "collection" | "facet" | "function" | "final"; name: string; context: string } =
+    { kind: "root", name: "workbook", context: "workbook" };
+  let family: { task: string; effect: string } | undefined;
+  if (location.startsWith("unqualified")) reasons.add(why.drive);
+
+  const tokens = [];
+  for (const segment of tail.split("/").slice(1)) {
+    const next = token(segment);
+    if (!next) return;
+    tokens.push(next);
+  }
+  for (let index = 0; index < tokens.length; index++) {
+    const current = tokens[index];
+    if (!current || end.kind === "final") return;
+    const { name, params, key } = current;
+    if (taskNames.has(name)) reasons.add(why.tasks);
+    if (referenceOnly.has(name)) reasons.add(why.referenceOnly);
+    const collection = collections[name];
+    if (collection && (params === undefined || documented)) {
+      if (params !== undefined) {
+        reasons.add(why.spelling);
+        target.push(...subject, collection[0] + " (documented as " + key + ")");
+        subject = [];
+        end = { kind: "entity", name, context: collection[0] };
+        continue;
+      }
+      const following = tokens[index + 1]?.key ?? "";
+      let selector = selectors[following];
+      if (selector === undefined && documented && following === "ItemAt(index)") {
+        reasons.add(why.spelling);
+        selector = " by index (documented as ItemAt)";
+      }
+      if (selector === undefined) {
+        end = { kind: "collection", name, context: name };
+        continue;
+      }
+      target.push(...subject, collection[0] + selector);
+      subject = [];
+      end = { kind: "entity", name, context: collection[0] };
+      index++;
+      continue;
+    }
+    if (end.kind === "collection") {
+      const [singular, plural] = collections[end.name] ?? [];
+      if (!singular || !plural) return;
+      if (method === "GET" && (key === "$count" || key === "count()")) {
+        family = { task: "count " + [...subject, plural].join(" ") + (key === "$count" ? " with $count" : " with count function"), effect: "read" };
+      } else if (method === "POST" && key === "add") {
+        family = { task: "add " + [...subject, singular].join(" "), effect: "create" };
+      } else {
+        const action = actions[end.context + "/" + key];
+        if (method !== "POST" || !action) return;
+        family = { task: action[0], effect: action[1] };
+      }
+      end = { kind: "final", name, context: "" };
+      continue;
+    }
+    const facet = params === undefined ? facets[name] : undefined;
+    if (facet) {
+      if (facet[0].includes("documented as")) reasons.add(why.spelling);
+      subject.push(facet[0]);
+      end = { kind: "facet", name, context: name };
+      continue;
+    }
+    const action = params === undefined ? actions[end.context + "/" + name] : undefined;
+    if (action) {
+      if (method !== "POST") return;
+      family = { task: action[0].replace("%", subject.join(" ")), effect: action[1] };
+      end = { kind: "final", name, context: "" };
+      continue;
+    }
+    const exact = functions[name];
+    const suffix = params === undefined ? undefined : exact?.[1][params];
+    const known = functions[name.charAt(0).toLowerCase() + name.slice(1)];
+    if (exact && suffix !== undefined) subject.push(exact[0] + suffix);
+    else if (documented && known) {
+      reasons.add(why.spelling);
+      subject.push(known[0] + " (documented as " + key + ")");
+    } else if (documented && end.name === "visibleView" && key === "itemAt(index)") {
+      reasons.add(why.referenceOnly);
+      subject.push("item by index");
+    } else return;
+    end = { kind: "function", name, context: "range" };
+  }
+
+  const operation = row.kind === "operation";
+  const phrase = subject.join(" ");
+  if (end.kind === "root" || end.kind === "facet") {
+    const verb = { GET: "get", PATCH: "update", DELETE: "delete" }[method];
+    if (!verb) return;
+    if (operation && (method === "DELETE" || method === "PATCH" && !facets[end.name]?.[1])) reasons.add(why.generated);
+    family = { task: verb + " " + (phrase || "workbook"), effect: method === "GET" ? "read" : verb };
+  } else if (end.kind === "entity") {
+    const verb = { GET: "get", PATCH: "update", DELETE: "delete" }[method];
+    const entry = collections[end.name];
+    if (!verb || !entry) return;
+    if (operation && method !== "GET" && !entry[2].includes(method)) reasons.add(why.generated);
+    family = { task: verb + " " + entry[0], effect: method === "GET" ? "read" : verb };
+  } else if (end.kind === "collection") {
+    const entry = collections[end.name];
+    if (!entry) return;
+    if (method === "GET") family = { task: "list " + [...subject, entry[1]].join(" "), effect: "read" };
+    else if (method === "POST") {
+      const posted = end.name === "comments" || end.name === "replies";
+      if (operation && !entry[2].includes(method)) reasons.add(why.generated);
+      if (operation && end.name === "comments" && row.version === "v1.0") reasons.add(why.comments);
+      family = { task: "create " + [...subject, entry[0]].join(" "), effect: posted ? "post" : "create" };
+    } else return;
+  } else if (end.kind === "function") {
+    if (method === "PATCH" && documented && end.name === "range") {
+      reasons.add(why.update);
+      family = { task: "update " + phrase, effect: "update" };
+    } else {
+      if (method === "POST" && documented) reasons.add(why.method);
+      else if (method !== "GET") return;
+      family = { task: "get " + phrase, effect: "read" };
+    }
+  }
+  if (!family) return;
+  const decision = { ...family, target: location + ": " + target.join(" > ") };
+  return reasons.size ? { ...decision, status: "review", reason: [...reasons].join("; ") } : decision;
+}
+
+function group(id: string, first: readonly string[]) {
+  return { id, classify(row: Source) {
+    const found = locate(row);
+    if (!found || !first.includes(/^\/?([A-Za-z]*)/.exec(found.tail)?.[1] ?? "")) return;
+    if (/^\/functions\/./.test(found.tail) || malformed[found.method + " " + found.tail]) return;
+    return decide(row, found.location, found.tail, found.method);
+  } };
+}
+
+export const area: Area = { topic: "Excel", rules: [
+  group("workbook", ["", "application", "functions", "operations", "createSession", "refreshSession", "closeSession",
+    "sessionInfoResource", "tableRowOperationResult"]),
+  group("names", ["names"]),
+  group("comments", ["comments"]),
+  group("tables", ["tables"]),
+  group("worksheets", ["worksheets"]),
+  { id: "worksheet-functions", classify(row) {
+    const found = locate(row);
+    const name = /^\/functions\/([A-Za-z]\w*)$/.exec(found?.tail ?? "")?.[1];
+    if (!found || !name || row.kind !== "operation" || found.method !== "POST") return;
+    return { task: "evaluate worksheet function " + name, target: found.location + ": workbook > functions", effect: "calculate" };
+  } },
+  { id: "malformed-templates", classify(row) {
+    const found = locate(row);
+    const entry = found && row.kind === "documentation" ? malformed[found.method + " " + found.tail] : undefined;
+    if (!found || !entry) return;
+    return { task: entry[0] + " (malformed template)", target: found.location + ": workbook > " + entry[1], effect: entry[2],
+      status: "review", reason: why.malformed };
+  } },
+] };

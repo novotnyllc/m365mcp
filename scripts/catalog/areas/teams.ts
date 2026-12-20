@@ -1,0 +1,586 @@
+import assert from "node:assert/strict";
+import { reads } from "../../../packages/graph/src/reads/teams.ts";
+import type { Area, Family, Rule, Source } from "../families.ts";
+import type { Resolution } from "../resolution.ts";
+
+// Index review questions by complete method and path shape. Only parameter names
+// disappear here. The compiler retains each original source, including its inputs.
+type Intent = Pick<Family, "target" | "task" | "effect">;
+type Index = Map<string, Intent>;
+
+function surface(index: Index, prefix: string, target: string) {
+  function add(method: string, path: string, task: string, effect: string, destination = target) {
+    const key = method + " " + prefix + path;
+    assert(!index.has(key), "duplicate Teams route " + key);
+    index.set(key, { task, effect, target: destination });
+  }
+  function get(path: string, task: string) { add("GET", path, task, "read"); }
+  function post(path: string, task: string, effect: string, destination = target) {
+    add("POST", path, task, effect, destination);
+  }
+  function list(path: string, name: string) {
+    get(path, "list " + name);
+    get(path + "/$count", "count " + name);
+  }
+  function item(path: string, name: string) {
+    get(path, "get " + name);
+    add("PATCH", path, "update " + name, "write");
+    add("DELETE", path, "delete " + name, "delete");
+  }
+  function collection(path: string, name: string, plural = name + "s") {
+    list(path, plural);
+    post(path, "create " + name, "create");
+    item(path + "/{}", name);
+  }
+  function bytes(path: string, name: string) {
+    get(path, "download " + name);
+    add("PUT", path, "replace " + name, "replace");
+    add("DELETE", path, "delete " + name, "delete");
+  }
+  function child(path: string, name: string): Surface {
+    return surface(index, prefix + path, target + " / " + name);
+  }
+  return { target, add, get, post, list, item, collection, bytes, child };
+}
+type Surface = ReturnType<typeof surface>;
+
+const requests = {
+  offerShiftRequests: "shift offer", openShiftChangeRequests: "open shift change request",
+  swapShiftsChangeRequests: "shift swap request", timeOffRequests: "time off request",
+};
+
+// Evidence applies only to the request documented on the named page. In
+// particular, generated navigation and parenthesized export functions stay open.
+const appOnly = "The permissions table supports application access only.";
+const administrator = "The delegated action requires a tenant or Teams administrator.";
+const inventory = "Organization-wide inventory is outside user-context Teams tasks.";
+const integration = "Workforce integration administration is outside user scheduling.";
+const exclusions = new Map<string, [string, string]>([
+  ["GET /teams", ["teams-list", inventory]],
+  ["GET /teamwork/deletedTeams", ["teamwork-list-deletedteams", inventory]],
+  ["DELETE /chats/{}", ["chat-delete", administrator]],
+  ["POST /teamwork/deletedChats/{}/undoDelete", ["deletedchat-undodelete", administrator]],
+  ["POST /chats/{}/startMigration", ["chat-startmigration", appOnly]],
+  ["POST /chats/{}/completeMigration", ["chat-completemigration", appOnly]],
+  ["POST /teams/{}/completeMigration", ["team-completemigration", appOnly]],
+  ["POST /teams/{}/channels/{}/startMigration", ["channel-startmigration", appOnly]],
+  ["POST /teams/{}/channels/{}/completeMigration", ["channel-completemigration", appOnly]],
+  ["POST /teams/{}/channels/{}/tags/{}/members", ["teamworkchanneltag-post-members", appOnly]],
+  ["POST /teams/{}/tags/{}/members", ["teamworktagmember-post", appOnly]],
+  ["POST /teams/{}/schedule/timeCards/{}/confirmForUser", ["timecard-confirmforuser", appOnly]],
+  ["GET /teams/{}/channels/getAllMessages", ["channel-getallmessages", appOnly]],
+  ["GET /teams/{}/channels/getAllRetainedMessages", ["channel-getallretainedmessages", appOnly]],
+  ["GET /teamwork/deletedTeams/{}/channels/getAllMessages", ["deletedteam-getallmessages", appOnly]],
+  ["GET /users/{}/chats/getAllMessages", ["chats-getallmessages", appOnly]],
+  ["GET /users/{}/chats/getAllMessages/delta", ["chatmessage-delta", appOnly]],
+  ["GET /users/{}/chats/getAllRetainedMessages", ["chat-getallretainedmessages", appOnly]],
+  ["GET /users/{}/teamwork/getAllTargetedMessages", ["userteamwork-getalltargetedmessages", appOnly]],
+  ["GET /users/{}/teamwork/getAllRetainedTargetedMessages", ["userteamwork-getallretainedtargetedmessages", appOnly]],
+  ["GET /teamwork/workforceIntegrations", ["workforceintegration-list", integration]],
+  ["GET /teamwork/workforceIntegrations/{}", ["workforceintegration-get", integration]],
+  ["POST /teamwork/workforceIntegrations", ["workforceintegration-post", integration]],
+  ["PATCH /teamwork/workforceIntegrations/{}", ["workforceintegration-update", integration]],
+  ["DELETE /teamwork/workforceIntegrations/{}", ["workforceintegration-delete", integration]],
+]);
+
+for (const path of Object.keys(requests)) {
+  for (const action of ["approve", "decline"]) {
+    exclusions.set("POST /teams/{}/schedule/" + path + "/{}/" + action + "ForUser",
+      ["schedulechangerequest-" + action + "foruser", appOnly]);
+  }
+}
+
+function decide(row: Source, key: string, intent: Intent): Family {
+  const pages = row.kind === "operation" ? row.documentation : [row.documentation];
+  const exclusion = exclusions.get(key);
+  if (exclusion && pages.includes(exclusion[0])) {
+    return { ...intent, status: "excluded", evidence: exclusion[0], reason: exclusion[1] };
+  }
+  let reason;
+  if (row.kind === "documentation") {
+    reason = "Reconcile the documented verb, path and inputs with metadata before selecting a transport.";
+  } else if (!pages.length) {
+    reason = "No matching request documentation. Verify the target, effect and delegated support independently.";
+  } else if (pages.includes("conversationmember-get") && row.version === "v1.0") {
+    reason = "The combined member page cites an unlisted ChannelMember.ReadWrite. Verify the target-specific table.";
+  } else if (key === "GET /users/{}/chats") {
+    reason = "Delegated chat listing requires the selected user to be the signed-in user.";
+  } else if (pages.includes("channel-get-filesfolder")) {
+    reason = "The team-post and channel-post pages describe this GET as a possible SharePoint provisioning trigger.";
+  } else if (pages.includes("channel-list-members") || pages.includes("channel-list-allmembers")) {
+    reason = "Check channel membership and distinguish direct from inherited access across shared teams and tenants.";
+  } else if (pages.includes("teamwork-determineifinteractionisallowed")) {
+    reason = "This lookup creates audit records in the targeted users' tenants.";
+  } else if (pages.includes("schedule-share")) {
+    reason = "Confirm publication range and whether notifications target affected employees or the whole team.";
+  } else if (pages.includes("chat-delete-targetedmessages") || pages.includes("userteamwork-deletetargetedmessage")) {
+    reason = "The page describes administrator removal. Verify whether a user-context action exists.";
+  } else if (intent.effect === "forward") {
+    reason = "Bind one source message and one destination chat. Check source access and destination posting independently.";
+  } else if (pages.includes("chatmessage-setreaction") || pages.includes("chatmessage-unsetreaction")) {
+    reason = "Use the source-specific chat or channel permission table. Reactions require separate approval from posts.";
+  } else if (intent.effect === "post" || intent.effect === "reply") {
+    reason = "Verify audience, mentions, quoted content and attachment access before posting.";
+  } else if (intent.effect === "membership" && key.includes("/channels/{}/members")) {
+    reason = "Resolve channel type and roles. Direct member changes require a private or shared channel.";
+  } else {
+    reason = "Verify delegated permissions for this target and operation before selecting a transport.";
+  }
+  return { ...intent, status: "review", reason };
+}
+
+function rule(id: string, prefix: string, target: string, build: (root: Surface) => void,
+  kind: Source["kind"] = "operation"): Rule {
+  const index: Index = new Map();
+  build(surface(index, prefix, target));
+  return { id, classify(row) {
+    if (row.kind !== kind || !row.path || !row.method) return;
+    const key = row.method + " " + row.path.replace(/\{[\w-]*\}/g, "{}");
+    const intent = index.get(key);
+    if (intent) return decide(row, key, intent);
+  } };
+}
+
+function presence(p: Surface) {
+  p.item("", "presence");
+  for (const [action, task] of Object.entries({
+    clearAutomaticLocation: "clear automatic location", clearLocation: "clear location",
+    setAutomaticLocation: "set automatic location", setManualLocation: "set manual location",
+    clearPresence: "clear session presence", setPresence: "set session presence",
+    clearUserPreferredPresence: "clear preferred presence", setUserPreferredPresence: "set preferred presence",
+    setStatusMessage: "set status message",
+  })) p.post("/" + action, task, "write");
+}
+
+function installations(s: Surface) {
+  s.list("/installedApps", "installed apps");
+  s.post("/installedApps", "install app", "install");
+  s.get("/installedApps/{}", "get app installation");
+  s.add("PATCH", "/installedApps/{}", "update app installation", "write");
+  s.add("DELETE", "/installedApps/{}", "uninstall app", "uninstall");
+  s.get("/installedApps/{}/teamsApp", "get installed app");
+  s.get("/installedApps/{}/teamsAppDefinition", "get installed app definition");
+}
+
+function conversation(s: Surface) {
+  installations(s);
+  s.post("/installedApps/{}/upgrade", "upgrade installed app", "upgrade");
+  s.collection("/operations", "asynchronous operation");
+  s.list("/permissionGrants", "resource-specific permission grants");
+  s.get("/permissionGrants/{}", "get permission grant");
+  s.post("/permissionGrants", "grant app permission", "grant");
+  s.add("PATCH", "/permissionGrants/{}", "change app permission", "grant");
+  s.add("DELETE", "/permissionGrants/{}", "revoke app permission", "revoke");
+  s.post("/sendActivityNotification", "send activity notification", "notify");
+  s.post("/completeMigration", "complete message migration", "migration");
+  members(s, "/members", "direct member");
+}
+
+function members(s: Surface, path: string, name: string) {
+  const m = s.child(path, name + "s");
+  m.list("", name + "s");
+  m.get("/{}", "get " + name);
+  m.post("", "add " + name, "membership");
+  m.add("PATCH", "/{}", "change " + name + " role", "membership");
+  m.add("DELETE", "/{}", "remove " + name, "membership");
+  m.post("/add", "add multiple " + name + "s", "bulk membership");
+  m.post("/remove", "remove multiple " + name + "s", "bulk membership");
+}
+
+function joinRequests(s: Surface) {
+  s.list("/joinRequests", "join requests");
+  s.get("/joinRequests/{}", "get join request");
+  s.post("/joinRequests", "request membership", "membership");
+  s.add("PATCH", "/joinRequests/{}", "change join request", "membership");
+  s.add("DELETE", "/joinRequests/{}", "delete join request", "delete");
+  s.post("/joinRequests/approve", "approve join requests", "bulk membership");
+  s.post("/joinRequests/reject", "reject join requests", "bulk reject");
+}
+
+function tags(s: Surface) {
+  s.collection("/tags", "mention tag");
+  const t = s.child("/tags/{}/members", "mention tag");
+  t.list("", "tag members");
+  t.get("/{}", "get tag member");
+  t.post("", "add tag member", "membership");
+  t.add("PATCH", "/{}", "update tag member", "membership");
+  t.add("DELETE", "/{}", "remove tag member", "membership");
+}
+
+function reactions(s: Surface) {
+  s.post("/{}/setReaction", "set reaction", "react");
+  s.post("/{}/unsetReaction", "remove reaction", "unreact");
+}
+
+function messages(s: Surface, kind: "chat" | "channel" | "targeted", forward: boolean) {
+  for (const reply of [false, true]) {
+    const m = reply ? s.child("/{}/replies", "thread replies") : s;
+    const name = reply ? "reply" : kind + " message";
+    m.list("", reply ? "replies" : name + "s");
+    m.post("", "post " + name, reply ? "reply" : "post");
+    m.item("/{}", name);
+    m.collection("/{}/hostedContents", "hosted content item");
+    m.bytes("/{}/hostedContents/{}/$value", "hosted content");
+    if (!reply && kind === "targeted") continue;
+    reactions(m);
+    m.post("/{}/softDelete", "soft-delete " + name, "soft delete");
+    m.post("/{}/undoSoftDelete", "restore " + name, "restore");
+    m.get("/delta()", "track changes to " + (reply ? "replies" : "messages"));
+    m.post("/replyWithQuote", "reply with quoted content", "reply");
+    if (forward) m.post("/forwardToChat", "forward " + name + " to chat", "forward", m.target + " to destination chat");
+  }
+}
+
+function messaging(s: Surface) {
+  s.collection("/tabs", "tab");
+  s.get("/tabs/{}/teamsApp", "get tab app");
+  s.post("/startMigration", "start message migration", "migration");
+}
+
+function chats(c: Surface) {
+  c.list("", "chats");
+  c.post("", "create chat with participants", "membership");
+  c.get("/{}", "get chat");
+  c.add("PATCH", "/{}", "update chat", "write");
+  c.add("DELETE", "/{}", "soft-delete chat", "soft delete");
+  c.get("/allMessages()", "read messages across chats");
+  c.get("/getAllMessages()", "export messages across chats");
+  c.get("/getAllRetainedMessages()", "export retained chat messages");
+  const s = c.child("/{}", "selected chat");
+  conversation(s);
+  messaging(s);
+  s.item("/lastMessagePreview", "last message preview");
+  s.list("/pinnedMessages", "pinned messages");
+  s.post("/pinnedMessages", "pin message", "pin");
+  s.get("/pinnedMessages/{}", "get message pin");
+  s.add("PATCH", "/pinnedMessages/{}", "update message pin", "pin");
+  s.add("DELETE", "/pinnedMessages/{}", "unpin message", "unpin");
+  s.get("/pinnedMessages/{}/message", "get pinned message content");
+  s.post("/removeAllAccessForUser", "remove all chat access for user", "revoke");
+  s.post("/hideForUser", "hide chat for user", "hide");
+  s.post("/unhideForUser", "unhide chat for user", "unhide");
+  s.post("/markChatReadForUser", "mark chat read for user", "write");
+  s.post("/markChatUnreadForUser", "mark chat unread for user", "write");
+  messages(s.child("/messages", "chat messages"), "chat", true);
+  messages(s.child("/targetedMessages", "targeted messages"), "targeted", true);
+}
+
+function archive(s: Surface) {
+  s.post("/archive", "archive", "archive");
+  s.post("/unarchive", "unarchive", "restore");
+}
+
+// Only the standalone definition and deleted-team branches contain these
+// generated Planner paths. They provide no evidence of access to a live plan.
+function planner(s: Surface) {
+  s.item("", "channel Planner settings");
+  s.list("/plans_v2", "v2 plans");
+  s.get("/plans_v2/{}", "get v2 plan");
+  s.collection("/plans", "plan");
+  s.get("/plans/delta()", "track plan changes");
+  const plan = s.child("/plans/{}", "plan");
+  archive(plan);
+  plan.item("/details", "plan details");
+  plan.collection("/historyItems", "history item");
+  plan.list("/goals", "goals");
+  plan.get("/goals/{}", "get goal");
+  plan.post("/extendExpiry", "extend plan expiry", "write");
+  plan.post("/moveToContainer", "move plan to another container", "move");
+  plan.get("/getUsageRights()", "get plan usage rights");
+  plan.collection("/buckets", "bucket");
+  plan.get("/buckets/delta()", "track bucket changes");
+  for (const parent of [plan, plan.child("/buckets/{}", "bucket")]) {
+    parent.collection("/tasks", "task");
+    parent.get("/tasks/delta()", "track task changes");
+    const t = parent.child("/tasks/{}", "task");
+    t.item("/details", "task details");
+    t.item("/assignedToTaskBoardFormat", "assignee board format");
+    t.item("/bucketTaskBoardFormat", "bucket board format");
+    t.item("/progressTaskBoardFormat", "progress board format");
+    const m = t.child("/messages", "task messages");
+    m.list("", "task messages");
+    m.post("", "post task message", "post");
+    m.item("/{}", "task message");
+    reactions(m);
+  }
+}
+
+type TeamKind = "team" | "group" | "joined" | "template" | "definition" | "deleted";
+
+function channel(s: Surface, kind: TeamKind) {
+  s.item("", "channel");
+  archive(s);
+  messaging(s);
+  s.post("/completeMigration", "complete channel migration", "migration");
+  s.post("/provisionEmail", "provision channel email address", "provision");
+  s.post("/removeEmail", "remove channel email address", "delete");
+  s.get("/doesUserHaveAccess(userId='@userId',tenantId='@tenantId',userPrincipalName='@userPrincipalName')",
+    "check channel access for user and tenant");
+  s.add("GET", "/filesFolder", "get channel files folder", "read with possible provisioning");
+  s.bytes("/filesFolder/content", "channel folder content");
+  s.list("/enabledApps", "enabled apps");
+  s.get("/enabledApps/{}", "get enabled app");
+  members(s, "/members", "direct channel member");
+  members(s, "/allMembers", "direct or indirect channel member");
+  const shared = s.child("/sharedWithTeams", "team receiving channel share");
+  shared.list("", "teams sharing this channel");
+  shared.get("/{}", "get channel sharing relationship");
+  shared.post("", "share channel with team", "share");
+  shared.add("PATCH", "/{}", "change channel sharing", "share");
+  shared.add("DELETE", "/{}", "stop sharing channel with team", "unshare");
+  shared.get("/{}/team", "get recipient team");
+  shared.list("/{}/allowedMembers", "allowed members of recipient team");
+  shared.get("/{}/allowedMembers/{}", "get allowed member of recipient team");
+  messages(s.child("/messages", "channel posts"), "channel", kind !== "joined");
+  if (kind !== "joined") {
+    s.bytes("/filesFolder/contentStream", "channel folder content stream");
+    members(s, "/joinedUsers", "joined user");
+    joinRequests(s);
+    tags(s);
+  }
+  if (kind === "definition" || kind === "deleted") planner(s.child("/planner", "channel Planner"));
+}
+
+const records = {
+  dayNotes: "day note", openShifts: "open shift", schedulingGroups: "scheduling group", shifts: "shift",
+  timeCards: "time card", timeOffReasons: "time off reason", timesOff: "time off entry",
+};
+
+function schedule(s: Surface, joined: boolean) {
+  s.get("", "get schedule");
+  s.add("PUT", "", "create or replace schedule", "replace");
+  s.add("DELETE", "", "delete schedule", "delete");
+  s.post("/share", "publish schedule and notify affected members or team", "share and notify");
+  for (const [path, name] of Object.entries(records)) {
+    s.collection("/" + path, name, path === "timesOff" ? "time off entries" : name + "s");
+  }
+  for (const [path, name] of Object.entries(requests)) {
+    s.list("/" + path, name + "s");
+    s.post("/" + path, "submit " + name, "request");
+    s.item("/" + path + "/{}", name);
+  }
+  s.post("/timeCards/clockIn", "clock in", "clock in");
+  s.post("/timeCards/{}/clockOut", "clock out", "clock out");
+  s.post("/timeCards/{}/confirm", "confirm time card", "confirm");
+  s.post("/timeCards/{}/startBreak", "start break", "start break");
+  s.post("/timeCards/{}/endBreak", "end break", "end break");
+  if (!joined) {
+    s.post("/timeCards/{}/confirmForUser", "confirm time card for user", "confirm for user");
+    s.collection("/shiftsRoleDefinitions", "Shifts role definition");
+  }
+}
+
+function team(s: Surface, kind: TeamKind) {
+  if (kind === "group") {
+    s.get("", "get group team");
+    s.add("PUT", "", "create team from group", "create");
+    s.add("DELETE", "", "delete group team", "delete");
+  } else {
+    s.item("", kind === "joined" ? "joined team" : kind === "team" ? "team" : "template team definition");
+  }
+  conversation(s);
+  archive(s);
+  tags(s);
+  s.post("/clone", "clone team", "clone");
+  s.get("/group", "get underlying group");
+  s.list("/group/serviceProvisioningErrors", "group provisioning errors");
+  s.get("/template", "get team template");
+  s.get("/photo", "get team photo metadata");
+  s.add("PATCH", "/photo", "update team photo", "write");
+  s.bytes("/photo/$value", "team photo");
+  const all = s.child("/allChannels", "hosted and incoming channels");
+  all.list("", "hosted and incoming channels");
+  all.get("/{}", "get hosted or incoming channel");
+  const incoming = s.child("/incomingChannels", "incoming shared channels");
+  incoming.list("", "incoming shared channels");
+  incoming.get("/{}", "get incoming shared channel");
+  if (kind !== "joined") {
+    joinRequests(s);
+    s.get("/templateDefinition", "get template definition");
+    s.list("/owners", "team owners");
+    s.get("/owners/{}", "get owner by ID");
+    s.get("/owners(userPrincipalName='{}')", "get owner by principal name");
+    const owner = s.child("/owners/{}", "selected team owner");
+    owner.get("/mailboxSettings", "get owner mailbox settings");
+    owner.add("PATCH", "/mailboxSettings", "change owner mailbox settings", "write");
+    owner.list("/serviceProvisioningErrors", "owner provisioning errors");
+  }
+  channels(s, kind);
+  channel(s.child("/primaryChannel", "primary channel"), kind);
+  schedule(s.child("/schedule", "team schedule"), kind === "joined");
+}
+
+function channels(s: Surface, kind: TeamKind) {
+  s.list("/channels", "hosted channels");
+  s.post("/channels", "create channel with initial membership", "create with membership");
+  s.get("/channels/getAllMessages()", "export channel messages");
+  s.get("/channels/getAllRetainedMessages()", "export retained channel messages");
+  if (kind !== "joined") s.get("/channels/allMessages()", "read messages across channels");
+  channel(s.child("/channels/{}", "selected channel"), kind);
+}
+
+function personal(s: Surface) {
+  presence(s.child("/presence", "presence"));
+  chats(s.child("/chats", "chats"));
+  const joined = s.child("/joinedTeams", "directly joined teams");
+  joined.list("", "directly joined teams");
+  joined.post("", "create joined team relationship", "membership");
+  joined.get("/getAllMessages()", "export messages across joined teams");
+  team(joined.child("/{}", "joined team"), "joined");
+  const u = s.child("/teamwork", "user teamwork");
+  u.item("", "user teamwork settings");
+  const associated = u.child("/associatedTeams", "associated teams including shared channel hosts");
+  associated.collection("", "team association");
+  associated.get("/{}/team", "get associated team");
+  u.post("/deleteTargetedMessage", "delete targeted channel message", "delete");
+  u.get("/getAllTargetedMessages()", "export targeted messages");
+  u.get("/getAllRetainedTargetedMessages()", "export retained targeted messages");
+  u.post("/sendActivityNotification", "send user activity notification", "notify");
+  installations(u);
+  u.get("/installedApps/{}/chat", "get chat for installed app");
+  u.collection("/sections", "chat section");
+  u.post("/sections/reorder", "reorder chat sections", "reorder");
+  u.collection("/sections/{}/items", "chat section item");
+  u.post("/sections/{}/items/reorder", "reorder section items", "reorder");
+  u.post("/sections/{}/items/{}/move", "move item between sections", "move");
+}
+
+function organization(s: Surface) {
+  s.get("", "get organization Teams settings");
+  s.add("PATCH", "", "update organization Teams settings", "write");
+  s.post("/determineIfInteractionIsAllowed", "check allowed interaction with specified users", "read");
+  s.post("/sendActivityNotificationToRecipients", "notify multiple activity feed recipients", "bulk notify");
+  s.collection("/workforceIntegrations", "workforce integration");
+  s.collection("/deletedChats", "deleted chat");
+  s.post("/deletedChats/{}/undoDelete", "restore deleted chat", "restore");
+  s.collection("/deletedTeams", "deleted team");
+  s.get("/deletedTeams/getAllMessages()", "export messages across deleted teams");
+  channels(s.child("/deletedTeams/{}", "deleted team"), "deleted");
+  s.item("/messaging", "organization messaging settings");
+  s.collection("/messaging/customEmojis", "custom emoji");
+  s.item("/messaging/customEmojis(displayName='{}')", "custom emoji by display name");
+  s.bytes("/messaging/customEmojis/{}/$value", "custom emoji image");
+  s.collection("/teamTemplates", "team template");
+  s.collection("/teamTemplates/{}/definitions", "template definition");
+  team(s.child("/teamTemplates/{}/definitions/{}/teamDefinition", "template version team"), "template");
+}
+
+// Keep the literal documented spellings separate, including the singular
+// /team and parenthesized (team-id) examples. Neither is a transport repair.
+function gaps(root: Surface) {
+  const s = root.child("/teams/{}", "selected team");
+  s.post("/channels/{}/enabledApps/$ref", "enable app in private or shared channel", "enable");
+  s.add("DELETE", "/channels/{}/enabledApps/{}/$ref", "disable app in channel", "disable");
+  s.add("DELETE", "/incomingChannels/{}/$ref", "disconnect incoming channel", "unshare");
+  s.get("/channels/getAllMessages", "export channel messages");
+  s.get("/channels/getAllRetainedMessages", "export retained channel messages");
+  root.get("/teamwork/deletedTeams/{}/channels/getAllMessages", "export deleted team channel messages");
+  const user = root.child("/users/{}", "selected user");
+  user.get("/chats/getAllMessages", "export messages across chats");
+  user.get("/chats/getAllMessages/delta", "track changes across all chat messages");
+  user.get("/chats/getAllRetainedMessages", "export retained chat messages");
+  user.get("/teamwork/getAllTargetedMessages", "export targeted messages");
+  user.get("/teamwork/getAllRetainedTargetedMessages", "export retained targeted messages");
+  user.post("/teamwork/installedApps/{}/upgrade", "upgrade installed app", "upgrade");
+  const edits = root.child("/teams/(team-id)/channels/{}/messages/{}", "channel with ambiguous team selector");
+  edits.add("PATCH", "", "edit channel post", "write");
+  edits.add("PATCH", "/replies/{}", "edit channel reply", "write");
+  const role = root.child("/team/{}/schedule/shiftsRoleDefinitions/{}", "singular team schedule");
+  role.get("", "get Shifts role definition");
+  role.add("PATCH", "", "change Shifts role definition", "write");
+  for (const selector of [root.child("/me", "signed-in user"), user]) {
+    selector.get("/joinedTeams/getOpenShifts", "list open shifts across joined teams");
+    selector.get("/joinedTeams/getShifts", "list shifts across joined teams");
+    selector.get("/joinedTeams/getTimesOff", "list time off across joined teams");
+  }
+  const schedule = s.child("/schedule", "team schedule");
+  for (const [path, name] of Object.entries(records)) {
+    schedule.add("PUT", "/" + path + "/{}", "replace " + name, "replace");
+    if (["openShifts", "shifts", "timesOff"].includes(path)) {
+      schedule.post("/" + path + "/{}/stageForDeletion", "stage " + name + " for deletion", "stage deletion");
+    }
+  }
+  for (const [path, name] of Object.entries(requests)) {
+    const r = schedule.child("/" + path + "/{}", name);
+    r.post("/approve", "approve " + name, "approve");
+    r.post("/decline", "decline " + name, "decline");
+    for (const action of ["approve", "decline"]) {
+      r.post("/" + action + "ForUser", action + " " + name + " for user", action + " for user");
+    }
+  }
+}
+
+export const area: Area = { topic: "Teams", rules: [
+  rule("chats", "/chats", "chats by direct route", chats),
+  rule("communications", "/communications", "communications users", s => {
+    s.post("/getPresencesByUserId", "look up presence for selected users", "read");
+    s.list("/presences", "presences");
+    s.post("/presences", "create presence", "create");
+    presence(s.child("/presences/{}", "selected presence"));
+  }),
+  rule("own", "/me", "signed-in user", personal),
+  rule("user", "/users/{}", "selected user", personal),
+  rule("group", "/groups/{}/team", "group team", s => team(s, "group")),
+  rule("teams", "/teams", "organization teams", s => {
+    s.list("", "teams in organization");
+    s.post("", "create team", "create");
+    s.get("/allMessages()", "read messages across teams");
+    s.get("/getAllMessages()", "export messages across teams");
+    s.get("/getOpenShifts()", "list open shifts across teams");
+    s.get("/getShifts()", "list shifts across teams");
+    s.get("/getTimesOff()", "list time off across teams");
+    team(s.child("/{}", "selected team"), "team");
+  }),
+  rule("organization", "/teamwork", "organization teamwork", organization),
+  rule("templates", "", "standalone Teams templates", s => s.collection("/teamsTemplates", "team template")),
+  rule("definition", "", "standalone template definition", s => {
+    s.collection("/teamTemplateDefinition", "template definition");
+    team(s.child("/teamTemplateDefinition/{}/teamDefinition", "template team"), "definition");
+  }),
+  rule("documentation", "", "documented request", gaps, "documentation"),
+] };
+
+// Only pairs checked against both request pages and both metadata pins belong
+// here. A different navigation path or projection needs a separate decision.
+function pair(operationId: string, reason: string): Resolution[] {
+  const transport = reads.find(read => read.transport.operationId === operationId)?.transport;
+  assert(transport && transport.version === "v1.0");
+  const { id: transportId, method, path, scope, documentation, target, effect, authority, projection,
+    paging, preconditions } = transport;
+  const evidence = { transportId, method, path, scope, documentation, target, effect, authority,
+    projection, paging, preconditions };
+  return [
+    { ...evidence, kind: "selected", sourceId: "v1.0:" + operationId, version: "v1.0", reason },
+    { ...evidence, kind: "alternate", sourceId: "beta:" + operationId, version: "beta",
+      reason: "Both versions support the same delegated request for this projection. " + reason },
+  ];
+}
+
+export const resolutions: readonly Resolution[] = [
+  ...pair("me.ListJoinedTeams",
+    "Direct teams of the signed-in user supply team references, names and archive state without OData options."),
+  ...pair("me.GetPresence",
+    "The global endpoint returns the signed-in user's availability and activity in a single response."),
+  ...pair("teams.ListMembers",
+    "The joined team roster supports selecting names and roles with bounded pages."),
+  ...pair("teams.ListChannels",
+    "The joined team's visible hosted channels support selection of IDs, names and membership types without a page size."),
+  ...pair("teams.GetPrimaryChannel",
+    "The primary channel supports the same selected identity, name and membership type in one joined team."),
+  ...pair("teams.ListIncomingChannels",
+    "The recipient team can list incoming names and membership types without paging arguments or host identifiers."),
+  ...pair("teams.channels.ListMembers",
+    "The direct channel roster supports bounded name and role pages within one team and channel."),
+  ...pair("teams.channels.ListAllMembers",
+    "Direct and indirect members share the selected name and role fields. The request omits an unsupported page size."),
+  ...pair("chats.chat.ListChat",
+    "Delegated chat listing targets the signed-in user. Use bounded pages for chat references, types and timestamps."),
+  ...pair("chats.ListMembers",
+    "The signed-in user's chat reference scopes the participant names and roles. Neither version supports OData options."),
+  ...pair("chats.ListMessages",
+    "Both chat message lists support a page size and return the chat ID for verification before projecting types and times."),
+  ...pair("teams.channels.ListMessages",
+    "Top-level posts support bounded pages and identify the parent team and channel. Omit reply expansion and content."),
+  ...pair("teams.channels.messages.ListReplies",
+    "The channel reply route supports bounded pages with team, channel and post checks. Bot chat replies are distinct."),
+];

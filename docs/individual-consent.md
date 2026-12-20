@@ -1,6 +1,6 @@
 # Verify one member's delegated consent
 
-Use this path for a closed, single-member deployment. Follow [operator pinning and registration](setup.md#pin-the-operator) first. Reuse its shell functions and private variables. Pin the one invited tenant and member object ID in the deployment policy. The operator running verification must be that member. Keep the invitation list restricted to this identity throughout.
+Use this path when Microsoft consent must be limited to the signed-in member. A [tenant-wide grant with one broker invitation](setup.md#choose-the-authorization-boundary) uses a separate procedure. Follow [operator pinning and registration](setup.md#pin-the-operator) first. Reuse its shell functions and private variables. Pin the one invited tenant and member object ID in the deployment policy. The operator running verification must be that member. Keep the invitation list restricted to this identity throughout.
 
 ## Authorization and verification
 

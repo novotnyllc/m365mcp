@@ -16,6 +16,7 @@ function directory() {
   const credentials: Row[] = [], grants: Row[] = [], roles: Row[] = [];
   const account = { id: subscription, tenantId: tenant, environmentName: "AzureCloud", user: { type: "user" }, state: "Enabled" };
   const me = { id: operator, userType: "Member" };
+  const organizations: Row[] = [{ id: tenant, displayName: "North Example" }];
   const token = { subscription, tenant, tokenType: "Bearer", accessToken: "synthetic-credential" };
   const exposed = graphScopes.map((value, i) => ({ value, id: id(i + 100), isEnabled: true }));
   function run(args: string[]): unknown {
@@ -56,6 +57,10 @@ function directory() {
       }
       return null;
     }
+    if (path === "organization") {
+      assert.equal(url.search, "?$select=id,displayName");
+      return { value: organizations };
+    }
     if (path === "me") return url.searchParams.get("$select") === "id,userType" ? me : { id: me.id };
     if (path === "applications") return { value: applications };
     if (path === "servicePrincipals") {
@@ -79,7 +84,7 @@ function directory() {
     if (path.endsWith("/oauth2PermissionGrants")) return { value: grants };
     assert.fail(path);
   }
-  return { run, send, account, me, token, exposed, applications, principals, credentials, grants, roles, writes };
+  return { run, send, account, me, organizations, token, exposed, applications, principals, credentials, grants, roles, writes };
 }
 
 async function provision(kind: string) {
@@ -431,4 +436,138 @@ test("an individual mail upgrade preserves the member grant and rejects tenant o
   d.grants[0] = { ...userGrant, scope: graphScopes.join(" ") };
   assert.ok("verifiedConsent" in await setup(individual(d.verify, true), d));
   assert.deepEqual(d.writes, ["applications/" + id(10)]);
+});
+
+const admin = ["--prepare-admin-consent", "--manifest", "catalog"];
+const tenantGrant = { ...userGrant, consentType: "AllPrincipals", principalId: null };
+
+test("prepare only in private for an exact unapproved app, and read back matching tenant consent", async () => {
+  for (const kind of ["m365", "ferry"]) {
+    const d = await provision(kind);
+    d.writes.length = 0;
+    const args = [...d.finalize, ...admin];
+    const terminal = { ...d, interactive: true };
+    const pending = await setup(args, terminal);
+    assert.ok("adminConsentUrl" in pending);
+    assert.equal(pending.adminConsent, "approval-required");
+    assert.equal(pending.verifiedConsent, false);
+    assert.equal(pending.servicePrincipalId, id(21));
+    const url = new URL(pending.adminConsentUrl);
+    assert.equal(url.origin + url.pathname, `https://login.microsoftonline.com/${tenant}/v2.0/adminconsent`);
+    assert.equal(url.searchParams.size, 4);
+    assert.equal(url.searchParams.get("client_id"), id(11));
+    assert.equal(url.searchParams.get("scope"), "https://graph.microsoft.com/.default");
+    assert.equal(url.searchParams.get("redirect_uri"), "https://mcp.example.org/oauth/callback");
+    assert.match(url.searchParams.get("state")!, /^admin\.[a-zA-Z0-9_-]{43}$/);
+    const repeated = await setup(args, terminal);
+    assert.ok("adminConsentUrl" in repeated && repeated.adminConsentUrl !== pending.adminConsentUrl);
+    assert.ok(!("adminConsentUrl" in await setup(args, d)));
+    assert.ok(!("adminConsentUrl" in await setup(args, { ...terminal, ci: true })));
+    await assert.rejects(setup([...args, "--apply", "forbidden"], terminal), /read-only/);
+    await assert.rejects(setup([...args, "--verify-consent"], terminal), /read-only/);
+    await assert.rejects(setup([...d.finalize, "--prepare-admin-consent"], terminal), /manifest/);
+    await assert.rejects(setup(d.verify, d), /Missing tenant consent/);
+    d.grants.push({ ...tenantGrant, scope: (kind === "ferry" ? graphScopes.slice(0, 3) : graphScopes).join(" ") });
+    if (kind === "ferry") {
+      await assert.rejects(setup(args, terminal), /Partial tenant consent/);
+      d.grants.push({ ...tenantGrant, resourceId: id(41), scope: fixtureScopes.join(" ") });
+    }
+    const approved = await setup(args, terminal);
+    assert.ok("adminConsent" in approved && approved.adminConsent === "already-approved" && approved.verifiedConsent);
+    assert.ok(!("adminConsentUrl" in approved));
+    assert.ok("verifiedConsent" in await setup([...d.verify, "--manifest", "catalog"], d));
+    assert.deepEqual(d.writes, []);
+  }
+});
+
+test("admin preparation pins the deployed manifest, including the mail-read to catalog transition", async () => {
+  const d = await existingMailRead();
+  const terminal = { ...d, interactive: true };
+  const startup = [...d.finalize, "--prepare-admin-consent", "--manifest", "mail-read"];
+  const expanded = [...d.finalize, ...admin];
+  const result = await setup(startup, terminal);
+  assert.ok("adminConsent" in result && result.adminConsent === "already-approved" && !("adminConsentUrl" in result));
+  assert.ok("verifiedConsent" in await setup([...d.verify, "--manifest", "mail-read"], d));
+  await assert.rejects(setup(expanded, terminal), /Registration drift/);
+  d.app.requiredResourceAccess = d.expanded;
+  await assert.rejects(setup(startup, terminal), /Registration drift/);
+  const upgrade = await setup(expanded, terminal);
+  assert.ok("adminConsentUrl" in upgrade && upgrade.adminConsent === "upgrade-required" && !upgrade.verifiedConsent);
+  d.grant.scope = "Mail.Read";
+  await assert.rejects(setup(expanded, terminal), /Incomplete tenant consent/);
+  d.grant.scope = "Mail.Read Directory.Read.All";
+  await assert.rejects(setup(expanded, terminal), /Unexpected delegated scope/);
+  assert.deepEqual(d.writes, []);
+});
+
+test("no admin link for wrong tenant, app, fixture, trust, roles or nonfinal registration", async () => {
+  const d = await provision("ferry");
+  d.writes.length = 0;
+  const args = [...d.finalize, ...admin];
+  const terminal = { ...d, interactive: true };
+  await assert.rejects(setup(args.map(s => s === tenant ? id(80) : s), terminal), /Wrong Azure/);
+  await assert.rejects(setup(args.map(s => s === id(11) ? id(81) : s), terminal), /Missing app/);
+  await assert.rejects(setup(args.map(s => s === id(40) ? id(82) : s), terminal), /Graph GET failed/);
+  await assert.rejects(setup(args.map(s => s === "catalog" ? "mail-read" : s), terminal), /manifest/);
+  await assert.rejects(setup(args.map(s => s === worker[3] ? "worker:another" : s), terminal), /trust/);
+  d.roles.push({});
+  await assert.rejects(setup(args, terminal), /Application permissions/);
+  d.roles.pop();
+  d.credentials.pop();
+  await assert.rejects(setup(args, terminal), /Finalize/);
+  d.applications[0]!.appRoles = [{}];
+  await assert.rejects(setup(args, terminal), /roles/);
+  assert.deepEqual(d.writes, []);
+});
+
+test("enroll client display names only with one safe directory name and leave the label out of plans", async () => {
+  const d = directory();
+  for (const [kind, name, extra] of [
+    ["m365", "Productivity Connector (Staging)", []],
+    ["ferry", "Sample Workspace (Staging)", ["--backend-app-id", id(40)]],
+  ] as const) {
+    const args = [...flags, "--kind", kind, "--name", name, "--origin", "https://broker.example.org", ...extra];
+    const plan = await setup(args, d);
+    assert.ok("digest" in plan);
+    assert.equal(plan.name, name);
+    assert.ok(!JSON.stringify(plan).includes("North Example"));
+    for (const displayName of [undefined, "", " ", "...", "x".repeat(129), tenant, id(77).toUpperCase(),
+      "x\u0000y", "x\u202ey", "x\u2066y", "x\u2028y", "x\u2029y", "x\ud800"]) {
+      d.organizations[0] = { id: tenant, displayName };
+      await assert.rejects(setup([...args, "--apply", plan.digest], d), { message: "Missing or unsafe tenant display name" });
+    }
+    d.organizations[0] = { id: id(91), displayName: "Wrong Example" };
+    await assert.rejects(setup(args, d), /Wrong or ambiguous tenant/);
+    d.organizations.unshift({ id: tenant, displayName: "North Example" });
+    await assert.rejects(setup(args, d), /Wrong or ambiguous tenant/);
+    d.organizations.pop();
+  }
+  assert.deepEqual(d.writes, []);
+});
+
+test("reveal the pinned directory label only in an explicit private readback after approval", async () => {
+  const d = await provision("m365");
+  d.writes.length = 0;
+  const args = [...d.verify, "--show-tenant-label"];
+  const terminal = { ...d, interactive: true };
+  await assert.rejects(setup(args, terminal), /Missing tenant consent/);
+  d.grants.push({ ...tenantGrant, scope: graphScopes.join(" ") });
+  await assert.rejects(setup(args, d), /private terminal/);
+  await assert.rejects(setup(args, { ...terminal, ci: true }), /private terminal/);
+  await assert.rejects(setup([...d.finalize, "--show-tenant-label"], terminal), /private terminal/);
+  const north = await setup(args, terminal);
+  assert.ok("tenantLabel" in north && north.tenantLabel === "North Example");
+  const other = id(99);
+  d.account.tenantId = other;
+  d.token.tenant = other;
+  const second = args.map(arg => arg === tenant ? other : arg);
+  await assert.rejects(setup(second, terminal), /Wrong or ambiguous tenant/);
+  d.organizations[0] = { id: other, displayName: "南の組織" };
+  const south = await setup(second, terminal);
+  assert.ok("tenantLabel" in south && south.tenantLabel === "南の組織" && south.tenant === other);
+  d.organizations.length = 0;
+  await assert.rejects(setup(second, terminal), /Wrong or ambiguous tenant/);
+  const plain = await setup(second.slice(0, -1), terminal);
+  assert.ok("verifiedConsent" in plain && plain.verifiedConsent && !("tenantLabel" in plain));
+  assert.deepEqual(d.writes, []);
 });

@@ -1,15 +1,20 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { documentationSource, families, type Area, type Evidence, type Source } from "./catalog/families.ts";
+import { extraReads } from "../packages/graph/src/registry.ts";
+import { extraChanges } from "../packages/graph/src/effect-registry.ts";
+import { resolveSources, trustedChanges, trustedReads, verifyCoverage, type Resolution } from "./catalog/resolution.ts";
+import { provenance } from "./catalog/provenance.ts";
 import { scope } from "./catalog/scope.ts";
 import { reference, reconcile, template, verbs, type Omission } from "./catalog/docs.ts";
 import { report, type Row, type Gap } from "./catalog/report.ts";
 import { JSON_SCHEMA, load } from "js-yaml";
 
-const versions = ["v1.0", "beta"];
+const versions = ["v1.0", "beta"] as const;
 type Selection = {
   purpose: "mail" | "sign-in" | "mail-effect";
   scope?: string;
@@ -27,7 +32,7 @@ type Policy = {
 };
 type Pin = { sha256: string; blob?: string };
 const lock: Policy & {
-  metadata: Record<string, Pin>;
+  metadata: Record<"v1.0" | "beta", Pin> & { commit: string };
   docs: Pin & { commit: string; permissions: string; permissionsBlob: string };
   inventory: unknown;
 } = JSON.parse(readFileSync(join(import.meta.dirname, "../packages/graph/openapi.lock"), "utf8"));
@@ -97,6 +102,7 @@ const pathProperties = new Set(["description", "summary", "parameters", "servers
 export function inventory(
   version: string, yaml: string, pages: Map<string, string>, policy: Policy,
   emit: (row: object) => void, includes = new Map<string, string>(), rows: Row[] = [], gaps: Gap[] = [],
+  pendingSources?: Evidence,
 ) {
   const document = object(load(yaml, { schema: JSON_SCHEMA }));
   assert.equal(object(document.info).version, version);
@@ -151,7 +157,27 @@ export function inventory(
       rows.push(row);
       const parameters = [object(item).parameters, object(operation).parameters].flatMap(value =>
         Array.isArray(value) ? value.map(p => object(p).name ?? object(p).$ref) : []);
-      emit({ ...row, purpose: allow?.purpose, documentation: evidence, parameters, body: Boolean(object(operation).requestBody) });
+      const body = Boolean(object(operation).requestBody);
+      emit({ ...row, purpose: allow?.purpose, documentation: evidence, parameters, body });
+      const auxiliary = allow?.purpose === "mail-effect" && method === "GET" && operationId === "me.GetMailFolders";
+      const sink = status === "review" ? pendingSources?.sources : auxiliary ? pendingSources?.auxiliary : undefined;
+      if (sink) {
+        assert(parameters.every(p => typeof p === "string"), "invalid parameter evidence");
+        const detail = object(operation);
+        const url = object(detail.externalDocs ?? {}).url;
+        const { version: retirement, removalDate, description } = object(detail["x-ms-deprecation"] ?? {});
+        if (typeof url === "string" || typeof retirement === "string" || typeof removalDate === "string") {
+          pendingSources?.operationEvidence?.set(version + ":" + operationId, {
+            ...(typeof url === "string" && { url }), ...(typeof retirement === "string" && { retirement }),
+            ...(typeof removalDate === "string" && { removalDate }), ...(typeof description === "string" && { description }),
+          });
+        }
+        sink.push({
+          id: version + ":" + operationId, kind: "operation", version, method, path, operationId,
+          topic, subgroup, grouped, selector: row.selector, unusual: row.unusual, scopes: row.scopes,
+          documentation: evidence, parameters, body,
+        });
+      }
     }
   }
   assert.equal(counts.allow, selected.length, "missing or duplicate selected route");
@@ -166,7 +192,7 @@ export function inventory(
   for (const decision of omissions.filter(d => d.version === version)) {
     assert(docs.has(decision.documentation), "missing exception page");
   }
-  for (const [slug, { requests, examples, scopes }] of docs) {
+  for (const [slug, { requests, examples, scopes, unsupported }] of docs) {
     const missing = reconcile(version, slug, requests, templates, omissions);
     const pending = missing.filter(m => m.status === "review");
     const hints = [...examples].filter(key => !templates.has(key) && !requests.has(key));
@@ -174,7 +200,12 @@ export function inventory(
     if (requests.size) unmatched += missing.length;
     advisory += hints.length;
     pendingDocs += pending.length;
-    for (const gap of pending) gaps.push({ topic: gap.topic, subgroup: gap.subgroup, scopes });
+    if (unsupported) pendingSources?.unsupported?.add(version + ":api/" + slug + ".md");
+    pendingSources?.pageScopes.set(version + ":api/" + slug + ".md", scopes);
+    for (const gap of pending) {
+      gaps.push({ topic: gap.topic, subgroup: gap.subgroup, scopes });
+      pendingSources?.sources.push(documentationSource(version, slug, scopes, gap));
+    }
     for (const s of selected.filter(s => s.documentation === slug)) {
       if (s.scope) assert(scopes.includes(s.scope), "missing delegated scope in " + slug);
       assert(requests.has(template(s.method, s.path)), "missing documented request in " + slug);
@@ -198,7 +229,49 @@ export function requireCoverage(summaries: { review: number; pendingDocs: number
   assert(summaries.length && summaries.every(s => s.review === 0 && s.pendingDocs === 0), "coverage review incomplete");
 }
 
-function check(stable: string, beta: string, archive: string, mode?: string) {
+// Pin the exact review set separately. A broad rule must not silently absorb a new route.
+export function sourceDigest(sources: readonly Source[]) {
+  return sha256(JSON.stringify(sources.map(source => JSON.stringify(source, canonical)).sort()));
+}
+
+async function familyReport(evidence: Evidence, mode: string) {
+  const { sources, pageScopes } = evidence;
+  assert.equal(sources.length, 27_246, "family source count changed");
+  const digest = sourceDigest(sources);
+  assert.equal(digest, "901aefaa71ac765b6c8dba8302ccc931ef6ecf46ad7493e7733483db32d3c424",
+    "pending sources changed, review family membership");
+  const pins = { metadata: lock.metadata.commit, docs: lock.docs.commit, digest };
+  if (mode === "--provenance") return {
+    ...pins, candidates: provenance(evidence),
+    locked: lock.selected.map(s => ({
+      sourceId: s.version + ":" + s.operationId, purpose: s.purpose, method: s.method, path: s.path,
+      use: s.purpose === "sign-in" ? "identity" : s.purpose === "mail-effect" && s.method === "GET" ? "preflight" : "task",
+    })),
+  };
+  const dir = join(import.meta.dirname, "catalog/areas");
+  const files = existsSync(dir) ? readdirSync(dir).filter(name => /^[a-z-]+\.ts$/.test(name)) : [];
+  const areas: Area[] = [];
+  const proofs = new Map<string, readonly Resolution[]>();
+  for (const file of files.sort()) {
+    const { area, resolutions = [] }: { area: Area; resolutions?: readonly Resolution[] } = await import("./catalog/areas/" + file);
+    assert.equal(file, area.topic.toLowerCase().replaceAll(" ", "-") + ".ts", "area topic mismatch");
+    areas.push(area);
+    proofs.set(area.topic, resolutions);
+  }
+  const groups = families(areas, sources);
+  if (mode === "--families") return { ...pins, pageScopes: Object.fromEntries(pageScopes), families: groups };
+
+  const reads = trustedReads(extraReads);
+  const transports = [...reads, ...trustedChanges(extraChanges, reads)];
+  const all = resolveSources(groups, pageScopes, transports, proofs, evidence.auxiliary);
+  const decisions = all.filter(d => d.kind !== "reuse");
+  const reuses = all.filter(d => d.kind === "reuse");
+  assert.equal(decisions.length, sources.length, "incomplete source accounting");
+  if (mode === "--coverage") verifyCoverage(decisions);
+  return { ...pins, decisions, reuses };
+}
+
+async function check(stable: string, beta: string, archive: string, mode?: string) {
   const dir = mkdtempSync(join(tmpdir(), "graph-catalog-"));
   try {
     const root = "microsoft-graph-docs-contrib-" + lock.docs.commit;
@@ -211,10 +284,12 @@ function check(stable: string, beta: string, archive: string, mode?: string) {
     assert.equal(blob(readFileSync(join(dir, permissions))), lock.docs.permissionsBlob);
     for (const path of identity.keys()) assert(lock.selected.some(s => s.path === path), "missing sign-in selection");
     assert.equal(lock.selected.filter(s => s.purpose === "mail-effect").length, mailEffects.size, "missing mail effect");
-    assert(lock.selected.every(s => versions.includes(s.version)), "unrecognized selection version");
-    assert(lock.omissions?.every(s => versions.includes(s.version)), "unrecognized exception version");
+    assert(lock.selected.every(s => versions.some(v => v === s.version)), "unrecognized selection version");
+    assert(lock.omissions?.every(s => versions.some(v => v === s.version)), "unrecognized exception version");
     const rows: Row[] = [];
     const listing: object[] = [];
+    const evidence: Evidence | undefined = mode && ["--families", "--coverage", "--resolutions", "--provenance"].includes(mode)
+      ? { sources: [], pageScopes: new Map(), unsupported: new Set(), auxiliary: [], operationEvidence: new Map() } : undefined;
     const gaps: Gap[] = [];
     const results = versions.map(version => {
       const tableDir = join(dir, tables(version));
@@ -228,14 +303,17 @@ function check(stable: string, beta: string, archive: string, mode?: string) {
       const bytes = verify(readFileSync(version === "beta" ? beta : stable), pin);
       return [version, inventory(version, bytes.toString(), pages, lock, row => {
         if (mode === "--inventory") listing.push(row);
-      }, includes, rows, gaps)] as const;
+      }, includes, rows, gaps, evidence)] as const;
     });
     const summary = Object.fromEntries(results);
     console.error(JSON.stringify(summary, null, 2));
     assert.deepEqual(summary, lock.inventory, "catalog drift requires review");
     for (const row of listing) console.log(JSON.stringify(row));
+    if (evidence && mode) {
+      const report = await familyReport(evidence, mode);
+      if (mode !== "--coverage") console.log(JSON.stringify(report));
+    }
     if (mode === "--summary") console.log(JSON.stringify(report(rows, gaps), null, 2));
-    if (mode === "--coverage") requireCoverage(Object.values(summary));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -243,7 +321,7 @@ function check(stable: string, beta: string, archive: string, mode?: string) {
 
 if (import.meta.main) {
   const [stable, beta, archive, mode, ...extra] = process.argv.slice(2);
-  assert(stable && beta && archive && !extra.length && (!mode || mode === "--inventory" || mode === "--summary" || mode === "--coverage"),
-    "node scripts/catalog.ts <v1.0.yaml> <beta.yaml> <docs.tar.gz> [--inventory|--summary|--coverage]");
-  check(stable, beta, archive, mode);
+  assert(stable && beta && archive && !extra.length && (!mode || ["--inventory", "--summary", "--coverage", "--families", "--resolutions", "--provenance"].includes(mode)),
+    "node scripts/catalog.ts <v1.0.yaml> <beta.yaml> <docs.tar.gz> [--inventory|--summary|--coverage|--families|--resolutions|--provenance]");
+  await check(stable, beta, archive, mode);
 }

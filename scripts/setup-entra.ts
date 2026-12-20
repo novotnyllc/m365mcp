@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { parseArgs } from "node:util";
 
 const graph = "00000003-0000-0000-c000-000000000000";
@@ -60,11 +60,16 @@ function fingerprint(value: unknown) {
 }
 
 type Send = (url: string, init: RequestInit) => Promise<Response>;
-export async function setup(args: string[], { run, send }: { run: typeof azure; send: Send } = { run: azure, send: fetch }) {
+type Operator = { run: typeof azure; send: Send; interactive?: boolean; ci?: boolean };
+export async function setup(args: string[], { run, send, interactive, ci }: Operator = {
+  run: azure, send: fetch, interactive: process.stdin.isTTY && process.stdout.isTTY,
+  ci: "CI" in process.env || "GITHUB_ACTIONS" in process.env,
+}) {
   const str = { type: "string" } as const;
   const { values: v, tokens } = parseArgs({ args, tokens: true, options: {
     subscription: str, tenant: str, operator: str, kind: str, name: str, origin: str, issuer: str, subject: str,
     "client-id": str, "backend-app-id": str, "upgrade-from": str, consent: str, apply: str, "verify-consent": { type: "boolean" },
+    "prepare-admin-consent": { type: "boolean" }, manifest: str, "show-tenant-label": { type: "boolean" },
   } });
   check(tokens.length === Object.keys(v).length, "Duplicate or invalid options");
   const subscription = guid(v.subscription), tenant = guid(v.tenant), operator = guid(v.operator);
@@ -72,12 +77,23 @@ export async function setup(args: string[], { run, send }: { run: typeof azure; 
   const backend = v["backend-app-id"] === undefined ? undefined : guid(v["backend-app-id"]);
   const { kind, name, origin, issuer, subject, apply } = v;
   const verify = v["verify-consent"];
+  const showLabel = v["show-tenant-label"];
+  check(!showLabel || (verify && interactive && !ci), "Show a tenant label only with --verify-consent in a private terminal");
+  const prepare = v["prepare-admin-consent"];
+  const manifest = v.manifest;
   const api = kind === "backend";
   const upgrade = v["upgrade-from"];
   check(upgrade === undefined || (upgrade === "mail-read" && kind === "m365" && client && !verify),
     "Use --upgrade-from mail-read only on a pinned M365 registration");
-  const mode = v.consent;
-  if (verify || upgrade) {
+  const mode = prepare ? "tenant" : v.consent;
+  if (prepare || manifest !== undefined) {
+    check((prepare || (verify && mode === "tenant")) && (manifest === "catalog" || (kind === "m365" && manifest === "mail-read")),
+      "Choose --manifest catalog or the M365 mail-read manifest for tenant consent");
+  }
+  if (prepare) {
+    check(client && !api && !verify && !upgrade && v.consent === undefined && apply === undefined,
+      "Admin consent preparation requires an existing Web client and is read-only");
+  } else if (verify || upgrade) {
     check(mode === "tenant" || mode === "individual-read" || (verify && mode === "individual-catalog"),
       "Choose an explicit --consent mode for verification or upgrade");
   } else {
@@ -90,7 +106,7 @@ export async function setup(args: string[], { run, send }: { run: typeof azure; 
   if (verify) {
     check(!api && client && apply === undefined && name === undefined, "Consent verification requires a client and is read-only");
   } else {
-    check(name && /^[a-zA-Z0-9][a-zA-Z0-9 ._-]{0,99}$/.test(name), "Expected a dedicated --name");
+    check(name && /^[a-zA-Z0-9][a-zA-Z0-9 ._()-]{0,99}$/.test(name), "Expected a dedicated --name");
   }
   if (api) {
     check(origin === undefined, "Unexpected --origin");
@@ -131,7 +147,7 @@ export async function setup(args: string[], { run, send }: { run: typeof azure; 
   if (individual) check(me.userType === "Member", "Individual consent requires a verified member");
   async function list(path: string) {
     const page = record(await rest(path));
-    check(!("@odata.nextLink" in page), "Incomplete directory result");
+    check(!("error" in page) && !("@odata.nextLink" in page), "Incomplete directory result");
     return rows(page.value);
   }
   async function find(collection: string, filter: string, fields: string) {
@@ -140,15 +156,29 @@ export async function setup(args: string[], { run, send }: { run: typeof azure; 
     return items[0];
   }
 
+  let tenantLabel: string | undefined;
+  if (!api && (!verify || showLabel)) {
+    const organizations = await list("organization?$select=id,displayName");
+    const org = organizations[0];
+    check(organizations.length === 1 && org?.id === tenant, "Wrong or ambiguous tenant directory");
+    const label = org.displayName;
+    check(typeof label === "string" && label.length <= 128 && label.trim() === label &&
+      /[\p{L}\p{N}]/u.test(label) && !/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(label) &&
+      !/[a-f0-9]{8}(?:-?[a-f0-9]{4}){3}-?[a-f0-9]{12}/i.test(label), "Missing or unsafe tenant display name");
+    tenantLabel = label;
+  }
+
   const identity = ["openid", "profile", "offline_access"];
   const scopes = [...identity];
   if (kind === "m365") {
-    const catalog = verify && mode === "individual-read"
+    const catalog = manifest === "mail-read" || (verify && mode === "individual-read")
       ? await import("@m365mcp/graph/src/mail.ts")
       : await import("@m365mcp/graph/src/catalog.ts");
     scopes.push(...catalog.delegatedScopes);
   }
-  const previous = upgrade ? [...identity, ...(await import("@m365mcp/graph/src/mail.ts")).delegatedScopes] : undefined;
+  const priorMail = upgrade || (prepare && kind === "m365" && manifest === "catalog")
+    ? [...identity, ...(await import("@m365mcp/graph/src/mail.ts")).delegatedScopes] : undefined;
+  const previous = upgrade ? priorMail : undefined;
   const additions = previous && scopes.filter(scope => !previous.includes(scope));
   if (previous) check(matches(scopes, [...previous, "Mail.ReadWrite", "Mail.Send"]), "Unexpected mail upgrade delta");
   const resources = api ? [] : [{ appId: graph, scopes }];
@@ -186,32 +216,44 @@ export async function setup(args: string[], { run, send }: { run: typeof azure; 
     check(!(await list(path + "/appRoleAssignments")).length, "Application permissions are forbidden");
     const approved = new Set<string>();
     const grants: string[] = [];
+    const users = new Set<string>();
+    let priorGrant = false;
     for (const grant of await list(path + "/oauth2PermissionGrants")) {
       const resource = guid(grant.resourceId), allowed = consent.get(resource);
       check(grant.clientId === sp.id && allowed && typeof grant.scope === "string", "Unexpected delegated grant");
       const names = grant.scope.trim().split(/\s+/);
       check(names.every(s => allowed.includes(s)), "Unexpected delegated scope");
       if (!individual && grant.consentType === "Principal") {
-        guid(grant.principalId);
+        const key = resource + "/" + guid(grant.principalId);
+        check(!users.has(key) && new Set(names).size === names.length, "Duplicate individual consent");
+        users.add(key);
       } else {
         check(individual ? grant.consentType === "Principal" && grant.principalId === operator
           : grant.consentType === "AllPrincipals" && grant.principalId === null, "Unexpected consent principal");
         check(!approved.has(resource), "Duplicate delegated grant");
-        if (verify || upgrade) check(matches(names, allowed), individual ? "Incomplete individual consent" : "Incomplete tenant consent");
+        if ((prepare || verify || upgrade) && !matches(names, allowed)) {
+          check(prepare && priorMail && matches(names, priorMail), individual ? "Incomplete individual consent" : "Incomplete tenant consent");
+          priorGrant = true;
+        }
         approved.add(resource);
       }
       grants.push(fingerprint([grant.id, resource, grant.consentType, grant.principalId, names.sort()]));
     }
     if (verify || upgrade) check(approved.size === resources.length, individual ? "Missing individual consent" : "Missing tenant consent");
-    return { grantCount: grants.length, consentFingerprint: fingerprint(grants.sort()) };
+    if (prepare) check(!approved.size || approved.size === resources.length, "Partial tenant consent. Reconcile before proceeding");
+    return { grantCount: grants.length, consentFingerprint: fingerprint(grants.sort()),
+      ...(prepare && {
+        servicePrincipalId: sp.id, verifiedConsent: approved.size === resources.length && !priorGrant,
+        adminConsent: priorGrant ? "upgrade-required" : approved.size ? "already-approved" : "approval-required",
+      }) };
   }
 
-  const target = { tenant, subscription, operator, kind, name, client, origin, issuer, subject, resources, consentMode: mode,
+  const target = { tenant, subscription, operator, kind, name, client, origin, issuer, subject, resources, consentMode: mode, manifest,
     ...(upgrade && { upgradeFrom: upgrade, previous, additions }) };
   if (verify) {
     const current = client && await principal(client);
     check(current, "Missing client service principal");
-    return { ...target, ...current, verifiedConsent: true };
+    return { ...target, ...current, verifiedConsent: true, ...(showLabel && { tenantLabel }) };
   }
 
   const acct = [{ name: "acct", essential: false, source: null, additionalProperties: [] }];
@@ -227,7 +269,7 @@ export async function setup(args: string[], { run, send }: { run: typeof azure; 
     requiredResourceAccess,
   };
   type Change = { method: "POST" | "PATCH"; path: string; body: object };
-  const empty = { grantCount: 0, consentFingerprint: fingerprint([]) };
+  const empty: Awaited<ReturnType<typeof principal>> = { grantCount: 0, consentFingerprint: fingerprint([]) };
   async function inspect(id?: string) {
     const filter = id ? `appId eq '${id}'` : `displayName eq '${name}'`;
     const app = await find("applications", filter, "id,appId,keyCredentials,passwordCredentials,appRoles,identifierUris," +
@@ -267,6 +309,17 @@ export async function setup(args: string[], { run, send }: { run: typeof azure; 
 
   const plan = { ...target, ...await inspect(client) };
   const { changes, consentFingerprint } = plan;
+  if (prepare) {
+    check(!changes.length && "adminConsent" in plan && plan.adminConsent, "Finalize and verify the registration before admin consent");
+    if (!interactive || ci || plan.adminConsent === "already-approved") return plan;
+    check(client && redirectUris[0], "Missing consent target");
+    const url = new URL("https://login.microsoftonline.com/" + tenant + "/v2.0/adminconsent");
+    url.search = new URLSearchParams({
+      client_id: client, redirect_uri: redirectUris[0], scope: "https://graph.microsoft.com/.default",
+      state: "admin." + randomBytes(32).toString("base64url"),
+    }).toString();
+    return { ...plan, adminConsentUrl: url.href };
+  }
   const digest = fingerprint(plan);
   if (apply === undefined) return changes.length ? { ...plan, digest } : plan;
   check(changes.length && apply === digest, "No changes or review digest mismatch");

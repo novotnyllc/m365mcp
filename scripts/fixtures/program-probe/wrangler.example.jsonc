@@ -1,0 +1,16 @@
+{
+  "main": "index.ts",
+  "compatibility_date": "2026-12-17",
+  "compatibility_flags": ["nodejs_compat", "fetch_redirect_error", "rpc_dispose_cancels_call", "enable_abortsignal_rpc", "request_signal_passthrough", "disallow_importable_env"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [],
+  "logpush": false,
+  "observability": { "enabled": false },
+  "secrets": { "required": ["PROBE_SHA256"] },
+  "worker_loaders": [{ "binding": "LOADER" }],
+  "durable_objects": {
+    "bindings": [{ "name": "PROBE", "class_name": "ProgramProbe" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ProgramProbe"] }]
+}
