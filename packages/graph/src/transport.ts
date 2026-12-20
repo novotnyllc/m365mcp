@@ -129,10 +129,10 @@ export function backoff(value: string | null, attempt: number) {
 }
 
 export function graphObject(response: Response, status: number) {
-  return graphResponse(response, status, false);
+  return graphResponse(response, status);
 }
 
-async function graphResponse(response: Response, status: number, calculation: boolean): Promise<Record<string, unknown>> {
+async function graphResponse(response: Response, status: number, calculation?: WorkbookCall["calculation"]): Promise<Record<string, unknown>> {
   try {
     if (response.status !== status || response.redirected ||
         response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
@@ -141,7 +141,7 @@ async function graphResponse(response: Response, status: number, calculation: bo
     }
     const parsed = parseUniqueJSON(await boundedText(response, calculation ? 4096 : 1_048_576));
     if (!object(parsed)) throw new GraphError("provider_error");
-    if (calculation) return calculationResult(parsed);
+    if (calculation) return calculationResult(parsed, calculation);
     if (Object.hasOwn(parsed, "error")) throw new GraphError("provider_error");
     return parsed;
   } catch (error) {
@@ -280,7 +280,7 @@ export class MailReader {
             if (workbook?.status === 204 && response.status === 204 && !response.redirected && !response.body) {
               return { parsed: {} };
             }
-            return { parsed: await graphResponse(response, workbook?.status ?? 200, workbook?.calculation === true) };
+            return { parsed: await graphResponse(response, workbook?.status ?? 200, workbook?.calculation) };
           } catch (error) {
             if (Date.now() >= page.expiresAt) throw new GraphError("invalid_cursor");
             if (error instanceof GraphError) throw error;

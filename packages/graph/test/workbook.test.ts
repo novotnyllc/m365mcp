@@ -3,6 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { graphObject, MailReader, type GraphGrant } from "../src/transport.ts";
 import { defineRead, type ReadContract } from "../src/contracts.ts";
+import { booleanFunctions } from "../src/boolean-functions.ts";
 import { numericFunctions } from "../src/numeric-functions.ts";
 import { workbookDigest } from "../src/workbook.ts";
 
@@ -574,3 +575,63 @@ test("the beta comment task projects task fields alone and never issues an indep
   }
   assert.throws(() => defineRead({ ...spec, fields: taskList.fields, produces: taskList.produces }));
 });
+
+function logical(name: string, keys: readonly string[]) {
+  const spec = calculation(name, keys);
+  const flags = keys.filter(key => key === "logical" || key === "cumulative" || key === "noSwitch");
+  const result = name === "not" || name === "isEven" || name === "isOdd" ? "boolean" : "number";
+  return {
+    ...spec, args: { ...spec.args, ...Object.fromEntries(flags.map(key => [key, "boolean"] as const)) },
+    fields: { ...spec.fields, value: { nullable: result } },
+    example: { ...spec.example, ...Object.fromEntries(flags.map(key => [key, false])) },
+  } as const;
+}
+
+test("Boolean workbook signatures accept only their pinned scalar inputs and return type", () => {
+  assert.equal(Object.keys(booleanFunctions).length, 18);
+  assert.ok(Object.isFrozen(booleanFunctions));
+  for (const [name, keys] of Object.entries(booleanFunctions)) {
+    assert.ok(Object.isFrozen(keys));
+    assert.ok(!Object.hasOwn(numericFunctions, name));
+    const spec = logical(name, keys);
+    const { plan, operation } = defineRead(spec);
+    const step = plan(spec.example);
+    assert.equal(step.url.href, root + "/workbook/functions/" + name);
+    assert.equal(step.method, "POST");
+    const body = JSON.parse(step.body!);
+    assert.deepEqual(Object.keys(body), keys);
+    for (const key of keys) {
+      assert.ok(operation.js.includes(key + ":" + typeof body[key]));
+      for (const bad of ["=TRUE()", {}, [], null, typeof body[key] === "boolean" ? 0 : false]) {
+        assert.throws(() => plan({ ...spec.example, [key]: bad }), { code: "invalid_arguments" });
+      }
+      assert.throws(() => defineRead({ ...spec, args: { ...spec.args,
+        [key]: typeof body[key] === "boolean" ? "number" : "boolean" } }));
+    }
+    const wrong = spec.fields.value.nullable === "boolean" ? "number" : "boolean";
+    assert.throws(() => defineRead({ ...spec, fields: { ...spec.fields, value: { nullable: wrong } } }));
+    assert.throws(() => defineRead({ ...spec, version: "beta" }));
+  }
+});
+
+for (const [name, input, value] of [
+  ["not", { logical: false }, true],
+  ["isOdd", { number: 2 }, false],
+  ["norm_S_Dist", { z: 0, cumulative: true }, 0.5],
+] as const) {
+  test("workbook session enforces the exact Boolean signature and result for " + name, async t => {
+    const spec = logical(name, Object.keys(input));
+    const { calls, responses, reader, grant, args } = await fixture(t, "business", file, defineRead(spec));
+    const run = () => reader.read(grant, spec.op, { ...args, ...input });
+    const normal = [...responses];
+    responses[2] = () => Response.json({ value, error: null });
+    assert.deepEqual((await run()).items, [{ value, error: null }]);
+    assert.equal(calls[4]?.headers.get("Workbook-Session-Id"), session);
+    assert.equal(await calls[4]?.text(), JSON.stringify(input));
+    for (const bad of [typeof value === "boolean" ? 1 : true, "false", [value], null]) {
+      responses.push(...normal.slice(0, 2), () => Response.json({ value: bad, error: null }), ...normal.slice(3, 4));
+      await assert.rejects(run(), { code: "provider_error" });
+      assert.equal(calls.at(-1)?.url, root + "/workbook/closeSession");
+    }
+  });
+}
