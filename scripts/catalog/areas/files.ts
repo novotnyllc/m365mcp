@@ -282,15 +282,9 @@ export const area: Area = {
 
 import type { Resolution } from "../resolution.ts";
 
-// Resolved: v1.0 me.ListDrives is the selected primary proof for the registered files.drives.list transport.
+// Resolved: list drives is the selected proof, and root children is the omission and beta alternate for documented /drives/{drive-id}/root/children.
 export const resolutions: readonly Resolution[] = Object.freeze([
-  {
-    sourceId: "v1.0:me.ListDrives", kind: "selected", transportId: "files.drives.list",
-    reason: "Pinned v1.0 drive-list documents GET /me/drives with Files.Read; the registered ownDrive producer matches method, path, scope, projection, paging, and preconditions.",
-    version: "v1.0", method: "GET", path: "/me/drives", scope: "Files.Read", documentation: "drive-list",
-    target: "me", effect: "read", authority: "files.drives.list",
-    projection: '{"id":"driveId","name":"string","driveType":"string"}', paging: "page",
-    preconditions: '{"produces":{"field":"id","kind":"files.drive"},"ownDrive":true}',
-  },
+  {"sourceId":"v1.0:me.ListDrives","kind":"selected","transportId":"files.drives.list","reason":"Pinned v1.0 drive-list documents GET /me/drives with Files.Read, and the registered ownDrive producer matches method, path, scope, projection, paging, and preconditions.","version":"v1.0","method":"GET","path":"/me/drives","scope":"Files.Read","documentation":"drive-list","target":"me","effect":"read","authority":"files.drives.list","projection":"{\"id\":\"driveId\",\"name\":\"string\",\"driveType\":\"string\"}","paging":"page","preconditions":"{\"produces\":{\"field\":\"id\",\"kind\":\"files.drive\"},\"ownDrive\":true}"},
+  {"sourceId":"v1.0:resources/onedrive.md#GET /drives/{}/root/children","kind":"omission","transportId":"files.drive.root.children.list","reason":"Pinned v1.0 resources/onedrive.md documents GET /drives/{drive-id}/root/children with driveitem-list-children and Files.Read, and the registered transport binds the drive segment to the producer-bound driveId.","version":"v1.0","method":"GET","path":"/drives/{}/root/children","scope":"Files.Read","documentation":"driveitem-list-children","target":"drives","effect":"read","authority":"files.drive.root.children.list","projection":"{\"id\":\"driveItemId\",\"name\":\"string\",\"size\":\"number\"}","paging":"page","preconditions":"{\"args\":{\"driveId\":\"driveId\"},\"ids\":{\"drive-id\":\"driveId\"},\"produces\":{\"field\":\"id\",\"kind\":\"files.driveItem\"},\"consumes\":{\"driveId\":{\"kind\":\"files.drive\",\"from\":[\"files.drives.list\"]}},\"localItem\":true,\"matchArgs\":{\"parentReference.driveId\":\"driveId\"}}"},
+  {"sourceId":"beta:resources/onedrive.md#GET /drives/{}/root/children","kind":"alternate","transportId":"files.drive.root.children.list","reason":"Pinned beta resources/onedrive.md documents the same GET /drives/{drive-id}/root/children route with the same driveitem-list-children page and Files.Read scope, so the registered v1.0 transport is the equivalent proof.","version":"beta","method":"GET","path":"/drives/{}/root/children","scope":"Files.Read","documentation":"driveitem-list-children","target":"drives","effect":"read","authority":"files.drive.root.children.list","projection":"{\"id\":\"driveItemId\",\"name\":\"string\",\"size\":\"number\"}","paging":"page","preconditions":"{\"args\":{\"driveId\":\"driveId\"},\"ids\":{\"drive-id\":\"driveId\"},\"produces\":{\"field\":\"id\",\"kind\":\"files.driveItem\"},\"consumes\":{\"driveId\":{\"kind\":\"files.drive\",\"from\":[\"files.drives.list\"]}},\"localItem\":true,\"matchArgs\":{\"parentReference.driveId\":\"driveId\"}}"},
 ]);
-
