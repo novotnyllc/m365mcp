@@ -1,6 +1,7 @@
 import { defineRead } from "../contracts.ts";
 import { exampleDriveId } from "../drive-example.ts";
 import type { Fields } from "../projection.ts";
+import { booleanFunctions } from "../boolean-functions.ts";
 import { numericFunctions } from "../numeric-functions.ts";
 
 const item = "/me/drive/items/{driveItem-id}/workbook/";
@@ -208,24 +209,45 @@ export const selections = Object.freeze([
     "table sort order tabla orden ordenar テーブル 並べ替え", { matchCase: "boolean", method: "string" }),
 ]);
 
-// One calculator per listed numeric function, at full arity. The body holds the named numbers and nothing else, so a
-// call cannot name a cell, a range, a formula or another function. The workbook only hosts the calculation, under the
+// One calculator per listed function, at full arity. The body holds the named values and nothing else, so a call
+// cannot name a cell, a range, a formula or another function. The workbook only hosts the calculation, under the
 // same file checks and unsaved session as the list reads. A failed calculation returns a fixed marker in place of
 // the service's error text. Labels and terms keep the pinned function name as written.
-export const calculations = Object.freeze(Object.entries(numericFunctions).map(([name, keys]) => defineRead({
-  ...shared, topic: "excel.functions", method: "POST", paging: "single", op: "excel.functions." + name,
-  label: { en: "Calculate " + name, es: "Calcular " + name, ja: name + " を計算" },
-  description: "Calculate the Excel worksheet function " + name + " from the numbers you give for " + keys.join(", ") +
-    ". An Excel workbook in your work or school OneDrive only hosts the calculation. The request carries those numbers" +
-    " alone and names no cell, range or formula, so it sends no edit to the workbook." + disclosure,
-  terms: "excel worksheet function calculate " + name + " función calcular hoja 関数 計算 ワークシート",
-  path: item + "functions/" + name, documentation: "workbook",
-  operationId: "v1.0:resources/workbook.md#POST /me/drive/items/{}/workbook/functions/" + name,
-  sideEffectFree: "Evaluate only explicit scalar arguments in a non-persistent workbook session.",
-  example: { ...shared.example, ...Object.fromEntries(keys.map(key => [key, 1])) },
-  args: { ...shared.args, ...Object.fromEntries(keys.map(key => [key, "number"] as const)) },
-  body: Object.fromEntries(keys.map(key => [key, key])),
-  fields: { value: { nullable: "number" }, error: { nullable: "string" } },
-})));
+type Family = {
+  input: (key: string) => "number" | "boolean"; result: (name: string) => "number" | "boolean";
+  given: string; carried: string;
+};
+
+function calculator(name: string, keys: readonly string[], family: Family) {
+  return defineRead({
+    ...shared, topic: "excel.functions", method: "POST", paging: "single", op: "excel.functions." + name,
+    label: { en: "Calculate " + name, es: "Calcular " + name, ja: name + " を計算" },
+    description: "Calculate the Excel worksheet function " + name + " from the " + family.given + " you give for " +
+      keys.join(", ") + ". An Excel workbook in your work or school OneDrive only hosts the calculation. The request" +
+      " carries those " + family.carried + " alone and names no cell, range or formula, so it sends no edit to the" +
+      " workbook." + disclosure,
+    terms: "excel worksheet function calculate " + name + " función calcular hoja 関数 計算 ワークシート",
+    path: item + "functions/" + name, documentation: "workbook",
+    operationId: "v1.0:resources/workbook.md#POST /me/drive/items/{}/workbook/functions/" + name,
+    sideEffectFree: "Evaluate only explicit scalar arguments in a non-persistent workbook session.",
+    example: { ...shared.example, ...Object.fromEntries(keys.map(key => [key, family.input(key) === "number" ? 1 : true])) },
+    args: { ...shared.args, ...Object.fromEntries(keys.map(key => [key, family.input(key)] as const)) },
+    body: Object.fromEntries(keys.map(key => [key, key])),
+    fields: { value: { nullable: family.result(name) }, error: { nullable: "string" } },
+  });
+}
+
+export const calculations = Object.freeze(Object.entries(numericFunctions).map(([name, keys]) =>
+  calculator(name, keys, { input: () => "number", result: () => "number", given: "numbers", carried: "numbers" })));
+
+// Calculators with a true or false argument or result. The arguments named cumulative, noSwitch and logical take
+// true or false, and isEven, isOdd and not answer with true or false. Everything else is a plain number. They are
+// built and checked like the numeric calculators and stay out of the registered set until each is reviewed.
+export const booleanCalculations = Object.freeze(Object.entries(booleanFunctions).map(([name, keys]) =>
+  calculator(name, keys, {
+    input: key => ["cumulative", "noSwitch", "logical"].includes(key) ? "boolean" : "number",
+    result: () => ["isEven", "isOdd", "not"].includes(name) ? "boolean" : "number",
+    given: "numbers and true or false values", carried: "values",
+  })));
 
 export const reads = Object.freeze([listWorksheets, listTables, listNames, ...selections, ...calculations]);
