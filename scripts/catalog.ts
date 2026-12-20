@@ -1,3 +1,4 @@
+import { modelIndex } from "./catalog/provenance-models.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -110,11 +111,13 @@ export function inventory(
   const document = object(load(yaml, { schema: JSON_SCHEMA }));
   assert.equal(object(document.info).version, version);
   const paths = object(document.paths);
+  const models = modelIndex(paths, document.components);
   const selected = policy.selected.filter(s => s.version === version);
   selected.forEach(checkPurpose);
   const docs = new Map([...pages].map(([slug, page]) => [slug, reference(page, includes, version)]));
   const references = new Map<string, string[]>();
   for (const [slug, page] of docs) {
+    pendingSources?.apiRequests?.set(version + ":api/" + slug + ".md", new Set([...page.requests, ...page.examples]));
     for (const key of page.requests) {
       const matches = references.get(key) ?? [];
       matches.push(slug);
@@ -172,6 +175,7 @@ export function inventory(
           const name = functionSchema(operationId, detail);
           if (name) pendingSources.functionNames.add(name);
         }
+        pendingSources?.models?.set(version + ":" + operationId, models(path, detail));
         pendingSources?.groupSchemas?.set(version + ":" + operationId,
           sha256(JSON.stringify([detail.requestBody, detail.responses], canonical)));
         const url = object(detail.externalDocs ?? {}).url;
@@ -279,9 +283,13 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
   const dir = join(import.meta.dirname, "catalog/areas");
   const files = existsSync(dir) ? readdirSync(dir).filter(name => /^[a-z-]+\.ts$/.test(name)) : [];
   const areas: Area[] = [];
+  const guards: ((input: Evidence) => void)[] = [];
   const proofs = new Map<string, readonly Resolution[]>();
   for (const file of files.sort()) {
-    const { area, resolutions = [] }: { area: Area; resolutions?: readonly Resolution[] } = await import("./catalog/areas/" + file);
+    const { area, resolutions = [], assertEvidence }: {
+      area: Area; resolutions?: readonly Resolution[]; assertEvidence?: (input: Evidence) => void;
+    } = await import("./catalog/areas/" + file);
+    if (assertEvidence) guards.push(assertEvidence);
     assert.equal(file, area.topic.toLowerCase().replaceAll(" ", "-") + ".ts", "area topic mismatch");
     areas.push(area);
     proofs.set(area.topic, resolutions);
@@ -303,6 +311,7 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
     }
   }
   const reviewed = { ...evidence, resourcePages, sources: sources.map(s => linked.get(s.id) ?? s) };
+  for (const guard of guards) guard(reviewed);
   const groups = families(areas, [...reviewed.sources, ...resourceSources]);
 
   const reads = trustedReads(evidenceReads);
@@ -345,7 +354,7 @@ async function check(stable: string, beta: string, archive: string, mode?: strin
     const rows: Row[] = [];
     const listing: object[] = [];
     const evidence: Evidence | undefined = mode && ["--families", "--coverage", "--resolutions", "--groups", "--provenance"].includes(mode)
-      ? { sources: [], pageScopes: new Map(), unsupported: new Set(), auxiliary: [], operationEvidence: new Map(), groupSchemas: new Map(), functionNames: new Set() } : undefined;
+      ? { sources: [], pageScopes: new Map(), unsupported: new Set(), auxiliary: [], operationEvidence: new Map(), groupSchemas: new Map(), models: new Map(), apiRequests: new Map(), functionNames: new Set() } : undefined;
     const gaps: Gap[] = [];
     const projections = mode === "--groups" ? projectionIndex(trustedReads(evidenceReads)) : undefined;
     const results = versions.map(version => {
