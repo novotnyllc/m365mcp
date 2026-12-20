@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { checkHostedType } from "../src/teams-text.ts";
 import { defineRead } from "../src/contracts.ts";
 
 const common = {
@@ -41,6 +42,7 @@ test("Teams message text is generated only from a verified message in the select
   assert.equal(project({ ...raw, body: plain("x".repeat(4096)) }).text, "x".repeat(4096));
   for (const change of [
     { chatId: "other" }, { id: "wrong" }, { messageType: "systemEventMessage" }, { deletedDateTime: "now" },
+    { policyViolation: {} }, { replyToId: "123" }, { channelIdentity: {} },
     { eventDetail: {} }, { body: { contentType: "other", content: "unknown" } }, { body: plain("<p>html</p>") },
     { body: { contentType: "html", content: "<span hidden>hidden</span>" } },
     { body: { contentType: "html", content: "<b>&lt;script&gt;</b>" } },
@@ -78,4 +80,12 @@ test("only an in-tenant AAD chat participant can supply a protected user referen
   }
   assert.throws(() => read.plan(member.example).project(row), { code: "provider_error" });
   assert.throws(() => defineRead({ ...member, teamsUser: undefined }));
+});
+
+
+test("hosted item content types exclude parameters, markup and URLs", () => {
+  for (const contentType of [null, "image/png", "application/vnd.example+json"]) checkHostedType({ contentType });
+  for (const contentType of ["https://example.invalid", "<tag>", "image/png;sig=secret", undefined]) {
+    assert.throws(() => checkHostedType({ contentType }), { code: "provider_error" });
+  }
 });

@@ -103,9 +103,15 @@ function plain(value: unknown, body = false) {
 }
 
 const timestamp = z.iso.datetime({ offset: true }).nullable();
+export function checkHostedType(row: unknown) {
+  if (!object(row) || (row.contentType !== null && (typeof row.contentType !== "string" ||
+      !/^[a-z0-9.+_-]{1,100}\/[a-z0-9.+_-]{1,100}$/i.test(row.contentType)))) invalid();
+}
+
 export function teamsMessage(row: unknown, op: string) {
   if (!object(row) || row.messageType !== "message" || row.deletedDateTime !== null || row.eventDetail != null ||
-      (op === "teams.post" && row.replyToId != null) || !object(row.body) ||
+      row.policyViolation != null || (op === "teams.chatMessage" ? row.channelIdentity != null : row.chatId != null) ||
+      (op !== "teams.reply" && row.replyToId != null) || !object(row.body) ||
       !timestamp.safeParse(row.createdDateTime).success || !timestamp.safeParse(row.lastModifiedDateTime).success ||
       !Array.isArray(row.mentions) || !Array.isArray(row.attachments)) invalid();
   const { content, contentType } = row.body;

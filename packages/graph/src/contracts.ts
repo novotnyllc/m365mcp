@@ -3,7 +3,7 @@ import { z } from "zod";
 import { GraphError, object, type Operation } from "./mail.ts";
 import { fieldName, identifier, identifiers, projection, type Fields } from "./projection.ts";
 import { calendarChecks, calendarWindow, namedCalendar, schedulePolicy, scheduleQuery, smtp, smtpList, windowDays } from "./calendar-guard.ts";
-import { teamsMessage, tenantParticipant, validateTeams } from "./teams-text.ts";
+import { checkHostedType, teamsMessage, tenantParticipant, validateTeams } from "./teams-text.ts";
 import { taskRow, validateTaskData, type TaskData } from "./task-data.ts";
 import { attachmentHelpers, attachmentParent } from "./attachment-parent.ts";
 import { mediaSpec, type Media } from "./media.ts";
@@ -476,6 +476,7 @@ export function defineRead(descriptor: ReadSpec) {
         throw new GraphError("provider_error");
       }
       if (cells) checkCells(cells, row, args.address);
+      if (spec.documentation === "chatmessage-list-hostedcontents") checkHostedType(row);
       if (spec.method === "GET" && spec.teamsUser) tenantParticipant(row, identity?.tid);
       const item = fields.project(taskData ? taskRow(taskData, row, identity?.oid) :
         spec.method === "GET" && spec.teamsText ? teamsMessage(row, op) : row);
