@@ -1,4 +1,6 @@
-import { Browser, browserSecurity } from './browser.ts';
+import { messages } from './messages.ts';
+import { Browser } from './browser.ts';
+import { browserSecurity, screen, wantsHTML } from './screen.ts';
 import { binding, client, Denied, form, metadata, parameters, required, requireValid } from './clients.ts';
 import { Authority, type BrokerOptions } from './grants.ts';
 import type { BrokerEnv } from './state.ts';
@@ -22,7 +24,7 @@ function protect(response: Response) {
 }
 
 // This unauthenticated return can only display instructions. Microsoft remains the source of consent status.
-function adminReturn(request: Request, params: URLSearchParams) {
+function adminReturn(request: Request, params: URLSearchParams, { name, subtitle }: BrokerOptions) {
   parameters(params, ['admin_consent', 'state', 'tenant', 'scope']);
   requireValid(request.method === 'GET' && params.get('admin_consent') === 'True' &&
     /^admin\.[a-zA-Z0-9_-]{43}$/.test(required(params, 'state')) &&
@@ -31,7 +33,11 @@ function adminReturn(request: Request, params: URLSearchParams) {
     // RFC 6749 section 3.3 permits printable ASCII except quotes and backslashes in scope tokens.
     requireValid(required(params, 'scope').split(' ').every(scope => /^[\x21\x23-\x5B\x5D-\x7E]+$/.test(scope)));
   }
-  return new Response('Return to the operator who requested consent. Verify the application permissions in Microsoft Entra. This page cannot confirm consent.');
+  const language = request.headers.get('Accept-Language');
+  const { instructions, verify } = messages(language);
+  return wantsHTML(request)
+    ? screen({ stage: 'admin', name, subtitle, language, title: verify, content: `<p>${instructions}</p>` })
+    : new Response(messages().instructions);
 }
 
 function challenge(issuer: string) {
@@ -159,7 +165,7 @@ export class Broker {
           response = await browser.post();
           break;
         case '/oauth/callback':
-          if (url.searchParams.has('admin_consent')) return protect(adminReturn(request, url.searchParams));
+          if (url.searchParams.has('admin_consent')) return protect(adminReturn(request, url.searchParams, options));
           response = await browser.callback();
           break;
         case '/token':
@@ -181,6 +187,17 @@ export class Broker {
       }
       return protect(response);
     } catch (error) {
+      if (['/authorize', '/approve', '/oauth/consent', '/oauth/callback'].includes(path) && wantsHTML(request)) {
+        const denied = error instanceof Denied;
+        const language = request.headers.get('Accept-Language');
+        const text = messages(language);
+        return protect(screen({
+          stage: 'error', name: options.name, subtitle: options.subtitle, language, status: denied ? 400 : 503,
+          title: denied ? text.invalid : text.outage,
+          content: `<p>${denied ? text.invalidHelp : text.outageHelp}</p><p>${text.recovery}</p><p>${text.removalReminder}</p>
+            <p><code>${denied ? 'invalid_request' : 'temporarily_unavailable'}</code></p>`,
+        }));
+      }
       return protect(failure(error, path));
     }
   }

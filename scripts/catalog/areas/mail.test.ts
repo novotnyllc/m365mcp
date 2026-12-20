@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { classify, type Source } from "../families.ts";
-import { area } from "./mail.ts";
+import { area, resolutions } from "./mail.ts";
 
 function operation(method: string, path: string, pages: string[] = [], version = "beta") {
   const row: Source = {
@@ -105,4 +105,63 @@ test("MIME import stays deferred for both selectors and folder depths, not MIME 
       }
     }
   }
+});
+
+test("Mail proofs use named own-mailbox GETs and preserve the documented Inbox and settings paths", () => {
+  assert.equal(new Set(resolutions.map(proof => proof.sourceId)).size, resolutions.length);
+  for (const proof of resolutions) {
+    assert.ok(proof.kind !== "excluded");
+    if (proof.effect !== "read") continue;
+    assert.equal(proof.method, "GET");
+    assert.equal(proof.target, "me");
+    assert.match(proof.path, /^\/me\//);
+    assert.doesNotMatch(proof.scope, /Write|Send|Shared|^Notes\./);
+    if (proof.kind === "alternate") {
+      assert.ok(resolutions.some(row => (row.kind === "selected" || row.kind === "omission") &&
+        row.transportId === proof.transportId && row.documentation === proof.documentation &&
+        row.version !== proof.version && row.path === proof.path && row.scope === proof.scope &&
+        row.projection === proof.projection && row.preconditions === proof.preconditions));
+    }
+  }
+  const omissions = resolutions.filter(r => r.kind === "omission").map(r => r.sourceId);
+  assert.deepEqual(omissions, [
+    "v1.0:api/mailfolder-list-messagerules.md#GET /me/mailFolders/inbox/messageRules",
+    "v1.0:api/messagerule-get.md#GET /me/mailFolders/inbox/messageRules/{}",
+    "v1.0:api/user-get-mailboxsettings.md#GET /me/mailboxSettings/workingHours",
+    "v1.0:api/user-get-mailboxsettings.md#GET /me/mailboxSettings/automaticRepliesSetting",
+  ]);
+  assert.deepEqual(resolutions.filter(r => r.kind === "alternate" && r.sourceId.startsWith("beta:api/")).map(r => r.sourceId),
+    omissions.map(id => id.replace("v1.0:", "beta:")));
+});
+
+test("Mail changes require an independent item check except for the two fixed root creations", () => {
+  const seen: string[] = [];
+  for (const proof of resolutions) {
+    if (proof.kind === "excluded" || proof.effect === "read") continue;
+    assert.equal(proof.effect, "write");
+    assert.equal(proof.familyEffect, "write");
+    assert.equal(proof.target, "me");
+    assert.match(proof.path, /^\/me\//);
+    assert.match(proof.scope, /^(Mail|MailboxSettings|ShortNotes)\.ReadWrite$/);
+    assert.doesNotMatch(proof.path, /messageRules|send|forward|reply/i);
+    assert.equal(operation(proof.method, proof.path, [proof.documentation], proof.version)?.effect, proof.familyEffect);
+    assert.equal(proof.kind, "selected");
+    seen.push(proof.transportId);
+    if (["mail.folders.create", "mail.categories.create"].includes(proof.transportId)) {
+      assert.deepEqual(proof.preflights, []);
+      assert.equal(proof.method, "POST");
+      continue;
+    }
+    assert.equal(proof.preflights?.length, 1);
+    const [read] = proof.preflights ?? [];
+    assert.ok(read);
+    assert.equal(read.path, proof.path.replace(/\/childFolders$/, ""));
+    assert.equal(read.method, "GET");
+    assert.equal(read.effect, "read");
+    assert.equal(read.authority, proof.transportId);
+    assert.equal(read.version, proof.version);
+    assert.equal(read.target, proof.target);
+  }
+  assert.deepEqual(seen, ["mail.folders.create", "mail.folders.createChild", "mail.folders.rename",
+    "mail.categories.create", "mail.categories.recolor", "mail.notes.rename", "mail.messages.organize"]);
 });

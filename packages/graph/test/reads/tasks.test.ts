@@ -1,0 +1,168 @@
+import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import test, { type TestContext } from "node:test";
+import { reads } from "../../src/reads/tasks.ts";
+import { MailReader, type GraphGrant, type Page } from "../../src/transport.ts";
+
+function fixture(t: TestContext) {
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  const records = new Map<string, string>();
+  const reader = new MailReader(() => ({
+    async get(_, key) { return records.get(key); },
+    async put(_, value) {
+      const key = String(records.size).padStart(24, "0");
+      records.set(key, value);
+      return key;
+    },
+  }), { exec(query, ...params) { return db.prepare(query).all(...params); } }, reads);
+  const grant: GraphGrant = {
+    identity: { tid: "tenant", oid: "subject" }, clientId: "app", lineage: "line", generation: 1, revision: 1,
+    rev: "rev", policyVersion: "policy", rights: reads.map(read => read.right), recheck() {},
+    dispatch(_, prepare) { return prepare("synthetic")(); },
+  };
+  const calls: Request[] = [];
+  let response: unknown;
+  t.mock.method(globalThis, "fetch", async (request: Request) => {
+    calls.push(request);
+    return Response.json(response);
+  });
+  async function read(op: string, args: object, path: string, row: object, select?: string, single = false) {
+    const injected = { ...row, body: "PRIVATE", content: "PRIVATE", createdBy: { id: "PRIVATE" },
+      "@odata.id": "PRIVATE", webUrl: "PRIVATE", notes: "PRIVATE", assignments: { PRIVATE: {} } };
+    response = single ? injected : { value: [injected] };
+    const before = calls.length;
+    const page = await reader.read(grant, "tasks." + op, args);
+    assert.equal(calls.length, before + 1);
+    const request = calls[before];
+    assert.ok(request);
+    assert.equal(request.method, "GET");
+    const url = new URL(request.url);
+    assert.equal(url.origin + url.pathname, "https://graph.microsoft.com/" + path);
+    const expected = select ? select.split(",").sort().join(",") : undefined;
+    const actual = url.searchParams.get("$select")?.split(",").sort().join(",");
+    assert.equal(actual, expected);
+    assert.equal(url.searchParams.get("$top"), select && !single ? "5" : null);
+    assert.equal(url.searchParams.size, select ? single ? 1 : 2 : 0);
+    assert.doesNotMatch(JSON.stringify(page), /PRIVATE/);
+    return page;
+  }
+  return { grant, reader, calls, read, respond(value: unknown) { response = value; } };
+}
+
+function ref(page: Page) {
+  const id = page.items[0]?.id;
+  assert.ok(typeof id === "string");
+  assert.match(id, /^ref_/);
+  return id;
+}
+
+const list = { id: "ListA=", displayName: "Shared list", isOwner: false, isShared: true, wellknownListName: "none" };
+const listFields = "id,displayName,isOwner,isShared,wellknownListName";
+const todo = { id: "TaskA=", title: "Draft", status: "notStarted", importance: "high", dueDateTime: null };
+const todoFields = "id,title,status,importance,dueDateTime";
+const assigned = { id: "Task012345678901234567890123", title: "Review", percentComplete: 0, dueDateTime: "2030-02-01T00:00:00Z" };
+const taskFields = "id,title,percentComplete,dueDateTime";
+const plan = { id: "Plan012345678901234567890123", title: "Roadmap", createdDateTime: null };
+const bucket = { id: "Bucket0123456789012345678901", name: "Next", planId: plan.id };
+
+test("To Do exposes shared list flags and binds the task to its original list", async t => {
+  const { grant, reader, calls, read, respond } = fixture(t);
+  const page = await read("todo.lists", {}, "v1.0/me/todo/lists", list, listFields);
+  const todoListId = ref(page);
+  assert.deepEqual(page.items, [{ ...list, id: todoListId }]);
+  const path = "v1.0/me/todo/lists/ListA%3D";
+  await read("todo.list", { todoListId }, path, list, listFields, true);
+  const tasks = await read("todo.tasks", { todoListId }, path + "/tasks", todo, todoFields);
+  const args = { todoListId, todoTaskId: ref(tasks) };
+  const item = path + "/tasks/TaskA%3D";
+  const due = { dateTime: "2030-02-01T12:00:00", timeZone: "UTC" };
+  const detail = { ...todo, dueDateTime: { ...due, extra: "PRIVATE" }, startDateTime: null, completedDateTime: null, isReminderOn: true };
+  const result = await read("todo.task", args, item, detail, todoFields + ",startDateTime,completedDateTime,isReminderOn", true);
+  assert.equal(result.items[0]?.id, args.todoTaskId);
+  assert.deepEqual(result.items[0]?.dueDateTime, due);
+  const step = { id: "StepA", displayName: "Outline", isChecked: true };
+  const checklist = await read("todo.checklist", args, item + "/checklistItems", step);
+  assert.deepEqual(checklist.items, [{ ...step, id: ref(checklist) }]);
+  respond({ value: Array(11).fill(step) });
+  await assert.rejects(reader.read(grant, "tasks.todo.checklist", args), { code: "too_large" });
+  const link = { displayName: "Brief", applicationName: "Docs" };
+  const refs = await read("todo.references", args, item + "/linkedResources", { ...link, externalId: "PRIVATE" },
+    "displayName,applicationName");
+  assert.deepEqual(refs.items, [link]);
+  const file = { name: "brief.pdf", size: 34, contentType: "application/pdf" };
+  const files = await read("todo.attachments", args, item + "/attachments", { ...file, contentBytes: "PRIVATE" },
+    "name,size,contentType");
+  assert.deepEqual(files.items, [file]);
+  const other = ref(await read("todo.lists", {}, "v1.0/me/todo/lists", { ...list, id: "ListB" }, listFields));
+  const before = calls.length;
+  for (const invalid of [{ ...args, todoListId: other }, { ...args, todoTaskId: todo.id },
+    { ...args, account: "another" }, { ...args, limit: 2 }]) {
+    await assert.rejects(reader.read(grant, "tasks.todo.checklist", invalid));
+  }
+  assert.equal(calls.length, before);
+});
+
+test("My Day includes selected future work and cannot substitute for a To Do reference", async t => {
+  const { grant, reader, calls, read, respond } = fixture(t);
+  const myDay = await read("planner.myDay", {}, "beta/me/planner/myDayTasks",
+    { ...assigned, isOnMyDay: true }, taskFields + ",isOnMyDay");
+  const args = { plannerTaskId: ref(myDay) };
+  assert.deepEqual(myDay.items, [{ ...assigned, id: args.plannerTaskId, isOnMyDay: true }]);
+  const comments = { messageType: "richTextHtml", createdDateTime: "2026-01-01T00:00:00Z" };
+  const activity = await read("planner.comments", args, "beta/planner/tasks/" + assigned.id + "/messages",
+    { ...comments, parentEntityId: assigned.id });
+  assert.deepEqual(activity.items, [comments]);
+  const next = "https://graph.microsoft.com/beta/planner/tasks/" + assigned.id + "/messages?$skipToken=abc";
+  respond({ value: [], "@odata.nextLink": next });
+  const first = await reader.read(grant, "tasks.planner.comments", args);
+  assert.ok(first.cursor);
+  respond({ value: [] });
+  await reader.read(grant, "tasks.planner.comments", args, first.cursor);
+  assert.equal(calls.at(-1)?.url, next);
+  respond({ value: [], "@odata.nextLink": next.replace("$skipToken=abc", "$skip=1") });
+  await assert.rejects(reader.read(grant, "tasks.planner.comments", args), { code: "provider_error" });
+  respond({ value: [{ ...comments, parentEntityId: "Other" }] });
+  await assert.rejects(reader.read(grant, "tasks.planner.comments", args), { code: "provider_error" });
+  const signedIn = await read("planner.assigned", {}, "v1.0/me/planner/tasks", assigned, taskFields);
+  const before = calls.length;
+  await assert.rejects(reader.read(grant, "tasks.todo.tasks", { todoListId: ref(signedIn) }));
+  await assert.rejects(reader.read(grant, "tasks.planner.comments", { plannerTaskId: assigned.id }));
+  await assert.rejects(reader.read({ ...grant, lineage: "other" }, "tasks.planner.comments", args),
+    { code: "invalid_arguments" });
+  await assert.rejects(reader.read({ ...grant, rights: grant.rights.filter(r => r.id.startsWith("tasks.todo.")) },
+    "tasks.planner.myDay", {}), { code: "unavailable" });
+  assert.equal(calls.length, before);
+});
+
+test("Planner verifies plan and bucket membership and keeps history distinct from current tasks", async t => {
+  const { grant, reader, calls, read, respond } = fixture(t);
+  const plannerPlanId = ref(await read("planner.plans", {}, "v1.0/me/planner/plans", plan, "id,title,createdDateTime"));
+  const args = { plannerPlanId };
+  const path = "/planner/plans/" + plan.id;
+  const goals = { displayName: "Launch", status: "onTrack", priority: 1, startDate: null, finishDate: null };
+  const goalPage = await read("planner.goals", args, "beta" + path + "/goals", { ...goals, planId: plan.id },
+    "displayName,status,priority,startDate,finishDate,planId");
+  assert.deepEqual(goalPage.items, [goals]);
+  const event = { entityType: "task", eventType: "updated", occurredDateTime: "2026-01-12T14:16:26Z" };
+  const history = await read("planner.history", args, "beta" + path + "/historyItems",
+    { ...event, planId: plan.id, oldData: "PRIVATE", newData: "PRIVATE", actor: { id: "PRIVATE" } });
+  assert.deepEqual(history.items, [event]);
+  await read("planner.planTasks", args, "v1.0" + path + "/tasks", { ...assigned, planId: plan.id }, taskFields + ",planId");
+  const plannerBucketId = ref(await read("planner.buckets", args, "v1.0" + path + "/buckets", bucket, "name,id,planId"));
+  const tasks = await read("planner.bucketTasks", { plannerBucketId }, "v1.0/planner/buckets/" + bucket.id + "/tasks",
+    { ...assigned, bucketId: bucket.id }, taskFields + ",bucketId");
+  const plannerTaskId = ref(tasks);
+  const detail = { ...assigned, priority: 3, completedDateTime: null, checklistItemCount: 4, activeChecklistItemCount: 1,
+    referenceCount: 1, hasDescription: true };
+  const result = await read("planner.task", { plannerTaskId }, "v1.0/planner/tasks/" + assigned.id, detail,
+    taskFields + ",priority,completedDateTime,checklistItemCount,activeChecklistItemCount,referenceCount,hasDescription", true);
+  assert.equal(result.items[0]?.id, plannerTaskId);
+  assert.equal(result.items[0]?.activeChecklistItemCount, 1);
+  respond({ value: [{ ...bucket, planId: "Other" }] });
+  await assert.rejects(reader.read(grant, "tasks.planner.buckets", args), { code: "provider_error" });
+  const before = calls.length;
+  const revoked = { ...grant, rights: grant.rights.filter(r => r.id !== "tasks.planner.plans") };
+  await assert.rejects(reader.read(revoked, "tasks.planner.task", { plannerTaskId }));
+  assert.equal(calls.length, before);
+});

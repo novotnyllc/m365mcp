@@ -1,7 +1,24 @@
 import { Broker, type BrokerEnv } from "@m365mcp/broker/src/oauth.ts";
-import { handle, rights, type BackendBindings } from "./backend.ts";
+import { localeFor } from "@m365mcp/broker/src/messages.ts";
+import { handle, rights, serverInfo, type BackendBindings } from "./backend.ts";
 
 const graphAppId = "00000003-0000-0000-c000-000000000000";
+
+const consent = {
+  en: {
+    start: "Sign in with your work or school account to try this demo with sample data.",
+  },
+  es: {
+    start: "Inicia sesión con tu cuenta profesional o educativa para probar esta demostración con datos de ejemplo.",
+    read: { label: "Leer el ejemplo", description: "Lee un único ejemplo que siempre devuelve «sample»." },
+    write: { label: "Simular una escritura", description: "Envía el valor de prueba «probe» al ejemplo. No se modifica ningún dato." },
+  },
+  ja: {
+    start: "職場または学校のアカウントでサインインして、サンプルデータを使ったデモをお試しください。",
+    read: { label: "サンプルを読み取る", description: "読み取れるのは「sample」という固定の値だけです。" },
+    write: { label: "書き込みをシミュレートする", description: "テスト用の値「probe」を送信します。データは変更されません。" },
+  },
+};
 
 interface Env extends BrokerEnv, BackendBindings {
   BROKER: DurableObjectNamespace;
@@ -18,7 +35,16 @@ export class ScopeFerryAuthority implements DurableObject {
       throw Error("Invalid backend configuration");
     }
     this.broker = new Broker(ctx.storage, env, {
-      name: "Scope Ferry",
+      name: serverInfo.title,
+      startSummary: language => consent[localeFor(language)].start,
+      describeChoice(right, language) {
+        const locale = localeFor(language);
+        if (locale === "en") return right;
+        const text = consent[locale];
+        if (right.id === "fixture.read") return text.read;
+        if (right.id === "fixture.write") return text.write;
+        return right;
+      },
       audience: "api://" + env.BACKEND_APP_ID,
       rights,
       handle: (request, grant) => handle(request, grant, env),

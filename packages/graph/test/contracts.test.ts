@@ -109,10 +109,18 @@ test("registered read-only POST sends only the specified JSON fields, with no al
   assert.equal(calls.length, 3);
 });
 
+test("offline catalog entries do not enable dispatch on the default reader", async t => {
+  const { open, grant, calls } = fixture(t, defineRead(list), () => Response.json({}));
+  const runtime = open();
+  for (const { operation, right } of extraReads) {
+    await assert.rejects(runtime.read({ ...grant, rights: [right] }, operation.op, operation.example), { code: "unavailable" });
+  }
+  assert.equal(calls.length, 0);
+});
+
 test("contract evidence, effect, local revision, target and scope are checked before dispatch", async t => {
   const contract = defineRead(list);
   const { open, grant, reader, calls } = fixture(t, contract, () => Response.json({}));
-  assert.equal(extraReads.length, 0);
   assert.throws(() => open([contract, contract]), /Duplicate/);
   assert.throws(() => open([{ ...contract }]), /Untrusted/);
   assert.throws(() => open([defineRead({ ...list, op: "mail.list" })]), /Duplicate/);

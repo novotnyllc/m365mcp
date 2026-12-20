@@ -1,0 +1,195 @@
+import { defineRead, type ReadContract } from "../contracts.ts";
+
+const read = { revision: "1", method: "GET", effect: "read", scope: "Tasks.Read", paging: "page" } as const;
+const todo = { ...read, version: "v1.0", source: "To Do", topic: "tasks.todo", target: "me" } as const;
+const planner = { ...read, version: "v1.0", source: "Planner", topic: "tasks.planner", target: "planner" } as const;
+const mine = { ...planner, target: "me" } as const;
+const noQuery = { skipSelect: true, skipTop: true } as const;
+
+const text = { nullable: "string" } as const;
+const nullableNumber = { nullable: "number" } as const;
+const date = { nullable: { dateTime: "string", timeZone: text } } as const;
+const todoList = { id: "id", displayName: text, isOwner: "boolean", isShared: "boolean", wellknownListName: "string" } as const;
+const todoTask = { id: "id", title: text, status: "string", importance: "string", dueDateTime: date } as const;
+const plan = { id: "id", title: "string", createdDateTime: text } as const;
+const task = { id: "id", title: "string", percentComplete: nullableNumber, dueDateTime: text } as const;
+
+const listRef = { kind: "tasks.todo.list", from: ["tasks.todo.lists"] } as const;
+const inList = {
+  args: { todoListId: "id" }, ids: { "todoTaskList-id": "todoListId" },
+  consumes: { todoListId: listRef }, example: { todoListId: "listA=" },
+} as const;
+const inTodoTask = {
+  args: { ...inList.args, todoTaskId: "id" }, ids: { ...inList.ids, "todoTask-id": "todoTaskId" },
+  consumes: {
+    todoListId: listRef,
+    todoTaskId: { kind: "tasks.todo.task", from: ["tasks.todo.tasks"], parents: ["todoListId"] },
+  },
+  example: { ...inList.example, todoTaskId: "taskA=" },
+} as const;
+const inPlan = {
+  args: { plannerPlanId: "id" }, ids: { "plannerPlan-id": "plannerPlanId" },
+  consumes: { plannerPlanId: { kind: "tasks.planner.plan", from: ["tasks.planner.plans"] } },
+  matchArgs: { planId: "plannerPlanId" },
+  example: { plannerPlanId: "Plan012345678901234567890123" },
+} as const;
+const inPlannerTask = {
+  args: { plannerTaskId: "id" }, ids: { "plannerTask-id": "plannerTaskId" },
+  consumes: { plannerTaskId: {
+    kind: "tasks.planner.task", global: true,
+    from: ["tasks.planner.assigned", "tasks.planner.myDay", "tasks.planner.planTasks", "tasks.planner.bucketTasks"],
+  } },
+  example: { plannerTaskId: "Task012345678901234567890123" },
+} as const;
+const inBucket = {
+  args: { plannerBucketId: "id" }, ids: { "plannerBucket-id": "plannerBucketId" },
+  consumes: { plannerBucketId: { kind: "tasks.planner.bucket", from: ["tasks.planner.buckets"], global: true } },
+  example: { plannerBucketId: "Bucket0123456789012345678901" },
+} as const;
+export const bindings = { inList, inTodoTask, inPlan, inPlannerTask, inBucket };
+const taskReference = { field: "id", kind: "tasks.planner.task" } as const;
+
+export const reads: readonly ReadContract[] = [
+  defineRead({
+    ...todo, op: "tasks.todo.lists", operationId: "me.todo.ListLists", documentation: "todo-list-lists",
+    path: "/me/todo/lists", fields: todoList, produces: { field: "id", kind: "tasks.todo.list" },
+    label: { en: "List To Do lists", es: "Ver listas de To Do", ja: "To Do のリスト一覧" },
+    description: "Read your To Do list names, including shared lists, with ownership and sharing flags.",
+    terms: "task lists shared listas compartidas 共有リスト", example: { limit: 5 },
+  }),
+  defineRead({
+    ...todo, ...inList, op: "tasks.todo.list", paging: "single",
+    operationId: "me.todo.GetLists", documentation: "todotasklist-get",
+    path: "/me/todo/lists/{todoTaskList-id}", fields: todoList,
+    label: { en: "Check a To Do list", es: "Consultar una lista de To Do", ja: "To Do リストの確認" },
+    description: "Check the selected To Do list’s name, ownership and sharing status.",
+    terms: "list owner shared propietario compartida 所有者 共有",
+  }),
+  defineRead({
+    ...todo, ...inList, op: "tasks.todo.tasks", operationId: "me.todo.lists.ListTasks",
+    documentation: "todotasklist-list-tasks", path: "/me/todo/lists/{todoTaskList-id}/tasks",
+    fields: todoTask, produces: { field: "id", kind: "tasks.todo.task" },
+    label: { en: "List To Do tasks", es: "Ver tareas de To Do", ja: "To Do のタスク一覧" },
+    description: "Read titles, status, importance and due dates in a selected To Do list, including a shared list.",
+    terms: "tasks due priority tareas vencimiento prioridad タスク 期限 重要度",
+  }),
+  defineRead({
+    ...todo, ...inTodoTask, op: "tasks.todo.task", paging: "single",
+    operationId: "me.todo.lists.GetTasks", documentation: "todotask-get",
+    path: "/me/todo/lists/{todoTaskList-id}/tasks/{todoTask-id}",
+    fields: { ...todoTask, startDateTime: date, completedDateTime: date, isReminderOn: "boolean" },
+    label: { en: "Check a To Do task", es: "Consultar una tarea de To Do", ja: "To Do タスクの確認" },
+    description: "Read one To Do task’s schedule, priority, reminder state and completion.",
+    terms: "task completion reminder tarea completada recordatorio タスク 完了 リマインダー",
+  }),
+  defineRead({
+    ...todo, ...inTodoTask, ...noQuery, op: "tasks.todo.checklist",
+    operationId: "me.todo.lists.tasks.ListChecklistItems", documentation: "todotask-list-checklistitems",
+    path: "/me/todo/lists/{todoTaskList-id}/tasks/{todoTask-id}/checklistItems",
+    fields: { id: "id", displayName: text, isChecked: { nullable: "boolean" } },
+    produces: { field: "id", kind: "tasks.todo.step" },
+    label: { en: "Read To Do checklist", es: "Ver pasos de To Do", ja: "To Do のチェックリスト" },
+    description: "Read checklist steps and check marks on the selected To Do task.",
+    terms: "steps checklist pasos subtareas ステップ チェックリスト",
+  }),
+  defineRead({
+    ...todo, ...inTodoTask, op: "tasks.todo.references",
+    operationId: "me.todo.lists.tasks.ListLinkedResources", documentation: "todotask-list-linkedresources",
+    path: "/me/todo/lists/{todoTaskList-id}/tasks/{todoTask-id}/linkedResources",
+    fields: { displayName: text, applicationName: text },
+    label: { en: "List To Do references", es: "Ver referencias de To Do", ja: "To Do の参照一覧" },
+    description: "Read reference names and source apps for one To Do task. Links stay hidden.",
+    terms: "references linked resources referencias recursos vinculados 関連リソース 参照",
+  }),
+  defineRead({
+    ...todo, ...inTodoTask, op: "tasks.todo.attachments",
+    operationId: "me.todo.lists.tasks.ListAttachments", documentation: "todotask-list-attachments",
+    path: "/me/todo/lists/{todoTaskList-id}/tasks/{todoTask-id}/attachments",
+    fields: { name: text, size: "number", contentType: text },
+    label: { en: "List To Do attachments", es: "Ver adjuntos de To Do", ja: "To Do の添付ファイル一覧" },
+    description: "Read attachment names, sizes and file types on one To Do task.",
+    terms: "attachments files adjuntos archivos 添付 ファイル",
+  }),
+  defineRead({
+    ...mine, op: "tasks.planner.assigned", operationId: "me.planner.ListTasks",
+    documentation: "planneruser-list-tasks", path: "/me/planner/tasks", fields: task, produces: taskReference,
+    label: { en: "My Planner assignments", es: "Mis tareas asignadas en Planner", ja: "Planner の自分の担当タスク" },
+    description: "Read Planner tasks assigned to you, including progress and due dates.",
+    terms: "assigned to me tasks mis tareas asignadas 自分に割り当てられたタスク", example: { limit: 5 },
+  }),
+  defineRead({
+    ...mine, version: "beta", op: "tasks.planner.myDay", operationId: "me.planner.ListMyDayTasks",
+    documentation: "planneruser-list-mydaytasks", path: "/me/planner/myDayTasks",
+    fields: { ...task, isOnMyDay: { nullable: "boolean" } }, produces: taskReference,
+    label: { en: "Planner My Day", es: "Mi día en Planner", ja: "Planner の今日の予定" },
+    description: "Read Planner My Day, including tasks you chose and tasks due today.",
+    terms: "my day today mi día hoy 今日の予定 今日のタスク", example: { limit: 5 },
+  }),
+  defineRead({
+    ...mine, op: "tasks.planner.plans", operationId: "me.planner.ListPlans",
+    documentation: "planneruser-list-plans", path: "/me/planner/plans", fields: plan,
+    produces: { field: "id", kind: "tasks.planner.plan" },
+    label: { en: "My shared Planner plans", es: "Planes de Planner compartidos conmigo", ja: "共有された Planner プラン" },
+    description: "Read titles and creation times of basic Planner plans shared with you.",
+    terms: "shared plans planes compartidos 共有プラン", example: { limit: 5 },
+  }),
+  defineRead({
+    ...planner, ...inPlan, op: "tasks.planner.buckets", operationId: "planner.plans.ListBuckets",
+    documentation: "plannerplan-list-buckets", path: "/planner/plans/{plannerPlan-id}/buckets",
+    fields: { id: "id", name: "string" }, produces: { field: "id", kind: "tasks.planner.bucket" },
+    label: { en: "List Planner buckets", es: "Ver depósitos de Planner", ja: "Planner のバケット一覧" },
+    description: "Read the buckets in a selected basic Planner plan.",
+    terms: "buckets board depósitos tablero バケット ボード",
+  }),
+  defineRead({
+    ...planner, ...inPlan, op: "tasks.planner.planTasks", operationId: "planner.plans.ListTasks",
+    documentation: "plannerplan-list-tasks", path: "/planner/plans/{plannerPlan-id}/tasks", fields: task,
+    produces: taskReference,
+    label: { en: "List tasks in a Planner plan", es: "Ver tareas de un plan de Planner", ja: "Planner プラン内のタスク一覧" },
+    description: "Read tasks across the selected basic Planner plan, including other people’s assignments.",
+    terms: "plan tasks progress tareas del plan progreso プラン タスク 進捗",
+  }),
+  defineRead({
+    ...planner, op: "tasks.planner.bucketTasks", operationId: "planner.buckets.ListTasks",
+    documentation: "plannerbucket-list-tasks", path: "/planner/buckets/{plannerBucket-id}/tasks",
+    ...inBucket, matchArgs: { bucketId: "plannerBucketId" }, fields: task, produces: taskReference,
+    label: { en: "List tasks in a Planner bucket", es: "Ver tareas de un depósito de Planner", ja: "Planner バケット内のタスク一覧" },
+    description: "Read tasks and progress in the selected Planner bucket, including other people’s assignments.",
+    terms: "bucket tasks tareas del depósito バケット タスク",
+  }),
+  defineRead({
+    ...planner, ...inPlannerTask, op: "tasks.planner.task", paging: "single",
+    operationId: "planner.GetTasks", documentation: "plannertask-get", path: "/planner/tasks/{plannerTask-id}",
+    fields: { ...task, priority: nullableNumber, completedDateTime: text, checklistItemCount: nullableNumber,
+      activeChecklistItemCount: nullableNumber, referenceCount: nullableNumber, hasDescription: { nullable: "boolean" } },
+    label: { en: "Check a Planner task", es: "Consultar una tarea de Planner", ja: "Planner タスクの確認" },
+    description: "Read a Planner task’s priority, progress, completion time, checklist counts and reference count.",
+    terms: "task details priority checklist detalles prioridad lista de comprobación タスク詳細 優先度 チェックリスト",
+  }),
+  defineRead({
+    ...planner, ...inPlan, version: "beta", op: "tasks.planner.goals", operationId: "planner.plans.ListGoals",
+    documentation: "plannerplan-list-goals", path: "/planner/plans/{plannerPlan-id}/goals",
+    fields: { displayName: "string", status: "string", priority: nullableNumber, startDate: text, finishDate: text },
+    label: { en: "List Planner goals", es: "Ver objetivos de Planner", ja: "Planner の目標一覧" },
+    description: "Read goal names, status, priority and dates in a selected Planner plan.",
+    terms: "goals objectives objetivos metas 目標 ゴール",
+  }),
+  defineRead({
+    ...planner, ...inPlan, ...noQuery, version: "beta", op: "tasks.planner.history",
+    operationId: "planner.plans.ListHistoryItems", documentation: "plannerplan-list-historyitems",
+    path: "/planner/plans/{plannerPlan-id}/historyItems",
+    fields: { entityType: "string", eventType: "string", occurredDateTime: text },
+    label: { en: "Planner task history", es: "Historial de tareas de Planner", ja: "Planner のタスク履歴" },
+    description: "Read the kinds and times of task changes in a selected Planner plan.",
+    terms: "history changes activity historial cambios actividad 履歴 変更 アクティビティ",
+  }),
+  defineRead({
+    ...planner, ...inPlannerTask, ...noQuery, version: "beta", op: "tasks.planner.comments",
+    operationId: "planner.tasks.ListMessages", documentation: "plannertask-list-messages",
+    path: "/planner/tasks/{plannerTask-id}/messages", pagingKey: "$skipToken",
+    matchArgs: { parentEntityId: "plannerTaskId" }, fields: { messageType: "string", createdDateTime: "string" },
+    label: { en: "Planner comment activity", es: "Actividad de comentarios de Planner", ja: "Planner のコメント履歴" },
+    description: "Read the time and type of each comment on a Planner task. Text and authors stay hidden.",
+    terms: "comments messages comentarios mensajes コメント メッセージ",
+  }),
+];

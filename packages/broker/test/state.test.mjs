@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { opaque } from '../src/clients.ts';
 import { Keyring } from '../src/state.ts';
-import { fixture, location, other, tid } from './flow.mjs';
+import { fixture, location, oid, other, tid } from './flow.mjs';
 
 const day = 86_400_000;
 function clock(t) {
@@ -27,7 +27,7 @@ test('SF5 single-use refresh, client and resource binding, proven replay and res
   assert.ok(results.every(r => r.status === 400 || r.status === 200));
   f.restart();
   assert.equal((await f.call(first.access_token)).status, 401);
-  assert.equal(f.db.sql.exec('SELECT * FROM broker_tokens').length, 0);
+  assert.deepEqual(f.db.sql.exec('SELECT kind FROM broker_tokens ORDER BY kind').map(row => row.kind), ['redeemed', 'spent']);
 });
 
 test('SF5 code, browser, earlier upstream, access, idle and absolute expiry at equality without cleanup', async t => {
@@ -517,4 +517,90 @@ test('SF5 rotation releases the new pair under a narrower ceiling but never afte
       }
     }
   }
+});
+
+test('SF5 spent refresh and code proofs cannot retire a successor sharing the same lineage', async t => {
+  const advance = clock(t);
+  const f = fixture(t);
+  const originalCode = await f.code(['read']);
+  const original = await (await f.exchange(originalCode)).json();
+  const rotated = await (await f.refresh(original.refresh_token)).json();
+  const first = await (await f.call(rotated.access_token)).json();
+  const cutoff = Date.now() + 90 * day;
+  advance(1_000);
+  const next = await f.connect(['read', 'file'], rotated.access_token);
+  const second = await (await f.call(next.access_token)).json();
+  assert.equal(first.lineage, second.lineage);
+  assert.equal(second.generation, first.generation + 1);
+  const previous = f.db.sql.exec('SELECT * FROM broker_tokens WHERE generation=? ORDER BY kind', first.generation);
+  assert.deepEqual(previous.map(row => row.kind), ['redeemed', 'spent']);
+  assert.ok(previous.every(row => row.lineage === second.lineage && row.expires === cutoff));
+  const replay = async () => {
+    assert.equal((await f.exchange(originalCode)).status, 400);
+    assert.equal((await f.refresh(original.refresh_token)).status, 400);
+    assert.equal((await f.refresh(rotated.refresh_token)).status, 400);
+    for (const token of [original.refresh_token, rotated.access_token, rotated.refresh_token]) {
+      assert.equal((await f.revoke(token)).status, 200);
+    }
+  };
+  f.restart();
+  await replay();
+  assert.deepEqual(await (await f.call(next.access_token)).json(), second);
+  const interim = await f.consent(await f.review(['send'], next.access_token));
+  await replay();
+  const approved = await f.broker.fetch(f.callback(interim));
+  const successor = await (await f.exchange(new URL(location(approved)).searchParams.get('code'))).json();
+  await replay();
+  assert.deepEqual((await (await f.call(successor.access_token)).json()).rights, ['send']);
+  const current = await (await f.refresh(successor.refresh_token)).json();
+  assert.equal((await f.revoke(successor.refresh_token)).status, 200);
+  assert.equal((await f.call(current.access_token)).status, 401);
+  assert.equal((await f.refresh(current.refresh_token)).status, 400);
+});
+
+test('SF5 retirement unlinks replay markers, preserves original cutoffs and schedules cleanup at equality', async t => {
+  const advance = clock(t);
+  const f = fixture(t);
+  const start = Date.now();
+  const code = await f.code();
+  const prior = await (await f.exchange(code)).json();
+  const before = await (await f.call(prior.access_token)).json();
+  const rotated = await (await f.refresh(prior.refresh_token)).json();
+  advance(2_000);
+  const replacement = await f.connect(['file'], rotated.access_token);
+  const markers = () => f.db.sql.exec('SELECT * FROM broker_tokens ORDER BY expires, kind').toArray();
+  f.tenant.invited = [];
+  f.restart();
+  assert.equal(f.db.sql.exec('SELECT * FROM broker_records').length, 0);
+  assert.equal(f.db.sql.exec('SELECT * FROM broker_profiles').length, 0);
+  const retained = markers();
+  assert.deepEqual(retained.map(row => row.kind), ['redeemed', 'spent', 'redeemed']);
+  assert.deepEqual(retained.map(row => row.expires), [start + 90 * day, start + 90 * day, start + 90 * day + 2_000]);
+  assert.ok(retained.every(row => row.lineage === ''));
+  for (const value of [tid, before.profile, before.lineage, code, prior.refresh_token, rotated.refresh_token]) {
+    assert.ok(!JSON.stringify(retained).includes(value));
+  }
+  const alarm = async () => {
+    await f.db.deleteAlarm();
+    await f.broker.alarm();
+    return f.db.getAlarm();
+  };
+  const cutoff = start + 90 * day;
+  assert.equal(await alarm(), cutoff);
+  advance(cutoff - Date.now() - 1);
+  assert.equal(await alarm(), cutoff);
+  assert.deepEqual(markers(), retained);
+  advance(1);
+  assert.equal(await alarm(), cutoff + 2_000);
+  assert.deepEqual(markers(), retained.slice(-1));
+  advance(2_000);
+  assert.equal(await alarm(), null);
+  assert.deepEqual(markers(), []);
+  f.tenant.invited = [oid];
+  f.restart();
+  const fresh = await f.connect();
+  assert.equal((await f.exchange(code)).status, 400);
+  assert.equal((await f.refresh(prior.refresh_token)).status, 400);
+  assert.equal((await f.refresh(replacement.refresh_token)).status, 400);
+  assert.equal((await f.call(fresh.access_token)).status, 200);
 });
