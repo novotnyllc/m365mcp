@@ -978,6 +978,11 @@ export const releasePins = {
     ["mail.copy","1","gfXaVDVv0K4ZkAKLU_zhpOWs9RGZcRnFjVFkiRwQtxE",["Mail.ReadWrite"]],
     ["teams.markUnreadAfter","1","ZVwlDJeCFv2iMrvOTdi6-cl1yy2MugVnuQS0H6KsW2g",["Chat.ReadWrite"]],
     ["files.xlsx.createInRoot","5","iXCL43wbVeiPg-rm9mpt9lv-Y9eMTtrFQ8dDIoABACQ",["Files.ReadWrite"]],
+    ["tasks.planner.moveBucket","1","snpD08RQr97MnXLCiI1mo1r7mvsGuyj-gfOD_o6fwyQ",["Tasks.ReadWrite"]],
+    ["tasks.planner.moveInBucket","1","AxWaQq38ioJYaLhO05AsrrR_DVva6c2G_dntt1Epm84",["Tasks.ReadWrite"]],
+    ["tasks.planner.moveInProgress","1","c9RNMAQDJP2Jc1LyDOA1r4cV3Vs1dFuIpxv1jC7cl18",["Tasks.ReadWrite"]],
+    ["tasks.planner.moveUnassigned","1","dJsQBgp6r8Ld48mww1YyEgjQN0amVdWXRIy5y0MZnBI",["Tasks.ReadWrite"]],
+    ["tasks.planner.checkStep","1","6SJ7UxyPzq91WX5HyCNKx0xt1ISLHnZcEK9EsOKRQQ0",["Tasks.ReadWrite"]],
   ],
   programReads: [
     "calendar.groups.list",
@@ -1216,5 +1221,5 @@ export const releasePins = {
     ["teams.chats.programs","JIHjOPn5q83zJ3-I-O2WvHXuY20ST_N6Tb0qFhqCpSw",null,[]],
   ],
   search: "FaAfJZIpRXtQ91kkPnvFeXJMuKXzvrOhuiEi_m5AG6g",
-  authority: "-kgixpBhELk7xzv9VBj9ExeuHLB0zYBtFhBzOuv_ADs",
+  authority: "JPXHmZnzoZGpCOkoTWys6D0gKyUJ82Iq8DdQwHo1Uq8",
 } as const satisfies ReleasePins;

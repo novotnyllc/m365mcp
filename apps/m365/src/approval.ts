@@ -1,3 +1,4 @@
+import { plannerAction, plannerField } from "./approval-planner.ts";
 import { filingAction, filingField } from "./approval-mail-filing.ts";
 import { meetingField } from "./approval-meetings.ts";
 import { excelField } from "./approval-excel.ts";
@@ -278,6 +279,7 @@ export function renderApproval(
       return { label: field.label === "Source folder" ? "コピー元フォルダー" : "コピー先フォルダー", value: field.value };
     }
     if (mailApprovals.has(op) || op === "mail.copy" || op === "mail.createReplyAll" || op === "mail.createForward") return mailField(field.label, field.value, locale);
+    if (plannerAction(op)) return plannerField(field, locale, consequence);
     if (filingAction(op)) return filingField(field, locale);
     if (op === "teams.markUnreadAfter") return unreadField(field, locale);
     if (chatVisibility(op)) return visibilityField(field, locale);
