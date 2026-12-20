@@ -124,23 +124,13 @@ export class Broker {
     }
   }
 
-  // Trusted integration only. No URL parameter, cookie or public route can select an existing grant.
-  authorizeReplacement(request: Request, priorAccess: string) {
-    return this.#serve(request, priorAccess);
-  }
-
-  fetch(request: Request) {
-    return this.#serve(request);
-  }
-
-  async #serve(request: Request, priorAccess?: string) {
+  async fetch(request: Request) {
     const { issuer, vault, options, signals } = this.#authority;
     const url = new URL(request.url);
     const path = url.pathname;
     let browser: Browser | undefined;
     try {
       requireValid(url.origin === issuer && !url.username && !url.password && !url.hash && request.url.length <= 16384);
-      requireValid(priorAccess === undefined || path === '/authorize');
       requireValid(!url.search || ['/authorize', '/oauth/callback'].includes(path));
       browser = new Browser(this.#authority, request, url);
       let response: Response;
@@ -159,7 +149,7 @@ export class Broker {
           requireValid(request.method === 'GET');
           return protect(Response.json(metadata(issuer)));
         case '/authorize':
-          response = browser.start(priorAccess);
+          response = browser.start();
           break;
         case '/oauth/consent':
           response = await browser.post();
@@ -199,7 +189,7 @@ export class Broker {
         return protect(screen({
           stage: 'error', name: options.name, subtitle: options.subtitle, language, status: denied ? 400 : 503,
           title: denied ? text.invalid : text.outage,
-          content: `<p>${denied ? text.invalidHelp : text.outageHelp}</p><p>${text.recovery}</p><p>${text.removalReminder}</p>
+          content: `<p>${denied ? text.invalidHelp : text.outageHelp}</p><p>${text.recovery}</p>
             <p><code>${denied ? 'invalid_request' : 'temporarily_unavailable'}</code></p>`,
         }), browser?.expiredCallbackCookie);
       }

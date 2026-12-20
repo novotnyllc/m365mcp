@@ -63,7 +63,7 @@ test('Browser errors and admin instructions stay separate from protocol errors a
   assert.ok(!html.includes('<form') && !html.includes(resource));
 });
 
-test('One scope picker after Microsoft sign-in, no added scopes, client-bound cancel and disconnect', async t => {
+test('One scope picker after Microsoft sign-in, no added scopes, client-bound cancel', async t => {
   const f = fixture(t);
   f.tenant.label = 'Example & Co';
   f.options.name = name;
@@ -79,16 +79,12 @@ test('One scope picker after Microsoft sign-in, no added scopes, client-bound ca
   assert.match(html, /openid, profile, offline_access/);
   assert.doesNotMatch(html, /checked>|value="disconnect"|name="right"|Review choices/);
   assert.equal((await f.consent(page, [], 'disconnect')).status, 400);
-  const prior = await f.connect();
-  const choices = await f.choices(prior.access_token);
-  assert.match(await choices.clone().text(), /value="Mail.Read" checked/);
-  assert.equal((await f.consent(choices, [], 'cancel')).status, 303);
-  assert.equal((await f.call(prior.access_token)).status, 200);
-  const again = await f.choices(prior.access_token);
-  const receipt = await f.consent(again, [], 'disconnect', browser);
-  const outcome = await document(receipt, 'outcome');
-  assert.match(outcome, /Connection revoked/);
-  assert.match(outcome, /error=access_denied/);
-  assert.equal((await f.call(prior.access_token)).status, 401);
-  assert.equal((await f.consent(again, [], 'disconnect')).status, 400);
+  const first = await f.connect();
+  const choices = await f.choices();
+  assert.doesNotMatch(await choices.clone().text(), /checked>|value="disconnect"/);
+  const cancel = await f.consent(choices, ['Mail.Send'], 'cancel', browser);
+  assert.equal(cancel.status, 303);
+  assert.match(cancel.headers.get('Location'), /error=access_denied/);
+  assert.equal((await f.consent(choices, ['Mail.Send'])).status, 400);
+  assert.deepEqual((await (await f.call(first.access_token)).json()).scopes, ['Mail.Read']);
 });

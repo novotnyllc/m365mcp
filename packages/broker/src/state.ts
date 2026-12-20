@@ -57,7 +57,7 @@ export type RecordBinding = {
   expires: number;
 };
 
-type Kind = 'browser' | 'code' | 'family' | 'replacement';
+type Kind = 'browser' | 'code' | 'family';
 type Sealed = RecordBinding & { id: string; kind: Kind; kid: string; body: string };
 type Token = { id: string; kind: 'access' | 'refresh' | 'spent' | 'redeemed'; lineage: string; generation: number; expires: number };
 type KeyRing = { active: string; keys: Record<string, string> };
@@ -129,18 +129,6 @@ export class Vault {
       CREATE TABLE IF NOT EXISTS broker_profiles(subject TEXT PRIMARY KEY, profile TEXT UNIQUE)`);
   }
 
-  // A winning exchange deletes sibling codes. Observe that conflict without
-  // retaining proofs or attaching another identifier to a denied request.
-  competingCode(lineage: string, id: string) {
-    try {
-      return this.sql.exec(`SELECT 1 FROM broker_records
-        WHERE lineage=? AND kind='code' AND id!=? AND expires>? LIMIT 1`,
-      lineage, id, Date.now()).toArray().length > 0;
-    } catch {
-      return false;
-    }
-  }
-
   #aad({ id, kind, lineage, generation, subject, expires, kid }: Omit<Sealed, 'body'>) {
     return ['broker', id, kind, lineage, generation, subject, expires, kid];
   }
@@ -180,7 +168,7 @@ export class Vault {
 
   admit(publicStart = false) {
     // Bound the number of unfinished public sign-ins. Reserve 64 active
-    // records for invited users, including replacements.
+    // records for invited users completing sign-in.
     const { count, starts } = this.sql.exec<{ count: number; starts: number }>(`
       SELECT count(*) AS count, count(CASE WHEN kind='browser' AND subject='' THEN 1 END) AS starts
       FROM broker_records WHERE kind!='family' AND expires>?`, Date.now()).one();
@@ -212,10 +200,13 @@ export class Vault {
         this.sql.exec('DELETE FROM broker_records');
       }
       if (prior?.version !== version) {
-        for (const row of this.sql.exec<{ lineage: string }>("SELECT lineage FROM broker_records WHERE kind='replacement'").toArray()) {
-          this.invalidate(row.lineage, 'retire');
-        }
         this.sql.exec("DELETE FROM broker_records WHERE kind!='family'");
+        // Older builds could leave tokens linked to an unfinished browser flow.
+        for (const { lineage } of this.sql.exec<{ lineage: string }>(`
+          SELECT DISTINCT lineage FROM broker_tokens WHERE lineage!=''
+          AND NOT EXISTS (SELECT 1 FROM broker_records WHERE id=broker_tokens.lineage)`).toArray()) {
+          this.invalidate(lineage);
+        }
         this.sql.exec('INSERT OR REPLACE INTO broker_policy VALUES (1,?)', version);
       }
       const invited = new Set<string>();
@@ -248,32 +239,27 @@ export class Vault {
     return this.sql.exec<Token>('SELECT * FROM broker_tokens WHERE id=? AND expires>?', id, Date.now()).toArray()[0];
   }
 
-  // Called inside the replay/revocation transaction. A disjoint replacement remains
-  // revocable by the predecessor until exchange commits the successor generation.
+  // Called inside the replay or revocation transaction.
   retireGeneration({ lineage, generation }: Token) {
     if (!lineage) return;
     const current = this.sql.exec(`SELECT 1 FROM broker_records
-      WHERE id=? AND lineage=? AND kind IN ('family','replacement') AND generation=? AND expires>?`,
+      WHERE id=? AND lineage=? AND kind='family' AND generation=? AND expires>?`,
     lineage, lineage, generation, Date.now()).toArray();
-    if (current.length) this.invalidate(lineage, 'retire');
+    if (current.length) this.invalidate(lineage);
   }
 
-  invalidate(lineage: string, change: 'reduce' | 'replace' | 'retire') {
-    this.sql.exec("DELETE FROM broker_records WHERE lineage=? AND kind!='family'", lineage);
-    if (change !== 'reduce') {
-      // Spent refreshes and code proofs stay non-authorizing through their original
-      // absolute cutoff. At final retirement sever even the opaque lineage link.
-      this.sql.exec("DELETE FROM broker_tokens WHERE lineage=? AND kind IN ('access','refresh')", lineage);
-      if (change === 'retire') this.sql.exec("UPDATE broker_tokens SET lineage='' WHERE lineage=?", lineage);
-      this.sql.exec("DELETE FROM broker_records WHERE lineage=? AND kind='family'", lineage);
-    }
+  invalidate(lineage: string) {
+    // Keep unlinked replay evidence until the original absolute cutoff.
+    this.sql.exec("DELETE FROM broker_tokens WHERE lineage=? AND kind IN ('access','refresh')", lineage);
+    this.sql.exec("UPDATE broker_tokens SET lineage='' WHERE lineage=?", lineage);
+    this.sql.exec('DELETE FROM broker_records WHERE lineage=?', lineage);
   }
 
   cleanup() {
     const now = Date.now();
     for (const row of this.sql.exec<{ lineage: string }>(
-      "SELECT lineage FROM broker_records WHERE expires<=? AND kind IN ('family','replacement')", now).toArray()) {
-      this.invalidate(row.lineage, 'retire');
+      "SELECT lineage FROM broker_records WHERE expires<=? AND kind='family'", now).toArray()) {
+      this.invalidate(row.lineage);
     }
     this.sql.exec('DELETE FROM broker_records WHERE expires<=?', now);
     this.sql.exec('DELETE FROM broker_tokens WHERE expires<=?', now);

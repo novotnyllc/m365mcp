@@ -80,7 +80,7 @@ test('SF1 isolate tabs, require one-use cookie + CSRF, bind both OAuth legs', as
 test('SF2 membership invitation, tenant and permission choices fail closed', async t => {
   const f = fixture(t);
   for (const claims of [{ oid: crypto.randomUUID() }, { tid: crypto.randomUUID() }, { acct: 1 }]) {
-    const result = await f.choices(undefined, claims);
+    const result = await f.choices(claims);
     assert.ok(result.status >= 400);
     assert.doesNotMatch(await result.text(), /signed|ReadWrite/);
   }
@@ -214,14 +214,21 @@ test('SF7 a saturated public pool cannot consume the slots reserved for authenti
   assert.equal(token.status, 200);
   const fresh = await token.json();
   assert.equal((await f.refresh(fresh.refresh_token)).status, 200);
-  assert.equal((await f.start({}, pair.access_token)).status, 303);
+  assert.equal((await f.call(pair.access_token)).status, 200);
   assert.equal((await f.start()).status, 400);
   assert.equal((await f.broker.fetch(f.callback(identity))).status, 200);
   assert.equal((await f.start()).status, 303);
-  for (let i = 2; i < 64; ++i) assert.equal((await f.start({}, pair.access_token)).status, 303);
-  assert.equal(f.db.sql.exec("SELECT count(*) AS n FROM broker_records WHERE kind!='family'").one().n, 256);
-  assert.equal((await f.start({}, pair.access_token)).status, 400);
   assert.equal((await f.start()).status, 400);
+  assert.equal(f.db.sql.exec("SELECT count(*) AS n FROM broker_records WHERE kind!='family'").one().n, 193);
+});
+
+test('SF7 total admission remains bounded even for authenticated sign-ins', async t => {
+  const f = fixture(t);
+  f.db.sql.exec(`WITH RECURSIVE forms(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM forms WHERE i<255)
+    INSERT INTO broker_records (id, kind, subject, expires) SELECT i, 'browser', 'invited', ? FROM forms`, Date.now() + 10000);
+  assert.equal((await f.choices()).status, 200);
+  assert.equal((await f.start()).status, 400);
+  assert.equal(f.db.sql.exec("SELECT count(*) AS n FROM broker_records").one().n, 256);
 });
 
 test('SF1 a provider decline or failed exchange expires only the bound callback cookie', async t => {

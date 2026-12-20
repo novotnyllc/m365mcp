@@ -10,14 +10,14 @@ const check = issuer + '/clients/connection-check.json';
 const codex = auth.client_id;
 const native = { client_id: check };
 
-async function checkSelection(f, selected, prior) {
-  const login = await f.start(native, prior);
+async function checkSelection(f, selected) {
+  const login = await f.start(native);
   const page = await f.broker.fetch(f.callback(login));
   return f.consent(page, selected);
 }
 
-async function checkCode(f, selected = ['Mail.Read'], prior) {
-  const login = await checkSelection(f, selected, prior);
+async function checkCode(f, selected = ['Mail.Read']) {
+  const login = await checkSelection(f, selected);
   const callback = await f.broker.fetch(f.callback(login));
   const url = new URL(location(callback));
   assert.equal(url.origin + url.pathname, auth.redirect_uri);
@@ -26,8 +26,8 @@ async function checkCode(f, selected = ['Mail.Read'], prior) {
   return url.searchParams.get('code');
 }
 
-async function connect(f, selected, prior) {
-  const response = await f.exchange(await checkCode(f, selected, prior), native);
+async function connect(f, selected) {
+  const response = await f.exchange(await checkCode(f, selected), native);
   assert.equal(response.status, 200);
   return response.json();
 }
@@ -80,7 +80,6 @@ for (const [client_id, wrong] of [[check, codex], [codex, check]]) {
     const calls = f.upstream.calls.length;
     assert.equal((await f.exchange(code, { client_id: wrong })).status, 400);
     assert.equal((await f.refresh(pair.refresh_token, { client_id: wrong })).status, 400);
-    assert.equal((await f.start({ client_id: wrong }, pair.access_token)).status, 400);
     assert.equal(f.upstream.calls.length, calls);
     const renewed = await (await f.refresh(pair.refresh_token, { client_id })).json();
     assert.equal((await f.refresh(pair.refresh_token, { client_id: wrong })).status, 400);
@@ -94,7 +93,7 @@ for (const [client_id, wrong] of [[check, codex], [codex, check]]) {
   });
 }
 
-test('SF8 new pins cannot take over existing consent and disjoint replacement remains revocable', async t => {
+test('SF1 pinned clients cannot take over each other’s grants via client-supplied headers', async t => {
   const f = fixture(t);
   f.options.handle = async (_, grant) => Response.json({ id: grant.clientId, lineage: grant.lineage });
   const a = await f.connect();
@@ -105,23 +104,17 @@ test('SF8 new pins cannot take over existing consent and disjoint replacement re
   assert.equal(first.id, codex);
   assert.equal(second.id, check);
   assert.notEqual(first.lineage, second.lineage);
-  const interim = await checkCode(f, ['Mail.Send'], b.access_token);
   await f.revoke(b.refresh_token, codex);
-  const successor = await (await f.exchange(interim, native)).json();
-  assert.deepEqual(await get(successor), second);
-  assert.equal((await f.call(b.access_token)).status, 401);
-  const pending = await checkCode(f, ['Mail.Read'], successor.access_token);
-  await f.revoke(successor.refresh_token, check);
+  assert.deepEqual(await get(b), second);
+  await f.revoke(b.refresh_token, check);
   f.restart();
-  assert.equal((await f.exchange(pending, native)).status, 400);
+  assert.equal((await f.call(b.access_token)).status, 401);
   assert.deepEqual(await get(a), first);
 });
 
 test('SF1 no implicit client for protected progress, absent request IDs or unrecognized family versions', async t => {
   const f = fixture(t);
-  for (const stage of ['choices', 'outcome']) {
-    assert.throws(() => screen({ stage, name: 'Sample', title: 'Sample', content: '' }));
-  }
+  assert.throws(() => screen({ stage: 'choices', name: 'Sample', title: 'Sample', content: '' }));
   const query = new URLSearchParams(auth);
   query.delete('client_id');
   assert.equal((await f.broker.fetch(new Request(issuer + '/authorize?' + query))).status, 400);

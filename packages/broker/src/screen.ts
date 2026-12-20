@@ -110,8 +110,6 @@ details>p{color:var(--muted)}
 .account details{border:none;background:transparent;font-size:.8125rem}
 .account summary{padding:6px 0 0}
 .account .check{margin-top:8px}
-.return{display:inline-block;background:var(--accent);color:var(--accent-ink);font-weight:600;padding:12px 18px;border-radius:8px}
-.return:hover{text-decoration-thickness:2px}
 .account details>dl{padding:8px 0 0;grid-template-columns:auto minmax(0,1fr)}
 .account details dd{font-family:ui-monospace,monospace;font-size:.75rem}
 dl{display:grid;grid-template-columns:minmax(96px,30%) minmax(0,1fr);gap:10px 14px}
@@ -135,7 +133,6 @@ pre{font:inherit;white-space:pre-wrap;tab-size:4}
 .actions button{min-height:44px;justify-content:center;padding:10px 18px;gap:10px;line-height:1.3;font-weight:600;
   font-size:.9375rem;border:1px solid var(--line);background:var(--surface);border-radius:8px;cursor:pointer}
 .actions button[value=allow]{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
-.actions button[value=disconnect]{color:var(--danger)}
 .actions button:hover:not(:disabled),.appearance select:hover{border-color:var(--muted);background:var(--subtle)}
 .actions button[value=allow]:hover:not(:disabled){background:color-mix(in srgb,var(--accent) 85%,var(--ink));color:var(--accent-ink)}
 .actions button:disabled{opacity:.6;cursor:not-allowed}
@@ -223,7 +220,7 @@ function account(identity: Identity, language?: string | null, clientName?: Clie
 }
 
 type Screen = (
-  | { stage: 'choices' | 'outcome'; clientName: ClientName }
+  | { stage: 'choices'; clientName: ClientName }
   | { stage: 'admin' | 'error'; clientName?: never }
 ) & {
   name: string;
@@ -232,7 +229,7 @@ type Screen = (
   content: string;
   identity?: Identity;
   language?: string | null;
-  form?: { csrf: string; label?: string; disconnect?: boolean; redirect?: string };
+  form?: { csrf: string; label?: string; redirect?: string };
   assets?: BrokerOptions['choiceAssets'];
   status?: number;
 };
@@ -267,7 +264,6 @@ export function screen(options: Screen) {
     </div></div>
     ${form ? `<footer class="actions">
       <button name="decision" value="cancel" formnovalidate>${text.cancel}</button>
-      ${form.disconnect ? `<button name="decision" value="disconnect" formnovalidate>${text.disconnect}</button>` : ''}
       ${allow}</footer></form>` : ''}</main>
     ${assets?.js ? `<script nonce="${nonce}">${assets.js}</script>` : ''}</body></html>`;
   const redirect = form?.redirect ? ' ' + new URL(form.redirect).origin : '';

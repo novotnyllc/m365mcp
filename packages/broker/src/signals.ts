@@ -3,7 +3,7 @@ import { requireValid } from './clients.ts';
 // Append only. The index identifies the fixed SQLite slots for each reason.
 const reasons = [
   'callback_binding', 'identity', 'worker_identity', 'code_reuse', 'refresh_reuse', 'stale',
-  'replacement', 'decrypt', 'admission', 'upstream', 'timeout', 'scope', 'renewed',
+  null, 'decrypt', 'admission', 'upstream', 'timeout', 'scope', 'renewed',
   null, null, null, null, null, null, // Retired slots. Never reuse persisted counters.
   'guest_start', 'guest_limit', 'guest_denied', 'guest_failed',
   'backend_denied', 'backend_failure',
