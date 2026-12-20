@@ -1,90 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { auth, fixture, issuer, tid } from "@m365mcp/broker/test/flow.mjs";
-import { baseScopes } from "@m365mcp/graph/src/catalog.ts";
-import { choiceAssets, describeChoice, renderChoices, review, startSummary, subtitle } from "../../apps/m365/src/consent.ts";
+import { issuer, tid } from "@m365mcp/broker/test/flow.mjs";
 import { sampleRights } from "../../apps/m365/test/picker-fixture.ts";
 import { rights as ferryRights } from "../../apps/scope-ferry/src/backend.ts";
-import { ScopeFerryAuthority } from "../../apps/scope-ferry/src/index.ts";
-import { capture, contrast, intercept, launch, signInButton, tabTo } from "./browser-driver.mjs";
+import { capture, contrast, launch, tabTo } from "./browser-driver.mjs";
+import { allow, checkAppearance, desktop, narrow, openGroup, phone, picker, selected } from "./browser-picker-fixture.mjs";
 
 // Run node scripts/test/browser-picker.mjs with the Playwright Chromium headless shell installed.
 // Set CONSENT_SCREENSHOTS to an existing private directory for local visual inspection.
-const desktop = { width: 1360, height: 900 };
-const phone = { width: 390, height: 844 };
-const narrow = { width: 320, height: 640 };
 const mailRights = sampleRights.filter(right => right.id.startsWith("mail."));
-const product = "Productivity Connector";
-const summary = "Connect your Microsoft 365 work account.";
-const allow = 'button[value="allow"]';
-
-async function picker(t, browser, options = {}) {
-  const {
-    rights = sampleRights, viewport = desktop, colorScheme = "light", javaScriptEnabled = true,
-    name = "Alex Morgan", pending = [], ferry = false, locale = "en-US",
-  } = options;
-  const f = fixture(t);
-  t.after(() => f.db.db.close());
-  const scopes = [...new Set([...(ferry ? [] : baseScopes), ...rights.flatMap(right => right.scopes)])];
-  Object.assign(f.tenant, {
-    label: "Example Organization", rights: options.permitted ?? rights.map(right => right.id),
-    reviewed: scopes, approved: scopes.filter(scope => !pending.includes(scope)),
-  });
-  if (!ferry) {
-    Object.assign(f.options, {
-      rights, baseScopes, name: product, startSummary, subtitle, choiceAssets, describeChoice, renderChoices, review,
-      audience: "https://graph.microsoft.com",
-    });
-    f.restart();
-  }
-  const broker = ferry ? new ScopeFerryAuthority({ storage: f.db }, {
-    ...f.env, BROKER_POLICY: JSON.stringify(f.policy), BACKEND_APP_ID: crypto.randomUUID(),
-    BACKEND: { fetch: () => assert.fail("Unexpected backend call during consent") },
-    BACKEND_OIDC: { getToken: () => assert.fail("Unexpected backend authentication during consent") },
-  }) : f.broker;
-  const prior = options.prior && (await f.connect(options.prior)).access_token;
-  const page = await browser.newPage({
-    viewport, colorScheme, javaScriptEnabled, isMobile: viewport.width < 500, reducedMotion: "reduce", locale,
-  });
-  page.setDefaultTimeout(4000);
-  if (options.blockStorage) await page.addInitScript(() => {
-    Object.defineProperty(window, "localStorage", { get() { throw new DOMException("Denied", "SecurityError"); } });
-  });
-  const errors = [];
-  page.on("pageerror", () => errors.push("script error"));
-  page.on("console", m => { if (/content security policy/i.test(m.text())) errors.push("CSP violation"); });
-  await intercept(page, (url, { method, headers, postData }) => {
-    if (url.origin === "https://login.microsoftonline.com") {
-      const delegated = url.searchParams.get("scope").split(" ").includes("offline_access");
-      const location = delegated && options.decline
-        ? url.searchParams.get("redirect_uri") + "?" + new URLSearchParams({ state: url.searchParams.get("state"), error: "access_denied" })
-        : f.upstream.callback(url.href, { name, email: "alex@example.test" });
-      return new Response(null, { status: 303, headers: { location } });
-    }
-    if (url.origin + url.pathname === auth.redirect_uri) {
-      assert.deepEqual(Object.fromEntries(url.searchParams), { state: auth.state, iss: issuer, error: "access_denied" });
-      return new Response("Canceled");
-    }
-    assert.equal(url.origin, issuer);
-    const request = new Request(url, { method, headers, body: postData });
-    if (prior && url.pathname === "/authorize") return broker.authorizeReplacement(request, prior);
-    return broker.fetch(request);
-  });
-  await page.goto(issuer + "/authorize?" + new URLSearchParams(auth));
-  const intro = await page.locator("main").innerText();
-  assert.ok(intro.includes(ferry ? "Sample Workspace" : product) && intro.includes("Codex"));
-  if (!ferry && locale === "en-US") assert.ok(intro.includes(summary));
-  if (!ferry) {
-    const byLocale = { "en-US": "For Microsoft 365", "es-ES": "Para Microsoft 365", "ja-JP": "Microsoft 365 向け" };
-    assert.ok(intro.includes(byLocale[locale]));
-  }
-  await signInButton(page, locale);
-  t.after(async () => {
-    await page.close();
-    assert.deepEqual(errors, []);
-  });
-  return { page, prior, f };
-}
 
 async function removalReceipt(page, name, heading) {
   assert.ok(await page.getByRole("heading", { name: heading }).isVisible());
@@ -94,25 +18,6 @@ async function removalReceipt(page, name, heading) {
   await capture(page, name + "-receipt");
   await back.click();
   assert.equal(await page.locator("body").innerText(), "Canceled");
-}
-
-async function openGroup(page, area) {
-  const group = page.locator(`[data-workload="${area}"]`);
-  const toggle = group.locator("button[data-expand]");
-  if (await toggle.getAttribute("aria-expanded") === "false") await toggle.click();
-  return group;
-}
-
-async function selected(page) {
-  return page.locator('input[name="right"]:checked').evaluateAll(inputs => inputs.map(i => i.value).sort());
-}
-
-async function checkAppearance(page, dark) {
-  const actual = await page.evaluate(() => {
-    const rgb = getComputedStyle(document.body).color.match(/\d+/g).map(Number);
-    return rgb[1] > 128;
-  });
-  assert.equal(actual, dark);
 }
 
 test("System appearance, keyboard selection, separate sensitive rights and exact review", async t => {

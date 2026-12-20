@@ -285,3 +285,55 @@ test("only the reviewed beta hardware key identifies the workplace sensor alias"
   resourcePages.set(key, "changed");
   assert.throws(() => result(row, { resourcePages }), /resource evidence/);
 });
+
+test("open extension storage needs an exact request and a versioned open extension relationship", () => {
+  const owner = "v1.0:resources/message.md";
+  const target = "v1.0:resources/opentypeextension.md";
+  const resourcePages = new Map([
+    [owner, "|extensions|[extension](extension.md) collection|The collection of open extensions defined for the message. Nullable.|"],
+    [target, "Extensions have no defined properties or structure, so you can store multiple values in a single extension."],
+  ]);
+  const item = "/me/mailFolders/{mailFolder-id}/childFolders/{mailFolder-id1}/messages/{message-id}";
+  const path = item + "/extensions";
+  const row = operation(path + "/{extension-id}", "PATCH");
+  assert.equal(result(row, { resourcePages }).evidence, owner + ", " + target);
+  for (const [request, method] of [[path, "GET"], [path, "POST"], [path + "/$count", "GET"],
+    [path + "/{extension-id}", "GET"], [path + "/{extension-id}", "DELETE"]] as const) {
+    assert.equal(result(operation(request, method), { resourcePages }).kind, "excluded");
+  }
+  for (const request of [item, item + "/singleValueExtendedProperties", item + "/multiValueExtendedProperties",
+    "/sites/{site-id}/lists/{list-id}/items/{listItem-id}/fields", "/me/notices/{notice-id}/extensions",
+    path + "/{extension-id}/content", path + "/{other-id}", path + "Backup", "/sites/{site-id}/extensions"]) {
+    assert.equal(result(operation(request), { resourcePages }).kind, "pending");
+  }
+  assert.equal(result(operation(path, "DELETE"), { resourcePages }).kind, "pending");
+  assert.equal(result({ ...row, documentation: ["unrelated"] }, { resourcePages }).kind, "pending");
+  assert.equal(result(row).kind, "pending");
+  resourcePages.set(owner, "|extensions|[extension](extension.md) collection|Other content.|");
+  assert.throws(() => result(row, { resourcePages }), /application evidence/);
+  resourcePages.delete(owner);
+  assert.throws(() => result(row, { resourcePages }), /application evidence/);
+});
+
+test("nested change notification requests preserve ordinary list, drive and unrelated subscription tasks", () => {
+  const owner = "beta:resources/list.md";
+  const target = "beta:resources/subscription.md";
+  const resourcePages = new Map([
+    [owner, "| subscriptions | [subscription](subscription.md) collection | The set of subscriptions on the list. |"],
+    [target, "allows a client app to receive change notifications about changes to data in Microsoft Graph."],
+  ]);
+  const list = "/sites/{site-id}/lists/{list-id}";
+  const row = operation(list + "/subscriptions/{subscription-id}/reauthorize", "POST", "beta");
+  assert.equal(result(row, { resourcePages }).evidence, owner + ", " + target);
+  const socket = documentationSource("beta", "subscriptions-socketio", ["Files.Read"], {
+    topic: "Files", subgroup: "drives", request: "GET /drives/{}/list/subscriptions/socketIo",
+  });
+  assert.equal(result(socket, { resourcePages }).kind, "excluded");
+  for (const path of [list, list + "/items", list + "/subscriptions/{subscription-id}/items",
+    "/me/drive/root", "/me/workflows/{workflow-id}/subscriptions", "/me/drive/root/subscriptions/socketIo"]) {
+    assert.equal(result(operation(path, "GET", "beta"), { resourcePages }).kind, "pending");
+  }
+  assert.throws(() => result({ ...row, version: "v1.0", id: "v1.0:operation" }, { resourcePages }), /application evidence/);
+  resourcePages.delete(target);
+  assert.throws(() => result(row, { resourcePages }), /application evidence/);
+});

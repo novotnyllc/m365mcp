@@ -4,9 +4,11 @@ The saved-file reader returns a partial plain-text extract from a supported DOCX
 
 ## What the reader includes
 
-- **Word** returns ordinary runs from the document body. It skips runs with direct hidden-text properties, including `w:vanish`, and omits deleted and moved-from text. It does not resolve inherited run styles or render page layout. Headers, footers and comments are outside the body extract.
+- **Word** returns ordinary runs from the document body. It skips runs with direct hidden-text properties, including `w:vanish`, and omits deleted and moved-from text. The reader rejects explicit hidden-text properties in style definitions and other separate parts, even if unused. It does not resolve inherited styles or render page layout. Headers, footers and comments are outside the body extract.
 - **PowerPoint** returns slide text in presentation order. It skips slides marked not to show and explicitly hidden shapes and groups. It does not render animations, overlapping objects or off-slide positioning. Speaker notes are outside the extract.
 - **Excel** returns one JSON array per line with the sheet name, cell address and saved value as strings. It skips hidden and very hidden sheets, explicitly hidden rows and columns, and rows and columns with zero height or width. Unsupported default-hidden layouts are rejected. Formulas are never evaluated. A missing cached result is omitted, and a cached result may be stale. Dates, Boolean values and numbers use their stored representation.
+
+The reader rejects misplaced visibility properties and unsupported hidden drawing structures, including hidden shapes inside a locked canvas. The same checks apply to edits.
 
 Visibility filtering does not protect secrets. Styles, colors, custom number formats and conditional formatting can conceal text or values that still appear in the extract. A visible cell can contain a saved result derived from hidden data. Visible addresses can reveal gaps in the sheet. Remove sensitive content from a file before sharing it.
 

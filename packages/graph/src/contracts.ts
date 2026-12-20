@@ -322,6 +322,9 @@ export function defineRead(descriptor: ReadSpec) {
   if (workbook) keys.unshift("driveId");
   if (sharedMailboxHelpers && spec.consumes?.folderId) keys.push("folderId");
   const { produces, consumes } = spec;
+  // The reader either seals the returned ID or restores the verified input
+  // reference for an exact item. A raw provider ID has no place in the result.
+  if (Object.hasOwn(spec.fields, "id")) requireSpec(produces?.field === "id" || itemKey && consumes?.[itemKey]);
   const shape = { ...schema.shape };
   const example = { ...spec.example };
   if (produces) {
