@@ -10,7 +10,7 @@ function calendarTarget(recipient: string) {
   // used as a modifier does not identify the organizer of this event.
   return /^(?:(?:the|this|that|my) )?(?:(?:meeting|calendar) )?(?:organi[sz]er|host)(?: of (?:the|this|that) (?:meeting|event|invitation))?$/u.test(target) ||
     /^(?:(?:la|el|esta|esa|mi) )?(?:organizadora?|anfitriona?)(?: de (?:la|esta) (?:reunion|invitacion)| del evento)?$/u.test(target) ||
-    /^(?:(?:la|esta|esa|mi) )?(?:invitacion|reunion)(?: (?:de|del) (?:la )?[a-z]+(?: [a-z]+)?)?$/u.test(target) ||
+    /^(?:(?:la|esta|esa|mi) )?(?:invitacion|reunion)(?: (?:de|del) (?:la )?[a-z]+(?: [a-z]+)?)?(?: en (?:mi|el) calendario(?: principal| predeterminado)?)?$/u.test(target) ||
     /^(?:(?:the|this|that|my|our|an?) )?(?:(?:meeting|calendar) )?(?:invitation|invite|meeting)$/u.test(target) ||
     // Only the invitation noun can carry a short, directly attached title.
     /^the (?:[a-z]+ ){1,2}(?:invitation|invite)$/u.test(target);

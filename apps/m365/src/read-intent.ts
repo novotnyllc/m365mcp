@@ -17,7 +17,7 @@ const readFacets: Record<string, RegExp> = {
   header: /\b(?:headers?|encabezados?|cabeceras?)\b|見出し|ヘッダー/,
   pinned: /\b(?:pin|pinned|fijamos|anclamos|fijad[oa]s?|anclad[oa]s?)\b|固定|ピン留め/,
   link: /\b(?:linked|hyperlinks?|vinculad[oa]s?|enlazad[oa]s?)\b|関連付け|紐付/,
-  automatic: /自動返信|自動返答/,
+  automatic: /\brespuestas? automaticas?\b|自動返信|自動返答/,
   role: /\b(?:roles?|papel|funcion)\b|役割|ロール/,
   followed: /\b(?:following|followed|seguimiento|siguiendo|seguidos)\b|フォロー/,
   townhall: /\b(?:town[ -]?hall|asamblea)\b|タウンホール/,
@@ -282,6 +282,10 @@ function site(text: string, keys: Keys) {
 function meeting(text: string, keys: Keys) {
   // Meeting capabilities are properties of the meeting, distinct
   // from a recording or transcript that has already been produced.
+  // Discovery points to the ID-based lookup. The contract still
+  // requires a numeric join ID and never accepts a URL in its place.
+  if (keys.has('search') && /\b(?:join (?:link|url)|enlace para unirse)\b|参加リンク/.test(text))
+    return 'meetings.online.find';
   if (/\b(?:join|meeting|access) (?:code|id|number)\b|\b(?:codigo|numero|id) (?:de acceso|numerico|de (?:la )?reunion)\b|参加(?:番号|コード)|会議\s*(?:id|コード)/.test(text)) return 'meetings.online.find';
   if (/\b(?:settings?|polic(?:y|ies)|permitted|allowed|presenters?|enable|can (?:i|we)|pueden? presentar|configuracion|permite|permitido|moderadores)\b|設定|許可|発表者|発表でき|有効/.test(text) &&
       /\b(?:online|recordings?|record|transcrib\w*|transcript\w*|en linea|graba\w*|presenters?|moderadores)\b|オンライン|録画|文字起こし|発表者/.test(text)) return 'meetings.online.get';
@@ -571,7 +575,7 @@ export function readIntent(text: string, keys: Keys): string | undefined {
   }
   if (has('webinar') || has('townhall')) {
     const prefix = has('webinar') ? 'meetings.webinars.' : 'meetings.townhalls.';
-    if (/\b(?:registration|sign[ -]?up|enrolment|inscripcion|registro)\b|登録|申し込み/.test(q)) {
+    if (/\b(?:registration|register(?:ing|ed)?|sign[ -]?up|enrolment|inscripcion|registro)\b|登録|申し込み/.test(q)) {
       if (/\b(?:questions?|fields?|preguntas?|campos?)\b|質問|設問/.test(q)) return prefix + 'registrationQuestions';
       return prefix + 'registrationSettings';
     }
