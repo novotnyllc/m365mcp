@@ -1,0 +1,435 @@
+import type { Area, Family, Rule, Source } from "../families.ts";
+
+type Names = Readonly<{ one: string; many: string; as?: string }>;
+type Action = Readonly<{
+  on: readonly string[]; collection: boolean; methods: readonly string[]; task: string; effect: string; spelling: boolean;
+}>;
+type State =
+  | { kind: "root" }
+  | { kind: "hostpath" }
+  | { kind: "collection"; seg: string; names: Names; parent: string }
+  | { kind: "entity"; seg: string; names: Names }
+  | { kind: "single"; seg: string; name: string }
+  | { kind: "leaf"; key: string; action: Action; label: string; seg: string; parent: string };
+type Table<T> = Readonly<Record<string, T>>;
+
+const ID = /^\{[^{}/]*\}$/;
+const GUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const HOST = /^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/;
+const HOST_PATH = /^\{[^{}/]*\}:$/;
+
+function n(one: string, many = one + "s", as?: string): Names {
+  return as === undefined ? { one, many } : { one, many, as };
+}
+function act(on: string, collection: boolean, methods: string, task: string, effect: string, spelling = false): Action {
+  return { on: on.split(" "), collection, methods: methods.split(" "), task, effect, spelling };
+}
+function get<T>(table: Table<T>, key: string): T | undefined {
+  return Object.hasOwn(table, key) ? table[key] : undefined;
+}
+function lookup<T>(table: Table<Table<T>>, key: string, parent: string): T | undefined {
+  const row = get(table, key);
+  return row && (get(row, parent) ?? get(row, "*"));
+}
+
+const why = {
+  template: "reference request has no OpenAPI template in this version",
+  generated: "generated write has no matching reference page",
+  spelling: "reference request spells a segment differently from the OpenAPI operation and no equivalence is assumed",
+  literal: "reference request uses literal example identifiers or host names",
+  slash: "reference request has a trailing slash",
+  malformed: "reference request template is malformed",
+  people: "user profile data reached through SharePoint metadata is not a SharePoint task and needs People review",
+  protection: "information protection reached through a site has no SharePoint reference page and needs separate review",
+  fullControl: "site permission management; the pinned site permission list page requires Sites.FullControl.All",
+  createSite: "creates a tenant site with Sites.Create.All and needs scope review",
+  variant: "group-scoped variant of an app-only route is undocumented and is not treated as app-only",
+  adminVariant: "undocumented variant of an admin-only action is not treated as admin-only",
+  migrationReview: "cross-organization migration route without a matching reference page",
+  appOnly: "app-only: pinned permissions mark delegated access as not supported",
+  admin: "admin-only: pinned page requires the SharePoint Administrator role and Sites.Archive.All",
+  migration: "tenant administration outside scope: cross-organization SharePoint migration requires SharePointCrossTenantMigration permissions",
+};
+
+// Owner selectors stay separate targets: no selector is treated as an alias of another.
+const owners: readonly (readonly [RegExp, string])[] = [
+  [/^\/groups\/\{[^{}/]*\}(?=\/sites(?:\/|$))/, "group by ID"],
+  [/^\/me(?=\/followedSites(?:\/|$))/, "own profile"],
+  [/^\/users\/\{[^{}/]*\}(?=\/followedSites(?:\/|$))/, "user by ID"],
+  [/^(?=\/(?:sites|termStore|solutions)(?:\/|$))/, "tenant"],
+];
+
+// Child collections by segment, named per parent segment ("" is the owner root, "*" any parent).
+const collections: Table<Table<Names>> = {
+  sites: { "": n("site"), sites: n("subsite") },
+  followedSites: { "": n("followed site") },
+  lists: { sites: n("list") },
+  items: { lists: n("list item"), sites: n("item of site", "items of site"), recycleBin: n("recycle bin item", undefined, "recycleBinItems") },
+  columns: {
+    sites: n("site column"), lists: n("list column"), contentTypes: n("content type column"),
+    horizontalSections: n("section column", undefined, "sectionColumns"),
+  },
+  contentTypes: { sites: n("site content type"), lists: n("list content type") },
+  baseTypes: { contentTypes: n("base content type") },
+  columnLinks: { contentTypes: n("column link") },
+  columnPositions: { contentTypes: n("column position") },
+  versions: { items: n("item version") },
+  documentSetVersions: { items: n("document set version") },
+  activities: {
+    items: n("item activity", "item activities"), lists: n("list activity", "list activities"),
+    itemActivityStats: n("activity in activity stat", "activities in activity stat"),
+  },
+  itemActivityStats: { analytics: n("item activity stat") },
+  permissions: { sites: n("site permission"), lists: n("list permission"), items: n("item permission"), driveItem: n("drive item permission") },
+  subscriptions: { lists: n("list subscription") },
+  operations: { sites: n("site operation"), lists: n("list operation") },
+  contentModels: { sites: n("content model") },
+  documentProcessingJobs: { sites: n("document processing job") },
+  extensions: { sites: n("site extension") },
+  externalColumns: { sites: n("external column") },
+  pages: { sites: n("page") },
+  pageTemplates: { sites: n("page template") },
+  horizontalSections: { canvasLayout: n("horizontal section") },
+  webParts: { sitePage: n("web part"), pageTemplates: n("web part") },
+  webparts: { sectionColumns: n("web part"), verticalSection: n("web part"), sitePage: n("web part") },
+  serviceProvisioningErrors: {
+    createdByUser: n("creator service provisioning error"), lastModifiedByUser: n("last modifier service provisioning error"),
+  },
+  termStores: { sites: n("term store") },
+  groups: { termStore: n("term group"), termStores: n("term group") },
+  sets: { termStore: n("term set"), termStores: n("term set"), groups: n("term set"), parentGroup: n("term set") },
+  terms: { sets: n("term") },
+  children: { sets: n("child term"), terms: n("child term"), children: n("child term") },
+  relations: { sets: n("term relation"), terms: n("term relation"), children: n("term relation") },
+  recoveryKeys: { bitlocker: n("BitLocker recovery key") },
+  dataLossPreventionPolicies: { informationProtection: n("data loss prevention policy", "data loss prevention policies") },
+  labels: { policy: n("information protection label") },
+  sensitivityLabels: { informationProtection: n("sensitivity label") },
+  sublabels: { sensitivityLabels: n("sublabel") },
+  threatAssessmentRequests: { informationProtection: n("threat assessment request") },
+  results: { threatAssessmentRequests: n("threat assessment result") },
+  crossOrganizationMigrationTasks: { migrations: n("cross-organization migration task") },
+  crossOrganizationGroupMappings: { migrations: n("cross-organization group mapping") },
+  crossOrganizationUserMappings: { migrations: n("cross-organization user mapping") },
+};
+
+const singles: Table<Table<string>> = {
+  analytics: { sites: "site analytics", items: "item analytics" },
+  allTime: { analytics: "all-time analytics" },
+  lastSevenDays: { analytics: "last-seven-days analytics" },
+  driveItem: { items: "drive item", activities: "drive item of activity" },
+  listItem: { activities: "list item of activity" },
+  content: { driveItem: "file content" },
+  contentStream: { driveItem: "file content stream" },
+  fields: { items: "item fields", versions: "version fields", documentSetVersions: "document set version fields" },
+  createdByUser: { "*": "creator" },
+  lastModifiedByUser: { "*": "last modifier" },
+  mailboxSettings: { createdByUser: "creator mailbox settings", lastModifiedByUser: "last modifier mailbox settings" },
+  canvasLayout: { sitePage: "canvas layout", pageTemplates: "canvas layout" },
+  verticalSection: { canvasLayout: "vertical section" },
+  base: { contentTypes: "base content type" },
+  sourceColumn: { columns: "source column" },
+  recycleBin: { sites: "recycle bin" },
+  termStore: { "": "default term store", sites: "site term store" },
+  parentGroup: { sets: "parent term group" },
+  set: { terms: "term set of term", children: "term set of child term", relations: "term set of relation" },
+  fromTerm: { relations: "from term" },
+  toTerm: { relations: "to term" },
+  informationProtection: { sites: "information protection" },
+  bitlocker: { informationProtection: "BitLocker" },
+  policy: { informationProtection: "information protection policy" },
+  sensitivityPolicySettings: { informationProtection: "sensitivity policy settings" },
+  rights: { sensitivityLabels: "label usage rights", sublabels: "sublabel usage rights" },
+  settings: { sites: "site settings" },
+  solutions: { "": "solutions" },
+  sharePoint: { solutions: "SharePoint solution" },
+  migrations: { sharePoint: "SharePoint migrations" },
+};
+
+// Type casts keep their own names: [collection segment, names, documented spelling differs]
+const casts: Table<readonly [string, Names, boolean]> = {
+  "graph.sitePage": ["pages", n("site page (graph.sitePage cast)", "site pages (graph.sitePage cast)", "sitePage"), false],
+  "microsoft.graph.sitePage": ["pages", n("site page", undefined, "sitePage"), false],
+  "microsoft.graph.sitepage": ["pages", n("site page", undefined, "sitePage"), true],
+  "microsoft.graph.newsLinkPage": ["pages", n("news link page", undefined, "newsLinkPage"), false],
+  "microsoft.graph.pageTemplate": ["pageTemplates", n("page template (pageTemplate cast)", "page templates (pageTemplate cast)", "pageTemplateCast"), false],
+};
+
+// Keyed segments that select one entity: [parent segment, names]
+const keyed: Table<readonly [string, Names]> = {
+  "crossOrganizationGroupMappings(sourceGroupObjectId)": ["migrations", n("cross-organization group mapping by source group")],
+  "crossOrganizationUserMappings(sourceUserPrincipalName)": ["migrations", n("cross-organization user mapping by source user")],
+};
+
+// Actions and functions; % is the collection, entity or single they act on.
+const actions: Table<readonly Action[]> = {
+  "delta()": [act("sites items", true, "GET", "track changes to %", "read")],
+  "delta(token)": [act("items", true, "GET", "track changes to % from token", "read")],
+  delta: [act("sites items", true, "GET", "track changes to %", "read", true)],
+  "getAllSites()": [act("sites", true, "GET", "list all sites", "read")],
+  getAllSites: [act("sites", true, "GET", "list all sites", "read", true)],
+  "getOperationStatus(operationId)": [act("sites", true, "GET", "get site operation status", "read")],
+  add: [act("sites", true, "POST", "add sites", "add"), act("followedSites", true, "POST", "follow sites", "follow")],
+  remove: [act("sites", true, "POST", "remove sites", "remove"), act("followedSites", true, "POST", "unfollow sites", "unfollow")],
+  addCopy: [act("contentTypes", true, "POST", "add copy of content type", "copy")],
+  addCopyFromContentTypeHub: [act("contentTypes", true, "POST", "add content type copy from hub", "copy")],
+  "getCompatibleHubContentTypes()": [act("contentTypes", true, "GET", "list compatible hub content types", "read")],
+  getCompatibleHubContentTypes: [act("contentTypes", true, "GET", "list compatible hub content types", "read", true)],
+  delete: [act("recycleBinItems", true, "POST", "permanently delete recycle bin items", "permanently delete")],
+  restore: [
+    act("recycleBinItems", true, "POST", "restore recycle bin items", "restore"),
+    act("documentSetVersions", false, "POST", "restore document set version", "restore"),
+  ],
+  createFromTemplate: [act("pages", true, "POST", "create page from template", "create")],
+  "getVapidPublicKey()": [act("subscriptions", true, "GET", "get push subscription public key", "read")],
+  evaluate: [act("dataLossPreventionPolicies sensitivityLabels sublabels", true, "POST", "evaluate %", "evaluate")],
+  evaluateApplication: [act("labels", true, "POST", "evaluate label application", "evaluate")],
+  evaluateClassificationResults: [act("labels", true, "POST", "evaluate label classification results", "evaluate")],
+  evaluateRemoval: [act("labels", true, "POST", "evaluate label removal", "evaluate")],
+  extractLabel: [act("labels", true, "POST", "extract label", "evaluate")],
+  "computeInheritance(labelIds,locale,contentFormats)": [act("sensitivityLabels sublabels", true, "GET", "compute inheritance of %", "read")],
+  computeRightsAndInheritance: [act("sensitivityLabels sublabels", true, "POST", "compute rights and inheritance of %", "evaluate")],
+  "getBySourceGroupMailNickname(sourceGroupMailNickname)": [act("crossOrganizationMigrationTasks", true, "GET", "get migration task by source group", "read")],
+  "getBySourceSiteUrl(sourceSiteUrl)": [act("crossOrganizationMigrationTasks", true, "GET", "get migration task by source site", "read")],
+  "getBySourceUserPrincipalName(sourcePrincipalName)": [act("crossOrganizationMigrationTasks", true, "GET", "get migration task by source user", "read")],
+  publish: [act("contentTypes", false, "POST", "publish content type", "publish"), act("sitePage newsLinkPage", false, "POST", "publish %", "publish")],
+  unpublish: [act("contentTypes", false, "POST", "unpublish content type", "unpublish")],
+  associateWithHubSites: [act("contentTypes", false, "POST", "associate content type with hub sites", "update")],
+  copyToDefaultContentLocation: [act("contentTypes", false, "POST", "copy file to default content location", "copy")],
+  "isPublished()": [act("contentTypes", false, "GET", "check whether content type is published", "read")],
+  isPublished: [act("contentTypes", false, "GET", "check whether content type is published", "read", true)],
+  createLink: [act("items", false, "POST", "create sharing link for list item", "share")],
+  grant: [act("permissions", false, "POST", "grant permission to recipients", "share")],
+  revokeGrants: [act("permissions", false, "POST", "revoke permission grants", "revoke access")],
+  restoreVersion: [act("versions", false, "POST", "restore item version", "restore")],
+  addToDrive: [act("contentModels", false, "POST", "apply content model to drive", "update")],
+  removeFromDrive: [act("contentModels", false, "POST", "remove content model from drive", "update")],
+  "getAppliedDrives()": [act("contentModels", false, "GET", "list drives with content model", "read")],
+  getAppliedDrives: [act("contentModels", false, "GET", "list drives with content model", "read", true)],
+  saveAsTemplate: [act("sitePage", false, "POST", "save site page as template", "create")],
+  getWebPartsByPosition: [act("sitePage", false, "GET POST", "get web parts by position", "read")],
+  getPositionOfWebPart: [act("webParts webparts", false, "GET POST", "get web part position", "read")],
+  reauthorize: [act("subscriptions", false, "POST", "reauthorize list subscription", "reauthorize")],
+  archive: [act("sites", false, "POST", "archive site", "archive")],
+  unarchive: [act("sites", false, "POST", "unarchive site", "unarchive")],
+  "getActivitiesByInterval()": [act("sites items", false, "GET", "get activities by interval", "read")],
+  "getActivitiesByInterval(startDateTime,endDateTime,interval)": [act("sites items", false, "GET", "get activities by interval and range", "read")],
+  "getApplicableContentTypesForList(listId)": [act("sites", false, "GET", "list content types applicable to list", "read")],
+  getApplicableContentTypesForList: [act("sites", false, "GET", "list content types applicable to list", "read", true)],
+  cancel: [act("crossOrganizationMigrationTasks", false, "POST", "cancel migration task", "cancel")],
+  decryptBuffer: [act("informationProtection", false, "POST", "decrypt buffer", "cryptographic operation")],
+  encryptBuffer: [act("informationProtection", false, "POST", "encrypt buffer", "cryptographic operation")],
+  signDigest: [act("informationProtection", false, "POST", "sign digest", "cryptographic operation")],
+  verifySignature: [act("informationProtection", false, "POST", "verify signature", "cryptographic operation")],
+};
+const count = act("*", true, "GET", "count %", "read");
+const bulk = new Set(["crossOrganizationGroupMappings", "crossOrganizationUserMappings"]);
+
+function key(segment: string) {
+  return segment.replace(/=('?)\{[^{}]*\}\1(?=[,)])/g, "");
+}
+
+function leaf(state: Exclude<State, { kind: "root" | "hostpath" | "leaf" }>, k: string, reasons: Set<string>): State | undefined {
+  const collection = state.kind === "collection";
+  const label = state.kind === "single" ? state.name : state.kind === "collection" ? state.names.many : state.names.one;
+  const parent = state.kind === "collection" ? state.parent : state.seg;
+  if (collection && k === "$count") return { kind: "leaf", key: k, action: count, label, seg: state.seg, parent };
+  for (const action of get(actions, k) ?? []) {
+    if (action.collection !== collection || !action.on.includes(state.seg)) continue;
+    if (action.spelling) reasons.add(why.spelling);
+    return { kind: "leaf", key: k, action, label, seg: state.seg, parent };
+  }
+}
+
+function step(state: State, segment: string, doc: boolean, chain: string[], reasons: Set<string>): State | undefined {
+  const k = key(segment);
+  if (state.kind === "leaf") return;
+  if (state.kind === "hostpath") {
+    if (!ID.test(segment)) return;
+    chain.push("site by host name and path");
+    return { kind: "entity", seg: "sites", names: n("site by host name and path") };
+  }
+  if (state.kind === "collection") {
+    if (ID.test(segment) || (doc && GUID.test(segment))) {
+      if (!ID.test(segment)) reasons.add(why.literal);
+      chain.push(state.names.one);
+      return { kind: "entity", seg: state.seg, names: state.names };
+    }
+    if (state.seg === "sites" && state.parent === "") {
+      if (k === "root") return (chain.push("root site"), { kind: "entity", seg: "sites", names: n("root site") });
+      if (doc && HOST.test(segment)) {
+        reasons.add(why.literal);
+        chain.push("site by host name");
+        return { kind: "entity", seg: "sites", names: n("site by host name") };
+      }
+      if (doc && HOST_PATH.test(segment)) return { kind: "hostpath" };
+    }
+    if (state.seg === "contentModels" && (k === "getByName(modelName)" || (doc && k === "getByName"))) {
+      if (k === "getByName") reasons.add(why.spelling);
+      chain.push("content model by name");
+      return { kind: "entity", seg: "contentModels", names: n("content model by name") };
+    }
+    const cast = get(casts, k);
+    if (cast && cast[0] === state.seg) {
+      if (cast[2]) reasons.add(why.spelling);
+      return { kind: "collection", seg: cast[1].as ?? k, names: cast[1], parent: state.parent };
+    }
+    return leaf(state, k, reasons);
+  }
+  const parent = state.kind === "root" ? "" : state.seg;
+  const names = lookup(collections, k, parent);
+  if (names) {
+    if (k === "webparts" && parent === "sitePage") reasons.add(why.spelling);
+    if (k === "permissions" && parent === "sites") reasons.add(why.fullControl);
+    return { kind: "collection", seg: names.as ?? k, names, parent };
+  }
+  const single = lookup(singles, k, parent);
+  if (single) return (chain.push(single), { kind: "single", seg: k, name: single });
+  const selected = get(keyed, k);
+  if (selected && selected[0] === parent) {
+    chain.push(selected[1].one);
+    return { kind: "entity", seg: k, names: selected[1] };
+  }
+  if (state.kind === "root") return;
+  if (state.kind === "entity") {
+    if (state.seg === "sites" && k === "getByPath(path)") return (chain.push("site by path"), { kind: "entity", seg: "sites", names: n("site by path") });
+    const cast = get(casts, k);
+    if (cast && cast[0] === state.seg) {
+      if (cast[2]) reasons.add(why.spelling);
+      chain[chain.length - 1] = cast[1].one;
+      return { kind: "entity", seg: cast[1].as ?? k, names: cast[1] };
+    }
+  }
+  return leaf(state, k, reasons);
+}
+
+function walk(row: Source, path: string) {
+  const doc = row.kind === "documentation";
+  const reasons = new Set<string>();
+  const found = owners.map(([pattern, owner]) => [pattern.exec(path)?.[0], owner] as const).find(([match]) => match !== undefined);
+  if (!found) return;
+  let rest = path.slice(found[0]?.length ?? 0);
+  if (doc && rest.endsWith("/")) {
+    rest = rest.slice(0, -1);
+    reasons.add(why.slash);
+  }
+  const chain: string[] = [];
+  const segs: string[] = [];
+  let state: State = { kind: "root" };
+  for (const segment of rest.split("/").slice(1)) {
+    const next = step(state, segment, doc, chain, reasons);
+    if (!next) return;
+    segs.push(key(segment));
+    state = next;
+  }
+  if (state.kind === "root" || state.kind === "hostpath") return;
+  return { owner: found[1], chain, segs, reasons, state };
+}
+
+function decide(method: string, state: State): readonly [string, string] | undefined {
+  switch (state.kind) {
+    case "collection": {
+      const { one, many } = state.names;
+      if (method === "GET") return ["list " + many, "read"];
+      if (method === "POST") return ["create " + one, state.seg === "permissions" ? "share" : state.seg === "subscriptions" ? "subscribe" : "create"];
+      if (method === "PATCH" && bulk.has(state.seg)) return ["update " + many + " in bulk", "update"];
+      return;
+    }
+    case "entity": {
+      const { one } = state.names;
+      const access = state.seg === "permissions";
+      if (method === "GET") return ["get " + one, "read"];
+      if (method === "PATCH") return ["update " + one, access ? "change access" : "update"];
+      if (method === "DELETE") return ["delete " + one, access ? "remove access" : "delete"];
+      return;
+    }
+    case "single":
+      if (method === "GET") return ["get " + state.name, "read"];
+      if (method === "PATCH") return ["update " + state.name, "update"];
+      if (method === "DELETE") return ["delete " + state.name, "delete"];
+      if (method === "PUT") return ["replace " + state.name, "replace"];
+      return;
+    case "leaf":
+      return state.action.methods.includes(method) ? [state.action.task.replace("%", state.label), state.action.effect] : undefined;
+    default:
+      return;
+  }
+}
+
+function evidence(row: Source, slug: string) {
+  const pages = row.kind === "operation" ? row.documentation : [row.documentation];
+  return pages.includes(slug) ? slug
+    : "https://learn.microsoft.com/en-us/graph/api/" + slug + "?view=" + (row.version === "beta" ? "graph-rest-beta" : "graph-rest-1.0");
+}
+
+// Rule groups in priority order: the first group naming any walked segment owns the row.
+const groups: readonly (readonly [string, readonly string[]])[] = [
+  ["migrations", ["solutions"]],
+  ["user references", ["createdByUser", "lastModifiedByUser"]],
+  ["information protection", ["informationProtection"]],
+  ["sharing", ["permissions", "createLink"]],
+  ["term store", ["termStore", "termStores"]],
+  ["analytics", ["analytics", "activities", "getActivitiesByInterval()", "getActivitiesByInterval(startDateTime,endDateTime,interval)"]],
+  ["recycle bin", ["recycleBin"]],
+  ["pages", ["pages", "pageTemplates"]],
+  ["schema", ["contentTypes", "columns", "externalColumns", "contentModels", "documentProcessingJobs",
+    "getApplicableContentTypesForList(listId)", "getApplicableContentTypesForList"]],
+  ["lists", ["lists", "items"]],
+  ["followed sites", ["followedSites"]],
+  ["sites", ["sites"]],
+];
+
+const MALFORMED = /^\/sites\/\{[^{}/]*\}\/lists\/\{[^{}/]*\}\/items\/\{[^{}/]*\}\/\{[^{}/]*\}$/;
+
+function resolve(row: Source): { group: string; family: Family } | undefined {
+  if (row.topic !== "SharePoint" || row.path === null || row.method === null) return;
+  const doc = row.kind === "documentation";
+  if (doc && row.method === "DELETE" && row.documentation === "listitem-delete-permissions" && MALFORMED.test(row.path)) {
+    return { group: "sharing", family: {
+      task: "delete list item permission", target: "tenant > site > list > list item", effect: "remove access",
+      status: "review", reason: why.malformed + "; " + why.template,
+    } };
+  }
+  const walked = walk(row, row.path);
+  const decision = walked && decide(row.method, walked.state);
+  if (!walked || !decision) return;
+  const [task, effect] = decision;
+  const { state, segs, reasons } = walked;
+  const group = groups.find(([, keys]) => keys.some(k => segs.includes(k)))?.[0];
+  if (!group) return;
+  const target = [walked.owner, ...walked.chain].join(" > ");
+  const pages = doc ? [row.documentation] : row.documentation;
+  const tenant = walked.owner === "tenant";
+  let excluded: { reason: string; evidence: string } | undefined;
+  if (segs.includes("solutions")) {
+    const slug = pages[0];
+    if (slug) excluded = { reason: why.migration, evidence: slug };
+    else reasons.add(why.migrationReview);
+  }
+  if (state.kind === "leaf" && state.seg === "sites" && state.parent === "") {
+    const slug = state.key.startsWith("getAllSites") ? "site-getallsites" : state.key.startsWith("delta") ? "site-delta" : undefined;
+    if (slug && tenant) excluded = { reason: why.appOnly, evidence: evidence(row, slug) };
+    else if (slug) reasons.add(why.variant);
+  }
+  if (state.kind === "leaf" && (state.key === "archive" || state.key === "unarchive")) {
+    const slug = "site-" + state.key;
+    if (pages.includes(slug)) excluded = { reason: why.admin, evidence: slug };
+    else reasons.add(why.adminVariant);
+  }
+  if (excluded) return { group, family: { task, target, effect, status: "excluded", ...excluded } };
+  if (doc) reasons.add(why.template);
+  else if (row.method !== "GET" && !row.documentation.length) reasons.add(why.generated);
+  if (segs.includes("createdByUser") || segs.includes("lastModifiedByUser")) reasons.add(why.people);
+  if (segs.includes("informationProtection")) reasons.add(why.protection);
+  if (state.kind === "collection" && state.seg === "sites" && state.parent === "" && row.method === "POST") reasons.add(why.createSite);
+  const family: Family = reasons.size ? { task, target, effect, status: "review", reason: [...reasons].join("; ") } : { task, target, effect };
+  return { group, family };
+}
+
+export const area: Area = {
+  topic: "SharePoint",
+  rules: groups.map(([id]): Rule => ({ id, classify: row => {
+    const resolved = resolve(row);
+    return resolved?.group === id ? resolved.family : undefined;
+  } })),
+};

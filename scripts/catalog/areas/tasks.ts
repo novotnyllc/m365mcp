@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { reads } from "../../../packages/graph/src/reads/tasks.ts";
+import type { Resolution } from "../resolution.ts";
 import type { Area, Family, Rule } from "../families.ts";
 
 type Routes = Map<string, Family>;
@@ -267,3 +269,44 @@ export const area: Area = { topic: "Tasks", rules: [
   rule("todo", todo), rule("retired-base-tasks", retired), rule("planner", planner),
   rule("planner-unified", unified), rule("rosters", roster), rule("business-scenarios", scenario),
 ] };
+
+const selections = new Map(reads.map(({ transport }) => [transport.version + ":" + transport.operationId, transport]));
+
+function selected(sourceId: string, reason: string): Resolution {
+  const transport = selections.get(sourceId);
+  assert(transport, "missing reviewed Tasks read " + sourceId);
+  return { ...transport, sourceId, transportId: transport.id, kind: "selected", reason };
+}
+
+function equivalentTodo(sourceId: string, reason: string): Resolution {
+  const transport = selections.get(sourceId.replace(/^beta:/, "v1.0:"));
+  assert(transport && transport.path.startsWith("/me/todo/"), "missing stable To Do read " + sourceId);
+  return { ...transport, version: "beta", sourceId, transportId: transport.id, kind: "alternate", reason };
+}
+
+export const resolutions: readonly Resolution[] = [
+  selected("v1.0:me.todo.ListLists", "Return ownership and sharing flags on the signed-in user's lists with Tasks.Read."),
+  selected("v1.0:me.todo.GetLists", "Recheck a list from that collection by exact ID under the same account."),
+  selected("v1.0:me.todo.lists.ListTasks", "Project only task summaries inside the selected list."),
+  selected("v1.0:me.todo.lists.GetTasks", "Bind both list and task for a schedule and completion check."),
+  selected("v1.0:me.todo.lists.tasks.ListChecklistItems", "The checklist page forbids OData options. Bound and project steps locally."),
+  selected("v1.0:me.todo.lists.tasks.ListLinkedResources", "Return names and apps for the selected task without links or external IDs."),
+  selected("v1.0:me.todo.lists.tasks.ListAttachments", "Read selected task attachment metadata without content or download paths."),
+  equivalentTodo("beta:me.todo.ListLists", "Same mailbox, Tasks.Read, list flags, selection and page controls."),
+  equivalentTodo("beta:me.todo.GetLists", "Same mailbox and list ID, Tasks.Read, flags and single response."),
+  equivalentTodo("beta:me.todo.lists.ListTasks", "Same list ID, Tasks.Read, task schedule fields and page controls."),
+  equivalentTodo("beta:me.todo.lists.GetTasks", "Same nested task ID, Tasks.Read, single schedule and completion projection."),
+  equivalentTodo("beta:me.todo.lists.tasks.ListChecklistItems", "Same parent pair, Tasks.Read and queryless checklist page."),
+  equivalentTodo("beta:me.todo.lists.tasks.ListLinkedResources", "Same parent pair, Tasks.Read and paged display and app names."),
+  equivalentTodo("beta:me.todo.lists.tasks.ListAttachments", "Same parent pair, Tasks.Read and paged name, size and type fields."),
+  selected("v1.0:me.planner.ListTasks", "Use the assigned-to-me collection directly without returning assignee maps."),
+  selected("beta:me.planner.ListMyDayTasks", "Only My Day includes both user selections and due-today tasks."),
+  selected("v1.0:me.planner.ListPlans", "Use the signed-in user's shared basic plans as the plan ID source."),
+  selected("v1.0:planner.plans.ListBuckets", "Bind to that basic plan and check the plan ID on every bucket."),
+  selected("v1.0:planner.plans.ListTasks", "Use the plan-specific collection and verify each task's plan ID."),
+  selected("v1.0:planner.buckets.ListTasks", "A Planner bucket ID identifies the bucket directly. Verify it on every task."),
+  selected("v1.0:planner.GetTasks", "A Planner task ID directly addresses its summary, completion and checklist counts."),
+  selected("beta:planner.plans.ListGoals", "Plan goals expose status and dates independently of task progress."),
+  selected("beta:planner.plans.ListHistoryItems", "Use plan history for event kinds and times, without returning old or new records."),
+  selected("beta:planner.tasks.ListMessages", "Only skipToken paging is documented. Check the parent and return comment metadata locally."),
+];
