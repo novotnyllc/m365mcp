@@ -1,4 +1,4 @@
-import { siteNavigationPair, siteNavigationPairs } from "./areas/sharepoint-navigation.proofs.ts";
+import { placementHelper, siteNavigationPair, siteNavigationPairs } from "./areas/sharepoint-navigation.proofs.ts";
 import { siteBranches, siteBranchPair } from "./resolution-site-branches.ts";
 import { driveCalculation, drivePage } from "./resolution-drive-calculators.ts";
 import { draftAction, draftIdentity, identityLookup } from "./resolution-mail-drafts.ts";
@@ -313,6 +313,11 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
     const { source } = anchor;
     checkRoute(source, transport, workbookTemplate(transport, byId));
     const shared = sharedMailEvidence(transport, source, byId, id => members.get(id), pages);
+    const placement = placementHelper(transport, byId);
+    if (placement) {
+      helpers.set(source.id, [placement]);
+      helpers.set(source.id.replace(/^v1\.0:/, "beta:"), [placement.replace(/^v1\.0:/, "beta:")]);
+    }
     const membership = membershipEvidence(transport, source, byId, id => members.get(id), pages);
     if (membership?.length) helpers.set(source.id, [...new Set([...(helpers.get(source.id) ?? []), ...membership])]);
     const peer = peerEvidence(transport, source, byId, id => members.get(id), pages);

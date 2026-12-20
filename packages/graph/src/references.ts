@@ -1,3 +1,4 @@
+import { columnConsumers, type ColumnPlacement } from "./site-placement.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
 import { parseUniqueJSON } from "@m365mcp/broker/src/body.ts";
@@ -46,10 +47,10 @@ function invalid(): never {
   throw new GraphError("invalid_arguments");
 }
 
-export function validateConsumers(consumes: Consumes, ids: readonly string[], detail?: "teams.replyHostedItem") {
+export function validateConsumers(consumes: Consumes, ids: readonly string[], detail?: "teams.replyHostedItem" | ColumnPlacement) {
   const keys = Object.keys(consumes);
-  // Only the closed Teams inline-item read has four ancestors plus its own ID.
-  if (!keys.length || keys.length > 4 && (detail !== "teams.replyHostedItem" ||
+  // Only the pinned inline-item and indexed page column reads have five receipts.
+  if (!keys.length || keys.length > 4 && !columnConsumers(detail ?? "", consumes) && (detail !== "teams.replyHostedItem" ||
       keys.join(",") !== "teamId,channelId,messageId,replyId,hostedId" ||
       consumes.hostedId?.kind !== "teams.replyHosted" ||
       consumes.hostedId.parents?.join(",") !== "teamId,channelId,messageId,replyId")) invalid();

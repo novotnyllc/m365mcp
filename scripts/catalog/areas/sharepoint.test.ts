@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { classify, review, type Source } from "../families.ts";
-import { heldSiteNavigation } from "../../../packages/graph/src/reads/site-navigation.ts";
+import { heldPagePlacements, heldSiteNavigation } from "../../../packages/graph/src/reads/site-navigation.ts";
 import { heldBranchReads, pendingSiteReads, reads as currentReads } from "../../../packages/graph/src/reads/sharepoint.ts";
 import { trustedReads } from "../resolution.ts";
-import { siteNavigationPair, siteNavigationPairs } from "./sharepoint-navigation.proofs.ts";
+import { placementHelper, siteNavigationPair, siteNavigationPairs } from "./sharepoint-navigation.proofs.ts";
 import { area, assertEvidence, resolutions } from "./sharepoint.ts";
 
-const reads = [...heldSiteNavigation, ...currentReads, ...pendingSiteReads, ...heldBranchReads];
+const reads = [...heldPagePlacements, ...heldSiteNavigation, ...currentReads, ...pendingSiteReads, ...heldBranchReads];
 
 function operation(method: string, path: string, documentation: readonly string[] = [], version = "v1.0"): Source {
   return {
@@ -136,8 +136,12 @@ test("each SharePoint read has a distinct right, an exact source and a complete 
     const read = byId.get(transport.id);
     assert(read);
     const rules = read.references?.consumes ?? {};
-    const { ids = {}, termSet, navigation } = JSON.parse(transport.preconditions);
+    const { ids = {}, termSet, navigation, placement } = JSON.parse(transport.preconditions);
     const bound = Object.values(ids);
+    if (placement) {
+      assert(transport.path.includes("/webparts/{webpart-index}"));
+      bound.push("partId");
+    }
     if (navigation?.position) {
       assert.equal(transport.id, "sharepoint.pages.columnPartsAt");
       bound.push("sectionId", "columnId");
@@ -320,5 +324,20 @@ test("operation alternates require the same documented request, dedicated scope,
     for (const change of [{ parent: "microsoft.graph.site" }, { response: "microsoft.graph.list" }]) {
       assert.throws(() => assertEvidence({ ...evidence, models: new Map([[source.id, { ...model, ...change }]]) }));
     }
+  }
+});
+
+test("position checks require the exact indexed part issuer, scope and before-and-after helper", () => {
+  const registry = new Map(heldPagePlacements.map(r => [r.transport.id, r.transport]));
+  const checks = heldPagePlacements.filter(r => r.transport.documentation === "webpart-getposition");
+  assert.equal(checks.length, 2);
+  for (const { transport } of checks) {
+    const helper = placementHelper(transport, registry);
+    assert.equal(helper, transport.operationId.replace("webpart-getposition", "webpart-get").replace("/getPositionOfWebPart", ""));
+    assert.throws(() => placementHelper(transport, new Map()));
+    const issuer = heldPagePlacements.find(r => r.transport.operationId === helper)?.transport;
+    assert(issuer);
+    assert.throws(() => placementHelper(transport, new Map([[issuer.id, { ...issuer, path: "/sites/root" }]])));
+    assert.throws(() => placementHelper({ ...transport, preconditions: "{}" }, registry));
   }
 });
