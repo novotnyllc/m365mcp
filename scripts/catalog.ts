@@ -10,6 +10,7 @@ import { assertPeoplePages, oneChildEvidence } from "./catalog/provenance-people
 import { chatSelfEvidence, recentSelfEvidence, selfEvidence } from "./catalog/provenance-self.ts";
 import { modelIndex } from "./catalog/provenance-models.ts";
 import assert from "node:assert/strict";
+import { assertNoteUpdate } from "./catalog/eligibility-onenote.ts";
 import { assertGrantPages } from "./catalog/eligibility-grants.ts";
 import { assertManagementPages } from "./catalog/eligibility-management.ts";
 import { assertAdministrativeModels } from "./catalog/areas/cross-workload.metadata.ts";
@@ -133,6 +134,7 @@ export function inventory(
   if (metadataRevision !== undefined) {
     assertManagementPages(version, pages);
     assertGrantPages(pages);
+    assertNoteUpdate(pages);
     assertAdministrativeModels(version, metadataRevision, yaml, paths, object(object(document.components).schemas));
   }
   const models = modelIndex(paths, document.components);
