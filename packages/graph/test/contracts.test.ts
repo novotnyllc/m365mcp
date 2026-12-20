@@ -12,7 +12,7 @@ const list = {
   label: { en: "List", es: "Lista", ja: "一覧" }, terms: "rows", description: "List rows.", example: args,
   scope: "Fixture.Read", version: "beta", method: "GET", target: "me", path: "/me/lists/{list-id}/rows",
   operationId: "fixture.List", documentation: "fixture-list", paging: "page",
-  fields: { id: "id", metadata: { nullable: { name: "string" } }, values: [{ n: "number", ok: "boolean" }] },
+  fields: { id: "id", title: "string", metadata: { nullable: { name: "string" } }, values: [{ n: "number", ok: "boolean" }] },
   args: { listId: "id", title: "text" }, ids: { "list-id": "listId" }, filter: { field: "title", op: "eq", arg: "title" },
 } as const satisfies ReadSpec;
 const search = {
@@ -23,7 +23,7 @@ const search = {
   args: { term: "text" }, body: { searchText: "term" }, sideEffectFree: "This fixture only counts matches.",
 } as const satisfies ReadSpec;
 const cursor = "abcdefghijklmnopqrstuvwxyz";
-const row = { id: "R", metadata: { name: "N" }, values: [{ n: 1, ok: true }] };
+const row = { id: "R", title: args.title, metadata: { name: "N" }, values: [{ n: 1, ok: true }] };
 
 function fixture(t: TestContext, contract: ReadContract, respond: (request: Request) => Response) {
   const db = new DatabaseSync(":memory:");
@@ -79,7 +79,7 @@ test("typed beta page preserves only declared nested fields and exact bound cont
   const url = new URL(first.url);
   assert.equal(url.origin + url.pathname, "https://graph.microsoft.com/beta/me/lists/A%3D/rows");
   assert.deepEqual(Object.fromEntries(url.searchParams), {
-    $top: "5", $select: "id,metadata,values", $filter: "title eq 'Pat''s list & others'",
+    $top: "5", $select: "id,title,metadata,values", $filter: "title eq 'Pat''s list & others'",
   });
   await assert.rejects(reader.read(grant, list.op, { ...args, listId: "B" }, cursor), { code: "invalid_cursor" });
   await assert.rejects(reader.read({ ...grant, rev: "prior" }, list.op, args, cursor), { code: "invalid_cursor" });
@@ -144,4 +144,62 @@ test("unsafe descriptors fail at registration and changed response types cannot 
     Response.json({ value: [{ ...row, values: [{ n: "PRIVATE", ok: true }] }] }));
   await assert.rejects(reader.read(grant, list.op, args), { code: "provider_error" });
   assert.equal(calls.length, 1);
+});
+
+test("single reads verify the requested ID and never expose a continuation", async t => {
+  const single = {
+    ...list, path: "/me/lists/{list-id}", paging: "single", filter: undefined,
+    args: { listId: "id" }, example: { listId: "A=" }, fields: { id: "id" },
+  } as const;
+  assert.throws(() => defineRead({ ...single, fields: { title: "string" } }));
+  let response = { id: "other" };
+  const { grant, reader, calls } = fixture(t, defineRead(single), () => Response.json(response));
+  await assert.rejects(reader.read(grant, single.op, single.example), { code: "provider_error" });
+  response = { id: "A=" };
+  assert.deepEqual(await reader.read(grant, single.op, single.example), { items: [response], complete: true });
+  assert.equal(calls[1]?.headers.get("Prefer"), null);
+  assert.equal(new URL(calls[1]?.url ?? "").searchParams.has("$top"), false);
+  await assert.rejects(reader.read(grant, single.op, single.example, cursor), { code: "invalid_cursor" });
+  assert.equal(calls.length, 2);
+});
+
+test("filtered pages reject unrelated results and unsafe comparator types", async t => {
+  assert.throws(() => defineRead({ ...list, filter: { ...list.filter, op: "ge" } }));
+  assert.throws(() => defineRead({ ...list, filter: { ...list.filter, field: "hidden" } }));
+  const numeric = {
+    ...list, args: { listId: "id", minimum: "integer" }, example: { listId: "id", minimum: 4 },
+    fields: { score: "number" }, filter: { field: "score", op: "ge", arg: "minimum" },
+  } as const;
+  let score = 3;
+  const { grant, reader, calls } = fixture(t, defineRead(numeric), () => Response.json({ value: [{ score }] }));
+  await assert.rejects(reader.read(grant, list.op, numeric.example), { code: "provider_error" });
+  score = 4;
+  const result = await reader.read(grant, list.op, numeric.example);
+  assert.deepEqual(result.items, [{ score }]);
+  assert.equal(new URL(calls[0]?.url ?? "").searchParams.get("$filter"), "score ge 4");
+});
+
+test("registered reads use the existing cancellation and post-fetch release gate", async t => {
+  let live = true;
+  const { reader, grant, calls } = fixture(t, defineRead(search), () => {
+    live = false;
+    reader.invalidate(grant.lineage);
+    return Response.json({ count: 1 });
+  });
+  grant.recheck = () => { if (!live) throw Error("withdrawn"); };
+  await assert.rejects(reader.read(grant, search.op, search.example), /withdrawn/);
+  assert.ok(calls[0]?.signal.aborted);
+  assert.equal(calls.length, 1);
+});
+
+test("timestamp predicates require ISO values and compare instants across offsets", () => {
+  const date = defineRead({ ...list, args: { listId: "guid", before: "dateTime" },
+    example: { listId: "00000000-0000-0000-0000-000000000001", before: "2026-01-01T00:00:00Z" },
+    fields: { created: "string" }, filter: { field: "created", op: "le", arg: "before" } });
+  const step = date.plan(date.operation.example);
+  assert.equal(step.url.searchParams.get("$filter"), "created le 2026-01-01T00:00:00Z");
+  assert.deepEqual(step.project({ created: "2026-01-01T01:00:00+01:00" }), { created: "2026-01-01T01:00:00+01:00" });
+  assert.throws(() => step.project({ created: "1" }), { code: "provider_error" });
+  assert.throws(() => step.project({ created: "2026-01-02T00:00:00Z" }), { code: "provider_error" });
+  assert.throws(() => date.plan({ ...date.operation.example, before: "today" }), { code: "invalid_arguments" });
 });

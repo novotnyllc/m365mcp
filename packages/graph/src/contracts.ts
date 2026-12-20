@@ -31,6 +31,17 @@ function literal(value: unknown, type: Arg | undefined) {
   return typeof value === "string" && type !== "dateTime" ? "'" + value.replaceAll("'", "''") + "'" : String(value);
 }
 
+function matches(actual: unknown, expected: unknown, type: Arg | undefined, op: "eq" | "ge" | "le") {
+  if (type === "dateTime" && typeof actual === "string" && typeof expected === "string") {
+    if (!inputs.dateTime.safeParse(actual).success) return false;
+    actual = Date.parse(actual);
+    expected = Date.parse(expected);
+  }
+  if (op === "eq") return actual === expected;
+  return typeof actual === "number" && typeof expected === "number" &&
+    (op === "ge" ? actual >= expected : actual <= expected);
+}
+
 function parameters(spec: ReadSpec) {
   const { args = {}, ids = {} } = spec;
   const shape: Record<string, z.ZodType> = {};
@@ -66,6 +77,11 @@ function parameters(spec: ReadSpec) {
     if (spec.filter) {
       const { field, op, arg } = spec.filter;
       requireSpec(fieldName(field) && ["eq", "ge", "le"].includes(op) && Object.hasOwn(args, arg));
+      const type = args[arg];
+      const output = spec.fields[field];
+      requireSpec(op === "eq" || type === "integer" || type === "dateTime");
+      requireSpec(type === "integer" ? output === "number" : type === "boolean" ? output === "boolean" :
+        output === "string" || output === "id");
       bound.add(arg);
     }
   }
@@ -89,6 +105,9 @@ export function defineRead(descriptor: ReadSpec) {
   requireSpec(schema.safeParse(spec.example).success);
   const fields = projection(spec.fields);
   const single = paging === "single";
+  const last = single && method === "GET" && /\{([\w-]+)\}$/.exec(path)?.[1];
+  const itemKey = last && spec.ids?.[last];
+  if (itemKey) requireSpec(spec.fields.id === "id");
   const continuation = !single && method === "GET";
   const result = `{items:${fields.type}[],complete:boolean${continuation ? ",cursor?:string" : ""}}`;
   const operation: Operation & { terms: string; example: Record<string, unknown> } = {
@@ -136,9 +155,11 @@ export function defineRead(descriptor: ReadSpec) {
     }
     function project(row: unknown) {
       const item = fields.project(row);
-      const last = /\{([\w-]+)\}$/.exec(path)?.[1];
-      const key = last && spec.ids?.[last];
-      if (single && key && "id" in item && item.id !== args[key]) throw new GraphError("provider_error");
+      if (itemKey && item.id !== args[itemKey]) throw new GraphError("provider_error");
+      if (spec.method === "GET" && spec.filter) {
+        const { field, arg, op } = spec.filter;
+        if (!matches(item[field], args[arg], spec.args?.[arg], op)) throw new GraphError("provider_error");
+      }
       return item;
     }
     return { url, method, body, single, size, project };
