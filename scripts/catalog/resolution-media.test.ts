@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { folderAttachmentDetail } from "../../packages/graph/src/reads/mail.ts";
 import { defineRead } from "../../packages/graph/src/contracts.ts";
 import { verifyWorkbookChain } from "./resolution-workbook.ts";
 import { driveRootGet, officeReads, reads, rootByName, textRange } from "../../packages/graph/src/reads/files.ts";
@@ -118,6 +119,20 @@ test("protected mail attachments require the exact message parent and the indepe
   assert.throws(() => verify({ ...p, mailAttachmentHelpers: undefined }), /drift/);
   assert.throws(() => verify({ ...p, mailAttachmentHelpers: [{ ...p.mailAttachmentHelpers[0], select: ["id"] }] }), /drift/);
   assert.throws(() => verify({ ...p, consumes: {} }));
+  const detail = folderAttachmentDetail.transport;
+  const selected = { ...row, id: "v1.0:" + detail.operationId, operationId: detail.operationId, path: detail.path,
+    documentation: ["attachment-get"] };
+  const confirm = (t: Transport) => mediaEvidence(t, selected, new Map(),
+    id => id === parent.id ? { source: parent, group: { status: "review", effect: "read" } } : undefined,
+    new Map([["v1.0:api/message-get.md", ["Mail.Read"]]]));
+  assert.deepEqual(confirm(detail), [parent.id]);
+  const args = JSON.parse(detail.preconditions);
+  for (const patch of [{ projection: JSON.stringify({ ...JSON.parse(detail.projection), contentBytes: "string" }) },
+    { preconditions: JSON.stringify({ ...args, consumes: p.consumes }) },
+    { preconditions: JSON.stringify({ ...args, mailAttachmentHelpers: p.mailAttachmentHelpers }) },
+    { path: detail.path + "/$value" }, { scope: "Mail.ReadBasic" }]) {
+    assert.throws(() => confirm({ ...detail, ...patch }));
+  }
 });
 
 test("saved file reads require an independently bound root and exact single-file producer", () => {

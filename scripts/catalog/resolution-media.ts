@@ -24,26 +24,33 @@ export function mediaEvidence(t: Transport, source: Source, registry: ReadonlyMa
     return ownerEvidence(t, source, registry, lookup, pages);
   }
   const { binary, binaryHelpers, consumes, ids, args, produces, mailAttachmentHelpers } = JSON.parse(t.preconditions);
-  const attachment = "me.mailFolders.messages.ListAttachments";
+  const detail = t.operationId === "me.mailFolders.messages.GetAttachments";
+  const attachment = detail ? "me.mailFolders.messages.GetAttachments" : "me.mailFolders.messages.ListAttachments";
   if (mailAttachmentHelpers !== undefined || t.operationId === attachment) {
     const operationId = "me.mailFolders.GetMessages";
     const key = "v1.0:" + operationId;
     const path = "/me/mailFolders/{mailFolder-id}/messages/{message-id}";
     const parent = lookup(key);
-    assert(t.id === "mail.attachments.inFolder" && t.authority === t.id && t.version === "v1.0" &&
-      t.method === "GET" && t.effect === "read" && t.paging === "page" && t.scope === "Mail.Read" &&
-      t.path === path + "/attachments" && t.operationId === attachment && t.documentation === "message-list-attachments" &&
+    assert(t.id === (detail ? "mail.attachments.folderDetail" : "mail.attachments.inFolder") && t.authority === t.id &&
+      t.version === "v1.0" && t.target === "me" &&
+      t.method === "GET" && t.effect === "read" && t.paging === (detail ? "single" : "page") && t.scope === "Mail.Read" &&
+      t.path === path + (detail ? "/attachments/{attachment-id}" : "/attachments") && t.operationId === attachment &&
+      t.documentation === (detail ? "attachment-get" : "message-list-attachments") &&
       source.id === "v1.0:" + attachment && !binary && !binaryHelpers, "unexpected attachment helper");
     assert(parent && parent.group.status === "review" && parent.group.effect === "read" &&
       parent.source.kind === "operation" && parent.source.topic === "Mail" && parent.source.id === key &&
       parent.source.path === path && parent.source.method === "GET" && parent.source.documentation.includes("message-get") &&
       parent.source.scopes.includes(t.scope) && pages.get("v1.0:api/message-get.md")?.includes(t.scope),
     "unverified attachment parent");
-    assert.deepEqual(args, { folderId: "id", messageId: "id" });
-    assert.deepEqual(ids, { "mailFolder-id": "folderId", "message-id": "messageId" });
+    const text = { nullable: "string" };
+    assert.deepEqual(JSON.parse(t.projection), { id: "id", name: text, contentType: text, size: "number", isInline: "boolean",
+      ...(detail && { lastModifiedDateTime: text }) });
+    assert.deepEqual(args, { folderId: "id", messageId: "id", ...(detail && { attachmentId: "id" }) });
+    assert.deepEqual(ids, { "mailFolder-id": "folderId", "message-id": "messageId", ...(detail && { "attachment-id": "attachmentId" }) });
     assert.deepEqual(produces, { field: "id", kind: "mail.attachment" });
     assert.deepEqual(consumes, { folderId: { kind: "mail.folder", from: ["mail.folders.get"] },
-      messageId: { kind: "mail.folderMessage", from: ["mail.folders.messages"], parents: ["folderId"] } });
+      messageId: { kind: "mail.folderMessage", from: ["mail.folders.messages"], parents: ["folderId"] },
+      ...(detail && { attachmentId: { kind: "mail.attachment", from: ["mail.attachments.inFolder"], parents: ["folderId", "messageId"] } }) });
     assert.deepEqual(mailAttachmentHelpers, [{ operationId, method: "GET", version: "v1.0", path,
       documentation: "message-get", scope: t.scope, consumer: attachment, authority: t.id,
       body: null, select: ["id", "parentFolderId"] }], "attachment parent check drift");

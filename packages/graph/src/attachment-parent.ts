@@ -8,16 +8,33 @@ const helper = {
   authority: "mail.attachments.inFolder", body: null, select: ["id", "parentFolderId"],
 } as const;
 
+const detail = {
+  ...helper, consumer: "me.mailFolders.messages.GetAttachments", authority: "mail.attachments.folderDetail",
+} as const;
+
+export function folderAttachment(spec: ReadSpec) {
+  const path = folder + "/attachments";
+  return spec.op === helper.authority || spec.op === detail.authority || spec.path === path ||
+    spec.path === path + "/{attachment-id}" || spec.operationId === helper.consumer || spec.operationId === detail.consumer;
+}
+
 function text(value: unknown) {
   return object(value) && Object.keys(value).length === 1 && value.nullable === "string";
 }
 
 export function attachmentHelpers(spec: Extract<ReadSpec, { method: "GET" }>) {
-  const { folderId, messageId } = spec.consumes ?? {};
+  const { folderId, messageId, attachmentId } = spec.consumes ?? {};
+  const single = spec.op === detail.authority;
+  const expected = single ? detail : helper;
+  if (single && (spec.args?.attachmentId !== "id" || spec.ids?.["attachment-id"] !== "attachmentId" ||
+      attachmentId?.kind !== "mail.attachment" || attachmentId.from.length !== 1 || attachmentId.from[0] !== helper.authority ||
+      attachmentId.global || JSON.stringify(attachmentId.parents) !== '["folderId","messageId"]' ||
+      !text(spec.fields.lastModifiedDateTime))) throw new Error("Invalid selected attachment");
   const fields = spec.fields;
-  if (spec.mailAttachmentParent !== true || spec.op !== helper.authority || spec.version !== helper.version ||
-      spec.operationId !== helper.consumer || spec.documentation !== "message-list-attachments" ||
-      spec.scope !== helper.scope || spec.path !== folder + "/attachments" || spec.paging !== "page" ||
+  if (spec.mailAttachmentParent !== true || spec.op !== expected.authority || spec.version !== helper.version ||
+      spec.operationId !== expected.consumer || spec.documentation !== (single ? "attachment-get" : "message-list-attachments") ||
+      spec.scope !== helper.scope || spec.path !== folder + (single ? "/attachments/{attachment-id}" : "/attachments") ||
+      spec.paging !== (single ? "single" : "page") || spec.target !== "me" || folderId?.global || messageId?.global ||
       spec.skipSelect || spec.filter || spec.matchArgs || spec.skipTop ||
       spec.ids?.["mailFolder-id"] !== "folderId" || spec.ids["message-id"] !== "messageId" ||
       spec.args?.folderId !== "id" || spec.args.messageId !== "id" ||
@@ -26,9 +43,9 @@ export function attachmentHelpers(spec: Extract<ReadSpec, { method: "GET" }>) {
       messageId.from.length !== 1 || messageId.from[0] !== "mail.folders.messages" ||
       messageId.parents?.length !== 1 || messageId.parents[0] !== "folderId" ||
       spec.produces?.kind !== "mail.attachment" || spec.produces.field !== "id" ||
-      Object.keys(fields).length !== 5 || fields.id !== "id" || !text(fields.name) || !text(fields.contentType) ||
+      Object.keys(fields).length !== (single ? 6 : 5) || fields.id !== "id" || !text(fields.name) || !text(fields.contentType) ||
       fields.size !== "number" || fields.isInline !== "boolean") throw new Error("Invalid folder attachment contract");
-  return [helper];
+  return [expected];
 }
 
 // Attachment rows lack a parent ID. Check the same message before and after

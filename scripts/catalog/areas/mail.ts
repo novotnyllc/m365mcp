@@ -4,7 +4,7 @@ import { copy, draftActions, recall, unsubscribe } from "../../../packages/graph
 import { changes, disableRule } from "../../../packages/graph/src/changes/mail.ts";
 import { groupMailReads } from "../../../packages/graph/src/reads/mail-groups.ts";
 import { mailPreviewReads, sharedInboxReads } from "../../../packages/graph/src/reads/mail-shared.ts";
-import { reads } from "../../../packages/graph/src/reads/mail.ts";
+import { folderAttachmentDetail, reads } from "../../../packages/graph/src/reads/mail.ts";
 import type { Resolution } from "../resolution.ts";
 import type { Area, Family, Rule, Source } from "../families.ts";
 
@@ -326,7 +326,7 @@ export const area: Area = { topic: "Mail", rules: [
 
 // Bind the exact projected signature to each reviewed source. No continuation or retry can switch versions.
 function select(op: string, sourceId: string, reason: string, alternate?: string): Resolution[] {
-  const transport = [...reads, ...sharedInboxReads, ...groupMailReads, ...mailDeltaReads].find(entry => entry.operation.op === op)?.transport;
+  const transport = [...reads, folderAttachmentDetail, ...sharedInboxReads, ...groupMailReads, ...mailDeltaReads].find(entry => entry.operation.op === op)?.transport;
   if (!transport) throw new Error("Missing mail read " + op);
   const { id: transportId, operationId, ...candidate } = transport;
   const omission = sourceId === operationId;
@@ -382,6 +382,10 @@ const mailboxResolutions: readonly Resolution[] = [
     "Both Mail.Read routes support the same folder and message, $top and id, name, contentType, size and isInline. " +
     "Keep the v1.0 message ID and parentFolderId checks around every page.",
     "beta:me.mailFolders.messages.ListAttachments"),
+  ...select("mail.attachments.folderDetail", "v1.0:me.mailFolders.messages.GetAttachments",
+    "Both message rows grant Mail.Read for the exact nested attachment. Select the same base metadata and last modification time. " +
+    "Bind all three references and retain both v1.0 parent checks. Never expand an item or fetch its contents.",
+    "beta:me.mailFolders.messages.GetAttachments"),
   ...select("mail.folders.get", "beta:me.GetMailFolders",
     "Only beta exposes wellKnownName to identify a default folder independently of its localized display name."),
   ...select("mail.folders.operations", "beta:me.mailFolders.ListOperations",
