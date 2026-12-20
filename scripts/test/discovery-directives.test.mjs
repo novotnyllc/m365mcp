@@ -1,0 +1,65 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { mcp } from "../../apps/m365/src/mcp.ts";
+import { release } from "../../apps/m365/src/release-selection.ts";
+import { wireSession } from "./context-budget.mjs";
+
+// Use the public discovery call. Exercise the actual order of search,
+// catalog, clarification and ranking without allowing provider actions.
+function discovery(mode) {
+  const visible = release.rights.filter(r => mode !== "hidden" || r.effect === "read");
+  const enabled = r => mode === "on" || r.effect === "read";
+  const grant = {
+    identity: { tid: "test", oid: "test" }, profileId: "test", clientId: "test",
+    lineage: "test", generation: 1, revision: 1, policyVersion: "1", rev: "x".repeat(43),
+    rights: visible.filter(enabled), eligible: visible.map(r => ({ ...r, status: enabled(r) ? "on" : "off" })),
+    recheck() {}, dispatch() { assert.fail("provider dispatch"); }, approvalLink() { assert.fail("approval"); },
+  };
+  return wireSession(req => mcp(req, grant, {}, {}, undefined, undefined, { selected: release, searchStore: {} }));
+}
+
+const locales = ["en", "es", "ja"];
+const tool = "microsoft365_discover";
+for (const [kind, cases] of [
+  ["attendance declarations", [
+    ["I will attend the meeting", "Asistiré a la reunión", "会議に参加します"],
+    ["I'm attending the meeting", "Voy a asistir a la reunión", "明日の会議に出席する"],
+    ["I can't attend the meeting", "No puedo asistir a la reunión", "会議に参加できない"],
+    ["I might attend the meeting", "Quizás asista a la reunión", "会議の出欠は未定"],
+  ]],
+  ["negated requests", [
+    ["I'm not asking you to send an email", "No te pido que mandes un correo", "メール送信の依頼ではありません"],
+    ["I didn't ask you to accept the invitation", "No he pedido que aceptes la invitación", "招待の承諾をお願いしていません"],
+    ["I will send the email myself", "Voy a mandar el correo yo mismo", "メール送信は依頼していません"],
+    ["Could you please not send this email?", "No quiero que envíes el correo", "メールを送ってほしいわけではない"],
+    ["Please don't send an email", "No envíes el correo", "メールは送らないで"],
+    ["Do not confirm the meeting invitation", "No confirmes mi asistencia", "会議の出席は承諾しないで"],
+  ]],
+]) {
+  test(kind + " do not recommend operations, approval or new rights", async () => {
+    for (const mode of ["on", "off", "hidden"]) {
+      const session = discovery(mode);
+      for (const tasks of cases) for (const [i, locale] of locales.entries()) {
+        const task = tasks[i];
+        const text = await session.call(tool, { task, locale });
+        assert.doesNotMatch(text, /\n[\w.]+\(| (?:off|admin-pending)$|reconnect|reconect|再接続|approvalUrl|intentId/im, mode + " " + task);
+      }
+    }
+  });
+}
+
+test("a request to communicate attendance retains the intended polarity", async () => {
+  for (const mode of ["on", "off"]) {
+    const session = discovery(mode);
+    for (const [op, ...tasks] of [
+      ["calendar.accept", "Reply that I will attend the meeting", "Confirma mi asistencia a la reunión", "会議に出席で回答して"],
+      ["calendar.decline", "Tell the organizer I cannot attend", "Dile al organizador que no asistiré", "会議の招待に欠席で返信して"],
+      ["calendar.tentativelyAccept", "Respond maybe to this meeting invitation", "Acepta provisionalmente la invitación", "招待に仮承諾で回答して"],
+    ]) for (const [i, locale] of locales.entries()) {
+      const task = tasks[i];
+      const text = await session.call(tool, { task, locale });
+      assert.ok(text.includes("\n" + op + (mode === "on" ? "(" : " ")), task);
+      assert.equal(text.includes(" off\n"), mode === "off");
+    }
+  }
+});

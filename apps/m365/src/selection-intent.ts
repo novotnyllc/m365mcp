@@ -63,7 +63,7 @@ export function selectionIntent(text: string, keys: ReadonlySet<string>): Reques
   if (has('excel') && /\b[a-z]{1,3}[1-9]\d{0,6}\b/.test(q) &&
       /\b(?:formulas?|values?|valores?)\b|数式|値/.test(q))
     return request('excel.worksheet', ['driveId', 'driveItemId', 'worksheetId', 'address'], 'grid');
-  if (has('mail') && has('hours') && !has('message') && !has('delegatedInbox'))
+  if (has('mail') && has('hours') && !has('locale') && !has('message') && !has('delegatedInbox'))
     return request('mail.settings', [], 'hours');
   if (has('teams') || has('chat') || has('channel')) {
     const chat = has('chat');
@@ -104,6 +104,7 @@ export function selectionIntent(text: string, keys: ReadonlySet<string>): Reques
   if (has('notebook') || has('onenote')) {
     if (!has('page')) return;
     if (body) return request('onenote', ['pageId'], 'body');
+    if (many || has('section') && !has('detail')) return;
     if (timestamp || has('detail')) {
       if (/\b(created|creo|creada|creacion)\b|作成/.test(q)) return request('onenote', ['pageId'], 'created');
       if (/\b(changed|modified|updated|modifico|actualizo)\b|更新|変更/.test(q))
@@ -132,11 +133,11 @@ export function selectionIntent(text: string, keys: ReadonlySet<string>): Reques
     if (has('folder') && has('count') && has('unread')) return request('mail', ['folderId'], 'unreadCount');
     const owner = has('delegatedInbox') ? ['userId', 'folderId', 'messageId'] :
       has('folder') ? ['folderId', 'messageId'] : ['messageId'];
-    if (!many && /\b(?:been read|already read|read status|marked as read|leid[oa]|estado de lectura)\b|既読/u.test(q))
+    if (!many && !has('unread') && /\b(?:been read|already read|read status|marked as read|leid[oa]|estado de lectura)\b|既読/u.test(q))
       return request('mail', owner, 'readStatus');
     if (has('draft') && many && has('folder')) return request('mail', ['folderId'], 'draftStatus');
     if (has('draft') && !many) return request('mail', owner, 'draftStatus');
-    if (has('attachment') && (/\b(does|whether|has|have|tiene|hay|incluye|lleva)\b|有無|ある|付いて/.test(q)) &&
+    if (has('attachment') && !has('sizes') && (/\b(does|whether|has|have|tiene|hay|incluye|lleva)\b|有無|ある|付いて/.test(q)) &&
         !/\b(what|which|que|cuales)\b|何|どの/.test(q)) return request('mail', owner, 'attachmentStatus');
   }
 }
