@@ -1035,3 +1035,34 @@ test("drive workbook metadata and ranges need a file listing and matching sheet 
   const account = await f.connect(selected);
   assert.deepEqual((await (await f.call(account.access_token)).json()).rights.sort(), selected.toSorted());
 });
+
+test("time-only calendar change feeds refuse a subject even under a separate permission", () => {
+  const projection = id => {
+    const contract = extraReads.find(r => r.right.id === id);
+    assert.ok(contract, id);
+    return JSON.parse(contract.transport.projection);
+  };
+  for (const family of ["calendar.delta", "calendar.selfDelta"]) {
+    // The windowed feeds intentionally include a nullable subject. Reusing
+    // that field in a time-only feed would contradict its consent notice.
+    const { subject } = projection(family + ".view");
+    assert.deepEqual(subject, { nullable: "string" });
+    for (const name of ["view", "namedView"]) {
+      const id = family + "." + name;
+      const fields = JSON.stringify(projection(id));
+      assert.equal(contentProjection(id, fields, true), true);
+      assert.throws(() => contentProjection(id, fields), /Separate content/);
+    }
+    for (const name of ["mailboxEvents", "defaultEvents", "namedEvents", "groupedEvents"]) {
+      const id = family + "." + name;
+      const fields = projection(id);
+      assert.ok(!Object.hasOwn(fields, "subject"), id);
+      assert.equal(contentProjection(id, JSON.stringify(fields), true), false);
+      for (const drift of [subject, { optional: subject }]) {
+        const expanded = JSON.stringify({ ...fields, subject: drift });
+        assert.throws(() => contentProjection(id, expanded, true), /Unreviewed content field/, id);
+      }
+    }
+  }
+  assert.throws(() => contentProjection("calendar.future.events", '{"subject":"string"}', true), /Unreviewed/);
+});

@@ -23,7 +23,7 @@ const metadata = new Set(`
   relationship responseStatus.response role roles scheduleId scheduledEndDateTime.dateTime scheduledEndDateTime.timeZone
   scheduledStartDateTime.dateTime scheduledStartDateTime.timeZone scope scoredEmailAddresses.address
   senderEmailAddress.address sharingLevel showAs source start.dateTime start.timeZone startDate startDateTime
-  startDateTime.dateTime startDateTime.timeZone startTime status style subject tag timeFormat timeZone
+  startDateTime.dateTime startDateTime.timeZone startTime status style tag timeFormat timeZone
   timeZone.name title type visibility wellKnownName wellknownListName workLocationType
 `.trim().split(/\s+/));
 for (let i = 1; i <= 25; i++) metadata.add("categoryDescriptions.category" + i);
@@ -62,6 +62,17 @@ const specificMetadata = new Map<string, string[]>([
   ["excel.range.borders.list", ["sideIndex", "weight"]],
   ["excel.table.sort.get", ["method"]],
 ]);
+
+// Only these summaries and the sessions below treat a subject as metadata.
+// Other subject-bearing reads need a separate, explicit content decision.
+for (const id of [
+  "calendar.groups.events", "calendar.groups.event", "calendar.groups.view", "calendar.groups.instances",
+  "calendar.personal.events", "calendar.personal.event", "calendar.personal.view", "calendar.personal.instances",
+  "calendar.personal.namedEvents", "calendar.personal.namedEvent", "calendar.personal.namedView", "calendar.personal.namedInstances",
+  "calendar.shared.events", "calendar.shared.event", "calendar.shared.view", "calendar.shared.instances",
+  "mail.notes.list", "mail.notes.get", "mail.folders.messages", "mail.folders.message", "mail.messages.targets",
+  "mail.shared.messages", "mail.shared.message", "meetings.online.find", "meetings.online.get",
+]) specificMetadata.set(id, ["subject"]);
 
 for (const field of ["positions", "education", "certifications", "awards", "patents", "publications"]) {
   const reviewed = specificMetadata.get("people.profile." + field);
@@ -156,7 +167,7 @@ for (const name of ["posts", "post", "conversationPosts", "conversationPost"]) {
 for (const family of ["meetings.webinars.", "meetings.townhalls."]) {
   const time = ["endDateTime.dateTime", "endDateTime.timeZone"];
   for (const operation of ["organizer", "coOrganizer", "get"]) specificMetadata.set(family + operation, ["audience", ...time]);
-  for (const operation of ["session", "sessions"]) specificMetadata.set(family + operation, time);
+  for (const operation of ["session", "sessions"]) specificMetadata.set(family + operation, ["subject", ...time]);
   specificMetadata.set(family + "presenters", ["presenterDetails.company", "presenterDetails.jobTitle"]);
   specificMetadata.set(family + "registrationQuestions", ["answerInputType"]);
   content.set(family + "registrationQuestions", ["label", "answerChoices"]);
