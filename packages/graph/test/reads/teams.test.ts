@@ -326,7 +326,7 @@ test("inline references conceal embedded locations and retain the chat, post or 
     ["teams.replyHosted", a.inReply, a.replyPath],
   ] as const) {
     const result = await f.request(op, args, path + "/hostedContents", {}, data);
-    assert.deepEqual(result.items, [{ id: reference(result), contentType: null }]);
+    assert.deepEqual(result.items, [{ id: reference(result) }]);
     assert.ok(!JSON.stringify(result).includes(id));
     await f.wrongResponse(op, args, { id, contentType: "https://example.test/hidden" });
     await f.denied(op, { ...args, limit: 1 });
@@ -411,4 +411,43 @@ test("another person's presence requires a protected participant from the same t
   await f.denied("teams.memberPresence", query, {
     ...f.grant, rights: f.grant.rights.map(r => r.id === "teams.memberPresence" ? { ...r, scopes: ["Presence.Read"] } : r),
   });
+});
+
+test("personal chat visibility references grant detail lookup without authorizing the other chat routes", async t => {
+  const f = fixture(t);
+  const settings = { chatType: "meeting", lastUpdatedDateTime: metadata.lastModifiedDateTime, viewpoint: { isHidden: true } };
+  const row = { ...settings, id: chat, ...extra, topic: null };
+  const views = await f.request("teams.chatViews", {}, "/me/chats", { $top: "5" }, { value: [row] });
+  const chatId = reference(views);
+  assert.deepEqual(views.items, [{ ...settings, id: chatId }]);
+  const info = await f.request("teams.chat", { chatId }, chatPath, {}, row);
+  assert.deepEqual(info.items, [{ id: chatId, topic: null, chatType: settings.chatType, viewpoint: settings.viewpoint }]);
+  await f.denied("teams.chatMessages", { chatId });
+  await f.denied("teams.chatMembers", { chatId });
+});
+
+test("tab names are selected without app data, external URLs or configuration", async t => {
+  const f = fixture(t);
+  const chatId = await ownChat(f);
+  const { teamId, channelId, otherTeam } = await hosted(f);
+  const row = { displayName: "Planning", webUrl: "hidden", configuration: { contentUrl: "hidden" }, teamsApp: { id: "hidden" } };
+  for (const [op, args, path] of [
+    ["teams.chatTabs", { chatId }, chatPath], ["teams.channelTabs", { teamId, channelId }, channelPath],
+  ] as const) {
+    const result = await f.request(op, args, path + "/tabs", { $select: "displayName" }, { value: [row] });
+    assert.deepEqual(result.items, [{ displayName: "Planning" }]);
+    await f.denied(op, { ...args, limit: 2 });
+    await f.denied(op, args, { ...f.grant, rights: f.grant.rights.filter(r => r.id !== op) });
+  }
+  await f.denied("teams.channelTabs", { teamId: otherTeam, channelId });
+});
+
+test("pinned chat messages issue references only and do not expand a message", async t => {
+  const f = fixture(t);
+  const chatId = await ownChat(f);
+  const pins = await f.request("teams.pinnedMessages", { chatId }, chatPath + "/pinnedMessages", {},
+    { value: [{ id: post, message: { body: "hidden" } }] });
+  assert.deepEqual(pins.items, [{ id: reference(pins) }]);
+  await f.denied("teams.pinnedMessages", { chatId, $expand: "message" });
+  await f.denied("teams.pinnedMessages", { chatId: chat });
 });
