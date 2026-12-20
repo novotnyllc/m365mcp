@@ -1,4 +1,4 @@
-import { effectReceipt } from "./effect-receipt.ts";
+import { effectReceipt, receiptRevision } from "./effect-receipt.ts";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { EffectOutcome, EffectPlan, EffectReview } from "./effects.ts";
@@ -132,11 +132,12 @@ export function defineOneNoteChange(spec: OneNoteChangeSpec) {
     documentation: create ? "section-post-pages" : "page-update",
     projection: JSON.stringify(create ? { id: "id", title: "string" } : {}),
     preconditions: JSON.stringify({ guard: "reread", notesAction, args, ids, consumes, fields, fixed, status,
+      ...(status === 204 && { receiptRevision }),
       encoding: create ? "text/html" : "application/json", requiresRights, preflights }),
   });
   const guidance = Object.freeze(create ? {
     consequence: "Create a page in the selected section. Everyone who can access the notebook may see the title and text.",
-    reconcile: "If the result is unknown, check the section for the new page before trying again to avoid a duplicate.",
+    reconcile: "Check the selected OneNote section for the new page. Do not retry while the outcome is uncertain. Any new request requires fresh approval.",
     changed: "The section or its notebook changed. Check the destination and review a fresh proposal.",
   } : {
     consequence: "Append a paragraph to the selected page. Everyone who can access the notebook may see the added text.",
@@ -291,7 +292,8 @@ function defineContainerChange(notesAction: keyof typeof containers) {
   const guidance = Object.freeze({
     consequence: root ? "Create a notebook in your default OneNote location. This does not change sharing."
       : "Create a " + noun + " in the selected notebook. Everyone with access to the notebook may see its name.",
-    reconcile: "If the result is unknown, check OneNote for the new " + noun + " before trying again to avoid a duplicate.",
+    reconcile: "Check " + (root ? "your default OneNote location" : "the selected OneNote notebook") +
+      " for the new " + noun + ". Do not retry while the outcome is uncertain. Any new request requires fresh approval.",
     changed: "Check the destination and name in OneNote before requesting fresh approval.",
   });
   const limits = digest([1, transport, guidance, label.en]);

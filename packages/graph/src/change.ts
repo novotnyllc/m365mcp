@@ -1,4 +1,4 @@
-import { effectReceipt } from "./effect-receipt.ts";
+import { changeResult, effectReceipt, receiptRevision } from "./effect-receipt.ts";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { defineRead, type ReadSpec } from "./contracts.ts";
@@ -177,12 +177,12 @@ function compileChange(descriptor: ChangeSpec) {
     role: "change" as const, paging: "single", projection: JSON.stringify(status === 204 ? {} :
       { id: "id", ...(parentField && { [parentField]: "id" }), ...(postComment && { mentions: [] }), ...Object.fromEntries(fields.map(key => [key, scalar(key)])), ...(complete && { [complete]: projected[complete] }) }),
     preconditions: JSON.stringify({ args, ids, consumes, fields, ruleGuard, checklist, fixed: bucketBody ?? fixed,
-      parentField, planIdFrom: inPlan ? "plannerPlanId" : undefined, guard, status, preflights }),
+      parentField, planIdFrom: inPlan ? "plannerPlanId" : undefined, guard, status, receiptRevision, preflights }),
   });
   const limits = digest([1, transport, guidance, label.en]);
   const right = Object.freeze({ id: op, revision, effect: transport.effect, label: label.en,
     description, scopes: Object.freeze([scope]), limits });
-  const result = "{intentId:string,status:string,approvalUrl?:string,id?:string,guidance?:string}";
+  const result = changeResult;
   const operation = Object.freeze({ op, right: op, effect: right.effect, topic, source, label: Object.freeze(label),
     terms, example, args, result, signature: op + "(" + params.join(",") + ") -> " + result });
 
@@ -316,7 +316,7 @@ function compileChange(descriptor: ChangeSpec) {
               (method === "POST" ? data.id !== step.currentId : data.id === step.currentId) &&
               (!parentField || data[parentField] === step.currentId) &&
               (!postComment || Array.isArray(data.mentions) && data.mentions.length === 0) &&
-              Object.entries(body).every(([key, value]) => JSON.stringify(data[key]) === JSON.stringify(value))) return { status: "Completed", id: data.id };
+              Object.entries(body).every(([key, value]) => JSON.stringify(data[key]) === JSON.stringify(value))) return { status: "Completed" };
         } catch {
           // A lost or unreadable response cannot disprove a committed change.
         }

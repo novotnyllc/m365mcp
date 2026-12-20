@@ -170,7 +170,7 @@ for (const { op, method, scope, path, body, target } of cases) {
     assert.equal(request.url, "https://graph.microsoft.com/" + path);
     assert.equal(request.redirect, "manual");
     assert.deepEqual(await request.json(), body);
-    assert.deepEqual(await pending, { status: "Completed", id });
+    assert.deepEqual(await pending, { status: "Completed" });
     assert.throws(() => ready.prepare(latest, "synthetic"));
     assert.equal(calls.filter(r => r.method !== "GET").length, 1);
   });
