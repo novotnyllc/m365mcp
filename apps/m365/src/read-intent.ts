@@ -429,9 +429,26 @@ function mail(text: string, keys: Keys) {
   if (/\b(latest|recent|recentes|recientes|ultimos|newest|emails|messages|correos|mensajes)\b|一覧|最新|最近/.test(text)) return 'mail.list';
 }
 
+// A conflict is a terminal read decision, distinct from a request without
+// an entity preference. Resolve it before any grant or schema tie-break.
+const incompatibleTargets = [
+  ['chat', 'channel'], ['recording', 'transcript'], ['webinar', 'townhall'],
+  ['todo', 'planner'], ['onenote', 'sharepoint'],
+] as const;
+
+export function readDecision(text: string, keys: Keys) {
+  if (incompatibleTargets.some(([left, right]) => keys.has(left) && keys.has(right)))
+    return { kind: 'ambiguous' } as const;
+  if (keys.has('recording') && /\b(?:play(?:back)?|watch|stream|download\w*|descarga\w*|reproduc\w*)\b|視聴|再生|ダウンロード/u.test(text))
+    return { kind: 'unsupported' } as const;
+  const library = libraryIntent(text);
+  if (library === null) return { kind: 'ambiguous' } as const;
+  return { kind: 'rank', scope: readScope(keys), library, preferred: library ?? readIntent(text, keys) } as const;
+}
+
 // A scope is a constraint on every result, including runners-up. Never
 // substitute personal data for a shared resource or change task providers.
-export function readScope(keys: Keys): string | undefined {
+function readScope(keys: Keys): string | undefined {
   if (keys.has('exactRoot')) return 'files.drive.root.byName.';
   if (keys.has('contact') && keys.has('shared')) return 'people.shared.';
   if (keys.has('delegatedInbox')) return 'mail.shared.';

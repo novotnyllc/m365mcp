@@ -54,3 +54,35 @@ for (const [op, tasks] of Object.entries(examples)) {
     }
   });
 }
+
+// Interpreting a conflict cannot depend on which of the two rights happens
+// to be selected, or even visible. No lexical runner-up or reconnection.
+const declined = [
+  ["teams.chatMessages", "teams.posts", "Show messages in a Teams chat or channel", "Mensajes del chat o del canal de Teams", "Teamsのチャットまたはチャネルのメッセージ一覧"],
+  ["meetings.transcripts.list", "meetings.recordings.list", "Show transcripts and recordings for my meeting", "Grabaciones y transcripciones de la reunión", "会議の録画と文字起こしを一覧にして"],
+  ["meetings.webinars.presenters", "meetings.townhalls.presenters", "Who presents at the webinar or town hall?", "Ponentes del seminario web y la asamblea general", "ウェビナーとタウンホールの登壇者は誰？"],
+  ["meetings.recordings.list", "meetings.recordings.get", "Play the meeting recording", "Descarga la grabación de la reunión", "会議の録画を再生して"],
+];
+
+for (const [a, b, ...phrases] of declined) {
+  test("declined read has no lexical fallback for " + a + " or " + b, async () => {
+    for (const [i, locale] of ["en", "es", "ja"].entries()) {
+      const task = phrases[i];
+      for (const target of [a, b]) {
+        for (const state of ["on", "off", "hidden"]) {
+          const grant = {
+            rights: rights.filter(r => state === "on" || r.id !== target),
+            eligible: rights.filter(r => state !== "hidden" || r.id !== target)
+              .map(r => ({ ...r, status: r.id === target ? state : "on" })),
+            rev: "test", recheck() {}, dispatch() { assert.fail("Unexpected workload access"); },
+          };
+          const result = await discovery.discover(grant, { task, locale }, {}).catch(error => {
+            assert.equal(error.code, "unavailable");
+            return "";
+          });
+          if (result) assert.match(result, /^rev test\n(?:Clarify|Aclara|アクセスを変更する前に)[^\n]*$/, task);
+        }
+      }
+    }
+  });
+}
