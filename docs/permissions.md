@@ -30,13 +30,22 @@ Points that are easy to miss.
 - **Sites.** `Sites.ReadWrite.All` covers every site the user can edit.
 - **Scopes ending in `.All`** apply across the organization to whatever the user can reach.
 
-An administrator who wants a read-only deployment should leave write scopes out of the tenant policy. A user who wants a read-only connection should select only read scopes.
+An administrator who wants a read-only deployment should leave write scopes out of the tenant policy. That list is the only limit the connector applies. A user's selection does not guarantee a read-only connection.
 
-## Exact scopes
+## Effective scopes
 
-A connection holds exactly the scopes selected at sign-in. The connector asks Microsoft for those scopes and refuses a response that has fewer, more or duplicated Graph scopes. `microsoft365_discover` reports the scopes the connection holds.
+The connector requests the selected Graph scope names explicitly, with the protocol scopes, at authorization, at the code exchange and at each refresh. It never requests `.default` and makes no attempt to narrow what Microsoft returns.
 
-A request that needs a scope the connection lacks reaches Graph and comes back as Graph's own error, normally status 403. A connection's scopes are fixed. For a different set, the user creates a connection with those scopes.
+Microsoft decides which scopes a token carries. A token can include [previously granted permissions](https://learn.microsoft.com/en-us/entra/architecture/authorize-applications-resources-workloads) for the same person and application, including write and send scopes that were left unchecked this time. Those scopes are usable on the connection.
+
+The connector applies two checks to every token.
+
+- Every requested scope is present.
+- Every Graph scope in the token is in the tenant's configured list.
+
+A token that fails either check is refused. `microsoft365_discover` reports the scopes the connection actually has, which can be more than the user selected.
+
+A request that needs a scope the connection lacks reaches Graph and comes back as Graph's own error, normally status 403.
 
 ## Consent
 

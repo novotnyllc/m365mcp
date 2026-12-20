@@ -66,7 +66,7 @@ node scripts/setup-entra.ts --subscription "$SUBSCRIPTION" --tenant "$TENANT" --
 
 Add `--show-tenant-label` in an interactive terminal to print the organization's display name for the policy. Consent in a customer tenant is separate from the home registration. Verify each tenant on its own.
 
-Admin consent approves scopes for the organization. It selects nothing for any user.
+Admin consent approves scopes for the organization. Microsoft can then include those scopes in a member's token whether or not the member selected them. See [effective scopes](permissions.md#effective-scopes).
 
 ## Write the policy
 
@@ -95,7 +95,7 @@ Add a tenant after its consent verifies. All values below are synthetic.
 | --- | --- |
 | `label` | The organization name shown at sign-in |
 | `invited` | Object IDs of members who may connect. Guests are refused |
-| `scopes` | The Graph scopes offered to this tenant's members. Each must be a known scope and appear once. None is implied |
+| `scopes` | The Graph scopes offered to this tenant's members. Each must be a known scope and appear once. None is implied. This list is also the most a connection may hold, since Microsoft can return earlier grants beyond a user's selection. A token with a Graph scope outside this list is refused |
 
 List write scopes only for tenants that accept immediate writes. See [scopes and warnings](permissions.md#write-scopes-act-immediately). Changing the policy changes what existing connections can do, and removing a member or a scope cuts the affected connections off.
 
