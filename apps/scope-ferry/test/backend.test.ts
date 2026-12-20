@@ -202,3 +202,25 @@ test("only an authorized call obtains a fresh internal assertion and rechecks be
   assert.equal(dispatches.length, 2);
   assert.equal(calls.length, 2);
 });
+
+test("Codex thread metadata is call-only and never selects a grant or reaches the backend", async () => {
+  const { calls, dispatches, json } = harness([read]);
+  const threadId = "01234567-89ab-7cde-8123-456789abcdef";
+  const marker = { threadId, progressToken: 987654321 };
+  const invoke = (_meta: object) => rpc("tools/call", { name: "fixture_read", arguments: { target: "sample" }, _meta });
+  assert.deepEqual(await json(invoke(marker)), { jsonrpc: "2.0", id: "client-id", result: result("sample") });
+  assert.ok(calls[0]);
+  assert.equal(await calls[0].text(), JSON.stringify({ ...readCall, id: 1 }));
+  assert.doesNotMatch(JSON.stringify([...calls[0].headers]), new RegExp(threadId + "|" + marker.progressToken));
+  for (const fields of [
+    { threadId: {} }, { threadId: "other" }, { threadId: threadId + "\n" }, { progressToken: "" },
+    { progressToken: "x".repeat(129) }, { progressToken: 1.5 }, { progressToken: Number.MAX_SAFE_INTEGER + 1 },
+    { account: "other" }, { profileId: "other" }, { tenant: "other" },
+  ]) {
+    const response = await json(invoke({ ...marker, ...fields }));
+    assert.equal(response.error.code, -32602);
+    assert.ok(!JSON.stringify(response).includes(threadId));
+  }
+  assert.equal((await json(rpc("tools/list", { _meta: marker }))).error.code, -32602);
+  assert.deepEqual(dispatches, ["fixture.read"]);
+});

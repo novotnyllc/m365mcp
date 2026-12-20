@@ -12,6 +12,7 @@ const protocolVersion = "2025-11-25";
 const legacy = "2025-06-18";
 const contract = "fixture-v2";
 const method = "tools/call";
+const uuid = /^(?:[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}|0{8}-0{4}-0{4}-0{4}-0{12}|f{8}-f{4}-f{4}-f{4}-f{12})$/i;
 
 // Only reviewed, literal inputs and outputs cross this private binding. Change the contract at both ends together.
 export const rights = [
@@ -130,9 +131,10 @@ export async function handle(request: Request, access: Access, backend: BackendB
   if ((request.headers.has("MCP-Method") && request.headers.get("MCP-Method") !== rpc.method)
     || (selector !== null && (rpc.method !== method || selector !== params.name))) return invalid();
   const { _meta = {}, ...fields } = params;
-  if (!object(_meta) || !only(_meta, "openai/readOnly", "progressToken")
+  if (!object(_meta) || !only(_meta, "openai/readOnly", "progressToken", "threadId")
+    || ("threadId" in _meta && (rpc.method !== method || typeof _meta.threadId !== "string" || !uuid.test(_meta.threadId)))
     || ("openai/readOnly" in _meta && typeof _meta["openai/readOnly"] !== "boolean")
-    || ("progressToken" in _meta && !validId(_meta.progressToken))) return invalid();
+    || ("progressToken" in _meta && (_meta.progressToken === "" || !validId(_meta.progressToken)))) return invalid();
 
   if (rpc.method === "initialize") {
     const { protocolVersion: requested, capabilities, clientInfo } = fields;
