@@ -11,6 +11,7 @@ import { JSON_SCHEMA, load } from "js-yaml";
 
 const versions = ["v1.0", "beta"];
 type Selection = {
+  purpose: "mail" | "sign-in";
   version: string;
   method: string;
   path: string;
@@ -59,6 +60,21 @@ function canonical(_key: string, value: unknown) {
   return Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]));
 }
 
+const identity = new Map([
+  ["/me", "me.user.GetUser"],
+  ["/organization", "organization.organization.ListOrganization"],
+]);
+
+export function checkPurpose(selection: Selection) {
+  const id = identity.get(selection.path);
+  if (id) {
+    assert(selection.purpose === "sign-in" && selection.method === "GET" &&
+      selection.version === "v1.0" && selection.operationId === id, "invalid sign-in selection");
+  } else {
+    assert.equal(selection.purpose, "mail", "unknown sign-in route");
+  }
+}
+
 const pathProperties = new Set(["description", "summary", "parameters", "servers"]);
 
 export function inventory(
@@ -69,6 +85,7 @@ export function inventory(
   assert.equal(object(document.info).version, version);
   const paths = object(document.paths);
   const selected = policy.selected.filter(s => s.version === version);
+  selected.forEach(checkPurpose);
   const docs = new Map([...pages].map(([slug, page]) => [slug, reference(page, includes)]));
   const references = new Map<string, string[]>();
   for (const [slug, page] of docs) {
@@ -92,7 +109,9 @@ export function inventory(
       ids.add(operationId);
       templates.add(template(method, path));
       const allow = selected.find(s => s.method === method && s.path === path);
-      const { topic, subgroup, reason } = scope(path);
+      const { topic, subgroup, reason } = allow?.purpose === "sign-in"
+        ? { topic: "Sign-in", subgroup: path, reason: undefined }
+        : scope(path);
       const deny = policy.excluded.find(s => s.method === method && path.endsWith(s.suffix))?.reason ?? reason;
       if (allow) {
         assert(!deny, "excluded route selected");
@@ -112,7 +131,7 @@ export function inventory(
       rows.push(row);
       const parameters = [object(item).parameters, object(operation).parameters].flatMap(value =>
         Array.isArray(value) ? value.map(p => object(p).name ?? object(p).$ref) : []);
-      emit({ ...row, documentation: evidence, parameters, body: Boolean(object(operation).requestBody) });
+      emit({ ...row, purpose: allow?.purpose, documentation: evidence, parameters, body: Boolean(object(operation).requestBody) });
     }
   }
   assert.equal(counts.allow, selected.length, "missing or duplicate selected route");
@@ -169,6 +188,7 @@ function check(stable: string, beta: string, archive: string, mode?: string) {
       input: verify(readFileSync(archive), lock.docs),
     });
     assert.equal(blob(readFileSync(join(dir, permissions))), lock.docs.permissionsBlob);
+    for (const path of identity.keys()) assert(lock.selected.some(s => s.path === path), "missing sign-in selection");
     assert(lock.selected.every(s => versions.includes(s.version)), "unrecognized selection version");
     assert(lock.omissions?.every(s => versions.includes(s.version)), "unrecognized exception version");
     const rows: Row[] = [];

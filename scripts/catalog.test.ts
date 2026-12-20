@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { report, type Row } from "./catalog/report.ts";
 import { scope } from "./catalog/scope.ts";
 import { reference } from "./catalog/docs.ts";
-import { inventory, requireCoverage, verify } from "./catalog.ts";
+import { checkPurpose, inventory, requireCoverage, verify } from "./catalog.ts";
 
 const yaml = `info: {version: beta}
 paths:
@@ -21,6 +21,7 @@ components:
         subject: {type: string}
 `;
 const selected = {
+  purpose: "mail" as const,
   version: "beta", path: "/me/messages/{message-id}", method: "GET",
   operationId: "me.GetMessages", documentation: "message-get", reason: "fixture",
 };
@@ -141,4 +142,15 @@ test("scope evidence changes the reference digest and overlap counts preserve bo
   assert.equal(mail?.review, 4);
   assert.equal(mail?.sameMethodPath, 2);
   assert.equal(mail?.excluded, 2);
+});
+
+test("only the pinned identity reads may use the sign-in exception", () => {
+  const org = { ...selected, purpose: "sign-in" as const, version: "v1.0", path: "/organization",
+    operationId: "organization.organization.ListOrganization" };
+  checkPurpose(org);
+  checkPurpose({ ...org, path: "/me", operationId: "me.user.GetUser" });
+  assert.throws(() => checkPurpose({ ...org, purpose: "mail" }), /invalid sign-in/);
+  assert.throws(() => checkPurpose({ ...org, version: "beta" }), /invalid sign-in/);
+  assert.throws(() => checkPurpose({ ...org, method: "PATCH" }), /invalid sign-in/);
+  assert.throws(() => checkPurpose({ ...org, path: "/organization/{id}" }), /unknown sign-in/);
 });
