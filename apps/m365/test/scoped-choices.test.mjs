@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { pendingCalendarReads } from "@m365mcp/graph/src/reads/calendar.ts";
+import { locationReads } from "@m365mcp/graph/src/reads/file-locations.ts";
 import { resourceReads } from "@m365mcp/graph/src/reads/onenote.ts";
 import { pendingSiteReads } from "@m365mcp/graph/src/reads/sharepoint.ts";
 import { pendingTeamsReads } from "@m365mcp/graph/src/reads/teams.ts";
 import { describeChoice, renderChoices } from "../src/consent.ts";
 import { programSupported } from "../src/program-policy.ts";
+import { readChoices } from "../src/read-choices.ts";
+import { compileSelection } from "../src/registration.ts";
 import { release } from "../src/release-selection.ts";
 
 const reads = [...pendingCalendarReads, ...resourceReads, ...pendingSiteReads, ...pendingTeamsReads];
@@ -48,5 +51,27 @@ test("a tag cannot select its membership, and a chat history cannot select its t
     const right = release.rights.find(r => r.id === id);
     assert.deepEqual(right.requiresAny, required.map(op => [op]));
     if (id.startsWith("teams.tag")) assert.deepEqual(right.scopes, ["TeamworkTag.Read"]);
+  }
+});
+
+test("team, group and site library reads require separate protected parents and stay out of release", () => {
+  const parents = new Map([
+    ["files.teams", "teams.joined"],
+    ["files.shared", "mail.groups.memberships"],
+    ["files.sharepoint", "sharepoint.sites.get"],
+  ]);
+  for (const read of locationReads) {
+    const [right] = readChoices([read]);
+    assert.equal(right.readChoice.separate, true);
+    assert.equal(right.readChoice.content, false);
+    assert.deepEqual(right.scopes, ["Files.Read"]);
+    assert.deepEqual(right.requiresAny[0], [parents.get(read.operation.topic)]);
+    const impact = ["en", "es", "ja"].map(locale => describeChoice(right, locale).description);
+    assert.match(impact[0], /sharing links/);
+    assert.match(impact[1], /enlaces/);
+    assert.match(impact[2], /リンク/);
+    assert.ok(!programSupported(read));
+    assert.ok(!release.reads.includes(read));
+    assert.throws(() => compileSelection({ reads: [...release.reads, read], changes: [] }), /Unreviewed registration/);
   }
 });

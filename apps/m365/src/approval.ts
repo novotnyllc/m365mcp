@@ -1,3 +1,4 @@
+import { meetingField } from "./approval-meetings.ts";
 import { excelField } from "./approval-excel.ts";
 import { documentField } from "./approval-documents.ts";
 import { chatVisibility, visibilityField } from "./approval-teams.ts";
@@ -275,6 +276,7 @@ export function renderApproval(
     if (op.startsWith("people.contacts.")) return peopleField(op, field, locale);
     if (op.startsWith("sharepoint.")) return siteField(field, locale);
     if (op.startsWith("onenote.")) return notesField(field, locale);
+    if (op.startsWith("meetings.online.")) return meetingField(field, locale, consequence);
     if (op.startsWith("calendar.")) return calendarField(field, locale, consequence);
     return changeField(field, locale, op);
   }

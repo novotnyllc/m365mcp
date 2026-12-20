@@ -115,6 +115,7 @@ type Replacement = { prior: Stamp; subject: string };
 type Code = Offer & { credential: Credential; lineage: string };
 
 const day = 86_400_000;
+const checkLifetime = 2 * 60 * 60_000;
 export const browserLifetime = 600_000;
 
 // Preserve existing Codex digests, including spent-token and code replay evidence.
@@ -269,9 +270,10 @@ export class Authority {
   #reconcile(lineage: string) {
     const family = this.vault.read<Family>('family', lineage);
     if (!family) return;
-    // Only authenticated legacy families lacked clientId. Their contracts
-    // must still match the original single-client authority below.
-    if (family.policy !== this.version && !Object.hasOwn(family, 'clientId')) family.clientId = client;
+    // A missing pin is valid only for the exact authenticated single-client
+    // policy and catalog. Never infer the client from a stale version alone.
+    if (!Object.hasOwn(family, 'clientId') &&
+      family.policy === digest(JSON.stringify([this.policy, Array.from(this.#contracts)]))) family.clientId = client;
     if (!pinnedName(family.clientId, this.issuer)) return this.vault.invalidate(lineage, 'retire');
     const { tid, oid } = family.identity;
     if (!this.policy.tenants[tid]?.invited.includes(oid)) return this.vault.invalidate(lineage, 'retire');
@@ -284,7 +286,8 @@ export class Authority {
   current(expected: Stamp, reason: 'stale' | 'replacement' = 'stale') {
     this.vault.checkPolicy(this.version);
     const family = this.vault.read<Family>('family', expected.lineage);
-    this.signals.check(family && family.clientId === expected.clientId && family.generation === expected.generation &&
+    this.signals.check(family && pinnedName(family.clientId, this.issuer) &&
+      family.clientId === expected.clientId && family.generation === expected.generation &&
       family.revision === expected.revision && family.rev === expected.rev && family.policy === this.version && family.absolute > Date.now() &&
       family.frozen.length && this.#effective(family).length === family.frozen.length, reason);
     return family;
@@ -458,7 +461,7 @@ export class Authority {
         clientId, lineage: offer.lineage, generation: (offer.prior?.generation ?? offer.retired?.generation ?? 0) + 1,
         revision: (offer.prior?.revision ?? offer.retired?.revision ?? 0) + 1, rev: opaque(), policy: this.version,
         subject: subject(offer.identity), identity: offer.identity, credential: offer.credential,
-        frozen: this.#freeze(clientId, offer.selected), absolute: Date.now() + 90 * day, expires: 0,
+        frozen: this.#freeze(clientId, offer.selected), absolute: Date.now() + (clientId === client ? 90 * day : checkLifetime), expires: 0,
       };
       this.vault.recordToken('redeemed', proof, family, family.absolute);
       return { tokens: this.#tokens(family), conflict };

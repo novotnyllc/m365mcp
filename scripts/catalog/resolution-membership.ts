@@ -1,3 +1,4 @@
+import { libraryEvidence } from "./resolution-libraries.ts";
 import assert from "node:assert/strict";
 import { groupDirectorySpecs, groupMailSpecs } from "../../packages/graph/src/group-mail.ts";
 import type { sharedMailEvidence } from "./resolution-shared-mail.ts";
@@ -18,6 +19,8 @@ const consumers = [...mail, ...groupDirectorySpecs(), planner];
 // Direct membership can establish the group selector only. Each child still
 // needs an independent source, grant, parent chain and projection.
 export const membershipEvidence: typeof sharedMailEvidence = (t, source, registry, lookup, pages) => {
+  const library = libraryEvidence(t, source, registry, lookup, pages);
+  if (library) return library;
   const p = JSON.parse(t.preconditions);
   const route = consumers.find(s => s.op === t.id);
   if (!route && t.id !== authority) {

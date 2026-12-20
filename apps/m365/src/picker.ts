@@ -104,7 +104,7 @@ const js = `(() => {
     clearSearch();
     search.focus();
   });
-  function refresh() {
+  function refresh(announcement) {
     dependencies();
     for (const status of picker.querySelectorAll("[data-requires]")) {
       const box = status.closest("label").querySelector("input");
@@ -128,6 +128,12 @@ const js = `(() => {
       if (block.hasAttribute("data-subgroup")) {
         block.querySelector("[data-level]").value = state || "mixed";
         continue;
+      }
+      const clearGroup = block.querySelector("[data-clear-group]");
+      if (clearGroup) {
+        const empty = !boxes.some(box => box.checked);
+        clearGroup.setAttribute("aria-disabled", String(empty));
+        clearGroup.tabIndex = empty ? -1 : 0;
       }
       const separate = block.querySelector("[data-separate]");
       if (separate) {
@@ -166,6 +172,7 @@ const js = `(() => {
     if (text.replacing && (added || removed)) {
       counts.push(text.added + " " + added, text.removed + " " + removed);
     }
+    if (announcement) counts.unshift(announcement);
     picker.querySelector("[data-tally]").textContent = counts.join(" · ");
   }
   function apply(control, preset) {
@@ -173,7 +180,7 @@ const js = `(() => {
     for (const box of inputs(control.closest("[data-block]"))) {
       box.checked = matches(box, preset);
     }
-    refresh();
+    refresh(control.dataset.cleared);
   }
   picker.closest("form")?.addEventListener("submit", event => {
     if (event.submitter?.value !== "allow") return;
@@ -192,6 +199,8 @@ const js = `(() => {
     }
     const toggle = event.target.closest("[data-expand]");
     if (toggle) return expand(toggle, toggle.getAttribute("aria-expanded") !== "true");
+    const clear = event.target.closest("[data-clear-group]");
+    if (clear && clear.getAttribute("aria-disabled") === "false") return apply(clear, "off");
     const button = event.target.closest("[data-preset]");
     if (button) apply(button, button.dataset.preset);
   });
@@ -278,6 +287,8 @@ const css = `
   background: transparent; color: var(--ink); cursor: pointer;
 }
 .access-picker .pick-options button:hover { background: var(--subtle) }
+.access-picker [data-clear-group] { white-space: normal; overflow-wrap: anywhere }
+.access-picker .pick-options [aria-disabled=true] { color: var(--muted); cursor: default; background: var(--surface) }
 .access-picker button[aria-pressed=true], .access-picker button[aria-pressed=true]:hover {
   background: var(--accent); color: var(--accent-ink); font-weight: 650;
 }

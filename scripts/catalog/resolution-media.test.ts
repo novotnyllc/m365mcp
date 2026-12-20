@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { defineRead } from "../../packages/graph/src/contracts.ts";
-import { reads } from "../../packages/graph/src/reads/files.ts";
+import { verifyWorkbookChain } from "./resolution-workbook.ts";
+import { driveRootGet, officeReads, reads, rootByName, textRange } from "../../packages/graph/src/reads/files.ts";
 import type { Source } from "./families.ts";
 import type { Transport } from "./resolution.ts";
 import { mediaEvidence, stream } from "./resolution-media.ts";
@@ -117,4 +118,22 @@ test("protected mail attachments require the exact message parent and the indepe
   assert.throws(() => verify({ ...p, mailAttachmentHelpers: undefined }), /drift/);
   assert.throws(() => verify({ ...p, mailAttachmentHelpers: [{ ...p.mailAttachmentHelpers[0], select: ["id"] }] }), /drift/);
   assert.throws(() => verify({ ...p, consumes: {} }));
+});
+
+test("saved file reads require an independently bound root and exact single-file producer", () => {
+  const all = [...reads, driveRootGet, rootByName];
+  const registry = new Map(all.map(({ transport: t }) => [t.id, t]));
+  for (const contract of [textRange, ...officeReads]) {
+    verifyWorkbookChain(contract.transport, registry, "fileEvidence");
+    assert.throws(() => verifyWorkbookChain(contract.transport, registry, "workbookEvidence"));
+    for (const read of [driveRootGet, rootByName]) {
+      const altered = new Map(registry);
+      altered.delete(read.right.id);
+      assert.throws(() => verifyWorkbookChain(contract.transport, altered, "fileEvidence"));
+      const rules = JSON.parse(read.transport.preconditions);
+      delete rules.matchArgs;
+      altered.set(read.right.id, { ...read.transport, preconditions: JSON.stringify(rules) });
+      assert.throws(() => verifyWorkbookChain(contract.transport, altered, "fileEvidence"));
+    }
+  }
 });

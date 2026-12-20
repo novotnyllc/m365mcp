@@ -2,7 +2,8 @@ import { Buffer } from "node:buffer";
 import { validateJpeg } from "./jpeg.ts";
 import { readBytes, readFileBytes } from "./bytes.ts";
 import { documentByteLimit, documentMime, readDocument, type DocumentKind } from "./documents.ts";
-import { fileChecks, fileEvidence, type FileStamp } from "./file-evidence.ts";
+import { namedRoot } from "./root-name.ts";
+import { checkNamedFile, fileChecks, rootChecks, fileEvidence, type FileStamp } from "./file-evidence.ts";
 import { GraphError, object } from "./mail.ts";
 import { noteResourceHelpers, readNoteResource } from "./onenote-resource.ts";
 import { extractNoteText } from "./reads/onenote-text.ts";
@@ -73,7 +74,8 @@ export function mediaSpec(spec: ReadSpec, bound: Set<string>) {
     ids["drive-id"] === "driveId" && ids["driveItem-id"] === "driveItemId" &&
     args.driveId === "driveId" && args.driveItemId === "driveItemId" &&
     source("driveId", "files.drive", ["files.drives.list"]) &&
-    source("driveItemId", "files.driveItem", ["files.drive.root.children.list", "files.drive.item.children.list"], "driveId"));
+    source("driveItemId", "files.driveItem", ["files.drive.root.children.list", "files.drive.item.children.list",
+      ...(!download ? [namedRoot] : [])], "driveId"));
   if (binary === "textRange" || download) {
     reviewed(same(fields, { ...output, offset: "number", total: "number" }) &&
       args.offset === "integer" && args.length === "integer");
@@ -162,9 +164,11 @@ export async function readMedia(binary: Media, url: URL, tid: string, args: unkn
   if (!range && stamp.size > documentByteLimit) throw new GraphError("too_large");
   const target = new URL(url.href);
   target.pathname = target.pathname.replace(/^\/beta\//, "/v1.0/").replace(/\/content(?:Stream)?$/, "");
-  target.searchParams.set("$select", fileChecks.join(","));
+  const named = proof.ancestors.some(issuer => issuer.id === namedRoot);
+  target.searchParams.set("$select", (named ? rootChecks : fileChecks).join(","));
   async function verify() {
     const row = await metadata(target.href);
+    if (named) return checkNamedFile(row, tid, { driveId, driveItemId }, stamp);
     if (Object.hasOwn(row, "@odata.nextLink") || Object.hasOwn(row, "@odata.deltaLink") ||
         row.id !== driveItemId || !object(row.parentReference) || row.parentReference.driveId !== driveId ||
         fileEvidence(row, tid, expected)?.digest !== stamp?.digest) invalid();

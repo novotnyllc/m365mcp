@@ -1,0 +1,157 @@
+import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import test, { type TestContext } from "node:test";
+import { defineRead } from "../../src/contracts.ts";
+import { exampleDriveId as drive } from "../../src/drive-example.ts";
+import { librarySpecs } from "../../src/file-locations.ts";
+import { locationReads } from "../../src/reads/file-locations.ts";
+import { groupMembership } from "../../src/reads/mail-groups.ts";
+import { reads as sites } from "../../src/reads/sharepoint.ts";
+import { reads as teams } from "../../src/reads/teams.ts";
+import { rootChildren } from "../../src/reads/files.ts";
+import { MailReader, type GraphGrant } from "../../src/transport.ts";
+
+const tid = "11111111-2222-4333-8444-555555555555";
+const id = "22222222-2222-4333-8444-555555555555";
+const other = "33333333-2222-4333-8444-555555555555";
+const sharepointIds = { tenantId: tid, siteId: id, webId: other, listId: "44444444-2222-4333-8444-555555555555" };
+const site = { id: "example.sharepoint.com," + id + "," + other, sharepointIds };
+const driveRow = { id: drive, name: "Reports", driveType: "documentLibrary", sharepointIds, webUrl: "hidden" };
+const parent = { driveId: drive, driveType: driveRow.driveType, siteId: id, id: "root", path: "/drives/" + drive + "/root:" };
+const summary = { name: "Summary", size: 12, lastModifiedDateTime: null };
+const row = { ...summary, parentReference: parent, sharepointIds, id: "hidden", "@microsoft.graph.downloadUrl": "hidden" };
+const team = { id, tenantId: tid, displayName: "Team", isArchived: false };
+const group = { id, "@odata.type": "#microsoft.graph.group", groupTypes: ["Unified"], displayName: "Group" };
+const pass = { value: [team] };
+const contracts = [...locationReads, rootChildren, groupMembership,
+  ...teams.filter(r => r.operation.op === "teams.joined"),
+  ...sites.filter(r => ["sharepoint.sites.root", "sharepoint.sites.get"].includes(r.operation.op))];
+
+function fixture(t: TestContext) {
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  const records = new Map<string, string>();
+  const reader = new MailReader(() => ({
+    async put(_, data, _expires, check) {
+      check();
+      const key = String(records.size + 1).padStart(30, "a");
+      records.set(key, data);
+      return key;
+    },
+    async get(_, key) { return records.get(key); },
+  }), { exec(q, ...args) { return db.prepare(q).all(...args); } }, contracts);
+  const authorities: string[] = [], calls: URL[] = [], queue: unknown[] = [];
+  const grant: GraphGrant = {
+    identity: { tid, oid: other }, clientId: "client", lineage: "test", generation: 1,
+    revision: 1, rev: "current", policyVersion: "v1", rights: contracts.map(r => r.right),
+    recheck() {}, async dispatch(id, prepare) { authorities.push(id); return prepare("synthetic")(); },
+  };
+  t.mock.method(globalThis, "fetch", async (req: Request) => {
+    const url = new URL(req.url);
+    calls.push(url);
+    const data = queue.shift();
+    return Response.json(typeof data === "function" ? data(url) : data);
+  });
+  const read = (op: string, args: object = {}, cursor?: string) => reader.read(grant, op, args, cursor);
+  const first = async (op: string, args: object = {}) => (await read(op, args)).items[0]?.id;
+  return { records, calls, grant, queue, authorities, first, read, reader };
+}
+
+test("team libraries require current direct membership in the same tenant on both sides of each page", async t => {
+  const { read, first, calls, authorities, queue, records, grant, reader } = fixture(t);
+  queue.push({ value: [team, { ...team, id: other }] });
+  const [a, b] = (await read("teams.joined")).items;
+  const teamId = a?.id;
+  queue.push(pass, { value: [driveRow] }, pass);
+  const driveId = await first("files.teams.libraries", { teamId });
+  assert.match(String(driveId), /^ref_/);
+  assert.deepEqual(authorities.slice(-3), ["teams.joined", "files.teams.libraries", "teams.joined"]);
+  assert.equal(calls[2]?.pathname, "/beta/groups/" + id + "/drives");
+  assert.equal(calls[2]?.searchParams.get("$select"), "id,name,driveType,sharepointIds");
+  const args = { teamId, driveId };
+  for (const input of [{ teamId: id, driveId }, { teamId: b?.id, driveId }, { teamId, driveId: drive }]) {
+    await assert.rejects(read("files.teams.root", input), { code: "invalid_arguments" });
+  }
+  await assert.rejects(read("files.drive.root.children.list", { driveId }), { code: "invalid_arguments" });
+  await assert.rejects(read("files.shared.root", { groupId: teamId, driveId }), { code: "invalid_arguments" });
+  for (const remove of ["teams.joined", "files.teams.libraries"]) {
+    await assert.rejects(reader.read({ ...grant, rights: grant.rights.filter(r => r.id !== remove) },
+      "files.teams.root", args), { code: "unavailable" });
+  }
+  assert.equal(calls.length, 4);
+  queue.push(pass, (url: URL) => ({ value: [row], "@odata.nextLink": url.href + "&$skiptoken=more" }), pass);
+  const page = await read("files.teams.root", args);
+  assert.deepEqual(page.items, [summary]);
+  assert.ok(page.cursor);
+  assert.equal(calls[5]?.pathname, "/v1.0/drives/" + drive + "/root/children");
+  assert.doesNotMatch(JSON.stringify(page), /hidden|sharepointIds|driveId|root:/);
+  queue.push(pass, { value: [row] }, { value: [] });
+  await assert.rejects(read("files.teams.root", args, page.cursor), { code: "unavailable" });
+  queue.push({ value: [{ ...team, tenantId: other }] });
+  await assert.rejects(read("files.teams.libraries", { teamId }), { code: "unavailable" });
+  assert.equal(records.size, 3);
+  assert.equal(queue.length, 0);
+});
+
+test("a shared group drive uses a Unified group, never a team or an external share pointer", async t => {
+  const { read, first, authorities, queue, calls } = fixture(t);
+  const membership = { value: [group] };
+  queue.push(membership, membership, driveRow, membership, membership, { value: [row] }, membership);
+  const groupId = await first("mail.groups.memberships");
+  const driveId = await first("files.shared.library", { groupId });
+  assert.deepEqual((await read("files.shared.root", { groupId, driveId })).items, [summary]);
+  assert.equal(calls[2]?.pathname, "/beta/groups/" + id + "/drive");
+  assert.deepEqual(authorities.slice(-3), ["mail.groups.memberships", "files.shared.root", "mail.groups.memberships"]);
+  assert.ok(calls.every(call => call.hostname === "graph.microsoft.com" && !/shares|sharedWithMe|content/.test(call.pathname)));
+  queue.push({ value: [{ ...group, groupTypes: [] }] });
+  await assert.rejects(read("files.shared.root", { groupId, driveId }), { code: "provider_error" });
+  assert.equal(calls.length, 8);
+});
+
+test("site libraries bind collection, web, library and tenant on both producers and every child", async t => {
+  const { read, first, queue, records, calls } = fixture(t);
+  queue.push(site, site, driveRow, { value: [driveRow] });
+  const entry = await first("sharepoint.sites.root");
+  await assert.rejects(read("files.sharepoint.default", { siteId: entry }), { code: "invalid_arguments" });
+  const siteId = await first("sharepoint.sites.get", { siteId: entry });
+  for (const op of ["files.sharepoint.default", "files.sharepoint.libraries"]) {
+    const driveId = await first(op, { siteId });
+    assert.match(String(driveId), /^ref_/);
+    assert.equal(calls.at(-1)?.searchParams.get("$select"), "id,name,driveType,sharepointIds");
+  }
+  queue.push(driveRow, { value: [row] });
+  const driveId = await first("files.sharepoint.default", { siteId });
+  const args = { siteId, driveId };
+  assert.deepEqual((await read("files.sharepoint.root", args)).items, [summary]);
+  const count = records.size;
+  for (const change of [{ tenantId: other }, { siteId: other }, { webId: id }, { listId: undefined }]) {
+    queue.push({ ...driveRow, sharepointIds: { ...sharepointIds, ...change } });
+    await assert.rejects(read("files.sharepoint.default", { siteId }), { code: "provider_error" });
+  }
+  for (const change of [{ driveType: "business" }, { system: {} }, { remoteItem: {} }]) {
+    queue.push({ ...driveRow, ...change });
+    await assert.rejects(read("files.sharepoint.default", { siteId }), { code: "provider_error" });
+  }
+  for (const change of [{ remoteItem: {} }, { deleted: {} }, { malware: {} }, { sharepointIds: { ...sharepointIds, listId: other } },
+    ...[{ siteId: other }, { sharepointIds: { tenantId: other } }, { driveId: "b!other" }, { shareId: "hidden" }, { path: parent.path + "/other" },
+      { driveType: "business" }].map(patch => ({ parentReference: { ...parent, ...patch } }))]) {
+    queue.push({ value: [row, { ...row, ...change }] });
+    await assert.rejects(read("files.sharepoint.root", args), { code: "provider_error" });
+  }
+  assert.equal(records.size, count);
+});
+
+test("the compiler refuses any unreviewed authority, route, location, selector or projection", () => {
+  assert.equal(locationReads.length, 7);
+  for (const spec of librarySpecs()) {
+    const example = Object.fromEntries(Object.keys(spec.args).map(key => [key,
+      key === "driveId" ? drive : key === "siteId" ? site.id : id]));
+    const full = { ...spec, label: { en: "Test", ja: "Test", es: "Test" }, source: "Files", terms: "library",
+      description: "Test", example };
+    assert.doesNotThrow(() => defineRead(full));
+    for (const change of [{ scope: "Files.Read.All" }, { path: "/shares/{item-id}" }, { library: undefined },
+      { fields: { webUrl: "string" } as const }, { consumes: {} }, { op: "files.unreviewed" }]) {
+      assert.throws(() => defineRead({ ...full, ...change }));
+    }
+  }
+});

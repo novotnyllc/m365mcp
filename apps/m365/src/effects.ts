@@ -18,6 +18,7 @@ import { accepted, mailApprovals, removalApproval, renderApproval, type Approval
 const personalCreates = new Map([
   ["mail.folders.create", "/me/mailFolders"],
   ["mail.categories.create", "/me/outlook/masterCategories"],
+  ["meetings.online.create", "/me/onlineMeetings"],
   ["tasks.todo.createList", "/me/todo/lists"],
   ["onenote.createNotebook", "/me/onenote/notebooks"],
   ["people.contacts.createFolder", "/me/contactFolders"],

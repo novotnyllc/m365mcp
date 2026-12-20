@@ -77,7 +77,36 @@ The generator needs no account or network. Its inventory describes what a build 
 | Delegated access and refresh tokens | The encrypted grant store | Reach Graph or the pinned backend for one user. The MCP client never receives them |
 | State keys and policy | Native Worker secret bindings | Encrypt stored state and list invited tenants and members |
 
-The application registration has no password or certificate, and the repository contains no credential. The MCP client is a public client. The connector accepts one reviewed client identifier with PKCE and a loopback callback. Dynamic client registration is disabled. Details are in [client qualification](clients.md).
+The application registration has no password or certificate, and the repository contains no credential. The MCP client is a public client. The connector accepts two pinned client identifiers with PKCE and a loopback callback, described under [Clients](#clients). Dynamic client registration is disabled. Details are in [client qualification](clients.md).
+
+## Clients
+
+The broker accepts exactly two client identifiers. Both are fixed in the [broker source](../packages/broker/src/clients.ts). A client cannot register itself, and the broker never fetches a metadata document that a caller names.
+
+```mermaid
+flowchart LR
+    Codex["Codex"] --> Pin{"Identifier matches one of two pins"}
+    Check["Connection check"] --> Pin
+    Other["Any other identifier"] --> Pin
+    Pin -->|no| Denied["Rejected before sign-in"]
+    Pin -->|yes| Review["User signs in and reviews choices on a page that names the client"]
+    Review --> Grant["Grant bound to that client identifier"]
+```
+
+| Property | Codex | Connection check |
+| --- | --- | --- |
+| Identifier | `https://chatgpt.com/oauth/codex/client.json` | The issuer origin followed by `/clients/connection-check.json`, a document the broker serves |
+| Use | Ordinary connections | A short check of the sign-in and token path by an operator |
+| Loopback redirect | `127.0.0.1` or `localhost` with a port | `127.0.0.1` with a port |
+| Longest grant life | 90 days, and 30 days without use | 2 hours from the code exchange. Refreshing never extends it |
+| Stored credential digests | The original form | A separate form that includes the client identifier |
+| Rollback to a build that knows only Codex | Grants remain, subject to current policy | Grants are retired during activation and need fresh consent after a later upgrade |
+
+Both clients are native public clients that request the single scope `mcp`. Both use S256 PKCE, an exact redirect match, the same resource, a code valid for at most 60 seconds, access tokens of at most 15 minutes and a rotating refresh token. Neither receives extra rights. The choices a connection can use come only from tenant policy and the user's selection.
+
+Each grant belongs to the client that obtained it. Codes, access tokens and refresh tokens are looked up through digests tied to that client, so a credential presented under the other identifier is unknown. Replacement requires proof of a grant held by the same client, and revocation applies to the presenting client's own credential.
+
+**A client identifier is a name, and it is self-declared.** Both identifiers are public, and any local process can present either one. Matching a pin shows only that the request uses an identifier the broker recognizes. It does not authenticate the software, and it grants nothing. Access comes from the invited user signing in with Microsoft, reading the consent page that names the client and confirming specific choices. A person should continue only when they started that sign-in themselves.
 
 ## Sign-in, choices and one approved change
 

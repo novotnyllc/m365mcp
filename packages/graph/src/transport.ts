@@ -8,7 +8,9 @@ import { mailDeltaLink, mailNextLink } from "./mail-delta.ts";
 import { isTaskDelta, taskDeltaLink } from "./task-data.ts";
 import { readMedia, type MediaCall } from "./media.ts";
 import { memberDigest } from "./shared-mail.ts";
-import { listedEvidence, rootEvidence } from "./file-evidence.ts";
+import { libraryStamp } from "./file-locations.ts";
+import { namedRoot } from "./root-name.ts";
+import { checkNamedFile, listedEvidence, namedFile, rootChecks, rootEvidence } from "./file-evidence.ts";
 import { calculationResult, readWorkbook, workbookDigest, type WorkbookCall } from "./workbook.ts";
 import { issueReferences, resolveReferences, validateConsumers, type Consumes } from "./references.ts";
 
@@ -351,8 +353,12 @@ export class MailReader {
     const input = refs?.parse(args);
     const proof = input && refs?.consumes ? await this.#resolve(grant, refs.consumes, input) : undefined;
     if (refs?.rootEvidence && !proof?.business.has("driveId")) throw new GraphError("unavailable");
+    const rootStamp = op === namedRoot ? proof?.roots.get("driveItemId") : undefined;
+    if (op === namedRoot && (!rootStamp || !proof?.business.has("driveId"))) throw new GraphError("unavailable");
     const resolved = proof?.args ?? input;
     const step = extra ? extra.plan(resolved ?? args, grant.identity) : plan(op, args, mail);
+    const namedItem = op === "files.drive.item.get" && proof?.ancestors.some(issuer => issuer.id === namedRoot);
+    if (namedItem) step.url.searchParams.set("$select", rootChecks.join(","));
     const pagingKey = "pagingKey" in step ? step.pagingKey : "legacy";
     const deltaRead = "mailDelta" in step && step.mailDelta ? "mail" :
       "taskData" in step && isTaskDelta(step.taskData) ? "task" : undefined;
@@ -360,9 +366,12 @@ export class MailReader {
     const memberLookup = "memberLookup" in step && step.memberLookup;
     const pageable = !step.single && step.method === "GET" && !workbook && !memberLookup;
     const { tid, oid } = grant.identity;
+    const library = "library" in step ? step.library : undefined;
+    const location = library?.root && proof?.libraries.get("driveId");
+    if (library?.root && !location) throw new GraphError("invalid_arguments");
     const binding = JSON.stringify([grant.lineage, grant.generation, grant.revision, grant.rev, grant.policyVersion,
       tid, oid, grant.clientId, right.id, right.revision, extra ? transportRevision : read.revision, op, step.url.href,
-      ...(extra ? [extra.right.limits] : []), ...(mail ? [mail.parent, mail.thread] : []), ...(proof ? [proof.ancestors] : [])]);
+      ...(extra ? [extra.right.limits] : []), ...(mail ? [mail.parent, mail.thread] : []), ...(proof ? [proof.ancestors] : []), ...(location ? [location] : [])]);
     const series: string | undefined = deltaRead === "mail" && cursor === undefined ? crypto.randomUUID() : undefined;
     let page = { url: step.url.href, expiresAt: Infinity, seen: 0, series };
     if (cursor !== undefined) {
@@ -427,11 +436,12 @@ export class MailReader {
     if (verifyResource && await verifyResource() !== before) throw new GraphError("unavailable");
     if (verifyPeer) await verifyPeer();
     recheck();
-    if (resource && !resource.peer) resource.adapter.check(data, resource.args);
+    if (resource && !resource.peer && "check" in resource.adapter) resource.adapter.check(data, resource.args);
     if (resource?.peer) {
       if (!mailAddress) throw new GraphError("unavailable");
       resource.adapter.check?.(data, resource.args, mailAddress);
     }
+    if (namedItem && proof) checkNamedFile(data, tid, proof.args, proof.files.get("driveItemId"));
     const rows = step.single ? [data] : data.value;
     const link = data["@odata.nextLink"];
     const deltaLink = data["@odata.deltaLink"];
@@ -450,6 +460,11 @@ export class MailReader {
     const seen = page.seen + rows.length;
     const capped = op === "mail.search" && seen >= 1000;
     const selected = "constrain" in step ? step.constrain(rows) : rows;
+    const libraries = library && selected.map(row => {
+      const stamp = libraryStamp(library, row, resolved ?? {}, tid);
+      if (library.root && stamp !== location) throw new GraphError("provider_error");
+      return stamp;
+    });
     const result: Page = { items: selected.map(row => step.project(row, page.series)), complete: link === undefined && !capped };
     if (input && refs?.itemKey && refs.consumes?.[refs.itemKey]) {
       const key = refs.itemKey;
@@ -462,12 +477,14 @@ export class MailReader {
     if (extra && resolved && refs?.produces) {
       recheck();
       await issueReferences(grant, this.#storeFor(grant), extra.right, refs.produces, refs.parents, resolved,
-        result.items, { expiresAt, recheck, ancestors: proof?.ancestors ?? [] }, selected.map(row => ({
+        result.items, { expiresAt, recheck, ancestors: proof?.ancestors ?? [] }, selected.map((row, index) => ({
+          library: libraries?.[index],
           root: refs.rootEvidence ? rootEvidence(row, tid, String(resolved.driveId)) : undefined,
           peer: memberLookup ? memberDigest(row, grant.identity) : undefined,
           workbook: refs.workbookEvidence ? workbookDigest(row) : workbook ? proof?.workbooks.get("driveItemId") : undefined,
           business: refs.ownDrive && object(row) && row.driveType === "business" ? true : undefined,
-          ...refs.fileEvidence && proof?.business.has("driveId") && typeof resolved.driveId === "string" &&
+          ...op === namedRoot ? namedFile(row, tid, resolved, rootStamp) :
+            refs.fileEvidence && proof?.business.has("driveId") && typeof resolved.driveId === "string" &&
             listedEvidence(row, tid, resolved.driveId, op === "files.drive.item.children.list" ?
               { id: resolved.driveItemId, digest: proof.directories.get("driveItemId") } : undefined),
         })));
