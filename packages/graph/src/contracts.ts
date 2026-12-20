@@ -193,6 +193,10 @@ function parameters(spec: ReadSpec) {
   const sharedMailboxHelpers = sharedMailPolicy(spec, bound);
   if (spec.path === "/users") requireSpec(args.email === "smtp");
   const binaryHelpers = spec.method === "GET" && spec.binary !== undefined ? mediaSpec(spec, bound) : undefined;
+  if (spec.op === "tasks.todo.attachmentText" || spec.operationId === "me.todo.lists.tasks.GetAttachmentsContent" ||
+      spec.path === "/me/todo/lists/{todoTaskList-id}/tasks/{todoTask-id}/attachments/{attachmentBase-id}/$value") {
+    requireSpec(spec.method === "GET" && spec.binary === "todoText");
+  }
   if (spec.path === "/me/onenote/resources/{onenoteResource-id}/content" || spec.operationId === "me.onenote.GetResourcesContent") {
     requireSpec(spec.method === "GET" && spec.binary === "noteResource");
   }
@@ -209,7 +213,7 @@ function parameters(spec: ReadSpec) {
     if (spec.method === "GET" && spec.driveSearch && segment === searchSegment) continue;
     if (spec.method === "GET" && spec.workbook && segment === addressSegment) continue;
     if (segment === "{onenoteResource-id}" && spec.method === "GET" && spec.binary === "noteResource") continue;
-    if (segment === "$value" && spec.method === "GET" && spec.binary === "photo") continue;
+    if (segment === "$value" && spec.method === "GET" && (spec.binary === "photo" || spec.binary === "todoText")) continue;
     if (roleLookup && segment === roleLookup && segment === parts.at(-1)) continue;
     if (/^[a-zA-Z][a-zA-Z0-9_.-]*$/.test(segment)) continue;
     const slot = /^\{([a-zA-Z][\w-]*|id\|name)\}$/.exec(segment)?.[1];

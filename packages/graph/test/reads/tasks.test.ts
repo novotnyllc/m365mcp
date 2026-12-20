@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { groupMembership } from "../../src/reads/mail-groups.ts";
-import { membershipPlans, personalActivity, reads } from "../../src/reads/tasks.ts";
-import { evidenceReads } from "../../src/registry.ts";
+import { attachmentText, membershipPlans, personalActivity, reads } from "../../src/reads/tasks.ts";
+import { defineRead, type ReadSpec } from "../../src/contracts.ts";
+import { evidenceReads, extraReads } from "../../src/registry.ts";
 import { reads as teams } from "../../src/reads/teams.ts";
 import { MailReader, type GraphGrant, type Page } from "../../src/transport.ts";
 
@@ -11,7 +12,7 @@ function fixture(t: TestContext) {
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
   const records = new Map<string, string>();
-  const contracts = [...reads, personalActivity, groupMembership, membershipPlans,
+  const contracts = [...reads, attachmentText, personalActivity, groupMembership, membershipPlans,
     ...teams.filter(t => ["teams.joined", "teams.channels", "teams.primaryChannel"].includes(t.right.id))];
   const reader = new MailReader(() => ({
     async get(_, key) { return records.get(key); },
@@ -30,7 +31,8 @@ function fixture(t: TestContext) {
   let response: unknown;
   t.mock.method(globalThis, "fetch", async (request: Request) => {
     calls.push(request);
-    return Response.json(typeof response === "function" ? response(request) : response);
+    const body = typeof response === "function" ? response(request) : response;
+    return body instanceof Response ? body : Response.json(body);
   });
   async function read(op: string, args: object, path: string, row: object, select?: string, single = false) {
     const injected = { content: "PRIVATE", ...row, body: "PRIVATE", createdBy: { id: "PRIVATE" },
@@ -70,6 +72,83 @@ const assigned = { id: "Task012345678901234567890123", title: "Review", percentC
 const taskFields = "id,title,percentComplete,dueDateTime";
 const plan = { id: "Plan012345678901234567890123", title: "Roadmap", createdDateTime: null };
 const bucket = { id: "Bucket0123456789012345678901", name: "Next", planId: plan.id };
+
+test("To Do attachment content requires the exact reviewed text and reference policy", () => {
+  assert.ok(evidenceReads.includes(attachmentText));
+  assert.ok(!extraReads.includes(attachmentText));
+  const t = attachmentText.transport;
+  const { args, ids, consumes } = JSON.parse(t.preconditions);
+  const spec: ReadSpec = {
+    ...t, version: "v1.0", method: "GET", paging: "single", effect: "read", op: t.id, revision: "1",
+    args, ids, consumes, fields: { text: "string" }, binary: "todoText", topic: "tasks.todo", source: "To Do",
+    terms: "text", label: { en: "Text", es: "Texto", ja: "テキスト" }, description: "Read text.",
+    example: { todoListId: "list", todoTaskId: "task", attachmentId: "attachment" },
+  };
+  assert.deepEqual(defineRead(spec).transport, t);
+  for (const override of [
+    { op: "tasks.todo.attachment" }, { path: t.path.replace("/me/", "/users/") }, { scope: "Tasks.ReadWrite" },
+    { fields: { base64: "string" } }, { binary: undefined }, { binary: "photo" }, { version: "beta" },
+    { consumes: { ...consumes, attachmentId: { ...consumes.attachmentId, parents: ["todoTaskId"] } } },
+    { consumes: { ...consumes, todoListId: { ...consumes.todoListId, from: ["tasks.planner.plans"] } } },
+  ] as const) assert.throws(() => defineRead({ ...spec, ...override }));
+});
+
+test("To Do reads one complete plain text attachment with no link handling or direct ID input", async t => {
+  const { grant, reader, calls, read, respond, records } = fixture(t);
+  const op = attachmentText.right.id;
+  const todoListId = ref(await read("todo.lists", {}, "v1.0/me/todo/lists", list, listFields));
+  const path = "v1.0/me/todo/lists/ListA%3D/tasks";
+  const todoTaskId = ref(await read("todo.tasks", { todoListId }, path, todo, todoFields));
+  const attachments = path + "/TaskA%3D/attachments";
+  const file = { id: "FileA=", name: "note.txt", size: 4096, contentType: "text/plain" };
+  const attachmentId = ref(await read("todo.attachments", { todoListId, todoTaskId }, attachments, file, "id,name,size,contentType"));
+  const args = { todoListId, todoTaskId, attachmentId };
+  const text = "é".repeat(2048);
+  respond(new Response(text, { headers: { "content-type": "text/plain; charset=utf-8", "content-length": "4096" } }));
+  assert.deepEqual((await reader.read(grant, op, args)).items, [{ text }]);
+  assert.ok(![...records.values()].some(s => s.includes(text)));
+  const request = calls.at(-1);
+  assert.ok(request);
+  assert.equal(request.url, "https://graph.microsoft.com/" + attachments + "/FileA%3D/$value");
+  assert.equal(request.method, "GET");
+  assert.equal(request.headers.get("accept"), "text/plain");
+  assert.equal(request.headers.get("range"), null);
+  assert.equal(request.body, null);
+  assert.equal(request.redirect, "manual");
+  for (const response of [
+    new Response(text + "x"), new Response("small", { headers: { "content-length": "4097" } }),
+  ]) {
+    respond(response);
+    await assert.rejects(reader.read(grant, op, args), { code: "too_large" });
+  }
+  for (const response of [
+    new Response("part", { status: 206 }), new Response("part", { headers: { "content-range": "bytes 0-3/10" } }),
+    new Response("mismatch", { headers: { "content-length": "33" } }),
+    new Response(null, { status: 302, headers: { location: "https://example.invalid/" } }),
+    new Response(Uint8Array.of(0xff), { headers: { "content-type": "text/plain" } }),
+    ...["text/html", "application/octet-stream", "text/plain; charset=utf-16"].map(type =>
+      new Response("text", { headers: { "content-type": type } })),
+    ...["<b>text</b>", "https://example.invalid/?sig=hidden", "http%253A%252F%252Fexample.invalid", "www.example.invalid",
+      "ＨＴＴＰＳ：／／example.invalid", "x\u202ey", "a\u0000b", " "].map(value => new Response(value)),
+  ]) {
+    const before = calls.length;
+    respond(response);
+    await assert.rejects(reader.read(grant, op, args), { code: "provider_error" });
+    assert.equal(calls.length, before + 1);
+  }
+  const second = ref(await read("todo.tasks", { todoListId }, path, { ...todo, id: "TaskB" }, todoFields));
+  const otherList = ref(await read("todo.lists", {}, "v1.0/me/todo/lists", { ...list, id: "ListB" }, listFields));
+  const before = calls.length;
+  for (const override of [{ attachmentId: file.id }, { attachmentId: todoTaskId }, { todoTaskId: second }, { todoListId: otherList },
+    { url: "https://example.invalid/" }, { offset: 0 }, { cursor: "other" }]) {
+    await assert.rejects(reader.read(grant, op, { ...args, ...override }));
+  }
+  for (const revoked of [op, "tasks.todo.lists", "tasks.todo.tasks", "tasks.todo.attachments"]) {
+    await assert.rejects(reader.read({ ...grant, rights: grant.rights.filter(r => r.id !== revoked) }, op, args));
+  }
+  await assert.rejects(reader.read({ ...grant, identity: { ...grant.identity, oid: "other" } }, op, args));
+  assert.equal(calls.length, before);
+});
 
 test("To Do exposes shared list flags and binds the task to its original list", async t => {
   const { grant, reader, calls, read, respond } = fixture(t);

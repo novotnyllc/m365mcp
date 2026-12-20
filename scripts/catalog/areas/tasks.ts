@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { assertReadOnlyNavigation } from "../eligibility-readonly.ts";
 import { changes } from "../../../packages/graph/src/changes/tasks.ts";
-import { membershipPlans, personalActivity, reads } from "../../../packages/graph/src/reads/tasks.ts";
+import { attachmentText, membershipPlans, personalActivity, reads } from "../../../packages/graph/src/reads/tasks.ts";
 import type { Resolution } from "../resolution.ts";
 import type { Area, Evidence, Family, Rule, Source } from "../families.ts";
 
@@ -350,7 +350,7 @@ export const area: Area = { topic: "Tasks", rules: [
   rule("planner-unified", unified), rule("rosters", roster), rule("business-scenarios", scenario),
 ] };
 
-const selections = new Map([...reads, personalActivity, membershipPlans].map(({ transport }) => [
+const selections = new Map([...reads, attachmentText, personalActivity, membershipPlans].map(({ transport }) => [
   transport.operationId.includes(":api/") ? transport.operationId : transport.version + ":" + transport.operationId,
   transport,
 ]));
@@ -413,6 +413,10 @@ export const resolutions: readonly Resolution[] = [
   selected("v1.0:me.todo.lists.GetTasks", "Bind both list and task for a schedule and completion check."),
   selected("v1.0:me.todo.lists.tasks.ListChecklistItems", "The checklist page forbids OData options. Bound and project steps locally."),
   selected("v1.0:me.todo.lists.tasks.ListLinkedResources", "Return names and apps for the selected task without links or external IDs."),
+  selected("v1.0:me.todo.lists.tasks.GetAttachmentsContent",
+    "The raw content route uses the original file type. Require all three To Do references and accept only bounded plain text."),
+  equivalentRead("beta:me.todo.lists.tasks.GetAttachmentsContent",
+    "Same signed-in task attachment path, raw original file type, Tasks.Read and protected list, task and file bindings."),
   selected("v1.0:me.todo.lists.tasks.ListAttachments", "Read selected task attachment metadata without content or download paths."),
   selected("v1.0:me.todo.lists.tasks.GetChecklistItems", "Check timing and completion on the exact step under its original list and task."),
   selected("v1.0:me.todo.lists.tasks.GetLinkedResources", "Require the original list, task and reference. Omit destination and external ID."),
