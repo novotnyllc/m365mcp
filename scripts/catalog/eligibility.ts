@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { documentedRequests, restrictedNavigation } from "./eligibility-restrictions.ts";
 import { assertEligibleCounterparts as assertPageTasks, pageStream } from "./eligibility-onenote.ts";
+import { accountDisposition, accountTasks } from "./eligibility-account.ts";
+import { assertInsightTasks, insightDisposition } from "./eligibility-insights.ts";
 import { countReview } from "./eligibility-counts.ts";
 import { assertProjectionTasks, projectionMutation } from "./eligibility-projections.ts";
 import { assertStatusReads, statusMutation } from "./eligibility-status.ts";
@@ -377,6 +379,8 @@ function assess(row: Source, input: Evidence, documented: ReadonlySet<string>): 
   const hint = linked?.[1] && linked[2] === (version === "beta" ? version : "1.0") ? page(linked[1]) : undefined;
   const denied = (id: string) => input.unsupported?.has(id) && input.pageScopes.get(id)?.length === 0;
   if (!method || !path) return { kind: "pending", reason: "No unambiguous request template to evaluate." };
+  const account = accountDisposition(row, input, documented);
+  if (account) return account;
   const generated = generatedMutation(row, input);
   if (generated) return generated;
   const retired = withdrawn(row, metadata);
@@ -479,6 +483,11 @@ export function eligibility(input: Evidence, inventory: readonly Source[] = inpu
     const name = row.kind === "operation" ? row.operationId : "api/" + row.documentation + ".md#" + row.request;
     assert((row.version === "v1.0" || row.version === "beta") && row.id === row.version + ":" + name,
       "invalid eligibility version or identity " + row.id);
+    const insight = insightDisposition(row, input, documented);
+    if (insight) {
+      findings.set(row.id, insight);
+      continue;
+    }
     const decision = assess(row, input, documented);
     findings.set(row.id, decision.kind === "pending" ? count(row) ?? decision : decision);
   }
@@ -488,7 +497,8 @@ export function eligibility(input: Evidence, inventory: readonly Source[] = inpu
 
 // Checked by the catalog after alternate selection, against all decisions.
 export function assertEligibleCounterparts(decisions: readonly { sourceId: string; kind: string; transportId?: string }[]) {
-  assertSurvivingTasks(decisions, new Map([...folderTasks, ...grantTasks, ...managementTasks]));
+  assertSurvivingTasks(decisions, new Map([...folderTasks, ...grantTasks, ...managementTasks, ...accountTasks]));
+  assertInsightTasks(decisions);
   assertGovernanceTasks(decisions);
   assertPageTasks(decisions);
   assertStatusReads(decisions);

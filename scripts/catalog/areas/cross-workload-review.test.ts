@@ -98,11 +98,11 @@ test("resource text, same-version models and the full method inventory are requi
   assert.throws(() => assertEvidence({ ...input, resourcePages, models }), /review cross-workload request inventory/);
 });
 
-test("retired feed reads and write-only connector activity keep user content separate", () => {
+test("conflicting feed notices require separate review from write-only connector activity", () => {
   for (const root of ["/me", "/users/{user-id}"]) {
     for (const feed of ["shared", "used"]) {
       const collection = root + "/insights/" + feed;
-      assert.equal(family("GET", collection + "/{id}/resource")?.status, "excluded");
+      assert.notEqual(family("GET", collection + "/{id}/resource")?.status, "excluded");
       assert.notEqual(family("POST", collection)?.status, "excluded");
     }
     assert.notEqual(family("GET", root + "/insights/trending")?.status, "excluded");

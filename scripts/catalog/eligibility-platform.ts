@@ -11,6 +11,23 @@ export function platformEvidence(input: Evidence, row: Source) {
     for (const fact of facts) assert(page?.includes(fact), "review resource evidence " + key + " for " + row.id);
     references.add(key);
   }
+  function readOnlyUserLink(property: string, type: string) {
+    const key = row.version + ":resources/user.md";
+    const prefix = "|" + property + "|[" + type + "](";
+    const lines = input.resourcePages?.get(key)?.split("\n").filter(line => line.startsWith(prefix));
+    assert(lines?.length === 1 && lines[0] && /\bRead-[Oo]nly\./.test(lines[0]), "review user relationship " + property);
+    references.add(key);
+  }
+  // Drift guard for projections whose documented methods are part of the
+  // proof. An unlisted operation on its own never establishes a restriction.
+  function methods(slug: string, ...expected: string[]) {
+    const key = row.version + ":resources/" + slug + ".md";
+    const section = input.resourcePages?.get(key)?.split("## Methods")[1]?.split("## ")[0];
+    const lines = section?.split("\n").filter(line => /^\|\s*[^\s:|-]/.test(line)).slice(1);
+    const links = lines?.map(line => /^\|\s*\[[^\]]+\]\(\.\.\/api\/([\w-]+)\.md\)/.exec(line)?.[1]);
+    assert.deepEqual(links?.sort(), expected.sort(), "review documented methods " + key);
+    references.add(key);
+  }
   function api(slug: string, request: string, scopes: string[]) {
     const key = row.version + ":api/" + slug + ".md";
     assert(input.apiRequests?.get(key)?.has(request) && !input.unsupported?.has(key), "review reference request " + key);
@@ -26,7 +43,7 @@ export function platformEvidence(input: Evidence, row: Source) {
   function exclusion(reason: string) {
     return { kind: "excluded" as const, reason, evidence: Array.from(references).join(", ") };
   }
-  return { resource, api, deniedApi, exclusion };
+  return { resource, methods, readOnlyUserLink, api, deniedApi, exclusion };
 }
 
 // The stable store relationship explicitly requires a particular set ID.
