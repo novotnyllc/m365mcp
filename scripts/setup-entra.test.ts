@@ -935,3 +935,82 @@ test("individual fixture grant readback tolerates padding without accepting scop
   }
   assert.deepEqual(d.writes, []);
 });
+
+test("grant verification is independent of home registration, callback and Worker trust drift", async () => {
+  const d = await existingMail();
+  const manifest = ["--manifest", "mail-read"];
+  const verify = [...d.verify, ...manifest];
+  const home = [...d.finalize, "--verify-registration", ...manifest];
+  const grants = await setup(verify, d);
+  assert.partialDeepStrictEqual(grants, { verification: "delegated-grants-only", homeTenant: tenant,
+    servicePrincipalId: id(21), verifiedConsent: true, homeRegistrationVerified: false });
+  const registration = await setup(home, d);
+  assert.partialDeepStrictEqual(registration, { verification: "home-registration-only", homeTenant: tenant,
+    servicePrincipalId: id(21), homeRegistrationVerified: true, changes: [] });
+  assert.ok(!("verifiedConsent" in registration) && !("adminConsentUrl" in registration));
+  const app = d.applications[0]!;
+  for (const change of [{ requiredResourceAccess: d.expanded }, { web: { redirectUris: [] } }]) {
+    d.applications[0] = { ...app, ...change };
+    assert.deepEqual(await setup(verify, d), grants);
+    await assert.rejects(setup(home, d), /Registration drift/);
+  }
+  d.applications[0] = app;
+  d.credentials[0]!.subject = "worker:sibling";
+  assert.deepEqual(await setup(verify, d), grants);
+  await assert.rejects(setup(home, d), /federated trust/);
+  d.credentials.length = 0;
+  await assert.rejects(setup(home, d), /Finalize/);
+  assert.deepEqual(await setup(verify, d), grants);
+  d.applications.length = 0;
+  await assert.rejects(setup(home, d), /Missing app/);
+  assert.deepEqual(d.writes, []);
+});
+
+test("a customer can verify grants without reading home objects but cannot attest the registration", async () => {
+  const d = await provision("m365", selection);
+  const customer = id(88);
+  d.account.tenantId = d.token.tenant = customer;
+  d.organizations[0] = { id: customer, displayName: "Example Consumer" };
+  d.grants.push({ ...tenantGrant, id: "granted", scope: " " + releaseScopes.join(" ") + " " });
+  d.writes.length = 0;
+  let homeRequests = 0;
+  const send = async (url: string, init: RequestInit) => {
+    if (url.includes("/applications") || url.includes("/owners") || url.includes("/federatedIdentityCredentials")) {
+      homeRequests++;
+      return new Response(null, { status: 403 });
+    }
+    return d.send(url, init);
+  };
+  const local = (args: string[]) => args.map(arg => arg === tenant ? customer : arg);
+  const verify = local([...d.verify, ...selection]);
+  const grants = await setup(verify, { ...d, send });
+  assert.partialDeepStrictEqual(grants, { tenant: customer, homeTenant: tenant,
+    verification: "delegated-grants-only", verifiedConsent: true, homeRegistrationVerified: false });
+  assert.equal(homeRequests, 0);
+  await assert.rejects(setup(local([...d.finalize, "--verify-registration"]), { ...d, send }), /Graph GET failed/);
+  assert.equal(homeRequests, 1);
+  d.grants.length = 0;
+  await assert.rejects(setup(verify, { ...d, send }), /Missing tenant consent/);
+  assert.deepEqual(d.writes, []);
+});
+
+test("pinned home verification never writes, prompts for consent or substitutes for a missing grant", async () => {
+  const d = await provision("ferry");
+  const home = [...d.finalize, "--verify-registration"];
+  const args = [...home, "--manifest", "catalog"];
+  const terminal = { ...d, interactive: true };
+  d.writes.length = 0;
+  const result = await setup(args, terminal);
+  assert.partialDeepStrictEqual(result, { verification: "home-registration-only", homeRegistrationVerified: true });
+  assert.ok(!("adminConsentUrl" in result) && !("verifiedConsent" in result));
+  const pending = await setup([...d.finalize, ...admin], d);
+  assert.partialDeepStrictEqual(pending, { homeRegistrationVerified: true, verifiedConsent: false });
+  await assert.rejects(setup(d.verify, d), /Missing tenant consent/);
+  await assert.rejects(setup(home, d), /manifest/);
+  for (const extra of [["--apply", "anything"], ["--verify-consent"], ["--prepare-admin-consent"], ["--consent", "tenant"]]) {
+    await assert.rejects(setup([...args, ...extra], d), /read-only/);
+  }
+  d.principals.length = 0;
+  await assert.rejects(setup(args, d), /Finalize/);
+  assert.deepEqual(d.writes, []);
+});
