@@ -10,7 +10,7 @@ export const releasePins = {
   mail: [
     ["mail.read","2",null,["Mail.Read"],"2"],
     ["mail.move","2","B3BUwV1Bkk6Gbx7HsmmAcIYtLpmrBIVud4QS-ZaZILY",["Mail.ReadWrite"],"CALbsGG3q82MnXDZ4jJO5H-fBZN-Pf6jHl5Q731ZUUU"],
-    ["mail.createDraft","2","tC9oDek_mOZhXY2fNlWhs30dUvRix92XvpcNJhWdnGM",["Mail.ReadWrite"],"d66ko8mizKo-kityvcxwJIkdJo9zg7GzYa9SgMEFJIU"],
+    ["mail.createDraft","3","odhR89uWGUE0CxbqdAZk_4ZWD3oEea6D9I-BAiZswQY",["Mail.ReadWrite"],"g39RrUxRHz1zD4sE-oAW6nMxoa2zd2dN5hwJy2Xp6sk"],
     ["mail.createReply","3","UnKKTDWhXuxm8eMJQgs4_UaTGe4uNIORhwRFAmVBOfE",["Mail.ReadWrite"],"d66ko8mizKo-kityvcxwJIkdJo9zg7GzYa9SgMEFJIU"],
     ["mail.editDraft","3","mly3maifgP_MttTv8NydKXegyXUSz6TiiLLc6Nh8Xmc",["Mail.ReadWrite"],"d66ko8mizKo-kityvcxwJIkdJo9zg7GzYa9SgMEFJIU"],
     ["mail.send","1","tC9oDek_mOZhXY2fNlWhs30dUvRix92XvpcNJhWdnGM",["Mail.Send"],"Px230d2LLY7EOfigNs4hUqRjXi1o5DLNQ7bjbFeO-fM"],
@@ -888,5 +888,5 @@ export const releasePins = {
     ["teams.chats.programs","JIHjOPn5q83zJ3-I-O2WvHXuY20ST_N6Tb0qFhqCpSw",null,[]],
   ],
   search: "FaAfJZIpRXtQ91kkPnvFeXJMuKXzvrOhuiEi_m5AG6g",
-  authority: "NSBt6v_y3GoFbNHlouvzl-uInZsdETxDkfQ9GHKyHY8",
+  authority: "32rfnvk4cor7BgdI2ojd8v5VHhGqP6ZXd59-AllYlqg",
 } as const satisfies ReleasePins;

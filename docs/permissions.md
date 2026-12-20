@@ -70,7 +70,7 @@ The [catalog](../packages/graph/src/catalog.ts) uses delegated permissions for t
 | --- | --- | --- | --- |
 | Read mail | `mail.read` | `Mail.Read` | The eight reads below, including message text |
 | File mail | `mail.move` | `Mail.ReadWrite` | Move one message using a message reference and a folder reference. Use the **new** reference after the move. |
-| Create new drafts | `mail.createDraft` | `Mail.ReadWrite` | Save a plain-text message in Drafts |
+| Create new drafts | `mail.createDraft` | `Mail.ReadWrite` | Save an unsent plain-text draft with or without recipients |
 | Draft replies | `mail.createReply` | `Mail.ReadWrite` | Create an unsent reply to a non-draft in its conversation. Check Reply-To or, when absent, the sender. |
 | Edit existing drafts | `mail.editDraft` | `Mail.ReadWrite` | Change selected fields of an existing unsent draft in place |
 | Send new message | `mail.send` | `Mail.Send` | Submit a new plain-text message for delivery |
@@ -79,7 +79,11 @@ Keeping any one of the four `Mail.ReadWrite` choices requires that scope. To fil
 
 ## Exact changes
 
-Each [change](../packages/graph/src/mail-effect-contracts.ts) takes explicit arguments. New messages and new drafts require To, subject and body. Cc and Bcc are optional. A reply takes a source message reference and plain text. Inspect the resulting draft in Outlook before delivery. For a move, pass the message reference as `id` and the folder reference as `destinationId`. The [transport](../packages/graph/src/mail-effects.ts) uses fixed v1.0 routes and makes no automatic write retries.
+Each [change](../packages/graph/src/mail-effect-contracts.ts) takes explicit arguments. New messages and new drafts require `to`, `subject` and a plain-text `body`. Sending a new message with `mail.send` always requires at least one address in `to`. With a To address, `cc` and `bcc` are optional.
+
+To save a draft before you know the recipients, use `mail.createDraft` with `"to": []`. Omit `cc` and `bcc` or pass empty arrays. Check that To, Cc and Bcc each show **(none)** on the approval page. No address is inferred. You can add recipients later in Outlook or use the temporary draft reference for a separately approved `mail.editDraft`. Neither action sends the message. Send the finished draft manually in Outlook.
+
+A reply takes a source message reference and plain text. Inspect the resulting draft in Outlook before delivery. For a move, pass the message reference as `id` and the folder reference as `destinationId`. The [transport](../packages/graph/src/mail-effects.ts) uses fixed v1.0 routes and makes no automatic write retries.
 
 For an edit, supply the draft reference and at least one change. A subject-only edit reads the draft version, subject and recipients without requesting the body, then patches only the subject. Each supplied recipient list replaces that entire list. An empty list clears it. Omitted lists stay unchanged.
 
@@ -130,7 +134,7 @@ These restrictions apply when the corresponding read is enabled.
 
 ## Maintaining consent
 
-The earlier mail contracts had no ordinary production use. Existing test connections may need to [reconnect](consent.md). This update changes local rights to `mail.read` revision 2, `mail.move` and `mail.createDraft` revision 2, and `mail.createReply` and `mail.editDraft` revision 3. It adds no Microsoft scopes. `mail.send` stays at revision 1.
+The earlier mail contracts had no ordinary production use. Existing test connections may need to [reconnect](consent.md). The local rights for `mail.read` and `mail.move` use revision 2. The unaddressed draft option moves `mail.createDraft` to revision 3. Both `mail.createReply` and `mail.editDraft` remain at revision 3. These changes add no Microsoft scopes. `mail.send` stays at revision 1.
 
 On activation the broker drops choices with changed contracts. It retires a connection that has no remaining choices. Unchanged eligible choices can remain active with a new execution revision. [Rollback](recovery.md#mail-receipts) does not restore dropped choices. After reconnecting, refresh the tool list, discover the operation again and obtain new references.
 
