@@ -4,7 +4,7 @@ import { escape, screen, wantsHTML } from './screen.ts';
 import { authorization, client, digest, form, opaque, parameters, required,
   requireValid, type Authorization } from './clients.ts';
 import { authorizeUrl, redeem, type Identity, type Leg } from './entra.ts';
-import { Authority, browserLifetime, type Offer, type Right, type Stamp, type Ticket } from './grants.ts';
+import { Authority, browserLifetime, reachable, type Offer, type Right, type Stamp, type Ticket } from './grants.ts';
 import { subject } from './state.ts';
 
 type Connect = {
@@ -222,7 +222,7 @@ export class Browser {
     return redirect(destination);
   }
 
-  #choices(intent: Connect, identity: Identity, expires: number, draft?: string[]) {
+  #choices(intent: Connect, identity: Identity, expires: number, draft?: string[], incomplete = false) {
     const prior = intent.prior && this.authority.current(intent.prior);
     requireValid(!prior || prior.subject === subject(identity));
     const retained = prior?.frozen.map(([id]) => id) ?? [];
@@ -235,18 +235,20 @@ export class Browser {
     });
     const content = html === undefined ? picker(this.#describe(choices), this.#describe(pending), selected, this.text)
       : `<div class="picker">${html}</div>`;
-    return this.#form({ stage: 'choices', intent, identity, expires }, this.text.choose, content,
+    const warning = incomplete ? `<aside class="warning" role="alert">${this.text.incomplete}</aside>` : '';
+    return this.#form({ stage: 'choices', intent, identity, expires }, this.text.choose, warning + content,
       choices.length || prior ? this.text.review : undefined);
   }
 
   #review(page: Page) {
     const { identity, intent, selected } = page;
     requireValid(intent.kind === 'connect' && identity && selected);
-    const rights = this.authority.selection(identity, selected);
+    const rights = this.authority.draft(identity, selected);
+    if (!rights) return this.#choices(intent, identity, page.expires, selected, true);
     const previous = intent.prior && this.authority.current(intent.prior);
     const prior = previous ? this.authority.selection(identity, previous.frozen.map(([id]) => id)) : [];
-    const removed = prior.filter(right => !selected.includes(right.id));
-    const retained = new Set(prior.map(right => right.id));
+    const retained = new Set(reachable(prior.filter(right => selected.includes(right.id)), 'selected').map(right => right.id));
+    const removed = prior.filter(right => !retained.has(right.id));
     const kept = rights.filter(right => retained.has(right.id));
     const added = rights.filter(right => !retained.has(right.id));
     const { options } = this.authority;
@@ -338,10 +340,13 @@ export class Browser {
     } else {
       requireValid(stage === 'review' && intent.kind === 'connect');
       const draft = offer(page);
-      const removed = intent.prior && this.authority.current(intent.prior).frozen
-        .map(([id]) => id).filter(id => !draft.selected.includes(id));
+      const previous = intent.prior && this.authority.current(intent.prior).frozen;
       const saved = this.authority.save(draft);
-      if (removed?.length) intent.recorded = { removed, revoked: !saved };
+      if (previous) {
+        const retained = new Set(saved?.prior && this.authority.current(saved.prior).frozen.map(([id]) => id));
+        const removed = previous.map(([id]) => id).filter(id => !retained.has(id));
+        if (removed.length) intent.recorded = { removed, revoked: !saved };
+      }
       response = saved ? this.#login({
         stage, expires: saved.expires, intent: { ...intent, prior: saved.prior, retired: saved.retired },
         identity: saved.identity, selected: saved.selected,
