@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { reads as workbookReads } from "../../packages/graph/src/reads/excel.ts";
 import { numericFunctions } from "../../packages/graph/src/numeric-functions.ts";
 import { documentationSource, type Evidence } from "./families.ts";
 import type { Transport } from "./resolution.ts";
@@ -78,12 +79,19 @@ export function functionEvidence({ sources, functionNames, pageScopes }: Evidenc
     pageScopes.get("v1.0:api/workbook-createsession.md")?.includes("Files.ReadWrite"), "incomplete workbook location or session evidence");
   assert.equal(numeric.size, 134, "review changes to numeric workbook functions");
   const operations = new Map(sources.map(s => [s.id, s]));
-  return Array.from(numeric, ([name, keys]) => {
+  const calculators = new Map(workbookReads.map(r => [r.transport.id, r.transport]));
+  const hasLogical = [...logical.keys()].some(name => calculators.has("excel.functions." + name));
+  return Array.from(numeric).flatMap(([name, keys]) => {
     const operation = operations.get("v1.0:" + metadata + name);
     assert(functionNames?.has(name) && operation?.kind === "operation" && operation.method === "POST" &&
       operation.path === "/drives/{drive-id}/items/{driveItem-id}/workbook/functions/" + name &&
       operation.operationId === metadata + name && operation.version === "v1.0" && operation.topic === "Excel" && operation.body,
     "missing exact workbook signature " + name);
+    // A verified signature only gets an own-drive source if its exact
+    // local scalar calculator exists in the workbook read set.
+    const calculator = calculators.get("excel.functions." + name);
+    if (logical.has(name) && !hasLogical) return [];
+    assert(calculator && numericFunction(calculator), "missing pinned workbook calculator " + name);
     const request = "POST " + own + name;
     const source = documentationSource("v1.0", "workbook", ["Files.ReadWrite"], { request, topic: "Excel", subgroup: "functions" });
     return { source: { ...source, id: resource + "#" + request }, signature: operation.id, keys,

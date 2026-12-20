@@ -446,7 +446,7 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
     const decision = decisions.get(anchor.source.id);
     for (const id of decision?.preflights ?? []) assert(decisions.get(id)?.kind !== "excluded", "excluded preflight");
     assert(decision && (decision.transportId === transport.id || decision.siblings?.includes(transport.id)) &&
-      (decision.kind === "selected" || decision.kind === "omission" || decision.kind === "reuse"), "registered transport lacks primary proof");
+      (decision.kind === "selected" || decision.kind === "omission" || decision.kind === "reuse"), "registered transport lacks primary proof for " + transport.id);
   }
   return Array.from(members.keys(), (sourceId): Decision =>
     decisions.get(sourceId) ?? { sourceId, kind: "pending" });
