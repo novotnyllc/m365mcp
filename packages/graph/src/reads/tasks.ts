@@ -112,6 +112,18 @@ export const personalActivity = defineRead({
   terms: "Planner history recent access favorites historial acceso favoritos 履歴 最近のアクセス お気に入り", example: {},
 });
 
+export const membershipPlans = defineRead({
+  ...planner, version: "beta", target: "groups", groupMail: true, op: "tasks.planner.membershipPlans",
+  operationId: "groups.planner.ListPlans", documentation: "plannergroup-list-plans",
+  path: "/groups/{group-id}/planner/plans", args: { groupId: "guid" }, ids: { "group-id": "groupId" },
+  consumes: { groupId: { kind: "mail.group", from: ["mail.groups.memberships"] } },
+  fields: planSummary, matchArgs: { "container.containerId": "groupId" },
+  label: { en: "List plans for a group I belong to", es: "Ver planes de un grupo al que pertenezco", ja: "所属グループのプラン一覧" },
+  description: "Read basic plan titles and creation dates for a Microsoft 365 group after checking direct membership.",
+  terms: "Planner group membership plans planes grupo pertenencia グループ メンバー プラン",
+  example: { groupId: "00000000-0000-4000-8000-000000000001" },
+});
+
 export const reads: readonly ReadContract[] = [
   defineRead({
     ...todo, op: "tasks.todo.lists", operationId: "me.todo.ListLists", documentation: "todo-list-lists",

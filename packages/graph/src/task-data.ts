@@ -41,6 +41,7 @@ export function taskFields(kind: TaskData): Fields {
 // Basic Teams plans return a composite key. Unified planContainer instead
 // documents a channel ID, and uses containerType rather than type.
 export function taskContainerPolicy(spec: ReadSpec) {
+  if (spec.op === "tasks.planner.membershipPlans") return "basicGroup";
   if (spec.op === "tasks.planner.channelPlans") return "basicChannel";
   if (spec.op === "tasks.planner.unifiedChannelPlans") return "unifiedChannel";
   if (spec.op === "tasks.planner.unifiedGroupPlans") return "unifiedGroup";
@@ -48,10 +49,15 @@ export function taskContainerPolicy(spec: ReadSpec) {
 
 export function checkTaskContainer(policy: NonNullable<ReturnType<typeof taskContainerPolicy>>,
   row: unknown, args: Readonly<Record<string, unknown>>) {
-  if (!object(row) || !object(row.container) || !identifiers.guid.safeParse(args.teamId).success) {
+  const owner = policy === "basicGroup" ? args.groupId : args.teamId;
+  if (!object(row) || !object(row.container) || !identifiers.guid.safeParse(owner).success) {
     throw new GraphError("provider_error");
   }
   const { containerId, type, containerType } = row.container;
+  if (policy === "basicGroup") {
+    if (type !== "group" || containerId !== owner) throw new GraphError("provider_error");
+    return;
+  }
   const group = policy === "unifiedGroup";
   if (!group && !identifiers.teamsChannelId.safeParse(args.channelId).success) throw new GraphError("provider_error");
   if (policy === "basicChannel") {

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { classify, type Source } from "../families.ts";
-import { personalActivity, reads } from "../../../packages/graph/src/reads/tasks.ts";
+import { membershipPlans, personalActivity, reads } from "../../../packages/graph/src/reads/tasks.ts";
 import { changes } from "../../../packages/graph/src/changes/tasks.ts";
 import { trustedChanges, trustedReads } from "../resolution.ts";
 import { area, resolutions } from "./tasks.ts";
@@ -87,7 +87,7 @@ test("unknown actions, parent navigation and methods do not inherit a family", (
 });
 
 test("Tasks evidence binds every read to one primary and keeps alternate versions within their original workload", () => {
-  const transports = trustedReads([...reads, personalActivity]);
+  const transports = trustedReads([...reads, personalActivity, membershipPlans]);
   assert.equal(new Set(resolutions.map(proof => proof.sourceId)).size, resolutions.length);
   assert.equal(resolutions.filter(proof => (proof.kind === "selected" || proof.kind === "omission") && proof.effect === "read").length, transports.length);
   for (const transport of transports) {
@@ -107,7 +107,7 @@ test("Tasks evidence binds every read to one primary and keeps alternate version
     assert.equal(decision(primary.path, primary.method, primary.version).effect, "read");
     assert.equal(primary.transportId.split(".")[1], primary.path.startsWith("/me/todo/") ? "todo" : "planner");
     if (primary.version === "beta") {
-      assert.ok(["planneruser-get", "plannerplan-delta", "planneruser-list-plans_v2", "planneruser-list-tasks_v2", "teamschannelplanner-list-plans", "plannergroup-list-plans_v2", "teamschannelplanner-list-plans_v2",
+      assert.ok(["plannergroup-list-plans", "planneruser-get", "plannerplan-delta", "planneruser-list-plans_v2", "planneruser-list-tasks_v2", "teamschannelplanner-list-plans", "plannergroup-list-plans_v2", "teamschannelplanner-list-plans_v2",
         "plan-get", "plan-list-buckets", "plan-list-tasks", "task-get", "planneruser-list-mydaytasks", "plannergoal-get", "plannerplan-list-goals", "plannerplan-list-historyitems",
         "plannerbucket-delta", "plannerplan-getusagerights", "plannertask-delta", "plannertask-get", "planneruser-list-favoriteplans", "planneruser-list-recentplans", "plannertask-list-messages"].includes(primary.documentation));
     }

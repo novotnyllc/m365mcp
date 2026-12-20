@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
-import { personalActivity, reads } from "../../src/reads/tasks.ts";
+import { groupMembership } from "../../src/reads/mail-groups.ts";
+import { membershipPlans, personalActivity, reads } from "../../src/reads/tasks.ts";
 import { evidenceReads, extraReads } from "../../src/registry.ts";
 import { reads as teams } from "../../src/reads/teams.ts";
 import { MailReader, type GraphGrant, type Page } from "../../src/transport.ts";
@@ -10,7 +11,8 @@ function fixture(t: TestContext) {
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
   const records = new Map<string, string>();
-  const contracts = [...reads, personalActivity, ...teams.filter(t => ["teams.joined", "teams.channels", "teams.primaryChannel"].includes(t.right.id))];
+  const contracts = [...reads, personalActivity, groupMembership, membershipPlans,
+    ...teams.filter(t => ["teams.joined", "teams.channels", "teams.primaryChannel"].includes(t.right.id))];
   const reader = new MailReader(() => ({
     async get(_, key) { return records.get(key); },
     async put(_, value) {
@@ -28,7 +30,7 @@ function fixture(t: TestContext) {
   let response: unknown;
   t.mock.method(globalThis, "fetch", async (request: Request) => {
     calls.push(request);
-    return Response.json(response);
+    return Response.json(typeof response === "function" ? response(request) : response);
   });
   async function read(op: string, args: object, path: string, row: object, select?: string, single = false) {
     const injected = { content: "PRIVATE", ...row, body: "PRIVATE", createdBy: { id: "PRIVATE" },
@@ -554,4 +556,47 @@ test("offline activity counts only returned references and strips plan identifie
   await assert.rejects(reader.read({ ...actor, rights: actor.rights.filter(r => r.id !== op) }, op, {}), { code: "unavailable" });
   await assert.rejects(reader.read(actor, op, { userId: team.id }));
   assert.equal(calls.length, before);
+});
+
+test("membership plans recheck direct Microsoft 365 group membership around the protected read", async t => {
+  assert.ok(evidenceReads.includes(membershipPlans));
+  assert.ok(!extraReads.includes(membershipPlans));
+  const { reader, grant, respond, calls } = fixture(t);
+  const op = membershipPlans.right.id;
+  const group = { "@odata.type": "#microsoft.graph.group", id: team.id, displayName: "Design", groupTypes: ["Unified"] };
+  respond({ value: [group] });
+  const groupId = ref(await reader.read(grant, "mail.groups.memberships", {}));
+  const row = { ...plan, container: { type: "group", containerId: team.id }, owner: "PRIVATE" };
+  const member = { value: [group] };
+  const probe = "https://graph.microsoft.com/v1.0/me/memberOf?%24select=id%2CgroupTypes&%24top=999";
+  const steps = [member, { value: [row] }, member];
+  respond(() => steps.shift());
+  const page = await reader.read(grant, op, { groupId });
+  assert.deepEqual(page.items, [{ title: plan.title, createdDateTime: plan.createdDateTime }]);
+  assert.deepEqual(calls.slice(1).map(r => r.url), [probe,
+    "https://graph.microsoft.com/beta/groups/" + team.id + "/planner/plans?%24select=title%2CcreatedDateTime%2Ccontainer&%24top=5", probe]);
+  respond({ value: [team] });
+  const teamId = ref(await reader.read(grant, "teams.joined", {}));
+  const before = calls.length;
+  await assert.rejects(reader.read(grant, op, { groupId: teamId }));
+  await assert.rejects(reader.read(grant, op, { groupId: team.id }));
+  await assert.rejects(reader.read(grant, "tasks.planner.groupPlans", { teamId: groupId }));
+  for (const revoked of ["mail.groups.memberships", op]) {
+    await assert.rejects(reader.read({ ...grant, rights: grant.rights.filter(r => r.id !== revoked) }, op, { groupId }));
+  }
+  assert.equal(calls.length, before);
+  for (const container of [undefined, { containerId: team.id, type: "user" }, { containerId: unifiedPlan.id, type: "group" }]) {
+    const replies = [member, { value: [{ ...row, container }] }, member];
+    respond(() => replies.shift());
+    await assert.rejects(reader.read(grant, op, { groupId }), { code: "provider_error" });
+  }
+  for (const missing of [{ value: [] }, { value: [{ ...group, groupTypes: [] }] }]) {
+    for (const replies of [[missing], [member, { value: [row] }, missing]]) {
+      const start = calls.length;
+      const expected = replies.length;
+      respond(() => replies.shift());
+      await assert.rejects(reader.read(grant, op, { groupId }), { code: "provider_error" });
+      assert.equal(calls.length - start, expected);
+    }
+  }
 });
