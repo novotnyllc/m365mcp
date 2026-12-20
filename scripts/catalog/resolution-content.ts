@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import type { ChangeTransport } from "./resolution.ts";
+import type { ChangeTransport, Resolution, SiblingProof } from "./resolution.ts";
 import type { Action } from "./resolution-actions.ts";
 
 const appendPage = "v1.0:api/page-update.md#PATCH /me/onenote/pages/{}/content";
@@ -100,4 +100,23 @@ export function titleProof(t: ChangeTransport): Action {
     checks.push({ scope: t.scope, sourceId: "v1.0:sites.lists.GetItems", documentation: "listitem-get" });
   }
   return { topic: "SharePoint", sourceId: "v1.0:" + t.operationId, effect: create ? "create" : "update", checks };
+}
+
+export const itemSource = "v1.0:sites.lists.GetItems";
+export function titlePair(first: Exclude<Resolution, { kind: "excluded" }>, second: SiblingProof) {
+  assert(first.transportId === "sharepoint.items.get" && second.transportId === "sharepoint.items.title" &&
+    [first, second].every(t => t.kind === "selected" && t.sourceId === itemSource && t.version === "v1.0" &&
+      t.method === "GET" && t.documentation === "listitem-get" && t.authority === t.transportId &&
+      t.scope === "Sites.Read.All" && t.paging === "single" && t.target === "sites" &&
+      t.path === "/sites/{site-id}/lists/{list-id}/items/{listItem-id}"), "unverified list item title sibling");
+  const p = JSON.parse(first.preconditions);
+  assert.deepEqual(p.ids, { "site-id": "siteId", "list-id": "listId", "listItem-id": "itemId" });
+  assert.deepEqual(p.consumes, {
+    siteId: { kind: "sharepoint.site", from: ["sharepoint.sites.followed", "sharepoint.sites.root", "sharepoint.sites.get"] },
+    listId: { kind: "sharepoint.lists.list", from: ["sharepoint.lists.list"], parents: ["siteId"] },
+    itemId: { kind: "sharepoint.items.list", from: ["sharepoint.items.list"], parents: ["siteId", "listId"] },
+  });
+  assert(!p.listTitle && !("fields" in JSON.parse(first.projection)), "title must be separately granted");
+  assert.deepEqual(JSON.parse(second.preconditions), { ...p, listTitle: true });
+  assert.deepEqual(JSON.parse(second.projection), { id: "listItemId", fields: { Title: { nullable: "string" } } });
 }

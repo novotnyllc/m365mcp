@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { classify, documentationSource } from "./families.ts";
 import { area } from "./areas/files.ts";
-import { calendarEvidence, placeEvidence, messageAttachmentEvidence, sharedInboxEvidence, noteEvidence, resourceEvidence, siteEvidence } from "./provenance-resources.ts";
+import { calendarEvidence, ownRootEvidence, placeEvidence, messageAttachmentEvidence, sharedInboxEvidence, noteEvidence, resourceEvidence, siteEvidence } from "./provenance-resources.ts";
 import type { Source } from "./families.ts";
 
 const root = "/drives/{drive-id}/root/children";
@@ -153,4 +153,17 @@ test("place examples bind exact casts, versions and delegated scope without alia
     page.replace("get_all_rooms", "other"), page + page]) assert.throws(() => placeEvidence("v1.0", change, evidence));
   assert.throws(() => placeEvidence("v1.0", page, { ...evidence, pageScopes: new Map() }));
   assert.throws(() => placeEvidence("v1.0", page, { ...evidence, sources: [source, ...links.map(l => l.source)] }));
+});
+
+test("the own-drive root example cannot grant arbitrary drive, path or alternate selectors", () => {
+  const page = ['<!-- { "blockType": "request", "name": "get-drive-root", "tags": "service.graph" }-->',
+    "", "```msgraph-interactive", "GET /me/drive/root", "```"].join("\n");
+  const evidence = { sources: [], pageScopes: new Map([["v1.0:api/driveitem-get.md", ["Files.Read"]]]) };
+  const { source } = ownRootEvidence(page, evidence);
+  assert.equal(source.id, "v1.0:api/driveitem-get.md#GET /me/drive/root");
+  for (const path of ["/me/drive/root:/{path}", "/drives/{}/root", "/me/drive/root/children"]) {
+    assert.throws(() => ownRootEvidence(page.replace("/me/drive/root", path), evidence));
+  }
+  assert.throws(() => ownRootEvidence(page, { ...evidence, sources: [source] }));
+  assert.throws(() => ownRootEvidence(page, { ...evidence, pageScopes: new Map([["beta:api/driveitem-get.md", ["Files.Read"]]]) }));
 });
