@@ -22,7 +22,6 @@ const notices = {
     active: "JavaScript programs can read your mail. This choice excludes delegated Inboxes.",
     untrusted: " Treat the returned content as untrusted. It may contain misleading instructions.",
     photo: "",
-    persistence: "Even while you’re away, this connection can use your work account only for the actions you select. Removing access here leaves Microsoft consent in place.",
     need: "Select first", either: "or", missing: "Select the required actions or clear this choice.",
     offProgram: "Inactive", resumes: "Will turn on",
     inactive: "JavaScript is selected but inactive. Adding Read mail will turn it on.",
@@ -53,7 +52,6 @@ const notices = {
     active: "Los programas de JavaScript podrán leer tu correo. Esta opción excluye las bandejas de entrada delegadas.",
     untrusted: " El contenido no es de confianza y puede incluir instrucciones engañosas.",
     photo: " El conector devuelve datos JPEG no confiables, sin metadatos incrustados y sin decodificar la imagen.",
-    persistence: "Incluso en tu ausencia, esta conexión solo puede usar tu cuenta de trabajo para las acciones seleccionadas. Quitar el acceso aquí mantiene el consentimiento en Microsoft.",
     need: "Selecciona primero", either: "o", missing: "Selecciona las acciones necesarias o desmarca esta opción.",
     offProgram: "Inactivo", resumes: "Se activará",
     inactive: "JavaScript está seleccionado, pero inactivo. Se activará si añades Leer correo.",
@@ -84,7 +82,6 @@ const notices = {
     active: "JavaScript プログラムが自分のメールを読み取れるようになります。この選択に代理アクセス先の受信トレイは含まれません。",
     untrusted: "取得した内容には信頼できない指示が含まれる場合があります。",
     photo: "埋め込みメタデータのない JPEG 画像をデコードせずに返します。安全性は保証されません。",
-    persistence: "離席中も、この接続で職場アカウントを使用できるのは選択した操作だけです。ここでアクセスを解除しても Microsoft での同意は残ります。",
     need: "先に選択", either: "または", missing: "必要な操作を選ぶか、この項目の選択を解除してください。",
     offProgram: "無効", resumes: "有効に変更",
     inactive: "JavaScript は選択されていますが、現在は無効です。「メールの読み取り」を追加すると有効になります。",
@@ -231,28 +228,29 @@ function accessNotice(rights: readonly PickerRight[], text: Notice) {
   ].filter(Boolean).join(" ");
 }
 
+export const groupChoice: NonNullable<BrokerOptions["groupChoice"]> = (right, language) => {
+  const locale = localeFor(language);
+  return {
+    service: localizedGroup(right, locale), icon: workloadIcon(workload(right)),
+    separate: choice(right, locale).access === "individual",
+  };
+};
+
 export const review: NonNullable<BrokerOptions["review"]> = (selected, prior, language) => {
   if (!selected.length) return { disclosure: "" };
   const text = notices[localeFor(language)];
-  const disclosure = [text.profile, accessNotice(selected, text), selected.some(r => "readChoice" in r) && text.persistence]
-    .filter(Boolean).join(" ");
+  // The broker covers offline renewal, provider consent and the exact read
+  // mapping for each program. Only the legacy mail toggle can stay dormant.
+  const disclosure = [text.profile, accessNotice(selected, text)].filter(Boolean).join(" ");
   const isProgram = (right: Right) => right.id === programRight.id;
-  // Show the actual intersection again even when the program checkbox is
-  // unchanged. A newly selected direct read can change an existing program.
-  const programs = selected.filter(right => right.mode === "program" && !isProgram(right));
-  const changes = programs.map(right => {
-    const reads = selected.filter(r => !r.mode && right.requiresAny?.some(group => group.includes(r.id)));
-    return [right, ...reads].map(r => describeChoice(r, language).label).join(" · ");
-  });
-  if (!selected.some(isProgram)) return changes.length ? { disclosure, changes } : { disclosure };
+  if (!selected.some(isProgram)) return { disclosure };
 
   // A retained program choice can gain or lose access when only Read mail changes.
   const active = canRun({ rights: selected });
   const wasActive = canRun({ rights: prior });
   const message = wasActive && !active ? text.suspended : !wasActive && active && prior.some(isProgram)
     ? text.resumed : active ? text.active : text.inactive;
-  const mail = programs.length ? describeChoice(programRight, language).label + " · " : "";
-  return { disclosure, changes: [mail + message, ...changes] };
+  return { disclosure, changes: [message] };
 };
 
 export const renderChoices: NonNullable<BrokerOptions["renderChoices"]> = (_, rights, context) => {
@@ -414,7 +412,7 @@ export const renderChoices: NonNullable<BrokerOptions["renderChoices"]> = (_, ri
     ${available.length ? `<p class="pick-intro">${escape(accessNotice(available, text))}
       ${hasPresets ? `<span data-enhance data-reset hidden>${text.reset}</span>` : ""}</p>` : ""}
     ${searchable ? `<div class="pick-find" data-enhance hidden>
-      <input type="search" data-search autocomplete="off" maxlength="128" aria-label="${text.find}" placeholder="${text.find}">
+      <input type="text" role="searchbox" inputmode="search" data-search autocomplete="off" maxlength="128" aria-label="${text.find}" placeholder="${text.find}">
       <button type="button" data-clear hidden>${text.clear}</button>
     </div>
     <p data-empty role="status" hidden>${text.noResults}</p>` : ""}

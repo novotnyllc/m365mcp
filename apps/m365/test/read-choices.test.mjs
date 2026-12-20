@@ -335,8 +335,8 @@ test("a large Excel series shares one explanation but keeps a separate checkbox 
     assert.equal(series.match(/data-series-needs=/g)?.length, 1);
     assert.equal(series.match(/class="pick-required"/g)?.length, 2);
     assert.ok(html.includes("data-go"));
-    assert.match(html, /<input type="search" data-search [^>]+>/);
-    assert.doesNotMatch(html.match(/<input type="search"[^>]+>/)[0], / name=/);
+    assert.match(html, /<input type="text" role="searchbox" inputmode="search" data-search [^>]+>/);
+    assert.doesNotMatch(html.match(/<input type="text" role="searchbox"[^>]+>/)[0], / name=/);
     assert.ok(!select(roots).includes("data-search"));
     assert.equal(series.match(/data-access="individual"/g)?.length, rows.length);
     assert.equal(series.match(/aria-describedby="pick-impact-excel.functions"/g)?.length, rows.length);
