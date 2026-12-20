@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { fixture as brokerFixture } from "@m365mcp/broker/test/flow.mjs";
 import { baseScopes, delegatedScopes, rights } from "@m365mcp/graph/src/catalog.ts";
-import { acceptedSummary, choiceAssets, describeChoice, renderChoices, review, startSummary } from "../src/consent.ts";
+import { acceptedSummary, choiceAssets, describeChoice, renderChoices, review, startSummary, subtitle } from "../src/consent.ts";
 import { serverInfo } from "../src/mcp.ts";
 import { programRight } from "../src/program-policy.ts";
 
@@ -12,7 +12,7 @@ function fixture(t, policy = {}) {
   const f = brokerFixture(t);
   t.after(() => f.db.db.close());
   Object.assign(f.options, {
-    baseScopes, rights: all, audience: "https://graph.microsoft.com", renderChoices, choiceAssets, describeChoice, review, startSummary,
+    name: serverInfo.title, subtitle, baseScopes, rights: all, audience: "https://graph.microsoft.com", renderChoices, choiceAssets, describeChoice, review, startSummary,
   });
   Object.assign(f.tenant, {
     rights: all.map(r => r.id), approved: delegatedScopes, reviewed: delegatedScopes, ...policy,
@@ -116,10 +116,15 @@ test("losing eligibility revokes the dependent choice even after Read mail becom
   assert.equal(restored.eligible["mail.programs"], "off");
 });
 
-for (const language of ["en-US", "es-MX", "ja-JP"]) {
+for (const [language, context] of [
+  ["en-US", "For Microsoft 365"],
+  ["es-MX", "Para Microsoft 365"],
+  ["ja-JP", "Microsoft 365 向け"],
+]) {
   test(`broker renders automatic sharing and effective program changes in ${language}`, async t => {
     const f = fixture(t);
     const headers = { "Accept-Language": language, Accept: "text/html" };
+    assert.equal(subtitle(language), context);
     for (const [prior, selected] of [
       [[], [send]],
       [dormant, active],
@@ -132,6 +137,7 @@ for (const language of ["en-US", "es-MX", "ja-JP"]) {
       assert.equal(response.status, 200);
       const html = await response.text();
       assert.ok(html.includes(`lang="${language.slice(0, 2)}"`));
+      assert.ok(html.includes(`<small>${context}</small>`));
       const expected = review(selected, prior, language);
       if (selected.length) assert.ok(html.includes(expected.disclosure));
       else assert.ok(!html.includes(review([send], [], language).disclosure));
