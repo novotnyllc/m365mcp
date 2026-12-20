@@ -722,3 +722,54 @@ test("work hours only interpolate bounded UTC timestamps into the fixed function
   assert.throws(() => defineRead({ ...hours, path: hours.path.replace("occurrencesView", "other") }));
   assert.throws(() => defineRead({ ...hours, fields: { ...hours.fields, recurrenceId: "string" } }));
 });
+
+test("site search accepts literal words and only returns sites with current tenant evidence", () => {
+  const tid = "12345678-1234-4321-8123-123456789abc";
+  const siteId = "example.sharepoint.com," + tid + "," + tid;
+  const text = { optional: { nullable: "string" } } as const;
+  const spec = {
+    ...template, op: "sharepoint.sites.search", target: "sites", path: "/sites", args: { query: "text" }, ids: {},
+    operationId: "sites.site.ListSite", documentation: "site-search", scope: "Sites.Read.All", version: "v1.0",
+    tenantSite: true, siteSearch: true, filter: undefined, example: { query: "Team 東京" },
+    produces: { field: "id", kind: "sharepoint.site" },
+    fields: { id: "siteId", displayName: text, name: text, lastModifiedDateTime: text },
+  } as const;
+  const compiled = defineRead(spec);
+  const { project, url } = compiled.plan(spec.example, { tid });
+  assert.deepEqual(Object.fromEntries(url.searchParams), { search: "Team 東京",
+    $select: "id,displayName,name,lastModifiedDateTime,sharepointIds", $top: "5" });
+  const ids = { siteId: tid, webId: tid, tenantId: tid };
+  assert.deepEqual(project({ id: siteId, sharepointIds: ids, webUrl: "hidden" }), { id: siteId });
+  assert.throws(() => project({ id: siteId, sharepointIds: { ...ids, tenantId: "other" } }), { code: "provider_error" });
+  for (const query of ["", "a", "aa  bb", "aa*", "aa or bb", "path:x", "ab?x", "a#b", "ＡＢ", "AND", "a".repeat(81)]) {
+    assert.throws(() => compiled.plan({ query }), { code: "invalid_arguments" });
+  }
+  assert.throws(() => defineRead({ ...spec, tenantSite: undefined }));
+  assert.throws(() => defineRead({ ...spec, siteSearch: undefined }));
+  assert.throws(() => defineRead({ ...spec, fields: { ...spec.fields, webUrl: "string" } }));
+});
+
+test("an item title selects one fixed column under site, list and item proofs", () => {
+  const guid = "12345678-1234-4321-8123-123456789abc";
+  const site = "example.sharepoint.com," + guid + "," + guid;
+  const siteId = { kind: "sharepoint.site", from: ["sharepoint.sites.followed", "sharepoint.sites.root", "sharepoint.sites.get"] };
+  const listId = { kind: "sharepoint.lists.list", from: ["sharepoint.lists.list"], parents: ["siteId"] };
+  const itemId = { kind: "sharepoint.items.list", from: ["sharepoint.items.list"], parents: ["siteId", "listId"] };
+  const spec = {
+    ...template, op: "sharepoint.items.title", target: "sites", path: "/sites/{site-id}/lists/{list-id}/items/{listItem-id}",
+    operationId: "sites.lists.GetItems", documentation: "listitem-get", version: "v1.0", scope: "Sites.Read.All",
+    args: { siteId: "siteId", listId: "guid", itemId: "listItemId" },
+    ids: { "site-id": "siteId", "list-id": "listId", "listItem-id": "itemId" }, consumes: { siteId, listId, itemId },
+    listTitle: true, paging: "single", filter: undefined, example: { siteId: site, listId: guid, itemId: "7" },
+    fields: { id: "listItemId", fields: { Title: { nullable: "string" } } },
+  } as const;
+  const compiled = defineRead(spec);
+  const { url, project } = compiled.plan(spec.example);
+  assert.deepEqual(Object.fromEntries(url.searchParams), { $select: "id", $expand: "fields(select=Title)" });
+  assert.deepEqual(project({ id: "7", fields: { Title: "Meeting", Notes: "hidden" } }), { id: "7", fields: { Title: "Meeting" } });
+  assert.throws(() => project({ id: "8", fields: { Title: null } }), { code: "provider_error" });
+  assert.throws(() => compiled.references?.parse(spec.example), { code: "invalid_arguments" });
+  assert.throws(() => defineRead({ ...spec, listTitle: undefined }));
+  assert.throws(() => defineRead({ ...spec, consumes: { ...spec.consumes, siteId: { ...siteId, from: ["sharepoint.sites.search"] } } }));
+  assert.throws(() => defineRead({ ...spec, fields: { ...spec.fields, fields: { Title: "string", Notes: "string" } } }));
+});
