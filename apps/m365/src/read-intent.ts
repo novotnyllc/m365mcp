@@ -67,7 +67,7 @@ function task(text: string, keys: Keys) {
   if (/\b(task lists?|listas? de tareas|list owner|lists? shared)\b|タスクリスト|リストの所有者/.test(text))
     return item && !/\b(lists|listas)\b|一覧/.test(text) ? 'tasks.todo.list' : 'tasks.todo.lists';
   if (keys.has('task')) {
-    if (/\b(tasks|tareas)\b|タスク一覧|リスト内|リストのタスク/.test(text)) return 'tasks.todo.tasks';
+    if (/\b(tasks|items|tareas|elementos)\b|タスク一覧|リスト内|リストのタスク/.test(text)) return 'tasks.todo.tasks';
     if (item || keys.has('status') || /\b(priority|due|completed|completion|prioridad|vencimiento|completada)\b|期限|優先度|完了/.test(text)) return 'tasks.todo.task';
   }
 }
@@ -124,6 +124,7 @@ function site(text: string, keys: Keys) {
   if (keys.has('followed') && keys.has('site')) return 'sharepoint.sites.followed';
   if (keys.has('root') && keys.has('site')) return 'sharepoint.sites.root';
   if (keys.has('locale')) return 'sharepoint.sites.locale';
+  if (/\b(libraries|bibliotecas)\b/.test(text) && !column && !keys.has('item')) return 'sharepoint.lists.list';
   if (/\b(progress|operations?|operaciones|progreso)\b|進捗|操作状況/.test(text)) return list ? 'sharepoint.lists.progress' : 'sharepoint.sites.progress';
   if (keys.has('page') || /\b(news|noticias)\b|ニュース/.test(text)) {
     if (column && keys.has('section')) return specific && !/\b(widths|columns|columnas)\b/.test(text) ? 'sharepoint.pages.column' : 'sharepoint.pages.columns';
@@ -132,7 +133,7 @@ function site(text: string, keys: Keys) {
       return specific && !/\b(sections|secciones)\b/.test(text) ? 'sharepoint.pages.section' : 'sharepoint.pages.sections';
     }
     if (keys.has('template')) return specific && !/\b(templates|plantillas)\b/.test(text) ? 'sharepoint.pages.template' : 'sharepoint.pages.templates';
-    if (keys.has('link')) return specific && !/\b(links|enlaces)\b/.test(text) ? 'sharepoint.pages.newsLink' : 'sharepoint.pages.newsLinks';
+    if (keys.has('link')) return specific && !/\b(links|enlaces|vinculos)\b|一覧/.test(text) ? 'sharepoint.pages.newsLink' : 'sharepoint.pages.newsLinks';
     if (keys.has('comment') || /\b(news|articles?|promotion|noticias|articulos?)\b|ニュース|記事/.test(text))
       return specific && !/\b(pages|paginas|posts)\b/.test(text) ? 'sharepoint.pages.article' : 'sharepoint.pages.articles';
     if (specific && !/\b(pages|paginas)\b/.test(text)) return 'sharepoint.pages.get';
@@ -160,13 +161,13 @@ function meeting(text: string, keys: Keys) {
   // Meeting capabilities are properties of the meeting, distinct
   // from a recording or transcript that has already been produced.
   if (/\b(?:join|meeting|access) (?:code|id|number)\b|\b(?:codigo|numero|id) (?:de acceso|numerico|de (?:la )?reunion)\b|参加(?:番号|コード)|会議\s*(?:id|コード)/.test(text)) return 'meetings.online.find';
-  if (/\b(?:settings?|polic(?:y|ies)|permitted|allowed|presenters?|enable|can (?:i|we)|configuracion|permite|permitido|moderadores)\b|設定|許可|発表者|有効/.test(text) &&
+  if (/\b(?:settings?|polic(?:y|ies)|permitted|allowed|presenters?|enable|can (?:i|we)|pueden? presentar|configuracion|permite|permitido|moderadores)\b|設定|許可|発表者|有効/.test(text) &&
       /\b(?:online|recordings?|record|transcrib\w*|transcript\w*|en linea|graba\w*|presenters?|moderadores)\b|オンライン|録画|文字起こし|発表者/.test(text)) return 'meetings.online.get';
   const transcript = keys.has('transcript');
   const recording = keys.has('recording');
   if (transcript && recording) return;
   if (transcript || recording) {
-    if (transcript && (keys.has('speech') || keys.has('content') && !keys.has('detail') && !/\b(transcripts|transcripciones)\b|一覧/.test(text) || /\b(text|contents?|words|verbatim|texto|contenido|literal)\b|本文|全文|テキスト/.test(text)))
+    if (transcript && (keys.has('speech') || keys.has('content') && !keys.has('detail') && !/\b(transcripts|transcripciones)\b|一覧/.test(text) || /\b(text|contents?|words|verbatim|said|discussed|texto|contenido|dijo|literal)\b|本文|全文|テキスト/.test(text)))
       return 'meetings.transcripts.content';
     const detail = keys.has('detail') || /\b(this|one|when|duration|esta|este|cuando)\b|この|いつ/.test(text);
     if (recording && /\b(play|watch|download|descarga|reproducir)\b|視聴|再生|ダウンロード/.test(text)) return;
@@ -188,6 +189,8 @@ function meeting(text: string, keys: Keys) {
 function teams(text: string, keys: Keys) {
   const member = keys.has('member') || /\b(who|participants|quien(?:es)?|participantes)\b|誰|参加者/.test(text);
   if (keys.has('channel') && keys.has('chat')) return;
+  if (keys.has('worksheet') && (keys.has('chat') || keys.has('channel')))
+    return keys.has('chat') ? 'teams.chatTabs' : 'teams.channelTabs';
   if (keys.has('chat')) {
     if (keys.has('post') || keys.has('reply')) return;
     if (keys.has('message') || /\b(sent|enviados)\b|送信日時/.test(text)) return 'teams.chatMessages';
@@ -228,7 +231,7 @@ function people(text: string, keys: Keys) {
     if (folder && keys.has('child')) return 'people.contacts.childFolders';
     if (folder && /\b(?:carpetas? de contactos|contact folders?)\b/.test(text) && !/\b(?:contacts? in|contactos? en)\b/.test(text))
       return keys.has('detail') ? 'people.contacts.folder' : 'people.contacts.folders';
-    const inFolder = /\b(contacts? (?:in|inside|from)|contactos? (?:de|en))\b|フォルダー?(?:内|の).*連絡先/.test(text);
+    const inFolder = /\b(contacts? (?:in|inside|from)|contactos? (?:de|en))\b|フォルダー?(?:内|の|に).*(?:連絡先|人|メンバー)/.test(text);
     if (folder && !inFolder && !keys.has('container')) return keys.has('detail') ? 'people.contacts.folder' : 'people.contacts.folders';
     if (keys.has('detail') || /\b(this|that|selected|este|ese|seleccionado) (?:personal )?(?:contact|contacto)\b|(?:この|選んだ|選択した)連絡先/.test(text) || /\b(phone|mobile|number|job title|telefono|movil|cargo|direccion)\b|電話|携帯|役職/.test(text))
       return folder ? 'people.contacts.folderContact' : 'people.contacts.get';
@@ -343,6 +346,12 @@ export function readIntent(text: string, keys: Keys): string | undefined {
   // The caller also applies its command gate before considering a hint.
   if (/^(?:please |por favor )?(?:send|create|invite|post|reply|forward|cancel|delete|remove|move|rename|edit|update|mark|crear?|enviar?|borrar?|eliminar?|cancelar?|mover|renombrar|actualizar?)\b|(?:作成|削除|変更|送信|追加|返信)して/.test(q)) return;
   if (/\b(formulas?|recalculate|recalcular)\b|数式|再計算/.test(q)) return;
+  if (has('room') && !has('schedule') && (!has('event') || /meeting rooms?\b/.test(q))) {
+    if (/\b(workspaces?|espacios? de trabajo)\b|作業スペース/.test(q)) return 'calendar.places.workspaces';
+    if (/\b(room lists?|listas? de salas)\b|会議室リスト/.test(q)) return 'calendar.places.roomLists';
+    return 'calendar.places.rooms';
+  }
+  if (has('excel') && has('table') && !has('worksheet')) return 'excel.tables.list';
   if (has('excel') && !(has('xlsx') && /\b(saved|stored|guardado|guardados)\b|保存済/.test(q))) return;
   if ([has('onenote'), has('sharepoint'), has('planner') || has('todo')].filter(Boolean).length > 1) return;
   if (has('delegatedInbox')) return delegatedInbox(q, keys);

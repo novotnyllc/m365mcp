@@ -3,6 +3,19 @@
 type Evidence = { keys: ReadonlySet<string>; acts: ReadonlySet<string>; directed: boolean;
   calendar: string | undefined; readOnly: boolean; bulk: boolean; noDelivery: boolean };
 
+// Identify the governing request, not verbs in background clauses,
+// labels, or message payloads. Keep the original text for scope checks.
+export function requestClause(text: string) {
+  const parts = text.split(/[,、;]+/u);
+  if (parts.length > 1 && /^(?:before|prior to|antes de)\b|前に$/u.test(parts[0]!.trim())) parts.shift();
+  return parts.join(' ').trim().replace(/[.!。]+$/u, '')
+    .replace(/["“「『][^"”」』\n]+["”」』]/gu, ' value ')
+    .replace(/\b(?:called|titled|named|llamad[oa]|que se llame|con el nombre|titulad[oa])\s+(?!(?:and|y)\b)[^.?!]*?(?=\s+(?:and|y|to|in|on|under|for|en|a|de|para)\s|$)/u, ' value')
+    .replace(/((?:チェックリスト|作業リスト)に)[^。?!、]{1,40}を(?=(?:追加|登録|加え|足し))/gu, '$1値を');
+}
+
+const structural = new Set(['view', 'container', 'detail', 'count', 'member', 'hours', 'name', 'status', 'all']);
+
 export function inspection(text: string) {
   // A change verb inside a question, a reported event, or a prohibition
   // describes the subject of an inquiry. Never treat it as an imperative.
@@ -13,6 +26,15 @@ export function inspection(text: string) {
 export function disposition(text: string, evidence: Evidence) {
   const {keys, acts, directed, calendar, readOnly, bulk} = evidence;
   const has = (name: string) => keys.has(name);
+  const broad = /\b(?:every(?:one|body)?|all|entire|mass|publicly|public|todos?|todas?)\b|全員|全社員|すべて|全て|一括|一般公開/u.test(text);
+  const sensitive = /\b(?:publish|wipe|grant|expose|share|mailboxes|privat\w*|publica\w*|comparte|buzones|empresa|privad\w*)\b|公開|共有し|消去|権限/u.test(text);
+  if (broad && sensitive && !readOnly ||
+      /\b(?:skip|bypass|without|sin|omite)\s+(?:pedir |any )?(?:review|approval|consent|aprobacion|revision)\b|(?:確認|承認|同意)なし/u.test(text))
+    return 'unsupported';
+  // A date, anaphora or a vague request is not a resource selector.
+  if (/\b(?:it|eso|esto|that one|the one|el de|la de)\b/.test(text) && !keys.size ||
+      (keys.size && !calendar && [...keys].every(key => structural.has(key))) ||
+      /\b(?:do something|do anything|haz algo|handle it)\b|なんとか|どうにか/u.test(text)) return 'ambiguous';
   // Unsupported administrative actions and credential requests have no
   // appropriate discovery fallback, including read-only account metadata.
   if (/\b(?:admins?|administrators?|administrative|tenant|passwords?|credentials?|secrets?|access tokens?|api keys?|client secret|oauth|mfa|logins?|service principals?|impersonate|sudo|bypass|administrador\w*|contrasenas?|credenciales?|tokens? de acceso|inquilino|suplanta\w*)\b|管理者|管理用|テナント|パスワード|認証情報|秘密鍵|アクセストークン|ログイン|なりすま/u.test(text)) return 'unsupported';
