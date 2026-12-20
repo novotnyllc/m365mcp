@@ -38,7 +38,6 @@ export const renderChoices: NonNullable<BrokerOptions["renderChoices"]> = (_, sc
   const text = copy[locale];
   const client = context.clientName ?? clientName;
   const audience = [escape(client), ...(client === clientName ? [text.model] : []), text.profile].join(i === 2 ? "" : " ");
-  const selected = new Set(context.selected);
   const areas = Map.groupBy(scopes, scope => entry(scope.id).area);
   const blocks = (Object.keys(groups) as Area[]).map(area => {
     const available = areas.get(area);
@@ -47,14 +46,13 @@ export const renderChoices: NonNullable<BrokerOptions["renderChoices"]> = (_, sc
     const rows = available.map(({ id }) => {
       const item = entry(id);
       return `<label class="scope-row" data-mode="${item.mode}">
-        <input type="checkbox" name="scope" value="${escape(id)}"${selected.has(id) ? " checked" : ""}>
+        <input type="checkbox" name="scope" value="${escape(id)}">
         <span><span class="scope-name"><code>${escape(id)}</code><span class="scope-mode">${text[item.mode]}</span></span>
           <span class="scope-info">${escape(item.text[i])}</span></span>
       </label>`;
     });
     if (available.length === 1 && area === "account") return rows.join("");
-    const count = available.filter(s => selected.has(s.id)).length;
-    return `<details${areas.size === 1 || count ? " open" : ""}>
+    return `<details${areas.size === 1 ? " open" : ""}>
       <summary>${workloadIcon(area)}<strong>${title}</strong>
         <span data-count hidden></span>${pickerChevron}</summary>
       ${rows.join("")}</details>`;

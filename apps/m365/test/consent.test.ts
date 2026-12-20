@@ -5,12 +5,11 @@ import { choiceAssets, renderChoices, subtitle } from "../src/consent.ts";
 import { entry, scopes } from "../src/scopes.ts";
 
 const identity = { tid:"fixture", oid:"account", name:"<untrusted>" };
-const options = { selected: [], prior: [], clientName: "Codex" } as const;
-test("every delegated permission has an independent native checkbox, including User.Read", () => {
+test("every delegated permission starts unchecked, including User.Read", () => {
   assert.equal(scopes.length, 54);
   assert.deepEqual(scopes.map(s => s.id), delegatedScopes);
   for (const language of ["en", "es", "ja"]) {
-    const html = renderChoices(identity, scopes, { ...options, language });
+    const html = renderChoices(identity, scopes, { clientName: "Codex", language });
     assert.ok(subtitle(language).includes("Microsoft 365"));
     assert.doesNotMatch(html, /<untrusted>|\schecked\b|\sdisabled\b|<script|name="right"/);
     const values = [...html.matchAll(/<input type="checkbox" name="scope" value="([^"]+)"/g)].map(m => m[1]);
@@ -29,12 +28,14 @@ test("every delegated permission has an independent native checkbox, including U
   assert.ok(choiceAssets.css.includes("forced-colors"));
 });
 
-test("a replacement displays only permitted scopes and retains the exact earlier selection", () => {
+test("a single eligible group opens with only its permitted scopes, all unchecked", () => {
   const mail = scopes.filter(s => s.id === "Mail.Read" || s.id === "Mail.Send");
-  const html = renderChoices(identity, mail, { ...options, language: "en", prior: ["Mail.Read"], selected: ["Mail.Read"] });
-  assert.match(html, /value="Mail.Read" checked/);
-  assert.doesNotMatch(html, /value="Mail.Send" checked|User.Read|data-mode="write"/);
-  assert.match(html, /data-mode="send"/);
-  const check = renderChoices(identity, mail, { ...options, language: "en", clientName: "Connection check" });
-  assert.doesNotMatch(check, /Codex|model/);
+  for (const clientName of ["Codex", "Connection check"] as const) {
+    const html = renderChoices(identity, mail, { clientName, language: "en" });
+    assert.match(html, /<details open>/);
+    assert.deepEqual([...html.matchAll(/name="scope" value="([^"]+)"/g)].map(m => m[1]).sort(), ["Mail.Read", "Mail.Send"]);
+    assert.doesNotMatch(html, /\schecked\b|\sdisabled\b|User.Read|data-mode="write"/);
+    assert.match(html, /data-mode="send"/);
+    if (clientName === "Connection check") assert.doesNotMatch(html, /Codex|model/);
+  }
 });
