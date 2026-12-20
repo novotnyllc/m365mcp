@@ -197,3 +197,101 @@ test("detail returns bounded plain text without splitting a surrogate pair", asy
   detail = { ...detail, body: { ...detail.body, contentType: "html" } };
   await assert.rejects(reader.read(grant, "mail.get", { id: message.id }), { code: "provider_error" });
 });
+
+test("withdrawal before dispatch, during I/O or at cursor commit suppresses every late result", async t => {
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<Response>();
+  const { reader, grant, calls, revoke, records } = fixture(t, () => {
+    started.resolve();
+    return release.promise;
+  });
+  const pending = reader.read(grant, "mail.list", {});
+  await started.promise;
+  revoke();
+  release.resolve(Response.json({ value: [wire], "@odata.nextLink": next }));
+  await assert.rejects(pending, /revoked/);
+  await assert.rejects(reader.read(grant, "mail.list", {}), /revoked/);
+  assert.equal(calls.length, 1);
+  assert.equal(records.size, 0);
+});
+
+test("the cursor store rechecks after any asynchronous work before sealing", async t => {
+  const { reader, grant, store, revoke, records } = fixture(t, () => Response.json({ value: [], "@odata.nextLink": next }));
+  const put = store.put;
+  store.put = async (...args) => {
+    revoke();
+    return put(...args);
+  };
+  await assert.rejects(reader.read(grant, "mail.list", {}), /revoked/);
+  assert.equal(records.size, 0);
+});
+
+test("all grants share four in-flight slots per mailbox, withdrawal cancels only that lineage", async t => {
+  const release = Promise.withResolvers<Response>();
+  const started = Promise.withResolvers<void>();
+  let active = 0;
+  const { reader, grant, calls } = fixture(t, async request => {
+    if (++active === 4) started.resolve();
+    await release.promise;
+    if (request.signal.aborted) throw Error("PRIVATE");
+    return Response.json({ value: [] });
+  });
+  const sibling = { ...grant, lineage: "sibling" };
+  const own = reader.read(grant, "mail.list", {});
+  const others = Array.from({ length: 3 }, () => reader.read(sibling, "mail.list", {}));
+  await started.promise;
+  await assert.rejects(reader.read(sibling, "mail.list", {}), { code: "throttled" });
+  assert.equal(calls.length, 4);
+  reader.invalidate(grant.lineage);
+  assert.equal(calls.filter(call => call.signal.aborted).length, 1);
+  release.resolve(Response.json({}));
+  await assert.rejects(own, { code: "provider_error" });
+  await Promise.all(others);
+  assert.equal((await reader.read(sibling, "mail.list", {})).complete, true);
+});
+
+test("the ten-minute mailbox counter survives a restart and expires without retaining identity", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_800_000_000_000 });
+  const { reader, grant, store, sql, calls } = fixture(t, () => Response.json({ value: [] }));
+  await reader.read(grant, "mail.list", {});
+  sql.exec("UPDATE mail_quota SET requests = 9999");
+  t.mock.timers.tick(599_999);
+  await reader.read(grant, "mail.list", {});
+  const restarted = new MailReader(() => store, sql);
+  await assert.rejects(restarted.read({ ...grant, lineage: "sibling" }, "mail.list", {}), { code: "throttled" });
+  assert.equal(calls.length, 2);
+  await restarted.read({ ...grant, identity: { ...grant.identity, oid: "another" } }, "mail.list", {});
+  t.mock.timers.tick(60_001);
+  await restarted.read(grant, "mail.list", {});
+  const rows = sql.exec("SELECT * FROM mail_quota");
+  assert.doesNotMatch(JSON.stringify(rows), /tenant|subject|synthetic|another/);
+  assert.ok(rows.every(row => row.requests === 1));
+  assert.equal(calls.length, 4);
+});
+
+test("a long Retry-After on a later page blocks the mailbox across restart without losing page state", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_800_000_000_000 });
+  let throttled = true;
+  const { reader, grant, store, sql, calls } = fixture(t, request => {
+    if (request.url !== next) return Response.json({ value: [wire], "@odata.nextLink": next });
+    if (throttled) return new Response("PRIVATE", { status: 429, headers: { "Retry-After": "90" } });
+    return Response.json({ value: [] });
+  });
+  const page = await reader.read(grant, "mail.list", {});
+  assert.equal(page.complete, false);
+  await assert.rejects(reader.read(grant, "mail.list", {}, page.cursor), { code: "throttled", retryAfterSeconds: 90 });
+  const restarted = new MailReader(() => store, sql);
+  await assert.rejects(restarted.read({ ...grant, lineage: "other" }, "mail.list", {}), { code: "throttled" });
+  assert.equal(calls.length, 2);
+  throttled = false;
+  t.mock.timers.tick(90_000);
+  assert.equal((await restarted.read(grant, "mail.list", {}, page.cursor)).complete, true);
+});
+
+test("transient read retries re-enter dispatch with the same typed request and a finite budget", async t => {
+  const { reader, grant, calls, dispatches } = fixture(t, () => new Response(null, { status: 503 }));
+  await assert.rejects(reader.read(grant, "mail.list", {}), { code: "throttled" });
+  assert.equal(dispatches(), 3);
+  assert.equal(calls.length, 3);
+  assert.equal(new Set(calls.map(call => call.url)).size, 1);
+});
