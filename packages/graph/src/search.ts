@@ -14,6 +14,8 @@ const columns = new Map([
   ["calendar.personal.namedEvents", "subject"],
   ["calendar.personal.view", "subject"],
   ["calendar.personal.namedView", "subject"],
+  ["excel.worksheets.list", "name"],
+  ["excel.tables.list", "name"],
   ["files.drives.list", "name"],
   ["files.drive.root.children.list", "name"],
   ["files.drive.item.children.list", "name"],
@@ -33,6 +35,7 @@ const columns = new Map([
   ["tasks.planner.myDay", "title"],
   ["tasks.planner.planTasks", "title"],
   ["tasks.planner.bucketTasks", "title"],
+  ["teams.primaryChannel", "displayName"],
 ]);
 
 const revision = "1";
@@ -43,7 +46,7 @@ const source = z.strictObject({
   cursor: cursor.optional(),
 });
 const request = z.strictObject({
-  query: z.string().min(1).max(256),
+  query: z.string().min(1).max(256).meta({ maxLength: 128 }),
   limit: z.int().min(1).max(5),
   sources: z.array(source).min(1).max(4),
 });
@@ -65,10 +68,12 @@ function available(grant: GraphGrant, registered: readonly ReadContract[]) {
   grant.recheck();
   const contracts = new Map<string, ReadContract>();
   for (const contract of registered) {
-    if (!isReadContract(contract) || contracts.has(contract.right.id)) throw new GraphError("unavailable");
+    if (!isReadContract(contract) || contracts.has(contract.right.id) || contract.right.id === rights[0].id ||
+      operations.some(o => o.op === contract.right.id)) throw new GraphError("unavailable");
     contracts.set(contract.right.id, contract);
   }
   const selected = new Map(grant.rights.map(right => [right.id, right]));
+  if (selected.size !== grant.rights.length) throw new GraphError("unavailable");
   const catalog: Right[] = [rights[0], ...registered.map(c => c.right)];
   const active = reachable(catalog.filter(right => {
     const saved = selected.get(right.id);
@@ -110,12 +115,18 @@ export function searchOperation(grant: GraphGrant, registered: readonly ReadCont
       "Read one page of up to 1–5 rows per source, or one specified item. " +
       "Scans match literal text in the listed field. Native search may match other permitted fields. " +
       "Repeat the same query, limit and source args with that source’s cursor. " +
-      "Check each status (end, more, partial or failed). Only the selected reads are covered.",
+      "Check each status (end, more, partial or failed). Only listed sources are covered. " +
+      "The search covers one specified target per operation, without following links or scanning nested content." +
+      (sources.has("mail.search") ? " Native mail matches sender, subject or body up to 1,000 results." : "") +
+      ([...sources.keys()].some(op => op.startsWith("excel.")) ?
+        " Workbook name scans open temporary unsaved sessions and cannot page. A full page is partial." : ""),
     args: schema, result,
     sources: [...sources.values()].map(({ op, mode, field }) => ({ op, mode, field })),
     example: { query: "project", limit: 3, sources: [{ op: first.op, args }] },
   } as const;
 }
+
+export type SearchOperation = NonNullable<ReturnType<typeof searchOperation>>;
 
 function prepare(raw: unknown, available: Map<string, Source>) {
   const parsed = request.safeParse(raw);
@@ -195,7 +206,7 @@ function matches(entry: Source, page: Page, term: string) {
   return [...hits.values()];
 }
 
-export async function search(grant: GraphGrant, reader: MailReader, registered: readonly ReadContract[],
+export async function search(grant: GraphGrant, reader: Pick<MailReader, "read">, registered: readonly ReadContract[],
   store: CursorStore, args: unknown, signal?: AbortSignal) {
   function check() {
     signal?.throwIfAborted();
@@ -211,6 +222,7 @@ export async function search(grant: GraphGrant, reader: MailReader, registered: 
       return grant.dispatch(id, prepare);
     },
   };
+  const term = fold(query);
   const items: Hit[] = [];
   const coverage: Coverage[] = [];
   for (const { entry, cursor: prior, input } of reads) {
@@ -223,7 +235,8 @@ export async function search(grant: GraphGrant, reader: MailReader, registered: 
       check();
       const page = await reader.read(scoped, op, input, next, signal);
       check();
-      const hits = matches(entry, page, fold(query));
+      if (page.items.length > info.limit) throw new GraphError("too_large");
+      const hits = matches(entry, page, term);
       if (page.cursor) {
         const expiresAt = Date.now() + ttl;
         const value = JSON.stringify({ type: "search-v1", binding: key, cursor: page.cursor, expiresAt });
@@ -231,7 +244,9 @@ export async function search(grant: GraphGrant, reader: MailReader, registered: 
         if (!cursor.safeParse(token).success) throw new GraphError("provider_error");
         coverage.push({ ...info, status: "more", cursor: token });
       } else {
-        coverage.push({ ...info, status: page.complete ? "end" : "partial" });
+        // Non-paging workbook sessions cannot prove exhaustion at the row cap.
+        const capped = op.startsWith("excel.") && page.items.length === limit;
+        coverage.push({ ...info, status: page.complete && !capped ? "end" : "partial" });
       }
       items.push(...hits);
     } catch (error) {

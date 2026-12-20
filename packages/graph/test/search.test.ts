@@ -97,7 +97,8 @@ test("only explicitly supported registered reads with reachable producers are di
   const all = searchOperation(full, extraReads);
   assert.ok(all);
   assert.deepEqual(all, searchOperation(full, extraReads.toReversed()));
-  assert.equal(all.sources.length, 24);
+  assert.equal(all.sources.length, 27);
+  assert.equal(new Set(all.sources.map(s => s.op.split(".")[0])).size, 10);
   for (const source of all.sources) {
     if (source.op === mail.op) continue;
     const c = contract(source.op);
