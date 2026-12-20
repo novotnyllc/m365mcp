@@ -353,7 +353,8 @@ const mailboxResolutions: readonly Resolution[] = [
     "Both versions page the same base attachment metadata for one message under Mail.Read without content or expansion.",
     "beta:me.messages.ListAttachments"),
   ...select("mail.attachments.inFolder", "v1.0:me.mailFolders.messages.ListAttachments",
-    "Both Mail.Read routes require the same folder and message and support the same attachment metadata and page limit.",
+    "Both Mail.Read routes support the same folder and message, $top and id, name, contentType, size and isInline. " +
+    "Keep the v1.0 message ID and parentFolderId checks around every page.",
     "beta:me.mailFolders.messages.ListAttachments"),
   ...select("mail.folders.get", "beta:me.GetMailFolders",
     "Only beta exposes wellKnownName to identify a default folder independently of its localized display name."),
@@ -380,6 +381,8 @@ const mailboxResolutions: readonly Resolution[] = [
     "Beta adds localized folder identification through wellKnownName. Return protected references for the reviewed folder only."),
   ...select("mail.folders.childTargets", "beta:me.mailFolders.ListChildFolders",
     "Beta adds wellKnownName. Verify each parentFolderId and return a protected reference to the child."),
+  ...select("mail.folders.messages", "beta:me.mailFolders.ListMessages",
+    "Use the beta folder detail reference and verify parentFolderId for each new message reference. The stable core list stays separate."),
   ...select("mail.messages.targets", "beta:me.ListMessages",
     "Pair the pending beta list with its same-version metadata review. Expose flags and category labels with protected IDs only."),
   ...change("mail.folders.create", "v1.0:me.CreateMailFolders",
