@@ -5,6 +5,12 @@ export type ReadOnlyNavigation = {
   parent: string; property: string; resource: string; methods: readonly string[];
 };
 
+export function inheritedOwner({ parent, property, resource }: ReadOnlyNavigation) {
+  if (parent === "virtualEventSession" && property === "attendanceReports" && resource === "meetingAttendanceReport") {
+    return "onlinemeetingbase";
+  }
+}
+
 function section(page: string, heading: string) {
   const matches = page.split(/\r?\n(?=## )/).filter(part => part.split(/\r?\n/, 1)[0]?.trim() === "## " + heading);
   assert(matches.length === 1 && matches[0], "missing or ambiguous " + heading);
@@ -118,14 +124,27 @@ export function assertReadOnlyNavigation(evidence: Evidence, source: Source, exp
   const slug = targetSlug(source.version, expected);
   const page = evidence.resourcePages?.get(prefix + slug + ".md");
   assert(owner && page, "missing read-only resource evidence");
-  const rows = section(owner, stream ? "Properties" : "Relationships").map(line => line.split("|").map(cell => cell.trim()))
+  const base = inheritedOwner(expected);
+  let declaration = owner;
+  if (base) {
+    const reference = "[onlineMeetingBase](../resources/onlinemeetingbase.md).";
+    const inherited = evidence.resourcePages?.get(prefix + base + ".md");
+    const props = section(owner, "Relationships").filter(line => line.split("|")[1]?.trim() === property);
+    assert(inherited && owner.includes("Inherits from " + reference) && props.length === 1 &&
+      props[0] === "|attendanceReports|[meetingAttendanceReport](../resources/meetingattendancereport.md) collection|" +
+        "Attendance reports of this virtual event session. Inherited from " + reference + "|", "changed attendance inheritance");
+    declaration = inherited;
+  }
+  const rows = section(declaration, stream ? "Properties" : "Relationships").map(line => line.split("|").map(cell => cell.trim()))
     .filter(fields => fields[1] === property);
   const row = rows[0];
   assert(rows.length === 1 && row?.[2] && /(?:^|\. +)Read-only\.(?: |$)/.test(row[3] ?? ""), "missing read-only relationship " + property);
   const type = /^\[([\w]+)\]\((?:\.\.\/resources\/)?([\w]+)\.md\)( collection)?$/.exec(row[2]);
-  // Stable notebook and section group tables capitalize the link label.
-  const label = source.version === "v1.0" && ["notebook", "sectionGroup", "group"].includes(parent) &&
-    ["onenote", "sectionGroup", "onenoteSection"].includes(resource) ? resource.charAt(0).toUpperCase() + resource.slice(1) : resource;
+  // A few pinned relationship tables capitalize the Markdown link label.
+  const capital = (source.version === "v1.0" && ["notebook", "sectionGroup", "group"].includes(parent) &&
+    ["onenote", "sectionGroup", "onenoteSection"].includes(resource)) ||
+    (source.version === "beta" && parent === "group" && resource === "endpoint");
+  const label = capital ? resource.charAt(0).toUpperCase() + resource.slice(1) : resource;
   assert(stream ? row[2] === "Stream" : type?.[1] === label && type[2]?.toLowerCase() === slug &&
     Boolean(type[3]) === (post || member), "changed relationship type " + property);
   checkMethods(page, expected, source, evidence);

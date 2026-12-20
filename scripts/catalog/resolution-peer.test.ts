@@ -1,0 +1,44 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { calendarMemberLookup, sharedCalendarReads } from "../../packages/graph/src/reads/calendar-shared.ts";
+import { memberLookup, sharedPeopleReads } from "../../packages/graph/src/reads/people-shared.ts";
+import type { Source } from "./families.ts";
+import { peerEvidence } from "./resolution-peer.ts";
+import { directory } from "./resolution-shared-mail.ts";
+import type { Transport } from "./resolution.ts";
+
+const all = [calendarMemberLookup, memberLookup, ...sharedCalendarReads, ...sharedPeopleReads].map(c => c.transport);
+const registry = new Map(all.map(t => [t.id, t]));
+const member = "v1.0:users.user.GetUser";
+const folder = registry.get("people.shared.folder")!.operationId;
+const calendar = "v1.0:users.GetCalendar";
+const pages = new Map([["v1.0:api/user-get.md", ["User.Read.All"]], [folder, ["Contacts.Read.Shared"]],
+  ["v1.0:api/calendar-get.md#" + calendar, ["Calendars.Read.Shared"]]]);
+function verify(t: Transport, scopes = pages, available = registry) {
+  const source = { id: t.path === "/users" ? directory : t.operationId } as Source;
+  return peerEvidence(t, source, available, id => ({ group: { status: "review", effect: "read" },
+    source: { id, version: "v1.0", topic: "Cross-workload review", subgroup: "directory", operationId: "users.user.GetUser",
+      selector: "users", grouped: [], body: false, unusual: false, parameters: [], kind: "operation", method: "GET", path: "/users/{user-id}", documentation: ["user-get"],
+      scopes: [id === member ? "User.Read.All" : id === folder ? "Contacts.Read.Shared" : "Calendars.Read.Shared"] } as Source }), scopes);
+}
+test("delegation preserves the active member and independently authorized parent checks", () => {
+  for (const t of all) {
+    const ids = verify(t);
+    const p = JSON.parse(t.preconditions);
+    if (p.sharedMember) assert.equal(ids, undefined);
+    else {
+      assert.equal(ids?.[0], member);
+      assert.throws(() => verify(t, new Map()));
+      assert.throws(() => verify(t, pages, new Map()));
+    }
+    for (const change of [{ sharedHelpers: [] }, { consumes: {} }, { args: { userId: "id" } }]) {
+      assert.throws(() => verify({ ...t, preconditions: JSON.stringify({ ...p, ...change }) }));
+    }
+    assert.throws(() => verify({ ...t, authority: "mail.shared.lookup" }));
+  }
+  for (const [id, parent] of [["calendar.shared.event", calendar], ["people.shared.contact", folder]] as const) {
+    const t = registry.get(id)!;
+    assert.deepEqual(verify(t), [member, parent]);
+    assert.throws(() => verify(t, new Map([["v1.0:api/user-get.md", ["User.Read.All"]]])));
+  }
+});

@@ -210,3 +210,36 @@ test("range sort requires the corroborated range owner and preserves the documen
   input.apiRequests.set(api, new Set(["POST /me/drive/items/{}/workbook/worksheets/{}/usedRange/sort"]));
   assert.throws(() => eligibility(input), /child action/);
 });
+
+test("a session report requires both documented inheritance and the base read-only declaration", () => {
+  const path = "/solutions/virtualEvents/webinars/{virtualEventWebinar-id}/sessions/{virtualEventSession-id}/attendanceReports";
+  const source = { ...row, topic: "Meetings", path, method: "POST", body: true };
+  const parent = "beta:resources/virtualeventsession.md";
+  const base = "beta:resources/onlinemeetingbase.md";
+  const type = "microsoft.graph.meetingAttendanceReport";
+  const reference = "[onlineMeetingBase](../resources/onlinemeetingbase.md).";
+  const props = "## Relationships\n|attendanceReports|[meetingAttendanceReport](../resources/meetingattendancereport.md) collection|";
+  const basePage = props + "The attendance reports of an online meeting. Read-only.|";
+  const input = {
+    sources: [source], pageScopes: new Map(),
+    models: new Map([[source.id, { parent: "microsoft.graph.virtualEventSession", request: type, response: type, target: type + "CollectionResponse" }]]),
+    resourcePages: new Map([
+      [parent, "Inherits from " + reference + "\n" + props + "Attendance reports of this virtual event session. Inherited from " + reference + "|"],
+      [base, basePage],
+      ["beta:resources/meetingattendancereport.md", table + "|[List](../api/meetingattendancereport-list.md)|Reports|List.|\n" +
+        "|[Get](../api/meetingattendancereport-get.md)|Report|Get.|"],
+    ]),
+    apiRequests: new Map([
+      ["beta:api/meetingattendancereport-list.md", new Set(["GET /me/onlineMeetings/{}/attendanceReports"])],
+      ["beta:api/meetingattendancereport-get.md", new Set(["GET /me/onlineMeetings/{}/attendanceReports/{}"])],
+    ]),
+  };
+  const [decision] = eligibility(input);
+  assert.equal(decision?.kind, "excluded");
+  assert(decision?.evidence?.includes(base));
+  input.resourcePages.set(base, basePage.replace("Read-only.", "Writable."));
+  assert.throws(() => eligibility(input), /read-only/);
+  input.resourcePages.set(base, basePage);
+  input.resourcePages.set(parent, props + "Reports.|");
+  assert.throws(() => eligibility(input), /inheritance/);
+});

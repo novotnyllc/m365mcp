@@ -469,13 +469,49 @@ for (const [format, create] of [["docx", true], ["pptx", true], ["text", true], 
       return outcome;
     }
     assert.deepEqual(await run(Response.json(sparse, { status }), Response.json(full)), { status: "Completed" });
-    for (const patch of [{ parentReference: { ...parentReference, driveId: undefined } },
-      { parentReference: { ...parentReference, id: undefined } }, { parentReference: { ...parentReference, siteId: webId } },
-      { parentReference: { ...parentReference, path: "/drive/root:/Moved" } },
-      { eTag: undefined }, { cTag: undefined }, { "@odata.etag": '"different"' }, { shared: {} }, { remoteItem: {} },
-      { file: {} }, { sharepointIds: null }, { sharepointIds: { ...metadata.sharepointIds, listId: undefined } },
+    const partial = [{ parentReference: { ...parentReference, driveId: undefined } },
+      { parentReference: { ...parentReference, id: undefined } }, { eTag: undefined }, { cTag: undefined },
+      { file: {} }, { sharepointIds: { ...metadata.sharepointIds, listId: undefined } }];
+    for (const patch of partial) {
+      const receipt = Response.json({ ...sparse, ...patch }, { status });
+      assert.deepEqual(await run(receipt, create ? undefined : Response.json(full)), { status: create ? "Unknown" : "Completed" });
+    }
+    for (const patch of [{ parentReference: { ...parentReference, siteId: webId } },
+      { parentReference: { ...parentReference, driveId: "b!other" } }, { parentReference: { ...parentReference, id: "other" } },
+      { parentReference: { ...parentReference, path: "/drive/root:/Moved" } }, { file: { mimeType: "wrong" } },
+      { "@odata.etag": '"different"' }, { shared: {} }, { remoteItem: {} }, { sharepointIds: null },
       ...(!create ? [{ id: "another" }, { eTag: metadata.eTag }, { cTag: "content" }] : [])]) {
       assert.deepEqual(await run(Response.json({ ...sparse, ...patch }, { status })), { status: "Unknown" });
+    }
+    if (!create) {
+      const minimum = { id: full.id, name: full.name, size: full.size, file: {} };
+      assert.deepEqual(await run(Response.json(full)), { status: "Completed" });
+      for (const patch of [{ eTag: metadata.eTag }, { cTag: "content" },
+        { parentReference: { ...parentReference, driveId: "b!other" } },
+        { parentReference: { ...parentReference, id: "another" } }, { parentReference: { ...parentReference, siteId: webId } },
+        { sharepointIds: { ...full.sharepointIds, listId: tid } }]) {
+        assert.deepEqual(await run(Response.json({ ...full, ...patch })), { status: "Unknown" });
+      }
+      for (const patch of [{}, { parentReference: { siteId } }, { sharepointIds: full.sharepointIds },
+        { "@odata.etag": full.eTag }, { parentReference: { id: parentReference.id, driveId } }]) {
+        assert.deepEqual(await run(Response.json({ ...minimum, ...patch }), Response.json(full)), { status: "Completed" });
+      }
+      for (const patch of [{ name: "wrong.txt" }, { size: minimum.size + 1 }, { id: "other" }, { file: undefined },
+        { parentReference: { name: "other" } }, { parentReference: { siteId: webId } },
+        { sharepointIds: { listId: siteId } }, { cTag: "content" }, { cTag: "bad\n" }, { "@odata.etag": metadata.eTag }]) {
+        assert.deepEqual(await run(Response.json({ ...minimum, ...patch })), { status: "Unknown" });
+      }
+      for (const patch of [{ eTag: metadata.eTag }, { cTag: "content" }, { sharepointIds: undefined },
+        { parentReference: { ...parentReference, id: "another" } }, { parentReference: { ...parentReference, driveId: "b!different" } }]) {
+        assert.deepEqual(await run(Response.json(minimum), Response.json({ ...full, ...patch })), { status: "Unknown" });
+      }
+      for (const tag of [metadata.eTag, '"drift"', full.eTag]) {
+        const receipt = Response.json(minimum, { headers: { etag: tag } });
+        assert.deepEqual(await run(receipt, tag === metadata.eTag ? undefined : Response.json(full)),
+          { status: tag === full.eTag ? "Completed" : "Unknown" });
+      }
+      assert.deepEqual(await run(Response.json(minimum), Response.redirect("https://example.invalid")), { status: "Unknown" });
+      assert.deepEqual(await run(Response.json(minimum), Response.json(minimum)), { status: "Unknown" });
     }
     for (const patch of [{ eTag: '"changed"' }, { cTag: "other" }, { sharepointIds: undefined },
       { id: "unrelated" }, { size: full.size + 1 }, { file: {} }, { shared: {} }, { "@odata.etag": '"changed"' },

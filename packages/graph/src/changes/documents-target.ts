@@ -106,8 +106,9 @@ export function checkSparseReceipt(data: Record<string, unknown>, expected: {
     object(data.file) && data.file.mimeType === (expected.format === "text" ? "text/plain" : documentMime[expected.format]));
 }
 
-// A sparse create response may supply only the new ID, name, size and
-// file facet. Never turn a bad response into a different target or a retry.
+// The minimum receipt identifies the exact item, name, size and file facet.
+// For a TXT update the reviewed item already pins its drive, parent, realm
+// and old versions. Check every supplied field before allowing one GET.
 function uploadReceipt(data: Record<string, unknown>, expected: Expected) {
   const { item, drive, name, size, format, create } = expected;
   check(create || !item.root && format === "text" && data.id === item.id &&
@@ -120,7 +121,7 @@ function uploadReceipt(data: Record<string, unknown>, expected: Expected) {
     ["remoteItem", "shared", "deleted", "malware", "pendingOperations", "specialFolder", "bundle",
       "audio", "video", "image", "photo", "package", "root", "folder"].every(key => data[key] == null));
   if ("eTag" in data) check(typeof data.eTag === "string" && /^"[!#-~]{1,512}"$/.test(data.eTag));
-  if ("cTag" in data) check(typeof data.cTag === "string" && data.cTag.length > 0 && data.cTag.length <= 512);
+  if ("cTag" in data) check(typeof data.cTag === "string" && /^[^\p{Cc}\p{Cs}]{1,512}$/u.test(data.cTag));
   if ("mimeType" in file) check(file.mimeType === (format === "text" ? "text/plain" : documentMime[format]));
   if ("sharepointIds" in data) {
     check(object(ids));
@@ -131,14 +132,18 @@ function uploadReceipt(data: Record<string, unknown>, expected: Expected) {
   }
   if ("parentReference" in data) {
     check(object(parent) && parent.shareId == null && (parent.driveType == null || parent.driveType === "business"));
-    if (create && !item.root && "name" in parent) check(parent.name === item.name);
+    if (!item.root && "name" in parent) {
+      if (create) check(parent.name === item.name);
+      else if (item.parentPath !== "/") check(parent.name === item.parentPath.split("/").at(-1));
+    }
     if ("driveId" in parent) check(parent.driveId === drive);
     if ("id" in parent) check(parent.id === parentId);
     if ("path" in parent) check(parentPath(parent, drive) === folderPath(item, create));
     if (identifiers.guid.safeParse(parent.siteId).success) {
-      if ("sharepointIds" in data) check(fileRealm(data, expected.tenant, { driveId: drive, parentId }));
+      if (!create) check(typeof parent.siteId === "string" && parent.siteId.toLowerCase() === item.siteId);
+      else if ("sharepointIds" in data) check(fileRealm(data, expected.tenant, { driveId: drive, parentId }));
       else {
-        check(item.root || !create);
+        check(item.root);
         checkSparseReceipt(data, { drive, parentId, siteId: item.siteId, path: folderPath(item, create), format });
       }
     } else if (parent.siteId != null) {
@@ -147,14 +152,21 @@ function uploadReceipt(data: Record<string, unknown>, expected: Expected) {
         (item.site === null || item.site === parsed.data));
     }
   }
-  if (!create) check(object(parent) && identifiers.guid.safeParse(parent.siteId).success);
   return id;
+}
+
+function responseTag(response: Response, data: Record<string, unknown>) {
+  const tags = [data.eTag];
+  if (response.headers.has("etag")) tags.push(response.headers.get("etag"));
+  if ("@odata.etag" in data) tags.push(data["@odata.etag"]);
+  const tag = tags.find(value => value !== undefined);
+  check(tags.every(value => value === undefined || value === tag && typeof value === "string" && /^"[!#-~]{1,512}"$/.test(value)));
+  return tag;
 }
 
 export async function savedMetadata(response: Response, status: number) {
   const data = await graphObject(response, status);
-  if (response.headers.has("etag")) check(response.headers.get("etag") === data.eTag);
-  if ("@odata.etag" in data) check(data["@odata.etag"] === data.eTag);
+  check(responseTag(response, data) === data.eTag);
   return data;
 }
 
@@ -169,19 +181,21 @@ export async function outcome(response: Response, expected: Expected,
     }
     return { status: "Unknown" } as const;
   }
-  let data = await savedMetadata(response, status);
+  let data = await graphObject(response, status);
   const { item, tenant, drive, size, format, name, create } = expected;
-  const sparseText = !create && !item.root && format === "text" && !("sharepointIds" in data);
+  const textUpdate = !create && !item.root && format === "text";
+  const tag = responseTag(response, data);
+  check(textUpdate ? tag !== item.eTag : tag === data.eTag);
   const bound = create ? { driveId: drive, parentId: item.id } :
-    sparseText ? { driveId: drive, parentId: item.parentId } : undefined;
-  if (create || sparseText) {
+    textUpdate ? { driveId: drive, parentId: item.parentId } : undefined;
+  if (create || textUpdate) {
     const id = uploadReceipt(data, expected);
     const parent = data.parentReference;
     // A GET can complete missing evidence, never override contradictory evidence.
     if (!object(parent) || !parent.id || !parent.driveId || !parent.path || !fileRealm(data, tenant, bound) ||
         !data.eTag || !data.cTag || !fileEvidence(data, tenant, bound)) {
       const saved = await getSaved(id);
-      check(saved.id === id && (!("eTag" in data) || data.eTag === saved.eTag) &&
+      check(saved.id === id && (tag === undefined || tag === saved.eTag) &&
         (!("cTag" in data) || data.cTag === saved.cTag));
       if (object(parent) && parent.siteId != null && object(saved.parentReference) && saved.parentReference.siteId != null) {
         check(parent.siteId === saved.parentReference.siteId);

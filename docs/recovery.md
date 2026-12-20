@@ -26,10 +26,14 @@ On the original authorized connection, call `microsoft365_execute` with only `{"
 | `Proposed` | Review or cancel the pending change in the browser. |
 | `NotSent` | No dispatch occurred. Inspect the latest target before requesting a fresh review. |
 | `Rejected` | Graph refused the request. Resolve the reported problem or conflict before a fresh review. |
-| `Completed` | Use the returned message ID for the move or draft. Check the result in Outlook. |
+| `Completed` | Check the result in Outlook. Use the new message reference if present and still valid. |
 | `Accepted` | Graph accepted a new send for processing. Delivery remains unconfirmed. Do not send again. |
 | `Unknown` | Dispatch may be in progress or the final result could not be verified. Stop dependent work. |
 | `Unavailable` | The connection cannot retrieve the receipt. The effect may still have happened. |
+
+**After an outage**, check status on the original connection before reconnecting. A completed change can outlast its [message reference](permissions.md#using-mail-references). The reference expires within ten minutes even when the receipt remains available. If the reference is missing or expired, locate the item in Outlook or repeat an authorized read. Never repeat the change to obtain a new reference.
+
+If an upgrade or rollback retired the connection, verify the result in Outlook before resuming. Reconnect and select the required choices again for future work. A new connection cannot recover prior receipts or approvals. Resume a read with fresh discovery and references. For a change known to be unsent, confirm the current target and request fresh approval.
 
 A lost response, interrupted result recording or unverifiable provider response can leave an unknown outcome even when Outlook changed. For example, a missing or transformed body in the response to a new draft, reply or body edit yields `Unknown`. Check the intended account in Outlook. Compare Sent Items against the recipients, time, subject and body. For a move inspect both folders. For a draft inspect Drafts, the conversation and the exact changed fields. A delayed sync or missing item cannot prove failure. Recheck status and keep uncertain work stopped.
 
