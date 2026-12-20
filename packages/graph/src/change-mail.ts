@@ -40,7 +40,7 @@ export function checkMail(spec: ChangeSpec) {
   requireMail(preflight);
   if (!mail && !settings && !notes) {
     requireMail(!/^\/me\/(?:messages|notes|outlook|mailFolders)(?:\/|$)/i.test(path) && !op.startsWith("mail.") && (!preflight.scope || preflight.scope === scope) &&
-      (!("parentField" in spec) || spec.parentField === "parentEntityId") && fields.every(key => key !== "subject" && !Object.hasOwn(mailInputs, key)));
+      (!("parentField" in spec) || spec.parentField === "parentEntityId" || spec.parentField === "planId") && fields.every(key => key !== "subject" && !Object.hasOwn(mailInputs, key)));
     return;
   }
   const getScope = preflight.scope ?? scope;
