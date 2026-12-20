@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { classify, review, type Source } from "../families.ts";
 import { reads } from "../../../packages/graph/src/reads/onenote.ts";
+import { mediaEvidence } from "../resolution-media.ts";
+import { notebookPair } from "../resolution-notebooks.ts";
 import { trustedReads } from "../resolution.ts";
 import { area, resolutions } from "./onenote.ts";
 
@@ -97,7 +99,7 @@ test("unknown owners, segments and methods stay unclassified", () => {
 test("OneNote metadata proofs keep both role hierarchies separate and preserve the alternate section page", () => {
   const transports = trustedReads(reads);
   assert.equal(transports.length, 22);
-  assert.equal(resolutions.length, 26);
+  assert.equal(resolutions.length, 27);
   assert.equal(new Set(resolutions.map(proof => proof.sourceId)).size, resolutions.length);
   for (const transport of transports) {
     const { id, path, operationId, documentation } = transport;
@@ -187,5 +189,34 @@ test("Only notebook creation uses the personal root without an existing notebook
       assert.ok(get && get.sourceId === "v1.0:me.onenote.GetNotebooks" && get.scope === "Notes.Create");
       assert.equal(JSON.parse(get.preconditions).userRole, "Owner");
     }
+  }
+});
+
+test("a resource read proves its page lookups independently under each notebook right", () => {
+  const proof = resolutions.find(row => row.sourceId === "v1.0:me.onenote.GetResourcesContent");
+  assert.ok(proof?.kind === "selected" && proof.siblings?.length === 1);
+  const shared = proof.siblings[0];
+  assert.ok(shared);
+  notebookPair(proof, shared);
+  const path = "/me/onenote/pages/{onenotePage-id}";
+  const scopes = ["Notes.Read", "Notes.Read.All"];
+  const lookup = (id: string) => {
+    const operationId = id.slice(5);
+    const row = operation("GET", path + (operationId.endsWith("Content") ? "/content" : ""));
+    assert.ok(row.kind === "operation");
+    return { group: { status: "review", effect: "read" },
+      source: { ...row, id, operationId, scopes, documentation: ["page-get"] } };
+  };
+  for (const candidate of [proof, shared]) {
+    const source = operation("GET", candidate.path);
+    const rules = JSON.parse(candidate.preconditions);
+    const verify = (preconditions: object, allowed = scopes): string[] | undefined => mediaEvidence({
+      ...candidate, id: candidate.transportId, operationId: "me.onenote.GetResourcesContent",
+      preconditions: JSON.stringify(preconditions),
+    }, { ...source, id: proof.sourceId }, new Map(), lookup, new Map([["v1.0:api/page-get.md", allowed]]));
+    assert.deepEqual(verify(rules), ["v1.0:me.onenote.GetPages", "v1.0:me.onenote.GetPagesContent"]);
+    assert.throws(() => verify(rules, scopes.filter(s => s !== candidate.scope)));
+    assert.throws(() => verify({ ...rules, binaryHelpers: rules.binaryHelpers.slice(1) }));
+    assert.throws(() => verify({ ...rules, consumes: JSON.parse((candidate === proof ? shared : proof).preconditions).consumes }));
   }
 });

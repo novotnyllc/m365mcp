@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { client } from "@m365mcp/broker/src/clients.ts";
 import { oid, tid } from "@m365mcp/broker/test/flow.mjs";
-import { changes } from "@m365mcp/graph/src/changes/calendar.ts";
-import { reads } from "@m365mcp/graph/src/reads/calendar.ts";
+import { changes, reminderChanges } from "@m365mcp/graph/src/changes/calendar.ts";
+import { reads, pendingCalendarReads } from "@m365mcp/graph/src/reads/calendar.ts";
 import { approvedChange } from "../src/approval-registrations.ts";
 import { setup } from "./effect-fixture.mjs";
 
@@ -161,4 +161,47 @@ for (const named of [false, true]) {
       }
     });
   }
+}
+
+for (const change of reminderChanges) {
+  const { op, label } = change.operation;
+  test(op + " discloses the reminder and timing limits in all three languages and rechecks before dispatch", async t => {
+    const view = "calendar.personal.reminders";
+    const producers = [...reads.filter(r => r.right.id === primary), ...pendingCalendarReads];
+    const { connect, preview, f, calls } = setup(t, producers, [approvedChange(change)]);
+    const now = Math.floor(Date.now() / 1000) * 1000;
+    const at = minutes => new Date(now + minutes * 60000).toISOString().replace(".000Z", "Z");
+    const time = minutes => ({ dateTime: at(minutes).slice(0, -1), timeZone: "UTC" });
+    const calendar = { id: "Calendar=", name: "Personal", color: "auto", owner: { address: "owner@example.org" },
+      changeKey: "Version1", canEdit: true, canShare: true, isDefaultCalendar: true, isSharedWithMe: false };
+    const event = { id: "Event=", subject: "Reminder <script>", type: "singleInstance", recurrence: null, isReminderOn: true,
+      isCancelled: false, isDraft: false, isAllDay: false, start: time(30), end: time(90), changeKey: "EventVersion", "@odata.etag": '"Tag"' };
+    const reminder = { eventId: event.id, eventSubject: event.subject, eventStartTime: event.start, eventEndTime: event.end,
+      reminderFireTime: time(-5), changeKey: "FirstReminderVersion", eventWebLink: "PRIVATE" };
+    f.graph = request => {
+      if (request.method === "POST") return new Response(null);
+      const path = new URL(request.url).pathname;
+      return Response.json(path.includes("/reminderView(") ? { value: [reminder] } : path.endsWith("/calendar") ? calendar : event);
+    };
+    const account = await connect([primary, view, op]);
+    const calendarId = (await account.read(primary)).items[0].id;
+    const eventId = (await account.read(view, { startDateTime: at(-10), endDateTime: at(100) })).items[0].eventId;
+    const snooze = op === "calendar.snoozeReminder";
+    const args = { calendarId, eventId, ...(snooze && { newReminderTime: at(10) }) };
+    const proposal = await account.propose({ op, args });
+    for (const [lang, expected, caution] of [["en", "Reminder time in UTC", "does not confirm"],
+      ["es", "Hora del recordatorio en UTC", "no confirma"], ["ja", "リマインダーの時刻（UTC）", "確認できません"]]) {
+      const page = await preview(await account.propose({ op, args }, proposal.intentId), {}, lang);
+      const html = await page.clone().text();
+      for (const literal of [label[lang], expected, caution, "Reminder &lt;script&gt;", "Event=", "owner@example.org",
+        time(-5).dateTime, ...(snooze ? [at(10)] : [])]) assert.ok(html.includes(literal), literal);
+      assert.doesNotMatch(html, /FirstReminderVersion|EventVersion|PRIVATE|ref_/);
+      if (lang === "ja") {
+        if (!snooze) reminder.changeKey = "NewReminderVersion";
+        await f.consent(page);
+      }
+    }
+    assert.equal(calls.filter(request => request.method === "POST").length, snooze ? 1 : 0);
+    if (snooze) assert.equal((await account.status(proposal.intentId)).status, "Accepted");
+  });
 }

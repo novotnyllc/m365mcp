@@ -25,6 +25,7 @@ const metadata = new Set(`
 for (let i = 1; i <= 25; i++) metadata.add("categoryDescriptions.category" + i);
 
 const specificMetadata = new Map<string, string[]>([
+  ["calendar.personal.reminders", ["eventStartTime", "eventEndTime", "reminderFireTime"].flatMap(field => [field + ".dateTime", field + ".timeZone"])],
   ["tasks.planner.personalActivity", ["lastAccessedInPastDay"]],
   ["mail.folders.delta", ["marker", "parentMarker"]],
   ["mail.messages.delta", ["marker"]],
@@ -65,6 +66,7 @@ const columnOptions = ["choice.choices", "choice.displayAs"];
 const partTitle = ["data.title", "data.dataVersion"];
 const messageFields = ["text", "mentions.mentionText", "attachments.name", "attachments.contentType"];
 const content = new Map<string, string[]>([
+  ["calendar.personal.reminders", ["eventSubject"]],
   ["excel.worksheet.usedRange.get", grid],
   ["excel.worksheet.range.get", grid],
   ["excel.table.range.get", grid],

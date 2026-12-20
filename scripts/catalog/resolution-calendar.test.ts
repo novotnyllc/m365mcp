@@ -117,3 +117,41 @@ test("event actions bind the exact actor, guarded event and notification decisio
     }
   }
 });
+
+test("a reminder action requires its own event reference and a complete fresh reminder view", () => {
+  const base = creation(false);
+  const [first] = base.preflights;
+  assert(first);
+  for (const calendarAction of ["dismissReminder", "snoozeReminder"]) {
+    const id = "calendar." + calendarAction;
+    const event: typeof first = { ...first, path: "/me/calendar/events/{event-id}", operationId: "me.calendar.GetEvents",
+      scope: "Calendars.Read", documentation: "event-get",
+      projection: JSON.stringify(["id", "subject", "start", "end", "changeKey", "isReminderOn",
+        "isDraft", "isCancelled", "isAllDay", "type", "seriesMasterId", "recurrence"]),
+      preconditions: JSON.stringify({ match: "eventId", etag: true, singleInstance: true, isReminderOn: true }) };
+    const view: typeof first = { ...first, operationId: "v1.0:api/user-reminderview.md#GET /me/reminderView(startDateTime='{}',endDateTime='{}')",
+      path: "/me/reminderView(startDateTime='{startDateTime}',endDateTime='{endDateTime}')", paging: "page" as const,
+      projection: JSON.stringify(["eventId", "eventSubject", "eventStartTime", "eventEndTime", "reminderFireTime", "changeKey"]),
+      documentation: "user-reminderview", preconditions: JSON.stringify({
+        match: "eventId", unique: true, changeKey: true, triggered: true, timeZone: "UTC", complete: true,
+      }) };
+    const binding = { guard: "calendar", role: "owner", timeZone: "UTC", ifMatch: true, calendarAction, status: 200,
+      fields: calendarAction === "snoozeReminder" ? ["newReminderTime"] : [],
+      consumes: { calendarId: { kind: "calendar.default", from: ["calendar.personal.default"] },
+        eventId: { kind: "calendar.reminderEvent", from: ["calendar.personal.reminders"] } } };
+    const t: ChangeTransport = { ...base, id, authority: id, operationId: "me.calendar.events.event." + calendarAction,
+      documentation: "event-" + calendarAction.toLowerCase(), path: event.path + "/" + calendarAction,
+      preflights: [first, event, view], preconditions: JSON.stringify(binding), projection: "[]" };
+    assert.equal(actionProof(t)?.checks[2]?.sourceId, view.operationId);
+    for (const invalid of [{ fields: ["attendees"] }, { consumes: {} }, { status: 202 }, { role: "attendee" },
+      { sendResponse: true }, { seriesMatch: true }, { ifMatch: false }]) {
+      assert.throws(() => actionProof({ ...t, preconditions: JSON.stringify({ ...binding, ...invalid }) }));
+    }
+    for (const invalid of [{ projection: "[]" }, { version: "beta" as const }, { path: view.path.replace("startDateTime", "StartDateTime") },
+      { preconditions: JSON.stringify({ ...JSON.parse(view.preconditions), complete: false }) }]) {
+      assert.throws(() => actionProof({ ...t, preflights: [first, event, { ...view, ...invalid }] }));
+    }
+    assert.throws(() => actionProof({ ...t, preflights: [first, event] }));
+    assert.throws(() => actionProof({ ...t, preflights: [first, { ...event, preconditions: "{}" }, view] }));
+  }
+});

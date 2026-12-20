@@ -266,8 +266,9 @@ const topics = new Map<string, Topic>([
     separate: true,
     title: { en: "Find Teams tabs", es: "Buscar pestañas de Teams", ja: "Teams のタブを確認" },
     impact: {
-      es: "Ver solo los nombres de pestañas del chat o canal seleccionado. Microsoft exige permiso para leer nombres y configuraciones de pestañas en todo Teams.",
-      ja: "選択したチャットまたはチャネルのタブ名だけを確認します。Microsoft は Teams 全体のタブ名と設定を読み取る権限を要求します。",
+      en: "Microsoft requires permission to read tab names and settings across Teams. This choice returns only names and protected references in the selected chat or channel.",
+      es: "Microsoft exige permiso para leer nombres y configuraciones de pestañas en todo Teams. Esta opción solo devuelve nombres y referencias protegidas del chat o canal seleccionado.",
+      ja: "Microsoft は Teams 全体のタブ名と設定を読み取る権限を要求します。ここでは選択したチャットまたはチャネルのタブ名と保護された参照だけを返します。",
     },
   }],
   ["teams.participantPresence", {
@@ -450,6 +451,13 @@ const individual = new Map<string, Topic>([
 function independent(title: Text, choices: Record<string, Topic["impact"]>) {
   for (const [id, impact] of Object.entries(choices)) individual.set(id, { title, separate: true, impact });
 }
+
+independent({ en: "Check upcoming reminders", es: "Consultar recordatorios", ja: "リマインダーを確認" }, {
+  "calendar.personal.reminders": {
+    es: "Ver los asuntos y horarios de tus eventos y cuándo están previstos los recordatorios, en periodos de hasta 31 días.",
+    ja: "最大 31 日間の自分の予定の件名と開始・終了時刻、リマインダーの設定時刻を確認します。",
+  },
+});
 
 independent({ en: "Read a shared primary calendar", es: "Consultar un calendario principal compartido", ja: "共有された既定の予定表を確認" }, {
   "calendar.shared.lookup": {

@@ -421,8 +421,8 @@ export const releasePins = {
     ["teams.reply","1","rCU9-9_M4UjycnfcibgSMe38zPjDk-75urorMp5MS4k",["ChannelMessage.Read.All"]],
     ["teams.chatViews","1","2p1HiQPbZNuRtD5pQ5SU1r2qbA5UvFnTIB5gizbeE6U",["Chat.ReadBasic"]],
     ["teams.pinnedMessages","1","GNP_0d4jLpgA3Sr8APkn35OZoa84MWMi4ns68NY-KwU",["Chat.Read"]],
-    ["teams.chatTabs","1","NA2cu8NDUfHvyw7flbAd-el8vnG3WSZBSUpDxOlnnM4",["TeamsTab.Read.All"]],
-    ["teams.channelTabs","1","YrxTVdHTfIqqnhb1rNozkpcFytp035rMIc-CeQ6I_YQ",["TeamsTab.Read.All"]],
+    ["teams.chatTabs","2","TIlUDsTB-rAWt8aeWhR8ozkXSLzVBF6d4YVn3RdLeMw",["TeamsTab.Read.All"]],
+    ["teams.channelTabs","2","qNk9opjloLQivukrNpwMH8wc-RShEIbjJFe1L6INGKk",["TeamsTab.Read.All"]],
     ["tasks.planner.groupPlanDelta","1","13E2l7oCwzfXeFmhqh5uNll_GbcNfV4zZtDhYVzn7t8",["Tasks.Read"]],
     ["tasks.planner.unifiedAssigned","1","qp0y8x1a_hNoIYJ262s0_iPc9JTtrohEnTketZJoGPs",["Tasks.Read"]],
     ["tasks.planner.unifiedPlans","1","rH1K8XQQ-ebSCUSegcNrS-_poFuu7C8l6D3QbCVRji8",["Tasks.Read"]],
@@ -617,6 +617,8 @@ export const releasePins = {
     ["files.text.replaceInRoot","5","4Nxt93kvDutHylPj1W02EMK9qtuoDxBpOQfOOEc6azo",["Files.ReadWrite"]],
     ["files.docx.replaceInRoot","5","pqPCA2f4UwmeZefZ9Bxv-DQ2SkCQN6ZIQFLpFyC8L-4",["Files.ReadWrite"]],
     ["files.pptx.replaceInRoot","5","YkCYMe3jvDzD8Bxu2YdVjGvY4mA6Ek4mURgPRzDCAnI",["Files.ReadWrite"]],
+    ["excel.comments.create","1","CMJnGKopVRm3R1dNgemKCre6IwFVgd-BXE2kuycHDus",["Files.ReadWrite"]],
+    ["excel.worksheets.add","1","OW0MADpfJeK45ptJwV8c4UFzpf6TNgQB0aUMEjaY99I",["Files.ReadWrite"]],
   ],
   programReads: [
     "calendar.groups.list",
@@ -855,5 +857,5 @@ export const releasePins = {
     ["teams.chats.programs","JIHjOPn5q83zJ3-I-O2WvHXuY20ST_N6Tb0qFhqCpSw",null,[]],
   ],
   search: "FaAfJZIpRXtQ91kkPnvFeXJMuKXzvrOhuiEi_m5AG6g",
-  authority: "49aWilyDk1jaEEN0IYEOhJtsYR2XwkFUjgEsm5tPwaE",
+  authority: "AauZodHhHWCU-btc-XDHpRA1cDJQUrDXQb_mcIHbLoA",
 } as const satisfies ReleasePins;

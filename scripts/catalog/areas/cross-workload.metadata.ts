@@ -79,6 +79,28 @@ for (const action of ["cancel", "commit", "renew"]) {
   });
 }
 
+// Only the records-management roots qualify. Keep label and content operations
+// outside this set even when they share a security path prefix.
+for (const [version, events, types] of [["v1.0", 948687, 948703], ["beta", 1551300, 1551316]] as const) {
+  add(version, { line: events, model: "security.triggersRoot",
+    reason: "The retention-event trigger root controls when records-management retention begins." },
+  "/security/triggers", { GET: "security.GetTriggers", PATCH: "security.UpdateTriggers", DELETE: "security.DeleteTriggers" });
+  add(version, { line: types, model: "security.triggerTypesRoot",
+    reason: "The retention-event type root defines the categories used for records-management triggers." },
+  "/security/triggerTypes", { GET: "security.GetTriggerTypes", PATCH: "security.UpdateTriggerTypes", DELETE: "security.DeleteTriggerTypes" });
+}
+
+add("beta", { line: 1421329, model: "template",
+  reason: "The template root holds device templates used for device onboarding in Microsoft Entra ID." },
+"/templates", { GET: "templates.template.GetTemplate", PATCH: "templates.template.UpdateTemplate" });
+add("beta", { line: 1439512, model: "workplace",
+  reason: "The workplace root manages tenant sensor devices, separate from user room and workspace discovery." },
+"/workplace", { GET: "workplace.workplace.GetWorkplace", PATCH: "workplace.workplace.UpdateWorkplace" });
+
+add("beta", { line: 1362465, model: "copilotSetting",
+  reason: "The Copilot settings root manages the people administration policy for enhanced personalization." },
+"/copilot/settings", { GET: "copilot.GetSettings", PATCH: "copilot.UpdateSettings", DELETE: "copilot.DeleteSettings" });
+
 export function administration(source: Source) {
   const row = reviewed.get(source.id);
   if (!row || source.kind !== "operation" || source.topic !== "Cross-workload review" ||
@@ -93,7 +115,7 @@ export function assertAdministrativeSources(sources: readonly Source[]) {
   assert.equal(new Set(entries.map(e => e.id)).size, reviewed.size, "review administrative sources");
   const fingerprint = entries.map(e => JSON.stringify([e.id, e.documentation, e.scopes])).sort();
   assert.equal(createHash("sha256").update(JSON.stringify(fingerprint)).digest("hex"),
-    "095423991dbd02e24ad9e9e241374085277bcafe6127bfc1f576a3c3494a51c9", "review administrative permissions and pages");
+    "78832fc99a51402e3d7c2f3c2f12e32a879ad5e7176ca6a35c8025ddab479e73", "review administrative permissions and pages");
 }
 
 export function assertAdministrativeModels(version: string, revision: string, yaml: string,
@@ -118,7 +140,7 @@ export function assertAdministrativeModels(version: string, revision: string, ya
     }
   }
   if (version === "beta") {
-    for (const name of ["exactMatchDataStoreBase", "exactMatchSessionBase"]) {
+    for (const name of ["exactMatchDataStoreBase", "exactMatchSessionBase", "copilotPeopleAdminSetting", "enhancedPersonalizationSetting"]) {
       evidence.set(name, schemas["microsoft.graph." + name]);
     }
   } else {
@@ -127,6 +149,6 @@ export function assertAdministrativeModels(version: string, revision: string, ya
     }
   }
   assert.equal(createHash("sha256").update(JSON.stringify([...evidence])).digest("hex"),
-    version === "beta" ? "bf09ba15f684ea62b836fd890adb1f8c37ab8e15e31145384898113079677d1e" :
-      "37891f79e6b8ac359d30ae042cbbe5715d6a6331b01521e2bdc9dcea67a41ff0", "review administrative routes and schemas");
+    version === "beta" ? "dd9a0fcf0e7542253f4f933aa4ff6c8afae7fc4b2842d6d6210f89792fa1ec17" :
+      "e4efc461726cb3ce9ac9842c855a73919ab707334bf2f732635593492d33df44", "review administrative routes and schemas");
 }

@@ -487,7 +487,7 @@ test("Teams rosters and message lists do not authorize presence or any of the th
   assert.deepEqual((await (await f.call(grant.access_token)).json()).rights.sort(), ids.sort());
 });
 
-test("Teams tab settings remain outside the two separate names-only options", () => {
+test("Teams tab settings remain outside the two separate tab reference options", () => {
   const tabs = pick("teams.chatTabs", "teams.channelTabs");
   const chatViews = pick("teams.chatViews", "teams.chat", "teams.pinnedMessages", ...tabs.map(row => row.id));
   const viewsOnly = select(chatViews);
@@ -500,6 +500,7 @@ test("Teams tab settings remain outside the two separate names-only options", ()
       assert.ok(html.includes(`value="${right.id}"`) && !html.includes(`value="${right.id}" checked`));
       const { description } = describeChoice(right, language);
       assert.match(description, /settings|configuraciones|設定/);
+      assert.match(description, /protected references|referencias protegidas|保護された参照/);
       assert.ok(html.includes(description));
     }
   }
@@ -819,4 +820,28 @@ test("direct membership cannot enable rosters or change history, and protected f
   }
   const grant = await f.connect([member]);
   assert.deepEqual((await (await f.call(grant.access_token)).json()).rights, [member]);
+});
+
+test("issuing protected tab references requires fresh consent even when the underlying scope stays the same", async t => {
+  const limits = new Map([
+    ["teams.chatTabs", "NA2cu8NDUfHvyw7flbAd-el8vnG3WSZBSUpDxOlnnM4"],
+    ["teams.channelTabs", "YrxTVdHTfIqqnhb1rNozkpcFytp035rMIc-CeQ6I_YQ"],
+  ]);
+  const parents = ["teams.joined", "teams.channels", "teams.chats"];
+  const ids = [...parents, ...limits.keys()];
+  const current = pick(...ids, "teams.primaryChannel");
+  const prior = current.map(r => limits.has(r.id) ? { ...r, revision: "1", limits: limits.get(r.id) } : r);
+  const f = configure(t, prior);
+  const original = await f.connect(ids);
+  const inspect = async grant => (await (await f.call(grant.access_token)).json()).rights.sort();
+  assert.deepEqual(await inspect(original), ids.toSorted());
+  f.options.rights = current;
+  f.restart();
+  assert.deepEqual(await inspect(original), parents.toSorted());
+  const fresh = await f.connect(ids);
+  assert.deepEqual(await inspect(fresh), ids.toSorted());
+  f.options.rights = prior;
+  f.restart();
+  assert.deepEqual(await inspect(original), parents.toSorted());
+  assert.deepEqual(await inspect(fresh), parents.toSorted());
 });

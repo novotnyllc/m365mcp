@@ -1,7 +1,7 @@
 import { assertEligibleCounterparts } from "./catalog/eligibility.ts";
 import { calendarDelegation, contactDelegation, sharedCalendar, sharedContacts } from "./catalog/provenance-delegated.ts";
 import { reviewedVersions } from "./catalog/resolution-versions.ts";
-import { selfEvidence } from "./catalog/provenance-self.ts";
+import { chatSelfEvidence, selfEvidence } from "./catalog/provenance-self.ts";
 import { modelIndex } from "./catalog/provenance-models.ts";
 import assert from "node:assert/strict";
 import { assertAdministrativeModels } from "./catalog/areas/cross-workload.metadata.ts";
@@ -17,7 +17,7 @@ import { functionSchema, functionEvidence } from "./catalog/provenance-functions
 import { documentationSource, families, type Area, type Evidence, type Source } from "./catalog/families.ts";
 import { evidenceChanges, evidenceReads } from "../packages/graph/src/registry.ts";
 import { resolvePending, resolveSources, trustedChanges, trustedReads, verifyCoverage, verifyPrerequisites, type Resolution } from "./catalog/resolution.ts";
-import { calendarEvidence, ownRootEvidence, placeEvidence, messageAttachmentEvidence, sharedInboxEvidence, noteEvidence, resourceEvidence, siteEvidence } from "./catalog/provenance-resources.ts";
+import { calendarEvidence, reminderEvidence, ownRootEvidence, placeEvidence, messageAttachmentEvidence, sharedInboxEvidence, noteEvidence, resourceEvidence, siteEvidence } from "./catalog/provenance-resources.ts";
 import { comparisons, entryPoints, reviewGroups } from "./catalog/resolution-groups.ts";
 import { provenance } from "./catalog/provenance.ts";
 import { scope } from "./catalog/scope.ts";
@@ -274,10 +274,14 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
   const sharedContactLinks = contactDelegation(file("../../../concepts/" + sharedContacts + ".md"));
   for (const { source } of [...functionLinks, ...sharedMailLinks, ...sharedContactLinks]) pageScopes.set(source.id, source.scopes);
   const placeLinks = versions.flatMap(v => placeEvidence(v, readFileSync(join(resourceDir(v), "../api/place-list.md"), "utf8"), evidence));
-  const selfLinks = versions.flatMap(v => selfEvidence(v, slug => readFileSync(join(resourceDir(v), "../api/" + slug + ".md"), "utf8"), evidence));
+  const selfLinks = versions.flatMap(v => {
+    const page = (slug: string) => readFileSync(join(resourceDir(v), "../api/" + slug + ".md"), "utf8");
+    return [...selfEvidence(v, page, evidence), chatSelfEvidence(v, page("chat-list"), evidence)];
+  });
   for (const link of selfLinks) pageScopes.set(link.key, [link.scope]);
   const rootLinks = [ownRootEvidence(file("../api/driveitem-get.md"), evidence)];
-  const resourceSources = [...resources, ...functionLinks, ...sharedMailLinks, ...sharedContactLinks, ...placeLinks, ...rootLinks].map(row => row.source);
+  const reminderLinks = versions.map(v => reminderEvidence(v, readFileSync(join(resourceDir(v), "../api/user-reminderview.md"), "utf8"), evidence));
+  const resourceSources = [...resources, ...functionLinks, ...sharedMailLinks, ...sharedContactLinks, ...placeLinks, ...rootLinks, ...reminderLinks].map(row => row.source);
   const siteLinks = versions.map(v => siteEvidence(v, readFileSync(join(resourceDir(v), "site.md"), "utf8"),
     readFileSync(join(resourceDir(v), "../api/site-get.md"), "utf8"), evidence));
   const noteLinks = versions.map(v => noteEvidence(v, readFileSync(join(resourceDir(v), "../api/page-get.md"), "utf8"), evidence));
@@ -292,7 +296,7 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
   const sharedCalendarLinks = calendarDelegation(file("../../../concepts/" + sharedCalendar + ".md"),
     { pageScopes, sources: sources.map(s => matrix.get(s.id) ?? s) });
   for (const link of sharedCalendarLinks) pageScopes.set(link.page, link.scopes);
-  const pins = { metadata: lock.metadata.commit, docs: lock.docs.commit, digest, resources, siteLinks, calendarLinks, noteLinks, functionLinks, attachmentLinks, sharedMailLinks, placeLinks, rootLinks, selfLinks, sharedContactLinks, sharedCalendarLinks };
+  const pins = { metadata: lock.metadata.commit, docs: lock.docs.commit, digest, resources, siteLinks, calendarLinks, noteLinks, functionLinks, attachmentLinks, sharedMailLinks, placeLinks, rootLinks, reminderLinks, selfLinks, sharedContactLinks, sharedCalendarLinks };
   if (mode === "--provenance") return {
     ...pins, candidates: provenance(evidence),
     locked: lock.selected.map(s => ({
