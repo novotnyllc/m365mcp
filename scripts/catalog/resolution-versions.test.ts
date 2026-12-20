@@ -67,3 +67,33 @@ test("version proofs fail on independent authority, projection, effect, paging, 
   Object.assign(h.decisions[3]!, { kind: "excluded" });
   assert.throws(h.apply, /version evidence/);
 });
+
+test("a documented alternate preserves the original selector, projection and both page permissions", () => {
+  const page = "api/photo.md";
+  const request = "GET /me/photo/$value";
+  const operation = page + "#" + request;
+  const scope = "User.Read";
+  const sources: Source[] = ["v1.0", "beta"].map(version => ({
+    kind: "documentation", id: version + ":" + operation, version, method: "GET", path: "/me/photo/$value",
+    request, documentation: "photo", scopes: [scope], subgroup: "profile", topic: "People",
+  }));
+  const groups = families([{ topic: "People", rules: [{ id: "profile", classify: () => ({
+    task: "read photo", target: "own", effect: "read" }) }] }], sources);
+  const t = { version: "v1.0", method: "GET", effect: "read", id: "people.photo", authority: "people.photo", scope,
+    operationId: "v1.0:" + operation, documentation: "photo", target: "me", path: "/me/photo/$value", projection: '{"photo":"string"}',
+    preconditions: '{"binary":"photo"}', paging: "single" } as const;
+  const decisions = [{ sourceId: t.operationId, kind: "omission" as const, transportId: t.id, evidence: t.documentation },
+    { sourceId: "beta:" + operation, kind: "pending" as const }];
+  const apiRequests = new Map(sources.map(s => [s.version + ":" + page, new Set([request])]));
+  const pageScopes = new Map(sources.map(s => [s.version + ":" + page, s.scopes]));
+  const digest = createHash("sha256").update(JSON.stringify([t])).digest("hex");
+  const apply = () => reviewedVersions(groups, decisions, { sources, pageScopes, apiRequests }, [t], pins, [
+    [operation, [t.id], digest, "Only the signed-in photo"],
+  ]);
+  assert.equal(apply()[1]?.kind, "alternate");
+  apiRequests.set("beta:" + page, new Set(["GET /users/{}/photo/$value"]));
+  assert.throws(apply, /documentation proof/);
+  apiRequests.set("beta:" + page, new Set([request]));
+  pageScopes.delete("v1.0:" + page);
+  assert.throws(apply, /documentation proof/);
+});

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { template } from "./docs.ts";
 import type { Evidence, families } from "./families.ts";
 import type { ChangeTransport, resolveSources, Transport } from "./resolution.ts";
 
@@ -11,6 +12,27 @@ type Review = readonly [operation: string, authorities: readonly string[], contr
 // digest covers the complete ordered transports, including each sibling's
 // independent authority, projection, request constraints and nested helpers.
 const pairs: readonly Review[] = [
+  ["me.GetPhotoContent", ["people.profile.image"],
+    "c0dfc100bbf54748c035d72cb619452ef540e992b1dfef4c8ceb87d51d573d09",
+    "Both user permission tables include User.Read. The signed-in photo returns binary content or 404 with no metadata or paging."],
+  ["me.contacts.GetPhotoContent", ["people.contacts.image"],
+    "98722928f877bb3a1f315bbb39ee0f0117835ed297dbf7419a2a492bb89cbcbc",
+    "Both contact tables require Contacts.Read. The same protected contact selects one photo and the result stays JPEG-only."],
+  ["api/profilephoto-get.md#GET /me/contactfolders/{}/contacts/{}/photo/$value", ["people.contacts.folderImage"],
+    "1c702abba485dbb1c62fd3c1be56b5733a95e59a8a39c9bdc36f4e8b33488166",
+    "Both pages spell the same contactfolders route and require Contacts.Read. Retain the custom folder and its protected contact."],
+  ["me.onlineMeetings.GetTranscriptsContent", ["meetings.transcripts.content"],
+    "f6218519787cf93b23ff687c91a81f31f7a7fd8fb059af0ef5e9cc0a11a959e9",
+    "Both transcript content sections support text/vtt with the same attribution restriction. Preserve the meeting and transcript chain without a fallback format."],
+  ["api/driveitem-search.md#GET /drives/{}/root/search(q='{}')", ["files.drive.root.search"],
+    "e8f8442e39f4f94e5b0e9d29d6358727f360fd0e25fbb326b5465b447af21a4a",
+    "Both document a drive-root search by q, select and top with nextLink paging. Preserve the drive reference, location and four metadata fields."],
+  ["me.ListNotes", ["mail.notes.list"],
+    "397ab7633b3d1e8f1e77ca267aeb40785d69c8256886eb92813868b2769a55fb",
+    "Both list signed-in notes and document select, top and nextLink. Expose only a note reference, subject and last modification time."],
+  ["me.onenote.GetPagesContent", ["onenote.text", "onenote.sharedText"],
+    "8aa58df6fea1e82a3d593135efbe414d03931156c886b66235272eb5de4e3c2a",
+    "Both pages document HTML at the content selector. Preserve the distinct owner and shared-page grants and their page issuers."],
   ["me.calendar.CreateEvents", ["calendar.appointment", "calendar.invite"],
     "6a89eab3ebbe5e540e8eecc23049c3c133a35664d09e48604a76d5b0dc4cffb9",
     "Default-calendar owner and attendee-free or invitation choices stay separate. Both requests return the new event with recurrence."],
@@ -67,6 +89,12 @@ const pairs: readonly Review[] = [
     "Both document the fields endpoint and If-Match. Verify the generic list, text column and item before changing Title alone."],
 ];
 
+// The beta notes collection is documented without a generated operation.
+// Keep the actual page key rather than inventing a beta operation ID.
+function alternateId(operation: string) {
+  return operation === "me.ListNotes" ? "beta:api/user-list-notes.md#GET /me/notes" : "beta:" + operation;
+}
+
 export function reviewedVersions(groups: ReturnType<typeof families>, decisions: Decision[],
   evidence: Evidence, transports: readonly (Transport | ChangeTransport)[],
   pins: { metadata: { "v1.0": { sha256: string }; beta: { sha256: string } }; docs: { sha256: string } },
@@ -81,8 +109,24 @@ export function reviewedVersions(groups: ReturnType<typeof families>, decisions:
   assert(byId.size === decisions.length && registry.size === transports.length, "duplicate version input");
 
   function match(t: Transport) {
-    const a = index.get("v1.0:" + t.operationId);
-    const b = index.get("beta:" + t.operationId);
+    const operation = t.operationId.replace(/^v1\.0:/, "");
+    const a = index.get("v1.0:" + operation);
+    const b = index.get(alternateId(operation));
+    if (a && b?.source.kind === "documentation") {
+      const request = template(t.method, t.path);
+      assert(t.version === "v1.0" && t.method === "GET" && t.effect === "read" && (a.source.kind === "documentation"
+          ? t.operationId === a.source.id && a.source.documentation === t.documentation && a.source.request === request
+          : operation === "me.ListNotes" && a.source.operationId === operation && a.source.path === t.path &&
+            a.source.method === t.method && a.source.documentation.includes(t.documentation)) &&
+        b.source.documentation === t.documentation && b.source.request === request &&
+        a.group === b.group && a.group.status === "review" && [a.source, b.source].every(s => {
+          const page = s.version + ":api/" + t.documentation + ".md";
+          return s.scopes.includes(t.scope) &&
+            evidence.apiRequests?.get(page)?.has(request) && evidence.pageScopes.get(page)?.includes(t.scope) &&
+            !evidence.unsupported?.has(page);
+        }), "different documentation proof " + t.id);
+      return b.source.id;
+    }
     assert(a && b && a.group === b.group && a.group.status === "review" &&
       a.source.kind === "operation" && b.source.kind === "operation", "different version family " + t.id);
     const left = a.source;
@@ -104,15 +148,21 @@ export function reviewedVersions(groups: ReturnType<typeof families>, decisions:
   }
   for (const [operation, authorities, digest, reason] of reviews) {
     const primary = byId.get("v1.0:" + operation);
-    const other = byId.get("beta:" + operation);
-    assert(primary?.kind === "selected" && primary.transportId && other?.kind === "pending" && reason.trim(),
+    const other = byId.get(alternateId(operation));
+    const documented = operation.startsWith("api/");
+    assert(primary?.kind === (documented ? "omission" : "selected") && primary.transportId && other?.kind === "pending" && reason.trim(),
       "overlapping or unverified alternate " + operation);
     assert.deepEqual([primary.transportId, ...(primary.siblings ?? [])], authorities, "authority set changed " + operation);
     const helpers = new Set<string>();
     const contracts = authorities.map(id => {
       const t = registry.get(id);
-      assert(t && "role" in t && t.role === "change" && t.operationId === operation && t.authority === id &&
-        t.documentation === primary.evidence && match(t) === other.sourceId, "unverified change " + id);
+      assert(t && t.operationId === (documented ? primary.sourceId : operation) && t.authority === id &&
+        t.documentation === primary.evidence && match(t) === other.sourceId, "unverified transport " + id);
+      if (!("role" in t)) {
+        assert(t.method === "GET" && t.effect === "read" && !primary.preflights?.length, "unverified read helpers");
+        return t;
+      }
+      assert(t.role === "change" && !documented, "unexpected change " + id);
       for (const lookup of t.preflights) {
         assert(lookup.authority === id && lookup.consumer === operation && lookup.method === "GET" &&
           primary.preflights?.includes("v1.0:" + lookup.operationId), "unbound lookup " + id);

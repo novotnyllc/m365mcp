@@ -328,7 +328,10 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
   const resourceDecisions = all.filter(d => resourceIds.has(d.sourceId));
   assert.equal(resourceDecisions.length, resourceSources.length, "incomplete resource accounting");
   const eligible = resolvePending(all.filter(d => d.kind !== "reuse" && !resourceIds.has(d.sourceId)), reviewed, available);
-  const decisions = reviewedVersions(groups, eligible, reviewed, transports, lock);
+  const alternates = reviewedVersions(groups, eligible, reviewed, transports, lock);
+  // Preserve exclusion conflicts above. Rebuild comparison hints only among
+  // the remaining pending sources so every cited sibling stays unresolved.
+  const decisions = resolvePending(alternates, reviewed, available);
   const reuses = all.filter(d => d.kind === "reuse");
   assert.equal(decisions.length, sources.length, "incomplete source accounting");
   if (mode === "--groups") return {
