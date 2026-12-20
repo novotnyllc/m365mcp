@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { GraphError, id, object, type Operation } from "./mail.ts";
-import { fieldName, projection, type Fields } from "./projection.ts";
+import { GraphError, object, type Operation } from "./mail.ts";
+import { fieldName, identifier, identifiers, projection, type Fields } from "./projection.ts";
+import { referenceExample, referencePattern, validateConsumers, type ReferenceRules } from "./references.ts";
 
 const inputs = {
-  id: z.string().regex(id),
-  guid: z.guid(),
+  ...identifiers,
   text: z.string().min(1).max(256).regex(/^[^\p{Cc}\p{Cs}]+$/u),
   boolean: z.boolean(),
   integer: z.int(),
@@ -13,13 +13,14 @@ const inputs = {
 };
 export type Arg = keyof typeof inputs;
 type Bindings = Readonly<Record<string, string>>;
-export type ReadSpec = {
+export type ReadSpec = ReferenceRules & {
   op: string; topic: string; source: string; label: Operation["label"]; description: string;
   terms: string; example: Record<string, unknown>; revision: string; scope: string; target: string; effect: "read";
   version: "v1.0" | "beta"; path: string; operationId: string; documentation: string;
   fields: Fields; paging: "single" | "page"; args?: Readonly<Record<string, Arg>>; ids?: Bindings;
 } & (
-  { method: "GET"; filter?: { field: string; op: "eq" | "ge" | "le"; arg: string } } |
+  { method: "GET"; skipSelect?: true; skipTop?: true; pagingKey?: "$skip" | "$skiptoken" | "$skipToken";
+    matchArgs?: Bindings; filter?: { field: string; op: "eq" | "ge" | "le"; arg: string } } |
   { method: "POST"; sideEffectFree: string; body: Bindings }
 );
 
@@ -61,7 +62,7 @@ function parameters(spec: ReadSpec) {
     const slot = /^\{([a-zA-Z][\w-]*)\}$/.exec(segment)?.[1];
     requireSpec(slot && Object.hasOwn(ids, slot));
     const key = ids[slot];
-    requireSpec(key && (args[key] === "id" || args[key] === "guid"));
+    requireSpec(key && identifier(args[key]));
     slots.add(slot);
     bound.add(key);
   }
@@ -73,7 +74,14 @@ function parameters(spec: ReadSpec) {
       bound.add(key);
     }
   } else {
-    requireSpec(!("body" in spec));
+    requireSpec(!("body" in spec) && (spec.skipSelect === undefined || spec.skipSelect === true));
+    requireSpec(spec.skipTop === undefined || (spec.skipTop === true && spec.paging === "page"));
+    requireSpec(spec.pagingKey === undefined || (spec.paging === "page" &&
+      ["$skip", "$skiptoken", "$skipToken"].includes(spec.pagingKey)));
+    for (const [path, key] of Object.entries(spec.matchArgs ?? {})) {
+      const parts = path.split(".");
+      requireSpec(parts.length <= 6 && parts.every(fieldName) && Object.values(ids).includes(key));
+    }
     if (spec.filter) {
       const { field, op, arg } = spec.filter;
       requireSpec(fieldName(field) && ["eq", "ge", "le"].includes(op) && Object.hasOwn(args, arg));
@@ -86,7 +94,7 @@ function parameters(spec: ReadSpec) {
     }
   }
   requireSpec(bound.size === Object.keys(args).length);
-  if (spec.paging === "page") {
+  if (spec.paging === "page" && !(spec.method === "GET" && spec.skipTop)) {
     shape.limit = z.int().min(1).max(10).optional();
     types.push("limit?:number");
   }
@@ -107,20 +115,53 @@ export function defineRead(descriptor: ReadSpec) {
   const single = paging === "single";
   const last = single && method === "GET" && /\{([\w-]+)\}$/.exec(path)?.[1];
   const itemKey = last && spec.ids?.[last];
-  if (itemKey) requireSpec(spec.fields.id === "id");
+  if (itemKey) requireSpec(spec.fields.id === spec.args?.[itemKey] ||
+    (spec.fields.id === "id" && spec.args?.[itemKey] === "guid"));
+  const keys = [...new Set(Object.values(spec.ids ?? {}))];
+  const { produces, consumes } = spec;
+  const shape = { ...schema.shape };
+  const example = { ...spec.example };
+  if (produces) {
+    requireSpec(produces.kind && identifier(spec.fields[produces.field]) && keys.length <= 4);
+    Object.freeze(produces);
+  }
+  if (consumes) {
+    validateConsumers(consumes, keys);
+    for (const [key, rule] of Object.entries(consumes)) {
+      shape[key] = z.string().regex(referencePattern).describe("Reference from " + rule.from.join(" or "));
+      example[key] = referenceExample;
+      Object.freeze(rule.from);
+      Object.freeze(rule.parents);
+      Object.freeze(rule);
+    }
+    Object.freeze(consumes);
+  }
+  const external = consumes ? z.strictObject(shape) : schema;
+  const references = produces || consumes ? Object.freeze({
+    produces, consumes, itemKey, parents: Object.freeze(keys.filter(key => key !== itemKey)),
+    parse(value: unknown) {
+      const result = external.safeParse(value);
+      if (!result.success) throw new GraphError("invalid_arguments");
+      return result.data;
+    },
+  }) : undefined;
+  const checks = Object.entries(spec.method === "GET" ? spec.matchArgs ?? {} : {});
+  const select = new Set(fields.select.split(","));
+  for (const [name] of checks) select.add(name.split(".")[0] ?? "");
   const continuation = !single && method === "GET";
   const result = `{items:${fields.type}[],complete:boolean${continuation ? ",cursor?:string" : ""}}`;
   const operation: Operation & { terms: string; example: Record<string, unknown> } = {
     op, right: op, effect, topic: spec.topic, source: spec.source, label: spec.label, terms: spec.terms,
-    example: spec.example, args: z.toJSONSchema(schema), result, signature: `${op}(${params}) -> ${result}`,
+    example, args: z.toJSONSchema(external), result, signature: `${op}(${params}) -> ${result}`,
     js: `"${op}"(args:{${params}}${continuation ? ",cursor?:string" : ""}):Promise<${result}>`,
   };
   const transport = {
     id: op, version, method, path, operationId, documentation, scope, target, effect, authority: op,
     projection: JSON.stringify(spec.fields), paging,
     ...(spec.method === "POST" && { sideEffectFree: spec.sideEffectFree }),
-    preconditions: JSON.stringify({ args: spec.args, ids: spec.ids,
-      ...(spec.method === "GET" ? { filter: spec.filter } : { body: spec.body }) }),
+    preconditions: JSON.stringify({ args: spec.args, ids: spec.ids, produces, consumes,
+      ...(spec.method === "GET" ? { filter: spec.filter, skipSelect: spec.skipSelect,
+        skipTop: spec.skipTop, pagingKey: spec.pagingKey, matchArgs: spec.matchArgs } : { body: spec.body }) }),
   };
   const limits = createHash("sha256").update(JSON.stringify(transport)).digest("base64url");
   const right = Object.freeze({
@@ -135,15 +176,16 @@ export function defineRead(descriptor: ReadSpec) {
     const resolved = path.replace(/\{([\w-]+)\}/g, (_, slot: string) => {
       const key = spec.ids?.[slot];
       const segment = key && args[key];
-      if (typeof segment !== "string" || !id.test(segment)) throw new GraphError("invalid_arguments");
+      if (typeof segment !== "string") throw new GraphError("invalid_arguments");
       return encodeURIComponent(segment);
     });
     const url = new URL(`https://graph.microsoft.com/${version}${resolved}`);
-    const size = typeof args.limit === "number" ? args.limit : 5;
+    const skipTop = spec.method === "GET" && spec.skipTop;
+    const size = skipTop ? 10 : typeof args.limit === "number" ? args.limit : 5;
     let body: string | undefined;
     if (spec.method === "GET") {
-      url.searchParams.set("$select", fields.select);
-      if (!single) url.searchParams.set("$top", String(size));
+      if (!spec.skipSelect) url.searchParams.set("$select", [...select].join(","));
+      if (!single && !skipTop) url.searchParams.set("$top", String(size));
       if (spec.filter) {
         const { field, op, arg } = spec.filter;
         url.searchParams.set("$filter", `${field} ${op} ${literal(args[arg], spec.args?.[arg])}`);
@@ -154,6 +196,11 @@ export function defineRead(descriptor: ReadSpec) {
       if (new TextEncoder().encode(body).length > 16_384) throw new GraphError("too_large");
     }
     function project(row: unknown) {
+      for (const [name, key] of checks) {
+        let actual = row;
+        for (const part of name.split(".")) actual = object(actual) ? actual[part] : undefined;
+        if (actual !== args[key]) throw new GraphError("provider_error");
+      }
       const item = fields.project(row);
       if (itemKey && item.id !== args[itemKey]) throw new GraphError("provider_error");
       if (spec.method === "GET" && spec.filter) {
@@ -162,10 +209,11 @@ export function defineRead(descriptor: ReadSpec) {
       }
       return item;
     }
-    return { url, method, body, single, size, project };
+    const pagingKey = spec.method === "GET" ? spec.pagingKey ?? "graph" : "graph";
+    return { url, method, body, single, size, project, skipTop, pagingKey };
   }
 
-  const contract = Object.freeze({ operation: Object.freeze(operation), right, transport: Object.freeze(transport), plan });
+  const contract = Object.freeze({ operation: Object.freeze(operation), right, transport: Object.freeze(transport), plan, references });
   contracts.add(contract);
   return contract;
 }
