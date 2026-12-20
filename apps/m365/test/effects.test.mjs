@@ -7,8 +7,11 @@ import { cookie, csrf, fixture, issuer, oid, other, post, tid } from "@m365mcp/b
 import { baseScopes, rights, delegatedScopes } from "@m365mcp/graph/src/catalog.ts";
 import { defineChange } from "@m365mcp/graph/src/change.ts";
 import { changes as mailChanges } from "@m365mcp/graph/src/changes/mail.ts";
+import { actions as mailActions } from "@m365mcp/graph/src/changes/mail-actions.ts";
+import { removalRight } from "@m365mcp/graph/src/mail-effect-contracts.ts";
 import { changes as taskChanges } from "@m365mcp/graph/src/changes/tasks.ts";
 import { changes as teamChanges } from "@m365mcp/graph/src/changes/teams.ts";
+import { reads as mailReads } from "@m365mcp/graph/src/reads/mail.ts";
 import { reads as teamReads } from "@m365mcp/graph/src/reads/teams.ts";
 import { approvedChange } from "../src/approval-registrations.ts";
 import { renderApproval } from "../src/approval.ts";
@@ -25,11 +28,11 @@ const send = { op: "mail.send", args: {
 } };
 const accepted = () => new Response(null, { status: 202 });
 
-function setup(t, reads = [], changes = []) {
+function setup(t, reads = [], changes = [], permissions = []) {
   const f = fixture(t);
   const { sql, db } = f.db;
   t.after(() => db.close());
-  const extras = [...reads.map(r => r.right), ...changes.map(r => r.change.right)];
+  const extras = [...permissions, ...reads.map(r => r.right), ...changes.map(r => r.change.right)];
   const combined = [...rights, ...extras];
   const scopes = [...new Set([...delegatedScopes, ...extras.flatMap(right => right.scopes)])];
   Object.assign(f.options, { rights: combined, baseScopes, audience: "https://graph.microsoft.com" });
@@ -327,7 +330,9 @@ test("successful move and rejected draft are separate receipts and cannot be sub
   f.graph = request => {
     const path = new URL(request.url).pathname;
     if (path.endsWith("/mailFolders/deleteditems")) return Response.json({ id: "removedFolder" });
-    if (path.endsWith("/mailFolders/destination")) return Response.json({ id: "destination", displayName: "Filed" });
+    if (path.endsWith("/mailFolders/msgfolderroot")) return Response.json({ id: "root" });
+    if (path.endsWith("/mailFolders/inbox")) return Response.json({ id: "inbox", displayName: "Inbox", parentFolderId: "root" });
+    if (path.endsWith("/mailFolders/destination")) return Response.json({ id: "destination", displayName: "Filed", parentFolderId: "root" });
     if (path.endsWith("/messages/source")) return Response.json({
       id: "source", changeKey: "version", isDraft: false, subject: "Subject", parentFolderId: "inbox",
     });
@@ -597,25 +602,30 @@ test("reply review separates the original envelope, attachment warning and actua
 });
 
 test("offline action copy is tied to the reviewed descriptor, never to the proposed content", t => {
-  const all = [...mailChanges, ...taskChanges, ...teamChanges];
+  const all = [...mailChanges, ...mailActions, ...taskChanges, ...teamChanges];
   assert.equal(new Set(all.map(change => change.right.id)).size, all.length);
   assert.equal(mailChanges.length, 7);
+  assert.equal(mailActions.length, 3);
   assert.equal(taskChanges.length, 15);
   assert.equal(teamChanges.length, 16);
   assert.throws(() => approvedChange(rename), /Unreviewed/);
   assert.throws(() => approvedChange({ ...mailChanges[0] }), /Unreviewed/);
   const selected = all.map(approvedChange);
-  setup(t, [], selected);
+  setup(t, [], selected, [removalRight]);
   for (const { change, submitLabel, translations, scope } of selected) {
     const { op, label } = change.operation;
     assert.throws(() => effectRegistry([])({}, op, {}, null), /unavailable/);
-    assert.equal(scope, mailChanges.includes(change) ? "personal" : "shared");
+    assert.equal(scope, op.startsWith("mail.") ? "personal" : "shared");
     for (const lang of ["en", "es", "ja"]) {
       const guidance = lang === "en" ? change.guidance : translations[lang];
       assert.ok(guidance.reconcile.includes(change.operation.source));
       if (scope === "shared") {
         assert.match(guidance.consequence, /notifications|notificaciones|通知/);
         assert.doesNotMatch(JSON.stringify(guidance), /Outlook/);
+      }
+      if (op === "mail.folders.markRead") {
+        assert.match(guidance.consequence, /including new arrivals|recién llegados|新着分/);
+        assert.match(guidance.consequence, /Suppress read receipts|No se enviarán confirmaciones de lectura|開封確認は送信しません/);
       }
       const copy = { [lang]: { ...guidance, submitLabel: submitLabel[lang], title: label[lang] } };
       const title = 'Send message now</bdi></pre><button name="decision">Send</button>';
@@ -645,7 +655,7 @@ test("a missing proof expiry fails closed on referenced targets", async t => {
 test("only the two exact mailbox collection creates use a ten-minute review without a resource proof", async t => {
   let now = Date.now();
   t.mock.method(Date, "now", () => now);
-  const creates = [...mailChanges, ...taskChanges].filter(c => !c.requiresProof);
+  const creates = [...mailChanges, ...mailActions, ...taskChanges, ...teamChanges].filter(c => !c.requiresProof);
   assert.deepEqual(creates.map(c => [c.right.id, c.transport.method, c.transport.path, c.transport.scope]), [
     ["mail.folders.create", "POST", "/me/mailFolders", "Mail.ReadWrite"],
     ["mail.categories.create", "POST", "/me/outlook/masterCategories", "MailboxSettings.ReadWrite"],
@@ -756,3 +766,114 @@ test("aggregate counters distinguish denial, acceptance, rejection and uncertain
     effect_proposed: 4, effect_denied: 1, effect_accepted: 1, effect_rejected: 1, effect_unknown: 1,
   });
 });
+
+test("only a resolved Deleted Items move uses the removal approval and receipt permission", async t => {
+  const { f, connect, preview, calls, restart } = setup(t, [], [], [removalRight]);
+  const request = { op: "mail.move", args: { id: "source", destinationId: "removedFolder" } };
+  const target = { id: "removedFolder", displayName: "Local name", parentFolderId: "rootId" };
+  f.graph = request => {
+    const path = new URL(request.url).pathname;
+    if (path.endsWith("/mailFolders/deleteditems")) return Response.json({ id: "removedFolder" });
+    if (path.endsWith("/mailFolders/msgfolderroot")) return Response.json({ id: "rootId" });
+    if (path.endsWith("/mailFolders/inbox")) return Response.json({ id: "inbox", displayName: "Inbox", parentFolderId: "rootId" });
+    if (path.endsWith("/mailFolders/removedFolder")) return Response.json(target);
+    if (path.endsWith("/mailFolders/ordinary")) return Response.json({ ...target, id: "ordinary", displayName: "Deleted Items" });
+    if (path.endsWith("/messages/source")) return Response.json({
+      id: "source", changeKey: "version", isDraft: false, subject: "Subject", parentFolderId: "inbox",
+    });
+    if (path.endsWith("/source/move")) return Response.json({
+      id: "movedId", parentFolderId: target.id, isDraft: false,
+    }, { status: 201 });
+    return new Response(null, { status: 403 });
+  };
+  const filing = await connect([request.op, "mail.send", "mail.createDraft"]);
+  await assert.rejects(filing.propose(request), /unavailable/);
+  const ordinary = await filing.propose({ ...request, args: { ...request.args, destinationId: "ordinary" } });
+  const normal = await preview(ordinary);
+  assert.match(await normal.text(), /aria-describedby="consequence"[^>]*>Move message/);
+  const account = await connect([request.op, removalRight.id]);
+  const proposal = await account.propose(request);
+  for (const [lang, label, warning] of [
+    ["en", "Move to Deleted Items", "does not permanently delete"],
+    ["es", "Mover a Elementos eliminados", "No se eliminará de forma permanente"],
+    ["ja", "削除済みアイテムに移動", "完全には削除されません"],
+  ]) {
+    const html = await (await preview(await account.propose(request, proposal.intentId), {}, lang)).text();
+    assert.equal(html.match(/aria-describedby="consequence"[^>]*>([^<]+)<\/button>/)?.[1].trim(), label);
+    assert.ok(html.includes(warning));
+    assert.ok(html.includes("Local name"));
+  }
+  assert.match(await (await f.consent(await preview(proposal))).text(), /Completed/);
+  restart();
+  assert.equal((await account.status(proposal.intentId)).id, "movedId");
+  const reduced = await connect([request.op], account.access);
+  assert.equal((await reduced.status(proposal.intentId)).status, "Unavailable");
+  await assert.rejects(reduced.propose(request, proposal.intentId), /unavailable/);
+  assert.equal(calls.filter(r => r.method === "POST").length, 1);
+});
+
+for (const op of ["mail.recall", "mail.unsubscribe"]) {
+  test(op + " binds the exact prerequisites, actor, review and accepted receipt", async t => {
+    const producer = mailReads.find(read => read.right.id === "mail.messages.targets");
+    const action = mailActions.find(action => action.right.id === op);
+    const { f, connect, preview, calls, restart } = setup(t, [producer], mailActions.map(approvedChange), [removalRight]);
+    const isRecall = op === "mail.recall";
+    const prerequisites = isRecall ? ["mail.read"] : ["mail.read", "mail.send", "mail.remove"];
+    assert.deepEqual(action.requiresRights, prerequisites);
+    const required = [producer.right.id, ...prerequisites];
+    for (const missing of required) {
+      const draft = await f.review([op, "mail.move", ...required.filter(id => id !== missing)]);
+      const html = await draft.clone().text();
+      assert.match(html, /data-stage="choices"/);
+      assert.match(html, /role="alert"/);
+      assert.ok(!html.includes('value="' + missing + '" checked'));
+      assert.equal((await f.consent(draft, [], "cancel")).status, 303);
+    }
+    const account = await connect([op, ...required]);
+    const addr = address => ({ emailAddress: { address } });
+    const command = "mailto:leave@example.test?subject=unsubscribe&body=stop%20now";
+    const row = {
+      id: "M=", changeKey: "V1", isDraft: false, parentFolderId: "F=", subject: "Announcement", categories: [],
+      flag: { flagStatus: "notFlagged" }, sentDateTime: "2026-01-01T00:00:00Z", internetMessageId: "<example@example.test>",
+      sender: addr("sender@example.test"), from: addr("sender@example.test"), toRecipients: [addr("reader@example.test")],
+      ccRecipients: [], bccRecipients: [addr("hidden@example.test")], unsubscribeEnabled: true, unsubscribeData: [command],
+      internetMessageHeaders: [{ name: "List-Unsubscribe", value: "<" + command + ">" }],
+    };
+    f.graph = request => {
+      const path = new URL(request.url).pathname;
+      if (request.method === "POST") return new Response(isRecall ? "internal" : null, { status: 202 });
+      if (path.endsWith("/messages")) return Response.json({ value: [row] });
+      if (path.includes("/mailFolders/")) return Response.json({ id: "F=", displayName: "Sent Items", wellKnownName: "sentitems" });
+      return Response.json(row);
+    };
+    const result = await account.read(producer.right.id);
+    const request = { op, args: { messageId: result.items[0].id } };
+    const independent = await connect([producer.right.id, "mail.read", "mail.send", "mail.move", "mail.remove"]);
+    await assert.rejects(independent.propose(request), /unavailable/);
+    const proposal = await account.propose(request);
+    const page = await preview(proposal, {}, "es");
+    const html = await page.clone().text();
+    assert.match(html, /Remitente original.*sender@example.test/);
+    if (isRecall) {
+      assert.match(html, /Solicitar recuperación/);
+      assert.match(html, /Cco original.*hidden@example.test/);
+    } else {
+      assert.match(html, /Enviar solicitud y mover a Elementos eliminados/);
+      assert.match(html, /Destino de la solicitud de baja.*leave@example.test/);
+      assert.match(html, /body=stop%20now/);
+      assert.doesNotMatch(html, /hidden@example.test/);
+    }
+    const message = await (await f.consent(page)).text();
+    assert.match(message, /Accepted.*Completion is unconfirmed/);
+    assert.doesNotMatch(message, /internal|Delivery is unconfirmed/);
+    restart();
+    const receipt = await account.propose(request, proposal.intentId);
+    assert.equal(receipt.status, "Accepted");
+    assert.match(receipt.guidance, isRecall ? /recall report/ : /Sent Items and Deleted Items/);
+    assert.equal(receipt.approvalUrl, undefined);
+    assert.equal((await independent.status(proposal.intentId)).status, "Unavailable");
+    const writes = calls.filter(r => r.method === "POST");
+    assert.deepEqual(writes.map(r => new URL(r.url).pathname), [isRecall
+      ? "/beta/me/mailFolders/sentitems/messages/M%3D/recall" : "/beta/users/" + oid + "/messages/M%3D/unsubscribe"]);
+  });
+}

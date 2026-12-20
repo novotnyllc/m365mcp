@@ -1,5 +1,6 @@
 import type { ChangeContract } from "@m365mcp/graph/src/change.ts";
 import { changes as mail } from "@m365mcp/graph/src/changes/mail.ts";
+import { actions } from "@m365mcp/graph/src/changes/mail-actions.ts";
 import { changes as tasks } from "@m365mcp/graph/src/changes/tasks.ts";
 import { changes as teams } from "@m365mcp/graph/src/changes/teams.ts";
 import type { ApprovedChange } from "./effects.ts";
@@ -27,6 +28,24 @@ const deleteTask = {
 } satisfies Omit<Wording, "consequence">;
 
 const text = new Map<string, Wording>([
+  ["mail.recall", {
+    button: ["Request recall", "Solicitar recuperación", "取り消しを依頼"],
+    consequence: ["Se solicitará la recuperación del mensaje enviado a estos destinatarios. Es posible que se les notifique y que conserven el mensaje.",
+      "表示された宛先に送信したメッセージの取り消しを依頼します。受信者に通知が届いたり、メッセージが残ったりすることがあります。"],
+    verify: ["el informe de recuperación del mensaje", "メッセージ取り消しレポート"],
+  }],
+  ["mail.unsubscribe", {
+    button: ["Send request and move to Deleted Items", "Enviar solicitud y mover a Elementos eliminados", "配信停止依頼を送信して削除済みアイテムに移動"],
+    consequence: ["Se enviará una solicitud de baja desde tu cuenta y el mensaje se moverá a Elementos eliminados. El remitente controla los envíos futuros.",
+      "あなたのアカウントから配信停止を依頼するメールを送信し、このメッセージを削除済みアイテムに移動します。配信を停止するかどうかは送信者が決めます。"],
+    verify: ["Elementos enviados y Elementos eliminados, y confirma la baja con el remitente", "送信済みアイテムと削除済みアイテムを確認し、送信者に配信停止の状況"],
+  }],
+  ["mail.folders.markRead", {
+    button: ["Mark all as read", "Marcar todo como leído", "すべて既読にする"],
+    consequence: ["Todos los mensajes que haya en la carpeta al procesar la solicitud se marcarán como leídos, incluidos los recién llegados. No se enviarán confirmaciones de lectura.",
+      "処理時点でこのフォルダーにある全メッセージを、新着分も含めて既読にします。開封確認は送信しません。"],
+    verify: ["la carpeta y el estado de la operación", "フォルダーと処理状況"],
+  }],
   ["mail.folders.create", {
     button: ["Create folder", "Crear carpeta", "フォルダーを作成"],
     consequence: ["Se creará una carpeta de nivel superior. Quienes tengan acceso a esa parte del buzón podrán verla.",
@@ -164,7 +183,7 @@ function teamsApproval(change: ChangeContract): ApprovedChange {
 export function approvedChange(change: ChangeContract): ApprovedChange {
   if (teams.includes(change)) return teamsApproval(change);
   const shared = tasks.includes(change);
-  if (!shared && !mail.includes(change)) throw new Error("Unreviewed change");
+  if (!shared && !mail.includes(change) && !actions.some(action => action === change)) throw new Error("Unreviewed change");
   const wording = text.get(change.operation.op);
   if (!wording) throw new Error("Missing approval text");
   const { button: [en, es, ja], consequence, verify } = wording;
