@@ -29,11 +29,11 @@ import { reads as sharepoint, pendingSiteReads } from "./reads/sharepoint.ts";
 import { membershipPlans, personalActivity, reads as tasks } from "./reads/tasks.ts";
 import { reads as teams, pendingTeamsReads } from "./reads/teams.ts";
 
-const pendingReads: readonly ReadContract[] = [...locationReads];
+const pendingReads: readonly ReadContract[] = [];
 
 // Eligible for separate consent and review in the application release snapshot.
 const candidates: readonly ReadContract[] = [
-  ...pendingCalendarReads, ...resourceReads, ...pendingSiteReads, ...pendingTeamsReads,
+  ...pendingCalendarReads, ...resourceReads, ...pendingSiteReads, ...pendingTeamsReads, ...locationReads,
   personalActivity, membershipPlans,
   groupMembership, ...groupMailReads,
   calendarMemberLookup, ...sharedCalendarReads, ...pendingSharedCalendarReads, peopleMemberLookup, ...sharedPeopleReads,
