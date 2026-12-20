@@ -37,7 +37,9 @@ export function actionProof(t: ChangeTransport): Action | undefined {
     assert.deepEqual(p.fields, ["isEnabled"]);
     assert.deepEqual(JSON.parse(t.projection), { id: "id", isEnabled: "boolean" });
     assert.deepEqual(JSON.parse(get.preconditions), { args: { ruleId: "id" }, ids: p.ids, consumes: p.consumes });
-    assert.deepEqual(JSON.parse(get.projection), { id: "id", displayName: "string", isEnabled: "boolean" });
+    assert.deepEqual(p.ruleGuard, { isReadOnly: false, hasError: false });
+    assert.deepEqual(JSON.parse(get.projection), { id: "id", displayName: "string", isEnabled: "boolean",
+      isReadOnly: "boolean", hasError: "boolean" });
     return { topic: "Mail", effect: "automate future mail", sourceId,
       checks: [{ sourceId: lookup, scope: "MailboxSettings.Read", documentation: "messagerule-get" }] };
   }

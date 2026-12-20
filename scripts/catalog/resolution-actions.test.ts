@@ -87,6 +87,7 @@ test("Inbox rules permit only false and require the current protected rule state
   assert.equal(actionProof(t)?.checks[0]?.scope, "MailboxSettings.Read");
   const p = JSON.parse(t.preconditions);
   for (const change of [{ fields: ["conditions"] }, { consumes: {} }, { fixed: { isEnabled: true } },
+    { ruleGuard: undefined }, { ruleGuard: { isReadOnly: true, hasError: false } }, { ruleGuard: { isReadOnly: false, hasError: true } },
     { args: { ...p.args, properties: { ...p.args.properties, isEnabled: { type: "boolean", const: true } } } }]) {
     assert.throws(() => actionProof({ ...t, preconditions: JSON.stringify({ ...p, ...change }) }));
   }
