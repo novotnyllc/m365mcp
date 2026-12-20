@@ -28,9 +28,10 @@ export function heldDriveWorkbooks() {
 
 export function driveWorkbookProof(t: Transport,
   lookup: (id: string) => {source: Source; group: {status: string; effect: string}} | undefined,
-  pages: ReadonlyMap<string, readonly string[]>) {
+  pages: ReadonlyMap<string, readonly string[]>, version: "v1.0" | "beta" = "v1.0") {
   const calculation = driveCalculation(t);
   if (!calculation) {
+    assert.equal(version, "v1.0");
     const spec = driveWorkbookSpecs().find(entry => entry.op === t.id);
     assert(spec, "unreviewed workbook by drive");
     assert.deepEqual(t, defineRead(spec).transport, "changed drive workbook contract");
@@ -39,12 +40,12 @@ export function driveWorkbookProof(t: Transport,
   const steps = [t, ...helpers];
   const effects = [calculation ? "calculate" : "read", "read", "create session", "close session"];
   return steps.map((step, i) => {
-    const key = "v1.0:" + step.operationId;
+    const key = version + ":" + step.operationId;
     const entry = lookup(key);
     const row = entry?.source;
     const primary = calculation && i === 0;
-    const page = primary ? drivePage(key) : "v1.0:api/" + step.documentation + ".md";
-    assert(entry && row?.kind === "operation" && row.version === "v1.0" && row.id === key && row.operationId === step.operationId &&
+    const page = primary ? drivePage(key) : version + ":api/" + step.documentation + ".md";
+    assert(entry && row?.kind === "operation" && row.version === version && row.id === key && row.operationId === step.operationId &&
       row.topic === (i === 1 ? "Files" : "Excel") && row.method === step.method && row.path === step.path &&
       entry.group.status === "review" && entry.group.effect === effects[i] &&
       row.documentation.includes(step.documentation) && row.scopes.includes(t.scope) && pages.get(page)?.includes(t.scope),

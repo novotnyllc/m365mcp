@@ -6,9 +6,11 @@ import { functionSchema } from "./provenance-functions.ts";
 export const driveFunctions = "/drives/{drive-id}/items/{driveItem-id}/workbook/functions/";
 export const driveAction = "drives.drive.items.driveItem.workbook.functions.";
 export const lookupSample = "includes/snippets/csharp/v1/look-up-value-in-table-csharp-snippets.md";
-const models = {
-  "v1.0": "7f94057ea0cb22b7ae53b88ee798f5484bd7bccd2796fa2338e7899f30dbfc03",
-  beta: "14351c34077a87514b26f286748bede812711875e53fb88dd0755a3079dcf82c",
+export const calculatorModels = {
+  "v1.0": { blob: "10c9b32e7f64c0aa6df54e5eea9aaf883bb6f81e",
+    sha256: "7f94057ea0cb22b7ae53b88ee798f5484bd7bccd2796fa2338e7899f30dbfc03" },
+  beta: { blob: "eb51f12a79bc7cb8f5b0cbf9521d1e617d3fcada",
+    sha256: "14351c34077a87514b26f286748bede812711875e53fb88dd0755a3079dcf82c" },
 };
 
 function record(v: unknown): Record<string, unknown> {
@@ -47,9 +49,44 @@ export function verifyDriveAction(graph: string, name: string, item: Record<stri
   return functionSchema(driveAction + name, post);
 }
 
-export function verifyDriveModel(version: string, csdl: Buffer, paths: Record<string, unknown>) {
+export function verifyCalculatorShapes(paths: Record<string, unknown>, schemas: Record<string, unknown>) {
+  const ref = (name: string) => ({ $ref: "#/components/schemas/microsoft.graph." + name });
+  const schema = (name: string) => record(schemas["microsoft.graph." + name]);
+  const shape = (name: string, parent: string) => {
+    const base = schema(name).allOf;
+    assert(Array.isArray(base));
+    assert.deepEqual(base[0], ref(parent));
+    return record(record(base[1]).properties);
+  };
+  assert.deepEqual(shape("workbookFunctionResult", "entity"),
+    { error: { type: "string", nullable: true }, value: {}, "@odata.type": { type: "string" } });
+  const session = record(schema("workbookSessionInfo").properties);
+  assert(record(session.id).type === "string" && record(session.persistChanges).type === "boolean");
+  const item = "/drives/{drive-id}/items/{driveItem-id}";
+  const result = (operation: Record<string, unknown>) =>
+    record(record(record(record(operation.responses)["2XX"]).content)["application/json"]).schema;
+  assert.deepEqual(result(record(record(paths[item]).get)), ref("driveItem"));
+  const fields = { ...record(schema("entity").properties), ...shape("baseItem", "entity"), ...shape("driveItem", "baseItem") };
+  for (const field of ["id", "name", "eTag", "cTag"]) assert.equal(record(fields[field]).type, "string");
+  for (const field of ["file", "folder", "remoteItem", "package", "parentReference"]) {
+    const refs = record(fields[field]).anyOf;
+    assert(Array.isArray(refs));
+    assert.deepEqual(refs[0], ref(field === "parentReference" ? "itemReference" : field));
+  }
+  const create = record(record(paths[item + "/workbook/createSession"]).post);
+  const close = record(record(paths[item + "/workbook/closeSession"]).post);
+  const body = record(create.requestBody);
+  assert.equal(body.required, true);
+  assert.deepEqual(record(record(body.content)["application/json"]).schema,
+    { type: "object", properties: { persistChanges: { type: "boolean", default: false } } });
+  assert.deepEqual(result(create), { anyOf: [ref("workbookSessionInfo"), { type: "object", nullable: true }] });
+  assert(!close.requestBody && record(close.responses)["204"] && !create["x-ms-pageable"] && !close["x-ms-pageable"]);
+}
+
+export function verifyDriveModel(version: string, csdl: Buffer, paths: Record<string, unknown>, schemas: Record<string, unknown>) {
+  verifyCalculatorShapes(paths, schemas);
   assert(version === "v1.0" || version === "beta");
-  assert.equal(createHash("sha256").update(csdl).digest("hex"), models[version], "review workbook model pin");
+  assert.equal(createHash("sha256").update(csdl).digest("hex"), calculatorModels[version].sha256, "review workbook model pin");
   const graph = csdl.toString().split('<Schema Namespace="microsoft.graph" Alias="graph"')[1]?.split("</Schema>")[0]
     ?.split("\n").map(line => line.trim()).join("\n");
   assert(graph && graph.includes('<EntitySet Name="drives" EntityType="microsoft.graph.drive" />'));
@@ -91,4 +128,19 @@ export function verifyDriveDocumentation(file: (name: string) => string, pages: 
   const sdk = file("../../../" + lookupSample);
   assert(sdk.includes('var result = await graphClient.Drives["{drive-id}"].Items["{driveItem-id}"].Workbook.Functions.Vlookup.PostAsync(requestBody, (requestConfiguration) =>') &&
     sdk.includes('requestConfiguration.Headers.Add("workbook-session-id", "{session-id}");'));
+}
+
+// Beta has its own location and permission statement, JSON function contract
+// and both supplied-drive SDK session calls. No v1.0 SDK example is reused.
+export function verifyBetaCalculatorPages(file: (name: string) => string, pages: Evidence["pageScopes"]) {
+  const excel = file("excel.md");
+  const workbook = file("workbook.md");
+  assert(excel.includes("access a workbook through the [Drive API](drive.md) by identifying the location of the file in the URL") &&
+    excel.includes("is required to use the Excel resource:") && excel.split("\n").includes("* Files.ReadWrite") &&
+    excel.includes("workbook-session-id: {session-id}"));
+  assert(file("../api/driveitem-get.md").split("\n").includes("GET /drives/{drive-id}/items/{item-id}") &&
+    file("driveitem.md").includes("For files that are Excel spreadsheets, access to the workbook API") &&
+    workbook.includes("providing the function argument(s) in the body using a JSON object") &&
+    workbook.includes("resulting `value` and any `error` strings are returned in the function result object"));
+  assert(pages.get("beta:api/driveitem-get.md")?.includes("Files.ReadWrite"));
 }

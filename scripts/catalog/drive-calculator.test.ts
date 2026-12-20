@@ -97,3 +97,34 @@ test("Excel DELTA does not claim grouped drive change feeds", async () => {
   assert.throws(() => driveClaim(transport, { ...row, grouped: [] }, names));
   for (const path of grouped) assert.throws(() => driveClaim(transport, { ...row, path }, names));
 });
+
+test("a beta comparison requires beta selector, permissions and three independent helper proofs", () => {
+  const beta = { ...source, version: "beta", id: "beta:" + operationId };
+  const names = new Set(["abs"]);
+  assert.throws(() => driveClaim(t, source, names, "beta"));
+  assert.throws(() => driveClaim(t, { ...beta, path: "/me/drive/items/{driveItem-id}/workbook/functions/abs" }, names, "beta"));
+  const claim = driveClaim(t, beta, names, "beta");
+  assert.equal(claim.proof.kind, "alternate");
+  assert.equal(claim.proof.version, "beta");
+  assert.equal(claim.proof.transportId, id);
+  const pages = new Map([[drivePage(beta.id), [t.scope]]]);
+  const rows = new Map([[beta.id, { source: claim.source, group: { effect: "calculate", status: "review" } }]]);
+  const helpers = binding.workbookHelpers.map((h, i) => {
+    const key = "beta:" + h.operationId;
+    const page = "beta:api/" + h.documentation + ".md";
+    pages.set(page, [t.scope]);
+    if (i) pages.set(page + "#" + key, [t.scope]);
+    rows.set(key, { source: { ...claim.source, id: key, operationId: h.operationId, topic: i ? "Excel" : "Files",
+      method: h.method, path: h.path, documentation: [h.documentation] },
+    group: { effect: i === 0 ? "read" : i === 1 ? "create session" : "close session", status: "review" } });
+    return key;
+  });
+  const check = () => driveWorkbookProof(t, key => rows.get(key), pages, "beta");
+  assert.deepEqual(check(), helpers);
+  for (const key of pages.keys()) {
+    const missing = new Map(pages);
+    missing.delete(key);
+    missing.set(key.replaceAll("beta:", "v1.0:"), [t.scope]);
+    assert.throws(() => driveWorkbookProof(t, id => rows.get(id), missing, "beta"));
+  }
+});
