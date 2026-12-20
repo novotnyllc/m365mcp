@@ -69,7 +69,7 @@ export async function setup(args: string[], { run, send, interactive, ci }: Oper
   const { values: v, tokens } = parseArgs({ args, tokens: true, options: {
     subscription: str, tenant: str, operator: str, kind: str, name: str, origin: str, issuer: str, subject: str,
     "client-id": str, "backend-app-id": str, "upgrade-from": str, consent: str, apply: str, "verify-consent": { type: "boolean" },
-    "prepare-admin-consent": { type: "boolean" }, manifest: str,
+    "prepare-admin-consent": { type: "boolean" }, manifest: str, "show-tenant-label": { type: "boolean" },
   } });
   check(tokens.length === Object.keys(v).length, "Duplicate or invalid options");
   const subscription = guid(v.subscription), tenant = guid(v.tenant), operator = guid(v.operator);
@@ -77,6 +77,8 @@ export async function setup(args: string[], { run, send, interactive, ci }: Oper
   const backend = v["backend-app-id"] === undefined ? undefined : guid(v["backend-app-id"]);
   const { kind, name, origin, issuer, subject, apply } = v;
   const verify = v["verify-consent"];
+  const showLabel = v["show-tenant-label"];
+  check(!showLabel || (verify && interactive && !ci), "Show a tenant label only with --verify-consent in a private terminal");
   const prepare = v["prepare-admin-consent"];
   const manifest = v.manifest;
   const api = kind === "backend";
@@ -104,7 +106,7 @@ export async function setup(args: string[], { run, send, interactive, ci }: Oper
   if (verify) {
     check(!api && client && apply === undefined && name === undefined, "Consent verification requires a client and is read-only");
   } else {
-    check(name && /^[a-zA-Z0-9][a-zA-Z0-9 ._-]{0,99}$/.test(name), "Expected a dedicated --name");
+    check(name && /^[a-zA-Z0-9][a-zA-Z0-9 ._()-]{0,99}$/.test(name), "Expected a dedicated --name");
   }
   if (api) {
     check(origin === undefined, "Unexpected --origin");
@@ -145,13 +147,25 @@ export async function setup(args: string[], { run, send, interactive, ci }: Oper
   if (individual) check(me.userType === "Member", "Individual consent requires a verified member");
   async function list(path: string) {
     const page = record(await rest(path));
-    check(!("@odata.nextLink" in page), "Incomplete directory result");
+    check(!("error" in page) && !("@odata.nextLink" in page), "Incomplete directory result");
     return rows(page.value);
   }
   async function find(collection: string, filter: string, fields: string) {
     const items = await list(collection + "?$filter=" + encodeURIComponent(filter) + "&$select=" + fields);
     check(items.length <= 1, "Ambiguous directory result");
     return items[0];
+  }
+
+  let tenantLabel: string | undefined;
+  if (!api && (!verify || showLabel)) {
+    const organizations = await list("organization?$select=id,displayName");
+    const org = organizations[0];
+    check(organizations.length === 1 && org?.id === tenant, "Wrong or ambiguous tenant directory");
+    const label = org.displayName;
+    check(typeof label === "string" && label.length <= 128 && label.trim() === label &&
+      /[\p{L}\p{N}]/u.test(label) && !/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(label) &&
+      !/[a-f0-9]{8}(?:-?[a-f0-9]{4}){3}-?[a-f0-9]{12}/i.test(label), "Missing or unsafe tenant display name");
+    tenantLabel = label;
   }
 
   const identity = ["openid", "profile", "offline_access"];
@@ -239,7 +253,7 @@ export async function setup(args: string[], { run, send, interactive, ci }: Oper
   if (verify) {
     const current = client && await principal(client);
     check(current, "Missing client service principal");
-    return { ...target, ...current, verifiedConsent: true };
+    return { ...target, ...current, verifiedConsent: true, ...(showLabel && { tenantLabel }) };
   }
 
   const acct = [{ name: "acct", essential: false, source: null, additionalProperties: [] }];
