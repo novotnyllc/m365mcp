@@ -1,4 +1,4 @@
-import { createRemoteJWKSet, jwtVerify } from "jose";
+import { createRemoteJWKSet, customFetch, jwtVerify } from "jose";
 
 interface Env {
   TENANT_ID: string;
@@ -13,18 +13,34 @@ const keySets = new Map<string, ReturnType<typeof createRemoteJWKSet>>();
 
 async function authorized(token: string, env: Env, scope: string) {
   const authority = `https://login.microsoftonline.com/${env.TENANT_ID}`;
+  const issuer = `${authority}/v2.0`;
   let keys = keySets.get(authority);
   if (!keys) {
-    keys = createRemoteJWKSet(new URL(`${authority}/discovery/v2.0/keys`));
+    keys = createRemoteJWKSet(new URL(`${authority}/discovery/v2.0/keys`), {
+      // Entra may restrict individual signing keys to a particular issuer.
+      [customFetch]: async (url, options) => {
+        const response = await fetch(url, options);
+        if (response.status !== 200) return response;
+        const jwks: unknown = await response.json();
+        if (!jwks || typeof jwks !== "object" || !("keys" in jwks) || !Array.isArray(jwks.keys)) {
+          throw new Error("Invalid key set");
+        }
+        return Response.json({ keys: jwks.keys.filter((key: unknown) =>
+          key && typeof key === "object" && !Array.isArray(key) && (!("issuer" in key) ||
+            key.issuer === issuer || key.issuer === "https://login.microsoftonline.com/{tenantid}/v2.0")) });
+      },
+    });
     keySets.set(authority, keys);
   }
-  const { payload } = await jwtVerify(token, keys, {
+  const { payload, protectedHeader } = await jwtVerify(token, keys, {
     algorithms: ["RS256"],
-    issuer: `${authority}/v2.0`,
+    issuer,
     audience: env.BACKEND_APP_ID,
     requiredClaims: ["iat", "nbf", "exp"],
   });
-  return payload.ver === "2.0" && payload.aud === env.BACKEND_APP_ID &&
+  return typeof protectedHeader.kid === "string" && /^[!-~]+$/.test(protectedHeader.kid) &&
+    typeof payload.iat === "number" && Number.isSafeInteger(payload.iat) && payload.iat <= Date.now() / 1000 &&
+    payload.ver === "2.0" && payload.aud === env.BACKEND_APP_ID &&
     payload.azp === env.BROKER_APP_ID && payload.tid === env.TENANT_ID &&
     payload.oid === env.INVITED_OID && (payload.acct === 0 || payload.acct === "0") &&
     typeof payload.sub === "string" && payload.sub.trim() !== "" &&

@@ -89,7 +89,7 @@ test("independently checks signed Entra delegated access for each call", async t
     { aud: env.BROKER_APP_ID }, { aud: [env.BACKEND_APP_ID] }, { azp: crypto.randomUUID() },
     { tid: crypto.randomUUID() }, { oid: crypto.randomUUID() }, { sub: "" },
     { iss: "https://other.invalid" }, { ver: "1.0" }, { idtyp: "app" }, { acct: 1 }, { acct: undefined },
-    { exp: now }, { nbf: now + 120 }, { exp: undefined }, { scp: undefined, roles: ["Fixture.Read"] },
+    { iat: now + 120 }, { iat: now - 0.5 }, { exp: now }, { nbf: now + 120 }, { exp: undefined }, { scp: undefined, roles: ["Fixture.Read"] },
     { scp: "Fixture.Read.All" }, { scp: "Fixture.Write" },
   ]) {
     const response = await invoke(await sign(changes));
@@ -99,4 +99,22 @@ test("independently checks signed Entra delegated access for each call", async t
   assert.equal((await invoke(await sign(), write)).status, 403);
   assert.equal((await invoke("opaque-mcp-token")).status, 401);
   assert.equal((await invoke(await sign({}, (await generateKeyPair("RS256")).privateKey))).status, 401);
+});
+
+test("signing keys must permit the tenant issuer and tokens must name their key", async t => {
+  const jwk = await exportJWK(publicKey);
+  const login = "https://login.microsoftonline.com/";
+  const issuers = new Map<string, string>();
+  t.mock.method(globalThis, "fetch", (url: string) =>
+    Response.json({ keys: [{ ...jwk, kid: "fixture", issuer: issuers.get(url) }] }));
+  for (const issuer of ["exact", "{tenantid}", crypto.randomUUID()]) {
+    const tid = crypto.randomUUID();
+    const iss = login + tid + "/v2.0";
+    issuers.set(login + tid + "/discovery/v2.0/keys", issuer === "exact" ? iss : login + issuer + "/v2.0");
+    const invoke = (token: string) => worker.fetch(post(token), { ...env, TENANT_ID: tid }, binding);
+    const result = await invoke(await sign({ tid, iss }));
+    assert.equal(result.status, issuer === "exact" || issuer === "{tenantid}" ? 200 : 401);
+    const unnamed = await new SignJWT({ ...claims, tid, iss }).setProtectedHeader({ alg: "RS256" }).sign(privateKey);
+    assert.ok([401, 403].includes((await invoke(unnamed)).status));
+  }
 });
