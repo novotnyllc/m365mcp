@@ -13,7 +13,7 @@ const shapes = new WeakMap<Descriptor, Shape>();
 const properties = {
   body: ['text', 'body', 'content'],
   role: ['roles', 'role'],
-  embedded: ['contentType'],
+  embedded: ['id'],
   hidden: ['isHidden', 'viewpoint'],
   archived: ['isArchived'],
   online: ['availability', 'activity'],
@@ -118,6 +118,9 @@ export function propertyScore(request: Request | undefined, action: Descriptor):
   if (!request || !action.op.startsWith(request.workload + '.')) return 0;
   // Scope is not encoded in the returned fields of shared notebooks.
   if (request.workload === 'onenote' && action.op.startsWith('onenote.shared') !== request.shared) return 0;
+  // Embedded media lists expose only opaque IDs. A parent message also
+  // contains an ID and may describe ordinary file attachments.
+  if (request.fields === properties.embedded && !action.op.endsWith('Hosted')) return 0;
   let shape = shapes.get(action);
   if (!shape) {
     const required = action.args.required;

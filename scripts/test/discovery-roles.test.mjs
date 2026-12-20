@@ -7,6 +7,17 @@ import { compileSelection } from "../../apps/m365/src/registration.ts";
 // Independently worded requests. Each pair changes either the role of a
 // resource, the requested property or whether to inspect or alter its state.
 const pairs = [
+  ["tasks.planner.renameBucket", "Name this Planner bucket Alpha", "Llama a este depósito de Planner Alfa", "Plannerのバケットをアルファと名付けて"],
+  ["tasks.planner.buckets", "Which buckets belong to this Planner plan?", "¿Qué depósitos contiene este plan de Planner?", "このPlannerのプラン内のバケットを挙げて"],
+  ["tasks.planner.bucketTasks", "List the tasks under that Planner bucket", "¿Cuáles son las tareas dentro de ese depósito de Planner?", "Plannerのそのバケット配下にあるタスクは？"],
+  ["tasks.todo.list", "What is the current name of this To Do list?", "¿Cómo se llama esta lista de To Do?", "そのTo Doリストの名前を教えて"],
+  ["tasks.todo.renameStep", "Call that To Do checklist step Dispatch", "Ponle el nombre Enviar al paso de To Do", "To Doのステップを発送と名付けて"],
+  ["mail.folders.rename", "Name this Outlook folder Autumn", "Dale el nombre Otoño a esta carpeta de correo", "受信トレイのフォルダーを秋という名前にしたい"],
+  ["mail.notes.get", "Remind me what this Outlook note is called", "Dime cómo se llama esta nota de Outlook", "このOutlookのメモに付けたタイトルは何？"],
+  ["sharepoint.types.list", "Which content types can I pick for that SharePoint library?", "¿Qué tipos de contenido hay en esa biblioteca de SharePoint?", "SharePointのそのライブラリ内のコンテンツタイプを教えて"],
+  ["onenote.groupSections", "List all the sections stored within that OneNote section group", "Enumera las secciones que pertenecen a mi grupo de secciones de OneNote", "OneNoteのグループ配下にあるセクションを列挙して"],
+  ["onenote.childGroups", "List the groups inside this OneNote section group", "¿Qué grupos hay dentro del grupo de secciones de OneNote?", "このOneNoteセクショングループ内の子グループを表示"],
+
   ["teams.chatMessages", "List messages in this chat", "Enumera los mensajes de este chat", "このチャットのメッセージ一覧を表示"],
   ["teams.chatMessage", "Read the text of the selected message in the chat", "Lee el texto de este mensaje en el chat", "チャットのこのメッセージの本文を読んで"],
   ["teams.posts", "Browse recent channel posts", "Enséñame las publicaciones del canal", "チャネルの最近の投稿を一覧で"],

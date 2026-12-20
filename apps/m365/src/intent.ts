@@ -282,8 +282,11 @@ export function intent(text: string, tokens: string[]) {
   if (acts.has('react') && /\btake\b.*\boff\b/.test(normalized)) acts.add('unreact');
   if (acts.has('react') && (acts.has('delete') || /\b(undo|deshacer|retirar)\b/.test(normalized) || acts.has('recall') || /解除|外し|外す/.test(text))) acts.add('unreact');
 
-  if (keys.has('task') && /\b(?:call|name|llama|llamar) (?:the|this|my|esta|mi)\b|\bponle\b.*\b(?:nombre|titulo)\b|(?:タスク名|タイトル|名前)を.+にして/.test(normalized))
-    acts.add('rename');
+  // Naming has a direct object and a result value. "Call" on its
+  // own can instead refer to a meeting or a phone call.
+  const nameable = ['task', 'bucket', 'plan', 'step', 'folder', 'note', 'list', 'item', 'category'].some(k => keys.has(k));
+  const nameResult = /^(?:call|name|title|llama(?:r)?(?: a)?|nombra) (?:the|this|that|my|our|esta|este|esa|ese|mi|la|el)\b|\b(?:ponle|dale|asigna|give)\b.*\b(?:nombre|titulo|name|title)\b|(?:名|名称|タイトル|名前)を.+(?:にし|に変更|とし)|(?:という|の)(?:名称|名前|タイトル)にし|と名付け/u.test(normalized);
+  if (nameable && nameResult && !acts.has('create')) acts.add('rename');
   if (keys.has('task') && /\bcross\b.*\boff\b|\b(?:tachar|tacha|terminar|termina)\b|完了に|済みに/u.test(normalized)) acts.add('complete');
   if (keys.has('comment') && /コメントを(?:入れ|付け|残)/.test(normalized)) acts.add('post');
   if (keys.has('comment') && (acts.has('create') || /^(?:comment|comenta)\b/.test(normalized))) acts.add('post');
@@ -310,7 +313,7 @@ export function intent(text: string, tokens: string[]) {
     if (keys.has('chat') && /\b(?:invisible|hidden|ocult[oa])\b|非表示/.test(normalized)) acts.add('hide');
     if (keys.has('category') && /\b(?:colou?r|red|blue|green|yellow|purple|rojo|azul|verde|amarillo|morado)\b|色/.test(normalized)) acts.add('recolor');
     if (keys.has('flag')) acts.add('organize');
-    if (/\b(?:nombre|titulo|como se llama)\b/.test(normalized)) acts.add('rename');
+    if (/\b(?:nombre|titulo|como se llama|name|title)\b/.test(normalized) && !acts.has('create')) acts.add('rename');
     if (/\b(?:preparad[oa]|list[oa]|guardad[oa])\b/.test(normalized) && keys.has('mail')) acts.add('create');
   }
   const inspection = /^(?:check|see|find out|verify|determine|confirm|comprueba|averigua|consulta|verifica|revisa)\s+(?:whether|if|that|si|que|el estado)\b|か(?:どうか|知りたい|確認|調べ)/u.test(normalized);
