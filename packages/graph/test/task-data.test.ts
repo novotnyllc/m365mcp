@@ -10,7 +10,7 @@ function project(kind: TaskData, row: unknown) {
 test("Planner open maps release labels and checks without keys, destinations or identities", () => {
   const step = { title: "Confirm", isChecked: false, lastModifiedBy: "SECRET" };
   const details = {
-    description: "Read the plan", checklist: { "d280ed1a-9f6b-4f9c-a962-fb4d00dc50ff": step },
+    description: "Read the plan", checklist: { "00000000-0000-4000-8000-000000000001": step },
     references: { "https%3A//SECRET": { alias: "Memo", type: "Other", lastModifiedBy: "SECRET" } },
   };
   assert.deepEqual(project("details", details), {
@@ -41,7 +41,7 @@ test("Planner comments use bounded plain text and suppress deleted, unsupported 
 
 test("only the assigned task route accepts Planner state and discards expanded details", () => {
   const first = new URL("https://graph.microsoft.com/beta/me/planner/tasks/delta");
-  const link = first + "?%24expand=details&%24deltatoken=0%257eaa6c4c81-656f-40e8-a2c5-60f4116fa9a4";
+  const link = first + "?%24expand=details&%24deltatoken=0%257e00000000-0000-4000-8000-000000000002";
   assert.equal(taskDeltaLink(link, first, "provider_error"), link);
   for (const value of [link + "&x", link + "#x", link + "&$deltaToken=x", link.replace("details", "assignments"),
     link.replace("/me/", "/users/u/"), link.replace("/me/", "/x/../me/"), link.replace(".com/", ".com:443/"),
@@ -56,14 +56,14 @@ test("only the assigned task route accepts Planner state and discards expanded d
 
 test("To Do and Planner bucket delta states require their exact original parent and token syntax", () => {
   const base = "https://graph.microsoft.com";
-  const list = new URL(base + "/v1.0/me/todo/lists/gDbc8U7HGwADDZocJgAAAA%3D%3D/tasks/delta");
-  const todo = list.href.replaceAll("%3D", "=") + "?$deltatoken=MoVMZ_DzHG4AhT3WE8VioVS1IXZJ-ArqK5fknOjnKFY";
-  const plan = "-W4K7hIak0WlAwgJCn1sEWQABgjH";
+  const list = new URL(base + "/v1.0/me/todo/lists/TestList%3D%3D/tasks/delta");
+  const todo = list.href.replaceAll("%3D", "=") + "?$deltatoken=test_state-1";
+  const plan = "TestPlan00000000000000000001";
   const buckets = new URL(base + "/beta/planner/plans/" + plan + "/buckets/delta");
-  const bucket = base + "/beta/planner/plans('" + plan + "')/buckets?deltatoken=0%257eaa6c4c81-656f-40e8-a2c5-60f4116fa9a4";
+  const bucket = base + "/beta/planner/plans('" + plan + "')/buckets?deltatoken=0%257e00000000-0000-4000-8000-000000000002";
   assert.equal(taskDeltaLink(todo, list, "provider_error"), todo);
   assert.equal(taskDeltaLink(bucket, buckets, "provider_error"), bucket);
-  for (const value of [todo.replace("gDbc", "Other"), todo + "&$top=5", todo.replace("$deltatoken", "$skiptoken"),
+  for (const value of [todo.replace("TestList", "Other"), todo + "&$top=5", todo.replace("$deltatoken", "$skiptoken"),
     todo.replace("/me/", "/users/u/"), todo.replace("==", "%253D%253D"), bucket]) {
     assert.throws(() => taskDeltaLink(value, list, "invalid_cursor"), { code: "invalid_cursor" });
   }

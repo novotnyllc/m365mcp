@@ -91,11 +91,11 @@ test("Tasks evidence binds every read to one primary and keeps alternate version
   assert.equal(new Set(resolutions.map(proof => proof.sourceId)).size, resolutions.length);
   assert.equal(resolutions.filter(proof => (proof.kind === "selected" || proof.kind === "omission") && proof.effect === "read").length, transports.length);
   for (const transport of transports) {
-    const delta = transport.id === "tasks.planner.assignedDelta";
-    const primary = resolutions.find(proof => proof.sourceId === (delta ? transport.operationId : transport.version + ":" + transport.operationId));
+    const documented = transport.operationId.includes(":api/");
+    const primary = resolutions.find(proof => proof.sourceId === (documented ? transport.operationId : transport.version + ":" + transport.operationId));
     assert.ok(primary && (primary.kind === "selected" || primary.kind === "omission"));
-    assert.equal(primary.kind, delta ? "omission" : "selected");
-    if (delta) {
+    assert.equal(primary.kind, documented ? "omission" : "selected");
+    if (transport.id === "tasks.planner.assignedDelta") {
       assert.equal(primary.sourceId, "beta:api/plannertask-delta.md#GET /me/planner/tasks/delta");
       assert.equal(JSON.parse(primary.preconditions).deltaExpand, "details");
     }
@@ -107,18 +107,33 @@ test("Tasks evidence binds every read to one primary and keeps alternate version
     assert.equal(decision(primary.path, primary.method, primary.version).effect, "read");
     assert.equal(primary.transportId.split(".")[1], primary.path.startsWith("/me/todo/") ? "todo" : "planner");
     if (primary.version === "beta") {
-      assert.ok(["planneruser-list-mydaytasks", "plannerplan-list-goals", "plannerplan-list-historyitems",
-        "plannertask-delta", "plannertask-get", "planneruser-list-favoriteplans", "planneruser-list-recentplans", "plannertask-list-messages"].includes(primary.documentation));
+      assert.ok(["planneruser-list-mydaytasks", "plannergoal-get", "plannerplan-list-goals", "plannerplan-list-historyitems",
+        "plannerbucket-delta", "plannerplan-getusagerights", "plannertask-delta", "plannertask-get", "planneruser-list-favoriteplans", "planneruser-list-recentplans", "plannertask-list-messages"].includes(primary.documentation));
     }
   }
   for (const proof of resolutions) {
     if (proof.kind === "selected" || proof.kind === "omission") continue;
     assert.equal(proof.kind, "alternate");
+    if (proof.effect === "write") {
+      const stable = changes.find(item => item.transport.id === proof.transportId);
+      assert.ok(stable);
+      assert.equal(proof.sourceId, "beta:" + stable.transport.operationId);
+      assert.equal(stable.transport.version, "v1.0");
+      assert.equal(proof.authority, stable.right.id);
+      assert.equal(proof.path, stable.transport.path);
+      assert.equal(proof.scope, "Tasks.ReadWrite");
+      assert.equal(proof.familyEffect, decision(proof.path, proof.method, proof.version).effect);
+      assert.equal(proof.preconditions, stable.transport.preconditions);
+      assert.equal(proof.projection, stable.transport.projection);
+      assert.equal(proof.preflights, undefined);
+      assert.equal(stable.preflights.length, 1);
+      continue;
+    }
     const stable = transports.find(item => item.id === proof.transportId);
     assert.ok(stable);
-    assert.equal(proof.sourceId, "beta:" + stable.operationId);
+    assert.equal(proof.sourceId, "beta:" + stable.operationId.replace(/^v1\.0:/, ""));
     assert.equal(stable.version, "v1.0");
-    assert.equal(proof.path, stable.path);
+    assert.equal(proof.path, stable.operationId.includes(":api/") ? stable.path.replace(/\{[\w-]+\}/g, "{}") : stable.path);
     assert.equal(proof.preconditions, stable.preconditions);
     assert.equal(proof.projection, stable.projection);
     assert.equal(proof.scope, stable.scope);
@@ -130,7 +145,7 @@ test("Tasks evidence binds every read to one primary and keeps alternate version
 });
 
 test("Planner equivalents preserve plan, bucket and task bindings without granting assignment access", () => {
-  const planner = resolutions.flatMap(proof => proof.kind === "alternate" && proof.transportId.startsWith("tasks.planner.")
+  const planner = resolutions.flatMap(proof => proof.kind === "alternate" && proof.effect === "read" && proof.transportId.startsWith("tasks.planner.")
     ? [proof.transportId] : []);
   assert.deepEqual(planner.sort(), [
     "tasks.planner.assigned", "tasks.planner.bucket", "tasks.planner.bucketTasks", "tasks.planner.buckets",

@@ -28,6 +28,8 @@ const detailFields = summaryFields + ",showAs,responseStatus,isOrganizer,isRemin
 const checks = "isSharedWithMe,canShare,isDefaultCalendar";
 const windowQuery = { ...interval, $select: summaryFields + ",originalStart", $top: "5" };
 const ownQuery = { $select: "id,name,color," + checks, $top: "5" };
+const attachment = { name: "Agenda.pdf", contentType: "application/pdf", size: 44, isInline: false };
+const attachmentQuery = { $select: "name,contentType,size,isInline", $top: "5" };
 const groupQuery = { $select: "id,name", $top: "5" };
 
 function reference(page: Page) {
@@ -95,6 +97,7 @@ test("an explicitly shared calendar stays inside its listed group and separate f
   const calendarId = reference(page);
   assert.deepEqual(page.items, [{ id: calendarId, name: shared.name, color: shared.color, sharingLevel: shared.sharingLevel }]);
   await deny("personal.namedEvents", { calendarId });
+  await deny("groups.events", { calendarGroupId, calendarId });
   await deny("shared.calendars", { calendarGroupId: group.id });
   await deny("shared.calendars", { calendarGroupId }, "unavailable", {
     ...grant, rights: grant.rights.filter(right => !right.scopes.includes("Calendars.Read.Shared")),
@@ -110,6 +113,9 @@ test("default calendar references bind event details and expanded occurrences to
   assert.deepEqual(calendar.items, [{ id: reference(calendar), name: own.name, color: own.color }]);
   const eventId = reference(await get("personal.events", {}, root + "/events", { $select: summaryFields, $top: "5" }, event));
   const path = root + "/events/Series%3D";
+  const files = await get("personal.attachments", { eventId }, path + "/attachments", attachmentQuery,
+    { ...attachment, contentBytes: "PRIVATE", contentId: "PRIVATE" });
+  assert.deepEqual(files.items, [attachment]);
   const details = await get("personal.event", { eventId }, path, { $select: detailFields }, {
     ...detail, responseStatus: { ...detail.responseStatus, time: "PRIVATE" },
     recurrence: { ...recurrence, pattern: { ...recurrence.pattern, token: "PRIVATE" } },
@@ -144,6 +150,11 @@ test("owned event references reject hidden, default, switched and revoked author
     { $select: summaryFields, $top: "5" }, event));
   const args = { calendarId, eventId };
   const single = path + "/events/Series%3D";
+  const files = await get("personal.namedAttachments", args, single + "/attachments", attachmentQuery,
+    { ...attachment, item: { body: "PRIVATE" } });
+  assert.deepEqual(files.items, [attachment]);
+  await deny("personal.namedAttachments", { ...args, calendarId: other });
+  await deny("personal.attachments", { eventId });
   const result = await get("personal.namedEvent", args, single, { $select: detailFields }, detail);
   assert.deepEqual(result.items, [{ ...detail, id: eventId }]);
   await get("personal.namedInstances", { ...args, ...interval }, single + "/instances", windowQuery, exception);
@@ -205,4 +216,55 @@ test("every calendar read denies unselected rights and extra selectors before di
     await assert.rejects(reader.read(grant, operation.op, { ...operation.example, userId: "another" }), { code: "invalid_arguments" });
   }
   assert.equal(calls.length, 0);
+});
+
+test("a calendar group, owned calendar and event form one protected chain", async t => {
+  const { get, deny, grant } = fixture(t);
+  const root = "v1.0/me/calendarGroups";
+  const calendarGroupId = reference(await get("groups.list", {}, root, groupQuery, { id: "Group=", name: "My group" }));
+  const otherGroup = reference(await get("groups.list", {}, root, groupQuery, { id: "Other=", name: "Other group" }));
+  const collection = root + "/Group%3D/calendars";
+  const listed = await get("groups.calendars", { calendarGroupId }, collection, ownQuery,
+    own, shared, { ...own, isDefaultCalendar: true }, { ...own, canShare: false });
+  const calendarId = reference(listed);
+  assert.deepEqual(listed.items, [{ id: calendarId, name: own.name, color: own.color }]);
+  const parent = { calendarGroupId, calendarId };
+  const path = collection + "/Own%3D";
+  await get("groups.calendar", parent, path, { $select: "id,name,color" }, own);
+  const eventId = reference(await get("groups.events", parent, path + "/events", { $select: summaryFields, $top: "5" }, event));
+  const args = { ...parent, eventId };
+  const single = path + "/events/Series%3D";
+  const result = await get("groups.event", args, single, { $select: detailFields }, detail);
+  assert.deepEqual(result.items, [{ ...detail, id: eventId }]);
+  const files = await get("groups.attachments", args, single + "/attachments", attachmentQuery,
+    { ...attachment, sourceUrl: "PRIVATE", id: "PRIVATE" });
+  assert.deepEqual(files.items, [attachment]);
+  const other = reference(await get("groups.calendars", { calendarGroupId }, collection, ownQuery, { ...own, id: "Other" }));
+  await deny("groups.attachments", { ...args, calendarId: other });
+  await deny("groups.event", { ...args, calendarGroupId: otherGroup });
+  await deny("groups.events", { ...parent, calendarGroupId: otherGroup });
+  await deny("personal.namedEvents", { calendarId });
+  await deny("groups.event", args, "unavailable", { ...grant, rights: grant.rights.filter(r => r.id !== "calendar.groups.list") });
+});
+
+test("work location visibility omits plans and exact locations", async t => {
+  const { get } = fixture(t);
+  const value = { maxSharedWorkLocationDetails: "approximate" };
+  const page = await get("work.visibility", {}, "v1.0/me/settings/workHoursAndLocations",
+    { $select: "maxSharedWorkLocationDetails" }, { ...value, occurrences: "PRIVATE", placeId: "PRIVATE" });
+  assert.deepEqual(page.items, [value]);
+});
+
+test("organization places use documented literal casts with independent rights and no room list expansion", async t => {
+  const { get, deny } = fixture(t);
+  const place = { displayName: "North", emailAddress: "north@example.org" };
+  const room = { ...place, capacity: 12, isWheelChairAccessible: null };
+  for (const [name, cast] of [["rooms", "room"], ["roomLists", "roomlist"], ["workspaces", "workspace"]] as const) {
+    const fields = name === "roomLists" ? place : room;
+    const result = await get("places." + name, {}, "v1.0/places/microsoft.graph." + cast,
+      { $select: Object.keys(fields).join(","), $top: "5" },
+      { ...room, id: "PRIVATE", rooms: ["PRIVATE"], geoCoordinates: "PRIVATE", phone: "PRIVATE" });
+    assert.deepEqual(result.items, [fields]);
+    await deny("places." + name, { type: "desk" });
+  }
 });

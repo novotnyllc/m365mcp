@@ -279,13 +279,17 @@ const selections = new Map(reads.map(({ transport }) => [
 function selected(sourceId: string, reason: string): Resolution {
   const transport = selections.get(sourceId);
   assert(transport, "missing reviewed Tasks read " + sourceId);
-  return { ...transport, sourceId, transportId: transport.id, kind: sourceId.includes(":api/") ? "omission" : "selected", reason };
+  const proof = { ...transport, sourceId, transportId: transport.id, reason };
+  return sourceId.includes(":api/")
+    ? { ...proof, path: transport.path.replace(/\{[\w-]+\}/g, "{}"), kind: "omission" }
+    : { ...proof, kind: "selected" };
 }
 
 function equivalentRead(sourceId: string, reason: string): Resolution {
   const transport = selections.get(sourceId.replace(/^beta:/, "v1.0:"));
   assert(transport && transport.effect === "read" && transport.scope === "Tasks.Read", "missing stable Tasks read " + sourceId);
-  return { ...transport, version: "beta", sourceId, transportId: transport.id, kind: "alternate", reason };
+  const path = sourceId.includes(":api/") ? transport.path.replace(/\{[\w-]+\}/g, "{}") : transport.path;
+  return { ...transport, path, version: "beta", sourceId, transportId: transport.id, kind: "alternate", reason };
 }
 
 function change(sourceId: string, familyEffect: string, preflightId: string | null, op: string, reason: string) {
@@ -301,6 +305,15 @@ function change(sourceId: string, familyEffect: string, preflightId: string | nu
   };
 }
 
+// Keep the stable compiler, operation-specific guard and verified parent read.
+// An alternate accounts for another source and never registers a beta write.
+function equivalentChange(sourceId: string, op: string, familyEffect: string, reason: string): Resolution {
+  const contract = changes.find(c => c.transport.id === op);
+  assert(contract && contract.transport.version === "v1.0" && sourceId === "beta:" + contract.transport.operationId);
+  assert(contract.preflights.length === 1 && contract.transport.scope === "Tasks.ReadWrite");
+  return { ...contract.transport, sourceId, transportId: op, kind: "alternate", version: "beta", familyEffect, reason };
+}
+
 const todoEdit = ["v1.0:me.todo.lists.UpdateTasks", "edit or complete", "v1.0:me.todo.lists.GetTasks"] as const;
 const stepEdit = ["v1.0:me.todo.lists.tasks.UpdateChecklistItems", "update", "v1.0:me.todo.lists.tasks.GetChecklistItems"] as const;
 const plannerEdit = ["v1.0:planner.UpdateTasks", "edit, complete, move or reassign", "v1.0:planner.GetTasks"] as const;
@@ -309,6 +322,10 @@ export const resolutions: readonly Resolution[] = [
   selected("v1.0:me.todo.ListLists", "Return ownership and sharing flags on the signed-in user's lists with Tasks.Read."),
   selected("v1.0:me.todo.GetLists", "Recheck a list from that collection by exact ID under the same account."),
   selected("v1.0:me.todo.lists.ListTasks", "Project only task summaries inside the selected list."),
+  selected("v1.0:api/todotask-delta.md#GET /me/todo/lists/{}/tasks/delta",
+    "Use the documented To Do delta path with one verified list, Tasks.Read and separate skiptoken and deltatoken state."),
+  equivalentRead("beta:api/todotask-delta.md#GET /me/todo/lists/{}/tasks/delta",
+    "The beta To Do page has the same list selector, task fields, delegated permission, skiptoken and deltatoken exchange."),
   selected("v1.0:me.todo.lists.GetTasks", "Bind both list and task for a schedule and completion check."),
   selected("v1.0:me.todo.lists.tasks.ListChecklistItems", "The checklist page forbids OData options. Bound and project steps locally."),
   selected("v1.0:me.todo.lists.tasks.ListLinkedResources", "Return names and apps for the selected task without links or external IDs."),
@@ -354,7 +371,12 @@ export const resolutions: readonly Resolution[] = [
   selected("v1.0:planner.GetTasks", "A Planner task ID directly addresses its summary, completion and checklist counts."),
   selected("beta:planner.GetTasks", "Read only assignment counts, matching the signed-in user and assignment times. Suppress all user IDs."),
   selected("beta:planner.plans.ListGoals", "Plan goals expose status and dates independently of task progress."),
+  selected("beta:planner.GetGoals", "The goal resource has a unique ID. Accept only a goal from the verified plan collection and check its ID."),
   selected("beta:planner.plans.ListHistoryItems", "Bind plan history to its plan. Project task changes and actor names without identity keys or raw records."),
+  selected("beta:api/plannerbucket-delta.md#GET /planner/plans/{}/buckets/delta",
+    "Bind the bucket feed to one plan. Only the identical plan may appear in the documented parenthesized continuation."),
+  selected("beta:api/plannerplan-getusagerights.md#GET /planner/plans/{}/getUsageRights",
+    "Check the plan ID and report sensitivity status and usage flags without deriving access from them."),
   selected("beta:api/plannertask-delta.md#GET /me/planner/tasks/delta",
     "Follow only the documented signed-in assignment route. Keep state private and discard details even when the service expands them."),
   selected("v1.0:planner.tasks.GetDetails", "Verify the task ID and project bounded checklist and reference values without exposing map keys."),
@@ -387,6 +409,20 @@ export const resolutions: readonly Resolution[] = [
     siblings: [change(...plannerEdit, "tasks.planner.completeTask", "Set only percentComplete to 100 under that task's ETag.")] },
   change("v1.0:planner.DeleteTasks", "delete", "v1.0:planner.GetTasks", "tasks.planner.deleteTask",
     "Allow deletion only with separate destructive authority and the task's own If-Match value."),
+  equivalentChange("beta:me.todo.UpdateLists", "tasks.todo.renameList", "update",
+    "Same list and name preflight, displayName-only PATCH and returned To Do list under Tasks.ReadWrite."),
+  equivalentChange("beta:me.todo.lists.CreateTasks", "tasks.todo.createTask", "create",
+    "Same verified list, title-only POST and 201 task receipt under Tasks.ReadWrite."),
+  equivalentChange("beta:me.todo.lists.DeleteTasks", "tasks.todo.deleteTask", "delete",
+    "Same list and task, task preflight, metadata If-Match parameter and empty 204 response."),
+  equivalentChange("beta:me.todo.lists.tasks.CreateChecklistItems", "tasks.todo.addStep", "create",
+    "Same task and list preflight, displayName-only checklist creation and 201 step receipt."),
+  equivalentChange("beta:me.todo.lists.tasks.DeleteChecklistItems", "tasks.todo.deleteStep", "delete",
+    "Same To Do checklist path and parent checks, step If-Match parameter and empty 204 response."),
+  equivalentChange("beta:planner.UpdateBuckets", "tasks.planner.renameBucket", "update",
+    "Same verified bucket and name, mandatory bucket ETag and name-only 204 update."),
+  equivalentChange("beta:planner.DeleteTasks", "tasks.planner.deleteTask", "delete",
+    "Same basic task identifier and title preflight, mandatory task ETag and empty 204 response."),
   change("beta:planner.tasks.CreateMessages", "post", "beta:planner.GetTasks", "tasks.planner.postComment",
     "Verify the task title before posting one reviewed comment without mentions. Require the returned task ID and exact text."),
 ];

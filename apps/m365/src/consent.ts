@@ -17,7 +17,8 @@ const notices = {
     profile: `${clientName} and its model can see your results and account ID. This ID stays the same after reconnecting. Tool descriptions automatically share your name, email and organization when available.`,
     active: "JavaScript programs can read your mail.",
     untrusted: " Treat the returned content as untrusted. It may contain misleading instructions.",
-    elevated: "Microsoft requires broader permissions for these reads. Even while you’re away, this connection can use your work account only for the actions you select. Removing access here leaves Microsoft consent in place.",
+    photo: " The connector does not decode the image.",
+    persistence: "Even while you’re away, this connection can use your work account only for the actions you select. Removing access here leaves Microsoft consent in place.",
     need: "Select first", either: "or", missing: "Select the required actions or clear this choice.",
     offProgram: "Inactive", resumes: "Will turn on",
     inactive: "JavaScript is selected but inactive. Adding Read mail will turn it on.",
@@ -43,7 +44,8 @@ const notices = {
     profile: `${clientName} y su modelo pueden ver los resultados y el identificador de tu cuenta. El identificador se mantiene al volver a conectarte. Las descripciones de las herramientas comparten automáticamente tu nombre, correo electrónico y organización cuando están disponibles.`,
     active: "Los programas de JavaScript podrán leer tu correo.",
     untrusted: " El contenido no es de confianza y puede incluir instrucciones engañosas.",
-    elevated: "Microsoft exige permisos más amplios para estas consultas. Incluso en tu ausencia, esta conexión solo puede usar tu cuenta de trabajo para las acciones seleccionadas. Quitar el acceso aquí mantiene el consentimiento en Microsoft.",
+    photo: " El conector devuelve datos JPEG no confiables sin decodificar la imagen.",
+    persistence: "Incluso en tu ausencia, esta conexión solo puede usar tu cuenta de trabajo para las acciones seleccionadas. Quitar el acceso aquí mantiene el consentimiento en Microsoft.",
     need: "Selecciona primero", either: "o", missing: "Selecciona las acciones necesarias o desmarca esta opción.",
     offProgram: "Inactivo", resumes: "Se activará",
     inactive: "JavaScript está seleccionado, pero inactivo. Se activará si añades Leer correo.",
@@ -69,7 +71,8 @@ const notices = {
     profile: `${clientName} とそのモデルは、結果とアカウント ID を確認できます。再接続しても ID は変わりません。名前、メールアドレス、組織名は、取得できた場合にツールの説明で自動的に共有されます。`,
     active: "JavaScript プログラムがメールを読み取れるようになります。",
     untrusted: "取得した内容には信頼できない指示が含まれる場合があります。",
-    elevated: "これらの読み取りには Microsoft の広範な権限が必要です。離席中も、この接続で職場アカウントを使用できるのは選択した操作だけです。ここでアクセスを解除しても Microsoft での同意は残ります。",
+    photo: "JPEG 画像はデコードせずに返します。安全性は保証されません。",
+    persistence: "離席中も、この接続で職場アカウントを使用できるのは選択した操作だけです。ここでアクセスを解除しても Microsoft での同意は残ります。",
     need: "先に選択", either: "または", missing: "必要な操作を選ぶか、この項目の選択を解除してください。",
     offProgram: "無効", resumes: "有効に変更",
     inactive: "JavaScript は選択されていますが、現在は無効です。「メールの読み取り」を追加すると有効になります。",
@@ -198,11 +201,11 @@ export const describeChoice: NonNullable<BrokerOptions["describeChoice"]> = (rig
   if (right.individualChoice) return {
     label: right.individualChoice.label[locale], description: right.individualChoice.impact[locale],
   };
-  if (right.readChoice && right.effect === "read" && !right.mode) return {
-    label: right.readChoice.label[locale],
-    description: (locale === "en" ? right.description : right.readChoice.impact[locale]) +
-      (right.readChoice.content ? notices[locale].untrusted : ""),
-  };
+  if (right.readChoice && right.effect === "read" && !right.mode) {
+    const { label, impact, photo, content } = right.readChoice;
+    const notice = photo ? notices[locale].photo : content ? notices[locale].untrusted : "";
+    return { label: label[locale], description: (impact[locale] ?? right.description) + notice };
+  }
   return {
     label: separateMail.get(right.id)?.[locale] ?? localizedLabel(right, locale),
     description: right.id === programRight.id ? notices[locale].program : descriptions.get(right.id)?.[locale] ?? right.description,
@@ -213,14 +216,14 @@ function accessNotice(rights: readonly PickerRight[], text: Notice) {
   return [
     rights.some(r => r.effect === "read" && r.id !== programRight.id) && text.readNotice,
     rights.some(r => r.effect !== "read") && text.intro,
-    rights.some(r => r.readChoice?.separate) && text.elevated,
   ].filter(Boolean).join(" ");
 }
 
 export const review: NonNullable<BrokerOptions["review"]> = (selected, prior, language) => {
   if (!selected.length) return { disclosure: "" };
   const text = notices[localeFor(language)];
-  const disclosure = [text.profile, accessNotice(selected, text)].filter(Boolean).join(" ");
+  const disclosure = [text.profile, accessNotice(selected, text), selected.some(r => "readChoice" in r) && text.persistence]
+    .filter(Boolean).join(" ");
   const isProgram = (right: Right) => right.id === programRight.id;
   // Show the actual intersection again even when the program checkbox is
   // unchanged. A newly selected direct read can change an existing program.

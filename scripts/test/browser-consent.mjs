@@ -5,11 +5,17 @@ import { resolve } from "node:path";
 import test from "node:test";
 import { buildWorker } from "../guest.mjs";
 import { Miniflare, Response, convertV4MiniflareOptions } from "miniflare";
-import { capture, intercept, launch, signInButton } from "./browser-driver.mjs";
+import { capture as captureScreen, intercept, launch, signInButton } from "./browser-driver.mjs";
 import { provider } from "@m365mcp/broker/test/provider.mjs";
 import { approvalChecks, mailbox } from "./browser-consent-approvals.mjs";
+import { PROGRAM_SEAL } from "../../apps/m365/src/program-version.ts";
+import { programRight } from "../../apps/m365/src/program-policy.ts";
 
 // Run with node scripts/test/browser-consent.mjs after installing Playwright's Chromium headless shell.
+// Add --expanded to exercise the full static release Worker with every eligible choice,
+// while still requesting and authorizing only one action per connection.
+const expanded = process.argv.includes("--expanded") ? (await import("../../apps/m365/src/release-selection.ts")).release : null;
+const capture = (page, name) => captureScreen(page, name, { viewportOnly: !!expanded });
 const issuer = "https://broker.invalid";
 const login = "https://login.microsoftonline.com";
 const graph = "https://graph.microsoft.com";
@@ -29,8 +35,10 @@ const choices = {
   "mail.send": { label: "Send new message", scope: "Mail.Send" },
   "mail.editDraft": { label: "Edit existing drafts", scope: "Mail.ReadWrite" },
 };
-const scopes = ["User.Read", ...Object.values(choices).map(choice => choice.scope)];
-const policy = { invited: [oid, otherUser], approved: scopes, reviewed: scopes, rights: [...Object.keys(choices), "mail.createDraft"] };
+const scopes = expanded?.delegatedScopes ?? ["User.Read", ...Object.values(choices).map(choice => choice.scope)];
+const rights = expanded ? [...expanded.rights, programRight, ...expanded.programRights].map(r => r.id)
+  : [...Object.keys(choices), "mail.createDraft"];
+const policy = { invited: [oid, otherUser], approved: scopes, reviewed: scopes, rights };
 const op = "mail.search";
 const args = { query: "invoice", limit: 1 };
 const opaque = () => randomBytes(32).toString("base64url");
@@ -44,7 +52,7 @@ async function worker(microsoft, reads, profiles, mail) {
   assert.equal(oidc.audience, "api://AzureADTokenExchange");
   assert.equal(oidc.alg, "RS256");
   assert.ok(config.compatibility_flags.includes("fetch_redirect_error"));
-  const { modules } = await buildWorker({ entryPoints: [resolve(app, config.main)] });
+  const { modules } = await buildWorker({ entryPoints: [resolve(app, expanded ? "src/release.ts" : config.main)] });
   const runtime = { modules: true, compatibilityDate: config.compatibility_date };
   const mailboxes = new Map();
   return new Miniflare(convertV4MiniflareOptions({
@@ -52,7 +60,9 @@ async function worker(microsoft, reads, profiles, mail) {
     workers: [{
       ...runtime, name: config.name, modules, compatibilityFlags: config.compatibility_flags,
       durableObjects: { [object.name]: { className: object.class_name, useSQLite: true } },
+      ...(expanded && { workerLoaders: { LOADER: {} } }),
       bindings: {
+        ...(expanded && { PROGRAMS_VERIFIED: PROGRAM_SEAL, PROGRAMS_MONTHLY_LIMIT: "20" }),
         ISSUER: issuer, ENTRA_CLIENT_ID: clientId, ...microsoft.pins,
         BROKER_KEYS: JSON.stringify({ active: "test", keys: { test: opaque() } }),
         BROKER_POLICY: JSON.stringify({ version: "test", tenants: {
@@ -170,8 +180,12 @@ async function connect(browser, send, microsoft, tid, { mode, right = "mail.read
     await allow.click();
     assert.equal(legs, 1);
     await denied(csrf, headers);
+    if (expanded) {
+      assert.equal(await page.locator('input[name="right"]').count(), rights.length);
+      await page.locator('[data-workload="mail"] [data-expand]').click();
+    }
     if (mode === "cancel") await capture(page, "mail-picker");
-    const choice = page.getByRole("checkbox", { name: label });
+    const choice = page.getByRole("checkbox", { name: label }).and(page.locator('input[value="' + right + '"]'));
     assert.ok((await page.locator("main").textContent()).includes(tid));
     assert.equal(await choice.isChecked(), false);
     await choice.check();

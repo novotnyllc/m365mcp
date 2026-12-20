@@ -215,7 +215,22 @@ function action(name: string, familyEffect: string, reason: string): SiblingProo
   return { ...t, sourceId: t.version + ":" + t.operationId, transportId: t.id, kind: "selected", familyEffect, reason, preflights };
 }
 
+// Only the literal typed examples carry these proofs. Neither the generic
+// place-list template nor the shorter generated casts identify this wire path.
+function placesProof(id: string, reason: string): Resolution[] {
+  const read = reads.find(r => r.transport.id === "calendar.places." + id)?.transport;
+  assert(read && read.operationId === "v1.0:api/place-list.md#GET " + read.path);
+  return [
+    { ...read, kind: "omission", sourceId: read.operationId, transportId: read.id, reason },
+    { ...read, version: "beta", kind: "alternate", sourceId: read.operationId.replace(/^v1\.0:/, "beta:"), transportId: read.id,
+      reason: "Same documented cast, Place.Read.All scope, projected fields and page controls. " + reason },
+  ];
+}
+
 export const resolutions: readonly Resolution[] = [
+  ...placesProof("rooms", "List room names, email addresses, capacities and wheelchair access only."),
+  ...placesProof("roomLists", "List room list names and addresses without expanding membership."),
+  ...placesProof("workspaces", "List workspace names, email addresses, capacities and wheelchair access only."),
   { ...action("appointment", "create and potentially invite", "Create only an appointment without attendees on the verified default calendar."),
     siblings: [action("invite", "create and potentially invite", "Require distinct send authority and approval for every required attendee and repeated meeting.")] },
   { ...action("rescheduleAppointment", "update and potentially notify", "Move a single timed item only when it has no attendees."),
@@ -227,6 +242,14 @@ export const resolutions: readonly Resolution[] = [
   action("cancel", "cancel and notify", "Cancel a single meeting or occurrence as organizer and notify all current attendees."),
   selected("v1.0:me.ListCalendarGroups", "Return group names and protected references in the signed-in mailbox."),
   selected("v1.0:me.GetCalendarGroups", "Check a listed group by ID under the same mailbox."),
+  selected("v1.0:me.calendarGroups.ListCalendars", "Issue group-bound references for non-default calendars with creator rights, excluding shared copies."),
+  selected("v1.0:me.calendarGroups.GetCalendars", "Check one additional calendar under its listed calendar group."),
+  selected("v1.0:me.calendarGroups.calendars.ListEvents", "Bind event summaries and references to both the calendar and its group."),
+  selected("v1.0:me.calendarGroups.calendars.GetEvents", "Match the event and both listed parents before returning recurrence details."),
+  selected("v1.0:me.calendar.events.ListAttachments", "List metadata only under a protected default calendar event."),
+  selected("v1.0:me.calendars.events.ListAttachments", "Require both the named calendar and its event to list attachment metadata."),
+  selected("v1.0:me.calendarGroups.calendars.events.ListAttachments", "Require the group, owned calendar and event to list attachment metadata."),
+  selected("v1.0:me.settings.GetWorkHoursAndLocations", "Read only the maximum work location visibility under mailbox settings authority."),
   selected("v1.0:me.GetCalendar", "Read the name and color of the default user calendar directly."),
   selected("v1.0:me.ListCalendars", "Require creator sharing rights and exclude shared and default entries before issuing references."),
   selected("v1.0:me.GetCalendars", "Verify one named calendar from the creator-only collection against its protected ID."),
@@ -243,6 +266,10 @@ export const resolutions: readonly Resolution[] = [
   selected("v1.0:me.settings.workHoursAndLocations.ListRecurrences", "Read recurring work hours and location types without place identifiers."),
   alternate("beta:me.ListCalendarGroups", "Same user group collection, basic scope, name and protected ID projection with identical page controls."),
   alternate("beta:me.GetCalendarGroups", "Same group ID, basic scope and single name lookup."),
+  alternate("beta:me.calendarGroups.GetCalendars", "Same group and owned calendar IDs, basic scope and name and color lookup."),
+  alternate("beta:me.calendarGroups.calendars.ListEvents", "Same group, calendar, basic scope, event summaries and page controls."),
+  alternate("beta:me.calendarGroups.calendars.GetEvents", "Same three protected references, basic scope and event detail fields."),
+  alternate("beta:me.settings.GetWorkHoursAndLocations", "Same user setting, mailbox settings scope and single visibility property."),
   alternate("beta:me.GetCalendar", "Same default calendar, basic scope and single name and color projection."),
   alternate("beta:me.ListCalendars", "Same basic scope, creator and non-default flags, name, color and paging. Extra sharing properties are unnecessary here."),
   alternate("beta:me.GetCalendars", "Same named calendar ID, basic scope and single name and color projection."),
