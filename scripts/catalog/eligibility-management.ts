@@ -14,10 +14,23 @@ export function assertManagementPages(version: string, pages: ReadonlyMap<string
   requireText("contenttype-unpublish", "Unpublish a [contentType][] from a content type hub site.");
   requireText("contenttype-associatewithhubsites", "enforced on existing lists in the hub sites");
   requireText("chat-delete", "this operation only works for tenant admins and Teams service admins.");
+  requireText("deletedchat-undodelete", version === "beta" ? "This operation isn't supported for non-admin users."
+    : "This operation is not supported for non-admin users.");
+  for (const slug of ["chats-getallmessages", "chat-getallretainedmessages", "channel-getallmessages", "channel-getallretainedmessages"]) {
+    requireText(slug, "[Export content with the Microsoft Teams export APIs]");
+  }
   for (const feed of ["used", "shared"]) {
     requireText("insights-list-" + feed, "The `/insights/" + feed + "` API is deprecated and will stop returning data after November 2026.");
   }
   if (version === "beta") {
+    requireText("channel-post-tags", "Required. Between 1 and 25 initial members. Each member requires a **userId**");
+    requireText("teamworktag-post", "The unique identifier for the members of the team to add to the tag.");
+    requireText("channel-list-allmembers", "Users who are members of a team with which the channel is shared");
+    requireText("team-clone", "This operation also creates a copy of the corresponding [group]");
+    requireText("team-sendactivitynotification", "Send an activity feed notification in the scope of a team.");
+    requireText("schedule-share", "time range with schedule members.");
+    requireText("conversationmembers-add", "Add multiple members in a single request to a [team]");
+    requireText("conversationmember-remove", "Remove multiple members from a [team]");
     requireText("teamworkchanneltag-post-members", "This API supports application permissions only.");
     requireText("teamworkchanneltag-post-members", "To create a tag with initial members by using delegated permissions");
   }

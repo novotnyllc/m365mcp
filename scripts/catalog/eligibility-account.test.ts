@@ -53,6 +53,10 @@ test("an updated list-page notice requires explicit reconciliation even if metad
     ["contenttype-associatewithhubsites", "enforced on existing lists in the hub sites"],
     ["chat-delete", "this operation only works for tenant admins and Teams service admins."],
   ]);
+  pages.set("deletedchat-undodelete", "This operation is not supported for non-admin users.");
+  for (const slug of ["chats-getallmessages", "chat-getallretainedmessages", "channel-getallmessages", "channel-getallretainedmessages"]) {
+    pages.set(slug, "[Export content with the Microsoft Teams export APIs]");
+  }
   for (const feed of ["used", "shared"]) {
     pages.set("insights-list-" + feed, "The `/insights/" + feed + "` API is deprecated and will stop returning data after November 2026.");
   }

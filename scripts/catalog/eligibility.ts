@@ -6,6 +6,8 @@ import { assertInsightTasks, insightDisposition } from "./eligibility-insights.t
 import { countReview } from "./eligibility-counts.ts";
 import { assertProjectionTasks, projectionMutation } from "./eligibility-projections.ts";
 import { assertStatusReads, statusMutation } from "./eligibility-status.ts";
+import { teamRecovery, recoveryTasks } from "./eligibility-team-recovery.ts";
+import { teamState, teamStateTasks } from "./eligibility-team-state.ts";
 import { templateActivity } from "./eligibility-template.ts";
 import { assertGovernanceTasks } from "./areas/cross-workload.governance.ts";
 import { administrativeAction } from "./eligibility-administration.ts";
@@ -396,6 +398,7 @@ function assess(row: Source, input: Evidence, documented: ReadonlySet<string>): 
   }
   const limit = resourceLimit({ path, version, method }) ?? applicationData(row, input.resourcePages) ??
     administrativeAction(row, input, hint) ?? embeddedAdministration(row, input) ??
+    teamState(row, input, documented) ?? teamRecovery(row, input, documented) ??
     templateActivity(row, input, documented) ?? restrictedNavigation(row, input, documented) ??
     pageStream(row, input, documented) ?? statusMutation(row, input, documented) ??
     projectionMutation(row, input, documented) ?? folderStream(row, input, documented) ??
@@ -497,7 +500,7 @@ export function eligibility(input: Evidence, inventory: readonly Source[] = inpu
 
 // Checked by the catalog after alternate selection, against all decisions.
 export function assertEligibleCounterparts(decisions: readonly { sourceId: string; kind: string; transportId?: string }[]) {
-  assertSurvivingTasks(decisions, new Map([...folderTasks, ...grantTasks, ...managementTasks, ...accountTasks]));
+  assertSurvivingTasks(decisions, new Map([...folderTasks, ...grantTasks, ...managementTasks, ...accountTasks, ...teamStateTasks, ...recoveryTasks]));
   assertInsightTasks(decisions);
   assertGovernanceTasks(decisions);
   assertPageTasks(decisions);
