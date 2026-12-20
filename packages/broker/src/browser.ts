@@ -230,9 +230,9 @@ export class Browser {
         stage: 'outcome', clientName: this.#clientName, name, subtitle, language, title: revoked || intent.retired ? text.revoked : text.reduced,
         content: `${revoked || intent.retired ? `<p>${text.ended}</p>` : ''}
           ${revoked ? '' : `<p>${text.noAdditions}</p>`}
-          <h2>${text.removed}</h2>${list(this.#describe(rights))}
           <p>${text.finish}</p>
-          <a class="return" href="${escape(destination)}" rel="noreferrer noopener" referrerpolicy="no-referrer">${text.return}</a>`,
+          <a class="return" href="${escape(destination)}" rel="noreferrer noopener" referrerpolicy="no-referrer">${text.return}</a>
+          <h2>${text.removed}</h2>${list(this.#describe(rights))}`,
       });
     }
     return redirect(destination);
@@ -280,10 +280,11 @@ export class Browser {
     const notices = review?.changes?.map(change => `<aside class="warning">${escape(change)}</aside>`).join('') ?? '';
     const warning = removing && rights.length
       ? `<aside class="warning">${keeping ? '' : `<strong>${text.stops}</strong> `}${text.reduction}</aside>` : '';
+    const access = rights.length ? changes + permissions : permissions + changes;
     const label = removing ? text.reduce : text.confirm;
     return this.#form({ stage: 'review', intent, identity, selected, expires: page.expires },
       rights.length ? text.title : previous ? text.revoke : text.none,
-      changes + permissions + disclosure + notices + warning, rights.length ? label : previous ? text.revokeAction : undefined);
+      access + disclosure + notices + warning, rights.length ? label : previous ? text.revokeAction : undefined);
   }
 
   async #outcome(response: Response) {
