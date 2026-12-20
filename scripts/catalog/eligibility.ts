@@ -118,7 +118,6 @@ const betaAdministration: Boundary[] = [
   [/^\/settings(?:\/|$)/, "directorysetting", "Directory configuration"],
   [/^\/(?:me|users\/\{user-id\})\/cloudPcPools(?:\/|$)/, "cloudpcpool", "Cloud PC pool management"],
   [/^\/(?:me|(?:users|groups|contacts)\/\{[^/]+\})\/onPremisesSyncBehavior(?:\/|$)/, "onpremisessyncbehavior", "Directory synchronization settings"],
-  [/^\/workplace\/sensorDevices(?:\/|$)/, "workplacesensordevice", "Workplace sensor fleet management"],
   [/^\/(?:me|users\/\{user-id\})\/managedAppLogCollectionRequests(?:\/|$)/, "intune-mam-managedapplogcollectionrequest", "Managed app diagnostic log collection"],
   [/^\/(?:me|users\/\{user-id\})\/mobileAppIntentAndStates(?:\/|$)/, "intune-troubleshooting-mobileappintentandstate", "Mobile app deployment diagnostics"],
   [/^\/(?:me|users\/\{user-id\})\/windowsInformationProtectionDeviceRegistrations(?:\/|$)/, "intune-mam-windowsinformationprotectiondeviceregistration", "Windows device registration"],
@@ -262,6 +261,10 @@ function administrativeTarget(path: string, method: string): ResourceFact | unde
 // Match the owning service before interpreting names shared with user tasks.
 // For example, a Project Rome history item and a Planner history item are distinct.
 const otherServices: [RegExp, ...ResourceFact][] = [
+  [/^\/(?:me|users\/\{\})\/dataSecurityAndGovernance\/activities$/,
+    "activitiescontainer", "activity logs related to Microsoft Purview data security and governance", "Purview audit log management"],
+  [/^\/(?:me|users\/\{\})\/dataSecurityAndGovernance\/activities\/contentActivities(?:\/\{\}|\/\$count)?$/,
+    "contentactivity", "audit data from content processing for Microsoft Purview", "Purview audit records"],
   [/^\/(?:me|users\/\{\})\/cloudClipboard(?:\/|$)/,
     "cloudclipboardroot", "collection of Cloud Clipboard items", "Cloud Clipboard synchronization"],
   [/^\/(?:me|users\/\{\})\/settings\/windows(?:\/|$)/,
@@ -284,6 +287,8 @@ const otherServices: [RegExp, ...ResourceFact][] = [
 
 const betaServices: [RegExp, ...ResourceFact][] = [
   ...otherServices,
+  [/^\/workplace\/sensorDevices(?:\/|$|\(deviceId='\{\}'\)$)/,
+    "workplacesensordevice", "hardware capable of hosting multiple sensors", "Workplace sensor fleet management"],
   [/^\/employeeExperience\/goals(?:\/|$)/,
     "goals", "goals container in a Viva Goals organization", "Viva Goals exports"],
   [/^\/(?:me|users\/\{\})\/employeeExperience\/storyline(?:\/|$)/,
