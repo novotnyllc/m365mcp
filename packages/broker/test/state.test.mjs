@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { opaque } from '../src/clients.ts';
-import { Keyring } from '../src/state.ts';
+import { Signals } from '../src/signals.ts';
+import { Keyring, Vault } from '../src/state.ts';
 import { fixture, oid, other, tid } from './flow.mjs';
 
 const day = 86_400_000;
@@ -377,7 +378,7 @@ test('SF5 failed token issuance commits neither a partial family nor a consumed 
   assert.equal((await f.exchange(code)).status, 200);
 });
 
-test('SF5 a wider token response is rejected at sign-in and retires a renewing grant', async t => {
+test('SF5 a wider non-Graph response is rejected at sign-in and retires a renewing grant', async t => {
   const f = fixture(t);
   f.upstream.fields.scope = 'Mail.Read Mail.Send';
   const start = await f.select(['Mail.Read']);
@@ -407,4 +408,90 @@ test('SF5 form schema upgrade keeps live scope grants and clears pending sign-in
   assert.equal(f.db.sql.exec('SELECT 1 FROM broker_tokens WHERE lineage=?', lineage).length, 0);
   assert.deepEqual((await (await f.call(live.access_token)).json()).scopes, ['Mail.Read']);
   assert.equal((await f.refresh(live.refresh_token)).status, 200);
+});
+
+function graphFixture(t) {
+  const f = fixture(t);
+  f.options.audience = 'https://graph.microsoft.com';
+  f.restart();
+  return f;
+}
+
+test('Graph reports effective scopes and never requests prior grants on initial exchange or renewal', async t => {
+  const f = graphFixture(t);
+  const requested = f.options.audience + '/Mail.Read openid profile offline_access';
+  f.upstream.fields = { scope: 'openid Mail.Read https://graph.microsoft.com/Mail.Send', expires_in: 120 };
+  const pair = await f.connect();
+  assert.deepEqual(f.upstream.calls.map(body => body.get('scope')), ['openid profile', requested]);
+  const scopes = async token => (await (await f.call(token)).json()).scopes;
+  assert.deepEqual(await scopes(pair.access_token), ['Mail.Read', 'Mail.Send']);
+  f.restart();
+  f.upstream.fields.scope = 'Mail.Read';
+  const next = await (await f.refresh(pair.refresh_token)).json();
+  assert.deepEqual(await scopes(next.access_token), ['Mail.Read']);
+  f.upstream.fields.scope = 'Mail.Read User.Read';
+  const last = await (await f.refresh(next.refresh_token)).json();
+  assert.deepEqual(await scopes(last.access_token), ['Mail.Read', 'User.Read']);
+  assert.deepEqual(f.upstream.calls.slice(2).map(body => [body.get('grant_type'), body.get('scope')]),
+    [['refresh_token', requested], ['refresh_token', requested]]);
+  f.tenant.scopes = ['Mail.Read'];
+  f.restart();
+  assert.equal((await f.call(last.access_token)).status, 401);
+  assert.equal((await f.refresh(last.refresh_token)).status, 400);
+});
+
+test('Graph must prove every request and only recognized tenant scopes, without retries', async t => {
+  const f = graphFixture(t);
+  for (const scope of [undefined, 'Mail.Send', 'Mail.Read Calendars.Read', 'Mail.Read Mail.Read',
+    'Mail.Read api://other/Mail.Send', 'Mail.Read  Mail.Send', 'Mail.Read openid openid']) {
+    f.upstream.fields = { scope };
+    const page = await f.select(['Mail.Read']);
+    const calls = f.upstream.calls.length;
+    assert.equal((await f.broker.fetch(f.callback(page))).status, 503);
+    assert.equal(f.upstream.calls.length, calls + 1);
+    assert.equal(f.db.sql.exec('SELECT * FROM broker_records').length, 0);
+  }
+  f.upstream.fields = { scope: 'Mail.Read Mail.Send', expires_in: 120 };
+  const pair = await f.connect();
+  f.upstream.fields.scope = 'Mail.Send';
+  const calls = f.upstream.calls.length;
+  assert.equal((await f.refresh(pair.refresh_token)).status, 400);
+  assert.equal(f.upstream.calls.length, calls + 1);
+  assert.equal((await f.call(pair.access_token)).status, 401);
+});
+
+test('Graph scope discovery follows a dispatch renewal and remains isolated across connections', async t => {
+  const f = graphFixture(t);
+  f.upstream.fields = { scope: 'Mail.Read', expires_in: 20 };
+  const a = await f.connect();
+  f.upstream.fields = { scope: 'Mail.Send', expires_in: 3600 };
+  const b = await f.connect(['Mail.Send']);
+  f.upstream.fields = { scope: 'Mail.Read User.Read', access_token: 'fresh' };
+  f.options.handle = async (_, grant) => {
+    const before = grant.scopes;
+    await grant.dispatch(bearer => async () => {
+      if (before.includes('Mail.Read')) assert.equal(bearer, 'fresh');
+    });
+    return Response.json([before, grant.scopes]);
+  };
+  assert.deepEqual(await (await f.call(a.access_token)).json(), [['Mail.Read'], ['Mail.Read', 'User.Read']]);
+  assert.deepEqual(await (await f.call(b.access_token)).json(), [['Mail.Send'], ['Mail.Send']]);
+  await f.revoke(a.refresh_token);
+  assert.equal((await f.call(a.access_token)).status, 401);
+  assert.equal((await f.call(b.access_token)).status, 200);
+});
+
+test('Prior exact-only Graph grants cannot acquire additional authority after upgrade', async t => {
+  const f = graphFixture(t);
+  const pair = await f.connect();
+  const vault = new Vault(f.db, f.env, f.options.audience, new Signals(f.db));
+  const { lineage } = await (await f.call(pair.access_token)).json();
+  const family = vault.read('family', lineage);
+  family.format = 'scope-v1';
+  delete family.selected;
+  vault.put('family', lineage, family, family);
+  f.restart();
+  assert.equal((await f.call(pair.access_token)).status, 401);
+  assert.equal((await f.refresh(pair.refresh_token)).status, 400);
+  assert.equal(vault.read('family', lineage), undefined);
 });

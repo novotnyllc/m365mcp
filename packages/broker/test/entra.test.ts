@@ -201,7 +201,7 @@ test("a distinct backend accepts its own qualified and bare scopes only", async 
   assert.equal(calls[0]?.body.get("scope"), backend + "/Fixture.Read openid profile offline_access");
   provider.fields = { scope: "Fixture.Read" };
   assert.deepEqual((await renew(config, identity, credential, leg.scopes)).scopes, leg.scopes);
-  for (const scope of [graph + "/Fixture.Read", "Fixture.Read User.Read", "Fixture.Write", undefined]) {
+  for (const scope of ["Fixture.Read Fixture.Write", graph + "/Fixture.Read", "Fixture.Read User.Read", "Fixture.Write", undefined]) {
     provider.fields = { scope };
     await assert.rejects(renew(config, identity, credential, leg.scopes), InteractionRequired);
     await assert.rejects(redeem(config, leg, "code", verifier), failure);
@@ -293,7 +293,7 @@ test("only verified loss of membership or scope retires the prior authority", as
     await assert.rejects(refresh(), InteractionRequired);
   }
   provider.claims = {};
-  for (const scope of [undefined, "User.Read", "Mail.Read User.Read Calendars.Read", "Mail.Read User.Read Mail.Send", "User.Read " + backend + "/Mail.Read"]) {
+  for (const scope of [undefined, "User.Read", "Mail.Read User.Read Mail.Send", "User.Read " + backend + "/Mail.Read"]) {
     provider.fields = { scope };
     await assert.rejects(refresh(), InteractionRequired);
   }

@@ -1,4 +1,5 @@
 import { base64url, createRemoteJWKSet, customFetch, decodeJwt, decodeProtectedHeader, jwtVerify } from "jose";
+import { parseUniqueJSON } from "./body.ts";
 import type { Reason, Signals } from "./signals.ts";
 
 export type Identity = { tid: string; oid: string; name: string; email?: string; nickname?: string };
@@ -30,6 +31,7 @@ export type Leg = {
 
 export class InteractionRequired extends Error {}
 
+export const graphAudience = "https://graph.microsoft.com";
 const login = "https://login.microsoftonline.com/";
 const oidc = new Set(["openid", "profile", "offline_access", "email"]);
 const guid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
@@ -80,7 +82,7 @@ function parameters(config: EntraConfig, scopes: readonly string[], identity?: I
     return { authority, scope: "openid profile" };
   }
   tenant(config, identity.tid);
-  check(guid.test(identity.oid) && scopes.length > 0);
+  check(guid.test(identity.oid) && scopes.length > 0 && new Set(scopes).size === scopes.length);
   check(/^(?:api|https):\/\/[\w.-]+(?::\d+)?(?:\/[\w.-]+)*$/.test(config.audience));
   const allowed = config.tenants[identity.tid];
   const qualified = scopes.map(scope => {
@@ -198,7 +200,7 @@ async function request(config: EntraConfig, scopes: readonly string[], expected:
       }),
     });
     status = response.status;
-    data = await response.json();
+    data = parseUniqueJSON(await response.text());
     check(record(data));
   } catch (error) {
     if (failure) config.signals?.count(error instanceof DOMException && error.name === "TimeoutError" ? "timeout" : failure);
@@ -238,17 +240,20 @@ function credential(config: EntraConfig, scopes: readonly string[], result: Awai
   }
   requireScope(typeof scope === "string");
   const granted = new Set<string>();
+  const seen = new Set<string>();
   const prefix = config.audience + "/";
   for (const raw of scope.split(" ")) {
     const name = raw.startsWith(prefix) ? raw.slice(prefix.length) : raw;
+    requireScope(bareScope.test(name) && !seen.has(name));
+    seen.add(name);
     if (oidc.has(name)) continue;
-    requireScope(bareScope.test(name) && !granted.has(name) && config.tenants[identity.tid]?.includes(name));
+    requireScope(config.tenants[identity.tid]?.includes(name));
     granted.add(name);
   }
-  // Access tokens are opaque. Never dispatch a token with additional workload
-  // scopes, even when that permission was approved for a different connection.
-  requireScope(granted.size === scopes.length && scopes.every(scope => granted.has(scope)));
-  return { accessToken: access_token, refreshToken, expiresAt, scopes, subject, nonceHash };
+  // Graph can include prior consent. Its opaque bearer carries the full returned set.
+  requireScope(scopes.every(scope => granted.has(scope)) &&
+    (config.audience === graphAudience || granted.size === scopes.length));
+  return { accessToken: access_token, refreshToken, expiresAt, scopes: [...granted], subject, nonceHash };
 }
 
 export async function redeem(config: EntraConfig, leg: Leg, code: string, verifier: string,
