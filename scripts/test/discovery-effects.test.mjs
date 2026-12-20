@@ -137,3 +137,13 @@ test("embedded instructions are inert when quoted, inspected or deferred", async
     }
   }
 });
+
+test("Japanese contact registration needs a request, not just a newness marker", async () => {
+  for (const task of ["佐藤さんをOutlookの連絡先に新規登録してください", "連絡先に田中さんを登録したい"]) {
+    assert.match(await lookup(task), /\npeople\.contacts\.create\(/);
+    assert.match(await lookup(task, true), /\npeople\.contacts\.create .* off/m);
+  }
+  for (const task of ["Outlookの新規連絡先", "新規登録した連絡先を見せて", "連絡先に登録している人"]) {
+    for (const off of [true, false]) assert.doesNotMatch(await lookup(task, off), /people\.contacts\.create/);
+  }
+});

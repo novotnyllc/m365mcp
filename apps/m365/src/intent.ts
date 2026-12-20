@@ -395,6 +395,8 @@ export function intent(text: string, tokens: string[]) {
     acts.add('edit');
   if (keys.has('draft') && /\b(?:existing|current|already|started|previous|anterior|existente|ya|actual|agrega|anade|append|add|insert|remove)\b|作成済|既存|書きかけ|追記|書き足|一文|加筆/u.test(normalized) &&
       (acts.has('create') || /追加|書き足|追記/.test(normalized))) acts.add('edit');
+  // 登録 can be a noun or part of a relative clause. Require a request ending.
+  if (keys.has('contact') && /登録(?:して(?:ください|ほしい)?|したい|する)$/u.test(normalized)) acts.add('create');
   if (/新規[^。?!]{0,24}を(?:入れて|入れる|登録して)/u.test(normalized)) acts.add('create');
   if (keys.has('draft') && /\b(?:leave|keep|deja(?:me|nos)?|guarda(?:me|nos)?)\b.*\b(?:in drafts|en borradores|as a draft|como borrador)\b/.test(normalized))
     acts.add('create');
