@@ -8,14 +8,14 @@ For a single-member read deployment, keep invitations limited to the verified me
 
 Use the [deployment environment and secret pipe](deploy.md#supply-bindings-once-per-version). Recheck the selected account, Worker name, configuration path and secret item together. Freeze concurrent changes. Verify the existing deployment, live routes and namespace identities before uploading. Keep any restriction already in force. Do not upload a policy that silently restores old invitations or approvals.
 
-For an existing Worker without a pending Durable Object migration, run the following from the approved checkout.
+For an existing Worker without a pending Durable Object migration, [qualify the signed archive](deploy.md#qualify-a-signed-archive) for the selected edition and private config. Run the following from the same checkout.
 
 ```sh
 "$W" versions upload --dry-run --config "$CFG"
 worker_secrets | "$W" versions upload --config "$CFG" --secrets-file /dev/stdin
 ```
 
-Inspect the returned version ID using [binding verification](deploy.md#verify-identity-and-bindings). Before activation, compare the reviewed artifact with the uploaded modules when available. An ETag identifies provider content but does not by itself prove a local build match. If the result is ambiguous, check versions and deployments before considering another upload.
+Inspect the returned version ID using [binding verification](deploy.md#verify-identity-and-bindings). Before activation, compare every uploaded module against the signed build. Stop on missing evidence. An ETag identifies provider content but does not by itself prove a local build match. If the result is ambiguous, check versions and deployments before considering another upload.
 
 Set `VERSION` to the reviewed upload ID. Confirm that the active version has not changed. Do not split traffic between policy versions sharing the same authority.
 
@@ -23,7 +23,7 @@ Set `VERSION` to the reviewed upload ID. Confirm that the active version has not
 "$W" versions deploy "$VERSION@100" --config "$CFG"
 ```
 
-Require one active version at 100%. [Versions and deployments](https://developers.cloudflare.com/workers/configuration/versions-and-deployments/) handle code and bindings. Check routes and triggers separately. A pending [Durable Object migration](https://developers.cloudflare.com/durable-objects/reference/durable-objects-migrations/) needs an independently reviewed full deploy during closure. Test schema compatibility and recovery first. Never edit applied tags, delete a class to revert code or recreate a Worker to recover its ID.
+Require one active version at 100%. Repeat the module comparison with the version ID from deployment readback. Stop traffic on any mismatch. [Versions and deployments](https://developers.cloudflare.com/workers/configuration/versions-and-deployments/) handle code and bindings. Check routes and triggers separately. A pending [Durable Object migration](https://developers.cloudflare.com/durable-objects/reference/durable-objects-migrations/) needs an independently reviewed full deploy during closure. Test schema compatibility and recovery first. Never edit applied tags, delete a class to revert code or recreate a Worker to recover its ID.
 
 For the brokers, send a clean request to the protected-resource metadata endpoint through the verified origin to activate the authority. Check the resource, denial cases and current version again. Policy reconciliation happens on authority activation. Uploading a version alone leaves that work pending. A policy change can invalidate outstanding authorizations and require reconnection.
 
@@ -45,7 +45,44 @@ For the brokers, send a clean request to the protected-resource metadata endpoin
 
 - Freeze new enrollment by halting invitation changes. Existing invitees can still authorize. To stop their access too, withdraw the affected invitations and activate the new policy.
 - Remove effectful rights such as `fixture.write` while retaining only reviewed reads. Verify denial before dispatch and confirm the read control still works.
-- To suspend M365 programs, withdraw `mail.programs` and all enabled topic program rights, remove the `LOADER` binding and omit `PROGRAMS_VERIFIED`. Activate the restricted policy. Check direct reads separately. If isolated shutdown cannot be verified, suspend the installation.
+- For a guest isolation failure [suspend programs](#suspend-programs) immediately. Close the installation if selective shutdown cannot be verified.
+
+## Suspend programs
+
+Restrict ingress first. Withdraw `mail.programs` and every enabled topic program right. Remove `LOADER` and both program settings from the private configuration and the secret producer. Publish and activate the restricted version under controlled access. Omission from a secret upload **preserves** previously stored secrets. Never rely on omission or a local config diff.
+
+Inspect the active version’s binding names and types. If `PROGRAMS_VERIFIED` is a Worker secret, explicitly delete it. Wrangler 4.176 creates a version based on the **latest uploaded version**. Freeze writers and confirm the latest upload is exactly the restricted active version before continuing.
+
+```sh
+cf --profile "$CF_PROFILE" workers versions list --worker "$WORKER" |
+  jq 'map({id,number})'
+"$W" versions secret delete PROGRAMS_VERIFIED --config "$CFG"
+```
+
+Repeat for `PROGRAMS_MONTHLY_LIMIT` if stored as a secret, checking the expected latest version before each deletion. For plain variables remove them in config and publish without `--keep-vars`. Set `VERSION` to the final reviewed version. Check the modules and all expected bindings again, then require this check to succeed.
+
+```sh
+cf --profile "$CF_PROFILE" workers versions get "$VERSION" --worker "$WORKER" |
+  jq -e --arg id "$VERSION" '
+    .id == $id and (.bindings | type == "array") and
+    any(.bindings[]; .name == "BROKER") and
+    all(.bindings[]; .name != "LOADER" and .name != "PROGRAMS_VERIFIED"
+      and .name != "PROGRAMS_MONTHLY_LIMIT")'
+```
+
+If a deletion created an undeployed version, [deploy that version](#publish-a-reviewed-version) at 100% without another upload. Repeat the check against the version ID read back from the active deployment. Confirm the restricted policy ran, program discovery and execution fail, and approved direct reads still work. Never restore an older version containing those settings to reopen access.
+
+## Single-organization operation
+
+One operator may maintain a private installation for **one organization and one invited member**, without external on-call coverage. Name the responsible operator and the authorized contacts for tenant consent, backend access and incident response privately. The same person may fill those roles. Confirm access to suspension and recovery controls before launch. Keep the installation closed if any required role is unavailable during qualification. This option provides no continuous response guarantee.
+
+Pin exactly one tenant and one verified member. Start with only `mail.read` or `fixture.read`, no programs or writes. Require independent qualification for any addition. A tenant-wide Microsoft grant still covers the tenant. Keep every untested host, capability and organization disabled. Before public or multi-organization access, repeat issuer, consent, guest exclusion, isolation, withdrawal, renewal and recovery checks with independent authorized accounts in both tenants. Require tested escalation and coverage for the broader service.
+
+For this limited mode, use the following manual schedule or stricter limits. Record the baseline just before activation, check every 15 minutes for the first hour, then daily while enabled. Restart the observation window after changes. Review [broker counters](security/signals.md), provider errors, live version, effects and cost. If a check is missed, pause expansion and close affected access until coverage resumes.
+
+- Suspend the affected path immediately for one unexpected dispatch, identity crossover, unexplained decryption failure, binding drift or guest escape. Stop dependent work on one unknown effect.
+- Investigate three new unexpected exchange failures or three Worker errors in one interval. Suspend affected access if they recur at the next check or renewal cannot be verified.
+- At 80% of the approved monthly allowance, review projected consumption and freeze increases. At the limit, stop new metered work. Suspend access earlier if remaining capacity cannot cover the next interval. Manual checks do not enforce an account spending cap.
 
 ## Monitor privately
 
@@ -53,7 +90,7 @@ Review provider metrics by Worker and namespace during every rollout and regular
 
 Compare the active Worker, version and traffic split with the approved inventory throughout rollout. Check authentication and refresh failures, disabled operations appearing in discovery, unresolved effects and program reservation pressure independently. Include the recovery build in qualification. A successful metadata request alone proves neither token renewal nor the selected catalog.
 
-Keep invocation logging, request tails and payload capture disabled. Provider metrics cannot explain every application denial. Use controlled synthetic checks for missing signals. Retain only aggregate counts, coarse reasons, random event IDs, version and timestamps for at most 30 days. Exclude user identifiers, query strings, headers, content, assertions and credentials. Before opening access, record an operator, escalation path, numeric error and cost thresholds, review interval and observation window. Verify any approved alert delivery separately. Use manual checks during the agreed window if alerts are unavailable. A single unexpected dispatch, cross-account result or isolation failure warrants immediate suspension and incident review.
+Keep invocation logging, request tails and payload capture disabled. Provider metrics cannot explain every application denial. Use controlled synthetic checks for missing signals. Retain only aggregate counts, coarse reasons, random event IDs, version and timestamps for at most 30 days. Exclude user identifiers, query strings, headers, content, assertions and credentials. For the private single-member option, document the responsible operator’s own containment steps and use the manual schedule and thresholds above. External escalation and alert delivery are optional only within that limit. Before broader or public access, require a staffed escalation path, tested alert delivery, numeric thresholds, review interval and observation window. Manual reviews supplement that coverage. A single unexpected dispatch, cross-account result or isolation failure warrants immediate suspension and incident review.
 
 ## Cost and capacity
 

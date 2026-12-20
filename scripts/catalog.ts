@@ -1,3 +1,4 @@
+import { assertEligibleCounterparts } from "./catalog/eligibility.ts";
 import { calendarDelegation, contactDelegation, sharedCalendar, sharedContacts } from "./catalog/provenance-delegated.ts";
 import { reviewedVersions } from "./catalog/resolution-versions.ts";
 import { selfEvidence } from "./catalog/provenance-self.ts";
@@ -13,7 +14,7 @@ import { join } from "node:path";
 import { projectionIndex, type ProjectionIndex } from "./catalog/provenance-projection.ts";
 import { functionSchema, functionEvidence } from "./catalog/provenance-functions.ts";
 import { documentationSource, families, type Area, type Evidence, type Source } from "./catalog/families.ts";
-import { extraChanges, evidenceReads } from "../packages/graph/src/registry.ts";
+import { evidenceChanges, evidenceReads } from "../packages/graph/src/registry.ts";
 import { resolvePending, resolveSources, trustedChanges, trustedReads, verifyCoverage, verifyPrerequisites, type Resolution } from "./catalog/resolution.ts";
 import { calendarEvidence, ownRootEvidence, placeEvidence, messageAttachmentEvidence, sharedInboxEvidence, noteEvidence, resourceEvidence, siteEvidence } from "./catalog/provenance-resources.ts";
 import { comparisons, entryPoints, reviewGroups } from "./catalog/resolution-groups.ts";
@@ -332,7 +333,7 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
   const groups = families(areas, [...reviewed.sources, ...resourceSources]);
 
   const reads = trustedReads(evidenceReads);
-  const transports = [...reads, ...trustedChanges(extraChanges, reads)];
+  const transports = [...reads, ...trustedChanges(evidenceChanges, reads)];
   verifyPrerequisites(transports);
   const available = new Set(resourcePages.keys());
   const all = resolveSources(groups, pageScopes, transports, proofs, evidence.auxiliary);
@@ -344,6 +345,7 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
   // Preserve exclusion conflicts above. Rebuild comparison hints only among
   // the remaining pending sources so every cited sibling stays unresolved.
   const decisions = resolvePending(alternates, reviewed, available);
+  assertEligibleCounterparts([...decisions, ...resourceDecisions]);
   const reuses = all.filter(d => d.kind === "reuse");
   assert.equal(decisions.length, sources.length, "incomplete source accounting");
   if (mode === "--groups") return {

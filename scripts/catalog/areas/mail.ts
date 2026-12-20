@@ -1,4 +1,5 @@
-import { recall, unsubscribe } from "../../../packages/graph/src/changes/mail-actions.ts";
+import { mailDeltaReads } from "../../../packages/graph/src/reads/mail-delta.ts";
+import { copy, recall, unsubscribe } from "../../../packages/graph/src/changes/mail-actions.ts";
 import { changes, disableRule } from "../../../packages/graph/src/changes/mail.ts";
 import { groupMailReads } from "../../../packages/graph/src/reads/mail-groups.ts";
 import { sharedInboxReads } from "../../../packages/graph/src/reads/mail-shared.ts";
@@ -321,7 +322,7 @@ export const area: Area = { topic: "Mail", rules: [
 
 // Bind the exact projected signature to each reviewed source. No continuation or retry can switch versions.
 function select(op: string, sourceId: string, reason: string, alternate?: string): Resolution[] {
-  const transport = [...reads, ...sharedInboxReads, ...groupMailReads].find(entry => entry.operation.op === op)?.transport;
+  const transport = [...reads, ...sharedInboxReads, ...groupMailReads, ...mailDeltaReads].find(entry => entry.operation.op === op)?.transport;
   if (!transport) throw new Error("Missing mail read " + op);
   const { id: transportId, operationId, ...candidate } = transport;
   const omission = sourceId === operationId;
@@ -433,9 +434,22 @@ const mailboxResolutions: readonly Resolution[] = [
 // their evidence separate from the ordinary property changes and from bulk.
 function actionLookup(action: typeof recall, index: number, sourceId: string, reason: string) {
   const read = action.preflights[index];
-  if (!read || sourceId !== "beta:" + read.operationId) throw new Error("Unexpected mail action lookup");
+  if (!read || sourceId !== read.version + ":" + read.operationId) throw new Error("Unexpected mail action lookup");
   return { ...read, sourceId, reason, transportId: read.id };
 }
+
+export const copyResolution: Resolution = {
+  ...copy.transport, sourceId: "v1.0:me.messages.message.copy", kind: "selected",
+  familyEffect: "copy", transportId: "mail.copy",
+  reason: "Create one copy in another folder in the same mailbox. Verify the new item and the unchanged original independently.",
+  preflights: [
+    actionLookup(copy, 0, "v1.0:me.GetMessages", "Review the original, sender, attachment indicator and change key before copying."),
+    actionLookup(copy, 1, "v1.0:me.GetMailFolders", "Resolve the documented msgfolderroot alias for both folder paths."),
+    actionLookup(copy, 2, "v1.0:me.GetMailFolders", "Resolve deleteditems independently of localized names and exclude that subtree as a destination."),
+    actionLookup(copy, 3, "v1.0:me.GetMailFolders", "Verify both visible paths with at most twelve distinct folder lookups."),
+    actionLookup(copy, 4, "v1.0:me.GetMessages", "Only after a matching 201 receipt, verify the source remains in place at its reviewed version."),
+  ],
+};
 
 export const actionResolutions: readonly Resolution[] = [
   {
@@ -505,6 +519,21 @@ export const groupResolutions = groupPairs.flatMap(([op, operation, detail]) => 
   "beta:" + operation,
 ));
 
+// Both versions document these precise requests, permissions and token phases.
+// A delta token may only resume its original route, version and projection.
+export const deltaResolutions = [
+  ...select("mail.folders.delta", "v1.0:api/mailfolder-delta.md#GET /me/mailFolders/delta",
+    "Track names and hierarchy with Mail.ReadBasic, $select and bounded Prefer page size.",
+    "beta:api/mailfolder-delta.md#GET /me/mailFolders/delta"),
+  ...select("mail.messages.delta", "v1.0:api/message-delta.md#GET /me/mailFolders/{}/messages/delta",
+    "Track subject and read/draft status with Mail.ReadBasic for one previously verified folder. Removal includes moves.",
+    "beta:api/message-delta.md#GET /me/mailFolders/{}/messages/delta"),
+  ...select("mail.notes.delta", "v1.0:api/note-delta.md#GET /me/notes/delta",
+    "Track Outlook note titles and modification dates with ShortNotes.Read. No body or OneNote access.",
+    "beta:api/note-delta.md#GET /me/notes/delta"),
+];
+
 export const resolutions: readonly Resolution[] = [
   ...mailboxResolutions, ...actionResolutions, ruleResolution, ...sharedResolutions, ...groupResolutions,
+  ...deltaResolutions, copyResolution,
 ];

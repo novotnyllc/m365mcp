@@ -1,7 +1,7 @@
 import type { ChangeContract } from "./change.ts";
 import { changes as calendarChanges } from "./changes/calendar.ts";
 import { homeChanges } from "./changes/documents.ts";
-import { reviewedActions } from "./changes/mail-actions.ts";
+import { copy, reviewedActions } from "./changes/mail-actions.ts";
 import { changes as mailChanges, disableRule } from "./changes/mail.ts";
 import { changes as noteChanges } from "./changes/onenote.ts";
 import { changes as peopleChanges } from "./changes/people.ts";
@@ -13,19 +13,22 @@ import { calendarMemberLookup, sharedCalendarReads } from "./reads/calendar-shar
 import { reads as calendar } from "./reads/calendar.ts";
 import { reads as excel } from "./reads/excel.ts";
 import { reads as files, driveRootGet, officeReads, textDownload } from "./reads/files.ts";
-import { groupMailReads, groupMembership } from "./reads/mail-groups.ts";
+import { mailDeltaReads } from "./reads/mail-delta.ts";
+import { groupDirectoryReads, groupMailReads, groupMembership } from "./reads/mail-groups.ts";
 import { memberLookup, sharedInboxReads } from "./reads/mail-shared.ts";
 import { reads as mail } from "./reads/mail.ts";
 import { eventReadContracts, reads as meetings } from "./reads/meetings.ts";
 import { reads as onenote } from "./reads/onenote.ts";
-import { profileReads } from "./reads/people-profile.ts";
+import { profileReads, profileSelectors, profileVisibility } from "./reads/people-profile.ts";
 import { memberLookup as peopleMemberLookup, sharedPeopleReads } from "./reads/people-shared.ts";
-import { reads as people } from "./reads/people.ts";
+import { contactDetails, reads as people } from "./reads/people.ts";
 import { reads as sharepoint } from "./reads/sharepoint.ts";
 import { membershipPlans, personalActivity, reads as tasks } from "./reads/tasks.ts";
 import { reads as teams } from "./reads/teams.ts";
 
-const pendingReads: readonly ReadContract[] = [];
+const pendingReads: readonly ReadContract[] = [
+  ...groupDirectoryReads, ...mailDeltaReads, ...profileSelectors, ...profileVisibility, ...contactDetails,
+];
 
 // Eligible for separate consent and review in the application release snapshot.
 const candidates: readonly ReadContract[] = [
@@ -48,3 +51,6 @@ export const extraChanges: readonly ChangeContract[] = Object.freeze([
   ...calendarChanges, ...mailChanges, disableRule, ...reviewedActions, ...noteChanges, ...peopleChanges, ...siteChanges, ...taskChanges, ...teamChanges,
   ...homeChanges,
 ]);
+
+// Include the independent copy contract for source verification only.
+export const evidenceChanges: readonly ChangeContract[] = Object.freeze([...extraChanges, copy]);
