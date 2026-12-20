@@ -1,0 +1,17 @@
+{
+  "name": "m365mcp",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-17",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [],
+  "observability": { "enabled": false },
+  "oidc_tokens": [
+    { "binding": "ENTRA_OIDC", "audience": "api://AzureADTokenExchange", "alg": "RS256" }
+  ],
+  "durable_objects": {
+    "bindings": [{ "name": "BROKER", "class_name": "M365Broker" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["M365Broker"] }]
+}
