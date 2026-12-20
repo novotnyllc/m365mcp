@@ -210,7 +210,7 @@ const accountText = {
     missing: '組織名を取得できません', details: 'アカウントの詳細', tenant: 'テナント ID', id: 'アカウント ID' },
 };
 
-function localeFor(language?: string | null) {
+export function localeFor(language?: string | null) {
   const primary = language?.split(/[-,;]/)[0]?.trim().toLowerCase();
   return primary === 'es' || primary === 'ja' ? primary : 'en';
 }
@@ -253,7 +253,7 @@ type Screen = {
   identity?: Identity;
   language?: string | null;
   approval?: boolean;
-  form?: { csrf: string; label?: string; destructive?: boolean; redirect?: string };
+  form?: { csrf: string; label?: string; destructive?: boolean; consequence?: string; redirect?: string };
   assets?: BrokerOptions['choiceAssets'];
   status?: number;
 };
@@ -273,8 +273,9 @@ export function screen(options: Screen) {
   const assets = stage === 'choices' ? options.assets : undefined;
   requireValid(!assets || (!/<\/style/i.test(assets.css) && !/<\/script/i.test(assets.js)));
   const nonce = opaque();
+  const described = form?.consequence ? ' aria-describedby="consequence"' : '';
   const allow = stage === 'start' ? signIn(options.language) : form?.label ?
-    `<button name="decision" value="allow"${form.destructive ? ' class="destructive"' : ''}>${escape(form.label)}
+    `<button name="decision" value="allow"${described}${form.destructive ? ' class="destructive"' : ''}>${escape(form.label)}
       ${stage === 'choices' ? icon('M4 12h16m-7-7 7 7-7 7') : ''}</button>` : '';
   const html = `<!doctype html><html lang="en" data-theme="system"><head><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -283,7 +284,9 @@ export function screen(options: Screen) {
     <body data-stage="${stage}"><main>${brand(name)}
     ${form ? `<form method="post" action="/oauth/consent"><input type="hidden" name="csrf" value="${escape(form.csrf)}">` : ''}
     <div class="section"><div class="progress">${progress(options)}</div><h1>${escape(title)}</h1>
-    ${identity ? account(identity, options.language) : ''}<div class="content">${content}</div></div>
+    ${identity ? account(identity, options.language) : ''}<div class="content">${content}
+      ${form?.consequence ? `<aside class="warning" id="consequence"><strong>${escape(form.consequence)}</strong></aside>` : ''}
+    </div></div>
     ${form ? `<footer class="actions">
       ${stage === 'review' ? '<button name="decision" value="edit" formnovalidate>Edit choices</button>' : ''}
       <button name="decision" value="cancel" formnovalidate>Cancel</button>
