@@ -6,9 +6,10 @@ import { wireSession } from "./context-budget.mjs";
 
 // Use the public discovery call. Exercise the actual order of search,
 // catalog, clarification and ranking without allowing provider actions.
-function discovery(mode, workload) {
-  const visible = release.rights.filter(r => (!workload || r.id.startsWith(workload + ".")) && (mode !== "hidden" || r.effect === "read"));
-  const enabled = r => mode === "on" || r.effect === "read";
+function discovery(mode, workload, target) {
+  const unaffected = r => r.effect === "read" || (target && r.id !== target);
+  const visible = release.rights.filter(r => (!workload || r.id.startsWith(workload + ".")) && (mode !== "hidden" || unaffected(r)));
+  const enabled = r => mode === "on" || unaffected(r);
   const grant = {
     identity: { tid: "test", oid: "test" }, profileId: "test", clientId: "test",
     lineage: "test", generation: 1, revision: 1, policyVersion: "1", rev: "x".repeat(43),
@@ -123,6 +124,42 @@ test("conflicting delivery targets cannot be resolved by the visible workload", 
         const task = tasks[i];
         assert.equal(await session.call(tool, { task, locale }), header + clarify[i], mode + " " + workload + " " + task);
       }
+    }
+  }
+});
+
+// Vary the polarity, the recipient and the visibility of only the
+// requested right. A hidden answer must not select the opposite answer.
+test("a short RSVP addresses the host or invitation, never a third party", async () => {
+  for (const [op, ...examples] of [
+    ["calendar.decline", "Send a no to @ about this meeting invitation.", "Di que no a @ sobre la reunión", "会議の招待に欠席と@へ返信して"],
+    ["calendar.accept", "Reply yes to @ about the meeting", "Envía un sí a @ sobre la reunión", "会議の出席の返事を@に送って"],
+  ]) for (const mode of ["on", "off", "hidden"]) {
+    const session = discovery(mode, undefined, op);
+    for (const [i, locale] of locales.entries()) {
+      const template = examples[i];
+      for (const recipient of [["Alice", "Ana", "田中さん"], ["the organizer and Alice", "la organizadora y Ana", "主催者と田中さん"]]) {
+        const task = template.replace("@", recipient[i]);
+        assert.equal(await session.call(tool, { task, locale }), header + clarify[i], task);
+      }
+      const task = template.replace("@", ["the organizer", "la organizadora", "主催者"][i]);
+      const text = await session.call(tool, { task, locale }, mode === "hidden");
+      if (mode === "hidden") assert.equal(text, "unavailable", task);
+      else assert.ok(text.startsWith(header + op + (mode === "on" ? "(" : " ")) && text.includes(" off\n") === (mode === "off"), task);
+    }
+  }
+});
+
+test("a channel mentioned in mail is search content, not a second delivery target", async () => {
+  for (const mode of ["on", "off", "hidden"]) {
+    const session = discovery(mode);
+    for (const [i, locale] of locales.entries()) {
+      const task = ["Find emails mentioning the Teams channel", "Busca correos que mencionen el canal de Teams", "Teamsのチャネルを含むメールを検索して"][i];
+      const text = await session.call(tool, { task, locale });
+      assert.ok(text.startsWith(header + "mail.search("), task);
+      assert.doesNotMatch(text, /approvalUrl|intentId| off$/m);
+      const mixed = ["Search my emails or the Teams channel", "Busca en el correo o en el canal de Teams", "メールかTeamsのチャネルを検索して"][i];
+      assert.equal(await session.call(tool, { task: mixed, locale }), header + clarify[i], mixed);
     }
   }
 });
