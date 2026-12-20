@@ -14,6 +14,7 @@ import { fileChecks, rootChecks, rootEvidence } from "./file-evidence.ts";
 import { a1, addressSegment, checkCells, workbookSelection } from "./workbook-selection.ts";
 import { validateCalculation, workbookFields, workbookHelpers } from "./workbook.ts";
 import { referenceExample, referencePattern, validateConsumers, type ReferenceRules } from "./references.ts";
+import { eventRoleRoute } from "./event-roles.ts";
 
 const inputs = {
   ...identifiers,
@@ -152,6 +153,7 @@ function parameters(spec: ReadSpec) {
   const sharedMailboxHelpers = sharedMailPolicy(spec, bound);
   if (spec.path === "/users") requireSpec(args.email === "smtp");
   const binaryHelpers = spec.method === "GET" && spec.binary !== undefined ? mediaSpec(spec, bound) : undefined;
+  const roleLookup = eventRoleRoute(spec);
   if (spec.method === "GET" && spec.driveSearch !== undefined) {
     validateDriveSearch(spec);
     bound.add("q");
@@ -162,6 +164,7 @@ function parameters(spec: ReadSpec) {
     if (spec.method === "GET" && spec.driveSearch && segment === searchSegment) continue;
     if (spec.method === "GET" && spec.workbook && segment === addressSegment) continue;
     if (segment === "$value" && spec.method === "GET" && spec.binary === "photo") continue;
+    if (roleLookup && segment === roleLookup && segment === parts.at(-1)) continue;
     if (/^[a-zA-Z][a-zA-Z0-9_.-]*$/.test(segment)) continue;
     const slot = /^\{([a-zA-Z][\w-]*|id\|name)\}$/.exec(segment)?.[1];
     requireSpec(slot && Object.hasOwn(ids, slot));
