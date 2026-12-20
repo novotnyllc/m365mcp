@@ -111,9 +111,13 @@ export function taskRow(kind: TaskData, row: unknown): unknown {
     };
   }
   if (kind === "comments") {
-    const { messageType, createdDateTime, deletedTime = null } = row;
+    // The beta list example uses deletedTime and the schema uses deletedDateTime.
+    // Require explicit evidence that the message is live before displaying text.
+    const { messageType, createdDateTime } = row;
+    const deletedTime = row.deletedTime ?? row.deletedDateTime ?? null;
+    const live = deletedTime === null && (row.deletedTime === null || row.deletedDateTime === null);
     return { messageType, createdDateTime, deletedTime,
-      text: deletedTime === null && messageType === "richTextHtml" ? comment(row.content) : null };
+      text: live && messageType === "richTextHtml" && row.content != null ? comment(row.content) : null };
   }
   const removed = row["@removed"];
   if (removed !== undefined) {
