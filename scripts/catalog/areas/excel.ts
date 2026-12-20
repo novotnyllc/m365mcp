@@ -325,15 +325,17 @@ const workAccountsOnly = " The equivalence covers delegated work or school accou
   " explicit $top detail, so multi-page equivalence and a direct beta operation are not proven, and nothing was" +
   " verified live.";
 
+const helpers = (consumer: string, authority: string) => steps.map(([method, suffix, documentation, body]) => ({
+  method, path: item + suffix, documentation, body, consumer, authority, scope: "Files.ReadWrite", version: "v1.0",
+  operationId: "v1.0:api/" + documentation + ".md#" + method + " " + (item + suffix).replace("{driveItem-id}", "{}"),
+}));
+
 function candidate(tail: string, primary: string, projection: Record<string, string>, produces: string | undefined,
   detail: string, repeats: readonly (readonly ["alternate" | "twin", "v1.0" | "beta", string, string?])[]): Resolution[] {
   const transportId = "excel." + tail + ".list";
   const path = "/me/drive/items/{}/workbook/" + tail;
   const consumer = "v1.0:api/" + primary + ".md#GET " + path;
-  const workbookHelpers = steps.map(([method, suffix, documentation, body]) => ({
-    method, path: item + suffix, documentation, body, consumer, authority: transportId, scope: "Files.ReadWrite", version: "v1.0",
-    operationId: "v1.0:api/" + documentation + ".md#" + method + " " + (item + suffix).replace("{driveItem-id}", "{}"),
-  }));
+  const workbookHelpers = helpers(consumer, transportId);
   const preconditions = JSON.stringify({
     args: { driveId: "driveId", driveItemId: "driveItemId" }, ids: { "driveItem-id": "driveItemId" },
     ...(produces && { produces: { field: "id", kind: produces } }), consumes, workbookHelpers,
@@ -352,9 +354,34 @@ function candidate(tail: string, primary: string, projection: Record<string, str
   ];
 }
 
+// One proof per listed numeric function, bound to its reference row on the workbook resource page. The body maps each
+// pinned argument name to the number of the same name. The original /drives operation row of each function keeps its
+// own pending decision, and no selector other than the own drive item by ID is claimed.
+function calculator(name: string, keys: readonly string[]): Resolution {
+  const transportId = "excel.functions." + name;
+  const path = "/me/drive/items/{}/workbook/functions/" + name;
+  const sourceId = functionPage + name;
+  return {
+    sourceId, kind: "omission", transportId, version: "v1.0", method: "POST", path, scope: "Files.ReadWrite",
+    documentation: "workbook", target: "me", effect: "read", authority: transportId,
+    projection: JSON.stringify({ value: { nullable: "number" }, error: { nullable: "string" } }), paging: "single",
+    preconditions: JSON.stringify({
+      args: { driveId: "driveId", driveItemId: "driveItemId", ...Object.fromEntries(keys.map(key => [key, "number"])) },
+      ids: { "driveItem-id": "driveItemId" }, consumes, body: Object.fromEntries(keys.map(key => [key, key])),
+      workbookHelpers: helpers(sourceId, transportId),
+    }),
+    reason: "Pinned v1.0 resources/workbook documents calling any workbook function by POST with its arguments in a JSON" +
+      " object, and pinned v1.0 resources/excel documents the /me/drive/items/{id}/workbook/ base with Files.ReadWrite." +
+      " The pinned v1.0 action for " + name + " names exactly the arguments " + keys.join(", ") + ". The call sends those" +
+      " numbers alone inside one session opened with persistChanges false on an .xlsx item bound to the signed-in user's" +
+      " own business drive. The /drives operation row for " + name + " stays pending, and nothing was verified live.",
+  };
+}
+
 // Not proven here and still pending: v1.0 workbook-list-tables, whose page offers Files.Read only, beta
 // workbook-list-tables, which has no proven page of its own name on v1.0, the beta second pages worksheet-list and
-// nameditem-list, and every comments page.
+// nameditem-list, every comments page, every worksheet function outside the listed numeric set and every function
+// row addressed through /drives.
 export const resolutions: readonly Resolution[] = Object.freeze([
   ...candidate("worksheets", "workbook-list-worksheets", { id: "bracedGuid", name: "string", position: "number", visibility: "string" },
     "excel.worksheet", "Files.ReadWrite and an optional Workbook-Session-Id header.",
@@ -365,4 +392,5 @@ export const resolutions: readonly Resolution[] = Object.freeze([
   ...candidate("names", "workbook-list-names", { name: "string", type: "string", scope: "string", visible: "boolean" },
     undefined, "Files.ReadWrite and an optional Workbook-Session-Id header.",
     [["alternate", "beta", "workbook-list-names"], ["twin", "v1.0", "nameditem-list"]]),
+  ...Object.entries(numericFunctions).map(([name, keys]) => calculator(name, keys)),
 ]);

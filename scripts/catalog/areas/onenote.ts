@@ -1,3 +1,4 @@
+import { changes } from "../../../packages/graph/src/changes/onenote.ts";
 import { reads } from "../../../packages/graph/src/reads/onenote.ts";
 import type { Resolution } from "../resolution.ts";
 import type { Area, Family, Rule, Source } from "../families.ts";
@@ -181,7 +182,9 @@ export const area: Area = {
 // navigation, a different principal, or a content endpoint from these routes.
 function pair(op: string, selected: string, alternate: string, boundary: string, betaPage?: string): Resolution[] {
   const read = reads.find(entry => entry.operation.op === op);
-  if (!read) throw new Error("Missing OneNote contract " + op);
+  const shared = reads.find(entry => entry.transport.scope === "Notes.Read.All" &&
+    entry.transport.operationId === read?.transport.operationId);
+  if (!read || !shared) throw new Error("Missing OneNote contract " + op);
   const { transport } = read;
   const evidence = {
     transportId: op, method: "GET", path: transport.path, target: "me", effect: "read", scope: "Notes.Read",
@@ -191,6 +194,10 @@ function pair(op: string, selected: string, alternate: string, boundary: string,
     {
       ...evidence, sourceId: selected, kind: "selected", version: "v1.0", documentation: transport.documentation,
       reason: "The documented /me GET supports delegated Notes.Read. " + boundary,
+      siblings: [{
+        ...shared.transport, sourceId: selected, kind: "selected", transportId: shared.transport.id,
+        reason: "The same GET supports Notes.Read.All with a separate reader or contributor hierarchy and isolated references.",
+      }],
     },
     {
       ...evidence, sourceId: alternate, kind: "alternate", version: "beta", documentation: betaPage ?? transport.documentation,
@@ -199,7 +206,39 @@ function pair(op: string, selected: string, alternate: string, boundary: string,
   ];
 }
 
+function pageText(): Resolution {
+  const read = reads.find(entry => entry.operation.op === "onenote.text");
+  if (!read) throw new Error("Missing page text contract");
+  return {
+    ...read.transport, transportId: "onenote.text", sourceId: "v1.0:me.onenote.GetPagesContent", kind: "selected",
+    reason: "The page-get content template documents this GET with Notes.Read. Only a listed page reference can request bounded HTML for local plain text extraction.",
+  };
+}
+
+function pageChange(op: "onenote.createPage" | "onenote.appendPage"): Resolution {
+  const change = changes.find(entry => entry.operation.op === op);
+  const read = change?.preflights[0];
+  if (!change || !read) throw new Error("Missing OneNote preflight " + op);
+  const create = op === "onenote.createPage";
+  return {
+    ...change.transport, transportId: op, kind: create ? "selected" : "omission",
+    sourceId: create ? "v1.0:me.onenote.sections.CreatePages" : "v1.0:api/page-update.md#PATCH /me/onenote/pages/{}/content",
+    path: create ? "/me/onenote/sections/{onenoteSection-id}/pages" : "/me/onenote/pages/{}/content",
+    familyEffect: create ? "create" : "update content",
+    reason: create
+      ? "The section page POST accepts a complete HTML document. Only the approved title and paragraph enter a fixed escaped template."
+      : "The page-update PATCH and patchContentCommand document an append to body. Only an escaped paragraph is permitted.",
+    preflights: [{
+      ...read, transportId: read.id, sourceId: create ? "v1.0:me.onenote.GetSections" : "v1.0:me.onenote.GetPages",
+      reason: "Check the selected ID, parent notebook, Owner role, audience and modification time again before submission.",
+    }],
+  };
+}
+
 export const resolutions: readonly Resolution[] = [
+  pageChange("onenote.createPage"),
+  pageChange("onenote.appendPage"),
+  pageText(),
   ...pair("onenote.notebooks", "v1.0:me.onenote.ListNotebooks", "beta:me.onenote.ListNotebooks",
     "Filter and verify Owner on each notebook before issuing references, regardless of the sharing flag."),
   ...pair("onenote.notebook", "v1.0:me.onenote.GetNotebooks", "beta:me.onenote.GetNotebooks",

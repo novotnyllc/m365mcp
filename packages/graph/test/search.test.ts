@@ -131,7 +131,7 @@ test("meeting search requires the current revision and the selected join ID prod
 test("a new matching source grant and registration still require review for search", async t => {
   const f = fixture(t, () => Response.json({}));
   const future = defineRead({
-    op: notes.op, topic: "mail.notes", source: "Notes", revision: "2", effect: "read",
+    op: notes.op, topic: "mail.notes", source: "Notes", revision: "3", effect: "read",
     label: { en: "Notes", es: "Notas", ja: "メモ" }, terms: "notes", description: "Notes.", example: {},
     scope: "Mail.Read", version: "v1.0", method: "GET", target: "me", path: "/me/notes",
     operationId: "me.ListNotes", documentation: "user-list-notes", paging: "page", fields: { id: "id", subject: "string" },
@@ -243,10 +243,12 @@ for (const [language, query, exact] of [
       ] }));
     const result = await f.run(f.grant(mail.op, notes.op), { query, limit: 4, sources: [mail, notes] });
     assert.equal(result.complete, true);
-    assert.deepEqual(result.items.map(i => [i.op, i.id, i.match]), [
-      [mail.op, "best", "exact"], [notes.op, "same", "exact"], [notes.op, "prefix", "prefix"],
-      [notes.op, "shared", "contains"], [mail.op, "shared", "native"],
+    assert.deepEqual(result.items.map(i => [i.op, i.title, i.match]), [
+      [mail.op, exact, "exact"], [notes.op, exact, "exact"], [notes.op, query + "!", "prefix"],
+      [notes.op, "a " + query, "contains"], [mail.op, "different", "native"],
     ]);
+    for (const item of result.items) if (item.op === notes.op) assert.match(item.id, referencePattern);
+    assert.deepEqual(result.items.filter(i => i.op === mail.op).map(i => i.id), ["best", "shared"]);
     assert.equal(result.coverage.length, 2);
     for (const call of f.calls) assert.equal(new URL(call.url).searchParams.get("$top"), "4");
   });
@@ -507,6 +509,7 @@ for (const stage of ["renewal", "start", "fetch", "commit", "return", "sibling"]
           stage === "sibling" && url.pathname.endsWith("/messages")) t.mock.timers.tick(1);
     });
     const { cursor, wrapper, source } = await f.first();
+    const before = f.records.size;
     f.records.set(cursor, JSON.stringify({ ...wrapper, expiresAt: Date.now() + 1 }));
     const put = f.store.put;
     f.store.put = async (lineage, data, expires, verify) => {
@@ -536,7 +539,7 @@ for (const stage of ["renewal", "start", "fetch", "commit", "return", "sibling"]
     assert.doesNotMatch(JSON.stringify(result), /secret/);
     const beforeFetch = stage === "renewal" || stage === "start";
     assert.equal(f.calls.length, beforeFetch ? 2 : 3);
-    if (beforeFetch || stage === "fetch") assert.equal(f.records.size, 2);
+    if (beforeFetch || stage === "fetch") assert.equal(f.records.size, before);
   });
 }
 
@@ -567,4 +570,28 @@ test("a resumed drive scan cannot issue longer-lived resource references or nest
   t.mock.timers.tick(2);
   await assert.rejects(f.reader.read(grant, root, { driveId }), { code: "invalid_arguments" });
   assert.equal(f.calls.length, 2);
+});
+
+test("note search requires the protected list and leaves detail access separately gated", async t => {
+  const detail = "mail.notes.get";
+  const f = fixture(t, request => new URL(request.url).pathname.endsWith("/notes") ?
+    Response.json({ value: [{ ...note, id: "hiddenId", categories: ["private"] }] }) :
+    Response.json({ ...note, id: "hiddenId", createdDateTime: null, categories: ["private"], hasAttachments: false }));
+  const grant = f.grant(notes.op);
+  const old = { ...grant, rights: [{ ...contract(notes.op).right, revision: "1" }] };
+  const args = { ...term, sources: [notes] };
+  assert.equal(searchOperation(old, extraReads), undefined);
+  await assert.rejects(f.run(old, args), { code: "unavailable" });
+  const result = await f.run(grant, args);
+  assert.doesNotMatch(JSON.stringify(result), /hiddenId|private|categories/);
+  const noteId = result.items[0]?.id;
+  assert.ok(noteId && referencePattern.test(noteId));
+  await assert.rejects(f.reader.read(grant, detail, { noteId }), { code: "unavailable" });
+  const selected = f.grant(notes.op, detail);
+  await assert.rejects(f.reader.read(selected, detail, { noteId: "hiddenId" }), { code: "invalid_arguments" });
+  await assert.rejects(f.reader.read({ ...selected, lineage: "other" }, detail, { noteId }), { code: "invalid_arguments" });
+  const page = await f.reader.read(selected, detail, { noteId });
+  assert.deepEqual(page.items[0]?.categories, ["private"]);
+  assert.deepEqual(f.dispatches, [notes.op, detail]);
+  assert.equal(new URL(f.calls[1]!.url).pathname, "/v1.0/me/notes/hiddenId");
 });

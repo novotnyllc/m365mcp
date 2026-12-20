@@ -61,6 +61,7 @@ function fixture(t: TestContext) {
     if (select) {
       expected.searchParams.set("$select", select);
       if (!single) expected.searchParams.set("$top", "5");
+      if (op === "taxonomy.set") expected.searchParams.set("$expand", "parentGroup");
     }
     assert.equal(calls[before]?.url, expected.href);
     assert.doesNotMatch(JSON.stringify(result), /PRIVATE|sharepoint\.com|tenantId/);
@@ -207,4 +208,98 @@ test("site, list and content type field definitions cannot substitute even when 
     await columns(level + "Type", selected, types + "/0x01");
     if (level === "site") await denied("types.listType", { ...args, typeId });
   }
+});
+
+test("page layout gives section settings and column widths without page bodies", async t => {
+  const { followed, read, denied } = fixture(t);
+  const parent = await followed();
+  const page = await read("pages.articles", parent, root + "/pages/microsoft.graph.sitePage",
+    pageSelect + ",promotionKind,showComments", { id: other, title: "Layout" });
+  const args = { ...parent, pageId: page.id };
+  const canvas = root + "/pages/" + other + "/microsoft.graph.sitePage/canvasLayout";
+  const path = canvas + "/horizontalSections";
+  const row = { id: "1", layout: "twoColumns", emphasis: "soft", columns: ["PRIVATE"] };
+  const select = "id,layout,emphasis";
+  const section = await read("pages.sections", args, path, select, row);
+  const selected = { ...args, sectionId: section.id };
+  await read("pages.section", selected, path + "/1", select, row, true);
+  const column = { id: "1", width: 6, webparts: [{ innerHtml: "PRIVATE" }] };
+  const columns = path + "/1/columns";
+  const ref = await read("pages.columns", selected, columns, "id,width", column);
+  assert.equal(ref.width, 6);
+  await read("pages.column", { ...selected, columnId: ref.id }, columns + "/1", "id,width", column, true);
+  await denied("pages.column", { ...selected, columnId: section.id });
+  await read("pages.verticalSection", args, canvas + "/verticalSection", "emphasis",
+    { emphasis: "neutral", webparts: ["PRIVATE"] }, true);
+});
+
+test("operation progress excludes results, URLs, operation IDs and error data", async t => {
+  const { read, followed, library } = fixture(t);
+  const parent = await followed();
+  const args = await library(parent);
+  const row = { type: "contentTypeCopy", status: "running", percentageComplete: 40, id: "PRIVATE",
+    resourceLocation: "PRIVATE", statusDetail: "PRIVATE", resourceId: "PRIVATE" };
+  const select = "status,type,percentageComplete,createdDateTime,lastActionDateTime";
+  const item = await read("sites.progress", parent, root + "/operations", select, row);
+  assert.deepEqual(item, { type: "contentTypeCopy", status: "running", percentageComplete: 40 });
+  await read("lists.progress", args, listPath + "/operations", select, row);
+});
+
+test("taxonomy is site-bound and separately authorized, with localized names only", async t => {
+  const { followed, read, grant, denied } = fixture(t);
+  const parent = await followed();
+  const path = root + "/termStore";
+  const languages = { defaultLanguageTag: "en-US", languageTags: ["en-US", "es-ES"] };
+  await read("taxonomy.languages", parent, path, "defaultLanguageTag,languageTags", languages, true);
+  const group = { id: other, displayName: "Topics", scope: "global", parentSiteId: "PRIVATE" };
+  const groups = path + "/groups";
+  const ref = await read("taxonomy.groups", parent, groups, "id,displayName,scope", group);
+  const args = { ...parent, groupId: ref.id };
+  await read("taxonomy.group", args, groups + "/" + other, "id,displayName,scope,createdDateTime", group, true);
+  const label = { languageTag: "es-ES", name: "Transporte" };
+  const row = await read("taxonomy.sets", args, groups + "/" + other + "/sets", "id,localizedNames",
+    { id: collection, localizedNames: [{ ...label, extra: "PRIVATE" }], properties: ["PRIVATE"] });
+  assert.deepEqual(row.localizedNames, [label]);
+  await denied("taxonomy.sets", { ...args, groupId: row.id });
+  await denied("taxonomy.groups", parent, { ...grant, rights: grant.rights.filter(r => !r.scopes.includes("TermStore.Read.All")) });
+  await denied("taxonomy.groups", {}, grant);
+});
+
+test("a term set requires its original group before exposing child labels or reuse types", async t => {
+  const { followed, read, denied, reader, grant, respond } = fixture(t);
+  const parent = await followed();
+  const store = root + "/termStore";
+  const groups = store + "/groups";
+  const group = { id: other, displayName: "Topics" };
+  const groupId = (await read("taxonomy.groups", parent, groups, "id,displayName,scope", group)).id;
+  const another = (await read("taxonomy.groups", parent, groups, "id,displayName,scope", { ...group, id: web })).id;
+  const names = [{ languageTag: "en-US", name: "Transport" }];
+  const row = { id: collection, localizedNames: names };
+  const found = await read("taxonomy.sets", { ...parent, groupId }, groups + "/" + other + "/sets", "id,localizedNames", row);
+  const check = { ...parent, groupId, setId: found.id };
+  await denied("taxonomy.set", { ...check, groupId: another });
+  await denied("taxonomy.terms", { ...parent, setId: found.id });
+  for (const invalid of [row, { ...row, parentGroup: { id: web } }]) {
+    respond(invalid);
+    await assert.rejects(reader.read(grant, "sharepoint.taxonomy.set", check), { code: "provider_error" });
+  }
+  const set = store + "/sets/" + collection;
+  const verified = await read("taxonomy.set", check, set, "id,localizedNames,createdDateTime",
+    { ...row, parentGroup: { id: other, description: "PRIVATE" } }, true);
+  const args = { ...parent, setId: verified.id };
+  const label = { languageTag: "en-US", name: "Bus", isDefault: true };
+  const term = { id: web, labels: [{ ...label, extra: "PRIVATE" }], descriptions: ["PRIVATE"] };
+  const first = await read("taxonomy.terms", args, set + "/children", "id,labels,lastModifiedDateTime", term);
+  assert.deepEqual(first.labels, [label]);
+  const selected = { ...args, termId: first.id };
+  const path = set + "/terms/" + web;
+  await read("taxonomy.term", selected, path, "id,labels,lastModifiedDateTime,createdDateTime", term, true);
+  const child = await read("taxonomy.children", selected, path + "/children", "labels,lastModifiedDateTime",
+    { ...term, id: other });
+  assert.deepEqual(child, { labels: [label] });
+  const relation = { relationship: "pin", fromTerm: "PRIVATE", toTerm: "PRIVATE" };
+  await read("taxonomy.relations", args, set + "/relations", "relationship", relation);
+  await read("taxonomy.termRelations", selected, path + "/relations", "relationship", relation);
+  await denied("taxonomy.term", selected, { ...grant,
+    rights: grant.rights.filter(right => right.id !== "sharepoint.taxonomy.groups") });
 });
