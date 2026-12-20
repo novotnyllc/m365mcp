@@ -1,3 +1,4 @@
+import { disposition, inspection as describesAction } from './routing-policy.ts';
 import { calendarIntent } from './calendar-intent.ts';
 
 // Concepts are retrieval evidence only. Effects and access always come from
@@ -293,6 +294,7 @@ export function intent(text: string, tokens: string[]) {
   if ((keys.has('mail') || keys.has('message')) && /\b(?:undo|reverse|deshacer|anular)\b.*\b(sent|sending|envio|enviado)\b/.test(normalized)) acts.add('recall');
   if (keys.has('subscription') && /\b(stop|cancel|end|remove|opt|cancelar|cancela|anula|anular|baja)\b|止め|解除/.test(normalized)) acts.add('unsubscribe');
   if (acts.has('unsubscribe')) acts.delete('recall');
+  if (/\bunflag\b/.test(normalized)) keys.add('flag');
   if (keys.has('flag') && /\b(put|add|set|mark|pon|marca|desmarca|quitar)\b|付け|設定|立て/.test(normalized)) acts.add('organize');
   if (keys.has('chat') && acts.has('post')) acts.delete('delete');
   if (acts.has('edit') && /\b(name|title|nombre|titulo)\b|名前|名称|名を|タイトル/u.test(normalized)) acts.add('rename');
@@ -372,10 +374,10 @@ export function intent(text: string, tokens: string[]) {
     .replace(/\b(rsvp|reply|respond|say|(?:responde|contesta|dile|di)(?: al organizador)? que) no\b/g, '$1')
     .replace(/\b(?:without|no|sin) (?:any |sending |enviar )?(?:invit\w*|guests|attendees|asistentes|participants|participantes)\b/g, '')
     .replace(/\b(?:without|sin) (?:attachments?|adjuntos?|archivos adjuntos|copies|cc|copias)\b/g, '')
-    .replace(/招待(?:状|を)?(?:せず|なし|しない)/g, '');
+    .replace(/招待(?:状)?(?:を|は)?(?:せず|なし|しない|不要)/g, '');
   const enumerate = /\b(?:make|give me|prepare|compile|haz|dame|prepara) (?:a list of|una lista de)\b/.test(normalized) &&
     !keys.has('todo') && !keys.has('planner');
-  const readOnly = inquiry || enumerate || /^(?:[¿]?(?:what|when|where|which|who|whose|why|did|has|have|should|show|tell me|let me see|see|know|look up|list|find|read|view|que|quienes?|cual|cuales|cuando|cuant[oa]s?|donde|muestrame|muestra|ver|busca|lee|ensename|dime|consulta)\b|how\s+(?:many|did|long|has))|\b(?:never|do not|don't|without|sin|no)\b|(?:した(?:の|か|時|履歴|？|$)|された(?:の|か|時|履歴|？|$)|している|ですか|見せ|確認|読みたい|知りたい|見たい|しない|せず|しなく|履歴)/u.test(polarity);
+  const readOnly = describesAction(polarity) || inquiry || enumerate || /^(?:[¿]?(?:what|when|where|which|who|whose|why|did|has|have|should|show|tell me|let me see|see|know|look up|list|find|read|view|que|quienes?|cual|cuales|cuando|cuant[oa]s?|donde|muestrame|muestra|ver|busca|lee|ensename|dime|consulta)\b|how\s+(?:many|did|long|has))|\b(?:never|do not|don't|without|sin|no)\b|(?:した(?:の|か|時|履歴|？|$)|された(?:の|か|時|履歴|？|$)|している|ですか|見せ|確認|読みたい|知りたい|見たい|しない|せず|しなく|履歴)/u.test(polarity);
   // A descriptive adjective or an object is insufficient evidence for a change.
   if (acts.has('edit') && keys.has('draft')) acts.delete('create');
   const existingNotebook = keys.has('notebook') && keys.has('note') && !keys.has('page') && !keys.has('section') &&
@@ -388,7 +390,7 @@ export function intent(text: string, tokens: string[]) {
   const calendarAction = calendarIntent(normalized, acts, readOnly);
   // A non-default calendar has its own consent and identity. Do not
   // substitute a default calendar when the requested owner is absent.
-  const otherCalendar = /\b(?:(?:other|another|secondary|additional|named|non-default) calendar|otro calendario|calendario (?:secundario|adicional))\b|(?:別の|他の|既定以外の)(?:予定表|カレンダー)/u.test(normalized);
+  const otherCalendar = (keys.has('calendar') && keys.has('named')) || /\b(?:(?:other|another|secondary|additional|named|non-default) calendar|otro calendario|calendario (?:secundario|adicional))\b|(?:別の|他の|既定以外の)(?:予定表|カレンダー)/u.test(normalized);
   const calendar = calendarAction && (keys.has('shared') || keys.has('group') ? 'unsupported' :
     (otherCalendar ? 'named.' : '') + calendarAction);
   const newPage = /\b(?:new|fresh|another|create|start|nueva|otra|crear?)\s+(?:onenote |de )?(?:page|pagina)\b|新(?:規|しい)ページ|ページを(?:作成|作っ)/.test(normalized);
@@ -412,7 +414,8 @@ export function intent(text: string, tokens: string[]) {
     inFolder ? acts.has('create') && 'createInFolder' :
     acts.has('rename') ? 'renameFolder' : acts.has('create') && (keys.has('child') ? 'createChildFolder' : 'createFolder') :
     acts.has('rename') ? 'update' : acts.has('delete') ? 'delete' : acts.has('create') && 'create';
-  return { keys, acts, contactAction, readOnly, directed, noDelivery, taskTarget, calendar, append, filing, bulk, existingNotebook };
+  const outcome = disposition(normalized, { keys, acts, directed, calendar, readOnly, bulk });
+  return { keys, acts, outcome, contactAction, readOnly, directed, noDelivery, taskTarget, calendar, append, filing, bulk, existingNotebook };
 }
 
 type Intent = ReturnType<typeof intent>;
@@ -480,10 +483,10 @@ export function affinity(query: Intent, op: string) {
   return Math.max(0, score);
 }
 
-export function changeIntent(query: Intent, id: string) {
+export function changeIntent(query: Intent, id: string, contextMatched = false) {
   const { source, verb, target, keys } = profile(id);
   const { keys: nouns, acts } = query;
-  if (query.bulk) return false;
+  if (query.outcome !== 'normal' && !(acts.has('unhide') && query.outcome === 'inspect')) return false;
   if (query.calendar) return source === 'calendar' && id.slice('calendar.'.length) === query.calendar;
   if (source === 'calendar' || !acts.size) return false;
   const has = (key: string) => nouns.has(key);
@@ -506,9 +509,11 @@ export function changeIntent(query: Intent, id: string) {
     if (target === 'list' && !has('todo') && !has('task')) return false;
     if (has('todo') && source !== 'todo' || has('planner') && source !== 'planner') return false;
     if (target === source || has('sharepoint') || has('onenote')) return false;
-    if (target !== query.taskTarget) return false;
+    return has(source) && target === query.taskTarget;
   }
   if (source === 'teams') {
+    if (has('planner') || has('todo') || has('onenote') || has('sharepoint') || has('attachment')) return false;
+    if (verb === 'post' && !has('channel') && !has('chat')) return false;
     if (!has('chat') && !has('post') && !has('channel') && !has('reply')) return false;
     if (acts.has('hide') || acts.has('unhide')) return has('chat') && !has('channel') && !has('message') &&
       (acts.has('unhide') ? verb === 'unhide' : verb === 'hide');
@@ -519,24 +524,27 @@ export function changeIntent(query: Intent, id: string) {
     return verb === primary;
   }
   if (source === 'mail') {
+    if (has('shared') || has('attachment') || has('automatic') || has('files') && !query.filing) return false;
     if (command === 'disable') return has('rule') && !has('files') && !has('sharepoint') && !has('teams') && !has('calendar');
     if (has('reaction') || has('onenote') || has('notebook') || has('rule') || has('contact') || has('reminder')) return false;
     if (has('chat') || has('channel') || has('teams') || has('post') || has('sharepoint') || has('calendar') || has('planner') || has('todo') || has('step') || has('task')) return false;
-    if (target === 'reply') return acts.has('reply') && !has('automatic') && !has('meetings');
-    if (acts.has('unsubscribe')) return command === 'unsubscribe';
+    if (target === 'reply') return (has('mail') || has('draft') || has('message') || query.noDelivery) && acts.has('reply') && !has('automatic') && !has('meetings');
+    if (acts.has('unsubscribe')) return command === 'unsubscribe' && (has('mail') || has('message') || has('subscription'));
     if (target === 'draft') return !acts.has('organize') && !has('flag') && !acts.has('reply') && !acts.has('send') &&
       (has('draft') || command === 'create' && (has('mail') || has('message')) && !has('folder') && !has('category'));
-    if (keys.has('folder')) return has('folder') && !has('contact') && !has('files') &&
+    if (keys.has('folder')) return has('mail') && has('folder') && !has('contact') && !has('files') &&
       !has('sharepoint') && (verb !== 'create' || (target === 'child') === has('child'));
-    if (keys.has('category')) return has('category') && !has('message') &&
+    if (keys.has('category')) return (has('mail') || command === 'recolor') && has('category') && !has('message') &&
       (command === 'recolor' || !acts.has('organize') && !acts.has('recolor'));
-    if (keys.has('note')) return has('note') && !has('onenote');
-    if (command === 'organize') return !acts.has('recolor') && (has('message') || has('mail') || has('flag'));
+    if (keys.has('note')) return has('mail') && has('note') && !has('onenote');
+    if (command === 'organize') return !acts.has('recolor') && (has('message') || has('mail')) && (has('flag') || has('category'));
     if (command === 'recall' || command === 'unsubscribe') return has('mail') || has('message') || command === 'unsubscribe';
     if (command === 'move') return !has('files') && !has('contact') && !has('excel') &&
       (has('mail') || has('message') || query.filing);
-    if (command === 'send') return !acts.has('recall') && (has('mail') || has('message'));
+    if (command === 'send') return !acts.has('recall') && !acts.has('reply') && !has('draft') && has('mail');
     return false;
   }
-  return true;
+  // Only context-bound custom actions may opt into generic intent.
+  // An unknown registered action otherwise needs an exact label or ID.
+  return contextMatched && (has('task') || has('team') || has('files'));
 }

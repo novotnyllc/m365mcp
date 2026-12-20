@@ -280,6 +280,8 @@ function rank(task: string, choices: Choice[], lang: Language, room: number, opt
   const words = Array.from(new Intl.Segmenter(lang, { granularity: 'word' }).segment(text))
     .filter(s => s.isWordLike).map(s => s.segment);
   const request = intent(text, words);
+  if (request.outcome === 'unsupported') throw new GraphError('unavailable');
+  if (request.outcome === 'ambiguous') return guidance[lang].clarify;
   // Resolve once. Never offer a neighboring function when the requested
   // calculator is absent, or infer its availability from the shared scope.
   const formula = excelIntent(task);
@@ -380,7 +382,7 @@ function rank(task: string, choices: Choice[], lang: Language, room: number, opt
         if (formula && !change && action.op === 'excel.functions.' + formula.name) weight = formula.score;
       } else if (!identifier) {
         if (change) {
-          if (changeIntent(request, id)) weight = 50 + (choice.context ? 0 : affinity(request, id));
+          if (changeIntent(request, id, context > 0)) weight = 50 + (choice.context ? 0 : affinity(request, id));
         } else if (!request.directed) {
           weight = score(action.op, action.terms) + readScore(action) + affinity(request, action.op);
           // Property/owner evidence outranks a label, which in turn
@@ -396,6 +398,9 @@ function rank(task: string, choices: Choice[], lang: Language, room: number, opt
   }).filter(m => m.score > 0).sort((a, b) => b.score - a.score);
   const first = matches[0];
   if (!first) throw new GraphError('unavailable');
+  // A lexical advantage cannot choose between different mutations.
+  if (first.score < 100 && matches.filter(m => m.choice.right.effect !== 'read').length > 1)
+    return guidance[lang].clarify;
   const tied = matches.filter(m => m.score === first.score);
   if (tied.length > 1 && tied.some(m => m.choice.status !== 'on' || m.choice.right.effect !== 'read')) {
     return guidance[lang].clarify;
