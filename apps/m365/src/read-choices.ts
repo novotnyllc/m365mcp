@@ -153,6 +153,26 @@ const topics = new Map<string, Topic>([
     title: { en: "Find transcripts", es: "Buscar transcripciones", ja: "文字起こしを探す" },
     impact: { es: "Ver información de las transcripciones sin leer el texto.", ja: "文字起こしの情報を確認します。本文は取得しません。" },
   }],
+  ["onenote.sharedNotebooks", {
+    separate: true,
+    title: { en: "Find shared notebooks", es: "Buscar blocs compartidos", ja: "共有ノートブックを探す" },
+    impact: { es: "Ver nombres, fechas y estado de blocs de notas compartidos contigo como lector o colaborador.", ja: "閲覧者または共同作成者として共有されたノートブックの名前、日付、状態を確認します。" },
+  }],
+  ["onenote.sharedGroups", {
+    separate: true,
+    title: { en: "Browse shared section groups", es: "Ver grupos de secciones compartidos", ja: "共有セクショングループを確認" },
+    impact: { es: "Ver nombres y fechas de grupos de secciones de un bloc compartido contigo.", ja: "共有されたノートブックのセクショングループ名や日付を確認します。" },
+  }],
+  ["onenote.sharedSections", {
+    separate: true,
+    title: { en: "Browse shared sections", es: "Ver secciones compartidas", ja: "共有セクションを確認" },
+    impact: { es: "Ver nombres, fechas y estado de secciones de un bloc compartido contigo.", ja: "共有されたノートブックのセクション名、日付、状態を確認します。" },
+  }],
+  ["onenote.sharedPages", {
+    separate: true,
+    title: { en: "Browse shared pages", es: "Ver páginas compartidas", ja: "共有ページを確認" },
+    impact: { es: "Ver títulos y fechas de las páginas compartidas sin leer su contenido.", ja: "共有ページのタイトルと日付を確認します。本文は取得しません。" },
+  }],
   ["onenote.notebooks", {
     title: { en: "Find notebooks", es: "Buscar blocs de notas", ja: "ノートブックを探す" },
     impact: { es: "Consultar información sobre tus propios blocs de notas.", ja: "所有するノートブックの情報を確認します。" },
@@ -197,6 +217,11 @@ const topics = new Map<string, Topic>([
 
 // Content is a separate decision even where the provider scope and topic also cover metadata.
 const content = new Map<string, Topic>([
+  ["onenote.text", {
+    separate: true,
+    title: { en: "Read page text", es: "Leer texto de página", ja: "ページ本文を読む" },
+    impact: { es: "Leer el texto de una página seleccionada sin enlaces, imágenes, adjuntos ni formato complejo.", ja: "選択した 1 ページの本文を読み取ります。リンク、画像、添付ファイル、複雑な書式は含みません。" },
+  }],
   ["meetings.transcripts.content", {
     separate: true,
     title: { en: "Read transcript text", es: "Leer transcripciones", ja: "文字起こしを読む" },
