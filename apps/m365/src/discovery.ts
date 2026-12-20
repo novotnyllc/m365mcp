@@ -263,7 +263,7 @@ function rank(task: string, choices: Choice[], lang: Language, room: number, opt
     if (contextual.has(action.op)) weight += 3;
     return weight + score('', concepts[action.op] ?? '') * 2;
   }
-  if (!request.readOnly && !request.keys.has('chat') && !request.keys.has('channel') &&
+  if (!request.noDelivery && !request.readOnly && !request.keys.has('chat') && !request.keys.has('channel') &&
       choices.some(c => c.right.id === 'mail.send' || c.right.id === 'mail.createReply') &&
       score('', 'send enviar envía 送信 送って') && score('', 'draft drafts reply replies response responses borrador borradores respuesta respuestas contestación contestaciones 下書き 返信 返事 回答')) {
     return guidance[lang].send;
@@ -284,7 +284,7 @@ function rank(task: string, choices: Choice[], lang: Language, room: number, opt
   if (categories && score('', 'note nota メモ')) contextual.add('mail.notes.get');
   if (attachments && score('', 'to_do')) contextual.add('tasks.todo.attachments');
 
-  if (draft && !reply && !compose && !request.acts.has('edit') &&
+  if (draft && !reply && !compose && !request.acts.has('create') && !request.acts.has('edit') && !request.readOnly &&
       !score('', 'status check list read show estado ver leer mostrar 一覧 確認 状態') &&
       choices.some(c => c.right.id === 'mail.editDraft' || c.right.id === 'mail.createDraft')) {
     return guidance[lang].clarify;

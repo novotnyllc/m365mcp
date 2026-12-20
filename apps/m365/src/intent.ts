@@ -8,15 +8,23 @@ const sources = {
   todo: 'to_do to-do pendientes やること',
   planner: 'プランナー',
   teams: 'チームズ',
-  meetings: 'meeting reunión reuniones 会議 ミーティング',
+  meetings: 'call llamada 通話 meeting reunión reuniones 会議 ミーティング',
   sharepoint: 'シェアポイント',
   onenote: 'ワンノート',
 };
 
 const objects = {
   automatic: 'out_of_office automatic vacation absence automáticas ausencia vacaciones 不在 自動応答',
+  count: 'how_many number_of total totals counts quantity cuántos cuántas número cantidad 件数 総数 合計 何人 何件 人数',
+  flag: 'flags flagged follow_up seguimiento marca marcas フラグ フォローアップ',
+  status: 'state enabled disabled pending estado activa activado habilitada 状態 有効 無効',
+  subscription: 'unsubscribe unsubscribing newsletter mailing_list boletín suscripción suscrito suscrita baja 配信停止 購読 登録解除 メルマガ ニュースレター',
+  remote: 'remotely home office onsite workplace remote casa presencial teletrabajo oficina 在宅 出社 リモート',
+  speech: 'spoken speaker speakers dialogue conversation_text who_said said_what discussion spoke orador oradores dijo hablaron palabras 発言 発話 喋 話した 誰が何 音声',
+  locale: 'timezone time_zone language regional settings idioma región zona_horaria 言語 地域 タイムゾーン',
+  distribution: 'distribution mailing_list listas_de_distribución distribución 配布リスト 配信リスト',
   joined: 'belong member_of part_of pertenezco participo 参加している',
-  detail: 'details specific single individual detalle detalles concreta concreto 個別 詳細',
+  detail: 'metadata properties info information selected chosen specific details metadatos datos propiedades información seleccionado seleccionada 選択した プロパティ 情報 single individual detalle detalles concreta concreto 個別 詳細',
   container: 'inside within under contents in_this in_the in_a inside_of dentro contiene dentro_de en_esta en_la en_este en_el 中身 中の 内の フォルダの フォルダーの',
   duration: 'how_long length minutes duración cuanto_tiempo minutos 滞在 時間帯 入退室',
   download: 'download full whole entire complete descargar completo entero 全文 全体 ダウンロード',
@@ -25,10 +33,10 @@ const objects = {
   goal: 'goals objective objectives objetivo objetivos meta metas ゴール 目標',
   label: 'labels tags etiquetas etiqueta ラベル',
   primary: 'general main principal predeterminado メイン 一般',
-  lookup: 'colleague coworker directory colleague co_worker directorio compañero compañera 同僚 社員 ディレクトリ',
+  lookup: 'colleague coworker directory employee staff internal 社内 組織内 勤務先 co_worker directorio compañero compañera 同僚 社員 ディレクトリ',
   suggestions: 'suggested relevant frequent recommended frecuentes sugerencias sugeridos おすすめ 候補 関連',
-  image: 'picture binary pixels imagen imagenes 画像 本体',
-  sizes: 'size dimensions resolution tamaño tamaños dimensiones resolución 解像度 サイズ',
+  image: 'pictures binary pixels imagen imagenes 画像 本体',
+  sizes: 'size dimensions resolution resolutions sizes tamaño tamaños dimensiones resolución 解像度 サイズ',
   name: 'names named_range nombres nombre 名前 定義名',
   message: 'said dijo やり取り messages mensaje mensajes メッセージ',
   draft: 'drafts borrador borradores 下書き 草稿',
@@ -39,14 +47,16 @@ const objects = {
   note: 'notes nota notas メモ',
   category: 'categories categoría categorías 分類 カテゴリ',
   rule: 'rules regla reglas ルール',
-  hours: 'working work hora horas horario laboral 勤務時間 稼働時間 就業時間',
+  hours: 'working work workday jornada trabajo hora horas horario laboral 勤務時間 稼働時間 就業時間',
   unread: 'unopened not_read sin_leer no_leídos 未読 未開封 読んでいない',
   thread: 'conversation conversations correspondence hilo conversación スレッド やり取り 会話',
-  event: 'events appointment appointments cita citas evento eventos 予定 イベント',
-  view: 'today tomorrow week month upcoming yesterday agenda date dates mañana hoy ayer semana mes fecha fechas 今日 明日 昨日 来週 今週 来月 今月 日付',
+  appointment: 'appointments cita citas アポイント 予約',
+  item: 'items entry row elemento elementos fila filas 項目 アイテム 行',
+  event: 'events booking invite invitation invitación reserva 会合 appointment appointments cita citas evento eventos 予定 イベント',
+  view: 'monday tuesday wednesday thursday friday saturday sunday lunes martes miércoles jueves viernes sábado domingo periodo timeframe 月曜 火曜 水曜 木曜 金曜 土曜 日曜 期間 今朝 日程 today tomorrow week month upcoming yesterday agenda date dates mañana hoy ayer semana mes fecha fechas 今日 明日 昨日 来週 今週 来月 今月 日付',
   named: 'another other secondary named otro otra otros otras secundario 別の 他の セカンダリ',
   instances: 'series recurring repeat repeating serie repite recurrente periódica 繰り返し 定期',
-  schedule: 'availability free busy free_busy available disponibilidad libre libres ocupado ocupados hueco 空き 空い 空く 都合 予定あり',
+  schedule: 'slots free_time availability free busy free_busy available disponibilidad libre libres ocupado ocupados hueco 空き 空い 空く 都合 予定あり',
   shared: 'compartido compartida compartidos compartidas 共有',
   group: 'groups grupo grupos グループ',
   worksheet: 'worksheets sheet sheets tab tabs hoja hojas pestaña pestañas シート タブ',
@@ -68,9 +78,9 @@ const objects = {
   section: 'sections sección secciones セクション',
   page: 'pages página páginas ページ',
   manager: 'boss supervisor report_to reports_to lead jefe jefa superior responsable 上司 上長',
-  direct: 'reports report_to_me subordinates subordinados equipo_a_cargo 部下 直属',
+  direct: 'direct_reports directly_to_me reporting_to_me report_to_me report_directly_to_me a_mi_cargo dependen_de_mí subordinates subordinados equipo_a_cargo 部下 直属',
   contact: 'contacts contacto contactos 連絡先',
-  photo: 'picture avatar foto fotos 写真 画像',
+  photo: 'picture pictures headshot portrait avatar foto fotos 写真 画像',
   profile: 'perfil プロフィール プロファイル',
   languages: 'language idioma idiomas lengua lenguas 言語',
   skills: 'skill habilidades competencias スキル',
@@ -98,23 +108,23 @@ const objects = {
 };
 
 const verbs = {
-  create: 'add make put compose prepare write start crear agregar añadir hacer redactar preparar escribir 作成 作っ 作り 作る 新規 追加 書いて',
-  delete: 'remove erase eliminate discard borrar quitar eliminar suprimir 削除 消して 消す 取り除',
-  rename: 'retitle new_name renombrar nuevo_nombre 名前変更 改名',
-  edit: 'modify revise update change shorten rewrite reword trim fix correct replace switch set edit editar modificar cambiar actualizar corregir corrige acortar revisar reescribir 編集 修正 変更 直し 直す 変え 書き直 短く 推敲',
-  complete: 'finish done close completar terminar finalizar terminada terminado 完了 終了 終わら',
-  check: 'uncheck tick untick mark marcar desmarcar チェックを チェックし チェックする',
+  create: 'add make put put_together draw_up jot insert save set_up turn_into crear guardar apuntar incorporar つくっ 草案を 下書きに compose prepare write start agregar añadir hacer redactar preparar escribir 作成 作っ 作り 作る 新規 追加 書いて',
+  delete: 'remove get_rid_of clear_out trash drop quitar descartar desaparecer 削除し 取り消す erase eliminate discard borrar eliminar suprimir 削除 消して 消す 取り除',
+  rename: 'retitle relabel new_name new_title different_name different_title otro_nombre otro_título nuevo_título denominar 改め リネーム renombrar nuevo_nombre 名前変更 改名',
+  edit: 'modify improve shorter longer polish revise proofread adjust amend tweak expand refine corregir mejorar ajustar cambiar arreglar 推敲 加筆 書き換 直し 手直し 整え update change shorten rewrite reword trim fix correct replace switch set edit editar modificar actualizar corrige acortar revisar reescribir 編集 修正 変更 直す 変え 書き直 短く',
+  complete: 'finish completed wrap_up cross_off mark_off finalizar acabar 完了済 済みに 終え done close completar terminar terminada terminado 完了 終了 終わら',
+  check: 'uncheck checked unchecked cross_off tachar チェック済 チェック外 tick untick mark marcar desmarcar チェックを チェックし チェックする',
   recolor: 'recolour recolorear',
   organize: 'flag classify categorize tag organize categorizar clasificar organizar marcar フラグを 分類する',
-  move: 'relocate file_this file_that file_mail file_the_message mover archivar trasladar pasar 移動 移し 仕分け',
-  recall: 'retract take_back unsend recuperar retirar anular 取り消 取消 撤回',
-  unsubscribe: 'opt_out stop_receiving cancelar_suscripción dar_de_baja darse_de_baja baja 配信停止 登録解除 購読解除',
+  move: 'relocate transfer file_selected file_the_selected archive 移す 移さ 移動さ file_this file_that file_mail file_the_message mover archivar trasladar pasar 移動 移し 仕分け',
+  recall: 'retract recall undo_send pull_back withdraw recuperar 撤回 取り戻 take_back unsend retirar anular 取り消 取消',
+  unsubscribe: 'opt_out unsubscribe stop_receiving darme_de_baja anular_suscripción desuscribir 購読をやめ 配信を止 配信を停止 購読を解除 cancelar_suscripción dar_de_baja darse_de_baja baja 配信停止 登録解除 購読解除',
   send: 'deliver enviar mandar 送信 送っ 送る 送ろ',
-  post: 'publish announce leave publicar dejar escribir 投稿し 投稿する 掲載 書き込',
-  reply: 'respond answer respond_to responder contestar 返信し 返信する 返事し',
+  post: 'publish drop_a_message post_a_message put_up share_a_message コメントを残 書い 送信し 投稿を作 announce leave publicar dejar escribir 投稿し 投稿する 掲載 書き込',
+  reply: 'respond write_back get_back contestación 返信案 返信を 返事を 返答し answer respond_to responder contestar 返信し 返信する 返事し',
   quote: 'cite citar 引用',
-  mention: 'tag mencionar etiquetar メンション',
-  react: 'like reaction emoji reaccionar reacción リアクション いいね 反応',
+  mention: 'tag notify @mencionar mencionar etiquetar メンション',
+  react: 'like thumbs_up me_gusta me_encanta いいね reaction emoji reaccionar reacción リアクション 反応',
   unreact: 'unlike',
   forward: 'relay reenviar transferir 転送',
   share: 'compartir 共有し',
@@ -150,14 +160,47 @@ function dimensions(text: string) {
 const commands = Object.entries(verbs).map(([key, terms]) =>
   [key, plain(key + ' ' + terms).split(' ')] as const);
 
+// A negative clause may concern a different effect from the request. In
+// particular, retaining an unsent message is a valid drafting instruction.
+function withoutDelivery(text: string) {
+  return text
+    .replace(/\b(?:without|do not|don't|dont|never|not|no|sin)\s+(?:actually |ever |lo |la |se )?(?:send(?:ing)?|envi(?:ar|es|e)|mand(?:ar|es|e))(?:lo|la|los|las)?\b/g, ' ')
+    .replace(/(?:送信|送)(?:は|を)?(?:しないで?|せずに?|らずに?|らないで?|しなくて|しません|る前に)/g, ' ');
+}
+
 export function intent(text: string, tokens: string[]) {
-  const normalized = plain(text);
+  const original = plain(text).replaceAll('’', "'");
+  const normalized = withoutDelivery(original);
+  const noDelivery = normalized !== original;
   const keys = dimensions(normalized);
-  if (/\bfile (?:this|that|mail|the message)\b/.test(normalized)) keys.delete('files');
+  if (/\bfile (?:this|that|mail|the|selected)\b/.test(normalized)) keys.delete('files');
   if (keys.has('link') && /\battached\b/.test(normalized) && !/\battachments?\b/.test(normalized)) keys.delete('attachment');
   if (keys.has('manager') && !keys.has('meetings')) keys.delete('report');
   if (keys.has('duration') || keys.has('meetings')) keys.delete('joined');
   if (keys.has('bucket') && /\bin\b|\ben\b|内/.test(normalized)) keys.add('container');
+  // 予定表 denotes the whole calendar. Only a separate event reference
+  // supplies an item target for a change.
+  if (normalized.includes('予定表') && !/予定(?!表)|イベント/.test(normalized)) keys.delete('event');
+  if (keys.has('chat') && /\b(who|quien|quienes)\b|誰/.test(normalized) && !keys.has('message')) keys.add('member');
+  if (keys.has('photo') && !keys.has('sizes')) keys.add('image');
+  if (keys.has('photo') && !keys.has('contact')) keys.add('profile');
+  if (keys.has('subscription') && !keys.has('automatic')) keys.add('status');
+  if ((keys.has('report') || keys.has('records')) && !keys.has('direct')) keys.add('attendance');
+  if (keys.has('attendance') && keys.has('count') && !keys.has('duration')) keys.add('detail');
+  if (keys.has('speech') && keys.has('meetings')) keys.add('transcript');
+  if (keys.has('folder') && keys.has('count')) keys.add('detail');
+  if (keys.has('event') && /\b(location|where|reminder|this|that|esta|este|donde|lugar|recordatorio)\b|場所|通知|この予定/.test(normalized)) keys.add('detail');
+  if (keys.has('view') && /\b(schedule|agenda|calendar|calendario|outlook)\b|予定/.test(normalized)) keys.add('calendar');
+  if (keys.has('direct')) keys.delete('member');
+  if (keys.has('instances')) keys.delete('detail');
+  if (keys.has('view') && keys.has('calendar') && !/\b(free|busy|availability|disponibilidad)\b|空き/.test(normalized)) keys.delete('schedule');
+  // Resolve product brands used as containers before scoring objects.
+  if (keys.has('transcript') || keys.has('recording') || keys.has('attendance') && !keys.has('chat')) {
+    keys.add('meetings');
+    keys.delete('teams');
+    keys.delete('team');
+  }
+  if (keys.has('lookup') || keys.has('calendar') || keys.has('contact')) keys.delete('mail');
   const words = tokens.map(plain);
   const phrase = '_' + words.join('_') + '_';
   const acts = new Set<string>();
@@ -171,6 +214,10 @@ export function intent(text: string, tokens: string[]) {
       return words.some(token => token.replace(/(?:les?|me|nos|s)$/, '').replace('ue', 'o').replace('ie', 'e') === imperative);
     })) acts.add(verb);
   }
+  if (noDelivery) acts.delete('send');
+  if (keys.has('subscription') && /\b(stop|cancel|end|remove|opt|cancelar|cancela|baja)\b|止め|解除/.test(normalized)) acts.add('unsubscribe');
+  if (keys.has('flag') && /\b(put|add|set|mark|pon|marca|quitar)\b|付け|設定|立て/.test(normalized)) acts.add('organize');
+  if (keys.has('chat') && acts.has('post')) acts.delete('delete');
   if (acts.has('edit') && /\b(name|title|nombre|titulo)\b|名前|名称|名を|タイトル/u.test(normalized)) acts.add('rename');
   if (acts.has('edit') && keys.has('category') && /\b(?:colou?r|red|green|blue|yellow|rojo|verde|azul|amarillo)\b|色/u.test(normalized)) acts.add('recolor');
   if (keys.has('draft') && /\b(?:new|nuevo|nueva|fresh|unsent)\b/.test(normalized)) acts.add('create');
@@ -182,15 +229,18 @@ export function intent(text: string, tokens: string[]) {
   if (keys.has('chat') || keys.has('channel')) {
     if (acts.has('send') || acts.has('create')) acts.add('post');
   }
-  if (/^email\s.*\bto\b/.test(text)) acts.add('send');
+  if (!noDelivery && /^email\s.*\bto\b/.test(text)) acts.add('send');
   if (/^draft\s/.test(text)) acts.add('create');
   if (keys.has('reply') && acts.has('create')) acts.add('reply');
   // In noun phrases, post/reply/reaction describe an existing object.
   if (/\b(?:this|that|the|a|channel|chat|my|last|previous) post\b/.test(normalized) && !/\b(?:publish|announce|send|write)\b/.test(normalized)) acts.delete('post');
   if (/\b(?:this|that|the|a|channel|my|last|previous) reply\b/.test(normalized) && !acts.has('create')) acts.delete('reply');
   if (!acts.has('unreact') && /\b(?:my|the|a|this|that) reaction\b/.test(normalized) && !acts.has('create')) acts.delete('react');
-  const readOnly = /^(?:[¿]?(?:what|when|where|which|who|whose|why|did|has|have|should|show|list|find|read|view|que|quien|cuales|cuando|cuanto|muestra|ver|busca|lee)\b|how\s+(?:many|did|long|has))|\b(?:never|do not|don't|without|sin|no)\b|(?:した(?!い)|された|している|ですか|見せ|確認|読みたい|しない|せず|しなく|履歴)/u.test(normalized);
+  const inquiry = /^(?:[¿]?(?:can i|may i|could i|am i|are we|is|does|has|was|were|puedo|puede|se puede|es posible|esta permitido|como puedo)\b)|\b(?:possible|supported|supports|ability|permission|permissions|allowed|permitido|permite|posible)\b|可能|でき(?:ますか|るか|る？)|対応して|可否|権限|許可/u.test(normalized);
+  const readOnly = inquiry || /^(?:[¿]?(?:what|when|where|which|who|whose|why|did|has|have|should|show|list|find|read|view|que|quienes?|cual|cuales|cuando|cuant[oa]s?|donde|muestrame|muestra|ver|busca|lee|ensename|dime|consulta)\b|how\s+(?:many|did|long|has))|\b(?:never|do not|don't|without|sin|no)\b|(?:した(?:の|か|時|履歴|？|$)|された|している|ですか|見せ|確認|読みたい|しない|せず|しなく|履歴)/u.test(normalized);
   // A descriptive adjective or an object is insufficient evidence for a change.
+  if (acts.has('edit') && keys.has('draft')) acts.delete('create');
+  if (keys.has('event') && !keys.has('chat')) acts.delete('quote');
   if (readOnly) acts.clear();
   // A request for a specific change should never fall back to a nearby read.
   // Some verbs also describe state or inspection (check, complete, like).
@@ -198,16 +248,25 @@ export function intent(text: string, tokens: string[]) {
     'recolor', 'quote', 'mention', 'unsubscribe', 'recall', 'organize'].some(verb => acts.has(verb)) ||
     (acts.has('complete') && keys.has('task')) || (acts.has('check') && keys.has('step')) ||
     (acts.has('reply') && !acts.has('post')) || (acts.has('post') && (keys.has('chat') || keys.has('channel') || keys.has('comment')));
-  return { keys, acts, readOnly, directed };
+  return { keys, acts, readOnly, directed, noDelivery };
 }
 
 type Intent = ReturnType<typeof intent>;
 const annotations: Record<string, string> = {
+  'calendar.work.recurrences': 'remote hours', 'calendar.personal.default': 'primary',
+  'meetings.transcripts.content': 'speech', 'meetings.attendance.report': 'count detail',
+  'meetings.attendance.reports': 'count', 'meetings.online.find': 'link',
+  'mail.folders.get': 'count unread', 'mail.messages.status': 'subscription draft', 'mail.messages.targets': 'flag category',
+  'people.contacts.image': 'photo', 'people.contacts.folderImage': 'photo',
+  'people.profile.image': 'photo', 'people.profile.sizes': 'photo', 'people.contacts.photo': 'size',
+  'people.contacts.folderPhoto': 'size', 'people.profile.photo': 'size',
+  'people.reporting.directReports': 'direct',
+  'people.lists.list': 'distribution', 'people.lists.get': 'distribution',
   'calendar.personal.view': 'event', 'calendar.personal.namedView': 'event',
   'calendar.personal.instances': 'event', 'calendar.personal.namedInstances': 'event',
   'tasks.todo.references': 'link task', 'tasks.todo.tasks': 'list container', 'tasks.planner.bucketTasks': 'container',
   'files.drive.item.children.list': 'folder container', 'files.drive.root.children.list': 'folder',
-  'people.contacts.inFolder': 'container', 'teams.joined': 'member', 'meetings.online.find': 'link',
+  'people.contacts.inFolder': 'container', 'teams.joined': 'member',
   'meetings.attendance.records': 'duration', 'teams.allChannelMembers': 'member', 'teams.chatMessages': 'chat message',
   'teams.replies': 'channel post', 'teams.posts': 'channel',
   'mail.folderMessages': 'folder message', 'mail.children': 'folder',
@@ -229,7 +288,8 @@ function profile(op: string) {
   keys.add(source);
   // Generic API verbs carry no object meaning.
   if (last[0] === 'list' && path.length > 2 && path[1] !== 'lists' && source !== 'todo') keys.delete('list');
-  if (last[0] === 'get') keys.add('detail');
+  if (['get', 'event', 'namedEvent', 'page', 'notebook', 'group', 'section', 'step', 'reference', 'attachment']
+    .includes(path.at(-1)!)) keys.add('detail');
   if (source === 'teams' && !keys.has('team')) keys.add('team');
   const value = { keys, source, verb: last[0]!, target: last.at(-1)!, many: last[0] === 'list' || last.at(-1)!.endsWith('s') };
   profiles.set(op, value);
@@ -244,9 +304,12 @@ export function affinity(query: Intent, op: string) {
     else if (key in sources && key !== 'files' && key !== 'meetings') score -= 3;
   }
   if (!score) return 0;
-  if (many && !query.keys.has('detail')) score += 1;
+  if (!query.keys.has('detail') && many) score += 1;
+  if (query.keys.has('detail') && !many && keys.has('detail')) score += 2;
   if (source === 'teams' && query.keys.has('chat') && !query.keys.has('member') && keys.has('member')) score -= 3;
   if (source === 'teams' && query.keys.has('chat') && keys.has('message')) score += 2;
+  if (query.keys.has('sizes') && many && keys.has('sizes')) score += 2;
+  if (query.keys.has('member') && keys.has('member')) score += 2;
   for (const key of keys) {
     if (key !== source && !query.keys.has(key)) score -= 1.5;
   }
@@ -260,6 +323,13 @@ export function changeIntent(query: Intent, id: string) {
   const has = (key: string) => nouns.has(key);
   const command = verb === 'add' ? 'create' : verb;
   if (!(acts.has(command) || (target === 'reply' && acts.has('reply') && source === 'mail'))) return false;
+  if (source === 'calendar') {
+    return target === 'appointment' && (has('appointment') || has('event')) && !has('meetings');
+  }
+  if (source === 'sharepoint') {
+    return has('sharepoint') && has('item') && !has('folder') && !has('files');
+  }
+  if (source === 'onenote') return has('onenote') && has('page');
   if (source === 'todo' || source === 'planner') {
     if (has('todo') && source !== 'todo' || has('planner') && source !== 'planner') return false;
     if (target === source || has('sharepoint') || has('onenote')) return false;
@@ -270,20 +340,21 @@ export function changeIntent(query: Intent, id: string) {
     if (!has('chat') && !has('post') && !has('channel') && !has('reply')) return false;
     const object = has('reply') && verb !== 'reply' ? 'reply' : has('post') || has('channel') ?
       (['react', 'unreact', 'forward'].includes(verb) ? 'post' : 'channel') : 'chat';
-    if (target !== object || !has('chat') && !has('channel') && !has('post')) return false;
+    if (target !== object || !has('chat') && !has('channel') && !has('post') && !has('teams')) return false;
     const primary = ['unreact', 'react', 'forward', 'quote', 'mention', 'reply', 'post'].find(act => acts.has(act));
     return verb === primary;
   }
   if (source === 'mail') {
     if (has('chat') || has('channel') || has('teams') || has('post') || has('sharepoint') || has('calendar') || has('planner') || has('todo') || has('step') || has('task')) return false;
-    if (target === 'reply') return acts.has('reply');
+    if (target === 'reply') return acts.has('reply') && !has('automatic');
+    if (acts.has('unsubscribe')) return command === 'unsubscribe';
     if (target === 'draft') return !acts.has('reply') && !acts.has('send') &&
       (has('draft') || command === 'create' && (has('mail') || has('message')) && !has('folder') && !has('category'));
     if (keys.has('folder')) return has('folder') && !has('contact') && !has('files') &&
       !has('sharepoint') && (verb !== 'create' || (target === 'child') === has('child'));
     if (keys.has('category')) return has('category') && !has('message');
     if (keys.has('note')) return has('note') && !has('onenote');
-    if (command === 'organize') return has('message') || has('mail');
+    if (command === 'organize') return has('message') || has('mail') || has('flag');
     if (command === 'recall' || command === 'unsubscribe') return has('mail') || has('message') || command === 'unsubscribe';
     if (command === 'move' && (has('files') || has('contact') || has('folder') && !has('message') && !has('mail'))) return false;
     if (command === 'send') return !acts.has('recall') && (has('mail') || has('message'));
