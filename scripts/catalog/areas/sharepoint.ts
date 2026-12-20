@@ -385,6 +385,46 @@ const groups: readonly (readonly [string, readonly string[]])[] = [
 
 const MALFORMED = /^\/sites\/\{[^{}/]*\}\/lists\/\{[^{}/]*\}\/items\/\{[^{}/]*\}\/\{[^{}/]*\}$/;
 
+// A set defines the taxonomy itself. A relation pins or reuses a term across
+// hierarchies. Preserve each selector and every read, individual term edit,
+// list field and content type task, including site collection collaboration.
+function definitionChange(row: Source) {
+  if (row.kind !== "operation" || !["v1.0", "beta"].includes(row.version) ||
+      row.id !== row.version + ":" + row.operationId) return;
+  const verb = row.method === "POST" ? "Create" : row.method === "PATCH" ? "Update" :
+    row.method === "DELETE" ? "Delete" : undefined;
+  if (!verb || row.body !== (row.method !== "DELETE")) return;
+  const path = row.path.split("/").slice(1);
+  const grouped = path[0] === "groups";
+  const root = grouped ? "/groups/{group-id}/sites/{site-id}" : "/sites/{site-id}";
+  const stores = row.version === "v1.0" ? [root + "/termStore", root + "/termStores/{store-id}"] :
+    [root + "/termStore", "/termStore"];
+  const store = stores.find(prefix => row.path.startsWith(prefix + "/"));
+  if (!store) return;
+  const group = grouped ? "/groups/{group-id1}" : "/groups/{group-id}";
+  const set = ["/sets/{set-id}/parentGroup", group, ""].find(prefix =>
+    row.path === store + prefix + "/sets" || row.path.startsWith(store + prefix + "/sets/"));
+  if (set === undefined) return;
+  const definition = store + set + "/sets";
+  const object = definition + (set.endsWith("parentGroup") ? "/{set-id1}" : "/{set-id}");
+  const location = row.method === "POST" ? definition : object;
+  const names = path.filter(part => !ID.test(part));
+  const last = names.pop();
+  if (!last || row.operationId !== names.join(".") + "." + verb + last[0]?.toUpperCase() + last.slice(1)) return;
+  const relation = row.method === "POST" ? "/relations" : "/relations/{relation-id}";
+  const hierarchy = ["", "/children/{term-id}", "/terms/{term-id}",
+    "/children/{term-id}/children/{term-id1}", "/terms/{term-id}/children/{term-id1}"];
+  const kind = row.path === location ? "set" :
+    hierarchy.some(tail => row.path === object + tail + relation) ? "relation" : undefined;
+  if (!kind) return;
+  const view = row.version === "beta" ? "graph-rest-beta" : "graph-rest-1.0";
+  return {
+    evidence: "https://learn.microsoft.com/en-us/graph/api/resources/termstore-" + kind + "?view=" + view,
+    reason: kind === "set" ? "Taxonomy definition management changes the term set itself." :
+      "Taxonomy relationship management changes pin or reuse links between definitions.",
+  };
+}
+
 function resolve(row: Source): { group: string; family: Family } | undefined {
   if (row.topic !== "SharePoint" || row.path === null || row.method === null) return;
   const doc = row.kind === "documentation";
@@ -404,7 +444,7 @@ function resolve(row: Source): { group: string; family: Family } | undefined {
   const target = [walked.owner, ...walked.chain].join(" > ");
   const pages = doc ? [row.documentation] : row.documentation;
   const tenant = walked.owner === "tenant";
-  let excluded: { reason: string; evidence: string } | undefined;
+  let excluded: { reason: string; evidence: string } | undefined = group === "term store" ? definitionChange(row) : undefined;
   if (segs.includes("solutions")) {
     const slug = pages[0];
     if (slug) excluded = { reason: why.migration, evidence: slug };
@@ -438,8 +478,9 @@ export const area: Area = {
   } })),
 };
 
-function selection(sourceId: string, reason: string) {
-  const transport = reads.find(({ transport: t }) => t.operationId === sourceId || t.version + ":" + t.operationId === sourceId)?.transport;
+function selection(sourceId: string, reason: string, id?: string) {
+  const transport = reads.find(({ transport: t }) =>
+    (!id || t.id === id) && (t.operationId === sourceId || t.version + ":" + t.operationId === sourceId))?.transport;
   assert(transport, "missing SharePoint read " + sourceId);
   const omission = transport.operationId === sourceId;
   return {
@@ -450,11 +491,14 @@ function selection(sourceId: string, reason: string) {
 
 // These pairs were checked on both pins. Neither grouped routes nor other selectors
 // (in particular /groups and /users) are interchangeable with the reviewed target.
-function pair(stable: string, beta: string, reason: string): Resolution[] {
-  const chosen = selection(stable, reason);
+function pair(stable: string, beta: string, reason: string, title?: "sharepoint.items.title"): Resolution[] {
+  const chosen = selection(stable, reason, title && "sharepoint.items.get");
+  const primary = title ? { ...chosen, siblings: [
+    selection(stable, "Read only the expanded Title field with separate authorization and the same item reference.", title),
+  ] } : chosen;
   assert.equal(chosen.version, "v1.0");
   assert.equal(beta, stable.replace(/^v1\.0:/, "beta:"));
-  return [chosen, { ...chosen, version: "beta", sourceId: beta, kind: "alternate",
+  return [primary, { ...chosen, version: "beta", sourceId: beta, kind: "alternate",
     reason: reason + " Both versions have the same path, " + chosen.scope + " grant, metadata and page controls." }];
 }
 
@@ -501,8 +545,10 @@ export const resolutions: readonly Resolution[] = [
     "Use the signed-in user’s follows and require matching tenant and site identifiers."),
   ...pair("v1.0:api/site-get.md#GET /sites/root", "beta:api/site-get.md#GET /sites/root",
     "The documented root selector requires no supplied hostname and returns one tenant-verified site."),
+  ...pair("v1.0:sites.site.ListSite", "beta:sites.site.ListSite",
+    "Require a keyword search, verify the tenant and recheck the chosen site before navigation. No site enumeration."),
   ...pair("v1.0:sites.site.GetSite", "beta:sites.site.GetSite",
-    "Verify the complete site ID from the followed, root or subsite read against site and tenant data."),
+    "Verify the complete site ID from search, followed, root or subsite reads against site and tenant data."),
   ...pair("v1.0:sites.ListSites", "beta:sites.ListSites",
     "Read immediate child sites under the verified parent and check each tenant."),
   selection("beta:api/sitesettings-get.md#GET /sites/{}/settings",
@@ -514,7 +560,7 @@ export const resolutions: readonly Resolution[] = [
   ...pair("v1.0:sites.lists.ListItems", "beta:sites.lists.ListItems",
     "Bound the default item page locally and omit field expansions and unsupported query options."),
   ...pair("v1.0:sites.lists.GetItems", "beta:sites.lists.GetItems",
-    "Read one matching numeric list item with its dates and content type name only."),
+    "Read one matching numeric list item with its dates and content type name only.", "sharepoint.items.title"),
   ...pair("v1.0:sites.lists.items.ListVersions", "beta:sites.lists.items.ListVersions",
     "List version times within the selected item, preserving the full site and list ancestry."),
   ...pair("v1.0:sites.lists.items.GetVersions", "beta:sites.lists.items.GetVersions",

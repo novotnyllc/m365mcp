@@ -5,6 +5,7 @@ import { fieldName, identifier, identifiers, projection, type Fields } from "./p
 import { calendarChecks, calendarWindow, namedCalendar, schedulePolicy, scheduleQuery, smtp, smtpList, windowDays, occurrenceSegment, windowPath } from "./calendar-guard.ts";
 import { checkHostedType, teamsMessage, tenantParticipant, validateTeams } from "./teams-text.ts";
 import { isTaskDelta, taskRow, validateTaskData, type TaskData } from "./task-data.ts";
+import { sitePolicy, siteQuery } from "./site-guard.ts";
 import { inboxSegment, mailboxProbe, memberAccount, memberDigest, memberFields, sharedMailPolicy } from "./shared-mail.ts";
 import { attachmentHelpers, attachmentParent } from "./attachment-parent.ts";
 import { mediaSpec, type Media } from "./media.ts";
@@ -36,6 +37,7 @@ export type ReadSpec = ReferenceRules & {
     teamsText?: true; teamsUser?: true;
     calendarWindow?: true; calendarShared?: boolean;
     workbook?: true; expandParent?: "parentNotebook" | "parentSectionGroup" | "parentSection";
+    siteSearch?: true; listTitle?: true;
     tenantSite?: true; termSet?: true; ownNotebook?: true; sharedNotebook?: true; customContactFolder?: true;
     channelToken?: true; ownDrive?: true; localItem?: true; workbookEvidence?: true; fileEvidence?: true;
     matchArgs?: Bindings; filter?: { field: string; op: "eq" | "ge" | "le"; arg: string } } |
@@ -115,7 +117,8 @@ function parameters(spec: ReadSpec) {
     if (type === "smtpList") requireSpec(spec.method === "POST" && spec.schedule && key === "schedules");
     const range = spec.method === "GET" && (spec.binary === "textRange" || spec.binary === "textDownload");
     shape[key] = range && key === "offset" ? z.int().nonnegative() : range && key === "length" ?
-      z.int().min(1).max(8192) : spec.method === "GET" && spec.driveSearch && key === "q" ? driveQuery : inputs[type];
+      z.int().min(1).max(8192) : spec.method === "GET" && spec.driveSearch && key === "q" ? driveQuery :
+      spec.method === "GET" && spec.siteSearch && key === "query" ? siteQuery : inputs[type];
     const scalar = type === "integer" ? "number" : type === "boolean" || type === "number" ? type : "string";
     types.push(key + ":" + (type === "smtpList" ? "string[]" : scalar));
   }
@@ -124,6 +127,7 @@ function parameters(spec: ReadSpec) {
   let cells: "range" | "row" | undefined;
   const parts = spec.path.split("/");
   requireSpec(parts.shift() === "" && fieldName(spec.target) && parts[0] === spec.target);
+  sitePolicy(spec, bound);
   const window = windowPath(spec);
   const sharedMailboxHelpers = sharedMailPolicy(spec, bound);
   if (spec.path === "/users") requireSpec(args.email === "smtp");
@@ -211,7 +215,7 @@ function parameters(spec: ReadSpec) {
     }
     if (spec.tenantSite !== undefined) {
       requireSpec(spec.tenantSite === true && spec.fields.id === "siteId" && !spec.fields.sharepointIds &&
-        ["/me/followedSites", "/sites/root", "/sites/{site-id}", "/sites/{site-id}/sites"].includes(spec.path));
+        ["/me/followedSites", "/sites", "/sites/root", "/sites/{site-id}", "/sites/{site-id}/sites"].includes(spec.path));
     }
     if (spec.expandParent !== undefined) {
       const parent = spec.expandParent;
@@ -369,6 +373,7 @@ export function defineRead(descriptor: ReadSpec) {
   if (spec.method === "GET" && spec.calendarShared !== undefined) for (const key of calendarChecks) select.add(key);
   const expandParent = spec.method === "GET" ? (termSet ? "parentGroup" : spec.expandParent) : undefined;
   if (expandParent) select.delete(expandParent);
+  if (spec.method === "GET" && spec.listTitle) select.delete("fields");
   if (spec.method === "GET" && spec.tenantSite) select.add("sharepointIds");
   if (spec.method === "GET" && (spec.ownNotebook || spec.sharedNotebook)) select.add("userRole");
   if (spec.method === "GET" && spec.sharedNotebook) select.add("isShared");
@@ -399,6 +404,7 @@ export function defineRead(descriptor: ReadSpec) {
         teamsText: spec.teamsText, teamsUser: spec.teamsUser,
         binary, binaryHelpers, mailAttachmentHelpers, taskData, deltaExpand: taskData === "delta" ? "details" : undefined, calendarWindowDays: spec.calendarWindow && windowDays, calendarShared: spec.calendarShared,
         workbookHelpers: workbook ? workbookHelpers(operationId, op) : undefined,
+        siteSearch: spec.siteSearch, listTitle: spec.listTitle,
         expandParent, tenantSite: spec.tenantSite, termSet: spec.termSet, ownNotebook: spec.ownNotebook,
         customContactFolder: spec.customContactFolder, sharedNotebook: spec.sharedNotebook,
         ownDrive: spec.ownDrive, driveSearch: spec.driveSearch, fileEvidence: spec.fileEvidence, workbookEvidence: spec.workbookEvidence, localItem: spec.localItem, channelToken: spec.channelToken,
@@ -437,9 +443,11 @@ export function defineRead(descriptor: ReadSpec) {
       if (window === "query") {
         for (const key of ["startDateTime", "endDateTime"]) url.searchParams.set(key, String(args[key]));
       }
+      if (spec.siteSearch) url.searchParams.set("search", String(args.query));
       if (!spec.skipSelect && !binary) url.searchParams.set("$select", [...select].join(","));
       if (!single && !skipTop) url.searchParams.set("$top", String(size));
       if (expandParent) url.searchParams.set("$expand", expandParent);
+      if (spec.listTitle) url.searchParams.set("$expand", "fields(select=Title)");
       if (spec.sharedNotebook && !single) url.searchParams.set("$filter", "userRole eq 'Reader' or userRole eq 'Contributor'");
       if (spec.ownNotebook && !single) url.searchParams.set("$filter", "userRole eq 'Owner'");
       if (spec.filter) {

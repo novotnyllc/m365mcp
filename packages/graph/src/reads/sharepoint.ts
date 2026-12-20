@@ -111,6 +111,14 @@ export const reads: readonly ReadContract[] = [
     terms: "followed sites following sitios seguidos フォロー サイト",
   }),
   defineRead({
+    ...sites, op: "sharepoint.sites.search", path: "/sites", siteSearch: true,
+    operationId: "sites.site.ListSite", documentation: "site-search",
+    args: { query: "text" }, example: { query: "Project updates", limit: 5 },
+    label: { en: "Search for SharePoint sites", es: "Buscar sitios de SharePoint", ja: "SharePoint サイトを検索" },
+    description: "Find sites by keyword in your organization. Check a result before opening its lists or pages.",
+    terms: "search sites keywords buscar sitios palabras clave サイト 検索 キーワード",
+  }),
+  defineRead({
     ...sites, op: "sharepoint.sites.root", paging: "single", path: "/sites/root",
     operationId: "v1.0:api/site-get.md#GET /sites/root", documentation: "site-get", example: {},
     label: { en: "Find the root site", es: "Ver el sitio raíz", ja: "ルートサイトを確認" },
@@ -120,12 +128,12 @@ export const reads: readonly ReadContract[] = [
   defineRead({
     ...sites, ...inSite, op: "sharepoint.sites.get", paging: "single", path: site,
     operationId: "sites.site.GetSite", documentation: "site-get",
-    // A complete site ID includes host, collection and web. Revalidate a subsite
+    // A complete site ID includes host, collection and web. Revalidate a search result or subsite
     // as a standalone site before any reads that bind another resource beneath it.
-    consumes: { siteId: { kind: siteKind, from: [...entrySites, "sharepoint.sites.children"], global: true } },
+    consumes: { siteId: { kind: siteKind, from: [...entrySites, "sharepoint.sites.children", "sharepoint.sites.search"], global: true } },
     fields: { ...sites.fields, createdDateTime: text, isPersonalSite: flag },
     label: { en: "Check a SharePoint site", es: "Consultar un sitio de SharePoint", ja: "SharePoint サイトの確認" },
-    description: "Verify one followed, root or child site and read its name, dates and personal site flag.",
+    description: "Check a search result, followed site, root site or subsite and read its name, dates and personal site flag.",
     terms: "site details verify sitio detalles verificar サイト 詳細 確認",
   }),
   defineRead({
@@ -173,6 +181,14 @@ export const reads: readonly ReadContract[] = [
     label: { en: "Check one list item", es: "Consultar un elemento de lista", ja: "リスト項目の確認" },
     description: "Check the dates and content type name of one item from the selected list.",
     terms: "item metadata content type elemento metadatos tipo de contenido 項目 メタデータ コンテンツタイプ",
+  }),
+  defineRead({
+    ...items, ...inItem, op: "sharepoint.items.title", path: item, paging: "single", listTitle: true,
+    operationId: "sites.lists.GetItems", documentation: "listitem-get",
+    fields: { id: "listItemId", fields: { Title: { nullable: "string" } } },
+    label: { en: "Read a list item title", es: "Leer el título de un elemento", ja: "リスト項目のタイトルを確認" },
+    description: "Read the Title field of one selected list item without other field values or attachments.",
+    terms: "item title field título campo elemento 項目 タイトル フィールド",
   }),
   defineRead({
     ...versions, op: "sharepoint.versions.list", path: item + "/versions", operationId: "sites.lists.items.ListVersions",
