@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { fixture as brokerFixture } from "@m365mcp/broker/test/flow.mjs";
 import { baseScopes, delegatedScopes, rights } from "@m365mcp/graph/src/catalog.ts";
-import { acceptedSummary, choiceAssets, describeChoice, renderChoices, review, startSummary, subtitle } from "../src/consent.ts";
+import { release } from "../src/release-selection.ts";
+import { acceptedSummary, choiceAssets, describeChoice, groupChoice, renderChoices, review, startSummary, subtitle } from "../src/consent.ts";
 import { serverInfo } from "../src/mcp.ts";
 import { programRight } from "../src/program-policy.ts";
 
@@ -146,6 +147,36 @@ for (const [language, context] of [
         const { label, description } = describeChoice(right, language);
         assert.ok(html.includes(label) && html.includes(description));
       }
+    }
+  });
+}
+
+for (const [locale, cue, effect] of [
+  ["en", "Each action needs separate approval.", "Remove this task"],
+  ["es", "La acción requiere aprobación aparte.", "Se eliminará la tarea"],
+  ["ja", "実行には別途承認が必要です。", "全員のリストからタスクを削除します"],
+]) {
+  test(`removing permission to delete a task never reads as approving deletion in ${locale}`, async t => {
+    const f = fixture(t);
+    const ids = ["tasks.todo.lists", "tasks.todo.tasks", "tasks.todo.deleteTask"];
+    const catalog = release.rights.filter(r => ids.includes(r.id));
+    const scopes = [...baseScopes, "Tasks.Read", "Tasks.ReadWrite"];
+    Object.assign(f.options, { rights: catalog, groupChoice });
+    Object.assign(f.tenant, { rights: ids, reviewed: scopes, approved: scopes });
+    f.restart();
+    const headers = { "Accept-Language": locale, Accept: "text/html" };
+    const picker = renderChoices({}, catalog, { language: locale, selected: [], pending: [] });
+    assert.ok(picker.includes(cue) && picker.indexOf(cue) < picker.indexOf(effect));
+    const { access_token } = await f.connect(ids);
+    for (const keep of [ids.slice(0, 2), []]) {
+      const page = await f.choices(access_token);
+      const html = await (await f.consent(page, keep, "allow", headers)).text();
+      const removed = html.match(/<section class="review-section" data-review="remove">([\s\S]*?)<\/section>/)?.[1];
+      assert.ok(removed?.includes(cue) && removed.indexOf(cue) < removed.indexOf(effect));
+    }
+    for (const { change } of release.changes) {
+      const right = release.rights.find(r => r.id === change.right.id);
+      assert.ok(describeChoice(right, locale).description.startsWith(cue), right.id);
     }
   });
 }

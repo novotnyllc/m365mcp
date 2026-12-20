@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { auth, fixture, issuer } from "@m365mcp/broker/test/flow.mjs";
 import { baseScopes } from "@m365mcp/graph/src/catalog.ts";
-import { choiceAssets, describeChoice, renderChoices, review, startSummary, subtitle } from "../../apps/m365/src/consent.ts";
+import { choiceAssets, describeChoice, groupChoice, renderChoices, review, startSummary, subtitle } from "../../apps/m365/src/consent.ts";
 import { sampleRights } from "../../apps/m365/test/picker-fixture.ts";
 import { ScopeFerryAuthority } from "../../apps/scope-ferry/src/index.ts";
 import { intercept, signInButton } from "./browser-driver.mjs";
@@ -27,7 +27,7 @@ export async function picker(t, browser, options = {}) {
   });
   if (!ferry) {
     Object.assign(f.options, {
-      rights, baseScopes, name: product, startSummary, subtitle, choiceAssets, describeChoice, renderChoices, review,
+      rights, baseScopes, name: product, startSummary, subtitle, choiceAssets, describeChoice, groupChoice, renderChoices, review,
       audience: "https://graph.microsoft.com",
     });
     f.restart();

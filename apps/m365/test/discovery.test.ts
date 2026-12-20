@@ -3,6 +3,8 @@ import test from 'node:test';
 import type { Grant, Right } from '@m365mcp/broker/src/oauth.ts';
 import { rights as catalogRights } from '@m365mcp/graph/src/catalog.ts';
 import { operations, rights, plan } from '@m365mcp/graph/src/mail.ts';
+import { referenceExample, referencePattern } from '@m365mcp/graph/src/reference-format.ts';
+import { programRight } from '../src/program-policy.ts';
 import type { CursorStore } from '@m365mcp/graph/src/transport.ts';
 import { searchOperation } from '@m365mcp/graph/src/search.ts';
 import { extraReads } from '@m365mcp/graph/src/registry.ts';
@@ -83,9 +85,48 @@ test('mail signatures and details match real argument validation without invokin
       assert.doesNotMatch(detail, /Promise|JavaScript/);
       const example = JSON.parse(detail.split('example ')[1]!);
       assert.equal(example.op, op.op);
-      plan(op.op, example.args);
+      if ('id' in example.args) {
+        assert.equal(example.args.id, referenceExample);
+        assert.ok(JSON.stringify(op.args).includes(JSON.stringify(referencePattern.source)));
+        // The shape is valid, but no example can stand in for a resolved grant-bound reference.
+        assert.throws(() => plan(op.op, example.args), { code: 'invalid_arguments' });
+        assert.throws(() => plan(op.op, { ...example.args, id: 'messageId' }, { id: 'messageId' }), { code: 'invalid_arguments' });
+        plan(op.op, example.args, { id: 'synthetic' });
+      } else plan(op.op, example.args);
     }
   }
+});
+
+test('mail reference guidance uses only enabled sources and distinguishes guest reads from receipts', async () => {
+  const store = storage();
+  const operations = [
+    ['mail.get', 'mail.list'], ['mail.thread', 'conversationId'], ['mail.children', 'mail.folders'],
+    ['mail.folderMessages', 'mail.folders'], ['mail.move', 'destinationId'], ['mail.createReply', 'mail.list'],
+    ['mail.editDraft', 'mail.list'],
+  ] as const;
+  for (const locale of ['en', 'es', 'ja']) {
+    const guest = { en: 'Change receipts', es: 'recibos de cambios', ja: '変更の実行結果' }[locale]!;
+    for (const [op, field] of operations) {
+      const detail = await discover(grant([...catalogRights, programRight]), { op, locale }, store, true);
+      bounded(detail, 12288);
+      assert.ok(detail.includes(field) && detail.includes('10'));
+      const { args } = JSON.parse(detail.split('example ')[1]!);
+      assert.equal(args.id, referenceExample);
+      if (op === 'mail.move') assert.equal(args.destinationId, referenceExample);
+      const reading = catalogRights.every(r => r.id !== op);
+      assert.equal(detail.includes(guest), reading);
+      const ordinary = await discover(grant([...catalogRights]), { op, locale }, store);
+      assert.ok(!ordinary.includes(guest));
+      if (!reading) {
+        const action = catalogRights.find(r => r.id === op)!;
+        const alone = await discover(grant([action], [read]), { op, locale }, store);
+        assert.doesNotMatch(alone, /mail\.(list|search|folders|children)|JavaScript/);
+        assert.match(alone, /completed change|cambio completado|完了した変更/);
+      }
+    }
+  }
+  const stale = { ...read, revision: '1' };
+  await assert.rejects(discover(grant([stale, programRight]), { op: 'mail.get' }, store, true), { code: 'unavailable' });
 });
 
 test('each localized operation label ranks its authorized signature first', async () => {
