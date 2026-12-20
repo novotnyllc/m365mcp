@@ -2,6 +2,29 @@
 // checking intent. Never resolve a reference, infer access or return a result here.
 type Keys = ReadonlySet<string>;
 
+// Read-only context, never input to change selection. Restore ownership
+// across clauses and distinguish the parent of a collection from an item.
+export function readEvidence(text: string, keys: Keys) {
+  const facts = new Set(keys);
+  const q = text.replace(/\p{Script=Latin}+/gu, part => part.normalize('NFD').replace(/\p{M}/gu, ''));
+  if (/\b(?:compartimos|compartis|comparti[ds]\w*|in common|jointly)\b|共同(?:で|利用|編集)|共用/.test(q))
+    facts.add('shared');
+  if (keys.has('profile') && /\b(?:tongues?|idiomas?)\b|何語|話せる言葉/.test(q)) facts.add('languages');
+  if (keys.has('calendar') || keys.has('event')) {
+    if (/\b(?:periodic[oa]s?|recurrentes?|exceptions?|excepciones)\b|定期|例外/.test(q)) facts.add('instances');
+    if (/\b(?:handouts?|enclosures?|anexos?|ficheros adjuntos)\b|配布資料|添付物/.test(q)) facts.add('attachment');
+    if (/ワークスペース|作業場所/.test(q)) facts.add('room');
+  }
+  if (keys.has('mail') && /\b(?:business hours|working days|jornada|dias laborales)\b|勤務曜日|始業|終業/.test(q)) facts.add('hours');
+  if (keys.has('root') && /onedrive/.test(q)) facts.add('files');
+  if (keys.has('root') && (facts.has('files') || facts.has('drive')) && !facts.has('shared') && !facts.has('sharepoint')) {
+    const basename = /\.(?:docx|pptx|txt|xlsx)\b/.test(q);
+    const identity = /\b(?:by (?:file)?name|por (?:el )?nombre|exact (?:match|name))\b|名前(?:で|を指定)|ファイル名|完全一致/.test(q);
+    if (basename && identity && !/\b(?:content|body|contenido|cuerpo)\b|本文|内容/.test(q)) facts.add('exactRoot');
+  }
+  return facts;
+}
+
 // Selection on the parent does not imply selection on every descendant.
 // In Japanese the parent commonly precedes the target without whitespace.
 function childCollection(text: string, parent: RegExp, child: RegExp) {
@@ -34,7 +57,7 @@ function task(text: string, keys: Keys) {
       if (/\b(to me|mine|my|mis|me|a mi|tengo|tengamos)\b|自分|私/.test(text)) return 'tasks.planner.assigned';
     }
     if (keys.has('favorites')) return 'tasks.planner.favorites';
-    if (keys.has('plan') && /\b(recent|recently|recientes|ultimos)\b|最近/.test(text)) return 'tasks.planner.recentPlans';
+    if (keys.has('plan') && /\b(recent|recently|recientes|ultimos|ultimamente|recientemente)\b|最近/.test(text)) return 'tasks.planner.recentPlans';
     if (/\b(descriptions?|checklists?|references?|descripcion|referencias?|lista de comprobacion)\b|説明|チェックリスト|参照/.test(text) && !keys.has('count'))
       return 'tasks.planner.details';
     if (keys.has('bucket') && childCollection(text, /バケット/, /タスク/)) return 'tasks.planner.bucketTasks';
@@ -77,7 +100,7 @@ function notes(text: string, keys: Keys) {
   const pick = (name: string) => shared ? 'onenote.shared' + name.charAt(0).toUpperCase() + name.slice(1) : 'onenote.' + name;
   if (keys.has('page')) {
     if (/\b(plain text|text|body|contents?|written|says|texto|contenido|cuerpo|dice|pone)\b|本文|テキスト|書いてある|書かれ|内容/.test(text)) return pick('text');
-    if (/\b(pages|paginas|titles|titulos)\b|一覧|ページ名/.test(text)) return pick('pages');
+    if (childCollection(text, /セクション/, /ページ/) || /\b(pages|paginas|titles|titulos)\b|一覧|ページ名/.test(text)) return pick('pages');
     if (keys.has('detail') || /\b(title|creation|modified|created|titulo|modifico|creacion)\b|作成日|更新日|タイトル/.test(text)) return pick('page');
     return;
   }
@@ -140,7 +163,7 @@ function site(text: string, keys: Keys) {
     return 'sharepoint.pages.list';
   }
   if (keys.has('version') || /\b(snapshots?|instantaneas?)\b|スナップショット/.test(text)) {
-    const single = specific && !/\b(versions|snapshots|versiones)\b|各バージョン|バージョン(?:一覧|ごと|履歴)/.test(text);
+    const single = specific && !/\b(each version|every version|cada version|versions|snapshots|versiones)\b|各バージョン|バージョン(?:一覧|ごと|履歴)/.test(text);
     if (/\b(document sets?|conjuntos? de documentos)\b|ドキュメントセット/.test(text)) return single ? 'sharepoint.versions.set' : 'sharepoint.versions.sets';
     if (keys.has('item')) return single ? 'sharepoint.versions.get' : 'sharepoint.versions.list';
     return;
@@ -202,6 +225,8 @@ function teams(text: string, keys: Keys) {
     if (/\b(?:visibility|hidden|visible|visibilidad|oculto|oculta)\b|非表示|表示状態/.test(text)) return 'teams.chat';
     if (keys.has('favorites') && keys.has('message')) return 'teams.pinnedMessages';
     if (keys.has('post') || keys.has('reply')) return;
+    if (keys.has('message') && /\b(?:this|that|selected|este|ese|seleccionado)\b|この|その|選択した/.test(text) &&
+        !/\b(?:messages|mensajes)\b|一覧/.test(text)) return 'teams.chatMessage';
     if (keys.has('message') || /\b(sent|enviados)\b|送信日時/.test(text)) return 'teams.chatMessages';
     return member ? 'teams.chatMembers' : 'teams.chats';
   }
@@ -240,6 +265,11 @@ function people(text: string, keys: Keys) {
     if (/\b(sizes|available|resolutions|disponibles|tamanos)\b|一覧|利用可能|利用できる|選べるサイズ/.test(text)) return 'people.profile.sizes';
     return keys.has('sizes') ? 'people.profile.photo' : 'people.profile.image';
   }
+  if (contact && keys.has('shared')) {
+    if (keys.has('detail') || /\b(?:this contact|este contacto)\b|この連絡先/.test(text)) return 'people.shared.contact';
+    if (folder && !/\b(?:people|names|companies|nombres|empresas|list|lista)\b|一覧|氏名|会社名|登録/.test(text)) return 'people.shared.folder';
+    return 'people.shared.contacts';
+  }
   if (contact) {
     if (folder && keys.has('child')) return 'people.contacts.childFolders';
     if (folder && /\b(?:carpetas? de contactos|contact folders?)\b/.test(text) && !/\b(?:contacts? in|contactos? en)\b/.test(text))
@@ -260,9 +290,10 @@ function people(text: string, keys: Keys) {
 }
 
 function calendar(text: string, keys: Keys) {
+  const inclusive = /\b(?:include[ds]?|including|along with|all|inclu\w*|tambien|todos|todas)\b|含め|含む|すべて|全て/.test(text);
   if (keys.has('shared')) {
     if (!keys.has('calendar') || keys.has('schedule')) return;
-    if (keys.has('instances') && !/\b(?:including|incluidos?|incluyendo)\b|含め/.test(text)) return 'calendar.shared.instances';
+    if (keys.has('instances') && !(keys.has('view') && inclusive)) return 'calendar.shared.instances';
     if (keys.has('view')) return 'calendar.shared.view';
     if (keys.has('event') && /\b(?:list|enumera|shared by|comparte)\b|一覧/.test(text)) return 'calendar.shared.events';
     return keys.has('event') ? undefined : 'calendar.shared.calendars';
@@ -282,8 +313,7 @@ function calendar(text: string, keys: Keys) {
   const named = keys.has('named') || /\b(non-default|additional|adicional|secundaria)\b|既定以外/.test(text);
   // A time window including recurrences is a view. A specific series
   // within a window needs its own instance list.
-  if (keys.has('instances') && keys.has('view') &&
-      /\b(?:include|includes|including|along with|all|inclu\w*|tambien|todos|todas)\b|含め|含む|すべて|全て/.test(text))
+  if (keys.has('instances') && keys.has('view') && inclusive)
     return named ? 'calendar.personal.namedView' : 'calendar.personal.view';
   if (keys.has('instances') && !/\b(pattern|rule|how often|patron|frecuencia)\b|繰り返し設定|頻度/.test(text))
     return named ? 'calendar.personal.namedInstances' : 'calendar.personal.instances';
@@ -304,8 +334,8 @@ function mail(text: string, keys: Keys) {
   const single = keys.has('detail') || /\b(this|that|one|este|esta)\b|この|その/.test(text);
   if (keys.has('automatic') && (keys.has('reply') || /\b(out of office|vacation|ausencia|vacaciones)\b|不在|自動応答/.test(text)))
     return 'mail.settings.replies';
+  if (keys.has('hours') && /\b(working|workday|business|laboral|laborales|trabajo)\b|勤務|稼働|就業|始業|終業/.test(text)) return 'mail.settings.hours';
   if (keys.has('locale') || /\b(date format|formato de fecha)\b|日付形式/.test(text)) return 'mail.settings.locale';
-  if (keys.has('hours') && /\b(working|workday|laboral|laborales|trabajo)\b|勤務|稼働|就業/.test(text)) return 'mail.settings.hours';
   if (/\b(focused|prioritarios|prioritaria)\b|優先受信/.test(text)) return 'mail.focused.overrides';
   if (keys.has('rule')) return single || /\b(errors?|restrictions|enabled|disabled|habilitada|desactivada|errores)\b|エラー|有効|無効/.test(text)
     ? 'mail.rules.get' : 'mail.rules.list';
@@ -338,7 +368,7 @@ function mail(text: string, keys: Keys) {
   if (keys.has('category')) return 'mail.messages.targets';
   if (keys.has('thread')) return 'mail.thread';
   if (keys.has('unread') || /\b(?:haven['’]t|have not|not yet|never) (?:i |been )?(?:read|opened)\b/.test(text)) return 'mail.unread';
-  if (/\b(search|lookup|find|matching|containing|mentioning|busca\w*|encuentra|contienen|mencionan)\b|検索|探して|を含む/u.test(text)) return 'mail.search';
+  if (/\b(search|lookup|find|matching|containing|mentioning|busca\w*|rastrea\w*|localiza\w*|encuentra|contienen|mencionan)\b|検索|探して|を含む/u.test(text)) return 'mail.search';
   if (single || /\b(body|contents?|text|cuerpo|contenido|texto)\b|本文|文面/.test(text)) return 'mail.get';
   if (/\b(latest|recent|recentes|recientes|ultimos|newest|emails|messages|correos|mensajes)\b|一覧|最新|最近/.test(text)) return 'mail.list';
 }
@@ -347,6 +377,7 @@ function mail(text: string, keys: Keys) {
 // substitute personal data for a shared resource or change task providers.
 export function readScope(keys: Keys): string | undefined {
   if (keys.has('exactRoot')) return 'files.drive.root.byName.';
+  if (keys.has('contact') && keys.has('shared')) return 'people.shared.';
   if (keys.has('delegatedInbox')) return 'mail.shared.';
   if (keys.has('calendar') && keys.has('shared')) return 'calendar.shared.';
   if (keys.has('calendar') && keys.has('group')) return 'calendar.groups.';
@@ -375,15 +406,21 @@ export function readIntent(text: string, keys: Keys): string | undefined {
   // Don't turn requests to change state into hints for an adjacent read.
   // The caller also applies its command gate before considering a hint.
   if (/^(?:please |por favor )?(?:send|create|invite|post|reply|forward|cancel|delete|remove|move|rename|edit|update|mark|crear?|enviar?|borrar?|eliminar?|cancelar?|mover|renombrar|actualizar?)\b|(?:作成|削除|変更|送信|追加|返信)して/.test(q)) return;
-  if (/\b(formulas?|recalculate|recalcular)\b|数式|再計算/.test(q)) return;
+  if (/\b(recalculate|recalcular)\b|再計算/.test(q)) return;
+  const address = /\b[a-z]{1,3}[1-9]\d{0,6}\b/.test(q);
+  if (!address && /\bformulas?\b|数式/.test(q)) return;
   if (has('exactRoot')) return 'files.drive.root.byName.get';
   if (has('room') && !has('schedule') && (!has('event') || /meeting rooms?\b/.test(q))) {
-    if (/\b(workspaces?|espacios? de trabajo)\b|作業スペース/.test(q)) return 'calendar.places.workspaces';
+    if (/\b(workspaces?|espacios? de trabajo)\b|作業スペース|ワークスペース|作業場所/.test(q)) return 'calendar.places.workspaces';
     if (/\b(room lists?|listas? de salas)\b|会議室リスト/.test(q)) return 'calendar.places.roomLists';
     return 'calendar.places.rooms';
   }
   if (has('webinar') || has('townhall')) {
     const prefix = has('webinar') ? 'meetings.webinars.' : 'meetings.townhalls.';
+    if (/\b(?:registration|sign-up|enrolment|inscripcion|registro)\b|登録|申し込み/.test(q)) {
+      if (/\b(?:questions?|fields?|preguntas?|campos?)\b|質問|設問/.test(q)) return prefix + 'registrationQuestions';
+      return prefix + 'registrationSettings';
+    }
     if (/\b(presenters?|speakers?|presenting|presentadores?|ponentes?)\b|登壇者|発表者|講演者/.test(q)) return prefix + 'presenters';
     if (!has('attendance') && /\b(sessions?|sesion(?:es)?)\b|セッション/.test(q))
       return prefix + (has('detail') && !/\b(sessions|sesiones)\b|一覧/.test(q) ? 'session' : 'sessions');
@@ -394,6 +431,8 @@ export function readIntent(text: string, keys: Keys): string | undefined {
     if (/\b(?:used range|rango (?:usado|utilizado|ocupado))\b|使用(?:済み|中|されている)?(?:の)?範囲/.test(q)) return 'excel.worksheet.usedRange.get';
     if (has('worksheet') && /\b(?:protection|protected|proteccion|protegid[ao])\b|保護/.test(q)) return 'excel.worksheet.protection.get';
     if (/\b(fonts?|typeface|fuentes?|tipografia)\b|フォント|書体/.test(q)) return 'excel.range.font.get';
+    if (address && /\b(?:values?|formulas?|valores?|cells?|celdas?)\b|数式|値|セル/.test(q) &&
+        !/\b(?:borders?|fill|format|bordes?|relleno|formato)\b|罫線|塗り|書式/.test(q)) return 'excel.worksheet.range.get';
     if (/\b(?:pivot tables?|tablas? dinamicas?)\b|ピボットテーブル/.test(q)) return 'excel.worksheet.pivotTables.list';
     if (/\b(?:charts?|graphs?|graficos?)\b|グラフ/.test(q)) return 'excel.worksheet.charts.list';
     if (has('table')) {
@@ -408,6 +447,7 @@ export function readIntent(text: string, keys: Keys): string | undefined {
   }
   if (has('excel') && !(has('xlsx') && /\b(saved|stored|guardado|guardados)\b|保存済/.test(q))) return;
   if ([has('onenote'), has('sharepoint'), has('planner') || has('todo')].filter(Boolean).length > 1) return;
+  if (has('note') && /outlook/.test(q)) return mail(q, keys);
   if (has('delegatedInbox')) return delegatedInbox(q, keys);
   if (has('onenote') || has('notebook') && !has('sharepoint') && !has('files')) return notes(q, keys);
   if (has('sharepoint')) return site(q.replace(/\b(?:except|excluding|not just|excepto|sin contar|no solo)\b.*$/u, ''), keys);
@@ -426,7 +466,7 @@ export function readIntent(text: string, keys: Keys): string | undefined {
   if (has('teams') || has('channel') || has('chat') && !has('mail') && !has('thread')) return teams(q, keys);
   if (has('calendar') || has('event') || has('schedule') || has('hours') && has('remote') || has('meetings') && has('view')) return calendar(q, keys);
   if (has('mail') || has('message') || has('automatic') || has('subscription') || has('rule')) return mail(q, keys);
-  if (has('docx') && /\b(docx|document|documento|microsoft word)\b|ワード/.test(q)) return 'files.document.docx';
+  if (has('docx') && (has('files') || /\b(docx|document|documento|microsoft word)\b|ワード/.test(q))) return 'files.document.docx';
   if (has('pptx')) return 'files.document.pptx';
   if (has('xlsx') && /\b(saved|stored|guardado|guardados)\b|保存済/.test(q)) return 'files.document.xlsx';
   if (has('files') || has('drive')) {

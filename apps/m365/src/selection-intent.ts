@@ -13,6 +13,12 @@ const shapes = new WeakMap<Descriptor, Shape>();
 const properties = {
   body: ['text', 'body', 'content'],
   role: ['roles', 'role'],
+  messageExtras: ['mentions', 'attachments'],
+  registration: ['isWaitlistEnabled', 'isManualApprovalEnabled', 'capacity'],
+  grid: ['values', 'formulas'],
+  hours: ['daysOfWeek'],
+  workspace: ['isWheelChairAccessible', 'capacity'],
+  attachment: ['isInline', 'contentType'],
   embedded: ['id'],
   hidden: ['isHidden', 'viewpoint'],
   archived: ['isArchived'],
@@ -44,14 +50,34 @@ export function selectionIntent(text: string, keys: ReadonlySet<string>): Reques
   const timestamp = /\b(when|date|time|timestamp|cuando|fecha|hora|dia)\b|日時|いつ|時刻/.test(q);
   const many = /\b(messages|posts|replies|mensajes|publicaciones|respuestas|all|todos|todas)\b|一覧|すべて/.test(q);
   const body = /\b(body|wording|contents?|text|says?|written|quoted|dice|decia|texto|contenido|cuerpo)\b|本文|文面|内容|書いて|書かれ/.test(q);
+  // A property identifies the result shape, while the requested parent
+  // determines the references required to select it.
+  if (has('webinar') || has('townhall')) {
+    const kind = has('webinar') ? 'webinar' : 'townhall';
+    if (/\b(?:waitlist|waiting list|capacity|registration limit|approval|lista de espera|aforo|plazas|aprobacion)\b|定員|承認|キャンセル待ち/.test(q))
+      return request('meetings.' + kind + 's', [kind + 'Id'], 'registration');
+  }
+  if (has('calendar') || has('event')) {
+    if (has('attachment') && !has('shared')) return request('calendar', ['eventId'], 'attachment');
+    if (has('room') && /\b(?:capacity|wheelchair|accessible|aforo|capacidad|accesible)\b|定員|車いす|車椅子/.test(q))
+      return request('calendar.places', [], 'workspace');
+  }
+  if (has('excel') && /\b[a-z]{1,3}[1-9]\d{0,6}\b/.test(q) &&
+      /\b(?:formulas?|values?|valores?)\b|数式|値/.test(q))
+    return request('excel.worksheet', ['driveId', 'driveItemId', 'worksheetId', 'address'], 'grid');
+  if (has('mail') && has('hours') && !has('message') && !has('delegatedInbox'))
+    return request('mail.settings', [], 'hours');
   if (has('teams') || has('chat') || has('channel')) {
     const chat = has('chat');
     if (chat && has('channel') || has('folder') || has('mail') || has('calendar')) return;
     const source = chat ? ['chatId'] : ['teamId', 'channelId'];
     if (has('member') || has('records') || /\b(persona|participant|participante)\b|参加者/.test(q)) {
       if (chat && has('presence')) return request('teams', ['userId'], 'online');
-      if (/\b(rol|role|papel|funcion)\b|役割|ロール/.test(q))
-        return request('teams', [...source, 'memberId'], 'role');
+      if (/\b(roles?|rol|papel|funcion)\b|役割|ロール/.test(q)) {
+        const collective = /\b(?:each|every|members|participants|cada|miembros|participantes)\b|一覧|全員|それぞれ/.test(q);
+        const selected = !collective && (has('detail') || /\b(?:this|that|este|esta|ese|esa)\b|この|その/.test(q));
+        return request('teams', selected ? [...source, 'memberId'] : source, 'role');
+      }
     }
     if (has('chat') && /\b(hidden|visibility|ocult[oa]|visible|visibilidad)\b|非表示|表示状態/.test(q))
       return request('teams', source, 'hidden');
@@ -61,6 +87,8 @@ export function selectionIntent(text: string, keys: ReadonlySet<string>): Reques
       const message = [...source, 'messageId', ...(!chat && has('reply') ? ['replyId'] : [])];
       if (/\b(inline|embedded|insertad[ao]s?|incrustad[ao]s?)\b|埋め込|インライン/.test(q))
         return request('teams', message, 'embedded');
+      if (has('attachment') || has('files') || /\b(?:mentioned|mentions|mencion\w*)\b|メンション/.test(q))
+        return request('teams', message, 'messageExtras');
       if (body) return request('teams', message, 'body');
     }
   }
@@ -134,7 +162,7 @@ export function propertyScore(request: Request | undefined, action: Descriptor):
   if (!shape) {
     const required = action.args.required;
     shape = {
-      references: new Set(Array.isArray(required) ? required.filter(key => typeof key === 'string' && key.endsWith('Id')) : []),
+      references: new Set(Array.isArray(required) ? required.filter(key => typeof key === 'string' && (key.endsWith('Id') || key === 'address')) : []),
       fields: itemFields(action.result),
     };
     shapes.set(action, shape);
