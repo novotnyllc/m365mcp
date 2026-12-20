@@ -125,7 +125,7 @@ export function searchOperation(grant: GraphGrant, registered: readonly ReadCont
       "Read one page of up to 1–5 rows per source, or one specified item. " +
       "Scans match literal text in the listed field, ignoring case. " +
       "Repeat the same query, limit and source args with that source’s cursor. " +
-      "Check each status (end, more, partial or failed). Only listed sources are covered. " +
+      "Check each status (end, more, partial or failed). Skipped sources also make complete false. " +
       "The search covers one specified target per operation, without following links or scanning nested content." +
       (sources.has("mail.search") ? " Native mail matches sender, subject or body up to 1,000 results." : "") +
       ([...sources.keys()].some(op => op.startsWith("excel.")) ?
@@ -159,7 +159,7 @@ function prepare(raw: unknown, available: Map<string, Source>) {
     return [{ entry, cursor, input: entry.mode === "native" ? { query, limit } : input }];
   });
   if (!reads.length) throw new GraphError("unavailable");
-  return { query, limit, reads };
+  return { query, limit, reads, allSelected: reads.length === sources.length };
 }
 
 // The underlying Graph cursor binds the request URL. A local scan also needs
@@ -222,7 +222,7 @@ export async function search(grant: GraphGrant, reader: Pick<MailReader, "read">
   }
   check();
   const { sources, active } = available(grant, registered);
-  const { query, limit, reads } = prepare(args, sources);
+  const { query, limit, reads, allSelected } = prepare(args, sources);
   const scoped: GraphGrant = {
     ...grant, rights: active, recheck: check,
     dispatch(id, prepare) {
@@ -265,7 +265,7 @@ export async function search(grant: GraphGrant, reader: Pick<MailReader, "read">
   }
   check();
   items.sort((a, b) => ranks[a.match] - ranks[b.match]);
-  const result = { items, coverage, complete: coverage.every(c => c.status === "end") };
+  const result = { items, coverage, complete: allSelected && coverage.every(c => c.status === "end") };
   if (Buffer.byteLength(JSON.stringify(JSON.stringify(result))) > 31_500) throw new GraphError("too_large");
   return result;
 }

@@ -282,9 +282,9 @@ function selected(sourceId: string, reason: string): Resolution {
   return { ...transport, sourceId, transportId: transport.id, kind: sourceId.includes(":api/") ? "omission" : "selected", reason };
 }
 
-function equivalentTodo(sourceId: string, reason: string): Resolution {
+function equivalentRead(sourceId: string, reason: string): Resolution {
   const transport = selections.get(sourceId.replace(/^beta:/, "v1.0:"));
-  assert(transport && transport.path.startsWith("/me/todo/"), "missing stable To Do read " + sourceId);
+  assert(transport && transport.effect === "read" && transport.scope === "Tasks.Read", "missing stable Tasks read " + sourceId);
   return { ...transport, version: "beta", sourceId, transportId: transport.id, kind: "alternate", reason };
 }
 
@@ -312,13 +312,13 @@ export const resolutions: readonly Resolution[] = [
   selected("v1.0:me.todo.lists.tasks.ListChecklistItems", "The checklist page forbids OData options. Bound and project steps locally."),
   selected("v1.0:me.todo.lists.tasks.ListLinkedResources", "Return names and apps for the selected task without links or external IDs."),
   selected("v1.0:me.todo.lists.tasks.ListAttachments", "Read selected task attachment metadata without content or download paths."),
-  equivalentTodo("beta:me.todo.ListLists", "Same mailbox, Tasks.Read, list flags, selection and page controls."),
-  equivalentTodo("beta:me.todo.GetLists", "Same mailbox and list ID, Tasks.Read, flags and single response."),
-  equivalentTodo("beta:me.todo.lists.ListTasks", "Same list ID, Tasks.Read, task schedule fields and page controls."),
-  equivalentTodo("beta:me.todo.lists.GetTasks", "Same nested task ID, Tasks.Read, single schedule and completion projection."),
-  equivalentTodo("beta:me.todo.lists.tasks.ListChecklistItems", "Same parent pair, Tasks.Read and queryless checklist page."),
-  equivalentTodo("beta:me.todo.lists.tasks.ListLinkedResources", "Same parent pair, Tasks.Read and paged display and app names."),
-  equivalentTodo("beta:me.todo.lists.tasks.ListAttachments", "Same parent pair, Tasks.Read and paged name, size and type fields."),
+  equivalentRead("beta:me.todo.ListLists", "Same mailbox, Tasks.Read, list flags, selection and page controls."),
+  equivalentRead("beta:me.todo.GetLists", "Same mailbox and list ID, Tasks.Read, flags and single response."),
+  equivalentRead("beta:me.todo.lists.ListTasks", "Same list ID, Tasks.Read, task schedule fields and page controls."),
+  equivalentRead("beta:me.todo.lists.GetTasks", "Same nested task ID, Tasks.Read, single schedule and completion projection."),
+  equivalentRead("beta:me.todo.lists.tasks.ListChecklistItems", "Same parent pair, Tasks.Read and queryless checklist page."),
+  equivalentRead("beta:me.todo.lists.tasks.ListLinkedResources", "Same parent pair, Tasks.Read and paged display and app names."),
+  equivalentRead("beta:me.todo.lists.tasks.ListAttachments", "Same parent pair, Tasks.Read and paged name, size and type fields."),
   selected("v1.0:me.planner.ListTasks", "Use the assigned-to-me collection directly without returning assignee maps."),
   selected("beta:me.planner.ListMyDayTasks", "Only My Day includes both user selections and due-today tasks."),
   selected("v1.0:me.planner.ListPlans", "Use the signed-in user's shared basic plans as the plan ID source."),
@@ -328,6 +328,10 @@ export const resolutions: readonly Resolution[] = [
   selected("v1.0:planner.plans.GetDetails", "Read only the 25 fixed category descriptions and check the plan ID. Suppress sharing keys."),
   selected("v1.0:planner.GetBuckets", "Use only an existing bucket reference and check the current name against its unique ID."),
   selected("v1.0:planner.plans.ListBuckets", "Bind to that basic plan and check the plan ID on every bucket."),
+  equivalentRead("beta:me.planner.ListPlans", "Same shared plans for the signed-in user, Tasks.Read, ID, title, creation time and paging."),
+  equivalentRead("beta:planner.GetPlans", "Same direct plan read with its original shared plan ID, title and creation time."),
+  equivalentRead("beta:planner.GetBuckets", "Same direct bucket read and name with the original bucket reference."),
+  equivalentRead("beta:planner.plans.ListBuckets", "Same plan-bound collection, bucket ID, name, plan ID check and page controls."),
   selected("v1.0:planner.plans.ListTasks", "Use the plan-specific collection and verify each task's plan ID."),
   selected("v1.0:planner.buckets.ListTasks", "A Planner bucket ID identifies the bucket directly. Verify it on every task."),
   selected("v1.0:planner.GetTasks", "A Planner task ID directly addresses its summary, completion and checklist counts."),
