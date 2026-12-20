@@ -5,7 +5,7 @@ import type { Action } from "./resolution-actions.ts";
 const scope = "Files.ReadWrite";
 const metadata = ["id", "name", "size", "file", "folder", "package", "remoteItem", "parentReference",
   "sharepointIds", "eTag", "cTag", "audio", "video", "image", "photo", "shared", "deleted", "malware",
-  "pendingOperations", "specialFolder", "bundle"];
+  "pendingOperations", "specialFolder", "bundle", "createdBy", "lastModifiedBy"];
 const base = "/me/drive/items/{driveItem-id}/workbook/";
 const sheet = base + "worksheets/{id|name}";
 const sourceId = "beta:api/workbookcomment-post-comments.md#POST /me/drive/items/{}/workbook/comments";
