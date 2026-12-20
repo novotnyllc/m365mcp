@@ -138,6 +138,13 @@ test("unsupported scopes, ambiguous targets and questions never trigger proposal
   const readOnly = { ...choices, rights: choices.rights.filter(r => r.effect === "read"),
     eligible: choices.eligible.map(r => r.effect === "read" ? r : { ...r, status: "off" }) };
   for (const task of [
+    "Create a summary of a standalone Teams meeting", "Create a reminder for my calendar appointment",
+    "Borra el recordatorio de esta cita en mi calendario", "予定表のイベントのリマインダーを削除して",
+    "Create a Teams meeting", "Invite Pat to a standalone online meeting", "Post a standalone Teams meeting link to the chat",
+    "Create a recurring standalone online meeting", "Set up a standalone Teams meeting on the shared calendar",
+    "Can I create a standalone Teams meeting?", "Delete a standalone online meeting", "Reschedule my standalone Teams meeting",
+    "Crea una reunión de Teams con invitados", "Cancela la reunión independiente de Teams",
+    "オンライン会議を作って全員を招待して", "単独のTeams会議を延期して", "Teamsの独立した会議を作成できますか？",
     "Add a comment in Excel", "Create a new workbook with a sheet in Excel", "Add a tab to Teams",
     "Comment on cells B2:B9 in Excel", "Add a chart to this worksheet in Excel", "Add a comment on Excel B2 mentioning Lee",
     "Add a button to this Excel cell with a comment", "Add a worksheet and insert a chart into the Excel workbook",

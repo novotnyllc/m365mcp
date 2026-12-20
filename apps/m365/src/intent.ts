@@ -53,7 +53,7 @@ const objects = {
   attachment: 'filenames filename attachments attached adjunto adjunta adjuntos adjuntas anexos 添付',
   note: 'notes nota notas メモ',
   category: 'categories categoría categorías 分類 カテゴリ',
-  reminder: 'reminders recordatorio recordatorios aviso avisos リマインダー 通知設定',
+  reminder: 'alerts アラート reminders recordatorio recordatorios aviso avisos リマインダー 通知設定',
   rule: 'rules regla reglas ルール',
   hours: 'working work workday jornada trabajo hora horas horario laboral 勤務時間 稼働時間 就業時間',
   unread: 'unopened not_read sin_leer no_leídos 未読 未開封 読んでいない',
@@ -463,7 +463,7 @@ export function intent(text: string, tokens: string[]) {
   // A non-default calendar has its own consent and identity. Do not
   // substitute a default calendar when the requested owner is absent.
   const otherCalendar = (keys.has('calendar') && keys.has('named')) || /\b(?:(?:other|another|secondary|additional|named|non-default) calendar|otro calendario|calendario (?:secundario|adicional))\b|(?:別の|他の|既定以外の)(?:予定表|カレンダー)/u.test(normalized);
-  const calendar = calendarAction && (keys.has('shared') || keys.has('group') ? 'unsupported' :
+  const calendar = calendarAction && (keys.has('shared') || keys.has('group') || keys.has('reminder') ? 'unsupported' :
     (otherCalendar ? 'named.' : '') + calendarAction);
   const newPage = /\b(?:new|fresh|another|create|start|nueva|otra|crear?)\s+(?:onenote |de )?(?:page|pagina)\b|新(?:規|しい)ページ|ページを(?:作成|作っ)/.test(normalized);
   const append = !newPage && /\b(?:append|appendix|paragraph|at the (?:end|bottom)|(?:at|to) the foot|existing (?:\w+ )?page|pagina existente|al pie|notes? to|line to|text to|texto a|parrafo|al final|texto|page content)\b|追記|書き足|末尾|最下部|既存のページ|文章|段落|テキスト/u.test(normalized);
@@ -561,6 +561,7 @@ export function changeIntent(query: Intent, id: string, contextMatched = false) 
   const { keys: nouns, acts } = query;
   if (query.outcome !== 'normal' && !(acts.has('unhide') && query.outcome === 'inspect')) return false;
   if (query.document || id.endsWith('InRoot') || source === 'excel') return query.document === id;
+  if (query.calendar === 'standalone') return id === 'meetings.online.create';
   if (query.calendar) return source === 'calendar' && id.slice('calendar.'.length) === query.calendar;
   if (source === 'calendar' || !acts.size) return false;
   const has = (key: string) => nouns.has(key);
