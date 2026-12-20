@@ -14,6 +14,7 @@ export const notebooks = new Map([
   ["v1.0:me.onenote.GetSections", "section"],
   ["v1.0:me.onenote.sections.ListPages", "pages"],
   ["v1.0:me.onenote.GetPages", "page"],
+  ["v1.0:me.onenote.GetPagesContent", "text"],
 ]);
 
 function shared(name: string) {
