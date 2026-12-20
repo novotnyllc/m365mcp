@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import type { Evidence, families, Source } from "./families.ts";
+import type { ProjectionIndex } from "./provenance-projection.ts";
 import type { resolveSources, Transport } from "./resolution.ts";
 
 type Decision = ReturnType<typeof resolveSources>[number];
@@ -45,7 +46,7 @@ export function reviewGroups(groups: ReturnType<typeof families>, decisions: Dec
 // wire declarations does not establish that nested resources or versions behave
 // identically. Never promote a row or propagate another page's delegated scope.
 export function comparisons(groups: ReturnType<typeof families>, decisions: Decision[], evidence: Evidence,
-  transports: readonly Transport[]) {
+  transports: readonly Transport[], projections?: ProjectionIndex) {
   const byId = new Map(groups.flatMap(group => group.members.map(({ source }) => [source.id, { group, source }] as const)));
   const registry = new Map(transports.map(t => [t.id, t]));
   const byRoute = Map.groupBy(decisions.flatMap(d => {
@@ -83,7 +84,7 @@ export function comparisons(groups: ReturnType<typeof families>, decisions: Deci
           relation: !exact ? "navigation" : a.version !== b.version ? "version" : "page",
           sameFamily, sameKind: a.kind === b.kind, scope: t.scope, citing, declarations, sameParameters,
           samePage: citing.includes(t.documentation), paging: t.paging, effect: t.effect,
-          producers, output: produces?.kind, helpers: d.preflights ?? [] }];
+          projection: projections?.compare(a.id, b.id, id), producers, output: produces?.kind, helpers: d.preflights ?? [] }];
       }));
     });
   }).sort((a, b) => a.sourceId === b.sourceId ? (a.authority < b.authority ? -1 : 1) : a.sourceId < b.sourceId ? -1 : 1);

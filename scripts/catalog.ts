@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { projectionIndex, type ProjectionIndex } from "./catalog/provenance-projection.ts";
 import { functionSchema, functionEvidence } from "./catalog/provenance-functions.ts";
 import { documentationSource, families, type Area, type Evidence, type Source } from "./catalog/families.ts";
 import { extraChanges, extraReads } from "../packages/graph/src/registry.ts";
@@ -104,7 +105,7 @@ const pathProperties = new Set(["description", "summary", "parameters", "servers
 export function inventory(
   version: string, yaml: string, pages: Map<string, string>, policy: Policy,
   emit: (row: object) => void, includes = new Map<string, string>(), rows: Row[] = [], gaps: Gap[] = [],
-  pendingSources?: Evidence,
+  pendingSources?: Evidence, projections?: ProjectionIndex,
 ) {
   const document = object(load(yaml, { schema: JSON_SCHEMA }));
   assert.equal(object(document.info).version, version);
@@ -166,6 +167,7 @@ export function inventory(
       if (sink) {
         assert(parameters.every(p => typeof p === "string"), "invalid parameter evidence");
         const detail = object(operation);
+        if (method === "GET") projections?.capture(version + ":" + operationId, path, detail, document.components);
         if (version === "v1.0" && method === "POST" && pendingSources?.functionNames) {
           const name = functionSchema(operationId, detail);
           if (name) pendingSources.functionNames.add(name);
@@ -242,7 +244,7 @@ export function sourceDigest(sources: readonly Source[]) {
   return sha256(JSON.stringify(sources.map(source => JSON.stringify(source, canonical)).sort()));
 }
 
-async function familyReport(evidence: Evidence, mode: string, resourceDir: (version: string) => string) {
+async function familyReport(evidence: Evidence, mode: string, resourceDir: (version: string) => string, projections?: ProjectionIndex) {
   const { sources, pageScopes } = evidence;
   assert.equal(sources.length, 27_246, "family source count changed");
   const digest = sourceDigest(sources);
@@ -304,7 +306,7 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
   assert.equal(decisions.length, sources.length, "incomplete source accounting");
   if (mode === "--groups") return {
     ...pins, groups: reviewGroups(groups, [...decisions, ...resourceDecisions], evidence), reuses,
-    comparisons: comparisons(groups, [...decisions, ...resourceDecisions], evidence, transports),
+    comparisons: comparisons(groups, [...decisions, ...resourceDecisions], evidence, transports, projections),
   };
   if (mode === "--coverage") verifyCoverage([...decisions, ...resourceDecisions]);
   return { ...pins, decisions, resourceDecisions, reuses };
@@ -332,6 +334,7 @@ async function check(stable: string, beta: string, archive: string, mode?: strin
     const evidence: Evidence | undefined = mode && ["--families", "--coverage", "--resolutions", "--groups", "--provenance"].includes(mode)
       ? { sources: [], pageScopes: new Map(), unsupported: new Set(), auxiliary: [], operationEvidence: new Map(), groupSchemas: new Map(), functionNames: new Set() } : undefined;
     const gaps: Gap[] = [];
+    const projections = mode === "--groups" ? projectionIndex(trustedReads(extraReads)) : undefined;
     const results = versions.map(version => {
       const tableDir = join(dir, tables(version));
       const includes = new Map(readdirSync(tableDir).filter(name => name.endsWith(".md")).map(name =>
@@ -344,14 +347,14 @@ async function check(stable: string, beta: string, archive: string, mode?: strin
       const bytes = verify(readFileSync(version === "beta" ? beta : stable), pin);
       return [version, inventory(version, bytes.toString(), pages, lock, row => {
         if (mode === "--inventory") listing.push(row);
-      }, includes, rows, gaps, evidence)] as const;
+      }, includes, rows, gaps, evidence, projections)] as const;
     });
     const summary = Object.fromEntries(results);
     console.error(JSON.stringify(summary, null, 2));
     assert.deepEqual(summary, lock.inventory, "catalog drift requires review");
     for (const row of listing) console.log(JSON.stringify(row));
     if (evidence && mode) {
-      const report = await familyReport(evidence, mode, v => join(dir, resources(v)));
+      const report = await familyReport(evidence, mode, v => join(dir, resources(v)), projections);
       if (mode !== "--coverage") console.log(JSON.stringify(report));
     }
     if (mode === "--summary") console.log(JSON.stringify(report(rows, gaps), null, 2));
