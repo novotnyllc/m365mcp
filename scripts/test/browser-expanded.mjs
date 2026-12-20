@@ -109,6 +109,48 @@ test("Full static selection and review across language and display preferences",
   }
 });
 
+test("Search discloses only matching administrator-pending labels and never selects them", async t => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  for (const locale of ["en-US", "es-ES", "ja-JP"]) {
+    await t.test(locale, async t => {
+      const { page } = await picker(t, browser, {
+        rights, pending: ["Mail.Send", "Files.ReadWrite"], prior: ["mail.read"], viewport: narrow, locale,
+        colorScheme: locale === "ja-JP" ? "dark" : "light",
+      });
+      await page.locator(allow).click();
+      const search = page.getByRole("searchbox");
+      const mail = page.locator('[data-workload="mail"]');
+      const pending = mail.locator(".pick-pending");
+      const send = label("mail.send", locale);
+      const original = await pending.locator("li:visible").allTextContents();
+      assert.ok(original.includes(send) && original.includes(label("mail.unsubscribe", locale)));
+      await search.fill(send);
+      assert.deepEqual(await pending.locator("li:visible").allTextContents(), [send]);
+      assert.ok(await pending.locator("strong").isVisible());
+      assert.ok(await page.locator("[data-empty]").isHidden());
+      assert.equal(await pending.locator("input").count(), 0);
+      assert.equal(await box(page, "mail.send").count(), 0);
+      assert.equal(await mail.locator(".pick-row:visible").count(), 0);
+      await snapshot(page, locale + "-pending-match", search);
+      await search.fill("mail.unsubscribe");
+      assert.ok(await pending.isHidden());
+      await search.fill(label("excel.functions.abs", locale));
+      const excel = page.locator('[data-workload="excel"]');
+      assert.ok(await excel.locator(".pick-pending").isVisible());
+      assert.equal(await excel.locator("input, [data-go]:visible").count(), 0);
+      await search.fill(label("mail.read", locale));
+      assert.ok(await pending.isHidden());
+      assert.ok(await mail.locator(".pick-wait").isHidden());
+      await search.press("Escape");
+      assert.deepEqual(await pending.locator("li:visible").allTextContents(), original);
+      assert.deepEqual(await selected(page), ["mail.read"]);
+      await page.locator(allow).click();
+      assert.equal(await page.locator(".permissions > li").count(), 1);
+    });
+  }
+});
+
 test("Keyboard navigation, prerequisites and separate content approval", async t => {
   const browser = await launch();
   t.after(() => browser.close());
@@ -237,6 +279,21 @@ test("A full grant can be inspected, renewed intact and then revoked by service 
       assert.equal(await page.locator('input[aria-invalid="true"]').count(), 0);
       await measure(t, page, size + " all selected");
       await snapshot(page, size + "-all-selected");
+      assert.equal(await page.locator('[data-expand][aria-expanded="true"]').count(), 0);
+      const excel = page.locator('[data-workload="excel"]');
+      const excelCount = ids.filter(id => id.startsWith("excel.")).length;
+      assert.ok((await excel.innerText()).includes("Selected " + excelCount));
+      assert.ok((await excel.innerText()).length < 200);
+      await openGroup(page, "excel");
+      assert.equal(await excel.locator(".pick-series[open]").count(), 0);
+      const search = page.getByRole("searchbox");
+      await search.fill("excel.functions.abs");
+      const calc = box(page, "excel.functions.abs");
+      assert.ok(await calc.isVisible());
+      await search.press("Escape");
+      assert.ok(await calc.isHidden());
+      await excel.locator("[data-expand]").click();
+      assert.deepEqual(await selected(page), ids);
       await page.locator(allow).click();
       const kept = page.locator('[data-review="keep"]');
       assert.equal(await kept.locator(".permissions > li").count(), ids.length);
@@ -277,6 +334,37 @@ test("A full grant can be inspected, renewed intact and then revoked by service 
       await disconnected();
     });
   }
+});
+
+test("Large grant edits reopen changed topics and reveal invalid choices at double text size", async t => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const { page } = await start(t, browser, { prior: ids, viewport: narrow, fontSize: 32 });
+  await page.emulateMedia({ forcedColors: "active" });
+  const excel = page.locator('[data-workload="excel"]');
+  const search = page.getByRole("searchbox");
+  const calc = box(page, "excel.functions.abs");
+  await snapshot(page, "compact-forced", excel.locator("[data-expand]"));
+  await search.fill("excel.functions.abs");
+  await calc.uncheck();
+  await search.press("Escape");
+  assert.match(await excel.innerText(), /Removed 1/);
+  await page.locator(allow).click();
+  await page.locator('[value="edit"]').click();
+  assert.ok(await calc.isVisible());
+  assert.ok(!await calc.isChecked());
+  assert.equal(await page.locator('[data-expand][aria-expanded="true"]').count(), 1);
+  assert.equal(await excel.locator("details[open]").count(), 1);
+  await calc.check();
+  await excel.locator("[data-expand]").click();
+  await page.locator('[data-workload="files"] [data-preset="off"]').click();
+  assert.match(await excel.innerText(), /Select the required actions/);
+  await search.fill("mail.send");
+  await page.locator(allow).click();
+  assert.equal(await search.inputValue(), "");
+  const invalid = page.locator('input[aria-invalid="true"]:focus');
+  assert.ok(await invalid.isVisible());
+  await snapshot(page, "compact-invalid", invalid);
 });
 
 test("Removing a prerequisite reopens the affected calculation and identifies its scope", async t => {

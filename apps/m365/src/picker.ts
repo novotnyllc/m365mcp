@@ -52,7 +52,11 @@ const js = `(() => {
       row.dataset.topic, row.querySelector("strong").textContent, box.value,
       row.querySelector("code")?.textContent || row.closest(".pick-series")?.querySelector("code")?.textContent].join(" ")));
   }
-  // Never index prerequisite text, which can contain many unrelated action names.
+  // Pending permissions expose only their listed names. Never index descriptions,
+  // prerequisite text, or undisclosed scopes and identifiers for these entries.
+  if (search) for (const item of picker.querySelectorAll(".pick-pending li")) {
+    index.set(item, normalize(item.textContent));
+  }
   let previous;
   function filter() {
     const terms = normalize(search.value).split(/\\s+/).filter(Boolean);
@@ -69,7 +73,7 @@ const js = `(() => {
       if (!row.hidden) visible++;
     }
     for (const node of picker.querySelectorAll("[data-workload], .pick-section, .pick-topic, .pick-series")) {
-      node.hidden = active && !node.querySelector(".pick-row:not([hidden])");
+      node.hidden = active && !node.querySelector(".pick-row:not([hidden]), .pick-pending li:not([hidden])");
     }
     picker.toggleAttribute("data-filtered", active);
     picker.querySelector("[data-clear]").hidden = !search.value;
@@ -104,6 +108,34 @@ const js = `(() => {
     clearSearch();
     search.focus();
   });
+  function summarize(block, boxes, incomplete) {
+    const summary = block.querySelector("[data-summary]");
+    const checked = boxes.filter(box => box.checked);
+    const separate = checked.filter(box => box.dataset.access === "individual");
+    const parts = [];
+    const compact = separate.length > 3;
+    if (compact) {
+      parts.push(text.selected + " " + checked.length);
+      for (const [kind, name] of [["read", text.read], ["change", text.changes], ["program", "JavaScript"]]) {
+        const count = checked.filter(box => box.closest("label").dataset.kind === kind).length;
+        if (count) parts.push(name + "\\u00a0" + count);
+      }
+    }
+    for (const box of separate) {
+      const row = box.closest("label");
+      const status = row.querySelector("[data-requires]")?.textContent;
+      if (!compact || status) parts.push([row.querySelector("strong").textContent, status].filter(Boolean).join(" · "));
+    }
+    if (text.replacing) {
+      const added = checked.filter(box => !box.hasAttribute("data-prior")).length;
+      const removed = boxes.filter(box => !box.checked && box.hasAttribute("data-prior")).length;
+      if (added) parts.push(text.added + " " + added);
+      if (removed) parts.push(text.removed + " " + removed);
+    }
+    if (incomplete) parts.push(text.missing);
+    summary.textContent = parts.join(" · ");
+    summary.hidden = !parts.length;
+  }
   function refresh(announcement) {
     dependencies();
     for (const status of picker.querySelectorAll("[data-requires]")) {
@@ -135,17 +167,7 @@ const js = `(() => {
         clearGroup.setAttribute("aria-disabled", String(empty));
         clearGroup.tabIndex = empty ? -1 : 0;
       }
-      const separate = block.querySelector("[data-separate]");
-      if (separate) {
-        const labels = boxes.filter(box => box.checked && box.dataset.access === "individual")
-          .map(box => {
-            const row = box.closest("label");
-            const status = row.querySelector("[data-requires]")?.textContent;
-            return [row.querySelector("strong").textContent, status].filter(Boolean).join(" · ");
-          });
-        separate.textContent = labels.map(label => "+ " + label).join(" · ");
-        separate.hidden = !labels.length;
-      }
+      summarize(block, boxes, incomplete);
       const output = block.querySelector("[data-state]");
       const single = boxes.length === 1 && boxes[0].dataset.access === "individual";
       output.textContent = state ? output.dataset[state] : single ? text.selected : text.mixed;
@@ -224,7 +246,7 @@ const css = `
   overflow-wrap: anywhere;
   --pick-space: clamp(12px, 3vw, 20px);
 }
-.access-picker [hidden], .access-picker[data-filtered] :is(.pick-options,[data-level],[data-reset],[data-separate]) { display: none !important }
+.access-picker [hidden], .access-picker[data-filtered] :is(.pick-options,[data-level],[data-reset],[data-summary]) { display: none !important }
 .access-picker .pick-find { display:flex; gap:8px; align-items:center; margin: 12px 0 }
 .access-picker .pick-find :is(input,button) { border:1px solid var(--muted); border-radius:8px; padding:8px 12px; background:var(--surface); color:var(--ink); min-height:44px }
 .access-picker .pick-find input { flex:1; min-width:0; font-size:1rem }
@@ -316,8 +338,10 @@ const css = `
 .access-picker .pick-row:has(input:disabled) { cursor: default }
 .access-picker [data-requires] { color: var(--warn); font-size: .875rem; font-weight: 600 }
 .access-picker .pick-alert { color: var(--warn); font-weight: 600; margin: 0; padding: 14px var(--pick-space) 0 }
-.access-picker [data-separate] { padding-block: 10px; font-size: .875rem }
-.access-picker .pick-head:has([aria-expanded=true]) + [data-separate] { display: none }
+.access-picker [data-summary] { flex-basis: 100%; color: var(--warn); font-size: .8125rem; font-weight: 550 }
+.access-picker [aria-expanded=true] [data-summary],
+.access-picker .pick-group:has(.pick-pending[hidden]) .pick-wait,
+.access-picker[data-filtered] .pick-group:not(:has(.pick-row:not([hidden]))) :is([data-go],[data-state]) { display: none }
 .access-picker .pick-note { margin: 4px var(--pick-space); font-size: .875rem; color: var(--muted) }
 .access-picker .pick-needs { margin: 0 var(--pick-space) 8px }
 .access-picker .pick-row[hidden] + .pick-needs { display: none }
