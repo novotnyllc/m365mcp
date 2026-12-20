@@ -18,7 +18,8 @@ function schedule(q: string, self: boolean) {
   const box = /\b(?:mailbox|buzon)\b|メールボックス/.test(q);
   const event = /\b(?:events?|appointments?|eventos?|citas?)\b|予定(?!表)|イベント/.test(q);
   const calendar = /\b(?:calendars?|calendarios?)\b|予定表|カレンダー/.test(q);
-  const track = changes.test(q);
+  // Losing track of a collection does not request a change feed.
+  const track = changes.test(q.replace(/\b(?:lost|lose|losing) track\b/gu, ''));
   if (!calendar && !(box && (event || /occurrences|repeticiones|horarios/.test(q))) || !self && !track && !box) return;
   const primary = /\b(?:default|primary|predeterminad[oa]|principal)\b|既定/.test(q);
   const other = /\b(?:other calendars?|another calendar|secondary|otros? calendarios?|secundario)\b|他の予定表|別の予定表/.test(q);

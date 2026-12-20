@@ -1,3 +1,5 @@
+import { actionsIn } from './action-terms.ts';
+
 // Interpret a task before matching any grant. A connector with only one
 // enabled workload must not resolve a missing or conflicting target for us.
 type Evidence = { keys: ReadonlySet<string>; acts: ReadonlySet<string>; directed: boolean;
@@ -25,36 +27,56 @@ const structural = new Set(['view', 'container', 'detail', 'count', 'member', 'h
 // inside a relative clause does not start a second imperative.
 function competingInstructions(clause: string) {
   const inspect = /^(?:show|list|read|find|search|check|open|lista|muestra(?:me)?|enumera|buscar?|lee(?:me)?|consulta|comprueba|abre)\b|(?:見せて|確認して|一覧にして|調べて|読んで|探して|表示して|検索(?:して)?)(?:ください)?$/u;
-  const english = /^(?:hide|unhide|restore|delete|remove|cancel|reschedule|accept|decline|rename|send|move|create|edit|update|modify|post|publish|forward|reply|respond|add|invite|mark)\b/u;
-  const spanish = /^(?:oculta|restaura|vuelve a mostrar|elimina|borra|cancela|reprograma|acepta|rechaza|renombra|envia|manda|mueve|crea|edita|actualiza|modifica|publica|reenvia|responde|contesta|agrega|anade|invita|marca)(?:r|(?:me|se|le)?l[oa]s?)?\b/u;
-  const japanese = /(?:(?:非表示に|再表示|削除|移動|中止|承諾|辞退|送信|転送|作成|編集|修正|投稿|更新|公開|返信|追加|招待|マーク)して|作って|送って|直して)(?:ください)?$/u;
-  function change(part: string) {
-    // A coordinated field name within a read is not a new predicate.
-    if (/^(?:edit|update|post) (?:dates?|times?|history|authors?|timestamps?)\b/u.test(part)) return false;
-    return english.test(part) || spanish.test(part) || japanese.test(part);
+  function predicates(part: string) {
+    // Coordinated field names are not new predicates.
+    if (/^(?:edit|update|post) (?:dates?|times?|history|authors?|timestamps?)\b/u.test(part) ||
+        /^(?:no|do not|don't|never|without|sin)\b|(?:ないで|せずに)(?:ください)?$/u.test(part)) return new Set<string>();
+    const words = part.match(/^[a-z]+(?: [a-z]+){0,3}\b/u)?.[0].split(' ') ?? [];
+    return actionsIn(part, words, true);
   }
   // Split coordinated imperatives and Japanese connective verb forms.
   // Only count clauses with a command at their grammatical boundary.
   // Reported speech before と is payload when followed by an explicit
   // message object and its delivery verb, not a second request.
   clause = clause.replace(/(?:確認|検討|調査)してほしいと(?=(?:メッセージ|メール)を送)/gu, '内容と');
-  const parts = clause.split(/\s+(?:and(?: then)?|then|or|e|y(?: luego)?|luego|o|despues)\s+|[.!?。;、,]\s*|(?<=して|んで|って|せて)(?:から|その後)?\s*/u);
+  const parts = clause.split(/\s+(?:and(?: then)?|then|or|e|y(?: luego)?|luego|o|despues)\s+|[.!?。;、,]\s*|(?<=して|んで|って|せて)(?!ある|くれ|いた|いる|ほしい|ください|おり|もら)(?:から|その後)?\s*/u);
   if (parts.length === 1) return false;
-  const commands = parts.map(part => part.trim().replace(/^(?:(?:please|also|then|por favor|tambien|ademas|despues) |次に|そして|さらに|それから)+/u, '')).filter(Boolean);
-  // Inviting attendees can be part of setting up the same meeting.
-  if (commands.length === 2 && /\b(?:meeting|event|reunion|evento)\b|会議|打ち合わせ/u.test(commands[0]!) &&
-      /^(?:schedule|create|arrange|organize|programa|crea|organiza)\b|(?:設定|開催|作成)して$/u.test(commands[0]!) &&
-      /^(?:invite|invita)\b|招待して$/u.test(commands[1]!)) return false;
-  // A single outgoing message can express composition and delivery,
-  // and a cancellation can include its own attendee notification.
-  if (commands.length === 2 && /(?:送信して|送って)(?:ください)?$/u.test(commands[1]!) &&
-      (/メールを(?:作成して|作って)$/u.test(commands[0]!) && !/(?:別の|下書き|チャット|チャネル|メール)/u.test(commands[1]!) ||
-       commands[0]!.endsWith('中止して') && /キャンセル通知を/u.test(commands[1]!))) return false;
+  const commands = parts.map(part => part.trim().replace(/^(?:(?:please|also|then|can you|could you|would you|por favor|tambien|ademas|despues|puedes|podrias) |次に|そして|さらに|それから)+/u, '')).filter(Boolean);
+  if (commands.length < 2) return false;
+  const actions = commands.map(predicates);
+  if (commands.length === 2 && actions.every(a => a.size) &&
+      sameOperation(commands[0]!, commands[1]!, actions[0]!, actions[1]!)) return false;
   // Opening and reading an item can describe the same lookup. Leave
   // ordinary read projections to the source resolver. Search, which
   // can span sources, must not absorb a separate instruction.
-  if (!commands.some(change) && !commands.some(part => /^(?:search|buscar?)\b|検索/u.test(part))) return false;
-  return commands.filter(part => change(part) || inspect.test(part)).length > 1;
+  const changes = actions.map(a => a.size > 0);
+  if (!changes.includes(true) && !commands.some(part => /^(?:search|buscar?)\b|検索/u.test(part))) return false;
+  return commands.filter((part, i) => changes[i] || inspect.test(part)).length > 1;
+}
+
+// Some single operations have two predicates bound to one object:
+// composition and delivery, attendee notifications, or quoted replies.
+// Never collapse an inspection, a second object or a different channel.
+function sameOperation(first: string, second: string, left: Set<string>, right: Set<string>) {
+  if (/\b(?:another|different|other|otr[oa]|distint[oa])\b|別の|他の/u.test(second)) return false;
+  if (/\b(?:meeting|event|reunion|evento|huddle|calendar)\b|会議|打ち合わせ|カレンダー/u.test(first) &&
+      (left.has('calendar') || left.has('organize') || left.has('create') || left.has('edit') || left.has('move'))) {
+    if (/^(?:invite|invita)\b|招待して$/u.test(second)) return true;
+    if (/\b(?:attendees?|invite[ds]?|invitation|update|participants?|invitados?|participantes?)\b|参加者|キャンセル通知/u.test(second) &&
+        (right.has('send') || right.has('mention'))) return true;
+  }
+  if (/\b(?:chat|channel|teams|canal|thread|publicacion)\b|チャット|チャネル/u.test(first)) {
+    const message = (verbs: Set<string>) => verbs.has('reply') || verbs.has('send') || verbs.has('post');
+    if (left.has('quote') && right.has('reply') || left.has('mention') && message(right) ||
+        message(left) && right.has('mention')) return true;
+  }
+  if (left.has('create') && /\b(?:email|mail|correo|borrador|respuesta)\b|メール/u.test(first) &&
+      !/\b(?:email|mail|correo|chat|channel|teams|canal|file|archivo)\b|下書き|チャット|チャネル|メール/u.test(second)) {
+    if (right.has('send') && !/\b(?:this|that|new|another|attachment|invitation|link)\b|添付|招待|リンク/u.test(second)) return true;
+    if (/\b(?:as a draft|en borradores|como borrador)\b/.test(second) && (right.has('create') || right.has('post'))) return true;
+  }
+  return left.has('create') && /\b(?:page|pagina)\b|ページ/u.test(first) &&
+    /^(?:write|escribe) value\b|value\s*と書いて$/u.test(second);
 }
 
 // Withdrawal applies to the whole request, including a previous sentence.

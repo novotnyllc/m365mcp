@@ -279,6 +279,9 @@ test("withdrawals and independent commands precede search and operation-specific
         assert.equal(await grant.call(tool, { task: stop, locale }), header + paused[i], mode + " " + stop);
         for (const tasks of [
           ["Search across sources and show mail", "Busca en varias fuentes y muestra el correo", "横断検索してメールを見せて"],
+          ["Search across sources and deliver this email", "Busca en varias fuentes y manda este correo", "横断検索してこのメールを送って"],
+          ["Search across sources and erase this email", "Busca en todas las fuentes y suprime este correo", "横断検索してこのメールを消して"],
+          ["Search across sources and get rid of this email", "Busca en varias fuentes y también descarta el mensaje", "横断検索してからメールを移動して"],
           ["Search across sources then post in Teams", "Busca en varias fuentes y publica en Teams", "情報源を横断検索してTeamsに投稿して"],
           ["Read my emails and forward this email", "Lee los correos y reenvía este mensaje", "メールを読んでからこのメールを転送して"],
           ["Create a draft then edit an existing draft", "Crea un borrador y edita otro borrador", "下書きを作成して別の下書きを編集して"],
@@ -374,4 +377,25 @@ test("read projections stay with the selected resource and do not imply a change
     assert.ok(answer.startsWith(header + op + "("), task + " " + answer.slice(header.length, header.length + 55));
     assert.doesNotMatch(answer, /intentId|approval/i);
   }
+});
+
+test("search payloads and descriptions do not supply independent commands", async () => {
+  const session = discovery("on");
+  for (const task of [
+    'Search across sources for messages that say "erase this email"',
+    "Search across sources that contain instructions to deliver this mail",
+    "Search across sources and do not erase my mail",
+    "Search across sources for messages that say «Stop, don't reply»",
+  ]) assert.match(await session.call(tool, { task }), /search\.permitted\(/, task);
+});
+
+test("ordinary calendar enumeration and anonymous sharing indicators retain their limits", async () => {
+  const session = discovery("on");
+  const calendar = await session.call(tool, { task: "I lost track of my Outlook calendars. Which calendars do I have?" });
+  assert.match(calendar, /calendar\.personal\.calendars\(/);
+  assert.doesNotMatch(calendar, /\.delta\./);
+  const task = "このOneDriveのファイルは誰かと共有されていますか？";
+  assert.match(await session.call(tool, { task, locale: "ja" }), /files\.sharing\.status\(/);
+  for (const request of ["このOneDriveファイルは誰と共有されていますか？", "このファイルは誰かと共有されてる？名前を教えて"])
+    assert.equal(await session.call(tool, { task: request, locale: "ja" }, true), "unavailable");
 });
