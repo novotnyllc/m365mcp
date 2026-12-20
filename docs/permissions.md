@@ -14,7 +14,7 @@ No Graph scope is required or implied. Each one is selected on its own, includin
 
 ## Write scopes act immediately
 
-The connector has no read-only mode and no approval step. If a connection holds a scope, every Graph request that scope permits will run.
+The connector sends writes directly to Graph without another approval step. A client can restrict an individual call to GET with `_meta["openai/readOnly"] = true`. That flag leaves the connection's scopes unchanged.
 
 | Scope pattern | What Microsoft permits |
 | --- | --- |

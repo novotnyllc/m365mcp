@@ -10,7 +10,7 @@ A connected client sees three tools. No tool returns a Microsoft token or accept
 
 ## Discover
 
-`scopes` lists the scopes this connection holds. `endpoints` lists hints that match every word of the query, each with an area, method, path, summary and the scopes Microsoft documents for it. Hints cover Graph v1.0 and beta.
+Call with `{}` to check the connection's scopes. An omitted or blank query returns an empty `endpoints` list. Supply keywords when you want examples. Each hint matches every word of the query and includes an area, method, path, summary and suggested scopes. Hints cover Graph v1.0 and beta.
 
 ```json
 {"query": "calendar events"}
@@ -48,7 +48,9 @@ Update only if unchanged, using an ETag from an earlier read.
 
 ## Results and errors
 
-`body` is JSON or text as Graph returned it. Binary content arrives as `{"base64": "..."}`. An empty response or a redirect has a null body, and the redirect location is withheld. When the result is a JSON object of at most 32,768 bytes, the tool also returns it as structured content.
+Discovery and execution each return one JSON text block. Only `get_me` also returns a structured profile for account selection. The permission picker shows one language at a time. Its translations stay on the server.
+
+`body` is JSON or text as Graph returned it. Binary content arrives as `{"base64": "..."}`. An empty response or a redirect has a null body, and the redirect location is withheld. A connector error has the form `{"error":"invalid_arguments"}`.
 
 Graph errors come back as results. A request without the needed scope looks like this.
 
