@@ -625,3 +625,17 @@ test("only a correctly addressed empty 200 acknowledges a reminder change", asyn
     assert.deepEqual(await effect.prepare(await effect.review(), "synthetic")(), expected);
   }
 });
+
+test("dismiss and snooze cannot acknowledge each other’s empty 200 response", async t => {
+  const { queue, calls, plan, eventId } = await dueFixture(t);
+  for (const action of ["dismissReminder", "snoozeReminder"]) {
+    const snooze = action === "snoozeReminder";
+    const other = snooze ? "dismissReminder" : "snoozeReminder";
+    queue(calendar, enabled, reminders, Object.defineProperty(new Response(null), "url", { value: exact + "/" + other }));
+    const effect = plan(action, { eventId, ...(snooze && { newReminderTime }) });
+    const dispatch = effect.prepare(await effect.review(), "synthetic");
+    assert.deepEqual(await dispatch(), { status: "Unknown" });
+    await assert.rejects(dispatch());
+    assert.equal(calls.filter(r => r.method === "POST" && r.url === exact + "/" + action).length, 1);
+  }
+});

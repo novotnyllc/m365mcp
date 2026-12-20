@@ -244,3 +244,27 @@ for (const drift of ["anchor", "plan", "rename", "sameSide"]) {
     assert.equal(writes.length, 1);
   });
 }
+
+test("Planner order authorization binds the actual reference issuer and account through dispatch", async t => {
+  const { action, grant, calls, writes } = await fixture(t, "moveInBucket");
+  const rights = grant.rights;
+  const assigned = "tasks.planner.assigned";
+  // A different valid Planner task issuer stays selected for every case.
+  assert.ok(rights.some(r => r.id === "tasks.planner.myDay"));
+  for (const patch of [{ revision: "obsolete" }, { limits: "obsolete" }, { scopes: ["Tasks.ReadWrite"] },
+    { effect: "write" as const }]) {
+    const altered = rights.map(r => r.id === assigned ? { ...r, ...patch } : r);
+    await assert.rejects(action({}, { ...grant, rights: altered }).review(), { code: "unavailable" });
+  }
+  for (const identity of [{ ...grant.identity, tid: "other" }, { ...grant.identity, oid: "other" }]) {
+    await assert.rejects(action({}, { ...grant, identity }).review());
+  }
+  assert.equal(calls.length, 0);
+  const plan = action();
+  const start = plan.prepare(await plan.review(), "synthetic");
+  const readsBeforeRevocation = calls.length;
+  grant.rights = rights.filter(r => r.id !== assigned);
+  await assert.rejects(start(), { code: "unavailable" });
+  assert.equal(calls.length, readsBeforeRevocation);
+  assert.equal(writes.length, 0);
+});

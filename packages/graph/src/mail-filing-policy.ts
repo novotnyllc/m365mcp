@@ -158,6 +158,8 @@ async function ruleOrder(get: Get, role: string) {
 
 // The only future action is assigning the exact category. An extension,
 // recipient, forwarding action or unrecognized predicate cannot be approved.
+// Even a null extra action or condition makes the 201 or readback uncertain.
+// Creation may have succeeded, so return Unknown and never repeat the POST.
 const assignment = z.strictObject({
   assignCategories: z.array(name).length(1), stopProcessingRules: z.literal(false),
 });

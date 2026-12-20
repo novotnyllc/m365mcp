@@ -87,6 +87,11 @@ export function compileFiling(op: Filing) {
         { id: "receipt", after: 201, isEnabled: false }),
       read("after", inbox, list, "mailfolder-list-messagerules", settings, order, { after: 201, appendedOnly: true }),
     ] : [
+      // Keep the ancestry lookup on the same pinned route as the protected
+      // mail.folders.get issuer. At docs bb9ba2fd, api-reference/{beta,v1.0}/
+      // resources/mailfolder.md lists parentFolderId and isHidden in both.
+      // Only beta lists wellKnownName, used by the issuer to identify built-in
+      // folders across locales. The ancestry walk itself needs no extra fields.
       read("root", folder, "me.GetMailFolders", "mailfolder-get", "Mail.ReadBasic", ["id"], { alias: "msgfolderroot" }, "beta"),
       read("folder", folder, "me.GetMailFolders", "mailfolder-get", "Mail.ReadBasic",
         ["id", "parentFolderId", "displayName", "isHidden"], { id: "folderId", bound: 12, isHidden: false }, "beta"),
