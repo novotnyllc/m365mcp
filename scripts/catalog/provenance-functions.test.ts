@@ -23,7 +23,8 @@ const operation = {
 test("workbook signatures require exact names, JSON arguments and the function result", () => {
   assert.equal(functionSchema(signature, operation), "abs");
   assert.equal(functionSchema(signature + "ent", operation), undefined);
-  assert.equal(functionSchema(signature.replace("abs", "isOdd"), operation), undefined);
+  assert.equal(functionSchema(signature.replace("abs", "isOdd"), operation), "isOdd");
+  assert.equal(functionSchema(signature.replace("abs", "isText"), operation), undefined);
   assert.throws(() => functionSchema(signature.replace("abs", "round"), operation), /argument names/);
   assert.throws(() => functionSchema(signature, { ...operation, responses: {} }), /function schema/);
   assert.throws(() => functionSchema(signature, { ...operation, "x-ms-docs-operation-type": "function" }), /signature/);
@@ -72,4 +73,39 @@ test("a resource template alone cannot establish a workbook function signature o
   assert.throws(() => check(excel, workbook, ""), /incomplete/);
   assert.throws(() => check(excel, workbook, usage, ""), /incomplete/);
   assert.throws(() => check(excel, workbook, usage, practice, new Map()), /incomplete/);
+});
+
+test("scalar Boolean functions use their exact flags, full argument order and closed result type", () => {
+  for (const [name, params, output] of [
+    ["not", { logical: "boolean" }, "boolean"],
+    ["isEven", { number: "number" }, "boolean"],
+    ["isOdd", { number: "number" }, "boolean"],
+    ["norm_S_Dist", { z: "number", cumulative: "boolean" }, "number"],
+    ["beta_Dist", { x: "number", alpha: "number", beta: "number", cumulative: "boolean", A: "number", B: "number" }, "number"],
+    ["vdb", { cost: "number", salvage: "number", life: "number", startPeriod: "number", endPeriod: "number",
+      factor: "number", noSwitch: "boolean" }, "number"],
+  ] as const) {
+    const detail = structuredClone(operation);
+    const keys = Object.keys(params);
+    const schema = detail.requestBody.content["application/json"].schema;
+    Object.assign(schema, { properties: Object.fromEntries(keys.map(k => [k, {}])) });
+    const id = signature.replace("abs", name);
+    assert.equal(functionSchema(id, detail), name);
+    Object.assign(schema.properties, { [keys[0]!]: { type: "string" } });
+    assert.throws(() => functionSchema(id, detail), /parameter schema/);
+    const args = { driveId: "driveId", driveItemId: "driveItemId", ...params };
+    const body = Object.fromEntries(keys.map(k => [k, k]));
+    const entry = { ...abs, id: "excel.functions." + name, authority: "excel.functions." + name,
+      operationId: abs.operationId.replace("abs", name), path: abs.path.replace("abs", name),
+      projection: JSON.stringify({ value: { nullable: output }, error: { nullable: "string" } }),
+      preconditions: JSON.stringify({ ...binding, args, body }) };
+    assert(numericFunction(entry));
+    assert.throws(() => numericFunction({ ...entry, projection: JSON.stringify({ value: { nullable: "string" } }) }));
+    for (const key of keys) {
+      for (const kind of ["text", "a1", "workbookName", Reflect.get(args, key) === "number" ? "boolean" : "number"]) {
+        assert.throws(() => numericFunction({ ...entry,
+          preconditions: JSON.stringify({ ...binding, body, args: { ...args, [key]: kind } }) }));
+      }
+    }
+  }
 });
