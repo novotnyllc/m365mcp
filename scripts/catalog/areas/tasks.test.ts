@@ -193,3 +193,30 @@ test("each Tasks change proves its exact field authority and preflight separatel
     assert.equal(preflight.scope, proof.scope);
   }
 });
+
+test("only reviewed generated Planner mutations are candidates for read-only navigation exclusion", () => {
+  function generated(path: string, method: string, operationId: string, version = "beta") {
+    const source = operation(path, method, version);
+    assert.equal(source.kind, "operation");
+    return { ...source, id: version + ":" + operationId, operationId };
+  }
+  for (const source of [
+    generated("/planner/tasks/{plannerTask-id}/details", "DELETE", "planner.tasks.DeleteDetails", "v1.0"),
+    generated("/planner/plans/{plannerPlan-id}/details", "DELETE", "planner.plans.DeleteDetails"),
+    generated("/planner/tasks/{plannerTask-id}/bucketTaskBoardFormat", "DELETE", "planner.tasks.DeleteBucketTaskBoardFormat"),
+    generated("/planner/plans/{plannerPlan-id}/historyItems", "POST", "planner.plans.CreateHistoryItems"),
+    generated("/planner/plans/{plannerPlan-id}/historyItems/{plannerHistoryItem-id}", "PATCH", "planner.plans.UpdateHistoryItems"),
+    generated("/planner/plans/{plannerPlan-id}/historyItems/{plannerHistoryItem-id}", "DELETE", "planner.plans.DeleteHistoryItems"),
+  ]) {
+    const result = classify(area, source);
+    assert.equal(result?.status, "excluded");
+    assert.match(result.reason, /read-only/);
+    assert.match(result.evidence, /graph\/api\/resources\/planner\w+.*#methods$/);
+    assert.equal(classify(area, { ...source, scopes: ["Tasks.ReadWrite"] })?.status, "review");
+    assert.equal(classify(area, { ...source, documentation: ["new-page"] })?.status, "review");
+    assert.equal(classify(area, { ...source, operationId: "different" })?.status, "review");
+  }
+  assert.equal(decision("/planner/tasks/{}/details", "PATCH").status, "review");
+  assert.equal(decision("/planner/tasks/{}/messages/{}", "DELETE").status, "review");
+  assert.equal(decision("/planner/plans/{}/historyItems", "GET").status, "review");
+});
