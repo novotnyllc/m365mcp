@@ -4,8 +4,17 @@ import { driveHelpers, driveWorkbookSpecs } from "../../packages/graph/src/workb
 import type { Resolution, Transport } from "./resolution.ts";
 import type { Source } from "./families.ts";
 
-// This batch remains outside both registries. Its claims can only be replayed
-// against independently linked source rows and a complete Files issuer chain.
+// Verify enrollment of the whole producer chain against exact held contracts.
+// A partial set cannot replace or silently suppress its detached rehearsal.
+export function enrolledDriveWorkbooks(transports: readonly Transport[], expected: readonly Transport[]) {
+  const registered = transports.filter(t => t.id.startsWith("excel.drive."));
+  if (!registered.length) return false;
+  const ordered = (rows: readonly Transport[]) => rows.toSorted((a, b) => a.id.localeCompare(b.id));
+  assert.deepEqual(ordered(registered), ordered(expected), "incomplete or changed workbook enrollment");
+  return true;
+}
+
+// These claims require independently linked source rows and a complete Files issuer chain.
 export function heldDriveWorkbooks() {
   const reads = driveWorkbookSpecs().map(defineRead);
   const resolutions: Resolution[] = reads.map(({ transport }) => ({
