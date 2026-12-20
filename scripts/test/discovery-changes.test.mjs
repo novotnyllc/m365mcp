@@ -6,6 +6,17 @@ import { compileSelection } from "../../apps/m365/src/registration.ts";
 
 // Natural variants distinct from both catalog labels and the retrieval benchmark.
 const cases = [
+  ["calendar.named.appointment", "Add a personal appointment to my other calendar", "Crea una cita en mi otro calendario", "別のカレンダーに個人の予定を入れて"],
+  ["calendar.named.invite", "Invite Pat to a meeting on my secondary calendar", "Convoca una reunión en mi calendario secundario", "別の予定表で会議を設定して招待して"],
+  ["calendar.named.rescheduleAppointment", "Move the appointment on my other calendar to Friday", "Aplaza la cita de mi calendario secundario", "別のカレンダーの個人予定を延期して"],
+  ["calendar.named.rescheduleMeeting", "Postpone my meeting on the other calendar", "Cambia la hora de la reunión de mi otro calendario", "別の予定表の会議を翌日にずらして"],
+  ["calendar.named.deleteAppointment", "Delete the appointment on my secondary calendar", "Elimina la cita de mi otro calendario", "別のカレンダーの個人予定を削除して"],
+  ["calendar.named.accept", "Accept the invitation on my other calendar", "Acepta la invitación en mi calendario secundario", "別の予定表の会議の招待を承諾して"],
+  ["calendar.named.tentativelyAccept", "RSVP maybe to the meeting on my other calendar", "Acepta provisionalmente la reunión de mi otro calendario", "別の予定表の会議を仮承諾して"],
+  ["calendar.named.decline", "Decline the invite on my other calendar", "Rechaza la invitación de mi calendario secundario", "別のカレンダーの会議を辞退して"],
+  ["calendar.named.cancel", "Cancel the meeting I organized on my secondary calendar", "Cancela la reunión que organicé en mi otro calendario", "別のカレンダーで主催する会議を中止して"],
+  ["sharepoint.items.create", "Add an item to my SharePoint list", "Crea un elemento en la lista de SharePoint", "SharePointのリストに項目を追加して"],
+  ["tasks.planner.addStep", "Add a checklist step to my Planner task", "Añade un paso a esta tarea de Planner", "Plannerのタスクにステップを追加して"],
   ["calendar.appointment", "Block off an hour on my calendar every Tuesday for four weeks", "Reserva una hora en mi calendario sin invitar a nadie", "毎週水曜に自分だけの予定を4回入れて"],
   ["calendar.invite", "Set up a weekly meeting with Nora and invite her", "Convoca una reunión con Ana para el viernes", "毎週の会議を設定して参加者に案内を送って"],
   ["calendar.rescheduleAppointment", "Push my dentist appointment back an hour", "Cambia la fecha de esta cita personal", "個人の予定を来週にずらして"],
@@ -118,6 +129,7 @@ test("unsupported scopes, ambiguous targets and questions never trigger proposal
     "受信ルールが無効か確認したい", "Delete private file", "Delete my personal calendar", "Create a personal document", "Add everyone to my group",
     "Delete my private SharePoint page", "Send this meeting invitation via email",
     "Move this spreadsheet row", "Move all messages into this folder", "Elimina todas las tareas de Planner",
+    "Cancel the meeting in a shared calendar", "Crea una cita en el calendario compartido", "共有カレンダーの予定を削除して",
     "Cancel all meetings in this series", "Cancela toda la serie de reuniones", "会議シリーズ全体をキャンセルして",
     "Create a calendar", "Crea otro calendario", "予定表を追加して",
     "Book a daily meeting", "Cancel the meeting without notifying anyone", "Cancel the meeting series",

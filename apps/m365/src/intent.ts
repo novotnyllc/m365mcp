@@ -333,7 +333,12 @@ export function intent(text: string, tokens: string[]) {
   if (readOnly && !(acts.has('unhide') && /^show\b/.test(normalized) && !inquiry)) acts.clear();
   // A request for a specific change should never fall back to a nearby read.
   // Some verbs also describe state or inspection (check, complete, like).
-  const calendar = calendarIntent(normalized, acts, readOnly);
+  const calendarAction = calendarIntent(normalized, acts, readOnly);
+  // A non-default calendar has its own consent and identity. Do not
+  // substitute a default calendar when the requested owner is absent.
+  const otherCalendar = /\b(?:(?:other|another|secondary|additional|named|non-default) calendar|otro calendario|calendario (?:secundario|adicional))\b|(?:別の|他の|既定以外の)(?:予定表|カレンダー)/u.test(normalized);
+  const calendar = calendarAction && (keys.has('shared') || keys.has('group') ? 'unsupported' :
+    (otherCalendar ? 'named.' : '') + calendarAction);
   const newPage = /\b(?:new|fresh|another|create|start|nueva|otra|crear?)\s+(?:onenote |de )?(?:page|pagina)\b|新(?:規|しい)ページ|ページを(?:作成|作っ)/.test(normalized);
   const append = !newPage && /\b(?:append|appendix|paragraph|at the end|existing page|notes? to|line to|text to|texto a|parrafo|al final|texto|page content)\b|追記|書き足|末尾|文章|段落|テキスト/u.test(normalized);
   if (append && keys.has('page') && !readOnly && /\bappend\b|追記|書き足/.test(normalized)) acts.add('create');
