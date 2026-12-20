@@ -117,3 +117,21 @@ export function noteEvidence(version: string, page: string, { sources, pageScope
   }
   return { page: key, source: { ...row, documentation: ["page-get"], scopes } };
 }
+
+// The permissions table is indexed by the containing resource. A message
+// attachment must not inherit event, group post, or application permissions.
+export function messageAttachmentEvidence(version: string, page: string, { sources }: Evidence) {
+  const key = version + ":api/attachment-get.md";
+  const row = sources.find(s => s.id === version + ":me.messages.GetAttachments");
+  const [permissions, request] = page.split("## Permissions\n")[1]?.split("## HTTP request\n") ?? [];
+  const table = permissions?.split("\n").filter(line => line.startsWith("|"));
+  assert(table?.[0] === "| Supported resource | Delegated (work or school account) | Delegated (personal Microsoft account) | Application |" &&
+    table.filter(line => line.startsWith("| [message]")).length === 1 &&
+    table.includes("| [message](../resources/message.md) | Mail.Read | Mail.Read | Mail.Read |") &&
+    request?.split("\n## ")[0]?.split("\n").includes("GET /me/messages/{id}/attachments/{id}") &&
+    row?.kind === "operation" && row.topic === "Mail" && row.method === "GET" && row.version === version &&
+    row.path === "/me/messages/{message-id}/attachments/{attachment-id}" && row.operationId === "me.messages.GetAttachments" &&
+    row.documentation.includes("attachment-get") && !row.scopes.length, "review message attachment permission table");
+  const scopes = ["Mail.Read"];
+  return { page: key + "#" + row.id, scopes, source: { ...row, scopes } };
+}

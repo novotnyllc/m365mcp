@@ -112,6 +112,21 @@ export const reads: readonly ReadContract[] = [
     paging: "page", fields: attachment,
   }),
   defineRead({
+    ...own, op: "mail.attachments.get", topic: "mail.attachments", scope: "Mail.Read",
+    path: "/me/messages/{message-id}/attachments/{attachment-id}",
+    operationId: "me.messages.GetAttachments", documentation: "attachment-get",
+    args: { ...message.args, attachmentId: "id" }, ids: { ...message.ids, "attachment-id": "attachmentId" },
+    example: { ...message.example, attachmentId: "attachmentId" },
+    consumes: {
+      ...message.consumes,
+      attachmentId: { kind: "mail.attachment", from: ["mail.attachments.list"], parents: ["messageId"] },
+    },
+    paging: "single", fields: { ...attachment, lastModifiedDateTime: text }, produces: { field: "id", kind: "mail.attachment" },
+    label: { en: "Check a message attachment", es: "Consultar un adjunto de un mensaje", ja: "メッセージの添付ファイルの詳細を確認" },
+    terms: "attachment modified date adjunto fecha modificación 添付 更新日時",
+    description: "Read the name, type, size, inline status and last change time of one message attachment without its contents.",
+  }),
+  defineRead({
     ...own, ...inFolder, op: "mail.attachments.inFolder", topic: "mail.attachments", scope: "Mail.Read",
     revision: "2", produces: { field: "id", kind: "mail.attachment" }, mailAttachmentParent: true,
     path: "/me/mailFolders/{mailFolder-id}/messages/{message-id}/attachments",
@@ -140,6 +155,21 @@ export const reads: readonly ReadContract[] = [
     terms: "progress folder operations progreso carpeta operaciones 進捗 フォルダー 操作",
     description: "Check the status of long-running operations for one mail folder.",
     paging: "page", skipTop: true, skipSelect: true, fields: { id: "id", status: "string" },
+  }),
+  defineRead({
+    ...own, op: "mail.folders.operation", topic: "mail.folders", version: "beta", scope: "Mail.Read",
+    path: "/me/mailFolders/{mailFolder-id}/operations/{mailFolderOperation-id}", operationId: "me.mailFolders.GetOperations",
+    documentation: "mailfolderoperation-get", paging: "single", skipSelect: true,
+    args: { ...folder.args, operationId: "id" }, ids: { ...folder.ids, "mailFolderOperation-id": "operationId" },
+    example: { ...folder.example, operationId: "operationId" },
+    consumes: {
+      ...verifiedFolder.consumes,
+      operationId: { kind: "mail.folderOperation", from: ["mail.folders.operations"], parents: ["folderId"] },
+    },
+    fields: { id: "id", status: "string" }, produces: { field: "id", kind: "mail.folderOperation" },
+    label: { en: "Check a folder operation", es: "Consultar una operación de carpeta", ja: "フォルダー操作の状態を確認" },
+    terms: "operation progress status operación progreso estado 操作 進行 状態",
+    description: "Read the current status of one operation listed for the selected mail folder.",
   }),
   defineRead({
     ...own, ...verifiedFolder, op: "mail.folders.messages", topic: "mail.folders", scope: "Mail.ReadBasic", version: "beta",
