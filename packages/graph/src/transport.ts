@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { boundedText, parseUniqueJSON } from "@m365mcp/broker/src/body.ts";
 import { isReadContract, type ReadContract } from "./contracts.ts";
 import { GraphError, object, operations, plan, rights } from "./mail.ts";
-import { workbookDigest } from "./workbook.ts";
+import { readWorkbook, workbookDigest, type WorkbookCall } from "./workbook.ts";
 import { issueReferences, resolveReferences, validateConsumers, type Consumes } from "./references.ts";
 
 export { GraphError };
@@ -35,7 +35,7 @@ const cursorPattern = /^[A-Za-z0-9_-]{22,128}$/;
 const ttl = 600_000;
 const encoder = new TextEncoder();
 const [read] = rights;
-type ReadStep = ReturnType<typeof plan> | ReturnType<ReadContract["plan"]>;
+type ReadStep = { method: string; single: boolean; body?: string };
 
 // channel-list-messages also uses a single, percent-encoded token/range array.
 // Keep the provider's bytes verbatim. Reject extra fields, escapes and alternate encodings.
@@ -195,14 +195,16 @@ export class MailReader {
     };
   }
 
-  async #fetch(grant: GraphGrant, right: string, step: ReadStep, page: { url: string; expiresAt: number }, signal?: AbortSignal, check?: () => void) {
-    const deadline = Date.now() + 12_000;
+  async #fetch(grant: GraphGrant, right: string, step: ReadStep, page: { url: string; expiresAt: number },
+    signal?: AbortSignal, check?: () => void, workbook?: WorkbookCall) {
+    const deadline = workbook?.deadline ?? Date.now() + 12_000;
     for (let attempt = 0; ; attempt++) {
       signal?.throwIfAborted();
       const result = await grant.dispatch(right, bearer => {
         signal?.throwIfAborted();
         const headers = new Headers({ Authorization: `Bearer ${bearer}`, Accept: "application/json" });
-        const body = "body" in step ? step.body : undefined;
+        const { body } = step;
+        if (workbook?.session) headers.set("Workbook-Session-Id", workbook.session);
         if (body !== undefined) headers.set("Content-Type", "application/json");
         if (right === read.id && step.single) headers.set("Prefer", 'outlook.body-content-type="text"');
         const controller = new AbortController();
@@ -224,7 +226,10 @@ export class MailReader {
               throttle(wait);
               return { wait };
             }
-            return { parsed: await graphObject(response, 200) };
+            if (workbook?.status === 204 && response.status === 204 && !response.redirected && !response.body) {
+              return { parsed: {} };
+            }
+            return { parsed: await graphObject(response, workbook?.status ?? 200) };
           } catch (error) {
             if (error instanceof GraphError) throw error;
             throw new GraphError("provider_error");
@@ -233,7 +238,7 @@ export class MailReader {
       });
       if (result.wait === undefined) return result.parsed;
       const retryAt = Date.now() + result.wait;
-      if (attempt >= 2 || result.wait > 2000 || retryAt >= deadline) {
+      if (workbook || attempt >= 2 || result.wait > 2000 || retryAt >= deadline) {
         throw new GraphError("throttled", Math.ceil(result.wait / 1000));
       }
       // A timer may wake just before the shared mailbox block expires.
@@ -274,7 +279,8 @@ export class MailReader {
     const resolved = proof?.args ?? input;
     const step = extra ? extra.plan(resolved ?? args, grant.identity) : plan(op, args);
     const pagingKey = "pagingKey" in step ? step.pagingKey : "legacy";
-    const pageable = !step.single && step.method === "GET";
+    const workbook = "workbook" in step && step.workbook;
+    const pageable = !step.single && step.method === "GET" && !workbook;
     const { tid, oid } = grant.identity;
     const binding = JSON.stringify([grant.lineage, grant.generation, grant.revision, grant.rev, grant.policyVersion,
       tid, oid, grant.clientId, right.id, right.revision, transportRevision, op, step.url.href,
@@ -285,7 +291,12 @@ export class MailReader {
       page = resume(await this.#storeFor(grant).get(grant.lineage, cursor), binding, step.url, pagingKey);
     }
     proof?.recheck();
-    const data = await this.#fetch(grant, right.id, step, page, signal, proof?.recheck);
+    const data = workbook ? await readWorkbook(step.url.href, proof, call => {
+      proof?.recheck();
+      if (Date.now() >= call.deadline) throw new GraphError("provider_error");
+      return this.#fetch(grant, right.id, { method: call.method, body: call.body, single: true },
+        { url: call.url, expiresAt: Infinity }, signal, proof?.recheck, call);
+    }) : await this.#fetch(grant, right.id, step, page, signal, proof?.recheck);
     signal?.throwIfAborted();
     const rows = step.single ? [data] : data.value;
     const link = data["@odata.nextLink"];
@@ -304,7 +315,8 @@ export class MailReader {
     }
     if (extra && resolved && refs?.produces) {
       await issueReferences(grant, this.#storeFor(grant), extra.right, refs.produces, refs.parents, resolved,
-        result.items, proof, refs.workbookEvidence ? rows.map(workbookDigest) : undefined);
+        result.items, proof, refs.workbookEvidence ? rows.map(row => ({ workbook: workbookDigest(row) })) :
+          refs.ownDrive ? rows.map(row => object(row) && row.driveType === "business" ? { business: true } : {}) : undefined);
     }
     const json = JSON.stringify(result);
     if (encoder.encode(json + JSON.stringify(json)).length > 31_500) throw new GraphError("too_large");
