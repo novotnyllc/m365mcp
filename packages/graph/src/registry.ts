@@ -15,7 +15,7 @@ import { calendarMemberLookup, pendingSharedCalendarReads, sharedCalendarReads }
 import { reads as calendar, pendingCalendarReads } from "./reads/calendar.ts";
 import { reads as excel } from "./reads/excel.ts";
 import { locationReads } from "./reads/file-locations.ts";
-import { reads as files, driveRootGet, officeReads, textDownload } from "./reads/files.ts";
+import { reads as files, driveRootGet, rootByName, officeReads, textDownload } from "./reads/files.ts";
 import { mailDeltaReads } from "./reads/mail-delta.ts";
 import { groupDirectoryReads, groupMailReads, groupMembership } from "./reads/mail-groups.ts";
 import { memberLookup, sharedInboxReads } from "./reads/mail-shared.ts";
@@ -43,7 +43,7 @@ const candidates: readonly ReadContract[] = [
 
 // Explicit catalog evidence only. Runtime grants are selected independently.
 export const evidenceReads: readonly ReadContract[] = Object.freeze([
-  ...calendar, ...excel, ...files, driveRootGet, ...officeReads, ...mail, memberLookup, ...sharedInboxReads,
+  ...calendar, ...excel, ...files, driveRootGet, rootByName, ...officeReads, ...mail, memberLookup, ...sharedInboxReads,
   ...meetings, ...eventReadContracts, ...onenote, ...people, ...sharepoint, ...tasks, ...teams, ...candidates, ...pendingReads,
 ]);
 
