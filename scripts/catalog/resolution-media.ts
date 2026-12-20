@@ -2,6 +2,7 @@ import { ownerEvidence } from "./areas/file-owner.proofs.ts";
 import assert from "node:assert/strict";
 import type { Source } from "./families.ts";
 import type { Transport } from "./resolution.ts";
+import { noteLocationEvidence } from "./resolution-onenote-locations.ts";
 import { verifyWorkbookChain } from "./resolution-workbook.ts";
 
 const item = "/drives/{drive-id}/items/{driveItem-id}";
@@ -48,6 +49,11 @@ export function mediaEvidence(t: Transport, source: Source, registry: ReadonlyMa
       documentation: "message-get", scope: t.scope, consumer: attachment, authority: t.id,
       body: null, select: ["id", "parentFolderId"] }], "attachment parent check drift");
     return [key];
+  }
+  if (binary === "noteLocationText" || binary === "noteLocationResource") {
+    const checks = noteLocationEvidence(t, source, registry, lookup, pages);
+    assert(checks?.length === (binary === "noteLocationText" ? 2 : 3), "missing location and page checks");
+    return checks;
   }
   if (binary === "noteResource" || source.id === "v1.0:me.onenote.GetResourcesContent") {
     const shared = t.id === "onenote.sharedResource";

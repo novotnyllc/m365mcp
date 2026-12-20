@@ -89,6 +89,31 @@ function descriptors({ target, prefix, args, ids, consumes, example }: Location)
   return [...lists, ...items];
 }
 const specs = [...locations.flatMap(descriptors), recent];
+const mediaSpecs = locations.flatMap(({ target, prefix, args, ids, consumes, example }) => {
+  if (target === "me") return [];
+  const op = "onenote." + target + ".";
+  const common = {
+    source: "OneNote", scope: "Notes.Read.All", revision: "1", method: "GET", version: "v1.0", target,
+    effect: "read", paging: "single",
+    consumes: { ...consumes, pageId: { kind: op + "page", from: [op + "pages"], parents: Object.keys(args) } },
+  } as const;
+  const pageArgs = { ...args, pageId: "id" } as const;
+  const sample = { ...example, pageId: "1-page" };
+  return [
+    { ...common, op: op + "text", binary: "noteLocationText", operationId: target + ".onenote.GetPagesContent",
+      path: prefix + "/onenote/pages/{onenotePage-id}/content", documentation: "page-get",
+      args: pageArgs, ids: { ...ids, "onenotePage-id": "pageId" }, example: sample, fields: { text: "string" } },
+    { ...common, op: op + "resource", binary: "noteLocationResource", operationId: target + ".onenote.GetResourcesContent",
+      path: prefix + "/onenote/resources/{onenoteResource-id}/content", documentation: "resource-get", ids,
+      args: { ...pageArgs, index: "integer", image: "boolean" }, example: { ...sample, index: 1, image: false },
+      fields: { mediaType: "string", text: "string", base64: "string" } },
+  ] as const;
+});
+
+export function locationMediaSpecs() {
+  return structuredClone(mediaSpecs);
+}
+
 export function locationSpecs() {
   return structuredClone(specs);
 }
@@ -115,7 +140,7 @@ export function noteLocation(spec: ReadSpec) {
       !/^\/me\/onenote\/(?:sectionGroups|sections|pages|notebooks\/getRecentNotebooks.*)$/.test(spec.path) &&
       !Object.values(spec.consumes ?? {}).some(r => /^onenote\.(?:groups|sites|me)\./.test(r.kind)) &&
       !/^onenote\.(?:groups|sites|me)\./.test(spec.produces?.kind ?? "")) return;
-  const expected = specs.find(s => s.op === spec.op);
+  const expected = specs.find(s => s.op === spec.op) ?? mediaSpecs.find(s => s.op === spec.op);
   const { topic, label: _label, terms: _terms, description: _description, ...wire } = spec;
   if (!expected || topic !== topics[expected.target] ||
       Object.keys(wire).length !== Object.keys(expected).length ||
@@ -145,7 +170,7 @@ function plain(value: unknown) {
 }
 
 // IDs and roles used to verify parent relationships never enter the projection.
-export function verifyNoteLocation(row: unknown, policy: NonNullable<ReturnType<typeof noteLocation>>) {
+export function verifyNoteLocation(row: unknown, policy: { expand: readonly string[]; recent: boolean; detail: boolean }) {
   const page = policy.expand.includes("parentSection");
   if (!object(row) || (page ? row.title !== null && !plain(row.title) : !plain(row.displayName))) {
     throw new GraphError("provider_error");

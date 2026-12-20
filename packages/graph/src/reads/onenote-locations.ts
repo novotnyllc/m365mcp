@@ -1,5 +1,5 @@
 import { defineRead, type ReadContract } from "../contracts.ts";
-import { locationSpecs, topics } from "../onenote-locations.ts";
+import { locationMediaSpecs, locationSpecs, topics } from "../onenote-locations.ts";
 
 const labels: Record<string, [string, string, string]> = {
   notebooks: ["List notebooks", "Ver blocs de notas", "ノートブック一覧"],
@@ -35,5 +35,23 @@ export const locationReads: readonly ReadContract[] = Object.freeze(locationSpec
     description: recent ? "Read names of recently accessed notebooks. Choose whether to include notebooks you own."
       : en + " " + location[3] + ". Read names, dates and location details without page bodies or links.",
     terms: ["OneNote", ...location, ...label].join(" "),
+  });
+}));
+
+// Kept separate from location metadata so a prior grant cannot acquire content.
+export const locationMediaReads: readonly ReadContract[] = Object.freeze(locationMediaSpecs().map(spec => {
+  const [en, es, ja, where] = locations[spec.target];
+  const text = spec.binary === "noteLocationText";
+  return defineRead({
+    ...spec, topic: topics[spec.target],
+    label: {
+      en: en + (text ? " · Read page text" : " · Read a small text attachment or JPEG"),
+      es: es + (text ? " · Leer el texto de una página" : " · Leer un adjunto de texto o una imagen JPEG pequeños"),
+      ja: ja + (text ? " のページのテキストを読む" : " の小さなテキスト添付ファイルまたは JPEG を読む"),
+    },
+    terms: "OneNote " + (text ? "page text página ページ" : "text attachment JPEG adjunto 添付ファイル") + " " + en,
+    description: text ? "Read up to 4,096 characters of plain text from a selected page " + where + ". Omit links and media."
+      : "Read one of the first ten attachments or images on a selected page " + where +
+        ". Accept plain text up to 4,096 bytes or a JPEG up to 10,000 bytes. Image metadata may be present.",
   });
 }));

@@ -1,4 +1,4 @@
-import { locationReads } from "../../../packages/graph/src/reads/onenote-locations.ts";
+import { locationMediaReads, locationReads } from "../../../packages/graph/src/reads/onenote-locations.ts";
 import { ownRecent } from "../provenance-self.ts";
 import { changes } from "../../../packages/graph/src/changes/onenote.ts";
 import { reads, resourceReads } from "../../../packages/graph/src/reads/onenote.ts";
@@ -295,6 +295,13 @@ function locationProofs(): Resolution[] {
 
 export const resolutions: readonly Resolution[] = [
   ...locationProofs(),
+  ...locationMediaReads.map(({ transport }): Resolution => ({
+    ...transport, transportId: transport.id, sourceId: "v1.0:" + transport.operationId, kind: "selected",
+    reason: "Match the protected page, parents, revision and audience at the selected " +
+      (transport.target === "groups" ? "group" : "site") + " before and after reading " +
+      (transport.documentation === "resource-get" ? "one bounded typed resource referenced in the page." :
+        "bounded plain text using the documented relative page content endpoint."),
+  })),
   containerChange("onenote.createNotebook", "v1.0:me.onenote.CreateNotebooks"),
   containerChange("onenote.createSection", "v1.0:me.onenote.notebooks.CreateSections"),
   containerChange("onenote.createSectionGroup", "v1.0:me.onenote.notebooks.CreateSectionGroups"),

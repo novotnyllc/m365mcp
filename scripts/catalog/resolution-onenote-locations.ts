@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { locationReads } from "../../packages/graph/src/reads/onenote-locations.ts";
+import { locationMediaReads, locationReads } from "../../packages/graph/src/reads/onenote-locations.ts";
 import type { sharedMailEvidence } from "./resolution-shared-mail.ts";
 
-const contracts = new Map(locationReads.map(({ transport }) => [transport.id, transport]));
+const contracts = new Map([...locationReads, ...locationMediaReads].map(({ transport }) => [transport.id, transport]));
 const parents = {
   groups: { authority: "mail.groups.memberships", operationId: "me.ListMemberOf", path: "/me/memberOf",
     scope: "GroupMember.Read.All", documentation: "user-list-memberof", select: ["id", "groupTypes"], top: 999 },
@@ -23,7 +23,7 @@ export const noteLocationEvidence: typeof sharedMailEvidence = (t, source, regis
   assert(source.topic === "OneNote" && source.id === "v1.0:" + t.operationId && source.kind === "operation" &&
     source.method === "GET" && !source.body && source.path === t.path && source.selector === t.target &&
     t.scope === "Notes.Read.All" && t.authority === t.id && t.version === "v1.0" && t.effect === "read");
-  const required = [
+  const required = p.binary ? Object.keys(p.ids) : [
     ...Object.keys(p.ids ?? {}), p.noteLocation.recent ? "includePersonalNotebooks" : "$select",
     ...(p.noteLocation.query ? ["$expand"] : []), ...(t.paging === "page" ? ["$top", "$skip"] : []),
   ];
@@ -48,11 +48,42 @@ export const noteLocationEvidence: typeof sharedMailEvidence = (t, source, regis
   assert.deepEqual(p.noteLocation.helpers, [{ ...parent, version: "v1.0", method: "GET", body: null, consumer: t.operationId }]);
   const key = "v1.0:" + parent.operationId;
   const location = lookup(key);
-  const page = "v1.0:api/" + parent.documentation + ".md";
+  const parentPage = "v1.0:api/" + parent.documentation + ".md";
   assert(location?.group.status === "review" && location.group.effect === "read" &&
     location.source.id === key && location.source.kind === "operation" && location.source.path === parent.path &&
     location.source.method === "GET" && location.source.documentation.includes(parent.documentation) &&
-    location.source.scopes.includes(parent.scope) && (pages.get(page + "#" + key) ?? pages.get(page))?.includes(parent.scope),
+    location.source.scopes.includes(parent.scope) && (pages.get(parentPage + "#" + key) ?? pages.get(parentPage))?.includes(parent.scope),
   "missing notebook location evidence");
-  return [key];
+  if (!p.binary) return [key];
+  const imageOrFile = p.binary === "noteLocationResource";
+  const selector = site ? "site-id" : "group-id";
+  const arg = site ? "siteId" : "groupId";
+  const prefix = "/" + t.target + "/{" + selector + "}/onenote/";
+  const page = prefix + "pages/{onenotePage-id}";
+  const op = "onenote." + t.target + ".";
+  const pagesIssuer = registry.get(op + "pages");
+  assert.deepEqual(pagesIssuer, contracts.get(op + "pages"), "missing page list issuer");
+  assert(pagesIssuer && pagesIssuer.version === t.version && pagesIssuer.scope === t.scope &&
+    pagesIssuer.target === t.target && pagesIssuer.path === prefix + "pages");
+  assert.deepEqual(p.consumes.pageId, { kind: op + "page", from: [op + "pages"], parents: [arg] });
+  assert.deepEqual(source.parameters, [selector, imageOrFile ? "onenoteResource-id" : "onenotePage-id"]);
+  const common = { version: "v1.0", method: "GET", scope: t.scope, authority: t.id, consumer: t.operationId,
+    documentation: "page-get", body: null };
+  const operation = t.target + ".onenote.GetPages";
+  const checks = [{ ...common, operationId: operation, path: page, select: "id,title,lastModifiedDateTime",
+    expand: "parentNotebook(select=id,displayName,userRole,isShared),parentSection(select=id,displayName)" },
+  ...(imageOrFile ? [{ ...common, operationId: operation + "Content", path: page + "/content" }] : [])];
+  assert.deepEqual(p.binaryHelpers, checks);
+  return [key, ...checks.map(check => {
+    const id = "v1.0:" + check.operationId;
+    const helper = lookup(id);
+    const row = helper?.source;
+    assert(helper?.group.status === "review" && helper.group.effect === "read" && row?.kind === "operation" &&
+      row.topic === "OneNote" && row.version === "v1.0" && row.selector === t.target && row.id === id &&
+      row.operationId === check.operationId && row.path === check.path && row.method === "GET" && !row.body &&
+      row.documentation.includes("page-get") && row.scopes.includes(t.scope) &&
+      pages.get("v1.0:api/page-get.md")?.includes(t.scope), "unverified location page check");
+    assert.deepEqual(row.parameters, [selector, "onenotePage-id", ...(check.operationId === operation ? ["$select", "$expand"] : [])]);
+    return id;
+  })];
 };

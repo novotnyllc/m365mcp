@@ -55,8 +55,10 @@ function invalid(): never { throw new GraphError("provider_error"); }
 
 // The resource guide documents service-generated /$value endpoints in page
 // output. Only the opaque ID survives. Never fetch a URL from the page.
-function resourceId(value?: string) {
-  const match = /^https:\/\/graph\.microsoft\.com\/v1\.0\/me\/onenote\/resources\/([\w-]{1,128}(?:![\w-]{1,128}){0,3})\/\$value$/.exec(value ?? "");
+function resourceId(base: string, value?: string) {
+  const prefix = [base, base.replaceAll("%2C", ",")].find(root => value?.startsWith(root));
+  if (!prefix || !value) invalid();
+  const match = /^resources\/([\w-]{1,128}(?:![\w-]{1,128}){0,3})\/\$value$/.exec(value.slice(prefix.length));
   if (!match?.[1]) invalid();
   return match[1];
 }
@@ -67,7 +69,7 @@ const fileAttributes = new Set(["data", "data-attachment", "type"]);
 
 // Restrict output to well-formed XHTML. A requested ordinal counts all image
 // and file elements, including unsupported types, in document order.
-function linkedResource(html: string, index: number, image: boolean) {
+function linkedResource(base: string, html: string, index: number, image: boolean) {
   if (/<!ENTITY/i.test(html)) invalid();
   const parser = new SaxesParser();
   const stack: string[] = [];
@@ -112,14 +114,14 @@ function linkedResource(html: string, index: number, image: boolean) {
         if (!image || attrs["data-fullres-src-type"] !== "image/jpeg" ||
             !["image/jpeg", "image/png"].includes(attrs["data-src-type"] ?? "") ||
             [attrs.width, attrs.height].some(n => n !== undefined && !/^[1-9][0-9]{0,4}$/.test(n))) invalid();
-        resourceId(attrs.src);
-        found = resourceId(attrs["data-fullres-src"]);
+        resourceId(base, attrs.src);
+        found = resourceId(base, attrs["data-fullres-src"]);
       } else {
         const filename = attrs["data-attachment"] ?? "";
         if (attrs.type !== (image ? "image/jpeg" : "text/plain") ||
             !/^[\p{L}\p{N}_ -]{1,120}\.(?:txt|jpe?g)$/iu.test(filename) ||
             image === /\.txt$/i.test(filename)) invalid();
-        found = resourceId(attrs.data);
+        found = resourceId(base, attrs.data);
       }
     }
     stack.push(name);
@@ -157,13 +159,22 @@ export async function readNoteResource(url: URL, values: unknown, proof: Awaited
     return JSON.stringify([row.lastModifiedDateTime, book.userRole, book.isShared]);
   }
   const before = await verify();
-  const { key } = await send({ url: url.href + "/content", accept: "text/html", async parse(response, signal, check) {
+  const result = await readLinkedResource(root, pageId, index, image, send);
+  if (before !== await verify()) invalid();
+  return result;
+}
+
+// The base and page ID come exclusively from the protected Graph selector.
+// HTML can supply only a bounded opaque ID under the same location.
+export async function readLinkedResource(base: string, pageId: string, index: number, image: boolean,
+  send: (call: MediaCall) => Promise<Row>) {
+  const { key } = await send({ url: base + "pages/" + encodeURIComponent(pageId) + "/content", accept: "text/html", async parse(response, signal, check) {
     const bytes = await readBytes(response, { limit: 65_536, accept: ["text/html"] }, signal, check);
-    return { key: linkedResource(new TextDecoder("utf-8", { fatal: true }).decode(bytes), index, image) };
+    return { key: linkedResource(base, new TextDecoder("utf-8", { fatal: true }).decode(bytes), index, image) };
   } });
   if (typeof key !== "string") invalid();
   const mediaType = image ? "image/jpeg" : "text/plain";
-  const result = await send({ url: root + "resources/" + encodeURIComponent(key) + "/content", accept: mediaType,
+  return send({ url: base + "resources/" + encodeURIComponent(key) + "/content", accept: mediaType,
     async parse(response, signal, check) {
       const bytes = await readBytes(response, { limit: image ? 10_000 : 4096, accept: [mediaType] }, signal, check);
       if (image) {
@@ -175,6 +186,4 @@ export async function readNoteResource(url: URL, values: unknown, proof: Awaited
           /(?:\/\/|(?:https?|mailto|javascript|data|file|onenote|ftp):|www\.)/i.test(text)) invalid();
       return { mediaType, text, base64: "" };
     } });
-  if (before !== await verify()) invalid();
-  return result;
 }

@@ -9,6 +9,7 @@ import { profileContentType } from "./people-summary.ts";
 import { outlookDeltaLink, outlookNextLink } from "./outlook-delta.ts";
 import { mailDeltaLink, mailNextLink } from "./mail-delta.ts";
 import { isTaskDelta, taskDeltaLink } from "./task-data.ts";
+import { locationPageStamp } from "./onenote-location-media.ts";
 import { readMedia, type MediaCall } from "./media.ts";
 import { memberDigest } from "./shared-mail.ts";
 import { accessMember, tagUser } from "./teams-text.ts";
@@ -514,7 +515,8 @@ export class MailReader {
     const before = verifyResource ? await verifyResource() : undefined;
     if (sharing && !sharing.status && before !== shareStamp) throw new GraphError("unavailable");
     if (verifyParent) await verifyParent(sendBoundGet);
-    const guarded = (verifyParent || member || verifyResource) && !("binary" in step && step.binary === "photo");
+    const guarded = (verifyParent || member || verifyResource) && !("binary" in step &&
+      (step.binary === "photo" || step.binary === "noteLocationText" || step.binary === "noteLocationResource"));
     const data = guarded ? await sendBoundGet(page.url) : "binary" in step && step.binary ?
       await readMedia(step.binary, step.url, tid, resolved ?? args, proof, sendBoundGet, call => sendBoundGet(call.url, call), oid) :
       owner ? await ownerRequest(owner, page.url, proof, tid, oid, sendBoundGet) :
@@ -570,12 +572,15 @@ export class MailReader {
     }
     if (extra && resolved && refs?.produces) {
       recheck();
+      const noteTarget = op === "onenote.groups.pages" ? "onenote.groups." : op === "onenote.sites.pages" ? "onenote.sites." : undefined;
+      const recordPage = noteTarget && grant.rights.some(r => r.id === noteTarget + "text" || r.id === noteTarget + "resource");
       await issueReferences(grant, this.#storeFor(grant), extra.right, refs.produces, refs.parents, resolved,
         result.items, { expiresAt, recheck, ancestors: proof?.ancestors ?? [] }, selected.map((row, index) => ({
           sharing: sharing?.status ? shareStamp :
             refs.fileEvidence && op !== namedRoot && this.#extra.has("files.sharing.status") && proof?.business.has("driveId") ?
               sharingStamp(row, tid, oid, resolved.driveId, { folder: resolved.driveItemId }) : undefined,
           channelMember: op === "teams.accessMembers" ? accessMember(row) : undefined,
+          notePage: recordPage ? locationPageStamp(row) : undefined,
           tagUser: op === "teams.tagMembers" || op === "teams.channelTagMembers" ? tagUser(row, tid) : undefined,
           ...libraries?.[index],
           root: refs.rootEvidence ? rootEvidence(row, tid, String(resolved.driveId)) : undefined,
