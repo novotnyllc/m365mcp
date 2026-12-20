@@ -4,6 +4,7 @@ import { fixture } from "@m365mcp/broker/test/flow.mjs";
 import { extraReads } from "@m365mcp/graph/src/registry.ts";
 import { calculations } from "@m365mcp/graph/src/reads/excel.ts";
 import { officeReads, rootSearch, textRange } from "@m365mcp/graph/src/reads/files.ts";
+import { memberLookup, sharedInboxReads } from "@m365mcp/graph/src/reads/mail-shared.ts";
 import { actions } from "@m365mcp/graph/src/changes/mail-actions.ts";
 import { removalRight } from "@m365mcp/graph/src/mail-effect-contracts.ts";
 import { rights } from "@m365mcp/graph/src/catalog.ts";
@@ -92,6 +93,34 @@ test("folder-bound permissions retain message details in a group and require eac
     }
     assert.ok(!describeChoice(chain[1], language).description.includes(subject));
   }
+});
+
+test("delegated Inbox summary and detail remain separate from own mail and organization lookup", async t => {
+  const chain = readChoices([memberLookup, ...sharedInboxReads]);
+  const [lookup, inbox, summaries, detail] = chain;
+  assert.deepEqual(lookup.scopes, ["User.Read.All"]);
+  assert.ok(chain.slice(1).every(r => r.scopes.length === 1 && r.scopes[0] === "Mail.Read.Shared"));
+  assert.ok(chain.every(r => r.readChoice.separate));
+  for (const missing of chain.slice(0, -1)) {
+    const html = select([...rights, ...chain.filter(r => r !== missing)]);
+    assert.ok(!html.includes(`value="${detail.id}"`));
+  }
+  for (const language of ["en", "es", "ja"]) {
+    const html = select([...rights, ...chain], { language, selected: ["mail.read"] });
+    assert.match(describeChoice(lookup, language).description, /all user profiles|todos los perfiles|全ユーザー/);
+    assert.match(describeChoice(inbox, language).description, /counts|total|総件数/);
+    assert.match(describeChoice(summaries, language).description, /subjects|asuntos|件名/);
+    assert.match(describeChoice(detail, language).description, /attachment|adjuntos|添付/);
+    for (const row of chain) {
+      assert.ok(html.includes(describeChoice(row, language).description));
+      assert.ok(html.includes(`value="${row.id}"`) && !html.includes(`value="${row.id}" checked`));
+    }
+  }
+  const f = configure(t, [...rights, ...chain]);
+  const draft = await f.review(["mail.read", lookup.id, detail.id]);
+  assert.ok((await draft.text()).includes('role="alert"'));
+  const grant = await f.connect([lookup.id]);
+  assert.deepEqual((await (await f.call(grant.access_token)).json()).rights, [lookup.id]);
 });
 
 test("incomplete drafts stay editable, never grant a producer and never cross an admin gate", async t => {
@@ -360,7 +389,8 @@ test("a chat topic is a separate decision from chats, rosters and inline metadat
     assert.ok(html.includes(description));
     for (const row of hosted) {
       const detail = describeChoice(row, language).description;
-      assert.match(detail, /without downloading|sin descargar|ダウンロード/);
+      assert.match(detail, /links|enlaces|リンク/);
+      assert.doesNotMatch(detail, /content types|tipos de contenido|種類/);
       assert.ok(html.includes(detail));
     }
   }
@@ -396,12 +426,39 @@ test("Teams rosters and message lists do not authorize presence or any of the th
   assert.deepEqual((await (await f.call(grant.access_token)).json()).rights.sort(), ids.sort());
 });
 
+test("Teams tab settings remain outside the two separate names-only options", () => {
+  const tabs = pick("teams.chatTabs", "teams.channelTabs");
+  const chatViews = pick("teams.chatViews", "teams.chat", "teams.pinnedMessages", ...tabs.map(row => row.id));
+  const viewsOnly = select(chatViews);
+  assert.ok(viewsOnly.includes('value="teams.chat"'));
+  assert.ok(!viewsOnly.includes('value="teams.pinnedMessages"') && !viewsOnly.includes('value="teams.chatTabs"'));
+  for (const language of ["en", "es", "ja"]) {
+    const html = select(registered, { language, selected: ["teams.joined", "teams.channels", "teams.chats"] });
+    for (const right of tabs) {
+      assert.ok(right.readChoice.separate && right.scopes.includes("TeamsTab.Read.All"));
+      assert.ok(html.includes(`value="${right.id}"`) && !html.includes(`value="${right.id}" checked`));
+      const { description } = describeChoice(right, language);
+      assert.match(description, /settings|configuraciones|設定/);
+      assert.ok(html.includes(description));
+    }
+  }
+});
+
 test("site terminology requires both its own selection and a visible site lookup", () => {
   const terms = registered.filter(r => r.readChoice.topic === "sharepoint.taxonomy");
   assert.ok(terms.length >= 4 && terms.every(r => r.readChoice.separate && r.scopes.includes("TermStore.Read.All")));
   assert.ok(!select(terms).includes('name="right"'));
   const html = select(registered, { selected: ["sharepoint.sites.root"] });
-  for (const term of terms) assert.ok(html.includes(`value="${term.id}"`) && !html.includes(`value="${term.id}" checked`));
+  const summary = html.match(/<details class="pick-topic"><summary>Check site terminology[\s\S]+?<\/details>/)?.[0];
+  assert.ok(summary && !summary.includes("data-preset"));
+  for (const term of terms) {
+    assert.ok(summary.includes(`value="${term.id}"`) && !summary.includes(`value="${term.id}" checked`));
+    assert.ok(summary.includes(describeChoice(term, "en").description));
+  }
+  const partial = select(registered, { selected: ["sharepoint.sites.root", terms[0].id] });
+  assert.ok(partial.includes('<details class="pick-topic" open><summary>Check site terminology'));
+  const replaced = select(registered, { prior: [terms[0].id] });
+  assert.ok(replaced.includes('<details class="pick-topic" open><summary>Check site terminology'));
 });
 
 test("every projected string is classified and content needs an independent decision", () => {

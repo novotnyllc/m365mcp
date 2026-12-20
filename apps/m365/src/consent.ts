@@ -296,19 +296,24 @@ export const renderChoices: NonNullable<BrokerOptions["renderChoices"]> = (_, ri
   }
 
   function individualRows(items: Choice[]) {
-    // A long series of independent calculations shares impact and scope, never an enable-all control.
-    const byTopic = Map.groupBy(items, item => item.right.readChoice?.impact.en ? item.right.readChoice.topic : "");
+    // Group only reviewed read choices. Verb-specific changes and program
+    // permissions remain visible individually, even with matching scopes.
+    const byTopic = Map.groupBy(items, item => item.right.readChoice?.topic ?? "");
     return Array.from(byTopic, ([topic, group]) => {
       const right = group[0]!.right;
       const info = right.readChoice;
-      if (!topic || !info?.impact.en || group.length < 6 ||
-          !group.every(item => item.right.scopes.join(" ") === right.scopes.join(" "))) {
-        return group.map(item => action(item, false)).join("");
-      }
+      const rows = () => group.map(item => action(item, false)).join("");
+      if (!topic || !info || group.length < 4 ||
+          !group.every(item => item.right.readChoice?.title[locale] === info.title[locale])) return rows();
       const open = group.some(c => selected.has(c.right.id) || prior.has(c.right.id));
+      const summary = `<summary>${escape(info.title[locale])} (${group.length})<span data-picked></span></summary>`;
+      if (!info.impact.en || !group.every(item => item.right.readChoice?.impact === info.impact &&
+          !item.right.readChoice.content && item.right.scopes.join(" ") === right.scopes.join(" "))) {
+        return `<details class="pick-topic"${open ? " open" : ""}>${summary}${rows()}</details>`;
+      }
+      // A long series of independent calculations shares one explanation, never an enable-all control.
       const id = "pick-impact-" + escape(topic);
-      return `<details class="pick-series"${open ? " open" : ""}>
-        <summary>${escape(info.title[locale])} (${group.length})</summary>
+      return `<details class="pick-series"${open ? " open" : ""}>${summary}
         <p id="${id}">${escape(info.impact[locale] ?? info.impact.en)} <code>${escape(right.scopes.join(" "))}</code></p>
         <div>${group.map(item => action(item, true, id)).join("")}</div></details>`;
     }).join("");
