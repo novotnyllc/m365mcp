@@ -179,3 +179,22 @@ paths:
   assert.equal(mail?.reviewFamilies, 4);
   assert.throws(() => requireCoverage([result]), /incomplete/);
 });
+
+test("mail effects require stable routes and documented, purpose-specific delegated scopes", () => {
+  const send = {
+    purpose: "mail-effect" as const, version: "v1.0", method: "POST", path: "/me/sendMail",
+    operationId: "me.sendMail", documentation: "user-sendmail", scope: "Mail.Send", reason: "fixture",
+  };
+  const source = "info: {version: v1.0}\npaths:\n  /me/sendMail:\n    post: {operationId: me.sendMail}";
+  function run(permission: string) {
+    const docs = new Map([["user-sendmail", "```http\nPOST /me/sendMail\n```\n" + permission]]);
+    return inventory("v1.0", source, docs, { ...policy, selected: [send] }, () => {});
+  }
+  assert.equal(run("|Delegated (work or school account)|Mail.Send|").allow, 1);
+  assert.throws(() => run("|Application|Mail.Send|"), /missing delegated scope/);
+  assert.throws(() => checkPurpose({ ...send, scope: "Mail.ReadWrite" }), /invalid mail effect/);
+  assert.throws(() => checkPurpose({ ...send, path: "/me/messages" }), /invalid mail effect/);
+  assert.throws(() => checkPurpose({ ...send, version: "beta" }), /invalid mail effect/);
+  assert.throws(() => checkPurpose({ ...send, purpose: "mail" }), /invalid mail effect/);
+  assert.throws(() => checkPurpose({ ...send, path: "/me/messages/{message-id}/send" }), /invalid mail effect/);
+});
