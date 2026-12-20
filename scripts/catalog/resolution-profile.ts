@@ -11,6 +11,11 @@ const entries = [
 ] as const;
 export const profilePairs = new Map<string, typeof entries[number]>(
   entries.map(row => ["beta:me.profile.List" + row[1], row]));
+for (const row of entries) {
+  if (["skills", "languages", "positions", "education", "projects", "certifications", "awards", "patents", "publications"].includes(row[0])) {
+    profilePairs.set("beta:users.profile.List" + row[1], row);
+  }
+}
 const text = { nullable: "string" };
 const display = { displayName: text };
 
@@ -22,6 +27,30 @@ export function profilePair(first: Exclude<Resolution, { kind: "excluded" }>, se
   const entry = profilePairs.get(first.sourceId);
   assert(entry);
   const [name, collection, type] = entry;
+  if (first.sourceId.startsWith("beta:users.")) {
+    const base = "people.colleague." + name;
+    const selector = base + ".select";
+    const path = "/users/{user-id}/profile/" + (name === "education" ? "educationalActivities" : name);
+    assert(first.transportId === base && second.transportId === selector && first.sourceId === second.sourceId &&
+      [first, second].every(row => row.kind === "selected" && row.authority === row.transportId &&
+        row.target === "users" && row.path === path && row.scope === "User.Read.All" && row.version === "beta" &&
+        row.paging === "page" && row.method === "GET" && row.effect === "read" &&
+        row.documentation === "profile-list-" + collection.toLowerCase()), "invalid colleague selector pair");
+    const original = JSON.parse(first.preconditions);
+    assert(original.sharedResource === "people" && !original.produces);
+    assert.deepEqual(original.sharedSelect, ["allowedAudiences"]);
+    assert.deepEqual(original.consumes, { userId: { kind: "people.member", from: ["people.directory.member"] } });
+    assert.deepEqual(JSON.parse(second.preconditions), { ...original, produces: { field: "id", kind: selector } });
+    const label = name === "positions" ? { detail: { nullable: { jobTitle: text } } } :
+      name === "education" ? { institution: { nullable: display } } : display;
+    assert.deepEqual(JSON.parse(second.projection), { id: "id", ...label });
+    const child = registry.get(base + ".detail");
+    assert(child && child.path === path + "/{" + type + "-id}" && child.scope === first.scope && child.paging === "single" &&
+      child.operationId === "users.profile.Get" + collection && child.version === "beta", "missing colleague item");
+    assert.deepEqual(JSON.parse(child.preconditions).consumes, { ...original.consumes,
+      entryId: { kind: selector, from: [selector], parents: ["userId"] } });
+    return;
+  }
   const base = "people.profile." + name;
   const kind = base + ".select";
   const path = "/me/profile/" + (name === "education" ? "educationalActivities" : name);

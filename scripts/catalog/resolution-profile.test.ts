@@ -19,7 +19,7 @@ test("profile selectors are narrower, independently authorized and bound to a si
       consumes: { entryId: { kind, from: [kind] } } }),
     projection: '{"id":"id","allowedAudiences":{"nullable":"string"},"lastModifiedDateTime":{"nullable":"string"}}' };
   const registry = new Map([[item, child]]);
-  assert.equal(profilePairs.size, 13);
+  assert.equal(profilePairs.size, 22);
   profilePair(first, second, registry);
   for (const change of [{ authority: id }, { scope: "User.Read.All" }, { sourceId: "beta:me.profile.ListPhones" },
     { projection: first.projection }, { preconditions: "{}" }]) {
@@ -57,4 +57,29 @@ test("the resolver records one primary list plus its protected selector and visi
   const decisions = resolveSources(rows, scopes, [first, second, item], approvals);
   assert.equal(decisions.length, 2);
   assert.deepEqual(decisions[0]?.siblings, [select]);
+});
+
+test("colleague selector siblings require the current member, the same projection and the matching protected entry", async () => {
+  const { resolutions } = await import("./areas/people.ts");
+  const { facetReads } = await import("../../packages/graph/src/reads/people-facets.ts");
+  const registry = new Map(facetReads.map(r => [r.right.id, r.transport]));
+  const lists = resolutions.filter(t => t.kind === "selected" && t.target === "users" && t.siblings?.length);
+  assert.equal(lists.length, 9);
+  for (const first of lists) {
+    assert(first.kind === "selected" && first.siblings?.length === 1);
+    const second = first.siblings[0]!;
+    const detailId = first.transportId + ".detail";
+    const detail = registry.get(detailId);
+    assert(detail);
+    profilePair(first, second, registry);
+    for (const change of [{ scope: "User.ReadBasic.All" }, { target: "me" }, { preconditions: first.preconditions },
+      { authority: first.authority }, { projection: first.projection }, { path: "/users/{user-id}/profile/notes" }]) {
+      assert.throws(() => profilePair(first, { ...second, ...change }, registry));
+    }
+    const copy = new Map(registry);
+    copy.delete(detailId);
+    assert.throws(() => profilePair(first, second, copy));
+    copy.set(detailId, { ...detail, preconditions: detail.preconditions.replace('"parents":["userId"]', '"parents":[]') });
+    assert.throws(() => profilePair(first, second, copy));
+  }
 });

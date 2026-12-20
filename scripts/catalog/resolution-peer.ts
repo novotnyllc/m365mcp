@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { calendarMemberLookup, pendingSharedCalendarReads, sharedCalendarReads } from "../../packages/graph/src/reads/calendar-shared.ts";
+import { facetReads } from "../../packages/graph/src/reads/people-facets.ts";
 import { photoReads } from "../../packages/graph/src/reads/people-photo.ts";
 import { memberLookup, sharedPeopleReads } from "../../packages/graph/src/reads/people-shared.ts";
 import { directory, type sharedMailEvidence } from "./resolution-shared-mail.ts";
 
 const issuers = { people: memberLookup.transport, calendar: calendarMemberLookup.transport };
-const reviewed = new Map([memberLookup, calendarMemberLookup, ...sharedCalendarReads, ...pendingSharedCalendarReads, ...sharedPeopleReads,
+const reviewed = new Map([memberLookup, calendarMemberLookup, ...sharedCalendarReads, ...pendingSharedCalendarReads, ...sharedPeopleReads, ...facetReads,
   ...photoReads.filter(read => read.operation.topic === "people.colleague")]
   .map(({ transport }) => [transport.id, transport]));
 
@@ -35,6 +36,18 @@ export const peerEvidence: typeof sharedMailEvidence = (t, source, registry, loo
   }
   assert.deepEqual(registry.get(issuer.id), issuer, "missing delegated issuer");
   assert.deepEqual(p.consumes.userId, { kind: calendar ? "calendar.sharedPeer" : "people.member", from: [issuer.id] });
+  if (facetReads.some(entry => entry.operation.op === t.id)) {
+    assert(t.version === "beta" && t.scope === "User.Read.All" && t.path.startsWith("/users/{user-id}/profile/"));
+    assert.deepEqual(p.sharedSelect, ["allowedAudiences"]);
+    if (t.paging === "single") {
+      const selector = t.id.replace(/\.detail$/, ".select");
+      const list = registry.get(selector);
+      assert(list && list.paging === "page" && t.path.startsWith(list.path + "/{") && list.scope === t.scope &&
+        list.authority === selector && list.id === selector, "missing protected colleague selector");
+      assert.deepEqual(list, reviewed.get(selector));
+      assert.deepEqual(p.consumes.entryId, { kind: selector, from: [selector], parents: ["userId"] });
+    } else assert.deepEqual(p.produces, { kind: t.id, field: "id" });
+  }
   if (t.id === "calendar.shared.view" || t.id === "calendar.shared.instances") {
     const instances = t.id === "calendar.shared.instances";
     assert(t.version === "v1.0" && t.scope === "Calendars.Read.Shared" && t.paging === "page" &&

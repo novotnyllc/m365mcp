@@ -1,3 +1,5 @@
+import { facetReads } from "../../src/reads/people-facets.ts";
+import { colleagueFacets } from "../../src/people-facets.ts";
 import { jpeg } from "./people-jpeg.ts";
 import { photoReads } from "../../src/reads/people-photo.ts";
 import { photoSize, photoSpecs } from "../../src/people-photo.ts";
@@ -15,7 +17,7 @@ const lookup = "people.directory.member";
 const locate = "people.shared.folder";
 const list = "people.shared.contacts";
 const detail = "people.shared.contact";
-const reads = [...photoReads, groupMembership, memberLookup, ...sharedPeopleReads, inboxLookup];
+const reads = [...facetReads, ...photoReads, groupMembership, memberLookup, ...sharedPeopleReads, inboxLookup];
 const identity = { tid: "11111111-1111-4111-8111-111111111111", oid: "22222222-2222-4222-8222-222222222222" };
 const member = {
   id: "33333333-3333-4333-8333-333333333333", displayName: "Sample", mail: "sample@example.test",
@@ -345,4 +347,107 @@ test("group photos recheck current direct membership on both sides without messa
     replies.push({ value: [{ ...current.value[0], groupTypes: [] }] });
     await assert.rejects(reader.read(groupGrant, operation, args));
   }
+});
+
+const modified = { lastModifiedDateTime: "2026-08-01T08:00:00Z" };
+const tags = { collaborationTags: ["askMeAbout", "ableToMentor"] };
+const issuer = { issuedDate: "2026-03-01", issuingAuthority: "Board" };
+const display = { displayName: "Example" };
+const region = { detail: { type: "business", countryOrRegion: "JP" } };
+const service = { service: { name: "Example" } };
+const locale = { preferredLanguageTag: { locale: "ja-JP" } };
+const labels: Record<string, [object, object]> = {
+  skills: [display, { ...tags, proficiency: "expert" }],
+  projects: [display, tags],
+  interests: [display, tags],
+  languages: [display, { spoken: "fullProfessional", written: "limitedWorking", reading: "conversational" }],
+  positions: [{ detail: { jobTitle: "Engineer" } },
+    { isCurrent: true, detail: { startMonthYear: "2026-08-01", endMonthYear: null } }],
+  educationalActivities: [{ institution: display }, { completionMonthYear: "2021-06-01" }],
+  certifications: [display, { startDate: null, endDate: null, issuingAuthority: "Board" }],
+  awards: [display, { ...issuer, ...modified }],
+  patents: [display, { ...issuer, isPending: false }],
+  publications: [display, { publishedDate: null, publisher: "Example", ...modified }],
+  names: [display, { languageTag: "en", ...modified }],
+  account: [locale, { ...locale, ...modified }],
+  emails: [{ type: "work" }, { type: "work", ...modified }],
+  phones: [{ type: "business" }, { type: "businessFax", ...modified }],
+  addresses: [region, { ...region, ...modified }],
+  webAccounts: [service, { ...service, ...modified }],
+  websites: [display, { ...display, ...modified }],
+};
+
+test("each collaboration record requires its own protected selector, the same member and a currently visible entry", async t => {
+  const { reader, grant, replies, requests, select } = setup(t);
+  const peer = await select();
+  const another = await select(other);
+  const privateData = { webUrl: "PRIVATE", userPrincipalName: "PRIVATE", address: "PRIVATE", number: "PRIVATE",
+    manager: "PRIVATE", userId: "PRIVATE", date: "PRIVATE", description: "PRIVATE", notes: "PRIVATE" };
+  assert.equal(facetReads.length, 34);
+  for (const read of facetReads) {
+    assert(evidenceReads.includes(read) && !extraReads.includes(read));
+    assert.deepEqual(read.right.scopes, ["User.Read.All"]);
+    assert.deepEqual(JSON.parse(read.transport.preconditions).sharedSelect, ["allowedAudiences"]);
+  }
+  let previous: string | undefined;
+  for (const { name, list, item, entity } of colleagueFacets()) {
+    const sample = labels[name];
+    assert(sample);
+    const [label, detail] = sample;
+    const row = { id: "LabelId=", "@odata.type": "#microsoft.graph." + entity, allowedAudiences: "organization", ...privateData };
+    replies.push(member, { value: [{ ...row, ...label }] }, member);
+    const page = await reader.read(grant, list.op, peer);
+    const entryId = ref(page);
+    assert.deepEqual(page.items, [{ id: entryId, ...label }]);
+    const args = { ...peer, entryId };
+    const before = requests.length;
+    for (const change of [{ entryId: row.id }, another, ...(previous ? [{ entryId: previous }] : [])]) {
+      await assert.rejects(reader.read(grant, item.op, { ...args, ...change }));
+    }
+    for (const key of [lookup, list.op, item.op]) {
+      await assert.rejects(reader.read({ ...grant, rights: grant.rights.filter(r => r.id !== key) }, item.op, args));
+    }
+    assert.equal(requests.length, before);
+    const record = { ...row, ...detail, allowedAudiences: "everyone" };
+    replies.push(member, record, member);
+    const result = await reader.read(grant, item.op, args);
+    assert.deepEqual(result.items, [{ id: entryId, ...detail }]);
+    assert.equal(requests.at(-2)?.pathname, "/beta/users/" + member.id + "/profile/" + name + "/LabelId%3D");
+    assert.equal(requests.at(-2)?.searchParams.get("$select"), ["id", ...Object.keys(detail), "allowedAudiences"].join(","));
+    for (const invalid of [{ ...record, allowedAudiences: "me" }, { ...record, id: "Other" }]) {
+      replies.push(member, invalid, member);
+      await assert.rejects(reader.read(grant, item.op, args));
+    }
+    previous = entryId;
+  }
+});
+
+test("private audiences, personal channels and identifiers cannot become colleague labels", async t => {
+  const { reader, grant, replies, requests, select } = setup(t);
+  const peer = await select();
+  const defaults = { id: "ExampleEntry", allowedAudiences: "organization", displayName: "Example" };
+  for (const [name, invalid] of [
+    ["emails", { type: "personal" }], ["phones", { type: "mobile" }],
+    ["addresses", { detail: { type: "home", countryOrRegion: "JP" } }],
+    ["account", { preferredLanguageTag: { locale: member.mail } }],
+    ["websites", { displayName: "https://example.invalid/" }], ["webAccounts", { service: { name: member.mail } }],
+    ["names", { displayName: member.id }], ["names", { displayName: defaults.id }], ["names", { displayName: "+15550100123" }],
+    ["skills", { allowedAudiences: "family" }], ["skills", { allowedAudiences: "groupMembers" }],
+    ["skills", { allowedAudiences: null }], ["skills", { allowedAudiences: "federatedOrganizations" }],
+    ["skills", { allowedAudiences: "unknownFutureValue" }], ["skills", { allowedAudiences: undefined }],
+    ["skills", { "@odata.type": "#microsoft.graph.user" }], ["skills", { "@removed": {} }],
+  ] as const) {
+    replies.push(member, { value: [{ ...defaults, ...invalid }] }, member);
+    await assert.rejects(reader.read(grant, "people.colleague." + name + ".select", peer));
+  }
+  replies.push(member, { value: [{ ...defaults, ...region, detail: { ...region.detail, street: "PRIVATE", postalCode: "PRIVATE" } }] }, member);
+  const page = await reader.read(grant, "people.colleague.addresses.select", peer);
+  assert.deepEqual(page.items, [{ id: ref(page), ...region }]);
+  assert.equal(requests.at(-2)?.searchParams.get("$select"), "id,detail,allowedAudiences");
+  replies.push(member, { value: [defaults, { ...defaults, id: "Second", allowedAudiences: "me" }] }, member);
+  await assert.rejects(reader.read(grant, "people.colleague.skills.select", peer));
+  replies.push(member, { value: [defaults] }, member);
+  const selected = ref(await reader.read(grant, "people.colleague.skills.select", peer));
+  replies.push(member, { ...defaults, collaborationTags: ["PRIVATE"], proficiency: "expert" }, member);
+  await assert.rejects(reader.read(grant, "people.colleague.skills.detail", { ...peer, entryId: selected }));
 });

@@ -1,0 +1,87 @@
+import { defineRead, type ReadContract } from "../contracts.ts";
+import { colleagueFacets } from "../people-facets.ts";
+
+type Choice = [en: string, es: string, ja: string, fields: string];
+const choices: Record<string, [select: Choice, detail: Choice]> = {
+  skills: [
+    ["Select a colleague’s skill", "Elegir una aptitud de un colega", "同僚のスキルを選択", "skill names"],
+    ["Check mentoring tags for a skill", "Ver etiquetas de mentoría de una aptitud", "スキルの指導や学習のタグを確認", "skill proficiency and collaboration tags"],
+  ],
+  projects: [
+    ["Select a colleague’s project", "Elegir un proyecto de un colega", "同僚のプロジェクトを選択", "project names"],
+    ["Check a project’s collaboration tags", "Ver etiquetas de colaboración de un proyecto", "プロジェクトの協力タグを確認", "project collaboration tags"],
+  ],
+  interests: [
+    ["Select a colleague’s interest", "Elegir un interés de un colega", "同僚の関心分野を選択", "interest names"],
+    ["Check mentoring tags for an interest", "Ver etiquetas de mentoría de un interés", "関心分野の指導や学習のタグを確認", "collaboration tags for one interest"],
+  ],
+  languages: [
+    ["Select a colleague’s language", "Elegir un idioma de un colega", "同僚の言語を選択", "language names"],
+    ["Check spoken and written proficiency", "Consultar el dominio oral y escrito", "会話と読み書きの習熟度を確認", "speaking, writing and reading proficiency"],
+  ],
+  positions: [
+    ["Select a colleague’s role by job title", "Elegir un puesto de un colega por su cargo", "役職名で同僚の職歴を選択", "job titles"],
+    ["Check a colleague’s role dates", "Ver las fechas de un puesto de un colega", "同僚の在職期間を確認", "role start and end dates and whether the role is current"],
+  ],
+  educationalActivities: [
+    ["Select a colleague’s school", "Elegir un centro educativo de un colega", "同僚の学校を選択", "school names"],
+    ["Check a colleague’s graduation date", "Consultar la fecha de graduación de un colega", "同僚の卒業年月を確認", "the completion month and year"],
+  ],
+  certifications: [
+    ["Select a colleague’s certification", "Elegir una certificación de un colega", "同僚の認定資格を選択", "certification names"],
+    ["Check a certification’s validity dates", "Consultar la vigencia de una certificación", "認定資格の有効期間を確認", "issuer, start date and expiration date"],
+  ],
+  awards: [
+    ["Select a colleague’s award", "Elegir un premio de un colega", "同僚の受賞歴を選択", "award names"],
+    ["Check an award’s issuer and dates", "Consultar el emisor y las fechas de un premio", "受賞歴の授与団体と日付を確認", "awarding body, award date and last profile update"],
+  ],
+  patents: [
+    ["Select a colleague’s patent", "Elegir una patente de un colega", "同僚の特許を選択", "patent titles"],
+    ["Check a patent’s status and issuer", "Consultar el estado y el emisor de una patente", "特許の状態と発行機関を確認", "patent issuer, issue date and pending status"],
+  ],
+  publications: [
+    ["Select a colleague’s publication", "Elegir una publicación de un colega", "同僚の出版物を選択", "publication titles"],
+    ["Check a publication’s publisher and dates", "Consultar la editorial y las fechas de una publicación", "出版元と日付を確認", "publisher, publication date and last profile update"],
+  ],
+  names: [
+    ["Select a colleague’s display name", "Elegir un nombre visible de un colega", "同僚の表示名を選択", "profile display names"],
+    ["Check the language of a display name", "Consultar el idioma de un nombre visible", "表示名の言語を確認", "language tag and last update for a display name"],
+  ],
+  account: [
+    ["Select a colleague’s preferred language", "Elegir el idioma preferido de un colega", "同僚の優先言語を選択", "preferred language and region codes"],
+    ["Check when a language preference changed", "Ver la última modificación de la preferencia de idioma", "優先言語の更新日時を確認", "preferred language and region code and the entry’s last update"],
+  ],
+  emails: [
+    ["Check for a work email entry", "Buscar un registro de correo laboral", "勤務先メールの登録を確認", "work email types only, without addresses"],
+    ["Check when a work email entry changed", "Ver cuándo cambió un registro de correo laboral", "勤務先メールの更新日時を確認", "work email type and last update, without the address"],
+  ],
+  phones: [
+    ["Check for a business phone or fax entry", "Buscar un registro de teléfono o fax laboral", "勤務先の電話やファクスの登録を確認", "business phone and fax types only, without numbers"],
+    ["Check when a business phone entry changed", "Ver la actualización de un teléfono laboral", "勤務先電話の更新日時を確認", "business phone or fax type and last update, without the number"],
+  ],
+  addresses: [
+    ["Select a colleague’s work region", "Elegir la región laboral de un colega", "同僚の勤務地域を選択", "business address type and country or region, without street addresses"],
+    ["Check when a work region entry changed", "Ver la actualización de una región laboral", "勤務地域の更新日時を確認", "business address type, country or region and last update"],
+  ],
+  webAccounts: [
+    ["Select a colleague’s web service", "Elegir un servicio web de un colega", "同僚のウェブサービスを選択", "web service names without usernames or links"],
+    ["Check when a web service entry changed", "Ver la actualización de un servicio web", "ウェブサービスの更新日時を確認", "service name and last update, without usernames or links"],
+  ],
+  websites: [
+    ["Select a colleague’s site by name", "Elegir un sitio de un colega por nombre", "名前で同僚のサイトを選択", "website names without links"],
+    ["Check when a website entry changed", "Ver la actualización de un sitio del perfil", "ウェブサイトの登録更新日時を確認", "website name and last profile update, without links"],
+  ],
+};
+
+export const facetReads: readonly ReadContract[] = colleagueFacets().flatMap(({ name, list, item }) => {
+  const pair = choices[name];
+  if (!pair) throw new Error("Missing colleague entry labels");
+  return [list, item].map(spec => {
+    const select = spec.paging === "page";
+    const [en, es, ja, fields] = pair[select ? 0 : 1];
+    const example = { userId: "11111111-1111-4111-8111-111111111111", ...(!select && { entryId: "ExampleEntry" }) };
+    const scope = select ? " Select one record for an independent detail request." : " Requires the same member and selected record.";
+    return defineRead({ ...spec, source: "Profile", label: { en, es, ja }, terms: [en, es, ja].join(" "), example,
+      description: "For one verified colleague, read " + fields + " from entries visible to the organization or everyone." + scope });
+  });
+});

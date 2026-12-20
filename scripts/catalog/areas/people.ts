@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { changes } from "../../../packages/graph/src/changes/people.ts";
+import { colleagueFacets } from "../../../packages/graph/src/people-facets.ts";
+import { facetReads } from "../../../packages/graph/src/reads/people-facets.ts";
 import { photoReads } from "../../../packages/graph/src/reads/people-photo.ts";
 import { personalPeopleReads } from "../../../packages/graph/src/reads/people-personal.ts";
 import { profileReads, profileSelectors, profileVisibility } from "../../../packages/graph/src/reads/people-profile.ts";
@@ -338,8 +340,34 @@ export function assertEvidence(input: Evidence) {
         "review personal People route and permission " + page + " " + request);
     }
   }
+  for (const { list, item, entity } of colleagueFacets()) {
+    const type = entity.toLowerCase();
+    const resource = beta(type);
+    assert(resource?.includes("itemfacet.md"), "review colleague facet inheritance " + type);
+    for (const route of [list, item]) {
+      const page = "beta:api/" + route.documentation + ".md";
+      const request = "GET " + route.path.replace(/\{[\w-]+\}/g, "{}");
+      assert(input.apiRequests?.get(page)?.has(request) && input.pageScopes.get(page)?.includes(route.scope),
+        "review colleague profile route and scope " + page + " " + request);
+      for (const key of Object.keys(route.fields)) {
+        if (key === "id" || key === "lastModifiedDateTime") continue;
+        assert(resource?.split("\n").some(line => line.startsWith("|") && line.split("|")[1]?.trim() === key),
+          "review colleague field " + type + "." + key);
+      }
+    }
+  }
+  assert(beta("physicaladdress")?.includes("`business`") && beta("physicaladdress")?.includes("|countryOrRegion|String|") &&
+    beta("itemphone")?.includes("`businessFax`") && beta("itememail")?.includes("`work`") &&
+    beta("localeinfo")?.includes("|locale|string|") && beta("serviceinformation")?.includes("|name "),
+  "review colleague work channels");
+  for (const key of ["startMonthYear", "endMonthYear", "jobTitle"]) {
+    assert(beta("positiondetail")?.includes("|" + key + "|"), "review colleague work dates");
+  }
+  for (const slug of ["personinterest", "skillproficiency", "projectparticipation"]) {
+    assert(beta(slug)?.includes("`askMeAbout`, `ableToMentor`, `wantsToLearn`, `wantsToImprove`"), "review collaboration tags " + slug);
+  }
   const facet = beta("itemfacet");
-  assert(facet?.includes("|allowedAudiences|allowedAudiences|") && facet.includes("|lastModifiedDateTime|DateTimeOffset|"),
+  assert(facet?.includes("`organization`") && facet.includes("`everyone`") && facet.includes("|allowedAudiences|allowedAudiences|") && facet.includes("|lastModifiedDateTime|DateTimeOffset|"),
     "review profile visibility metadata");
   for (const { transport } of [...profileReads, ...profileVisibility]) {
     if (!transport.id.endsWith(".visibility")) continue;
@@ -412,7 +440,7 @@ export const area: Area = {
   ],
 };
 
-const selections = new Map([...reads, ...photoReads, ...personalPeopleReads, ...contactDetails, ...sharedPeopleReads, ...profileReads, ...profileVisibility].map(({ transport }) => [
+const selections = new Map([...reads, ...facetReads, ...photoReads, ...personalPeopleReads, ...contactDetails, ...sharedPeopleReads, ...profileReads, ...profileVisibility].map(({ transport }) => [
   transport.operationId.includes(":") ? transport.operationId : transport.version + ":" + transport.operationId,
   transport,
 ]));
@@ -458,6 +486,18 @@ function change(sourceId: string, op: string, familyEffect: string, reason: stri
 
 const delegated = "v1.0:concepts/outlook-get-shared-contacts-folders.md#GET /users/{}/contactFolders/{}";
 
+function colleagueResolutions(): Resolution[] {
+  return facetReads.map(({ transport: t, right }) => {
+    const sourceId = "beta:" + t.operationId;
+    const member = "A full profile grant is required for the selected member’s audience metadata. ";
+    const original = sharedPeopleReads.find(entry => entry.transport.operationId === t.operationId);
+    if (!original) return primary(sourceId, member + right.description);
+    const list = primary(sourceId, member + original.right.description);
+    assert(list.kind === "selected" && list.transportId === original.operation.op && t.id === list.transportId + ".select");
+    return { ...list, siblings: [{ ...t, sourceId, kind: "selected", transportId: t.id, reason: right.description }] };
+  });
+}
+
 function personalResolutions(): Resolution[] {
   return personalPeopleReads.flatMap(({ transport: t, right }) => {
     const id = t.operationId.includes(":") ? t.operationId : t.version + ":" + t.operationId;
@@ -474,6 +514,7 @@ function personalResolutions(): Resolution[] {
 
 export const resolutions: readonly Resolution[] = [
   ...personalResolutions(),
+  ...colleagueResolutions(),
   ...photoReads.flatMap(({ transport: t, right }) => {
     const id = t.operationId.includes(":") ? t.operationId : t.version + ":" + t.operationId;
     const owner = t.target === "me" ? "User.Read applies to the signed-in user. " :
@@ -496,15 +537,6 @@ export const resolutions: readonly Resolution[] = [
   primary("v1.0:users.GetManager", "Read one selected member’s immediate manager name and mail with User.Read.All."),
   primary("v1.0:users.ListDirectReports", "Use User.Read and User.ReadBasic.All for the selected member’s immediate reports only."),
   primary("v1.0:users.GetPhoto", "ProfilePhoto.Read.All applies to the selected member’s photo dimensions, without any image content."),
-  primary("beta:users.profile.ListSkills", "Limit the selected member’s skills to their names and proficiency levels."),
-  primary("beta:users.profile.ListLanguages", "Read the selected member’s languages and tags without private notes."),
-  primary("beta:users.profile.ListPositions", "Use the selected profile’s current position flag, job title and employer only."),
-  primary("beta:users.profile.ListEducationalActivities", "Project the selected member’s school and program names only."),
-  primary("beta:users.profile.ListProjects", "Limit projects to titles without clients, participants, links or descriptions."),
-  primary("beta:users.profile.ListCertifications", "Read certificate names, dates and issuers without credential identifiers."),
-  primary("beta:users.profile.ListAwards", "Read only award names, dates and issuers for the current selected member."),
-  primary("beta:users.profile.ListPatents", "Restrict patents to titles, issue dates and pending status."),
-  primary("beta:users.profile.ListPublications", "Return the selected member’s publication titles, dates and publishers only."),
   alternate("beta:users.GetManager", "Same member reference, rechecks, User.Read.All and single manager name and mail."),
   alternate("beta:users.ListDirectReports", "Same member, User.Read with User.ReadBasic.All and bounded direct report names and mail."),
   alternate("beta:users.GetPhoto", "Same member, ProfilePhoto.Read.All and single profile image dimensions."),
