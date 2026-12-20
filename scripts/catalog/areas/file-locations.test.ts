@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { defaultItemReads, locationReads, navigationReads } from "../../../packages/graph/src/reads/file-locations.ts";
+import { defaultItemReads, libraryHistoryReads, locationReads, navigationReads } from "../../../packages/graph/src/reads/file-locations.ts";
 import { trustedReads, type Resolution } from "../resolution.ts";
 import { libraryPair, libraryRoot } from "../resolution-libraries.ts";
 import { resolutions } from "./files.ts";
@@ -70,6 +70,26 @@ test("held default-library reads have distinct omission and stable alternate evi
       assert.equal(proof.path, wire.path.replace(/\{[\w-]+\}/g, "{}"));
       for (const key of ["authority", "target", "effect", "method", "scope", "documentation",
         "projection", "paging", "preconditions"] as const) assert.equal(proof[key], wire[key]);
+    }
+  }
+});
+
+test("library history binds all six metadata routes to a reviewed default drive or item corroboration", () => {
+  assert.equal(libraryHistoryReads.length, 6);
+  for (const wire of trustedReads(libraryHistoryReads)) {
+    const p = JSON.parse(wire.preconditions);
+    const h = p.libraryHistory;
+    assert.equal(h.consumer, wire.operationId);
+    assert.equal(h.authority, wire.id);
+    const issuer = [...locationReads, ...defaultItemReads].find(r => r.transport.operationId === h.operationId);
+    assert.ok(issuer && issuer.transport.scope === "Files.Read" && issuer.transport.path === h.path);
+    assert.equal(h.delta, wire.id.endsWith(".delta"));
+    for (const prefix of ["v1.0:", "beta:"]) {
+      const proof = resolutions.find(r => r.sourceId === wire.operationId.replace(/^beta:/, prefix));
+      assert.ok(proof && proof.kind === (prefix === "beta:" ? "omission" : "alternate"));
+      assert.equal(proof.transportId, wire.id);
+      assert.equal(proof.projection, wire.projection);
+      assert.equal(proof.preconditions, wire.preconditions);
     }
   }
 });

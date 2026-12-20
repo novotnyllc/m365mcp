@@ -514,7 +514,7 @@ export function defineRead(descriptor: ReadSpec) {
     },
   }) : undefined;
   const checks = Object.entries(spec.method === "GET" ? spec.matchArgs ?? {} : {});
-  const select = new Set(ownerFile?.select ?? sharing?.select ?? deltaSelect ?? (root ? rootChecks : fields.select.split(",")));
+  const select = new Set((library?.history?.delta ? library.select : undefined) ?? ownerFile?.select ?? sharing?.select ?? deltaSelect ?? (root ? rootChecks : fields.select.split(",")));
   for (const [name] of checks) select.add(name.split(".")[0] ?? "");
   if (spec.method === "GET" && spec.calendarShared !== undefined) for (const key of calendarChecks) select.add(key);
   const expandParent = spec.method === "GET" ? (termSet ? "parentGroup" : spec.expandParent) : undefined;
@@ -538,7 +538,7 @@ export function defineRead(descriptor: ReadSpec) {
   for (const field of shared?.adapter.select ?? []) select.add(field);
   for (const field of groupMail?.select ?? []) select.add(field);
   const continuation = !single && method === "GET" && !workbook && !memberLookup;
-  const cursors = continuation ? ",cursor?:string" + (mailDelta || outlookDelta || ownerFile?.action === "delta" || isTaskDelta(taskData) ? ",deltaCursor?:string" : "") : "";
+  const cursors = continuation ? ",cursor?:string" + (mailDelta || outlookDelta || ownerFile?.action === "delta" || library?.history?.delta || isTaskDelta(taskData) ? ",deltaCursor?:string" : "") : "";
   const itemType = produces?.as ? fields.type.slice(0, -1) + "," + produces.as + ":string}" : fields.type;
   const result = `{items:${itemType}[],complete:boolean${cursors}}`;
   const operation: Operation & { terms: string; example: Record<string, unknown> } = {
@@ -557,7 +557,7 @@ export function defineRead(descriptor: ReadSpec) {
         outlookDelta, outlookDeltaSelect: outlookDelta ? deltaSelect : undefined, outlookDeltaMarker: outlookDelta && "series-v1",
         mailDeltaMarker: mailDelta ? "series-v1" : undefined,
         ownerFile, sharingSelect: sharing?.select, sharingHelper: sharing?.helper,
-        library: spec.library, librarySelect: library?.select, libraryHelpers: library?.membership?.helpers,
+        library: spec.library, libraryHistory: library?.history, librarySelect: library?.select, libraryHelpers: library?.membership?.helpers,
         groupMail: spec.groupMail, groupMailHelpers: groupMail?.helpers, groupMailSelect: groupMail?.select,
         sharedMember: spec.sharedMember, sharedResource: spec.sharedResource, sharedSelect: shared?.adapter.select, sharedHelpers: shared?.helpers,
         ownPlanner: spec.ownPlanner, teamsText: spec.teamsText, teamsUser: spec.teamsUser, teamsSelf: spec.teamsSelf,
@@ -657,6 +657,7 @@ export function defineRead(descriptor: ReadSpec) {
         if (!series) throw new GraphError("invalid_cursor");
         return fields.project(mailDeltaRow(op, row, args, series));
       }
+      if (library?.history?.delta) return fields.project(driveDeltaRow(row, args, series, "documentLibrary"));
       if (ownerFile?.action === "delta") return fields.project(driveDeltaRow(row, args, series));
       if (ownerFile && !binary) ownerRow(ownerFile, row, args, identity);
       if (op === "sharepoint.pages.part") row = pagePart(row, args.partId);

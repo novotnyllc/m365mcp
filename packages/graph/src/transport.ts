@@ -12,7 +12,7 @@ import { readMedia, type MediaCall } from "./media.ts";
 import { memberDigest } from "./shared-mail.ts";
 import { tagUser } from "./teams-text.ts";
 import { sharingStamp } from "./file-sharing.ts";
-import { libraryInput, libraryReceipts } from "./file-locations.ts";
+import { historyReceipts, libraryInput, libraryReceipts, verifyLibraryHistory } from "./file-locations.ts";
 import { ownerRequest } from "./file-owner.ts";
 import { namedRoot } from "./root-name.ts";
 import { checkNamedFile, listedEvidence, namedFile, rootChecks, rootEvidence } from "./file-evidence.ts";
@@ -436,6 +436,7 @@ export class MailReader {
     const pagingKey = "pagingKey" in step ? step.pagingKey : "legacy";
     const deltaRead = "mailDelta" in step && step.mailDelta ? "mail" :
       "outlookDelta" in step && step.outlookDelta ? "outlook" :
+      "library" in step && step.library?.history?.delta ? "drive" :
       "ownerFile" in step && step.ownerFile?.action === "delta" ? "drive" :
       "taskData" in step && isTaskDelta(step.taskData) ? "task" : undefined;
     const workbook = "workbook" in step && step.workbook;
@@ -481,7 +482,8 @@ export class MailReader {
       return this.#fetch(grant, right.id, { method: "GET", single: true },
         { url, expiresAt: page.expiresAt }, signal, recheck, undefined, media, until);
     };
-    const verifyParent = "verifyParent" in step ? step.verifyParent : undefined;
+    const verifyParent = library?.history ? verifyLibraryHistory(library, resolved ?? {}, tid, location) :
+      "verifyParent" in step ? step.verifyParent : undefined;
     const member = "verifyMember" in step ? step.verifyMember : undefined;
     const resource = "resource" in step ? step.resource : undefined;
     const verifyPeer = member && (async () => {
@@ -550,7 +552,7 @@ export class MailReader {
     const capped = op === "mail.search" && seen >= 1000;
     const selected = "constrain" in step ? step.constrain(rows) : rows;
     if (selectedUser && tagUser(data, tid) !== selectedUser) throw new GraphError("provider_error");
-    const libraries = library && libraryReceipts(library, selected, resolved ?? {}, tid, location);
+    const libraries = library && (library.history ? historyReceipts : libraryReceipts)(library, selected, resolved ?? {}, tid, location);
     const result: Page = { items: selected.map(row => step.project(row, page.series)), complete: link === undefined && !capped };
     if (input && refs?.itemKey && refs.consumes?.[refs.itemKey]) {
       const key = refs.itemKey;

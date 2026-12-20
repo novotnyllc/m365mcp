@@ -1,6 +1,6 @@
 import { defineRead, type ReadContract } from "../contracts.ts";
 import { exampleDriveId } from "../drive-example.ts";
-import { defaultSpecs, librarySpecs, navigationSpecs } from "../file-locations.ts";
+import { defaultSpecs, libraryHistorySpecs, librarySpecs, navigationSpecs } from "../file-locations.ts";
 
 const examples = {
   teams: { teamId: "11111111-2222-3333-4444-555555555555" },
@@ -66,5 +66,26 @@ export const defaultItemReads: readonly ReadContract[] = Object.freeze(defaultSp
     ...spec, source: "Files", label: { en, es, ja }, terms: terms[spec.library],
     example: { ...examples[spec.library], driveId: exampleDriveId, driveItemId: "AB123" },
     description: en + ". Check the selected default library and return names, sizes, folder counts and timestamps. No contents, new references or sharing links.",
+  });
+}));
+
+export const libraryHistoryReads: readonly ReadContract[] = Object.freeze(libraryHistorySpecs().map(spec => {
+  const site = spec.library === "sharepoint";
+  const delta = spec.documentation === "driveitem-delta";
+  const action = delta ? ["Track changes", "Ver cambios", "変更を追跡"] : spec.paging === "single" ?
+    ["Inspect one file version", "Consultar una versión de archivo", "ファイルのバージョンを確認"] :
+    ["List file versions", "Ver versiones de archivo", "ファイルのバージョンを一覧表示"];
+  const label = {
+    en: action[0] + (site ? " in a site’s default library" : " in a group’s default library"),
+    es: action[1] + (site ? " en la biblioteca predeterminada de un sitio" : " en la biblioteca predeterminada de un grupo"),
+    ja: (site ? "サイト" : "グループ") + "の既定ライブラリの" + action[2],
+  };
+  return defineRead({
+    ...spec, source: "Files", label, terms: terms[spec.library] + " history historial 履歴",
+    example: { ...examples[spec.library], driveId: exampleDriveId, ...(!delta && { driveItemId: "AB123" }),
+      ...(spec.paging === "single" && { versionId: "2.0" }) },
+    description: label.en + ". " + (delta ?
+      "Report current names and removals using temporary markers. Intermediate changes may be absent. Use the last occurrence of a marker." :
+      "Check the selected file before and after reading version sizes and modification dates. Excludes editors and file contents."),
   });
 }));

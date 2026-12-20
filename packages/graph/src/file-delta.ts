@@ -20,7 +20,7 @@ export function driveLink(value: unknown, first: URL, code: "invalid_cursor" | "
 }
 
 export const driveDeltaSelect = ["id", "name", "parentReference", "remoteItem", "deleted", "root"] as const;
-export function driveDeltaRow(row: unknown, args: Record<string, unknown>, series?: string) {
+export function driveDeltaRow(row: unknown, args: Record<string, unknown>, series?: string, driveType = "business") {
   if (!series || !object(row) || !identifiers.driveItemId.safeParse(row.id).success ||
       row.remoteItem != null || Object.hasOwn(row, "@removed") || row.error != null ||
       row["@odata.type"] != null && row["@odata.type"] !== "#microsoft.graph.driveItem") {
@@ -28,7 +28,7 @@ export function driveDeltaRow(row: unknown, args: Record<string, unknown>, serie
   }
   const parent = row.parentReference;
   if (parent != null && (!object(parent) || parent.driveId !== args.driveId || parent.shareId != null ||
-      parent.driveType != null && parent.driveType !== "business")) throw new GraphError("unavailable");
+      parent.driveType != null && parent.driveType !== driveType)) throw new GraphError("unavailable");
   const removed = row.deleted != null;
   if (removed && !object(row.deleted) || row.root != null && (!object(row.root) || removed ||
       args.rootId != null && row.id !== args.rootId)) throw new GraphError("provider_error");

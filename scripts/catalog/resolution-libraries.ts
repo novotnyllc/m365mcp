@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { defaultItemReads } from "../../packages/graph/src/reads/file-locations.ts";
+import { defaultItemReads, libraryHistoryReads } from "../../packages/graph/src/reads/file-locations.ts";
 import { sharingRoles, sharingStatus } from "./areas/file-sharing.proofs.ts";
 import type { Resolution, SiblingProof } from "./resolution.ts";
 import type { sharedMailEvidence } from "./resolution-shared-mail.ts";
@@ -63,9 +63,9 @@ const navigation = [...navigationProofs("browse"), ...navigationProofs("children
 
 // These documented aliases omit the drive slot. Pin the complete transport,
 // including the default-only drive issuer, entry lineage and membership probe.
-const defaults = defaultItemReads.map(read => read.transport);
+const defaults = [...defaultItemReads, ...libraryHistoryReads].map(read => read.transport);
 assert.equal(createHash("sha256").update(JSON.stringify(defaults)).digest("hex"),
-  "458fc0d53936be99be625d372e2a351674dcb44c5cadb4be0051eb2a277fcd39", "review default library aliases");
+  "f495db50ee72ea6045720169f78df949f6cf9b445c5caae662e66d08f1cdfbe3", "review default library aliases");
 export const defaultProofs = defaults.flatMap((wire): Resolution[] => {
   const proof = { ...wire, path: wire.path.replace(/\{[\w-]+\}/g, "{}"), sourceId: wire.operationId,
     transportId: wire.id, reason: "Verify the selected default library, location and listed entry. Release metadata only." };
@@ -113,8 +113,8 @@ export const libraryEvidence: typeof sharedMailEvidence = (t, source, registry, 
       assert(t.id === "files.drive.root.children.list" && p.fileEvidence && p.localItem, "unverified drive root");
       assert.deepEqual(p.consumes, { driveId: { kind: "files.drive", from: ["files.drives.list"] } });
     }
-    const reserved = (kind: unknown) => locations.some(l => kind === "files." + l.name + ".library" || kind === "files." + l.name + ".entry");
-    assert(!p.library && !p.librarySelect && !p.libraryHelpers && !reserved(p.produces?.kind) &&
+    const reserved = (kind: unknown) => locations.some(l => ["library", "entry", "default.version"].some(suffix => kind === "files." + l.name + "." + suffix));
+    assert(!p.library && !p.libraryHistory && !p.librarySelect && !p.libraryHelpers && !reserved(p.produces?.kind) &&
       !Object.values<{kind?: string}>(p.consumes ?? {}).some(rule => reserved(rule.kind)), "unexpected library reference");
     return;
   }
@@ -149,12 +149,26 @@ export const libraryEvidence: typeof sharedMailEvidence = (t, source, registry, 
     const drive = registry.get(site ? "files.sharepoint.default" : "files.shared.library");
     assert(drive?.operationId === target + ".GetDrive" && JSON.parse(drive.preconditions).produces?.kind === library,
       "missing default library issuer");
-    for (const id of p.consumes.driveItemId.from) {
+    for (const id of p.consumes.driveItemId?.from ?? []) {
       const entry = registry.get(id);
       assert(entry && entry.preconditions === navigation.find(n => n.authority === id)?.preconditions,
         "missing listed entry issuer");
     }
-    return site ? [] : [parent];
+    const helpers = site ? [] : [parent];
+    if (p.libraryHistory) {
+      const h = p.libraryHistory;
+      const expected = h.delta ? drive : registry.get("files." + name + ".default.get");
+      assert(expected?.operationId === h.operationId && expected?.scope === "Files.Read" &&
+        expected.path === h.path && expected.version === "beta" && expected.documentation === h.documentation &&
+        h.authority === t.id && h.consumer === source.id, "missing library history probe");
+      helpers.push(h.delta ? "beta:" + h.operationId : h.operationId);
+      if (p.consumes.versionId) {
+        const previous = registry.get(p.consumes.versionId.from[0]);
+        assert(previous && JSON.parse(previous.preconditions).produces?.kind === p.consumes.versionId.kind &&
+          previous.path + "/{driveItemVersion-id}" === t.path, "missing library version issuer");
+      }
+    }
+    return helpers;
   }
   if (root || nav) for (const id of producers) {
     const producer = registry.get(id);
