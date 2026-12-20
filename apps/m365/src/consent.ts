@@ -9,6 +9,7 @@ export { choiceAssets } from "./picker.ts";
 
 const notices = {
   en: {
+    subtitle: "For Microsoft 365",
     start: "Connect your Microsoft 365 work account.",
     accepted: "Microsoft accepted the message for sending. Delivery is unconfirmed.",
     profile: `${clientName} and its model can see your results and account ID. This ID stays the same after reconnecting. Tool descriptions automatically share your name, email and organization when available.`,
@@ -31,6 +32,7 @@ const notices = {
     added: "Added", removed: "Removed", selected: "Selected", privacy: "What the client can see",
   },
   es: {
+    subtitle: "Para Microsoft 365",
     start: "Conecta tu cuenta de trabajo de Microsoft 365.",
     accepted: "Microsoft aceptó el mensaje para su envío. La entrega no está confirmada.",
     profile: `${clientName} y su modelo pueden ver los resultados y el identificador de tu cuenta. El identificador se mantiene al volver a conectarte. Las descripciones de las herramientas comparten automáticamente tu nombre, correo electrónico y organización cuando están disponibles.`,
@@ -53,6 +55,7 @@ const notices = {
     added: "Añadidas", removed: "Eliminadas", selected: "Seleccionadas", privacy: "Información que verá el cliente",
   },
   ja: {
+    subtitle: "Microsoft 365 向け",
     start: "Microsoft 365 の職場アカウントを接続します。",
     accepted: "Microsoft がメッセージの送信を受け付けました。配信は未確認です。",
     profile: `${clientName} とそのモデルは、結果とアカウント ID を確認できます。再接続しても ID は変わりません。名前、メールアドレス、組織名は、取得できた場合にツールの説明で自動的に共有されます。`,
@@ -138,6 +141,7 @@ function choice(right: Right & { picker?: { section: string; preset: string } },
   }
 }
 
+export const subtitle = (language: string | null) => notices[localeFor(language)].subtitle;
 export const startSummary = (language: string | null) => notices[localeFor(language)].start;
 export const acceptedSummary = (language: string | null) => notices[localeFor(language)].accepted;
 
