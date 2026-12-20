@@ -6,6 +6,7 @@ import { calendarChecks, calendarWindow, namedCalendar, schedulePolicy, schedule
 import { checkHostedType, teamsMessage, tenantParticipant, validateTeams } from "./teams-text.ts";
 import { checkTaskContainer, isTaskDelta, taskContainerPolicy, taskRow, validateTaskData, type TaskData } from "./task-data.ts";
 import { pagePart, sitePolicy, siteQuery } from "./site-guard.ts";
+import { mailDeltaRow, mailDeltaSelect, validateMailDelta } from "./mail-delta.ts";
 import { groupMailPolicy } from "./group-mail.ts";
 import { sharedPolicy, type Workload } from "./shared-peer.ts";
 import { inboxSegment, mailboxProbe, memberAccount, memberDigest, memberFields, sharedMailPolicy } from "./shared-mail.ts";
@@ -13,14 +14,14 @@ import { attachmentHelpers, attachmentParent } from "./attachment-parent.ts";
 import { mediaSpec, type Media } from "./media.ts";
 import { checkDriveHit, driveLiteral, driveQuery, searchSegment, validateDriveSearch } from "./drive-search.ts";
 import { fileChecks, rootChecks, rootEvidence } from "./file-evidence.ts";
-import { a1, addressSegment, checkCells, validateNameProducer, workbookName, workbookSelection } from "./workbook-selection.ts";
+import { a1, addressSegment, checkCells, validateNameProducer, workbookAsset, workbookName, workbookSelection } from "./workbook-selection.ts";
 import { validateCalculation, workbookFields, workbookHelpers } from "./workbook.ts";
 import { referenceExample, referencePattern, validateConsumers, type ReferenceRules } from "./references.ts";
 import { eventRoleRoute } from "./event-roles.ts";
 
 const inputs = {
   ...identifiers,
-  a1, smtp, smtpList,
+  a1, smtp, smtpList, workbookName,
   text: z.string().min(1).max(256).regex(/^[^\p{Cc}\p{Cs}]+$/u),
   boolean: z.boolean(),
   integer: z.int(),
@@ -36,7 +37,7 @@ export type ReadSpec = ReferenceRules & {
   fields: Fields; paging: "single" | "page"; args?: Readonly<Record<string, Arg>>; ids?: Bindings;
 } & (
   { method: "GET"; driveSearch?: true; mailAttachmentParent?: true; taskData?: TaskData; binary?: Media; skipSelect?: true; skipTop?: true; pagingKey?: "$skip" | "$skiptoken" | "$skipToken";
-    groupMail?: true; sharedMailbox?: true; sharedMailboxMember?: true; sharedMember?: Workload; sharedResource?: Workload;
+    mailDelta?: true; groupMail?: true; sharedMailbox?: true; sharedMailboxMember?: true; sharedMember?: Workload; sharedResource?: Workload;
     ownPlanner?: true; teamsText?: true; teamsUser?: true;
     calendarWindow?: true; calendarShared?: boolean;
     workbook?: true; expandParent?: "parentNotebook" | "parentSectionGroup" | "parentSection";
@@ -133,7 +134,7 @@ function parameters(spec: ReadSpec) {
   if ("groupMail" in spec || spec.op.startsWith("mail.groups.") || spec.op === "tasks.planner.membershipPlans" ||
       spec.produces?.kind.startsWith("mail.group") ||
       Object.values(spec.consumes ?? {}).some(rule => rule.kind.startsWith("mail.group")) ||
-      /^\/me\/memberOf(?:\/|$)|^\/groups\/[^/]+\/(?:conversations|threads|posts)(?:\/|$)/i.test(spec.path)) {
+      /^\/me\/memberOf(?:\/|$)|^\/groups\/[^/]+(?:$|\/(?:members|owners|conversations|threads|posts)(?:\/|$))/i.test(spec.path)) {
     requireSpec(groupMail);
   }
   const shape: Record<string, z.ZodType> = {};
@@ -151,6 +152,7 @@ function parameters(spec: ReadSpec) {
         spec.filter?.field === "joinMeetingIdSettings/joinMeetingId" && spec.filter.op === "eq" && spec.filter.arg === key &&
         spec.produces?.kind === "meetings.online" && spec.produces.field === "id");
     }
+    if (type === "workbookName") requireSpec(spec.method === "GET" && spec.workbook && ids.name === key);
     if (type === "a1") requireSpec(key === "address" && spec.method === "GET" && spec.workbook);
     if (type === "number") requireSpec(spec.method === "POST" && spec.workbook);
     if (type === "smtp" && !(spec.method === "GET" && (spec.sharedMailboxMember || spec.sharedMember))) requireSpec(key === "email" && spec.method === "GET" && spec.path === "/users" &&
@@ -200,7 +202,7 @@ function parameters(spec: ReadSpec) {
     const slot = /^\{([a-zA-Z][\w-]*|id\|name)\}$/.exec(segment)?.[1];
     requireSpec(slot && Object.hasOwn(ids, slot));
     const key = ids[slot];
-    requireSpec(key && identifier(args[key]) && (spec.consumes?.[key] ||
+    requireSpec(key && (identifier(args[key]) || args[key] === "workbookName") && (spec.consumes?.[key] ||
       shared?.knownFolder && slot === "contactFolder-id" && key === "knownFolder"));
     if (slot === "id|name") requireSpec(args[key] === "bracedGuid" || spec.workbook && args[key] === "id");
     slots.add(slot);
@@ -215,7 +217,7 @@ function parameters(spec: ReadSpec) {
   if (parts.some(part => part.toLowerCase() === "workbook")) requireSpec(spec.workbook);
   if (spec.workbook !== undefined) {
     const { driveId, driveItemId } = spec.consumes ?? {};
-    requireSpec(spec.workbook === true && spec.version === "v1.0" && spec.scope === "Files.ReadWrite" &&
+    requireSpec(spec.workbook === true && (spec.version === "v1.0" || spec.method === "GET") && spec.scope === "Files.ReadWrite" &&
       ids["driveItem-id"] === "driveItemId" && args.driveId === "driveId" && args.driveItemId === "driveItemId" &&
       driveId?.kind === "files.drive" && driveId.from.length === 1 && driveId.from[0] === "files.drives.list" &&
       !driveId.parents?.length && driveItemId?.kind === "files.driveItem" &&
@@ -254,8 +256,10 @@ function parameters(spec: ReadSpec) {
     }
     if (spec.workbook) {
       requireSpec(!spec.filter && !spec.matchArgs);
-      if (Object.hasOwn(ids, "id|name")) cells = workbookSelection(spec, bound);
-      else requireSpec(spec.paging === "page" && ["worksheets", "tables", "names", "comments"].some(suffix =>
+      if (spec.version === "beta" || Object.hasOwn(ids, "name") || Object.hasOwn(ids, "id") || spec.path.endsWith("/workbook/comments")) {
+        cells = workbookAsset(spec);
+      } else if (Object.hasOwn(ids, "id|name")) cells = workbookSelection(spec, bound);
+      else requireSpec(spec.paging === "page" && ["worksheets", "tables", "names"].some(suffix =>
         spec.path === "/me/drive/items/{driveItem-id}/workbook/" + suffix));
     }
     if (spec.channelToken !== undefined) {
@@ -384,6 +388,11 @@ export function defineRead(descriptor: ReadSpec) {
     (paging === "page" || paging === "single") && operationId.trim() && /^[\w.-]+$/.test(documentation) &&
     /^[a-zA-Z][\w-]*(?:\.[\w-]+)+$/.test(scope));
   const { schema, params, binaryHelpers, sharedMailboxHelpers, shared, groupMail, window, cells } = parameters(spec);
+  const mailDelta = spec.method === "GET" && spec.mailDelta;
+  if ("mailDelta" in spec || /^mail\.(?:messages|folders|notes)\.delta$/.test(op) ||
+      /^\/me\/(?:notes|mailFolders(?:\/[^/]+\/messages)?)\/delta$/i.test(path)) validateMailDelta(spec);
+  const mailDeltaPrefer = mailDelta && op === "mail.folders.delta" ? "odata.maxpagesize=10" : undefined;
+  const deltaSelect = mailDelta ? mailDeltaSelect(op) : undefined;
   const memberLookup = spec.method === "GET" && (spec.sharedMailboxMember || !!spec.sharedMember);
   const mailAttachmentHelpers = spec.method === "GET" && spec.mailAttachmentParent !== undefined ?
     attachmentHelpers(spec) : undefined;
@@ -401,7 +410,8 @@ export function defineRead(descriptor: ReadSpec) {
   const fields = projection(spec.fields, binary ? 16_000 : 4096, !!cells);
   const single = paging === "single";
   const last = single && method === "GET" && /\{([\w-]+|id\|name)\}$/.exec(path)?.[1];
-  const itemKey = last && spec.ids?.[last];
+  const nameKey = last === "name" && spec.workbook && spec.ids?.name;
+  const itemKey = last && !nameKey && spec.ids?.[last];
   if (itemKey) requireSpec(spec.fields.id === spec.args?.[itemKey] ||
     (spec.fields.id === "id" && spec.args?.[itemKey] === "guid"));
   const termSet = spec.method === "GET" && spec.termSet;
@@ -412,6 +422,8 @@ export function defineRead(descriptor: ReadSpec) {
   if (workbook || root) keys.unshift("driveId");
   if (sharedMailboxHelpers && spec.consumes?.folderId) keys.push("folderId");
   const { produces, consumes } = spec;
+  if (produces?.kind === "excel.task") requireSpec(spec.workbook && op === "excel.worksheet.tasks.list" && version === "beta");
+  if (produces?.kind === "excel.comment") requireSpec(spec.workbook && op === "excel.comments.list");
   if (produces?.as !== undefined || produces?.kind === "excel.name" || produces?.kind === "excel.chart") {
     validateNameProducer(spec);
   }
@@ -462,7 +474,7 @@ export function defineRead(descriptor: ReadSpec) {
     },
   }) : undefined;
   const checks = Object.entries(spec.method === "GET" ? spec.matchArgs ?? {} : {});
-  const select = new Set(root ? rootChecks : fields.select.split(","));
+  const select = new Set(deltaSelect ?? (root ? rootChecks : fields.select.split(",")));
   for (const [name] of checks) select.add(name.split(".")[0] ?? "");
   if (spec.method === "GET" && spec.calendarShared !== undefined) for (const key of calendarChecks) select.add(key);
   const expandParent = spec.method === "GET" ? (termSet ? "parentGroup" : spec.expandParent) : undefined;
@@ -484,7 +496,7 @@ export function defineRead(descriptor: ReadSpec) {
   for (const field of shared?.adapter.select ?? []) select.add(field);
   for (const field of groupMail?.select ?? []) select.add(field);
   const continuation = !single && method === "GET" && !workbook && !memberLookup;
-  const cursors = continuation ? ",cursor?:string" + (isTaskDelta(taskData) ? ",deltaCursor?:string" : "") : "";
+  const cursors = continuation ? ",cursor?:string" + (mailDelta || isTaskDelta(taskData) ? ",deltaCursor?:string" : "") : "";
   const itemType = produces?.as ? fields.type.slice(0, -1) + "," + produces.as + ":string}" : fields.type;
   const result = `{items:${itemType}[],complete:boolean${cursors}}`;
   const operation: Operation & { terms: string; example: Record<string, unknown> } = {
@@ -499,17 +511,19 @@ export function defineRead(descriptor: ReadSpec) {
     preconditions: JSON.stringify({ args: spec.args, ids: spec.ids, produces, consumes,
       ...(spec.method === "GET" ? { filter: spec.filter, skipSelect: spec.skipSelect,
         sharedMailboxMember: spec.sharedMailboxMember, sharedMailbox: spec.sharedMailbox, sharedMailboxHelpers,
+        mailDelta: spec.mailDelta, mailDeltaSelect: deltaSelect, mailDeltaPrefer,
+        mailDeltaMarker: mailDelta ? "series-v1" : undefined,
         groupMail: spec.groupMail, groupMailHelpers: groupMail?.helpers, groupMailSelect: groupMail?.select,
         sharedMember: spec.sharedMember, sharedResource: spec.sharedResource, sharedSelect: shared?.adapter.select, sharedHelpers: shared?.helpers,
         ownPlanner: spec.ownPlanner, teamsText: spec.teamsText, teamsUser: spec.teamsUser,
         binary, binaryHelpers, mailAttachmentHelpers, taskContainer, taskData, deltaExpand: taskData === "delta" ? "details" : undefined, calendarWindowDays: spec.calendarWindow && windowDays, calendarShared: spec.calendarShared,
-        workbookHelpers: workbook ? workbookHelpers(operationId, op) : undefined,
+        workbookHelpers: workbook ? workbookHelpers(operationId, op, version) : undefined,
         siteSearch: spec.siteSearch, listTitle: spec.listTitle,
         expandParent, tenantSite: spec.tenantSite, termSet: spec.termSet, ownNotebook: spec.ownNotebook,
         customContactFolder: spec.customContactFolder, sharedNotebook: spec.sharedNotebook,
         rootEvidence: spec.rootEvidence, ownDrive: spec.ownDrive, driveSearch: spec.driveSearch, fileEvidence: spec.fileEvidence, workbookEvidence: spec.workbookEvidence, localItem: spec.localItem, channelToken: spec.channelToken,
         skipTop: spec.skipTop, pagingKey: spec.pagingKey, matchArgs: spec.matchArgs } : { body: spec.body,
-        workbookHelpers: workbook ? workbookHelpers(operationId, op) : undefined,
+        workbookHelpers: workbook ? workbookHelpers(operationId, op, version) : undefined,
         schedule: spec.schedule && schedulePolicy }) }),
   };
   const limits = createHash("sha256").update(JSON.stringify(transport)).digest("base64url");
@@ -575,7 +589,11 @@ export function defineRead(descriptor: ReadSpec) {
       if (sharedCalendar !== undefined) return rows.filter(row => namedCalendar(row, sharedCalendar));
       return rows;
     }
-    function project(row: unknown) {
+    function project(row: unknown, series?: string) {
+      if (mailDelta) {
+        if (!series) throw new GraphError("invalid_cursor");
+        return fields.project(mailDeltaRow(op, row, args, series));
+      }
       if (op === "sharepoint.pages.part") row = pagePart(row, args.partId);
       if (spec.method === "GET" && spec.ownDrive) {
         const owner = property(row, ["owner", "user", "id"]);
@@ -623,6 +641,17 @@ export function defineRead(descriptor: ReadSpec) {
           typeof ids.tenantId !== "string" || !identifiers.guid.safeParse(ids.tenantId).success ||
           ids.tenantId.toLowerCase() !== identity?.tid?.toLowerCase()) throw new GraphError("provider_error");
       }
+      if (workbook && version === "beta") {
+        for (const [value, max] of [[item.priority, 10], [item.percentComplete, 100]] as const) {
+          if (value !== null && (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > max)) {
+            throw new GraphError("provider_error");
+          }
+        }
+      }
+      if (workbook && version === "v1.0" && op.startsWith("excel.comment") && item.contentType !== "plain") throw new GraphError("provider_error");
+      if (nameKey && (item.name !== args[nameKey] || nameKey === "nameRef" && item.scope !== "Workbook")) {
+        throw new GraphError("provider_error");
+      }
       if (produces?.as && (!workbookName.safeParse(item.name).success ||
           (produces.as === "nameRef" && item.scope !== "Workbook"))) throw new GraphError("provider_error");
       if (itemKey && item.id !== args[itemKey]) throw new GraphError("provider_error");
@@ -639,7 +668,7 @@ export function defineRead(descriptor: ReadSpec) {
     const resource = shared ? { args, adapter: shared.adapter, authority: shared.parent, peer: true as const } :
       groupMail && { args, adapter: groupMail, authority: "mail.groups.memberships", peer: false as const };
     return { url, method, body, single, size, project, constrain, skipTop, pagingKey, workbook, binary, taskData,
-      verifyParent, verifyMember, memberLookup, resource };
+      verifyParent, verifyMember, memberLookup, resource, mailDelta, mailDeltaPrefer };
   }
 
   const contract = Object.freeze({ operation: Object.freeze(operation), right, transport: Object.freeze(transport), plan, references });

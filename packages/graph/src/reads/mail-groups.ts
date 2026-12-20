@@ -1,10 +1,16 @@
 import { defineRead, type ReadContract } from "../contracts.ts";
-import { groupMailSpecs } from "../group-mail.ts";
+import { groupDirectorySpecs, groupMailSpecs } from "../group-mail.ts";
 
 type Choice = [en: string, es: string, ja: string, description: string];
 const choices: Record<string, Choice> = {
   memberships: ["List my Microsoft 365 groups", "Ver mis grupos de Microsoft 365", "所属する Microsoft 365 グループの一覧",
     "List names of Microsoft 365 groups you belong to directly. Microsoft requires broader permission to read group memberships."],
+  summary: ["Check a group’s name and visibility", "Consultar el nombre y la visibilidad de un grupo", "グループの名前と公開範囲を確認",
+    "Check the current name and visibility of a Microsoft 365 group you belong to directly."],
+  members: ["List user members of one group", "Ver usuarios miembros de un grupo", "グループのユーザーメンバー一覧",
+    "List visible names of direct user members in a group you belong to. Excludes service principals. Some names may be unavailable."],
+  owners: ["List user owners of one group", "Ver usuarios propietarios de un grupo", "グループのユーザー所有者一覧",
+    "List visible names of user owners in a group you belong to. Excludes service principals. Some groups have no available owners."],
   conversations: ["List group conversations", "Ver conversaciones del grupo", "グループの会話一覧",
     "List conversation topics, delivery times and attachment indicators in a group you belong to."],
   threads: ["List group threads", "Ver hilos del grupo", "グループのスレッド一覧",
@@ -30,7 +36,8 @@ const choices: Record<string, Choice> = {
 };
 
 const [membership, ...remaining] = groupMailSpecs();
-function compile(spec: typeof membership | typeof remaining[number]) {
+const directory = groupDirectorySpecs();
+function compile(spec: typeof membership | typeof remaining[number] | typeof directory[number]) {
   const choice = choices[spec.op.slice("mail.groups.".length)];
   if (!choice) throw new Error("Missing group mail choice");
   const [en, es, ja, description] = choice;
@@ -40,10 +47,11 @@ function compile(spec: typeof membership | typeof remaining[number]) {
   }
   if (spec.paging === "page" && !("skipTop" in spec && spec.skipTop)) example.limit = 5;
   return defineRead({
-    ...spec, topic: "mail.groups", source: spec === membership ? "Directory" : "Outlook",
+    ...spec, topic: "mail.groups", source: spec.scope === membership.scope ? "Directory" : "Outlook",
     label: { en, es, ja }, description, terms: [en, es, ja].join(" "), example,
   });
 }
 
 export const groupMembership = compile(membership);
 export const groupMailReads: readonly ReadContract[] = Object.freeze(remaining.map(compile));
+export const groupDirectoryReads: readonly ReadContract[] = Object.freeze(directory.map(compile));

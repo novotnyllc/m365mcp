@@ -20,3 +20,12 @@ export const rootChanges: readonly ChangeContract[] = Object.freeze([
   defineChange({ documentAction: "docx.createInRoot" }),
   defineChange({ documentAction: "pptx.createInRoot" }),
 ]);
+
+// The six home choices are the only candidates for release. The generic
+// folder actions above remain separate and cannot supply a home reference.
+export const homeChanges: readonly ChangeContract[] = Object.freeze([
+  ...rootChanges,
+  defineChange({ documentAction: "text.replaceInRoot" }),
+  defineChange({ documentAction: "docx.replaceInRoot" }),
+  defineChange({ documentAction: "pptx.replaceInRoot" }),
+]);

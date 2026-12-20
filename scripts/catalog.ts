@@ -1,8 +1,11 @@
+import { assertEligibleCounterparts } from "./catalog/eligibility.ts";
 import { calendarDelegation, contactDelegation, sharedCalendar, sharedContacts } from "./catalog/provenance-delegated.ts";
 import { reviewedVersions } from "./catalog/resolution-versions.ts";
 import { selfEvidence } from "./catalog/provenance-self.ts";
 import { modelIndex } from "./catalog/provenance-models.ts";
 import assert from "node:assert/strict";
+import { callDelegationNotice } from "./catalog/areas/cross-workload.evidence.ts";
+import { copyAliases } from "./catalog/resolution-copy.ts";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
@@ -11,7 +14,7 @@ import { join } from "node:path";
 import { projectionIndex, type ProjectionIndex } from "./catalog/provenance-projection.ts";
 import { functionSchema, functionEvidence } from "./catalog/provenance-functions.ts";
 import { documentationSource, families, type Area, type Evidence, type Source } from "./catalog/families.ts";
-import { extraChanges, evidenceReads } from "../packages/graph/src/registry.ts";
+import { evidenceChanges, evidenceReads } from "../packages/graph/src/registry.ts";
 import { resolvePending, resolveSources, trustedChanges, trustedReads, verifyCoverage, verifyPrerequisites, type Resolution } from "./catalog/resolution.ts";
 import { calendarEvidence, ownRootEvidence, placeEvidence, messageAttachmentEvidence, sharedInboxEvidence, noteEvidence, resourceEvidence, siteEvidence } from "./catalog/provenance-resources.ts";
 import { comparisons, entryPoints, reviewGroups } from "./catalog/resolution-groups.ts";
@@ -168,7 +171,9 @@ export function inventory(
         Array.isArray(value) ? value.map(p => object(p).name ?? object(p).$ref) : []);
       const body = Boolean(object(operation).requestBody);
       emit({ ...row, purpose: allow?.purpose, documentation: evidence, parameters, body });
-      const auxiliary = allow?.purpose === "mail-effect" && method === "GET" && operationId === "me.GetMailFolders";
+      const auxiliary = version === "v1.0" && method === "GET" && (
+        (allow?.purpose === "mail-effect" && operationId === "me.GetMailFolders") ||
+        (allow?.purpose === "mail" && operationId === "me.GetMessages"));
       const sink = status === "review" ? pendingSources?.sources : auxiliary ? pendingSources?.auxiliary : undefined;
       if (sink) {
         assert(parameters.every(p => typeof p === "string"), "invalid parameter evidence");
@@ -261,6 +266,8 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
   const file = (name: string) => readFileSync(join(resourceDir("v1.0"), name), "utf8");
   const functionLinks = functionEvidence(evidence, file("excel.md"), file("workbook.md"),
     file("../../../concepts/excel-use-functions.md"), file("../../../concepts/workbook-best-practice.md"));
+  copyAliases(file("mailfolder.md"));
+  callDelegationNotice(file("../../includes/call-delegation-deprecation.md"));
   const sharedMailLinks = sharedInboxEvidence(file("../../../concepts/outlook-share-messages-folders.md"));
   const sharedContactLinks = contactDelegation(file("../../../concepts/" + sharedContacts + ".md"));
   for (const { source } of [...functionLinks, ...sharedMailLinks, ...sharedContactLinks]) pageScopes.set(source.id, source.scopes);
@@ -326,7 +333,7 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
   const groups = families(areas, [...reviewed.sources, ...resourceSources]);
 
   const reads = trustedReads(evidenceReads);
-  const transports = [...reads, ...trustedChanges(extraChanges, reads)];
+  const transports = [...reads, ...trustedChanges(evidenceChanges, reads)];
   verifyPrerequisites(transports);
   const available = new Set(resourcePages.keys());
   const all = resolveSources(groups, pageScopes, transports, proofs, evidence.auxiliary);
@@ -338,6 +345,7 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
   // Preserve exclusion conflicts above. Rebuild comparison hints only among
   // the remaining pending sources so every cited sibling stays unresolved.
   const decisions = resolvePending(alternates, reviewed, available);
+  assertEligibleCounterparts([...decisions, ...resourceDecisions]);
   const reuses = all.filter(d => d.kind === "reuse");
   assert.equal(decisions.length, sources.length, "incomplete source accounting");
   if (mode === "--groups") return {
@@ -358,6 +366,7 @@ async function check(stable: string, beta: string, archive: string, mode?: strin
     const resources = (v: string) => root + "/api-reference/" + v + "/resources";
     const permissions = root + "/" + lock.docs.permissions;
     execFileSync("tar", ["-xzf", "-", "-C", dir, permissions, ...versions.map(api), ...versions.map(tables), ...versions.map(resources),
+      root + "/api-reference/includes/call-delegation-deprecation.md",
       ...[sharedCalendar, sharedContacts].map(slug => root + "/concepts/" + slug + ".md"),
       root + "/concepts/outlook-share-messages-folders.md", root + "/concepts/excel-use-functions.md", root + "/concepts/workbook-best-practice.md"], {
       input: verify(readFileSync(archive), lock.docs),
