@@ -26,30 +26,38 @@ function decode(value: unknown, limit: number) {
   return parseUniqueJSON(value);
 }
 
-export function bridge(grant: GraphGrant, mail: Pick<MailReader, "read">, reads: string[],
+export function bridge(grant: GraphGrant, mail: Pick<MailReader, "read" | "pageExpiry">, reads: string[],
   controller: AbortController, deadline: number, access = programAccess()) {
   const { signal } = controller;
   const pending = new Set<string>();
   let calls = 0, attempts = 0, active = 0, bytes = 0;
   let complete = true;
+  let expiresAt = Infinity;
+  // An alternative producer may keep the operation eligible when the issuer
+  // of a particular reference is revoked. Pin the effective read set as well.
+  const direct = access(grant).direct;
 
   function recheck() {
-    if (signal.aborted || Date.now() >= deadline) throw new GraphError("unavailable");
+    if (signal.aborted || Date.now() >= Math.min(deadline, expiresAt)) throw new GraphError("unavailable");
     grant.recheck();
     const allowed = access(grant);
-    if (!reads.every(op => allowed.has(op))) throw new GraphError("unavailable");
+    if (Array.from(direct).some(id => !allowed.direct.has(id)) || !reads.every(op => allowed.has(op))) throw new GraphError("unavailable");
   }
 
   // Count transport retries independently and check after any token renewal, before fetch.
   const scoped = (authority: string): GraphGrant => ({
-    ...grant, recheck,
+    ...grant, recheck, rights: grant.rights.filter(right => direct.has(right.id)),
     dispatch(id, prepare) {
       recheck();
       if (id !== authority) throw new GraphError("unavailable");
       if (++attempts > 8) throw new GraphError("throttled");
       return grant.dispatch(id, bearer => {
         recheck();
-        return prepare(bearer);
+        const start = prepare(bearer);
+        return () => {
+          recheck();
+          return start();
+        };
       });
     },
   });
@@ -64,12 +72,17 @@ export function bridge(grant: GraphGrant, mail: Pick<MailReader, "read">, reads:
         if (!reads.includes(op)) throw new GraphError("unavailable");
         active++;
         const authority = operations.find(action => action.op === op)?.right ?? op;
-        const page = await mail.read(scoped(authority), op, args, cursor, signal);
+        const page = await mail.read(scoped(authority), op, args, cursor, signal, expiresAt);
+        expiresAt = Math.min(expiresAt, mail.pageExpiry(page));
         active--;
         recheck();
         const json = JSON.stringify(page);
         bytes += Buffer.byteLength(json);
         if (bytes > 131072) throw new GraphError("too_large");
+        // A complete response to a range request can still be a partial file.
+        if (page.items.some(item => item.truncated === true ||
+          (op === "files.textRange" &&
+            (item.offset !== 0 || args.length !== item.total)))) complete = false;
         if (cursor && !pending.delete(cursor)) complete = false;
         if (page.cursor) pending.add(page.cursor);
         else if (!page.complete) complete = false;

@@ -1,3 +1,4 @@
+import { reviewedProgramRead } from "./program-reads.ts";
 import { createHash } from "node:crypto";
 import type { Right } from "@m365mcp/broker/src/grants.ts";
 import { reachable } from "@m365mcp/broker/src/reachability.ts";
@@ -26,19 +27,16 @@ export function canRun(grant: Pick<GraphGrant, "rights">): boolean {
 
 // The deployment's reviewed selection must explicitly include each of these
 // operations. Adding a contract to the direct reader alone never opts it in.
-const supported = new Set([
-  "calendar.groups.list", "calendar.groups.get", "calendar.personal.default", "calendar.personal.events",
-  "people.contacts.list", "people.contacts.get",
-  "tasks.todo.lists", "tasks.todo.list", "tasks.todo.tasks", "tasks.todo.task",
-]);
-
 export function programSupported({ operation, right, transport }: ReadContract) {
-  return supported.has(operation.op) && operation.op === right.id && right.revision === "1" &&
-    right.effect === "read" && transport.method === "GET" && transport.version === "v1.0";
+  const { op, topic } = operation;
+  return op === right.id && right.effect === "read" && transport.authority === op &&
+    (transport.method === "GET" || (op === "calendar.availability.schedule" &&
+      transport.method === "POST" && transport.path === "/me/calendar/getSchedule")) &&
+    reviewedProgramRead(op) === [topic, right.revision, right.limits].join(":");
 }
 
 export function programReadName(op: string) {
-  return supported.has(op) || operations.some(action => action.op === op);
+  return !!reviewedProgramRead(op) || operations.some(action => action.op === op);
 }
 
 export function programPermissions(programReads: readonly ReadContract[]): Right[] {
@@ -68,13 +66,18 @@ export type ProgramSelection = { programReads: Reads; reads: Reads };
 export function programAccess(programReads: Reads = [], reads: Reads = programReads) {
   const permissions = programPermissions(programReads);
   if (programReads.some(c => !reads.includes(c))) throw Error("Unregistered program read");
-  const expected = [...reads.map(c => c.right), ...permissions];
+  const expected: Right[] = [...reads.map(c => c.right), ...permissions];
+  const targets = programReads.map(({ operation: { op, topic } }) => [op, topic + ".programs"] as const);
   return (grant: Access) => {
-    const allowed = new Set<string>();
-    if (canRun(grant)) for (const action of operations) allowed.add(action.op);
-    if (!permissions.length) return allowed;
+    const direct = new Set<string>();
+    const allowed = Object.assign(new Set<string>(), { direct });
     const actual = new Map(grant.rights.map(r => [r.id, r]));
-    if (actual.size !== grant.rights.length) return new Set<string>();
+    if (actual.size !== grant.rights.length) return allowed;
+    if (canRun(grant)) {
+      direct.add(read.id);
+      for (const action of operations) allowed.add(action.op);
+    }
+    if (!permissions.length) return allowed;
     const effective = reachable(expected.filter((r: Right) => {
       const active = actual.get(r.id);
       return active && active.revision === r.revision && active.effect === r.effect &&
@@ -82,8 +85,9 @@ export function programAccess(programReads: Reads = [], reads: Reads = programRe
         active.scopes.length === r.scopes.length && r.scopes.every(scope => active.scopes.includes(scope));
     }), "selected");
     const ids = new Set(effective.map(r => r.id));
-    for (const { operation: { op, topic } } of programReads) {
-      if (ids.has(op) && ids.has(topic + ".programs")) allowed.add(op);
+    for (const right of effective) if (right.mode === undefined) direct.add(right.id);
+    for (const [op, permission] of targets) {
+      if (direct.has(op) && ids.has(permission)) allowed.add(op);
     }
     return allowed;
   };

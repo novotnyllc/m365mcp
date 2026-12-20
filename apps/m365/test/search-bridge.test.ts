@@ -5,7 +5,7 @@ import { extraReads } from "@m365mcp/graph/src/registry.ts";
 import { searchOperation } from "@m365mcp/graph/src/search.ts";
 import type { GraphGrant } from "@m365mcp/graph/src/transport.ts";
 import { bridge, program } from "../src/bridge.ts";
-import { canRun, programRight } from "../src/program-policy.ts";
+import { canRun, programAccess, programRight, programSupported } from "../src/program-policy.ts";
 
 test("mail programs cannot declare or invoke cross-search, even with every typed read selected", async () => {
   const grant: GraphGrant = {
@@ -21,12 +21,17 @@ test("mail programs cannot declare or invoke cross-search, even with every typed
   assert.equal(Object.hasOwn(spec, "js"), false);
   const input = { rev: grant.rev, code: "return {data:1}", reads: ["mail.search"] };
   assert.equal(program.safeParse(input).success, true);
+  const allowed = programAccess(extraReads.filter(programSupported), extraReads)(grant);
   let calls = 0;
   for (const op of [spec.op, "meetings.recordings.list", "files.drives.list", "unknown"]) {
-    assert.equal(program.safeParse({ ...input, reads: [op] }).success, false);
-    assert.equal(program.safeParse({ ...input, reads: [...input.reads, op] }).success, false);
+    for (const reads of [[op], [...input.reads, op]]) {
+      const parsed = program.safeParse({ ...input, reads });
+      if (op === spec.op || op === "unknown") assert.equal(parsed.success, false);
+      assert.equal(parsed.success && parsed.data.reads.every(id => allowed.has(id)), false);
+    }
     const controller = new AbortController();
     const guest = bridge(grant, {
+      pageExpiry: () => Infinity,
       async read() {
         calls++;
         return { items: [{ title: "hidden" }], complete: true };
