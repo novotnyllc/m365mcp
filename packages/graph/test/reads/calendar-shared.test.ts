@@ -270,3 +270,25 @@ for (const [op, series] of [["calendar.shared.view", false], ["calendar.shared.i
     await assert.rejects(reader.read(grant, op, args));
   });
 }
+
+test("shared calendar filtering never returns hidden counts or advances an invalid continuation", async t => {
+  const { reader, grant, locate, respond, store } = fixture(t);
+  const args = await locate();
+  const size = store.size;
+  respond({ value: restricted, "@odata.count": 123 });
+  assert.deepEqual(await reader.read(grant, events, args), { items: [], complete: true });
+  assert.equal(store.size, size);
+
+  const next = new URL("https://graph.microsoft.com" + calendarPath + "/events");
+  next.searchParams.set("$select", eventSelect + ",sensitivity");
+  next.searchParams.set("$top", "5");
+  next.searchParams.set("$skip", "4");
+  respond({ value: restricted, "@odata.nextLink": next.href.replace(member.id, other.id) });
+  await assert.rejects(reader.read(grant, events, args), { code: "provider_error" });
+  assert.equal(store.size, size);
+
+  respond({ value: [row, ...restricted], "@odata.nextLink": next.href, "@odata.count": 123 });
+  const page = await reader.read(grant, events, args);
+  assert.ok(page.cursor);
+  assert.deepEqual(page, { items: [{ ...summary, id: reference(page) }], cursor: page.cursor, complete: false });
+});

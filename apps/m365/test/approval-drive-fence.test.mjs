@@ -191,6 +191,7 @@ async function crossAction(t) {
   const account = await connect(["files.drives.list", children, add.right.id]);
   const drive = (await account.read("files.drives.list")).items[0].id;
   const item = { id: "01BOOK", name: "Budget.xlsx", size: 128, file: { mimeType: documentMime.xlsx },
+    createdBy: { user: { id: oid } }, lastModifiedBy: { user: { id: oid } },
     parentReference: { driveId, id: root.id, path: "/drive/root:" }, eTag: '"v1"', cTag: '"c1"',
     sharepointIds: root.sharepointIds };
   const read = f.graph;

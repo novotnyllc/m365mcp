@@ -8,6 +8,7 @@ import { mailDeltaLink, mailNextLink } from "./mail-delta.ts";
 import { isTaskDelta, taskDeltaLink } from "./task-data.ts";
 import { readMedia, type MediaCall } from "./media.ts";
 import { memberDigest } from "./shared-mail.ts";
+import { tagUser } from "./teams-text.ts";
 import { libraryInput, libraryReceipts } from "./file-locations.ts";
 import { namedRoot } from "./root-name.ts";
 import { checkNamedFile, listedEvidence, namedFile, rootChecks, rootEvidence } from "./file-evidence.ts";
@@ -424,6 +425,8 @@ export class MailReader {
     const pageable = !step.single && step.method === "GET" && !workbook && !memberLookup;
     const { tid, oid } = grant.identity;
     const library = "library" in step ? step.library : undefined;
+    const selectedUser = op === "teams.tagMember" && proof?.tagUsers.get("memberId");
+    if (op === "teams.tagMember" && !selectedUser) throw new GraphError("invalid_arguments");
     const location = library && libraryInput(library, proof);
     const binding = JSON.stringify([grant.lineage, grant.generation, grant.revision, grant.rev, grant.policyVersion,
       tid, oid, grant.clientId, right.id, right.revision, extra ? transportRevision : read.revision, op, step.url.href,
@@ -516,6 +519,7 @@ export class MailReader {
     const seen = page.seen + rows.length;
     const capped = op === "mail.search" && seen >= 1000;
     const selected = "constrain" in step ? step.constrain(rows) : rows;
+    if (selectedUser && tagUser(data, tid) !== selectedUser) throw new GraphError("provider_error");
     const libraries = library && libraryReceipts(library, selected, resolved ?? {}, tid, location);
     const result: Page = { items: selected.map(row => step.project(row, page.series)), complete: link === undefined && !capped };
     if (input && refs?.itemKey && refs.consumes?.[refs.itemKey]) {
@@ -530,6 +534,7 @@ export class MailReader {
       recheck();
       await issueReferences(grant, this.#storeFor(grant), extra.right, refs.produces, refs.parents, resolved,
         result.items, { expiresAt, recheck, ancestors: proof?.ancestors ?? [] }, selected.map((row, index) => ({
+          tagUser: op === "teams.tagMembers" ? tagUser(row, tid) : undefined,
           ...libraries?.[index],
           root: refs.rootEvidence ? rootEvidence(row, tid, String(resolved.driveId)) : undefined,
           peer: memberLookup ? memberDigest(row, grant.identity) : undefined,

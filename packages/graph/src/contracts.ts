@@ -9,6 +9,7 @@ import { checkLibrarySite, libraryItem, pagePart, sitePolicy, siteQuery } from "
 import { mailDeltaRow, mailDeltaSelect, validateMailDelta } from "./mail-delta.ts";
 import { libraryPolicy, type Library } from "./file-locations.ts";
 import { groupMailPolicy } from "./group-mail.ts";
+import { reportingUsers } from "./shared-people.ts";
 import { sharedPolicy, type Workload } from "./shared-peer.ts";
 import { inboxSegment, mailboxProbe, memberAccount, memberDigest, memberFields, sharedMailPolicy } from "./shared-mail.ts";
 import { attachmentHelpers, attachmentParent } from "./attachment-parent.ts";
@@ -602,6 +603,9 @@ export function defineRead(descriptor: ReadSpec) {
     const sharedCalendar = spec.method === "GET" ? spec.calendarShared : undefined;
     function constrain(rows: unknown[]) {
       if (scheduled) return scheduled.order(rows);
+      if (spec.documentation === "user-list-manager" || spec.documentation === "user-list-directreports") {
+        return reportingUsers(rows, args.userId ?? identity?.oid, single);
+      }
       if (memberLookup && rows.length > 1) throw new GraphError("provider_error");
       if (spec.method === "GET" && spec.customContactFolder && !single) return rows.filter(row => {
         const role = property(row, ["wellKnownName"]);

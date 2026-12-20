@@ -79,7 +79,10 @@ export function memberAccount(identity: Identity | undefined, user?: unknown) {
 export function memberDigest(row: unknown, identity?: Identity) {
   if (!object(row) || row.userType !== "Member" || row.externalUserState !== null || row.creationType !== null ||
       !identifiers.guid.safeParse(row.id).success || !smtp.safeParse(row.mail).success ||
-      Object.hasOwn(row, "@odata.nextLink") || Object.hasOwn(row, "@odata.deltaLink")) throw new GraphError("provider_error");
+      (row["@odata.type"] !== undefined && row["@odata.type"] !== "#microsoft.graph.user") ||
+      ["@odata.nextLink", "@odata.deltaLink", "@removed", "value", "error"].some(key => Object.hasOwn(row, key))) {
+    throw new GraphError("provider_error");
+  }
   memberAccount(identity, row.id);
   return createHash("sha256").update(JSON.stringify([row.id, row.mail])).digest("base64url");
 }
