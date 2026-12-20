@@ -98,16 +98,17 @@ export function programs(sql: SqlStorage, env: ProgramEnv, mail: Pick<MailReader
       let call: Promise<string> | undefined;
       let result: unknown;
       try {
+        const limits = { cpuMs: 50, subRequests: 10 };
         const worker = LOADER.load({
           compatibilityDate: "2026-12-17",
           compatibilityFlags: ["rpc_dispose_cancels_call", "enable_abortsignal_rpc",
             "disallow_importable_env", "no_nodejs_compat", "no_nodejs_compat_v2"],
-          globalOutbound: null, env: {}, limits: { cpuMs: 50, subRequests: 10 },
+          globalOutbound: null, env: {}, limits,
           mainModule: "main.js", modules: {
             "main.js": main, "program.js": "export default async function(read) {\n" + code + "\n}",
           },
         });
-        call = worker.getEntrypoint<Guest>().run(run.read);
+        call = worker.getEntrypoint<Guest>(undefined, { limits }).run(run.read);
         const canceled = new Promise<never>((_, reject) => {
           const cancel = () => reject(new GraphError("unavailable"));
           if (controller.signal.aborted) cancel();
