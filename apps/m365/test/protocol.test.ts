@@ -3,24 +3,15 @@ import { test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Grant } from "@m365mcp/broker/src/oauth.ts";
-import { rights, plan } from "@m365mcp/graph/src/mail.ts";
-import type { CursorStore, MailReader } from "@m365mcp/graph/src/transport.ts";
 import { mcp } from "../src/mcp.ts";
 
 const url = new URL("https://example.test/mcp");
 const account: Grant = {
   identity: { tid: "tenant", oid: "subject", name: "Sam", email: "sam@a.example", nickname: "Example" },
-  rev: "revision-one", profileId: "pr_first", lineage: "first", clientId: "client", generation: 1,
-  revision: 1, policyVersion: "p", rights, eligible: [{ ...rights[0], status: "on" }],
+  profileId: "pr_first", lineage: "first", clientId: "client", generation: 1, scopes: ["Mail.Read"],
   recheck() {},
   dispatch() { throw new Error("unexpected dispatch"); },
-  approvalLink() { throw new Error("unexpected approval"); },
 };
-const unused: CursorStore = {
-  put() { throw new Error("unexpected write"); },
-  get() { throw new Error("unexpected read"); },
-};
-const noReads: Pick<MailReader, "read"> = { read() { throw new Error("unexpected read"); } };
 const headers = {
   Accept: "application/json, text/event-stream", "Content-Type": "application/json",
   "MCP-Protocol-Version": "2025-06-18",
@@ -30,12 +21,12 @@ const meta = {
   "io.modelcontextprotocol/clientCapabilities": {},
   "io.modelcontextprotocol/clientInfo": { name: "test", version: "1" },
 };
-function post(body: unknown, extra = {}, grant = account, mail = noReads) {
+function post(body: unknown, extra = {}, grant = account) {
   const request = new Request(url, {
     method: "POST", headers: { ...headers, ...extra },
     body: typeof body === "string" ? body : JSON.stringify(body),
   });
-  return mcp(request, grant, mail, unused);
+  return mcp(request, grant);
 }
 function request(method: string, params = {}) {
   return { jsonrpc: "2.0", id: 1, method, params };
@@ -53,7 +44,7 @@ async function json(res: Promise<Response>, expected = 200) {
 test("SDK Streamable HTTP initialization, list, and closed profile with no session", async () => {
   const client = new Client({ name: "test", version: "1" });
   const transport = new StreamableHTTPClientTransport(url, {
-    fetch: (input, init) => mcp(new Request(input, init), account, noReads, unused),
+    fetch: (input, init) => mcp(new Request(input, init), account),
   });
   try {
     await client.connect(transport);
@@ -84,15 +75,15 @@ test("Codex handshake without version header and private read-only listing", asy
     method: "POST", headers: { Accept: headers.Accept, "Content-Type": "application/json" },
     body: JSON.stringify(request("initialize", params)),
   });
-  const { result } = await json(mcp(init, account, noReads, unused));
+  const { result } = await json(mcp(init, account));
   assert.equal(result.protocolVersion, params.protocolVersion);
   assert.equal(result.capabilities.experimental["codex/tool-catalog-cache"].cacheable, false);
   assert.equal((await post({ jsonrpc: "2.0", method: "notifications/initialized" })).status, 202);
   const list = request("tools/list", { _meta: { "openai/readOnly": true } });
-  assert.match(JSON.stringify(await json(post(list))), /mail\.messages/);
-  const other = { ...account, rights: [], eligible: [], profileId: "pr_other",
+  assert.match(JSON.stringify(await json(post(list))), /sam@a.example/);
+  const other = { ...account, scopes: ["User.Read"], profileId: "pr_other",
     identity: { tid: "different", oid: "same", name: "<unsafeLabel>\n", nickname: "evil\u202e" } };
-  assert.doesNotMatch(JSON.stringify(await json(post(list, {}, other))), /sam@|mail\.messages|unsafeLabel|evil/);
+  assert.doesNotMatch(JSON.stringify(await json(post(list, {}, other))), /sam@|unsafeLabel|evil/);
   const profile = await json(post(tool("get_me", {}), {}, other));
   assert.deepEqual(profile.result.structuredContent, { id: "pr_other" });
 });
@@ -127,8 +118,8 @@ test("per-request negotiation and header/body consistency", async () => {
   assert.equal((await post(request("ping"), { "Content-Type": "text/plain" })).status, 415);
 });
 
-test("closed inputs and matching revision precede all workload reads", async () => {
-  const args = { rev: account.rev, op: "mail.search", args: { query: "invoice" } };
+test("closed inputs, local discovery and disabled guest code never dispatch a request", async () => {
+  const args = { path: "/v1.0/me/messages" };
   const execute = (input: object) => tool("microsoft365_execute", input);
   for (const body of [
     [execute(args)], { ...execute(args), account: "other" }, request("tools/list", { tenant: "other" }),
@@ -137,32 +128,76 @@ test("closed inputs and matching revision precede all workload reads", async () 
     '{"jsonrpc":"2.0","id":1,"method":"ping","meth\\u006fd":"tools/list"}',
   ]) await json(post(body), 400);
   for (const body of [
-    tool("get_me", { account: "other" }), tool("microsoft365_discover", { op: "mail.get", topic: "mail.messages" }),
-    execute({ ...args, profileId: "pr_other" }), execute({ ...args, code: "x", reads: [] }),
-    execute({ ...args, intent: "send" }), execute({ ...args, rev: "sibling" }),
-    execute({ rev: account.rev, code: "x", reads: [] }), execute({ ...args, cursor: "short" }),
+    tool("get_me", { account: "other" }), tool("microsoft365_discover", { op: "mail.get" }),
+    execute({ ...args, profileId: "pr_other" }), execute({ code: "return {data: 1}" }),
+    execute({ ...args, intentId: "x" }), execute({ ...args, rev: "sibling" }),
+    execute({ ...args, headers: { Authorization: "x" } }), execute({ path: "https://example.test/v1.0/me" }),
   ]) assert.equal((await json(post(body))).result.isError, true);
-  const mail: Pick<MailReader, "read"> = {
-    async read(grant, op, input) {
-      assert.equal(grant, account);
-      plan(op, input);
-      return { items: [], complete: true };
-    },
+  const { result } = await json(post(tool("microsoft365_discover", {query: "messages"})));
+  assert.deepEqual(result.structuredContent.scopes, ["Mail.Read"]);
+  assert.deepEqual(JSON.parse(result.content[0].text), result.structuredContent);
+  assert.ok(result.structuredContent.endpoints.length > 0);
+  assert.doesNotMatch(JSON.stringify(await json(post(request("tools/list")))), /intentId|approvalUrl|JavaScript/);
+});
+
+test("writes dispatch once with selected delegated credentials, including errors and unknown outcomes", async t => {
+  const calls: Request[] = [];
+  const replies: Array<Response | Error> = [
+    Response.json({ id: "created" }, { status: 201 }), new Response(null, { status: 204 }),
+    Response.json({ error: { code: "denied" } }, { status: 403 }),
+    Response.json({}, { status: 429, headers: { "retry-after": "3" } }), new Error("network lost"),
+  ];
+  t.mock.method(globalThis, "fetch", async (req: Request) => {
+    calls.push(req);
+    const next = replies.shift();
+    if (next instanceof Error) throw next;
+    return next;
+  });
+  let valid = true, sent = 0;
+  const actor: Grant = {
+    ...account, scopes: ["Mail.ReadWrite"], recheck() { if (!valid) throw new Error("withdrawn"); },
+    dispatch(prepare) { sent++; return prepare("fixture-secret")(); },
   };
-  const extra = execute({ ...args, args: JSON.parse('{"query":"invoice","__proto__":{}}') });
-  assert.equal((await json(post(extra, {}, account, mail))).result.isError, true);
-  const result = await json(post(execute(args), {}, account, mail));
-  assert.deepEqual(JSON.parse(result.result.content[0].text), { items: [], complete: true });
-  let active = true;
-  const withdrawn = { ...account, recheck() { if (!active) throw Error("withdrawn"); } };
-  await assert.rejects(post(execute(args), {}, withdrawn, {
-    async read() { active = false; return { items: [{ body: "late" }], complete: true }; },
-  }), /withdrawn/);
+  const run = async (input: object, readOnly = false) => (await json(post(request("tools/call", {
+    name: "microsoft365_execute", arguments: input, _meta: { "openai/readOnly": readOnly },
+  }), {}, actor))).result;
+  const draft = { path: "/v1.0/me/messages", method: "POST", body: { subject: "Draft" } };
+  assert.equal((await run(draft, true)).isError, true);
+  assert.equal(sent, 0);
+  const created = await run(draft);
+  assert.deepEqual(created.structuredContent.body, { id: "created" });
+  assert.equal(created.structuredContent.status, 201);
+  assert.deepEqual(JSON.parse(created.content[0].text), created.structuredContent);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]?.headers.get("authorization"), "Bearer fixture-secret");
+  assert.deepEqual(await calls[0]?.json(), draft.body);
+  const removed = await run({method: "DELETE", path: "/beta/me/messages/created"});
+  assert.equal(removed.structuredContent.status, 204);
+  assert.equal(removed.structuredContent.body, null);
+  assert.equal(calls[1]?.url, "https://graph.microsoft.com/beta/me/messages/created");
+  for (const status of [403, 429]) {
+    const result = await run({ path: "/v1.0/me/drive" });
+    assert.equal(result.structuredContent.status, status);
+    assert.equal(result.isError, true);
+  }
+  const uncertain = await run(draft);
+  assert.equal(uncertain.isError, true);
+  assert.doesNotMatch(JSON.stringify(uncertain), /network lost|fixture-secret/);
+  assert.equal(sent, 5);
+  assert.equal(calls.length, 5);
+  assert.deepEqual(calls.map(c => c.method), ["POST", "DELETE", "GET", "GET", "POST"]);
+  const revoked: Grant = { ...actor, async dispatch(prepare) {
+    replies.push(Response.json({ body: "private" }));
+    const result = await actor.dispatch(prepare);
+    valid = false;
+    return result;
+  }};
+  await assert.rejects(post(tool("microsoft365_execute", {path: "/v1.0/me/messages"}), {}, revoked), /withdrawn/);
 });
 
 test("display snapshots change independently of profile identity and never route a request", async () => {
   const revised = {
-    ...account, generation: 2, rev: "new-revision",
+    ...account, generation: 2,
     identity: { ...account.identity, name: "新".repeat(80), nickname: "組".repeat(80), email: "a@b.example" },
   };
   const result = await json(post(tool("get_me", {}), {}, revised));
@@ -174,7 +209,7 @@ test("display snapshots change independently of profile identity and never route
   assert.ok(list.result.tools[1].description.includes(revised.identity.nickname));
   assert.doesNotMatch(JSON.stringify(list), /sam@|pr_first|new-revision/);
   const stale = await json(post(tool("microsoft365_execute", {
-    op: "mail.list", args: {}, rev: account.rev,
+    op: "mail.list", args: {},
   }), {}, revised));
   assert.equal(stale.result.isError, true);
 });
