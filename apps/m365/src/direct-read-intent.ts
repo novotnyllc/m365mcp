@@ -195,17 +195,24 @@ function people(q: string, self: boolean) {
 function teams(q: string, self: boolean) {
   const channel = /\b(?:channel|canal)\b|チャネル/.test(q);
   const member = /\b(?:members?|miembros?)\b|メンバー/.test(q);
+  const chat = /\bchat\b|チャット/.test(q);
+  const participant = /\b(?:participants?|participantes?)\b|参加者/.test(q);
+  const role = /\b(?:roles?|papel)\b|役割/.test(q);
+  if (participant && /\b(?:presence|presencia)\b|プレゼンス/.test(q) &&
+      /\b(?:communications|comunicaciones)\b|コミュニケーション/.test(q)) {
+    // Only a participant selected from a chat can supply this reference.
+    // Return a terminal miss rather than falling through to another source.
+    const other = channel || /\b(?:meeting|webinar|town hall|reunion|seminario web|asamblea)\b|会議|ウェビナー|タウンホール/.test(q);
+    const inChat = /\bchat participants?\b|\bparticipants? (?:in|of|from) (?:a |the |this |my )?(?:teams )?chat\b/.test(q) ||
+      /\bparticipantes? (?:del|de|en) (?:un |el |este |mi )?chat\b|チャット(?:内の|の)?参加者/.test(q);
+    return inChat && !other ? 'teams.participantStatus' : null;
+  }
   if (channel && /\b(?:reply|replies|replying|respuesta|responde)\b|返信/.test(q)) return;
   if (channel && /\b(?:tags?|etiquetas?)\b|タグ/.test(q)) {
     if (/^(?:please |por favor )?(?:tag|mention|etiqueta|menciona) |タグ付け|メンションして/.test(q)) return null;
     if (member) return /\b(?:members|miembros)\b|一覧/.test(q) ? 'teams.channelTagMembers' : 'teams.channelTagMember';
     return /tags|etiquetas|一覧/.test(q) ? 'teams.channelTags' : 'teams.channelTag';
   }
-  const chat = /\bchat\b|チャット/.test(q);
-  const participant = /\b(?:participants?|participantes?)\b|参加者/.test(q);
-  const role = /\b(?:roles?|papel)\b|役割/.test(q);
-  if (participant && /presence|presencia|プレゼンス/.test(q) && /communications|comunicaciones|コミュニケーション/.test(q))
-    return 'teams.participantStatus';
   if (chat && participant && /participant.s teams|teams of|equipos de|所属チーム/.test(q)) return 'teams.participantTeams';
   if (chat && self) {
     if (channel) return null;
