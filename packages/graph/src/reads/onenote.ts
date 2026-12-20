@@ -1,3 +1,4 @@
+import { noteResourceSpec } from "../onenote-resource.ts";
 import { defineRead, type ReadContract } from "../contracts.ts";
 
 // Notes.Read covers this whole read flow without granting creation. The Owner
@@ -260,3 +261,23 @@ export const reads: readonly ReadContract[] = [
     binary: "noteText", fields: { text: "string" },
   }),
 ];
+
+// Evidence only. The application reviews each new resource grant separately.
+const resourceExample = { ...byNotebook.example, ...bySection.example, ...byPage.example, index: 1, image: false };
+const resourceTerms = "OneNote attachment plain text image JPEG archivo adjunto imagen texto 添付ファイル 画像 テキスト";
+const resourceDescription = " Choose image=true for a small JPEG or false for a plain text file. Count images and files from 1 to 10 in page order.";
+export const resourceReads: readonly ReadContract[] = Object.freeze([
+  defineRead({
+    ...item, ...noteResourceSpec(false), topic: "onenote.pages",
+    label: { en: "Read a OneNote attachment or image", es: "Leer un adjunto o una imagen de OneNote", ja: "OneNote の添付ファイルや画像を読む" },
+    description: "Read one item on a page in a direct section of a notebook you own." + resourceDescription,
+    terms: resourceTerms, example: resourceExample,
+  }),
+  defineRead({
+    ...sharedItem, ...noteResourceSpec(true), topic: "onenote.sharedPages",
+    label: { en: "Read a shared OneNote attachment or image", es: "Leer un adjunto o una imagen compartidos de OneNote",
+      ja: "共有 OneNote の添付ファイルや画像を読む" },
+    description: "Read one item on a page in a direct section of a notebook shared with you." + resourceDescription,
+    terms: "shared compartidos 共有 " + resourceTerms, example: resourceExample,
+  }),
+]);
