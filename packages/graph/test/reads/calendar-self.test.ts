@@ -20,7 +20,7 @@ const master = { id: "Event=", type: "seriesMaster", isAllDay: false, isCancelle
 const instance = { ...master, id: "Exception=", seriesMasterId: master.id, type: "exception", originalStart: range.startDateTime };
 
 test("all signed-in calendar routes stay held, with a closed authority and selector", () => {
-  assert.equal(selfCalendarReads.length, 32);
+  assert.equal(selfCalendarReads.length, 34);
   for (const spec of selfCalendarSpecs()) {
     const read = selfCalendarReads.find(r => r.transport.id === spec.op);
     assert.ok(read && evidenceReads.includes(read) && !extraReads.includes(read));
@@ -31,15 +31,17 @@ test("all signed-in calendar routes stay held, with a closed authority and selec
     assert.equal(url.origin, "https://graph.microsoft.com");
     const self = spec.target === "users";
     assert.equal(url.pathname, "/" + spec.version + spec.path.replace("{user-id}", identity.oid)
+      .replace("{StartDateTime}", "2030-01-07T00:00:00.0000000").replace("{EndDateTime}", "2030-01-08T00:00:00.0000000")
       .replace("{calendarGroup-id}", "Group%3D").replace("{calendar-id}", "Calendar%3D").replace("{event-id}", "Event%3D"));
-    assert.equal(url.searchParams.has("$top"), spec.paging === "page");
-    assert.equal(url.searchParams.has("startDateTime"), "calendarWindow" in spec);
+    const reminder = spec.documentation === "user-reminderview";
+    assert.equal(url.searchParams.has("$top"), spec.paging === "page" && !reminder);
+    assert.equal(url.searchParams.has("startDateTime"), "calendarWindow" in spec && !reminder);
     assert.doesNotMatch(String(url.searchParams.get("$select")), /body|attendees|contentBytes|webLink/);
     assert.equal(read.right.scopes[0], spec.op.endsWith(".attachments") ? "Calendars.Read" : "Calendars.ReadBasic");
     assert.throws(() => read.plan({ ...args, userId: identity.oid }, identity));
     if (self) assert.throws(() => read.plan(args));
     for (const change of [{ ownCalendar: !self }, { path: "/users/{user-id}/calendar/events" + "/extra" },
-      { scope: "Calendars.Read.Shared" }, { fields: { subject: "string", body: "string" } }, { skipSelect: true }, { sharedResource: "calendar" }]) {
+      { scope: "Calendars.Read.Shared" }, { fields: { subject: "string", body: "string" } }, { skipSelect: !reminder }, { sharedResource: "calendar" }]) {
       assert.throws(() => defineRead(Object.assign({ ...spec, label, terms, example: args, description: "Test" }, change)));
     }
     if ("calendarWindow" in spec) assert.throws(() => read.plan({ ...args, endDateTime: "2030-02-08T00:00:00Z" }, identity));
@@ -180,5 +182,23 @@ test("group calendar reads cannot inherit another resource grant or lose their m
       assert.throws(() => defineRead(Object.assign({ ...spec, label, terms, example, topic: "calendar.membership",
         source: "Calendar", description: "Test" }, change)));
     }
+  }
+});
+
+test("metadata reminder views preserve exact named parameters and expose no identifiers or action references", async t => {
+  const { reader, grant, replies, calls } = setup(t);
+  const fields = { eventSubject: "Review", eventStartTime: master.start, eventEndTime: master.end, reminderFireTime: null };
+  for (const [op, target] of [["calendar.mailbox.reminders", "me"], ["calendar.self.reminders", "users/" + identity.oid]] as const) {
+    replies.push({ value: [{ ...fields, eventId: "Event=", eventLocation: "PRIVATE", eventWebLink: "PRIVATE", changeKey: "PRIVATE" }] });
+    const result = await reader.read(grant, op, range);
+    assert.equal(calls.at(-1)?.href, "https://graph.microsoft.com/v1.0/" + target +
+      "/reminderView(StartDateTime='2030-01-07T00:00:00.0000000',EndDateTime='2030-01-08T00:00:00.0000000')");
+    assert.deepEqual(result.items, [fields]);
+    const count = calls.length;
+    for (const patch of [{ endDateTime: "2030-01-08T00:00:00+01:00" }, { startDateTime: range.endDateTime },
+      { userId: identity.oid }, { limit: 100 }, { endDateTime: "2030-01-08T00:00:00Z')" }]) {
+      await assert.rejects(reader.read(grant, op, { ...range, ...patch }));
+    }
+    assert.equal(calls.length, count);
   }
 });

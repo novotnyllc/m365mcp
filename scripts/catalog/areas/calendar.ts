@@ -346,6 +346,12 @@ export function assertCalendarOperations(input: Evidence) {
     const row = sources.get(proof.sourceId);
     const page = proof.version + ":api/" + proof.documentation + ".md";
     const specific = input.pageScopes.get(page + "#" + proof.sourceId);
+    if (proof.documentation === "user-reminderview") {
+      assert(specific?.includes(proof.scope) && row?.kind === "operation" && row.path === proof.path &&
+        row.method === "GET" && row.selector === proof.target && row.documentation.includes(proof.documentation) &&
+        row.scopes.includes(proof.scope) && !input.unsupported?.has(page), "missing reminder metadata proof");
+      continue;
+    }
     const scope = proof.documentation === "calendar-get" ? specific : specific ?? input.pageScopes.get(page);
     assert(row?.kind === "operation" && row.method === "GET" && row.version === proof.version && !row.body &&
       row.id === row.version + ":" + row.operationId && row.path === proof.path && row.selector === proof.target &&

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { calendarViewEvidence, groupDeltaEvidence, unsupportedGroupEvents } from "./provenance-calendar.ts";
+import { calendarViewEvidence, groupDeltaEvidence, unsupportedGroupEvents, reminderOperationEvidence } from "./provenance-calendar.ts";
 
 test("the interactive mailbox view example proves exactly its stable URL with two required time bounds", () => {
   const sample = `provide the following required query parameters
@@ -67,5 +67,31 @@ GET /groups/{id}/calendar/events/delta
   assert.throws(() => groupDeltaEvidence(page, { ...input, operationEvidence: new Map() }));
   for (const path of ["/me/events/delta()", "/groups/{group-id}/calendarView/delta()", "/groups/{group-id}/events/{event-id}/instances/delta()"]) {
     assert.throws(() => groupDeltaEvidence(page, { ...input, sources: sources.map(s => ({ ...s, path })) }));
+  }
+});
+
+test("generated reminder reads require exact parameter casing, response, page scope and same-version pointer", () => {
+  for (const version of ["v1.0", "beta"]) {
+    const key = version + ":api/user-reminderview.md";
+    const sources = ["me", "users"].map(selector => {
+      const own = selector === "users";
+      const operationId = own ? "users.user.reminderView" : "me.reminderView";
+      const path = (own ? "/users/{user-id}" : "/me") + "/reminderView(StartDateTime='{StartDateTime}',EndDateTime='{EndDateTime}')";
+      const parameters = [...(own ? ["user-id"] : []), "StartDateTime", "EndDateTime",
+        ...["top", "skip", "search", "filter", "count"].map(name => "#/components/parameters/" + name)];
+      return { version, id: version + ":" + operationId, operationId, kind: "operation", method: "GET", path, selector, parameters,
+        topic: "Calendar", subgroup: "reminderView", scopes: [], documentation: [], body: false, unusual: true, grouped: [] } as const;
+    });
+    const url = "https://learn.microsoft.com/graph/api/user-reminderview?view=graph-rest-" + (version === "beta" ? "beta" : "1.0");
+    const input = { sources, pageScopes: new Map([[key, ["Calendars.ReadBasic"]]]),
+      apiRequests: new Map([[key, new Set(["GET /users/{}/reminderView(startDateTime={},endDateTime={})"])]]),
+      operationEvidence: new Map(sources.map(row => [row.id, { url }])),
+      groupSchemas: new Map(sources.map(row => [row.id, "44896ba5314cc45c9ff2edc21441d2a2991f018df764efa082cef1bb03c7bcd5"])) };
+    assert.equal(reminderOperationEvidence(version, input).length, 2);
+    for (const patch of [{ pageScopes: new Map() }, { operationEvidence: new Map() }, { groupSchemas: new Map() },
+      { apiRequests: new Map() }, { sources: sources.map(s => ({ ...s, parameters: s.parameters.slice(1) })) },
+      { sources: sources.map(s => ({ ...s, path: s.path.replace("EndDateTime", "endDateTime") })) }]) {
+      assert.throws(() => reminderOperationEvidence(version, { ...input, ...patch }));
+    }
   }
 });

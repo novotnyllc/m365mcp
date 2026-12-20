@@ -4,7 +4,7 @@ import { z } from "zod";
 import { GraphError, object, type Operation } from "./mail.ts";
 import { fieldName, identifier, identifiers, projection, type Fields } from "./projection.ts";
 import { validateAvailability, meetingPolicy, meetingQuery } from "./calendar-availability.ts";
-import { calendarChecks, calendarWindow, namedCalendar, schedulePolicy, scheduleQuery, smtp, smtpList, windowDays, occurrenceSegment, reminderLiteral, reminderSegment, windowPath } from "./calendar-guard.ts";
+import { calendarChecks, calendarWindow, namedCalendar, schedulePolicy, scheduleQuery, smtp, smtpList, windowDays, occurrenceSegment, reminderLiteral, reminderSegment, typedReminderSegment, windowPath } from "./calendar-guard.ts";
 import { accessSegment, checkHostedType, checkTeamsView, teamsMessage, tenantParticipant, validateTeams } from "./teams-text.ts";
 import { checkTaskContainer, isTaskDelta, taskContainerPolicy, taskRow, validateTaskData, type TaskData } from "./task-data.ts";
 import { checkLibrarySite, libraryItem, pagePart, sitePolicy, siteQuery } from "./site-guard.ts";
@@ -218,7 +218,7 @@ function parameters(spec: ReadSpec) {
     if (named && (segment === "root:" || segment === "{item-path}")) continue;
     if ((spec.method === "GET" ? spec.ownPlanner || spec.ownPeople || spec.ownCalendar : spec.ownAvailability) && segment === "{user-id}") continue;
     if (spec.method === "GET" && spec.teamsSelf && (segment === "{user-id}" || segment === accessSegment)) continue;
-    if (window === "utc" && (segment === occurrenceSegment || segment === reminderSegment)) continue;
+    if (window === "utc" && (segment === occurrenceSegment || segment === reminderSegment || segment === typedReminderSegment)) continue;
     if (sharedMailboxHelpers && segment === inboxSegment) continue;
     if (spec.method === "GET" && spec.driveSearch && segment === searchSegment) continue;
     if (spec.method === "GET" && spec.workbook && segment === addressSegment) continue;
@@ -601,6 +601,9 @@ export function defineRead(descriptor: ReadSpec) {
       if ((spec.method === "GET" ? spec.ownPlanner || spec.teamsSelf || spec.ownPeople || spec.ownCalendar : spec.ownAvailability) && slot === "user-id") {
         memberAccount(identity);
         return String(identity?.oid);
+      }
+      if (window === "utc" && (slot === "StartDateTime" || slot === "EndDateTime")) {
+        return reminderLiteral(args[slot === "StartDateTime" ? "startDateTime" : "endDateTime"]);
       }
       if (window === "utc" && (slot === "startDateTime" || slot === "endDateTime")) {
         return op === "calendar.personal.reminders" ? reminderLiteral(args[slot]) : String(args[slot]);

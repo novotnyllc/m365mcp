@@ -3,6 +3,8 @@ import { defineRead, type ReadContract } from "../contracts.ts";
 
 type Labels = readonly [string, string, string, string];
 const labels: Record<string, Labels> = {
+  reminders: ["View my reminder times", "Consultar las horas de mis recordatorios", "自分の通知時刻を確認",
+    "Read event subjects, times and reminder times for up to 31 days. Supply UTC dates ending in Z. No action references are issued."],
   groups: ["List my calendar groups", "Ver mis grupos de calendarios", "自分の予定表グループを一覧表示", "List the names of your calendar groups."],
   group: ["Check my calendar group", "Consultar mi grupo de calendarios", "自分の予定表グループを確認", "Check the name of a listed calendar group."],
   groupCalendars: ["List my other calendars in a group", "Ver mis otros calendarios de un grupo", "グループ内の自分の他の予定表を一覧表示",

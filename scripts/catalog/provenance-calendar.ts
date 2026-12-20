@@ -56,3 +56,33 @@ export function groupDeltaEvidence(page: string, input: Evidence) {
     return { page: key + "#" + row.id, scopes: [] as string[], source: { ...row, documentation: ["event-delta"], scopes: [] as string[] } };
   });
 }
+
+// The metadata declares PascalCase parameter names. Preserve those exact
+// named strings, independently from the lower-case interactive example.
+// The response digest covers [no request body, reminderViewResponse, 4XX,
+// 5XX]. The immutable metadata pin also covers the referenced reminder model.
+export function reminderOperationEvidence(version: string, input: Evidence) {
+  const slug = "user-reminderview";
+  const key = version + ":api/" + slug + ".md";
+  const scope = "Calendars.ReadBasic";
+  const request = "GET /users/{}/reminderView(startDateTime={},endDateTime={})";
+  const url = "https://learn.microsoft.com/graph/api/user-reminderview?view=graph-rest-" + (version === "beta" ? "beta" : "1.0");
+  assert((version === "v1.0" || version === "beta") && input.pageScopes.get(key)?.includes(scope) &&
+    input.apiRequests?.get(key)?.has(request) && !input.unsupported?.has(key), "review reminder operation page");
+  return ["me", "users"].map(selector => {
+    const own = selector === "users";
+    const operationId = own ? "users.user.reminderView" : "me.reminderView";
+    const id = version + ":" + operationId;
+    const path = (own ? "/users/{user-id}" : "/me") + "/reminderView(StartDateTime='{StartDateTime}',EndDateTime='{EndDateTime}')";
+    const row = input.sources.find(s => s.id === id);
+    assert(row?.kind === "operation" && row.topic === "Calendar" && row.version === version && row.method === "GET" &&
+      row.path === path && row.operationId === operationId && row.selector === selector && !row.body &&
+      !row.documentation.length && !row.scopes.length && input.operationEvidence?.get(id)?.url === url &&
+      input.groupSchemas?.get(id) === "44896ba5314cc45c9ff2edc21441d2a2991f018df764efa082cef1bb03c7bcd5",
+    "review named reminder parameters and response " + id);
+    assert.deepEqual(row.parameters, [...(own ? ["user-id"] : []), "StartDateTime", "EndDateTime",
+      ...["top", "skip", "search", "filter", "count"].map(name => "#/components/parameters/" + name)]);
+    const scopes = [scope];
+    return { page: key + "#" + id, scopes, source: { ...row, scopes, documentation: [slug] } };
+  });
+}
