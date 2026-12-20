@@ -37,7 +37,7 @@ function fixture(t, execute, reader) {
     },
   };
   const mail = reader ?? new MailReader(() => assert.fail("unexpected cursor"), sql);
-  const runner = (env = enabled) => programs(storage, { LOADER, ...env }, mail, () => ({ "main.js": "trusted" }));
+  const runner = (env = enabled, signals) => programs(storage, { LOADER, ...env }, mail, () => ({ "main.js": "trusted" }), signals);
   return { loads, disposed, handles, runner, mail, sql, storage };
 }
 
@@ -232,4 +232,25 @@ test("reservation sync precedes load and observes revocation, cancellation, expi
     await assert.rejects(runner({ ...enabled, PROGRAMS_MONTHLY_LIMIT: "1" }).run(grant, input, new AbortController().signal),
       { code: "throttled" });
   }
+});
+
+test("guest counters start after durable admission and never receive request data", async t => {
+  const counts = [];
+  const signals = { count(...args) { counts.push(args); } };
+  const responses = [result, "fuel", ""];
+  const { runner, storage } = fixture(t, async () => responses.shift());
+  const host = runner({ ...enabled, PROGRAMS_MONTHLY_LIMIT: "4" }, signals);
+  const signal = new AbortController().signal;
+  await assert.rejects(host.run({ ...grant, rights }, input, signal));
+  storage.sync = async () => { throw Error("storage unavailable"); };
+  await assert.rejects(host.run(grant, input, signal));
+  storage.sync = async () => {};
+  await host.run(grant, input, signal);
+  await assert.rejects(host.run(grant, input, signal), ProgramFuelExhausted);
+  await assert.rejects(host.run(grant, input, signal));
+  await assert.rejects(host.run(grant, input, signal), { code: "throttled" });
+  assert.deepEqual(counts, [
+    ["guest_denied"], ["guest_failed"], ["guest_start"], ["guest_start"], ["guest_limit"],
+    ["guest_start"], ["guest_failed"], ["guest_limit"],
+  ]);
 });

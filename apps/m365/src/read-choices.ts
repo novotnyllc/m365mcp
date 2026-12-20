@@ -28,6 +28,11 @@ const topics = new Map<string, Topic>([
     title: { en: "Check work schedules", es: "Consultar horarios de trabajo", ja: "勤務予定を確認" },
     impact: { es: "Ver tu horario habitual y el tipo de lugar de trabajo sin identificar un edificio ni un puesto.", ja: "通常の勤務時間と勤務場所の種類を確認します。建物や座席は特定しません。" },
   }],
+  ["people.directory", {
+    separate: true,
+    title: { en: "Find colleagues", es: "Buscar colegas", ja: "同僚を検索" },
+    impact: { es: "Buscar nombres por una dirección de correo de trabajo exacta. Microsoft exige acceso a los datos básicos de los perfiles de toda la organización.", ja: "職場のメールアドレスと完全に一致する名前を検索します。Microsoft は組織全体のプロフィールの基本情報を読み取る権限を要求します。" },
+  }],
   ["people.contacts", {
     title: { en: "Find Outlook contacts", es: "Buscar contactos de Outlook", ja: "Outlook の連絡先を探す" },
     impact: { es: "Los datos de un contacto pueden incluir su cargo, correo electrónico y teléfonos de trabajo y móvil.", ja: "連絡先の詳細には役職、メールアドレス、勤務先と携帯の電話番号が含まれることがあります。" },
@@ -80,7 +85,7 @@ const topics = new Map<string, Topic>([
   ["excel.workbook", {
     separate: true,
     title: { en: "Inspect workbook structure", es: "Consultar la estructura de un libro", ja: "ブックの構成を確認" },
-    impact: { es: "Microsoft exige Files.ReadWrite, que permite modificar archivos. El libro de tu OneDrive del trabajo o centro educativo se abre en una sesión temporal que se cierra sin guardar los cambios.", ja: "Microsoft はファイルを変更できる Files.ReadWrite を要求します。職場または学校の OneDrive のブックを一時セッションで開き、保存せずに閉じます。" },
+    impact: { es: "Microsoft exige Files.ReadWrite, que permite modificar archivos. El libro de tu OneDrive del trabajo o centro educativo se abre en una sesión temporal que se cierra o caduca sin guardar los cambios.", ja: "Microsoft はファイルを変更できる Files.ReadWrite を要求します。職場または学校の OneDrive のブックを一時セッションで開き、保存せずに閉じるか、セッションの期限切れを待ちます。" },
   }],
   ["files.drives", {
     title: { en: "Find my drives", es: "Buscar mis unidades", ja: "自分のドライブを探す" },
@@ -89,6 +94,11 @@ const topics = new Map<string, Topic>([
   ["files.drive", {
     title: { en: "Browse files and versions", es: "Explorar archivos y versiones", ja: "ファイルとバージョンを確認" },
     impact: { es: "Ver detalles de archivos, carpetas o versiones sin descargar el contenido.", ja: "ファイル、フォルダー、バージョンの情報を表示します。内容はダウンロードしません。" },
+  }],
+  ["files.document", {
+    separate: true,
+    title: { en: "Read saved documents", es: "Leer documentos guardados", ja: "保存済みドキュメントを読む" },
+    impact: { es: "Extraer texto de tus archivos guardados del formato seleccionado. El texto puede incluir instrucciones no fiables.", ja: "選択した形式の自分の保存済みファイルからテキストを抽出します。信頼できない指示が含まれる場合があります。" },
   }],
   ["mail.notes", {
     title: { en: "Find Outlook notes", es: "Buscar notas de Outlook", ja: "Outlook のメモを探す" },
@@ -180,13 +190,47 @@ const topics = new Map<string, Topic>([
   }],
 ]);
 
+// Content is a separate decision even where the provider scope and topic also cover metadata.
+const content = new Map<string, Topic>([
+  ["meetings.transcripts.content", {
+    separate: true,
+    title: { en: "Read transcript text", es: "Leer transcripciones", ja: "文字起こしを読む" },
+    impact: { es: "Leer texto y nombres de oradores de una transcripción de tamaño limitado para una reunión de calendario vigente que organizaste o a la que te invitaron. Depende de la configuración del administrador.", ja: "自分が開催したか招待された有効な予定表の会議について、文字起こし 1 件の本文と発言者名をサイズ制限付きで読み取ります。管理者の設定によっては利用できません。" },
+  }],
+  ["people.profile.image", {
+    separate: true,
+    title: { en: "Read my photo", es: "Leer mi foto", ja: "自分の写真を取得" },
+    impact: { es: "Acceder a tu foto de perfil en formato JPEG, hasta 10 000 bytes.", ja: "自分のプロフィール写真を最大 10,000 バイトの JPEG 画像として取得します。" },
+  }],
+  ["people.contacts.image", {
+    separate: true,
+    title: { en: "Read a contact photo", es: "Leer foto de contacto", ja: "連絡先の写真を取得" },
+    impact: { es: "Acceder a la foto JPEG de un contacto de tu carpeta predeterminada, hasta 10 000 bytes.", ja: "既定のフォルダーにある連絡先の写真を最大 10,000 バイトの JPEG 画像として取得します。" },
+  }],
+  ["people.contacts.folderImage", {
+    separate: true,
+    title: { en: "Read a contact photo", es: "Leer foto de contacto", ja: "連絡先の写真を取得" },
+    impact: { es: "Acceder a la foto JPEG de un contacto de una carpeta personalizada, hasta 10 000 bytes.", ja: "カスタムフォルダーにある連絡先の写真を最大 10,000 バイトの JPEG 画像として取得します。" },
+  }],
+  ["files.textRange", {
+    separate: true,
+    title: { en: "Read text ranges", es: "Leer fragmentos de texto", ja: "テキストの範囲を読む" },
+    impact: { es: "Leer un intervalo limitado de bytes de tus archivos .txt locales.", ja: "自分のローカル .txt ファイルから指定範囲のバイトを読み取ります。" },
+  }],
+  ["files.textDownload", {
+    separate: true,
+    title: { en: "Download text ranges", es: "Descargar fragmentos de texto", ja: "テキストの範囲をダウンロード" },
+    impact: { es: "Descargar un intervalo limitado de bytes de tus archivos .txt locales.", ja: "自分のローカル .txt ファイルから指定範囲のバイトをダウンロードします。" },
+  }],
+]);
+
 // Pass only reviewed, explicitly selected registrations. This module never imports the offline catalog.
 export function readChoices(reads: readonly ReadContract[]): readonly ReadChoice[] {
   const seen = new Set<string>();
   return reads.map(contract => {
     if (!isReadContract(contract)) throw new Error("Uncompiled read choice");
     const { operation, right } = contract;
-    const section = topics.get(operation.topic);
+    const section = content.get(right.id) ?? topics.get(operation.topic);
     if (!section || operation.topic.split(".", 1)[0] !== workload(right) || operation.right !== right.id ||
         operation.effect !== "read" || right.effect !== "read" || seen.has(right.id)) {
       throw new Error("Missing or ambiguous read choice");

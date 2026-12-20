@@ -1,3 +1,6 @@
+import assert from "node:assert/strict";
+import { reads } from "../../../packages/graph/src/reads/people.ts";
+import type { Resolution } from "../resolution.ts";
 import type { Area, Family, Rule, Source } from "../families.ts";
 
 const names = (words: string) => new Set(words.trim().split(/\s+/));
@@ -214,3 +217,17 @@ export const area: Area = {
     service("activity", "Activity metrics", "activitystatistics userInsights messageEvents messageRecipients", "@ $count events daily"),
   ],
 };
+
+// The directory route also supports inventory. Only the exact mail predicate is approved here.
+const lookup = reads.find(read => read.operation.op === "people.directory.lookup")?.transport;
+assert(lookup && lookup.path === "/users" && lookup.operationId === "users.user.ListUser");
+export const resolutions: readonly Resolution[] = [
+  {
+    ...lookup, kind: "selected", sourceId: "v1.0:users.user.ListUser", transportId: lookup.id,
+    reason: "Require one exact SMTP mail match and verify every row with User.ReadBasic.All. Return name and mail only.",
+  },
+  {
+    ...lookup, kind: "alternate", sourceId: "beta:users.user.ListUser", version: "beta", transportId: lookup.id,
+    reason: "Same user directory, mandatory mail equality, User.ReadBasic.All, name and mail fields, and token paging.",
+  },
+];

@@ -1,4 +1,5 @@
 import type { Area, Family, Source } from "../families.ts";
+import type { Resolution } from "../resolution.ts";
 
 // Request shapes stay distinct: drive addressing, item addressing, containers and parameter variants are never merged.
 const locations: readonly (readonly [string, string])[] = [
@@ -285,3 +286,74 @@ export const area: Area = { topic: "Excel", rules: [
       status: "review", reason: why.malformed };
   } },
 ] };
+
+// Each compiled workbook read requires the Files.ReadWrite evidence of its own page.
+// The private steps are the item check, a session opened with
+// persistChanges false and its close call. They grant nothing on their own.
+const item = "/me/drive/items/{driveItem-id}";
+const steps = [
+  ["GET", "", "driveitem-get", null],
+  ["POST", "/workbook/createSession", "workbook-createsession", { persistChanges: false }],
+  ["POST", "/workbook/closeSession", "workbook-closesession", null],
+] as const;
+const consumes = {
+  driveId: { kind: "files.drive", from: ["files.drives.list"] },
+  driveItemId: {
+    kind: "files.driveItem", from: ["files.drive.root.children.list", "files.drive.item.children.list"], parents: ["driveId"],
+  },
+};
+const session = " The read runs inside one session opened with persistChanges false on an .xlsx item bound to the" +
+  " signed-in user's own business drive.";
+const repeat = {
+  alternate: " documents the same request with its own Files.ReadWrite evidence, so the v1.0 read is the equivalent proof.",
+  twin: " documents the same request on a second page with its own Files.ReadWrite evidence and the same session header.",
+};
+// The beta page matches the v1.0 page for work or school accounts only, so the equivalence is claimed for those alone.
+const workAccountsOnly = " The equivalence covers delegated work or school accounts only. The beta page also lists" +
+  " personal accounts, which the v1.0 page does not support and the read never serves, and the $top paging note exists" +
+  " only on the v1.0 page where the read runs. The equivalence is limited to the single request with the same" +
+  " projection and no continuation. The beta page carries only the generic OData query parameter statement and no" +
+  " explicit $top detail, so multi-page equivalence and a direct beta operation are not proven, and nothing was" +
+  " verified live.";
+
+function candidate(tail: string, primary: string, projection: Record<string, string>, produces: string | undefined,
+  detail: string, repeats: readonly (readonly ["alternate" | "twin", "v1.0" | "beta", string, string?])[]): Resolution[] {
+  const transportId = "excel." + tail + ".list";
+  const path = "/me/drive/items/{}/workbook/" + tail;
+  const consumer = "v1.0:api/" + primary + ".md#GET " + path;
+  const workbookHelpers = steps.map(([method, suffix, documentation, body]) => ({
+    method, path: item + suffix, documentation, body, consumer, authority: transportId, scope: "Files.ReadWrite", version: "v1.0",
+    operationId: "v1.0:api/" + documentation + ".md#" + method + " " + (item + suffix).replace("{driveItem-id}", "{}"),
+  }));
+  const preconditions = JSON.stringify({
+    args: { driveId: "driveId", driveItemId: "driveItemId" }, ids: { "driveItem-id": "driveItemId" },
+    ...(produces && { produces: { field: "id", kind: produces } }), consumes, workbookHelpers,
+  });
+  const proof = (kind: "omission" | "alternate" | "twin", version: "v1.0" | "beta", documentation: string,
+    reason: string): Resolution => ({
+    sourceId: version + ":api/" + documentation + ".md#GET " + path, kind, transportId, reason, version, method: "GET", path,
+    scope: "Files.ReadWrite", documentation, target: "me", effect: "read", authority: transportId,
+    projection: JSON.stringify(projection), paging: "page", preconditions,
+  });
+  return [
+    proof("omission", "v1.0", primary, "Pinned v1.0 " + primary + " documents GET /me/drive/items/{id}/workbook/" + tail +
+      " with " + detail + session),
+    ...repeats.map(([kind, version, documentation, boundary = ""]) =>
+      proof(kind, version, documentation, "Pinned " + version + " " + documentation + repeat[kind] + boundary)),
+  ];
+}
+
+// Not proven here and still pending: v1.0 workbook-list-tables, whose page offers Files.Read only, beta
+// workbook-list-tables, which has no proven page of its own name on v1.0, the beta second pages worksheet-list and
+// nameditem-list, and every comments page.
+export const resolutions: readonly Resolution[] = Object.freeze([
+  ...candidate("worksheets", "workbook-list-worksheets", { id: "bracedGuid", name: "string", position: "number", visibility: "string" },
+    "excel.worksheet", "Files.ReadWrite and an optional Workbook-Session-Id header.",
+    [["alternate", "beta", "workbook-list-worksheets"], ["twin", "v1.0", "worksheet-list"]]),
+  ...candidate("tables", "table-list", { id: "id", name: "string", showHeaders: "boolean", showTotals: "boolean", style: "string" },
+    "excel.table", "Files.ReadWrite only, an optional Workbook-Session-Id header and no personal-account support.",
+    [["alternate", "beta", "table-list", workAccountsOnly]]),
+  ...candidate("names", "workbook-list-names", { name: "string", type: "string", scope: "string", visible: "boolean" },
+    undefined, "Files.ReadWrite and an optional Workbook-Session-Id header.",
+    [["alternate", "beta", "workbook-list-names"], ["twin", "v1.0", "nameditem-list"]]),
+]);

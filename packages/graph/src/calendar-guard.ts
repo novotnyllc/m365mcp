@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { GraphError, object } from "./mail.ts";
 
-const smtp = z.string().max(254).regex(/^[A-Za-z0-9_+-]+(?:\.[A-Za-z0-9_+-]+)*@(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[A-Za-z]{2,63}$/)
+export const smtp = z.string().max(254).regex(/^[A-Za-z0-9_+-]+(?:\.[A-Za-z0-9_+-]+)*@(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[A-Za-z]{2,63}$/)
   .refine(address => address.indexOf("@") <= 64);
 export const smtpList = z.array(smtp).min(1).max(5).refine(values =>
   new Set(values.map(value => value.toLowerCase())).size === values.length);

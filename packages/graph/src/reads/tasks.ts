@@ -1,4 +1,5 @@
 import { defineRead, type ReadContract } from "../contracts.ts";
+import { taskFields } from "../task-data.ts";
 
 const read = { revision: "1", method: "GET", effect: "read", scope: "Tasks.Read", paging: "page" } as const;
 const todo = { ...read, version: "v1.0", source: "To Do", topic: "tasks.todo", target: "me" } as const;
@@ -11,7 +12,15 @@ const nullableNumber = { nullable: "number" } as const;
 const date = { nullable: { dateTime: "string", timeZone: text } } as const;
 const todoList = { id: "id", displayName: text, isOwner: "boolean", isShared: "boolean", wellknownListName: "string" } as const;
 const todoTask = { id: "id", title: text, status: "string", importance: "string", dueDateTime: date } as const;
-const plan = { id: "id", title: "string", createdDateTime: text } as const;
+const planSummary = { title: "string", createdDateTime: text } as const;
+const plan = { id: "id", ...planSummary } as const;
+const categoryDescriptions = Object.fromEntries(
+  Array.from({ length: 25 }, (_, i) => ["category" + (i + 1), { optional: text }] as const));
+const snapshot = { optional: { nullable: {
+  title: { optional: text }, percentComplete: { optional: nullableNumber }, priority: { optional: nullableNumber },
+  startDateTime: { optional: text }, dueDateTime: { optional: text }, completedDateTime: { optional: text },
+} } } as const;
+const actorName = { optional: { nullable: { displayName: { optional: text } } } } as const;
 const task = { id: "id", title: "string", percentComplete: nullableNumber, dueDateTime: text } as const;
 
 const listRef = { kind: "tasks.todo.list", from: ["tasks.todo.lists"] } as const;
@@ -134,6 +143,43 @@ export const reads: readonly ReadContract[] = [
     terms: "shared plans planes compartidos 共有プラン", example: { limit: 5 },
   }),
   defineRead({
+    ...mine, op: "tasks.planner.favorites", version: "beta", operationId: "me.planner.ListFavoritePlans",
+    documentation: "planneruser-list-favoriteplans", path: "/me/planner/favoritePlans", fields: planSummary,
+    label: { en: "My favorite Planner plans", es: "Mis planes favoritos de Planner", ja: "Planner のお気に入りプラン" },
+    description: "Read titles and creation times of your favorite Planner plans.",
+    terms: "favorites pinned plans favoritos destacados お気に入り ピン留め", example: { limit: 5 },
+  }),
+  defineRead({
+    ...mine, op: "tasks.planner.recentPlans", version: "beta", operationId: "me.planner.ListRecentPlans",
+    documentation: "planneruser-list-recentplans", path: "/me/planner/recentPlans", fields: planSummary,
+    label: { en: "My recent Planner plans", es: "Mis planes recientes de Planner", ja: "Planner の最近のプラン" },
+    description: "Read titles and creation times of your recent Planner plans.",
+    terms: "recent plans planes recientes 最近のプラン", example: { limit: 5 },
+  }),
+  defineRead({
+    ...planner, ...inPlan, op: "tasks.planner.plan", paging: "single", operationId: "planner.GetPlans",
+    documentation: "plannerplan-get", path: "/planner/plans/{plannerPlan-id}", fields: plan,
+    matchArgs: { id: "plannerPlanId" },
+    label: { en: "Check a Planner plan", es: "Consultar un plan de Planner", ja: "Planner プランの確認" },
+    description: "Check the current title and creation time of one shared basic Planner plan.",
+    terms: "shared plan title plan compartido título 共有プラン タイトル",
+  }),
+  defineRead({
+    ...planner, ...inPlan, op: "tasks.planner.labels", paging: "single", operationId: "planner.plans.GetDetails",
+    documentation: "plannerplandetails-get", path: "/planner/plans/{plannerPlan-id}/details",
+    fields: { categoryDescriptions: { nullable: categoryDescriptions } }, matchArgs: { id: "plannerPlanId" },
+    label: { en: "Read Planner labels", es: "Ver etiquetas de Planner", ja: "Planner ラベルの確認" },
+    description: "Read category labels in a selected Planner plan. Sharing identities stay hidden.",
+    terms: "plan details categories labels categorías etiquetas カテゴリ ラベル",
+  }),
+  defineRead({
+    ...planner, ...inBucket, op: "tasks.planner.bucket", paging: "single", operationId: "planner.GetBuckets",
+    documentation: "plannerbucket-get", path: "/planner/buckets/{plannerBucket-id}", fields: { id: "id", name: "string" },
+    label: { en: "Check a Planner bucket", es: "Consultar un depósito de Planner", ja: "Planner バケットの確認" },
+    description: "Check the current name of one bucket from a selected basic Planner plan.",
+    terms: "board bucket name nombre del depósito ボード バケット名",
+  }),
+  defineRead({
     ...planner, ...inPlan, op: "tasks.planner.buckets", operationId: "planner.plans.ListBuckets",
     documentation: "plannerplan-list-buckets", path: "/planner/plans/{plannerPlan-id}/buckets",
     fields: { id: "id", name: "string" }, produces: { field: "id", kind: "tasks.planner.bucket" },
@@ -175,21 +221,42 @@ export const reads: readonly ReadContract[] = [
     terms: "goals objectives objetivos metas 目標 ゴール",
   }),
   defineRead({
-    ...planner, ...inPlan, ...noQuery, version: "beta", op: "tasks.planner.history",
+    ...planner, ...inPlan, ...noQuery, version: "beta", revision: "2", op: "tasks.planner.history",
     operationId: "planner.plans.ListHistoryItems", documentation: "plannerplan-list-historyitems",
     path: "/planner/plans/{plannerPlan-id}/historyItems",
-    fields: { entityType: "string", eventType: "string", occurredDateTime: text },
+    fields: {
+      entityType: "string", eventType: "string", occurredDateTime: text, oldData: snapshot, newData: snapshot,
+      actor: { optional: { nullable: { user: actorName, application: actorName } } },
+    },
     label: { en: "Planner task history", es: "Historial de tareas de Planner", ja: "Planner のタスク履歴" },
-    description: "Read the kinds and times of task changes in a selected Planner plan.",
+    description: "Read Planner history with available actor names and changes to task titles, progress, priority and dates.",
     terms: "history changes activity historial cambios actividad 履歴 変更 アクティビティ",
   }),
   defineRead({
-    ...planner, ...inPlannerTask, ...noQuery, version: "beta", op: "tasks.planner.comments",
+    ...mine, ...noQuery, version: "beta", op: "tasks.planner.assignedDelta",
+    operationId: "beta:api/plannertask-delta.md#GET /me/planner/tasks/delta",
+    documentation: "plannertask-delta", path: "/me/planner/tasks/delta", pagingKey: "$skipToken",
+    taskData: "delta", fields: taskFields("delta"), produces: { field: "id", kind: "tasks.planner.deltaTask" },
+    label: { en: "My Planner assignment changes", es: "Cambios en mis tareas de Planner", ja: "Planner の自分の担当タスクの変更" },
+    description: "Read changes to Planner tasks assigned to you. Use cursor for more pages or deltaCursor for a later round. IDs are temporary.",
+    terms: "changes delta assignments removed cambios asignaciones eliminadas 担当タスク 差分 削除", example: {},
+  }),
+  defineRead({
+    ...planner, ...inPlannerTask, op: "tasks.planner.details", paging: "single", skipSelect: true,
+    operationId: "planner.tasks.GetDetails", documentation: "plannertaskdetails-get",
+    path: "/planner/tasks/{plannerTask-id}/details", taskData: "details",
+    matchArgs: { id: "plannerTaskId" }, fields: taskFields("details"),
+    label: { en: "Read Planner task details", es: "Ver detalles de una tarea de Planner", ja: "Planner タスクの詳細を確認" },
+    description: "Read a Planner task’s description, checklist and reference labels. Reference URLs and identities stay hidden.",
+    terms: "details description checklist references detalles descripción pasos referencias 詳細 チェックリスト 参照",
+  }),
+  defineRead({
+    ...planner, ...inPlannerTask, ...noQuery, version: "beta", revision: "2", op: "tasks.planner.comments",
     operationId: "planner.tasks.ListMessages", documentation: "plannertask-list-messages",
     path: "/planner/tasks/{plannerTask-id}/messages", pagingKey: "$skipToken",
-    matchArgs: { parentEntityId: "plannerTaskId" }, fields: { messageType: "string", createdDateTime: "string" },
-    label: { en: "Planner comment activity", es: "Actividad de comentarios de Planner", ja: "Planner のコメント履歴" },
-    description: "Read the time and type of each comment on a Planner task. Text and authors stay hidden.",
+    matchArgs: { parentEntityId: "plannerTaskId" }, taskData: "comments", fields: taskFields("comments"),
+    label: { en: "Read Planner comments", es: "Ver comentarios de Planner", ja: "Planner のコメントを確認" },
+    description: "Read comment times and plain text on a Planner task. Text is hidden for deleted or unsupported messages.",
     terms: "comments messages comentarios mensajes コメント メッセージ",
   }),
 ];

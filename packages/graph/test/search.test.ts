@@ -1,0 +1,435 @@
+import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import test, { type TestContext } from "node:test";
+import { defineRead } from "../src/contracts.ts";
+import { rights } from "../src/mail.ts";
+import { extraReads } from "../src/registry.ts";
+import { search, searchOperation } from "../src/search.ts";
+import { MailReader, type CursorStore, type GraphGrant } from "../src/transport.ts";
+
+const mail = { op: "mail.search" };
+const findMeeting = "meetings.online.find";
+const meeting = { op: "meetings.online.get", args: { meetingId: "shared" } };
+const drives = { op: "files.drives.list" };
+const root = "files.drive.root.children.list";
+const notes = { op: "mail.notes.list" };
+const denied = { op: "meetings.recordings.list", args: { meetingId: "secret" } };
+const term = { query: "project", limit: 5 };
+const wireMeeting = {
+  id: "shared", subject: "Project", startDateTime: null, endDateTime: null, allowedPresenters: null,
+  allowRecording: true, allowTranscription: true, recordAutomatically: true,
+  joinWebUrl: "https://hidden.test/join", recordings: [{ contentUrl: "https://hidden.test/file" }],
+};
+const message = {
+  id: "shared", conversationId: "hidden", subject: "Project", from: null,
+  receivedDateTime: "2026-01-01T00:00:00Z", isRead: false, webLink: "https://hidden.test/mail",
+  body: { content: "hidden" },
+};
+const note = { id: "shared", subject: "Project", lastModifiedDateTime: null };
+const wireDrive = { id: "b!owner", driveType: "business", name: "Project", owner: { user: { id: "subject" } } };
+
+function contract(op: string) {
+  const read = extraReads.find(c => c.operation.op === op);
+  assert.ok(read, op);
+  return read;
+}
+
+function fixture(t: TestContext, respond: (request: Request) => Response | Promise<Response>) {
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  const records = new Map<string, string>();
+  let gets = 0;
+  const store: CursorStore = {
+    async get(_, key) {
+      gets++;
+      return records.get(key);
+    },
+    async put(_, value, expires, recheck) {
+      assert.ok(expires > Date.now() && expires <= Date.now() + 600_000);
+      recheck();
+      const id = String(records.size + 1).padStart(30, "A");
+      records.set(id, value);
+      return id;
+    },
+  };
+  const reader = new MailReader(() => store, {
+    exec: (query, ...args) => db.prepare(query).all(...args),
+  }, extraReads);
+  const calls: Request[] = [];
+  const dispatches: string[] = [];
+  t.mock.method(globalThis, "fetch", (request: Request) => {
+    calls.push(request);
+    return respond(request);
+  });
+  function grant(...ops: string[]): GraphGrant {
+    return {
+      identity: { tid: "tenant", oid: "subject" }, clientId: "client", lineage: "lineage",
+      revision: 1, generation: 1, rev: "rev", policyVersion: "policy",
+      rights: ops.map(op => op === mail.op ? rights[0] : contract(op).right),
+      recheck() {},
+      async dispatch(id, prepare) {
+        assert.ok(this.rights.some(r => r.id === id));
+        dispatches.push(id);
+        const start = prepare(this.lineage);
+        this.recheck();
+        const value = await start();
+        this.recheck();
+        return value;
+      },
+    };
+  }
+  function run(g: GraphGrant, args: unknown, signal?: AbortSignal) {
+    return search(g, reader, extraReads, store, args, signal);
+  }
+  return { reader, grant, run, store, records, calls, dispatches, db, gets: () => gets };
+}
+
+test("only explicitly supported registered reads with reachable producers are discoverable", t => {
+  const f = fixture(t, () => Response.json({}));
+  const g = f.grant(mail.op, root, denied.op, "onenote.childGroups", "onenote.groupSections", "onenote.pages");
+  const metadata = searchOperation(g, extraReads);
+  assert.ok(metadata);
+  assert.equal(metadata.op, "search.permitted");
+  assert.equal(metadata.revision, "1");
+  assert.deepEqual(metadata, searchOperation(f.grant(mail.op), []));
+  assert.doesNotMatch(JSON.stringify(metadata), /files|drive|meeting|recording|onenote|secret|javascript/i);
+  assert.equal(searchOperation(f.grant(root, denied.op), extraReads), undefined);
+  assert.equal(searchOperation(f.grant(drives.op, root), [contract(root)]), undefined);
+  const full = { ...g, rights: [...rights, ...extraReads.map(r => r.right)] };
+  const all = searchOperation(full, extraReads);
+  assert.ok(all);
+  assert.deepEqual(all, searchOperation(full, extraReads.toReversed()));
+  assert.equal(all.sources.length, 27);
+  assert.equal(new Set(all.sources.map(s => s.op.split(".")[0])).size, 10);
+  for (const source of all.sources) {
+    if (source.op === mail.op) continue;
+    const c = contract(source.op);
+    const fields = JSON.parse(c.transport.projection);
+    assert.ok(fields.id && fields[source.field], source.op);
+    assert.equal(c.transport.method, "GET");
+    if (source.mode === "scan") assert.match(c.operation.signature, /limit\?:number/);
+  }
+  assert.throws(() => searchOperation(g, [{ ...contract(root) }]), { code: "unavailable" });
+  assert.throws(() => searchOperation(g, [contract(root), contract(root)]), { code: "unavailable" });
+});
+
+test("meeting search requires the current revision and the selected join ID producer", async t => {
+  const f = fixture(t, () => assert.fail("unreachable meeting source"));
+  const active = f.grant(findMeeting, meeting.op);
+  assert.deepEqual(searchOperation(active, extraReads)?.sources.map(s => s.op), [meeting.op]);
+  assert.equal(searchOperation(active, [contract(meeting.op)]), undefined);
+  const old = { ...contract(meeting.op).right, revision: "1" };
+  for (const grant of [f.grant(meeting.op), { ...active, rights: [contract(findMeeting).right, old] }]) {
+    assert.equal(searchOperation(grant, extraReads), undefined);
+    await assert.rejects(f.run(grant, { ...term, sources: [meeting] }), { code: "unavailable" });
+  }
+  await assert.rejects(f.run(active, { ...term, sources: [meeting] }), { code: "invalid_arguments" });
+  assert.deepEqual(f.dispatches, []);
+});
+
+test("a new matching source grant and registration still require review for search", async t => {
+  const f = fixture(t, () => Response.json({}));
+  const future = defineRead({
+    op: notes.op, topic: "mail.notes", source: "Notes", revision: "2", effect: "read",
+    label: { en: "Notes", es: "Notas", ja: "メモ" }, terms: "notes", description: "Notes.", example: {},
+    scope: "Mail.Read", version: "v1.0", method: "GET", target: "me", path: "/me/notes",
+    operationId: "me.ListNotes", documentation: "user-list-notes", paging: "page", fields: { id: "id", subject: "string" },
+  });
+  const grant = { ...f.grant(notes.op), rights: [future.right] };
+  assert.equal(searchOperation(grant, [future]), undefined);
+  await assert.rejects(search(grant, f.reader, [future], f.store, { ...term, sources: [notes] }), { code: "unavailable" });
+  assert.equal(f.calls.length, 0);
+});
+
+test("denied names, scopes, stale contracts and unknown sources leave no hints or I/O", async t => {
+  const f = fixture(t, () => Response.json({ value: [message] }));
+  const right = contract(meeting.op).right;
+  const g = f.grant(mail.op);
+  const clean = await f.run(g, { ...term, sources: [mail] });
+  for (const change of [{ revision: "old" }, { limits: "other" }, { scopes: ["Mail.Read"] }, { effect: "write" }]) {
+    const stale = { ...g, rights: [...rights, { ...right, ...change }] };
+    assert.deepEqual(searchOperation(stale, extraReads), searchOperation(g, []));
+    const result = await f.run(stale, { ...term, sources: [
+      { ...meeting, cursor: "x".repeat(30) }, denied, { op: "unknown" }, mail,
+    ] });
+    assert.deepEqual(result, clean);
+  }
+  for (const op of [meeting.op, "unknown", denied.op, "mail.send", "graph.request", "search.permitted"]) {
+    await assert.rejects(f.run(g, { ...term, sources: [{ op }] }), { code: "unavailable" });
+  }
+  assert.deepEqual(f.dispatches, Array(5).fill("mail.read"));
+  assert.equal(f.gets(), 0);
+  assert.equal(f.records.size, 0);
+});
+
+test("bounded input and protected arguments are validated across sources before dispatch", async t => {
+  const f = fixture(t, () => Response.json({ value: [] }));
+  const g = f.grant(mail.op, drives.op, root, findMeeting, meeting.op);
+  const valid = { ...term, sources: [mail] };
+  for (const extra of [
+    { limit: 0 }, { limit: 6 }, { limit: 1.5 }, { query: "a".repeat(129) }, { query: "..." }, { query: "x OR body:y" },
+    { account: "other" }, { cursor: "x".repeat(22) }, { sources: [] }, { sources: [mail, mail] },
+    { sources: [mail, drives, meeting, denied, notes] },
+    { sources: [{ ...mail, producer: "other" }] }, { sources: [{ ...mail, cursor: "https://hidden.test" }] },
+    { sources: [mail, { op: root, args: { driveId: wireDrive.id } }] },
+    { sources: [mail, { ...meeting, args: { ...meeting.args, accountId: "other" } }] },
+    ...["account", "limit", "query", "producer", "url", "path", "cursor", "filter"].map(key =>
+      ({ sources: [meeting, { ...mail, args: { [key]: "bad" } }] })),
+  ]) await assert.rejects(f.run(g, { ...valid, ...extra }), { code: "invalid_arguments" });
+  assert.equal(f.dispatches.length, 0);
+  assert.equal(f.gets(), 0);
+});
+
+test("meeting and mail retain provenance and hide extra links when a protected file read times out", async t => {
+  const f = fixture(t, request => {
+    const url = new URL(request.url);
+    if (url.pathname === "/v1.0/me/drives") return Response.json({ value: [wireDrive] });
+    if (url.pathname === "/v1.0/me/messages") return Response.json({ value: [message, message] });
+    if (url.pathname === "/v1.0/me/onlineMeetings") {
+      return Response.json({ value: [{ ...wireMeeting, joinMeetingIdSettings: { joinMeetingId: "1234567890" } }] });
+    }
+    if (url.pathname.endsWith("/onlineMeetings/shared")) return Response.json(wireMeeting);
+    throw new DOMException("hidden provider details", "TimeoutError");
+  });
+  const g = f.grant(mail.op, drives.op, root, findMeeting, meeting.op);
+  const driveId = (await f.reader.read(g, drives.op, {})).items[0]?.id;
+  assert.match(String(driveId), /^ref_/);
+  const meetingId = (await f.reader.read(g, findMeeting, { joinMeetingId: "1234567890" })).items[0]?.id;
+  assert.match(String(meetingId), /^ref_/);
+  const result = await f.run(g, { ...term, sources: [
+    mail, { op: root, args: { driveId } }, denied, { op: meeting.op, args: { meetingId } },
+  ] });
+  assert.deepEqual(f.dispatches, [drives.op, findMeeting, "mail.read", root, meeting.op]);
+  assert.deepEqual(result.items.map(i => [i.id, i.op]), [["shared", mail.op], [meetingId, meeting.op]]);
+  assert.deepEqual(result.coverage.map(c => [c.op, c.status, c.error]),
+    [[mail.op, "end", undefined], [root, "failed", "provider_error"], [meeting.op, "end", undefined]]);
+  assert.equal(result.complete, false);
+  assert.doesNotMatch(JSON.stringify(result), /hidden|record|secret|https:|b!owner|join|lineage/i);
+  assert.equal(new URL(f.calls[2]!.url).searchParams.get("$search"), '"project"');
+  assert.equal(new URL(f.calls[3]!.url).pathname, "/v1.0/drives/b!owner/root/children");
+  assert.equal(f.db.prepare("SELECT SUM(requests) AS total FROM mail_quota").get()?.total, 5);
+});
+
+for (const [language, query, exact] of [
+  ["en", "project", "PROJECT"], ["es", "reunión", "REUNIO\u0301N"], ["ja", "プロジェクト", "ﾌﾟﾛｼﾞｪｸﾄ"],
+] as const) {
+  test(language + " ranks exact, prefix, substring and native matches after filtering and deduplication", async t => {
+    const f = fixture(t, request => new URL(request.url).pathname.endsWith("/messages") ?
+      Response.json({ value: [
+        { ...message, subject: "different" }, { ...message, id: "best", subject: "a " + query },
+        { ...message, id: "best", subject: exact },
+      ] }) : Response.json({ value: [
+        { ...note, subject: "a " + query }, { ...note, id: "unrelated", subject: "other", extra: query },
+        { ...note, id: "prefix", subject: query + "!" }, { ...note, id: "same", subject: exact },
+      ] }));
+    const result = await f.run(f.grant(mail.op, notes.op), { query, limit: 4, sources: [mail, notes] });
+    assert.equal(result.complete, true);
+    assert.deepEqual(result.items.map(i => [i.op, i.id, i.match]), [
+      [mail.op, "best", "exact"], [notes.op, "same", "exact"], [notes.op, "prefix", "prefix"],
+      [notes.op, "shared", "contains"], [mail.op, "shared", "native"],
+    ]);
+    assert.equal(result.coverage.length, 2);
+    for (const call of f.calls) assert.equal(new URL(call.url).searchParams.get("$top"), "4");
+  });
+}
+
+test("per-source cursors bind the term, limit, source, generation and account even with a shared store", async t => {
+  const f = fixture(t, request => {
+    const url = new URL(request.url);
+    const next = url.searchParams.has("$skip");
+    const native = url.pathname.endsWith("/messages");
+    return Response.json({
+      value: [native ? message : { ...note, subject: next ? "Project" : "unrelated" }],
+      ...(!next && { "@odata.nextLink": request.url + "&$skip=1" }),
+    });
+  });
+  const grant = f.grant(mail.op, notes.op);
+  const first = await f.run(grant, { ...term, sources: [mail, notes] });
+  assert.deepEqual(first.items.map(i => i.op), [mail.op]);
+  assert.equal(first.complete, false);
+  assert.deepEqual(first.coverage.map(c => c.status), ["more", "more"]);
+  const [messagePage, notePage] = first.coverage;
+  assert.ok(notePage?.cursor && messagePage?.cursor);
+  assert.notEqual(notePage.cursor, messagePage.cursor);
+  assert.doesNotMatch(JSON.stringify(first), /https:|skip|@odata|binding/);
+  const args = { ...term, sources: [{ ...notes, cursor: notePage.cursor }] };
+  const invalid = [{ ...args, query: "other" }, { ...args, limit: 2 },
+    { ...args, sources: [{ ...notes, cursor: messagePage.cursor }] },
+    { ...args, sources: [{ ...notes, cursor: "x".repeat(30) }] }];
+  const wrapped = f.records.get(notePage.cursor);
+  assert.ok(wrapped);
+  const opened = JSON.parse(wrapped);
+  invalid.push({ ...args, sources: [{ ...notes, cursor: opened.cursor }] });
+  for (const changed of invalid) {
+    const result = await f.run(grant, changed);
+    assert.equal(result.coverage[0]?.error, "invalid_cursor");
+    assert.equal(result.complete, false);
+    assert.deepEqual(result.items, []);
+  }
+  for (const change of [
+    { identity: { ...grant.identity, tid: "other" } }, { identity: { ...grant.identity, oid: "other" } },
+    { clientId: "other" }, { generation: 2 }, { revision: 2 }, { lineage: "other" },
+    { rev: "new" }, { policyVersion: "new" },
+  ]) {
+    const result = await f.run({ ...grant, ...change }, args);
+    assert.equal(result.coverage[0]?.error, "invalid_cursor");
+    assert.deepEqual(result.items, []);
+  }
+  await assert.rejects(f.reader.read(grant, notes.op, { limit: 5 }, notePage.cursor), { code: "invalid_cursor" });
+  assert.equal(f.calls.length, 2);
+  const resumed = await f.run(grant, args);
+  assert.equal(resumed.complete, true);
+  assert.deepEqual(resumed.coverage, [{ op: notes.op, field: "subject", limit: 5, mode: "scan", continued: true, status: "end" }]);
+  assert.deepEqual(resumed.items.map(i => i.op), [notes.op]);
+  assert.equal(f.calls.length, 3);
+  assert.equal(new URL(f.calls[2]!.url).searchParams.get("$skip"), "1");
+  for (const damaged of [JSON.stringify({ ...opened, expiresAt: Date.now() - 1 }), "hidden malformed data"]) {
+    f.records.set(notePage.cursor, damaged);
+    const mixed = await f.run(grant, { ...term, sources: [...args.sources, { ...mail, cursor: messagePage.cursor }] });
+    assert.deepEqual(mixed.coverage.map(c => c.status), ["failed", "end"]);
+    assert.equal(mixed.complete, false);
+    assert.doesNotMatch(JSON.stringify(mixed), /hidden/);
+  }
+});
+
+test("simultaneous grants on one reader cannot mix hidden sources, hits, cursors or credentials", async t => {
+  const f = fixture(t, async request => {
+    const first = request.headers.get("Authorization") === "Bearer first";
+    await new Promise(resolve => setTimeout(resolve, first ? 2 : 1));
+    return Response.json({
+      value: [{ ...(first ? message : note), subject: first ? "project A" : "project B" }],
+      "@odata.nextLink": request.url + "&$skip=1",
+    });
+  });
+  const a = { ...f.grant(mail.op), lineage: "first" };
+  const b = { ...f.grant(notes.op), lineage: "second" };
+  const args = { ...term, sources: [mail, notes] };
+  const [one, two] = await Promise.all([f.run(a, args), f.run(b, args)]);
+  assert.deepEqual(one.items.map(i => [i.op, i.title]), [[mail.op, "project A"]]);
+  assert.deepEqual(two.items.map(i => [i.op, i.title]), [[notes.op, "project B"]]);
+  assert.doesNotMatch(JSON.stringify(one), /mail.notes|project B|first|second/);
+  assert.doesNotMatch(JSON.stringify(two), /mail.search|project A|first|second/);
+  assert.deepEqual(f.calls.map(c => [c.headers.get("Authorization"), new URL(c.url).pathname]), [
+    ["Bearer first", "/v1.0/me/messages"], ["Bearer second", "/v1.0/me/notes"],
+  ]);
+  const attempt = await f.run(b, { ...term, sources: [{ ...notes, cursor: one.coverage[0]?.cursor }] });
+  assert.equal(attempt.coverage[0]?.error, "invalid_cursor");
+  assert.equal(f.calls.length, 2);
+});
+
+test("revocation and cancellation prevent release and block further reads", async t => {
+  const controller = new AbortController();
+  let revoked = false;
+  let cancel = false;
+  const f = fixture(t, () => {
+    if (cancel) controller.abort();
+    else revoked = true;
+    return Response.json({ value: [message] });
+  });
+  const grant = f.grant(mail.op, notes.op);
+  grant.recheck = () => { if (revoked) throw Error("revoked"); };
+  const args = { ...term, sources: [mail, notes] };
+  await assert.rejects(f.run(grant, args), { message: "revoked" });
+  assert.equal(f.calls.length, 1);
+  revoked = false;
+  cancel = true;
+  await assert.rejects(f.run(grant, args, controller.signal), { name: "AbortError" });
+  assert.equal(f.calls[1]?.signal.aborted, true);
+  await assert.rejects(f.run(grant, args, controller.signal), { name: "AbortError" });
+  assert.equal(f.calls.length, 2);
+  assert.equal(f.records.size, 0);
+});
+
+test("a changed grant during continuation lookup blocks dispatch and release", async t => {
+  const f = fixture(t, request => Response.json({ value: [note], "@odata.nextLink": request.url + "&$skip=1" }));
+  const g = f.grant(notes.op);
+  const result = await f.run(g, { ...term, sources: [notes] });
+  const cursor = result.coverage[0]?.cursor;
+  assert.ok(cursor);
+  const get = f.store.get;
+  f.store.get = async (lineage, id) => {
+    const value = await get(lineage, id);
+    g.recheck = () => { throw Error("revoked"); };
+    return value;
+  };
+  await assert.rejects(f.run(g, { ...term, sources: [{ ...notes, cursor }] }), { message: "revoked" });
+  assert.equal(f.calls.length, 1);
+});
+
+test("an oversized provider page and terminal incomplete native results cannot claim full coverage", async t => {
+  const f = fixture(t, () => Response.json({ value: [note, note] }));
+  const grant = f.grant(notes.op, mail.op);
+  const large = await f.run(grant, { ...term, limit: 1, sources: [notes] });
+  assert.equal(large.complete, false);
+  assert.deepEqual(large.items, []);
+  assert.equal(large.coverage[0]?.status, "failed");
+  const capped = await search(grant, {
+    async read() { return { items: [{ id: "native", subject: "project" + "💡".repeat(120) }], complete: false }; },
+  }, extraReads, f.store, { ...term, sources: [mail] });
+  assert.equal(capped.complete, false);
+  assert.equal(capped.coverage[0]?.status, "partial");
+  assert.equal(capped.coverage[0]?.cursor, undefined);
+  assert.equal(capped.items[0]?.truncated, true);
+  assert.equal(capped.items[0]?.title.isWellFormed(), true);
+  assert.equal(Array.from(capped.items[0]?.title ?? "").length, 96);
+});
+
+test("a protected file scan rejects remote aliases before matching or returning any links", async t => {
+  const f = fixture(t, request => Response.json({ value: new URL(request.url).pathname.endsWith("/drives") ?
+    [wireDrive] : [{ id: "secret", name: "project secret", remoteItem: { id: "hidden" }, size: 1,
+      parentReference: { driveId: wireDrive.id }, webUrl: "https://hidden.test" }] }));
+  const grant = f.grant(drives.op, root);
+  const driveId = (await f.reader.read(grant, drives.op, {})).items[0]?.id;
+  const args = { ...term, sources: [{ op: root, args: { driveId } }] };
+  const result = await f.run(grant, args);
+  assert.equal(result.coverage[0]?.error, "provider_error");
+  assert.deepEqual(result.items, []);
+  assert.doesNotMatch(JSON.stringify(result), /secret|hidden|https:|b!owner/);
+  const other = await f.run({ ...grant, lineage: "another" }, args);
+  assert.equal(other.coverage[0]?.error, "invalid_arguments");
+  assert.equal(f.calls.length, 2);
+});
+
+test("Teams and Excel keep their own selected producers and use the normal guarded session", async t => {
+  const op = "excel.worksheets.list";
+  const team = "teams.joined";
+  const channel = "teams.primaryChannel";
+  const book = {
+    id: "book", name: "project.xlsx", size: 1, eTag: "version", cTag: "content",
+    file: { mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" },
+    parentReference: { driveId: wireDrive.id, id: "folder" },
+  };
+  const wireTeam = { id: "00000000-0000-4000-8000-000000000001", displayName: "hidden", isArchived: false };
+  const sheet = { id: "{00000000-0000-4000-8000-000000000001}", name: "project", position: 0, visibility: "Visible" };
+  const f = fixture(t, request => {
+    const path = new URL(request.url).pathname;
+    if (path.endsWith("/joinedTeams")) return Response.json({ value: [wireTeam] });
+    if (path.endsWith("/primaryChannel")) return Response.json({
+      id: "19:primary@thread.tacv2", displayName: "Project channel", membershipType: "standard", webUrl: "hidden",
+    });
+    if (path.endsWith("/drives")) return Response.json({ value: [wireDrive] });
+    if (path.endsWith("/children")) return Response.json({ value: [book] });
+    if (path.endsWith("/book")) return Response.json(book);
+    if (path.endsWith("/createSession")) return Response.json({ id: "hidden-session", persistChanges: false }, { status: 201 });
+    if (path.endsWith("/closeSession")) return new Response(null, { status: 204 });
+    if (path.endsWith("/worksheets")) return Response.json({ value: [{ ...sheet, formulas: "hidden" }] });
+    throw Error("unexpected read");
+  });
+  const grant = f.grant(op, root, drives.op, team, channel);
+  const driveId = (await f.reader.read(grant, drives.op, {})).items[0]?.id;
+  const driveItemId = (await f.reader.read(grant, root, { driveId })).items[0]?.id;
+  const teamId = (await f.reader.read(grant, team, {})).items[0]?.id;
+  const args = { ...term, limit: 1, sources: [{ op, args: { driveId, driveItemId } }, { op: channel, args: { teamId } }] };
+  for (const stale of [f.grant(op, team), f.grant(op, root), f.grant(op, drives.op, channel)]) {
+    await assert.rejects(f.run(stale, args), { code: "unavailable" });
+  }
+  assert.equal(f.calls.length, 3);
+  const result = await f.run(grant, args);
+  assert.deepEqual(result.items.map(i => [i.op, i.title]), [[op, "project"], [channel, "Project channel"]]);
+  assert.equal(result.items.every(i => i.id.startsWith("ref_")), true);
+  assert.doesNotMatch(JSON.stringify(result), /hidden|thread|b!owner|session|formulas/);
+  assert.equal(result.complete, false);
+  assert.deepEqual(result.coverage.map(c => c.status), ["partial", "end"]);
+  assert.deepEqual(f.dispatches, [drives.op, root, team, ...Array(5).fill(op), channel]);
+  assert.deepEqual(await f.calls[4]?.json(), { persistChanges: false });
+});

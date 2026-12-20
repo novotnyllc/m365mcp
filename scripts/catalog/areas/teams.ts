@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
+import { changes } from "../../../packages/graph/src/changes/teams.ts";
 import { reads } from "../../../packages/graph/src/reads/teams.ts";
 import type { Area, Family, Rule, Source } from "../families.ts";
-import type { Resolution } from "../resolution.ts";
+import type { Resolution, SiblingProof, Transport } from "../resolution.ts";
 
 // Index review questions by complete method and path shape. Only parameter names
 // disappear here. The compiler retains each original source, including its inputs.
@@ -556,6 +557,41 @@ function pair(operationId: string, reason: string): Resolution[] {
   ];
 }
 
+const lookupPurpose = new Map([
+  ["teams.team.GetTeam", "Check the joined host team name and archive state."],
+  ["teams.GetChannels", "Check the hosted channel identity, archive state and standard, private or shared audience."],
+  ["chats.chat.GetChat", "Confirm the protected chat identity, type and topic."],
+  ["chats.ListMembers", "Require a complete bounded participant list including the signed-in identity."],
+  ["chats.GetMembers", "Check the mentioned participant against this chat roster."],
+  ["teams.channels.GetMembers", "Resolve one direct member within the reviewed channel."],
+  ["chats.GetMessages", "Verify this chat message, author, modification time and plain text."],
+  ["teams.channels.GetMessages", "Verify this top-level channel post, author, modification time and plain text."],
+  ["teams.channels.messages.GetReplies", "Verify the reply, parent post, author, modification time and plain text."],
+]);
+
+function evidence(t: Transport) {
+  const { id: transportId, version, operationId, method, path, scope, documentation, target, effect, authority,
+    projection, paging, preconditions } = t;
+  return { transportId, sourceId: version + ":" + operationId, version, method, path, scope, documentation,
+    target, effect, authority, projection, paging, preconditions };
+}
+
+function action(name: string, familyEffect: string, reason: string, mention?: string): Resolution {
+  function proof(id: string, reason: string): SiblingProof {
+    const change = changes.find(c => c.operation.op === "teams." + id);
+    assert(change);
+    const preflights = change.preflights.map(t => {
+      const purpose = lookupPurpose.get(t.operationId);
+      assert(purpose);
+      const destination = JSON.parse(t.preconditions).destination;
+      return { ...evidence(t), consumer: t.consumer, reason: (destination ? "Forward destination. " : "") + purpose };
+    });
+    return { ...evidence(change.transport), kind: "selected", familyEffect, reason, preflights };
+  }
+  return { ...proof(name, reason), ...(mention && { siblings: [proof(mention,
+    "The send route also supports a single member mention. Require separate authority, the underlying send right and a fresh member check.")] }) };
+}
+
 export const resolutions: readonly Resolution[] = [
   ...pair("me.ListJoinedTeams",
     "Direct teams of the signed-in user supply team references, names and archive state without OData options."),
@@ -583,4 +619,17 @@ export const resolutions: readonly Resolution[] = [
     "Top-level posts support bounded pages and identify the parent team and channel. Omit reply expansion and content."),
   ...pair("teams.channels.messages.ListReplies",
     "The channel reply route supports bounded pages with team, channel and post checks. Bot chat replies are distinct."),
+  action("postChat", "post", "Send plain text to a reviewed existing chat.", "mentionChat"),
+  action("postChannel", "post", "Post plain text in the selected hosted channel.", "mentionChannel"),
+  action("replyChannel", "reply", "Reply under the reviewed channel post.", "mentionReply"),
+  action("quoteChat", "reply", "Quote one message in its original chat using replyWithQuote."),
+  action("reactChat", "react", "Set one reaction on the reviewed chat message."),
+  action("reactPost", "react", "Set one reaction on the reviewed channel post."),
+  action("reactReply", "react", "Set one reaction on the reviewed channel reply."),
+  action("unreactChat", "unreact", "Remove the signed-in user's selected reaction from the chat message."),
+  action("unreactPost", "unreact", "Remove the signed-in user's selected reaction from the channel post."),
+  action("unreactReply", "unreact", "Remove the signed-in user's selected reaction from the channel reply."),
+  action("forwardChat", "forward", "Only beta forwards one chat message into a separately reviewed chat."),
+  action("forwardPost", "forward", "Only beta forwards one channel post into a separately reviewed chat."),
+  action("forwardReply", "forward", "Only beta forwards one channel reply into a separately reviewed chat."),
 ];
