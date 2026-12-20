@@ -23,7 +23,7 @@ const content = "Please review this total.";
 const payload = { cellAddress: cell.address, content, contentType: "plain" };
 const receipt = { ...payload, id: "{" + tid + "}", mentions: [], richContent: "" };
 
-async function fixture(t: TestContext, listed = book) {
+async function fixture(t: TestContext, listed = book, action = change) {
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
   const reads = [listDrives, rootChildren, listWorksheets];
@@ -40,10 +40,10 @@ async function fixture(t: TestContext, listed = book) {
   const calls: Request[] = [];
   const grant: GraphGrant = {
     identity: { tid, oid }, clientId: "app", lineage: "first", generation: 1, revision: 1, rev: "current",
-    policyVersion: "v1", rights: [...reads.map(r => r.right), change.right],
+    policyVersion: "v1", rights: [...reads.map(r => r.right), action.right],
     recheck() {},
     async dispatch(id, prepare) {
-      if (calls.length >= 7) assert.equal(id, change.right.id);
+      if (calls.length >= 7) assert.equal(id, action.right.id);
       const start = prepare("synthetic");
       this.recheck();
       return start();
@@ -157,3 +157,53 @@ for (const [name, response, expected] of [
     assert.equal(calls.slice(7).filter(r => r.method === "POST").length, 1);
   });
 }
+
+const added = { ...sheet, id: "{" + tid + "}", position: 1, name: "Forecast" };
+const existing = { ...sheet, position: 0 };
+const sheets = { value: [existing] };
+
+async function sheetFixture(t: TestContext) {
+  const action = changes[1]!;
+  const { input, reader, grant, pending, calls } = await fixture(t, book, action);
+  const args = { driveId: input.driveId, driveItemId: input.driveItemId, name: added.name };
+  const plan = () => action.plan(grant, args, reader);
+  const prepare = async () => {
+    const step = plan();
+    pending.push(Response.json(book), Response.json(sheets), Response.json(book));
+    return step.prepare(await step.review(), "synthetic");
+  };
+  return { input, args, reader, grant, pending, calls, action, plan, prepare };
+}
+
+test("create one new blank worksheet, preserve existing tabs and require its own approval", async t => {
+  const { input, args, reader, grant, pending, calls, action, prepare } = await sheetFixture(t);
+  assert.throws(() => change.plan(grant, input, reader));
+  for (const extra of [{ name: "History" }, { name: "A!" }, { name: "aa/b" }, { name: "=SUM()" },
+    { name: "A".repeat(32) }, { worksheetId: input.worksheetId }, { position: 2 }, { visibility: "Hidden" }]) {
+    assert.throws(() => action.plan(grant, { ...args, ...extra }, reader));
+  }
+  const start = await prepare();
+  pending.push(Response.json(added, { status: 201 }), Response.json({ value: [existing, added] }));
+  assert.deepEqual(await start(), { status: "Completed" });
+  await assert.rejects(start());
+  assert.deepEqual(calls.slice(7).map(r => r.method), ["GET", "GET", "GET", "POST", "GET"]);
+  const wire = calls[10]!;
+  assert.equal(wire.url, "https://graph.microsoft.com/v1.0/me/drive/items/01BOOK/workbook/worksheets/add");
+  assert.deepEqual(await wire.json(), { name: added.name });
+  assert.equal(wire.headers.has("Workbook-Session-Id"), false);
+});
+
+test("refuse incomplete or conflicting inventory and treat unconfirmed worksheet creation as unknown", async t => {
+  const { plan, prepare, pending } = await sheetFixture(t);
+  for (const page of [{ ...sheets, "@odata.nextLink": "next" },
+    { value: [{ ...existing, name: "forecast" }] }, { value: [{ ...existing, position: 1 }] }]) {
+    pending.push(Response.json(book), Response.json(page));
+    await assert.rejects(plan().review());
+  }
+  const start = await prepare();
+  pending.push(Response.json(added, { status: 201 }), Response.json({ value: [added] }));
+  assert.deepEqual(await start(), { status: "Unknown" });
+  const repeat = await prepare();
+  pending.push(Response.json({ ...added, id: existing.id }, { status: 201 }));
+  assert.deepEqual(await repeat(), { status: "Unknown" });
+});

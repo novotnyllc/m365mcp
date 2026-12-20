@@ -6,6 +6,12 @@ import { compileSelection } from "../../apps/m365/src/registration.ts";
 
 // Natural variants distinct from both catalog labels and the retrieval benchmark.
 const cases = [
+  ["files.text.createInRoot", "Make a plain text file at the top of OneDrive", "Crea un fichero de texto en la raíz de OneDrive", "OneDriveの最上位にテキストファイルを作って"],
+  ["files.docx.createInRoot", "Create a Word document in my OneDrive root folder", "Prepara un documento Word en la carpeta raíz de OneDrive", "OneDriveのルートフォルダーにWord文書を作成して"],
+  ["files.pptx.createInRoot", "Create one PowerPoint slide in the root of my drive", "Crea una diapositiva PowerPoint en la raíz de mi unidad", "ドライブの直下にPowerPointのスライドを作って"],
+  ["files.text.replaceInRoot", "Replace a phrase in my top-level OneDrive TXT file", "Sustituye una frase en el TXT de la raíz de OneDrive", "OneDrive直下のテキストファイルで語句を置き換えて"],
+  ["files.docx.replaceInRoot", "Replace text in that Word file at the root of my drive", "Reemplaza texto en el DOCX de la raíz de OneDrive", "OneDriveのルートにあるWord文書で文字列を置換して"],
+  ["files.pptx.replaceInRoot", "Substitute a word in the PowerPoint presentation in my drive root", "Sustituye el texto en la presentación de la raíz de mi unidad", "ドライブ直下のスライドの文言を差し替えて"],
   ["calendar.named.appointment", "Add a personal appointment to my other calendar", "Crea una cita en mi otro calendario", "別のカレンダーに個人の予定を入れて"],
   ["calendar.named.invite", "Invite Pat to a meeting on my secondary calendar", "Convoca una reunión en mi calendario secundario", "別の予定表で会議を設定して招待して"],
   ["calendar.named.rescheduleAppointment", "Move the appointment on my other calendar to Friday", "Aplaza la cita de mi calendario secundario", "別のカレンダーの個人予定を延期して"],
@@ -130,6 +136,12 @@ test("unsupported scopes, ambiguous targets and questions never trigger proposal
   const readOnly = { ...choices, rights: choices.rights.filter(r => r.effect === "read"),
     eligible: choices.eligible.map(r => r.effect === "read" ? r : { ...r, status: "off" }) };
   for (const task of [
+    "Replace the text file in my drive root", "Create then delete a Word document in my OneDrive root",
+    "Reemplaza el archivo de texto en la raíz de mi unidad", "OneDriveのルートでテキストファイルを置換して",
+    "Create a Word document in a OneDrive subfolder", "Create a Word document in the root of SharePoint",
+    "Move a Word file to my drive root", "Replace the PowerPoint file at the root of my drive",
+    "Crea un documento Word en una subcarpeta de OneDrive", "Crea un archivo de texto en la raíz compartida",
+    "OneDriveのサブフォルダーにWord文書を作って", "ルートにあるPowerPointを削除して",
     "Show this Teams chat", "Which chats have I hidden?", "¿Puedo ocultar este chat?", "チャットを非表示にできますか？",
     "Turn off all inbox rules", "Enable this mail rule", "Is the Inbox rule disabled?", "Can I turn this rule off?",
     "Desactiva todas las reglas de correo", "¿Está desactivada esta regla de Outlook?", "受信ルールをすべて無効にして",

@@ -48,7 +48,8 @@ test("only changed receipt contracts carry the new transport revision and generi
   for (const { operation, transport } of extraChanges) {
     const { op } = operation;
     const pinned = JSON.parse(transport.preconditions);
-    const affected = [202, 204].includes(pinned.status) || /^(tasks|people|mail)\./.test(op);
+    const affected = [202, 204].includes(pinned.status) || /^(tasks|people|mail)\./.test(op) ||
+      /^files\.(text|docx|pptx)\.(create|replace)InRoot$/.test(op);
     assert.equal(pinned.receiptRevision, affected ? receiptRevision : undefined, op);
     assert.doesNotMatch(operation.result, /\bid\??:/, op);
     assert.ok(operation.signature.endsWith(" -> " + operation.result), op);

@@ -60,11 +60,16 @@ function extract(source, commit, signers) {
   };
 }
 
-function run([mode, commit, signers, edition, config, pin, output, version]) {
+function run([mode, commit, signers, edition, config, pin, output, approval, version, phase, namespace]) {
   assert.equal(process.version, "v26.15.0");
   assert.equal(realpathSync(process.cwd()), repository);
   assert(["prepare", "verify"].includes(mode) && Object.hasOwn(editions, edition));
-  if (version !== undefined) assert(mode === "verify" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(version));
+  assert(edition === "expanded" ? /^[a-f0-9]{64}(?:\.[a-f0-9]{64}){2}$/.test(approval) : approval === "-");
+  if (version !== undefined) {
+    assert(mode === "verify" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(version));
+    assert(["bootstrap", "pinned"].includes(phase));
+    assert(edition === "backend" ? namespace === "-" : /^[a-f0-9]{64}$/.test(namespace));
+  }
   const file = resolve(config);
   assert.equal(realpathSync(file), file);
   assert.equal(dirname(file), join(repository, editions[edition], "private"));
@@ -87,20 +92,22 @@ function run([mode, commit, signers, edition, config, pin, output, version]) {
     const options = { ...pipe, cwd: source, env };
     stage = "offline locked install";
     execFileSync("npm", ["ci", "--offline", "--ignore-scripts", "--no-audit", "--no-fund"], options);
-    const args = ["scripts/test/qualification-artifacts.mjs", mode, edition, file, pin, resolve(output)];
-    if (version) args.push(version);
-    stage = version ? "rebuild, artifacts and provider version" : "private config, rebuild and artifacts";
+    const args = ["scripts/test/qualification-artifacts.mjs", mode, edition, file, pin, resolve(output), approval];
+    if (version) args.push(version, phase, namespace);
+    stage = version ? "approval, rebuild and provider version" : "private config, approval, rebuild and artifacts";
     const result = execFileSync(process.execPath, args, {
       ...options, stdio: [version ? "inherit" : "ignore", "pipe", "pipe"],
     });
     assert.equal(sha256(readFileSync(file)), pin);
     stage = "release receipt";
-    const record = { ...evidence, edition, config: pin, ...JSON.parse(result) };
+    const { readback, ...artifacts } = JSON.parse(result);
+    assert.equal(readback !== undefined, version !== undefined);
+    const record = { ...evidence, edition, config: pin, ...artifacts };
     const path = join(output, "qualification.json");
     const receipt = JSON.stringify(record, null, 2) + "\n";
     if (mode === "prepare") writeFileSync(path, receipt, { flag: "wx" });
     else assert(readFileSync(path, "utf8") === receipt, "Prepared release drift");
-    return { mode, ...record, ...(version && { version }) };
+    return { mode, ...record, ...(version && { version, phase, readback }) };
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -109,8 +116,8 @@ function run([mode, commit, signers, edition, config, pin, output, version]) {
 if (import.meta.main) {
   process.umask(0o077);
   try {
-    if (process.argv.length !== 9 && process.argv.length !== 10) {
-      console.error("Usage: node scripts/test/qualification.mjs prepare|verify SHA SSH_SIGNERS EDITION CONFIG CONFIG_SHA256 OUTPUT [VERSION]");
+    if (process.argv.length !== 10 && process.argv.length !== 13) {
+      console.error("Usage: node scripts/test/qualification.mjs prepare|verify SHA SSH_SIGNERS EDITION CONFIG CONFIG_SHA256 OUTPUT APPROVAL [VERSION PHASE NAMESPACE_SHA256]");
       throw Error();
     }
     console.log(JSON.stringify(run(process.argv.slice(2)), null, 2));

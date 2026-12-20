@@ -60,7 +60,7 @@ For an approved expanded candidate, run the following after the build above, wit
 
 ```sh
 node apps/m365/scripts/release-policy.mjs --json |
-  jq '{scopeUnion,scopeFingerprint,policyFingerprint}'
+  jq '{scopeUnion,snapshotFingerprint,scopeFingerprint,policyFingerprint}'
 EXPANDED=apps/m365/private/expanded.jsonc
 ( set -C
   jq '.main="../src/release.ts"' "$CFG" > "$EXPANDED"
@@ -83,11 +83,13 @@ Work from a clean checkout at the approved full commit `SHA`. Verify the signer 
 
 Set `CFG` to the corresponding private config. Compare it field by field with the approved changes to the tracked template. Check name, entry, compatibility flags, observability, routing, service targets and properties, OIDC audiences, migrations, program settings and absence of extra bindings. Have the reviewer pin its SHA-256 as `CFG_SHA256` before building. Do not accept a digest computed from an unreviewed file at deployment time. Choose a new absolute output path `OUT` under an existing private directory outside the checkout for each build.
 
+Set `APPROVAL=-` for mail, Scope Ferry and the backend. For the expanded edition, take **three independently approved values** from the reviewed [policy record](permissions.md). Join `snapshotFingerprint.scopeFingerprint.policyFingerprint` in exactly that order, using one literal period between the 64-character lowercase hex digests. These bind the reviewed selection and transports, the Microsoft scope union and the full policy. The verifier compares them to the signed rebuild. It cannot establish who approved them. Never substitute an installer apply digest or generate approval automatically from the build under test.
+
 ```sh
 test "$(git rev-parse HEAD)" = "$SHA"
 git -c "gpg.ssh.allowedSignersFile=$SIGNERS" verify-commit "$SHA"
-node scripts/test/qualification.mjs prepare "$SHA" "$SIGNERS" "$EDITION" "$CFG" "$CFG_SHA256" "$OUT"
-node scripts/test/qualification.mjs verify "$SHA" "$SIGNERS" "$EDITION" "$CFG" "$CFG_SHA256" "$OUT"
+node scripts/test/qualification.mjs prepare "$SHA" "$SIGNERS" "$EDITION" "$CFG" "$CFG_SHA256" "$OUT" "$APPROVAL"
+node scripts/test/qualification.mjs verify "$SHA" "$SIGNERS" "$EDITION" "$CFG" "$CFG_SHA256" "$OUT" "$APPROVAL"
 ```
 
 Use strict JSON in `$DIR/private/*.jsonc`. The verifier covers the closed configurations above and at most one reviewed Custom Domain per broker. It does not qualify additional variables, Worker Loaders or environment overrides. Keep programs off on this path. Use the separate [program qualification](programs.md#qualify-a-private-deployment) in an isolated setup. Do not enable extra bindings without equivalent artifact and deployment verification.
@@ -134,14 +136,21 @@ cf --profile "$CF_PROFILE" workers versions get "$VERSION" --worker "$WORKER" |
     {name,type,class_name,namespace_id,service,environment,alg,audience}]}'
 ```
 
-For a staged version compare the pinned version directly with the rebuilt modules before activation, and again after reading the active version from the provider. For the initial deployment, remain closed throughout. Do not write the version response to disk or print it.
+For a staged version compare the pinned version directly with the rebuilt modules before activation, and again after reading the active version from the provider. Set both readback arguments explicitly.
+
+- `PHASE=bootstrap` expects the initial closed installation without the two Worker identity pin secrets. Use `PHASE=pinned` once the broker has both `ENTRA_OIDC_ISSUER` and `ENTRA_OIDC_SUBJECT`, or the fixture has both `BACKEND_OIDC_ISSUER` and `BACKEND_OIDC_SUBJECT`.
+- Set `NAMESPACE_SHA256=-` for the backend. For either broker, independently confirm its SQLite namespace in the intended Cloudflare account and record the lowercase SHA-256 of the exact 32-character lowercase hexadecimal namespace ID without a newline. During initial creation keep access closed until this first pin is reviewed. Use the approved pin for updates and recovery. Never learn the expected ID solely from the version being checked.
+
+For the initial deployment, remain closed throughout. Do not write the version response to disk or print it.
 
 ```sh
 cf --profile "$CF_PROFILE" workers versions get "$VERSION" --worker "$WORKER" --include modules |
-  node scripts/test/qualification.mjs verify "$SHA" "$SIGNERS" "$EDITION" "$CFG" "$CFG_SHA256" "$OUT" "$VERSION"
+  node scripts/test/qualification.mjs verify "$SHA" "$SIGNERS" "$EDITION" "$CFG" "$CFG_SHA256" "$OUT" "$APPROVAL" "$VERSION" "$PHASE" "$NAMESPACE_SHA256"
 ```
 
-Require the exact version ID, entry, module names, types and bytes, including Microsoft 365’s metered WASM. An ETag, a class name or a matching module count is insufficient. Repeat deployment readback to exclude a traffic change during verification. Independently check the deployed compatibility date, flags and control-plane settings. If module identity cannot be established, keep the version closed. Both entries export `M365Broker`, so the class name alone cannot distinguish them. Check the exact existing SQLite namespace on updates and reject unintended migrations. Require the expected secret names, service target, OIDC settings and SQLite exports. Confirm service properties in the reviewed upload. Provider readback may omit `props.gateway`. Treat that as unresolved until an authorized positive fixture call and [SF4 denial checks](security/scope-ferry.md) prove enforcement. Restrict who can create service bindings.
+**Automated comparison.** Require the exact version ID, entry, module names, types and bytes, including Microsoft 365’s metered WASM. The verifier also checks the empty version URL list and normalized settings for compatibility date and flags, SQLite exports, class and namespace pin, binding names and types, OIDC algorithms and audiences, and the Ferry service target and environment. It checks returned service properties when present. Secret names and types reveal nothing about the correctness of secret values.
+
+**Manual checks.** Confirm the account and immutable Worker ID own this version. Re-read current traffic and require the reviewed version alone at 100% after activation. Inspect Worker subdomain and preview switches, DNS, domain and zone routing, caller references, observability, Logpush and migration history. Confirm TLS, endpoint metadata and unauthenticated denial after the domain switch. Compare the secret manager’s approved revisions and broker policy with the intended installation. Verify behavior without exporting values. An empty version URL list cannot prove closed ingress. If `props.gateway` is omitted, keep the result unresolved until the authorized live [SF4 checks](security/scope-ferry.md) succeed. Require those runtime checks even when the property is present. Keep the affected path closed on any mismatch.
 
 For each broker follow [Worker OIDC identity lookup](https://developers.cloudflare.com/workers/configuration/federated-credentials/oidc-tokens/). Compare deployment output, when present, with `https://oidc.cloudflare.com/accounts/<account-id>` and `worker:<worker-id>` from the verified account and immutable Worker ID. If output is missing use the documented ID lookup and check the account discovery document and JWKS. Stop on disagreement, suffixes or preview identities. Metadata alone cannot prove a successful exchange.
 

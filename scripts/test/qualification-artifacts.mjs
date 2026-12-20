@@ -203,7 +203,64 @@ export function compare(output, rebuilt, config, preparing = false) {
   return check(upload, scratch, config, rebuilt);
 }
 
-export function checkVersion(data, id, rebuilt, config) {
+// Version metadata covers the uploaded code and its bindings. Worker routes,
+// observability, traffic and the contents of secrets need independent checks.
+export function checkSettings(version, config, phase, namespace) {
+  assert(["bootstrap", "pinned"].includes(phase));
+  const script = version.resources?.script;
+  if (script) assert(!["bindings", "exports", "modules"].some(key => key in script), "Ambiguous version metadata");
+  const metadata = [version, script].filter(v => v && ("compatibility_date" in v || "compatibility_flags" in v));
+  assert(metadata.length);
+  // The fixture response omits empty flags and exports. Brokers require both.
+  for (const { compatibility_date, compatibility_flags = [] } of metadata) {
+    assert(compatibility_date === config.compatibilityDate);
+    assert(Array.isArray(compatibility_flags) && isDeepStrictEqual(compatibility_flags.toSorted(), config.compatibilityFlags.toSorted()));
+  }
+  const { exports = {} } = version;
+  assert(isDeepStrictEqual(exports, config.exports));
+  const { BROKER, BACKEND } = config.env;
+  const secrets = BROKER ? ["BROKER_KEYS", "BROKER_POLICY", "ENTRA_CLIENT_ID", "ISSUER"] :
+    ["BACKEND_APP_ID", "BROKER_APP_ID", "INVITED_OID", "TENANT_ID"];
+  if (BACKEND) secrets.push("BACKEND_APP_ID");
+  if (phase === "pinned") {
+    const prefix = BROKER ? "ENTRA" : "BACKEND";
+    secrets.push(prefix + "_OIDC_ISSUER", prefix + "_OIDC_SUBJECT");
+  }
+  assert(Array.isArray(version.bindings));
+  const expected = secrets.map(name => ({ name, type: "secret_text" }));
+  const find = name => version.bindings.find(b => b.name === name);
+  if (BROKER) {
+    const { namespace_id, script_name } = find("BROKER");
+    assert(typeof namespace_id === "string" && /^[a-f0-9]{32}$/.test(namespace_id) && hash(namespace_id) === namespace);
+    expected.push({
+      name: "BROKER", type: "durable_object_namespace", namespace_id, class_name: BROKER.exportName,
+      ...(script_name !== undefined && { script_name: config.name }),
+    });
+    for (const name of BACKEND ? ["ENTRA_OIDC", "BACKEND_OIDC"] : ["ENTRA_OIDC"]) {
+      const { audience, alg } = config.env[name];
+      expected.push({ name, type: "oidc_token", audience, alg });
+    }
+  } else assert(namespace === "-");
+  const summary = { secretCount: secrets.length, ...(BROKER && { namespaceSHA256: namespace }) };
+  if (BACKEND) {
+    const { environment, props } = find("BACKEND");
+    expected.push({
+      name: "BACKEND", type: "service", service: BACKEND.worker,
+      ...(environment !== undefined && { environment: "production" }),
+      ...(props !== undefined && { props: BACKEND.props }),
+    });
+    summary.gatewayProps = props === undefined ? "unreported" : "matched";
+  }
+  const byName = (a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+  assert(isDeepStrictEqual(version.bindings.toSorted(byName), expected.sort(byName)), "Version binding drift");
+  if (version.env !== undefined) {
+    const aliases = Object.fromEntries(expected.map(({ name, ...binding }) => [name, binding]));
+    assert(isDeepStrictEqual(version.env, aliases), "Conflicting version bindings");
+  }
+  return summary;
+}
+
+export function checkVersion(data, id, rebuilt, config, phase, namespace) {
   const version = parse(data);
   assert(version.id === id && version.main_module === config.manifest.mainModule);
   assert(isDeepStrictEqual(version.urls, []));
@@ -215,14 +272,27 @@ export function checkVersion(data, id, rebuilt, config) {
     const bytes = readFileSync(join(rebuilt, name));
     assert(bytes.toString("base64") === content_base64, "Version module mismatch");
   }
+  return checkSettings(version, config, phase, namespace);
 }
 
-function rebuild([mode, edition, file, pin, output, version]) {
+export async function approvedPolicy(edition, approval) {
+  if (edition !== "expanded") {
+    assert.equal(approval, "-");
+    return {};
+  }
+  const { releasePolicy } = await import("../../apps/m365/scripts/release-policy.mjs");
+  const { snapshotFingerprint, scopeFingerprint, policyFingerprint } = releasePolicy();
+  assert(approval === [snapshotFingerprint, scopeFingerprint, policyFingerprint].join("."), "Unapproved policy");
+  return { snapshotFingerprint, scopeFingerprint, policyFingerprint };
+}
+
+async function rebuild([mode, edition, file, pin, output, approval, version, phase, namespace]) {
   assert(mode === "prepare" || mode === "verify");
   const name = ["mail", "expanded"].includes(edition) ? "m365" : edition;
   const bytes = readFileSync(file);
   assert.equal(hash(bytes), pin);
   const config = privateDescriptor(name, edition === "expanded", parse(bytes));
+  const policy = await approvedPolicy(edition, approval);
   const path = resolve(projects[name], "private", basename(file));
   mkdirSync(dirname(path));
   writeFileSync(path, bytes, { flag: "wx" });
@@ -238,8 +308,8 @@ function rebuild([mode, edition, file, pin, output, version]) {
     assemble(join(output, "upload"), built, config);
   }
   const digests = compare(output, built, config, mode === "prepare");
-  if (version) checkVersion(readFileSync(0), version, built, config);
-  return { main: config.manifest.mainModule, ...digests };
+  const readback = version ? checkVersion(readFileSync(0), version, built, config, phase, namespace) : undefined;
+  return { main: config.manifest.mainModule, ...digests, ...policy, readback };
 }
 
 if (import.meta.main) {
@@ -253,7 +323,7 @@ if (import.meta.main) {
       }
       console.log(JSON.stringify(qualifyShape(root, modules)));
     } else {
-      console.log(JSON.stringify(rebuild(process.argv.slice(2))));
+      console.log(JSON.stringify(await rebuild(process.argv.slice(2))));
     }
   } catch {
     console.error("Artifact check failed");

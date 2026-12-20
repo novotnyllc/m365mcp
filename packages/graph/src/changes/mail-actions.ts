@@ -6,3 +6,6 @@ export const recall = defineChange({ mailAction: "mail.recall" });
 export const unsubscribe = defineChange({ mailAction: "mail.unsubscribe" });
 export const reviewedActions = Object.freeze([recall, unsubscribe] as const);
 export const actions = Object.freeze([...reviewedActions, defineChange({ mailAction: "mail.folders.markRead" })] as const);
+
+// Separate offline candidate. It cannot inherit filing, deletion or delivery rights.
+export const copy = defineChange({ mailAction: "mail.copy" });

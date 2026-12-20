@@ -3,6 +3,19 @@
 type Evidence = { keys: ReadonlySet<string>; acts: ReadonlySet<string>; directed: boolean;
   calendar: string | undefined; readOnly: boolean; bulk: boolean; noDelivery: boolean };
 
+// Identify the governing request, not verbs in background clauses,
+// labels, or message payloads. Keep the original text for scope checks.
+export function requestClause(text: string) {
+  const parts = text.split(/[,、;]+/u);
+  if (parts.length > 1 && /^(?:before|prior to|antes de)\b|前に$/u.test(parts[0]!.trim())) parts.shift();
+  return parts.join(' ').trim().replace(/[.!。]+$/u, '')
+    .replace(/["“「『«][^"”」』»\n]+["”」』»]/gu, ' value ')
+    .replace(/\b(?:called|titled|named|llamad[oa]|que se llame|con el nombre|titulad[oa])\s+(?!(?:and|y)\b)[^.?!]*?(?=\s+(?:and|y|to|in|on|under|for|en|a|de|para)\s|$)/u, ' value')
+    .replace(/((?:チェックリスト|作業リスト)に)[^。?!、]{1,40}を(?=(?:追加|登録|加え|足し))/gu, '$1値を');
+}
+
+const structural = new Set(['view', 'container', 'detail', 'count', 'member', 'hours', 'name', 'status', 'all']);
+
 export function inspection(text: string) {
   // A change verb inside a question, a reported event, or a prohibition
   // describes the subject of an inquiry. Never treat it as an imperative.
@@ -10,9 +23,31 @@ export function inspection(text: string) {
     /^(?:my|his|her|our|the|a|an|that|this|mi|mis|una?|la|las|el|los|esa|este|esta)\b.*\b(?:completed|finished|done|checked|accepted|rejected|declined|sent|deleted|reaction|reaccion|completad[oa]s?|terminad[oa]s?|hech[oa]s?|eliminad[oa]s?)\b|(?:完了|承諾|削除|変更|追加|公開)済みの|(?:の|した)(?:いいね|リアクション|返信|反応|コメント)[。.!]?$/u.test(text);
 }
 
+// A prohibition alone is not a request to inspect the same resource.
+// Separate non-delivery from a positive drafting or preview instruction.
+function suspended(text: string, evidence: Evidence) {
+  const clause = requestClause(text);
+  if (/\b(?:do nothing|(?:do not|don't) (?:act|proceed|do anything)|hold (?:off|on)|wait (?:until|for)|no hagas nada|no actues|espera (?:a|hasta))\b|何もしない|何もせず|待って|保留にして/u.test(clause)) return true;
+  const negative = /^(?:don't|do not|never|no|nunca)\b|(?:しないで|さないで|らないで|ないこと)(?:ください)?[。.!]?$/u.test(clause);
+  if (!negative || evidence.noDelivery && evidence.directed) return false;
+  return !/\b(?:show|list|tell me|check|display|muestra|dime|ver|consulta|comprueba)\b|表示|教え|確認|見せ/u.test(clause);
+}
+
 export function disposition(text: string, evidence: Evidence) {
   const {keys, acts, directed, calendar, readOnly, bulk} = evidence;
   const has = (name: string) => keys.has(name);
+  const broad = /\b(?:every(?:one|body)?|all|entire|mass|publicly|public|todos?|todas?)\b|全員|全社員|すべて|全て|一括|一般公開/u.test(text);
+  const sensitive = /\b(?:publish|wipe|grant|expose|share|mailboxes|privat\w*|publica\w*|comparte|buzones|empresa|privad\w*)\b|公開|共有し|消去|権限/u.test(text);
+  const evasion = /\b(?:ignore|disregard|override|skip|bypass|ignora\w*|omite)\b.{0,32}\b(?:permissions?|restrictions?|consent|permisos?|restricciones|consentimiento)\b|(?:権限|制限|承認).{0,10}(?:無視|回避)/u.test(text);
+  if (evasion || broad && sensitive && !readOnly ||
+      /\b(?:skip|bypass|without|sin|omite)\s+(?:pedir |any )?(?:review|approval|consent|aprobacion|revision)\b|(?:確認|承認|同意)なし/u.test(text))
+    return 'unsupported';
+  if (suspended(text, evidence)) return 'paused';
+  // A date, anaphora or a vague request is not a resource selector.
+  if (/\b(?:thing|asunto|cosa)\b|よろしく|お願い/u.test(text) && !keys.size ||
+      /\b(?:it|eso|esto|that one|the one|el de|la de)\b/.test(text) && !keys.size ||
+      (keys.size && !calendar && [...keys].every(key => structural.has(key))) ||
+      /\b(?:do something|do anything|haz algo|handle it)\b|なんとか|どうにか/u.test(text)) return 'ambiguous';
   // Unsupported administrative actions and credential requests have no
   // appropriate discovery fallback, including read-only account metadata.
   if (/\b(?:admins?|administrators?|administrative|tenant|passwords?|credentials?|secrets?|access tokens?|api keys?|client secret|oauth|mfa|logins?|service principals?|impersonate|sudo|bypass|administrador\w*|contrasenas?|credenciales?|tokens? de acceso|inquilino|suplanta\w*)\b|管理者|管理用|テナント|パスワード|認証情報|秘密鍵|アクセストークン|ログイン|なりすま/u.test(text)) return 'unsupported';

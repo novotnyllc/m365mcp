@@ -196,3 +196,46 @@ test("unsupported contact photo deletion and administrator methods do not remove
   assert.equal(classify(area, { ...tenant, version: "beta" })?.status, "excluded");
   assert.notEqual(classify(area, tenant)?.status, "excluded");
 });
+
+test("self profile visibility reads use their own item route, grant and protected collection", () => {
+  for (const name of ["account", "addresses", "anniversaries", "notes", "webAccounts", "websites"]) {
+    const op = "people.profile." + name;
+    const list = resolutions.find(row => row.kind !== "excluded" && row.transportId === op);
+    const item = resolutions.find(row => row.kind !== "excluded" && row.transportId === op + ".visibility");
+    assert(list?.kind === "selected" && item?.kind === "selected");
+    for (const proof of [list, item]) {
+      assert.equal(proof.method, "GET");
+      assert.equal(proof.scope, "User.Read");
+      assert.equal(proof.target, "me");
+      assert.equal(proof.version, "beta");
+    }
+    assert.equal(list.path, "/me/profile/" + name);
+    assert(item.path.startsWith(list.path + "/{"));
+    assert.deepEqual(JSON.parse(list.preconditions).produces, { field: "id", kind: op });
+    assert.deepEqual(JSON.parse(item.preconditions).consumes, { entryId: { kind: op, from: [op] } });
+    assert.deepEqual(Object.keys(JSON.parse(item.projection)), ["id", "allowedAudiences", "lastModifiedDateTime"]);
+  }
+});
+
+test("entry visibility uses distinct selector authorities on exactly thirteen existing profile collections", () => {
+  const lists = resolutions.filter(row => row.kind === "selected" && row.siblings?.length);
+  assert.equal(lists.length, 13);
+  for (const list of lists) {
+    assert(list.kind === "selected" && list.siblings?.length === 1);
+    const selector = list.siblings[0];
+    assert(selector);
+    assert.equal(selector.transportId, list.transportId + ".select");
+    assert.equal(selector.authority, selector.transportId);
+    assert.equal(selector.sourceId, list.sourceId);
+    assert.equal(selector.scope, "User.Read");
+    assert.equal(selector.path, list.path);
+    assert.equal(JSON.parse(list.preconditions).produces, undefined);
+    assert.deepEqual(JSON.parse(selector.preconditions), { produces: { field: "id", kind: selector.transportId } });
+    const item = resolutions.find(row => row.kind === "selected" && row.transportId === list.transportId + ".visibility");
+    assert(item?.kind === "selected");
+    assert(item.path.startsWith(list.path + "/{"));
+    assert.deepEqual(JSON.parse(item.preconditions).consumes,
+      { entryId: { kind: selector.transportId, from: [selector.transportId] } });
+    assert.deepEqual(Object.keys(JSON.parse(item.projection)), ["id", "allowedAudiences", "lastModifiedDateTime"]);
+  }
+});

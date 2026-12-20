@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { changes } from "../../../packages/graph/src/changes/people.ts";
+import { profileReads, profileSelectors, profileVisibility } from "../../../packages/graph/src/reads/people-profile.ts";
 import { sharedPeopleReads } from "../../../packages/graph/src/reads/people-shared.ts";
-import { reads } from "../../../packages/graph/src/reads/people.ts";
+import { contactDetails, reads } from "../../../packages/graph/src/reads/people.ts";
 import type { Resolution } from "../resolution.ts";
 import type { Area, Evidence, Family, Source } from "../families.ts";
 
@@ -307,6 +308,22 @@ export function assertEvidence(input: Evidence) {
   assert.equal(inventory.size, 2 * organizationOnly.size, "changed organization contact inventory");
   assert.equal(resources.size, 2 * (unsupportedPhotoDeletes.size + managerChanges.size) + settings.size, "changed People resource methods");
   assert.equal(actions.size, managedProfile.size + 4, "changed selected member profile actions");
+  const beta = (resource: string) => input.resourcePages?.get("beta:resources/" + resource + ".md");
+  const flag = beta("followupflag");
+  const time = beta("datetimetimezone");
+  const person = beta("person");
+  assert(beta("contact")?.includes("|flag|[followupFlag](followupflag.md)") &&
+    flag?.includes("|flagStatus|String|") && flag.includes("|dueDateTime|**dateTimeTimeZone**|") &&
+    time?.includes("|dateTime|String|") && time.includes("|timeZone|String|"), "review contact follow-up fields");
+  assert(person?.includes("|isFavorite|Boolean|") && person.includes("|mailboxType|String|"), "review People suggestion fields");
+  const facet = beta("itemfacet");
+  assert(facet?.includes("|allowedAudiences|allowedAudiences|") && facet.includes("|lastModifiedDateTime|DateTimeOffset|"),
+    "review profile visibility metadata");
+  for (const { transport } of [...profileReads, ...profileVisibility]) {
+    if (!transport.id.endsWith(".visibility")) continue;
+    const resource = transport.documentation.replace(/-get$/, "");
+    assert(beta(resource)?.includes("itemfacet.md"), "review profile facet inheritance " + resource);
+  }
 }
 
 function person(row: Source) {
@@ -373,7 +390,7 @@ export const area: Area = {
   ],
 };
 
-const selections = new Map([...reads, ...sharedPeopleReads].map(({ transport }) => [
+const selections = new Map([...reads, ...contactDetails, ...sharedPeopleReads, ...profileReads, ...profileVisibility].map(({ transport }) => [
   transport.operationId.includes(":") ? transport.operationId : transport.version + ":" + transport.operationId,
   transport,
 ]));
@@ -385,6 +402,17 @@ function primary(sourceId: string, reason: string): Resolution {
   return /:(?:api|concepts)\//.test(sourceId)
     ? { ...proof, kind: "omission", path: route.path.replace(/\{[\w-]+\}/g, "{}") }
     : { ...proof, kind: "selected" };
+}
+
+function withSelector(sourceId: string, reason: string): Resolution {
+  const list = primary(sourceId, reason);
+  assert(list.kind === "selected");
+  const selector = profileSelectors.find(entry => entry.right.id === list.transportId + ".select")?.transport;
+  assert(selector && selector.path === list.path && selector.version + ":" + selector.operationId === sourceId);
+  return { ...list, siblings: [{
+    ...selector, sourceId, kind: "selected", transportId: selector.id,
+    reason: "Use a separate choice for the entry label and its protected reference. The ordinary list grants no selection authority.",
+  }] };
 }
 
 function alternate(sourceId: string, reason: string): Resolution {
@@ -409,6 +437,11 @@ function change(sourceId: string, op: string, familyEffect: string, reason: stri
 const delegated = "v1.0:concepts/outlook-get-shared-contacts-folders.md#GET /users/{}/contactFolders/{}";
 
 export const resolutions: readonly Resolution[] = [
+  primary("beta:me.GetContacts", "Read only the preview follow-up flag and due date for the protected default-folder contact."),
+  primary("beta:api/contact-get.md#GET /me/contactfolders/{}/contacts/{}",
+    "Use the documented contactfolders spelling and verify the parent for a selected custom-folder contact’s follow-up."),
+  primary("beta:me.ListPeople", "The preview collection projects mailbox type alongside display name and favorite status."),
+
   primary(delegated, "Verify a single known folder under an active member with Contacts.Read.Shared. Release only a protected reference."),
   primary(delegated + "/contacts", "Recheck the member and delegated folder, then verify parentFolderId on every shared contact."),
   primary(delegated + "/contacts/{}", "Bind the selected shared contact to the same member and folder, checking both before and after."),
@@ -463,19 +496,44 @@ export const resolutions: readonly Resolution[] = [
     "Use the documented lowercase route and Contacts.Read for a JPEG bound to the original custom folder and contact."),
   primary("v1.0:me.GetPhoto", "Use the signed-in user’s existing User.Read scope for profile photo dimensions."),
   primary("v1.0:me.ListPhotos", "List sizes on the signed-in user’s profile with User.Read."),
-  primary("beta:me.profile.ListNames", "Profile-specific display names and language tags omit other name forms and attribution."),
-  primary("beta:me.profile.ListEmails", "Read typed email addresses on the personal profile without account identifiers."),
-  primary("beta:me.profile.ListPhones", "Read personal profile numbers and types independently of Outlook contacts."),
-  primary("beta:me.profile.ListPositions", "Restrict job history to current status, title and employer without managers or IDs."),
-  primary("beta:me.profile.ListEducationalActivities", "Read only school and program names, excluding grades and notes."),
-  primary("beta:me.profile.ListProjects", "Limit profile project entries to names without participants, clients or links."),
-  primary("beta:me.profile.ListCertifications", "Return certificate names, dates and issuers without credential IDs."),
-  primary("beta:me.profile.ListAwards", "Use the profile awards collection without descriptions or linked media."),
-  primary("beta:me.profile.ListInterests", "Use profile interest names without links or inference data."),
-  primary("beta:me.profile.ListPatents", "Check titles, pending status and issue dates without unpublished descriptions."),
-  primary("beta:me.profile.ListPublications", "List bibliographic details without description or linked content."),
-  primary("beta:me.profile.ListSkills", "The skills collection is only documented on the preview work profile."),
-  primary("beta:me.profile.ListLanguages", "The languages collection is only documented on the preview work profile."),
+  primary("beta:me.profile.ListAccount", "Only region, account category and a protected account-entry reference are needed."),
+  primary("beta:me.profile.GetAccount", "Read the selected account entry’s audience and modification time without sign-in identifiers."),
+  primary("beta:me.profile.ListAddresses", "List address labels and general locations. Exclude street, postal code and mailbox details."),
+  primary("beta:me.profile.GetAddresses", "Use the selected address reference for its audience and modification time only."),
+  primary("beta:me.profile.ListAnniversaries", "Read the signed-in user’s anniversary dates and types without who created them."),
+  primary("beta:me.profile.GetAnniversaries", "Read the audience and modification time of the selected anniversary."),
+  primary("beta:me.profile.ListNotes", "Keep the selected user’s own profile note titles separate from messages and note bodies."),
+  primary("beta:me.profile.GetNotes", "Read profile note visibility and modification time without opening the note body."),
+  primary("beta:me.profile.ListWebAccounts", "Use web service names without web IDs, links, status messages or descriptions."),
+  primary("beta:me.profile.GetWebAccounts", "Read visibility and modification time for the selected web account entry."),
+  primary("beta:me.profile.ListWebsites", "Use website names without descriptions, linked destinations or creator details."),
+  primary("beta:me.profile.GetWebsites", "Check the selected website entry’s audience and modification time."),
+  primary("beta:me.profile.GetNames", "Use the selected profile name to read its audience and modification time."),
+  primary("beta:me.profile.GetEmails", "Require the separate email-type selection without returning an email address."),
+  primary("beta:me.profile.GetPhones", "Require the separate phone-type selection without returning a number."),
+  primary("beta:me.profile.GetPositions", "Read visibility and modification time for the selected work position."),
+  primary("beta:me.profile.GetEducationalActivities", "Check the selected education entry without grades or school records."),
+  primary("beta:me.profile.GetProjects", "Read the selected project entry’s audience and modification time only."),
+  primary("beta:me.profile.GetCertifications", "Check one selected certification entry without revealing a credential identifier."),
+  primary("beta:me.profile.GetAwards", "Read the audience and modification time for the selected award."),
+  primary("beta:me.profile.GetInterests", "Read the audience and modification time for the selected interest."),
+  primary("beta:me.profile.GetPatents", "Check the selected patent entry without descriptions or filing details."),
+  primary("beta:me.profile.GetPublications", "Check the selected publication entry without links or author information."),
+  primary("beta:me.profile.GetSkills", "Read one selected skill entry’s audience and modification time only."),
+  primary("beta:me.profile.GetLanguages", "Read the audience and modification time of the selected language entry."),
+  withSelector("beta:me.profile.ListNames", "Profile-specific display names and language tags omit other name forms and attribution."),
+  withSelector("beta:me.profile.ListEmails", "Read typed email addresses on the personal profile without account identifiers."),
+  withSelector("beta:me.profile.ListPhones", "Read personal profile numbers and types independently of Outlook contacts."),
+  withSelector("beta:me.profile.ListPositions", "Restrict job history to current status, title and employer without managers or IDs."),
+  withSelector("beta:me.profile.ListEducationalActivities", "Read only school and program names, excluding grades and notes."),
+  withSelector("beta:me.profile.ListProjects", "Limit profile project entries to names without participants, clients or links."),
+  withSelector("beta:me.profile.ListCertifications", "Return certificate names, dates and issuers without credential IDs."),
+  withSelector("beta:me.profile.ListAwards", "Use the profile awards collection without descriptions or linked media."),
+  withSelector("beta:me.profile.ListInterests", "Use profile interest names without links or inference data."),
+  withSelector("beta:me.profile.ListPatents", "Check titles, pending status and issue dates without unpublished descriptions."),
+  withSelector("beta:me.profile.ListPublications", "List bibliographic details without description or linked content."),
+  withSelector("beta:me.profile.ListSkills", "The skills collection is only documented on the preview work profile."),
+  withSelector("beta:me.profile.ListLanguages", "The languages collection is only documented on the preview work profile."),
   alternate("beta:me.ListContacts", "Same default folder, Contacts.Read, paged names, companies and bound references."),
   alternate("beta:me.contacts.GetPhoto", "Same default contact reference and single dimensions response with Contacts.Read."),
   alternate("beta:me.contactFolders.ListChildFolders", "Same folder reference and parent-checked names with Contacts.Read paging."),

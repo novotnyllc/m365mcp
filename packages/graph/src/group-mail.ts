@@ -65,7 +65,7 @@ function branch(nested: boolean) {
   return [
     { ...read, ...source, op: threadsOp, operationId: prefix + ".ListThreads", path, paging: "page",
       documentation: nested ? "conversation-list-threads" : "group-list-threads", fields: summary,
-      ...(nested && { skipTop: true }), produces: { field: "id", kind: "mail.groupThread" } },
+      ...(nested && { skipTop: true as const }), produces: { field: "id", kind: "mail.groupThread" } },
     { ...read, ...thread, op: nested ? "mail.groups.conversationThread" : "mail.groups.thread",
       operationId: prefix + ".GetThreads", path: item, paging: "single",
       documentation: "conversationthread-get", fields: { ...summary, isLocked: "boolean" } },
@@ -88,6 +88,21 @@ const selected = [
     skipTop: true, produces: { field: "id", kind: "mail.groupConversation" } },
   ...branch(false), ...branch(true),
 ] as const;
+
+const directory = { ...read, ...group, scope: producer.scope } as const;
+const directoryReads = [
+  { ...directory, op: "mail.groups.summary", path: base, paging: "single",
+    operationId: "groups.group.GetGroup", documentation: "group-get",
+    fields: { id: "guid", displayName: "string", visibility: { nullable: "string" } } },
+  { ...directory, op: "mail.groups.members", path: base + "/members", paging: "page",
+    operationId: "groups.ListMembers", documentation: "group-list-members",
+    fields: { displayName: { nullable: "string" } } },
+  { ...directory, op: "mail.groups.owners", path: base + "/owners", paging: "page",
+    operationId: "groups.ListOwners", documentation: "group-list-owners",
+    fields: { displayName: { nullable: "string" } } },
+] as const;
+
+export function groupDirectorySpecs() { return structuredClone(directoryReads); }
 
 const planner = {
   ...read, ...group, op: "tasks.planner.membershipPlans", scope: "Tasks.Read", version: "beta",
@@ -116,7 +131,7 @@ type Policy = {
 };
 
 export function groupMailPolicy(spec: ReadSpec): Policy {
-  const expected = [...selected, planner].find(candidate => candidate.op === spec.op);
+  const expected = [...selected, ...directoryReads, planner].find(candidate => candidate.op === spec.op);
   const { label: _label, description: _desc, example: _example, terms: _terms, topic, source: _source, ...wire } = spec;
   if (!expected || topic !== (expected === planner ? "tasks.planner" : "mail.groups") ||
       Object.keys(wire).length !== Object.keys(expected).length ||
@@ -133,7 +148,24 @@ export function groupMailPolicy(spec: ReadSpec): Policy {
   };
   return {
     helpers: [{ ...probe, consumer: spec.operationId }],
-    check() {},
+    ...(expected === directoryReads[0] && { select: ["groupTypes"] }),
+    check(data, args) {
+      if (expected === directoryReads[0]) {
+        // This route returns a group, unlike the polymorphic directory lists.
+        validate(data.id === args.groupId && Array.isArray(data.groupTypes) &&
+          data.groupTypes.includes("Unified") && data.groupTypes.every(value => typeof value === "string") &&
+          (!Object.hasOwn(data, "@odata.type") || data["@odata.type"] === "#microsoft.graph.group"));
+      } else if (expected === directoryReads[1] || expected === directoryReads[2]) {
+        const size = args.limit ?? 5;
+        validate(Array.isArray(data.value) && typeof size === "number" && data.value.length <= size);
+        // Exposure of service principals differs by version. These choices
+        // return only directly listed users and make no inventory claim.
+        data.value = data.value.filter(row => {
+          validate(object(row) && typeof row["@odata.type"] === "string");
+          return row["@odata.type"] === "#microsoft.graph.user";
+        });
+      }
+    },
     async probe(args, get) {
       const id = args.groupId;
       validate(typeof id === "string" && identifiers.guid.safeParse(id).success);

@@ -1,3 +1,4 @@
+import { mailDeltaSpecs } from "../src/mail-delta.ts";
 import { taskFields } from "../src/task-data.ts";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
@@ -77,7 +78,7 @@ function fixture(t: TestContext, contract: ReadContract, respond: (request: Requ
     }
     return input;
   }
-  return { open, grant, calls, reader: open([contract, issuer]), protect };
+  return { open, grant, calls, reader: open([contract, issuer]), protect, store };
 }
 
 test("typed beta page preserves only declared nested fields and exact bound continuation", async t => {
@@ -649,10 +650,20 @@ test("read-only lists never accept an unsolicited delta state", async t => {
   await assert.rejects(reader.read(grant, list.op, await protect(args)), { code: "provider_error" });
 });
 
-test("every registered path selector requires a protected reference, including each part of a nested path", () => {
+test("path selectors require protected references except for one explicit delegated folder lookup", () => {
   for (const contract of extraReads) {
-    const { args, ids } = JSON.parse(contract.transport.preconditions);
+    const { args, ids, sharedResource } = JSON.parse(contract.transport.preconditions);
     for (const selector of Object.values<string>(ids ?? {})) {
+      if (contract.transport.id === "people.shared.folder" && selector === "knownFolder") {
+        assert.equal(contract.transport.path, "/users/{user-id}/contactFolders/{contactFolder-id}");
+        assert.equal(contract.transport.scope, "Contacts.Read.Shared");
+        assert.equal(sharedResource, "people");
+        assert.deepEqual(args, { userId: "guid", knownFolder: "id" });
+        assert.deepEqual(ids, { "user-id": "userId", "contactFolder-id": "knownFolder" });
+        assert.deepEqual(contract.references?.consumes, { userId: { kind: "people.member", from: ["people.directory.member"] } });
+        assert.deepEqual(contract.references?.produces, { field: "id", kind: "people.sharedFolder" });
+        continue;
+      }
       assert.ok(args[selector] && contract.references?.consumes?.[selector], contract.transport.id + " " + selector);
     }
   }
@@ -830,4 +841,54 @@ test("only the signed-in account can fill the exact beta Planner unified task an
       assert.throws(() => defineRead({ ...spec, ...patch }));
     }
   }
+});
+
+test("mail delta keeps update markers local to a single non-extending sealed series", async t => {
+  const [folders] = mailDeltaSpecs();
+  const spec = { ...folders, label: template.label, terms: "folders", source: "Outlook", description: "Changes", example: {} };
+  const contract = defineRead(spec);
+  assert.throws(() => defineRead({ ...spec, mailDelta: undefined }));
+  assert.throws(() => defineRead({ ...spec, path: "/me/messages/delta" }));
+  const url = "https://graph.microsoft.com/v1.0/me/mailFolders/delta";
+  const next = url + "?$skiptoken=page";
+  const delta = url + "?%24deltatoken=state";
+  const row = { id: "secretId", displayName: "Inbox", parentFolderId: "secretParent" };
+  const start = { value: [row], "@odata.nextLink": next };
+  const finish = { value: [{ id: row.id, "@removed": { reason: "deleted" } }], "@odata.deltaLink": delta };
+  const replies = [start, finish, { ...finish, value: [row] }, start];
+  const { reader, grant, calls, store } = fixture(t, contract, () => Response.json(replies.shift()));
+  const read = (key?: string) => reader.read(grant, folders.op, {}, key);
+  const first = await read();
+  const saved = JSON.parse((await store.get(grant.lineage, cursor))!);
+  assert.match(String(first.items[0]?.marker), /^change_/);
+  assert.doesNotMatch(JSON.stringify(first), /secret|skiptoken|deltatoken|series/);
+  assert.ok(!JSON.stringify(first).includes(saved.series));
+  assert.equal(first.cursor, cursor);
+  for (const bad of [{ series: "arbitrary" }, { next: delta }, { next: next + "&other=1" }, { next: next.replace("me/", "users/other/") }]) {
+    await store.put(grant.lineage, JSON.stringify({ ...saved, ...bad }));
+    await assert.rejects(read(cursor), { code: "invalid_cursor" });
+  }
+  assert.equal(calls.length, 1);
+  await store.put(grant.lineage, JSON.stringify(saved));
+  const second = await read(first.cursor);
+  assert.equal(second.deltaCursor, cursor);
+  assert.equal(second.items[0]?.removed, true);
+  const third = await read(second.deltaCursor);
+  for (const page of [second, third]) {
+    assert.equal(pageExpiry(page), pageExpiry(first));
+    assert.equal(page.items[0]?.marker, first.items[0]?.marker);
+  }
+  assert.equal(calls[1]?.url, next);
+  assert.equal(calls[2]?.url, delta);
+  assert.notEqual((await read()).items[0]?.marker, first.items[0]?.marker);
+  for (const call of calls) assert.equal(call.headers.get("Prefer"), "odata.maxpagesize=10");
+  assert.deepEqual(Object.fromEntries(new URL(calls[0]!.url).searchParams), { $select: "id,displayName,parentFolderId" });
+});
+
+test("group metadata and rosters require membership policy even under unrelated operation and selector names", () => {
+  const spec = { ...list, target: "groups", scope: "GroupMember.Read.All", path: "/groups/{list-id}" };
+  for (const suffix of ["", "/members", "/owners", "/Members", "/owners/microsoft.graph.user"]) {
+    assert.throws(() => defineRead({ ...spec, path: spec.path + suffix }));
+  }
+  assert.doesNotThrow(() => defineRead({ ...spec, path: spec.path + "/fixture" }));
 });

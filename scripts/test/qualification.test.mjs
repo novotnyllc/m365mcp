@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { PROGRAM_WASM_SHA256 } from "../../apps/m365/src/program-version.ts";
 import { meterQuickJS } from "../meter-quickjs.mjs";
-import { checkVersion, compare, privateDescriptor, qualifyShape, reviewed, wasmName } from "./qualification-artifacts.mjs";
+import { approvedPolicy, checkSettings, checkVersion, compare, privateDescriptor, qualifyShape, reviewed, wasmName } from "./qualification-artifacts.mjs";
 
 const wasm = await meterQuickJS(readFileSync(new URL(import.meta.resolve("@jitl/quickjs-wasmfile-release-sync/wasm"))));
 
@@ -237,17 +238,19 @@ test("version readback pins the exact edition, id, mime, names and canonical byt
   const { scratch } = fixture(t);
   const dir = join(scratch, "m365");
   const version = {
+    ...settings("m365"),
     id: "00000000-1111-4222-8333-444444444444", main_module: "index.js", urls: [],
     modules: [wasmName, "index.js"].map(name => ({
       name, content_type: name === wasmName ? "application/wasm" : "application/javascript+module",
       content_base64: readFileSync(join(dir, name)).toString("base64"),
     })),
   };
-  const check = data => checkVersion(Buffer.from(data), version.id, dir, reviewed.m365);
+  const check = data => checkVersion(Buffer.from(data), version.id, dir, reviewed.m365, "pinned", namespacePin);
   check(JSON.stringify(version));
   assert.throws(() => check('{"id":"duplicate",' + JSON.stringify(version).slice(1)));
   for (const change of [
     v => { v.id += "0"; },
+    v => { v.bindings = []; },
     v => { v.main_module = "release.js"; },
     v => { v.urls = ["https://unexpected.example.org"]; },
     v => v.modules.shift(),
@@ -261,4 +264,128 @@ test("version readback pins the exact edition, id, mime, names and canonical byt
     change(input);
     assert.throws(() => check(JSON.stringify(input)));
   }
+});
+
+const namespaceID = "12345678".repeat(4);
+const namespacePin = createHash("sha256").update(namespaceID).digest("hex");
+
+function settings(name, pinned = true) {
+  const broker = name !== "backend";
+  const gateway = name === "scope-ferry";
+  const secrets = broker ? ["ISSUER", "BROKER_KEYS", "ENTRA_CLIENT_ID", "BROKER_POLICY"] :
+    ["INVITED_OID", "BROKER_APP_ID", "TENANT_ID", "BACKEND_APP_ID"];
+  if (gateway) secrets.push("BACKEND_APP_ID");
+  if (pinned) secrets.push(...broker ? ["ENTRA_OIDC_ISSUER", "ENTRA_OIDC_SUBJECT"] : ["BACKEND_OIDC_ISSUER", "BACKEND_OIDC_SUBJECT"]);
+  const bindings = secrets.map(key => ({ name: key, type: "secret_text" }));
+  const cls = gateway ? "ScopeFerryAuthority" : "M365Broker";
+  if (broker) bindings.push(
+    { name: "BROKER", type: "durable_object_namespace", class_name: cls, namespace_id: namespaceID },
+    { name: "ENTRA_OIDC", type: "oidc_token", audience: "api://AzureADTokenExchange", alg: "RS256" },
+  );
+  if (gateway) bindings.push(
+    { name: "BACKEND", type: "service", service: "private-fixture", environment: "production", props: { gateway: "scope-ferry" } },
+    { name: "BACKEND_OIDC", type: "oidc_token", audience: "urn:scope-ferry:fixture", alg: "RS256" },
+  );
+  return {
+    compatibility_date: "2026-12-17", compatibility_flags: reviewed[name].compatibilityFlags.toReversed(),
+    exports: broker ? { [cls]: { type: "durable-object", storage: "sqlite" } } : {}, bindings,
+  };
+}
+
+test("bootstrap and pinned installations require distinct exact secret sets for every Worker", () => {
+  for (const name of Object.keys(reviewed)) {
+    const config = privateDescriptor(name, false, privateConfig(name));
+    const pin = name === "backend" ? "-" : namespacePin;
+    for (const pinned of [false, true]) {
+      const version = settings(name, pinned);
+      const phase = pinned ? "pinned" : "bootstrap";
+      const check = () => checkSettings(version, config, phase, pin);
+      check();
+      assert.throws(() => checkSettings(version, config, pinned ? "bootstrap" : "pinned", pin));
+      assert.throws(() => checkSettings(version, config, phase, "0".repeat(64)));
+      if (name === "scope-ferry") {
+        const target = version.bindings.find(b => b.name === "BACKEND");
+        assert.equal(check().gatewayProps, "matched");
+        delete target.props;
+        delete target.environment;
+        assert.equal(check().gatewayProps, "unreported");
+      }
+      if (name === "backend") {
+        delete version.exports;
+        delete version.compatibility_flags;
+        check();
+        version.exports = null;
+        assert.throws(check);
+        delete version.exports;
+        version.compatibility_flags = ["nodejs_compat"];
+        assert.throws(check);
+        delete version.compatibility_flags;
+      }
+      version.resources = { script: { compatibility_date: version.compatibility_date, compatibility_flags: version.compatibility_flags } };
+      delete version.compatibility_date;
+      delete version.compatibility_flags;
+      check();
+      version.env = Object.fromEntries(version.bindings.map(({ name, ...binding }) => [name, binding]));
+      check();
+      version.env.EXTRA = { type: "secret_text" };
+      assert.throws(check);
+      delete version.env.EXTRA;
+      version.env[version.bindings[0].name].type = "plain_text";
+      assert.throws(check);
+      delete version.env;
+      version.bindings.push({ name: "PROGRAMS_VERIFIED", type: "secret_text" });
+      assert.throws(check);
+    }
+  }
+});
+
+test("provider settings reject conflicting metadata and any unreviewed binding or export", () => {
+  const config = privateDescriptor("scope-ferry", false, privateConfig("scope-ferry"));
+  for (const change of [
+    v => { delete v.compatibility_date; },
+    v => { v.compatibility_date = "2026-01-01"; },
+    v => { v.compatibility_flags.pop(); },
+    v => { v.compatibility_flags.push("nodejs_compat"); },
+    v => { v.resources = { script: { compatibility_date: "2026-01-01", compatibility_flags: v.compatibility_flags } }; },
+    v => { v.resources = { script: { bindings: [] } }; },
+    v => { v.exports = {}; },
+    v => { v.exports.other = {}; },
+    v => { v.exports.ScopeFerryAuthority.storage = "other"; },
+    v => { v.exports.ScopeFerryAuthority.type = "service"; },
+    v => v.bindings.pop(),
+    v => v.bindings.push(v.bindings[0]),
+    v => v.bindings.push({ name: "LOADER", type: "worker_loader" }),
+    v => v.bindings.push({ name: "OTHER", type: "secret_text" }),
+    (_, b) => { b.ISSUER.type = "plain_text"; },
+    (_, b) => { b.ISSUER.text = "unexpected"; },
+    (_, b) => { b.BROKER.namespace_id = "a".repeat(32); },
+    (_, b) => { b.BROKER.class_name = "M365Broker"; },
+    (_, b) => { b.BROKER.script_name = "other"; },
+    (_, b) => { b.ENTRA_OIDC.audience = "other"; },
+    (_, b) => { b.BACKEND_OIDC.alg = "other"; },
+    (_, b) => { b.BACKEND.type = "dispatch_namespace"; },
+    (_, b) => { b.BACKEND.service = "other"; },
+    (_, b) => { b.BACKEND.environment = "preview"; },
+    (_, b) => { b.BACKEND.entrypoint = "other"; },
+    (_, b) => { b.BACKEND.props.gateway = "other"; },
+  ]) {
+    const version = settings("scope-ferry");
+    change(version, Object.fromEntries(version.bindings.map(b => [b.name, b])));
+    assert.throws(() => checkSettings(version, config, "pinned", namespacePin));
+  }
+});
+
+test("approval binds the exact expanded snapshot, scope union and policy", async () => {
+  const { releasePolicy } = await import("../../apps/m365/scripts/release-policy.mjs");
+  const { snapshotFingerprint, scopeFingerprint, policyFingerprint } = releasePolicy();
+  const expected = { snapshotFingerprint, scopeFingerprint, policyFingerprint };
+  const approval = Object.values(expected).join(".");
+  assert.deepEqual(await approvedPolicy("expanded", approval), expected);
+  for (const key of Object.keys(expected)) {
+    const altered = { ...expected, [key]: "0".repeat(64) };
+    await assert.rejects(approvedPolicy("expanded", Object.values(altered).join(".")));
+  }
+  await assert.rejects(approvedPolicy("expanded", "-"));
+  await assert.rejects(approvedPolicy("mail", approval));
+  assert.deepEqual(await approvedPolicy("mail", "-"), {});
 });

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createHash } from "node:crypto";
 import { oid, tid } from "@m365mcp/broker/test/flow.mjs";
-import { changes, rootChanges } from "@m365mcp/graph/src/changes/documents.ts";
+import { changes, rootChanges, homeChanges } from "@m365mcp/graph/src/changes/documents.ts";
 import { createDocument, documentMime } from "@m365mcp/graph/src/documents.ts";
 import { reads, officeReads, driveRootGet } from "@m365mcp/graph/src/reads/files.ts";
 import { approvedChange } from "../src/approval-registrations.ts";
@@ -14,9 +14,16 @@ const metadata = { sharepointIds: { tenantId: tid, siteId: "00000000-0000-0000-0
   eTag: '"v1"' };
 
 test("every file review distinguishes confirmed metadata from stored content", () => {
-  const actions = [...changes, ...rootChanges];
-  assert.equal(actions.length, 9);
-  for (const change of actions) {
+  assert.equal(homeChanges.length, 6);
+  for (const change of homeChanges) {
+    assert.equal(change.right.revision, "5");
+    const { translations } = approvedChange(change);
+    assert.match(change.guidance.consequence, /top level of your own business OneDrive.*matching saved bytes and metadata/);
+    assert.match(translations.es.consequence, /raíz de tu OneDrive de trabajo.*bytes guardados y los metadatos/);
+    assert.match(translations.ja.consequence, /職場用 OneDrive のルート.*保存後のバイト列とメタデータの一致/);
+  }
+  assert.equal(changes.length, 6);
+  for (const change of changes) {
     assert.equal(change.right.revision, "4");
     const { translations } = approvedChange(change);
     assert.match(change.guidance.consequence, /provider acceptance and file metadata. Stored bytes are not read back\./);
@@ -104,11 +111,11 @@ for (const change of rootChanges) {
   test(op + " binds the verified business drive root and never retries a filename conflict", async t => {
     const driveList = "files.drives.list";
     const rootGet = "files.drive.root.get";
-    const ops = [driveList, rootGet, "files.drive.root.children.list", ...change.requiresRights];
+    const ops = [...new Set([driveList, rootGet, "files.drive.root.children.list", ...change.requiresRights])];
     const selected = approvedChange(change);
     assert.equal(selected.scope, "shared");
     assert.equal(change.requiresProof, true);
-    const producers = [...reads, driveRootGet].filter(read => ops.includes(read.right.id));
+    const producers = [...reads, ...officeReads, driveRootGet].filter(read => ops.includes(read.right.id));
     const { f, calls, connect, preview, restart } = setup(t, producers, [selected, ...changes.map(approvedChange)]);
     const account = await connect([...ops, op]);
     const root = { id: "root", root: {}, folder: {}, parentReference: { driveId }, sharepointIds: metadata.sharepointIds };
@@ -133,11 +140,11 @@ for (const change of rootChanges) {
     for (const lang of ["es", "ja", "en"]) {
       const page = await preview(await account.propose(request, proposal.intentId), {}, lang);
       const html = await page.clone().text();
-      for (const field of [selected.submitLabel[lang], name, driveId, metadata.sharepointIds.siteId, "SHA-256", "Root &lt;button&gt;", "<bdi>/</bdi>"]) {
+      for (const field of [selected.submitLabel[lang], name, "SHA-256", "Root &lt;button&gt;", "<bdi>/</bdi>"]) {
         assert.ok(html.includes(field), field);
       }
       assert.match(html, /existing name|nombre ya existe|同じ名前/);
-      assert.doesNotMatch(html, /ref_|downloadUrl|Parent ID|Current version|Replace entire file/);
+      assert.doesNotMatch(html, /ref_|downloadUrl|Parent ID|Current version|Replace entire file|b!drive|00000000-/);
       if (lang === "en") {
         assert.ok(calls.every(r => r.method === "GET"));
         assert.match(await (await f.consent(page)).text(), /Rejected.*OneDrive/);
@@ -151,5 +158,74 @@ for (const change of rootChanges) {
     const url = new URL(writes[0].url);
     assert.equal(url.pathname, "/v1.0/drives/" + driveId + "/items/root:/" + name + ":/content");
     assert.equal(url.searchParams.get("@microsoft.graph.conflictBehavior"), "fail");
+  });
+}
+
+for (const change of homeChanges) {
+  const { op } = change.operation;
+  test(op + " browser approval verifies exact saved bytes and a replay returns only the prior receipt", async t => {
+    const format = op.split(".")[1];
+    const create = op.endsWith(".createInRoot");
+    const mime = format === "text" ? "text/plain" : documentMime[format];
+    const name = "Proposal." + (format === "text" ? "txt" : format);
+    const producer = create ? "files.drive.root.get" : "files.drive.root.children.list";
+    const ops = [...new Set(["files.drives.list", producer, "files.drive.root.children.list", ...change.requiresRights])];
+    const producers = [...reads, ...officeReads, driveRootGet].filter(read => ops.includes(read.right.id));
+    const { f, calls, connect, preview, restart } = setup(t, producers, [approvedChange(change)]);
+    const account = await connect([...ops, op]);
+    const root = { id: "root-opaque", root: {}, folder: {}, parentReference: { driveId }, sharepointIds: metadata.sharepointIds };
+    const actor = { user: { id: oid } };
+    const original = format === "text" ? new TextEncoder().encode("Draft note") : createDocument(format, "Draft note");
+    let bytes = original;
+    const item = { ...metadata, name, id: "item-opaque", size: bytes.length, file: { mimeType: mime }, cTag: "before",
+      createdBy: actor, lastModifiedBy: actor, parentReference: { id: root.id, driveId,
+        path: "/drives/b!drive/root:", siteId: metadata.sharepointIds.siteId } };
+    f.graph = async request => {
+      const { pathname } = new URL(request.url);
+      if (pathname === "/v1.0/me/drives") return Response.json({ value: [{ id: driveId, driveType: "business", name: "Work", owner: actor }] });
+      if (pathname === "/v1.0/me/drive/root") return Response.json(root);
+      if (pathname.endsWith("/root/children")) return Response.json({ value: [item] });
+      if (request.method === "PUT") {
+        bytes = new Uint8Array(await request.arrayBuffer());
+        Object.assign(item, { size: bytes.length, cTag: "after", eTag: '"saved"' });
+        return Response.json({ ...item, sharepointIds: undefined }, { status: create ? 201 : 200 });
+      }
+      if (pathname.endsWith("/contentStream")) return new Response(bytes, {
+        status: format === "text" ? 206 : 200,
+        headers: { "Content-Type": mime, ...(format === "text" && { "Content-Range": "bytes 0-" + (bytes.length - 1) + "/" + bytes.length }) },
+      });
+      return Response.json(item);
+    };
+    const drive = (await account.read("files.drives.list")).items[0].id;
+    const ref = (await account.read(producer, { driveId: drive })).items[0].id;
+    const request = { op, args: { driveId: drive, driveItemId: ref,
+      ...(create ? { name, text: "Final note" } : { find: "Draft", replacement: "Final" }) } };
+    if (!create) {
+      const old = await preview(await account.propose(request));
+      item.eTag = '"changed"';
+      assert.match(await (await f.consent(old)).text(), /Not sent/);
+      assert.ok(calls.every(req => req.method === "GET"));
+      item.eTag = metadata.eTag;
+    }
+    const proposal = await account.propose(request);
+    for (const lang of ["es", "ja", "en"]) {
+      const page = await preview(await account.propose(request, proposal.intentId), {}, lang);
+      const html = await page.clone().text();
+      assert.match(html, /matching saved bytes|bytes guardados|保存後のバイト列/);
+      assert.ok(html.includes(name) && html.includes("<bdi>/</bdi>") && html.includes("SHA-256"));
+      assert.doesNotMatch(html, /b!drive|root-opaque|item-opaque|00000000-|ref_|downloadUrl/);
+      if (lang === "en") assert.match(await (await f.consent(page)).text(), /Completed/);
+    }
+    const writes = calls.filter(req => req.method === "PUT");
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0].headers.get("If-Match"), create ? null : metadata.eTag);
+    assert.deepEqual(calls.slice(-4).map(req => req.method), ["PUT", "GET", "GET", "GET"]);
+    assert.ok(calls.at(-2).url.endsWith("/contentStream"));
+    const count = calls.length;
+    restart();
+    const receipt = await account.propose(request, proposal.intentId);
+    assert.equal(receipt.status, "Completed");
+    assert.doesNotMatch(JSON.stringify(receipt), /item-opaque|root-opaque|b!drive|ref_|downloadUrl/);
+    assert.equal(calls.length, count);
   });
 }

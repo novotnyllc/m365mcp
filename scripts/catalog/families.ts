@@ -1,3 +1,4 @@
+import { administration } from "./areas/cross-workload.metadata.ts";
 import assert from "node:assert/strict";
 
 export type Source = Readonly<{
@@ -33,7 +34,9 @@ function resolve(area: Area, source: Source) {
     if (family.status === "excluded") {
       const pages = source.kind === "operation" ? source.documentation : [source.documentation];
       assert(nonempty(family.reason) && nonempty(family.evidence) &&
-        (pages.includes(family.evidence) || /^https:\/\/learn\.microsoft\.com\/en-us\/graph\/[\w-][^\s\\]*$/.test(family.evidence)),
+        (administration(source)?.evidence === family.evidence ||
+          (!family.evidence.includes("/") && pages.includes(family.evidence)) ||
+          /^https:\/\/learn\.microsoft\.com\/en-us\/graph\/[\w-][^\s\\]*$/.test(family.evidence)),
       "exclusion needs rationale and source evidence for " + source.id);
     }
     match = { source, family, rule: rule.id };

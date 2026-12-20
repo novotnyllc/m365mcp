@@ -363,6 +363,15 @@ const individual = new Map<string, Topic>([
       ja: "選択したリスト項目 1 件のタイトルだけを読み取ります。他のフィールドと添付ファイルは含みません。",
     },
   }],
+  ["files.drive.root.get", {
+    separate: true,
+    title: { en: "Verify my work OneDrive", es: "Verificar mi OneDrive de trabajo", ja: "職場用 OneDrive を確認" },
+    impact: {
+      en: "Verify the top level of your own work OneDrive and return only a protected reference. Listing, creating or replacing files requires separate permission.",
+      es: "Verificar la raíz de tu OneDrive de trabajo y devolver solo una referencia protegida. Listar, crear o reemplazar archivos requiere permisos independientes.",
+      ja: "自分の職場用 OneDrive のルートを確認し、保護された参照だけを返します。ファイルの一覧表示、作成、置き換えにはそれぞれ別の許可が必要です。",
+    },
+  }],
   ["files.drive.root.search", {
     separate: true,
     title: { en: "Search drive files", es: "Buscar archivos de la unidad", ja: "ドライブ内のファイルを検索" },
@@ -437,7 +446,277 @@ const individual = new Map<string, Topic>([
   }],
 ]);
 
+// Keep these choices independent even when a related personal read is in a preset.
+function independent(title: Text, choices: Record<string, Topic["impact"]>) {
+  for (const [id, impact] of Object.entries(choices)) individual.set(id, { title, separate: true, impact });
+}
+
+independent({ en: "Read a shared primary calendar", es: "Consultar un calendario principal compartido", ja: "共有された既定の予定表を確認" }, {
+  "calendar.shared.lookup": {
+    es: "Verificar a una persona por su correo exacto. Microsoft exige acceso a todos los perfiles de la organización. El acceso a su calendario se comprueba aparte.",
+    ja: "メールアドレスが完全に一致する組織内メンバーを確認します。Microsoft は全員のプロフィールの読み取り権限を要求します。予定表へのアクセスは別途確認します。",
+  },
+  "calendar.shared.primary": {
+    es: "Ver el nombre del calendario principal compartido y si Outlook permite acceder a elementos privados. Aquí se excluyen los eventos privados.",
+    ja: "共有された既定の予定表の名前と、Outlook で非公開の予定の閲覧が許可されているかを確認します。ここでは非公開の予定は取得しません。",
+  },
+  "calendar.shared.events": {
+    es: "Leer asuntos y horarios de eventos y series del calendario principal compartido. Se excluyen los eventos privados, personales y confidenciales.",
+    ja: "共有された既定の予定表から単発と定期の予定の件名と日時を読み取ります。非公開、個人用、社外秘の予定は除外します。",
+  },
+  "calendar.shared.event": {
+    es: "Leer asunto, horario y disponibilidad de un evento del calendario principal compartido. Se excluyen los eventos privados, personales y confidenciales.",
+    ja: "共有された既定の予定表から予定 1 件の件名、日時、空き状況を読み取ります。非公開、個人用、社外秘の予定は除外します。",
+  },
+});
+
+independent({ en: "Check a colleague’s profile", es: "Consultar el perfil de un colega", ja: "同僚のプロフィールを確認" }, {
+  "people.directory.member": {
+    es: "Verificar a un miembro activo por su correo de trabajo exacto. Microsoft exige acceso a todos los perfiles. Los contactos compartidos requieren otro permiso.",
+    ja: "職場のメールアドレスが完全に一致する有効なメンバーを確認します。Microsoft は全員のプロフィールの読み取り権限を要求します。共有連絡先には別の許可が必要です。",
+  },
+  "people.colleague.manager": {
+    es: "Ver el nombre y correo del responsable directo del colega seleccionado.",
+    ja: "選択した同僚の直属の上司の名前とメールアドレスを確認します。",
+  },
+  "people.colleague.directReports": {
+    es: "Ver los nombres y correos de quienes dependen directamente del colega seleccionado.",
+    ja: "選択した同僚の直属の部下の名前とメールアドレスを確認します。",
+  },
+  "people.colleague.photo": {
+    en: "An administrator must approve access to user and group photos. Only the selected colleague’s photo dimensions are returned.",
+    es: "Un administrador debe aprobar el acceso a las fotos de usuarios y grupos. Solo se devuelven las dimensiones de la foto del colega seleccionado.",
+    ja: "ユーザーとグループのプロフィール写真の読み取りには管理者の同意が必要です。選択した同僚の写真の縦横のサイズだけを返します。",
+  },
+  "people.colleague.skills": {
+    es: "Ver aptitudes y niveles de dominio del perfil de trabajo del colega seleccionado.",
+    ja: "選択した同僚の職場のプロフィールからスキルと習熟度を確認します。",
+  },
+  "people.colleague.languages": {
+    es: "Ver nombres y etiquetas de idiomas del perfil de trabajo del colega seleccionado.",
+    ja: "選択した同僚の職場のプロフィールから言語名と言語タグを確認します。",
+  },
+  "people.colleague.positions": {
+    es: "Ver los cargos y empresas del colega seleccionado y cuáles figuran como actuales.",
+    ja: "選択した同僚の役職と勤務先、現職かどうかを確認します。",
+  },
+  "people.colleague.projects": {
+    es: "Ver nombres de proyectos del perfil de trabajo del colega seleccionado.",
+    ja: "選択した同僚の職場のプロフィールからプロジェクト名を確認します。",
+  },
+  "people.colleague.certifications": {
+    es: "Ver nombres, fechas y emisores de las certificaciones del colega seleccionado.",
+    ja: "選択した同僚の認定資格の名称、発行日と発行元を確認します。",
+  },
+  "people.colleague.education": {
+    es: "Ver los nombres de centros de estudios y programas académicos del colega seleccionado.",
+    ja: "選択した同僚の学校名と教育課程名を確認します。",
+  },
+  "people.colleague.publications": {
+    es: "Ver títulos, fechas y editoriales de las publicaciones del colega seleccionado.",
+    ja: "選択した同僚の出版物のタイトル、日付と出版社を確認します。",
+  },
+  "people.colleague.awards": {
+    es: "Ver nombres, fechas y entidades que otorgaron los premios del colega seleccionado.",
+    ja: "選択した同僚の受賞歴の名称、日付と授与団体を確認します。",
+  },
+  "people.colleague.patents": {
+    es: "Ver títulos de patentes, fechas de concesión y solicitudes pendientes del colega seleccionado.",
+    ja: "選択した同僚の特許の名称、登録日と出願中かどうかを確認します。",
+  },
+});
+
+independent({ en: "Read shared contacts", es: "Consultar contactos compartidos", ja: "共有連絡先を確認" }, {
+  "people.shared.folder": {
+    es: "Comprobar el acceso a una carpeta de contactos del miembro seleccionado mediante un identificador conocido. Solo se devuelve una referencia protegida.",
+    ja: "選択したメンバーの連絡先フォルダーへのアクセスを既知の ID で確認します。保護された参照だけを返します。",
+  },
+  "people.shared.contacts": {
+    es: "Ver nombres y empresas de contactos de la carpeta compartida verificada del miembro seleccionado.",
+    ja: "選択したメンバーの確認済み共有フォルダーから連絡先の名前と会社名を表示します。",
+  },
+  "people.shared.contact": {
+    es: "Leer nombre, empresa, cargo, correos y teléfonos de trabajo de un contacto compartido.",
+    ja: "共有連絡先 1 件の名前、会社名、役職、メールアドレス、勤務先の電話番号を確認します。",
+  },
+});
+
+independent({ en: "Check my Planner activity", es: "Ver mi actividad en Planner", ja: "自分の Planner の利用状況を確認" }, {
+  "tasks.planner.personalActivity": {
+    es: "Contar las referencias a favoritos devueltas y ver las horas de acceso registradas por las aplicaciones en las últimas 24 horas. El historial puede estar incompleto.",
+    ja: "取得できたお気に入りの参照数と、過去 24 時間にアプリが記録したアクセス時刻を確認します。すべての履歴が含まれるとは限りません。",
+  },
+});
+
+const profileEntries = {
+  account: {
+    es: "Consultar el código de país y la categoría de cuenta de tu perfil de trabajo.",
+    ja: "職場のプロフィールにある国コードとアカウントの種類を確認します。",
+  },
+  addresses: {
+    es: "Ver etiquetas y tipos de dirección, ciudades, provincias y países o regiones. Puede incluir la ubicación de tu domicilio.",
+    ja: "住所のラベル、種類、市区町村、都道府県、国または地域を確認します。自宅の所在地が含まれる場合があります。",
+  },
+  anniversaries: {
+    es: "Consultar fechas y tipos de aniversarios de tu perfil, incluidas fechas personales como tu cumpleaños.",
+    ja: "プロフィールの記念日の日付と種類を確認します。誕生日など個人的な日付が含まれる場合があります。",
+  },
+  notes: {
+    es: "Leer títulos de notas de tu perfil de trabajo. El texto de las notas se omite.",
+    ja: "職場のプロフィールからメモのタイトルを読み取ります。本文は取得しません。",
+  },
+  webAccounts: {
+    es: "Ver nombres de servicios web de tu perfil. Se omiten los identificadores de cuenta y enlaces.",
+    ja: "プロフィールにあるウェブサービス名を確認します。アカウント ID とリンクは取得しません。",
+  },
+  websites: {
+    es: "Ver nombres de sitios web de tu perfil. Se omiten los enlaces y descripciones.",
+    ja: "プロフィールにあるウェブサイト名を確認します。リンクと説明文は取得しません。",
+  },
+};
+const profileEntry = { en: "Read my profile entries", es: "Consultar datos de mi perfil", ja: "自分のプロフィール項目を確認" };
+const visibility = {
+  es: "Ver el público registrado y la hora de modificación del dato seleccionado. Esto no identifica a las personas que lo han visto.",
+  ja: "選択した項目に設定された公開範囲と更新日時を確認します。実際に閲覧した人は特定できません。",
+};
+for (const [key, impact] of Object.entries(profileEntries)) {
+  const id = "people.profile." + key;
+  independent(profileEntry, { [id]: impact, [id + ".visibility"]: visibility });
+}
+
+const selectors = {
+  names: ["nombres para mostrar", "表示名"],
+  emails: ["tipos de correo, sin direcciones", "メールの種類のみ（アドレスは除外）"],
+  phones: ["tipos de teléfono, sin números", "電話の種類のみ（番号は除外）"],
+  positions: ["cargos", "役職"],
+  education: ["nombres de centros educativos", "学校名"],
+  projects: ["nombres de proyectos", "プロジェクト名"],
+  certifications: ["nombres de certificaciones", "認定資格の名称"],
+  awards: ["nombres de premios", "受賞名"],
+  interests: ["nombres de intereses", "興味や関心の項目名"],
+  patents: ["títulos de patentes", "特許の名称"],
+  publications: ["títulos de publicaciones", "出版物のタイトル"],
+  skills: ["nombres de aptitudes", "スキル名"],
+  languages: ["nombres de idiomas", "言語名"],
+} as const;
+for (const [key, [es, ja]] of Object.entries(selectors)) {
+  const id = "people.profile." + key;
+  independent(profileEntry, {
+    [id + ".select"]: {
+      es: "Consultar " + es + " de tu perfil y devolver una referencia protegida por cada registro.",
+      ja: "プロフィールの" + ja + "を確認し、各項目の保護された参照を返します。",
+    },
+    [id + ".visibility"]: visibility,
+  });
+}
+independent({ en: "Check contact status", es: "Ver el estado de los contactos", ja: "連絡先の状態を確認" }, {
+  "people.contacts.followUp": {
+    es: "Ver la marca de seguimiento y la fecha de vencimiento de un contacto de la carpeta predeterminada.",
+    ja: "既定フォルダーの連絡先 1 件のフォローアップ フラグと期限を確認します。",
+  },
+  "people.contacts.folderFollowUp": {
+    es: "Ver la marca de seguimiento y la fecha de vencimiento de un contacto de la carpeta personalizada seleccionada.",
+    ja: "選択したカスタムフォルダーの連絡先 1 件のフォローアップ フラグと期限を確認します。",
+  },
+  "people.suggestions.favorites": {
+    es: "Ver nombres, tipos de buzón y marcas de favorito de personas y grupos sugeridos. Algunos favoritos pueden no aparecer.",
+    ja: "候補となる人とグループの名前、メールボックスの種類、お気に入りの設定を確認します。すべてのお気に入りが含まれるとは限りません。",
+  },
+});
+
+const deltaTime = {
+  es: " Las referencias de seguimiento solo se pueden comparar en la misma consulta, durante un máximo de 10 minutos.",
+  ja: "追跡用の印は同じ照会の続きでのみ比較でき、最長 10 分で失効します。",
+};
+independent({ en: "Track Outlook changes", es: "Seguir cambios de Outlook", ja: "Outlook の変更を確認" }, {
+  "mail.folders.delta": {
+    es: "Ver nombres, relaciones entre carpetas y eliminaciones desde la última consulta." + deltaTime.es,
+    ja: "前回の確認以降のフォルダー名、親子関係、削除を確認します。" + deltaTime.ja,
+  },
+  "mail.messages.delta": {
+    es: "Ver cambios de asunto, estado de lectura y borradores de una carpeta. Una desaparición puede deberse a un traslado." + deltaTime.es,
+    ja: "フォルダー内の件名や既読・下書き状態の変更を確認します。削除として表示されても、別のフォルダーへの移動の場合があります。" + deltaTime.ja,
+  },
+  "mail.notes.delta": {
+    es: "Ver títulos, fechas de modificación y eliminaciones de notas de Outlook desde la última consulta." + deltaTime.es,
+    ja: "前回の確認以降の Outlook メモのタイトル、更新日時と削除を確認します。" + deltaTime.ja,
+  },
+});
+
+independent({ en: "Check my Microsoft 365 groups", es: "Ver mis grupos de Microsoft 365", ja: "自分の Microsoft 365 グループを確認" }, {
+  "mail.groups.summary": {
+    es: "Ver el nombre y la visibilidad actuales de un grupo de Microsoft 365 al que perteneces directamente.",
+    ja: "自分が直接所属する Microsoft 365 グループの現在の名前と公開範囲を確認します。",
+  },
+  "mail.groups.members": {
+    es: "Ver los nombres visibles de usuarios que pertenecen directamente al grupo. Pueden faltar nombres. Se excluyen las identidades de aplicaciones.",
+    ja: "グループに直接所属するユーザーの公開されている名前を表示します。名前が取得できない場合があります。アプリの ID は除外します。",
+  },
+  "mail.groups.owners": {
+    es: "Ver los nombres visibles de los usuarios propietarios del grupo. Algunos grupos no muestran propietarios. Se excluyen las identidades de aplicaciones.",
+    ja: "グループ所有者のうち公開されているユーザー名を表示します。所有者が表示されない場合があります。アプリの ID は除外します。",
+  },
+  "mail.groups.memberships": {
+    en: "List names of Microsoft 365 groups you belong to directly. An administrator must approve access to memberships and basic details for all groups you can access.",
+    es: "Ver nombres de grupos de Microsoft 365 a los que perteneces directamente. Un administrador debe aprobar el acceso a los miembros y datos básicos de todos los grupos a los que tienes acceso.",
+    ja: "自分が直接所属する Microsoft 365 グループの名前を表示します。アクセス可能な全グループの所属情報と基本情報の読み取りには管理者の同意が必要です。",
+  },
+});
+
+const groupMail = {
+  conversations: {
+    es: "Ver asuntos, horas de entrega e indicadores de adjuntos de las conversaciones de un grupo.",
+    ja: "グループの会話の件名、配信日時、添付ファイルの有無を確認します。",
+  },
+  threads: {
+    es: "Ver asuntos, horas de entrega e indicadores de adjuntos de los hilos de un grupo.",
+    ja: "グループ内のスレッドの件名、配信日時、添付ファイルの有無を確認します。",
+  },
+  thread: {
+    es: "Ver asunto, última entrega, bloqueo y si hay adjuntos en un hilo del grupo.",
+    ja: "グループ内のスレッド 1 件の件名、最終配信日時、ロック状態、添付ファイルの有無を確認します。",
+  },
+  posts: {
+    es: "Ver fechas de publicaciones y si hay adjuntos en un hilo. El texto y los participantes se omiten.",
+    ja: "スレッドの投稿日時と添付ファイルの有無を確認します。本文と参加者は取得しません。",
+  },
+  post: {
+    es: "Ver fechas, categorías y si hay adjuntos en una publicación del grupo.",
+    ja: "グループの投稿 1 件の日時、分類項目、添付ファイルの有無を確認します。",
+  },
+  attachments: {
+    es: "Ver nombres, tipos, tamaños y si los adjuntos de una publicación están insertados. Se omite el contenido.",
+    ja: "投稿の添付ファイルの名前、種類、サイズ、埋め込みの有無を確認します。内容は取得しません。",
+  },
+  conversationThreads: {
+    es: "Ver asuntos, últimas entregas e indicadores de adjuntos de los hilos de una conversación seleccionada.",
+    ja: "選択した会話のスレッドの件名、最終配信日時、添付ファイルの有無を確認します。",
+  },
+  conversationThread: {
+    es: "Ver asunto, última entrega, bloqueo y si hay adjuntos en un hilo de la conversación seleccionada.",
+    ja: "選択した会話のスレッド 1 件の件名、最終配信日時、ロック状態、添付ファイルの有無を確認します。",
+  },
+  conversationPosts: {
+    es: "Ver fechas de publicaciones y si hay adjuntos en un hilo de la conversación seleccionada.",
+    ja: "選択した会話内のスレッドの投稿日時と添付ファイルの有無を確認します。",
+  },
+  conversationPost: {
+    es: "Ver fechas, categorías y si hay adjuntos en una publicación del hilo de la conversación seleccionada.",
+    ja: "選択した会話とスレッドの投稿 1 件の日時、分類項目、添付ファイルの有無を確認します。",
+  },
+  conversationAttachments: {
+    es: "Ver nombres, tipos, tamaños y si los adjuntos están insertados en una publicación del hilo de la conversación seleccionada. Se omite el contenido.",
+    ja: "選択した会話とスレッドの投稿の添付ファイルの名前、種類、サイズ、埋め込みの有無を確認します。内容は取得しません。",
+  },
+};
+for (const [key, impact] of Object.entries(groupMail)) {
+  independent({ en: "Read group mail", es: "Consultar correo de grupo", ja: "グループのメールを確認" }, {
+    ["mail.groups." + key]: impact,
+  });
+}
+
 const plannerAccess = {
+  membershipPlans: { es: "Ver títulos y fechas de creación de planes básicos tras comprobar tu pertenencia directa al grupo de Microsoft 365.", ja: "Microsoft 365 グループに直接所属することを確認後、基本プランの名前と作成日を表示します。" },
   groupPlans: { es: "Consultar títulos y fechas de creación de planes básicos del grupo de un equipo al que perteneces.", ja: "参加チームのグループにある基本プランの名前と作成日を表示します。" },
   groupPlanDelta: { es: "Ver cambios en planes básicos del grupo de un equipo al que perteneces, incluidas las eliminaciones.", ja: "参加チームのグループにある基本プランの変更と削除を表示します。" },
   channelPlans: { es: "Ver títulos y fechas de creación de planes básicos de un canal compartido de Teams.", ja: "Teams の共有チャネルにある基本プランの名前と作成日を表示します。" },
@@ -652,6 +931,12 @@ export function programLabels(right: Right): Text {
   };
 }
 
+const groupMailAccess = {
+  en: " Administrator approval covers a broader set of group conversations. Only selected fields from your groups are available here.",
+  es: " El administrador debe aprobar un acceso más amplio a las conversaciones de grupo. Aquí solo se devuelven los datos seleccionados de tus grupos.",
+  ja: "グループの会話の幅広い読み取りには管理者の同意が必要です。ここでは所属グループの選択した情報だけを取得します。",
+};
+
 // Pass only reviewed, explicitly selected registrations. This module never imports the offline catalog.
 export function readChoices(reads: readonly ReadContract[]): readonly ReadChoice[] {
   const seen = new Set<string>();
@@ -665,7 +950,12 @@ export function readChoices(reads: readonly ReadContract[]): readonly ReadChoice
     }
     const body = contentProjection(right.id, contract.transport.projection, section.separate);
     seen.add(right.id);
-    const impact = actionImpacts.get(right.id) ?? section.impact;
+    const copy = actionImpacts.get(right.id) ?? section.impact;
+    const impact = right.scopes.includes("Group-Conversation.Read.All") ? {
+      en: (copy.en ?? right.description) + groupMailAccess.en,
+      es: copy.es + groupMailAccess.es,
+      ja: copy.ja + groupMailAccess.ja,
+    } : copy;
     return Object.freeze({
       ...right, readChoice: Object.freeze({ ...section, impact, content: body, topic: operation.topic, label: operation.label }),
     });

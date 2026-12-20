@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { actions, reviewedActions } from "../../../packages/graph/src/changes/mail-actions.ts";
+import { actions, copy, reviewedActions } from "../../../packages/graph/src/changes/mail-actions.ts";
 import { reads } from "../../../packages/graph/src/reads/mail.ts";
 import { resolveSources, trustedChanges, trustedReads, verifyPrerequisites, type Resolution } from "../resolution.ts";
 import { classify, documentationSource, families, type Source } from "../families.ts";
-import { actionResolutions, area, resolutions, ruleResolution, sharedResolutions } from "./mail.ts";
+import { actionResolutions, area, copyResolution, deltaResolutions, groupResolutions, resolutions, ruleResolution, sharedResolutions } from "./mail.ts";
 
 function operation(method: string, path: string, pages: string[] = [], version = "beta") {
   const row: Source = {
@@ -114,7 +114,7 @@ test("Mail proofs use named own-mailbox GETs and preserve the documented Inbox a
   assert.equal(new Set(resolutions.map(proof => proof.sourceId)).size, resolutions.length);
   for (const proof of resolutions) {
     assert.ok(proof.kind !== "excluded");
-    if (proof.effect !== "read" || sharedResolutions.includes(proof)) continue;
+    if (proof.effect !== "read" || sharedResolutions.includes(proof) || groupResolutions.includes(proof)) continue;
     assert.equal(proof.method, "GET");
     assert.equal(proof.target, "me");
     assert.match(proof.path, /^\/me\//);
@@ -133,6 +133,9 @@ test("Mail proofs use named own-mailbox GETs and preserve the documented Inbox a
     "v1.0:api/messagerule-get.md#GET /me/mailFolders/inbox/messageRules/{}",
     "v1.0:api/user-get-mailboxsettings.md#GET /me/mailboxSettings/workingHours",
     "v1.0:api/user-get-mailboxsettings.md#GET /me/mailboxSettings/automaticRepliesSetting",
+    "v1.0:api/mailfolder-delta.md#GET /me/mailFolders/delta",
+    "v1.0:api/message-delta.md#GET /me/mailFolders/{}/messages/delta",
+    "v1.0:api/note-delta.md#GET /me/notes/delta",
   ]);
   assert.deepEqual(resolutions.filter(r => r.kind === "alternate" && r.sourceId.startsWith("beta:api/")).map(r => r.sourceId),
     omissions.map(id => id.replace("v1.0:", "beta:")));
@@ -141,7 +144,8 @@ test("Mail proofs use named own-mailbox GETs and preserve the documented Inbox a
 test("Mail changes require an independent item check except for the two fixed root creations", () => {
   const seen: string[] = [];
   for (const proof of resolutions) {
-    if (proof.kind === "excluded" || proof.effect === "read" || actionResolutions.includes(proof) || proof === ruleResolution) continue;
+    if (proof.kind === "excluded" || proof.effect === "read" || actionResolutions.includes(proof) ||
+        proof === ruleResolution || proof === copyResolution) continue;
     assert.equal(proof.effect, "write");
     assert.equal(proof.familyEffect, "write");
     assert.equal(proof.target, "me");
@@ -260,4 +264,66 @@ test("delegated Inbox proofs use checked identities and Mail.Read.Shared only", 
     ids.push(proof.transportId);
   }
   assert.deepEqual(ids, ["mail.shared.inbox", "mail.shared.messages", "mail.shared.message"]);
+});
+
+test("group mail proofs preserve the selected hierarchy and direct issuer on stable and beta pages", () => {
+  assert.equal(groupResolutions.length, 22);
+  for (const proof of groupResolutions) {
+    assert.ok(proof.kind === "selected" || proof.kind === "alternate");
+    assert.ok(resolutions.includes(proof));
+    assert.equal(proof.method, "GET");
+    assert.equal(proof.target, "groups");
+    assert.equal(proof.scope, "Group-Conversation.Read.All");
+    assert.equal(operation(proof.method, proof.path, [proof.documentation], proof.version)?.effect, "read");
+    assert.notEqual(proof.documentation, "conversation-get");
+    const { consumes, groupMailHelpers } = JSON.parse(proof.preconditions);
+    assert.deepEqual(consumes.groupId, { kind: "mail.group", from: ["mail.groups.memberships"] });
+    assert.equal(groupMailHelpers[0].authority, "mail.groups.memberships");
+    assert.equal(groupMailHelpers[0].path, "/me/memberOf");
+    assert.equal(groupMailHelpers[0].version, "v1.0");
+    assert.ok(groupResolutions.some(other => other.kind !== "excluded" && other.kind !== proof.kind &&
+      other.path === proof.path && other.projection === proof.projection && other.preconditions === proof.preconditions &&
+      other.transportId === proof.transportId && other.documentation === proof.documentation && other.scope === proof.scope));
+  }
+});
+
+test("every mail delta proof binds the reviewed projection and temporary marker policy", () => {
+  assert.equal(deltaResolutions.length, 6);
+  for (const proof of deltaResolutions) {
+    assert.ok(proof.kind === "omission" || proof.kind === "alternate");
+    assert.equal(proof.method, "GET");
+    assert.equal(proof.target, "me");
+    const details = JSON.parse(proof.preconditions);
+    assert.equal(details.mailDeltaMarker, "series-v1");
+    assert.equal(details.mailDelta, true);
+    assert.ok(details.mailDeltaSelect.includes("id"));
+    assert.ok(!details.mailDeltaSelect.includes("body"));
+    if (proof.transportId === "mail.messages.delta") {
+      assert.deepEqual(details.consumes.folderId, { kind: "mail.folder", from: ["mail.folders.get"] });
+    }
+  }
+});
+
+test("copy requires one own-mailbox action with independent source, alias, ancestry and preservation proofs", () => {
+  const proof = copyResolution;
+  assert.ok(resolutions.includes(proof));
+  assert.ok(proof.kind === "selected" && proof.preflights);
+  assert.equal(proof.familyEffect, "copy");
+  assert.equal(operation(proof.method, proof.path, [proof.documentation], proof.version)?.effect, proof.familyEffect);
+  assert.equal(proof.effect, "write");
+  assert.equal(proof.method, "POST");
+  assert.equal(proof.target, "me");
+  assert.equal(proof.scope, "Mail.ReadWrite");
+  assert.equal(proof.path, "/me/messages/{message-id}/copy");
+  assert.equal(proof.sourceId, "v1.0:me.messages.message.copy");
+  const [candidate] = trustedChanges([copy], []);
+  assert.ok(candidate);
+  assert.deepEqual(candidate.preflights.map(r => r.id), proof.preflights.map(r => r.transportId));
+  assert.deepEqual(proof.preflights.map(r => r.sourceId), ["v1.0:me.GetMessages",
+    "v1.0:me.GetMailFolders", "v1.0:me.GetMailFolders", "v1.0:me.GetMailFolders", "v1.0:me.GetMessages"]);
+  const checks = proof.preflights.map(r => JSON.parse(r.preconditions));
+  assert.deepEqual(checks.map(c => c.alias), [undefined, "msgfolderroot", "deleteditems", undefined, undefined]);
+  assert.equal(checks[3].bound, 12);
+  assert.equal(checks[4].after, 201);
+  assert.equal(checks[4].unchanged, true);
 });
