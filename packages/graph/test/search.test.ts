@@ -4,9 +4,9 @@ import test, { type TestContext } from "node:test";
 import { defineRead } from "../src/contracts.ts";
 import { rights } from "../src/mail.ts";
 import { extraReads } from "../src/registry.ts";
-import { referencePattern } from "../src/references.ts";
+import { referenceExample, referencePattern } from "../src/references.ts";
 import { search, searchOperation } from "../src/search.ts";
-import { MailReader, type CursorStore, type GraphGrant } from "../src/transport.ts";
+import { mailItemKey, MailReader, type CursorStore, type GraphGrant } from "../src/transport.ts";
 
 const mail = { op: "mail.search" };
 const findMeeting = "meetings.online.find";
@@ -164,43 +164,52 @@ test("a new matching source grant and registration still require review for sear
   assert.equal(f.calls.length, 0);
 });
 
+function normalizeReferences(result: Awaited<ReturnType<typeof search>>) {
+  return { ...result, items: result.items.map(item => {
+    assert.match(item.id, referencePattern);
+    return { ...item, id: "reference" };
+  }) };
+}
+
 test("denied names, scopes, stale contracts and unknown sources leave no hints or I/O", async t => {
   const f = fixture(t, () => Response.json({ value: [message] }));
   const right = contract(meeting.op).right;
   const g = f.grant(mail.op);
   const clean = await f.run(g, { ...term, sources: [mail] });
+  const recordsPerPage = f.records.size;
   for (const change of [{ revision: "old" }, { limits: "other" }, { scopes: ["Mail.Read"] }, { effect: "write" }]) {
     const stale = { ...g, rights: [...rights, { ...right, ...change }] };
     assert.deepEqual(searchOperation(stale, extraReads), searchOperation(g, []));
     const result = await f.run(stale, { ...term, sources: [
       { ...meeting, cursor: "x".repeat(30) }, denied, { op: "unknown" }, mail,
     ] });
-    assert.deepEqual(result, { ...clean, complete: false });
+    assert.deepEqual(normalizeReferences(result), { ...normalizeReferences(clean), complete: false });
   }
   for (const op of [meeting.op, "unknown", denied.op, "mail.send", "graph.request", "search.permitted"]) {
     await assert.rejects(f.run(g, { ...term, sources: [{ op }] }), { code: "unavailable" });
   }
   assert.deepEqual(f.dispatches, Array(5).fill("mail.read"));
   assert.equal(f.gets(), 0);
-  assert.equal(f.records.size, 0);
+  assert.equal(f.records.size, recordsPerPage * f.calls.length);
 });
 
 test("mixed selections retain permitted hits and report only that coverage is incomplete", async t => {
   const f = fixture(t, () => Response.json({ value: [message] }));
   const grant = f.grant(mail.op, denied.op, root);
   const clean = await f.run(grant, { ...term, sources: [mail] });
+  const recordsPerPage = f.records.size;
   assert.equal(clean.complete, true);
   assert.equal(clean.items.length, 1);
   const skipped = ["unknown", denied.op, root, notes.op, "mail.send"];
   for (const op of skipped) {
     const attempted = { op, args: { meetingId: "secret" }, cursor: "x".repeat(30) };
     const result = await f.run(grant, { ...term, sources: [attempted, mail] });
-    assert.deepEqual(result, { ...clean, complete: false });
+    assert.deepEqual(normalizeReferences(result), { ...normalizeReferences(clean), complete: false });
     await assert.rejects(f.run(grant, { ...term, sources: [attempted] }), { code: "unavailable" });
   }
   assert.deepEqual(f.dispatches, Array(skipped.length + 1).fill("mail.read"));
   assert.equal(f.gets(), 0);
-  assert.equal(f.records.size, 0);
+  assert.equal(f.records.size, recordsPerPage * f.calls.length);
 });
 
 test("bounded input and protected arguments are validated across sources before dispatch", async t => {
@@ -241,7 +250,10 @@ test("meeting and mail retain provenance and hide extra links when a protected f
     mail, { op: root, args: { driveId } }, denied, { op: meeting.op, args: { meetingId } },
   ] });
   assert.deepEqual(f.dispatches, [drives.op, findMeeting, "mail.read", root, meeting.op]);
-  assert.deepEqual(result.items.map(i => [i.id, i.op]), [["shared", mail.op], [meetingId, meeting.op]]);
+  assert.deepEqual(result.items.map(i => i.op), [mail.op, meeting.op]);
+  assert.match(result.items[0]?.id ?? "", referencePattern);
+  assert.equal(result.items[1]?.id, meetingId);
+  assert.notEqual(result.items[0]?.id, meetingId);
   assert.deepEqual(result.coverage.map(c => [c.op, c.status, c.error]),
     [[mail.op, "end", undefined], [root, "failed", "provider_error"], [meeting.op, "end", undefined]]);
   assert.equal(result.complete, false);
@@ -269,8 +281,7 @@ for (const [language, query, exact] of [
       [mail.op, exact, "exact"], [notes.op, exact, "exact"], [notes.op, query + "!", "prefix"],
       [notes.op, "a " + query, "contains"], [mail.op, "different", "native"],
     ]);
-    for (const item of result.items) if (item.op === notes.op) assert.match(item.id, referencePattern);
-    assert.deepEqual(result.items.filter(i => i.op === mail.op).map(i => i.id), ["best", "shared"]);
+    for (const item of result.items) assert.match(item.id, referencePattern);
     assert.equal(result.coverage.length, 2);
     for (const call of f.calls) assert.equal(new URL(call.url).searchParams.get("$top"), "4");
   });
@@ -400,14 +411,15 @@ test("a changed grant during continuation lookup blocks dispatch and release", a
 });
 
 test("an oversized provider page and terminal incomplete native results cannot claim full coverage", async t => {
-  const f = fixture(t, () => Response.json({ value: [note, note] }));
+  const f = fixture(t, request => Response.json({ value: new URL(request.url).pathname.endsWith("/messages") ?
+    [{ ...message, subject: "project" + "💡".repeat(120) }] : [note, note] }));
   const grant = f.grant(notes.op, mail.op);
   const large = await f.run(grant, { ...term, limit: 1, sources: [notes] });
   assert.equal(large.complete, false);
   assert.deepEqual(large.items, []);
   assert.equal(large.coverage[0]?.status, "failed");
   const capped = await search(grant, {
-    async read() { return { items: [{ id: "native", subject: "project" + "💡".repeat(120) }], complete: false }; },
+    async read(...args) { return { ...await f.reader.read(...args), complete: false }; },
   }, extraReads, f.store, { ...term, sources: [mail] });
   assert.equal(capped.complete, false);
   assert.equal(capped.coverage[0]?.status, "partial");
@@ -526,7 +538,9 @@ test("a search continuation never extends either incoming deadline when issuing 
 
 for (const stage of ["renewal", "start", "fetch", "commit", "return", "sibling"] as const) {
   test("outer search expiry at " + stage + " suppresses stale rows and continuations", async t => {
+    let recordsBeforeSibling = 0;
     const f = paged(t, url => {
+      if (url.pathname.endsWith("/messages")) recordsBeforeSibling = f.records.size;
       if (stage === "fetch" && url.searchParams.has("$skip") ||
           stage === "sibling" && url.pathname.endsWith("/messages")) t.mock.timers.tick(1);
     });
@@ -561,7 +575,7 @@ for (const stage of ["renewal", "start", "fetch", "commit", "return", "sibling"]
     assert.doesNotMatch(JSON.stringify(result), /secret/);
     const beforeFetch = stage === "renewal" || stage === "start";
     assert.equal(f.calls.length, beforeFetch ? 2 : 3);
-    if (beforeFetch || stage === "fetch") assert.equal(f.records.size, before);
+    if (beforeFetch || stage === "fetch") assert.equal(recordsBeforeSibling, before);
   });
 }
 
@@ -619,7 +633,7 @@ test("note search requires the protected list and leaves detail access separatel
 });
 
 test("every reviewed source accepts its published arguments and requires its own exact read", async t => {
-  const f = fixture(t, () => assert.fail("unexpected Graph request"));
+  const f = fixture(t, () => Response.json({ value: [message] }));
   const all = [...rights, ...extraReads.map(c => c.right)];
   const grant = { ...f.grant(), rights: all };
   const operation = searchOperation(grant, extraReads);
@@ -634,6 +648,7 @@ test("every reviewed source accepts its published arguments and requires its own
       async read(_grant: GraphGrant, name: string, raw: unknown) {
         calls.push(name);
         assert.deepEqual(raw, mode === "single" ? args : mode === "native" ? term : { ...args, limit: term.limit });
+        if (mode === "native") return f.reader.read(_grant, name, raw);
         return { items: [{ id: "synthetic", [field]: "project", extra: "secret" }], complete: true };
       },
     };
@@ -649,6 +664,7 @@ test("every reviewed source accepts its published arguments and requires its own
     assert.deepEqual(calls, [op]);
   }
   assert.equal(f.gets(), 0);
+  assert.deepEqual(f.dispatches, ["mail.read"]);
 });
 
 test("shared notebook names require their own read and an independently verified shared role", async t => {
@@ -678,4 +694,63 @@ test("shared notebook names require their own read and an independently verified
   assert.equal(rejected.coverage[0]?.error, "provider_error");
   assert.doesNotMatch(JSON.stringify(rejected), /secret|PrivateId/);
   assert.deepEqual(f.dispatches, [owned, shared, shared]);
+});
+
+test("native mail uses only current opaque message references and deduplicates by private item identity", async t => {
+  const messages = [
+    { ...message, id: "privateA", subject: "Earlier project" },
+    { ...message, id: "privateA", subject: "Project" },
+    { ...message, id: "privateB", subject: "Project" },
+  ];
+  const f = fixture(t, request => {
+    const path = new URL(request.url).pathname;
+    if (path.endsWith("/messages")) return Response.json({ value: messages });
+    if (path.endsWith("/messages/privateA")) return Response.json({
+      ...messages[1], body: { contentType: "text", content: "permitted detail" },
+    });
+    return Response.json({ error: "unexpected" });
+  });
+  const grant = f.grant(mail.op);
+  const old = { ...grant, rights: [{ ...rights[0], revision: "1" }] };
+  const input = { ...term, sources: [mail] };
+  assert.equal(searchOperation(old, extraReads), undefined);
+  await assert.rejects(f.run(old, input), { code: "unavailable" });
+  await assert.rejects(f.run(grant, { ...term, sources: [{ ...mail, args: { id: "privateA" } }] }),
+    { code: "invalid_arguments" });
+  assert.deepEqual(f.calls, []);
+
+  const page = await f.reader.read(grant, mail.op, term);
+  const [first, best, other] = page.items;
+  assert.ok(first && best && other);
+  assert.notEqual(first.id, best.id);
+  const key = mailItemKey(first);
+  assert.ok(key);
+  assert.equal(mailItemKey(best), key);
+  assert.notEqual(mailItemKey(other), key);
+  const result = await search(grant, { async read() { return page; } }, extraReads, f.store, input);
+  assert.deepEqual(result.items.map(hit => hit.id), [best.id, other.id]);
+  for (const hit of result.items) assert.match(hit.id, referencePattern);
+  assert.equal(JSON.stringify(result).includes(key), false);
+  assert.doesNotMatch(JSON.stringify(result), /privateA|privateB|conversationId|hidden|Earlier/);
+  const id = result.items[0]?.id;
+  await assert.rejects(f.reader.read(grant, "mail.get", { id: "privateA" }), { code: "invalid_arguments" });
+  await assert.rejects(f.reader.read({ ...grant, lineage: "other" }, "mail.get", { id }), { code: "invalid_arguments" });
+  assert.equal(f.calls.length, 1);
+  const detail = await f.reader.read(grant, "mail.get", { id });
+  assert.equal(detail.items[0]?.body, "permitted detail");
+  assert.equal(f.calls.length, 2);
+});
+
+test("raw or unissued native mail hits cannot appear in a search result", async t => {
+  const f = fixture(t, () => assert.fail("unexpected Graph request"));
+  const grant = f.grant(mail.op);
+  for (const id of ["privateMessage", referenceExample]) {
+    const page = await search(grant, {
+      async read() { return { items: [{ id, subject: "Project hidden" }], complete: true }; },
+    }, extraReads, f.store, { ...term, sources: [mail] });
+    assert.deepEqual(page.items, []);
+    assert.equal(page.complete, false);
+    assert.equal(page.coverage[0]?.error, "provider_error");
+    assert.doesNotMatch(JSON.stringify(page), /privateMessage|hidden|ref_/);
+  }
 });
