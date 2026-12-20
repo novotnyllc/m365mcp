@@ -162,3 +162,41 @@ test("stable and beta SharePoint pairs preserve selector, scope, authority, proj
     assert.deepEqual(alias, { ...primary, kind: "alternate", version: "beta", sourceId: alias.sourceId, reason: alias.reason });
   }
 });
+
+test("only identified term set and pin or reuse definition mutations leave the productivity catalog", () => {
+  function source(method: string, version: string, path: string, operationId: string): Source {
+    const row = operation(method, path, [], version);
+    assert(row.kind === "operation");
+    return { ...row, operationId, id: version + ":" + operationId, body: method === "POST" || method === "PATCH" };
+  }
+  const store = site + "/termStore";
+  const set = store + "/sets/{set-id}";
+  const relations = set + "/terms/{term-id}/relations";
+  const nested = groupSite + "/termStores/{store-id}/sets/{set-id}/parentGroup/sets/{set-id1}/children/{term-id}/relations/{relation-id}";
+  const changes = [
+    source("POST", "v1.0", store + "/groups/{group-id}/sets", "sites.termStore.groups.CreateSets"),
+    source("PATCH", "beta", "/termStore/sets/{set-id}", "termStore.UpdateSets"),
+    source("DELETE", "v1.0", nested, "groups.sites.termStores.sets.parentGroup.sets.children.DeleteRelations"),
+    source("POST", "beta", relations, "sites.termStore.sets.terms.CreateRelations"),
+  ];
+  for (const row of changes) {
+    const result = decide(row);
+    assert(result.status === "excluded");
+    assert.match(result.evidence, /resources\/termstore-(set|relation)\?view=graph-rest-/);
+    assert.equal(result.evidence.endsWith("beta"), row.version === "beta");
+    assert.notEqual(decide({ ...row, id: "unrelated" }).status, "excluded");
+    assert(row.kind === "operation");
+    assert.notEqual(decide({ ...row, body: !row.body }).status, "excluded");
+  }
+  for (const row of [
+    source("GET", "beta", relations, "sites.termStore.sets.terms.ListRelations"),
+    source("PATCH", "v1.0", set + "/terms/{term-id}", "sites.termStore.sets.UpdateTerms"),
+    source("POST", "v1.0", set + "/children", "sites.termStore.sets.CreateChildren"),
+    source("POST", "v1.0", store + "/groups", "sites.termStore.CreateGroups"),
+    source("POST", "v1.0", site + "/lists/{list-id}/columns", "sites.lists.CreateColumns"),
+    source("PATCH", "v1.0", site + "/lists/{list-id}/items/{listItem-id}/fields", "sites.lists.items.UpdateFields"),
+    source("DELETE", "v1.0", site + "/contentTypes/{contentType-id}", "sites.DeleteContentTypes"),
+    source("DELETE", "beta", nested, "groups.sites.termStores.sets.parentGroup.sets.children.DeleteRelations"),
+    reference("POST", "/sites/{}/termStore/sets/{}/relations", "termstore-relation-post"),
+  ]) assert.notEqual(decide(row).status, "excluded", row.id);
+});
