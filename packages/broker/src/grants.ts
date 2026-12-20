@@ -45,6 +45,7 @@ export type BrokerOptions = {
     Promise<Pick<Identity, 'name' | 'email' | 'nickname'>>;
   invalidate?(lineage: string, retire: boolean): void;
   approval?: {
+    acceptedSummary?: string;
     preview(ref: string, grant: Grant): Promise<string>;
     confirm(ref: string, grant: Grant, acknowledgment?: string): Promise<Response>;
     cancel?(ref: string, grant: Grant): void;

@@ -79,6 +79,17 @@ test('Edit choices restores only the reviewed draft and consumes the old form wi
   const pair = await f.connect(['read', 'file']);
   const old = await (await f.call(pair.access_token)).json();
   const review = await f.review(['read', 'send'], pair.access_token);
+  const partial = await review.clone().text();
+  assert.match(partial, /Remove immediately.*Add when the connection completes.*Keep access/s);
+  assert.match(partial, /even if you cancel at Microsoft or the connection fails/);
+  assert.match(partial, /Remove and continue/);
+  assert.doesNotMatch(partial, /will stop working immediately/);
+  const other = await f.review(['send'], pair.access_token);
+  assert.match(await other.text(), /will stop working immediately/);
+  const revoke = await (await f.review([], pair.access_token)).text();
+  assert.match(revoke, /Revoke this connection\?/);
+  assert.match(revoke, /Other connections and Microsoft consent stay in place/);
+  assert.match(revoke, /class="destructive">Revoke access/);
   const edit = await f.consent(review, [], 'edit');
   const html = await edit.clone().text();
   assert.match(html, /value="read" checked/);
@@ -90,6 +101,9 @@ test('Edit choices restores only the reviewed draft and consumes the old form wi
   assert.equal((await f.consent(edit, [], 'cancel')).status, 303);
   assert.deepEqual(await (await f.call(pair.access_token)).json(), old);
   const empty = await f.review([]);
+  const none = await empty.clone().text();
+  assert.match(none, /No access selected/);
+  assert.doesNotMatch(none, /<button name="decision" value="allow"/);
   const changed = await f.consent(empty, [], 'edit');
   assert.equal(changed.status, 200);
   const next = await f.consent(changed, ['read']);
@@ -124,6 +138,7 @@ test('Only a browser receives HTML cancellation and escaped approval outcomes', 
   const pair = await f.connect();
   f.options.handle = async (_request, grant) => new Response(grant.approvalLink('request'));
   f.options.approval = {
+    acceptedSummary: 'Delivery is <unconfirmed>.',
     async preview() { return '<h2>Review the change</h2>'; },
     async confirm() { return new Response('Unknown. <private>'); },
   };
@@ -133,9 +148,15 @@ test('Only a browser receives HTML cancellation and escaped approval outcomes', 
     return f.broker.fetch(f.callback(login));
   }
   const confirm = await visit();
-  await document(confirm, 'confirm');
+  assert.match(await document(confirm, 'confirm'), /Approve change/);
   const outcome = await document(await f.consent(confirm, [], 'allow', browser), 'outcome');
   assert.match(outcome, /Unknown\. &lt;private&gt;/);
   assert.match(await document(await f.consent(await visit(), [], 'cancel', browser), 'outcome'), /Review canceled/);
+  assert.match(outcome, /Check the receipt in Codex/);
+  assert.doesNotMatch(outcome, /Delivery is/);
   assert.equal(await (await f.consent(await visit())).text(), 'Unknown. <private>');
+  f.options.approval.confirm = async () => new Response('Accepted. ');
+  assert.equal(await (await f.consent(await visit())).text(), 'Accepted. ');
+  const accepted = await document(await f.consent(await visit(), [], 'allow', browser), 'outcome');
+  assert.match(accepted, /Accepted\..*Delivery is &lt;unconfirmed&gt;\./s);
 });
