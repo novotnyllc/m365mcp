@@ -42,6 +42,8 @@ const specificMetadata = new Map<string, string[]>([
 // A workbook cell may contain text even when the column has numeric values.
 // Keep those paths distinct from scalar strings, including displayed cell text.
 const grid = ["address", "text", "cell:values", "cell:formulas", "cell:numberFormat"];
+const columnOptions = ["choice.choices", "choice.displayAs"];
+const partTitle = ["data.title", "data.dataVersion"];
 const messageFields = ["text", "mentions.mentionText", "attachments.name", "attachments.contentType"];
 const content = new Map<string, string[]>([
   ["excel.worksheet.usedRange.get", grid],
@@ -57,6 +59,14 @@ const content = new Map<string, string[]>([
   ["teams.chatMessage", messageFields],
   ["teams.post", messageFields],
   ["teams.reply", messageFields],
+  ["sharepoint.columns.listColumn", columnOptions],
+  ["sharepoint.columns.listTypeColumn", columnOptions],
+  ["sharepoint.columns.siteColumn", columnOptions],
+  ["sharepoint.columns.siteTypeColumn", columnOptions],
+  ["sharepoint.pages.parts", partTitle],
+  ["sharepoint.pages.verticalParts", partTitle],
+  ["sharepoint.pages.columnParts", partTitle],
+  ["sharepoint.pages.part", partTitle],
   ["sharepoint.items.title", ["fields.Title"]],
   ["onenote.text", ["text"]],
   ["onenote.sharedText", ["text"]],

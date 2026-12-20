@@ -545,6 +545,31 @@ test("site search and a list item's title remain separate from structural reads"
   }
 });
 
+test("shared calendar flags, SharePoint column choices and web part titles require specific access", () => {
+  const [calendar] = pick("calendar.shared.calendars");
+  const columns = pick("sharepoint.columns.siteColumn", "sharepoint.columns.listColumn",
+    "sharepoint.columns.siteTypeColumn", "sharepoint.columns.listTypeColumn");
+  const parts = pick("sharepoint.pages.parts", "sharepoint.pages.part", "sharepoint.pages.columnParts", "sharepoint.pages.verticalParts");
+  const selected = registered.filter(r => !r.readChoice.separate).map(r => r.id);
+  for (const right of [calendar, ...columns]) assert.equal(right.revision, "2");
+  for (const language of ["en", "es", "ja"]) {
+    const html = select(registered, { language, selected });
+    for (const right of [calendar, ...columns, ...parts]) {
+      assert.ok(right.readChoice.separate);
+      assert.ok(html.includes(`value="${right.id}"`) && !html.includes(`value="${right.id}" checked`));
+      const { description } = describeChoice(right, language);
+      if (right === calendar) {
+        assert.match(description, /private|privados|非公開/);
+        assert.match(description, /edit|edición|編集/);
+        assert.match(description, /No events|No se leen|変更は行いません/);
+      } else {
+        assert.match(description, /untrusted|confianza|信頼/);
+        assert.match(description, columns.includes(right) ? /choices|opciones|選択肢/ : /title|títulos|タイトル/);
+      }
+    }
+  }
+});
+
 test("site terminology requires both its own selection and a visible site lookup", () => {
   const terms = registered.filter(r => r.readChoice.topic === "sharepoint.taxonomy");
   assert.ok(terms.length >= 4 && terms.every(r => r.readChoice.separate && r.scopes.includes("TermStore.Read.All")));

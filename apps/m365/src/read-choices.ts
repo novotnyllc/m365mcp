@@ -36,8 +36,12 @@ const topics = new Map<string, Topic>([
     impact: { es: "Ver nombres de grupos de calendarios del buzón.", ja: "メールボックス内の予定表グループ名を確認します。" },
   }],
   ["calendar.shared", {
-    title: { en: "Find shared calendars", es: "Buscar calendarios compartidos", ja: "共有予定表を探す" },
-    impact: { es: "Ver calendarios compartidos y el nivel de acceso a sus eventos.", ja: "共有予定表とイベントの公開範囲を確認します。" },
+    separate: true,
+    title: { en: "Check shared calendar access", es: "Consultar permisos de calendarios compartidos", ja: "共有予定表のアクセス権を確認" },
+    impact: {
+      es: "Ver qué permite Outlook en cada calendario compartido, incluida la visibilidad de eventos, el acceso a elementos privados y la edición. No se leen ni modifican eventos.",
+      ja: "Outlook の各共有予定表で、予定の公開範囲と、非公開の予定の閲覧や編集が許可されるかを確認します。予定の取得や変更は行いません。",
+    },
   }],
   ["calendar.availability", {
     title: { en: "Check availability", es: "Consultar disponibilidad", ja: "空き時間を確認" },
@@ -288,6 +292,30 @@ const topics = new Map<string, Topic>([
   }],
 ]);
 
+const columnSettings: Topic = {
+  separate: true,
+  title: { en: "Inspect column choices", es: "Consultar opciones de columnas", ja: "列の選択肢を確認" },
+  impact: {
+    es: "Ver las opciones de una columna, los límites de texto y la configuración de índices y valores únicos. No se leen los valores de los elementos.",
+    ja: "列の選択肢、テキストの制限、インデックスと値の一意性の設定を確認します。項目の値は取得しません。",
+  },
+};
+const typeColumnSettings: Topic = {
+  ...columnSettings,
+  impact: {
+    es: "Ver las opciones, los límites de texto y los ajustes de etiquetas de una columna de tipo de contenido, sin abrir el conjunto de términos.",
+    ja: "コンテンツタイプの列の選択肢、テキストの制限、タグの設定を確認します。用語セットは開きません。",
+  },
+};
+const pageParts: Topic = {
+  separate: true,
+  title: { en: "Inspect web parts", es: "Consultar elementos web", ja: "Web パーツを確認" },
+  impact: {
+    es: "Ver los títulos y las versiones de datos disponibles de los elementos web sin leer el cuerpo de la página ni su configuración.",
+    ja: "Web パーツのタイトルとデータのバージョンがあれば取得します。ページの本文や設定は取得しません。",
+  },
+};
+
 // Content and broader searches are separate decisions even where the provider scope and topic also cover metadata.
 const individual = new Map<string, Topic>([
   ["teams.chat", {
@@ -298,6 +326,15 @@ const individual = new Map<string, Topic>([
       ja: "チャットのトピック、種類と自分の一覧で非表示かどうかを確認します。メッセージ本文は取得しません。",
     },
   }],
+  ["sharepoint.columns.listColumn", columnSettings],
+  ["sharepoint.columns.siteColumn", columnSettings],
+  ["sharepoint.columns.listTypeColumn", typeColumnSettings],
+  ["sharepoint.columns.siteTypeColumn", typeColumnSettings],
+  ["sharepoint.pages.parts", pageParts],
+  ["sharepoint.pages.verticalParts", pageParts],
+  ["sharepoint.pages.columnParts", pageParts],
+  ["sharepoint.pages.part", pageParts],
+  ["sharepoint.pages.position", pageParts],
   ["sharepoint.sites.search", {
     separate: true,
     title: { en: "Search for sites", es: "Buscar sitios", ja: "サイトを検索" },
@@ -451,6 +488,10 @@ const actionImpacts = new Map<string, Topic["impact"]>([
   ["tasks.planner.goal", {
     es: "Consultar el nombre, el estado, la prioridad y las fechas de un objetivo de Planner.",
     ja: "Planner の目標 1 件の名前、状態、優先度と日付を確認します。",
+  }],
+  ["sharepoint.pages.position", {
+    es: "Ver en qué sección y columna de la página está un elemento web y si está en la barra lateral.",
+    ja: "Web パーツがページ内のどのセクションと列にあるか、サイドバー内にあるかを確認します。",
   }],
   ["excel.worksheet.usedRange.get", gridAccess],
   ["excel.worksheet.range.get", gridAccess],
