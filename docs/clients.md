@@ -26,15 +26,23 @@ Discovery filters suggestions using Microsoft’s delegated permission metadata 
 
 ## Execute
 
+Use the Microsoft Graph [v1.0 reference](https://learn.microsoft.com/graph/api/overview?view=graph-rest-1.0) or [beta reference](https://learn.microsoft.com/graph/api/overview?view=graph-rest-beta) for methods, paths and request bodies. The connector supplies `https://graph.microsoft.com`.
+
 | Field | Rule |
 | --- | --- |
 | `path` | Starts with `/v1.0/` or `/beta/`, or is a full `https://graph.microsoft.com` URL with a version |
 | `method` | `GET` by default. Also `POST`, `PATCH`, `PUT` and `DELETE` |
-| `query` | Names with string, number or Boolean values |
+| `query` | Use plain string, number or Boolean values. The connector URL-encodes them |
 | `headers` | `Prefer`, `ConsistencyLevel`, `If-Match`, `If-None-Match`, `Accept`, `Content-Type`, `Range`, `Content-Range` and `Workbook-Session-Id` |
-| `body` | Sent as JSON. Send a string with an explicit non-JSON `Content-Type` |
+| `body` | Pass the JSON value directly without stringifying it. For text, send a string with an explicit non-JSON `Content-Type` |
 
-Read the five most recent messages.
+Encode each variable path segment once and preserve OData syntax. For example, a folder named `Team Files` becomes `Team%20Files` in the path. Leave spaces in query values such as `name desc` unchanged.
+
+```json
+{"path": "/v1.0/me/drive/root:/Team%20Files:/children", "query": {"$orderby": "name desc"}}
+```
+
+Use `$select` and `$top` to keep results small. This request reads three fields from the five most recent messages.
 
 ```json
 {"path": "/v1.0/me/messages", "query": {"$top": 5, "$select": "subject,from,receivedDateTime", "$orderby": "receivedDateTime desc"}}
@@ -71,7 +79,7 @@ For a 403, call `microsoft365_discover` with `{}` and compare the returned scope
 - A request is at most 256 KiB and a response at most 512 KiB.
 - Each request has 15 seconds.
 - The connector sends each request once and never retries. After a timeout on a write, the change may or may not have happened. Read the resource before sending it again.
-- Follow `@odata.nextLink` by sending its URL as `path`.
+- For the next page, pass the entire `@odata.nextLink` URL unchanged as `path` and omit `query`.
 
 ## Confirm before writing
 

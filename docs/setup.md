@@ -97,7 +97,7 @@ Add a tenant after its consent verifies. The synthetic example below assumes onl
 | `invited` | Object IDs of members who may connect. Guests are refused |
 | `scopes` | The Graph scopes offered to this tenant's members. Each must be a known scope and appear once. None is implied. This list is also the most a connection may hold, since Microsoft can return earlier grants beyond a user's selection. A token with a Graph scope outside this list is refused |
 
-List write scopes only for tenants that accept immediate writes. See [scopes and warnings](permissions.md#write-scopes-act-immediately). Changing the policy changes what existing connections can do, and removing a member or a scope cuts the affected connections off.
+For a read-only tenant, first remove any previous write and send grants for this app in Entra. Then list only read scopes in the policy. The policy cannot narrow a token that still carries write access. See [scopes and warnings](permissions.md#write-scopes-act-immediately). Changing the policy changes what existing connections can do, and removing a member or a scope cuts the affected connections off.
 
 ## Operator connection check
 

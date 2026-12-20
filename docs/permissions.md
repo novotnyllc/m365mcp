@@ -49,12 +49,12 @@ A request that needs a scope the connection lacks reaches Graph and comes back a
 
 ## Consent
 
-Microsoft must have consent on record for each scope before it issues a token. Many of these scopes need an administrator. Tenant-wide admin consent for the whole registered list is the supported path, described in [setup](setup.md#grant-consent). Admin consent does not select any scope for a user. Each person still chooses scopes for each connection, within tenant policy.
+Microsoft must have consent on record for each scope before it issues a token. Many of these scopes need an administrator. Tenant-wide admin consent for the whole registered list is the supported path, described in [setup](setup.md#grant-consent). Each person chooses which scopes the connector requests. Microsoft determines which scopes the returned token includes and may include earlier grants.
+
+Keep invitations tightly limited. The tenant policy must cover all Graph scopes previously granted to this app, even for a test with only `Mail.Read` checked. If Microsoft includes a scope outside the policy, the broker refuses the token. Resolve unwanted grants in Entra before inviting members.
 
 ## Limits
 
 - [Discovery](clients.md#discover) matches the HTTP method and path against delegated permissions. Its results do not restrict execution or guarantee access.
 - Some Graph APIs need licenses, roles or policies that a scope alone does not provide.
 - Beta endpoints can change without notice.
-
-Keep invitations tightly limited. The tenant policy must cover all Graph scopes previously granted to this app, even for a test with only `Mail.Read` checked. If Microsoft includes a scope outside the policy, the broker refuses the token. Resolve unwanted grants in Entra before inviting members.

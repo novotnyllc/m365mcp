@@ -9,7 +9,11 @@ const js = `(() => {
   const index = rows.map(row => normalize([row.closest("details")?.querySelector("strong").textContent || "", row.textContent].join(" ")));
   const checked = el => el.querySelectorAll("input:checked").length;
   function update() {
-    root.querySelector("b").textContent = checked(root);
+    const names = Array.from(root.querySelectorAll("input:checked"), input => input.value);
+    root.querySelector("b").textContent = names.length;
+    const selected = root.querySelector("[data-selected]");
+    selected.querySelector("span").textContent = names.join(", ");
+    selected.hidden = !names.length;
     for (const group of groups) {
       const count = group.querySelector("[data-count]");
       const n = checked(group);

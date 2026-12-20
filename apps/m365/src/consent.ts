@@ -72,5 +72,6 @@ export const renderChoices: NonNullable<BrokerOptions["renderChoices"]> = (_, sc
     </div>
     <p data-empty role="status" hidden>${text.empty}</p>
     ${blocks.join("")}
+    <p data-selected hidden><strong>${text.selected}</strong> <span></span></p>
   </section>`;
 };
