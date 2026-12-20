@@ -267,7 +267,7 @@ function site(text: string, keys: Keys) {
   }
   if (type) return 'sharepoint.types.' + (list ? 'list' : 'site') + (!selectedParent && specific && !/\b(types|tipos)\b/.test(text) ? 'Type' : '');
   if (keys.has('item')) return !selectedParent && specific && !/\b(items|rows|elementos|filas)\b/.test(text) ? 'sharepoint.items.get' : 'sharepoint.items.list';
-  if (list) return specific && !/\b(lists|libraries|listas|bibliotecas)\b/.test(text) ? 'sharepoint.lists.get' : 'sharepoint.lists.list';
+  if (list) return specific && !/\b(lists|libraries|listas|bibliotecas)\b|リスト(?:名)?(?:の|を)?一覧/.test(text) ? 'sharepoint.lists.get' : 'sharepoint.lists.list';
 }
 
 function meeting(text: string, keys: Keys) {
@@ -472,8 +472,11 @@ function listedWorkbook(text: string, keys: Keys) {
   if (!/\b(?:file list(?:ing)?|listed (?:excel )?workbook|lista(?:do)? de (?:archivos|ficheros))\b|ファイル一覧/u.test(text)) return;
   if (keys.has('exactRoot') || keys.has('shared') || keys.has('sharepoint') ||
       /\b(?:by name|por nombre|font|fill|borders?|charts?|fuente|relleno|bordes?|graficos?)\b|名前で|フォント|罫線|グラフ/u.test(text)) return null;
-  if (/\b(?:range|rango|[a-z]{1,3}[1-9]\d{0,6})\b|セル範囲/u.test(text)) return 'excel.drive.range';
-  const table = keys.has('table');
+  const table = keys.has('table') || /表(?:内)?の(?:セル|範囲|[a-z]{1,3}[1-9])/u.test(text);
+  // The file-list flow binds addresses to a selected worksheet only.
+  // A table reference is never an alternative owner for those cells.
+  if (/\b(?:ranges?|rangos?|[a-z]{1,3}[1-9]\d{0,6})\b|範囲/u.test(text))
+    return table ? null : 'excel.drive.range';
   if (table === keys.has('worksheet')) return null;
   const singular = /\b(?:(?:this|that|selected|este|esta|esa|ese) (?:sheet|worksheet|table|hoja|tabla)|details?|detalles?)\b|(?:この|その|指定した)(?:ワーク)?(?:シート|テーブル)|詳細/u.test(text);
   return 'excel.drive.' + (table ? 'table' : 'worksheet') + (singular ? '' : 's');

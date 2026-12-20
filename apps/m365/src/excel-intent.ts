@@ -1,3 +1,4 @@
+import { calculations, booleanCalculations, dateCalculations, textCalculations } from '@m365mcp/graph/src/reads/excel.ts';
 import { numericFunctions } from '@m365mcp/graph/src/numeric-functions.ts';
 import { booleanFunctions } from '@m365mcp/graph/src/boolean-functions.ts';
 import { dateFunctions } from '@m365mcp/graph/src/date-functions.ts';
@@ -191,20 +192,58 @@ function arithmetic(text: string) {
   }
 }
 
+const calculators = new Map([...calculations, ...booleanCalculations, ...dateCalculations, ...textCalculations]
+  .map(contract => [contract.operation.op, contract] as const));
+
+const unbound = new Set<string>();
 const typedNames = new Map<string, string>();
 for (const family of [booleanFunctions, dateFunctions, textFunctions]) {
   for (const name of Object.keys(family)) {
-    if (name === 'days360') continue;
     const key = name.toLowerCase();
+    if (!calculators.has('excel.functions.' + name)) {
+      unbound.add(key);
+      unbound.add(key.replaceAll('_', '.'));
+      continue;
+    }
     typedNames.set(key, name);
     typedNames.set(key.replaceAll('_', '.'), name);
+  }
+}
+
+// The binding supplies positional order. Reuse the compiled argument
+// parser for types and limits, with the contract's example references.
+// Discovery never issues a file reference or executes a calculation.
+function literalCall(name: string, args: string, quoted: readonly string[]) {
+  const contract = calculators.get('excel.functions.' + name);
+  if (!contract?.references) return false;
+  const keys = textFunctions[name]?.keys ?? dateFunctions[name] ?? booleanFunctions[name] ?? numericFunctions[name];
+  const parts = args.split(/[,;]/);
+  if (!keys || keys.length !== parts.length) return false;
+  const values = { ...contract.operation.example };
+  let cursor = 0;
+  for (const [index, key] of keys.entries()) {
+    const part = parts[index]!.trim();
+    if (part === '▫') {
+      const value = quoted[cursor++];
+      if (!value || /^\s*[=+\-@＝＋－＠]/u.test(value)) return false;
+      values[key] = value;
+    } else if (part === 'true' || part === 'false') values[key] = part === 'true';
+    else if (/^[-+]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/.test(part)) values[key] = Number(part);
+    else return false;
+  }
+  if (cursor !== quoted.length) return false;
+  try {
+    contract.references.parse(values);
+    return true;
+  } catch {
+    return false;
   }
 }
 
 // Ordinary words such as DATE, NOT, FIND, LEFT and REPLACE are common in
 // requests for other tools. Require an operator position, never a substring,
 // workbook mention, quoted value, or an argument to another function.
-function typedIntent(text: string) {
+function typedIntent(text: string, quoted: readonly string[]) {
   const exact = typedNames.get(text.replace(/^excel\.functions\./, ''));
   if (exact && /[._]/.test(text)) return { name: exact, score: 99, standalone: true };
   const tokens = [...text.matchAll(/[a-z][a-z0-9_]*(?:\.[a-z0-9_]+)*/g)];
@@ -212,13 +251,16 @@ function typedIntent(text: string) {
   let standalone = false;
   for (const token of tokens) {
     const key = token[0];
-    const name = typedNames.get(key.replace(/^excel\.functions\./, ''));
-    if (!name) continue;
-    const left = text.slice(0, token.index).trim();
+    const bare = key.replace(/^excel\.functions\./, '');
+    // A missing binding overrides coincidental matches elsewhere in
+    // the request. Quoted data has already been masked.
+    if (unbound.has(bare)) return null;
     const right = text.slice(token.index + key.length).trim();
     const call = right.startsWith('(');
-    if (call && (!right.endsWith(')') || !right.slice(1, -1).split(/[,;]/).every(arg =>
-      /^(?:▫|true|false|[-+]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)$/.test(arg.trim())))) return null;
+    const name = typedNames.get(bare) ?? (call && names.get(bare));
+    if (!name) continue;
+    const left = text.slice(0, token.index).trim();
+    if (call && (!right.endsWith(')') || !literalCall(name, right.slice(1, -1), quoted))) return null;
     const label = /^(?:calculate|calcular)$/.test(left) && !right || !left && right === 'を計算';
     const named = /\b(?:function|funcion)(?: (?:de )?excel)?$|関数$/.test(left) ||
       /^(?:function\b|funcion\b|関数)/.test(right) || key.startsWith('excel.functions.');
@@ -229,7 +271,7 @@ function typedIntent(text: string) {
   if (!candidates.size) return;
   // A single scalar function is supported. No cell references, nested
   // formulas, output destinations or selection between competing names.
-  if (candidates.size !== 1 || /\b[a-z]{1,3}\$?[1-9]\d*\b|\b(?:or|either|instead|o|entre)\b|または|あるいは/.test(text) ||
+  if (candidates.size !== 1 || /\b[a-z]{1,3}\$?[1-9]\d*\b(?!\s*\()|\b(?:or|either|instead|o|entre)\b|または|あるいは/.test(text) ||
       tokens.filter(t => text.slice(t.index + t[0].length).trimStart().startsWith('(')).length > 1) return null;
   return { name: [...candidates][0]!, score: 96, standalone };
 }
@@ -239,13 +281,19 @@ function typedIntent(text: string) {
 export function calculatorDecision(raw: string): { name: string; score: number; standalone?: boolean } | null | undefined {
   // Keep a non-word marker so a quoted value cannot complete a phrase
   // such as "present value", nor can a quoted identifier become an operator.
-  const input = raw.normalize('NFKC')
-    .replace(/"[^"\n]*"|“[^”\n]*”|「[^」\n]*」|『[^』\n]*』|«[^»\n]*»|‘[^’\n]*’|\x60[^\x60\n]*\x60|(?<![\p{L}\p{N}])'[^'\n]*'(?![\p{L}\p{N}])/gu, ' ▫ ')
-    .replace(/\s+/gu, ' ').trim();
+  const quoted: string[] = [];
+  const input = raw
+    // Fold quote delimiters before masking, without normalizing the text
+    // that the argument schema must measure and validate as entered.
+    .replace(/[＂＇｀｢｣]/gu, mark => mark.normalize('NFKC'))
+    .replace(/"[^"\n]*"|“[^”\n]*”|「[^」\n]*」|『[^』\n]*』|«[^»\n]*»|‘[^’\n]*’|\x60[^\x60\n]*\x60|(?<![\p{L}\p{N}])'[^'\n]*'(?![\p{L}\p{N}])/gu, (value, offset: number) => {
+      quoted.push(raw.slice(offset + 1, offset + value.length - 1));
+      return ' ▫ ';
+    })
+    .normalize('NFKC').replace(/\s+/gu, ' ').trim();
   const text = input.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').normalize('NFC');
-  const typed = typedIntent(text);
+  const typed = typedIntent(text, quoted);
   if (typed !== undefined) return typed;
-  if (/^(?:excel\.functions\.|(?:excel )?(?:function|funcion)(?: de excel)? |=)?days360\b/.test(text)) return null;
   const bare = text.replace(/^excel\.functions\./, '');
   const exact = names.get(bare);
   if (exact) return { name: exact, score: 99 };
