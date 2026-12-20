@@ -164,9 +164,11 @@ import { MailReader } from "@m365mcp/graph/src/transport.ts";
 import { guestModules } from "../src/guest-modules.ts";
 import { programs } from "../src/loader.ts";
 import { programPermissions, programRight, programSupported } from "../src/program-policy.ts";
-const reads = extraReads.filter(programSupported);
-const selected = { reads, programReads: reads };
-const active = [...reads.map(c => c.right), ...programPermissions(reads), ...rights, programRight];
+const programReads = extraReads.filter(programSupported);
+const reads = [...programReads, ...extraReads.filter(c =>
+  ["files.drive.root.get", "files.drive.root.byName.get"].includes(c.right.id))];
+const selected = { reads, programReads };
+const active = [...reads.map(c => c.right), ...programPermissions(programReads), ...rights, programRight];
 export class Authority extends DurableObject {
   pages = new Map();
   reader = new MailReader(() => ({
@@ -510,4 +512,77 @@ test("typed Outlook attachments require their complete producer chain and charge
   moved = true;
   assert.ok((await run([op], code)).error);
   assert.equal(checks, 2);
+});
+
+const byName = "files.drive.root.byName.get", listing = "files.drive.root.children.list";
+const metadata = "files.drive.item.get";
+
+test("filename lookup stays direct-only and cannot replace program listing authority", () => {
+  const lookup = extraReads.find(c => c.right.id === byName);
+  assert.equal(programSupported(lookup), false);
+  assert.equal(program.safeParse({ rev: "r", reads: [byName], code: "return {data:1}" }).success, false);
+  const consumers = selected.filter(c => c.right.requiresAny?.some(group => group.includes(byName)));
+  assert.deepEqual(consumers.map(c => c.right.id).sort(), [
+    "files.document.docx", "files.document.pptx", "files.document.xlsx", metadata, "files.textRange",
+  ]);
+  const previous = new Map([
+    ["files.drive.programs", "oJ0Cd1mU0F-UEIj824bnqHetNq1mJIN-UgWRrTEt-3U"],
+    ["files.document.programs", "-PverYgD1XbyUG9aaibqOzeRFd2JTXCnNvWXW5G5GwI"],
+  ]);
+  assert.deepEqual(permissions.filter(r => r.requiresRights).map(r => [r.id, ...r.requiresRights]),
+    [...previous.keys()].map(id => [id, listing]));
+  assert.equal(permissions.find(r => r.id === "files.drives.programs").revision,
+    "TvkhljDD2PC8Ask_d_L7VRBAVDTUa9_36nVwyDJWCvQ");
+  const access = programAccess(selected, extraReads);
+  const all = [...extraReads.map(c => c.right), ...permissions];
+  const full = access({ rights: all });
+  assert.equal(full.direct.has(byName), false);
+  const withoutListing = access({ rights: all.filter(r => r.id !== listing) });
+  const stale = access({ rights: all.map(r => previous.has(r.id) ? { ...r, revision: previous.get(r.id) } : r) });
+  for (const { right } of consumers) {
+    assert.equal(right.revision, "2");
+    assert.ok(full.has(right.id));
+    assert.equal(withoutListing.has(right.id), false);
+    assert.equal(stale.has(right.id), false);
+  }
+  assert.ok(stale.has("files.drives.list"));
+});
+
+test("only listing-issued file references reach Graph from programs, even with both grants", async t => {
+  const root = { id: "root", root: {}, folder: {}, parentReference: { driveId: "b!drive" }, sharepointIds };
+  let saved;
+  const { run, direct, requests } = await setup(t, path => {
+    if (path === "/drive/root") return Response.json(root);
+    if (path === "/drives/b!drive/root/children") return Response.json({ value: [saved] });
+    if (path === "/drives/b!drive/items/item" || path === "/drives/b!drive/root:/" + saved?.name) return Response.json(saved);
+  });
+  const driveId = (await direct("files.drives.list", {})).items[0].id;
+  const driveItemId = (await direct("files.drive.root.get", { driveId })).items[0].id;
+  const call = (op, args) => "return {data:await read(" + JSON.stringify(op) + "," + JSON.stringify(args) + ")}";
+  for (const ext of ["txt", "docx", "pptx", "xlsx"]) {
+    const name = "notes." + ext;
+    saved = { ...file, name, file: { mimeType: documentMime[ext] ?? "text/plain" },
+      parentReference: { driveId: "b!drive", id: root.id, path: "/drives/b!drive/root:", siteId } };
+    const named = (await direct(byName, { driveId, driveItemId, name })).items[0].id;
+    const args = { driveId, driveItemId: named };
+    assert.equal((await direct(metadata, args)).items[0].name, name);
+    const listed = (await direct(listing, { driveId })).items[0].id;
+    assert.notEqual(listed, named);
+    const visible = { driveId, driveItemId: listed };
+    assert.equal((await run([metadata], call(metadata, visible))).data.items[0].name, name);
+    const op = ext === "txt" ? "files.textRange" : "files.document." + ext;
+    const input = ext === "txt" ? { ...args, offset: 1, length: 4 } : args;
+    if (ext === "txt") assert.equal((await direct(op, input)).items[0].base64, "YmNkZQ==");
+    const before = requests.length;
+    assert.ok((await run([metadata], call(metadata, args))).error);
+    assert.ok((await run([op], call(op, input))).error);
+    assert.ok((await run([op], "return {data:1}", { denied: listing })).error);
+    if (ext === "txt") {
+      for (const name of ["notes.txt", "../other.txt", "https://other.invalid/file.txt"]) {
+        assert.ok((await run([byName], call(byName, { driveId, driveItemId, name }))).error);
+        assert.ok((await run([metadata], call(metadata, { ...visible, name }))).error);
+      }
+    }
+    assert.equal(requests.length, before, op);
+  }
 });
