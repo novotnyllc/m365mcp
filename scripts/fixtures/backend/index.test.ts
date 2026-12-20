@@ -1,0 +1,102 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import { URL } from "node:url";
+import { exportJWK, generateKeyPair, SignJWT } from "jose";
+import worker from "./index.ts";
+
+const env = {
+  TENANT_ID: crypto.randomUUID(),
+  INVITED_OID: crypto.randomUUID(),
+  BROKER_APP_ID: crypto.randomUUID(),
+  BACKEND_APP_ID: crypto.randomUUID(),
+};
+const authority = `https://login.microsoftonline.com/${env.TENANT_ID}`;
+const now = Math.floor(Date.now() / 1000);
+const claims = {
+  iss: `${authority}/v2.0`, aud: env.BACKEND_APP_ID, azp: env.BROKER_APP_ID,
+  tid: env.TENANT_ID, oid: env.INVITED_OID, sub: "subject", acct: 0, ver: "2.0",
+  iat: now, nbf: now, exp: now + 600, scp: "Fixture.Read",
+};
+const { privateKey, publicKey } = await generateKeyPair("RS256");
+function sign(changes = {}, key = privateKey) {
+  return new SignJWT({ ...claims, ...changes }).setProtectedHeader({ alg: "RS256", kid: "fixture" }).sign(key);
+}
+
+const read = '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"fixture_read","arguments":{"target":"sample"}}}';
+const write = read.replace("fixture_read", "fixture_write").replace('"sample"', '"sample","value":"probe"');
+const url = "https://backend.invalid/mcp";
+const binding = { props: { gateway: "scope-ferry" } };
+function post(token: string, body = read, destination = url) {
+  return new Request(destination, {
+    method: "POST", body,
+    headers: {
+      "content-type": "application/json", "content-length": String(body.length),
+      accept: "application/json, text/event-stream", authorization: `Bearer ${token}`,
+      "mcp-protocol-version": "2025-11-25", "x-scope-ferry-contract": "fixture-v1",
+    },
+  });
+}
+
+test("only the private binding serves the pinned fixture contract", async t => {
+  const network = t.mock.method(globalThis, "fetch", () => { throw new Error("unexpected request"); });
+  const config = JSON.parse(readFileSync(new URL("./wrangler.jsonc", import.meta.url), "utf8"));
+  assert.equal(config.workers_dev, false);
+  assert.equal(config.preview_urls, false);
+  assert.deepEqual(config.routes, []);
+  assert.equal(config.route, undefined);
+
+  const token = await sign();
+  for (const ctx of [{}, { props: { gateway: "sibling" } }]) {
+    assert.equal((await worker.fetch(post(token), env, ctx)).status, 403);
+  }
+  for (const request of [
+    new Request(url), post(token, read, url + "?target=sample"), post(token, read, url + "/other"),
+    post(token, read, "https://other.invalid/mcp"), post(token, "[" + read + "]"),
+    post(token, read.replace("sample", "other!")), post(token, write.replace("probe", "other")),
+    post(token, read.replace("fixture_read", "unknown_tool")), post(token, read.replace("call", "list")),
+    post(token, read.replace('"sample"', '"other","target":"sample"')),
+  ]) assert.ok((await worker.fetch(request, env, binding)).status >= 400);
+  for (const header of ["x-scope-ferry-contract", "mcp-protocol-version", "accept", "content-type", "authorization"]) {
+    const request = post(token);
+    request.headers.delete(header);
+    assert.ok((await worker.fetch(request, env, binding)).status >= 400);
+  }
+  assert.equal((await worker.fetch(post(token), { ...env, TENANT_ID: "" }, binding)).status, 503);
+  assert.equal(network.mock.callCount(), 0);
+});
+
+test("independently checks signed Entra delegated access for each call", async t => {
+  const jwk = await exportJWK(publicKey);
+  t.mock.method(globalThis, "fetch", async (target: string) => {
+    assert.equal(target, `${authority}/discovery/v2.0/keys`);
+    return Response.json({ keys: [{ ...jwk, kid: "fixture" }] });
+  });
+  const invoke = (token: string, body = read) => worker.fetch(post(token, body), env, binding);
+  for (const [body, scp, text] of [
+    [read, "Fixture.Read", "sample"],
+    [write, "Fixture.Write", "simulated"],
+    [read, "Fixture.Write Fixture.Read", "sample"],
+  ] as const) {
+    const response = await invoke(await sign({ scp }), body);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("content-type"), "application/json");
+    assert.equal(await response.text(), JSON.stringify({ jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text }] } }));
+  }
+
+  for (const changes of [
+    { aud: "00000003-0000-0000-c000-000000000000" }, { aud: "https://graph.microsoft.com" },
+    { aud: env.BROKER_APP_ID }, { aud: [env.BACKEND_APP_ID] }, { azp: crypto.randomUUID() },
+    { tid: crypto.randomUUID() }, { oid: crypto.randomUUID() }, { sub: "" },
+    { iss: "https://other.invalid" }, { ver: "1.0" }, { idtyp: "app" }, { acct: 1 }, { acct: undefined },
+    { exp: now }, { nbf: now + 120 }, { exp: undefined }, { scp: undefined, roles: ["Fixture.Read"] },
+    { scp: "Fixture.Read.All" }, { scp: "Fixture.Write" },
+  ]) {
+    const response = await invoke(await sign(changes));
+    assert.ok([401, 403].includes(response.status));
+    assert.equal(await response.text(), "");
+  }
+  assert.equal((await invoke(await sign(), write)).status, 403);
+  assert.equal((await invoke("opaque-mcp-token")).status, 401);
+  assert.equal((await invoke(await sign({}, (await generateKeyPair("RS256")).privateKey))).status, 401);
+});
