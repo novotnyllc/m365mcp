@@ -172,3 +172,34 @@ test("directory provisioning errors do not exclude item authors or their mailbox
     assert.equal(result(operation(path + suffix, "GET", "beta"), { resourcePages }).evidence, page);
   }
 });
+
+test("workload boundaries distinguish app history and catalogs from personal workflows", () => {
+  const resourcePages = new Map([
+    ["v1.0:resources/projectrome-activity.md", "a single activity within an app"],
+    ["v1.0:resources/teamsapp.md", "an app in the Microsoft Teams app catalog"],
+    ["v1.0:resources/learningcourseactivity.md", "activities that are part of an employee learning course"],
+  ]);
+  for (const path of ["/me/activities/{userActivity-id}/historyItems", "/me/employeeExperience/learningCourseActivities"]) {
+    assert.equal(result(operation(path), { resourcePages }).kind, "excluded");
+  }
+  assert.equal(result(operation("/appCatalogs/teamsApps", "POST"), { resourcePages }).kind, "excluded");
+  for (const path of ["/planner/plans/{plan-id}/historyItems", "/me/approvals", "/me/settings/workHoursAndLocations",
+    "/appCatalogs/teamsApps", "/teams/{team-id}/installedApps", "/employeeExperience/communities/{community-id}/group",
+    "/solutions/bookingBusinesses/{bookingBusiness-id}/appointments", "/drives/{drive-id}/items/{driveItem-id}/activities"]) {
+    assert.equal(result(operation(path), { resourcePages }).kind, "pending");
+  }
+});
+
+test("taxonomy restrictions preserve individual terms, site collection groups, and beta list review", () => {
+  const store = "/sites/{site-id}/termStore";
+  const key = "v1.0:resources/termstore-store.md";
+  const resourcePages = new Map([[key, "Default language of the term store. This relationship can only be used to load a specific term set."]]);
+  assert.equal(result(operation(store, "PATCH"), { resourcePages }).kind, "excluded");
+  assert.equal(result(operation(store + "/sets"), { resourcePages }).kind, "excluded");
+  assert.equal(result(operation(store + "/sets", "GET", "beta"), { resourcePages }).kind, "pending");
+  assert.equal(result(operation(store + "/groups/{group-id}/sets"), { resourcePages }).kind, "pending");
+  assert.equal(result(operation(store + "/sets/{set-id}"), { resourcePages }).kind, "pending");
+  assert.equal(result(operation(store + "/sets/{set-id}/terms", "POST"), { resourcePages }).kind, "pending");
+  resourcePages.set(key, "Default language of the term store.");
+  assert.throws(() => result(operation(store + "/sets"), { resourcePages }), /term set/);
+});

@@ -1,11 +1,7 @@
 import assert from "node:assert/strict";
 import type { Evidence, Source } from "./families.ts";
 
-type Metadata = { url?: string; retirement?: string; removalDate?: string; description?: string };
-type Inputs = Evidence & {
-  operationEvidence?: ReadonlyMap<string, Metadata>;
-  resourcePages?: ReadonlyMap<string, string>;
-};
+type Metadata = { retirement?: string; removalDate?: string; description?: string };
 type Finding = { kind: "excluded"; evidence: string; reason: string } |
   { kind: "pending"; evidence?: string; reason: string };
 
@@ -221,11 +217,75 @@ function administrativeTarget(path: string, method: string): ResourceFact | unde
   }
 }
 
-function modelLimit(source: Source, resources: Inputs["resourcePages"]) {
+// Match the owning service before interpreting names shared with user tasks.
+// For example, a Project Rome history item and a Planner history item are distinct.
+const otherServices: [RegExp, ...ResourceFact][] = [
+  [/^\/(?:me|users\/\{\})\/cloudClipboard(?:\/|$)/,
+    "cloudclipboardroot", "collection of Cloud Clipboard items", "Cloud Clipboard synchronization"],
+  [/^\/(?:me|users\/\{\})\/settings\/windows(?:\/|$)/,
+    "windowssetting", "settings from the Windows operating system", "Windows settings backup and synchronization"],
+  [/^\/(?:me|users\/\{\})\/activities(?:\/|$)/,
+    "projectrome-activity", "a single activity within an app", "Project Rome application activity and history"],
+  [/^\/employeeExperience\/learningProviders(?:\/|$)/,
+    "learningprovider", "a learning provider in Viva learning", "Viva Learning provider catalog and course records"],
+  [/^\/(?:(?:me|users\/\{\})\/)?employeeExperience\/learningCourseActivities(?:\(|\/|$)/,
+    "learningcourseactivity", "activities that are part of an employee learning course", "Viva Learning course activity"],
+  [/^\/employeeExperience\/communities(?:\/\{\})?(?:\/owners(?:\/\{\}|\([^/]+\))?)?(?:\/\$count)?$/,
+    "community", "a community in Viva Engage", "Standalone Viva Engage communities and ownership"],
+  [/^\/employeeExperience\/engagementAsyncOperations(?:\/|$)/,
+    "engagementasyncoperation", "status of a Viva Engage async operation", "Viva Engage operation tracking"],
+  [/^\/functions(?:\/|$)/,
+    "synchronization-attributemappingfunctionschema", "an attribute mapping to transform values during synchronization", "Directory synchronization function schemas"],
+  [/^\/filterOperators(?:\/|$)/,
+    "synchronization-filteroperatorschema", "an operator that can be used in a filter", "Directory synchronization filter schemas"],
+];
+
+const betaServices: [RegExp, ...ResourceFact][] = [
+  ...otherServices,
+  [/^\/employeeExperience\/goals(?:\/|$)/,
+    "goals", "goals container in a Viva Goals organization", "Viva Goals exports"],
+  [/^\/(?:me|users\/\{\})\/employeeExperience\/storyline(?:\/|$)/,
+    "storyline", "storyline for following and engagement features", "Viva Engage storyline follows"],
+  [/^\/monitoring(?:\/|$)/,
+    "devicemanagement-monitoring", "Microsoft Endpoint Manager admin center", "Device management alerts"],
+  [/^\/templates\/deviceTemplates(?:\/|$)/,
+    "devicetemplate", "property values that are common to a set of device objects", "Device template administration"],
+  [/^\/threatSubmission\/emailThreatSubmissionPolicies(?:\/|$)/,
+    "security-emailthreatsubmissionpolicy", "guidelines of an organization to report potential threats", "Organization threat reporting policy"],
+  [/^\/(?:me|users\/\{\})\/usageRights(?:\/|$)/,
+    "usageright", "usageRight a user/device has assigned", "Directory licensing inventory"],
+];
+
+function otherTarget(path: string, method: string, version: string): ResourceFact | undefined {
+  for (const [route, slug, statement, task] of version === "beta" ? betaServices : otherServices) {
+    if (route.test(path)) return [slug, statement, task];
+  }
+  if (method !== "GET" && /^\/appCatalogs\/teamsApps(?:\/|$)/.test(path)) {
+    return ["teamsapp", "an app in the Microsoft Teams app catalog", "Teams app catalog publishing and maintenance"];
+  }
+  // Store-wide settings are distinct from group, set and term operations.
+  // A group can be scoped to a site collection, including under a global URL.
+  if (method !== "GET" && /^(?:\/(?:groups\/\{\}\/)?sites\/\{\}(?:\/getByPath\(path='\{\}'\))?)?\/termStore(?:s(?:\/\{\})?)?$/.test(path)) {
+    return ["termstore-store", "Default language of the term store", "Taxonomy store administration"];
+  }
+  if (/^\/security\/dataSecurityAndGovernance(?:\/protectionScopes)?$/.test(path) ||
+      (method !== "GET" && /^\/security\/dataSecurityAndGovernance\/sensitivityLabels(?:\/\{\})?(?:\/sublabels(?:\/\{\})?)?$/.test(path))) {
+    return ["tenantdatasecurityandgovernance", "features applicable across the entire tenant", "Tenant-wide data governance configuration"];
+  }
+}
+
+function modelLimit(source: Source, resources: Evidence["resourcePages"]) {
   if (!resources || !source.path || !source.method) return;
   const { method, version } = source;
   const path = source.path.replace(/\{[\w-]+\}/g, "{}");
-  const fact = administrativeTarget(path, method);
+  if (method === "GET" && version === "v1.0" &&
+      /^\/(?:groups\/\{\}\/)?sites\/\{\}\/termStore(?:s\/\{\})?\/sets$/.test(path)) {
+    const page = version + ":resources/termstore-store.md";
+    assert(resources.get(page)?.includes("This relationship can only be used to load a specific term set."),
+      "review term set collection restrictions");
+    return exclude(page, "Stable store.sets supports addressing a specific set only. Keep group-scoped lists separate.");
+  }
+  const fact = administrativeTarget(path, method) ?? otherTarget(path, method, version);
   if (!fact) return;
   const [slug, statement, task] = fact;
   const page = version + ":resources/" + slug + ".md";
@@ -233,7 +293,7 @@ function modelLimit(source: Source, resources: Inputs["resourcePages"]) {
   return exclude(page, "Outside delegated productivity scope (" + task + ").");
 }
 
-function assess(row: Source, input: Inputs): Finding {
+function assess(row: Source, input: Evidence): Finding {
   const { version, method, path, scopes } = row;
   const metadata = row.kind === "operation" ? input.operationEvidence?.get(row.id) : undefined;
   const page = (slug: string) => version + ":api/" + slug + ".md";
@@ -276,7 +336,7 @@ function assess(row: Source, input: Inputs): Finding {
 
 // Run only on the unresolved subset of the pinned source inventory. This pass
 // cannot select a transport, propagate a permission, or merge two routes.
-export function eligibility(input: Inputs) {
+export function eligibility(input: Evidence) {
   const seen = new Set<string>();
   return input.sources.map(row => {
     assert(!seen.has(row.id), "duplicate eligibility source " + row.id);
