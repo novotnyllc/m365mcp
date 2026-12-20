@@ -136,3 +136,17 @@ test("a derived proof cannot outlive any ancestor even across renewal or deferre
   await assert.rejects(reader.resolveChange(grant, single.consumes, input), invalid);
   assert.equal(urls.length, 2);
 });
+
+test("producer prerequisites are frozen and derive only from the sealed input contract", () => {
+  assert.equal(lists.right.requiresAny, undefined);
+  assert.deepEqual(detail.right.requiresAny, [["fixture.lists"], ["fixture.rows"]]);
+  assert.deepEqual(global.right.requiresAny, [["fixture.rows", "fixture.assigned"]]);
+  assert.ok(Object.isFrozen(global.right.requiresAny));
+  assert.ok(Object.isFrozen(global.right.requiresAny?.[0]));
+  const input = { kind: "fixture.row", from: ["fixture.rows"], parents: ["listId"] };
+  const fixed = defineRead({ ...single, consumes: { listId, rowId: input } });
+  input.from.push("late.addition");
+  assert.deepEqual(fixed.right.requiresAny, detail.right.requiresAny);
+  assert.equal(fixed.right.limits, detail.right.limits);
+  assert.notEqual(defineRead({ ...single, consumes: { listId, rowId: input } }).right.limits, fixed.right.limits);
+});
