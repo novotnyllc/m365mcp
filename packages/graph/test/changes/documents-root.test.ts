@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { fileRealm, rootEvidence } from "../../src/file-evidence.ts";
+import { fileEvidence, fileRealm, rootEvidence } from "../../src/file-evidence.ts";
 
 const tid = "00000000-0000-0000-0000-000000000001";
 const siteId = "00000000-0000-0000-0000-000000000002";
@@ -36,5 +36,20 @@ test("a tagged file, a shared root, inconsistent site or missing realm cannot be
   }
   for (const key of Object.keys(ids)) {
     assert.equal(rootEvidence({ ...root, sharepointIds: { ...ids, [key]: undefined } }, tid, driveId), undefined);
+  }
+});
+
+test("a bare site GUID may corroborate an independent file parent but cannot establish one", () => {
+  const parent = { id: root.id, driveId, siteId };
+  const file = { id: "file", name: "Test.txt", parentReference: parent, sharepointIds: ids,
+    file: { mimeType: "text/plain" }, eTag: '"v1"', cTag: "saved", size: 5 };
+  const expected = { driveId, parentId: root.id };
+  assert.ok(fileEvidence(file, tid, expected));
+  assert.equal(fileEvidence(file, tid), undefined);
+  assert.equal(fileEvidence(file, tid, { ...expected, parentId: "another" }), undefined);
+  assert.equal(fileEvidence(file, tid, { ...expected, driveId: "b!another" }), undefined);
+  assert.equal(rootEvidence({ ...root, parentReference: { driveId, siteId } }, tid, driveId), undefined);
+  for (const key of Object.keys(ids)) {
+    assert.equal(fileEvidence({ ...file, sharepointIds: { ...ids, [key]: null } }, tid, expected), undefined);
   }
 });

@@ -21,14 +21,23 @@ function guid(value: unknown) {
   return result.success ? result.data.toLowerCase() : undefined;
 }
 
+export type VerifiedParent = { driveId: string; parentId: string };
+
 // A business drive can omit the composite parent site ID. Always require
 // all four SharePoint GUIDs. A supplied composite must corroborate both IDs.
-export function fileRealm(row: Record<string, unknown>, tid: string) {
+export function fileRealm(row: Record<string, unknown>, tid: string, expected?: VerifiedParent) {
   const { sharepointIds: ids, parentReference: parent } = row;
   if (!object(ids) || !object(parent)) return;
   const siteId = guid(ids.siteId), webId = guid(ids.webId), listId = guid(ids.listId), tenantId = guid(ids.tenantId);
   if (!siteId || !webId || !listId || !tenantId || tenantId !== tid.toLowerCase()) return;
-  if (parent.siteId != null) {
+  if (expected && (!identifiers.driveId.safeParse(expected.driveId).success ||
+      !identifiers.driveItemId.safeParse(expected.parentId).success ||
+      parent.driveId !== expected.driveId || parent.id !== expected.parentId)) return;
+  // Some business-drive receipts return the collection GUID alone. It can
+  // corroborate an independently verified parent, never establish one.
+  if (guid(parent.siteId)) {
+    if (!expected || guid(parent.siteId) !== siteId) return;
+  } else if (parent.siteId != null) {
     const parsed = identifiers.siteId.safeParse(parent.siteId);
     if (!parsed.success || !parsed.data.toLowerCase().endsWith("," + siteId + "," + webId)) return;
   }
@@ -52,7 +61,7 @@ export function rootEvidence(row: unknown, tid: string, driveId: string) {
 
 // A metadata listing can include folders and other workloads. Only an exact
 // classification receives a content proof. Store no names, URLs or raw tags.
-export function fileEvidence(row: unknown, tid: string): FileStamp | undefined {
+export function fileEvidence(row: unknown, tid: string, expected?: VerifiedParent): FileStamp | undefined {
   if (!object(row) || !object(row.file) || !object(row.parentReference) || !object(row.sharepointIds) ||
       ["remoteItem", "folder", "package", "audio", "video", "image", "photo"].some(key => row[key] != null) ||
       typeof row.name !== "string" || !/^[^./\\\p{Cc}\p{Cs}]{1,255}\.[a-zA-Z]{3,4}$/u.test(row.name) ||
@@ -60,7 +69,7 @@ export function fileEvidence(row: unknown, tid: string): FileStamp | undefined {
       !identifiers.driveItemId.safeParse(row.parentReference.id).success ||
       !version.safeParse(row.eTag).success || !version.safeParse(row.cTag).success ||
       typeof row.size !== "number" || !Number.isSafeInteger(row.size) || row.size <= 0) return;
-  const realm = fileRealm(row, tid);
+  const realm = fileRealm(row, tid, expected);
   if (!realm) return;
   const { siteId: site, webId: web, listId: list } = realm;
   const parent = row.parentReference;
