@@ -10,7 +10,7 @@ import { changes as noteChanges } from "./changes/onenote.ts";
 import { changes as peopleChanges } from "./changes/people.ts";
 import { changes as siteChanges } from "./changes/sharepoint.ts";
 import { changes as taskChanges } from "./changes/tasks.ts";
-import { changes as teamChanges } from "./changes/teams.ts";
+import { changes as teamChanges, unreadAfter } from "./changes/teams.ts";
 import { defineRead, type ReadContract } from "./contracts.ts";
 import { selfCalendarReads } from "./reads/calendar-self.ts";
 import { calendarDeltaReads } from "./reads/calendar-delta.ts";
@@ -36,7 +36,7 @@ import { memberLookup as peopleMemberLookup, sharedPeopleReads } from "./reads/p
 import { contactDetails, reads as people } from "./reads/people.ts";
 import { reads as sharepoint, heldBranchReads, pendingSiteReads } from "./reads/sharepoint.ts";
 import { attachmentText, heldTaskReads, membershipPlans, plannerRequirements, personalActivity, reads as tasks } from "./reads/tasks.ts";
-import { reads as teams, pendingTeamsReads, heldTeamsReads, familyTeamsReads } from "./reads/teams.ts";
+import { reads as teams, pendingTeamsReads, heldTeamsReads, familyTeamsReads, channelRosterReads } from "./reads/teams.ts";
 import { driveWorkbookSpecs } from "./workbook-drive.ts";
 
 const driveWorkbooks = driveWorkbookSpecs().map(spec => defineRead(spec));
@@ -44,6 +44,7 @@ const typedCalculations = [...booleanCalculations, ...dateCalculations, ...textC
 const membershipChecks = new Set(["teams.associatedTeams", "teams.myChatMembers", "teams.myChannelAccess"]);
 const pendingReads: readonly ReadContract[] = [
   ...heldTeamsReads.filter(read => !membershipChecks.has(read.right.id)),
+  ...channelRosterReads,
   ...ownerReads,
   ...photoReads, ...personalPeopleReads,
   ...familyTeamsReads,
@@ -80,5 +81,5 @@ export const extraChanges: readonly ChangeContract[] = Object.freeze([
 
 // Additional contracts here are for source verification only.
 export const evidenceChanges: readonly ChangeContract[] = Object.freeze([
-  ...extraChanges, createRootWorkbook, copy, ...reminderChanges, ...meetingChanges,
+  ...extraChanges, unreadAfter, createRootWorkbook, copy, ...reminderChanges, ...meetingChanges,
 ]);

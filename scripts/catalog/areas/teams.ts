@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { changes } from "../../../packages/graph/src/changes/teams.ts";
-import { familyTeamsReads, heldTeamsReads, pendingTeamsReads, reads } from "../../../packages/graph/src/reads/teams.ts";
+import { changes, unreadAfter } from "../../../packages/graph/src/changes/teams.ts";
+import { channelRosterReads, familyTeamsReads, heldTeamsReads, pendingTeamsReads, reads } from "../../../packages/graph/src/reads/teams.ts";
 import type { Area, Family, Rule, Source } from "../families.ts";
 import type { Resolution, SiblingProof, Transport } from "../resolution.ts";
 
@@ -555,7 +555,7 @@ function stable(operationId: string, reason: string, selector?: string) {
 }
 
 function preview(operationId: string, reason: string): Resolution {
-  const read = familyTeamsReads.find(r => r.transport.operationId === operationId);
+  const read = [...familyTeamsReads, ...channelRosterReads].find(r => r.transport.operationId === operationId);
   assert(read?.transport.version === "beta");
   return { ...evidence(read.transport), kind: "selected", reason };
 }
@@ -598,13 +598,18 @@ function evidence(t: Transport) {
 
 function action(name: string, familyEffect: string, reason: string, mention?: string): Resolution {
   function proof(id: string, reason: string): SiblingProof {
-    const change = changes.find(c => c.operation.op === "teams." + id);
+    const change = [...changes, unreadAfter].find(c => c.operation.op === "teams." + id);
     assert(change);
     const preflights = change.preflights.map(t => {
       const purpose = lookupPurpose.get(t.operationId);
       assert(purpose);
       const destination = JSON.parse(t.preconditions).destination;
-      return { ...evidence(t), consumer: t.consumer, reason: (destination ? "Forward destination. " : "") + purpose };
+      const reason = id === "markUnreadAfter" && t.operationId === "chats.GetMessages"
+        ? "Check the undeleted chat message and bind its creation timestamp without using its content."
+        : id === "markUnreadAfter" && t.operationId === "chats.chat.GetChat"
+        ? "Confirm the caller’s visible chat and current read position before moving the marker back."
+        : (destination ? "Forward destination. " : "") + purpose;
+      return { ...evidence(t), consumer: t.consumer, reason };
     });
     return { ...evidence(change.transport), kind: "selected", familyEffect, reason, preflights };
   }
@@ -645,8 +650,12 @@ export const resolutions: readonly Resolution[] = [
     "The recipient team can list incoming names and membership types without paging arguments or host identifiers."),
   ...pair("teams.channels.ListMembers",
     "The direct channel roster supports bounded name and role pages within one team and channel."),
-  ...pair("teams.channels.ListAllMembers",
-    "Direct and indirect members share the selected name and role fields. The request omits an unsupported page size."),
+  stable("teams.channels.ListAllMembers",
+    "The stable roster displays names and roles without a selector or a page size."),
+  preview("teams.channels.ListAllMembers",
+    "The beta membership picker seals opaque direct or indirect IDs and a private user and tenant check in the host channel. Omit query options."),
+  preview("teams.channels.GetAllMembers",
+    "Check the beta membership ID, user and tenant within the same team and channel. No source URL or direct membership right is exposed."),
   ...pair("chats.chat.ListChat",
     "Delegated chat listing targets the signed-in user. Use bounded pages for chat references, types and timestamps."),
   ...pair("chats.ListMembers",
@@ -747,6 +756,8 @@ export const resolutions: readonly Resolution[] = [
     "Use the documented userId-only form with the verified caller ID and default tenant. Require a hosted channel from a joined team and return one Boolean."),
   ...pair("users.GetTeamwork",
     "Use only the signed-in account ID from the grant and read its Teams locale without query options, team identities or other settings."),
+  action("markUnreadAfter", "write",
+    "Move only the verified caller’s read position back to the exact creation time of a selected message. Omission or a moving latest-message target is never allowed."),
   action("hideChat", "hide", "Hide an existing visible chat for the signed-in participant only."),
   action("unhideChat", "unhide", "Restore a hidden chat in the signed-in participant's own list."),
   action("postChat", "post", "Send plain text to a reviewed existing chat.", "mentionChat"),

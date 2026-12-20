@@ -290,7 +290,17 @@ export function customSection(row: unknown) {
   return row.sectionType === "userDefined";
 }
 
+// The allMembers collection includes indirect and cross-tenant participants.
+// Bind both identity components without following or exposing membership URLs.
+export function accessMember(row: unknown) {
+  if (!object(row) || row["@odata.type"] !== "#microsoft.graph.aadUserConversationMember" ||
+      row["@removed"] !== undefined || typeof row.userId !== "string" || !identifiers.guid.safeParse(row.userId).success ||
+      typeof row.tenantId !== "string" || !identifiers.guid.safeParse(row.tenantId).success) invalid();
+  return createHash("sha256").update(JSON.stringify([row.tenantId.toLowerCase(), row.userId.toLowerCase()])).digest("base64url");
+}
+
 const checkedViews = new Set([
+  "teams.accessMembers", "teams.accessMember",
   "teams.sections", "teams.section", "teams.sectionItems", "teams.participantStatus",
   "teams.channelTag", "teams.channelTags", "teams.channelTagMembers", "teams.channelTagMember",
   "teams.myLocale", "teams.associatedTeams", "teams.myChatMembers", "teams.members.select", "teams.member",
@@ -348,7 +358,7 @@ export function checkTeamsView(row: unknown, op: string, tid?: string) {
     if (typeof name !== "string" || name.length > 256 || /[\p{Cc}]/u.test(name)) invalid();
     plain(name, true);
   }
-  if (["teams.myChatMembers", "teams.member", "teams.userChatMember"].includes(op) && (!Array.isArray(row.roles) ||
+  if (["teams.myChatMembers", "teams.member", "teams.userChatMember", "teams.accessMember"].includes(op) && (!Array.isArray(row.roles) ||
       row.roles.some(role => role !== "owner" && role !== "guest" && role !== "member"))) invalid();
 }
 

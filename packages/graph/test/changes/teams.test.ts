@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
-import { changes } from "../../src/changes/teams.ts";
+import { changes as activeChanges, unreadAfter } from "../../src/changes/teams.ts";
+import { evidenceChanges, extraChanges } from "../../src/registry.ts";
 import { reads } from "../../src/reads/teams.ts";
 import { MailReader, type GraphGrant } from "../../src/transport.ts";
 
+const changes = [...activeChanges, unreadAfter];
 const tid = "10000000-0000-4000-a000-000000000000";
 const oid = "20000000-0000-4000-a000-000000000000";
 const userId = "30000000-0000-4000-a000-000000000000";
@@ -539,4 +541,111 @@ test("only an unambiguous empty 204 proves provider acceptance of a reaction", a
     await assert.rejects(start(), { code: "unavailable" });
     assert.equal(f.calls.length, before + 1);
   }
+});
+
+const marker = "markUnreadAfter";
+const prior = "2026-01-02T00:00:00.123Z";
+const unreadChat = { id: chatId, chatType: "group", topic: "Working group",
+  viewpoint: { isHidden: false, lastMessageReadDateTime: prior } };
+
+test("held unread marker discloses both exact positions and changes only the verified caller’s marker", async t => {
+  const f = await fixture(t);
+  assert.ok(evidenceChanges.includes(unreadAfter) && !extraChanges.includes(unreadAfter));
+  const { guidance, right, operation } = unreadAfter;
+  assert.equal(right.id, "teams.markUnreadAfter");
+  assert.deepEqual(right.scopes, ["Chat.ReadWrite"]);
+  assert.match(guidance.consequence, /Later messages will be marked unread for you/);
+  assert.match(guidance.consequence, /read receipts/);
+  assert.match(guidance.reconcile, /cannot confirm.*Do not retry/);
+  assert.deepEqual(Object.keys(operation.label), ["en", "es", "ja"]);
+  f.data.set(chat, unreadChat);
+  const plan = f.plan(marker, f.inMessage);
+  const review = await plan.review();
+  assert.equal(review.title, "Mark messages after this one unread for me");
+  assert.deepEqual(review.fields.map(field => [field.label, JSON.parse(field.value)]), [
+    ["Chat", { type: "group", topic: "Working group" }], ["Participants", ["Self", "A & B"]],
+    ["Current read position (UTC)", prior], ["Mark messages after this time unread (UTC)", message.createdDateTime],
+    ["Concurrency", "Your read position can change after the last check. There is no atomic version check."],
+  ]);
+  assert.doesNotMatch(JSON.stringify(review.fields), /19:|https?:|Source message|0000-4000/);
+  assert.deepEqual(f.calls.map(c => [c.method, c.url]), [chat, chat + "/members", messages + "/100"].map(path =>
+    ["GET", origin + "/v1.0" + path]));
+  const fresh = await plan.review();
+  assert.deepEqual(fresh.fields, review.fields);
+  assert.deepEqual(await plan.prepare(fresh, "fixture")(), { status: "Accepted" });
+  assert.equal(f.writes.length, 1);
+  const request = f.writes[0];
+  assert.equal(request?.url, origin + "/v1.0" + chat + "/markChatUnreadForUser");
+  assert.deepEqual(await request.json(), { user: { id: oid, tenantId: tid }, lastMessageReadDateTime: message.createdDateTime });
+  assert.throws(() => plan.prepare(fresh, "fixture"), { code: "unavailable" });
+});
+
+test("unread targets require a visible chat, complete self membership and a strictly earlier selected timestamp", async t => {
+  const f = await fixture(t);
+  for (const extra of [{ user: { id: userId } }, { lastMessageReadDateTime: prior }, { text: "new" }]) {
+    assert.throws(() => f.plan(marker, { ...f.inMessage, ...extra }), { code: "invalid_arguments" });
+  }
+  assert.throws(() => f.plan(marker, f.inChat), { code: "invalid_arguments" });
+  await assert.rejects(f.plan(marker, { ...f.inMessage, chatId: f.recipient }).review());
+  await assert.rejects(f.plan(marker, { ...f.inMessage, messageId: f.inPost.messageId }).review());
+  assert.equal(f.calls.length, 0);
+  const plan = f.plan(marker, f.inMessage);
+  await assert.rejects(plan.review(), { code: "unavailable" });
+  for (const change of [{ isHidden: true }, { lastMessageReadDateTime: null },
+    { lastMessageReadDateTime: message.createdDateTime }, { lastMessageReadDateTime: "2025-12-31T12:00:00Z" },
+    { lastMessageReadDateTime: "2026-01-02T00:00:00.1234567Z" }]) {
+    f.data.set(chat, { ...unreadChat, viewpoint: { ...unreadChat.viewpoint, ...change } });
+    await assert.rejects(plan.review(), { code: "unavailable" });
+  }
+  for (const change of [{ isHiddenForAllMembers: true }, { isHiddenForAllMembers: "false" },
+    { topic: "https://invalid/" }, { topic: "token=hidden" }, { id: targetChatId }]) {
+    f.data.set(chat, { ...unreadChat, ...change });
+    await assert.rejects(plan.review(), { code: "unavailable" });
+  }
+  f.data.set(chat, unreadChat);
+  for (const change of [{ chatId: targetChatId }, { id: "wrong" }, { replyToId: "wrong" },
+    { createdDateTime: null }, { createdDateTime: prior }, { createdDateTime: "2025-02-31T00:00:00Z" },
+    { deletedDateTime: prior }, { messageType: "systemEventMessage" }, { channelIdentity }, { policyViolation: {} }]) {
+    f.data.set(messages + "/100", { ...message, chatId, ...change });
+    await assert.rejects(plan.review(), { code: "unavailable" });
+  }
+  f.data.set(messages + "/100", { ...message, chatId });
+  for (const roster of [{ value: [member] }, { value: [{ ...me, tenantId: userId }] },
+    { value: [me, member], "@odata.nextLink": "https://invalid/" }, { value: [me, me] }]) {
+    f.data.set(chat + "/members", roster);
+    await assert.rejects(plan.review(), { code: "unavailable" });
+  }
+  assert.equal(f.writes.length, 0);
+});
+
+test("unread approval binds private roster IDs, positions and rights and never retries an uncertain acknowledgment", async t => {
+  const f = await fixture(t);
+  f.data.set(chat, unreadChat);
+  const plan = f.plan(marker, f.inMessage);
+  const old = await plan.review();
+  f.data.set(chat + "/members", { value: [me, { ...member, userId: teamId }] });
+  const updated = await plan.review();
+  assert.deepEqual(updated.fields, old.fields);
+  assert.notDeepEqual(updated.preconditions, old.preconditions);
+  assert.throws(() => plan.prepare(old, "fixture"), { code: "unavailable" });
+  const before = await plan.review();
+  f.data.set(chat, { ...unreadChat, viewpoint: { isHidden: false, lastMessageReadDateTime: "2026-01-02T00:00:01Z" } });
+  const moved = await plan.review();
+  assert.notDeepEqual(before.fields, moved.fields);
+  assert.throws(() => plan.prepare(before, "fixture"), { code: "unavailable" });
+  const rights = f.grant.rights;
+  for (const right of [unreadAfter.right.id, ...unreadAfter.requiresRights]) {
+    const candidate = f.plan(marker, f.inMessage);
+    const approved = await candidate.review();
+    f.grant.rights = rights.filter(r => r.id !== right);
+    assert.throws(() => candidate.prepare(approved, "fixture"), { code: "unavailable" });
+    f.grant.rights = rights;
+    await assert.rejects(candidate.review(), { code: "unavailable" });
+  }
+  assert.equal(f.writes.length, 0);
+  f.respond(() => new Response(null, { status: 204, headers: { "Content-Length": "7" } }));
+  const start = plan.prepare(await plan.review(), "fixture");
+  assert.deepEqual(await start(), { status: "Unknown" });
+  await assert.rejects(start(), { code: "unavailable" });
+  assert.equal(f.writes.length, 1);
 });
