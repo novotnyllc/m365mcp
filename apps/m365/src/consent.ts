@@ -188,7 +188,9 @@ function choice(right: PickerRight, locale: keyof typeof notices): Choice {
     const title = right.picker.section;
     return { right, title, section: title.toLowerCase().replaceAll(" ", ""), access: right.effect };
   }
-  if (!mailRights.some(r => r.id === right.id && r.revision === right.revision && r.effect === right.effect)) return individual;
+  if (!mailRights.some((r: Right) => r.id === right.id && r.revision === right.revision && r.effect === right.effect &&
+      r.scopes.length === right.scopes.length && r.scopes.every(scope => right.scopes.includes(scope)) &&
+      JSON.stringify(r.limits) === JSON.stringify(right.limits))) return individual;
   switch (right.id) {
     case "mail.read":
     case "mail.move":
