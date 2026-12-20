@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
-import { selectorReads } from "../../src/reads/file-selectors.ts";
+import { selectorReads, metricReads } from "../../src/reads/file-selectors.ts";
 import { defineRead } from "../../src/contracts.ts";
-import { ownerSpecs } from "../../src/file-owner.ts";
+import { metricSpecs, ownerSpecs } from "../../src/file-owner.ts";
 import { ownerReads } from "../../src/reads/file-owner.ts";
 import { driveRootGet, itemChildren, itemVersions, listDrives, rootChildren } from "../../src/reads/files.ts";
 import { MailReader, type GraphGrant, type Page } from "../../src/transport.ts";
@@ -16,7 +16,7 @@ const file = { id: "Selected", name: "Plan.txt", size: 4, eTag: "privateVersion"
   file: { mimeType: "text/plain" }, parentReference: parent, sharepointIds: realm };
 const folder = { ...file, id: "Folder", name: "Reports", file: undefined, folder: {} };
 const version = { id: "2.0", size: 35, lastModifiedDateTime: "2026-01-31T18:04:05Z", lastModifiedBy: "privateEditor" };
-const reads = [...selectorReads.filter(r => r.transport.target === "me" || r.transport.target === "users"), driveRootGet, listDrives, rootChildren, itemChildren, itemVersions, ...ownerReads];
+const reads = [...metricReads, ...selectorReads.filter(r => r.transport.target === "me" || r.transport.target === "users"), driveRootGet, listDrives, rootChildren, itemChildren, itemVersions, ...ownerReads];
 const graph = "https://graph.microsoft.com";
 const anonymous = "https://a1.files.1drv.com/opaque";
 const redirect = (location: string) => new Response(null, { status: 302, headers: { location } });
@@ -187,12 +187,16 @@ test("each version metadata selector binds its own issuer, parent item and grant
 });
 
 test("every owner descriptor rejects a different issuer, projection, selector, version or scope", () => {
-  for (const spec of ownerSpecs()) {
+  for (const spec of [...ownerSpecs(), ...metricSpecs()]) {
     const base = { ...spec, label: ownerReads[0]!.operation.label, description: "Example", terms: "files",
       example: Object.fromEntries(Object.keys(spec.args ?? {}).map(k =>
         [k, ({ driveId: drive.id, rootId: "root", driveItemId: file.id, versionId: version.id, offset: 0, length: 1 } as Record<string, unknown>)[k]])) };
     assert.equal(defineRead(base).right.id, spec.op);
-    for (const patch of [{ path: spec.path + "/content" }, { version: "v1.0" as const }, { consumes: {} },
+    const other = spec.version === "beta" ? { version: "v1.0" as const } : { version: "beta" as const };
+    if (spec.path.includes("/analytics") || spec.path.endsWith("/activities")) {
+      assert.throws(() => defineRead({ ...base, op: "files.activity", topic: "files.activity" }));
+    }
+    for (const patch of [{ path: spec.path + "/content" }, other, { consumes: {} },
       { fields: { ...spec.fields, webUrl: "string" as const } }, { scope: "Files.Read.All" }]) {
       assert.throws(() => defineRead({ ...base, ...patch }));
     }
@@ -370,3 +374,77 @@ for (const target of ["me", "users"]) {
     assert.equal(f.replies.length, 0);
   });
 }
+
+const counts = { access: { actionCount: 12, actorCount: 4 } };
+const seven = { access: { actionCount: 3, actorCount: 1 } };
+const at = "2026-01-23T14:00:00Z";
+const recorded = "2026-01-23T16:00:00Z";
+for (const { right, transport } of metricReads) {
+  test(right.id + " limits the clock or window to its selected resource", async t => {
+    const f = fixture(t);
+    const selected = await f.select();
+    const item = transport.path.includes("/items/");
+    const args = item ? selected : { driveId: selected.driveId };
+    const single = transport.paging === "single";
+    const access = transport.version === "beta" ? { allTime: counts, lastSevenDays: seven } :
+      right.id.endsWith(".allTime") ? counts : seven;
+    const expected = single ? access : transport.version === "beta" ? { times: { recordedDateTime: recorded } } :
+      { activityDateTime: at };
+    const hidden = { actor: { name: "private" }, action: { comment: "private" }, id: "raw", webUrl: "private" };
+    const row = single ? { ...hidden, ...access } :
+      { ...hidden, times: { recordedTime: recorded, observedDateTime: at }, activityDateTime: at };
+    const body = single ? row : { value: [row] };
+    const stored = f.saved.size;
+    const denied = { ...f.grant, rights: f.grant.rights.filter(r => r.id !== right.id) };
+    await assert.rejects(f.reader.read(denied, right.id, args));
+    await assert.rejects(f.read(right.id, { ...args, driveId: drive.id }));
+    assert.equal(f.requests.length, 2);
+    const push = (body: object) => f.replies.push(...(item ? [file, body, file] : [body]));
+    push(body);
+    assert.deepEqual((await f.read(right.id, args)).items, [expected]);
+    const route = graph + "/" + transport.version + "/drives/b!drive" + (item ? "/items/Selected" : "") +
+      (single ? "/analytics" + (transport.version === "beta" ? "" : "/" + right.id.split(".").at(-1)) : "/activities");
+    assert.equal(f.requests[item ? 3 : 2]?.url, route);
+    assert.deepEqual(f.trace.slice(2), item ? [right.id, right.id, right.id] : [right.id]);
+    assert.equal(f.saved.size, stored);
+    if (item) {
+      f.replies.push(file, body, { ...file, eTag: "changed" });
+      await assert.rejects(f.read(right.id, args));
+    }
+    if (single) {
+      const invalid = { ...counts, incompleteData: { wasThrottled: true } };
+      push(transport.version === "beta" ? { allTime: counts, lastSevenDays: invalid } : invalid);
+      await assert.rejects(f.read(right.id, args));
+    } else {
+      push({ value: [row], "@odata.nextLink": route.replace("b!drive", "b!other") + "?$skiptoken=secret" });
+      await assert.rejects(f.read(right.id, args));
+      push({ value: Array(11).fill(row) });
+      await assert.rejects(f.read(right.id, args));
+    }
+  });
+}
+
+test("stable statistics reject mixed windows, bad counts and ambiguous envelopes", async t => {
+  const f = fixture(t);
+  const args = await f.select();
+  const op = "files.owner.drives.allTime";
+  f.replies.push(file, { allTime: counts }, file);
+  assert.deepEqual((await f.read(op, args)).items, [counts]);
+  for (const invalid of [{ lastSevenDays: seven }, { ...counts, allTime: counts }, { access: { actorCount: 3, actionCount: 2 } },
+    { access: { actorCount: -1, actionCount: 1 } }, { access: { actorCount: 0, actionCount: 1.2 } }]) {
+    f.replies.push(file, invalid, file);
+    await assert.rejects(f.read(op, args));
+  }
+});
+
+test("activity reads reject identity data in place of a timestamp and ambiguous recording clocks", async t => {
+  const f = fixture(t);
+  const { driveId } = await f.select();
+  const op = "files.owner.drives.driveRecorded";
+  f.replies.push({ value: [{ times: { recordedDateTime: recorded } }] });
+  assert.deepEqual((await f.read(op, { driveId })).items, [{ times: { recordedDateTime: recorded } }]);
+  for (const times of [{ recordedDateTime: "private person" }, { recordedTime: recorded, recordedDateTime: at }, { observedDateTime: at }]) {
+    f.replies.push({ value: [{ times }] });
+    await assert.rejects(f.read(op, { driveId }));
+  }
+});

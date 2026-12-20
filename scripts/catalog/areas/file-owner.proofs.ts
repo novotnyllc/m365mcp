@@ -2,6 +2,7 @@ import { sharingStatus } from "./file-sharing.proofs.ts";
 import { ownSelectors } from "./file-selectors.proofs.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { metricReads } from "../../../packages/graph/src/reads/file-selectors.ts";
 import { ownerReads } from "../../../packages/graph/src/reads/file-owner.ts";
 import type { Resolution, Transport } from "../resolution.ts";
 import type { sharedMailEvidence } from "../resolution-shared-mail.ts";
@@ -12,11 +13,22 @@ import { verifyWorkbookChain } from "../resolution-workbook.ts";
 const wires = ownerReads.map(read => read.transport);
 assert.equal(createHash("sha256").update(JSON.stringify(wires)).digest("hex"),
   "374de5ebda931afc86af9e939a7472085035c4c9a54594c48fd37df9b7cea957", "review owner file evidence");
-const id = (t: Transport) => t.operationId.startsWith("beta:") ? t.operationId : "beta:" + t.operationId;
-const path = (t: Transport) => t.operationId.startsWith("beta:") ? t.path.replace(/\{[\w-]+\}/g, "{}") : t.path;
+const id = (t: Transport) => t.operationId.startsWith(t.version + ":") ? t.operationId : t.version + ":" + t.operationId;
+const path = (t: Transport) => t.operationId.startsWith(t.version + ":") ? t.path.replace(/\{[\w-]+\}/g, "{}") : t.path;
+
+// The two service times and the two fixed windows have different meanings.
+// Keep each version and its output independent, with no alternate promotion.
+const metrics = metricReads.map(r => r.transport);
+assert.equal(createHash("sha256").update(JSON.stringify(metrics)).digest("hex"),
+  "91c688bd88ca42522e13868d749e980c42dc7b229a34469ed8f0f85795de49a7", "review drive metrics");
+export const metricProofs: readonly Resolution[] = metrics.map(t => ({
+  ...t, path: path(t), transportId: t.id, sourceId: id(t), kind: id(t) === t.operationId ? "omission" : "selected",
+  reason: t.paging === "page" ? "Use the documented queryless selector. Return only activity or service recording times." :
+    "Verify the selected business file before and after the read. Project access counts for only the requested window or pair.",
+}));
 
 export const ownerEvidence: typeof sharedMailEvidence = (t, source, registry, lookup, pages) => {
-  const wire = wires.find(w => w.id === t.id) ?? ownSelectors.find(w => w.id === t.id);
+  const wire = wires.find(w => w.id === t.id) ?? ownSelectors.find(w => w.id === t.id) ?? metrics.find(w => w.id === t.id);
   assert.deepEqual(t, wire, "unverified owned file contract");
   assert(wire && source.topic === "Files" && source.id === id(wire) && source.path === path(wire) &&
     source.method === "GET" && t.scope === "Files.Read" && t.authority === t.id);

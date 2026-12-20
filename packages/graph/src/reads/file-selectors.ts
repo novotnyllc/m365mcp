@@ -1,6 +1,6 @@
 import { defineRead, type ReadContract } from "../contracts.ts";
 import { exampleDriveId } from "../drive-example.ts";
-import { ownerLookupSpecs, ownerRoleSpecs } from "../file-owner.ts";
+import { metricSpecs, ownerLookupSpecs, ownerRoleSpecs } from "../file-owner.ts";
 import { libraryLookupSpecs, libraryRoleSpecs } from "../file-locations.ts";
 
 const locations = {
@@ -40,4 +40,23 @@ export const roleReads: readonly ReadContract[] = Object.freeze([...ownerRoleSpe
     description: label.en + ". Show only roles and protected permission references. Graph may limit visibility. Excludes identities, invitations and links.",
     example: Object.fromEntries(Object.keys(spec.args ?? {}).map(key => [key, values[key]])),
   });
+}));
+
+const metricTitles: Record<string, [string, string, string]> = {
+  accessCounts: ["Compare lifetime and seven-day file views", "Comparar vistas históricas y de siete días", "ファイルの全期間と直近7日間の閲覧数を比較"],
+  allTime: ["Check lifetime file views", "Consultar vistas históricas del archivo", "ファイルの全期間の閲覧数を確認"],
+  lastSevenDays: ["Check file views over seven days", "Consultar vistas de los últimos siete días", "直近7日間のファイル閲覧数を確認"],
+  driveRecorded: ["List drive activity recording times", "Ver horas de registro de actividad de la unidad", "ドライブの活動の記録日時を確認"],
+  fileRecorded: ["List file activity recording times", "Ver horas de registro de actividad del archivo", "ファイルの活動の記録日時を確認"],
+  driveActivity: ["List drive activity times", "Ver horas de actividad de la unidad", "ドライブの活動日時を確認"],
+  fileActivity: ["List file activity times", "Ver horas de actividad del archivo", "ファイルの活動日時を確認"],
+};
+export const metricReads: readonly ReadContract[] = Object.freeze(metricSpecs().map(spec => {
+  const [en, es, ja] = metricTitles[spec.op.slice(spec.op.lastIndexOf(".") + 1)]!;
+  const detail = spec.paging === "single" ? "Counts of accesses and distinct viewers only. Flagged incomplete statistics are refused." :
+    (spec.version === "beta" ? "Service recording times may lag the activity. " : "") +
+    "At most ten timestamps per page. Larger pages are refused. No identities, file names or action details.";
+  return defineRead({ ...spec, label: { en, es, ja }, terms: en + " actividad vistas 活動 閲覧数",
+    description: en + " in your selected business drive. " + detail,
+    example: Object.fromEntries(Object.keys(spec.args ?? {}).map(key => [key, values[key]])) });
 }));
