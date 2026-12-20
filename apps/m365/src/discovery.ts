@@ -13,6 +13,28 @@ export function language(locale = '') {
   return code === 'ja' || code === 'es' ? code : 'en';
 }
 
+const workloads = new Map<string, Operation['label']>([
+  ['mail', { en: 'Mail', es: 'Correo', ja: 'メール' }],
+  ['calendar', { en: 'Calendar', es: 'Calendario', ja: '予定表' }],
+  ['people', { en: 'People', es: 'Personas', ja: '連絡先' }],
+  ['tasks', { en: 'Tasks', es: 'Tareas', ja: 'タスク' }],
+  ['teams', { en: 'Teams', es: 'Teams', ja: 'Teams' }],
+  ['meetings', { en: 'Meetings', es: 'Reuniones', ja: '会議' }],
+  ['files', { en: 'Files', es: 'Archivos', ja: 'ファイル' }],
+  ['excel', { en: 'Excel', es: 'Excel', ja: 'Excel' }],
+  ['sharepoint', { en: 'SharePoint', es: 'SharePoint', ja: 'SharePoint' }],
+  ['onenote', { en: 'OneNote', es: 'OneNote', ja: 'OneNote' }],
+]);
+
+function workload(right: Right) {
+  return right.id.split('.', 1)[0] ?? '';
+}
+
+export function localizedGroup(right: Right, locale: string): string {
+  const id = workload(right);
+  return workloads.get(id)?.[language(locale)] ?? id;
+}
+
 type Language = keyof Operation['label'];
 type Option = {
   right: Right;
@@ -50,23 +72,28 @@ const mail: Option = {
 };
 
 const effectTerms: Record<string, string> = {
-  'mail.move': 'move file relocate mover archivar trasladar 移動 仕分け',
+  'mail.move': 'move file_this file_that file_the_message file_mail relocate mover archivar trasladar 移動 仕分け',
   'mail.createDraft': 'create_draft create_a_draft new_draft draft_message draft_an_email compose crear_borrador nuevo_borrador redactar 下書きを作成 新規下書き',
   'mail.createReply': 'reply respond response respuesta responder contestar 返信 返事',
   'mail.editDraft': 'edit update modify change revise shorten rewrite trim reword redact editar modificar cambiar actualizar revisar acortar reescribir resumir 編集 修正 変更 書き直 短く 推敲',
   'mail.send': 'send enviar envía enviar_correo 送信 送って',
 };
 
+export function discoveryOption({ right, operation, context }: {
+  right: Right; operation: Option['actions'][number]; context?: string;
+}): Option {
+  return { right, labels: operation.label, terms: operation.terms, context, actions: [operation] };
+}
+
 const changes: Option[] = operations.flatMap(action => {
   if (action.effect === 'read') return [];
   const right = rights.find(r => r.id === action.right);
   const terms = effectTerms[action.op];
   if (!right || !terms) throw new Error('Missing proposal metadata');
-  return [{
-    right, terms, labels: action.label,
-    ...(action.op === 'mail.editDraft' && { context: 'draft drafts borrador borradores 下書き' }),
-    actions: [{ ...action, terms }],
-  }];
+  return [discoveryOption({
+    right, operation: { ...action, terms },
+    context: action.op === 'mail.editDraft' ? 'draft drafts borrador borradores 下書き' : undefined,
+  })];
 });
 
 const programs: Option = {
@@ -108,8 +135,23 @@ const guidance = {
 };
 
 function row(choice: Choice, lang: Language) {
-  const topics = [...new Set(choice.actions.map(a => a.topic))];
-  return [choice.right.id, choice.labels[lang], choice.status, ...topics].join(' ');
+  return [choice.right.id, choice.labels[lang], choice.status].join(' ');
+}
+
+// Split on whole topic IDs and repeat the parent so a continuation stands alone.
+function directoryRows(choice: Choice, lang: Language) {
+  const prefix = row(choice, lang);
+  const rows: string[] = [];
+  let line = prefix;
+  for (const topic of new Set(choice.actions.map(a => a.topic))) {
+    if (line !== prefix && bytes(line + ' ' + topic) > 1024) {
+      rows.push(line);
+      line = prefix;
+    }
+    line += ' ' + topic;
+  }
+  rows.push(line);
+  return rows;
 }
 
 function signature(action: Option['actions'][number], lang: Language) {
@@ -119,20 +161,72 @@ function signature(action: Option['actions'][number], lang: Language) {
   return `${line} ${guidance[lang].propose}${manual ? ' ' + guidance[lang].send : ''}`;
 }
 
-function rank(task: string, choices: Choice[], lang: Language): string {
+function rank(task: string, choices: Choice[], lang: Language, room: number): string {
+  function top(lines: string[]) {
+    let result = '';
+    for (const line of lines.slice(0, 3)) {
+      const next = result ? result + '\n' + line : line;
+      if (bytes(next) > room) break;
+      result = next;
+    }
+    if (!result) throw new GraphError('too_large');
+    return result;
+  }
   const normalize = (value: string) => value.normalize('NFKC').toLowerCase().trim();
   const text = normalize(task);
   const exact = choices.flatMap(c => c.actions).filter(a =>
     Object.values(a.label).some(label => normalize(label) === text));
-  if (exact.length) return exact.slice(0, 3).map(a => signature(a, lang)).join('\n');
+  if (exact.length) {
+    if ((exact.length > 1 && exact.some(a => a.effect !== 'read')) ||
+        choices.some(c => c.status !== 'on' && Object.values(c.labels).some(label => normalize(label) === text))) {
+      return guidance[lang].clarify;
+    }
+    return top(exact.slice(0, 3).map(a => signature(a, lang)));
+  }
   const words = Array.from(new Intl.Segmenter(lang, { granularity: 'word' }).segment(text))
-    .filter(s => s.isWordLike).map(s => s.segment).join('_');
+    .filter(s => s.isWordLike).map(s => s.segment);
+  const phrase = '_' + words.join('_') + '_';
+  const identifier = /^[\w-]+(?:\.[\w-]+)+$/.test(text);
+  const japanese = (word: string) => /[\p{Script=Han}\p{Script=Katakana}\p{Script=Hiragana}]/u.test(word);
+  const fold = (word: string) => word.normalize('NFD').replace(/\p{M}/gu, '');
+  const latin = words.filter(word => /\p{Script=Latin}/u.test(word)).map(fold);
+  const distinct = new Set(words);
   // Use word boundaries for Latin phrases and match Japanese compounds without spaces.
   function score(id: string, terms: string) {
     if (text === id.toLowerCase()) return 100;
-    if (/^[\w-]+(?:\.[\w-]+)+$/.test(text)) return 0;
-    return terms.split(' ').filter(term => term && (/\p{Script=Latin}/u.test(term)
-      ? `_${words}_`.includes(`_${term}_`) : text.includes(term))).length;
+    if (identifier) return 0;
+    let hits = 0;
+    for (const term of terms.split(' ')) {
+      if (!term) continue;
+      if (japanese(term)) {
+        if (text.includes(term)) hits += 1 + term.length / 10;
+      } else if (phrase.includes('_' + term + '_')) {
+        if (term.length > 2 || term === 'js') hits += term.split('_').length;
+      } else if (term.length >= 5 && /[aei]r$/.test(term)) {
+        // Spanish imperative forms of catalog infinitives, including stem changes.
+        const command = fold(term).replace(/[ei]r$/, 'e').replace(/ar$/, 'a');
+        if (latin.some(word => word === command || word.replace('ue', 'o') === command)) hits++;
+      }
+    }
+    return hits;
+  }
+  // Restrict approximate label and source matching to reads.
+  function readScore(action: Option['actions'][number]) {
+    if (identifier || action.effect !== 'read') return 0;
+    const source = normalize(action.source).replaceAll(' ', '_');
+    const label = normalize(action.label[lang]);
+    const metadata = fold(label + ' ' + action.terms).split(/[^a-z]+/);
+    let weight = phrase.includes('_' + source + '_') ? 1.5 : 0;
+    for (const word of distinct) {
+      if (japanese(word)) {
+        if (word.length >= 2 && (label.includes(word) || action.terms.includes(word))) weight += word.length / 4;
+      } else if (word.length >= 4) {
+        const term = fold(word);
+        if (metadata.includes(term)) weight += 0.6;
+        else if (term.length > 6 && metadata.some(token => token.startsWith(term.slice(0, 6)))) weight += 0.5;
+      }
+    }
+    return weight;
   }
   if (choices.some(c => c.right.id === 'mail.send' || c.right.id === 'mail.createReply') &&
       score('', 'send enviar envía 送信 送って') && score('', 'draft drafts reply replies response responses borrador borradores respuesta respuestas contestación contestaciones 下書き 返信 返事 回答')) {
@@ -141,22 +235,31 @@ function rank(task: string, choices: Choice[], lang: Language): string {
   const matches = choices.flatMap(choice => {
     const context = choice.context ? score(choice.right.id, choice.context) : 0;
     if (choice.context && !context) return [];
+    // Suppress change recommendations for questions about prior activity.
+    if (choice.right.effect !== 'read' && /^(?:(?:what|when|where|why|who|how) did|did|has|have) /.test(text)) return [];
     const base = Object.values(choice.labels).some(value => normalize(value) === text) ? 100 : score(choice.right.id, choice.terms);
-    if (choice.status !== 'on' || !choice.actions.length) return [{ choice, score: base && (base + context) * 2, line: row(choice, lang) }];
+    // Reinforce directly matched change terms only when the label also fits.
+    const overlap = choice.right.effect !== 'read' && base
+      ? words.filter(w => w.length > 1 && japanese(w) && choice.labels.ja.includes(w)).length : 0;
+    if (choice.status !== 'on' || !choice.actions.length) {
+      return [{ choice, score: base && (base + context + overlap + 1), line: row(choice, lang) }];
+    }
     // A broad workload match is only a fallback when no action matches.
     return choice.actions.map(a => {
-      const hits = score(a.op, a.terms);
-      return { choice, score: hits ? (hits + context) * 2 : Number(base > 0), line: signature(a, lang) };
+      const hits = score(a.op, a.terms) + readScore(a);
+      return { choice, score: hits ? hits + context + overlap + 1 : Number(base > 0), line: signature(a, lang) };
     });
   }).filter(m => m.score > 0).sort((a, b) => b.score - a.score);
   const first = matches[0];
   if (!first) throw new GraphError('unavailable');
   const tied = matches.filter(m => m.score === first.score);
-  if (tied.some(m => m.choice.status !== 'on') && tied.length > 1) return guidance[lang].clarify;
+  if (tied.length > 1 && tied.some(m => m.choice.status !== 'on' || m.choice.right.effect !== 'read')) {
+    return guidance[lang].clarify;
+  }
   if (first.choice.status !== 'on') {
     return first.line + '\n' + guidance[lang][first.choice.status === 'off' ? 'off' : 'pending'];
   }
-  return matches.filter(m => m.choice.status === 'on' && (first.score === 1 || m.score > 1)).slice(0, 3).map(m => m.line).join('\n');
+  return top(matches.filter(m => m.choice.status === 'on' && (first.score === 1 || m.score > 1)).map(m => m.line));
 }
 
 function bytes(value: string) {
@@ -167,23 +270,53 @@ function bytes(value: string) {
 const browse = 3440;
 const detail = 11632;
 
+function matches(right: Right, current: Right | undefined) {
+  return current && right.revision === current.revision && right.effect === current.effect &&
+    right.mode === current.mode && right.scopes.length === current.scopes.length &&
+    right.scopes.every((scope, i) => scope === current.scopes[i]) &&
+    (right.limits === current.limits || JSON.stringify(right.limits) === JSON.stringify(current.limits));
+}
+
+function digest(value: unknown) {
+  return createHash('sha256').update(JSON.stringify(value)).digest('base64url');
+}
+
 export function createDiscovery(additions: readonly Option[]) {
-  const options = [mail, ...additions];
+  const options = new Map<string, Option>();
+  const operationIds = new Set<string>();
+  const revisions = new Map<string, string>();
+  for (const option of [mail, ...additions]) {
+    const { right, actions } = option;
+    if (options.has(right.id)) throw new Error('Duplicate discovery right');
+    for (const a of actions) {
+      if (!a.op || operationIds.has(a.op) || a.right !== right.id || a.effect !== right.effect) {
+        throw new Error('Ambiguous discovery contract');
+      }
+      operationIds.add(a.op);
+    }
+    options.set(right.id, option);
+    revisions.set(right.id, digest(option));
+  }
+
   function visible(grant: Grant, programsEnabled = false): Choice[] {
     grant.recheck();
-    return options.flatMap(option => {
+    const eligible = new Map(grant.eligible.map(r => [r.id, r]));
+    const selected = new Map(grant.rights.map(r => [r.id, r]));
+    const choices: Choice[] = [];
+    for (const [id, option] of options) {
+      const current = eligible.get(id);
+      if (!current || !matches(option.right, current)) continue;
+      if (current.status === 'on' && !matches(option.right, selected.get(id))) continue;
       if (option === programs && (!programsEnabled ||
-          !grant.eligible.some(r => r.id === mail.right.id && r.status !== 'admin-pending'))) return [];
-      const matches = (r: Right) => r.id === option.right.id && r.revision === option.right.revision;
-      const current = grant.eligible.find(matches);
-      if (!current || (current.status === 'on' && !grant.rights.some(matches))) return [];
+          !choices.some(c => c.right.id === mail.right.id && c.status !== 'admin-pending'))) continue;
       const status = option === programs && current.status === 'on' && !canRun(grant) ? 'off' : current.status;
-      return [{ ...option, status, actions: status === 'on' ? option.actions : [] }];
-    });
+      choices.push({ ...option, status, actions: status === 'on' ? option.actions : [] });
+    }
+    return choices;
   }
 
   function localizedLabel(right: Right, locale: string) {
-    return options.find(o => o.right.id === right.id)?.labels[language(locale)] ?? right.label;
+    return options.get(right.id)?.labels[language(locale)] ?? right.label;
   }
 
   function topics(grant: Grant) {
@@ -199,7 +332,8 @@ export function createDiscovery(additions: readonly Option[]) {
       return header + body;
     }
     const locale = language(query.locale);
-    if (query.task !== undefined) return finish(rank(query.task, choices, locale));
+    const room = browse - bytes(header);
+    if (query.task !== undefined) return finish(rank(query.task, choices, locale, room));
     if (query.op !== undefined) {
       const active = choices.some(c => c.right.id === programRight.id && c.status === 'on');
       const proposals = choices.some(c => c.status === 'on' && c.actions.some(a => a.effect !== 'read'));
@@ -210,7 +344,7 @@ export function createDiscovery(additions: readonly Option[]) {
           `requires ${choice.right.id} ${choice.right.scopes.join(' ')}`,
           `args ${JSON.stringify(action.args)}`,
           ...(action.effect === 'read' ? [] : [guidance[locale].intent]),
-          ...(active && action.effect === 'read' && action.js ? [
+          ...(active && choice.right.id === mail.right.id && action.js ? [
             'JavaScript {rev,reads,code} — declare 1–8 distinct read op IDs. Async body ≤8192 UTF-8 bytes, no import or export keywords.',
             'read(op:' + action.js.replace('"(args:', '",args:'),
             'Up to 8 reads, 2 in parallel, 5 seconds. Return JSON {data} ≤12288 bytes. Check coverage.complete for partial pages.',
@@ -223,10 +357,12 @@ export function createDiscovery(additions: readonly Option[]) {
       throw new GraphError('unavailable');
     }
 
-    const version = createHash('sha256').update(JSON.stringify([
+    const version = digest([
       grant.lineage, grant.clientId, grant.identity.tid, grant.identity.oid, grant.generation,
-      grant.revision, grant.rev, grant.policyVersion, choices, guidance,
-    ])).digest('base64url');
+      grant.revision, grant.rev, grant.policyVersion, guidance,
+      choices.map(c => [c.right.id, c.status, c.status === 'on'
+        ? revisions.get(c.right.id) : [c.right.revision, c.labels, c.terms, c.context]]),
+    ]);
     let page: z.infer<typeof continuation> = { topic: query.topic, offset: 0, lang: locale, version };
     if (query.cursor !== undefined) {
       const saved = await store.get(grant.lineage, query.cursor);
@@ -238,7 +374,6 @@ export function createDiscovery(additions: readonly Option[]) {
       }
     }
     const { lang, topic, group, offset } = page;
-    const room = browse - bytes(header);
     async function chunk(lines: string[], selector: { group?: string; topic?: string }, budget: number) {
       let end = offset;
       let body = '';
@@ -264,7 +399,7 @@ export function createDiscovery(additions: readonly Option[]) {
       return finish(await chunk(lines, { topic }, room));
     }
     if (!choices.length) return finish('');
-    const groups = Map.groupBy(choices, c => c.right.id.split('.', 1)[0] ?? '');
+    const groups = Map.groupBy(choices, c => workload(c.right));
     if (group !== undefined) {
       const selected = groups.get(group);
       if (!selected) throw new GraphError('invalid_cursor');
@@ -277,8 +412,13 @@ export function createDiscovery(additions: readonly Option[]) {
     if (entries.some(c => c.status === 'admin-pending')) sections.push(guidance[lang].pending);
     const budget = Math.floor((room - bytes(sections.join('\n'))) / groups.size);
     for (const [name, options] of groups) {
-      const lines = options.map(c => row(c, lang));
-      sections.push(name + '\n' + await chunk(lines, { group: name }, budget - bytes(name) - 4));
+      const lines = options.flatMap(c => directoryRows(c, lang));
+      let content = await chunk(lines, { group: name }, budget - bytes(name) - 4);
+      if (content.startsWith('\ncursor ')) {
+        const counts = Map.groupBy(options, c => c.status);
+        content = Array.from(counts, ([status, rows]) => status + ' ' + rows.length).join(' ') + content;
+      }
+      sections.push(name + '\n' + content);
     }
     return finish(sections.join('\n'));
   }

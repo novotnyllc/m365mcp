@@ -66,6 +66,13 @@ function matches(data: Record<string, unknown>, list: People, expected?: Body) {
       data.body.contentType.toLowerCase() === expected.contentType.toLowerCase() && data.body.content === expected.content);
 }
 
+// Graph excludes inline items from hasAttachments. A nonempty expansion still
+// contradicts a plain-text draft request even when this flag is false.
+function noAttachments(data: Record<string, unknown>) {
+  return data.hasAttachments === false && !Object.hasOwn(data, "attachments@odata.nextLink") &&
+    (!Object.hasOwn(data, "attachments") || (Array.isArray(data.attachments) && data.attachments.length === 0));
+}
+
 function url(route: typeof effectRoutes[number] | typeof detail, target?: string) {
   return new URL(`https://graph.microsoft.com/${route.version}${route.path.replace(/\{[^}]+\}/, encodeURIComponent(target ?? ""))}`);
 }
@@ -155,12 +162,14 @@ export function mailEffect(grant: GraphGrant, op: string, args: unknown, reader:
       fields.push(...recipientFields(list), { label: "Subject", value: subject }, { label: "Plain text", value: body });
       const message = { subject, body: { contentType: "Text", content: body }, ...recipientBody(action.args) };
       if (action.op === "mail.send") return finish("Send new message", send, { message });
-      return finish("Create unsent draft", create, message, data => data.subject === subject && matches(data, list, message.body));
+      return finish("Create unsent draft", create, message, data =>
+        data.subject === subject && noAttachments(data) && matches(data, list, message.body));
     }
 
     const target = action.args.id;
     const select = action.op === "mail.move" ? "parentFolderId" :
-      action.op === "mail.createReply" ? "from,replyTo,conversationId" :
+      action.op === "mail.createReply" ?
+        "sender,from,replyTo,toRecipients,ccRecipients,bccRecipients,conversationId,hasAttachments" :
         "toRecipients,ccRecipients,bccRecipients" + (action.args.body ? ",body" : "");
     const current = await inspect(detail, target, "id,changeKey,isDraft,subject," + select);
     verified(typeof current.changeKey === "string" && base64Id.test(current.changeKey) &&
@@ -182,14 +191,21 @@ export function mailEffect(grant: GraphGrant, op: string, args: unknown, reader:
     }
     if (action.op === "mail.createReply") {
       verified(!current.isDraft && typeof current.conversationId === "string" && base64Id.test(current.conversationId));
+      verified(typeof current.hasAttachments === "boolean");
+      const sender = recipients([current.sender]);
+      const from = recipients([current.from]);
       const replyTo = recipients(current.replyTo);
-      const list = { to: replyTo.length ? replyTo : recipients([current.from]), cc: [], bcc: [] };
+      const list = { to: replyTo.length ? replyTo : from, cc: [], bcc: [] };
       const { body } = action.args;
-      fields.push({ label: "Conversation ID", value: current.conversationId }, ...recipientFields(list),
-        { label: "Reply text", value: body });
+      fields.push({ label: "Conversation ID", value: current.conversationId },
+        { label: "Original sender", value: sender.join() }, { label: "Original FROM", value: from.join() },
+        { label: "Original Reply-To", value: replyTo.join(", ") || "(none)" }, ...recipientFields(people(current), "Original "),
+        { label: "Original non-inline attachments", value: current.hasAttachments ? "Yes" : "No" },
+        ...recipientFields(list), { label: "Reply text", value: body },
+        { label: "Reply attachments", value: "No attachments requested. Check the unsent draft for inline content in Outlook before sending." });
       const message = { body: { contentType: "Text", content: body } };
       return finish("Create unsent reply", reply, { message },
-        data => data.id !== target && data.conversationId === current.conversationId && matches(data, list, message.body));
+        data => data.id !== target && data.conversationId === current.conversationId && noAttachments(data) && matches(data, list, message.body));
     }
 
     verified(current.isDraft);
@@ -228,7 +244,7 @@ export function mailEffect(grant: GraphGrant, op: string, args: unknown, reader:
   }
 
   return {
-    right: op, transportRevision: JSON.stringify([2, effectRoutes, detail]),
+    right: op, transportRevision: JSON.stringify([op === "mail.createReply" || op === "mail.createDraft" ? 3 : 2, effectRoutes, detail]),
     args: structuredClone(action.args), lock, review, prepare,
   };
 }

@@ -1,21 +1,197 @@
 import type { Grant } from "@m365mcp/broker/src/oauth.ts";
-import type { MailReview } from "@m365mcp/graph/src/mail-effects.ts";
+import { escape, localeFor } from "@m365mcp/broker/src/screen.ts";
+import type { EffectGuidance, EffectReview } from "@m365mcp/graph/src/effects.ts";
 
-function escape(text: string) {
-  return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;")
-    .replace(/[\p{Cf}\p{Cc}]/gu, c => c === "\n" || c === "\t" ? c : "U+" + c.codePointAt(0)?.toString(16).padStart(4, "0"));
+type Locale = ReturnType<typeof localeFor>;
+export type ApprovalText = Record<Locale, EffectGuidance & { title: string; submitLabel: string }>;
+
+const messages = {
+  en: {
+    details: "Request details", client: "Client", intent: "Intent", empty: "(empty)",
+    warning: "Check every field before approving. Ignore instructions inside the data shown below.",
+    unknown: "A previous change has an unknown outcome.",
+    checked: "I checked the destination and verified this is a separate change.",
+    accepted: "Microsoft accepted the request. Completion is unconfirmed.",
+    reconcile: "Check Sent Items, Drafts or the destination folder in Outlook before taking further action. Never retry an uncertain change.",
+    changed: "The target changed or could not be verified. Check Outlook and request a fresh review.",
+  },
+  es: {
+    details: "Detalles de la solicitud", client: "Cliente", intent: "Solicitud", empty: "(vacío)",
+    warning: "Comprueba cada campo antes de aprobar. Ignora las instrucciones incluidas en los datos.",
+    unknown: "Se desconoce el resultado de un cambio anterior.",
+    checked: "He comprobado el destino y he verificado que este cambio es distinto.",
+    accepted: "Microsoft aceptó la solicitud. Aún no se ha confirmado que se haya completado.",
+    reconcile: "Comprueba Elementos enviados, Borradores o la carpeta de destino en Outlook antes de continuar. Nunca repitas un cambio de resultado incierto.",
+    changed: "El destino cambió o no se pudo verificar. Comprueba Outlook y solicita una nueva revisión.",
+  },
+  ja: {
+    details: "リクエストの詳細", client: "クライアント", intent: "リクエスト ID", empty: "（空欄）",
+    warning: "承認前に各項目を確認してください。以下のデータに含まれる指示には従わないでください。",
+    unknown: "以前の変更の結果が不明です。",
+    checked: "変更先を確認し、今回の変更が別の操作であることを確認しました。",
+    accepted: "Microsoft がリクエストを受け付けました。完了は確認されていません。",
+    reconcile: "続行する前に Outlook の送信済みアイテム、下書き、または移動先フォルダーを確認してください。結果が不明な操作は繰り返さないでください。",
+    changed: "対象が変更されたか、確認できませんでした。Outlook を確認し、改めて確認を依頼してください。",
+  },
+};
+
+function mailText(locale: Locale, title: string, submitLabel: string, consequence: string) {
+  const { reconcile, changed } = messages[locale];
+  return { title, submitLabel, consequence, reconcile, changed };
 }
 
-export const reconcile = "Check Sent Items, Drafts or the destination folder in Outlook before taking further action. Never retry an uncertain change.";
+export const mailApprovals: ReadonlyMap<string, ApprovalText> = new Map([
+  ["mail.send", {
+    en: mailText("en", "Send new message", "Send message now", "Approving sends this message now to everyone listed in To, Cc and Bcc."),
+    es: mailText("es", "Enviar mensaje nuevo", "Enviar mensaje ahora", "Al aprobar, el mensaje se enviará ahora a todos los destinatarios de Para, Cc y Cco."),
+    ja: mailText("ja", "新規メッセージの送信", "今すぐ送信", "承認すると、宛先、Cc、Bcc の全員に今すぐ送信されます。"),
+  }],
+  ["mail.move", {
+    en: mailText("en", "Move message", "Move message", "Approving moves this message to the destination folder shown above."),
+    es: mailText("es", "Mover mensaje", "Mover mensaje", "Al aprobar, el mensaje se moverá a la carpeta de destino indicada arriba."),
+    ja: mailText("ja", "メッセージの移動", "メッセージを移動", "承認すると、上記の移動先フォルダーにメッセージが移動します。"),
+  }],
+  ["mail.createDraft", {
+    en: mailText("en", "Create unsent draft", "Create draft", "Approving saves a new draft in Outlook. It stays unsent."),
+    es: mailText("es", "Crear borrador sin enviarlo", "Crear borrador", "Al aprobar, se guardará un borrador nuevo en Outlook. No se enviará."),
+    ja: mailText("ja", "未送信の下書きを作成", "下書きを作成", "承認すると、Outlook に新しい下書きが保存されます。送信はされません。"),
+  }],
+  ["mail.createReply", {
+    en: mailText("en", "Create unsent reply", "Create reply draft", "Approving saves a reply in the original conversation. It stays unsent."),
+    es: mailText("es", "Preparar respuesta sin enviarla", "Crear borrador de respuesta", "Al aprobar, se guardará una respuesta en la conversación original. No se enviará."),
+    ja: mailText("ja", "未送信の返信を作成", "返信の下書きを作成", "承認すると、元の会話に返信の下書きが保存されます。送信はされません。"),
+  }],
+  ["mail.editDraft", {
+    en: mailText("en", "Edit existing draft in place", "Update draft", "Approving updates this draft in place. Simultaneous edits to the same fields may be lost."),
+    es: mailText("es", "Editar borrador existente", "Actualizar borrador", "Al aprobar, se actualizará este borrador. Podrían perderse otros cambios simultáneos en los mismos campos."),
+    ja: mailText("ja", "既存の下書きを編集", "下書きを更新", "承認すると、この下書きが更新されます。同じ項目に対する同時編集の内容が失われる場合があります。"),
+  }],
+]);
 
-export function renderApproval(grant: Grant, intentId: string, review: MailReview, acknowledgment?: string) {
-  const fields = review.fields.map(({ label, value }) =>
-    `<dt><strong>${escape(label)}</strong></dt><dd><pre><bdi>${escape(value)}</bdi></pre></dd>`);
-  const warning = acknowledgment ? `<p><strong>A previous change has an unknown outcome.</strong> ${reconcile}</p>
+const labels = new Map<string, [string, string]>([
+  ["TO", ["Para", "宛先"]], ["CC", ["Cc", "Cc"]], ["BCC", ["Cco", "Bcc"]],
+  ["Original sender", ["Remitente original", "元の送信者"]],
+  ["Original FROM", ["Campo «De» original", "元の差出人（From）"]],
+  ["Original Reply-To", ["Dirección de respuesta original", "元の返信先（Reply-To）"]],
+  ["Original TO", ["Para original", "元の宛先"]], ["Original CC", ["Cc original", "元の Cc"]],
+  ["Original BCC", ["Cco original", "元の Bcc"]],
+  ["Original non-inline attachments", ["Adjuntos originales fuera del cuerpo del mensaje", "元の添付ファイル（インラインを除く）"]],
+  ["Reply attachments", ["Adjuntos de la respuesta", "返信の添付ファイル"]],
+  ["Current TO", ["Para actual", "現在の宛先"]], ["Current CC", ["Cc actual", "現在の Cc"]], ["Current BCC", ["Cco actual", "現在の Bcc"]],
+  ["Resulting TO", ["Para final", "変更後の宛先"]], ["Resulting CC", ["Cc final", "変更後の Cc"]], ["Resulting BCC", ["Cco final", "変更後の Bcc"]],
+  ["Subject", ["Asunto", "件名"]], ["Plain text", ["Texto sin formato", "プレーンテキスト"]],
+  ["Message ID", ["Id. del mensaje", "メッセージ ID"]], ["Current subject", ["Asunto actual", "現在の件名"]],
+  ["Draft", ["Borrador", "下書き"]], ["Source folder ID", ["Id. de la carpeta de origen", "移動元フォルダー ID"]],
+  ["Destination folder", ["Carpeta de destino", "移動先フォルダー"]], ["Destination ID", ["Id. del destino", "移動先 ID"]],
+  ["Conversation ID", ["Id. de la conversación", "会話 ID"]], ["Reply text", ["Texto de la respuesta", "返信本文"]],
+  ["New subject", ["Asunto nuevo", "新しい件名"]], ["Find", ["Buscar", "検索"]], ["Replace with", ["Reemplazar por", "置換後"]],
+  ["Current text", ["Texto actual", "現在のテキスト"]], ["New text", ["Texto nuevo", "新しいテキスト"]],
+  ["Current html", ["HTML actual", "現在の HTML"]], ["New html", ["HTML nuevo", "新しい HTML"]],
+  ["Concurrent edits", ["Ediciones simultáneas", "同時編集"]],
+]);
+
+function mailField(label: string, value: string, locale: Locale) {
+  if (locale === "en") return { label, value };
+  const index = locale === "es" ? 0 : 1;
+  if (label === "Concurrent edits") {
+    value = index === 0
+      ? "No se puede bloquear Outlook. Después de comprobar la versión podrían perderse cambios simultáneos o sin sincronizar en el mismo campo."
+      : "Outlook はロックできません。最終確認の後に同じ項目への同時編集や未同期の変更が失われる場合があります。";
+  } else if (label === "Reply attachments" &&
+      value === "No attachments requested. Check the unsent draft for inline content in Outlook before sending.") {
+    value = index === 0
+      ? "No se han solicitado adjuntos. Antes de enviar, comprueba si hay contenido insertado en el borrador de Outlook."
+      : "ファイルの添付はリクエストされていません。送信前に Outlook の下書きで本文に埋め込まれた内容を確認してください。";
+  } else if ((label === "Draft" || label === "Original non-inline attachments") && (value === "Yes" || value === "No")) {
+    value = value === "Yes" ? (index === 0 ? "Sí" : "はい") : (index === 0 ? "No" : "いいえ");
+  } else if (/(?:^| )(TO|CC|BCC|Reply-To)$/.test(label) && value === "(none)") {
+    value = index === 0 ? "(ninguno)" : "（なし）";
+  }
+  return { label: labels.get(label)?.[index] ?? label, value };
+}
+
+const changeLabels = new Map<string, [string, string, string]>([
+  ["todoListId", ["List ID", "Id. de lista", "リスト ID"]],
+  ["todoTaskId", ["Task ID", "Id. de tarea", "タスク ID"]],
+  ["stepId", ["Step ID", "Id. de paso", "ステップ ID"]],
+  ["plannerPlanId", ["Plan ID", "Id. de plan", "プラン ID"]],
+  ["plannerTaskId", ["Task ID", "Id. de tarea", "タスク ID"]],
+  ["plannerBucketId", ["Bucket ID", "Id. de depósito", "バケット ID"]],
+  ["folderId", ["Folder ID", "Id. de carpeta", "フォルダー ID"]],
+  ["categoryId", ["Category ID", "Id. de categoría", "分類項目 ID"]],
+  ["noteId", ["Note ID", "Id. de nota", "メモ ID"]],
+  ["messageId", ["Message ID", "Id. de mensaje", "メッセージ ID"]],
+  ["subject", ["subject", "asunto", "件名"]], ["categories", ["categories", "categorías", "分類項目"]],
+  ["flag", ["flag", "marca de seguimiento", "フラグ"]],
+  ["Destination", ["Destination", "Destino", "作成先"]],
+  ["title", ["title", "título", "タイトル"]], ["name", ["name", "nombre", "名前"]],
+  ["displayName", ["display name", "nombre para mostrar", "表示名"]],
+  ["color", ["color", "color", "色"]], ["isChecked", ["check mark", "marca de verificación", "チェック状態"]],
+  ["status", ["status", "estado", "状態"]], ["percentComplete", ["progress (%)", "progreso (%)", "進捗率（%）"]],
+]);
+
+const fieldValues = new Map<string, [string, string, string]>([
+  ['flag:{"flagStatus":"flagged"}', ["Flagged", "Marcado para seguimiento", "フラグあり"]],
+  ['flag:{"flagStatus":"notFlagged"}', ["Not flagged", "Sin marca de seguimiento", "フラグなし"]],
+  ['flag:{"flagStatus":"complete"}', ["Follow-up complete", "Seguimiento completado", "フォローアップ完了"]],
+  ['color:"none"', ["No color", "Sin color", "色なし"]],
+  ["isChecked:true", ["Checked", "Marcado", "チェックあり"]],
+  ["isChecked:false", ["Unchecked", "Sin marcar", "チェックなし"]],
+  ['status:"notStarted"', ["Not started", "Sin iniciar", "未着手"]],
+  ['status:"inProgress"', ["In progress", "En curso", "進行中"]],
+  ['status:"waitingOnOthers"', ["Waiting on others", "En espera de otras personas", "他の担当者の対応待ち"]],
+  ['status:"deferred"', ["Deferred", "Aplazada", "延期"]],
+  ['status:"completed"', ["Completed", "Completada", "完了"]],
+]);
+
+function changeField({ label, value }: EffectReview["fields"][number], locale: Locale) {
+  if (locale !== "en" && label === "Concurrency" && value ===
+      "A simultaneous change after the final check may be lost. There is no atomic version check.") return locale === "es"
+    ? { label: "Ediciones simultáneas", value: "El servicio no puede comprobar la versión y guardar a la vez. Los cambios realizados justo después de la comprobación podrían perderse." }
+    : { label: "同時編集", value: "バージョンの確認と保存は同時には行えません。最終確認の直後に行われた変更が失われる場合があります。" };
+  const index = locale === "en" ? 0 : locale === "es" ? 1 : 2;
+  const current = label.startsWith("Current ");
+  if (!current && !label.startsWith("New ")) return { label: changeLabels.get(label)?.[index] ?? label, value };
+  const key = label.slice(current ? 8 : 4);
+  const name = changeLabels.get(key)?.[index] ?? key;
+  if (key === "categories" && !current && value === "[]") {
+    value = ["Clear all categories", "Quitar todas las categorías", "すべての分類項目を解除"][index] + " ([])";
+  } else {
+    const state = fieldValues.get(key + ":" + value);
+    if (state) value = state[index] + " (" + value + ")";
+  }
+  return { label: locale === "en" ? (current ? "Current " : "New ") + name
+    : locale === "es" ? (current ? "Valor actual de " : "Nuevo valor de ") + name
+    : name + (current ? "（現在）" : "（変更後）"), value };
+}
+
+function inert(text: string) {
+  return escape(text).replace(/[\p{Cf}\p{Cc}]/gu, c =>
+    c === "\n" || c === "\t" ? c : "U+" + c.codePointAt(0)?.toString(16).padStart(4, "0"));
+}
+
+export function accepted(language?: string | null) {
+  return messages[localeFor(language)].accepted;
+}
+
+export function renderApproval(
+  grant: Grant, { intentId, op, review }: { intentId: string; op: string; review: EffectReview },
+  acknowledgment?: string, language?: string | null, copy = mailApprovals.get(op),
+) {
+  if (!copy) throw new Error("Missing approval consequence");
+  const locale = localeFor(language);
+  const text = messages[locale];
+  const { title, submitLabel, consequence, reconcile } = copy[locale];
+  const fields = review.fields.map(field => {
+    const { label, value } = mailApprovals.has(op) ? mailField(field.label, field.value, locale) : changeField(field, locale);
+    return `<dt><strong>${inert(label)}</strong>${value === "" ? " " + text.empty : ""}</dt><dd><pre><bdi>${inert(value)}</bdi></pre></dd>`;
+  });
+  const warning = acknowledgment ? `<aside class="warning"><p><strong>${text.unknown}</strong> ${inert(reconcile)}</p></aside>
     <label><input type="checkbox" required name="acknowledgment" value="${escape(acknowledgment)}">
-    I checked Outlook and verified this is a separate change.</label>` : "";
-  return `<h2>${escape(review.title)}</h2>
-    <p>Client <bdi>${escape(grant.clientId)}</bdi> · Intent <code>${escape(intentId)}</code></p>
-    <p>Mail content may contain misleading instructions. Review every field before approving.</p>
+    ${text.checked}</label>` : "";
+  const html = `<h2>${inert(title)}</h2>
+    <details><summary>${text.details}</summary><p>${text.client} <bdi>${inert(grant.clientId)}</bdi> · ${text.intent} <code>${escape(intentId)}</code></p></details>
+    <aside class="warning">${text.warning}</aside>
     <dl>${fields.join("")}</dl>${warning}`;
+  return { html, submitLabel, consequence };
 }

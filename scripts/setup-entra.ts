@@ -3,6 +3,16 @@ import { createHash, randomBytes } from "node:crypto";
 import { parseArgs } from "node:util";
 
 const graph = "00000003-0000-0000-c000-000000000000";
+// Frozen registration baselines. The upgrade target always comes from the active catalog.
+const identity = ["openid", "profile", "offline_access"];
+const mailRead = [...identity, "User.Read", "Mail.Read"];
+const mail = [...mailRead, "Mail.ReadWrite", "Mail.Send"];
+const stageNames = {
+  m365: ["M365 MCP Cloudflare Stage", "Productivity Connector"],
+  ferry: ["Scope Ferry Cloudflare Stage", "Sample Workspace"],
+  backend: ["Scope Ferry Fixture Stage", "Sample Workspace API"],
+} as const;
+
 const fixture = [
   { id: "061c7265-eab2-4e0b-901f-c524346818e3", value: "Fixture.Read", label: "Read the synthetic sample" },
   { id: "38528185-1ad9-4441-8a77-ac66e1165e34", value: "Fixture.Write", label: "Simulate a write to the synthetic sample" },
@@ -55,6 +65,13 @@ function azure(args: string[]): unknown {
   }
 }
 
+export function reviewedAdditions(previous: readonly string[], scopes: readonly string[]) {
+  check(previous.every(scope => scopes.includes(scope)), "The catalog would remove an existing permission");
+  check(new Set(scopes).size === scopes.length && scopes.length <= 400 && scopes.join(" ").length <= 3850,
+    "Duplicate scopes or delegated manifest exceeds Microsoft limits");
+  return scopes.filter(scope => !previous.includes(scope));
+}
+
 function fingerprint(value: unknown) {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
@@ -69,7 +86,8 @@ export async function setup(args: string[], { run, send, interactive, ci }: Oper
   const { values: v, tokens } = parseArgs({ args, tokens: true, options: {
     subscription: str, tenant: str, operator: str, kind: str, name: str, origin: str, issuer: str, subject: str,
     "client-id": str, "backend-app-id": str, "upgrade-from": str, consent: str, apply: str, "verify-consent": { type: "boolean" },
-    "prepare-admin-consent": { type: "boolean" }, manifest: str,
+    "rename-stage": { type: "boolean" }, "application-object-id": str, "principal-object-id": str,
+    "prepare-admin-consent": { type: "boolean" }, manifest: str, "show-tenant-label": { type: "boolean" },
   } });
   check(tokens.length === Object.keys(v).length, "Duplicate or invalid options");
   const subscription = guid(v.subscription), tenant = guid(v.tenant), operator = guid(v.operator);
@@ -77,34 +95,51 @@ export async function setup(args: string[], { run, send, interactive, ci }: Oper
   const backend = v["backend-app-id"] === undefined ? undefined : guid(v["backend-app-id"]);
   const { kind, name, origin, issuer, subject, apply } = v;
   const verify = v["verify-consent"];
+  const showLabel = v["show-tenant-label"];
+  check(!showLabel || (verify && interactive && !ci), "Show a tenant label only with --verify-consent in a private terminal");
   const prepare = v["prepare-admin-consent"];
   const manifest = v.manifest;
   const api = kind === "backend";
+  check(api || kind === "m365" || kind === "ferry", "Expected --kind backend, ferry or m365");
   const upgrade = v["upgrade-from"];
-  check(upgrade === undefined || (upgrade === "mail-read" && kind === "m365" && client && !verify),
-    "Use --upgrade-from mail-read only on a pinned M365 registration");
+  check(upgrade === undefined || ((upgrade === "mail-read" || upgrade === "mail") && kind === "m365" && client && !verify),
+    "Use --upgrade-from mail-read or mail only on a pinned M365 registration");
+  const rename = v["rename-stage"];
+  const [legacy, title] = stageNames[kind];
+  const displayName = title + " (Stage)";
+  const applicationId = v["application-object-id"], principalId = v["principal-object-id"];
+  if (rename) {
+    check(client && !verify && !upgrade && !prepare && (name === legacy || name === title + " (Staging)"),
+      "Rename requires a dedicated legacy stage registration");
+    check(new Set([client, guid(applicationId), guid(principalId)]).size === 3, "Pin distinct stage object IDs");
+  } else {
+    check(applicationId === undefined && principalId === undefined, "Object pins require --rename-stage");
+  }
   const mode = prepare ? "tenant" : v.consent;
-  if (prepare || manifest !== undefined) {
-    check((prepare || (verify && mode === "tenant")) && (manifest === "catalog" || (kind === "m365" && manifest === "mail-read")),
-      "Choose --manifest catalog or the M365 mail-read manifest for tenant consent");
+  const needsManifest = prepare || (rename && !api);
+  if (needsManifest || manifest !== undefined) {
+    const verifyManifest = verify && (mode === "tenant" || (mode === "individual-catalog" && manifest === "mail"));
+    const fixedMail = kind === "m365" && (manifest === "mail-read" || manifest === "mail");
+    check((needsManifest || verifyManifest) && (manifest === "catalog" || fixedMail),
+      "Choose a reviewed --manifest for the pinned client");
   }
   if (prepare) {
     check(client && !api && !verify && !upgrade && v.consent === undefined && apply === undefined,
       "Admin consent preparation requires an existing Web client and is read-only");
   } else if (verify || upgrade) {
-    check(mode === "tenant" || mode === "individual-read" || (verify && mode === "individual-catalog"),
+    check(mode === "tenant" || (mode === "individual-read" && upgrade !== "mail") ||
+      (mode === "individual-catalog" && (verify || upgrade === "mail")),
       "Choose an explicit --consent mode for verification or upgrade");
   } else {
     check(mode === undefined, "Use --consent only for verification or upgrade");
   }
   const individual = mode === "individual-read" || mode === "individual-catalog";
-  check(api || kind === "m365" || kind === "ferry", "Expected --kind backend, ferry or m365");
   check((kind === "ferry") === !!backend && backend !== graph && client !== graph && (!client || client !== backend),
     "Only ferry needs a separate --backend-app-id");
   if (verify) {
     check(!api && client && apply === undefined && name === undefined, "Consent verification requires a client and is read-only");
   } else {
-    check(name && /^[a-zA-Z0-9][a-zA-Z0-9 ._-]{0,99}$/.test(name), "Expected a dedicated --name");
+    check(name && /^[a-zA-Z0-9][a-zA-Z0-9 ._()-]{0,99}$/.test(name), "Expected a dedicated --name");
   }
   if (api) {
     check(origin === undefined, "Unexpected --origin");
@@ -140,12 +175,12 @@ export async function setup(args: string[], { run, send, interactive, ci }: Oper
     }
     throw new SetupError("Graph " + method + " failed. Inspect the directory before retrying without --apply.");
   }
-  const me = record(await rest(individual ? "me?$select=id,userType" : "me?$select=id"));
+  const me = record(await rest(individual || rename ? "me?$select=id,userType" : "me?$select=id"));
   check(me.id === operator, "Wrong Azure operator");
-  if (individual) check(me.userType === "Member", "Individual consent requires a verified member");
+  if (individual || rename) check(me.userType === "Member", "A verified member is required");
   async function list(path: string) {
     const page = record(await rest(path));
-    check(!("@odata.nextLink" in page), "Incomplete directory result");
+    check(!("error" in page) && !("@odata.nextLink" in page), "Incomplete directory result");
     return rows(page.value);
   }
   async function find(collection: string, filter: string, fields: string) {
@@ -154,19 +189,26 @@ export async function setup(args: string[], { run, send, interactive, ci }: Oper
     return items[0];
   }
 
-  const identity = ["openid", "profile", "offline_access"];
-  const scopes = [...identity];
-  if (kind === "m365") {
-    const catalog = manifest === "mail-read" || (verify && mode === "individual-read")
-      ? await import("@m365mcp/graph/src/mail.ts")
-      : await import("@m365mcp/graph/src/catalog.ts");
-    scopes.push(...catalog.delegatedScopes);
+  let tenantLabel: string | undefined;
+  if (!api && (!verify || showLabel)) {
+    const organizations = await list("organization?$select=id,displayName");
+    const org = organizations[0];
+    check(organizations.length === 1 && org?.id === tenant, "Wrong or ambiguous tenant directory");
+    const label = org.displayName;
+    check(typeof label === "string" && label.length <= 128 && label.trim() === label &&
+      /[\p{L}\p{N}]/u.test(label) && !/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(label) &&
+      !/[a-f0-9]{8}(?:-?[a-f0-9]{4}){3}-?[a-f0-9]{12}/i.test(label), "Missing or unsafe tenant display name");
+    tenantLabel = label;
   }
-  const priorMail = upgrade || (prepare && kind === "m365" && manifest === "catalog")
-    ? [...identity, ...(await import("@m365mcp/graph/src/mail.ts")).delegatedScopes] : undefined;
-  const previous = upgrade ? priorMail : undefined;
-  const additions = previous && scopes.filter(scope => !previous.includes(scope));
-  if (previous) check(matches(scopes, [...previous, "Mail.ReadWrite", "Mail.Send"]), "Unexpected mail upgrade delta");
+
+  const previous = upgrade === "mail-read" ? mailRead : upgrade === "mail" ? mail : undefined;
+  let scopes = identity;
+  if (kind === "m365") {
+    if (manifest === "mail-read" || (verify && mode === "individual-read")) scopes = mailRead;
+    else if (manifest === "mail") scopes = mail;
+    else scopes = [...identity, ...(await import("@m365mcp/graph/src/catalog.ts")).delegatedScopes];
+  }
+  const additions = reviewedAdditions(previous ?? identity, scopes);
   const resources = api ? [] : [{ appId: graph, scopes }];
   if (backend) resources.push({ appId: backend, scopes: mode === "individual-read" ? ["Fixture.Read"] : fixture.map(s => s.value) });
   const consent = new Map<string, string[]>();
@@ -182,6 +224,7 @@ export async function setup(args: string[], { run, send, interactive, ci }: Oper
       check(found.length === 1, "Missing or ambiguous delegated scope " + scope);
       return { id: guid(found[0]?.id), type: "Scope" };
     });
+    check(new Set(resourceAccess.map(r => r.id)).size === scopes.length, "Ambiguous delegated permission IDs");
     return { resourceAppId: appId, resourceAccess };
   }));
 
@@ -191,8 +234,10 @@ export async function setup(args: string[], { run, send, interactive, ci }: Oper
   const redirectUris = api ? [] : [origin + "/oauth/callback"];
   async function principal(appId: string) {
     const sp = await find("servicePrincipals", `appId eq '${appId}'`,
-      "id,appId,appOwnerOrganizationId,servicePrincipalType,accountEnabled,appRoles,keyCredentials,passwordCredentials,replyUrls");
+      "id,appId,displayName,appOwnerOrganizationId,servicePrincipalType,accountEnabled,appRoles,keyCredentials,passwordCredentials,replyUrls");
     if (!sp) return;
+    if (rename) check(sp.id === principalId && (sp.displayName === name || sp.displayName === displayName),
+      "Unexpected stage service principal ID or display name");
     check(matches(sp, { appId, servicePrincipalType: "Application", accountEnabled: true,
       appRoles: [], keyCredentials: [], passwordCredentials: [] }) && (verify || sp.appOwnerOrganizationId === tenant),
       "Unexpected service principal");
@@ -210,6 +255,7 @@ export async function setup(args: string[], { run, send, interactive, ci }: Oper
       const names = grant.scope.trim().split(/\s+/);
       check(names.every(s => allowed.includes(s)), "Unexpected delegated scope");
       if (!individual && grant.consentType === "Principal") {
+        if (rename) check(grant.principalId === operator, "Unexpected stage member");
         const key = resource + "/" + guid(grant.principalId);
         check(!users.has(key) && new Set(names).size === names.length, "Duplicate individual consent");
         users.add(key);
@@ -217,8 +263,9 @@ export async function setup(args: string[], { run, send, interactive, ci }: Oper
         check(individual ? grant.consentType === "Principal" && grant.principalId === operator
           : grant.consentType === "AllPrincipals" && grant.principalId === null, "Unexpected consent principal");
         check(!approved.has(resource), "Duplicate delegated grant");
-        if ((prepare || verify || upgrade) && !matches(names, allowed)) {
-          check(prepare && priorMail && matches(names, priorMail), individual ? "Incomplete individual consent" : "Incomplete tenant consent");
+        if ((prepare || verify || upgrade || rename) && !matches(names, allowed)) {
+          check(prepare && kind === "m365" && (matches(names, mailRead) || matches(names, mail)),
+            individual ? "Incomplete individual consent" : "Incomplete tenant consent");
           priorGrant = true;
         }
         approved.add(resource);
@@ -226,8 +273,9 @@ export async function setup(args: string[], { run, send, interactive, ci }: Oper
       grants.push(fingerprint([grant.id, resource, grant.consentType, grant.principalId, names.sort()]));
     }
     if (verify || upgrade) check(approved.size === resources.length, individual ? "Missing individual consent" : "Missing tenant consent");
-    if (prepare) check(!approved.size || approved.size === resources.length, "Partial tenant consent. Reconcile before proceeding");
+    if (prepare || rename) check(!approved.size || approved.size === resources.length, "Partial tenant consent. Reconcile before proceeding");
     return { grantCount: grants.length, consentFingerprint: fingerprint(grants.sort()),
+      ...(rename && { principalName: sp.displayName }),
       ...(prepare && {
         servicePrincipalId: sp.id, verifiedConsent: approved.size === resources.length && !priorGrant,
         adminConsent: priorGrant ? "upgrade-required" : approved.size ? "already-approved" : "approval-required",
@@ -235,11 +283,12 @@ export async function setup(args: string[], { run, send, interactive, ci }: Oper
   }
 
   const target = { tenant, subscription, operator, kind, name, client, origin, issuer, subject, resources, consentMode: mode, manifest,
+    ...(rename && { applicationId, principalId, displayName }),
     ...(upgrade && { upgradeFrom: upgrade, previous, additions }) };
   if (verify) {
     const current = client && await principal(client);
     check(current, "Missing client service principal");
-    return { ...target, ...current, verifiedConsent: true };
+    return { ...target, ...current, verifiedConsent: true, ...(showLabel && { tenantLabel }) };
   }
 
   const acct = [{ name: "acct", essential: false, source: null, additionalProperties: [] }];
@@ -269,21 +318,32 @@ export async function setup(args: string[], { run, send, interactive, ci }: Oper
     check(app?.appId === id && matches(app, { keyCredentials: [], passwordCredentials: [], appRoles: [] }),
       "Missing app or unexpected credentials or roles");
     const path = "applications/" + guid(app.id);
+    if (rename) {
+      check(app.id === applicationId && (app.displayName === name || app.displayName === displayName),
+        "Unexpected stage registration ID or display name");
+      if (app.displayName !== displayName) changes.push({ method: "PATCH", path, body: { displayName } });
+    }
     for (const [key, value] of Object.entries(registration)) {
-      if (matches(app[key], value)) continue;
+      if ((rename && key === "displayName") || matches(app[key], value)) continue;
       check(key === "requiredResourceAccess" && priorAccess && matches(app[key], priorAccess), "Registration drift in " + key);
       changes.push({ method: "PATCH", path, body: { requiredResourceAccess } });
     }
     check((await list(path + "/owners?$select=id")).every(o => o.id === operator), "Unexpected app owner");
     const identifierUris = api ? ["api://" + id] : [];
     if (!matches(app.identifierUris, identifierUris)) {
-      check(api && matches(app.identifierUris, []), "Unexpected resource identifier");
+      check(!rename && api && matches(app.identifierUris, []), "Unexpected resource identifier");
       changes.push({ method: "PATCH", path, body: { identifierUris } });
     }
     const current = await principal(id);
+    if (rename) {
+      check(current, "Missing stage service principal");
+      if (current.principalName !== displayName) {
+        changes.push({ method: "PATCH", path: "servicePrincipals/" + principalId, body: { displayName } });
+      }
+    }
     if (!current) changes.push({ method: "POST", path: "servicePrincipals", body: { appId: id } });
     const credentials = await list(path + "/federatedIdentityCredentials");
-    if (upgrade) check(current && credentials.length === 1, "Upgrade requires existing service principal and trust");
+    if (upgrade || (rename && !api)) check(current && credentials.length === 1, "Change requires existing service principal and trust");
     if (api || !issuer) check(!credentials.length, "Unexpected federated credential");
     else {
       const trust = { name: "cloudflare-worker", issuer, subject, audiences: ["api://AzureADTokenExchange"] };
@@ -310,10 +370,12 @@ export async function setup(args: string[], { run, send, interactive, ci }: Oper
   if (apply === undefined) return changes.length ? { ...plan, digest } : plan;
   check(changes.length && apply === digest, "No changes or review digest mismatch");
   let id = client;
-  for (const change of changes) {
-    if (client && (upgrade || change.path.endsWith("/federatedIdentityCredentials"))) {
+  for (const [index, change] of changes.entries()) {
+    if (client && (rename || upgrade || change.path.endsWith("/federatedIdentityCredentials"))) {
       const latest = await inspect(client);
-      check(latest.consentFingerprint === consentFingerprint && matches(latest.changes, [change]),
+      // Entra can synchronize the service principal after updating the application.
+      if (rename && index && !latest.changes.length && latest.consentFingerprint === consentFingerprint) break;
+      check(latest.consentFingerprint === consentFingerprint && matches(latest.changes, changes.slice(index)),
         "Registration or consent changed before write. Review again without --apply");
     }
     const result = await rest(change.path, change.method, change.body);
