@@ -1,3 +1,4 @@
+import { referencePattern } from "@m365mcp/graph/src/references.ts";
 import { PROGRAM_SEAL } from "../src/program-version.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -9,7 +10,7 @@ import { DurableObject } from "cloudflare:workers";
 import { guestModules } from "../src/guest-modules.ts";
 import { programs, ProgramFuelExhausted } from "../src/loader.ts";
 import { programRight } from "../src/program-policy.ts";
-import { rights } from "@m365mcp/graph/src/mail.ts";
+import { rights } from "@m365mcp/graph/src/catalog.ts";
 import { MailReader } from "@m365mcp/graph/src/transport.ts";
 
 export class Authority extends DurableObject {
@@ -25,8 +26,9 @@ export class Authority extends DurableObject {
   }), this.ctx.storage.sql);
   runner = programs(this.ctx.storage, this.env, this.reader, guestModules);
   async fetch(request) {
+    const {input, direct, disconnect, revoke, renewal, lineage = "one"} = await request.json();
     const grant = {
-      identity: { tid: "synthetic", oid: "test" }, clientId: "fixture", lineage: "one",
+      identity: { tid: "synthetic", oid: "test" }, clientId: "fixture", lineage,
       generation: 1, revision: 1, rev: "rev", policyVersion: "v1", rights: [...rights, programRight],
       recheck() {},
       async dispatch(id, prepare) {
@@ -35,8 +37,8 @@ export class Authority extends DurableObject {
         return prepare("fixture")();
       },
     };
-    const {input, direct, disconnect, revoke, renewal} = await request.json();
-    if (direct) return Response.json(await this.reader.read(grant, "mail.unread", {}, direct.cursor));
+    if (direct?.receipt) return Response.json((await this.reader.mailResult(grant, "mail.move", "HiddenMessage")).id);
+    if (direct) return Response.json(await this.reader.read(grant, direct.op ?? "mail.unread", direct.args ?? {}, direct.cursor));
     if (revoke) setTimeout(() => this.runner.invalidate(grant.lineage), 25);
     try {
       const result = await this.runner.run(grant, input, disconnect ? AbortSignal.timeout(25) : request.signal);
@@ -115,7 +117,11 @@ test("workerd isolates guest globals and reports actual page coverage", async t 
     const time = Date.parse(item.receivedDateTime);
     return Date.UTC(2026, 11, 14) <= time && time < Date.UTC(2026, 11, 21);
   });
-  assert.deepEqual(week.map(item => item.id), ["M1", "M2"]);
+  assert.deepEqual(week.map(item => item.receivedDateTime), ["2026-12-18T00:00:00Z", "2026-12-14T00:00:00Z"]);
+  for (const item of week) {
+    assert.match(item.id, referencePattern);
+    assert.match(item.conversationId, referencePattern);
+  }
   assert.deepEqual(await send(count), {
     data: week.length, coverage: { calls: 2, complete: true },
   });
@@ -296,4 +302,75 @@ test("four realistic unread pages fit one budget and match independently filtere
     return {data:selected}`);
   assert.deepEqual(result, { data: expected, coverage: { calls: 4, complete: true } });
   assert.equal(requests.length, 4);
+});
+
+test("all eight mail reads share protected handles across direct and guest calls only on the issuing grant", async t => {
+  const folder = { id: "HiddenRoot", displayName: "Inbox", unreadItemCount: 2, childFolderCount: 1 };
+  const child = { ...folder, id: "HiddenChild", displayName: "Work", parentFolderId: folder.id };
+  const message = { id: "HiddenMessage", conversationId: "HiddenConversation", from: null, subject: "Report",
+    isRead: false, receivedDateTime: "2026-12-18T00:00:00Z", parentFolderId: child.id };
+  let changed = {};
+  const { send, requests } = await setup(t, "50", { page(url) {
+    const fields = url.searchParams.get("$select").split(",");
+    switch (url.pathname) {
+      case "/v1.0/me/mailFolders": return Response.json({ value: [folder] });
+      case "/v1.0/me/mailFolders/HiddenRoot/childFolders":
+        assert.ok(fields.includes("parentFolderId"));
+        return Response.json({ value: [child] });
+      case "/v1.0/me/mailFolders/HiddenChild/messages":
+        assert.ok(fields.includes("parentFolderId"));
+        return Response.json({ value: [message] });
+      case "/v1.0/me/messages/HiddenMessage":
+        return Response.json({ ...message, ...changed, body: { contentType: "text", content: "Read only" } });
+      case "/v1.0/me/messages":
+        return Response.json({ value: [message] });
+      default: return new Response(null, { status: 403 });
+    }
+  } });
+  const direct = (op, args) => send("", { direct: { op, args } });
+  const guest = (op, args = {}, lineage) => send("", { lineage, input: {
+    rev: "rev", reads: [op], code: "return {data:await read(" + JSON.stringify(op) + "," + JSON.stringify(args) + ")}",
+  } });
+  const item = page => {
+    assert.doesNotMatch(JSON.stringify(page), /Hidden|parentFolderId/);
+    assert.equal(page.complete, true);
+    const [row] = page.items;
+    assert.match(row.id, referencePattern);
+    if (row.subject) assert.match(row.conversationId, referencePattern);
+    return row;
+  };
+  const root = item(await direct("mail.folders"));
+  const nested = item((await guest("mail.children", { id: root.id })).data);
+  const summary = item(await direct("mail.folderMessages", { id: nested.id }));
+  const detail = item((await guest("mail.get", { id: summary.id })).data);
+  assert.equal(detail.body, "Read only");
+  const thread = item(await direct("mail.thread", { id: detail.conversationId }));
+  assert.equal(thread.subject, "Report");
+  const otherRoot = item((await guest("mail.folders")).data);
+  const otherChild = item(await direct("mail.children", { id: otherRoot.id }));
+  const entry = item((await guest("mail.folderMessages", { id: otherChild.id })).data);
+  assert.equal(item(await direct("mail.get", { id: entry.id })).body, "Read only");
+  for (const [op, args] of [["mail.list", {}], ["mail.unread", {}], ["mail.search", { query: "Report" }]]) {
+    const result = await guest(op, args);
+    const entry = item(result.data);
+    assert.deepEqual(result.coverage, { calls: 1, complete: true });
+    assert.equal(item(await direct("mail.get", { id: entry.id })).body, "Read only");
+    assert.equal(item((await guest("mail.thread", { id: entry.conversationId })).data).subject, "Report");
+  }
+  // An existing change grant can issue a receipt handle. The program only
+  // receives read authority and must acquire a new handle through a read.
+  const receipt = await send("", { direct: { receipt: true } });
+  assert.match(receipt, referencePattern);
+  assert.equal(item(await direct("mail.get", { id: receipt })).body, "Read only");
+  const before = requests.length;
+  for (const [op, id] of [["mail.get", receipt], ["mail.get", message.id], ["mail.thread", message.conversationId], ["mail.children", folder.id],
+    ["mail.folderMessages", child.id], ["mail.get", root.id], ["mail.thread", summary.id], ["mail.get", summary.conversationId]]) {
+    assert.ok((await guest(op, { id })).error);
+  }
+  assert.ok((await guest("mail.get", { id: summary.id }, "other")).error);
+  assert.equal(requests.length, before);
+  for (changed of [{ parentFolderId: "Other" }, { conversationId: "Other" }]) {
+    assert.deepEqual(await guest("mail.get", { id: summary.id }), { error: "unavailable" });
+  }
+  assert.equal(requests.length, before + 2);
 });
