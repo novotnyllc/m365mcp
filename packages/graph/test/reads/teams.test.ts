@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
+import { defineRead } from "../../src/contracts.ts";
+import { scheduleReads } from "../../src/reads/teams-schedule.ts";
+import { scheduleSpecs } from "../../src/teams-schedule.ts";
 import { evidenceReads, extraReads } from "../../src/registry.ts";
 import { channelRosterReads, familyTeamsReads, heldTeamsReads, pendingTeamsReads, reads as existing } from "../../src/reads/teams.ts";
 import { MailReader, type GraphGrant, type Page } from "../../src/transport.ts";
 
-const reads = [...existing, ...pendingTeamsReads, ...heldTeamsReads, ...familyTeamsReads, ...channelRosterReads];
+const reads = [...existing, ...pendingTeamsReads, ...heldTeamsReads, ...familyTeamsReads, ...channelRosterReads, ...scheduleReads];
 const team = "12345678-1234-4123-8123-123456789abc";
 const channel = "19:demo@thread.tacv2";
 const chat = "19:meeting_demo@thread.v2";
@@ -930,5 +933,197 @@ test("the beta access roster binds a direct or indirect member to the same perso
   await f.denied("teams.memberPresence", { userId: memberId });
   for (const id of ["teams.joined", "teams.channels", list, op]) {
     await f.denied(op, args, { ...f.grant, rights: f.grant.rights.filter(r => r.id !== id) });
+  }
+});
+
+test("participant lookups use the same-tenant account verified at issuance and inherit the original chat deadline", async t => {
+  const f = fixture(t);
+  const tenantId = "42345678-1234-4123-8123-123456789abc";
+  const userId = "52345678-1234-4123-8123-123456789abc";
+  const oid = "62345678-1234-4123-8123-123456789abc";
+  f.grant.identity = { tid: tenantId, oid };
+  const start = Date.now();
+  let now = start;
+  t.mock.method(Date, "now", () => now);
+  const chatId = await ownChat(f);
+  const person = { ...member, userId, tenantId, id: "member=", "@odata.type": "#microsoft.graph.aadUserConversationMember" };
+  const roster = await f.request("teams.chatMembers", { chatId }, chatPath + "/members", {}, { value: [person] });
+  const args = { chatId, memberId: reference(roster) };
+  const selected = chatPath + "/members/member%3D";
+  for (const change of [{ "@removed": { reason: "deleted" } }, { userId: null }, { tenantId: null },
+    { tenantId: oid }, { id: "someoneElse" }]) {
+    await f.badPage("teams.chatMember", args, { ...person, ...change }, "provider_error");
+  }
+  now += 540_000;
+  const verified = await f.request("teams.chatMember", args, selected, {}, person);
+  const ref = verified.items[0]?.userId;
+  assert.ok(typeof ref === "string" && ref.startsWith("ref_"));
+  const query = { userId: ref };
+  // A later roster with no entries does not refresh, prolong or retarget
+  // the original reference. Each subsequent request is one directory GET.
+  await f.request("teams.chatMembers", { chatId }, chatPath + "/members", {}, { value: [] });
+  const presence = { id: userId, availability: "Busy", activity: "InAMeeting" };
+  const targets = [
+    ["teams.participantTeams", "/users/" + userId + "/joinedTeams", {
+      value: [{ tenantId, displayName: "Team", isArchived: false }],
+    }],
+    ["teams.memberPresence", "/users/" + userId + "/presence", presence],
+    ["teams.participantStatus", "/communications/presences/" + userId, presence],
+  ] as const;
+  for (const [op, path, result] of targets) {
+    await f.request(op, query, path, {}, result);
+    for (const identity of [{ tid: tenantId, oid: team }, { tid: team, oid }]) {
+      await f.denied(op, query, { ...f.grant, identity });
+    }
+    await f.denied(op, query, { ...f.grant, lineage: "other" });
+    await f.denied(op, query, { ...f.grant, revision: 2 });
+    await f.denied(op, { ...query, chatId });
+    for (const id of ["teams.chats", "teams.chatMembers", "teams.chatMember", op]) {
+      for (const change of [{ scopes: ["User.Read"] }, { limits: "changed" }, { revision: "changed" }]) {
+        await f.denied(op, query, { ...f.grant, rights: f.grant.rights.map(r => r.id === id ? { ...r, ...change } : r) });
+      }
+    }
+  }
+  now = start + 600_000;
+  for (const [op] of targets) await f.denied(op, query);
+});
+
+const schedulePath = teamPath + "/schedule";
+const account = { oid: "62345678-1234-4123-8123-123456789abc", tid: "42345678-1234-4123-8123-123456789abc" };
+const startDateTime = "2025-01-08T15:44:09.545Z";
+const endDateTime = "2025-01-08T20:45:25.048Z";
+const period = { startDateTime, endDateTime };
+const shift = { ...period, displayName: "Evening" };
+const card = { state: "clockedOut", clockInEvent: { dateTime: startDateTime } };
+const clockOutEvent = { dateTime: endDateTime };
+const lastModifiedDateTime = endDateTime;
+const sent = { state: "pending", senderDateTime: startDateTime };
+const dayNote = { contentType: "text", content: "Team briefing at 9" };
+
+test("Shifts stays held with fixed projections, direct joined-team authority and read-only scopes", () => {
+  assert.equal(scheduleReads.length, 21);
+  for (const r of scheduleReads) {
+    assert.ok(evidenceReads.includes(r) && !extraReads.includes(r));
+    assert.deepEqual(r.right.scopes, ["Schedule.Read.All"]);
+    assert.throws(() => r.plan({ teamId: team, ...(r.references?.itemKey && { entryId: "item" }) }), { code: "unavailable" });
+  }
+  for (const spec of scheduleSpecs()) {
+    for (const change of [
+      { fields: { ...spec.fields, userId: "string" as const } }, { scope: "Schedule.ReadWrite.All" },
+      { consumes: { teamId: { kind: "teams.team", from: ["teams.associatedTeams"] } } },
+      { path: spec.path.replace("/teams/", "/groups/") }, { version: "beta" as const },
+      { skipSelect: undefined }, { operationId: "other" },
+    ]) assert.throws(() => defineRead({ ...spec, ...change }));
+  }
+});
+
+test("Shifts reads only the time zone and enabled flag of an existing joined team schedule", async t => {
+  const f = fixture(t);
+  const op = "teams.schedule.settings";
+  await f.denied(op, { teamId: (await joinedTeam(f)).teamId });
+  f.grant.identity = account;
+  const { teamId } = await joinedTeam(f);
+  const settings = { enabled: true, timeZone: "America/Chicago" };
+  const result = await f.request(op, { teamId }, schedulePath, {}, { ...settings, timeClockSettings: "hidden" });
+  assert.deepEqual(result.items, [settings]);
+  for (const change of [{ teamId: account.oid }, { timeZone: "https://example.test" }, { timeZone: "not_a_zone" }]) {
+    await f.badPage(op, { teamId }, { ...settings, ...change }, "provider_error");
+  }
+});
+
+test("each Shifts collection issues references only for its own published or caller-bound records", async t => {
+  const f = fixture(t);
+  f.grant.identity = account;
+  const { teamId, otherTeam } = await joinedTeam(f);
+  const me = { userId: account.oid };
+  const sender = { senderUserId: account.oid };
+  const name = { displayName: "Evening" };
+  const open = { ...period, openSlotCount: 2 };
+  const dayNoteDate = "2025-01-08";
+  const cases: readonly [string, string, object, object, object, object][] = [
+    ["shifts", "shift", me, { sharedShift: period }, { sharedShift: shift }, { sharedShift: { ...shift, notes: "hidden" } }],
+    ["openShifts", "openShift", {}, { sharedOpenShift: open }, { sharedOpenShift: { ...open, displayName: null } }, {}],
+    ["timesOff", "timeOff", me, { sharedTimeOff: period }, { lastModifiedDateTime }, { sharedTimeOff: { ...period, timeOffReasonId: "hidden" } }],
+    ["dayNotes", "dayNote", {}, { dayNoteDate }, { sharedDayNote: dayNote }, {}],
+    ["schedulingGroups", "schedulingGroup", {}, name, { isActive: true }, { userIds: ["hidden"] }],
+    ["timeOffReasons", "timeOffReason", {}, name, { isActive: false }, { code: "hidden" }],
+    ["timeCards", "timeCard", me, card, { clockOutEvent }, {
+      clockOutEvent: { ...clockOutEvent, isAtApprovedLocation: "hidden" }, originalEntry: "hidden",
+    }],
+    ["openShiftChangeRequests", "openShiftChangeRequest", sender, sent, { lastModifiedDateTime }, {}],
+    ["swapShiftsChangeRequests", "swapShiftsChangeRequest", sender, sent, { lastModifiedDateTime }, { recipientUserId: "hidden" }],
+    ["timeOffRequests", "timeOffRequest", sender, sent, { lastModifiedDateTime, ...period }, { timeOffReasonId: "hidden" }],
+  ];
+  for (const [collection, resource, owner, summary, detail, privateFields] of cases) {
+    const list = "teams.schedule." + collection;
+    const get = "teams.schedule." + resource;
+    const path = schedulePath + "/" + collection;
+    const id = "hidden_id";
+    const row = { ...owner, ...summary, ...detail, ...privateFields, id, "@odata.type": "#microsoft.graph." + resource,
+      senderMessage: "hidden", draftShift: "hidden", draftTimeOff: "hidden", draftDayNote: "hidden", draftOpenShift: "hidden" };
+    const ownerField = Object.keys(owner)[0];
+    const published = Object.keys(row).find(key => key.startsWith("shared"));
+    const suppressed = [{ ...row, isStagedForDeletion: true },
+      ...(published ? [{ ...row, [published]: null }] : []),
+      ...(ownerField ? [{ ...row, [ownerField]: team }] : [])];
+    const page = await f.request(list, { teamId }, path, collection === "timeCards" ? { $top: "5" } : {}, {
+      value: [...suppressed, row],
+    });
+    const entryId = reference(page);
+    assert.deepEqual(page.items, [{ id: entryId, ...summary }]);
+    const args = { teamId, entryId };
+    const picked = await f.request(get, args, path + "/" + id, {}, row);
+    assert.deepEqual(picked.items, [{ id: entryId, ...summary, ...detail }]);
+    await f.denied(get, { ...args, entryId: id });
+    await f.denied(get, { ...args, teamId: otherTeam });
+    await f.denied(resource === "shift" ? "teams.schedule.openShift" : "teams.schedule.shift", args);
+    await f.denied(get, args, { ...f.grant, identity: { ...account, oid: team } });
+    for (const required of [list, get, "teams.joined"]) {
+      await f.denied(get, args, { ...f.grant, rights: f.grant.rights.filter(r => r.id !== required) });
+      await f.denied(get, args, { ...f.grant, rights: f.grant.rights.map(r => r.id === required ? { ...r, scopes: ["Schedule.ReadWrite.All"] } : r) });
+    }
+    for (const invalid of [...suppressed, { ...row, id: "other" }, { ...row, "@removed": {} },
+      { ...row, teamInfo: { teamId: account.oid } }, { ...row, tenantId: account.oid }, { ...row, "@odata.type": "#microsoft.graph.user" }]) {
+      await f.badPage(get, args, invalid, "provider_error");
+    }
+    if (ownerField) {
+      await f.wrongResponse(list, { teamId }, { ...row, [ownerField]: undefined });
+      await f.wrongResponse(list, { teamId }, { ...row, userInfo: { userId: team } });
+    }
+  }
+});
+
+test("Shifts rejects unsafe text, malformed dates, incorrect ownership and pages above the raw cap", async t => {
+  const f = fixture(t);
+  f.grant.identity = account;
+  const { teamId } = await joinedTeam(f);
+  const args = { teamId };
+  const notes = "teams.schedule.dayNotes";
+  const row = { id: "NOTE_1", dayNoteDate: "2025-01-08", sharedDayNote: dayNote };
+  const entryId = reference(await f.request(notes, args, schedulePath + "/dayNotes", {}, { value: [row] }));
+  for (const change of [{ contentType: "html" }, { content: "<script>" }, { content: "https://example.test" },
+    { content: "access_token=secret" }, { content: "a".repeat(4097) }]) {
+    const bad = { ...row, sharedDayNote: { ...dayNote, ...change } };
+    const code = change.content && change.content.length > 4096 ? "too_large" : "provider_error";
+    await f.badPage(notes, args, { value: [bad] }, code);
+    await f.badPage("teams.schedule.dayNote", { ...args, entryId }, bad, code);
+  }
+  await f.wrongResponse(notes, args, { ...row, dayNoteDate: "2025-02-30" });
+  await f.wrongResponse("teams.schedule.shifts", args, { id: "1", userId: account.oid, sharedShift: { ...shift, endDateTime: startDateTime } });
+  await f.wrongResponse("teams.schedule.timeOffRequests", args, { id: "1", senderUserId: account.oid, ...sent, state: "unknown" });
+  await f.wrongResponse("teams.schedule.schedulingGroups", args, { id: "1", displayName: "https://example.test" });
+  await f.denied(notes, { ...args, limit: 20 });
+  await f.badPage(notes, args, { value: Array(11).fill({ sharedDayNote: null }) }, "too_large");
+  const cards = "teams.schedule.timeCards";
+  const path = schedulePath + "/timeCards";
+  const next = "https://graph.microsoft.com/v1.0" + path + "?$top=5&$skipToken=next";
+  const page = await f.request(cards, args, path, { $top: "5" }, {
+    value: [{ userId: team, id: "hidden" }], "@odata.nextLink": next,
+  });
+  assert.deepEqual(page.items, []);
+  assert.ok(page.cursor && !page.complete);
+  await f.request(cards, args, path, { $top: "5", $skipToken: "next" }, { value: [] }, page.cursor);
+  for (const link of [next.replace(team, account.oid), next.replace("$skipToken", "$skiptoken"), next.replace("top=5", "top=1")]) {
+    await f.badPage(cards, args, { value: [], "@odata.nextLink": link }, "provider_error");
   }
 });

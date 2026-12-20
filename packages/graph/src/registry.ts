@@ -43,6 +43,7 @@ import { heldSiteNavigation, heldPagePlacements } from "./reads/site-navigation.
 import { reads as sharepoint, heldBranchReads, pendingSiteReads } from "./reads/sharepoint.ts";
 import { boardReads } from "./reads/planner-board.ts";
 import { attachmentText, heldTaskReads, membershipPlans, plannerRequirements, personalActivity, reads as tasks } from "./reads/tasks.ts";
+import { scheduleReads } from "./reads/teams-schedule.ts";
 import { reads as teams, pendingTeamsReads, heldTeamsReads, familyTeamsReads, channelRosterReads } from "./reads/teams.ts";
 import { driveWorkbookSpecs } from "./workbook-drive.ts";
 
@@ -57,7 +58,7 @@ const pendingReads: readonly ReadContract[] = [
   ...mailPreviewReads, folderAttachmentDetail,
   ...heldSiteNavigation, ...heldPagePlacements,
   ...heldTeamsReads.filter(read => !membershipChecks.has(read.right.id)),
-  ...channelRosterReads, ...defaultItemReads, ...libraryHistoryReads,
+  ...channelRosterReads, ...scheduleReads, ...defaultItemReads, ...libraryHistoryReads,
   ...locationMediaReads, ...boardReads,
   ...groupCalendarReads, ...availabilityReads,
   ...profileSummaries, ...facetReads,

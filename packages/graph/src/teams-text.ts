@@ -281,6 +281,8 @@ function plain(value: unknown, body = false) {
   return value;
 }
 
+export { plain as plainTeamsText };
+
 // System-defined sections cannot be queried for items. Exclude them before
 // issuing references and reject any unrecognized classification.
 export function customSection(row: unknown) {
@@ -402,8 +404,11 @@ export function tagUser(row: unknown, tid: string) {
   return createHash("sha256").update(JSON.stringify([tid.toLowerCase(), row.userId.toLowerCase()])).digest("base64url");
 }
 
+// Membership is evidence for issuing a same-tenant person reference at this
+// instant. Later directory reads are independently authorized and never
+// infer that the person still belongs to the original chat.
 export function tenantParticipant(row: unknown, tid: string | undefined) {
-  if (!object(row) || row["@odata.type"] !== "#microsoft.graph.aadUserConversationMember" ||
+  if (!object(row) || row["@removed"] !== undefined || row["@odata.type"] !== "#microsoft.graph.aadUserConversationMember" ||
       typeof row.tenantId !== "string" || !identifiers.guid.safeParse(row.tenantId).success ||
       row.tenantId.toLowerCase() !== tid?.toLowerCase() || !identifiers.guid.safeParse(row.userId).success) invalid();
 }

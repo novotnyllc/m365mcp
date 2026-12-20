@@ -8,6 +8,7 @@ import { fieldName, identifier, identifiers, projection, type Fields } from "./p
 import { validateAvailability, meetingPolicy, meetingQuery } from "./calendar-availability.ts";
 import { attachmentLabelPolicy, checkCalendarOwner, ownedCalendarItem, ownerChecks, projectCalendarAttachment } from "./calendar-metadata.ts";
 import { calendarChecks, calendarWindow, namedCalendar, schedulePolicy, scheduleQuery, smtp, smtpList, windowDays, occurrenceSegment, reminderLiteral, reminderSegment, typedReminderSegment, windowPath } from "./calendar-guard.ts";
+import { scheduleRow, shiftsPolicy } from "./teams-schedule.ts";
 import { accessSegment, checkHostedType, checkTeamsView, customSection, teamsMessage, tenantParticipant, validateTeams } from "./teams-text.ts";
 import { checkTaskSelf, projectTodoMetadata } from "./task-self.ts";
 import { checkPlannerParent, plannerPredicate, plannerQuery, checkTaskContainer, isTaskDelta, taskContainerPolicy, taskRow, validateTaskData, type TaskData } from "./task-data.ts";
@@ -486,6 +487,7 @@ export function defineRead(descriptor: ReadSpec) {
   if (spec.method === "POST" && spec.meetingTimes) meetingQuery(spec.example);
   const sharing = sharingPolicy(spec);
   const profileSummary = profileSummaryPolicy(spec);
+  const shifts = shiftsPolicy(spec);
   const fields = projection(spec.fields, binary ? 16_000 : 4096, !!cells);
   const single = paging === "single";
   const last = single && method === "GET" && /\{([\w-]+|id\|name)\}$/.exec(path)?.[1];
@@ -627,7 +629,7 @@ export function defineRead(descriptor: ReadSpec) {
         noteLocation: notes && { query: notes.query, expand: notes.expand, recent: notes.recent, helpers: notes.helpers },
         groupMail: spec.groupMail, groupMailHelpers: groupMail?.helpers, groupMailSelect: groupMail?.select,
         sharedMember: spec.sharedMember, sharedResource: spec.sharedResource, sharedSelect: shared?.adapter.select, sharedHelpers: shared?.helpers,
-        sectionType: op === "teams.sections" || op === "teams.section" ? "userDefined" : undefined,
+        shifts, sectionType: op === "teams.sections" || op === "teams.section" ? "userDefined" : undefined,
         taskSelf: spec.taskSelf, ownPlanner: spec.ownPlanner, ownPeople: spec.ownPeople,
         profileSummary, profileContentType: profileContentType(op),
         photoSizes: photo && "size" in photo.args ? photoSize.options : undefined, teamsText: spec.teamsText, teamsUser: spec.teamsUser, teamsSelf: spec.teamsSelf,
@@ -695,7 +697,7 @@ export function defineRead(descriptor: ReadSpec) {
     const skipTop = spec.method === "GET" && spec.skipTop;
     const suggestions = spec.method === "POST" && spec.meetingTimes ? meetingQuery(args) : undefined;
     const scheduled = spec.method === "POST" && spec.schedule ? scheduleQuery(args) : undefined;
-    if (memberLookup) memberAccount(identity);
+    if (memberLookup || shifts) memberAccount(identity);
     const size = memberLookup ? 2 : scheduled?.size ?? (skipTop ? 10 : typeof args.limit === "number" ? args.limit : 5);
     let body: string | undefined;
     if (spec.method === "GET") {
@@ -725,6 +727,7 @@ export function defineRead(descriptor: ReadSpec) {
     const sharedCalendar = spec.method === "GET" ? spec.calendarShared : undefined;
     function constrain(rows: unknown[]) {
       if (scheduled) return scheduled.order(rows);
+      if (shifts && !single) return rows.filter(row => scheduleRow(shifts, row, args.teamId, identity, false));
       if (op === "teams.sections") return rows.filter(customSection);
       if (spec.documentation === "user-list-manager" || spec.documentation === "user-list-directreports") {
         return reportingUsers(rows, args.userId ?? identity?.oid, single);
@@ -805,6 +808,7 @@ export function defineRead(descriptor: ReadSpec) {
       if (cells) checkCells(cells, row, args.address);
       if (spec.documentation === "chatmessage-list-hostedcontents" || spec.documentation === "chatmessagehostedcontent-get") checkHostedType(row);
       if (spec.method === "GET" && spec.teamsUser) tenantParticipant(row, identity?.tid);
+      if (shifts && !scheduleRow(shifts, row, args.teamId, identity, single)) throw new GraphError("provider_error");
       if (spec.source === "Teams") checkTeamsView(row, op, identity?.tid);
       const item = fields.project(sharing ? sharingRow(row, sharing.status) : taskData ? taskRow(taskData, row, identity?.oid) :
         spec.method === "GET" && spec.teamsText ? teamsMessage(row, op) : row);
