@@ -1,0 +1,12 @@
+# Private Worker identity trial
+
+This offline control exercises the same [gateway identity verifier](../backend/gateway-identity.ts) as the fixture. It can corroborate native Worker identity handling in an independently authorized isolated trial. It cannot establish delegated authorization, live fixture access, or full SF4 qualification.
+
+Run `node --test scripts/fixtures/identity-trial/index.test.mjs` from the repository root. The local Workflow uses two in-memory signing stand-ins and an intercepted account key set. Only the deployment templates use native OIDC bindings.
+
+## Review before any separate provider trial
+
+- Use three fresh temporary Workers in an isolated account with no existing relying party trusting these subjects. Each template needs its own unique name. The verifier starts inert. Independently verify the immutable account ID and both deployed Worker IDs before setting the verifier's ordinary metadata. Pin `ISSUER` to `https://oidc.cloudflare.com/accounts/<account-id>`, `READER` to the Workflow Worker's exact `worker:<worker-id>` and `OBSERVER` to the distinct participant's exact subject. Never derive trust from a presented token.
+- Bind both `VERIFY` services to that verifier with identical properties. Only the Workflow has an `OTHER` binding to the participant. No real backend, Microsoft app, delegated tokens, secrets, public ingress, schedules, persistent application data, traces or logs. The verifier fetches only the pinned account's public keys. The two callers request fresh RS256 assertions for the fixed synthetic audience and pass them directly to private RPC. Neither exposes an HTTP handler.
+- Permit one parameterless instance named `identity-trial-once` of the reviewed `IdentityTrial` export. The fixed ID and disabled retries limit accidental repetition. Restrict creation, restart and deletion administratively. Do not restart a failed trial or reuse resources. Confirm teardown by immutable identity after the terminal check.
+- Accept only `{"first":true,"distinct":true,"repeat":true}`. The Workflow checks the same synthetic sample read before and after the observer. The observer counts only when the reader check specifically reports a subject mismatch and the shared checker verifies the observer against its own pin. An incomplete result is inconclusive. Keep only reviewed artifact hashes, case names, boolean outcomes and counts. Never capture assertion values, headers, RPC arguments or verification errors.
