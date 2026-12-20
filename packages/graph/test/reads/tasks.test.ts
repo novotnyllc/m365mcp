@@ -254,3 +254,36 @@ test("assignment changes bind state to the exact route and never confer task aut
   await reader.read(grant, op, {}, final.deltaCursor);
   assert.equal(calls[2]?.url, state);
 });
+
+test("assignment summaries compare the signed-in identity without disclosing user map keys", async t => {
+  const { grant, reader, calls, read, respond } = fixture(t);
+  const oid = "fbab97d0-4932-4511-b675-204639209557";
+  grant.identity.oid = oid;
+  const task = await read("planner.assigned", {}, "v1.0/me/planner/tasks", assigned, taskFields);
+  const plannerTaskId = ref(task);
+  const args = { plannerTaskId };
+  const other = "1e9955d2-6acd-45bf-86d3-b546fdc795eb";
+  const assignedDateTime = "2015-03-25T18:38:21.956Z";
+  const mine = { assignedDateTime, assignedBy: { user: { id: "PRIVATE" } } };
+  const row = { id: assigned.id, assignments: { [oid.toUpperCase()]: mine, [other]: {} } };
+  const op = "tasks.planner.assignments";
+  respond(row);
+  const page = await reader.read(grant, op, args);
+  assert.equal(calls.at(-1)?.url, "https://graph.microsoft.com/beta/planner/tasks/" + assigned.id);
+  assert.deepEqual(page.items, [{ id: plannerTaskId, assignedToMe: true, assigneeCount: 2,
+    assignments: [{ me: true, assignedDateTime }, { me: false, assignedDateTime: null }] }]);
+  respond({ id: assigned.id, assignments: {} });
+  assert.deepEqual((await reader.read(grant, op, args)).items,
+    [{ id: plannerTaskId, assignedToMe: false, assigneeCount: 0, assignments: [] }]);
+  for (const assignments of [{ bad: {} }, null, { [oid]: "invalid" }, { [oid]: { assignedDateTime: "PRIVATE" } },
+    { [oid]: mine, [oid.toUpperCase()]: mine }]) {
+    respond({ id: assigned.id, assignments });
+    await assert.rejects(reader.read(grant, op, args), { code: "provider_error" });
+  }
+  respond({ ...row, id: "Other" });
+  await assert.rejects(reader.read(grant, op, args), { code: "provider_error" });
+  const before = calls.length;
+  await assert.rejects(reader.read(grant, op, { ...args, oid: other }), { code: "invalid_arguments" });
+  await assert.rejects(reader.read({ ...grant, rights: grant.rights.filter(r => r.id !== op) }, op, args), { code: "unavailable" });
+  assert.equal(calls.length, before);
+});
