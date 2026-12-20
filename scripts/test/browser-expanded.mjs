@@ -122,6 +122,13 @@ test("Search discloses only matching administrator-pending labels and never sele
       const search = page.getByRole("searchbox");
       const mail = page.locator('[data-workload="mail"]');
       const pending = mail.locator(".pick-pending");
+      const tally = page.locator("[data-tally]");
+      const initial = await tally.innerText();
+      const filtered = (total, outside) => ({
+        "en-US": `${total} selected overall · ${outside} outside this search`,
+        "es-ES": `Selección total ${total} · Fuera de la búsqueda ${outside}`,
+        "ja-JP": `選択済み 全${total}件 · 検索結果外 ${outside}件`,
+      })[locale];
       const send = label("mail.send", locale);
       const original = await pending.locator("li:visible").allTextContents();
       assert.ok(original.includes(send) && original.includes(label("mail.unsubscribe", locale)));
@@ -132,7 +139,11 @@ test("Search discloses only matching administrator-pending labels and never sele
       assert.equal(await pending.locator("input").count(), 0);
       assert.equal(await box(page, "mail.send").count(), 0);
       assert.equal(await mail.locator(".pick-row:visible").count(), 0);
+      assert.equal(await tally.innerText(), filtered(1, 1));
       await snapshot(page, locale + "-pending-match", search);
+      await search.fill("unmatched-permission-7654");
+      assert.ok(await page.locator("[data-empty]").isVisible());
+      assert.equal(await tally.innerText(), filtered(1, 1));
       await search.fill("mail.unsubscribe");
       assert.ok(await pending.isHidden());
       await search.fill(label("excel.functions.abs", locale));
@@ -142,7 +153,24 @@ test("Search discloses only matching administrator-pending labels and never sele
       await search.fill(label("mail.read", locale));
       assert.ok(await pending.isHidden());
       assert.ok(await mail.locator(".pick-wait").isHidden());
+      assert.equal(await tally.innerText(), filtered(1, 0));
+      await mail.locator("[data-expand]").click();
+      assert.equal(await tally.innerText(), filtered(1, 0));
+      await mail.locator("[data-expand]").click();
+      await box(page, "mail.read").uncheck();
+      assert.ok((await tally.innerText()).startsWith(filtered(0, 0)));
+      await box(page, "mail.read").check();
+      await search.fill("files.drives.list");
+      const drive = box(page, "files.drives.list");
+      await drive.check();
+      assert.ok((await tally.innerText()).startsWith(filtered(2, 1)));
+      await drive.uncheck();
+      assert.equal(await tally.innerText(), filtered(1, 1));
+      await page.locator("[data-clear]").click();
+      assert.equal(await tally.innerText(), initial);
+      await search.fill(send);
       await search.press("Escape");
+      assert.equal(await tally.innerText(), initial);
       assert.deepEqual(await pending.locator("li:visible").allTextContents(), original);
       assert.deepEqual(await selected(page), ["mail.read"]);
       await page.locator(allow).click();
