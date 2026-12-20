@@ -65,6 +65,13 @@ const hostedContent = {
   documentation: "chatmessage-list-hostedcontents", skipSelect: true, skipTop: true,
   fields: { id: "id", contentType: textOrNull },
 } as const;
+const messageContent = {
+  topic: "teams.messageContent", documentation: "chatmessage-get", skipSelect: true, paging: "single", teamsText: true,
+  fields: {
+    id: "id", text: "string", createdDateTime: textOrNull, lastModifiedDateTime: textOrNull,
+    mentions: [{ mentionText: "string" }], attachments: [{ name: textOrNull, contentType: textOrNull }],
+  },
+} as const;
 const channelIdentity = { "channelIdentity.teamId": "teamId", "channelIdentity.channelId": "channelId" } as const;
 
 // Several Teams collection pages disallow $select or $top despite the generated
@@ -284,5 +291,53 @@ export const reads: readonly ReadContract[] = [
     terms: "channel thread reply inline media hosted content respuesta elementos insertados チャネル返信 埋め込み",
     scope: "ChannelMessage.Read.All", path: replyPath + "/hostedContents",
     operationId: "teams.channels.messages.replies.ListHostedContents", produces: { field: "id", kind: "teams.replyHosted" },
+  }),
+  defineRead({
+    ...get, ...chat, op: "teams.chatMember", topic: "teams.chats",
+    label: { en: "Check a chat participant in my organization", es: "Consultar un participante del chat de mi organización", ja: "組織内のチャット参加者を確認" },
+    description: "Show a participant's name and roles and provide a protected reference for checking availability.",
+    terms: "verify chat participant member roles participante del chat rol チャット参加者 メンバー 役割",
+    scope: "Chat.ReadBasic", path: "/chats/{chat-id}/members/{conversationMember-id}",
+    operationId: "chats.GetMembers", documentation: "chat-get-members", paging: "single", skipSelect: true, teamsUser: true,
+    args: { ...chat.args, memberId: "id" }, ids: { ...chat.ids, "conversationMember-id": "memberId" },
+    consumes: { ...chat.consumes, memberId: { kind: "teams.chatMember", from: ["teams.chatMembers"], parents: ["chatId"] } },
+    example: { ...chat.example, memberId: "example" }, fields: { id: "id", ...memberFields, userId: "guid" },
+    produces: { field: "userId", kind: "teams.participant" },
+  }),
+  defineRead({
+    ...get, op: "teams.memberPresence", topic: "teams.participantPresence", target: "users",
+    label: { en: "Check a chat participant's availability", es: "Consultar la disponibilidad de un participante del chat", ja: "チャット参加者のプレゼンスを確認" },
+    description: "Check availability and activity for a verified participant from your organization in one of your chats.",
+    terms: "presence online busy available chat participant presencia disponibilidad participante チャット参加者 在席状況",
+    scope: "Presence.Read.All", path: "/users/{user-id}/presence", operationId: "users.GetPresence", documentation: "presence-get",
+    paging: "single", skipSelect: true, matchArgs: { id: "userId" },
+    args: { userId: "guid" }, ids: { "user-id": "userId" },
+    // The presence route takes a directory user alone. Its issuer verifies the
+    // tenant and the membership reference retains the chat and roster rights.
+    consumes: { userId: { kind: "teams.participant", from: ["teams.chatMember"], global: true } },
+    example: { userId: "00000000-0000-4000-8000-000000000003" },
+    fields: { availability: textOrNull, activity: textOrNull },
+  }),
+  defineRead({
+    ...get, ...chatMessage, ...messageContent, op: "teams.chatMessage",
+    label: { en: "Read a chat message", es: "Leer un mensaje del chat", ja: "チャットのメッセージを読む" },
+    description: "Read one chat message's text, mentions, timestamps and attachment names and types. Links and files are omitted.",
+    terms: "chat message text mentions attachments mensaje chat menciones adjuntos チャット メッセージ 本文 メンション 添付",
+    scope: "Chat.Read", path: chatPath, operationId: "chats.GetMessages", matchArgs: { chatId: "chatId" },
+  }),
+  defineRead({
+    ...get, ...post, ...messageContent, op: "teams.post",
+    label: { en: "Read a channel post", es: "Leer una publicación del canal", ja: "チャネルの投稿を読む" },
+    description: "Read one channel post's text, mentions, timestamps and attachment names and types. Links and files are omitted.",
+    terms: "channel post text mentions attachments publicación menciones adjuntos チャネル 投稿 本文 メンション 添付",
+    scope: "ChannelMessage.Read.All", path: postPath, operationId: "teams.channels.GetMessages", matchArgs: channelIdentity,
+  }),
+  defineRead({
+    ...get, ...reply, ...messageContent, op: "teams.reply",
+    label: { en: "Read a channel reply", es: "Leer una respuesta del canal", ja: "チャネルの返信を読む" },
+    description: "Read one channel reply's text, mentions, timestamps and attachment names and types. Links and files are omitted.",
+    terms: "channel reply thread text mentions attachments respuesta hilo menciones adjuntos チャネル 返信 スレッド 本文 メンション 添付",
+    scope: "ChannelMessage.Read.All", path: replyPath, operationId: "teams.channels.messages.GetReplies",
+    matchArgs: { ...channelIdentity, replyToId: "messageId" },
   }),
 ];
