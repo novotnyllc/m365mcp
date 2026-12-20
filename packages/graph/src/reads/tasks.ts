@@ -95,7 +95,7 @@ const inUnifiedPlan = {
   args: { unifiedPlanId: "id" }, ids: { "plan-id": "unifiedPlanId" },
   consumes: { unifiedPlanId: {
     kind: unifiedPlanRef.kind, global: true,
-    from: ["tasks.planner.unifiedGroupPlans", "tasks.planner.unifiedChannelPlans"],
+    from: ["tasks.planner.unifiedGroupPlans", "tasks.planner.unifiedChannelPlans", "tasks.planner.unifiedPlans"],
   } },
   example: { unifiedPlanId: "00000000-0000-4000-8000-000000000002" },
 } as const;
@@ -214,6 +214,22 @@ export const reads: readonly ReadContract[] = [
     terms: "channel shared Teams canal compartido チャネル 共有",
   }),
   defineRead({
+    ...unified, target: "users", ownPlanner: true, op: "tasks.planner.unifiedPlans",
+    operationId: "users.planner.ListPlans_v2", documentation: "planneruser-list-plans_v2",
+    path: "/users/{user-id}/planner/plans_v2", fields: unifiedPlan, produces: unifiedPlanRef,
+    label: { en: "List my Unified plans", es: "Ver mis planes unificados", ja: "自分の統合プラン一覧" },
+    description: "Read the names of Planner Unified plans associated with your signed-in account.",
+    terms: "Planner Unified my plans mis planes unificados 自分の統合プラン", example: { limit: 5 },
+  }),
+  defineRead({
+    ...unified, target: "users", ownPlanner: true, op: "tasks.planner.unifiedAssigned",
+    operationId: "users.planner.ListTasks_v2", documentation: "planneruser-list-tasks_v2",
+    path: "/users/{user-id}/planner/tasks_v2", fields: unifiedTask, produces: unifiedTaskRef,
+    label: { en: "List my assigned Unified tasks", es: "Ver mis tareas unificadas asignadas", ja: "自分に割り当てられた統合タスク一覧" },
+    description: "Read names and status of Planner Unified tasks assigned to your signed-in account.",
+    terms: "Planner Unified assigned to me tareas asignadas 自分に割り当て 統合タスク", example: { limit: 5 },
+  }),
+  defineRead({
     ...unified, ...joinedGroup, op: "tasks.planner.unifiedGroupPlans", operationId: "groups.planner.ListPlans_v2",
     documentation: "plannergroup-list-plans_v2", path: "/groups/{group-id}/planner/plans_v2",
     fields: unifiedPlan, produces: unifiedPlanRef, matchArgs: { "container.containerId": "teamId" },
@@ -258,7 +274,7 @@ export const reads: readonly ReadContract[] = [
     ...unified, op: "tasks.planner.unifiedTask", paging: "single", operationId: "planner.GetTasks_v2",
     documentation: "task-get", path: "/planner/tasks_v2/{task-id}",
     args: { unifiedTaskId: "id" }, ids: { "task-id": "unifiedTaskId" },
-    consumes: { unifiedTaskId: { kind: unifiedTaskRef.kind, global: true, from: ["tasks.planner.unifiedTasks"] } },
+    consumes: { unifiedTaskId: { kind: unifiedTaskRef.kind, global: true, from: ["tasks.planner.unifiedTasks", "tasks.planner.unifiedAssigned"] } },
     example: { unifiedTaskId: "00000000-0000-4000-8000-000000000003" },
     fields: { ...unifiedTask, percentComplete: "number", priority: "number", completedDateTime: text },
     label: { en: "Check a Unified task", es: "Consultar una tarea unificada", ja: "統合タスクの確認" },

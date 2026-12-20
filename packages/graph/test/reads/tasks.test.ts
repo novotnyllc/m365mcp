@@ -443,3 +443,35 @@ test("a channel stays bound to its joined team and Unified container", async t =
     "tasks.planner.unifiedTasks", { unifiedPlanId }));
   assert.equal(calls.length, before);
 });
+
+test("Unified user roots derive their sole account from the grant and bind descendants to the original read", async t => {
+  const { reader, grant, respond, calls } = fixture(t);
+  const identity = { oid: "00000000-0000-4000-8000-000000000005", tid: "00000000-0000-4000-8000-000000000006" };
+  const account = { ...grant, identity };
+  for (const assigned of [true, false]) {
+    const root = "tasks.planner." + (assigned ? "unifiedAssigned" : "unifiedPlans");
+    const target = "tasks.planner." + (assigned ? "unifiedTask" : "unifiedPlan");
+    const segment = assigned ? "tasks_v2" : "plans_v2";
+    const row = assigned ? unifiedTask : unifiedPlan;
+    respond({ value: [{ ...row, notes: "PRIVATE", container: { containerId: identity.oid }, planId: "PRIVATE" }] });
+    const page = await reader.read(account, root, {});
+    const url = new URL(calls.at(-1)!.url);
+    assert.equal(url.pathname, "/beta/users/" + identity.oid + "/planner/" + segment);
+    assert.deepEqual(Object.fromEntries(url.searchParams), { $select: assigned ? "id,displayName,status" : "id,displayName", $top: "5" });
+    const token = ref(page);
+    assert.deepEqual(page.items, [{ ...row, id: token }]);
+    const args = assigned ? { unifiedTaskId: token } : { unifiedPlanId: token };
+    respond({ ...row, priority: 1, percentComplete: 50, completedDateTime: null, lastModifiedDateTime: null, hasChat: null });
+    const detail = await reader.read(account, target, args);
+    assert.equal(detail.items[0]?.id, token);
+    assert.equal(new URL(calls.at(-1)!.url).pathname, "/beta/planner/" + segment + "/" + row.id);
+    const before = calls.length;
+    await assert.rejects(reader.read(account, root, { userId: identity.oid }), { code: "invalid_arguments" });
+    await assert.rejects(reader.read(account, root, { oid: "other" }), { code: "invalid_arguments" });
+    await assert.rejects(reader.read(grant, root, {}), { code: "unavailable" });
+    await assert.rejects(reader.read({ ...account, identity: { ...identity, tid: identity.oid } }, target, args));
+    await assert.rejects(reader.read({ ...account, identity: { ...identity, oid: identity.tid } }, target, args));
+    await assert.rejects(reader.read({ ...account, rights: grant.rights.filter(right => right.id !== root) }, target, args));
+    assert.equal(calls.length, before);
+  }
+});

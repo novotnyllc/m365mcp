@@ -429,6 +429,8 @@ export const resolutions: readonly Resolution[] = [
   equivalentRead("beta:me.todo.lists.tasks.ListAttachments", "Same parent pair, Tasks.Read and paged name, size and type fields."),
   selected("v1.0:groups.planner.ListPlans", "The team resource equates team and group IDs. Match the owner to a joined team before returning basic plan summaries."),
   selected("beta:teams.channels.planner.ListPlans", "Require a channel from the same joined team. The shared channel API forbids query options. Return summaries only."),
+  selected("beta:users.planner.ListPlans_v2", "The documented users path is fixed to the signed-in account. Issue only Unified plan references."),
+  selected("beta:users.planner.ListTasks_v2", "Read Unified assignments only for the signed-in account. No user selector or Basic task authority."),
   selected("beta:groups.planner.ListPlans_v2", "Use a joined team as its backing group. Check planContainer.containerId and issue only Unified plan references."),
   selected("beta:teams.channels.planner.ListPlans_v2", "Check the channel reference against its joined team and the Unified container against the selected channel."),
   selected("beta:planner.GetPlans_v2", "The plan resource has a unique ID. Require a sealed Unified plan and recheck its ID on the direct route."),
