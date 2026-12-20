@@ -268,6 +268,8 @@ export function taskRow(kind: TaskData, row: unknown, oid?: string): unknown {
     return { messageType, createdDateTime, deletedTime,
       text: live && messageType === "richTextHtml" && row.content != null ? comment(row.content) : null };
   }
+  // A tombstone still needs the same group evidence as a live plan.
+  // matchArgs checks containerId first. Never advance past an unbound removal.
   if (kind === "groupPlanDelta" && (!object(row.container) || row.container.type !== "group")) {
     throw new GraphError("provider_error");
   }

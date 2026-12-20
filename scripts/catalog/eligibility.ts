@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { documentedRequests, restrictedNavigation } from "./eligibility-restrictions.ts";
 import { assertEligibleCounterparts as assertPageTasks, pageStream } from "./eligibility-onenote.ts";
+import { countReview } from "./eligibility-counts.ts";
 import { assertProjectionTasks, projectionMutation } from "./eligibility-projections.ts";
 import { assertStatusReads, statusMutation } from "./eligibility-status.ts";
 import { templateActivity } from "./eligibility-template.ts";
@@ -462,15 +463,17 @@ function comparisons(input: Evidence, findings: Map<string, Finding>) {
 
 // Run only on the unresolved subset of the pinned source inventory. This pass
 // cannot select a transport, propagate a permission, or merge two routes.
-export function eligibility(input: Evidence) {
+export function eligibility(input: Evidence, inventory: readonly Source[] = input.sources) {
   const findings = new Map<string, Finding>();
   const documented = documentedRequests(input);
+  const count = countReview(input, inventory, documented);
   for (const row of input.sources) {
     assert(!findings.has(row.id), "duplicate eligibility source " + row.id);
     const name = row.kind === "operation" ? row.operationId : "api/" + row.documentation + ".md#" + row.request;
     assert((row.version === "v1.0" || row.version === "beta") && row.id === row.version + ":" + name,
       "invalid eligibility version or identity " + row.id);
-    findings.set(row.id, assess(row, input, documented));
+    const decision = assess(row, input, documented);
+    findings.set(row.id, decision.kind === "pending" ? count(row) ?? decision : decision);
   }
   if (input.groupSchemas) comparisons(input, findings);
   return Array.from(findings, ([sourceId, finding]) => ({ sourceId, ...finding }));

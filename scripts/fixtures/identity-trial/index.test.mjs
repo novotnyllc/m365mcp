@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { registerHooks } from "node:module";
 import test from "node:test";
 import { build } from "esbuild";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
@@ -24,7 +25,7 @@ test("only the two participants have native identities and identical private ver
   assert.deepEqual(verifier.vars, { ISSUER: "", READER: "", OBSERVER: "" });
   assert.equal(verifier.services ?? verifier.oidc_tokens ?? verifier.exports, undefined);
   assert.deepEqual(participant.services, [{ binding: "VERIFY", service: "replace-with-trial-verifier", props: { gateway: "scope-ferry" } }]);
-  assert.deepEqual(workflow.services, [...participant.services, { binding: "OTHER", service: "replace-with-trial-observer" }]);
+  assert.deepEqual(workflow.services, [...participant.services, { binding: "OTHER", service: "replace-with-trial-observer", props: { caller: "identity-trial" } }]);
   for (const c of [workflow, participant]) {
     assert.deepEqual(c.oidc_tokens, [{ binding: "IDENTITY", audience: "urn:scope-ferry:fixture", alg: "RS256" }]);
     assert.equal(c.vars, undefined);
@@ -42,7 +43,7 @@ async function moduleFor(role, c) {
   return [{ type: "ESModule", path: "index.js", contents }];
 }
 
-async function trial(t, observer = pins.OBSERVER, configPins = pins) {
+async function trial(t, observer = pins.OBSERVER, configPins = pins, omitProps) {
   const { privateKey, publicKey } = await generateKeyPair("RS256");
   const jwk = await exportJWK(publicKey);
   const order = [];
@@ -71,7 +72,7 @@ async function trial(t, observer = pins.OBSERVER, configPins = pins) {
       } },
     };
   }
-  const services = c => Object.fromEntries(c.services.map(s => [s.binding, { name: s.service, props: s.props }]));
+  const services = c => Object.fromEntries(c.services.map(s => [s.binding, { name: s.service, props: omitProps === s.binding ? undefined : s.props }]));
   const runtime = new Miniflare(convertV4MiniflareOptions({
     cf: false, host: "127.0.0.1", workers: [{
       ...common, name: "reader", modules: await moduleFor("workflow", workflow), compatibilityFlags: workflow.compatibility_flags,
@@ -135,4 +136,50 @@ test("a parameterized trial makes no calls", { timeout: 15000 }, async t => {
   assert.deepEqual(await run({ id, params: { role: "observer" } }), { first: false, distinct: false, repeat: false });
   assert.deepEqual(order, []);
   assert.deepEqual(urls, []);
+});
+
+test("only manual first attempts with undefined or plain empty payloads reach the witnesses", async t => {
+  // Inject event and step metadata unavailable through the local Workflow creation API.
+  const hooks = registerHooks({
+    resolve(specifier, context, next) {
+      if (specifier === "cloudflare:workers") return { shortCircuit: true, url: "data:text/javascript,export class WorkflowEntrypoint{}" };
+      return next(specifier, context);
+    },
+  });
+  t.after(() => hooks.deregister());
+  const { IdentityTrial } = await import("./workflow/index.ts");
+  const calls = [];
+  const env = {
+    IDENTITY: { getToken() { calls.push("reader"); } },
+    VERIFY: { fixtureRead: () => ({ identified: true, sampleRead: true }) },
+    OTHER: { witness() { calls.push("observer"); return true; } },
+  };
+  const run = (event, attempt = 1) => IdentityTrial.prototype.run.call({ env }, { instanceId: id, ...event }, {
+    do: (_name, _options, action) => action({ attempt }),
+  });
+  const incomplete = { first: false, distinct: false, repeat: false };
+  assert.deepEqual(await run({ schedule: { cron: "0 * * * *" } }), incomplete);
+  assert.deepEqual(await run({}, 2), incomplete);
+  for (const payload of [null, [], Object.create(null), { extra: true }]) assert.deepEqual(await run({ payload }), incomplete);
+  assert.deepEqual(calls, []);
+  for (const payload of [undefined, {}]) {
+    assert.deepEqual(await run({ payload }), { first: true, distinct: true, repeat: true });
+    assert.deepEqual(calls.splice(0), ["reader", "observer", "reader"]);
+  }
+});
+
+test("duplicate and swapped role pins cannot qualify", { timeout: 15000 }, async t => {
+  for (const READER of [pins.READER, pins.OBSERVER]) {
+    const { run } = await trial(t, pins.OBSERVER, { ...pins, READER, OBSERVER: pins.READER });
+    assert.deepEqual(await run(), { first: false, distinct: false, repeat: false });
+  }
+});
+
+test("missing service properties block the corresponding witness", { timeout: 15000 }, async t => {
+  const observer = await trial(t, pins.OBSERVER, pins, "OTHER");
+  assert.deepEqual(await observer.run(), { first: true, distinct: false, repeat: true });
+  assert.deepEqual(observer.order, ["first", "first"]);
+  const verifier = await trial(t, pins.OBSERVER, pins, "VERIFY");
+  assert.deepEqual(await verifier.run(), { first: false, distinct: false, repeat: false });
+  assert.deepEqual(verifier.urls, []);
 });

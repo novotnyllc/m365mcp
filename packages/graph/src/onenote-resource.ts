@@ -56,10 +56,14 @@ function invalid(): never { throw new GraphError("provider_error"); }
 // The resource guide documents service-generated /$value endpoints in page
 // output. Only the opaque ID survives. Never fetch a URL from the page.
 function resourceId(value?: string) {
-  const match = /^https:\/\/graph\.microsoft\.com\/v1\.0\/me\/onenote\/resources\/([\w-]{1,128}(?:![\w-]{1,128}){0,3})\/(?:\$value|content)$/.exec(value ?? "");
+  const match = /^https:\/\/graph\.microsoft\.com\/v1\.0\/me\/onenote\/resources\/([\w-]{1,128}(?:![\w-]{1,128}){0,3})\/\$value$/.exec(value ?? "");
   if (!match?.[1]) invalid();
   return match[1];
 }
+
+const layout = /^(?:div|p|span|br|a|b|strong|i|em|u|s|sub|sup|code|h[1-6]|ol|ul|li|table|thead|tbody|tfoot|tr|th|td|blockquote|pre|object|img)$/;
+const imageAttributes = new Set(["src", "data-src-type", "data-fullres-src", "data-fullres-src-type", "width", "height", "alt"]);
+const fileAttributes = new Set(["data", "data-attachment", "type"]);
 
 // Restrict output to well-formed XHTML. A requested ordinal counts all image
 // and file elements, including unsupported types, in document order.
@@ -78,11 +82,16 @@ function linkedResource(html: string, index: number, image: boolean) {
   parser.on("processinginstruction", invalid);
   parser.on("cdata", invalid);
   parser.on("doctype", value => { if (value.trim().toLowerCase() !== "html") invalid(); });
-  parser.on("opentag", ({ name, attributes: attrs }) => {
+  let attributesStart = 0;
+  parser.on("opentagstart", () => { attributesStart = parser.position; });
+  parser.on("opentag", ({ name, attributes: attrs, isSelfClosing }) => {
     if (++nodes > 2048 || stack.length >= 64 || !stack.length && name !== "html" ||
         !/^[a-z][a-z0-9]*$/.test(name) || stack.includes("object") || stack.includes("img") ||
         attrs.xmlns !== undefined && (name !== "html" || attrs.xmlns !== "http://www.w3.org/1999/xhtml") ||
-        /^(?:base|script|style|link|iframe|template|svg|math)$/.test(name)) invalid();
+        stack.length === 1 && !(name === "body" || name === "head" && !body) ||
+        stack[1] === "head" && (stack.length !== 2 || (name !== "title" && name !== "meta") ||
+          name === "title" && isSelfClosing || "http-equiv" in attrs) ||
+        stack[1] === "body" && !layout.test(name)) invalid();
     if (name === "body") {
       if (body || stack.length !== 1) invalid();
       body = true;
@@ -91,18 +100,23 @@ function linkedResource(html: string, index: number, image: boolean) {
         /^(?:on|hidden$|inert$|aria-hidden$|popover$)/.test(k)) ||
         attrs.style && !simpleStyle(attrs.style)) invalid();
     if ((name === "object" || name === "img") && ++count === index) {
-      if (stack[1] !== "body" || stack.slice(2).some(tag => !["div", "p", "span"].includes(tag))) invalid();
+      // Match only the literal output attributes. Do not reinterpret entities,
+      // alternate renderers, fallback trees or URLs supplied as page text.
+      const allowed = name === "img" ? imageAttributes : fileAttributes;
+      if (!isSelfClosing || stack[1] !== "body" || stack.slice(2).some(tag => !["div", "p", "span"].includes(tag)) ||
+          html.slice(attributesStart, parser.position).includes("&") ||
+          Object.keys(attrs).some(k => !allowed.has(k) && !["id", "data-id", "style"].includes(k))) invalid();
       if (name === "img") {
         // src is also accepted as user input. Fetch only the original
         // resource identified by the output-only data-fullres-src.
         if (!image || attrs["data-fullres-src-type"] !== "image/jpeg" ||
             !["image/jpeg", "image/png"].includes(attrs["data-src-type"] ?? "") ||
-            attrs.srcset || attrs["data-render-src"]) invalid();
+            [attrs.width, attrs.height].some(n => n !== undefined && !/^[1-9][0-9]{0,4}$/.test(n))) invalid();
         resourceId(attrs.src);
         found = resourceId(attrs["data-fullres-src"]);
       } else {
         const filename = attrs["data-attachment"] ?? "";
-        if (attrs.classid || attrs.codebase || attrs.archive || attrs.type !== (image ? "image/jpeg" : "text/plain") ||
+        if (attrs.type !== (image ? "image/jpeg" : "text/plain") ||
             !/^[\p{L}\p{N}_ -]{1,120}\.(?:txt|jpe?g)$/iu.test(filename) ||
             image === /\.txt$/i.test(filename)) invalid();
         found = resourceId(attrs.data);
@@ -133,7 +147,7 @@ export async function readNoteResource(url: URL, values: unknown, proof: Awaited
   async function verify() {
     const row = await metadata(lookup.href);
     const book = row.parentNotebook;
-    if (row.id !== pageId || Object.hasOwn(row, "@odata.nextLink") || Object.hasOwn(row, "@odata.deltaLink") ||
+    if (row.id !== pageId || ["@odata.nextLink", "@odata.deltaLink", "@removed", "value", "error"].some(key => Object.hasOwn(row, key)) ||
         !object(book) || book.id !== notebookId ||
         typeof book.isShared !== "boolean" || !object(row.parentSection) || row.parentSection.id !== sectionId ||
         row.parentSection.parentNotebook !== undefined && (!object(row.parentSection.parentNotebook) ||

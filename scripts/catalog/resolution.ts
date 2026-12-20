@@ -491,7 +491,7 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
 export function resolvePending(decisions: readonly Decision[], evidence: Evidence, resources: ReadonlySet<string>) {
   const pending = new Set(decisions.filter(d => d.kind === "pending").map(d => d.sourceId));
   const sources = evidence.sources.filter(s => pending.has(s.id));
-  const findings = eligibility({ ...evidence, sources });
+  const findings = eligibility({ ...evidence, sources }, evidence.sources);
   assert.equal(findings.length, pending.size, "missing eligibility inputs");
   const reviewed = new Map<string, Decision>();
   for (const row of findings) {
