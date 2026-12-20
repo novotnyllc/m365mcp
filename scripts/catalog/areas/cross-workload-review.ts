@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { calendarMemberLookup } from "../../../packages/graph/src/reads/calendar-shared.ts";
+import { memberLookup as peopleMemberLookup } from "../../../packages/graph/src/reads/people-shared.ts";
 import { memberLookup } from "../../../packages/graph/src/reads/mail-shared.ts";
 import { reads } from "../../../packages/graph/src/reads/people.ts";
 import type { Resolution } from "../resolution.ts";
@@ -228,6 +230,12 @@ export const resolutions: readonly Resolution[] = [
     siblings: [{
       ...memberLookup.transport, kind: "selected", sourceId: "v1.0:users.user.ListUser", transportId: memberLookup.transport.id,
       reason: "Verify one exact email match as a current member for delegated Inbox reads. Membership alone grants no mailbox access.",
+    }, {
+      ...calendarMemberLookup.transport, kind: "selected", sourceId: "v1.0:users.user.ListUser", transportId: calendarMemberLookup.transport.id,
+      reason: "Verify an active member for delegated primary calendar reads. The calendar request separately checks access.",
+    }, {
+      ...peopleMemberLookup.transport, kind: "selected", sourceId: "v1.0:users.user.ListUser", transportId: peopleMemberLookup.transport.id,
+      reason: "Verify an active member for colleague reads. Access to a known shared contact folder requires a separate check.",
     }],
     reason: "Require one exact SMTP mail match and verify every row with User.ReadBasic.All. Return name and mail only.",
   },
