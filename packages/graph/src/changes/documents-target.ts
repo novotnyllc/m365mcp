@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { fileChecks, fileEvidence, fileRealm, rootEvidence } from "../file-evidence.ts";
+import { fileChecks, fileEvidence, fileRealm, rootEvidence, type VerifiedParent } from "../file-evidence.ts";
 import { documentMime } from "../documents.ts";
 import { GraphError, object } from "../mail.ts";
 import { identifiers } from "../projection.ts";
@@ -50,7 +50,7 @@ function parentPath(parent: Record<string, unknown>, drive: string) {
   return decoded;
 }
 
-export function inspectItem(data: Record<string, unknown>, tenant: string, drive: string) {
+export function inspectItem(data: Record<string, unknown>, tenant: string, drive: string, expected?: VerifiedParent) {
   const { id, name, eTag, parentReference: parent, sharepointIds: ids } = data;
   check(!Object.hasOwn(data, "@odata.nextLink") &&
     ["root", "remoteItem", "shared", "deleted", "malware", "pendingOperations", "specialFolder", "bundle",
@@ -60,10 +60,10 @@ export function inspectItem(data: Record<string, unknown>, tenant: string, drive
     typeof eTag === "string" && /^"[!#-~]{1,512}"$/.test(eTag));
   check(object(parent) && parent.driveId === drive && typeof parent.id === "string" && parent.id !== id &&
     identifiers.driveItemId.safeParse(parent.id).success && object(ids));
-  const realm = fileRealm(data, tenant);
+  const realm = fileRealm(data, tenant, expected);
   check(realm);
   return { root: false as const, id, name, eTag, parentId: parent.id, parentPath: parentPath(parent, drive),
-    site: parent.siteId ?? null, ...realm };
+    site: identifiers.guid.safeParse(parent.siteId).success ? null : parent.siteId ?? null, ...realm };
 }
 
 export function inspectRoot(data: Record<string, unknown>, tenant: string, drive: string, stamp: string) {
@@ -116,7 +116,9 @@ function creationReceipt(data: Record<string, unknown>, expected: Expected) {
     if ("driveId" in parent) check(parent.driveId === drive);
     if ("id" in parent) check(parent.id === item.id);
     if ("path" in parent) check(parentPath(parent, drive) === folderPath(item, true));
-    if (parent.siteId != null) {
+    if (identifiers.guid.safeParse(parent.siteId).success) {
+      check(fileRealm(data, expected.tenant, { driveId: drive, parentId: item.id }));
+    } else if (parent.siteId != null) {
       const parsed = identifiers.siteId.safeParse(parent.siteId);
       check(parsed.success && parsed.data.toLowerCase().endsWith("," + item.siteId + "," + item.webId) &&
         (item.site === null || item.site === parsed.data));
@@ -138,12 +140,13 @@ export async function outcome(response: Response, expected: Expected,
   }
   let data = await graphObject(response, status);
   const { item, tenant, drive, size, format, name, create } = expected;
+  const bound = create ? { driveId: drive, parentId: item.id } : undefined;
   if (create) {
     const id = creationReceipt(data, expected);
     const parent = data.parentReference;
     // A GET can complete missing evidence, never override contradictory evidence.
-    if (!object(parent) || !parent.id || !parent.driveId || !parent.path || !fileRealm(data, tenant) ||
-        !data.eTag || !data.cTag || !fileEvidence(data, tenant)) {
+    if (!object(parent) || !parent.id || !parent.driveId || !parent.path || !fileRealm(data, tenant, bound) ||
+        !data.eTag || !data.cTag || !fileEvidence(data, tenant, bound)) {
       const saved = await getCreated(id);
       check(saved.id === id && (!("eTag" in data) || data.eTag === saved.eTag) &&
         (!("cTag" in data) || data.cTag === saved.cTag));
@@ -153,8 +156,8 @@ export async function outcome(response: Response, expected: Expected,
       data = saved;
     }
   }
-  const saved = inspectItem(data, tenant, drive);
-  check(saved.name === name && data.size === size && fileEvidence(data, tenant)?.kind === format &&
+  const saved = inspectItem(data, tenant, drive, bound);
+  check(saved.name === name && data.size === size && fileEvidence(data, tenant, bound)?.kind === format &&
     saved.siteId === item.siteId && saved.webId === item.webId && saved.listId === item.listId &&
     (item.site === null || saved.site === null || saved.site === item.site) && saved.parentPath === folderPath(item, create));
   if (create) check(saved.parentId === item.id);

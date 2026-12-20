@@ -6,20 +6,8 @@ import { defineChange, isChangeContract } from "../../src/change.ts";
 import { changes, rootChanges } from "../../src/changes/documents.ts";
 import type { Format } from "../../src/changes/documents-target.ts";
 import { createDocument, documentMime, readDocument, updateDocument } from "../../src/documents.ts";
-import { listDrives, rootChildren, reads, officeReads } from "../../src/reads/files.ts";
+import { listDrives, rootChildren, reads, officeReads, driveRootGet } from "../../src/reads/files.ts";
 import { MailReader, type GraphGrant } from "../../src/transport.ts";
-
-import { defineRead } from "../../src/contracts.ts";
-const driveRootGet = defineRead({
-  op: "files.drive.root.get", topic: "files.drive", source: "Files", label: { en: "Root", es: "Raíz", ja: "ルート" },
-  description: "Read the root of your business drive.", terms: "root", example: { driveId: "b!drive" },
-  revision: "1", scope: "Files.Read", target: "me", effect: "read", version: "v1.0", method: "GET", path: "/me/drive/root",
-  operationId: "v1.0:api/driveitem-get.md#GET /me/drive/root", documentation: "driveitem-get",
-  paging: "single", rootEvidence: true, localItem: true, args: { driveId: "driveId" },
-  consumes: { driveId: { kind: "files.drive", from: ["files.drives.list"] } },
-  matchArgs: { "parentReference.driveId": "driveId" }, produces: { field: "id", kind: "files.driveRoot" },
-  fields: { id: "driveItemId" },
-});
 
 const tid = "00000000-0000-0000-0000-000000000001";
 const siteId = "00000000-0000-0000-0000-000000000002";
@@ -409,5 +397,40 @@ test("sparse metadata cannot conceal a changed version, wrong target, alias or a
     const p = plan();
     assert.deepEqual(await p.prepare(await p.review(), "fixture")(), { status: "Unknown" });
     assert.deepEqual(calls.slice(before).map(c => c.method), ["GET", "PUT", "GET"]);
+  }
+});
+
+test("an authenticated root receipt accepts only the site GUID matching all independent location evidence", async t => {
+  const { plan, responses, checks, calls, result } = await setup(t, "docx", true, "business", true);
+  const parent = { ...result.parentReference, siteId };
+  for (const [patch, accepted] of [
+    [{}, true],
+    [{ parentReference: { ...parent, siteId: "example.sharepoint.com," + siteId + "," + webId } }, true],
+    [{ parentReference: { ...parent, siteId: webId } }, false],
+    [{ parentReference: { ...parent, siteId: "example.sharepoint.com," + webId + "," + siteId } }, false],
+    [{ parentReference: { ...parent, siteId: "https://example.invalid" } }, false],
+    [{ parentReference: { ...parent, driveId: "b!other" } }, false],
+    [{ parentReference: { ...parent, id: "other" } }, false],
+    [{ parentReference: { ...parent, id: undefined } }, false],
+    [{ sharepointIds: { ...metadata.sharepointIds, tenantId: siteId } }, false],
+    [{ sharepointIds: { ...metadata.sharepointIds, webId: tid } }, false],
+    [{ sharepointIds: { ...metadata.sharepointIds, listId: undefined } }, false],
+    [{ sharepointIds: undefined }, false],
+  ] as const) {
+    const before = calls.length;
+    responses.push(...checks, () => Response.json({ ...result, parentReference: parent, ...patch }, { status: 201 }));
+    const p = plan();
+    assert.deepEqual(await p.prepare(await p.review(), "fixture")(), { status: accepted ? "Completed" : "Unknown" });
+    assert.deepEqual(calls.slice(before).map(c => c.method), ["GET", "PUT"]);
+  }
+});
+
+test("an independently bound metadata read can confirm the site GUID after a sparse 201", async t => {
+  const { plan, responses, checks, result } = await setup(t, "pptx", true, "business", true);
+  for (const valid of [true, false]) {
+    responses.push(...checks, () => Response.json({ id: result.id, name: result.name, size: result.size, file: {} }, { status: 201 }),
+      () => Response.json({ ...result, parentReference: { ...result.parentReference, siteId: valid ? siteId : webId } }));
+    const p = plan();
+    assert.deepEqual(await p.prepare(await p.review(), "fixture")(), { status: valid ? "Completed" : "Unknown" });
   }
 });
