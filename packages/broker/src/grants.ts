@@ -34,6 +34,7 @@ export type BrokerOptions = {
   rights: readonly Right[];
   baseScopes?: readonly string[];
   handle(request: Request, grant: Grant): Promise<Response>;
+  choiceAssets?: { css: string; js: string };
   renderChoices?(identity: Identity, rights: readonly Right[], context: {
     selected: readonly string[]; pending: readonly Right[]; language: string | null;
   }): string;

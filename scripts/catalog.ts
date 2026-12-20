@@ -5,6 +5,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { documentationSource, families, type Area, type Evidence, type Source } from "./catalog/families.ts";
+import { resolveSources, trustedReads, verifyCoverage, type Resolution } from "./catalog/resolution.ts";
 import { scope } from "./catalog/scope.ts";
 import { reference, reconcile, template, verbs, type Omission } from "./catalog/docs.ts";
 import { report, type Row, type Gap } from "./catalog/report.ts";
@@ -218,22 +219,32 @@ export function sourceDigest(sources: readonly Source[]) {
   return sha256(JSON.stringify(sources.map(source => JSON.stringify(source, canonical)).sort()));
 }
 
-async function familyReport({ sources, pageScopes }: Evidence) {
+async function familyReport({ sources, pageScopes }: Evidence, mode: string) {
+  assert.equal(sources.length, 27_246, "family source count changed");
   const digest = sourceDigest(sources);
   assert.equal(digest, "901aefaa71ac765b6c8dba8302ccc931ef6ecf46ad7493e7733483db32d3c424",
     "pending sources changed, review family membership");
   const dir = join(import.meta.dirname, "catalog/areas");
   const files = existsSync(dir) ? readdirSync(dir).filter(name => /^[a-z-]+\.ts$/.test(name)) : [];
   const areas: Area[] = [];
+  const proofs = new Map<string, readonly Resolution[]>();
   for (const file of files.sort()) {
-    const { area }: { area: Area } = await import("./catalog/areas/" + file);
+    const { area, resolutions = [] }: { area: Area; resolutions?: readonly Resolution[] } = await import("./catalog/areas/" + file);
     assert.equal(file, area.topic.toLowerCase().replaceAll(" ", "-") + ".ts", "area topic mismatch");
     areas.push(area);
+    proofs.set(area.topic, resolutions);
   }
-  return {
-    metadata: lock.metadata.commit, docs: lock.docs.commit, digest, pageScopes: Object.fromEntries(pageScopes),
-    families: families(areas, sources),
-  };
+  const groups = families(areas, sources);
+  const pins = { metadata: lock.metadata.commit, docs: lock.docs.commit, digest };
+  if (mode === "--families") return { ...pins, pageScopes: Object.fromEntries(pageScopes), families: groups };
+
+  const registry = join(import.meta.dirname, "../packages/graph/src/registry.ts");
+  assert(existsSync(registry), "missing trusted read registry");
+  const transports = trustedReads((await import(registry)).extraReads);
+  const decisions = resolveSources(groups, pageScopes, transports, proofs);
+  assert.equal(decisions.length, sources.length, "incomplete source accounting");
+  if (mode === "--coverage") verifyCoverage(decisions);
+  return { ...pins, decisions };
 }
 
 async function check(stable: string, beta: string, archive: string, mode?: string) {
@@ -253,7 +264,7 @@ async function check(stable: string, beta: string, archive: string, mode?: strin
     assert(lock.omissions?.every(s => versions.some(v => v === s.version)), "unrecognized exception version");
     const rows: Row[] = [];
     const listing: object[] = [];
-    const evidence: Evidence | undefined = mode === "--families" ? { sources: [], pageScopes: new Map() } : undefined;
+    const evidence: Evidence | undefined = (mode === "--families" || mode === "--coverage" || mode === "--resolutions") ? { sources: [], pageScopes: new Map() } : undefined;
     const gaps: Gap[] = [];
     const results = versions.map(version => {
       const tableDir = join(dir, tables(version));
@@ -273,9 +284,11 @@ async function check(stable: string, beta: string, archive: string, mode?: strin
     console.error(JSON.stringify(summary, null, 2));
     assert.deepEqual(summary, lock.inventory, "catalog drift requires review");
     for (const row of listing) console.log(JSON.stringify(row));
-    if (evidence) console.log(JSON.stringify(await familyReport(evidence)));
+    if (evidence && mode) {
+      const report = await familyReport(evidence, mode);
+      if (mode !== "--coverage") console.log(JSON.stringify(report));
+    }
     if (mode === "--summary") console.log(JSON.stringify(report(rows, gaps), null, 2));
-    if (mode === "--coverage") requireCoverage(Object.values(summary));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -283,7 +296,7 @@ async function check(stable: string, beta: string, archive: string, mode?: strin
 
 if (import.meta.main) {
   const [stable, beta, archive, mode, ...extra] = process.argv.slice(2);
-  assert(stable && beta && archive && !extra.length && (!mode || ["--inventory", "--summary", "--coverage", "--families"].includes(mode)),
-    "node scripts/catalog.ts <v1.0.yaml> <beta.yaml> <docs.tar.gz> [--inventory|--summary|--coverage|--families]");
+  assert(stable && beta && archive && !extra.length && (!mode || ["--inventory", "--summary", "--coverage", "--families", "--resolutions"].includes(mode)),
+    "node scripts/catalog.ts <v1.0.yaml> <beta.yaml> <docs.tar.gz> [--inventory|--summary|--coverage|--families|--resolutions]");
   await check(stable, beta, archive, mode);
 }
