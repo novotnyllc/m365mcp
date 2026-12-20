@@ -106,8 +106,8 @@ strong{font-weight:625}
 details{border:1px solid var(--line);border-radius:10px;background:var(--surface)}
 summary{padding:12px 16px;cursor:pointer;color:var(--accent);font-weight:600}
 summary:hover{text-decoration:underline}
-details>dl,.preview details>p{padding:0 16px 16px}
-.preview details>p{color:var(--muted)}
+details>dl,details>p{padding:0 16px 16px}
+details>p{color:var(--muted)}
 .account details{border:none;background:transparent;font-size:.8125rem}
 .account summary{padding:6px 0 0}
 .account details>dl{padding:8px 0 0;grid-template-columns:auto minmax(0,1fr)}
@@ -119,8 +119,7 @@ code,pre{font-family:ui-monospace,"Cascadia Code",monospace;font-size:.875em;whi
 pre{font:inherit;white-space:pre-wrap;tab-size:4}
 .warning,.content>p.warning{
   color:var(--warn);background:color-mix(in srgb,var(--warn) 8%,var(--surface));
-  border-inline-start:3px solid var(--warn);padding:13px 15px;font-size:.9375rem;border-radius:3px 8px 8px 3px}
-.preview>p:first-of-type{font-size:.8125rem}
+  border:1px solid color-mix(in srgb,var(--warn) 45%,var(--surface));padding:13px 15px;font-size:.9375rem;border-radius:8px}
 .preview dl{display:block}
 .preview dt{margin:16px 0 5px;color:var(--ink);font-size:.875rem}
 .preview dd{padding:12px 14px;background:var(--subtle);border-radius:8px;border:1px solid var(--line)}
@@ -140,9 +139,11 @@ pre{font:inherit;white-space:pre-wrap;tab-size:4}
   font-size:.9375rem;border:1px solid var(--line);background:var(--surface);border-radius:8px;cursor:pointer}
 .actions button[value=edit]{margin-right:auto;color:var(--accent);border-color:transparent}
 .actions button[value=allow],.actions:not(:has(button[value=allow])) button[value=edit]{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+.actions button.destructive{--accent:var(--danger);--accent-ink:light-dark(#fff,#48101b)}
 .actions button:hover:not(:disabled),.appearance select:hover{border-color:var(--muted);background:var(--subtle)}
-.actions button[value=allow]:hover:not(:disabled){background:color-mix(in srgb,var(--accent) 85%,var(--ink));color:var(--accent-ink)}
+.actions button[value=allow]:hover:not(:disabled),.actions:not(:has(button[value=allow])) button[value=edit]:hover:not(:disabled){background:color-mix(in srgb,var(--accent) 85%,var(--ink));color:var(--accent-ink)}
 .actions button:disabled{opacity:.6;cursor:not-allowed}
+[data-stage=choices] .section :focus-visible{scroll-margin-block:12px 28px}
 [data-stage=choices] .actions{position:sticky;bottom:0}
 [data-stage=error] .progress{color:var(--danger)}
 @media (max-width:540px){
@@ -227,7 +228,7 @@ type Screen = {
   identity?: Identity;
   language?: string | null;
   approval?: boolean;
-  form?: { csrf: string; label?: string; redirect?: string };
+  form?: { csrf: string; label?: string; destructive?: boolean; redirect?: string };
   assets?: BrokerOptions['choiceAssets'];
   status?: number;
 };
@@ -247,7 +248,7 @@ export function screen(options: Screen) {
   const assets = stage === 'choices' ? options.assets : undefined;
   requireValid(!assets || (!/<\/style/i.test(assets.css) && !/<\/script/i.test(assets.js)));
   const nonce = opaque();
-  const allow = form?.label ? `<button name="decision" value="allow">${escape(form.label)}
+  const allow = form?.label ? `<button name="decision" value="allow"${form.destructive ? ' class="destructive"' : ''}>${escape(form.label)}
     ${stage === 'start' || stage === 'choices' ? icon('M4 12h16m-7-7 7 7-7 7') : ''}</button>` : '';
   const html = `<!doctype html><html lang="en" data-theme="system"><head><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">
