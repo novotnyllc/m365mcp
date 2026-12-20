@@ -267,12 +267,11 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
   const reads = trustedReads(extraReads);
   const transports = [...reads, ...trustedChanges(extraChanges, reads)];
   const available = new Set(versions.flatMap(v => readdirSync(resourceDir(v)).map(file => v + ":resources/" + file)));
-  const all = resolvePending(resolveSources(groups, pageScopes, transports, proofs, evidence.auxiliary),
-    { ...evidence, sources: [...sources, ...resourceSources] }, available);
+  const all = resolveSources(groups, pageScopes, transports, proofs, evidence.auxiliary);
   const resourceIds = new Set(resourceSources.map(s => s.id));
   const resourceDecisions = all.filter(d => resourceIds.has(d.sourceId));
   assert.equal(resourceDecisions.length, resourceSources.length, "incomplete resource accounting");
-  const decisions = all.filter(d => d.kind !== "reuse" && !resourceIds.has(d.sourceId));
+  const decisions = resolvePending(all.filter(d => d.kind !== "reuse" && !resourceIds.has(d.sourceId)), evidence, available);
   const reuses = all.filter(d => d.kind === "reuse");
   assert.equal(decisions.length, sources.length, "incomplete source accounting");
   if (mode === "--coverage") verifyCoverage([...decisions, ...resourceDecisions]);
