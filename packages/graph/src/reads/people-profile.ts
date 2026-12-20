@@ -18,10 +18,10 @@ function collection(op: string, path: string, operationId: string, documentation
 // The audience is the value recorded by Graph. It does not identify actual
 // viewers, group memberships or what any other user can read right now.
 function visibility(from: string, path: string, key: string, operationId: string, documentation: string,
-  label: ReadSpec["label"], terms: string) {
+  label: ReadSpec["label"], terms: string, issuer = from) {
   return defineRead({
     ...profile, op: from + ".visibility", path: "/me/profile/" + path + "/{" + key + "}", operationId, documentation,
-    args: { entryId: "id" }, ids: { [key]: "entryId" }, consumes: { entryId: { kind: from, from: [from] } },
+    args: { entryId: "id" }, ids: { [key]: "entryId" }, consumes: { entryId: { kind: issuer, from: [issuer] } },
     fields: { id: "id", allowedAudiences: text, lastModifiedDateTime: text }, paging: "single",
     example: { entryId: "exampleItem" }, label, terms,
     description: "Read the recorded audience and modification time of the selected profile entry. This cannot identify individual viewers.",
@@ -83,3 +83,76 @@ export const profileReads: readonly ReadContract[] = [
     { en: "Check a profile website’s visibility", es: "Ver la visibilidad de un sitio web de mi perfil", ja: "ウェブサイトの公開範囲を確認" },
     "profile website visibility audiencia sitio web ウェブサイト 公開範囲"),
 ];
+
+// The existing list grants remain unchanged. Only these distinct selectors
+// can issue the references accepted by the corresponding visibility grants.
+function pair(name: string, path: string, operation: string, itemKey: string, itemDoc: string,
+  fields: ReadSpec["fields"], select: ReadSpec["label"], audience: ReadSpec["label"], description: string) {
+  const op = "people.profile." + name;
+  const issuer = op + ".select";
+  const terms = Object.values(select).join(" ") + " " + Object.values(audience).join(" ");
+  return {
+    selector: collection(issuer, path, "me.profile.List" + operation, "profile-list-" + path.toLowerCase(), fields,
+      { label: select, terms, description: description + " Return a protected reference for each entry." }),
+    audience: visibility(op, path, itemKey, "me.profile.Get" + operation, itemDoc, audience, terms, issuer),
+  };
+}
+
+const pairs = [
+  pair("names", "names", "Names", "personName-id", "personname-get", title,
+    { en: "Select a profile name", es: "Elegir un nombre del perfil", ja: "プロフィールの表示名を選択" },
+    { en: "Check a profile name’s visibility", es: "Ver la visibilidad de un nombre del perfil", ja: "表示名の公開範囲を確認" },
+    "List the display names on your profile."),
+  pair("emails", "emails", "Emails", "itemEmail-id", "itememail-get", { type: text },
+    { en: "Select a profile email by type", es: "Elegir un correo del perfil por tipo", ja: "種類でメール項目を選択" },
+    { en: "Check a profile email’s visibility", es: "Ver la visibilidad de un correo del perfil", ja: "メール項目の公開範囲を確認" },
+    "List email types on your profile. Email addresses are omitted."),
+  pair("phones", "phones", "Phones", "itemPhone-id", "itemphone-get", { type: text },
+    { en: "Select a profile phone by type", es: "Elegir un teléfono del perfil por tipo", ja: "種類で電話項目を選択" },
+    { en: "Check a profile phone’s visibility", es: "Ver la visibilidad de un teléfono del perfil", ja: "電話項目の公開範囲を確認" },
+    "List phone types on your profile. Phone numbers are omitted."),
+  pair("positions", "positions", "Positions", "workPosition-id", "workposition-get", { detail: { nullable: { jobTitle: text } } },
+    { en: "Select a profile job by title", es: "Elegir un cargo del perfil por título", ja: "役職名で職歴を選択" },
+    { en: "Check a job’s visibility on my profile", es: "Ver la visibilidad de un cargo del perfil", ja: "職歴の公開範囲を確認" },
+    "List job titles on your work profile."),
+  pair("education", "educationalActivities", "EducationalActivities", "educationalActivity-id", "educationalactivity-get",
+    { institution: { nullable: title } },
+    { en: "Select a school on my profile", es: "Elegir un centro educativo del perfil", ja: "学校名で学歴を選択" },
+    { en: "Check a school entry’s visibility", es: "Ver la visibilidad de un centro educativo", ja: "学歴の公開範囲を確認" },
+    "List the names of educational institutions on your profile."),
+  pair("projects", "projects", "Projects", "projectParticipation-id", "projectparticipation-get", title,
+    { en: "Select a profile project", es: "Elegir un proyecto del perfil", ja: "プロフィールのプロジェクトを選択" },
+    { en: "Check a project’s visibility on my profile", es: "Ver la visibilidad de un proyecto del perfil", ja: "プロジェクトの公開範囲を確認" },
+    "List project names on your work profile."),
+  pair("certifications", "certifications", "Certifications", "personCertification-id", "personcertification-get", title,
+    { en: "Select a certification on my profile", es: "Elegir una certificación del perfil", ja: "プロフィールの認定資格を選択" },
+    { en: "Check a certification’s visibility", es: "Ver la visibilidad de una certificación", ja: "認定資格の公開範囲を確認" },
+    "List certification names on your work profile."),
+  pair("awards", "awards", "Awards", "personAward-id", "personaward-get", title,
+    { en: "Select a profile award", es: "Elegir un premio del perfil", ja: "プロフィールの受賞歴を選択" },
+    { en: "Check an award’s visibility", es: "Ver la visibilidad de un premio", ja: "受賞歴の公開範囲を確認" },
+    "List award names on your work profile."),
+  pair("interests", "interests", "Interests", "personInterest-id", "personinterest-get", title,
+    { en: "Select an interest on my profile", es: "Elegir un interés del perfil", ja: "プロフィールの興味分野を選択" },
+    { en: "Check an interest’s visibility", es: "Ver la visibilidad de un interés", ja: "興味分野の公開範囲を確認" },
+    "List the names of interests recorded on your profile."),
+  pair("patents", "patents", "Patents", "itemPatent-id", "itempatent-get", title,
+    { en: "Select a patent on my profile", es: "Elegir una patente del perfil", ja: "プロフィールの特許を選択" },
+    { en: "Check a patent’s visibility on my profile", es: "Ver la visibilidad de una patente del perfil", ja: "特許の公開範囲を確認" },
+    "List patent titles on your work profile."),
+  pair("publications", "publications", "Publications", "itemPublication-id", "itempublication-get", title,
+    { en: "Select a publication on my profile", es: "Elegir una publicación del perfil", ja: "プロフィールの出版物を選択" },
+    { en: "Check a publication’s visibility", es: "Ver la visibilidad de una publicación", ja: "出版物の公開範囲を確認" },
+    "List publication titles on your work profile."),
+  pair("skills", "skills", "Skills", "skillProficiency-id", "skillproficiency-get", title,
+    { en: "Select a profile skill", es: "Elegir una aptitud del perfil", ja: "プロフィールのスキルを選択" },
+    { en: "Check a skill’s visibility", es: "Ver la visibilidad de una aptitud", ja: "スキルの公開範囲を確認" },
+    "List skill names on your work profile."),
+  pair("languages", "languages", "Languages", "languageProficiency-id", "languageproficiency-get", title,
+    { en: "Select a profile language", es: "Elegir un idioma del perfil", ja: "プロフィールの言語を選択" },
+    { en: "Check a language’s visibility", es: "Ver la visibilidad de un idioma", ja: "言語の公開範囲を確認" },
+    "List the names of languages on your work profile."),
+];
+
+export const profileSelectors: readonly ReadContract[] = pairs.map(p => p.selector);
+export const profileVisibility: readonly ReadContract[] = pairs.map(p => p.audience);

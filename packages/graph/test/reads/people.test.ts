@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { baseScopes } from "../../src/mail.ts";
-import { reads as personal } from "../../src/reads/people.ts";
-import { profileReads } from "../../src/reads/people-profile.ts";
+import { contactDetails, reads as personal } from "../../src/reads/people.ts";
+import { profileReads, profileSelectors, profileVisibility } from "../../src/reads/people-profile.ts";
 import { MailReader, type GraphGrant, type Page } from "../../src/transport.ts";
 
-const reads = [...personal, ...profileReads];
+const reads = [...personal, ...contactDetails, ...profileReads, ...profileSelectors, ...profileVisibility];
 
 function setup(t: TestContext) {
   const db = new DatabaseSync(":memory:");
@@ -140,7 +140,7 @@ test("suggested addresses, directory relationships and profile details have dist
     const scope = ["people.reporting.directReports", "people.directory.lookup"].includes(right.id) ? "User.ReadBasic.All"
       : right.id === "people.reporting.manager" ? "User.Read.All"
       : right.id.startsWith("people.profile.") ? "User.Read"
-      : right.id === "people.suggestions.list" ? "People.Read" : "Contacts.Read";
+      : right.id.startsWith("people.suggestions.") ? "People.Read" : "Contacts.Read";
     assert.deepEqual(right.scopes, [scope]);
   }
   const person = { displayName: "Example", companyName: null, jobTitle: null };
@@ -318,4 +318,69 @@ test("signed-in profile entries use protected references to check recorded audie
     await assert.rejects(reader.read(grant, "people." + check, { entryId }), { code: "provider_error" });
     prior = entryId;
   }
+});
+
+test("profile selectors use independent grants and never accept an ordinary list or different facet as an issuer", async t => {
+  const { reader, grant, calls, read } = setup(t);
+  const display = { displayName: "Example" };
+  const address = { type: "other" };
+  const saved = { allowedAudiences: "organization", lastModifiedDateTime: null };
+  let other: string | undefined;
+  for (const [name, path, expected] of [
+    ["names", "names", display], ["emails", "emails", address], ["phones", "phones", address],
+    ["positions", "positions", { detail: { jobTitle: "Editor" } }],
+    ["education", "educationalActivities", { institution: display }], ["projects", "projects", display],
+    ["certifications", "certifications", display], ["awards", "awards", display], ["interests", "interests", display],
+    ["patents", "patents", display], ["publications", "publications", display],
+    ["skills", "skills", display], ["languages", "languages", display],
+  ] as const) {
+    const producer = "profile." + name + ".select";
+    const check = "profile." + name + ".visibility";
+    const endpoint = "beta/me/profile/" + path;
+    const legacy = personal.find(contract => contract.right.id === "people.profile." + name);
+    assert(legacy && !JSON.parse(legacy.transport.preconditions).produces);
+    const original = { ...grant, rights: [legacy.right] };
+    const before = calls.length;
+    await assert.rejects(reader.read(original, "people." + producer, {}), { code: "unavailable" });
+    assert.equal(calls.length, before);
+    const row = { id: "RawItem=", ...expected, address: "PRIVATE", number: "PRIVATE", description: "PRIVATE" };
+    const result = await read(producer, {}, endpoint, "id," + Object.keys(expected).join(","), row);
+    const entryId = ref(result);
+    assert.deepEqual(result.items, [{ id: entryId, ...expected }]);
+    const item = await read(check, { entryId }, endpoint + "/RawItem%3D", "id,allowedAudiences,lastModifiedDateTime",
+      { ...row, ...saved }, "single");
+    assert.deepEqual(item.items, [{ id: entryId, ...saved }]);
+    const removed = { ...grant, rights: grant.rights.filter(r => r.id !== "people." + producer) };
+    await assert.rejects(reader.read(removed, "people." + check, { entryId }), { code: "unavailable" });
+    if (other) await assert.rejects(reader.read(grant, "people." + check, { entryId: other }));
+    assert.equal(calls.length, before + 2);
+    other = entryId;
+  }
+});
+
+test("favorite markers and contact follow-ups preserve their source and protected folder", async t => {
+  const { read, reader, grant, respond } = setup(t);
+  const favorite = { displayName: "Example", mailboxType: "GroupMailbox", isFavorite: false };
+  const suggested = await read("suggestions.favorites", {}, "beta/me/people", "displayName,mailboxType,isFavorite",
+    { ...favorite, emailAddresses: [{ address: "PRIVATE" }], sources: ["PRIVATE"] });
+  assert.deepEqual(suggested.items, [favorite]);
+
+  const flag = { flagStatus: "flagged", dueDateTime: { dateTime: "2026-08-02T15:00:00", timeZone: "UTC" } };
+  const contactId = ref(await read("contacts.list", {}, "v1.0/me/contacts", columns, summary));
+  const personal = await read("contacts.followUp", { contactId }, "beta/me/contacts/RawContact%3D", "id,flag",
+    { ...extra, flag: { ...flag, completedDateTime: "PRIVATE" } }, "single");
+  assert.deepEqual(personal.items, [{ id: contactId, flag }]);
+
+  const folderId = ref(await read("contacts.folders", {}, "beta/me/contactFolders", folderColumns, folder));
+  const row = { ...summary, parentFolderId: folder.id, flag: null };
+  const folderContact = ref(await read("contacts.inFolder", { folderId }, "v1.0/me/contactFolders/RawFolder%3D/contacts",
+    columns + ",parentFolderId", row));
+  const target = { contactId: folderContact, folderId };
+  const selected = await read("contacts.folderFollowUp", target, "beta/me/contactfolders/RawFolder%3D/contacts/RawContact%3D",
+    "id,flag,parentFolderId", row, "single");
+  assert.deepEqual(selected.items, [{ id: folderContact, flag: null }]);
+  respond({ ...row, parentFolderId: "Moved" });
+  await assert.rejects(reader.read(grant, "people.contacts.folderFollowUp", target), { code: "provider_error" });
+  await assert.rejects(reader.read(grant, "people.contacts.followUp", { contactId: folderContact }));
+  await assert.rejects(reader.read(grant, "people.contacts.folderFollowUp", { contactId, folderId }));
 });
