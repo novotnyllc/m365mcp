@@ -8,6 +8,7 @@ import { documentationSource, families, type Area, type Evidence, type Source } 
 import { extraChanges, extraReads } from "../packages/graph/src/registry.ts";
 import { resolvePending, resolveSources, trustedChanges, trustedReads, verifyCoverage, type Resolution } from "./catalog/resolution.ts";
 import { calendarEvidence, resourceEvidence, siteEvidence } from "./catalog/provenance-resources.ts";
+import { reviewGroups } from "./catalog/resolution-groups.ts";
 import { provenance } from "./catalog/provenance.ts";
 import { scope } from "./catalog/scope.ts";
 import { reference, reconcile, template, verbs, type Omission } from "./catalog/docs.ts";
@@ -280,6 +281,9 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
   const decisions = resolvePending(all.filter(d => d.kind !== "reuse" && !resourceIds.has(d.sourceId)), evidence, available);
   const reuses = all.filter(d => d.kind === "reuse");
   assert.equal(decisions.length, sources.length, "incomplete source accounting");
+  if (mode === "--groups") return {
+    ...pins, groups: reviewGroups(groups, [...decisions, ...resourceDecisions], evidence), reuses,
+  };
   if (mode === "--coverage") verifyCoverage([...decisions, ...resourceDecisions]);
   return { ...pins, decisions, resourceDecisions, reuses };
 }
@@ -302,7 +306,7 @@ async function check(stable: string, beta: string, archive: string, mode?: strin
     assert(lock.omissions?.every(s => versions.some(v => v === s.version)), "unrecognized exception version");
     const rows: Row[] = [];
     const listing: object[] = [];
-    const evidence: Evidence | undefined = mode && ["--families", "--coverage", "--resolutions", "--provenance"].includes(mode)
+    const evidence: Evidence | undefined = mode && ["--families", "--coverage", "--resolutions", "--groups", "--provenance"].includes(mode)
       ? { sources: [], pageScopes: new Map(), unsupported: new Set(), auxiliary: [], operationEvidence: new Map() } : undefined;
     const gaps: Gap[] = [];
     const results = versions.map(version => {
@@ -335,7 +339,7 @@ async function check(stable: string, beta: string, archive: string, mode?: strin
 
 if (import.meta.main) {
   const [stable, beta, archive, mode, ...extra] = process.argv.slice(2);
-  assert(stable && beta && archive && !extra.length && (!mode || ["--inventory", "--summary", "--coverage", "--families", "--resolutions", "--provenance"].includes(mode)),
-    "node scripts/catalog.ts <v1.0.yaml> <beta.yaml> <docs.tar.gz> [--inventory|--summary|--coverage|--families|--resolutions|--provenance]");
+  assert(stable && beta && archive && !extra.length && (!mode || ["--inventory", "--summary", "--coverage", "--families", "--resolutions", "--groups", "--provenance"].includes(mode)),
+    "node scripts/catalog.ts <v1.0.yaml> <beta.yaml> <docs.tar.gz> [--inventory|--summary|--coverage|--families|--resolutions|--groups|--provenance]");
   await check(stable, beta, archive, mode);
 }
