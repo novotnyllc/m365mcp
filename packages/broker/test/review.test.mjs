@@ -80,6 +80,31 @@ test('Existing program changes remain visible above unchanged details, including
   assert.doesNotMatch(visible, /will lose access|No supported reads/);
 });
 
+test('Long replacements distinguish the same service across removals, additions and changed programs', async t => {
+  const f = catalog(t);
+  const ids = Array.from({ length: 28 }, (_, n) => 'sample.' + n);
+  f.tenant.rights.push(...ids);
+  f.rights.push(...ids.map(id => ({ ...f.rights[0], id, label: id })));
+  f.restart();
+  const prior = await f.connect(['read', 'script', 'doc']);
+  const html = await (await f.review(['read', 'script', 'send', ...ids], prior.access_token)).text();
+  for (const [key, action, count] of [
+    ['remove', 'Remove immediately', 1], ['add', 'Add when the connection completes', 29],
+    ['keep', 'JavaScript access changes', 1],
+  ]) {
+    const id = 'review-' + key + '-0';
+    const name = 'Files &amp; &lt;folders&gt; (' + count + ')';
+    assert.ok(html.includes(`href="#${id}" aria-label="${name} · ${action}"`));
+    const group = section(html, key);
+    assert.ok(group.includes(`<h3 id="${id}" tabindex="-1">`));
+    assert.ok(group.includes(`${name}</span><small>${action}</small></h3>`));
+    assert.equal(group.split('<details')[0].match(/<li><strong>/g).length, count);
+  }
+  assert.ok(html.includes('href="#review-unchanged">Unchanged (1)</a>'));
+  assert.match(section(html, 'keep'), /JavaScript will lose access to.*Read &lt;document&gt;.*<details/);
+  assert.doesNotMatch(html, /bad\(\)|onload|Files & <folders>/);
+});
+
 test('Generic clients retain flat, fully visible review when no service metadata is configured', async t => {
   const f = fixture(t);
   const prior = await f.connect(['read']);

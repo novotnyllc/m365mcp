@@ -72,7 +72,7 @@ test("System appearance, keyboard selection, separate sensitive rights and exact
           await off.click();
           await mail.locator('input[value="mail.send"]').check();
           assert.deepEqual(await selected(page), ["mail.send"]);
-          assert.equal(await mail.locator("[data-state]:visible").innerText(), "Mixed");
+          assert.equal(await mail.locator("[data-state]:visible").innerText(), "Mixed · Selected 1");
           await mail.locator("[data-expand]").click();
           assert.match(await mail.innerText(), /Send new message/);
           await capture(page, tag + "-send-only");
@@ -90,7 +90,7 @@ test("System appearance, keyboard selection, separate sensitive rights and exact
           await planner.selectOption("read");
           const draft = ["tasks.planner.read", "tasks.todo.read", "tasks.todo.write"];
           assert.deepEqual(await selected(page), draft);
-          assert.equal(await tasks.locator("[data-state]:visible").innerText(), "Mixed");
+          assert.equal(await tasks.locator("[data-state]:visible").innerText(), "Mixed · Selected 3");
           await capture(page, tag + "-mixed");
           await tabTo(page, page.locator(allow));
           await page.keyboard.press("Enter");

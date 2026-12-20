@@ -142,6 +142,19 @@ pre{font:inherit;white-space:pre-wrap;tab-size:4}
 .option:has(input:checked) strong{color:var(--accent)}
 .review-section{--inset:16px}
 .review-section>p{margin:12px 0 4px;font-weight:600;font-size:.9375rem}
+.review-index h3{font-size:.9375rem;margin-top:12px}
+.service-links{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,11rem),1fr));column-gap:14px}
+.review-index a,.service-head a{display:flex;align-items:center;min-height:44px;padding-block:6px;
+  font-size:.9375rem;font-weight:550;line-height:1.35;color:var(--accent);text-underline-offset:3px}
+.review-index a:hover,.service-head a:hover{text-decoration-thickness:2px}
+.review-index>a{border-top:1px solid var(--line)}
+[data-stage=review] :is(a,[tabindex="-1"]){scroll-margin-block:14px}
+.service-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:0 14px}
+.service-head p{font-weight:600}
+.service-group .service-head{padding:4px var(--inset);background:var(--subtle);border-radius:10px 10px 0 0}
+.service-group .service-head h3{padding:6px 0}
+.service-head small{display:block;margin-top:4px;font-size:.875rem}
+.service-head a{font-size:.875rem}
 .service-group{border:1px solid var(--line);border-radius:10px;margin-top:10px;font-size:1rem}
 .service-group h3,.service-group summary{font-size:1rem;line-height:1.35;padding:12px var(--inset)}
 .service-group h3,.service-group[open] summary{background:var(--subtle);border-radius:10px 10px 0 0}

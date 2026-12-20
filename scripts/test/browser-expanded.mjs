@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { release } from "../../apps/m365/src/release-selection.ts";
 import { programRight } from "../../apps/m365/src/program-policy.ts";
-import { describeChoice } from "../../apps/m365/src/consent.ts";
+import { describeChoice, groupChoice } from "../../apps/m365/src/consent.ts";
 import { capture, launch, tabTo } from "./browser-driver.mjs";
 import { allow, checkAppearance, desktop, narrow, openGroup, phone, picker, selected } from "./browser-picker-fixture.mjs";
 
@@ -109,6 +109,98 @@ test("Full static selection and review across language and display preferences",
       await snapshot(page, tag + "-review-confirm", page.locator(allow));
     });
   }
+});
+
+test("Mixed service totals include preset reads and long reviews link to every visible service", async t => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  for (const [tag, viewport, locale, colorScheme, mixed, jump, back] of [
+    ["desktop", desktop, "en-US", "light", "Mixed · Selected", "Jump to a service", "Back to services"],
+    ["es", narrow, "es-ES", "dark", "Mixto · Seleccionadas", "Ir a un servicio", "Volver a los servicios"],
+    ["ja", narrow, "ja-JP", "dark", "混在 · 選択済み", "サービスに移動", "サービス一覧に戻る"],
+  ]) {
+    await t.test(locale, async t => {
+      const { page } = await start(t, browser, { viewport, locale, colorScheme, fontSize: tag === "ja" ? 32 : 16 });
+      for (const preset of await page.locator("[data-preset]:last-child").all()) await preset.click();
+      const photo = "people.profile.sizedPhoto";
+      const people = page.locator('[data-workload="people"]');
+      const read = people.locator('[data-preset="read"]');
+      const count = await people.locator('input:checked').count();
+      assert.ok(count > 1 && !await box(page, photo).isChecked());
+      const search = page.getByRole("searchbox");
+      await search.fill(label(photo, locale));
+      await box(page, photo).check();
+      await search.press("Escape");
+      assert.equal(await people.locator("[data-expand]").getAttribute("aria-expanded"), "false");
+      assert.equal(await read.getAttribute("aria-pressed"), "false");
+      assert.equal(await people.locator("[data-state]").innerText(), mixed + " " + (count + 1));
+      assert.equal(await people.locator("[data-summary]").innerText(), label(photo, locale));
+      await snapshot(page, tag + "-mixed", people);
+      const choices = await selected(page);
+      const chosen = rights.filter(right => choices.includes(right.id));
+      const services = Map.groupBy(chosen, right => groupChoice(right, locale).service);
+      t.diagnostic((count + 1) + " People selections, " + choices.length + " overall");
+      await page.locator(allow).click();
+      const nav = page.getByRole("navigation", { name: jump });
+      const links = nav.locator(".service-links a");
+      assert.deepEqual((await links.allTextContents()).sort(),
+        Array.from(services, ([name, group]) => name + " (" + group.length + ")").sort());
+      const rows = page.locator(".permissions > li:visible > strong");
+      assert.deepEqual((await rows.allTextContents()).sort(), chosen.map(right => describeChoice(right, locale).label).sort());
+      await snapshot(page, tag + "-nav", nav);
+      const link = links.last();
+      await tabTo(page, link);
+      await page.keyboard.press("Enter");
+      const target = page.locator(await link.getAttribute("href"));
+      assert.ok(await target.evaluate(el => el === document.activeElement));
+      assert.equal(await target.textContent(), await link.textContent());
+      await page.keyboard.press("Tab");
+      assert.equal(await page.locator("a:focus").innerText(), back);
+      await snapshot(page, tag + "-back");
+      await page.keyboard.press("Enter");
+      assert.equal(await page.locator("h2:focus").innerText(), jump);
+      await tabTo(page, nav.locator('a[href="#review-permissions"]'));
+      await page.keyboard.press("Enter");
+      assert.ok(await page.locator("#review-permissions:focus").isVisible());
+      await tabTo(page, page.locator('button[value="edit"]'));
+      await page.keyboard.press("Enter");
+      await search.waitFor();
+      assert.deepEqual(await selected(page), choices);
+      await read.click();
+      assert.deepEqual(await selected(page), choices.filter(id => id !== photo));
+      assert.ok(await people.locator("[data-state]").isHidden());
+    });
+  }
+});
+
+test("Review links work without scripts and preserve keyboard access to cancel and confirm", async t => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const { page } = await start(t, browser, { javaScriptEnabled: false, viewport: narrow });
+  await page.emulateMedia({ forcedColors: "active" });
+  const reads = page.locator('input[data-access="read"]');
+  for (let i = 0; i < 30; i++) await reads.nth(i).check();
+  await page.locator(allow).click();
+  assert.equal(await page.locator(".permissions > li:visible").count(), 30);
+  assert.equal(await page.getByRole("navigation").count(), 0);
+  await page.locator('button[value="edit"]').click();
+  await reads.nth(30).check();
+  await page.locator(allow).click();
+  assert.equal(await page.locator(".permissions > li:visible").count(), 31);
+  await tabTo(page, page.locator(".service-links a").first());
+  await page.keyboard.press("Enter");
+  assert.ok(await page.locator("h3:focus").isVisible());
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Enter");
+  assert.ok(await page.locator("#review-services:focus").isVisible());
+  await snapshot(page, "forced-nav");
+  await tabTo(page, page.locator('a[href="#review-permissions"]'));
+  await page.keyboard.press("Enter");
+  for (const value of ["edit", "cancel", "allow"]) await tabTo(page, page.locator('button[value="' + value + '"]'));
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Enter");
+  await page.getByText("Canceled", { exact: true }).waitFor();
+  assert.equal(await page.locator("body").innerText(), "Canceled");
 });
 
 test("Search counts disclosed choices even when all require administrator approval", async t => {
