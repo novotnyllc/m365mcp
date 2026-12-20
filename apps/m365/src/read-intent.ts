@@ -258,7 +258,7 @@ function mail(text: string, keys: Keys) {
   if (keys.has('locale') || /\b(date format|formato de fecha)\b|日付形式/.test(text)) return 'mail.settings.locale';
   if (keys.has('hours') && /\b(working|workday|laboral|laborales|trabajo)\b|勤務|稼働|就業/.test(text)) return 'mail.settings.hours';
   if (/\b(focused|prioritarios|prioritaria)\b|優先受信/.test(text)) return 'mail.focused.overrides';
-  if (keys.has('rule')) return single || /\b(errors?|restrictions|enabled|habilitada|errores)\b|エラー|有効/.test(text)
+  if (keys.has('rule')) return single || /\b(errors?|restrictions|enabled|disabled|habilitada|desactivada|errores)\b|エラー|有効|無効/.test(text)
     ? 'mail.rules.get' : 'mail.rules.list';
   if (keys.has('note')) {
     if (keys.has('attachment')) return 'mail.notes.attachments';
@@ -282,9 +282,10 @@ function mail(text: string, keys: Keys) {
     if (keys.has('child')) return 'mail.children';
     if (keys.has('message')) return 'mail.folderMessages';
   }
+  if (keys.has('flag')) return 'mail.messages.targets';
   if (keys.has('subscription') || keys.has('draft') && (single || keys.has('status') || /\b(still|sigue|es|si|whether)\b|かどうか/.test(text)) || keys.has('message') && (keys.has('status') || keys.has('attachment')))
     return 'mail.messages.status';
-  if (keys.has('flag') || keys.has('category')) return 'mail.messages.targets';
+  if (keys.has('category')) return 'mail.messages.targets';
   if (keys.has('thread')) return 'mail.thread';
   if (keys.has('unread')) return 'mail.unread';
 }

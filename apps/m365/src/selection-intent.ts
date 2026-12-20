@@ -18,6 +18,8 @@ const properties = {
   archived: ['isArchived'],
   online: ['availability', 'activity'],
   attachmentStatus: ['hasAttachments'],
+  readStatus: ['isRead'],
+  completion: ['completedDateTime'],
   draftStatus: ['isDraft'],
   unreadCount: ['unreadItemCount'],
   job: ['jobTitle'],
@@ -82,6 +84,11 @@ export function selectionIntent(text: string, keys: ReadonlySet<string>): Reques
     }
   }
   if (has('todo') && has('step') && timestamp) return request('tasks.todo', ['todoListId', 'todoTaskId', 'stepId'], 'checked');
+  if (has('task') && !has('step') && !has('history') && has('planner') !== has('todo') &&
+      /\b(?:complete[ds]?|done|finished|completion|completad[oa]|completo|termino|finalizad[oa])\b|完了|終わった|終了/u.test(q) &&
+      !/\b(?:tasks|cards|tareas|tarjetas)\b|一覧/.test(q))
+    return has('planner') ? request('tasks.planner', ['plannerTaskId'], 'completion') :
+      request('tasks.todo', ['todoListId', 'todoTaskId'], 'completion');
   if (has('planner') && has('task') && !has('history')) {
     if (has('assigned') && has('count')) return request('tasks.planner', ['plannerTaskId'], 'assignees');
     if (/\b(description|descripcion)\b|説明/.test(q)) return request('tasks.planner', ['plannerTaskId'], 'description');
@@ -95,6 +102,8 @@ export function selectionIntent(text: string, keys: ReadonlySet<string>): Reques
   if ((has('mail') || has('message')) && !has('note') && !has('todo') && !has('planner')) {
     if (has('folder') && has('count') && has('unread')) return request('mail', ['folderId'], 'unreadCount');
     const owner = has('folder') ? ['folderId', 'messageId'] : ['messageId'];
+    if (!many && /\b(?:been read|already read|read status|marked as read|leid[oa]|estado de lectura)\b|既読/u.test(q))
+      return request('mail', owner, 'readStatus');
     if (has('draft') && !many) return request('mail', owner, 'draftStatus');
     if (has('attachment') && (/\b(does|whether|has|have|tiene|hay|incluye|lleva)\b|有無|ある|付いて/.test(q)) &&
         !/\b(what|which|que|cuales)\b|何|どの/.test(q)) return request('mail', owner, 'attachmentStatus');
