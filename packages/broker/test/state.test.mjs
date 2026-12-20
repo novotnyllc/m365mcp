@@ -416,3 +416,57 @@ test('SF5 suppress rotated token response after revocation during alarm scheduli
   assert.equal(result.status, 400);
   assert.doesNotMatch(await result.text(), /access_token|refresh_token/);
 });
+
+test('M1 consent binds the delegated profile, ignores routing fields, limits labels and closes dispatch', async t => {
+  const f = fixture(t);
+  f.tenant.label = 'Approved tenant';
+  let retained;
+  let calls = 0;
+  f.options.profile = async (identity, dispatch) => {
+    assert.equal(identity.name, 'Second leg');
+    assert.equal(identity.nickname, f.tenant.label);
+    retained = dispatch;
+    return dispatch(token => {
+      assert.match(token, /^upstream-/);
+      return async () => {
+        calls++;
+        return { ...identity, oid: other, name: 'Display', email: 'untrusted\n@example.org' };
+      };
+    });
+  };
+  f.options.handle = async (_request, grant) => Response.json(grant.identity);
+  f.restart();
+  const login = await f.consent(await f.review(['read']));
+  const result = await f.broker.fetch(f.callback(login, { name: 'Second leg' }));
+  const code = new URL(location(result)).searchParams.get('code');
+  const grant = await (await f.exchange(code)).json();
+  const account = await (await f.call(grant.access_token)).json();
+  assert.notEqual(account.oid, other);
+  assert.equal(account.name, 'Display');
+  assert.equal(account.nickname, f.tenant.label);
+  assert.equal(account.email, undefined);
+  await assert.rejects(retained(() => async () => calls++));
+  assert.equal(calls, 1);
+});
+
+test('M1 withdrawing the invitation during profile lookup discards the result and issues no code', async t => {
+  const f = fixture(t);
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  f.options.profile = (_identity, dispatch) => dispatch(() => async () => {
+    started.resolve();
+    await release.promise;
+    return { name: 'private' };
+  });
+  const login = await f.consent(await f.review(['read']));
+  const pending = f.broker.fetch(f.callback(login));
+  await started.promise;
+  f.tenant.invited = [];
+  f.restart();
+  release.resolve();
+  const response = await pending;
+  assert.equal(response.status, 400);
+  assert.equal(location(response), null);
+  assert.doesNotMatch(await response.text(), /private/);
+  assert.equal(f.db.sql.exec("SELECT * FROM broker_records WHERE kind='code'").length, 0);
+});

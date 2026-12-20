@@ -2,6 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { Broker, type BrokerEnv } from "@m365mcp/broker/src/oauth.ts";
 import { Keyring } from "@m365mcp/broker/src/state.ts";
 import { baseScopes, rights } from "@m365mcp/graph/src/mail.ts";
+import { signInProfile } from "@m365mcp/graph/src/profile.ts";
 import { MailReader } from "@m365mcp/graph/src/transport.ts";
 import { renderChoices } from "./consent.ts";
 import { cursors } from "./cursors.ts";
@@ -19,6 +20,7 @@ export class M365Broker extends DurableObject<BrokerEnv> {
     const mail = new MailReader(grant => store(grant, "mail"), sql);
     this.#broker = new Broker(ctx.storage, env, {
       name: "Microsoft 365", audience, rights, baseScopes, renderChoices, expire, nextExpiry,
+      profile: signInProfile,
       invalidate(lineage) {
         mail.invalidate(lineage);
         purgeCursors(lineage);

@@ -39,6 +39,8 @@ export type BrokerOptions = {
   }): string;
   expire?(now: number): void;
   nextExpiry?(): number | null;
+  profile?(identity: Identity, dispatch: <T>(prepare: (bearer: string) => () => Promise<T>) => Promise<T>):
+    Promise<Pick<Identity, 'name' | 'email' | 'nickname'>>;
   invalidate?(lineage: string): void;
   approval?: {
     preview(ref: string, grant: Grant): Promise<string>;
@@ -175,6 +177,7 @@ export class Authority {
   }
 
   current(expected: Stamp) {
+    this.vault.checkPolicy(this.version);
     const family = this.vault.read<Family>('family', expected.lineage);
     requireValid(family && family.generation === expected.generation && family.revision === expected.revision &&
       family.rev === expected.rev && family.policy === this.version && family.absolute > Date.now() &&
@@ -195,6 +198,7 @@ export class Authority {
   }
 
   review(offer: Offer) {
+    this.vault.checkPolicy(this.version);
     requireValid(offer.expires > Date.now() && offer.policy === this.version);
     if (offer.prior) requireValid(this.current(offer.prior).subject === subject(offer.identity));
     return this.selection(offer.identity, offer.selected);
@@ -214,9 +218,48 @@ export class Authority {
     });
   }
 
-  issue(offer: Offer, credential: Credential) {
+  #checkConsent(offer: Offer, credential: Credential) {
     const rights = this.review(offer);
-    requireValid(rights.length && this.scopes(rights).every(scope => credential.scopes.includes(scope)));
+    requireValid(credential.expiresAt > Date.now() && rights.length &&
+      this.scopes(rights).every(scope => credential.scopes.includes(scope)));
+  }
+
+  async complete(offer: Offer, credential: Credential) {
+    const { profile } = this.options;
+    if (!profile) return this.issue(offer, credential);
+    this.#checkConsent(offer, credential);
+    const { tid, oid } = offer.identity;
+    const nickname = this.invited(offer.identity).label?.trim();
+    let active = true;
+    const check = () => {
+      requireValid(active);
+      this.#checkConsent(offer, credential);
+    };
+    try {
+      const labels = await profile({ ...offer.identity, nickname }, async prepare => {
+        check();
+        const start = prepare(credential.accessToken);
+        check();
+        const result = await start();
+        check();
+        return result;
+      });
+      check();
+      const clean = (value?: string) => typeof value === 'string' && value.length <= 254 &&
+        !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value) ? value.trim() : '';
+      const identity: Identity = { tid, oid, name: clean(labels.name) };
+      const email = clean(labels.email);
+      if (/^[^@\s]+@[^@\s]+$/.test(email)) identity.email = email;
+      const display = clean(labels.nickname);
+      if (display) identity.nickname = display;
+      return this.issue({ ...offer, identity }, credential);
+    } finally {
+      active = false;
+    }
+  }
+
+  issue(offer: Offer, credential: Credential) {
+    this.#checkConsent(offer, credential);
     const code = opaque();
     const lineage = offer.prior?.lineage ?? offer.retired?.lineage ?? opaque();
     const expires = Math.min(Date.now() + 60_000, credential.expiresAt, offer.expires);
