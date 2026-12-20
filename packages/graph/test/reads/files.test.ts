@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { trustedReads } from "../../../../scripts/catalog/resolution.ts";
-import { buildOnlyReads, itemVersions, officeReads, pendingSearchReads, reads } from "../../src/reads/files.ts";
+import { buildOnlyReads, itemVersions, officeReads, reads } from "../../src/reads/files.ts";
 
 function at(index: number) {
   const read = reads[index];
@@ -16,13 +16,13 @@ const oid = "11111111-2222-4333-8444-555555555555";
 const drive = "b!ISJs1WRro0y0EWgkUYcktDa0mE8zSlFEqFzqRn70Zwp1CEtDEBZgQICPkRbil_5Z";
 const owned = { id: drive, name: "OneDrive", driveType: "personal", owner: { user: { id: oid } } };
 
-test("seven shared Files reads, each a documented GET with Files.Read", () => {
-  assert.equal(reads.length, 7);
+test("eight shared Files reads, each a documented GET with Files.Read", () => {
+  assert.equal(reads.length, 8);
   for (const read of reads) {
     assert.equal(read.transport.method, "GET");
     assert.deepEqual(read.right.scopes, ["Files.Read"]);
   }
-  assert.equal(trustedReads(reads).length, 7);
+  assert.equal(trustedReads(reads).length, 8);
 });
 
 test("files.drives.list selects owner and driveType and projects only declared fields", () => {
@@ -101,7 +101,3 @@ test("the redirect read is build-only evidence inside the shared evidence array"
   assert.equal(trustedReads(buildOnlyReads).length, 1);
 });
 
-test("the offline search read is pending m365 pin and stays out of the shared array", () => {
-  assert.equal(pendingSearchReads.length, 1);
-  assert.equal(reads.includes(pendingSearchReads[0]!), false);
-});
