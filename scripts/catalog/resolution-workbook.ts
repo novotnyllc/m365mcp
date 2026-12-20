@@ -57,6 +57,7 @@ export function verifyWorkbookChain(consumer: Transport, registry: ReadonlyMap<s
   snapshot: "fileEvidence" | "workbookEvidence" = "workbookEvidence") {
   const root = "files.drive.root.children.list";
   const nested = "files.drive.item.children.list";
+  const named = "files.drive.root.byName.get";
   const drive = "files.drives.list";
   function producer(id: string, path: string) {
     const entry = registry.get(id);
@@ -68,7 +69,7 @@ export function verifyWorkbookChain(consumer: Transport, registry: ReadonlyMap<s
   assert(own.ownDrive === true, "unverified workbook drive");
   assert.deepEqual(own.produces, { field: "id", kind: "files.drive" });
   const seen = new Set<string>();
-  function walk(binding: { consumes?: Consumes }, rootList = false) {
+  function walk(binding: { consumes?: Consumes }, rootList = false, direct = false) {
     assert.deepEqual(binding.consumes?.driveId, { kind: "files.drive", from: [drive] }, "wrong workbook drive source");
     if (rootList) return;
     const ref = binding.consumes?.driveItemId;
@@ -76,6 +77,24 @@ export function verifyWorkbookChain(consumer: Transport, registry: ReadonlyMap<s
       "missing workbook item source");
     assert.deepEqual(ref.parents, ["driveId"], "unbound workbook item");
     for (const id of ref.from) {
+      if (id === named) {
+        assert(direct && snapshot === "fileEvidence" && consumer.operationId === "drives.GetItemsContentStream" &&
+          consumer.version === "beta" && consumer.effect === "read" && consumer.method === "GET" &&
+          ["files.textRange", "files.document.docx", "files.document.pptx", "files.document.xlsx"].includes(consumer.id),
+        "unexpected exact-name consumer");
+        const parent = producer("files.drive.root.get", "/me/drive/root");
+        assert.deepEqual(parent, { args: { driveId: "driveId" }, produces: { field: "id", kind: "files.driveRoot" },
+          consumes: { driveId: { kind: "files.drive", from: [drive] } }, rootEvidence: true, localItem: true,
+          matchArgs: { "parentReference.driveId": "driveId" } });
+        const lookup = producer(named, "/drives/{drive-id}/root:/{item-path}");
+        assert.deepEqual(lookup, { args: { driveId: "driveId", driveItemId: "driveItemId", name: "text" },
+          ids: { "drive-id": "driveId" }, produces: { field: "id", kind: "files.driveItem" },
+          consumes: { driveId: { kind: "files.drive", from: [drive] },
+            driveItemId: { kind: "files.driveRoot", from: ["files.drive.root.get"], parents: ["driveId"] } },
+          fileEvidence: true, localItem: true, matchArgs: { "parentReference.driveId": "driveId", "parentReference.id": "driveItemId" } });
+        seen.add(named);
+        continue;
+      }
       assert(id === root || id === nested, "unexpected workbook item producer");
       if (seen.has(id)) continue;
       seen.add(id);
@@ -86,8 +105,8 @@ export function verifyWorkbookChain(consumer: Transport, registry: ReadonlyMap<s
       walk(child, id === root);
     }
   }
-  walk(JSON.parse(consumer.preconditions));
-  assert(seen.has(root), "workbook item producer cycle has no root");
+  walk(JSON.parse(consumer.preconditions), false, true);
+  assert(seen.has(root) || seen.has(named) && !seen.has(nested), "workbook item producer cycle has no root");
 }
 
 // The resource key is an opaque ID from a specific list. The service also
