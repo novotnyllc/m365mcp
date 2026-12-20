@@ -114,7 +114,7 @@ test("unexpected verbs, parents, actions and documentation-only paths fail close
 });
 
 test("reviewed read pairs preserve authority, projection and request shape across versions", () => {
-  const reads = resolutions.filter(r => r.kind !== "excluded" && r.effect === "read");
+  const reads = resolutions.filter(r => r.kind !== "excluded" && r.kind !== "alias" && r.effect === "read");
   const selected = reads.filter(r => r.kind === "selected");
   assert.equal(selected.length, 45);
   const stableOnly = ["teams.tags", "teams.tagMembers"];
@@ -161,6 +161,22 @@ test("reviewed read pairs preserve authority, projection and request shape acros
   check(channel + "/messages", "ChannelMessage.Read.All", "channel-list-messages");
   check("/chats", "Chat.ReadBasic", "chat-list");
   check(chat + "/messages", "Chat.Read", "chat-list-messages");
+});
+
+test("only delegated chat listing aliases the signed-in user's chat visibility list", () => {
+  const aliases = resolutions.filter(row => row.kind === "alias");
+  assert.deepEqual(aliases.map(row => row.sourceId), ["v1.0:users.ListChats", "beta:users.ListChats"]);
+  for (const row of aliases) {
+    assert.ok(row.kind === "alias");
+    const own = resolutions.find(r => r.sourceId === row.version + ":me.ListChats");
+    assert.ok(own && (own.kind === "selected" || own.kind === "alternate"));
+    assert.equal(own.path, "/me/chats");
+    assert.equal(own.transportId, "teams.chatViews");
+    assert.equal(own.scope, "Chat.ReadBasic");
+    assert.equal(JSON.parse(own.preconditions).args, undefined);
+    assert.deepEqual(row, { ...own, target: "users", path: "/users/{user-id}/chats", sourceId: row.version + ":users.ListChats",
+      reason: row.reason, kind: "alias" });
+  }
 });
 
 test("selected actions prove separate mention authorities and one explicit forward destination", () => {

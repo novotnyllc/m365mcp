@@ -562,6 +562,12 @@ function pair(operationId: string, reason: string): Resolution[] {
   ];
 }
 
+function signedInChats(version: "v1.0" | "beta"): Resolution {
+  const reason = "The delegated user ID must be the signed-in user. Use /me/chats with the same bounded chat visibility projection and no user argument.";
+  return { ...stable("me.ListChats", reason), kind: "alias", version, sourceId: version + ":users.ListChats",
+    target: "users", path: "/users/{user-id}/chats" };
+}
+
 const lookupPurpose = new Map([
   ["teams.team.GetTeam", "Check the joined host team name and archive state."],
   ["teams.GetChannels", "Check the hosted channel identity, archive state and standard, private or shared audience."],
@@ -658,6 +664,8 @@ export const resolutions: readonly Resolution[] = [
     "Verify the reply in its exact channel thread. Both versions support reading this channel reply without OData options."),
   ...pair("me.ListChats",
     "The signed-in selector supports bounded pages of chat visibility and types without member or preview expansion."),
+  signedInChats("v1.0"),
+  signedInChats("beta"),
   ...pair("chats.ListPinnedMessages",
     "Each pin identifies a message in this chat. Use the unexpanded list without custom query options and seal the IDs."),
   ...pair("chats.ListTabs",
