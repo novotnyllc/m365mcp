@@ -4,11 +4,12 @@ Use Node 26, `npm ci --ignore-scripts`, Azure CLI and a private operator termina
 
 | Registration | Web callback | Static delegated permissions |
 | --- | --- | --- |
-| M365 | M365 origin + `/oauth/callback` | Graph `openid profile offline_access User.Read Mail.Read Mail.ReadWrite Mail.Send` |
+| M365 startup (`mail-read`) | M365 origin + `/oauth/callback` | Graph `openid profile offline_access User.Read Mail.Read` |
+| M365 expanded (`catalog`) | Same M365 callback | Startup permissions plus `Mail.ReadWrite Mail.Send` |
 | Scope Ferry | Ferry origin + `/oauth/callback` | Graph `openid profile offline_access` and the fixture API's `Fixture.Read Fixture.Write` |
 | Fixture API | None | None. Exposes two admin-only delegated scopes at `api://<backend-app-id>` |
 
-The [M365 catalog](../packages/graph/src/catalog.ts) supplies the Graph workload union. The [setup script](../scripts/setup-entra.ts) resolves enabled delegated permission IDs on the intended resource and checks the fixture definitions. Review the catalog revision together with the generated diff. There is no free-form scope option. Run `node --test scripts/setup-entra.test.ts` for the synthetic CLI checks.
+Choose the M365 row matching the actual registration. New installations use `catalog`. Existing read-only installations can stay on `mail-read` until a reviewed upgrade. The [M365 catalog](../packages/graph/src/catalog.ts) supplies the Graph workload union. The [setup script](../scripts/setup-entra.ts) resolves enabled delegated permission IDs on the intended resource and checks the fixture definitions. Review the catalog revision together with the generated diff. There is no free-form scope option. Run `node --test scripts/setup-entra.test.ts` for the synthetic CLI checks.
 
 ## Pin the operator
 
@@ -50,7 +51,9 @@ Directory replication can delay readback. On any failure stop and inspect the ex
 
 ## Choose the authorization boundary
 
-For a deployment restricted to one member, use [individual consent](individual-consent.md). Stop here before any organization-wide approval steps. The upgrade and consent procedures below are for an explicitly authorized **tenant-wide** deployment.
+An administrator can approve the entire reviewed delegated union **once per client application in each tenant**. That approval can cover an organization while the broker admits only one invited member. Keep the invitation list restricted to the intended member. Users still choose local rights from Off for each new connection. Only the selected scopes are requested at sign-in. A broader returned token gives no additional local rights.
+
+If authorization itself must be limited to one member, use [individual consent](individual-consent.md) instead. For tenant consent proceed to [admin approval](#obtain-tenant-approval-separately) unless you are expanding an existing registration.
 
 ## Upgrade an existing read-only M365 registration
 
@@ -71,28 +74,31 @@ Use this procedure only for an existing, fully configured installation of the [m
 
 ## Obtain tenant approval separately
 
-For each organization, the administrator independently confirms the publisher, tenant, client ID and the entire static union above. For an external fixture installation first provision the enterprise application for the reviewed API in that tenant. Recheck the tenant and operator there. No approval is needed for the API as a client.
-
-Use Microsoft's [tenant-wide admin consent procedure](https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/grant-admin-consent) separately for each Web application. In the home tenant, after an empty finalization diff, first check that the Azure CLI default account, subscription and tenant also match the approved target. If they differ use the Entra portal. Only with a matching default can the administrator instead explicitly run [Azure CLI admin consent](https://learn.microsoft.com/en-us/cli/azure/ad/app/permission#az-ad-app-permission-admin-consent) once per approved client. This grants **all** configured permissions. Stop for any extra permission, resource or application role.
+Prepare each Web client separately in its home tenant with the pinned setup operator. The fixture API needs no separate approval as a client. Keep other directory writers paused. Choose the manifest deliberately. Use `mail-read` for the original M365 registration or `catalog` after expansion. Ferry always uses `catalog`.
 
 ```sh
-az account show --query '{account:user.name,subscription:id,tenant:tenantId,cloud:environmentName}'
+setup_m365 --client-id "$M365_ID" --issuer "$M365_CF_ISSUER" --subject "$M365_CF_SUBJECT" --prepare-admin-consent --manifest mail-read
+setup_ferry --client-id "$FERRY_ID" --issuer "$FERRY_CF_ISSUER" --subject "$FERRY_CF_SUBJECT" --prepare-admin-consent --manifest catalog
 ```
 
-Only after comparing the default account with the approved target, run this separate authorization command.
+These read-only checks require the exact registered permissions, callback, Worker trust, service principal and resource IDs. They reject application roles, unrecognized scopes and inconsistent grants. Keep the output private.
+
+- `already-approved` with `verifiedConsent: true` means Graph returned the exact tenant grants. Skip the prompt.
+- `approval-required` means the administrator needs to approve this application. `upgrade-required` means the registered catalog has expanded beyond the original mail-read grant.
+- For either pending status, an interactive private terminal outside CI prints `adminConsentUrl`. Use the link only with the reviewed broker version that handles the `admin.` return state. Do not send, log or bookmark the URL. If the deployment lacks that handler, use the portal below.
+
+The administrator opens the link and confirms the intended directory, publisher, client and **entire** delegated permission list. Stop on any mismatch. The [Microsoft v2 admin consent request](https://learn.microsoft.com/en-us/entra/identity-platform/v2-admin-consent) uses the tenant GUID, exact client ID, registered callback and `https://graph.microsoft.com/.default`. This requests the permissions statically configured on that client across resources, including both Ferry resources. It does not select every Graph permission. The return page only directs the operator back to verification. Neither the state nor any browser response authorizes access.
+
+For a portal fallback use [Microsoft Entra admin center](https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/grant-admin-consent#grant-tenant-wide-admin-consent-in-enterprise-apps-pane). Choose the intended directory, then **Enterprise apps → All applications**. Match the client ID and enterprise application object ID (`servicePrincipalId`). Under **Security → Permissions**, review the same union and select **Grant admin consent**. Use this path for another tenant after provisioning its enterprise applications and independently matching the home registration. The service principal object IDs differ by tenant.
+
+Immediately repeat the pinned preparation in the home tenant. Require `already-approved`, `verifiedConsent: true`, an empty diff and matching IDs. For another tenant repeat the operator checks there, then verify the requested manifest in that tenant.
 
 ```sh
-az ad app permission admin-consent --subscription "$SUBSCRIPTION" --id "$APPROVED_CLIENT_ID"
+setup_entra --kind m365 --origin "$M365_ORIGIN" --client-id "$M365_ID" --verify-consent --consent tenant --manifest mail-read
+setup_entra --kind ferry --origin "$FERRY_ORIGIN" --client-id "$FERRY_ID" --backend-app-id "$BACKEND_ID" --verify-consent --consent tenant --manifest catalog
 ```
 
-Repeat the operator checks in the consenting tenant, set its subscription, tenant and operator variables, then verify the applicable grants read-only.
-
-```sh
-setup_entra --kind m365 --origin "$M365_ORIGIN" --client-id "$M365_ID" --verify-consent --consent tenant
-setup_entra --kind ferry --origin "$FERRY_ORIGIN" --client-id "$FERRY_ID" --backend-app-id "$BACKEND_ID" --verify-consent --consent tenant
-```
-
-Require exact tenant-wide grants for every listed resource. Individual grants cannot substitute. Record the approved catalog revision and ceiling privately. A missing or refused addition stays pending. Preserve existing choices within the last verified ceiling. For a withdrawal reduce the policy immediately and recheck existing grants. Before expanding permissions, review the new static manifest and serving and rollback builds, approve registration changes independently, then repeat consent verification. A broader token grants no extra local operations.
+Record the verified manifest and approved ceiling privately. A second approval is needed only for a changed required union or missing consent. A regrant can replace earlier tenant permissions, so verify **all** resources after every change. Individual grants cannot substitute for tenant consent. Leave additions disabled until verification succeeds. If approval is denied, retain previously verified access only while its grant remains valid. Reduce local policy immediately on withdrawal.
 
 ## Scope Ferry private backend
 
