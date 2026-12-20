@@ -12,8 +12,8 @@ For read-only access, require exactly one `Principal` grant for each listed reso
 
 | Client | Microsoft Graph | Fixture API |
 | --- | --- | --- |
-| M365 | `openid profile offline_access User.Read Mail.Read` | None |
-| Scope Ferry | `openid profile offline_access` | `Fixture.Read` |
+| Productivity Connector | `openid profile offline_access User.Read Mail.Read` | None |
+| Sample Workspace | `openid profile offline_access` | `Fixture.Read` |
 
 Run each applicable check after authorization and before opening access. These commands are read-only.
 
@@ -22,18 +22,18 @@ setup_entra --kind m365 --origin "$M365_ORIGIN" --client-id "$M365_ID" --verify-
 setup_entra --kind ferry --origin "$FERRY_ORIGIN" --client-id "$FERRY_ID" --backend-app-id "$BACKEND_ID" --verify-consent --consent individual-read
 ```
 
-Require `verifiedConsent: true` and `consentMode: individual-read`. Expect one grant for M365 and two for Ferry. The checks require a matching signed-in `Member`, exact resource service principals and scopes, and reject other users, duplicate grants, `AllPrincipals` and app-role assignments. On drift or incomplete directory results stop and reconcile independently. Recheck after every authorization change.
+Require `verifiedConsent: true` and `consentMode: individual-read`. Expect one grant for Microsoft 365 and two for Ferry. The checks require a matching signed-in `Member`, exact resource service principals and scopes, and reject other users, duplicate grants, `AllPrincipals` and app-role assignments. On drift or incomplete directory results stop and reconcile independently. Recheck after every authorization change.
 
-Keep the private policy's `approved` workload scopes at `User.Read` and `Mail.Read` for M365 or `Fixture.Read` for Ferry. Allow only `mail.read` or `fixture.read`, respectively. OIDC permissions stay outside the workload lists. Run the [deployment checks](setup.md#configure-and-qualify-access) with these restrictions, including runtime membership and denial for other accounts.
+Keep the private policy's `approved` workload scopes at `User.Read` and `Mail.Read` for Microsoft 365 or `Fixture.Read` for Ferry. Allow only `mail.read` or `fixture.read`, respectively. OIDC permissions stay outside the workload lists. Run the [deployment checks](setup.md#configure-and-qualify-access) with these restrictions, including runtime membership and denial for other accounts.
 
 ## Later expansion
 
-Only proceed after a separate review authorizes broader access for the same member. For an existing mail-read registration, qualify the expanded `reviewed` ceiling on serving and rollback builds before any new authorization. Keep local `approved` and `rights` read-only.
+Only proceed after a separate review authorizes broader access for the same member. Before expanding a Microsoft 365 registration, qualify the full `reviewed` ceiling on serving and rollback builds. Keep local `approved` and `rights` at their previously verified settings. For a startup registration, preview the change with the original member grant.
 
 ```sh
 setup_m365 --client-id "$M365_ID" --issuer "$M365_CF_ISSUER" --subject "$M365_CF_SUBJECT" --upgrade-from mail-read --consent individual-read
 ```
 
-Expect a single registration change adding `Mail.ReadWrite` and `Mail.Send`. Follow the [digest review and readback procedure](setup.md#register-and-review) only for that approved change. Require the original member grant fingerprint to remain unchanged and verify read access again. The upgrade cannot approve new permissions.
+For a complete mail-only registration, first verify the member grant with `--verify-consent --consent individual-catalog --manifest mail` and use `--upgrade-from mail --consent individual-catalog` in the preview. Review the [entire target union, additions, digest and readback](setup.md#upgrade-an-existing-microsoft-365-registration). Require the original member grant fingerprint to remain unchanged and verify the original access again. The registration change cannot approve new permissions.
 
-After independent authorization, repeat the relevant verification command with `--consent individual-catalog` only to verify the **entire** reviewed catalog. For M365 that adds both mail permissions. For Ferry it adds `Fixture.Write` on the fixture alone. Extra or missing scopes fail verification. Enable only separately approved local rights after verification. Existing connections retain their original choices. Keep the wider reviewed response ceiling on rollback so previously approved extra scopes cannot break renewal.
+After independent authorization, repeat the relevant verification command with `--consent individual-catalog` only to verify the **entire** reviewed catalog. For Microsoft 365 omit `--manifest mail` to check the active catalog, including every scope listed in the preview. For Ferry it adds `Fixture.Write` on the fixture alone. Extra or missing scopes fail verification. Enable only separately approved local rights after verification. Existing connections retain their original choices. Keep the wider reviewed response ceiling on rollback so previously approved extra scopes cannot break renewal.
