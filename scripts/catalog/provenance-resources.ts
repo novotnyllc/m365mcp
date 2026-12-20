@@ -179,3 +179,18 @@ export function placeEvidence(version: string, page: string, { sources, pageScop
     return { pageId, templateId, example, source };
   });
 }
+
+// The HTTP table covers item and path selectors. The request example is the
+// only proof here for the signed-in user's own root, without any drive ID.
+export function ownRootEvidence(page: string, { sources, pageScopes }: Evidence) {
+  const pageId = "v1.0:api/driveitem-get.md";
+  const example = "get-drive-root";
+  const request = "GET /me/drive/root";
+  const block = ['<!-- { "blockType": "request", "name": "get-drive-root", "tags": "service.graph" }-->',
+    "", "```msgraph-interactive", request, "```"].join("\n");
+  assert(page.split(block).length === 2 && pageScopes.get(pageId)?.includes("Files.Read"),
+    "missing signed-in drive root example or delegated permission");
+  const source = documentationSource("v1.0", "driveitem-get", ["Files.Read"], { topic: "Files", subgroup: "root", request });
+  assert(!sources.some(s => s.version === "v1.0" && s.method === "GET" && s.path === source.path), "root already indexed");
+  return { pageId, example, source };
+}
