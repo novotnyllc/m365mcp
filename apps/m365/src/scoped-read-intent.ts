@@ -90,12 +90,12 @@ function sharing(q: string) {
   const role = /\b(?:roles?|roles? de acceso)\b|ロール/.test(q);
   if (!file && !/\b(?:sharing indicator|compartido un elemento|sharing roles|roles de acceso compartido)\b|項目の共有状況|共有ロール/.test(q)) return;
   if (/\b(?:teams|sharepoint|outlook|mail|todo|to do|correo|onenote|calendar)\b|チーム|メール|予定表/.test(q)) return;
-  if (/\b(?:who|whose|names?|links?|users?|recipients?|quien(?:es)?|nombres?|usuarios?|enlaces?)\b|誰|リンク|名前|ユーザー/.test(q)) return null;
+  if (/\b(?:who|whose|names?|links?|users?|recipients?|quien(?:es)?|nombres?|usuarios?|enlaces?)\b|誰(?!かと共有され)|リンク|名前|ユーザー/.test(q)) return null;
   // The service only returns role names. Never imply those are an
   // individual's permissions or an exhaustive list of recipients.
   if (role && /['’]s\b|@|\b(?:their|his|her|for (?!the |this |my |a )|de (?!acceso\b|uso\b|mi\b|un\b|la\b|este\b|esta\b|onedrive\b))|(?:さん|氏|人|個人|自分|私)の|に付与/.test(q)) return null;
   if (role) return 'files.sharing.roles';
-  if (/\b(?:indicator|marker|status|marked|is (?:this|that)|esta compartid\w*|se ha compartido)\b|共有(?:状態|状況)/.test(q)) return 'files.sharing.status';
+  if (/\b(?:indicator|marker|status|marked|is (?:this|that)|esta compartid\w*|se ha compartido)\b|共有(?:状態|状況|されて(?:い)?る|されていますか)/.test(q)) return 'files.sharing.status';
 }
 
 export function scopedRead(text: string) {
