@@ -110,11 +110,8 @@ export function noteEvidence(version: string, page: string, { sources, pageScope
     row.operationId === "me.onenote.GetPagesContent" && !row.documentation.length && !row.scopes.length &&
     section?.split("\n").includes("GET /me/onenote/pages/{id}/content[?includeIDs=true]") &&
     pageScopes.get(key)?.includes("Notes.Read"), "review changed OneNote content evidence");
-  const scopes = ["Notes.Read"];
-  if (version === "v1.0") {
-    assert(pageScopes.get(key)?.includes("Notes.Read.All"), "review shared page content permission");
-    scopes.push("Notes.Read.All");
-  }
+  assert(pageScopes.get(key)?.includes("Notes.Read.All"), "review shared page content permission");
+  const scopes = ["Notes.Read", "Notes.Read.All"];
   return { page: key, source: { ...row, documentation: ["page-get"], scopes } };
 }
 

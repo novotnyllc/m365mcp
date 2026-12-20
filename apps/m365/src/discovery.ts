@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { reachable } from '@m365mcp/broker/src/grants.ts';
 import type { Grant, Right } from '@m365mcp/broker/src/oauth.ts';
 import { GraphError, type Operation } from '@m365mcp/graph/src/mail.ts';
+import { referenceExample } from '@m365mcp/graph/src/reference-format.ts';
 import { operations, rights } from '@m365mcp/graph/src/catalog.ts';
 import { selectionIntent, propertyScore } from './selection-intent.ts';
 import { readIntent } from './read-intent.ts';
@@ -57,13 +58,13 @@ const continuation = z.strictObject({
 
 const hints: Record<string, [string, unknown]> = {
   'mail.search': ['find search mention mentioning mentions containing invoice invoices buscar encontrar busca encuentra sobre factura facturas 検索 探して 含む 請求書', { query: 'invoice', limit: 5 }],
-  'mail.get': ['read open text body contents leer léeme abrir abre texto cuerpo contenido 本文 開いて 読んで 内容', { id: 'messageId' }],
+  'mail.get': ['read open text body contents leer léeme abrir abre texto cuerpo contenido 本文 開いて 読んで 内容', { id: referenceExample }],
   'mail.unread': ['unread sin_leer no_leídos no_leído 未読', { limit: 5 }],
-  'mail.thread': ['conversation conversations exchange thread chain correspondence hilo intercambio conversación conversaciones 会話 スレッド やり取り 履歴', { id: 'conversationId' }],
+  'mail.thread': ['conversation conversations exchange thread chain correspondence hilo intercambio conversación conversaciones 会話 スレッド やり取り 履歴', { id: referenceExample }],
   'mail.list': ['latest recent newest new list últimos recientes nuevos lista 最近 届いた 最新 一覧', { limit: 5 }],
   'mail.folders': ['folders folder carpetas carpeta フォルダ', { limit: 5 }],
-  'mail.children': ['subfolders child nested underneath under subcarpetas anidadas dentro_de サブフォルダ 子フォルダ フォルダの下 下位', { id: 'folderId' }],
-  'mail.folderMessages': ['folder carpeta フォルダ in_folder in_a_folder in_the_folder de_una_carpeta en_carpeta フォルダ内 フォルダー内', { id: 'folderId', limit: 5 }],
+  'mail.children': ['subfolders child nested underneath under subcarpetas anidadas dentro_de サブフォルダ 子フォルダ フォルダの下 下位', { id: referenceExample }],
+  'mail.folderMessages': ['folder carpeta フォルダ in_folder in_a_folder in_the_folder de_una_carpeta en_carpeta フォルダ内 フォルダー内', { id: referenceExample, limit: 5 }],
 };
 
 const mail: Option = {
@@ -165,6 +166,67 @@ const guidance = {
     clarify: 'アクセスを変更する前に必要な項目を確認してください。',
   },
 };
+
+const mailReferences = {
+  en: {
+    temporary: 'Replace each ref_ placeholder with a result from this connection. References expire within 10 minutes.',
+    guest: 'In JavaScript use only fresh references from authorized reads. Change receipts cannot supply them.',
+    message: 'Use a message id from mail.list, mail.search or another message result.',
+    conversation: 'For id, use conversationId from a mail.list or mail.search result.',
+    folder: 'Use a folder id from mail.folders or mail.children.',
+    destination: 'Use a separate folder id from mail.folders or mail.children for destinationId.',
+    missing: 'No destination folder lookup is available with this access.',
+    receipt: 'A completed change can also return a new id.',
+    prior: 'Use the id returned by a completed change on this connection.',
+    draft: 'The selected message must be a draft.',
+  },
+  es: {
+    temporary: 'Sustituye cada ejemplo ref_ por una referencia de esta conexión. Caduca en 10 minutos o antes.',
+    guest: 'En JavaScript usa solo referencias recientes de consultas autorizadas. Los recibos de cambios no sirven.',
+    message: 'Usa el id de un mensaje de mail.list, mail.search u otro resultado de correo.',
+    conversation: 'Para id, usa el valor de conversationId de un resultado de mail.list o mail.search.',
+    folder: 'Usa el id de una carpeta de mail.folders o mail.children.',
+    destination: 'Para destinationId, usa el id de una carpeta de mail.folders o mail.children.',
+    missing: 'Este acceso no permite buscar la carpeta de destino.',
+    receipt: 'Un cambio completado también puede devolver un nuevo id.',
+    prior: 'Usa el id devuelto por un cambio completado en esta conexión.',
+    draft: 'El mensaje elegido debe ser un borrador.',
+  },
+  ja: {
+    temporary: '例の ref_ はこの接続の結果から取得した参照に置き換えてください。有効期間は最長 10 分です。',
+    guest: 'JavaScript では許可された読み取りで得た新しい参照だけを使います。変更の実行結果の参照は使えません。',
+    message: 'mail.list や mail.search などの結果からメッセージの id を使います。',
+    conversation: 'id には mail.list または mail.search の結果の conversationId を使います。',
+    folder: 'mail.folders または mail.children の結果のフォルダーの id を使います。',
+    destination: 'destinationId には mail.folders または mail.children の結果のフォルダーの id を使います。',
+    missing: '現在のアクセス権では移動先のフォルダーを検索できません。',
+    receipt: '完了した変更の結果からも新しい id を取得できる場合があります。',
+    prior: 'この接続で完了した変更の結果の id を使います。',
+    draft: '選択するメッセージは下書きである必要があります。',
+  },
+};
+
+// An approved draft creation can supply a reference even without mailbox reads.
+// Never suggest reading folders or messages to a grant without those operations.
+function mailReferenceHelp(op: string, choices: Choice[], language: Language, program: boolean): string[] {
+  const text = mailReferences[language];
+  const readHelp = (source: string) => [text.temporary, source, ...(program ? [text.guest] : [])];
+  switch (op) {
+    case 'mail.children':
+    case 'mail.folderMessages': return readHelp(text.folder);
+    case 'mail.thread': return readHelp(text.conversation);
+    case 'mail.get': return readHelp(text.message);
+    case 'mail.move':
+    case 'mail.createReply':
+    case 'mail.editDraft': {
+      const read = choices.some(c => c.right.id === mail.right.id && c.status === 'on');
+      return [text.temporary, ...(read ? [text.message, text.receipt] : [text.prior]),
+        ...(op === 'mail.editDraft' ? [text.draft] : []),
+        ...(op === 'mail.move' ? [read ? text.destination : text.missing] : [])];
+    }
+    default: return [];
+  }
+}
 
 function row(choice: Choice, lang: Language) {
   return [choice.right.id, choice.labels[lang], choice.status].join(' ');
@@ -505,6 +567,7 @@ export function createDiscovery(additions: readonly Option[], search?: Search, p
           signature(action, locale),
           `requires ${choice.right.id} ${[...choice.right.scopes, ...(choice.right.requiresRights ?? [])].join(' ')}`,
           `args ${argumentSchema(action, choices)}`,
+          ...mailReferenceHelp(action.op, choices, locale, mailProgram),
           ...(action.effect === 'read' ? [] : [guidance[locale].intent]),
           ...((mailProgram || typedProgram) && action.js ? [
             'JavaScript {rev,reads,code} — declare 1–8 distinct read op IDs. Async body ≤8192 UTF-8 bytes, no import or export keywords.',

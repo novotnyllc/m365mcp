@@ -1,3 +1,4 @@
+import { referencePattern } from "@m365mcp/graph/src/references.ts";
 import { PROGRAM_SEAL } from "../../apps/m365/src/program-version.ts";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -67,6 +68,10 @@ return {data:n};`;
     let cursor;
     do {
       const page = await execute({ op, args: { limit: 5 }, cursor });
+      for (const item of page.items) {
+        assert.match(item.id, referencePattern);
+        assert.match(item.conversationId, referencePattern);
+      }
       count += page.items.filter(item => {
         const time = Date.parse(item.receivedDateTime);
         return time >= Date.UTC(2026, 11, 14) && time < Date.UTC(2026, 11, 21);
@@ -83,6 +88,10 @@ return {data:n};`;
   return { count, complete, providerCalls: offsets.length, elapsed: client.elapsedMs(), ...journey(client.frames, prompt, answer) };
 }
 
+function withoutTokenCounts(result) {
+  return JSON.stringify(result, (key, value) => key === "tokens" ? undefined : value);
+}
+
 export async function compare(timing = false) {
   const offsets = [];
   const runtime = await setup(offsets);
@@ -96,15 +105,22 @@ export async function compare(timing = false) {
           const { elapsed, ...result } = await run(runtime, offsets, path === "program", partial);
           if (!i) pair[path] = result;
           else {
-            assert.deepEqual(result, pair[path]);
-            samples[path].push(elapsed);
+            // Opaque references have a fixed wire length and variable tokenization.
+            assert.equal(withoutTokenCounts(result), withoutTokenCounts(pair[path]));
+            samples[path].push({ result, elapsed });
           }
         }
       }
-      if (timing) for (const [path, times] of Object.entries(samples)) {
-        times.sort((a, b) => a - b);
-        pair[path].milliseconds = { samples: times.length, p50: times[9], p95: times[18] };
+      if (timing) for (const [path, trials] of Object.entries(samples)) {
+        const times = trials.map(trial => trial.elapsed).sort((a, b) => a - b);
+        const byTokens = trials.map(trial => trial.result).sort((a, b) => a.throughAnswer.tokens - b.throughAnswer.tokens);
+        pair[path] = {
+          ...byTokens[9],
+          tokenRange: [byTokens[0].throughAnswer.tokens, byTokens[19].throughAnswer.tokens],
+          milliseconds: { samples: times.length, p50: times[9], p95: times[18] },
+        };
       }
+      if (timing) assert.ok(pair.program.tokenRange[1] < pair.direct.tokenRange[0]);
       assert.ok(pair.program.throughAnswer.tokens < pair.direct.throughAnswer.tokens);
       results[partial ? "partial" : "full"] = pair;
     }
@@ -115,6 +131,6 @@ export async function compare(timing = false) {
 }
 
 if (import.meta.main) console.log(JSON.stringify({
-  scope: "Local workerd, synthetic provider. o200k_base over JSON-RPC, prompt and scripted answer. Warm runtime, fresh guest. Sum of HTTP round trips through body reads, excluding tokenization. One warmup then 20 alternating paired trials per scenario.",
+  scope: "Local workerd, synthetic provider. o200k_base over JSON-RPC, prompt and scripted answer. Warm runtime, fresh guest. Sum of HTTP round trips through body reads, excluding tokenization. One warmup then 20 alternating paired trials per scenario. Representative frame sizes come from the lower median through-answer token count. The range covers all measured trials.",
   ...await compare(true),
 }, null, 2));

@@ -30,8 +30,12 @@ async function start(t, browser, options) {
 }
 
 async function measure(t, page, name) {
-  const height = await page.evaluate(() => document.documentElement.scrollHeight);
-  t.diagnostic(name + " height " + height + " CSS px");
+  const [height, footer] = await page.evaluate(() => {
+    const actions = document.querySelector("footer");
+    return [document.documentElement.scrollHeight,
+      getComputedStyle(actions).position === "sticky" ? actions.offsetHeight : 0];
+  });
+  t.diagnostic(name + " height " + height + " CSS px, sticky footer " + footer + " CSS px");
 }
 
 test("Full static selection and review across language and display preferences", async t => {
@@ -40,7 +44,9 @@ test("Full static selection and review across language and display preferences",
   t.diagnostic(release.rights.length + " rights plus " + programs.length + " optional programs");
   for (const [tag, viewport, locale, colorScheme] of [
     ["desktop", desktop, "en-US", "light"],
+    ["desktop-dark", desktop, "en-US", "dark"],
     ["phone", phone, "en-US", "dark"],
+    ["phone-light", phone, "en-US", "light"],
     ["es", narrow, "es-ES", "light"],
     ["ja", narrow, "ja-JP", "dark"],
   ]) {
@@ -80,7 +86,8 @@ test("Full static selection and review across language and display preferences",
       await snapshot(page, tag + "-planner-reads", details.locator("summary"));
       await tasks.locator("[data-expand]").click();
       for (const area of ["calendar", "files"]) await openGroup(page, area);
-      for (const id of ["calendar.groups.list", "calendar.shared.calendars", "calendar.shared.programs",
+      assert.equal(await box(page, "calendar.shared.programs").count(), 0);
+      for (const id of ["calendar.groups.list", "calendar.shared.calendars", "calendar.groups.programs",
         "files.drives.list", "files.drive.root.children.list", "files.document.docx"]) {
         await box(page, id).check();
       }
@@ -89,9 +96,13 @@ test("Full static selection and review across language and display preferences",
       assert.equal(choices.length, 7);
       await page.locator(allow).click();
       await measure(t, page, tag + " seven-choice review");
-      const labels = await page.locator(".permissions li strong").allTextContents();
+      const section = page.locator('[data-review="selected"]');
+      const labels = await section.locator(".permissions > li:visible > strong").allTextContents();
       assert.deepEqual(labels.sort(), rights.filter(r => choices.includes(r.id)).map(r => describeChoice(r, locale).label).sort());
       await snapshot(page, tag + "-review");
+      const coverage = section.locator(".coverage li");
+      assert.deepEqual(await coverage.allTextContents(), [label("calendar.groups.list", locale)]);
+      await snapshot(page, tag + "-review-program", coverage);
       await snapshot(page, tag + "-review-content", page.getByText(label("files.document.docx", locale), { exact: true }));
       await snapshot(page, tag + "-review-confirm", page.locator(allow));
     });
@@ -173,10 +184,19 @@ test("Static catalog approval and reconnection preserve only the confirmed choic
   await snapshot(page, "replacement", box(page, "files.document.docx"));
   await page.locator(allow).click();
   const diff = await page.locator("main").innerText();
-  assert.match(diff, /Remove immediately[\s\S]*Send new message[\s\S]*Read Word document/);
-  assert.match(diff, /Add when the connection completes[\s\S]*Read PowerPoint slides/);
-  assert.match(diff, /Run JavaScript .*Read saved documents · Read PowerPoint slides/);
+  assert.match(diff, /Remove immediately/);
+  assert.match(diff, /Add when the connection completes/);
+  const changed = key => page.locator('[data-review="' + key + '"] .permissions > li:visible > strong').allTextContents();
+  // With no common document read, JavaScript access lapses immediately and must be granted anew.
+  const script = label("files.document.programs", "en-US");
+  assert.deepEqual((await changed("remove")).sort(), ["Read Word document", script, "Send new message"]);
+  assert.deepEqual((await changed("add")).sort(), ["Read PowerPoint slides", script]);
+  assert.match(diff, /Some actions appear twice/);
+  const removed = page.locator('[data-review="remove"] .coverage li');
+  assert.deepEqual(await removed.allTextContents(), ["Read Word document"]);
+  assert.deepEqual(await page.locator('[data-review="add"] .coverage li').allTextContents(), ["Read PowerPoint slides"]);
   await snapshot(page, "replacement-review");
+  await snapshot(page, "replacement-program", removed);
   await snapshot(page, "replacement-confirm", page.locator(allow));
   await page.getByRole("button", { name: "Remove and continue" }).click();
   const next = await connected();
@@ -187,21 +207,56 @@ test("Static catalog approval and reconnection preserve only the confirmed choic
     "files.drive.root.children.list", "files.drives.list"]);
 });
 
-test("The largest prior grant fits a real browser form and review", async t => {
+test("Changes to retained program access are visible without expanding unchanged choices", async t => {
   const browser = await launch();
   t.after(() => browser.close());
-  const { page, connected } = await start(t, browser, { viewport: desktop, prior: ids });
-  assert.deepEqual(await selected(page), ids);
-  assert.equal(await page.locator('input[aria-invalid="true"]').count(), 0);
-  await measure(t, page, "all selected");
-  await snapshot(page, "all-selected");
+  const prior = ["files.drives.list", "files.drive.root.children.list", "files.document.docx",
+    "files.document.xlsx", "files.document.programs"];
+  const { page } = await start(t, browser, { prior, viewport: phone, colorScheme: "dark" });
+  await box(page, "files.document.pptx").check();
+  await box(page, "files.document.docx").uncheck();
   await page.locator(allow).click();
-  assert.equal(await page.locator(".permissions li").count(), ids.length);
-  await measure(t, page, "all selected review");
-  await snapshot(page, "all-review");
-  await snapshot(page, "all-confirm", page.locator(allow));
-  await page.locator(allow).click();
-  assert.deepEqual((await connected()).rights.sort(), ids);
+  const kept = page.locator('[data-review="keep"]');
+  assert.equal(await kept.locator("details[open]").count(), 0);
+  const coverage = kept.locator(".coverage:visible");
+  assert.equal(await coverage.count(), 2);
+  assert.match(await coverage.first().innerText(), /JavaScript will lose access to[\s\S]*Read Word document/);
+  assert.match(await coverage.last().innerText(), /JavaScript can use[\s\S]*Read PowerPoint slides.*New/);
+  assert.ok((await coverage.last().innerText()).includes("Read saved Excel values"));
+  await snapshot(page, "retained-program", coverage.first());
+  await snapshot(page, "retained-confirm", page.locator(allow));
+});
+
+test("A full unchanged grant can be inspected by service and submitted intact", async t => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  for (const [size, viewport] of [["desktop", desktop], ["phone", narrow]]) {
+    await t.test(size, async t => {
+      const { page, connected } = await start(t, browser, { viewport, prior: ids });
+      assert.deepEqual(await selected(page), ids);
+      assert.equal(await page.locator('input[aria-invalid="true"]').count(), 0);
+      await measure(t, page, size + " all selected");
+      await snapshot(page, size + "-all-selected");
+      await page.locator(allow).click();
+      const kept = page.locator('[data-review="keep"]');
+      assert.equal(await kept.locator(".permissions > li").count(), ids.length);
+      const summaries = kept.locator("details.service-group > summary");
+      assert.equal(await summaries.count(), 10);
+      assert.equal(await kept.locator("details[open]").count(), 0);
+      await measure(t, page, size + " all selected review");
+      await snapshot(page, size + "-all-review");
+      await tabTo(page, summaries.first());
+      await page.keyboard.press("Enter");
+      assert.ok(await kept.locator(".permissions > li:visible").count() > 0);
+      await snapshot(page, size + "-all-inspect", summaries.first());
+      await page.keyboard.press("Enter");
+      await tabTo(page, page.locator(allow));
+      await snapshot(page, size + "-all-confirm");
+      await page.keyboard.press("Enter");
+      await page.getByText("Connected", { exact: true }).waitFor();
+      assert.deepEqual((await connected()).rights.sort(), ids);
+    });
+  }
 });
 
 test("Removing a prerequisite reopens the affected calculation and identifies its scope", async t => {
@@ -236,7 +291,7 @@ test("Removing a prerequisite reopens the affected calculation and identifies it
   await source.check();
   await page.locator(allow).click();
   const text = await page.locator("main").innerText();
-  assert.equal(await page.locator(".permissions li").count(), 3);
+  assert.equal(await page.locator(".permissions > li").count(), 3);
   assert.match(text, /Files\.ReadWrite/);
   assert.match(text, /temporary session (?:without saving changes|that never saves)/);
   await snapshot(page, "excel-review", page.getByText("Calculate abs", { exact: true }));
@@ -289,9 +344,10 @@ test("Delegated Inbox, directory lookup, sending and programs are independent ch
   await page.locator(allow).click();
   const text = await page.locator("main").innerText();
   for (const scope of ["Mail.Read.Shared", "User.Read.All", "Mail.Send"]) assert.ok(text.includes(scope));
-  assert.match(text, /JavaScript programs can read your mail/);
+  assert.deepEqual(await page.locator(".coverage li").allTextContents(), ["Read mail"]);
   assert.doesNotMatch(text, /Check a delegated Inbox message/);
   await snapshot(page, "delegated-review");
+  await snapshot(page, "delegated-program", page.locator(".coverage li"));
   await snapshot(page, "delegated-review-inbox", page.getByText("Check a delegated Inbox", { exact: true }));
   await snapshot(page, "delegated-confirm", page.locator(allow));
   await page.locator(allow).click();

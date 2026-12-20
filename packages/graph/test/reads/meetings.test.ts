@@ -19,6 +19,29 @@ const leaks = { joinWebUrl: "https://teams.example/join", chatInfo: { threadId: 
 const artifact = (id: string) => ({ id, createdDateTime: time, endDateTime: null });
 const report = { id: reportId, meetingStartDateTime: time, meetingEndDateTime: time, totalParticipantCount: 3 };
 const ref = /^ref_[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{22}$/;
+// Exact keys and values injected into provider responses. Opaque references are random, so
+// substring checks would reject legitimate output; only exact keys and values count as leaks.
+const injected = { ...leaks, passcode: "secret", isPasscodeRequired: true, tenantId: "t", "@odata.type": "#x", id: "hidden" };
+function leaves(value: unknown, keys: Set<string>, values: Set<unknown>) {
+  if (Array.isArray(value)) for (const item of value) leaves(item, keys, values);
+  else if (value && typeof value === "object") {
+    for (const [key, item] of Object.entries(value)) {
+      keys.add(key);
+      leaves(item, keys, values);
+    }
+  } else if (typeof value === "string") values.add(value);
+}
+const forbiddenKeys = new Set<string>();
+const forbiddenValues = new Set<unknown>(["dir"]);
+leaves(injected, forbiddenKeys, forbiddenValues);
+forbiddenKeys.delete("id");
+function leaked(page: unknown) {
+  const keys = new Set<string>();
+  const values = new Set<unknown>();
+  leaves(page, keys, values);
+  return [...[...keys].filter(key => forbiddenKeys.has(key) || key.startsWith("@")).map(key => "key " + key),
+    ...[...values].filter(value => forbiddenValues.has(value)).map(value => "value " + String(value))];
+}
 
 function fixture(t: TestContext) {
   const db = new DatabaseSync(":memory:");
@@ -48,7 +71,7 @@ function fixture(t: TestContext) {
     assert.equal(calls[before]?.method, "GET");
     assert.equal(url.origin + url.pathname, "https://graph.microsoft.com/v1.0" + path, op);
     assert.deepEqual(Object.fromEntries(url.searchParams), query, op);
-    assert.doesNotMatch(JSON.stringify(page), /https?:|secret|upn|@odata|pat@|WEBVTT|tollNumber|19:x|PasscodeRequired/, op);
+    assert.deepEqual(leaked(page), [], op);
     return page;
   }
   async function denied(op: string, args: object, code = "invalid_arguments", allowed = grant) {
@@ -196,4 +219,16 @@ test("transcript text needs a transcript reference from the same meeting and ret
   await denied("meetings.transcripts.content", { meetingId: otherRef, transcriptId: transcriptRef });
   await denied("meetings.transcripts.content", { meetingId: meetingRef, transcriptId: transcriptRef, format: "text" });
   assert.equal(reads.some(r => /recordings\/\{[^}]+\}\/content/.test(r.transport.path)), false);
+});
+test("leak checks match exact injected keys and values, not fragments of opaque references", () => {
+  const marker = "ref_" + "a".repeat(30) + ".j4SSrS7upnMuUYJt8DMASw";
+  assert.match(marker, ref);
+  assert.deepEqual(leaked({ items: [{ id: marker, subject: "https in a subject", note: "secretly" }], complete: true }), []);
+  assert.deepEqual(leaked({ items: [{ id: marker, participants: { organizer: { upn: "x" } } }] }),
+    ["key participants", "key organizer", "key upn"]);
+  assert.deepEqual(leaked({ items: [{ subject: "https://teams.example/join", meta: { "@odata.etag": "e" } }] }),
+    ["key @odata.etag", "value https://teams.example/join"]);
+  for (const key of ["joinWebUrl", "passcode", "isPasscodeRequired", "emailAddress", "tenantId", "recordingContentUrl",
+    "transcriptContentUrl", "content", "meetingOrganizer", "tollNumber", "upn"]) assert.ok(forbiddenKeys.has(key), key);
+  assert.equal(forbiddenKeys.has("id"), false);
 });

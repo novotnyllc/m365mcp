@@ -1,7 +1,8 @@
 import { z } from "zod";
-import { GraphError, id, object, type Operation } from "./mail.ts";
+import { referenceExample, referencePattern } from "./reference-format.ts";
+import { GraphError, object, type Operation } from "./mail.ts";
 
-const target = z.string().regex(id).describe("Message ID from a mail result.");
+const target = z.string().regex(referencePattern).describe("Temporary message reference.");
 const line = z.string().max(255).regex(/^[^\p{Cc}\p{Cs}]*$/u);
 const text = z.string().max(16_384).regex(/^(?:[^\p{Cc}\p{Cs}]|[\n\t\r])*$/u);
 export const address = z.email().max(254);
@@ -22,27 +23,28 @@ const composeParams = "to:string[],subject:string,body:string,cc?:string[],bcc?:
 
 const contracts = [
   { op: "mail.move", topic: "mail.filing", label: { en: "File mail", es: "Mover correo", ja: "メールを移動" },
-    description: "Move one message to a folder in your mailbox. Return the new message ID.",
-    params: "id:string,destinationId:string", example: { id: "messageId", destinationId: "folderId" },
-    schema: z.strictObject({ id: target, destinationId: z.string().regex(id).describe("Folder ID from mail.folders or mail.children.") }) },
+    description: "Move one message to a folder in your mailbox. Return a temporary reference to the moved message.",
+    params: "id:string,destinationId:string", example: { id: referenceExample, destinationId: referenceExample },
+    schema: z.strictObject({ id: target, destinationId: z.string().regex(referencePattern).describe("Temporary destination folder reference.") }) },
   { op: "mail.createDraft", topic: "mail.drafts", label: { en: "Create new drafts", es: "Crear borradores", ja: "下書きを新規作成" },
     description: "Create a new plain-text draft in Outlook. Send it manually in Outlook.",
     params: composeParams, example: message, schema: compose },
   { op: "mail.createReply", topic: "mail.drafts", label: { en: "Draft replies", es: "Redactar respuestas", ja: "返信の下書きを作成" },
     description: "Create a reply in the original conversation. Send it manually in Outlook.",
-    params: "id:string,body:string", example: { id: "messageId", body: "Thank you!" },
+    params: "id:string,body:string", example: { id: referenceExample, body: "Thank you!" },
     schema: z.strictObject({ id: target, body: text.min(1) }) },
   { op: "mail.editDraft", topic: "mail.drafts", label: { en: "Edit existing drafts", es: "Editar borradores", ja: "既存の下書きを編集" },
-    description: "Edit a draft in place. It stays unsent. A simultaneous Outlook save may be lost.",
+    description: "Edit an unsent draft in place with If-Match. Stale changes were tested for subject edits only. Unsynced saves may overwrite changes.",
     params: "id:string,subject?:string,to?:string[],cc?:string[],bcc?:string[],body?:{find:string,replace:string}",
-    example: { id: "draftId", body: { find: "Dear Pat", replace: "Hi Pat" } }, schema: edit },
+    example: { id: referenceExample, body: { find: "Dear Pat", replace: "Hi Pat" } }, schema: edit },
   { op: "mail.send", topic: "mail.outbound", label: { en: "Send new message", es: "Enviar mensaje nuevo", ja: "新規メールを送信" },
     description: "Send a new plain-text message. Existing drafts must be sent manually in Outlook.",
     params: composeParams, example: message, schema: compose },
 ] as const;
 
 export const effectRights = contracts.map(({ op, label, description, schema }) => ({
-  id: op, revision: op === "mail.createReply" || op === "mail.editDraft" ? "2" : "1", effect: op === "mail.send" ? "send" as const : "write" as const,
+  id: op, revision: op === "mail.createReply" || op === "mail.editDraft" ? "3" : op === "mail.send" ? "1" : "2",
+  effect: op === "mail.send" ? "send" as const : "write" as const,
   label: label.en, description, scopes: [op === "mail.send" ? "Mail.Send" : "Mail.ReadWrite"],
   limits: z.toJSONSchema(schema, { override: ({ jsonSchema }) => { delete jsonSchema.description; } }),
 }));

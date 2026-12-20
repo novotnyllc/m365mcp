@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { EffectOutcome, EffectPlan, EffectReview } from "./effects.ts";
 import { GraphError, id, object } from "./mail.ts";
+import { confirmsNoteText } from "./reads/onenote-text.ts";
 import { referenceExample, referencePattern, type Consumes } from "./references.ts";
 import { backoff, graphObject, type GraphGrant, type MailReader } from "./transport.ts";
 
@@ -56,15 +57,26 @@ function rejected(response: Response): EffectOutcome {
   return { status: "Unknown" };
 }
 
-async function outcome(response: Response, status: number, title: string | undefined, sectionId: string): Promise<EffectOutcome> {
+function matchesNotebook(parent: unknown, notebookId: string) {
+  return object(parent) && parent.id === notebookId;
+}
+
+async function outcome(response: Response, status: number, values: Record<string, string>,
+  { sectionId, notebookId }: { sectionId: string; notebookId: string }): Promise<EffectOutcome> {
   if (response.redirected || response.status !== status) return rejected(response);
   if (status === 204) {
     if (!response.body) return { status: "Completed" };
   } else {
     const data = await graphObject(response, 201);
-    if (typeof data.id === "string" && id.test(data.id) && data.id !== sectionId && data.title === title &&
-        !Object.hasOwn(data, "@odata.nextLink") && (data.parentSection === undefined ||
-        object(data.parentSection) && data.parentSection.id === sectionId)) return { status: "Completed" };
+    const section = data.parentSection;
+    if (typeof data.id === "string" && id.test(data.id) && data.id !== sectionId && data.id !== notebookId &&
+        values.title && values.text && data.title === values.title && !Object.hasOwn(data, "@odata.nextLink") &&
+        object(section) && section.id === sectionId &&
+        (data.parentNotebook === undefined || matchesNotebook(data.parentNotebook, notebookId)) &&
+        (section.parentNotebook === undefined || matchesNotebook(section.parentNotebook, notebookId)) &&
+        confirmsNoteText(data.content, values.title, values.text)) {
+      return { status: "Completed" };
+    }
   }
   return { status: "Unknown" };
 }
@@ -161,7 +173,7 @@ export function defineOneNoteChange(spec: OneNoteChangeSpec) {
     const body = create ? "<!DOCTYPE html><html><head><title>" + escape(values.title ?? "") +
       "</title></head><body>" + content + "</body></html>" : JSON.stringify([{ ...fixed, content }]);
     let prepared = false;
-    let state: { approved: string; url: URL; sectionId: string; recheck(): void } | undefined;
+    let state: { approved: string; url: URL; sectionId: string; notebookId: string; recheck(): void } | undefined;
     async function review(): Promise<EffectReview> {
       authorize();
       requireValid(!prepared);
@@ -207,7 +219,7 @@ export function defineOneNoteChange(spec: OneNoteChangeSpec) {
         preconditions: { current, operationId, bodyDigest: digest(body) },
       };
       state = { approved: JSON.stringify(review), url: new URL("https://graph.microsoft.com/v1.0" + path +
-        (create ? "/pages" : "/content")), sectionId, recheck };
+        (create ? "/pages" : "/content")), sectionId, notebookId, recheck };
       return structuredClone(review);
     }
     function prepare(approved: EffectReview, bearer: string) {
@@ -221,7 +233,7 @@ export function defineOneNoteChange(spec: OneNoteChangeSpec) {
       return reader.prepareMail(grant, controller, async (throttle): Promise<EffectOutcome> => {
         current.recheck();
         try {
-          return await outcome(await send(request, throttle), status, values.title, current.sectionId);
+          return await outcome(await send(request, throttle), status, values, current);
         } catch {
           return { status: "Unknown" };
         }
@@ -376,7 +388,8 @@ function defineContainerChange(notesAction: keyof typeof containers) {
           if (typeof data.id === "string" && id.test(data.id) && data.id !== current.notebookId &&
               data.displayName === values.displayName && !Object.hasOwn(data, "@odata.nextLink") &&
               (root ? data.userRole === "Owner" && data.isShared === false :
-                data.parentNotebook === undefined || object(data.parentNotebook) && data.parentNotebook.id === current.notebookId)) {
+                typeof current.notebookId === "string" && matchesNotebook(data.parentNotebook, current.notebookId) &&
+                (data.parentSectionGroup === undefined || data.parentSectionGroup === null))) {
             return { status: "Completed" };
           }
         } catch {

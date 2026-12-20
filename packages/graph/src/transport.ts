@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 import { boundedText, parseUniqueJSON } from "@m365mcp/broker/src/body.ts";
 import { isReadContract, type ReadContract } from "./contracts.ts";
 import { GraphError, object, operations, plan, rights } from "./mail.ts";
+import { issueMail, resolveMail } from "./mail-references.ts";
+export { mailItemKey } from "./mail-references.ts";
 import { isTaskDelta, taskDeltaLink } from "./task-data.ts";
 import { readMedia, type MediaCall } from "./media.ts";
 import { memberDigest } from "./shared-mail.ts";
@@ -296,6 +298,17 @@ export class MailReader {
     });
   }
 
+  resolveMail(grant: GraphGrant, value: unknown, kind: "message" | "conversation" | "folder") {
+    return resolveMail(grant, this.#storeFor(grant), value, kind);
+  }
+
+  async mailResult(grant: GraphGrant, op: string, id: string) {
+    const row = { id };
+    const referenceExpiresAt = Date.now() + ttl;
+    await issueMail(grant, this.#storeFor(grant), op, [row], referenceExpiresAt, () => grant.recheck());
+    return { id: row.id, referenceExpiresAt };
+  }
+
   // Trusted change contracts bind these rules to their own authority and validate
   // the resolved path grammar. Recheck synchronously at the point of dispatch.
   async resolveChange(grant: GraphGrant, consumes: Consumes, args: Record<string, unknown>, ids: readonly string[] = Object.keys(args)) {
@@ -317,12 +330,15 @@ export class MailReader {
         right.scopes.every(s => r.scopes.includes(s)) && (!extra || r.limits === extra.right.limits))) {
       throw new GraphError("unavailable");
     }
+    const selector = !extra && (op === "mail.get" ? "message" : op === "mail.thread" ? "conversation" :
+      op === "mail.children" || op === "mail.folderMessages" ? "folder" : undefined);
+    const mail = selector ? await this.resolveMail(grant, object(args) ? args.id : undefined, selector) : undefined;
     const refs = extra?.references;
     const input = refs?.parse(args);
     const proof = input && refs?.consumes ? await this.#resolve(grant, refs.consumes, input) : undefined;
     if (refs?.rootEvidence && !proof?.business.has("driveId")) throw new GraphError("unavailable");
     const resolved = proof?.args ?? input;
-    const step = extra ? extra.plan(resolved ?? args, grant.identity) : plan(op, args);
+    const step = extra ? extra.plan(resolved ?? args, grant.identity) : plan(op, args, mail);
     const pagingKey = "pagingKey" in step ? step.pagingKey : "legacy";
     const deltaRead = "taskData" in step && isTaskDelta(step.taskData);
     const workbook = "workbook" in step && step.workbook;
@@ -331,7 +347,7 @@ export class MailReader {
     const { tid, oid } = grant.identity;
     const binding = JSON.stringify([grant.lineage, grant.generation, grant.revision, grant.rev, grant.policyVersion,
       tid, oid, grant.clientId, right.id, right.revision, transportRevision, op, step.url.href,
-      ...(extra ? [extra.right.limits] : []), ...(proof ? [proof.ancestors] : [])]);
+      ...(extra ? [extra.right.limits] : []), ...(mail ? [mail.parent, mail.thread] : []), ...(proof ? [proof.ancestors] : [])]);
     let page = { url: step.url.href, expiresAt: Infinity, seen: 0 };
     if (cursor !== undefined) {
       if (!pageable || typeof cursor !== "string" || !cursorPattern.test(cursor)) throw new GraphError("invalid_cursor");
@@ -340,9 +356,10 @@ export class MailReader {
     // A continuation can only shorten a chain. The same deadline applies to
     // every child reference, next/delta cursor and release of the page itself.
     page.expiresAt = Math.min(page.expiresAt, outerExpiry);
-    const expiresAt = Math.min(page.expiresAt, proof?.expiresAt ?? Infinity, Date.now() + ttl);
+    const expiresAt = Math.min(page.expiresAt, proof?.expiresAt ?? Infinity, mail?.expiresAt ?? Infinity, Date.now() + ttl);
     function recheck() {
       signal?.throwIfAborted();
+      if (mail) mail.recheck();
       if (proof) proof.recheck();
       else grant.recheck();
       if (Date.now() >= expiresAt) throw new GraphError("invalid_cursor");
@@ -399,6 +416,10 @@ export class MailReader {
     if (input && refs?.itemKey && refs.consumes?.[refs.itemKey]) {
       const key = refs.itemKey;
       if (refs.produces?.field !== "id") for (const item of result.items) item.id = input[key];
+    }
+    if (!extra && result.items.length) {
+      const parent = op === "mail.children" || op === "mail.folderMessages" ? mail?.id : op === "mail.get" ? mail?.parent : undefined;
+      await issueMail(grant, this.#storeFor(grant), op, result.items, expiresAt, recheck, parent);
     }
     if (extra && resolved && refs?.produces) {
       recheck();

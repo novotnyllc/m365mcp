@@ -14,6 +14,7 @@ const notices = {
     subtitle: "For Microsoft 365",
     find: "Find a permission", clear: "Clear", noResults: "No matching permissions. Try another name or clear the search.",
     reads: "Content and other individual reads", changes: "Changes requiring approval", programs: "Run JavaScript",
+    approval: "Each action needs separate approval. ",
     request: "These choices let Codex request a change. Nothing is sent, posted or changed here.",
     go: "Go to Files", options: "Show supported reads", chooseRead: "Select at least one supported read in this topic.",
     start: "Connect your Microsoft 365 work account.",
@@ -44,6 +45,7 @@ const notices = {
     subtitle: "Para Microsoft 365",
     find: "Buscar un permiso", clear: "Borrar", noResults: "No hay permisos que coincidan. Prueba otro nombre o borra la búsqueda.",
     reads: "Contenido y otras consultas individuales", changes: "Cambios que requieren aprobación", programs: "Ejecutar JavaScript",
+    approval: "La acción requiere aprobación aparte. ",
     request: "Estas opciones permiten a Codex solicitar cambios. Aquí no se envía, publica ni modifica nada.",
     go: "Ir a Archivos", options: "Ver consultas compatibles", chooseRead: "Selecciona al menos una consulta compatible de este tema.",
     start: "Conecta tu cuenta de trabajo de Microsoft 365.",
@@ -74,6 +76,7 @@ const notices = {
     subtitle: "Microsoft 365 向け",
     find: "権限を検索", clear: "クリア", noResults: "一致する権限はありません。別の名前を試すか、検索をクリアしてください。",
     reads: "コンテンツとその他の個別の読み取り", changes: "承認が必要な変更", programs: "JavaScript を実行",
+    approval: "実行には別途承認が必要です。",
     request: "選択すると Codex が変更を提案できます。ここでは送信、投稿、変更は行いません。",
     go: "ファイルに移動", options: "対応する読み取りを表示", chooseRead: "この項目の対応する読み取り操作を 1 つ以上選択してください。",
     start: "Microsoft 365 の職場アカウントを接続します。",
@@ -131,14 +134,14 @@ const descriptions = new Map([
     ja: "処理時点でフォルダー内にある新着メールを含むすべてのメールを既読にします。開封確認は送信しません。",
   }],
   ["mail.read", {
-    en: "View folders, search messages and read mail in your mailbox.",
-    es: "Ver carpetas, buscar mensajes y leer correos de tu buzón.",
+    en: "View folders, search messages and read message text in your own mailbox.",
+    es: "Ver carpetas, buscar mensajes y leer el texto de los mensajes de tu buzón.",
     ja: "自分のメールボックス内のフォルダーを表示し、メッセージを検索して本文を読みます。",
   }],
   ["mail.move", {
-    en: "Move one message to another folder in your mailbox.",
-    es: "Mover un mensaje a otra carpeta de tu buzón.",
-    ja: "メッセージを自分のメールボックス内の別のフォルダーに移動します。",
+    en: "Move a message within your mailbox. Finding the folder needs Read mail. Moving to Deleted Items needs separate permission.",
+    es: "Mover un mensaje dentro de tu buzón. Para buscar la carpeta necesitas Leer correo. Mover a Elementos eliminados requiere un permiso aparte.",
+    ja: "自分のメールボックス内でメールを移動します。移動先の検索にはメールの読み取り、削除済みアイテムへの移動には別の許可が必要です。",
   }],
   ["mail.createDraft", {
     en: "Save a plain-text message in Outlook for you to send.",
@@ -151,9 +154,9 @@ const descriptions = new Map([
     ja: "元の会話に返信の下書きを作成します。送信は Outlook で行ってください。",
   }],
   ["mail.editDraft", {
-    en: "Edit a draft without sending it. You could lose changes saved in Outlook at the same time.",
-    es: "Editar un borrador sin enviarlo. Los cambios que guardes a la vez en Outlook podrían perderse.",
-    ja: "下書きを送信せずに編集します。同時に Outlook で保存した変更が失われる場合があります。",
+    en: "Edit a draft without sending it. Every edit requires a version check. Only subject edits were tested for conflicts. Unsynced Outlook saves may overwrite changes.",
+    es: "Editar un borrador sin enviarlo. Siempre se comprueba la versión. Solo se probaron conflictos al editar el asunto. Los cambios sin sincronizar en Outlook podrían sobrescribir la edición.",
+    ja: "下書きを送信せずに編集します。毎回バージョンを確認します。競合テストは件名の編集だけで行いました。Outlook の未同期の保存内容で変更が上書きされることがあります。",
   }],
   ["mail.send", {
     en: "Each new plain-text message needs your approval before sending. Send existing drafts yourself in Outlook.",
@@ -188,7 +191,9 @@ function choice(right: PickerRight, locale: keyof typeof notices): Choice {
     const title = right.picker.section;
     return { right, title, section: title.toLowerCase().replaceAll(" ", ""), access: right.effect };
   }
-  if (!mailRights.some(r => r.id === right.id && r.revision === right.revision && r.effect === right.effect)) return individual;
+  if (!mailRights.some((r: Right) => r.id === right.id && r.revision === right.revision && r.effect === right.effect &&
+      r.scopes.length === right.scopes.length && r.scopes.every(scope => right.scopes.includes(scope)) &&
+      JSON.stringify(r.limits) === JSON.stringify(right.limits))) return individual;
   switch (right.id) {
     case "mail.read":
     case "mail.move":
@@ -207,9 +212,12 @@ export const acceptedSummary = (language: string | null) => notices[localeFor(la
 
 export const describeChoice: NonNullable<BrokerOptions["describeChoice"]> = (right: PickerRight, language) => {
   const locale = localeFor(language);
-  if (right.individualChoice) return {
-    label: right.individualChoice.label[locale], description: right.individualChoice.impact[locale],
-  };
+  if (right.individualChoice) {
+    // The review also describes withdrawn permissions. Keep each exact
+    // consequence tied to a later approval, separate from the current form.
+    const approval = right.effect === "read" ? "" : notices[locale].approval;
+    return { label: right.individualChoice.label[locale], description: approval + right.individualChoice.impact[locale] };
+  }
   if (right.readChoice && right.effect === "read" && !right.mode) {
     const { label, impact, photo, content } = right.readChoice;
     const notice = photo ? notices[locale].photo : content ? notices[locale].untrusted : "";

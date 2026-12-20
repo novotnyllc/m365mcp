@@ -71,9 +71,9 @@ export const mailApprovals: ReadonlyMap<string, ApprovalText> = new Map([
     ja: mailText("ja", "未送信の返信を作成", "返信の下書きを作成", "承認すると、元の会話に返信の下書きが保存されます。送信はされません。"),
   }],
   ["mail.editDraft", {
-    en: mailText("en", "Edit existing draft in place", "Update draft", "Approving updates this draft in place. Simultaneous edits to the same fields may be lost."),
-    es: mailText("es", "Editar borrador existente", "Actualizar borrador", "Al aprobar, se actualizará este borrador. Podrían perderse otros cambios simultáneos en los mismos campos."),
-    ja: mailText("ja", "既存の下書きを編集", "下書きを更新", "承認すると、この下書きが更新されます。同じ項目に対する同時編集の内容が失われる場合があります。"),
+    en: mailText("en", "Edit existing draft in place", "Update draft", "Approving updates this draft in place using If-Match. Outlook rejected stale subject changes in testing. Body and recipient changes remain unverified. Unsynced saves can still overwrite changes."),
+    es: mailText("es", "Editar borrador existente", "Actualizar borrador", "Al aprobar, se actualizará este borrador con If-Match. En las pruebas, Outlook rechazó cambios de asunto con una versión anterior. No se comprobó el cuerpo ni los destinatarios. Los cambios sin sincronizar pueden sobrescribir otros cambios."),
+    ja: mailText("ja", "既存の下書きを編集", "下書きを更新", "承認すると If-Match でこの下書きを更新します。テストでは Outlook が古いバージョンでの件名変更を拒否しました。本文と宛先の変更は未検証です。未同期の保存で変更が上書きされる場合があります。"),
   }],
 ]);
 
