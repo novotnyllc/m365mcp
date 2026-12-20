@@ -185,3 +185,31 @@ test("a colleague profile requires explicit organizational visibility on every r
     await assert.rejects(reader.read(grant, op, peer), { code: "unavailable" });
   }
 });
+
+test("contact pagination rechecks the same member, current folder access and exact delegated scope", async t => {
+  const { reader, grant, requests, replies, stored, verify } = setup(t);
+  const target = { ...await verify(), limit: 1 };
+  const next = new URL("https://graph.microsoft.com/v1.0/users/" + member.id + "/contactFolders/KnownFolder%3D/contacts");
+  next.searchParams.set("$select", "id,displayName,companyName,parentFolderId");
+  next.searchParams.set("$top", "1");
+  next.searchParams.set("$skip", "1");
+  replies.push(member, folder, { value: [contact], "@odata.nextLink": next.href }, folder, member);
+  const { cursor } = await reader.read(grant, list, target);
+  assert(cursor);
+  const count = requests.length;
+  const size = stored.size;
+  for (const scope of ["Contacts.Read", "Contacts.ReadWrite", "Mail.Read.Shared"]) {
+    const rights = grant.rights.map(right => right.id === list ? { ...right, scopes: [scope] } : right);
+    await assert.rejects(reader.read({ ...grant, rights }, list, target, cursor), { code: "unavailable" });
+  }
+  assert.equal(requests.length, count);
+  replies.push(member, new Response(null, { status: 403 }));
+  await assert.rejects(reader.read(grant, list, target, cursor), { code: "provider_error" });
+  assert.equal(requests.length, count + 2);
+  assert.equal(stored.size, size);
+  replies.push(member, folder, { value: [{ ...contact, id: "NextContact" }] }, folder, member);
+  const result = await reader.read(grant, list, target, cursor);
+  assert(result.complete);
+  ref(result);
+  assert.equal(requests.at(-3)?.href, next.href);
+});
