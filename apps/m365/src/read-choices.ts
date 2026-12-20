@@ -28,6 +28,11 @@ const topics = new Map<string, Topic>([
     title: { en: "Check work schedules", es: "Consultar horarios de trabajo", ja: "勤務予定を確認" },
     impact: { es: "Ver tu horario habitual y el tipo de lugar de trabajo sin identificar un edificio ni un puesto.", ja: "通常の勤務時間と勤務場所の種類を確認します。建物や座席は特定しません。" },
   }],
+  ["people.directory", {
+    separate: true,
+    title: { en: "Find colleagues", es: "Buscar colegas", ja: "同僚を検索" },
+    impact: { es: "Buscar nombres por una dirección de correo de trabajo exacta. Microsoft exige acceso a los datos básicos de los perfiles de toda la organización.", ja: "職場のメールアドレスと完全に一致する名前を検索します。Microsoft は組織全体のプロフィールの基本情報を読み取る権限を要求します。" },
+  }],
   ["people.contacts", {
     title: { en: "Find Outlook contacts", es: "Buscar contactos de Outlook", ja: "Outlook の連絡先を探す" },
     impact: { es: "Los datos de un contacto pueden incluir su cargo, correo electrónico y teléfonos de trabajo y móvil.", ja: "連絡先の詳細には役職、メールアドレス、勤務先と携帯の電話番号が含まれることがあります。" },
@@ -185,8 +190,28 @@ const topics = new Map<string, Topic>([
   }],
 ]);
 
-// A range and a download share the file browser topic, never its preset or its metadata-only description.
-const fileContent = new Map<string, Topic>([
+// Content is a separate decision even where the provider scope and topic also cover metadata.
+const content = new Map<string, Topic>([
+  ["meetings.transcripts.content", {
+    separate: true,
+    title: { en: "Read transcript text", es: "Leer transcripciones", ja: "文字起こしを読む" },
+    impact: { es: "Leer texto y nombres de oradores de una transcripción de tamaño limitado para una reunión de calendario vigente que organizaste o a la que te invitaron. Depende de la configuración del administrador.", ja: "自分が開催したか招待された有効な予定表の会議について、文字起こし 1 件の本文と発言者名をサイズ制限付きで読み取ります。管理者の設定によっては利用できません。" },
+  }],
+  ["people.profile.image", {
+    separate: true,
+    title: { en: "Read my photo", es: "Leer mi foto", ja: "自分の写真を取得" },
+    impact: { es: "Acceder a tu foto de perfil en formato JPEG, hasta 10 000 bytes.", ja: "自分のプロフィール写真を最大 10,000 バイトの JPEG 画像として取得します。" },
+  }],
+  ["people.contacts.image", {
+    separate: true,
+    title: { en: "Read a contact photo", es: "Leer foto de contacto", ja: "連絡先の写真を取得" },
+    impact: { es: "Acceder a la foto JPEG de un contacto de tu carpeta predeterminada, hasta 10 000 bytes.", ja: "既定のフォルダーにある連絡先の写真を最大 10,000 バイトの JPEG 画像として取得します。" },
+  }],
+  ["people.contacts.folderImage", {
+    separate: true,
+    title: { en: "Read a contact photo", es: "Leer foto de contacto", ja: "連絡先の写真を取得" },
+    impact: { es: "Acceder a la foto JPEG de un contacto de una carpeta personalizada, hasta 10 000 bytes.", ja: "カスタムフォルダーにある連絡先の写真を最大 10,000 バイトの JPEG 画像として取得します。" },
+  }],
   ["files.textRange", {
     separate: true,
     title: { en: "Read text ranges", es: "Leer fragmentos de texto", ja: "テキストの範囲を読む" },
@@ -205,7 +230,7 @@ export function readChoices(reads: readonly ReadContract[]): readonly ReadChoice
   return reads.map(contract => {
     if (!isReadContract(contract)) throw new Error("Uncompiled read choice");
     const { operation, right } = contract;
-    const section = fileContent.get(right.id) ?? topics.get(operation.topic);
+    const section = content.get(right.id) ?? topics.get(operation.topic);
     if (!section || operation.topic.split(".", 1)[0] !== workload(right) || operation.right !== right.id ||
         operation.effect !== "read" || right.effect !== "read" || seen.has(right.id)) {
       throw new Error("Missing or ambiguous read choice");
