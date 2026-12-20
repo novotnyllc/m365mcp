@@ -281,3 +281,43 @@ test("a missing notebook proof cannot change the destination to the personal roo
   }
   assert.equal(calls.length, 0);
 });
+
+test("a page creation needs its approved section and title with no contradictory notebook", async t => {
+  const { plan, calls, replies } = await fixture(t);
+  const created = { id: "1-created", title, parentSection: { id: section.id } };
+  for (const change of [
+    { parentSection: undefined }, { parentSection: null }, { parentSection: {} }, { parentSection: { id: "other" } },
+    { title: "Different" }, { id: section.id }, { id: notebook.id }, { parentNotebook: other },
+    { parentSection: { ...section, parentNotebook: other } },
+  ]) {
+    replies.push(Response.json(section), Response.json({ ...created, ...change }, { status: 201 }));
+    const effect = plan("createPage");
+    const approved = await effect.review();
+    const submit = effect.prepare(approved, "synthetic");
+    assert.deepEqual(await submit(), { status: "Unknown" });
+    await assert.rejects(submit());
+    assert.throws(() => effect.prepare(approved, "synthetic"));
+    assert.deepEqual(calls.splice(0).map(call => call.method), ["GET", "POST"]);
+  }
+});
+
+test("direct sections and groups require the approved notebook and name, with no intervening group", async t => {
+  const { plan, calls, replies, create } = await fixture(t);
+  const args = { notebookId: create.notebookId, displayName: "Travel" };
+  const created = { id: "1-created", displayName: args.displayName, parentNotebook: { id: notebook.id } };
+  for (const action of ["createSection", "createSectionGroup"] as const) {
+    for (const change of [
+      { parentNotebook: undefined }, { parentNotebook: null }, { parentNotebook: {} }, { parentNotebook: other },
+      { displayName: "Different" }, { id: notebook.id }, { parentSectionGroup: { id: "1-group" } },
+    ]) {
+      replies.push(Response.json({ ...notebook, lastModifiedDateTime }), Response.json({ ...created, ...change }, { status: 201 }));
+      const effect = plan(action, args);
+      const approved = await effect.review();
+      const submit = effect.prepare(approved, "synthetic");
+      assert.deepEqual(await submit(), { status: "Unknown" });
+      await assert.rejects(submit());
+      assert.throws(() => effect.prepare(approved, "synthetic"));
+      assert.deepEqual(calls.splice(0).map(call => call.method), ["GET", "POST"]);
+    }
+  }
+});
