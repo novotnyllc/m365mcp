@@ -178,6 +178,9 @@ test("the direct read grammar covers the reviewed producer families", () => {
   assert.equal(scopes.size, 138);
   const held = [
     "files.owner.users.textDownload", "files.owner.me.textDownload",
+    "files.owner.me.search", "files.owner.me.byName", "files.owner.users.search", "files.owner.users.byName",
+    "files.owner.me.roles", "files.owner.me.permission", "files.owner.users.roles", "files.owner.users.permission",
+    "files.owner.drives.permission",
     "calendar.mailbox.view", "calendar.mailbox.reminders", "calendar.self.reminders",
     "calendar.self.permissions", "calendar.self.permission", "calendar.self.eventPermissions", "calendar.self.eventPermission",
   ];
