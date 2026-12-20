@@ -21,8 +21,36 @@ import { renderApproval } from "../src/approval.ts";
 import { defineRead } from "@m365mcp/graph/src/contracts.ts";
 import { effectRegistry } from "@m365mcp/graph/src/effect-registry.ts";
 import { effectRoutes } from "@m365mcp/graph/src/mail-effects.ts";
+import { referencePattern } from "@m365mcp/graph/src/references.ts";
 import { MailReader } from "@m365mcp/graph/src/transport.ts";
 import { effects, newIntentId } from "../src/effects.ts";
+
+// Issue the same short-lived, grant-bound references as an ordinary client.
+async function mailRefs(f, account, id, folders = []) {
+  const saved = f.graph;
+  try {
+    f.graph = request => {
+      const path = new URL(request.url).pathname;
+      assert.equal(request.method, "GET");
+      if (path === "/v1.0/me/messages") return Response.json({ value: [{
+        id, conversationId: "thread", subject: "Example", from: null, receivedDateTime: "2026-01-01T00:00:00Z", isRead: false,
+      }] });
+      assert.equal(path, "/v1.0/me/mailFolders");
+      return Response.json({ value: folders.map(id => ({ id, displayName: "Folder", childFolderCount: 0, unreadItemCount: 0 })) });
+    };
+    const [message] = (await account.read("mail.list")).items;
+    const refs = folders.length ? (await account.read("mail.folders")).items.map(row => row.id) : [];
+    for (const ref of [message.id, message.conversationId, ...refs]) assert.match(ref, referencePattern);
+    return { id: message.id, conversationId: message.conversationId, folders: refs };
+  } finally {
+    f.graph = saved;
+  }
+}
+
+async function moveRequest(f, account, source, destination) {
+  const { id, folders: [destinationId] } = await mailRefs(f, account, source, [destination]);
+  return { op: "mail.move", args: { id, destinationId } };
+}
 
 test("independent account and CSRF checks, inert exact preview, one durable claim for concurrent approvals", async t => {
   const { f, connect, calls, row, preview, restart } = setup(t);
@@ -217,14 +245,121 @@ for (const stage of ["renewal", "dispatch"]) {
   });
 }
 
-test("reviewed draft edits serialize across connections and competing edits need a fresh diff", async t => {
-  const { f, connect, preview, calls } = setup(t);
+test("mail reviews require the original actor, producer, kind and current reference at confirmation", async t => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const { f, connect, preview, calls, ledger, row } = setup(t);
+  const op = "mail.move";
+  const account = await connect(["mail.read", op]);
+  const { grant } = account;
+  const { id, conversationId, folders: [destinationId] } = await mailRefs(f, account, "source", ["destination"]);
+  const input = { op, args: { id, destinationId }, rev: grant.rev };
+  const initial = calls.length;
+  for (const args of [
+    { id: "source", destinationId }, { id, destinationId: "destination" },
+    { id: conversationId, destinationId }, { id: destinationId, destinationId }, { id, destinationId: id },
+  ]) await assert.rejects(account.propose({ op, args }), /invalid_arguments/);
+  for (const patch of [
+    { identity: { ...grant.identity, oid: other } }, { clientId: "another" },
+    { generation: grant.generation + 1 }, { revision: grant.revision + 1 }, { policyVersion: "other" },
+    { rights: grant.rights.filter(r => r.id !== "mail.read") },
+    ...["mail.read", op].flatMap(right => [{ revision: "1" }, { scopes: [] }, { effect: "send" }]
+      .map(delta => ({ rights: grant.rights.map(r => r.id === right ? { ...r, ...delta } : r) }))),
+  ]) {
+    await assert.rejects(ledger.propose({ ...grant, ...patch }, { ...input, intentId: newIntentId() }),
+      /invalid_arguments|invalid_cursor|unavailable/);
+  }
+  assert.equal(calls.length, initial);
+  const expiry = now + 600_000;
+  now += 120_000;
+  const source = { id: "source", conversationId: "other", changeKey: "v1", isDraft: false,
+    subject: "Subject", parentFolderId: "inbox" };
+  f.graph = request => {
+    const name = new URL(request.url).pathname.split("/").at(-1);
+    if (name === source.id) return Response.json(source);
+    if (name === "msgfolderroot") return Response.json({ id: "root" });
+    return Response.json({ id: name, displayName: name, parentFolderId: "root" });
+  };
+  await assert.rejects(account.propose(input), /provider_error/);
+  source.conversationId = "thread";
+  const proposal = await account.propose(input);
+  assert.equal(row(proposal.intentId).deadline, expiry);
+  now = expiry - 1;
+  const page = await preview(proposal);
+  now = expiry;
+  assert.equal((await f.consent(page)).status, 400);
+  assert.equal((await account.status(proposal.intentId)).status, "NotSent");
+  await assert.rejects(account.propose(input), /invalid_arguments/);
+  assert.ok(calls.every(request => request.method === "GET"));
+});
+
+test("approved draft receipts support another exact edit without granting reads and expire independently of status", async t => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const { f, connect, preview, calls, row, sql, ledger, restart } = setup(t);
+  const create = { ...send, op: "mail.createDraft" };
   const op = "mail.editDraft";
-  const edit = { op, args: { id: "draftId", subject: "New subject" } };
-  const first = await connect([op]);
-  const second = await connect([op]);
+  const account = await connect([create.op, op]);
+  const { grant } = account;
+  const saved = { id: "draftId", isDraft: true, hasAttachments: false, ccRecipients: [],
+    changeKey: "v1", "@odata.etag": 'W/"V1"' };
+  f.graph = async request => {
+    if (request.method === "POST") {
+      Object.assign(saved, await request.clone().json());
+      return Response.json(saved, { status: 201 });
+    }
+    assert.equal(new URL(request.url).pathname, "/v1.0/me/messages/draftId");
+    return Response.json(saved);
+  };
+  const proposal = await account.propose(create);
+  const { intentId } = proposal;
+  assert.match(await (await f.consent(await preview(proposal))).text(), /Completed/);
+  restart();
+  const result = await account.status(intentId);
+  assert.match(result.id, referencePattern);
+  assert.doesNotMatch(JSON.stringify(result), /draftId|referenceGrant|referenceExpiresAt/);
+  await assert.rejects(account.read("mail.get", { id: result.id }), /unavailable/);
+  const edit = { op, args: { id: result.id, subject: "New subject" } };
+  const pending = await account.propose(edit);
+  assert.equal(row(intentId).mailbox, row(pending.intentId).mailbox);
+  const stale = { ...grant, rights: grant.rights.map(r => r.id === create.op ? { ...r, revision: "1" } : r) };
+  assert.equal((await ledger.status(stale, intentId)).status, "Unavailable");
+  await assert.rejects(ledger.propose(stale, { ...edit, rev: grant.rev, intentId: newIntentId() }), /unavailable/);
+  const legacy = row(intentId);
+  const keys = new Keyring(f.env, f.options.audience);
+  const aad = ["m365:receipt:v1", legacy.id, legacy.lineage, legacy.mailbox, legacy.expires, grant.clientId];
+  const receipt = keys.open(aad, legacy.receipt);
+  delete receipt.referenceGrant;
+  for (const id of ["draftId", result.id]) {
+    sql.exec("UPDATE m365_effects SET receipt=? WHERE id=?", keys.seal(aad, { ...receipt, id }), legacy.id);
+    const old = await account.propose(create, intentId);
+    assert.equal(old.status, "Completed");
+    assert.equal(old.id, undefined);
+  }
+  sql.exec("UPDATE m365_effects SET receipt=? WHERE id=?", legacy.receipt, legacy.id);
+  assert.equal((await account.status(intentId)).id, result.id);
+  const revised = await ledger.status({ ...grant, revision: grant.revision + 1 }, intentId);
+  assert.equal(revised.status, "Completed");
+  assert.equal(revised.id, undefined);
+  now += 600_000;
+  const expired = await account.status(intentId);
+  assert.equal(expired.status, "Completed");
+  assert.equal(expired.id, undefined);
+  await assert.rejects(account.propose(edit), /invalid_arguments/);
+  assert.deepEqual(calls.map(request => request.method), ["POST", "GET"]);
+});
+
+test("reviewed draft edits serialize across connections and competing edits need a fresh diff", async t => {
+  const { f, connect, preview, calls, row } = setup(t);
+  const op = "mail.editDraft";
+  const first = await connect(["mail.read", op]);
+  const second = await connect(["mail.read", op]);
+  const edit = { op, args: { id: (await mailRefs(f, first, "draftId")).id, subject: "New subject" } };
+  const otherRef = (await mailRefs(f, second, "draftId")).id;
+  assert.notEqual(edit.args.id, otherRef);
+  await assert.rejects(second.propose(edit), /invalid_arguments/);
   const draft = {
-    id: "draftId", isDraft: true, changeKey: "v1", "@odata.etag": 'W/"V1"', subject: "Draft",
+    id: "draftId", conversationId: "thread", isDraft: true, changeKey: "v1", "@odata.etag": 'W/"V1"', subject: "Draft",
     toRecipients: [{ emailAddress: { address: "original@example.test" } }], ccRecipients: [], bccRecipients: [],
   };
   const started = Promise.withResolvers();
@@ -237,8 +372,9 @@ test("reviewed draft edits serialize across connections and competing edits need
     return Response.json(draft);
   };
   const a = await first.propose(edit);
-  const alternative = { op, args: { ...edit.args, subject: "Another subject" } };
+  const alternative = { op, args: { id: otherRef, subject: "Another subject" } };
   const b = await second.propose(alternative);
+  assert.equal(row(a.intentId).mailbox, row(b.intentId).mailbox);
   const reviewA = await preview(a);
   const reviewB = await preview(b);
   const stale = await preview(await second.propose(alternative, b.intentId));
@@ -248,7 +384,10 @@ test("reviewed draft edits serialize across connections and competing edits need
   assert.equal((await f.consent(reviewB)).status, 400);
   resume.resolve();
   assert.equal((await result).status, 200);
-  assert.equal((await first.status(a.intentId)).status, "Completed");
+  const resultA = await first.status(a.intentId);
+  assert.equal(resultA.status, "Completed");
+  assert.match(resultA.id, referencePattern);
+  assert.notEqual(resultA.id, edit.args.id);
   assert.match(await (await f.consent(stale)).text(), /fresh review/);
   assert.equal((await second.status(b.intentId)).status, "NotSent");
   const patches = calls.filter(r => r.method === "PATCH");
@@ -262,9 +401,9 @@ test("reviewed draft edits serialize across connections and competing edits need
 test("draft updates bind the reviewed ETag, reject stale versions and never retry a failed condition", async t => {
   const { f, connect, preview, calls, restart } = setup(t);
   const op = "mail.editDraft";
-  const account = await connect([op]);
-  const edit = { op, args: { id: "draftId", subject: "Revised" } };
-  const draft = { id: edit.args.id, isDraft: true, subject: "Old", changeKey: "v1",
+  const account = await connect(["mail.read", op]);
+  const edit = { op, args: { id: (await mailRefs(f, account, "draftId")).id, subject: "Revised" } };
+  const draft = { id: "draftId", conversationId: "thread", isDraft: true, subject: "Old", changeKey: "v1",
     toRecipients: [{ emailAddress: { address: "recipient@example.test" } }], ccRecipients: [], bccRecipients: [] };
   let tag;
   f.graph = request => request.method === "GET" ? Response.json(draft, { headers: tag ? { ETag: tag } : {} })
@@ -300,9 +439,9 @@ test("draft updates bind the reviewed ETag, reject stale versions and never retr
 
 test("successful move and rejected draft are separate receipts and cannot be substituted", async t => {
   const { f, connect, preview, calls, row, sql } = setup(t);
-  const move = { op: "mail.move", args: { id: "source", destinationId: "destination" } };
   const create = { ...send, op: "mail.createDraft" };
-  const account = await connect([move.op, create.op]);
+  const account = await connect(["mail.read", "mail.move", create.op]);
+  const move = await moveRequest(f, account, "source", "destination");
   f.graph = request => {
     const path = new URL(request.url).pathname;
     if (path.endsWith("/mailFolders/deleteditems")) return Response.json({ id: "removedFolder" });
@@ -310,7 +449,7 @@ test("successful move and rejected draft are separate receipts and cannot be sub
     if (path.endsWith("/mailFolders/inbox")) return Response.json({ id: "inbox", displayName: "Inbox", parentFolderId: "root" });
     if (path.endsWith("/mailFolders/destination")) return Response.json({ id: "destination", displayName: "Filed", parentFolderId: "root" });
     if (path.endsWith("/messages/source")) return Response.json({
-      id: "source", changeKey: "version", isDraft: false, subject: "Subject", parentFolderId: "inbox",
+      id: "source", conversationId: "thread", changeKey: "version", isDraft: false, subject: "Subject", parentFolderId: "inbox",
     });
     if (path.endsWith("/source/move")) return Response.json({
       id: "movedId", parentFolderId: "destination", isDraft: false,
@@ -323,7 +462,7 @@ test("successful move and rejected draft are separate receipts and cannot be sub
   await f.consent(await preview(draft));
   const result = await account.status(moved.intentId);
   assert.equal(result.status, "Completed");
-  assert.equal(result.id, "movedId");
+  assert.match(result.id, referencePattern);
   assert.equal((await account.status(draft.intentId)).status, "Rejected");
   assert.equal(calls.filter(r => r.method === "POST").length, 2);
   sql.exec("UPDATE m365_effects SET receipt=? WHERE id=?", row(moved.intentId).receipt, digest(draft.intentId));
@@ -540,7 +679,8 @@ test("a stale precondition or expired resource proof stops a compiled change bef
 test("reply review separates the original envelope, attachment warning and actual reply recipients", async t => {
   const { f, connect, preview, calls } = setup(t);
   const op = "mail.createReply";
-  const account = await connect([op]);
+  const account = await connect(["mail.read", op]);
+  const { id } = await mailRefs(f, account, "source");
   const recipient = name => ({ emailAddress: { address: name + "@example.test" } });
   const original = {
     id: "source", subject: "Original", changeKey: "v1", isDraft: false, conversationId: "thread",
@@ -548,7 +688,7 @@ test("reply review separates the original envelope, attachment warning and actua
     toRecipients: [recipient("original")], ccRecipients: [recipient("copy")], bccRecipients: [], hasAttachments: true,
   };
   f.graph = () => Response.json(original);
-  const payload = { op, args: { id: original.id, body: '</bdi></pre><button name="decision">Send</button>\u202e' } };
+  const payload = { op, args: { id, body: '</bdi></pre><button name="decision">Send</button>\u202e' } };
   for (const [language, sender, from, reply, originalTo, originalCc, originalBcc, attachments, warning, submit] of [
     ["en", "Original sender", "Original FROM", "Original Reply-To", "Original TO", "Original CC", "Original BCC",
       "Original non-inline attachments", "No attachments requested.", "Create reply draft"],
@@ -831,7 +971,6 @@ test("aggregate counters distinguish denial, acceptance, rejection and uncertain
 function removalFixture(t) {
   const state = setup(t, [], [], [removalRight]);
   const { f } = state;
-  const request = { op: "mail.move", args: { id: "source", destinationId: "removedFolder" } };
   const target = { id: "removedFolder", displayName: "Local name", parentFolderId: "rootId" };
   f.graph = request => {
     const path = new URL(request.url).pathname;
@@ -841,24 +980,25 @@ function removalFixture(t) {
     if (path.endsWith("/mailFolders/removedFolder")) return Response.json(target);
     if (path.endsWith("/mailFolders/ordinary")) return Response.json({ ...target, id: "ordinary", displayName: "Deleted Items" });
     if (path.endsWith("/messages/source")) return Response.json({
-      id: "source", changeKey: "version", isDraft: false, subject: "Subject", parentFolderId: "inbox",
+      id: "source", conversationId: "thread", changeKey: "version", isDraft: false, subject: "Subject", parentFolderId: "inbox",
     });
     if (path.endsWith("/source/move")) return Response.json({
       id: "movedId", parentFolderId: target.id, isDraft: false,
     }, { status: 201 });
     return new Response(null, { status: 403 });
   };
-  return { ...state, request };
+  return state;
 }
 
 test("only a resolved Deleted Items move uses the removal approval and receipt permission", async t => {
-  const { f, connect, preview, calls, restart, request } = removalFixture(t);
-  const filing = await connect([request.op, "mail.send", "mail.createDraft"]);
-  await assert.rejects(filing.propose(request), /unavailable/);
-  const ordinary = await filing.propose({ ...request, args: { ...request.args, destinationId: "ordinary" } });
+  const { f, connect, preview, calls, restart } = removalFixture(t);
+  const filing = await connect(["mail.read", "mail.move", "mail.send", "mail.createDraft"]);
+  await assert.rejects(filing.propose(await moveRequest(f, filing, "source", "removedFolder")), /unavailable/);
+  const ordinary = await filing.propose(await moveRequest(f, filing, "source", "ordinary"));
   const normal = await preview(ordinary);
   assert.match(await normal.text(), /aria-describedby="consequence"[^>]*>Move message/);
-  const account = await connect([request.op, removalRight.id]);
+  const account = await connect(["mail.read", "mail.move", removalRight.id]);
+  const request = await moveRequest(f, account, "source", "removedFolder");
   const proposal = await account.propose(request);
   for (const [lang, label, warning] of [
     ["en", "Move to Deleted Items", "does not permanently delete"],
@@ -872,17 +1012,18 @@ test("only a resolved Deleted Items move uses the removal approval and receipt p
   }
   assert.match(await (await f.consent(await preview(proposal))).text(), /Completed/);
   restart();
-  assert.equal((await account.status(proposal.intentId)).id, "movedId");
-  const reduced = await connect([request.op], account.access);
+  assert.match((await account.status(proposal.intentId)).id, referencePattern);
+  const reduced = await connect(["mail.read", request.op], account.access);
   assert.equal((await reduced.status(proposal.intentId)).status, "Unavailable");
   await assert.rejects(reduced.propose(request, proposal.intentId), /unavailable/);
   assert.equal(calls.filter(r => r.method === "POST").length, 1);
 });
 
 test("an uncertain removal survives a rights reduction, canceled draft and retirement without revealing the old receipt", async t => {
-  const { f, connect, preview, calls, restart, request, row } = removalFixture(t);
+  const { f, connect, preview, calls, restart, row } = removalFixture(t);
   const draft = { ...send, op: "mail.createDraft" };
-  const original = await connect([request.op, removalRight.id, draft.op]);
+  const original = await connect(["mail.read", "mail.move", removalRight.id, draft.op]);
+  const request = await moveRequest(f, original, "source", "removedFolder");
   const lookup = f.graph;
   f.graph = req => {
     if (req.method === "POST") throw Error("lost reply");
@@ -891,7 +1032,7 @@ test("an uncertain removal survives a rights reduction, canceled draft and retir
   const proposal = await original.propose(request);
   assert.match(await (await f.consent(await preview(proposal))).text(), /Unknown/);
   assert.equal((await original.status(proposal.intentId)).status, "Unknown");
-  const reduced = await connect([request.op, draft.op], original.access);
+  const reduced = await connect(["mail.read", request.op, draft.op], original.access);
   assert.equal((await reduced.status(proposal.intentId)).status, "Unavailable");
   await assert.rejects(reduced.propose(request, proposal.intentId), /unavailable/);
   const canceled = await reduced.propose(draft);
@@ -985,7 +1126,7 @@ for (const op of ["mail.recall", "mail.unsubscribe"]) {
 
 test("same-named folders show distinct paths before IDs and an ancestor substitution invalidates approval", async t => {
   const { f, preview, connect, calls } = setup(t);
-  const account = await connect(["mail.move"]);
+  const account = await connect(["mail.read", "mail.move"]);
   const source = { id: "sourceFolder", displayName: "Archive", parentFolderId: "left" };
   const destination = { id: "targetFolder", displayName: "Archive", parentFolderId: "right" };
   const folders = new Map([
@@ -998,11 +1139,11 @@ test("same-named folders show distinct paths before IDs and an ancestor substitu
   f.graph = request => {
     const path = new URL(request.url).pathname;
     if (path.endsWith("/messages/original")) return Response.json({
-      id: "original", subject: "Report", isDraft: false, changeKey: "v1", parentFolderId: source.id,
+      id: "original", conversationId: "thread", subject: "Report", isDraft: false, changeKey: "v1", parentFolderId: source.id,
     });
     return Response.json(folders.get(path.split("/").at(-1)));
   };
-  const proposal = await account.propose({ op: "mail.move", args: { id: "original", destinationId: destination.id } });
+  const proposal = await account.propose(await moveRequest(f, account, "original", destination.id));
   const page = await preview(proposal, {}, "es");
   const html = await page.clone().text();
   assert.match(html, /Carpeta de origen.*&quot;Personal&quot; \/ &quot;Archive&quot;/);
