@@ -1,6 +1,7 @@
+import { checkLookup, lookups, lookupSelect } from "./file-selectors.ts";
 import { driveDeltaSelect } from "./file-delta.ts";
 import type { ReadSpec } from "./contracts.ts";
-import { fileChecks, fileEvidence, matchesDirectory, rootChecks, rootEvidence } from "./file-evidence.ts";
+import { fileChecks, fileEvidence, fileRealm, rootDigest, matchesDirectory, rootChecks, rootEvidence } from "./file-evidence.ts";
 import { GraphError, object } from "./mail.ts";
 import type { resolveReferences } from "./references.ts";
 
@@ -79,6 +80,8 @@ const pins: Wire[] = [
   ...selected("drives"), ...selected("me"), ...selected("users"),
   changes("drives"), changes("me"), changes("users"),
 ];
+const lookupPins: Wire[] = [...lookups(changes("me")), ...lookups(changes("users"))];
+export function ownerLookupSpecs() { return structuredClone(lookupPins); }
 export function ownerSpecs() { return structuredClone(pins); }
 
 function mode(spec: Wire) { return spec.op.slice(spec.op.lastIndexOf(".") + 1); }
@@ -86,7 +89,7 @@ function mode(spec: Wire) { return spec.op.slice(spec.op.lastIndexOf(".") + 1); 
 // The /users selector is never an argument. Both implicit drive routes need
 // the very same owner and listing proofs as explicit /drives requests.
 export function ownerPolicy(spec: ReadSpec, bound: Set<string>) {
-  const pin = pins.find(p => p.op === spec.op);
+  const pin = pins.find(p => p.op === spec.op) ?? lookupPins.find(p => p.op === spec.op);
   if (!pin && !spec.op.startsWith("files.owner.") && !spec.produces?.kind.startsWith("files.owner.") &&
       !Object.values(spec.consumes ?? {}).some(c => c.kind.startsWith("files.owner.")) &&
       !/^\/users\/[^/]+\/drives?(?:\/|$)/i.test(spec.path) &&
@@ -99,9 +102,11 @@ export function ownerPolicy(spec: ReadSpec, bound: Set<string>) {
   const action = mode(pin);
   const implicit = pin.target !== "drives" && action !== "list";
   if (implicit) bound.add("driveId");
-  if (action === "delta") {
+  const lookup = action === "search" || action === "byName" ? action : undefined;
+  if (action === "delta" || lookup) {
+    if (lookup) bound.add(lookup === "search" ? "q" : "name");
     if (implicit) bound.add("rootId");
-    return { action, implicit, self: pin.target === "users", select: driveDeltaSelect, marker: "series-v1",
+    return { action, implicit, self: pin.target === "users", select: lookup ? lookupSelect : driveDeltaSelect, marker: lookup ? undefined : "series-v1",
       helper: implicit ? { method: "GET", version: "v1.0", path: "/me/drive/root",
         operationId: descriptor("driveitem-get", "/me/drive/root", "v1.0"), documentation: "driveitem-get",
         scope: pin.scope, authority: pin.op, consumer: pin.operationId, select: rootChecks } : undefined };
@@ -131,7 +136,7 @@ export async function ownerRequest(policy: Policy, url: string, proof: Proof | u
   const driveId = proof?.args.driveId, id = proof?.args.driveItemId;
   requireFile(proof && proof.business.has("driveId") && typeof driveId === "string");
   if (action === "metadata" || action === "root") return get(url);
-  if (action === "delta") {
+  if (action === "delta" || action === "search" || action === "byName") {
     if (!helper) return get(url);
     const root = proof.roots.get("rootId");
     requireFile(root);
@@ -145,6 +150,18 @@ export async function ownerRequest(policy: Policy, url: string, proof: Proof | u
     await checkRoot();
     const data = await get(url);
     await checkRoot();
+    if (action !== "delta") {
+      const rows = action === "search" ? data.value : [data];
+      requireFile(Array.isArray(rows) && rows.length <= 10 && typeof proof.args.rootId === "string");
+      for (const row of rows) {
+        const { parent, path } = checkLookup(action, row, proof.args);
+        requireFile(object(row) && typeof parent.id === "string" &&
+          (parent.driveType == null || parent.driveType === "business") &&
+          (path.length === 0) === (parent.id === proof.args.rootId));
+        const realm = fileRealm(row, tid, { driveId, parentId: parent.id });
+        requireFile(realm && rootDigest(realm, driveId, proof.args.rootId) === root);
+      }
+    }
     return data;
   }
   const folder = proof.directories.get("driveItemId"), file = proof.files.get("driveItemId");

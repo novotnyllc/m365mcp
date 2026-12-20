@@ -1,3 +1,4 @@
+import { ownSelectors } from "./file-selectors.proofs.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { ownerReads } from "../../../packages/graph/src/reads/file-owner.ts";
@@ -14,7 +15,7 @@ const id = (t: Transport) => t.operationId.startsWith("beta:") ? t.operationId :
 const path = (t: Transport) => t.operationId.startsWith("beta:") ? t.path.replace(/\{[\w-]+\}/g, "{}") : t.path;
 
 export const ownerEvidence: typeof sharedMailEvidence = (t, source, registry, lookup, pages) => {
-  const wire = wires.find(w => w.id === t.id);
+  const wire = wires.find(w => w.id === t.id) ?? ownSelectors.find(w => w.id === t.id);
   assert.deepEqual(t, wire, "unverified owned file contract");
   assert(wire && source.topic === "Files" && source.id === id(wire) && source.path === path(wire) &&
     source.method === "GET" && t.scope === "Files.Read" && t.authority === t.id);

@@ -1,3 +1,4 @@
+import { librarySelectors } from "./areas/file-selectors.proofs.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { defaultItemReads, libraryHistoryReads } from "../../packages/graph/src/reads/file-locations.ts";
@@ -105,7 +106,7 @@ export const libraryEvidence: typeof sharedMailEvidence = (t, source, registry, 
   }
   assert(!p.sharingHelper && !p.sharingSelect && p.produces?.kind !== "files.sharing.item" &&
     p.consumes?.driveItemId?.kind !== "files.sharing.item", "unexpected sharing proof");
-  const alias = defaults.find(w => w.id === t.id);
+  const alias = defaults.find(w => w.id === t.id) ?? librarySelectors.find(w => w.id === t.id);
   const nav = navigation.find(n => n.authority === t.id);
   const location = locations.find(l => (alias ?? nav)?.authority.startsWith("files." + l.name + ".") || t.id === "files." + l.name + ".root" || l.producers.includes(t.id));
   if (!location) {
@@ -157,11 +158,11 @@ export const libraryEvidence: typeof sharedMailEvidence = (t, source, registry, 
     const helpers = site ? [] : [parent];
     if (p.libraryHistory) {
       const h = p.libraryHistory;
-      const expected = h.delta ? drive : registry.get("files." + name + ".default.get");
+      const expected = h.delta || h.lookup ? drive : registry.get("files." + name + ".default.get");
       assert(expected?.operationId === h.operationId && expected?.scope === "Files.Read" &&
         expected.path === h.path && expected.version === "beta" && expected.documentation === h.documentation &&
         h.authority === t.id && h.consumer === source.id, "missing library history probe");
-      helpers.push(h.delta ? "beta:" + h.operationId : h.operationId);
+      helpers.push(h.delta || h.lookup ? "beta:" + h.operationId : h.operationId);
       if (p.consumes.versionId) {
         const previous = registry.get(p.consumes.versionId.from[0]);
         assert(previous && JSON.parse(previous.preconditions).produces?.kind === p.consumes.versionId.kind &&

@@ -1,3 +1,4 @@
+import { selectorProofs } from "./file-selectors.proofs.ts";
 import { ownerProofs, ownerAlternates } from "./file-owner.proofs.ts";
 import { defaultProofs, navigationProofs } from "../resolution-libraries.ts";
 import type { Area, Family, Source } from "../families.ts";
@@ -309,4 +310,4 @@ const itemAlternates: Resolution[] = fileResolutions.flatMap(proof => {
   return [{ ...primary, sourceId: proof.sourceId.replace(/^v1[.]0:/, "beta:"), kind: "alternate" as const, version: "beta" as const,
     reason: "Both versions document the same drive and item selector, Files.Read and metadata fields. Keep v1.0 paging and the separate location proofs." }];
 });
-export const resolutions: readonly Resolution[] = Object.freeze([...fileResolutions, ...itemAlternates, sharingRoles, sharingAlternate, ...ownerProofs, ...defaultProofs, ...ownerAlternates(fileResolutions), ...homeResolutions, ...locationResolutions]);
+export const resolutions: readonly Resolution[] = Object.freeze([...fileResolutions, ...itemAlternates, sharingRoles, sharingAlternate, ...ownerProofs, ...defaultProofs, ...selectorProofs, ...ownerAlternates(fileResolutions), ...homeResolutions, ...locationResolutions]);
