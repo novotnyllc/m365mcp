@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { assertReadOnlyNavigation } from "../eligibility-readonly.ts";
 import { changes } from "../../../packages/graph/src/changes/tasks.ts";
-import { attachmentText, membershipPlans, plannerRequirements, personalActivity, reads } from "../../../packages/graph/src/reads/tasks.ts";
+import { attachmentText, heldTaskReads, membershipPlans, plannerRequirements, personalActivity, reads } from "../../../packages/graph/src/reads/tasks.ts";
 import type { Resolution } from "../resolution.ts";
 import type { Area, Evidence, Family, Rule, Source } from "../families.ts";
 
@@ -309,6 +309,23 @@ export function assertEvidence(evidence: Evidence) {
       .map(row => row.split("|").map(cell => cell.trim())).filter(row => row[1] === name);
     assert(rows?.length === 1 && rows[0]?.[2] === type, "changed beta Planner property " + page + "." + name);
   }
+  const held = new Set(heldTaskReads.map(read => read.right.id));
+  const sources = new Map(evidence.sources.map(row => [row.id, row]));
+  const checked: string[] = [];
+  for (const proof of resolutions) {
+    if (proof.kind === "excluded" || !held.has(proof.transportId)) continue;
+    const row = sources.get(proof.sourceId);
+    const page = proof.version + ":api/" + proof.documentation + ".md";
+    const request = "GET " + proof.path.replace(/\{[\w-]+\}/g, "{}");
+    assert(row?.topic === "Tasks" && row.method === "GET" && row.path === proof.path && row.scopes.includes(proof.scope) &&
+      evidence.pageScopes.get(page)?.includes(proof.scope) && evidence.apiRequests?.get(page)?.has(request),
+    "unverified held Tasks route " + proof.sourceId);
+    const metadata = row.kind === "operation" ? [row.operationId, row.selector, row.body, row.parameters] : [row.request];
+    checked.push(JSON.stringify([row.id, row.path, row.scopes, metadata, evidence.models?.get(row.id), proof.transportId,
+      proof.documentation, proof.scope, proof.paging, proof.preconditions, proof.projection]));
+  }
+  assert.equal(createHash("sha256").update(JSON.stringify(checked.sort())).digest("hex"),
+    "062a2158968f2dcedfcb8f6563cfe70aad07fb13decc097a6af3d856179bddb2", "held Tasks route, model, scope or projection changed");
   const reviewed: string[] = [];
   for (const row of evidence.sources) {
     if (row.kind !== "operation" || row.topic !== "Tasks") continue;
@@ -372,7 +389,7 @@ export const area: Area = { topic: "Tasks", rules: [
   rule("planner-unified", unified), rule("rosters", roster), rule("business-scenarios", scenario),
 ] };
 
-const selections = new Map([...reads, attachmentText, plannerRequirements, personalActivity, membershipPlans].map(({ transport }) => [
+const selections = new Map([...reads, ...heldTaskReads, attachmentText, plannerRequirements, personalActivity, membershipPlans].map(({ transport }) => [
   transport.operationId.includes(":api/") ? transport.operationId : transport.version + ":" + transport.operationId,
   transport,
 ]));
@@ -388,7 +405,9 @@ function selected(sourceId: string, reason: string): Resolution {
 
 function equivalentRead(sourceId: string, reason: string): Resolution {
   const transport = selections.get(sourceId.replace(/^beta:/, "v1.0:"));
-  assert(transport && transport.effect === "read" && transport.scope === "Tasks.Read", "missing stable Tasks read " + sourceId);
+  const scope = ["beta:api/todotasklist-delta.md#GET /me/todo/lists/delta",
+    "beta:api/todotasklist-delta.md#GET /users/{}/todo/lists/delta"].includes(sourceId) ? "Tasks.ReadWrite" : "Tasks.Read";
+  assert(transport && transport.effect === "read" && transport.scope === scope, "missing stable Tasks read " + sourceId);
   const path = sourceId.includes(":api/") ? transport.path.replace(/\{[\w-]+\}/g, "{}") : transport.path;
   return { ...transport, path, version: "beta", sourceId, transportId: transport.id, kind: "alternate", reason };
 }
@@ -424,10 +443,44 @@ const todoEdit = ["v1.0:me.todo.lists.UpdateTasks", "edit or complete", "v1.0:me
 const stepEdit = ["v1.0:me.todo.lists.tasks.UpdateChecklistItems", "update", "v1.0:me.todo.lists.tasks.GetChecklistItems"] as const;
 const plannerEdit = ["v1.0:planner.UpdateTasks", "edit, complete, move or reassign", "v1.0:planner.GetTasks"] as const;
 
+const accountPairs = [
+  ["users.todo.ListLists", "List names and ownership and sharing flags stay inside the signed-in account."],
+  ["users.todo.GetLists", "Require the signed-in account's original list reference."],
+  ["users.todo.lists.ListTasks", "Return task summaries only on the selected account list."],
+  ["users.todo.lists.GetTasks", "Verify the selected account list and task and check the returned ID."],
+  ["users.todo.lists.tasks.ListChecklistItems", "No query parameters. Only the selected account task can issue checklist steps."],
+  ["users.todo.lists.tasks.GetChecklistItems", "Check the step ID on the original task and list before returning status and times."],
+  ["users.todo.lists.tasks.ListLinkedResources", "Return filtered labels and source apps without destinations."],
+  ["users.todo.lists.tasks.GetLinkedResources", "Verify the reference, task and list. Exclude external IDs and destinations."],
+  ["users.todo.lists.tasks.ListAttachments", "Only attachment metadata for the account's selected task."],
+  ["users.todo.lists.tasks.GetAttachmentsContent", "Require all three account references and the original subject. Accept only complete bounded plain text."],
+  ["users.todo.lists.tasks.GetAttachments", "Verify attachment, task and list. Return metadata only."],
+  ["api/todotasklist-delta.md#GET /users/{}/todo/lists/delta", "Read list changes with Tasks.ReadWrite and a page preference of ten."],
+  ["api/todotask-delta.md#GET /users/{}/todo/lists/{}/tasks/delta", "Require the selected account list, Tasks.Read and separate round and page state."],
+  ["users.planner.ListPlans", "Return basic shared plan titles and creation times for this account only."],
+  ["users.planner.ListTasks", "Read the signed-in account's assigned task titles, progress and due dates."],
+] as const;
+
 export const resolutions: readonly Resolution[] = [
+  ...accountPairs.flatMap(([operation, purpose]) => [
+    selected("v1.0:" + operation, "Derive the user solely from the grant. " + purpose),
+    equivalentRead("beta:" + operation, "Same user path, delegated minimum, fields, bindings and pagination. " + purpose),
+  ]),
+  selected("beta:users.GetPlanner", "Use only the authenticated account, matching its returned ID. Omit stale plan names and references."),
+  selected("beta:users.planner.ListMyDayTasks", "Use My Day only for the grant subject. No authority over task changes."),
+  selected("beta:users.planner.ListFavoritePlans", "Read the signed-in account's current favorite plan summaries without issuing plan selectors."),
+  selected("beta:users.planner.ListRecentPlans", "Read only recent plan summaries for the signed-in identity, under a separate history choice."),
+  selected("beta:planner.rosters.ListPlans", "Require a roster returned by the account membership list and recheck the container type and ID."),
+  selected("beta:api/plannerplan-delta.md#GET /planner/rosters/{}/plans/delta",
+    "Check the current roster type and ID on each change and removal. Require the same roster key in the continuation."),
+  selected("beta:users.planner.ListRosterPlans", "Use the grant subject only. Verify roster containment and seal containerId for roster plan reads only."),
   selected("v1.0:me.todo.ListLists", "Return ownership and sharing flags on the signed-in user's lists with Tasks.Read."),
   selected("v1.0:me.todo.GetLists", "Recheck a list from that collection by exact ID under the same account."),
   selected("v1.0:me.todo.lists.ListTasks", "Project only task summaries inside the selected list."),
+  selected("v1.0:api/todotasklist-delta.md#GET /me/todo/lists/delta",
+    "List delta requires Tasks.ReadWrite for GET. Request ten lists per page and isolate temporary removals from list selection."),
+  equivalentRead("beta:api/todotasklist-delta.md#GET /me/todo/lists/delta",
+    "Same signed-in list delta fields, Tasks.ReadWrite and state tokens. The fixed page preference also meets the beta minimum of ten."),
   selected("v1.0:api/todotask-delta.md#GET /me/todo/lists/{}/tasks/delta",
     "Use the documented To Do delta path with one verified list, Tasks.Read and separate skiptoken and deltatoken state."),
   equivalentRead("beta:api/todotask-delta.md#GET /me/todo/lists/{}/tasks/delta",
@@ -501,6 +554,16 @@ export const resolutions: readonly Resolution[] = [
     "Bind the bucket feed to one plan. Only the identical plan may appear in the documented parenthesized continuation."),
   selected("beta:api/plannerplan-getusagerights.md#GET /planner/plans/{}/getUsageRights",
     "Check the plan ID and report sensitivity status and usage flags without deriving access from them."),
+  selected("v1.0:planner.ListPlans", "Use the required owner filter with a joined team and verify both owner and group container."),
+  equivalentRead("beta:planner.ListPlans", "Same required owner filter, group checks, title and creation time with Tasks.Read."),
+  selected("v1.0:planner.ListTasks", "Filter by one basic plan reference and verify planId on each task summary."),
+  equivalentRead("beta:planner.ListTasks", "Same delegated filter, plan binding and summary fields. Application-only projection restrictions do not apply."),
+  selected("v1.0:planner.ListBuckets", "Use the required planId filter and return only names after rechecking that plan."),
+  equivalentRead("beta:planner.ListBuckets", "Same planId filter and member checks. Tasks.Read covers the same bucket name field."),
+  selected("beta:planner.ListTasks_v2", "Use one Unified plan as the immutable planId filter. Keep the result separate from basic tasks."),
+  selected("beta:planner.ListPlans_v2", "Use the two documented container filters for a joined team's group and verify both on every row."),
+  selected("beta:api/plannertask-delta.md#GET /planner/tasks/delta",
+    "Require a planId filter from a selected basic plan, the same ID on every change and the exact plan-keyed continuation."),
   selected("beta:api/plannertask-delta.md#GET /me/planner/tasks/delta",
     "Follow only the documented signed-in assignment route. Keep state private and discard details even when the service expands them."),
   selected("v1.0:planner.tasks.GetDetails", "Verify the task ID and project bounded checklist and reference values without exposing map keys."),

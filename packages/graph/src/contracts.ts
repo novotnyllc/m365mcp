@@ -6,7 +6,8 @@ import { GraphError, object, type Operation } from "./mail.ts";
 import { fieldName, identifier, identifiers, projection, type Fields } from "./projection.ts";
 import { calendarChecks, calendarWindow, namedCalendar, schedulePolicy, scheduleQuery, smtp, smtpList, windowDays, occurrenceSegment, reminderLiteral, reminderSegment, windowPath } from "./calendar-guard.ts";
 import { accessSegment, checkHostedType, checkTeamsView, customSection, teamsMessage, tenantParticipant, validateTeams } from "./teams-text.ts";
-import { checkTaskContainer, isTaskDelta, taskContainerPolicy, taskRow, validateTaskData, type TaskData } from "./task-data.ts";
+import { checkTaskSelf, projectTaskSelf } from "./task-self.ts";
+import { checkPlannerParent, plannerPredicate, plannerQuery, checkTaskContainer, isTaskDelta, taskContainerPolicy, taskRow, validateTaskData, type TaskData } from "./task-data.ts";
 import { branch, checkSiteBranch, siteBranchPolicy } from "./site-term-branches.ts";
 import { checkGeneralTerm, generalTermPolicy } from "./general-terms.ts";
 import { checkLibrarySite, libraryItem, pagePart, sitePolicy, siteQuery } from "./site-guard.ts";
@@ -52,7 +53,7 @@ export type ReadSpec = ReferenceRules & {
   { method: "GET"; driveSearch?: true; mailAttachmentParent?: true; taskData?: TaskData; binary?: Media; skipSelect?: true; skipTop?: true; pagingKey?: "$skip" | "$skiptoken" | "$skipToken";
     outlookDelta?: "contacts";
     library?: Library; mailDelta?: true; groupMail?: true; sharedMailbox?: true; sharedMailboxMember?: true; sharedMember?: Workload; sharedResource?: Workload;
-    ownPlanner?: true; ownPeople?: true; teamsText?: true; teamsUser?: true; teamsSelf?: true;
+    taskSelf?: true; ownPlanner?: true; ownPeople?: true; teamsText?: true; teamsUser?: true; teamsSelf?: true;
     calendarWindow?: true; calendarShared?: boolean;
     workbook?: true; expandParent?: "parentNotebook" | "parentSectionGroup" | "parentSection";
     siteSearch?: true; listTitle?: true;
@@ -145,6 +146,8 @@ function parameters(spec: ReadSpec) {
   if (!photo) validatePersonalPeople(spec);
   const { args = {}, ids = {} } = spec;
   const bound = new Set<string>();
+  const planner = plannerQuery(spec);
+  if (planner) bound.add(planner.key);
   const ownerFile = ownerPolicy(spec, bound);
   const named = ownerFile?.action !== "delta" && rootNamePolicy(spec, bound);
   const shared = sharedPolicy(spec, bound);
@@ -198,7 +201,10 @@ function parameters(spec: ReadSpec) {
   generalTermPolicy(spec);
   siteBranchPolicy(spec);
   if (spec.target === "termStore" && args.groupId) bound.add("groupId");
-  if ("ownPlanner" in spec || spec.op === "tasks.planner.unifiedAssigned" || spec.op === "tasks.planner.unifiedPlans" ||
+  if ("taskSelf" in spec || /^tasks\.(?:planner|todo)\.self\./.test(spec.op) ||
+      /^\/users\/[^/]+\/todo\//i.test(spec.path) || spec.path === "/users/{user-id}/planner") {
+    checkTaskSelf(spec);
+  } else if ("ownPlanner" in spec || spec.op === "tasks.planner.unifiedAssigned" || spec.op === "tasks.planner.unifiedPlans" ||
       /^\/users\/[^/]+\/planner\//i.test(spec.path)) {
     validateOwnPlanner(spec);
   }
@@ -230,7 +236,7 @@ function parameters(spec: ReadSpec) {
       continue;
     }
     if (named && (segment === "root:" || segment === "{item-path}")) continue;
-    if ((ownerFile?.self || spec.method === "GET" && (spec.ownPlanner || spec.ownPeople)) && segment === "{user-id}") continue;
+    if ((ownerFile?.self || spec.method === "GET" && (spec.ownPlanner || spec.ownPeople || spec.taskSelf)) && segment === "{user-id}") continue;
     if (spec.method === "GET" && spec.teamsSelf && (segment === "{user-id}" || segment === accessSegment)) continue;
     if (window === "utc" && (segment === occurrenceSegment || segment === reminderSegment)) continue;
     if (sharedMailboxHelpers && segment === inboxSegment) continue;
@@ -403,7 +409,7 @@ function parameters(spec: ReadSpec) {
     shape.limit = z.int().min(1).max(10).optional();
     types.push("limit?:number");
   }
-  return { ownerFile, photo, binaryHelpers, sharedMailboxHelpers, shared, groupMail, notes, library, window, cells, schema: z.strictObject(shape), params: types.join(",") };
+  return { ownerFile, photo, planner, binaryHelpers, sharedMailboxHelpers, shared, groupMail, notes, library, window, cells, schema: z.strictObject(shape), params: types.join(",") };
 }
 
 // Projection has already validated field names and bounded the depth. Include
@@ -433,7 +439,7 @@ export function defineRead(descriptor: ReadSpec) {
   requireSpec((version === "v1.0" || version === "beta") && (method === "GET" || method === "POST") &&
     (paging === "page" || paging === "single") && operationId.trim() && /^[\w.-]+$/.test(documentation) &&
     /^[a-zA-Z][\w-]*(?:\.[\w-]+)+$/.test(scope));
-  const { ownerFile, photo, schema, params, binaryHelpers, sharedMailboxHelpers, shared, groupMail, notes, library, window, cells } = parameters(spec);
+  const { ownerFile, photo, planner, schema, params, binaryHelpers, sharedMailboxHelpers, shared, groupMail, notes, library, window, cells } = parameters(spec);
   const mailDelta = spec.method === "GET" && spec.mailDelta;
   if ("mailDelta" in spec || /^mail\.(?:messages|folders|notes)\.delta$/.test(op) ||
       /^\/me\/(?:notes|mailFolders(?:\/[^/]+\/messages)?)\/delta$/i.test(path)) validateMailDelta(spec);
@@ -451,6 +457,8 @@ export function defineRead(descriptor: ReadSpec) {
   if (op === "tasks.planner.requirements" || version === "beta" && operationId === "planner.tasks.GetDetails") {
     requireSpec(taskData === "requirements");
   }
+  if (op === "tasks.todo.listDelta" || path === "/me/todo/lists/delta") requireSpec(taskData === "listDelta");
+  const taskDeltaPrefer = taskData === "listDelta" ? "odata.maxpagesize=10" : undefined;
   if (taskData !== undefined) {
     requireSpec(spec.method === "GET" && spec.skipSelect && !binary && !spec.filter &&
       (!isTaskDelta(taskData) || spec.skipTop));
@@ -469,6 +477,7 @@ export function defineRead(descriptor: ReadSpec) {
     (spec.fields.id === "id" && spec.args?.[itemKey] === "guid"));
   const termSet = spec.method === "GET" && spec.termSet;
   const keys = [...new Set(Object.values(spec.ids ?? {}))].filter(key => !(shared?.knownFolder && key === "knownFolder"));
+  if (planner) keys.push(planner.key);
   if (binary === "noteResource") keys.push("notebookId", "sectionId", "pageId");
   if (library?.root) keys.unshift(library.key);
   // Unlike site taxonomy, the general store keeps its named group as an
@@ -538,6 +547,10 @@ export function defineRead(descriptor: ReadSpec) {
   }) : undefined;
   const checks = Object.entries(spec.method === "GET" ? spec.matchArgs ?? {} : {});
   const select = new Set(ownerFile?.select ?? sharing?.select ?? deltaSelect ?? (root ? rootChecks : fields.select.split(",")));
+  if (op === "tasks.planner.self.rosterPlans") {
+    select.delete("rosterId");
+    select.add("container");
+  }
   for (const [name] of checks) select.add(name.split(".")[0] ?? "");
   if (spec.method === "GET" && spec.calendarShared !== undefined) for (const key of calendarChecks) select.add(key);
   const expandParent = spec.method === "GET" ? (termSet ? "parentGroup" : spec.expandParent) : undefined;
@@ -587,9 +600,10 @@ export function defineRead(descriptor: ReadSpec) {
         groupMail: spec.groupMail, groupMailHelpers: groupMail?.helpers, groupMailSelect: groupMail?.select,
         sharedMember: spec.sharedMember, sharedResource: spec.sharedResource, sharedSelect: shared?.adapter.select, sharedHelpers: shared?.helpers,
         sectionType: op === "teams.sections" || op === "teams.section" ? "userDefined" : undefined,
-        ownPlanner: spec.ownPlanner, ownPeople: spec.ownPeople,
+        taskSelf: spec.taskSelf, ownPlanner: spec.ownPlanner, ownPeople: spec.ownPeople,
         photoSizes: photo && "size" in photo.args ? photoSize.options : undefined, teamsText: spec.teamsText, teamsUser: spec.teamsUser, teamsSelf: spec.teamsSelf,
-        binary, binaryHelpers, mailAttachmentHelpers, taskContainer, taskData, deltaExpand: taskData === "delta" ? "details" : undefined, calendarWindowDays: spec.calendarWindow && windowDays, calendarShared: spec.calendarShared,
+        binary, binaryHelpers, mailAttachmentHelpers, taskContainer, taskData, taskDeltaPrefer, planner,
+        deltaExpand: taskData === "delta" || taskData === "planTaskDelta" ? "details" : undefined, calendarWindowDays: spec.calendarWindow && windowDays, calendarShared: spec.calendarShared,
         workbookHelpers: workbook && target === "drives" ? driveHelpers(operationId, op) :
           workbook ? workbookHelpers(operationId, op, version) : undefined,
         siteSearch: spec.siteSearch, listTitle: spec.listTitle,
@@ -615,7 +629,7 @@ export function defineRead(descriptor: ReadSpec) {
     // A resource ID is derived privately from the selected page's returned HTML.
     let resolved = binary === "noteResource" ? "/me/onenote/pages/" + encodeURIComponent(String(args.pageId)) :
       path.replace(/\{([\w-]+|id\|name)\}/g, (_, slot: string) => {
-      if (spec.method === "GET" && (ownerFile?.self || spec.ownPlanner || spec.teamsSelf || spec.ownPeople) && slot === "user-id") {
+      if (spec.method === "GET" && (ownerFile?.self || spec.ownPlanner || spec.teamsSelf || spec.ownPeople || spec.taskSelf) && slot === "user-id") {
         memberAccount(identity);
         return String(identity?.oid);
       }
@@ -651,6 +665,7 @@ export function defineRead(descriptor: ReadSpec) {
         for (const key of ["startDateTime", "endDateTime"]) url.searchParams.set(key, String(args[key]));
       }
       if (spec.siteSearch) url.searchParams.set("search", String(args.query));
+      if (planner) url.searchParams.set("$filter", plannerPredicate(planner, args));
       if (!spec.skipSelect && !binary) url.searchParams.set("$select", [...select].join(","));
       if (!single && !skipTop) url.searchParams.set("$top", String(size));
       if (expandParent) url.searchParams.set("$expand", expandParent);
@@ -717,7 +732,12 @@ export function defineRead(descriptor: ReadSpec) {
         if (property(row, name.split(".")) !== args[key]) throw new GraphError("provider_error");
       }
       if (photo && !binary) checkPhoto(row, args.size);
+      if (planner) checkPlannerParent(planner, row, args);
       if (taskContainer) checkTaskContainer(taskContainer, row, args);
+      if (op === "tasks.planner.self.rosterPlans") {
+        row = { title: property(row, ["title"]), createdDateTime: property(row, ["createdDateTime"]),
+          rosterId: property(row, ["container", "containerId"]) };
+      }
       if (spec.method === "GET" && spec.customContactFolder && property(row, ["wellKnownName"]) !== null) {
         throw new GraphError("provider_error");
       }
@@ -740,6 +760,7 @@ export function defineRead(descriptor: ReadSpec) {
       if (spec.source === "Teams") checkTeamsView(row, op, identity?.tid);
       const item = fields.project(sharing ? sharingRow(row, sharing.status) : taskData ? taskRow(taskData, row, identity?.oid) :
         spec.method === "GET" && spec.teamsText ? teamsMessage(row, op) : row);
+      if (spec.method === "GET" && spec.taskSelf) projectTaskSelf(op, item);
       if (spec.method === "GET" && spec.tenantSite) {
         const ids = property(row, ["sharepointIds"]);
         const [, site, web] = String(item.id).toLowerCase().split(",");
@@ -780,7 +801,7 @@ export function defineRead(descriptor: ReadSpec) {
       notes?.boundary ? { ...notes.boundary, args: { ...args, tenant: identity?.tid }, peer: false as const } :
       groupMail && { args, adapter: groupMail, authority: "mail.groups.memberships", peer: false as const };
     return { url, method, body, single, size, project, constrain, skipTop, pagingKey, workbook, binary, taskData,
-      verifyParent, verifyMember, memberLookup, resource, library, ownerFile, sharing, mailDelta, mailDeltaPrefer, outlookDelta };
+      verifyParent, verifyMember, memberLookup, resource, library, ownerFile, sharing, mailDelta, mailDeltaPrefer: mailDeltaPrefer ?? taskDeltaPrefer, outlookDelta };
   }
 
   const contract = Object.freeze({ operation: Object.freeze(operation), right, transport: Object.freeze(transport), plan, references });

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { classify, type Source } from "../families.ts";
-import { attachmentText, membershipPlans, plannerRequirements, personalActivity, reads } from "../../../packages/graph/src/reads/tasks.ts";
+import { attachmentText, heldTaskReads, membershipPlans, plannerRequirements, personalActivity, reads } from "../../../packages/graph/src/reads/tasks.ts";
 import { changes } from "../../../packages/graph/src/changes/tasks.ts";
 import { trustedChanges, trustedReads } from "../resolution.ts";
 import { mediaEvidence } from "../resolution-media.ts";
@@ -109,7 +109,7 @@ test("To Do text proof binds the original delegated scope, path, projection and 
 });
 
 test("Tasks evidence binds every read to one primary and keeps alternate versions within their original workload", () => {
-  const transports = trustedReads([...reads, attachmentText, plannerRequirements, personalActivity, membershipPlans]);
+  const transports = trustedReads([...reads, ...heldTaskReads, attachmentText, plannerRequirements, personalActivity, membershipPlans]);
   assert.equal(new Set(resolutions.map(proof => proof.sourceId)).size, resolutions.length);
   assert.equal(resolutions.filter(proof => (proof.kind === "selected" || proof.kind === "omission") && proof.effect === "read").length, transports.length);
   for (const transport of transports) {
@@ -123,15 +123,16 @@ test("Tasks evidence binds every read to one primary and keeps alternate version
     }
     assert.equal(primary.transportId, transport.id);
     assert.equal(primary.authority, transport.id);
-    assert.equal(primary.scope, "Tasks.Read");
+    assert.equal(primary.scope, ["tasks.todo.listDelta", "tasks.todo.self.listDelta"].includes(transport.id) ? "Tasks.ReadWrite" : "Tasks.Read");
     assert.equal(primary.method, "GET");
     assert.equal(primary.effect, "read");
     assert.equal(decision(primary.path, primary.method, primary.version).effect, "read");
-    assert.equal(primary.transportId.split(".")[1], primary.path.startsWith("/me/todo/") ? "todo" : "planner");
+    assert.equal(primary.transportId.split(".")[1], primary.path.includes("/todo/") ? "todo" : "planner");
     if (primary.version === "beta") {
       assert.ok(["plannergroup-list-plans", "planneruser-get", "plannerplan-delta", "planneruser-list-plans_v2", "planneruser-list-tasks_v2", "teamschannelplanner-list-plans", "plannergroup-list-plans_v2", "teamschannelplanner-list-plans_v2",
         "plan-get", "plan-list-buckets", "plan-list-tasks", "task-get", "planneruser-list-mydaytasks", "plannergoal-get", "plannerplan-list-goals", "plannerplan-list-historyitems",
-        "plannerbucket-delta", "plannerplan-getusagerights", "plannertask-delta", "plannertask-get", "planneruser-list-favoriteplans", "planneruser-list-recentplans", "plannertask-list-messages", "plannertaskdetails-get"].includes(primary.documentation));
+        "plannerbucket-delta", "plannerplan-getusagerights", "plannertask-delta", "plannertask-get", "planneruser-list-favoriteplans", "planneruser-list-recentplans", "plannertask-list-messages", "plannertaskdetails-get",
+        "planner-list-plans_v2", "planner-list-tasks_v2", "planneruser-list-rosterplans", "plannerroster-list-plans"].includes(primary.documentation));
     }
   }
   for (const proof of resolutions) {
@@ -162,7 +163,7 @@ test("Tasks evidence binds every read to one primary and keeps alternate version
     assert.equal(proof.scope, stable.scope);
     assert.equal(proof.authority, stable.authority);
     assert.equal(proof.paging, stable.paging);
-    assert.equal(proof.transportId.split(".")[1], proof.path.startsWith("/me/todo/") ? "todo" : "planner");
+    assert.equal(proof.transportId.split(".")[1], proof.path.includes("/todo/") ? "todo" : "planner");
     assert.equal(proof.version, "beta");
   }
 });
@@ -172,7 +173,8 @@ test("Planner equivalents preserve plan, bucket and task bindings without granti
     ? [proof.transportId] : []);
   assert.deepEqual(planner.sort(), [
     "tasks.planner.assigned", "tasks.planner.bucket", "tasks.planner.bucketTasks", "tasks.planner.buckets",
-    "tasks.planner.labels", "tasks.planner.plan", "tasks.planner.planTasks", "tasks.planner.plans",
+    "tasks.planner.bucketsByPlan", "tasks.planner.byOwner", "tasks.planner.labels", "tasks.planner.plan",
+    "tasks.planner.planTasks", "tasks.planner.plans", "tasks.planner.self.assigned", "tasks.planner.self.plans", "tasks.planner.tasksByPlan",
   ]);
   const assignments = resolutions.find(proof => proof.sourceId === "beta:planner.GetTasks");
   assert.equal(assignments?.kind, "selected");

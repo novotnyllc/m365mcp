@@ -4,9 +4,9 @@ import type { ReadSpec } from "./contracts.ts";
 import { GraphError, object } from "./mail.ts";
 import { identifiers, type Fields } from "./projection.ts";
 
-export type TaskData = "activity" | "assignments" | "requirements" | "details" | "comments" | "delta" | "todoDelta" | "bucketDelta" | "groupPlanDelta";
+export type TaskData = "activity" | "assignments" | "requirements" | "details" | "comments" | "delta" | "planTaskDelta" | "listDelta" | "rosterDelta" | "todoDelta" | "bucketDelta" | "groupPlanDelta";
 export function isTaskDelta(kind?: TaskData) {
-  return kind === "delta" || kind === "todoDelta" || kind === "bucketDelta" || kind === "groupPlanDelta";
+  return kind === "rosterDelta" || kind === "planTaskDelta" || kind === "listDelta" || kind === "delta" || kind === "todoDelta" || kind === "bucketDelta" || kind === "groupPlanDelta";
 }
 
 const text = { nullable: "string" } as const;
@@ -27,12 +27,21 @@ const fields = {
     references: [{ alias: text, type: text }],
   },
   comments: { messageType: "string", createdDateTime: "string", deletedTime: text, text },
+  listDelta: {
+    id: "id", removed: "boolean", displayName: { optional: text },
+    isShared: { optional: { nullable: "boolean" } }, isOwner: { optional: { nullable: "boolean" } },
+  },
   todoDelta: {
     id: "id", removed: "boolean", title: { optional: text }, status: { optional: text },
     importance: { optional: text }, lastModifiedDateTime: { optional: text },
   },
+  rosterDelta: { id: "id", removed: "boolean", title: { optional: text } },
   groupPlanDelta: { id: "id", removed: "boolean", title: { optional: text } },
   bucketDelta: { id: "id", removed: "boolean", name: { optional: text } },
+  planTaskDelta: {
+    id: "id", removed: "boolean", title: { optional: text },
+    percentComplete: { optional: { nullable: "number" } }, dueDateTime: { optional: text },
+  },
   delta: {
     id: "id", removed: "boolean", title: { optional: text },
     percentComplete: { optional: { nullable: "number" } }, dueDateTime: { optional: text },
@@ -46,6 +55,27 @@ export function taskFields(kind: TaskData): Fields {
 // Basic Teams plans return a composite key. Unified planContainer instead
 // documents a channel ID, and uses containerType rather than type.
 export function taskContainerPolicy(spec: ReadSpec) {
+  if (spec.op === "tasks.planner.self.rosterPlans") return "roster";
+  if (spec.op === "tasks.planner.rosterPlans" || spec.op === "tasks.planner.rosterDelta" ||
+      spec.path.startsWith("/planner/rosters/{plannerRoster-id}/plans")) {
+    const delta = spec.op === "tasks.planner.rosterDelta";
+    const issuer = spec.consumes?.rosterId;
+    if (spec.method !== "GET" || spec.version !== "beta" || spec.target !== "planner" || spec.scope !== "Tasks.Read" ||
+        spec.op !== (delta ? "tasks.planner.rosterDelta" : "tasks.planner.rosterPlans") ||
+        spec.path !== "/planner/rosters/{plannerRoster-id}/plans" + (delta ? "/delta" : "") ||
+        spec.operationId !== (delta ? "beta:api/plannerplan-delta.md#GET /planner/rosters/{}/plans/delta" : "planner.rosters.ListPlans") ||
+        spec.documentation !== (delta ? "plannerplan-delta" : "plannerroster-list-plans") ||
+        spec.paging !== "page" || !spec.skipTop || !!spec.skipSelect !== delta || spec.filter || spec.expandParent ||
+        spec.args?.rosterId !== "id" || spec.ids?.["plannerRoster-id"] !== "rosterId" ||
+        issuer?.kind !== "tasks.planner.roster" || issuer.global || issuer.parents || issuer.from.length !== 1 ||
+        issuer.from[0] !== "tasks.planner.self.rosterPlans" || spec.matchArgs?.["container.containerId"] !== "rosterId" ||
+        spec.taskData !== (delta ? "rosterDelta" : undefined) || spec.pagingKey !== (delta ? "$skipToken" : undefined) ||
+        JSON.stringify(spec.fields) !== JSON.stringify(delta ? fields.rosterDelta : { title: "string", createdDateTime: text }) ||
+        JSON.stringify(spec.produces) !== JSON.stringify(delta ? { field: "id", kind: "tasks.planner.deltaRosterPlan" } : undefined)) {
+      throw new Error("Invalid roster plan authority");
+    }
+    return "roster";
+  }
   if (spec.op === "tasks.planner.membershipPlans") return "basicGroup";
   if (spec.op === "tasks.planner.channelPlans") return "basicChannel";
   if (spec.op === "tasks.planner.unifiedChannelPlans") return "unifiedChannel";
@@ -54,6 +84,11 @@ export function taskContainerPolicy(spec: ReadSpec) {
 
 export function checkTaskContainer(policy: NonNullable<ReturnType<typeof taskContainerPolicy>>,
   row: unknown, args: Readonly<Record<string, unknown>>) {
+  if (policy === "roster") {
+    if (!object(row) || !object(row.container) || row.container.type !== "roster" ||
+        !rosterId(row.container.containerId)) throw new GraphError("provider_error");
+    return;
+  }
   const owner = policy === "basicGroup" ? args.groupId : args.teamId;
   if (!object(row) || !object(row.container) || !identifiers.guid.safeParse(owner).success) {
     throw new GraphError("provider_error");
@@ -77,8 +112,88 @@ const deltaPath = "/me/planner/tasks/delta";
 const deltaUrl = "https://graph.microsoft.com/beta" + deltaPath;
 const taskPath = "/planner/tasks/{plannerTask-id}";
 
+// Planner's top-level collections are scoped by a sealed reference in the
+// filter, not by a path slot. A successful page must prove that same parent
+// on every row. No output from a filtered read can select a mutable resource.
+const planFilter = {
+  arg: "plannerPlanId", type: "id", field: "planId",
+  issuer: { kind: "tasks.planner.plan", from: ["tasks.planner.plans"] },
+} as const;
+const teamFilter = {
+  arg: "teamId", type: "guid", field: "owner",
+  issuer: { kind: "teams.team", from: ["teams.joined"] },
+} as const;
+const taskColumns = { title: "string", percentComplete: { nullable: "number" }, dueDateTime: text } as const;
+const collections = [
+  ["byOwner", "/planner/plans", "planner.ListPlans", "planner-list-plans", teamFilter, { title: "string", createdDateTime: text }],
+  ["bucketsByPlan", "/planner/buckets", "planner.ListBuckets", "planner-list-buckets", planFilter, { name: "string" }],
+  ["tasksByPlan", "/planner/tasks", "planner.ListTasks", "planner-list-tasks", planFilter, taskColumns],
+  ["unifiedByGroup", "/planner/plans_v2", "planner.ListPlans_v2", "planner-list-plans_v2",
+    { ...teamFilter, field: "container/containerId" }, { displayName: "string" }],
+  ["unifiedByPlan", "/planner/tasks_v2", "planner.ListTasks_v2", "planner-list-tasks_v2", {
+    arg: "unifiedPlanId", type: "id", field: "planId", issuer: { kind: "tasks.planner.unifiedPlan", global: true,
+      from: ["tasks.planner.unifiedGroupPlans", "tasks.planner.unifiedChannelPlans", "tasks.planner.unifiedPlans"] },
+  }, { displayName: "string", status: text }],
+  ["planTaskDelta", "/planner/tasks/delta", "beta:api/plannertask-delta.md#GET /planner/tasks/delta",
+    "plannertask-delta", planFilter, fields.planTaskDelta],
+] as const;
+
+export function plannerQuery(spec: ReadSpec) {
+  const entry = collections.find(([name, path, operation]) =>
+    spec.op === "tasks.planner." + name || spec.path === path || spec.operationId === operation);
+  if (!entry) return;
+  const [name, path, operation, documentation, filter, columns] = entry;
+  const delta = name === "planTaskDelta";
+  if (spec.op !== "tasks.planner." + name || spec.path !== path || spec.operationId !== operation ||
+      spec.documentation !== documentation || spec.target !== "planner" || spec.method !== "GET" ||
+      spec.topic !== "tasks.planner" || spec.source !== "Planner" || spec.scope !== "Tasks.Read" ||
+      spec.version !== (delta || path.endsWith("_v2") ? "beta" : "v1.0") || spec.paging !== "page" ||
+      !spec.skipSelect || !spec.skipTop || spec.filter || spec.ids || spec.matchArgs || spec.expandParent || spec.binary ||
+      spec.pagingKey !== (delta ? "$skipToken" : undefined) || spec.taskData !== (delta ? name : undefined) ||
+      JSON.stringify(spec.fields) !== JSON.stringify(columns) ||
+      JSON.stringify(spec.args) !== JSON.stringify({ [filter.arg]: filter.type }) ||
+      JSON.stringify(spec.consumes) !== JSON.stringify({ [filter.arg]: filter.issuer }) ||
+      JSON.stringify(spec.produces) !== JSON.stringify(delta ? { field: "id", kind: "tasks.planner.deltaPlanTask" } : undefined)) {
+    throw new Error("Invalid filtered Planner collection");
+  }
+  return { key: filter.arg, field: filter.field, group: filter.arg === "teamId" ? "group" : undefined };
+}
+
+type Query = NonNullable<ReturnType<typeof plannerQuery>>;
+export function plannerPredicate(query: Query, args: Record<string, unknown>) {
+  const key = args[query.key];
+  if (typeof key !== "string" || (query.key === "plannerPlanId" ?
+    !/^[A-Za-z0-9_-]{28}$/.test(key) : query.key === "teamId" ? !identifiers.guid.safeParse(key).success :
+    !identifiers.id.safeParse(key).success)) throw new GraphError("invalid_arguments");
+  const group = query.field === "container/containerId" ? "container/containerType eq 'group' and " : "";
+  return group + query.field + " eq '" + key + "'";
+}
+
+export function checkPlannerParent(query: Query, row: unknown, args: Record<string, unknown>) {
+  if (query.group) {
+    checkTaskContainer(query.field === "owner" ? "basicGroup" : "unifiedGroup", row, { ...args, groupId: args.teamId });
+    if (query.field !== "owner") return;
+  }
+  if (!object(row) || row[query.field] !== args[query.key]) throw new GraphError("provider_error");
+}
+
 export function validateTaskData(spec: ReadSpec & { taskData?: TaskData }) {
   const kind = spec.taskData;
+  // checkTaskSelf has already compared every field with the account-only descriptor.
+  if (spec.method === "GET" && spec.taskSelf && (kind === "activity" || kind === "listDelta" || kind === "todoDelta")) return;
+  if (kind === "rosterDelta" && taskContainerPolicy(spec) === "roster" && spec.op === "tasks.planner.rosterDelta") return;
+  if (kind === "planTaskDelta" && plannerQuery(spec)) return;
+  if (kind === "listDelta") {
+    if (spec.method === "GET" && spec.skipSelect && spec.skipTop && !spec.filter &&
+        spec.scope === "Tasks.ReadWrite" && spec.source === "To Do" && spec.topic === "tasks.todo" &&
+        spec.op === "tasks.todo.listDelta" && spec.version === "v1.0" && spec.target === "me" &&
+        spec.path === "/me/todo/lists/delta" && spec.documentation === "todotasklist-delta" &&
+        spec.operationId === "v1.0:api/todotasklist-delta.md#GET /me/todo/lists/delta" &&
+        !spec.args && !spec.ids && !spec.matchArgs && !spec.consumes && spec.produces?.field === "id" &&
+        spec.produces.kind === "tasks.todo.deltaList" && spec.paging === "page" && spec.pagingKey === "$skiptoken" &&
+        JSON.stringify(spec.fields) === JSON.stringify(fields.listDelta)) return;
+    throw new Error("Invalid To Do list delta contract");
+  }
   if (spec.method === "GET" && spec.skipSelect && !spec.filter && spec.scope === "Tasks.Read" &&
       (kind === "todoDelta" || kind === "bucketDelta") && spec.paging === "page" && spec.skipTop &&
       JSON.stringify(spec.fields) === JSON.stringify(fields[kind]) && spec.produces?.field === "id") {
@@ -153,17 +268,36 @@ export function validateTaskData(spec: ReadSpec & { taskData?: TaskData }) {
   throw new Error("Invalid Planner data contract");
 }
 
+// The rosterPlans and delta examples use GUIDs and 28-character Planner keys respectively.
+function rosterId(value: unknown) {
+  return typeof value === "string" && (/^[a-zA-Z0-9_-]{28}$/.test(value) || identifiers.guid.safeParse(value).success);
+}
+
 // Match raw bytes before URL normalization. Bucket and group examples use
 // different OData key syntax. Derive each from its original sealed selector.
 export function taskDeltaLink(value: unknown, first: URL, code: "invalid_cursor" | "provider_error"): string {
   if (typeof value !== "string" || value.length > 8192 ||
-      first.origin !== "https://graph.microsoft.com" || first.href !== first.origin + first.pathname) throw new GraphError(code);
+      first.origin !== "https://graph.microsoft.com") throw new GraphError(code);
   const index = value.indexOf("?");
   const url = value.slice(0, index);
   const query = value.slice(index + 1);
+  const selected = /^https:\/\/graph\.microsoft\.com\/beta\/planner\/tasks\/delta\?%24filter=planId%20eq%20%27([a-zA-Z0-9_-]{28})%27$/.exec(first.href)?.[1];
+  if (selected && url === first.origin + "/beta/planner/plans('" + selected + "')/tasks" &&
+      /^(?:(?:%24|\$)expand=details&)?(?:%24|\$)delta[Tt]oken=[a-zA-Z0-9._~-]+(?:%257[eE][a-zA-Z0-9._~-]+)?$/.test(query)) return value;
+  if (first.href !== first.origin + first.pathname) throw new GraphError(code);
+  // The examples put a skip token in a delta link. Only accept the documented
+  // end-of-round token here. A skip token belongs to a next link.
+  const user = /^\/v1\.0\/users\/([^/]+)\/todo\//.exec(first.pathname)?.[1];
+  const todoPath = user && identifiers.guid.safeParse(user).success ?
+    first.pathname.replace("/users/" + user + "/", "/me/") : first.pathname;
+  if (todoPath === "/v1.0/me/todo/lists/delta" && url === first.href &&
+      /^(?:%24|\$)deltatoken=[a-zA-Z0-9_-]+={0,2}$/.test(query)) return value;
   if (first.href === deltaUrl && url === deltaUrl &&
       /^(?:(?:%24|\$)expand=details&)?(?:%24|\$)delta[Tt]oken=[a-zA-Z0-9._~-]+(?:%257[eE][a-zA-Z0-9._~-]+)?$/
         .test(query)) return value;
+  const roster = /^\/beta\/planner\/rosters\/([^/]+)\/plans\/delta$/.exec(first.pathname)?.[1];
+  if (rosterId(roster) && url === first.origin + "/beta/planner/rosters/('" + roster + "')/plans" &&
+      /^deltatoken=[a-zA-Z0-9._~-]+(?:%257[eE][a-zA-Z0-9._~-]+)?$/.test(query)) return value;
   const group = /^\/beta\/groups\/([^/]+)\/planner\/plans\/delta$/.exec(first.pathname)?.[1];
   if (group && identifiers.guid.safeParse(group).success &&
       url === first.origin + "/beta/groups/('" + group + "')/planner/plans" &&
@@ -172,7 +306,7 @@ export function taskDeltaLink(value: unknown, first: URL, code: "invalid_cursor"
   if (plan && (url === first.origin + "/beta/planner/plans('" + plan + "')/buckets" &&
       /^deltatoken=[a-zA-Z0-9._~-]+(?:%257[eE][a-zA-Z0-9._~-]+)?$/.test(query) ||
       url === first.href && /^(?:%24|\$)deltaToken=[a-zA-Z0-9._~-]+$/.test(query))) return value;
-  if (/^\/v1\.0\/me\/todo\/lists\/[a-zA-Z0-9_-]{1,512}(?:%3D){0,2}\/tasks\/delta$/.test(first.pathname) &&
+  if (/^\/v1\.0\/me\/todo\/lists\/[a-zA-Z0-9_-]{1,512}(?:%3D){0,2}\/tasks\/delta$/.test(todoPath) &&
       (url === first.href || url === first.href.replaceAll("%3D", "=")) &&
       /^(?:%24|\$)deltatoken=[a-zA-Z0-9_-]+={0,2}$/.test(query)) return value;
   throw new GraphError(code);
@@ -243,7 +377,7 @@ function activity(data: Record<string, unknown>, oid?: string) {
   return { favoriteReferencesReturned: favorites.length, lastAccessedInPastDay: recent.sort().reverse() };
 }
 
-function taskLabel(value: unknown) {
+export function taskLabel(value: unknown) {
   if (value == null) return null;
   const label = plain(value);
   if (!label) return null;
@@ -338,8 +472,12 @@ export function taskRow(kind: TaskData, row: unknown, oid?: string): unknown {
     if (!object(removed) || (removed.reason !== "deleted" && removed.reason !== "changed")) throw new GraphError("provider_error");
     return { id: row.id, removed: true };
   }
-  if (kind === "groupPlanDelta") return { id: row.id, removed: false, title: row.title };
+  if (kind === "rosterDelta" || kind === "groupPlanDelta") return { id: row.id, removed: false, title: row.title };
   if (kind === "bucketDelta") return { id: row.id, removed: false, name: row.name };
+  if (kind === "listDelta") {
+    const { id, displayName, isShared, isOwner } = row;
+    return { id, removed: false, displayName, isShared, isOwner };
+  }
   if (kind === "todoDelta") {
     const { id, title, status, importance, lastModifiedDateTime } = row;
     return { id, title, status, importance, lastModifiedDateTime, removed: false };

@@ -511,7 +511,7 @@ export class MailReader {
     if (verifyParent) await verifyParent(sendBoundGet);
     const guarded = (verifyParent || member || verifyResource) && !("binary" in step && step.binary === "photo");
     const data = guarded ? await sendBoundGet(page.url) : "binary" in step && step.binary ?
-      await readMedia(step.binary, step.url, tid, resolved ?? args, proof, sendBoundGet, call => sendBoundGet(call.url, call)) :
+      await readMedia(step.binary, step.url, tid, resolved ?? args, proof, sendBoundGet, call => sendBoundGet(call.url, call), oid) :
       owner ? await ownerRequest(owner, page.url, proof, tid, oid, sendBoundGet) :
       workbook ? await readWorkbook(step.url.href, proof, call => {
       recheck();
