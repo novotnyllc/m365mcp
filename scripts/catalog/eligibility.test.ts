@@ -203,3 +203,34 @@ test("taxonomy restrictions preserve individual terms, site collection groups, a
   resourcePages.set(key, "Default language of the term store.");
   assert.throws(() => result(operation(store + "/sets"), { resourcePages }), /term set/);
 });
+
+test("reciprocal navigation hints require the same leaf, parameters, body and response definitions", () => {
+  const short = "/planner/tasks/{task-id}/details";
+  const long = "/me/planner/tasks/{task-id}/details";
+  const a = { ...operation(short), grouped: [long], parameters: ["task-id", "$select"] };
+  const b = { ...operation(long), id: "v1.0:other", operationId: "other", grouped: [short],
+    parameters: ["$select", "task-id"] };
+  const schema = "ab".repeat(32);
+  const groupSchemas = new Map([[a.id, schema], [b.id, schema]]);
+  const page = "v1.0:api/plannertaskdetails-get.md";
+  const input = {
+    pageScopes: new Map([[page, ["Tasks.Read"]]]), groupSchemas,
+    operationEvidence: new Map([[b.id, { url: "https://learn.microsoft.com/graph/api/plannertaskdetails-get?view=graph-rest-1.0" }]]),
+  };
+  const decisions = eligibility({ ...input, sources: [a, b] });
+  assert.deepEqual(decisions.map(row => row.kind), ["pending", "pending"]);
+  assert.equal(decisions[1]?.evidence, page + ", " + a.id);
+  assert.equal(decisions[0]?.evidence, undefined);
+  assert.deepEqual(eligibility({ ...input, sources: [b, a] }).reverse(), decisions);
+  for (const change of [{ grouped: [] }, { method: "PATCH" }, { body: true }, { parameters: ["$expand"] },
+    { topic: "Teams" }, { version: "beta", id: "beta:operation" }]) {
+    assert.equal(eligibility({ ...input, sources: [{ ...a, ...change }, b] })[1]?.evidence, page);
+  }
+  const path = "/planner/tasks/{task-id}/messages";
+  assert.equal(eligibility({ ...input, sources: [{ ...a, path }, { ...b, grouped: [path] }] })[1]?.evidence, page);
+  groupSchemas.set(a.id, "de".repeat(32));
+  assert.equal(eligibility({ ...input, sources: [a, b] })[1]?.evidence, page);
+  groupSchemas.delete(a.id);
+  assert.equal(eligibility({ ...input, sources: [a, b] })[1]?.evidence, page);
+  assert.equal(eligibility({ ...input, sources: [b] })[0]?.evidence, page);
+});

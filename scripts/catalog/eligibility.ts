@@ -334,16 +334,68 @@ function assess(row: Source, input: Evidence): Finding {
   return { kind: "pending", reason: "No matching documented request. Verify delegated support for this specific method and path." };
 }
 
+type Operation = Extract<Source, { kind: "operation" }>;
+
+function comparisonKey(row: Operation, digest: string) {
+  const segments = row.path.split("/");
+  let start = segments.length - 1;
+  while (start > 0 && /^[{$]/.test(segments[start] ?? "")) start--;
+  const parameters = row.parameters.filter(name => !row.path.includes("{" + name + "}")).sort();
+  return JSON.stringify([row.topic, row.version, row.method, segments.slice(start), row.body, parameters, digest]);
+}
+
+// Choose a reproducible review order, never a transport preference. Only point
+// to a strictly earlier member so that hints cannot form cycles.
+function earlier(a: Operation, b: Operation) {
+  if (!!a.scopes.length !== !!b.scopes.length) return a.scopes.length > 0;
+  if (a.path.length !== b.path.length) return a.path.length < b.path.length;
+  return a.id < b.id;
+}
+
+function comparisons(input: Evidence, findings: Map<string, Finding>) {
+  const index = new Map<string, { source: Operation; key: string }>();
+  const route = (source: Operation, path: string) => source.version + " " + source.method + " " + path;
+  for (const source of input.sources) {
+    if (source.kind !== "operation" || !source.grouped.length || findings.get(source.id)?.kind !== "pending") continue;
+    const digest = input.groupSchemas?.get(source.id);
+    if (!digest) continue;
+    assert(/^[a-f0-9]{64}$/.test(digest), "invalid operation schema digest");
+    const name = route(source, source.path);
+    assert(!index.has(name), "duplicate grouped route " + name);
+    index.set(name, { source, key: comparisonKey(source, digest) });
+  }
+
+  for (const { source, key } of index.values()) {
+    if (source.documentation.length || source.scopes.length) continue;
+    let first = source;
+    for (const path of source.grouped) {
+      const candidate = index.get(route(source, path));
+      if (candidate?.key === key && candidate.source.grouped.includes(source.path) && earlier(candidate.source, first)) {
+        first = candidate.source;
+      }
+    }
+    if (first === source) continue;
+    const finding = findings.get(source.id);
+    assert(finding?.kind === "pending");
+    // Cite the exact sibling, preserving any original API-page evidence. The
+    // target selectors, authority, projections, preconditions and paging may
+    // still differ even when the OpenAPI bodies and responses are identical.
+    finding.evidence = finding.evidence ? finding.evidence + ", " + first.id : first.id;
+    finding.reason += " Compare the cited reciprocal navigation with matching request body and response definitions.";
+  }
+}
+
 // Run only on the unresolved subset of the pinned source inventory. This pass
 // cannot select a transport, propagate a permission, or merge two routes.
 export function eligibility(input: Evidence) {
-  const seen = new Set<string>();
-  return input.sources.map(row => {
-    assert(!seen.has(row.id), "duplicate eligibility source " + row.id);
-    seen.add(row.id);
+  const findings = new Map<string, Finding>();
+  for (const row of input.sources) {
+    assert(!findings.has(row.id), "duplicate eligibility source " + row.id);
     const name = row.kind === "operation" ? row.operationId : "api/" + row.documentation + ".md#" + row.request;
     assert((row.version === "v1.0" || row.version === "beta") && row.id === row.version + ":" + name,
       "invalid eligibility version or identity " + row.id);
-    return { sourceId: row.id, ...assess(row, input) };
-  });
+    findings.set(row.id, assess(row, input));
+  }
+  if (input.groupSchemas) comparisons(input, findings);
+  return Array.from(findings, ([sourceId, finding]) => ({ sourceId, ...finding }));
 }
