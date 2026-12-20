@@ -93,6 +93,15 @@ const inGroup = child(inSite, "group-id", "groupId", "guid", guid, "sharepoint.t
 const groupFields = { id: "guid", displayName: "string", scope: text } as const;
 const localizedNames = [{ languageTag: "string", name: "string" }] as const;
 
+const set = store + "/sets/{set-id}";
+const term = set + "/terms/{term-id}";
+const inSetGroup = child(inGroup, "set-id", "setId", "guid", guid, "sharepoint.taxonomy.sets");
+const inSet = child(inSite, "set-id", "setId", "guid", guid, "sharepoint.taxonomy.set");
+const inTerm = child(inSet, "term-id", "termId", "guid", guid, "sharepoint.taxonomy.terms");
+const termSummary = {
+  labels: [{ name: "string", languageTag: "string", isDefault: "boolean" }], lastModifiedDateTime: text,
+} as const;
+
 export const reads: readonly ReadContract[] = [
   defineRead({
     ...sites, op: "sharepoint.sites.followed", target: "me", path: "/me/followedSites",
@@ -442,5 +451,54 @@ export const reads: readonly ReadContract[] = [
     label: { en: "List term sets in a group", es: "Ver conjuntos de términos del grupo", ja: "グループの用語セット一覧" },
     description: "Read localized term set names in the selected site’s term group.",
     terms: "term sets taxonomy language conjuntos términos taxonomía idioma 用語セット 分類 言語",
+  }),
+  defineRead({
+    ...taxonomy, ...inSetGroup, op: "sharepoint.taxonomy.set", path: set, paging: "single",
+    operationId: "sites.termStore.GetSets", documentation: "termstore-set-get",
+    termSet: true, ids: { ...inSite.ids, "set-id": "setId" }, matchArgs: { "parentGroup.id": "groupId" },
+    fields: { id: "guid", localizedNames, createdDateTime: text }, produces: produces("sharepoint.taxonomy.set"),
+    label: { en: "Check a site term set", es: "Consultar un conjunto de términos", ja: "サイトの用語セットを確認" },
+    description: "Check localized names and creation time of a term set under its original group and site.",
+    terms: "term set names localized conjunto términos nombres idiomas 用語セット 名前 言語",
+  }),
+  defineRead({
+    ...taxonomy, ...inSet, op: "sharepoint.taxonomy.terms", path: set + "/children",
+    operationId: "sites.termStore.sets.ListChildren", documentation: "termstore-term-list-children",
+    fields: { id: "guid", ...termSummary }, produces: produces("sharepoint.taxonomy.terms"),
+    label: { en: "List top-level terms", es: "Ver términos de primer nivel", ja: "最上位の用語一覧" },
+    description: "Read top-level labels, language tags and default names in the verified term set.",
+    terms: "taxonomy root terms labels etiquetas términos raíz 分類 用語 ラベル",
+  }),
+  defineRead({
+    ...taxonomy, ...inTerm, op: "sharepoint.taxonomy.term", path: term, paging: "single",
+    operationId: "sites.termStore.sets.GetTerms", documentation: "termstore-term-get",
+    fields: { id: "guid", ...termSummary, createdDateTime: text },
+    label: { en: "Check a term’s labels", es: "Consultar etiquetas de un término", ja: "用語のラベルを確認" },
+    description: "Check one term’s labels, default names and dates in the selected term set.",
+    terms: "term labels languages etiquetas término idiomas 用語 ラベル 言語",
+  }),
+  defineRead({
+    ...taxonomy, ...inTerm, op: "sharepoint.taxonomy.children", path: term + "/children",
+    operationId: "sites.termStore.sets.terms.ListChildren", documentation: "termstore-term-list-children",
+    fields: termSummary,
+    label: { en: "List narrower terms", es: "Ver términos secundarios", ja: "下位の用語一覧" },
+    description: "Read immediate child labels and languages under one top-level term.",
+    terms: "child terms hierarchy términos secundarios jerarquía 子用語 階層",
+  }),
+  defineRead({
+    ...taxonomy, ...inSet, op: "sharepoint.taxonomy.relations", path: set + "/relations",
+    operationId: "sites.termStore.sets.ListRelations", documentation: "termstore-term-list-relations",
+    fields: { relationship: "string" },
+    label: { en: "Check how a set reuses terms", es: "Ver cómo se reutilizan términos en el conjunto", ja: "用語セットの再利用関係を確認" },
+    description: "List pin and reuse relationship types directly under one set without following linked terms.",
+    terms: "set term relations pin reuse conjunto relaciones anclar reutilizar 用語セット 関係 ピン留め 再利用",
+  }),
+  defineRead({
+    ...taxonomy, ...inTerm, op: "sharepoint.taxonomy.termRelations", path: term + "/relations",
+    operationId: "sites.termStore.sets.terms.ListRelations", documentation: "termstore-term-list-relations",
+    fields: { relationship: "string" },
+    label: { en: "Check how a term is reused", es: "Consultar la reutilización de un término", ja: "用語の再利用関係を確認" },
+    description: "Read pin or reuse relationship types for one term without following other sites or sets.",
+    terms: "term reuse pin relations término reutilizar anclar relaciones 用語 再利用 ピン留め 関係",
   }),
 ];
