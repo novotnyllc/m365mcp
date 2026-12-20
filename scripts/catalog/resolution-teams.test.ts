@@ -10,7 +10,7 @@ function action(teamsAction: TeamsChangeSpec["teamsAction"]) {
 
 test("every Teams action must prove its reviewed sources and destinations in order", () => {
   for (const name of [
-    "postChat", "mentionChat", "postChannel", "mentionChannel", "replyChannel", "mentionReply", "quoteChat",
+    "hideChat", "unhideChat", "postChat", "mentionChat", "postChannel", "mentionChannel", "replyChannel", "mentionReply", "quoteChat",
     "reactChat", "reactPost", "reactReply", "unreactChat", "unreactPost", "unreactReply",
     "forwardChat", "forwardPost", "forwardReply",
   ] as const) {
@@ -29,5 +29,16 @@ test("forwarding and mentioning require distinct recipient and participant proof
   const data = JSON.parse(mention.preconditions);
   for (const change of [{ fields: ["text"] }, { requiresRights: [] }, { teamsAction: "postChannel" }]) {
     assert.throws(() => teamsProof({ ...mention, preconditions: JSON.stringify({ ...data, ...change }) }));
+  }
+});
+
+test("chat list actions require exact viewer, current visibility and no send fields", () => {
+  for (const name of ["hideChat", "unhideChat"] as const) {
+    const t = action(name);
+    const data = JSON.parse(t.preconditions);
+    for (const change of [{ viewer: "other" }, { fields: ["text"] }, { requireHidden: !data.requireHidden }]) {
+      assert.throws(() => teamsProof({ ...t, preconditions: JSON.stringify({ ...data, ...change }) }));
+    }
+    assert.throws(() => teamsProof({ ...t, scope: "ChatMessage.Send" }));
   }
 });

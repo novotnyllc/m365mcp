@@ -7,6 +7,8 @@ type Route = [name: string, operation: string, effect: string, target: Target, p
 const channelMessages = "teams.team.channels.channel.messages";
 const post = channelMessages + ".chatMessage";
 const routes: Route[] = [
+  ["hideChat", "chats.chat.hideForUser", "hide", "chat", "chat-hideforuser"],
+  ["unhideChat", "chats.chat.unhideForUser", "unhide", "chat", "chat-unhideforuser"],
   ["postChat", "chats.CreateMessages", "post", "chat", "chat-post-messages"],
   ["postChannel", "teams.channels.CreateMessages", "post", "channel", "channel-post-messages"],
   ["replyChannel", "teams.channels.messages.CreateReplies", "reply", "post", "chatmessage-post-replies"],
@@ -43,13 +45,21 @@ export function teamsProof(t: ChangeTransport): Action {
   assert(route && p.guard === "teams" && t.id === "teams." + p.teamsAction, "unknown Teams action");
   const [name, operation, effect, target, page] = route;
   const mention = name !== p.teamsAction;
+  const visibility = effect === "hide" || effect === "unhide";
   const forward = effect === "forward";
   const reaction = effect === "react" || effect === "unreact";
   const chat = target === "chat" || target === "message";
   assert(t.operationId === operation && t.method === "POST" && t.version === (forward ? "beta" : "v1.0") &&
-    t.documentation === page && t.effect === "write" && t.scope === (chat || forward ? "ChatMessage.Send" : "ChannelMessage.Send") &&
-    p.status === (forward ? 200 : reaction ? 204 : 201), "Teams method or effect mismatch");
-  assert.deepEqual(p.fields, forward ? [] : reaction ? ["reactionType"] : mention ? ["text", "mentionId"] : ["text"]);
+    t.documentation === page && t.effect === "write" && t.scope === (visibility ? "Chat.ReadWrite" : chat || forward ? "ChatMessage.Send" : "ChannelMessage.Send") &&
+    p.status === (forward ? 200 : reaction || visibility ? 204 : 201), "Teams method or effect mismatch");
+  assert.deepEqual(p.fields, forward || visibility ? [] : reaction ? ["reactionType"] : mention ? ["text", "mentionId"] : ["text"]);
+  if (visibility) {
+    assert(p.viewer === "self" && p.requireHidden === (effect === "unhide") && p.destination === undefined &&
+      t.path === "/chats/{chat-id}/" + effect + "ForUser" && t.preflights.length === 2, "invalid chat visibility action");
+    assert.deepEqual(p.consumes, { chatId: { kind: "teams.chat", from: ["teams.chats"] } });
+    assert.deepEqual(p.requiresRights, ["teams.chats", "teams.chatMembers"]);
+    assert.deepEqual(JSON.parse(t.preflights[0]?.projection ?? "null"), ["id", "chatType", "topic", "viewpoint.isHidden"]);
+  }
   const checks = [...(chat ? conversation : channel)];
   if (target === "message" || target === "post" || target === "reply") {
     const id = target === "message" ? "chats.GetMessages" : target === "post" ? "teams.channels.GetMessages" : "teams.channels.messages.GetReplies";

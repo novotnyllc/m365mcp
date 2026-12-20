@@ -619,6 +619,8 @@ export const resolutions: readonly Resolution[] = [
     "Top-level posts support bounded pages and identify the parent team and channel. Omit reply expansion and content."),
   ...pair("teams.channels.messages.ListReplies",
     "The channel reply route supports bounded pages with team, channel and post checks. Bot chat replies are distinct."),
+  action("hideChat", "hide", "Hide an existing visible chat for the signed-in participant only."),
+  action("unhideChat", "unhide", "Restore a hidden chat in the signed-in participant's own list."),
   action("postChat", "post", "Send plain text to a reviewed existing chat.", "mentionChat"),
   action("postChannel", "post", "Post plain text in the selected hosted channel.", "mentionChannel"),
   action("replyChannel", "reply", "Reply under the reviewed channel post.", "mentionReply"),
