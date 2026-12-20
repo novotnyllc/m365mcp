@@ -1,11 +1,15 @@
 import { parseFragment, type DefaultTreeAdapterTypes as Tree } from "parse5";
 import type { ReadSpec } from "./contracts.ts";
 import { GraphError, object } from "./mail.ts";
-import type { Fields } from "./projection.ts";
+import { identifiers, type Fields } from "./projection.ts";
 
-export type TaskData = "details" | "comments" | "delta";
+export type TaskData = "assignments" | "details" | "comments" | "delta";
 const text = { nullable: "string" } as const;
 const fields = {
+  assignments: {
+    id: "id", assignedToMe: "boolean", assigneeCount: "number",
+    assignments: [{ me: "boolean", assignedDateTime: text }],
+  },
   details: {
     description: text,
     checklist: [{ title: "string", isChecked: "boolean" }],
@@ -41,6 +45,9 @@ export function validateTaskData(spec: ReadSpec & { taskData?: TaskData }) {
     } else if (spec.target === "planner" && spec.ids?.["plannerTask-id"] === "plannerTaskId" &&
         spec.consumes?.plannerTaskId?.kind === "tasks.planner.task" && spec.consumes.plannerTaskId.global &&
         !spec.produces) {
+      if (kind === "assignments" && spec.op === "tasks.planner.assignments" && spec.version === "beta" &&
+          spec.operationId === "planner.GetTasks" && spec.documentation === "plannertask-get" &&
+          spec.path === taskPath && spec.matchArgs?.id === "plannerTaskId" && spec.paging === "single") return;
       if (kind === "details" && spec.op === "tasks.planner.details" && spec.version === "v1.0" &&
           spec.operationId === "planner.tasks.GetDetails" && spec.documentation === "plannertaskdetails-get" &&
           spec.path === taskPath + "/details" && spec.matchArgs?.id === "plannerTaskId" && spec.paging === "single") return;
@@ -95,8 +102,22 @@ function entries(value: unknown) {
   return entries;
 }
 
-export function taskRow(kind: TaskData, row: unknown): unknown {
+export function taskRow(kind: TaskData, row: unknown, oid?: string): unknown {
   if (!object(row)) throw new GraphError("provider_error");
+  if (kind === "assignments") {
+    if (!oid || !identifiers.guid.safeParse(oid).success) throw new GraphError("unavailable");
+    const seen = new Set<string>();
+    const assignments = entries(row.assignments).map(([key, assignment]) => {
+      const user = key.toLowerCase();
+      if (!identifiers.guid.safeParse(user).success || seen.has(user) || !object(assignment)) throw new GraphError("provider_error");
+      seen.add(user);
+      const at = assignment.assignedDateTime;
+      if (at != null && (typeof at !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z$/.test(at) ||
+          !Number.isFinite(Date.parse(at)))) throw new GraphError("provider_error");
+      return { me: user === oid.toLowerCase(), assignedDateTime: at ?? null };
+    });
+    return { id: row.id, assignedToMe: seen.has(oid.toLowerCase()), assigneeCount: seen.size, assignments };
+  }
   if (kind === "details") {
     return {
       description: row.description == null ? null : plain(row.description),

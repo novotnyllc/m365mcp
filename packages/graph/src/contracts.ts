@@ -441,7 +441,7 @@ export function defineRead(descriptor: ReadSpec) {
       if (spec.method === "GET" && spec.ownNotebook && property(row, ["userRole"]) !== "Owner") {
         throw new GraphError("provider_error");
       }
-      const item = fields.project(taskData ? taskRow(taskData, row) : row);
+      const item = fields.project(taskData ? taskRow(taskData, row, identity?.oid) : row);
       if (spec.method === "GET" && spec.tenantSite) {
         const ids = property(row, ["sharepointIds"]);
         const [, site, web] = String(item.id).toLowerCase().split(",");
