@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { reachable } from "@m365mcp/broker/src/grants.ts";
 import { fixture } from "@m365mcp/broker/test/flow.mjs";
 import { searchOperation } from "@m365mcp/graph/src/search.ts";
 import { choiceAssets, describeChoice, groupChoice, renderChoices, review } from "../src/consent.ts";
@@ -146,8 +147,13 @@ test("approving existing scopes leaves prior grants intact and never adds naviga
   const f = fixture(t);
   t.after(() => f.db.db.close());
   const added = new Set(rows.map(row => row.id));
-  const previous = catalog.filter(r => !added.has(r.id));
   const ids = rights => rights.map(r => r.id).sort();
+  // A later detail read cannot have existed without its earlier selector.
+  const earlier = catalog.filter(r => !added.has(r.id));
+  const previous = reachable(earlier, "eligible");
+  assert.deepEqual(ids(earlier.filter(r => !previous.includes(r))), [
+    "onenote.groups.resource", "onenote.groups.text", "onenote.sites.resource", "onenote.sites.text",
+  ]);
   assert.deepEqual(new Set(previous.flatMap(r => r.scopes)), new Set(catalog.flatMap(r => r.scopes)));
   Object.assign(f.options, { rights: previous, choiceAssets, renderChoices, describeChoice, groupChoice, review });
   Object.assign(f.tenant, { rights: ids(catalog), reviewed: release.delegatedScopes, approved: release.delegatedScopes });
