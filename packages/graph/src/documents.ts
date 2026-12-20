@@ -42,6 +42,7 @@ function paragraphs(kind: "docx" | "pptx", path: string, xml: string, output: Ou
     if (tag.local === "tab") append(output, "\t");
     const run = parents.at(-1)?.tag;
     if (tag.local !== "t" || run?.uri !== ns || run.local !== "r") return;
+    requirePart(parents.some(p => p.tag.uri === ns && p.tag.local === "p"));
     append(output, text);
     if (!edit || !text.includes(edit.find)) return;
     const closing = xml.lastIndexOf("</", end - 1);
@@ -80,20 +81,31 @@ function strings(pkg: Package) {
 
 function cells(xml: string, name: string, shared: string[], output: Output) {
   let value: string | undefined;
+  let inline = false;
   const seen = new Set<string>();
   walk(xml, ({ tag, text }, parents) => {
     if (!parents.length) requirePart(tag.uri === sheet && tag.local === "worksheet");
     if (tag.uri !== sheet) return;
     if (tag.local === "v" && parents.at(-1)?.tag.local === "c") {
-      requirePart(value === undefined);
+      requirePart(value === undefined && !inline);
       value = text;
     }
-    if (tag.local === "t" && parents.some(p => p.tag.local === "is")) value = (value ?? "") + text;
+    if (tag.local === "t" && parents.some(p => p.tag.local === "is")) {
+      requirePart(value === undefined || inline);
+      inline = true;
+      value = (value ?? "") + text;
+    }
     if (tag.local !== "c") return;
     const id = attribute(tag, "r");
     const type = tag.attributes.t?.value ?? "n";
-    requirePart(parents.at(-1)?.tag.local === "row" && /^[A-Z]{1,3}[1-9]\d{0,6}$/.test(id) && !seen.has(id) &&
+    const address = /^([A-Z]{1,3})([1-9]\d{0,6})$/.exec(id);
+    const row = parents.at(-1)?.tag;
+    requirePart(parents.length === 3 && parents[1]?.tag.uri === sheet && parents[1].tag.local === "sheetData" &&
+      row?.uri === sheet && row.local === "row" && address?.[1] && Number(address[2]) <= 1_048_576 &&
+      (address[1].length < 3 || address[1] <= "XFD") && (!row.attributes.r || row.attributes.r.value === address[2]) && !seen.has(id) &&
       ["s", "str", "inlineStr", "n", "b", "e", "d"].includes(type));
+    requirePart(value === undefined || inline === (type === "inlineStr"));
+    inline = false;
     seen.add(id);
     bounded(seen.size <= 10_000);
     // A formula without a saved value contributes no cell. Never return its source.
@@ -101,13 +113,20 @@ function cells(xml: string, name: string, shared: string[], output: Output) {
       value = undefined;
       return;
     }
+    if (type === "b") requirePart(value === "0" || value === "1");
+    if (type === "n") requirePart(value.length <= 64 && /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(value) &&
+      Number.isFinite(Number(value)));
     if (type === "s") {
       requirePart(/^(?:0|[1-9]\d{0,4})$/.test(value));
       value = shared[Number(value)];
       requirePart(value !== undefined);
     }
     bounded(value.length <= 32_767);
-    if (!output.truncated) append(output, JSON.stringify([name, id, value]) + "\n");
+    if (!output.truncated) {
+      const line = JSON.stringify([name, id, value]) + "\n";
+      if (output.text.length + line.length > limit) output.truncated = true;
+      else append(output, line);
+    }
     value = undefined;
   });
 }

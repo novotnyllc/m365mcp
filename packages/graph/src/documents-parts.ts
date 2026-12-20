@@ -19,11 +19,11 @@ export const documentMime = Object.freeze({
 
 type Element = { tag: SaxesTagNS; text: string; begin: number; end: number };
 type Visitor = (element: Element, ancestors: readonly Element[]) => void;
-const forbidden = /^(?:script|object|oleObject|control|altChunk|instrText|fldSimple|fldChar|attachedTemplate|externalReference|externalLink|ddeLink|webQuery|connection|hlinkClick|hlinkHover|hyperlink|audioFile|videoFile|contentPart|subDoc|include|import|mailMerge|dataBinding)$/i;
+const forbidden = /^(?:script|object|oleObject|vbaProject|macro|activeX|embeddedObject|binaryData|binData|customUI|movie|applet|iframe|embed|control|altChunk|instrText|fldSimple|fldChar|attachedTemplate|externalReference|externalLink|ddeLink|webQuery|connection|hlinkClick|hlinkHover|hyperlink|audioFile|videoFile|contentPart|subDoc|include|import|mailMerge|dataBinding)$/i;
 
 // SAX traversal keeps only the current ancestors. Reject DTD, non-UTF-8
 // declarations, processing instructions, active markup and ambiguous edits.
-export function walk(xml: string, visit: Visitor, open?: Visitor) {
+export function walk(xml: string, visit: Visitor) {
   requirePart(!/<!DOCTYPE|<!ENTITY/i.test(xml));
   const parser = new SaxesParser({ xmlns: true });
   const stack: Element[] = [];
@@ -44,7 +44,6 @@ export function walk(xml: string, visit: Visitor, open?: Visitor) {
     attributes = 0;
     requirePart(!forbidden.test(tag.local));
     const element = { tag, text: "", begin: parser.position, end: 0 };
-    open?.(element, stack);
     stack.push(element);
   });
   parser.on("text", text => {
@@ -93,19 +92,21 @@ function contentTypes(kind: DocumentKind, parts: Parts, xml: string) {
     const key = attribute(tag, specific ? "PartName" : "Extension");
     const map = specific ? overrides : defaults;
     requirePart(!map.has(key.toLowerCase()) && (!specific || (key.startsWith("/") && parts.has(key.slice(1)))));
-    map.set(key.toLowerCase(), attribute(tag, "ContentType"));
+    const type = attribute(tag, "ContentType");
+    requirePart(!/macroEnabled|vbaProject|activeX|oleObject/i.test(type));
+    map.set(key.toLowerCase(), type);
   });
   const result = new Map<string, string>();
-  for (const name of parts.keys()) {
+  for (const [name, bytes] of parts) {
     if (name === "[Content_Types].xml") continue;
     const ext = name.slice(name.lastIndexOf(".") + 1);
     const type = overrides.get("/" + name.toLowerCase()) ?? defaults.get(ext);
-    requirePart(type);
+    requirePart(type && !/(?:^|\/)(?:_xmlsignatures|activeX|embeddings|externalLinks|macrosheets|customUI|vbaProject)(?:\/|\.)/i.test(name));
     if (name === main[kind]) requirePart(type === documentMime[kind] + ".main+xml");
     else if (ext === "rels") requirePart(type === relationshipMime);
     else if (ext === "xml") requirePart(allowedTypes.has(type));
-    else if (ext === "png") requirePart(type === "image/png");
-    else if (ext === "jpg" || ext === "jpeg") requirePart(type === "image/jpeg");
+    else if (ext === "png") requirePart(type === "image/png" && [137, 80, 78, 71, 13, 10, 26, 10].every((b, i) => bytes[i] === b));
+    else if (ext === "jpg" || ext === "jpeg") requirePart(type === "image/jpeg" && bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255);
     else requirePart(kind === "pptx" && /^ppt\/printerSettings\/printerSettings\d+\.bin$/.test(name) &&
       type === mime + "presentationml.printerSettings");
     result.set(name, type);
@@ -149,9 +150,14 @@ function relationships(owner: string, xml: string, parts: Parts) {
 
 export function inspect(kind: DocumentKind, parts: Parts) {
   const xml = new Map<string, string>();
-  const decoder = new TextDecoder("utf-8", { fatal: true });
+  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  let delimiters = 0;
   for (const [name, bytes] of parts) {
-    if (/\.(?:xml|rels)$/.test(name)) xml.set(name, decoder.decode(bytes));
+    if (!/\.(?:xml|rels)$/.test(name)) continue;
+    // Bound total parser work across all parts, including unused content.
+    for (const byte of bytes) if (byte === 60 || byte === 38) delimiters++;
+    bounded(delimiters <= 180_000);
+    xml.set(name, decoder.decode(bytes));
   }
   function get(name: string) {
     const content = xml.get(name);
