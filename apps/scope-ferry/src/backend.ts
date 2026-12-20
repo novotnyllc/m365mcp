@@ -8,6 +8,7 @@ export type BackendBindings = {
 type Access = Pick<Grant, "rights" | "dispatch" | "recheck">;
 type Fields = Record<string, unknown>;
 
+export const serverInfo = { name: "scope-ferry", title: "Sample Workspace", version: "1.0.0" } as const;
 const protocolVersion = "2025-11-25";
 const legacy = "2025-06-18";
 const contract = "fixture-v2";
@@ -145,7 +146,7 @@ export async function handle(request: Request, access: Access, backend: BackendB
     return done({
       protocolVersion: requested === legacy ? legacy : protocolVersion,
       capabilities: { tools: {} },
-      serverInfo: { name: "scope-ferry", version: "1.0.0" },
+      serverInfo,
     });
   }
   if (rpc.method === "notifications/initialized") return new Response(null, { status: only(fields) ? 202 : 400 });

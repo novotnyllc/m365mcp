@@ -38,7 +38,10 @@ async function connect(send, microsoft, choices) {
   const cookie = res => res.headers.getSetCookie()[0].split(";")[0];
   async function allow(page, rights = []) {
     assert.equal(page.status, 200);
-    const csrf = (await page.text()).match(/name="csrf" value="([^"]+)"/)[1];
+    const html = await page.text();
+    assert.ok(html.includes(" · Sample Workspace</title>"));
+    if (rights.length) assert.ok(html.includes("Example Cooperative"));
+    const csrf = html.match(/name="csrf" value="([^"]+)"/)[1];
     const body = new URLSearchParams({ csrf, decision: "allow" });
     for (const right of rights) body.append("right", right);
     return send("/oauth/consent", { method: "POST", headers: { Cookie: cookie(page), Origin: ISSUER }, body });
@@ -88,7 +91,10 @@ test("workerd orders standalone SQLite grants and dispatches through the private
   const assertion = (sub = subject, execution = "deployed") => new SignJWT({
     iss: issuer, sub, execution, aud: proof.audience, jti: crypto.randomUUID(), iat: now, nbf: now, exp: now + 300,
   }).setProtectedHeader({ alg: "RS256", kid: workerKey.kid }).sign(signing.privateKey);
-  const policy = { invited: [oid], approved: scopes, reviewed: scopes, rights: ["fixture.read", "fixture.write"] };
+  const policy = {
+    label: "Example Cooperative", invited: [oid], approved: scopes, reviewed: scopes,
+    rights: ["fixture.read", "fixture.write"],
+  };
   const microsoft = provider(null, { tid: tenant, oid, clientId: ENTRA_CLIENT_ID });
   microsoft.fields = { access_token: token, scope: scopes.join(" "), expires_in: 600 };
   const issuerWorker = (name, issue) => ({
