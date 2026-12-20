@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import type { Consumes } from "../../packages/graph/src/references.ts";
 import type { Transport } from "./resolution.ts";
 import type { Source } from "./families.ts";
 
@@ -38,4 +39,42 @@ export function workbookEvidence(transport: Transport, topic: string,
   });
   assert.deepEqual(workbookHelpers, expected, "workbook helper drift");
   return expected.map(step => step.operationId);
+}
+
+// Compiling a consumer does not prove that its producers are registered. Walk
+// the typed item references back to an owned drive and a reachable root list.
+export function verifyWorkbookChain(consumer: Transport, registry: ReadonlyMap<string, Transport>) {
+  const root = "files.drive.root.children.list";
+  const nested = "files.drive.item.children.list";
+  const drive = "files.drives.list";
+  function producer(id: string, path: string) {
+    const entry = registry.get(id);
+    assert(entry && entry.id === id && entry.authority === id && entry.path === path && entry.method === "GET" &&
+      entry.effect === "read" && entry.version === "v1.0" && entry.scope === "Files.Read", "missing workbook producer " + id);
+    return JSON.parse(entry.preconditions);
+  }
+  const own = producer(drive, "/me/drives");
+  assert(own.ownDrive === true, "unverified workbook drive");
+  assert.deepEqual(own.produces, { field: "id", kind: "files.drive" });
+  const seen = new Set<string>();
+  function walk(binding: { consumes?: Consumes }, rootList = false) {
+    assert.deepEqual(binding.consumes?.driveId, { kind: "files.drive", from: [drive] }, "wrong workbook drive source");
+    if (rootList) return;
+    const ref = binding.consumes?.driveItemId;
+    assert(ref?.kind === "files.driveItem" && Array.isArray(ref.from) && ref.from.length && !ref.global,
+      "missing workbook item source");
+    assert.deepEqual(ref.parents, ["driveId"], "unbound workbook item");
+    for (const id of ref.from) {
+      assert(id === root || id === nested, "unexpected workbook item producer");
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const child = producer(id, "/drives/{drive-id}/" + (id === root ? "root" : "items/{driveItem-id}") + "/children");
+      assert(child.workbookEvidence === true && child.localItem === true &&
+        child.matchArgs?.["parentReference.driveId"] === "driveId", "missing local workbook snapshot");
+      assert.deepEqual(child.produces, { field: "id", kind: "files.driveItem" });
+      walk(child, id === root);
+    }
+  }
+  walk(JSON.parse(consumer.preconditions));
+  assert(seen.has(root), "workbook item producer cycle has no root");
 }

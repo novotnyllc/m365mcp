@@ -7,7 +7,8 @@ import { join } from "node:path";
 import { documentationSource, families, type Area, type Evidence, type Source } from "./catalog/families.ts";
 import { extraChanges, extraReads } from "../packages/graph/src/registry.ts";
 import { resolvePending, resolveSources, trustedChanges, trustedReads, verifyCoverage, type Resolution } from "./catalog/resolution.ts";
-import { resourceEvidence } from "./catalog/provenance-resources.ts";
+import { calendarEvidence, resourceEvidence, siteEvidence } from "./catalog/provenance-resources.ts";
+import { reviewGroups } from "./catalog/resolution-groups.ts";
 import { provenance } from "./catalog/provenance.ts";
 import { scope } from "./catalog/scope.ts";
 import { reference, reconcile, template, verbs, type Omission } from "./catalog/docs.ts";
@@ -242,7 +243,13 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
     "pending sources changed, review family membership");
   const resources = versions.map(version => resourceEvidence(version, readFileSync(join(resourceDir(version), "onedrive.md"), "utf8"), evidence));
   const resourceSources = resources.map(row => row.source);
-  const pins = { metadata: lock.metadata.commit, docs: lock.docs.commit, digest, resources };
+  const siteLinks = versions.map(v => siteEvidence(v, readFileSync(join(resourceDir(v), "site.md"), "utf8"),
+    readFileSync(join(resourceDir(v), "../api/site-get.md"), "utf8"), evidence));
+  const calendarLinks = versions.flatMap(v => (["calendar-get", "calendar-list-events"] as const).flatMap(slug =>
+    calendarEvidence(v, slug, readFileSync(join(resourceDir(v), "../api/" + slug + ".md"), "utf8"), evidence)));
+  assert.equal(calendarLinks.length, 28, "changed calendar evidence set");
+  for (const link of calendarLinks) pageScopes.set(link.page, link.scopes);
+  const pins = { metadata: lock.metadata.commit, docs: lock.docs.commit, digest, resources, siteLinks, calendarLinks };
   if (mode === "--provenance") return {
     ...pins, candidates: provenance(evidence),
     locked: lock.selected.map(s => ({
@@ -261,19 +268,23 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
     proofs.set(area.topic, resolutions);
   }
   if (mode === "--families") return { ...pins, pageScopes: Object.fromEntries(pageScopes), families: families(areas, sources) };
-  const groups = families(areas, [...sources, ...resourceSources]);
+  const linked = new Map([...siteLinks, ...calendarLinks].map(link => [link.source.id, link.source]));
+  const reviewed = { ...evidence, sources: sources.map(s => linked.get(s.id) ?? s) };
+  const groups = families(areas, [...reviewed.sources, ...resourceSources]);
 
   const reads = trustedReads(extraReads);
   const transports = [...reads, ...trustedChanges(extraChanges, reads)];
   const available = new Set(versions.flatMap(v => readdirSync(resourceDir(v)).map(file => v + ":resources/" + file)));
-  const all = resolvePending(resolveSources(groups, pageScopes, transports, proofs, evidence.auxiliary),
-    { ...evidence, sources: [...sources, ...resourceSources] }, available);
+  const all = resolveSources(groups, pageScopes, transports, proofs, evidence.auxiliary);
   const resourceIds = new Set(resourceSources.map(s => s.id));
   const resourceDecisions = all.filter(d => resourceIds.has(d.sourceId));
   assert.equal(resourceDecisions.length, resourceSources.length, "incomplete resource accounting");
-  const decisions = all.filter(d => d.kind !== "reuse" && !resourceIds.has(d.sourceId));
+  const decisions = resolvePending(all.filter(d => d.kind !== "reuse" && !resourceIds.has(d.sourceId)), reviewed, available);
   const reuses = all.filter(d => d.kind === "reuse");
   assert.equal(decisions.length, sources.length, "incomplete source accounting");
+  if (mode === "--groups") return {
+    ...pins, groups: reviewGroups(groups, [...decisions, ...resourceDecisions], evidence), reuses,
+  };
   if (mode === "--coverage") verifyCoverage([...decisions, ...resourceDecisions]);
   return { ...pins, decisions, resourceDecisions, reuses };
 }
@@ -296,7 +307,7 @@ async function check(stable: string, beta: string, archive: string, mode?: strin
     assert(lock.omissions?.every(s => versions.some(v => v === s.version)), "unrecognized exception version");
     const rows: Row[] = [];
     const listing: object[] = [];
-    const evidence: Evidence | undefined = mode && ["--families", "--coverage", "--resolutions", "--provenance"].includes(mode)
+    const evidence: Evidence | undefined = mode && ["--families", "--coverage", "--resolutions", "--groups", "--provenance"].includes(mode)
       ? { sources: [], pageScopes: new Map(), unsupported: new Set(), auxiliary: [], operationEvidence: new Map() } : undefined;
     const gaps: Gap[] = [];
     const results = versions.map(version => {
@@ -329,7 +340,7 @@ async function check(stable: string, beta: string, archive: string, mode?: strin
 
 if (import.meta.main) {
   const [stable, beta, archive, mode, ...extra] = process.argv.slice(2);
-  assert(stable && beta && archive && !extra.length && (!mode || ["--inventory", "--summary", "--coverage", "--families", "--resolutions", "--provenance"].includes(mode)),
-    "node scripts/catalog.ts <v1.0.yaml> <beta.yaml> <docs.tar.gz> [--inventory|--summary|--coverage|--families|--resolutions|--provenance]");
+  assert(stable && beta && archive && !extra.length && (!mode || ["--inventory", "--summary", "--coverage", "--families", "--resolutions", "--groups", "--provenance"].includes(mode)),
+    "node scripts/catalog.ts <v1.0.yaml> <beta.yaml> <docs.tar.gz> [--inventory|--summary|--coverage|--families|--resolutions|--groups|--provenance]");
   await check(stable, beta, archive, mode);
 }

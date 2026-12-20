@@ -53,7 +53,8 @@ function nextLink(value: unknown, first: URL, code: "invalid_cursor" | "provider
   }
   // Compare before URL normalization to reject path aliases, alternate authorities and dot segments.
   if (!value.startsWith(first.origin + "/")) throw new GraphError(code);
-  const normalize = (s: string) => s.replace(/%3d|%3a|%40/gi, decodeURIComponent);
+  const escapes = first.pathname.includes("/sites/") ? /%3d|%3a|%40|%2c/gi : /%3d|%3a|%40/gi;
+  const normalize = (s: string) => s.replace(escapes, decodeURIComponent);
   const path = value.slice(first.origin.length).split("?", 1)[0] ?? "";
   if (normalize(path) !== normalize(first.pathname)) throw new GraphError(code);
   const params = new URL(value).searchParams;
@@ -308,15 +309,16 @@ export class MailReader {
     if (next === page.url) throw new GraphError("provider_error");
     const seen = page.seen + rows.length;
     const capped = op === "mail.search" && seen >= 1000;
-    const result: Page = { items: rows.map(step.project), complete: link === undefined && !capped };
+    const selected = "constrain" in step ? step.constrain(rows) : rows;
+    const result: Page = { items: selected.map(step.project), complete: link === undefined && !capped };
     if (input && refs?.itemKey && refs.consumes?.[refs.itemKey]) {
       const key = refs.itemKey;
       if (refs.produces?.field !== "id") for (const item of result.items) item.id = input[key];
     }
     if (extra && resolved && refs?.produces) {
       await issueReferences(grant, this.#storeFor(grant), extra.right, refs.produces, refs.parents, resolved,
-        result.items, proof, refs.workbookEvidence ? rows.map(row => ({ workbook: workbookDigest(row) })) :
-          refs.ownDrive ? rows.map(row => object(row) && row.driveType === "business" ? { business: true } : {}) : undefined);
+        result.items, proof, refs.workbookEvidence ? selected.map(row => ({ workbook: workbookDigest(row) })) :
+          refs.ownDrive ? selected.map(row => object(row) && row.driveType === "business" ? { business: true } : {}) : undefined);
     }
     const json = JSON.stringify(result);
     if (encoder.encode(json + JSON.stringify(json)).length > 31_500) throw new GraphError("too_large");

@@ -1,3 +1,4 @@
+import { changes } from "../../../packages/graph/src/changes/mail.ts";
 import { reads } from "../../../packages/graph/src/reads/mail.ts";
 import type { Resolution } from "../resolution.ts";
 import type { Area, Family, Rule, Source } from "../families.ts";
@@ -316,6 +317,18 @@ function select(op: string, sourceId: string, reason: string, alternate?: string
   return result;
 }
 
+function change(op: string, sourceId: string, reason: string, review?: [sourceId: string, reason: string]): Resolution[] {
+  const entry = changes.find(item => item.operation.op === op);
+  if (!entry || entry.preflights.length !== (review ? 1 : 0)) throw new Error("Missing mail change " + op);
+  const { id: transportId, operationId, ...candidate } = entry.transport;
+  if (sourceId !== candidate.version + ":" + operationId) throw new Error("Mail change drift " + op);
+  const preflights = entry.preflights.map(({ id, ...read }) => {
+    if (!review || read.version + ":" + read.operationId !== review[0]) throw new Error("Mail preflight drift " + op);
+    return { ...read, sourceId: review[0], reason: review[1], transportId: id };
+  });
+  return [{ ...candidate, transportId, reason, familyEffect: "write", sourceId, kind: "selected", preflights }];
+}
+
 export const resolutions: readonly Resolution[] = [
   ...select("mail.notes.list", "v1.0:me.ListNotes",
     "Stable metadata and the Notes reference support paged title and timestamp selection. Beta has no matching operation."),
@@ -368,4 +381,23 @@ export const resolutions: readonly Resolution[] = [
     "Beta adds wellKnownName. Verify each parentFolderId and return a protected reference to the child."),
   ...select("mail.messages.targets", "beta:me.ListMessages",
     "Pair the pending beta list with its same-version metadata review. Expose flags and category labels with protected IDs only."),
+  ...change("mail.folders.create", "v1.0:me.CreateMailFolders",
+    "Create one visible top-level mail folder by display name. No search filters or extended properties."),
+  ...change("mail.folders.createChild", "beta:me.mailFolders.CreateChildFolders",
+    "Use the protected beta folder target and verify parentFolderId on a 201. The inconsistent 200 example remains uncertain.",
+    ["beta:me.GetMailFolders", "Read the exact parent name under Mail.ReadWrite before creating one visible subfolder."]),
+  ...change("mail.folders.rename", "beta:me.UpdateMailFolders",
+    "Use the protected beta folder and change only displayName after a final check. No search criteria or folder contents.",
+    ["beta:me.GetMailFolders", "Read the same folder name and ID under Mail.ReadWrite before the rename."]),
+  ...change("mail.categories.create", "v1.0:me.outlook.CreateMasterCategories",
+    "Create one named category with a preset color in the signed-in mailbox and verify the returned category."),
+  ...change("mail.categories.recolor", "v1.0:me.outlook.UpdateMasterCategories",
+    "Update the color of one protected category. Changing the name is unsupported.",
+    ["v1.0:me.outlook.GetMasterCategories", "Verify the name and old color separately with MailboxSettings.Read."]),
+  ...change("mail.notes.rename", "v1.0:me.UpdateNotes",
+    "Change one Outlook note subject using ShortNotes.ReadWrite. Exclude the body, categories and extensions.",
+    ["v1.0:me.GetNotes", "Verify the note ID and title with the documented ShortNotes.ReadWrite read permission."]),
+  ...change("mail.messages.organize", "beta:me.UpdateMessages",
+    "Keep the stable draft edit separate. The beta message update changes only supplied categories or follow-up state.",
+    ["beta:me.GetMessages", "Read the subject and current message metadata using Mail.Read before the bounded update."]),
 ];

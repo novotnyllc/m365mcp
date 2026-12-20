@@ -47,3 +47,54 @@ export function resourceEvidence(version: "v1.0" | "beta", page: string, { sourc
   const source = documentationSource(version, slug, ["Files.Read"], { request, topic: "Files", subgroup: "root/children" });
   return { pageId, aliases, operation: operation.id, source: { ...source, id: pageId + "#" + request } };
 }
+
+// Link the existing OpenAPI row only. The stable overview names the ID selector
+// in prose, so verify its same-page sample key and entire GET URL together.
+export function siteEvidence(version: "v1.0" | "beta", resource: string, api: string, { sources, pageScopes }: Evidence) {
+  const row = sources.find(s => s.id === version + ":sites.site.GetSite");
+  const page = version + ":api/site-get.md";
+  assert(row?.kind === "operation" && row.topic === "SharePoint" && row.method === "GET" &&
+    row.version === version && row.path === "/sites/{site-id}" && row.operationId === "sites.site.GetSite" &&
+    !row.documentation.length && !row.scopes.length && pageScopes.get(page)?.includes("Sites.Read.All"),
+  "review changed site ID proof");
+  if (version === "beta") {
+    assert(/^\| +\[Get\]\(\.\.\/api\/site-get\.md\) +\| GET \/sites\/\{site-id\} +\|$/m.test(resource),
+      "missing beta site ID method");
+  } else {
+    assert(/^\| \[Get site\]\[\] +\| site \| Access a sharePoint site using the siteId\.\|$/m.test(resource) &&
+      /^\[Get site\]: \.\.\/api\/site-get\.md$/m.test(resource), "missing stable site ID method");
+    const example = api.split("### Example 1: Get a site using the site ID\n")[1]?.split("# [C#]")[0];
+    const key = /"name": "get-site", "scopes": "sites.read.all", "sampleKeys": \["([^"]+)"\]/.exec(example ?? "")?.[1];
+    assert(key && /^contoso\.sharepoint\.com(?:,[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}){2}$/i.test(key) &&
+      example?.split("\n").includes("GET https://graph.microsoft.com/v1.0/sites/" + key), "invalid site ID example");
+  }
+  return { resource: version + ":resources/site.md", page,
+    source: { ...row, documentation: ["site-get"], scopes: ["Sites.Read.All"] } };
+}
+
+// These pages put the account type in a column. Keep permission evidence
+// attached to a single selector even when a page serves multiple calendars.
+export function calendarEvidence(version: string, slug: "calendar-get" | "calendar-list-events", page: string,
+  { sources, pageScopes }: Evidence) {
+  const key = version + ":api/" + slug + ".md";
+  const rows = page.split("\n").filter(line => line.startsWith("|")).map(line => line.split("|").map(c => c.trim()));
+  const headers = rows.filter(r => r[1] === "Calendar");
+  assert(headers.length === 1 && headers[0]?.[2] === "Delegated (work or school account)" &&
+    pageScopes.get(key)?.length === 0, "changed calendar permission matrix");
+  const suffix = slug === "calendar-get" ? "" : "/events";
+  const userPaths = ["/me", "/users/{}"].flatMap(root =>
+    ["/calendar", "/calendars/{}", "/calendarGroups/{}/calendars/{}"].map(ending => root + ending));
+  const links = sources.flatMap(source => {
+    if (source.kind !== "operation" || source.version !== version || !source.documentation.includes(slug)) return [];
+    const path = template("GET", source.path).slice(4);
+    const group = path === "/groups/{}/calendar" + suffix;
+    assert(source.topic === "Calendar" && source.method === "GET" && (group || userPaths.some(p => path === p + suffix)),
+      "unrecognized calendar selector");
+    const cells = rows.filter(r => r[1] === (group ? "group calendar" : "user calendar"));
+    const scopes = group ? ["Group.Read.All", "Group.ReadWrite.All"] :
+      ["Calendars.ReadBasic", "Calendars.Read", "Calendars.ReadWrite"];
+    assert(cells.length === 1 && cells[0]?.[2] === scopes.join(", "), "changed calendar work-account scopes");
+    return [{ page: key + "#" + source.id, scopes, source: { ...source, scopes: [...new Set([...source.scopes, ...scopes])].sort() } }];
+  });
+  return links;
+}

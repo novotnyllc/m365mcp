@@ -1,3 +1,6 @@
+import assert from "node:assert/strict";
+import { reads } from "../../../packages/graph/src/reads/people.ts";
+import type { Resolution } from "../resolution.ts";
 import type { Area, Family, Source } from "../families.ts";
 
 function path(row: Source) {
@@ -191,3 +194,59 @@ export const area: Area = {
     } },
   ],
 };
+
+const selections = new Map(reads.map(({ transport }) => [
+  transport.operationId.includes(":api/") ? transport.operationId : transport.version + ":" + transport.operationId,
+  transport,
+]));
+
+function primary(sourceId: string, reason: string): Resolution {
+  const route = selections.get(sourceId);
+  assert(route, "missing People selection " + sourceId);
+  const proof = { ...route, sourceId, reason, transportId: route.id };
+  return sourceId.includes(":api/")
+    ? { ...proof, kind: "omission", path: route.path.replace(/\{[\w-]+\}/g, "{}") }
+    : { ...proof, kind: "selected" };
+}
+
+function alternate(sourceId: string, reason: string): Resolution {
+  const route = selections.get(sourceId.replace(/^beta:/, "v1.0:"));
+  assert(route && route.version === "v1.0", "missing stable People selection " + sourceId);
+  const path = sourceId.includes(":api/") ? route.path.replace(/\{[\w-]+\}/g, "{}") : route.path;
+  return { ...route, version: "beta", sourceId, kind: "alternate", path, reason, transportId: route.id };
+}
+
+export const resolutions: readonly Resolution[] = [
+  primary("v1.0:me.ListContacts", "List names and companies in the default folder and issue contact references."),
+  primary("v1.0:me.GetContacts", "Use a default-folder reference and the stable contact business and mobile phone fields."),
+  primary("v1.0:me.contacts.GetPhoto", "Use the contact-specific Contacts.Read row for dimensions only."),
+  primary("beta:me.ListContactFolders", "Only the preview folder resource identifies the default folder with wellKnownName."),
+  primary("beta:me.GetContactFolders", "Check the selected folder’s default marker without relying on its localized name."),
+  primary("v1.0:me.contactFolders.ListChildFolders", "Verify each immediate child’s parent before returning its name."),
+  primary("v1.0:me.contactFolders.ListContacts", "Check each parent folder and bind issued contacts to that folder."),
+  primary("v1.0:api/contact-get.md#GET /me/contactfolders/{}/contacts/{}",
+    "Use the documented lowercase folder route with both references and parent check for the stable phone fields."),
+  primary("v1.0:api/profilephoto-get.md#GET /me/contactfolders/{}/contacts/{}/photo",
+    "Use the documented folder and contact pair with Contacts.Read for dimensions only."),
+  primary("v1.0:me.ListDistributionLists", "List personal Outlook distribution lists without members."),
+  primary("v1.0:me.GetDistributionLists", "Check a listed personal distribution list and its modification time."),
+  primary("v1.0:me.ListPeople", "People.Read returns relevant people with job titles and scored email addresses on this version."),
+  primary("v1.0:me.GetManager", "Use User.Read.All for the current user’s immediate manager without expansion."),
+  primary("v1.0:me.ListDirectReports", "Pair User.ReadBasic.All with mandatory User.Read. Select names and mail without undocumented top."),
+  primary("v1.0:me.GetPhoto", "Use the signed-in user’s existing User.Read scope for profile photo dimensions."),
+  primary("v1.0:me.ListPhotos", "List sizes on the signed-in user’s profile with User.Read."),
+  primary("beta:me.profile.ListSkills", "The skills collection is only documented on the preview work profile."),
+  primary("beta:me.profile.ListLanguages", "The languages collection is only documented on the preview work profile."),
+  alternate("beta:me.ListContacts", "Same default folder, Contacts.Read, paged names, companies and bound references."),
+  alternate("beta:me.contacts.GetPhoto", "Same default contact reference and single dimensions response with Contacts.Read."),
+  alternate("beta:me.contactFolders.ListChildFolders", "Same folder reference and parent-checked names with Contacts.Read paging."),
+  alternate("beta:me.contactFolders.ListContacts", "Same parent check, Contacts.Read, paged contact names, companies and references."),
+  alternate("beta:api/profilephoto-get.md#GET /me/contactfolders/{}/contacts/{}/photo",
+    "Same documented contact and folder pair, Contacts.Read and single dimensions response."),
+  alternate("beta:me.ListDistributionLists", "Same personal lists, Contacts.Read and paged names and references."),
+  alternate("beta:me.GetDistributionLists", "Same personal list reference, Contacts.Read and single name and modification time."),
+  alternate("beta:me.GetManager", "Same immediate manager, User.Read.All, single name and mail projection."),
+  alternate("beta:me.ListDirectReports", "Same signed-in reports, User.Read plus User.ReadBasic.All and bounded name and mail page."),
+  alternate("beta:me.GetPhoto", "Same signed-in profile, User.Read and single dimensions response."),
+  alternate("beta:me.ListPhotos", "Same signed-in profile, User.Read and paged photo dimensions."),
+];

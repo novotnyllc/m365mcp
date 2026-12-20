@@ -1,0 +1,208 @@
+import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import test, { type TestContext } from "node:test";
+import { reads } from "../../src/reads/calendar.ts";
+import { MailReader, type GraphGrant, type Page } from "../../src/transport.ts";
+
+const interval = { startDateTime: "2030-02-04T09:00:00+01:00", endDateTime: "2030-02-04T11:00:00+01:00" };
+const hidden = {
+  body: { content: "PRIVATE" }, webLink: "PRIVATE", onlineMeeting: { joinUrl: "PRIVATE" },
+  attendees: ["PRIVATE"], "@odata.id": "PRIVATE", seriesMasterId: "PRIVATE", owner: { address: "PRIVATE" },
+};
+const own = { id: "Own=", name: "Training", color: "lightBlue", canShare: true, isSharedWithMe: false, isDefaultCalendar: false };
+const shared = { ...own, id: "Shared=", name: "Projects", sharingLevel: "full", calendarGroupId: "Group=",
+  canShare: false, isSharedWithMe: true };
+const event = {
+  id: "Series=", subject: "Practice", type: "seriesMaster", isAllDay: false, isCancelled: false,
+  start: { dateTime: "2030-02-04T08:00:00", timeZone: "UTC" }, end: { dateTime: "2030-02-04T08:30:00", timeZone: "UTC" },
+};
+const recurrence = {
+  pattern: { type: "weekly", interval: 1, daysOfWeek: ["monday"], firstDayOfWeek: "sunday" },
+  range: { type: "noEnd", startDate: "2030-02-04", endDate: null },
+};
+const detail = { ...event, showAs: "busy", responseStatus: { response: "accepted" }, isOrganizer: false,
+  isReminderOn: true, reminderMinutesBeforeStart: 15, recurrence };
+const exception = { ...event, id: "Exception=", type: "exception", originalStart: "2030-02-04T07:00:00Z" };
+const summaryFields = "id,subject,start,end,type,isAllDay,isCancelled";
+const detailFields = summaryFields + ",showAs,responseStatus,isOrganizer,isReminderOn,reminderMinutesBeforeStart,recurrence";
+const checks = "isSharedWithMe,canShare,isDefaultCalendar";
+const windowQuery = { ...interval, $select: summaryFields + ",originalStart", $top: "5" };
+const ownQuery = { $select: "id,name,color," + checks, $top: "5" };
+const groupQuery = { $select: "id,name", $top: "5" };
+
+function reference(page: Page) {
+  const id = page.items[0]?.id;
+  assert.ok(typeof id === "string" && id.startsWith("ref_"));
+  return id;
+}
+
+function fixture(t: TestContext) {
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  const store = new Map<string, string>();
+  const reader = new MailReader(() => ({
+    async get(_, key) { return store.get(key); },
+    async put(_, value, _expires, recheck) {
+      recheck();
+      const key = String(store.size).padStart(24, "0");
+      store.set(key, value);
+      return key;
+    },
+  }), { exec(query, ...args) { return db.prepare(query).all(...args); } }, reads);
+  const grant: GraphGrant = {
+    identity: { tid: "tenant", oid: "user" }, clientId: "client", lineage: "line", generation: 1,
+    revision: 1, rev: "current", policyVersion: "policy", rights: reads.map(r => r.right),
+    recheck() {}, dispatch(_, prepare) { return prepare("synthetic")(); },
+  };
+  let reply: unknown;
+  const calls: Request[] = [];
+  t.mock.method(globalThis, "fetch", async (request: Request) => {
+    calls.push(request);
+    return Response.json(reply);
+  });
+  async function get(op: string, args: object, path: string, query: Record<string, string>, ...values: object[]) {
+    const rows = values.map(value => ({ ...hidden, ...value }));
+    reply = query.$top ? { value: rows } : rows[0];
+    const before = calls.length;
+    const page = await reader.read(grant, "calendar." + op, args);
+    assert.equal(calls.length, before + 1);
+    const request = calls[before];
+    assert.ok(request);
+    assert.equal(request.method, "GET");
+    assert.equal(request.redirect, "manual");
+    const url = new URL(request.url);
+    assert.equal(url.origin + url.pathname, "https://graph.microsoft.com/" + path);
+    assert.deepEqual(Object.fromEntries(url.searchParams), query);
+    assert.doesNotMatch(JSON.stringify(page), /PRIVATE/);
+    return page;
+  }
+  async function deny(op: string, args: object, code = "invalid_arguments", authorization = grant) {
+    const count = calls.length;
+    await assert.rejects(reader.read(authorization, "calendar." + op, args), { code });
+    assert.equal(calls.length, count);
+  }
+  return { get, grant, reader, calls, deny, reply(value: unknown) { reply = value; } };
+}
+
+test("an explicitly shared calendar stays inside its listed group and separate from owned references", async t => {
+  const { get, grant, reader, deny, reply } = fixture(t);
+  const group = { id: "Group=", name: "Projects" };
+  const calendarGroupId = reference(await get("groups.list", {}, "v1.0/me/calendarGroups", groupQuery, group));
+  const selected = await get("groups.get", { calendarGroupId }, "v1.0/me/calendarGroups/Group%3D", { $select: "id,name" }, group);
+  assert.deepEqual(selected.items, [{ id: calendarGroupId, name: group.name }]);
+  const page = await get("shared.calendars", { calendarGroupId }, "beta/me/calendarGroups/Group%3D/calendars",
+    { $select: "id,name,color,sharingLevel,calendarGroupId," + checks, $top: "5" }, own, shared);
+  const calendarId = reference(page);
+  assert.deepEqual(page.items, [{ id: calendarId, name: shared.name, color: shared.color, sharingLevel: shared.sharingLevel }]);
+  await deny("personal.namedEvents", { calendarId });
+  await deny("shared.calendars", { calendarGroupId: group.id });
+  await deny("shared.calendars", { calendarGroupId }, "unavailable", {
+    ...grant, rights: grant.rights.filter(right => !right.scopes.includes("Calendars.Read.Shared")),
+  });
+  reply({ value: [{ ...shared, calendarGroupId: "Other" }] });
+  await assert.rejects(reader.read(grant, "calendar.shared.calendars", { calendarGroupId }), { code: "provider_error" });
+});
+
+test("default calendar references bind event details and expanded occurrences to their source", async t => {
+  const { get, deny, reader, grant, reply } = fixture(t);
+  const root = "v1.0/me/calendar";
+  const calendar = await get("personal.default", {}, root, { $select: "name,color" }, { ...own, isDefaultCalendar: true });
+  assert.deepEqual(calendar.items, [{ name: own.name, color: own.color }]);
+  const eventId = reference(await get("personal.events", {}, root + "/events", { $select: summaryFields, $top: "5" }, event));
+  const path = root + "/events/Series%3D";
+  const details = await get("personal.event", { eventId }, path, { $select: detailFields }, {
+    ...detail, responseStatus: { ...detail.responseStatus, time: "PRIVATE" },
+    recurrence: { ...recurrence, pattern: { ...recurrence.pattern, token: "PRIVATE" } },
+  });
+  assert.deepEqual(details.items, [{ ...detail, id: eventId }]);
+  const instances = await get("personal.instances", { eventId, ...interval }, path + "/instances", windowQuery, exception);
+  assert.deepEqual(instances.items, [{ ...exception, id: reference(instances) }]);
+  const view = await get("personal.view", interval, root + "/calendarView", windowQuery, exception);
+  const occurrenceId = reference(view);
+  await get("personal.event", { eventId: occurrenceId }, root + "/events/Exception%3D",
+    { $select: detailFields }, { ...detail, ...exception, recurrence: null });
+  await deny("personal.event", { eventId: event.id });
+  await deny("personal.instances", { eventId: reference(instances), ...interval });
+  await deny("personal.view", { ...interval, endDateTime: interval.startDateTime });
+  await deny("personal.view", { ...interval, startDateTime: "2030-01-01T08:00:00Z" });
+  await deny("personal.instances", { eventId, endDateTime: interval.endDateTime });
+  reply({ ...detail, id: "Wrong" });
+  await assert.rejects(reader.read(grant, "calendar.personal.event", { eventId }), { code: "provider_error" });
+});
+
+test("owned event references reject hidden, default, switched and revoked authority paths", async t => {
+  const { get, deny, grant, reader, reply } = fixture(t);
+  const root = "v1.0/me/calendars";
+  const list = await get("personal.calendars", {}, root, ownQuery, own, shared,
+    { ...own, isDefaultCalendar: true }, { ...own, canShare: false });
+  const calendarId = reference(list);
+  assert.deepEqual(list.items, [{ id: calendarId, name: own.name, color: own.color }]);
+  const other = reference(await get("personal.calendars", {}, root, ownQuery, { ...own, id: "Other" }));
+  const path = root + "/Own%3D";
+  await get("personal.calendar", { calendarId }, path, { $select: "id,name,color" }, own);
+  const eventId = reference(await get("personal.namedEvents", { calendarId }, path + "/events",
+    { $select: summaryFields, $top: "5" }, event));
+  const args = { calendarId, eventId };
+  const single = path + "/events/Series%3D";
+  const result = await get("personal.namedEvent", args, single, { $select: detailFields }, detail);
+  assert.deepEqual(result.items, [{ ...detail, id: eventId }]);
+  await get("personal.namedInstances", { ...args, ...interval }, single + "/instances", windowQuery, exception);
+  const view = await get("personal.namedView", { calendarId, ...interval }, path + "/calendarView", windowQuery, exception);
+  await deny("personal.namedEvent", { eventId: reference(view), calendarId: other });
+  await deny("personal.namedInstances", { ...args, ...interval, calendarId: other });
+  await deny("personal.namedEvent", { ...args, eventId: event.id });
+  await deny("personal.event", { eventId });
+  await deny("personal.namedEvent", args, "invalid_arguments", { ...grant, revision: 2 });
+  await deny("personal.namedEvent", args, "unavailable", {
+    ...grant, rights: grant.rights.filter(right => right.id !== "calendar.personal.calendars"),
+  });
+  reply({ value: [{ ...own, canShare: null }] });
+  await assert.rejects(reader.read(grant, "calendar.personal.calendars", {}), { code: "provider_error" });
+});
+
+test("availability sends one bounded UTC query and returns only matching slot strings", async t => {
+  const { reader, grant, reply, calls, deny } = fixture(t);
+  const op = "calendar.availability.schedule";
+  const schedules = ["Room@example.org", "user@example.org"];
+  const args = { ...interval, schedules };
+  const room = { scheduleId: "room@example.org", availabilityView: "0132", scheduleItems: ["PRIVATE"] };
+  const user = { scheduleId: "user@example.org", availabilityView: "0002", workingHours: "PRIVATE" };
+  reply({ value: [user, room] });
+  const result = await reader.read(grant, op, args);
+  const request = calls[0];
+  assert.ok(request);
+  assert.equal(request.method, "POST");
+  assert.equal(request.url, "https://graph.microsoft.com/v1.0/me/calendar/getSchedule");
+  assert.deepEqual(await request.json(), { schedules, availabilityViewInterval: 30,
+    startTime: { dateTime: "2030-02-04T08:00:00.000", timeZone: "UTC" },
+    endTime: { dateTime: "2030-02-04T10:00:00.000", timeZone: "UTC" },
+  });
+  assert.deepEqual(result.items, [
+    { scheduleId: schedules[0], availabilityView: "0132" }, { scheduleId: schedules[1], availabilityView: "0002" },
+  ]);
+  for (const invalid of [{ ...args, limit: 2 }, { ...args, schedules: ["any"] }, { ...args, schedules: [] },
+    { ...args, schedules: ["room@example.org", "Room@example.org"] }, { ...args, endDateTime: "2030-02-04T10:05:00Z" }])
+    await deny("availability.schedule", invalid);
+  for (const value of [[user], [user, user], [room, { ...user, availabilityView: "0" }], [room, { ...user, error: {} }]]) {
+    reply({ value });
+    await assert.rejects(reader.read(grant, op, args), { code: "provider_error" });
+  }
+});
+
+test("work recurrence keeps time zone and omits location identifiers", async t => {
+  const { get } = fixture(t);
+  const row = { start: event.start, end: event.end, recurrence, workLocationType: "office" };
+  const page = await get("work.recurrences", {}, "v1.0/me/settings/workHoursAndLocations/recurrences",
+    { $select: "start,end,recurrence,workLocationType", $top: "5" }, { ...row, id: "PRIVATE", placeId: "PRIVATE" });
+  assert.deepEqual(page.items, [row]);
+});
+
+test("every calendar read denies unselected rights and extra selectors before dispatch", async t => {
+  const { reader, grant, calls } = fixture(t);
+  for (const { operation, right } of reads) {
+    const without = { ...grant, rights: grant.rights.filter(granted => granted.id !== right.id) };
+    await assert.rejects(reader.read(without, operation.op, operation.example), { code: "unavailable" });
+    await assert.rejects(reader.read(grant, operation.op, { ...operation.example, userId: "another" }), { code: "invalid_arguments" });
+  }
+  assert.equal(calls.length, 0);
+});

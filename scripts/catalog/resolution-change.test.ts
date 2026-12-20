@@ -70,7 +70,7 @@ test("change and preflight must each prove the exact operation, effect, identity
 });
 
 test("one PATCH source can prove a distinct fixed completion with its own authorization and preflight", () => {
-  const complete = defineChange({ ...spec, op: "tasks.complete", fields: [], complete: "percentComplete",
+  const complete = defineChange({ ...spec, op: "tasks.complete", fields: [], complete: "percentComplete" as const,
     label: { en: "Complete", es: "Completar", ja: "完了" }, example: { task: "abc" } });
   const [check] = complete.preflights;
   assert(check);
@@ -90,4 +90,43 @@ test("one PATCH source can prove a distinct fixed completion with its own author
   assert.throws(() => run({ ...sibling, preconditions: proof.preconditions }), /dynamic fields/);
   assert.throws(() => run({ ...sibling, preconditions: sibling.preconditions.replace('"percentComplete":100', '"percentComplete":0') }),
     /completion value/);
+});
+
+test("compiled mailbox roots require explicit empty proofs, metadata preflights cite their own GET scope", () => {
+  const root = defineChange({
+    ...spec, op: "mail.folders.create", method: "POST", path: "/me/mailFolders", status: 201, target: "me",
+    scope: "Mail.ReadWrite", operationId: "me.CreateMailFolders", documentation: "user-post-mailfolders",
+    guard: "create", fields: ["displayName"], ids: {}, consumes: {}, example: { displayName: "Folder" }, preflight: undefined,
+  });
+  const path = "/me/messages/{message-id}";
+  const edit = defineChange({
+    ...spec, op: "mail.messages.organize", target: "me", version: "beta", path, scope: "Mail.ReadWrite",
+    operationId: "me.UpdateMessages", documentation: "message-update", status: 200, guard: "reread",
+    preflight: { path, operationId: "me.GetMessages", documentation: "message-get", display: "subject", scope: "Mail.Read" },
+    ids: { "message-id": "messageId" }, consumes: { messageId: { kind: "mail.message", from: ["mail.messages.targets"] } },
+    fields: ["categories", "flag"], example: { messageId: "abc", categories: ["New"] },
+  });
+  const [check] = edit.preflights;
+  assert(check);
+  const scopes = new Map<string, string[]>();
+  const rows: Source[] = [root.transport, edit.transport, check].map(t => {
+    scopes.set(t.version + ":api/" + t.documentation + ".md", [t.scope]);
+    return { ...update, kind: "operation", id: t.version + ":" + t.operationId, topic: "Mail",
+      selector: "me", version: t.version, method: t.method, operationId: t.operationId, path: t.path,
+      documentation: [t.documentation], scopes: [t.scope], parameters: [], body: t.method !== "GET",
+      grouped: [], unusual: false };
+  });
+  const groups = families([{ topic: "Mail", rules: [{ id: "mail", classify: row => ({
+    task: "mail", target: "own", effect: row.method === "GET" ? "read" : "write",
+  }) }] }], rows);
+  const selections = [root, edit].map(({ transport: t, preflights }) => ({
+    ...t, sourceId: t.version + ":" + t.operationId, kind: "selected" as const, transportId: t.id,
+    familyEffect: "write", reason: "Fixture change", preflights: preflights.map(p => ({
+      ...p, transportId: p.id, sourceId: p.version + ":" + p.operationId, reason: "Fixture lookup",
+    })),
+  }));
+  const run = () => resolveSources(groups, scopes, trustedChanges([root, edit], []), new Map([["Mail", selections]]));
+  assert.deepEqual(run().map(d => d.kind), ["selected", "selected", "pending"]);
+  scopes.set("beta:api/message-get.md", ["Mail.ReadWrite"]);
+  assert.throws(run, /delegated scope/);
 });
