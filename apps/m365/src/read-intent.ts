@@ -248,7 +248,8 @@ function teams(text: string, keys: Keys) {
     if (/\b(?:visibility|hidden|visible|visibilidad|oculto|oculta)\b|非表示|表示状態/.test(text)) return 'teams.chat';
     if (keys.has('favorites') && keys.has('message')) return 'teams.pinnedMessages';
     if (keys.has('post') || keys.has('reply')) return;
-    if (keys.has('message') && /\b(?:this|that|selected|este|ese|seleccionado)\b|この|その|選択した/.test(text) &&
+    if (keys.has('message') && !/\b(?:when|timestamp|cuando|fecha)\b|送信日時|送信時刻/.test(text) &&
+        /\b(?:this|that|selected|este|ese|seleccionado) (?:teams )?(?:chat )?(?:message|mensaje)\b|(?:この|その|選択した)(?:teams)?(?:チャット)?メッセージ/.test(text) &&
         !/\b(?:messages|mensajes)\b|一覧/.test(text)) return 'teams.chatMessage';
     if (keys.has('message') || /\b(sent|enviados)\b|送信日時/.test(text)) return 'teams.chatMessages';
     return member ? 'teams.chatMembers' : 'teams.chats';
