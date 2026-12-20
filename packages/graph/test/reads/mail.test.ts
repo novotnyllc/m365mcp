@@ -174,11 +174,18 @@ for (const [op, scope, path, args, expected, page] of cases) {
       for (const raw of [args[key], "a%2Fb"]) {
         await assert.rejects(reader.read(grant, op, { ...input, [key]: raw }), { code: "invalid_arguments" });
       }
-      await assert.rejects(reader.read({ ...grant, lineage: "other" }, op, input), { code: "invalid_arguments" });
+    }
+    if (refs.size) {
+      const identity = { ...grant.identity, oid: "other" };
+      for (const change of [{ identity }, { lineage: "other" }, { generation: 2 }]) {
+        await assert.rejects(reader.read({ ...grant, ...change }, op, input), { code: "invalid_arguments" });
+      }
     }
     for (const issuer of refs.keys()) {
       const rights = grant.rights.filter(r => r.id !== issuer);
       await assert.rejects(reader.read({ ...grant, rights }, op, input), { code: "unavailable" });
+      const stale = grant.rights.map(r => r.id === issuer ? { ...r, revision: "stale" } : r);
+      await assert.rejects(reader.read({ ...grant, rights: stale }, op, input), { code: "unavailable" });
     }
     assert.equal(calls.length, 0);
     const result = await reader.read(grant, op, input);
@@ -242,4 +249,36 @@ test("folder references require matching issuers and a verified message location
   await assert.rejects(reader.read(grant, op, input), { code: "provider_error" });
   assert.equal(calls.length, 4);
   assert.equal(store.size, saved);
+});
+
+test("nested folders retain the complete issuer chain after folder detail lookup", async t => {
+  const { reader, grant, argumentsFor, calls, overrides, store } = fixture(t);
+  const children = "mail.folders.childTargets";
+  const first = await reader.read(grant, children, await argumentsFor(children));
+  const parent = { folderId: first.items[0]?.id };
+  const nested = { id: "D=", displayName: "Travel", wellKnownName: null };
+  const saved = store.size;
+  overrides.push({ value: [{ ...nested, parentFolderId: folderId }] });
+  await assert.rejects(reader.read(grant, children, parent), { code: "provider_error" });
+  assert.equal(store.size, saved);
+  overrides.push({ value: [{ ...nested, parentFolderId: "C=" }] });
+  const child = { folderId: (await reader.read(grant, children, parent)).items[0]?.id };
+  overrides.push({ value: [{ id: "O=", status: "running" }] },
+    { ...nested, isHidden: false, childFolderCount: 0, totalItemCount: 1, unreadItemCount: 0 });
+  const operations = await reader.read(grant, "mail.folders.operations", child);
+  assert.match(String(operations.items[0]?.id), /^ref_/);
+  const detail = await reader.read(grant, "mail.folders.get", child);
+  const input = { folderId: detail.items[0]?.id };
+  const messages = "mail.folders.messages";
+  calls.length = 0;
+  for (const issuer of ["mail.folders.targets", children, "mail.folders.get"]) {
+    const rights = grant.rights.filter(r => r.id !== issuer);
+    await assert.rejects(reader.read({ ...grant, rights }, messages, input), { code: "unavailable" });
+  }
+  assert.equal(calls.length, 0);
+  overrides.push({ value: [{ id: messageId, subject: null, isRead: true, isDraft: false, parentFolderId: nested.id }] });
+  const result = await reader.read(grant, messages, input);
+  assert.equal(new URL(calls[0]?.url ?? "").pathname, "/beta/me/mailFolders/D%3D/messages");
+  assert.match(String(result.items[0]?.id), /^ref_/);
+  assert.doesNotMatch(JSON.stringify(result), /D=|M=|parentFolderId/);
 });

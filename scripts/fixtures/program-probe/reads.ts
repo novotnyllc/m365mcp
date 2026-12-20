@@ -5,7 +5,7 @@ export function simulatedReads() {
   const calls: { at: number; signal?: AbortSignal }[] = [];
   const direct = async () => ({ items: [{ id: "fixture" }], complete: true });
   return {
-    calls, direct,
+    calls, direct, pageExpiry: () => Infinity,
     delayNext(ms: 400 | 5300) { delay = ms; },
     live(index: number, start: number) {
       const call = calls[index];
