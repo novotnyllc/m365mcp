@@ -123,7 +123,15 @@ const changeLabels = new Map<string, [string, string, string]>([
   ["messageId", ["Message ID", "Id. de mensaje", "メッセージ ID"]],
   ["subject", ["subject", "asunto", "件名"]], ["categories", ["categories", "categorías", "分類項目"]],
   ["flag", ["flag", "marca de seguimiento", "フラグ"]],
-  ["Destination", ["Destination", "Destino", "作成先"]],
+  ["Destination", ["Destination", "Destino", "対象"]],
+  ["Participants", ["Participants", "Participantes", "参加者"]],
+  ["Source", ["Source", "Origen", "転送元"]],
+  ["Audience", ["Audience", "Destinatarios", "公開範囲"]],
+  ["Message", ["Message", "Mensaje", "メッセージ"]],
+  ["Mention", ["Mention", "Persona mencionada", "メンションする相手"]],
+  ["Reaction", ["Reaction", "Reacción", "リアクション"]],
+  ["text", ["text", "texto", "テキスト"]], ["content", ["comment", "comentario", "コメント"]],
+  ["Concurrency", ["Concurrency", "Ediciones simultáneas", "同時編集"]],
   ["title", ["title", "título", "タイトル"]], ["name", ["name", "nombre", "名前"]],
   ["displayName", ["display name", "nombre para mostrar", "表示名"]],
   ["color", ["color", "color", "色"]], ["isChecked", ["check mark", "marca de verificación", "チェック状態"]],
@@ -144,12 +152,29 @@ const fieldValues = new Map<string, [string, string, string]>([
   ['status:"completed"', ["Completed", "Completada", "完了"]],
 ]);
 
+// Only exact compiler-authored advisories are translated. Message content always remains data.
+const audience = new Map<string, [string, string]>([
+  ['"All members of this team."', ["Todos los miembros de este equipo.", "このチームの全メンバー。"]],
+  ['"Members of this private channel."', ["Miembros de este canal privado.", "このプライベート チャネルのメンバー。"]],
+  ['"Direct and indirect members, including people from other organizations."',
+    ["Miembros directos e indirectos, incluidas personas de otras organizaciones.", "他の組織のユーザーを含む、直接および間接のメンバー。"]],
+]);
+
 function changeField({ label, value }: EffectReview["fields"][number], locale: Locale) {
   if (locale !== "en" && label === "Concurrency" && value ===
       "A simultaneous change after the final check may be lost. There is no atomic version check.") return locale === "es"
     ? { label: "Ediciones simultáneas", value: "El servicio no puede comprobar la versión y guardar a la vez. Los cambios realizados justo después de la comprobación podrían perderse." }
     : { label: "同時編集", value: "バージョンの確認と保存は同時には行えません。最終確認の直後に行われた変更が失われる場合があります。" };
   const index = locale === "en" ? 0 : locale === "es" ? 1 : 2;
+  if (locale !== "en") {
+    if (label === "Audience") value = audience.get(value)?.[locale === "es" ? 0 : 1] ?? value;
+    if (label === "Concurrency" && value ===
+        '"Teams can change the message or audience after the last check. This action has no atomic version check."') {
+      value = locale === "es"
+        ? "El mensaje o los destinatarios en Teams pueden cambiar entre la última comprobación y la acción."
+        : "Teams では最終確認から実行までの間にメッセージや公開範囲が変わる場合があります。";
+    }
+  }
   const current = label.startsWith("Current ");
   if (!current && !label.startsWith("New ")) return { label: changeLabels.get(label)?.[index] ?? label, value };
   const key = label.slice(current ? 8 : 4);

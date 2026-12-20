@@ -2,11 +2,13 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { digest } from "@m365mcp/broker/src/clients.ts";
 import { Keyring } from "@m365mcp/broker/src/state.ts";
-import { cookie, csrf, fixture, issuer, other, post, tid } from "@m365mcp/broker/test/flow.mjs";
+import { cookie, csrf, fixture, issuer, oid, other, post, tid } from "@m365mcp/broker/test/flow.mjs";
 import { baseScopes, rights, delegatedScopes } from "@m365mcp/graph/src/catalog.ts";
 import { defineChange } from "@m365mcp/graph/src/change.ts";
 import { changes as mailChanges } from "@m365mcp/graph/src/changes/mail.ts";
 import { changes as taskChanges } from "@m365mcp/graph/src/changes/tasks.ts";
+import { changes as teamChanges } from "@m365mcp/graph/src/changes/teams.ts";
+import { reads as teamReads } from "@m365mcp/graph/src/reads/teams.ts";
 import { approvedChange } from "../src/approval-registrations.ts";
 import { renderApproval } from "../src/approval.ts";
 import { defineRead } from "@m365mcp/graph/src/contracts.ts";
@@ -62,7 +64,7 @@ function setup(t, reads = [], changes = []) {
     assert.equal((await f.call(access)).status, 200);
     return {
       access, grant,
-      read: op => reader.read(grant, op, {}),
+      read: (op, args = {}) => reader.read(grant, op, args),
       propose: (request = send, intentId = newIntentId()) =>
         f.options.propose(grant, { ...request, intentId, rev: grant.rev }),
       status: id => f.options.status(grant, id),
@@ -306,6 +308,7 @@ test("successful move and rejected draft are separate receipts and cannot be sub
   const account = await connect([move.op, create.op]);
   f.graph = request => {
     const path = new URL(request.url).pathname;
+    if (path.endsWith("/mailFolders/deleteditems")) return Response.json({ id: "removedFolder" });
     if (path.endsWith("/mailFolders/destination")) return Response.json({ id: "destination", displayName: "Filed" });
     if (path.endsWith("/messages/source")) return Response.json({
       id: "source", changeKey: "version", isDraft: false, subject: "Subject", parentFolderId: "inbox",
@@ -576,10 +579,11 @@ test("reply review separates the original envelope, attachment warning and actua
 });
 
 test("offline action copy is tied to the reviewed descriptor, never to the proposed content", t => {
-  const all = [...mailChanges, ...taskChanges];
+  const all = [...mailChanges, ...taskChanges, ...teamChanges];
   assert.equal(new Set(all.map(change => change.right.id)).size, all.length);
   assert.equal(mailChanges.length, 7);
-  assert.equal(taskChanges.length, 14);
+  assert.equal(taskChanges.length, 15);
+  assert.equal(teamChanges.length, 16);
   assert.throws(() => approvedChange(rename), /Unreviewed/);
   assert.throws(() => approvedChange({ ...mailChanges[0] }), /Unreviewed/);
   const selected = all.map(approvedChange);
@@ -587,7 +591,7 @@ test("offline action copy is tied to the reviewed descriptor, never to the propo
   for (const { change, submitLabel, translations, scope } of selected) {
     const { op, label } = change.operation;
     assert.throws(() => effectRegistry([])({}, op, {}, null), /unavailable/);
-    assert.equal(scope, taskChanges.includes(change) ? "shared" : "personal");
+    assert.equal(scope, mailChanges.includes(change) ? "personal" : "shared");
     for (const lang of ["en", "es", "ja"]) {
       const guidance = lang === "en" ? change.guidance : translations[lang];
       assert.ok(guidance.reconcile.includes(change.operation.source));
@@ -654,6 +658,7 @@ test("only the two exact mailbox collection creates use a ten-minute review with
 
 test("typed completion and clearing fields cannot reinterpret user-provided titles", () => {
   for (const [op, key, value, expected] of [
+    ["tasks.planner.postComment", "content", '"text"', ["New comment", "Nuevo valor de comentario", "コメント（変更後）"]],
     ["tasks.todo.completeTask", "status", '"completed"', ["Completed", "Completada", "完了"]],
     ["tasks.planner.completeTask", "percentComplete", "100", ["progress (%)", "progreso (%)", "進捗率（%）"]],
     ["tasks.todo.checkStep", "isChecked", "false", ["Unchecked", "Sin marcar", "チェックなし"]],
@@ -672,4 +677,45 @@ test("typed completion and clearing fields cannot reinterpret user-provided titl
       assert.ok(html.includes("<bdi>" + value.replaceAll('"', "&quot;") + "</bdi>"));
     }
   }
+});
+
+test("Teams posts recheck the audience and never grant mention, forward or other posting rights", async t => {
+  const enabled = ["teams.chats", "teams.chatMembers", "teams.postChat"];
+  const reads = teamReads.filter(r => enabled.includes(r.right.id));
+  const { f, connect, preview, calls, restart } = setup(t, reads, teamChanges.map(approvedChange));
+  const chat = { id: "19:example@thread.v2", topic: "Project", chatType: "group", createdDateTime: null, lastUpdatedDateTime: null };
+  const me = { "@odata.type": "#microsoft.graph.aadUserConversationMember", userId: oid, tenantId: tid, displayName: "Self" };
+  const roster = [me];
+  f.graph = request => {
+    const path = new URL(request.url).pathname;
+    if (path.endsWith("/chats")) return Response.json({ value: [chat] });
+    if (path.endsWith("/members")) return Response.json({ value: roster });
+    if (request.method === "POST") return new Response(null, { status: 202 });
+    return Response.json(chat);
+  };
+  const account = await connect(enabled);
+  const { items } = await account.read("teams.chats", { limit: 1 });
+  const args = { chatId: items[0].id, text: "Please review" };
+  const postChat = { op: "teams.postChat", args };
+  const before = calls.length;
+  for (const op of ["teams.mentionChat", "teams.forwardChat", "teams.postChannel", "mail.send"]) {
+    await assert.rejects(account.propose({ op, args }));
+  }
+  assert.equal(calls.length, before);
+  const first = await preview(await account.propose(postChat), {}, "es");
+  const html = await first.clone().text();
+  assert.match(html, /Participantes.*Self/);
+  assert.match(html, /Enviar mensaje al chat/);
+  assert.match(html, /El mensaje o los destinatarios en Teams/);
+  roster.push({ ...me, userId: other, displayName: "Guest" });
+  assert.match(await (await f.consent(first)).text(), /Not sent.*Teams/);
+  assert.equal(calls.filter(r => r.method === "POST").length, 0);
+  const proposal = await account.propose(postChat);
+  const second = await preview(proposal, {}, "ja");
+  assert.match(await second.clone().text(), /参加者.*Guest/);
+  // Chat posting requires a verified message response. An unexpected acceptance stays uncertain.
+  assert.match(await (await f.consent(second)).text(), /Unknown.*Teams/);
+  restart();
+  assert.equal((await account.propose(postChat, proposal.intentId)).status, "Unknown");
+  assert.equal(calls.filter(r => r.method === "POST").length, 1);
 });
