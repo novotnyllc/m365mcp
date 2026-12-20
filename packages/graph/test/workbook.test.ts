@@ -3,6 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { graphObject, MailReader, type GraphGrant } from "../src/transport.ts";
 import { defineRead, type ReadContract } from "../src/contracts.ts";
+import { booleanFunctions } from "../src/boolean-functions.ts";
 import { numericFunctions } from "../src/numeric-functions.ts";
 import { workbookDigest } from "../src/workbook.ts";
 
@@ -418,3 +419,219 @@ test("only workbook names and scoped chart labels can issue separate references"
   assert.throws(() => defineRead({ ...chartList, fields: { ...chartList.fields, id: "string" } }));
   assert.throws(() => defineRead({ ...children, produces: { ...children.produces, as: "nameRef" } }));
 });
+
+const namedGet = {
+  ...nameList, produces: undefined, op: "excel.name.get", path: nameList.path + "/{name}", paging: "single",
+  documentation: "nameditem-get", operationId: "v1.0:api/nameditem-get.md#GET /me/drive/items/{}/workbook/names/{}",
+  ids: { ...worksheet.ids, name: "nameRef" }, args: { ...worksheet.args, nameRef: "workbookName" },
+  example: { ...worksheet.example, nameRef: named.name },
+  consumes: { ...worksheet.consumes, nameRef: { kind: "excel.name", from: [nameList.op], parents: ["driveId", "driveItemId"] } },
+} as const;
+const chartGet = {
+  ...chartList, produces: undefined, op: "excel.chart.get", path: chartList.path + "/{name}", paging: "single",
+  documentation: "chart-get", operationId: "v1.0:api/chart-get.md#GET /me/drive/items/{}/workbook/worksheets/{}/charts/{}",
+  ids: { ...chartList.ids, name: "chartRef" }, args: { ...chartList.args, chartRef: "workbookName" },
+  example: { ...chartList.example, chartRef: chart.name },
+  consumes: { ...area.consumes, chartRef: { kind: "excel.chart", from: [chartList.op],
+    parents: ["driveId", "driveItemId", "worksheetId"] } },
+} as const;
+
+test("name and chart reads accept only the exact selector under the original workbook snapshot and sheet", async t => {
+  const names = defineRead(nameList), charts = defineRead(chartList), getName = defineRead(namedGet), getChart = defineRead(chartGet);
+  const { reader, grant, responses, args, calls, saved } =
+    await fixture(t, "business", file, names, [charts, worksheetList, getName, getChart]);
+  const normal = responses.splice(0);
+  function reply(data: object) {
+    responses.push(...normal.slice(0, 2), () => Response.json(data), ...normal.slice(3));
+  }
+  reply({ value: [named] });
+  reply(named);
+  const nameRef = (await reader.read(grant, nameList.op, args)).items[0]?.nameRef;
+  assert.deepEqual((await reader.read(grant, namedGet.op, { ...args, nameRef })).items, [named]);
+  reply({ value: [{ id: sheetId }, { id: sheetId.replace("1111", "2222") }] });
+  const [first, other] = (await reader.read(grant, worksheetList.operation.op, args)).items;
+  const worksheetId = first?.id;
+  reply({ value: [chart] });
+  const chartRef = (await reader.read(grant, chartList.op, { ...args, worksheetId })).items[0]?.chartRef;
+  const input = { ...args, worksheetId, chartRef };
+  reply(chart);
+  assert.deepEqual((await reader.read(grant, chartGet.op, input)).items, [chart]);
+  assert.ok(calls.at(-3)?.url.includes("/charts/Chart%201?"));
+  const before = calls.length;
+  for (const change of [{ worksheetId: other?.id }, { chartRef: nameRef }, { chartRef: "Chart 1" }]) {
+    await assert.rejects(reader.read(grant, chartGet.op, { ...input, ...change }), { code: "invalid_arguments" });
+  }
+  const key = String(nameRef).slice(4).split(".")[0] ?? "";
+  const old = JSON.parse(saved.get(key) ?? "");
+  old.items[0].workbook = workbookDigest({ ...file, eTag: "changed" });
+  saved.set(key, JSON.stringify(old));
+  await assert.rejects(reader.read(grant, namedGet.op, { ...args, nameRef }), { code: "invalid_arguments" });
+  assert.equal(calls.length, before);
+  assert.throws(() => getName.plan(namedGet.example).project({ ...named, scope: "Worksheet" }));
+  assert.throws(() => getChart.plan(chartGet.example).project({ ...chart, name: "Chart 2" }));
+  assert.throws(() => defineRead({ ...chartGet, fields: { ...chartGet.fields, series: ["string"] } }));
+  assert.throws(() => defineRead({ ...namedGet, consumes: worksheet.consumes }));
+  assert.throws(() => defineRead({ ...namedGet, path: namedGet.path + "/delete" }));
+});
+
+test("comments require protected identifiers and plain text, replies never expose a raw ID", () => {
+  const spec = {
+    ...worksheet, op: "excel.comment.get", path: "/me/drive/items/{driveItem-id}/workbook/comments/{id}", paging: "single",
+    documentation: "workbookcomment-get", operationId: "v1.0:api/workbookcomment-get.md#GET /me/drive/items/{}/workbook/comments/{}",
+    skipSelect: true, ids: { ...worksheet.ids, id: "commentId" }, args: { ...worksheet.args, commentId: "bracedGuid" },
+    example: { ...worksheet.example, commentId: sheetId },
+    consumes: { ...worksheet.consumes, commentId: { kind: "excel.comment", from: ["excel.comments.list"],
+      parents: ["driveId", "driveItemId"] } }, fields: { id: "bracedGuid", content: "string", contentType: "string" },
+  } as const;
+  const get = defineRead(spec).plan(spec.example);
+  const replies = defineRead({ ...spec, op: "excel.comment.replies.list", path: spec.path + "/replies", paging: "page",
+    documentation: "workbookcomment-list-replies", skipTop: true, fields: { content: "string", contentType: "string" },
+    operationId: "v1.0:api/workbookcomment-list-replies.md#GET /me/drive/items/{}/workbook/comments/{}/replies" }).plan(spec.example);
+  const row = { id: sheetId, content: "plain text", contentType: "plain" };
+  assert.deepEqual(get.project(row), row);
+  assert.deepEqual(replies.project(row), { content: row.content, contentType: "plain" });
+  for (const step of [get, replies]) {
+    assert.equal(step.url.search, "");
+    assert.throws(() => step.project({ ...row, contentType: "html" }), { code: "provider_error" });
+  }
+  assert.throws(() => defineRead({ ...spec, consumes: worksheet.consumes }));
+  assert.throws(() => get.project({ ...row, id: sheetId.replace("1111", "2222") }));
+});
+
+const taskId = "97A21473-8339-4BF0-BCB6-F55E4909FFB8";
+const taskFields = { title: "string", createdDateTime: { nullable: "string" }, completedDateTime: { nullable: "string" },
+  percentComplete: { nullable: "number" }, priority: { nullable: "number" } } as const;
+const taskList = {
+  ...worksheet, version: "beta", op: "excel.worksheet.tasks.list", documentation: "workbookworksheet-list-tasks",
+  operationId: "beta:api/workbookworksheet-list-tasks.md#GET /me/drive/items/{}/workbook/worksheets/{}/tasks",
+  path: worksheet.path + "/{worksheet-id}/tasks", ids: { ...worksheet.ids, "worksheet-id": "worksheetId" },
+  args: { ...worksheet.args, worksheetId: "bracedGuid" }, example: { ...worksheet.example, worksheetId: sheetId },
+  consumes: area.consumes, produces: { field: "id", kind: "excel.task" }, fields: { id: "guid", ...taskFields },
+} as const;
+const taskGet = {
+  ...taskList, op: "excel.worksheet.task.get", documentation: "workbookdocumenttask-get", paging: "single",
+  operationId: "beta:api/workbookdocumenttask-get.md#GET /me/drive/items/{}/workbook/worksheets/{}/tasks/{}",
+  path: taskList.path + "/{task-id}", ids: { ...taskList.ids, "task-id": "taskId" },
+  args: { ...taskList.args, taskId: "guid" }, example: { ...taskList.example, taskId }, produces: undefined,
+  consumes: { ...taskList.consumes, taskId: { kind: "excel.task", from: [taskList.op],
+    parents: ["driveId", "driveItemId", "worksheetId"] } },
+} as const;
+const taskData = { title: "Test", createdDateTime: null, completedDateTime: null, percentComplete: 50, priority: 2 };
+
+test("worksheet tasks require the exact worksheet, version and beta-only session helpers", async t => {
+  const list = defineRead(taskList), get = defineRead(taskGet);
+  for (const read of [list, get]) {
+    const helpers = JSON.parse(read.transport.preconditions).workbookHelpers;
+    assert.equal(helpers.length, 3);
+    for (const helper of helpers) {
+      assert.equal(helper.version, "beta");
+      assert.match(helper.operationId, /^beta:api\//);
+    }
+  }
+  const { reader, grant, responses, args, calls } = await fixture(t, "business", file, worksheetList, [list, get]);
+  const normal = responses.splice(0);
+  function reply(data: object) {
+    responses.push(...normal.slice(0, 2), () => Response.json(data), ...normal.slice(3));
+  }
+  reply({ value: [{ id: sheetId }, { id: sheetId.replace("1", "2") }] });
+  const [sheet, other] = (await reader.read(grant, worksheetList.operation.op, args)).items;
+  const input = { ...args, worksheetId: sheet?.id };
+  const value = { id: taskId, ...taskData, assignees: [{ id: "hidden" }] };
+  reply({ value: [value] });
+  const id = (await reader.read(grant, taskList.op, input)).items[0]?.id;
+  assert.match(String(id), /^ref_/);
+  const before = calls.length;
+  for (const bad of [{ taskId }, { taskId: id, worksheetId: other?.id }]) {
+    await assert.rejects(reader.read(grant, taskGet.op, { ...input, ...bad }), { code: "invalid_arguments" });
+  }
+  assert.equal(calls.length, before);
+  reply(value);
+  const detail = await reader.read(grant, taskGet.op, { ...input, taskId: id });
+  assert.deepEqual(detail.items, [{ id, ...taskData }]);
+  for (const request of calls.slice(-10)) assert.equal(new URL(request.url).pathname.split("/")[1], "beta");
+  assert.equal(calls.at(-3)?.headers.get("Workbook-Session-Id"), session);
+  assert.equal(new URL(calls.at(-3)!.url).pathname,
+    "/beta/me/drive/items/book/workbook/worksheets/" + encodeURIComponent(sheetId) + "/tasks/" + taskId);
+  assert.throws(() => defineRead({ ...taskList, version: "v1.0" }));
+  assert.throws(() => defineRead({ ...taskList, skipSelect: true }));
+  assert.throws(() => defineRead({ ...taskGet, consumes: taskList.consumes }));
+  assert.throws(() => defineRead({ ...worksheet, version: "beta" }));
+});
+
+test("the beta comment task projects task fields alone and never issues an independent task handle", () => {
+  const spec = {
+    ...worksheet, version: "beta", op: "excel.comment.task.get", documentation: "workbookdocumenttask-get", paging: "single",
+    operationId: "beta:api/workbookdocumenttask-get.md#GET /me/drive/items/{}/workbook/comments/{}/task",
+    path: "/me/drive/items/{driveItem-id}/workbook/comments/{comment-id}/task",
+    ids: { ...worksheet.ids, "comment-id": "commentId" }, args: { ...worksheet.args, commentId: "bracedGuid" },
+    example: { ...worksheet.example, commentId: sheetId }, fields: taskFields,
+    consumes: { ...worksheet.consumes, commentId: { kind: "excel.comment", from: ["excel.comments.list"],
+      parents: ["driveId", "driveItemId"] } },
+  } as const;
+  const plan = defineRead(spec).plan(spec.example);
+  assert.deepEqual(plan.project({ ...taskData, id: taskId, content: "hidden" }), taskData);
+  for (const change of [{ priority: 11 }, { percentComplete: 101 }, { priority: 0.5 }, { percentComplete: -1 }]) {
+    assert.throws(() => plan.project({ ...taskData, ...change }), { code: "provider_error" });
+  }
+  assert.throws(() => defineRead({ ...spec, fields: taskList.fields, produces: taskList.produces }));
+});
+
+function logical(name: string, keys: readonly string[]) {
+  const spec = calculation(name, keys);
+  const flags = keys.filter(key => key === "logical" || key === "cumulative" || key === "noSwitch");
+  const result = name === "not" || name === "isEven" || name === "isOdd" ? "boolean" : "number";
+  return {
+    ...spec, args: { ...spec.args, ...Object.fromEntries(flags.map(key => [key, "boolean"] as const)) },
+    fields: { ...spec.fields, value: { nullable: result } },
+    example: { ...spec.example, ...Object.fromEntries(flags.map(key => [key, false])) },
+  } as const;
+}
+
+test("Boolean workbook signatures accept only their pinned scalar inputs and return type", () => {
+  assert.equal(Object.keys(booleanFunctions).length, 18);
+  assert.ok(Object.isFrozen(booleanFunctions));
+  for (const [name, keys] of Object.entries(booleanFunctions)) {
+    assert.ok(Object.isFrozen(keys));
+    assert.ok(!Object.hasOwn(numericFunctions, name));
+    const spec = logical(name, keys);
+    const { plan, operation } = defineRead(spec);
+    const step = plan(spec.example);
+    assert.equal(step.url.href, root + "/workbook/functions/" + name);
+    assert.equal(step.method, "POST");
+    const body = JSON.parse(step.body!);
+    assert.deepEqual(Object.keys(body), keys);
+    for (const key of keys) {
+      assert.ok(operation.js.includes(key + ":" + typeof body[key]));
+      for (const bad of ["=TRUE()", {}, [], null, typeof body[key] === "boolean" ? 0 : false]) {
+        assert.throws(() => plan({ ...spec.example, [key]: bad }), { code: "invalid_arguments" });
+      }
+      assert.throws(() => defineRead({ ...spec, args: { ...spec.args,
+        [key]: typeof body[key] === "boolean" ? "number" : "boolean" } }));
+    }
+    const wrong = spec.fields.value.nullable === "boolean" ? "number" : "boolean";
+    assert.throws(() => defineRead({ ...spec, fields: { ...spec.fields, value: { nullable: wrong } } }));
+    assert.throws(() => defineRead({ ...spec, version: "beta" }));
+  }
+});
+
+for (const [name, input, value] of [
+  ["not", { logical: false }, true],
+  ["isOdd", { number: 2 }, false],
+  ["norm_S_Dist", { z: 0, cumulative: true }, 0.5],
+] as const) {
+  test("workbook session enforces the exact Boolean signature and result for " + name, async t => {
+    const spec = logical(name, Object.keys(input));
+    const { calls, responses, reader, grant, args } = await fixture(t, "business", file, defineRead(spec));
+    const run = () => reader.read(grant, spec.op, { ...args, ...input });
+    const normal = [...responses];
+    responses[2] = () => Response.json({ value, error: null });
+    assert.deepEqual((await run()).items, [{ value, error: null }]);
+    assert.equal(calls[4]?.headers.get("Workbook-Session-Id"), session);
+    assert.equal(await calls[4]?.text(), JSON.stringify(input));
+    for (const bad of [typeof value === "boolean" ? 1 : true, "false", [value], null]) {
+      responses.push(...normal.slice(0, 2), () => Response.json({ value: bad, error: null }), ...normal.slice(3, 4));
+      await assert.rejects(run(), { code: "provider_error" });
+      assert.equal(calls.at(-1)?.url, root + "/workbook/closeSession");
+    }
+  });
+}
