@@ -176,6 +176,25 @@ test("directory exclusions stop on absent or changed read-only resource evidence
     "read-only in Microsoft Graph ../api/orgcontact-list.md ../api/orgcontact-delta.md";
   for (const version of ["v1.0", "beta"]) evidence.resourcePages.set(version + ":resources/orgcontact.md", page);
   assert.throws(() => assertEvidence(evidence), /changed organization contact inventory/);
+  const op = { kind: "operation", version: "v1.0", topic: "People", subgroup: "Photos", id: "v1.0:me.UpdatePhoto",
+    operationId: "me.UpdatePhoto", method: "PATCH", path: "/me/photo", documentation: [], grouped: [], scopes: [],
+    selector: "me", unusual: false, body: true, parameters: [] } as const;
+  const photo = { ...evidence, sources: [op] };
+  assert.throws(() => assertEvidence(photo), /review JSON photo metadata/);
+  const schema = "microsoft.graph.profilePhoto";
+  const models = new Map([[op.id, { request: schema, response: schema }]]);
+  const requests = new Set(["PUT /me/photo/$value", "PUT /groups/{}/photo/$value", "PATCH /me/contacts/{}/photo/$value"]);
+  const apiRequests = new Map([["v1.0:api/profilephoto-update.md", requests]]);
+  const properties = "## Properties\n|Property|Type|Description|\n|---|---|---|\n|id|string|Read-only.|\n" +
+    "|height|int32|The height of the photo. Read-only.|\n|width|int32|The width of the photo. Read-only.|\n";
+  evidence.resourcePages.set("v1.0:resources/profilephoto.md", properties);
+  const verify = () => assertEvidence({ ...photo, models, apiRequests });
+  assert.throws(verify, /changed organization contact inventory/);
+  requests.add("PATCH /me/photo");
+  assert.throws(verify, /review JSON photo metadata/);
+  requests.delete("PATCH /me/photo");
+  evidence.resourcePages.set("v1.0:resources/profilephoto.md", properties + "|caption|string|Editable.|");
+  assert.throws(verify, /review JSON photo metadata/);
   evidence.resourcePages.set("beta:resources/orgcontact.md", page.replace("read-only", "editable"));
   assert.throws(() => assertEvidence(evidence), /review organizational contact/);
 });
@@ -195,6 +214,50 @@ test("unsupported contact photo deletion and administrator methods do not remove
   const tenant = { ...op, operationId: "copilot.settings.GetPeople", path: "/copilot/settings/people", method: "GET" };
   assert.equal(classify(area, { ...tenant, version: "beta" })?.status, "excluded");
   assert.notEqual(classify(area, tenant)?.status, "excluded");
+});
+
+test("only generated JSON photo updates are excluded, preserving content changes and metadata reads", () => {
+  for (const version of ["v1.0", "beta"]) {
+    for (const [operationId, path] of [
+      ["me.UpdatePhoto", "/me/photo"],
+      ["groups.UpdatePhoto", "/groups/{group-id}/photo"],
+      ["users.contactFolders.contacts.UpdatePhoto", "/users/{user-id}/contactFolders/{contactFolder-id}/contacts/{contact-id}/photo"],
+    ] as const) {
+      const row = { kind: "operation", version, topic: "People", subgroup: "Photos", id: version + ":" + operationId,
+        operationId, method: "PATCH", path, documentation: [], grouped: [], scopes: [], selector: path.split("/")[1]!,
+        unusual: false, body: true, parameters: [] } as const;
+      const decision = classify(area, row);
+      assert(decision?.status === "excluded");
+      assert.match(decision.reason, /read-only metadata/);
+      for (const edit of [{ path: path + "/$value" }, { method: "GET" }, { body: false }, { operationId: "new" },
+        { documentation: ["profilephoto-update"] }, { scopes: ["Contacts.ReadWrite"] }]) {
+        assert.notEqual(classify(area, { ...row, ...edit })?.status, "excluded");
+      }
+    }
+  }
+});
+
+test("directory synchronization, schema inventory and provisioning are scoped to exact contact methods", () => {
+  for (const [version, method, name, suffix] of [
+    ["v1.0", "GET", "GetOnPremisesSyncBehavior", "{orgContact-id}/onPremisesSyncBehavior"],
+    ["v1.0", "PATCH", "UpdateOnPremisesSyncBehavior", "{orgContact-id}/onPremisesSyncBehavior"],
+    ["v1.0", "DELETE", "DeleteOnPremisesSyncBehavior", "{orgContact-id}/onPremisesSyncBehavior"],
+    ["v1.0", "POST", "getAvailableExtensionProperties", "getAvailableExtensionProperties"],
+    ["v1.0", "POST", "validateProperties", "validateProperties"],
+    ["beta", "POST", "validateProperties", "validateProperties"],
+    ["beta", "POST", "getUserOwnedObjects", "getUserOwnedObjects"],
+  ] as const) {
+    const operationId = "contacts." + name;
+    const row = { kind: "operation", version, topic: "People", subgroup: "Directory", id: version + ":" + operationId,
+      operationId, method, path: "/contacts/" + suffix, documentation: [], grouped: [], scopes: [], selector: "contacts",
+      unusual: false, body: method === "PATCH" || method === "POST", parameters: [] } as const;
+    const decision = classify(area, row);
+    assert(decision?.status === "excluded" && decision.evidence.endsWith("graph-rest-" + version));
+    for (const edit of [{ operationId: "new" }, { version: "other" }, { body: !row.body }, { documentation: ["new"] },
+      { path: "/contacts/getByIds" }, { path: "/contacts/{orgContact-id}/memberOf" }]) {
+      assert.notEqual(classify(area, { ...row, ...edit })?.status, "excluded");
+    }
+  }
 });
 
 test("self profile visibility reads use their own item route, grant and protected collection", () => {

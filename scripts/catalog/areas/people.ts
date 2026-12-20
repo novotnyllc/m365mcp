@@ -134,12 +134,46 @@ const organizationOnly = new Map([
   ["contacts.orgContact.restore POST /contacts/{orgContact-id}/restore", family("organizational contact", "restore contact", "restore")],
 ]);
 
+const syncMethods = new Set([
+  "v1.0:contacts.GetOnPremisesSyncBehavior GET /contacts/{orgContact-id}/onPremisesSyncBehavior",
+  "v1.0:contacts.UpdateOnPremisesSyncBehavior PATCH /contacts/{orgContact-id}/onPremisesSyncBehavior",
+  "v1.0:contacts.DeleteOnPremisesSyncBehavior DELETE /contacts/{orgContact-id}/onPremisesSyncBehavior",
+]);
+
+const directoryActions = new Map<string, { resource: string; slug: string; reason: string }>();
+function administrativeAction(version: string, name: string, resource: string, slug: string, reason: string) {
+  directoryActions.set(version + ":contacts." + name + " POST /contacts/" + name, { resource, slug, reason });
+}
+administrativeAction("v1.0", "getAvailableExtensionProperties", "directoryobject", "directoryobject-getavailableextensionproperties",
+  "This action inventories the directory’s registered extension definitions.");
+administrativeAction("beta", "getUserOwnedObjects", "directory", "directory-deleteditems-getuserownedobjects",
+  "This action inventories deleted directory objects owned by a user for directory recovery.");
+for (const version of ["v1.0", "beta"]) {
+  administrativeAction(version, "validateProperties", "directoryobject", "directoryobject-validateproperties",
+    "This action checks tenant naming policy for Microsoft 365 group provisioning.");
+}
+
 function directory(row: Source) {
   const target = "organizational contact";
   const match = /^\/contacts(\/.*|)$/.exec(path(row));
   if (!match) return;
   const suffix = match[1] ?? "";
   if (row.kind === "operation" && (row.version === "v1.0" || row.version === "beta")) {
+    const key = [row.version + ":" + row.operationId, row.method, row.path].join(" ");
+    const action = directoryActions.get(key);
+    const query = directoryQueries.get(suffix);
+    const sync = syncMethods.has(key) && singleton(row, target, "on-premises sync behavior");
+    if (row.id === row.version + ":" + row.operationId && !row.documentation.length && !row.scopes.length) {
+      if (row.body && action && query) return {
+        ...family("organization directory", query), status: "excluded" as const, reason: action.reason,
+        evidence: "https://learn.microsoft.com/en-us/graph/api/resources/" + action.resource + "?view=graph-rest-" + row.version,
+      };
+      if (sync && row.body === (row.method === "PATCH")) return {
+        ...sync, status: "excluded" as const,
+        reason: "Directory synchronization settings govern whether an administrator-managed contact is managed on premises or in the cloud.",
+        evidence: "https://learn.microsoft.com/en-us/graph/api/resources/orgcontact?view=graph-rest-v1.0",
+      };
+    }
     const decision = organizationOnly.get([row.operationId, row.method, row.path].join(" "));
     if (decision) return {
       ...decision, status: "excluded" as const,
@@ -223,13 +257,18 @@ function administered(row: Source, decision: Family | undefined) {
   return decision;
 }
 
+// The generated PATCH accepts a profilePhoto JSON object. Every documented
+// property is read-only. Updating the actual image uses binary /$value.
+const metadataUpdates = new Set(["groups.UpdatePhoto PATCH /groups/{group-id}/photo"]);
 const unsupportedPhotoDeletes = new Set<string>();
 for (const [op, owner] of [["users", "/users/{user-id}"], ["me", "/me"]] as const) {
+  metadataUpdates.add(op + ".UpdatePhoto PATCH " + owner + "/photo");
   for (const [suffix, folder] of [
     ["", ""],
     [".contactFolders", "/contactFolders/{contactFolder-id}"],
     [".contactFolders.childFolders", "/contactFolders/{contactFolder-id}/childFolders/{contactFolder-id1}"],
   ] as const) {
+    metadataUpdates.add(op + suffix + ".contacts.UpdatePhoto PATCH " + owner + folder + "/contacts/{contact-id}/photo");
     unsupportedPhotoDeletes.add(op + suffix + ".contacts.DeletePhotoContent DELETE " + owner + folder + "/contacts/{contact-id}/photo/$value");
   }
 }
@@ -250,6 +289,8 @@ function resourceExclusion(row: Source, decision: Family | undefined): Family | 
     return { ...decision, status: "excluded", reason,
       evidence: "https://learn.microsoft.com/en-us/graph/api/resources/" + resource + "?view=graph-rest-" + row.version };
   }
+  if (row.body && row.id === row.version + ":" + row.operationId && metadataUpdates.has(key)) return excluded("profilephoto",
+    "The JSON photo object contains only read-only metadata. Updating a photo requires binary content at the separate /$value endpoint.");
   if (unsupportedPhotoDeletes.has(key)) return excluded("profilephoto",
     "Graph explicitly rules out deleting an Outlook contact photo, including in a selected folder.");
   if (managerChanges.has(key)) return excluded("user",
@@ -272,12 +313,34 @@ export function assertEvidence(input: Evidence) {
       page.includes("read-only in Microsoft Graph") && page.includes("../api/orgcontact-list.md") &&
       page.includes("../api/orgcontact-delta.md"), "review organizational contact ownership and inventory methods");
   }
+  const controls = new Set<string>();
   const inventory = new Set<string>();
   const actions = new Set<string>();
   const resources = new Set<string>();
   for (const row of input.sources) {
     if (row.topic !== "People" || row.kind !== "operation") continue;
     const key = [row.operationId, row.method, row.path].join(" ");
+    const control = row.version + ":" + key;
+    const action = directoryActions.get(control);
+    if (action || syncMethods.has(control)) {
+      assert(directory(row)?.status === "excluded", "review directory operation " + row.id);
+      if (action) {
+        const resource = input.resourcePages?.get(row.version + ":resources/" + action.resource + ".md");
+        const api = row.version + ":api/" + action.slug + ".md";
+        const root = action.resource === "directory" ? "/directory/deletedItems" : "/directoryObjects";
+        const url = "https://learn.microsoft.com/graph/api/" + action.slug + "?view=graph-rest-" + row.version.replace(/^v/, "");
+        assert(input.operationEvidence?.get(row.id)?.url === url && resource?.includes("../api/" + action.slug + ".md") &&
+          input.apiRequests?.get(api)?.has("POST " + root + row.path.slice("/contacts".length)),
+        "review directory action " + row.id);
+      } else {
+        const shape = input.models?.get(row.id);
+        assert(shape?.target === "microsoft.graph.onPremisesSyncBehavior" &&
+          (row.method !== "PATCH" || shape.request === shape.target) &&
+          input.resourcePages?.get("v1.0:resources/orgcontact.md")?.includes("synced from an on-premises directory"),
+        "review organization contact sync control " + row.id);
+      }
+      controls.add(row.id);
+    }
     if (organizationOnly.has(key)) {
       assert(!row.documentation.length && !row.scopes.length, "review new directory evidence " + row.id);
       inventory.add(row.id);
@@ -291,6 +354,17 @@ export function assertEvidence(input: Evidence) {
         assert(input.models?.get(row.id)?.target === "microsoft.graph." + model &&
           policy?.includes("|isEnabledInOrganization|Boolean|") && policy.includes("|disabledForGroup|String|"),
         "review Copilot setting ownership " + row.id);
+      } else if (metadataUpdates.has(key)) {
+        const shape = input.models?.get(row.id);
+        const requests = input.apiRequests?.get(row.version + ":api/profilephoto-update.md");
+        const properties = page("profilephoto")?.split("## Properties")[1]?.split("## Relationships")[0];
+        assert(row.body && shape?.request === "microsoft.graph.profilePhoto" && shape.response === shape.request &&
+          properties?.includes("|id|string|Read-only.|") && properties.includes("|height|int32|The height of the photo. Read-only.|") &&
+          properties.includes("|width|int32|The width of the photo. Read-only.|") &&
+          properties.split("\n").filter(line => line.startsWith("|")).length === 5 &&
+          requests?.has("PUT /me/photo/$value") && requests.has("PUT /groups/{}/photo/$value") &&
+          requests.has("PATCH /me/contacts/{}/photo/$value") && ![...requests].some(r => /PATCH .*\/photo$/.test(r)),
+        "review JSON photo metadata " + row.id);
       } else if (managerChanges.has(key)) {
         const slug = row.method === "DELETE" ? "user-delete-manager" : "user-post-manager";
         assert(page("user")?.includes("../api/" + slug + ".md"), "review directory manager changes");
@@ -310,7 +384,8 @@ export function assertEvidence(input: Evidence) {
     actions.add(row.id);
   }
   assert.equal(inventory.size, 2 * organizationOnly.size, "changed organization contact inventory");
-  assert.equal(resources.size, 2 * (unsupportedPhotoDeletes.size + managerChanges.size) + settings.size, "changed People resource methods");
+  assert.equal(controls.size, directoryActions.size + syncMethods.size, "changed directory administration methods");
+  assert.equal(resources.size, 2 * (metadataUpdates.size + unsupportedPhotoDeletes.size + managerChanges.size) + settings.size, "changed People resource methods");
   assert.equal(actions.size, managedProfile.size + 4, "changed selected member profile actions");
   const beta = (resource: string) => input.resourcePages?.get("beta:resources/" + resource + ".md");
   const flag = beta("followupflag");
@@ -435,7 +510,7 @@ export const area: Area = {
     { id: "organization-contacts", classify: directory },
     { id: "group-photo", classify(row) {
       const tail = /^\/groups\/{}(\/photos?.*)$/.exec(path(row))?.[1];
-      if (tail) return photo(row, "selected group", tail);
+      if (tail) return resourceExclusion(row, photo(row, "selected group", tail));
     } },
     { id: "people-settings", classify(row) {
       const route = path(row);

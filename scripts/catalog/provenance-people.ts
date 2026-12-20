@@ -13,6 +13,14 @@ function photoTable(page: string, kind: string) {
 export function assertPeoplePages(version: string, page: (slug: string) => string) {
   const photos = page("profilephoto-get");
   assert.equal(photoTable(photos, "contact")[2], "Contacts.Read");
+  const routes = new Set(photos.split("\n"));
+  for (const root of ["/me", "/users/{id | userPrincipalName}"]) {
+    const photo = "GET " + root + "/contactfolders/{contactFolderId}/contacts/{id}/photo";
+    assert(routes.has(photo) && routes.has(photo + "/$value"), "review selected contact photo " + version);
+  }
+  assert(photos.includes("binary data of the requested photo") && photos.includes("../resources/profilephoto.md") &&
+    page("profilephoto-update").includes("In the request body, include the binary data of the photo."),
+  "review photo content and metadata " + version);
   assert.equal(photoTable(photos, "group")[2], "ProfilePhoto.Read.All");
   const user = photoTable(photos, "user");
   assert(user[2] === "ProfilePhoto.Read.All" && user[3]?.split(", ").includes("User.Read"));
