@@ -114,6 +114,21 @@ test("Tasks evidence binds every read to one primary and keeps alternate version
   for (const proof of resolutions) {
     if (proof.kind === "selected" || proof.kind === "omission") continue;
     assert.equal(proof.kind, "alternate");
+    if (proof.effect === "write") {
+      const stable = changes.find(item => item.transport.id === proof.transportId);
+      assert.ok(stable);
+      assert.equal(proof.sourceId, "beta:" + stable.transport.operationId);
+      assert.equal(stable.transport.version, "v1.0");
+      assert.equal(proof.authority, stable.right.id);
+      assert.equal(proof.path, stable.transport.path);
+      assert.equal(proof.scope, "Tasks.ReadWrite");
+      assert.equal(proof.familyEffect, decision(proof.path, proof.method, proof.version).effect);
+      assert.equal(proof.preconditions, stable.transport.preconditions);
+      assert.equal(proof.projection, stable.transport.projection);
+      assert.equal(proof.preflights, undefined);
+      assert.equal(stable.preflights.length, 1);
+      continue;
+    }
     const stable = transports.find(item => item.id === proof.transportId);
     assert.ok(stable);
     assert.equal(proof.sourceId, "beta:" + stable.operationId.replace(/^v1\.0:/, ""));
@@ -130,7 +145,7 @@ test("Tasks evidence binds every read to one primary and keeps alternate version
 });
 
 test("Planner equivalents preserve plan, bucket and task bindings without granting assignment access", () => {
-  const planner = resolutions.flatMap(proof => proof.kind === "alternate" && proof.transportId.startsWith("tasks.planner.")
+  const planner = resolutions.flatMap(proof => proof.kind === "alternate" && proof.effect === "read" && proof.transportId.startsWith("tasks.planner.")
     ? [proof.transportId] : []);
   assert.deepEqual(planner.sort(), [
     "tasks.planner.assigned", "tasks.planner.bucket", "tasks.planner.bucketTasks", "tasks.planner.buckets",
