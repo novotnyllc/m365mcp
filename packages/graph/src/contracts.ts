@@ -1,3 +1,4 @@
+import { driveHelpers, driveWorkbookPolicy } from "./workbook-drive.ts";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { GraphError, object, type Operation } from "./mail.ts";
@@ -227,6 +228,10 @@ function parameters(spec: ReadSpec) {
   if (spec.path === setPath || spec.op === "sharepoint.taxonomy.set") requireSpec(spec.method === "GET" && spec.termSet);
   if (spec.op.startsWith("excel.functions.")) requireSpec(spec.method === "POST" && spec.workbook);
   if (parts.some(part => part.toLowerCase() === "workbook")) requireSpec(spec.workbook);
+  const driveWorkbook = spec.workbook && spec.target === "drives";
+  if (spec.op.startsWith("excel.drive.") || spec.produces?.kind.startsWith("excel.drive.") ||
+      Object.values(spec.consumes ?? {}).some(rule => rule.kind.startsWith("excel.drive."))) requireSpec(driveWorkbook);
+  if (driveWorkbook) cells = driveWorkbookPolicy(spec, bound);
   if (spec.workbook !== undefined) {
     const { driveId, driveItemId } = spec.consumes ?? {};
     requireSpec(spec.workbook === true && (spec.version === "v1.0" || spec.method === "GET") && spec.scope === "Files.ReadWrite" &&
@@ -267,7 +272,7 @@ function parameters(spec: ReadSpec) {
         Object.values(ids).every(key => args[key] === "id" && spec.consumes?.[key]) &&
         spec.produces?.field === "id" && spec.fields.id === "id");
     }
-    if (spec.workbook) {
+    if (spec.workbook && !driveWorkbook) {
       requireSpec(!spec.filter && !spec.matchArgs);
       if (spec.version === "beta" || Object.hasOwn(ids, "name") || Object.hasOwn(ids, "id") || spec.path.endsWith("/workbook/comments")) {
         cells = workbookAsset(spec);
@@ -434,7 +439,7 @@ export function defineRead(descriptor: ReadSpec) {
   if (shared?.calendarId) keys.push("calendarId");
   const workbook = spec.workbook;
   const root = spec.method === "GET" && spec.rootEvidence;
-  if (workbook || root) keys.unshift("driveId");
+  if (workbook && target === "me" || root) keys.unshift("driveId");
   if (sharedMailboxHelpers && spec.consumes?.folderId) keys.push("folderId");
   const { produces, consumes } = spec;
   if (produces?.kind === "excel.task") requireSpec(spec.workbook && op === "excel.worksheet.tasks.list" && version === "beta");
@@ -536,7 +541,8 @@ export function defineRead(descriptor: ReadSpec) {
         sharedMember: spec.sharedMember, sharedResource: spec.sharedResource, sharedSelect: shared?.adapter.select, sharedHelpers: shared?.helpers,
         ownPlanner: spec.ownPlanner, teamsText: spec.teamsText, teamsUser: spec.teamsUser,
         binary, binaryHelpers, mailAttachmentHelpers, taskContainer, taskData, deltaExpand: taskData === "delta" ? "details" : undefined, calendarWindowDays: spec.calendarWindow && windowDays, calendarShared: spec.calendarShared,
-        workbookHelpers: workbook ? workbookHelpers(operationId, op, version) : undefined,
+        workbookHelpers: workbook && target === "drives" ? driveHelpers(operationId, op) :
+          workbook ? workbookHelpers(operationId, op, version) : undefined,
         siteSearch: spec.siteSearch, listTitle: spec.listTitle,
         expandParent, tenantSite: spec.tenantSite, termSet: spec.termSet, ownNotebook: spec.ownNotebook,
         customContactFolder: spec.customContactFolder, sharedNotebook: spec.sharedNotebook,

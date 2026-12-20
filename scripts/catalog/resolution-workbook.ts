@@ -1,3 +1,4 @@
+import { driveWorkbookProof } from "./resolution-drive-workbook.ts";
 import assert from "node:assert/strict";
 import type { Consumes } from "../../packages/graph/src/references.ts";
 import { assetTemplate, listingOnly, workbookTask } from "./resolution-workbook-assets.ts";
@@ -32,6 +33,7 @@ export function workbookEvidence(transport: Transport, topic: string,
     assert(workbookHelpers === undefined, "unexpected workbook helpers");
     return;
   }
+  if (transport.target === "drives") return driveWorkbookProof(transport, lookup, pages);
   const read = transport.path.startsWith(item + "/workbook/") && (transport.method === "GET" || numericFunction(transport)) &&
     (transport.version === "v1.0" || workbookTask(transport)) && transport.effect === "read";
   assert((workbookChange(transport) || read) && transport.scope === "Files.ReadWrite" &&
