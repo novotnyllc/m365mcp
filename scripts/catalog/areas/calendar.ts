@@ -203,6 +203,16 @@ function alternate(sourceId: string, reason: string): Resolution {
   return { ...transport, version: "beta", sourceId, transportId: transport.id, reason, kind: "alternate" };
 }
 
+// These three work-plan pages explicitly limit the delegated /users ID to
+// the signed-in user. Preserve the documented selector in the evidence only.
+function ownWorkPlan(version: "v1.0" | "beta", source: string, op: string): Resolution {
+  const read = reads.find(r => r.transport.id === "calendar.work." + op)?.transport;
+  assert(read && read.path.startsWith("/me/settings/workHoursAndLocations"));
+  return { ...read, kind: "alias", version, sourceId: version + ":" + source, target: "users",
+    path: read.path.replace("/me/", "/users/{user-id}/"), transportId: read.id,
+    reason: "Delegated requests require the signed-in user's ID. The matching /me work plan read fixes that identity and keeps the same fields and scope." };
+}
+
 function action(name: string, familyEffect: string, reason: string): SiblingProof {
   const contract = changes.find(c => c.operation.op === "calendar." + name);
   assert(contract);
@@ -248,6 +258,12 @@ export const resolutions: readonly Resolution[] = [
   ...placesProof("rooms", "List room names, email addresses, capacities and wheelchair access only."),
   ...placesProof("roomLists", "List room list names and addresses without expanding membership."),
   ...placesProof("workspaces", "List workspace names, email addresses, capacities and wheelchair access only."),
+  ownWorkPlan("v1.0", "users.settings.GetWorkHoursAndLocations", "visibility"),
+  ownWorkPlan("beta", "users.settings.GetWorkHoursAndLocations", "visibility"),
+  ownWorkPlan("v1.0", "users.settings.workHoursAndLocations.ListRecurrences", "recurrences"),
+  ownWorkPlan("beta", "users.settings.workHoursAndLocations.ListRecurrences", "recurrences"),
+  ownWorkPlan("v1.0", "users.user.settings.workHoursAndLocations.occurrencesView", "occurrences"),
+  ownWorkPlan("beta", "users.user.settings.workHoursAndLocations.occurrencesView", "occurrences"),
   ...calendarActions(false),
   ...calendarActions(true),
   selected("v1.0:me.ListCalendarGroups", "Return group names and protected references in the signed-in mailbox."),
