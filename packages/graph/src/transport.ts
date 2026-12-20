@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { boundedText, parseUniqueJSON } from "@m365mcp/broker/src/body.ts";
 import { isReadContract, type ReadContract } from "./contracts.ts";
 import { GraphError, object, operations, plan, rights } from "./mail.ts";
+import { issueReferences, resolveReferences, validateConsumers, type Consumes } from "./references.ts";
 
 export { GraphError };
 
@@ -180,7 +181,7 @@ export class MailReader {
     };
   }
 
-  async #fetch(grant: GraphGrant, right: string, step: ReadStep, page: { url: string; expiresAt: number }, signal?: AbortSignal) {
+  async #fetch(grant: GraphGrant, right: string, step: ReadStep, page: { url: string; expiresAt: number }, signal?: AbortSignal, check?: () => void) {
     const deadline = Date.now() + 12_000;
     for (let attempt = 0; ; attempt++) {
       signal?.throwIfAborted();
@@ -198,6 +199,7 @@ export class MailReader {
         });
         return this.prepareMail(grant, controller, async throttle => {
           signal?.throwIfAborted();
+          check?.();
           if (Date.now() >= page.expiresAt) throw new GraphError("invalid_cursor");
           if (Date.now() >= deadline) throw new GraphError("provider_error");
           try {
@@ -227,6 +229,23 @@ export class MailReader {
     }
   }
 
+  #resolve(grant: GraphGrant, consumes: Consumes, args: Record<string, unknown>) {
+    return resolveReferences(grant, this.#storeFor(grant), consumes, args, issuer => {
+      const current = this.#extra.get(issuer.id)?.right;
+      return current?.revision === issuer.revision && current.limits === issuer.limits &&
+        grant.rights.some(r => r.id === issuer.id && r.effect === "read" && r.revision === issuer.revision &&
+          r.limits === issuer.limits && current.scopes.every(scope => r.scopes.includes(scope)));
+    });
+  }
+
+  // Trusted change contracts bind these rules to their own authority and validate
+  // the resolved path grammar. Recheck synchronously at the point of dispatch.
+  async resolveChange(grant: GraphGrant, consumes: Consumes, args: Record<string, unknown>, ids: readonly string[] = Object.keys(args)) {
+    validateConsumers(consumes, ids);
+    const proof = await this.#resolve(grant, consumes, args);
+    return { args: proof.args, recheck: proof.recheck };
+  }
+
   async read(grant: GraphGrant, op: string, args: unknown, cursor?: string, signal?: AbortSignal): Promise<Page> {
     grant.recheck();
     const extra = this.#extra.get(op);
@@ -235,19 +254,24 @@ export class MailReader {
         right.scopes.every(s => r.scopes.includes(s)) && (!extra || r.limits === extra.right.limits))) {
       throw new GraphError("unavailable");
     }
-    const step = extra ? extra.plan(args) : plan(op, args);
+    const refs = extra?.references;
+    const input = refs?.parse(args);
+    const proof = input && refs?.consumes ? await this.#resolve(grant, refs.consumes, input) : undefined;
+    const resolved = proof?.args ?? input;
+    const step = extra ? extra.plan(resolved ?? args) : plan(op, args);
     const pagingKey = "pagingKey" in step ? step.pagingKey : "legacy";
     const pageable = !step.single && step.method === "GET";
     const { tid, oid } = grant.identity;
     const binding = JSON.stringify([grant.lineage, grant.generation, grant.revision, grant.rev, grant.policyVersion,
       tid, oid, grant.clientId, right.id, right.revision, transportRevision, op, step.url.href,
-      ...(extra ? [extra.right.limits] : [])]);
+      ...(extra ? [extra.right.limits] : []), ...(proof ? [proof.ancestors] : [])]);
     let page = { url: step.url.href, expiresAt: Infinity, seen: 0 };
     if (cursor !== undefined) {
       if (!pageable || typeof cursor !== "string" || !cursorPattern.test(cursor)) throw new GraphError("invalid_cursor");
       page = resume(await this.#storeFor(grant).get(grant.lineage, cursor), binding, step.url, pagingKey);
     }
-    const data = await this.#fetch(grant, right.id, step, page, signal);
+    proof?.recheck();
+    const data = await this.#fetch(grant, right.id, step, page, signal, proof?.recheck);
     signal?.throwIfAborted();
     const rows = step.single ? [data] : data.value;
     const link = data["@odata.nextLink"];
@@ -260,10 +284,17 @@ export class MailReader {
     const seen = page.seen + rows.length;
     const capped = op === "mail.search" && seen >= 1000;
     const result: Page = { items: rows.map(step.project), complete: link === undefined && !capped };
+    if (input && refs?.itemKey && refs.consumes?.[refs.itemKey]) {
+      const key = refs.itemKey;
+      if (refs.produces?.field !== "id") for (const item of result.items) item.id = input[key];
+    }
+    if (extra && resolved && refs?.produces) {
+      await issueReferences(grant, this.#storeFor(grant), extra.right, refs.produces, refs.parents, resolved, result.items, proof);
+    }
     const json = JSON.stringify(result);
     if (encoder.encode(json + JSON.stringify(json)).length > 31_500) throw new GraphError("too_large");
     if (next && !capped) {
-      const expiresAt = Date.now() + ttl;
+      const expiresAt = Math.min(Date.now() + ttl, proof?.expiresAt ?? Infinity);
       const record = JSON.stringify({ binding, next, expiresAt, seen });
       if (encoder.encode(record).length > 16_384) throw new GraphError("too_large");
       result.cursor = await this.#storeFor(grant).put(grant.lineage, record, expiresAt, () => grant.recheck());
@@ -271,6 +302,7 @@ export class MailReader {
     }
     signal?.throwIfAborted();
     grant.recheck();
+    proof?.recheck();
     return result;
   }
 }
