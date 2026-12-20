@@ -23,21 +23,28 @@ function requireSpec(valid: unknown): asserts valid {
   if (!valid) throw new Error("Invalid delegated Inbox contract");
 }
 
+export function validateLookup(spec: ReadSpec, authority: string, kind: string) {
+  requireSpec(spec.method === "GET" && spec.version === "v1.0" && spec.target === "users" &&
+    spec.op === authority && spec.scope === scope && !spec.skipSelect && !spec.skipTop && !spec.pagingKey &&
+    !spec.expandParent && !spec.sharedMailbox && !spec.binary &&
+    spec.path === "/users" && spec.operationId === "users.user.ListUser" && spec.documentation === "user-list" &&
+    spec.paging === "page" && !spec.consumes && !spec.matchArgs && spec.produces?.kind === kind && spec.produces.field === "id" &&
+    spec.args?.email === "smtp" && spec.filter?.field === "mail" && spec.filter.op === "eq" && spec.filter.arg === "email" &&
+    JSON.stringify(spec.fields) === JSON.stringify({ id: "guid", displayName: "string", mail: "string" }));
+}
+
 export function sharedMailPolicy(spec: ReadSpec, bound: Set<string>) {
   const protectedKind = (kind?: string) => kind?.startsWith("mail.shared");
   if (!spec.op.startsWith("mail.shared.") && !protectedKind(spec.produces?.kind) &&
       !Object.values(spec.consumes ?? {}).some(rule => protectedKind(rule.kind)) &&
       !("sharedMailbox" in spec || "sharedMailboxMember" in spec) && spec.scope !== "Mail.Read.Shared" &&
       !(spec.target === "users" && (/\/(?:mailfolders|messages)\b/i.test(spec.path) ||
-        spec.path === "/users" && spec.scope !== "User.ReadBasic.All"))) return;
+        spec.path === "/users" && spec.scope !== "User.ReadBasic.All" && !("sharedMember" in spec)))) return;
   requireSpec(spec.method === "GET" && spec.version === "v1.0" && spec.target === "users" &&
     !spec.skipTop && !spec.skipSelect && !spec.pagingKey && !spec.expandParent && spec.produces?.field === "id");
   if (spec.op === lookup) {
-    requireSpec(spec.sharedMailboxMember === true && !spec.sharedMailbox && spec.scope === scope &&
-      spec.path === "/users" && spec.operationId === "users.user.ListUser" && spec.documentation === "user-list" &&
-      spec.paging === "page" && !spec.consumes && !spec.matchArgs && spec.produces.kind === userId.kind &&
-      spec.args?.email === "smtp" && spec.filter?.field === "mail" && spec.filter.op === "eq" && spec.filter.arg === "email" &&
-      JSON.stringify(spec.fields) === JSON.stringify({ id: "guid", displayName: "string", mail: "string" }));
+    requireSpec(spec.sharedMailboxMember === true);
+    validateLookup(spec, lookup, userId.kind);
     return;
   }
 
@@ -77,15 +84,24 @@ export function memberDigest(row: unknown, identity?: Identity) {
   return createHash("sha256").update(JSON.stringify([row.id, row.mail])).digest("base64url");
 }
 
-export function mailboxProbe(user: unknown, identity?: Identity) {
+export function memberHelper(consumer: string, authority: string) {
+  return { ...helper, consumer, authority, select: [...helper.select, "accountEnabled"] };
+}
+
+export function mailboxProbe(user: unknown, identity?: Identity, authority = lookup) {
   memberAccount(identity, user);
   if (typeof user !== "string" || !identifiers.guid.safeParse(user).success) throw new GraphError("invalid_arguments");
   const url = new URL("https://graph.microsoft.com/v1.0/users/" + user);
-  url.searchParams.set("$select", helper.select.join(","));
+  const enabled = authority !== lookup;
+  url.searchParams.set("$select", (enabled ? [...helper.select, "accountEnabled"] : helper.select).join(","));
   return {
-    authority: helper.authority, url: url.href,
+    authority, url: url.href,
     verify(row: unknown, digest: string) {
-      if (memberDigest(row, identity) !== digest) throw new GraphError("provider_error");
+      if (!object(row) || row.id !== user || typeof row.mail !== "string" ||
+          (enabled && row.accountEnabled !== true) || memberDigest(row, identity) !== digest) {
+        throw new GraphError("provider_error");
+      }
+      return row.mail;
     },
   };
 }

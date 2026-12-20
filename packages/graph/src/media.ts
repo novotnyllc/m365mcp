@@ -150,17 +150,21 @@ export async function readMedia(binary: Media, url: URL, tid: string, args: unkn
   if (binary === "photo" || binary === "noteText" || binary === "transcript") return send(simpleMedia(binary, url.href));
   const stamp = proof?.files.get("driveItemId");
   const range = binary === "textRange" || binary === "textDownload";
-  if (!object(args) || !stamp || !proof?.business.has("driveId") || stamp.kind !== (range ? "text" : binary)) {
+  if (!object(args) || typeof args.driveId !== "string" || typeof args.driveItemId !== "string" ||
+      !stamp || !proof?.business.has("driveId") || stamp.kind !== (range ? "text" : binary)) {
     throw new GraphError("invalid_arguments");
   }
-  const { offset, length } = args;
+  const { offset, length, driveId, driveItemId } = args;
+  const expected = stamp.parentId ? { driveId, parentId: stamp.parentId } : undefined;
   if (!range && stamp.size > documentByteLimit) throw new GraphError("too_large");
   const target = new URL(url.href);
   target.pathname = target.pathname.replace(/^\/beta\//, "/v1.0/").replace(/\/content(?:Stream)?$/, "");
   target.searchParams.set("$select", fileChecks.join(","));
   async function verify() {
     const row = await metadata(target.href);
-    if (Object.hasOwn(row, "@odata.nextLink") || fileEvidence(row, tid)?.digest !== stamp?.digest) invalid();
+    if (Object.hasOwn(row, "@odata.nextLink") || Object.hasOwn(row, "@odata.deltaLink") ||
+        row.id !== driveItemId || !object(row.parentReference) || row.parentReference.driveId !== driveId ||
+        fileEvidence(row, tid, expected)?.digest !== stamp?.digest) invalid();
   }
   let data;
   if (range) {
