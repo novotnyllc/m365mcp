@@ -74,6 +74,7 @@ test("independent account and CSRF checks, inert exact preview, one durable clai
   const page = await preview(second);
   const html = await page.clone().text();
   assert.match(html, /Send new message/);
+  assert.ok(html.indexOf("Approving sends this message now") > html.indexOf("</dl>"));
   assert.match(html, /hidden@example.test/);
   assert.match(html, /&lt;img/);
   assert.match(html, /&lt;script&gt;bad\(\)&lt;\/script&gt;/);
