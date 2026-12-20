@@ -53,3 +53,22 @@ test("only the assigned task route accepts Planner state and discards expanded d
   assert.deepEqual(project("delta", { ...row, "@removed": { reason: "deleted" } }), { id: "A", removed: true });
   assert.throws(() => project("delta", { ...row, "@removed": null }));
 });
+
+test("To Do and Planner bucket delta states require their exact original parent and token syntax", () => {
+  const base = "https://graph.microsoft.com";
+  const list = new URL(base + "/v1.0/me/todo/lists/gDbc8U7HGwADDZocJgAAAA%3D%3D/tasks/delta");
+  const todo = list.href.replaceAll("%3D", "=") + "?$deltatoken=MoVMZ_DzHG4AhT3WE8VioVS1IXZJ-ArqK5fknOjnKFY";
+  const plan = "-W4K7hIak0WlAwgJCn1sEWQABgjH";
+  const buckets = new URL(base + "/beta/planner/plans/" + plan + "/buckets/delta");
+  const bucket = base + "/beta/planner/plans('" + plan + "')/buckets?deltatoken=0%257eaa6c4c81-656f-40e8-a2c5-60f4116fa9a4";
+  assert.equal(taskDeltaLink(todo, list, "provider_error"), todo);
+  assert.equal(taskDeltaLink(bucket, buckets, "provider_error"), bucket);
+  for (const value of [todo.replace("gDbc", "Other"), todo + "&$top=5", todo.replace("$deltatoken", "$skiptoken"),
+    todo.replace("/me/", "/users/u/"), todo.replace("==", "%253D%253D"), bucket]) {
+    assert.throws(() => taskDeltaLink(value, list, "invalid_cursor"), { code: "invalid_cursor" });
+  }
+  for (const value of [bucket.replace(plan, "Other"), bucket.replace("buckets", "tasks"), bucket + "&$select=id",
+    bucket.replace("257e", "2526"), bucket.replace("('", "(%27"), bucket.replace("/plans(", "/x/../plans("), todo]) {
+    assert.throws(() => taskDeltaLink(value, buckets, "provider_error"), { code: "provider_error" });
+  }
+});
