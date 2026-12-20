@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
+import { availabilityReads } from "../../src/reads/calendar-availability.ts";
+import { availabilitySpecs } from "../../src/calendar-availability.ts";
+import { defineRead } from "../../src/contracts.ts";
+import { extraReads, evidenceReads } from "../../src/registry.ts";
 import { reads, pendingCalendarReads } from "../../src/reads/calendar.ts";
 import { MailReader, type GraphGrant, type Page } from "../../src/transport.ts";
 
@@ -42,7 +46,7 @@ function fixture(t: TestContext) {
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
   const store = new Map<string, string>();
-  const evidence = [...reads, ...pendingCalendarReads];
+  const evidence = [...reads, ...pendingCalendarReads, ...availabilityReads];
   const reader = new MailReader(() => ({
     async get(_, key) { return store.get(key); },
     async put(_, value, _expires, recheck) {
@@ -322,4 +326,94 @@ test("reminders use the documented quoted UTC interval and seal only reminder ev
   await assert.rejects(read());
   reply({ value: Array(11).fill(item) });
   await assert.rejects(read());
+});
+
+const account = { oid: "11111111-1111-4111-8111-111111111111", tid: "22222222-2222-4222-8222-222222222222" };
+const addresses = ["Alex@example.org", "Robin@example.org"];
+const meeting = { ...interval, attendees: addresses };
+const free = (address: string) => ({ availability: "free", attendee: { emailAddress: { address } } });
+const suggestion = {
+  confidence: 100, organizerAvailability: "free", locations: ["PRIVATE"], suggestionReason: "PRIVATE",
+  meetingTimeSlot: { start: { ...event.start, dateTime: event.start.dateTime + ".0000000" }, end: event.end },
+  attendeeAvailability: [free("robin@example.org"), free("alex@example.org")],
+};
+
+test("meeting suggestions are held and return only exact, independently free UTC slots", async t => {
+  const { grant, reader, calls, reply } = fixture(t);
+  const signed = { ...grant, identity: account };
+  for (const own of [false, true]) {
+    const op = own ? "calendar.availability.selfSuggestions" : "calendar.availability.suggestions";
+    const valid = { ...hidden, meetingTimeSuggestions: [suggestion] };
+    reply(valid);
+    const page = await reader.read(signed, op, meeting);
+    assert.deepEqual(page.items, [{ meetingTimeSuggestions: [{ start: "2030-02-04T08:00:00.000Z", end: "2030-02-04T08:30:00.000Z" }] }]);
+    assert.equal(page.complete, true);
+    const request = calls.at(-1)!;
+    assert.equal(request.method, "POST");
+    assert.equal(request.url, "https://graph.microsoft.com/v1.0/" + (own ? "users/" + account.oid : "me") + "/findMeetingTimes");
+    assert.deepEqual(await request.json(), {
+      attendees: addresses.map(address => ({ type: "required", emailAddress: { address } })),
+      timeConstraint: { activityDomain: "work", timeSlots: [{
+        start: { dateTime: "2030-02-04T08:00:00.000", timeZone: "UTC" },
+        end: { dateTime: "2030-02-04T10:00:00.000", timeZone: "UTC" },
+      }] }, maxCandidates: 5, meetingDuration: "PT30M", minimumAttendeePercentage: 100,
+      isOrganizerOptional: false, returnSuggestionReasons: false,
+    });
+    const before = calls.length;
+    if (own) await assert.rejects(reader.read(grant, op, meeting));
+    for (const patch of [{ attendees: [] }, { attendees: Array(6).fill(addresses[0]) },
+      { attendees: ["User@example.org", "user@example.org"] }, { attendees: ["bad"] }, { userId: account.oid },
+      { endDateTime: "2030-02-04T09:05:00+01:00" }, { endDateTime: "2030-03-18T09:00:00Z" },
+      { meetingDuration: "PT90M" }, { subject: "Send an invitation" }]) {
+      await assert.rejects(reader.read(signed, op, { ...meeting, ...patch }));
+    }
+    assert.equal(calls.length, before);
+    for (const change of [{ organizerAvailability: "tentative" }, { confidence: 99 },
+      { attendeeAvailability: [free("alex@example.org"), { ...free("robin@example.org"), availability: "busy" }] }]) {
+      reply({ meetingTimeSuggestions: [{ ...suggestion, ...change }] });
+      assert.deepEqual((await reader.read(signed, op, meeting)).items, [{ meetingTimeSuggestions: [] }]);
+    }
+    for (const change of [{ attendeeAvailability: [] }, { attendeeAvailability: [free("alex@example.org"), free("other@example.org")] },
+      { attendeeAvailability: [free("alex@example.org"), free("Alex@example.org")] },
+      { meetingTimeSlot: { start: event.start, end: event.start } },
+      { meetingTimeSlot: { start: { ...event.start, timeZone: "Pacific Standard Time" }, end: event.end } },
+      { meetingTimeSlot: { start: { ...event.start, dateTime: "2030-02-05T08:00:00" }, end: { ...event.end, dateTime: "2030-02-05T08:30:00" } } }]) {
+      reply({ meetingTimeSuggestions: [{ ...suggestion, ...change }] });
+      await assert.rejects(reader.read(signed, op, meeting), { code: "provider_error" });
+    }
+    for (const data of [{}, { meetingTimeSuggestions: [suggestion, suggestion] }, { meetingTimeSuggestions: Array(6).fill(suggestion) },
+      { ...valid, "@odata.nextLink": request.url }]) {
+      reply(data);
+      await assert.rejects(reader.read(signed, op, meeting));
+    }
+  }
+});
+
+test("signed-in schedule binds the account and can never return event details", async t => {
+  const { grant, reader, calls, reply } = fixture(t);
+  const signed = { ...grant, identity: account };
+  const args = { schedules: addresses, ...interval };
+  const op = "calendar.availability.selfSchedule";
+  reply({ value: addresses.map(scheduleId => ({ scheduleId, availabilityView: "0132", scheduleItems: ["PRIVATE"] })) });
+  await assert.rejects(reader.read(grant, op, args));
+  await assert.rejects(reader.read(signed, op, { ...args, userId: account.oid }));
+  assert.equal(calls.length, 0);
+  assert.deepEqual((await reader.read(signed, op, args)).items, addresses.map(scheduleId => ({ scheduleId, availabilityView: "0132" })));
+  assert.equal(calls[0]?.url, "https://graph.microsoft.com/v1.0/users/" + account.oid + "/calendar/getSchedule");
+  assert.equal(calls[0]?.method, "POST");
+  assert.deepEqual(await calls[0]?.json(), { schedules: addresses, availabilityViewInterval: 30,
+    startTime: { dateTime: "2030-02-04T08:00:00.000", timeZone: "UTC" },
+    endTime: { dateTime: "2030-02-04T10:00:00.000", timeZone: "UTC" } });
+});
+
+test("the availability query compiler rejects a replaced path, grant, body, policy or projection", () => {
+  for (const spec of availabilitySpecs()) {
+    const read = availabilityReads.find(r => r.transport.id === spec.op);
+    assert.ok(read && evidenceReads.includes(read) && !extraReads.includes(read));
+    const { label, terms, example } = read.operation;
+    for (const patch of [{ path: "/me/events" }, { scope: "Calendars.ReadWrite.Shared" }, { version: "beta" }, { body: {} },
+      { fields: { attendees: "string" } }, { ownAvailability: false }, { meetingTimes: false }]) {
+      assert.throws(() => defineRead(Object.assign({ ...spec, label, terms, example, description: "Test" }, patch)));
+    }
+  }
 });

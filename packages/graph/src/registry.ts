@@ -12,6 +12,7 @@ import { changes as siteChanges } from "./changes/sharepoint.ts";
 import { changes as taskChanges } from "./changes/tasks.ts";
 import { changes as teamChanges } from "./changes/teams.ts";
 import { defineRead, type ReadContract } from "./contracts.ts";
+import { availabilityReads } from "./reads/calendar-availability.ts";
 import { groupCalendarReads } from "./reads/calendar-group.ts";
 import { selfCalendarReads } from "./reads/calendar-self.ts";
 import { calendarDeltaReads } from "./reads/calendar-delta.ts";
@@ -36,7 +37,7 @@ import { driveWorkbookSpecs } from "./workbook-drive.ts";
 
 const driveWorkbooks = driveWorkbookSpecs().map(spec => defineRead(spec));
 const typedCalculations = [...booleanCalculations, ...dateCalculations, ...textCalculations];
-const pendingReads: readonly ReadContract[] = [...heldTeamsReads, attachmentText, plannerRequirements, ...calendarDeltaReads, ...selfCalendarReads, ...groupCalendarReads];
+const pendingReads: readonly ReadContract[] = [...heldTeamsReads, attachmentText, plannerRequirements, ...calendarDeltaReads, ...selfCalendarReads, ...groupCalendarReads, ...availabilityReads];
 
 // Eligible for separate consent and review in the application release snapshot.
 const candidates: readonly ReadContract[] = [

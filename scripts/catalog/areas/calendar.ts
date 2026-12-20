@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { sharedCalendarReads, pendingSharedCalendarReads } from "../../../packages/graph/src/reads/calendar-shared.ts";
 import { unsupportedGroupEvents } from "../provenance-calendar.ts";
+import { availabilityReads } from "../../../packages/graph/src/reads/calendar-availability.ts";
 import { groupCalendarReads } from "../../../packages/graph/src/reads/calendar-group.ts";
 import { selfCalendarReads } from "../../../packages/graph/src/reads/calendar-self.ts";
 import { calendarDeltaReads } from "../../../packages/graph/src/reads/calendar-delta.ts";
@@ -360,7 +361,33 @@ export function assertCalendarOperations(input: Evidence) {
   }
 }
 
+const availabilityProofs = availabilityReads.flatMap(({ transport: t }): Resolution[] => {
+  const reason = (t.target === "users" ? "Bind to the signed-in user’s object ID. " : "") + (t.documentation === "calendar-getschedule"
+    ? "Match all supplied addresses and return half-hour availability only."
+    : "Suggest half-hour work slots only when the organizer and every requested attendee are free. No booking or invitation.");
+  return [{ ...t, kind: "selected", transportId: t.id, sourceId: "v1.0:" + t.operationId, reason },
+    { ...t, kind: "alternate", transportId: t.id, sourceId: "beta:" + t.operationId, version: "beta",
+      reason: "Same selector, documented query body, scope, bounds, projection and single response. " + reason }];
+});
+
+export function assertAvailabilityEvidence(input: Evidence) {
+  const sources = new Map(input.sources.map(row => [row.id, row]));
+  for (const proof of availabilityProofs) {
+    assert(proof.kind === "selected" || proof.kind === "alternate");
+    const row = sources.get(proof.sourceId);
+    const page = proof.version + ":api/" + proof.documentation + ".md";
+    const schema = input.groupSchemas?.get(proof.sourceId);
+    assert(row?.kind === "operation" && row.version === proof.version && row.method === "POST" && row.body &&
+      row.id === row.version + ":" + row.operationId && row.path === proof.path && row.selector === proof.target &&
+      row.documentation.includes(proof.documentation) && row.scopes.includes(proof.scope) && !input.unsupported?.has(page) &&
+      input.pageScopes.get(page)?.includes(proof.scope) && input.apiRequests?.get(page)?.has("POST " + shape(row)) &&
+      schema && schema === input.groupSchemas?.get("v1.0:" + row.operationId), "unverified availability POST " + proof.sourceId);
+    assert.deepEqual(row.parameters, proof.target === "users" ? ["user-id"] : []);
+  }
+}
+
 export function assertEvidence(input: Evidence) {
+  assertAvailabilityEvidence(input);
   assertCalendarOperations(input);
   assertDeltaEvidence(input);
 }
@@ -379,6 +406,7 @@ export function assertDeltaEvidence(input: Evidence) {
 export const resolutions: readonly Resolution[] = [
   ...unsupportedGroupEvents.map((sourceId): Resolution => ({ kind: "excluded", sourceId, evidence: "event-delta",
     reason: "The beta event-delta comparison explicitly rules out group event collections. Group calendar views have separate support." })),
+  ...availabilityProofs,
   ...deltaProofs,
   ...selfProofs,
   ...groupProofs,

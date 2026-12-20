@@ -56,3 +56,19 @@ test("shared calendar windows retain the issuer, sensitivity and occurrence cons
   incomplete.delete("calendar.shared.events");
   assert.throws(() => verify(registry.get("calendar.shared.instances")!, pages, incomplete), /series issuer/);
 });
+
+test("the shared availability permission never admits a peer selector or an alternate request body", async () => {
+  const { availabilityReads } = await import("../../packages/graph/src/reads/calendar-availability.ts");
+  for (const { transport: t } of availabilityReads) {
+    const source = { id: t.version + ":" + t.operationId } as Source;
+    const check = (candidate: Transport) => peerEvidence(candidate, source, registry, () => undefined, pages);
+    assert.equal(check(t), undefined);
+    const p = JSON.parse(t.preconditions);
+    for (const change of [{ args: { ...p.args, userId: "id" } }, { ownAvailability: false }, { body: {} },
+      { sharedResource: "calendar" }, { consumes: { userId: { kind: "calendar.sharedPeer", from: ["calendar.shared.lookup"] } } }]) {
+      assert.throws(() => check({ ...t, preconditions: JSON.stringify({ ...p, ...change }) }));
+    }
+    assert.throws(() => check({ ...t, path: "/users/{user-id}/calendar/events" }));
+    assert.throws(() => check({ ...t, scope: "Calendars.ReadWrite.Shared" }));
+  }
+});

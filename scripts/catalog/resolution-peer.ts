@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { availabilityReads } from "../../packages/graph/src/reads/calendar-availability.ts";
 import { calendarMemberLookup, pendingSharedCalendarReads, sharedCalendarReads } from "../../packages/graph/src/reads/calendar-shared.ts";
 import { memberLookup, sharedPeopleReads } from "../../packages/graph/src/reads/people-shared.ts";
 import { directory, type sharedMailEvidence } from "./resolution-shared-mail.ts";
@@ -11,6 +12,16 @@ const reviewed = new Map([memberLookup, calendarMemberLookup, ...sharedCalendarR
 // paging. Prove the auxiliary wire requests against their own sources as well.
 export const peerEvidence: typeof sharedMailEvidence = (t, source, registry, lookup, pages) => {
   const p = JSON.parse(t.preconditions);
+  // findMeetingTimes requires Calendars.Read.Shared even when the path is
+  // fixed to the caller. These exact query contracts never accept a peer ID.
+  const availability = availabilityReads.find(read => read.transport.id === t.id);
+  if (availability) {
+    assert.deepEqual(t, availability.transport, "availability descriptor mismatch");
+    assert(source.id === t.version + ":" + t.operationId && t.method === "POST" && t.effect === "read" &&
+      p.ownAvailability === (t.target === "users" ? true : undefined) && !p.args.userId &&
+      !p.consumes && !p.produces && !p.sharedMember && !p.sharedResource);
+    return;
+  }
   const expected = reviewed.get(t.id);
   if (!expected) {
     assert(!(t.scope === "Calendars.Read.Shared" && t.target === "users") && !p.sharedMember && !p.sharedResource && !p.sharedHelpers &&
