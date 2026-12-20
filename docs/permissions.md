@@ -118,6 +118,16 @@ A page with `complete: false` is partial. Outlook search stops at 1,000 matches,
 
 The object shares [Outlook limits](https://learn.microsoft.com/en-us/graph/throttling-limits#outlook-service-limits) across connections to one mailbox. It permits four concurrent mailbox requests and counts 10,000 requests across the current minute and the preceding ten one-minute buckets. The mailbox digest, counters and retry times are shared across grants, so revoking one grant preserves active throttles. A shared alarm prunes expired buckets on minute boundaries after both the counting window and any retry delay end. Object activation and reads also prune expired rows. Only 429 and 503 responses to the eight reads above permit automatic retries, up to two, with a fresh authorization check each time. Longer [Retry-After delays](https://learn.microsoft.com/en-us/graph/throttling) are returned to the caller.
 
+### Limits on expanded reads
+
+These restrictions apply when the corresponding read is enabled.
+
+- **Shared calendars** return only events marked with normal sensitivity. An empty page with a cursor can reflect filtering. Continue paging before concluding that no visible events remain. The service omits provider counts and references to hidden events.
+- **People** returns names and email addresses for managers and direct reports only when Graph identifies a user. An untyped manager is unavailable. Direct reports skip contacts and empty or untyped records, even on short pages with a cursor. A label grants no lookup rights and does not prove tenant membership. Shared contacts require a separate verified member and current access to the selected folder.
+- **Teams tags** require a user ID and a tenant ID matching the connection. If a selected tag membership changes users, select it again.
+- **OneNote resources** accept only supported image and file elements in the selected page’s returned XHTML. The service constructs a Graph request from the resource ID and follows no embedded links. Plain text is limited to 4,096 bytes and JPEG to 10,000 bytes. Treat both as untrusted.
+- **Planner group changes** require a matching group container even for removed plans. If Graph omits that evidence, the whole page fails and the change cursor does not advance.
+
 ## Maintaining consent
 
 The earlier mail contracts had no ordinary production use. Existing test connections may need to [reconnect](consent.md). This update changes local rights to `mail.read` revision 2, `mail.move` and `mail.createDraft` revision 2, and `mail.createReply` and `mail.editDraft` revision 3. It adds no Microsoft scopes. `mail.send` stays at revision 1.

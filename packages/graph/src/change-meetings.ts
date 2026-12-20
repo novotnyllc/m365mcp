@@ -29,6 +29,8 @@ const options = { allowRecording: z.boolean(), allowTranscription: z.boolean(), 
 type Option = keyof typeof options;
 const optionKeys = Object.keys(options) as Option[];
 const meetingRule = { kind: "meetings.online", from: ["meetings.online.find"] };
+// A verified creation may return one short-lived sealed reference usable only by meetings.online.get.
+export const sealedResult = Object.freeze({ kind: "meetings.online", consumer: "meetings.online.get", lifetime: 600_000 });
 const current = ["id", "subject", "startDateTime", "endDateTime", "participants", ...optionKeys];
 
 function requireState(ok: unknown): asserts ok {
@@ -99,7 +101,7 @@ export function defineMeetingChange(spec: MeetingChangeSpec) {
     projection: JSON.stringify(create ? ["id", "subject", "startDateTime", "endDateTime", "participants"] : ["id", ...optionKeys]),
     preconditions: JSON.stringify({ guard: "meeting", meetingAction: action, args, ids, consumes, fields, status, receiptRevision,
       role: create ? "owner" : "organizer", timeZone: "UTC", attendees: create ? "none" : "unchanged", calendar: "none",
-      requiresRights, preflights }),
+      requiresRights, preflights, ...(create && { sealedResult }) }),
   });
   const guidance = Object.freeze({ consequence,
     changed: "Check the meeting again before requesting fresh approval.",
@@ -111,7 +113,8 @@ export function defineMeetingChange(spec: MeetingChangeSpec) {
     scopes: Object.freeze([scope]), limits });
   const params = create ? "subject:string,startDateTime:string,endDateTime:string"
     : "meetingId:string," + optionKeys.map(key => key + "?:" + (key === "allowedPresenters" ? "string" : "boolean")).join(",");
-  const result = "{intentId:string,status:string,approvalUrl?:string,guidance?:string}";
+  const result = create ? "{intentId:string,status:string,id?:string,approvalUrl?:string,guidance?:string}"
+    : "{intentId:string,status:string,approvalUrl?:string,guidance?:string}";
   const operation = Object.freeze({ op, right: op, effect: "write" as const, topic: "meetings.online", source: "Online meetings",
     label: Object.freeze({ en, es, ja }), terms: [en, es, ja].join(" "), example, args, result,
     signature: op + "(" + params + ") -> " + result });
@@ -219,7 +222,15 @@ export function defineMeetingChange(spec: MeetingChangeSpec) {
           if (create) {
             if (row.subject === body.subject && sameInstant(row.startDateTime, String(body.startDateTime)) &&
                 sameInstant(row.endDateTime, String(body.endDateTime)) && lead.id === grant.identity.oid.toLowerCase() &&
-                lead.attendees === 0) return { status: "Completed" };
+                lead.attendees === 0) {
+              // Only a verified creation may yield a sealed lookup reference, and only for meetings.online.get.
+              // Issuance failure never changes the verified outcome.
+              try {
+                return { status: "Completed", ...await reader.meetingResult(grant, row.id) };
+              } catch {
+                return { status: "Completed" };
+              }
+            }
           } else if (row.id === step.meetingId && Object.entries(changes).every(([key, value]) => row[key] === value)) {
             return { status: "Completed" };
           }

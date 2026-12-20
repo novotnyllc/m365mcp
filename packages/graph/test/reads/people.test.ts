@@ -148,9 +148,12 @@ test("suggested addresses, directory relationships and profile details have dist
   const suggestions = await read("suggestions.list", {}, "v1.0/me/people", "displayName,companyName,jobTitle,scoredEmailAddresses",
     { ...person, scoredEmailAddresses: [{ address, relevanceScore: "PRIVATE", selectionLikelihood: "PRIVATE" }] });
   assert.deepEqual(suggestions.items, [{ ...person, scoredEmailAddresses: [{ address }] }]);
-  const colleague = { displayName: "Example", mail: address };
-  await read("reporting.manager", {}, "v1.0/me/manager", "displayName,mail", colleague, "single");
-  await read("reporting.directReports", {}, "v1.0/me/directReports", "displayName,mail", colleague, "noTop");
+  const label = { displayName: "Example", mail: address };
+  const colleague = { ...label, "@odata.type": "#microsoft.graph.user", id: crypto.randomUUID() };
+  const manager = await read("reporting.manager", {}, "v1.0/me/manager", "displayName,mail", colleague, "single");
+  const reports = await read("reporting.directReports", {}, "v1.0/me/directReports", "displayName,mail", colleague, "noTop");
+  assert.deepEqual(manager.items, [label]);
+  assert.deepEqual(reports.items, [label]);
   await assert.rejects(reader.read(grant, "people.reporting.directReports", { limit: 20 }), { code: "invalid_arguments" });
   assert.equal(calls.length, 3);
   respond({ value: Array(11).fill(colleague) });
@@ -383,4 +386,26 @@ test("favorite markers and contact follow-ups preserve their source and protecte
   await assert.rejects(reader.read(grant, "people.contacts.folderFollowUp", target), { code: "provider_error" });
   await assert.rejects(reader.read(grant, "people.contacts.followUp", { contactId: folderContact }));
   await assert.rejects(reader.read(grant, "people.contacts.folderFollowUp", { contactId, folderId }));
+});
+
+test("reporting labels require explicit user evidence and never authorize another target", async t => {
+  const { reader, grant, respond } = setup(t);
+  const label = { displayName: "Name", mail: null };
+  const user = { ...label, "@odata.type": "#microsoft.graph.user", id: crypto.randomUUID() };
+  const omitted = [label, { ...user, "@odata.type": "#microsoft.graph.orgContact" },
+    { ...user, "@removed": {} }, { ...user, displayName: null }];
+  for (const row of omitted) {
+    respond(row);
+    await assert.rejects(reader.read(grant, "people.reporting.manager", {}), { code: "unavailable" });
+  }
+  const op = "people.reporting.directReports";
+  const next = new URL("https://graph.microsoft.com/v1.0/me/directReports");
+  next.searchParams.set("$select", "displayName,mail");
+  next.searchParams.set("$skiptoken", "more");
+  respond({ value: omitted, "@odata.nextLink": next.href });
+  const page = await reader.read(grant, op, {});
+  assert.deepEqual(page.items, []);
+  assert.ok(page.cursor && !page.complete);
+  respond({ value: [...omitted, user], "@odata.count": 20 });
+  assert.deepEqual(await reader.read(grant, op, {}, page.cursor), { items: [label], complete: true });
 });

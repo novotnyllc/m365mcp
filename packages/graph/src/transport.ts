@@ -1,13 +1,14 @@
 import { createHash } from "node:crypto";
 import { boundedText, parseUniqueJSON } from "@m365mcp/broker/src/body.ts";
 import { isReadContract, type ReadContract } from "./contracts.ts";
-import { GraphError, object, operations, plan, rights } from "./mail.ts";
+import { GraphError, id as graphId, object, operations, plan, rights } from "./mail.ts";
 import { issueMail, resolveMail } from "./mail-references.ts";
 export { mailItemKey } from "./mail-references.ts";
 import { mailDeltaLink, mailNextLink } from "./mail-delta.ts";
 import { isTaskDelta, taskDeltaLink } from "./task-data.ts";
 import { readMedia, type MediaCall } from "./media.ts";
 import { memberDigest } from "./shared-mail.ts";
+import { tagUser } from "./teams-text.ts";
 import { libraryStamp } from "./file-locations.ts";
 import { namedRoot } from "./root-name.ts";
 import { checkNamedFile, listedEvidence, namedFile, rootChecks, rootEvidence } from "./file-evidence.ts";
@@ -50,6 +51,9 @@ type Sql = { exec(query: string, ...bindings: (string | number)[]): Iterable<Rec
 export const transportRevision = "1";
 const cursorPattern = /^[A-Za-z0-9_-]{22,128}$/;
 const ttl = 600_000;
+const meetingCreate = "meetings.online.create";
+const meetingGet = "meetings.online.get";
+const meetingFind = "meetings.online.find";
 const encoder = new TextEncoder();
 const [read] = rights;
 type ReadStep = { method: string; single: boolean; body?: string; mailDeltaPrefer?: string };
@@ -304,8 +308,62 @@ export class MailReader {
     }
   }
 
-  #resolve(grant: GraphGrant, consumes: Consumes, args: Record<string, unknown>) {
-    return resolveReferences(grant, this.#storeFor(grant), consumes, args, issuer => {
+  // Creation is an additional, terminal source only for the exact personal GET.
+  // Keep its existing read prerequisites. Never issue as find: that would also
+  // authorize the reference for meeting artifacts and changes.
+  #meetingRights(grant: GraphGrant) {
+    const get = this.#extra.get(meetingGet), find = this.#extra.get(meetingFind);
+    const rule = get?.references?.consumes?.meetingId;
+    if (!get || !find || get.transport.version !== "v1.0" || get.transport.method !== "GET" ||
+        get.transport.operationId !== "me.GetOnlineMeetings" || get.transport.path !== "/me/onlineMeetings/{onlineMeeting-id}" ||
+        get.references?.itemKey !== "meetingId" || get.references.produces || rule?.kind !== "meetings.online" ||
+        rule.from.length !== 1 || rule.from[0] !== meetingFind) return;
+    const create = grant.rights.find(r => r.id === meetingCreate);
+    if (create?.effect !== "write" || create.revision !== "1" || typeof create.limits !== "string" ||
+        !/^[A-Za-z0-9_-]{43}$/.test(create.limits) || create.scopes.length !== 1 ||
+        create.scopes[0] !== "OnlineMeetings.ReadWrite") return;
+    const reads = [get.right, find.right];
+    if (!reads.every(right => grant.rights.some(r => r.id === right.id && r.effect === "read" &&
+        r.revision === right.revision && r.limits === right.limits && r.scopes.length === 1 &&
+        r.scopes[0] === "OnlineMeetings.Read" && right.scopes[0] === r.scopes[0]))) return;
+    return { producer: { id: create.id, revision: create.revision, limits: create.limits },
+      ancestors: reads.map(({ id, revision, limits }) => ({ id, revision, limits })) };
+  }
+
+  meetingReferenceGrant(grant: GraphGrant) {
+    const rights = this.#meetingRights(grant);
+    if (!rights) return;
+    return createHash("sha256").update(JSON.stringify([grant.identity.tid, grant.identity.oid, grant.clientId,
+      grant.lineage, grant.generation, grant.revision, grant.rev, grant.policyVersion, rights])).digest("base64url");
+  }
+
+  async meetingResult(grant: GraphGrant, id: string) {
+    const rights = this.#meetingRights(grant);
+    if (!rights || typeof id !== "string" || !graphId.test(id)) throw new GraphError("unavailable");
+    const stamp = this.meetingReferenceGrant(grant);
+    const referenceExpiresAt = Date.now() + ttl;
+    const recheck = () => {
+      grant.recheck();
+      if (!stamp || stamp !== this.meetingReferenceGrant(grant) || Date.now() >= referenceExpiresAt) {
+        throw new GraphError("unavailable");
+      }
+    };
+    const row = { id };
+    await issueReferences(grant, this.#storeFor(grant), rights.producer, { field: "id", kind: "meetings.online" },
+      [], {}, [row], { expiresAt: referenceExpiresAt, recheck, ancestors: rights.ancestors });
+    recheck();
+    return { id: row.id, referenceExpiresAt };
+  }
+
+  #resolve(grant: GraphGrant, consumes: Consumes, args: Record<string, unknown>, readOp?: string) {
+    const meeting = readOp === meetingGet && this.#meetingRights(grant);
+    const rules = meeting && consumes.meetingId
+      ? { ...consumes, meetingId: { ...consumes.meetingId, from: [meetingFind, meetingCreate] } } : consumes;
+    return resolveReferences(grant, this.#storeFor(grant), rules, args, issuer => {
+      if (issuer.id === meetingCreate) {
+        const current = meeting && this.#meetingRights(grant)?.producer;
+        return !!current && current.revision === issuer.revision && current.limits === issuer.limits;
+      }
       const current = this.#extra.get(issuer.id)?.right;
       return current?.revision === issuer.revision && current.limits === issuer.limits &&
         grant.rights.some(r => r.id === issuer.id && r.effect === "read" && r.revision === issuer.revision &&
@@ -351,7 +409,7 @@ export class MailReader {
     const mail = selector ? await this.resolveMail(grant, object(args) ? args.id : undefined, selector) : undefined;
     const refs = extra?.references;
     const input = refs?.parse(args);
-    const proof = input && refs?.consumes ? await this.#resolve(grant, refs.consumes, input) : undefined;
+    const proof = input && refs?.consumes ? await this.#resolve(grant, refs.consumes, input, op) : undefined;
     if (refs?.rootEvidence && !proof?.business.has("driveId")) throw new GraphError("unavailable");
     const rootStamp = op === namedRoot ? proof?.roots.get("driveItemId") : undefined;
     if (op === namedRoot && (!rootStamp || !proof?.business.has("driveId"))) throw new GraphError("unavailable");
@@ -368,6 +426,8 @@ export class MailReader {
     const { tid, oid } = grant.identity;
     const library = "library" in step ? step.library : undefined;
     const location = library?.root && proof?.libraries.get("driveId");
+    const selectedUser = op === "teams.tagMember" && proof?.tagUsers.get("memberId");
+    if (op === "teams.tagMember" && !selectedUser) throw new GraphError("invalid_arguments");
     if (library?.root && !location) throw new GraphError("invalid_arguments");
     const binding = JSON.stringify([grant.lineage, grant.generation, grant.revision, grant.rev, grant.policyVersion,
       tid, oid, grant.clientId, right.id, right.revision, extra ? transportRevision : read.revision, op, step.url.href,
@@ -460,6 +520,7 @@ export class MailReader {
     const seen = page.seen + rows.length;
     const capped = op === "mail.search" && seen >= 1000;
     const selected = "constrain" in step ? step.constrain(rows) : rows;
+    if (selectedUser && tagUser(data, tid) !== selectedUser) throw new GraphError("provider_error");
     const libraries = library && selected.map(row => {
       const stamp = libraryStamp(library, row, resolved ?? {}, tid);
       if (library.root && stamp !== location) throw new GraphError("provider_error");
@@ -478,6 +539,7 @@ export class MailReader {
       recheck();
       await issueReferences(grant, this.#storeFor(grant), extra.right, refs.produces, refs.parents, resolved,
         result.items, { expiresAt, recheck, ancestors: proof?.ancestors ?? [] }, selected.map((row, index) => ({
+          tagUser: op === "teams.tagMembers" ? tagUser(row, tid) : undefined,
           library: libraries?.[index],
           root: refs.rootEvidence ? rootEvidence(row, tid, String(resolved.driveId)) : undefined,
           peer: memberLookup ? memberDigest(row, grant.identity) : undefined,

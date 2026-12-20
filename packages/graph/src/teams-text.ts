@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { parseFragment, type DefaultTreeAdapterTypes as Tree } from "parse5";
 import { z } from "zod";
 import type { ReadSpec } from "./contracts.ts";
@@ -180,6 +181,16 @@ export function teamsMessage(row: unknown, op: string) {
   });
   return { id: row.id, text, createdDateTime: row.createdDateTime, lastModifiedDateTime: row.lastModifiedDateTime,
     mentions, attachments };
+}
+
+// A teamworkTagMember is not an aadUserConversationMember. Both IDs are
+// nullable in the schema. Require positive evidence before issuing a handle.
+export function tagUser(row: unknown, tid: string) {
+  if (!object(row) || (row["@odata.type"] !== undefined && row["@odata.type"] !== "#microsoft.graph.teamworkTagMember") ||
+      row["@removed"] !== undefined || typeof row.userId !== "string" || !identifiers.guid.safeParse(row.userId).success ||
+      typeof row.tenantId !== "string" || !identifiers.guid.safeParse(row.tenantId).success ||
+      row.tenantId.toLowerCase() !== tid.toLowerCase()) invalid();
+  return createHash("sha256").update(JSON.stringify([tid.toLowerCase(), row.userId.toLowerCase()])).digest("base64url");
 }
 
 export function tenantParticipant(row: unknown, tid: string | undefined) {

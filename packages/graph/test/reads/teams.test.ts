@@ -533,6 +533,9 @@ test("my chat list bounds read position, paged metadata and separate text access
 
 test("team mention tags retain their own membership references and cannot select direct members", async t => {
   const f = fixture(t);
+  const tenantId = "42345678-1234-4123-8123-123456789abc";
+  const userId = "52345678-1234-4123-8123-123456789abc";
+  f.grant.identity = { tid: tenantId, oid: "62345678-1234-4123-8123-123456789abc" };
   const { teamId, otherTeam } = await joinedTeam(f);
   const path = teamPath + "/tags";
   const tag = { ...extra, id: "tag=", teamId: team, displayName: "Design", memberCount: 2 };
@@ -546,7 +549,11 @@ test("team mention tags retain their own membership references and cannot select
   await f.denied("teams.tag", { teamId: otherTeam, tagId });
   await f.badPage("teams.tag", args, { ...tag, id: "other" }, "provider_error");
   const memberPath = path + "/tag%3D/members";
-  const selected = { ...extra, id: "member=", displayName: "Someone" };
+  const selected = { ...extra, id: "member=", displayName: "Someone", tenantId, userId };
+  for (const change of [{ tenantId: null }, { userId: null }, { userId: "unknown" }, { tenantId: userId },
+    { "@odata.type": "#microsoft.graph.aadUserConversationMember" }, { "@removed": {} }]) {
+    await f.badPage("teams.tagMembers", args, { value: [selected, { ...selected, ...change }] }, "provider_error");
+  }
   const page = await f.request("teams.tagMembers", args, memberPath, { $top: "5" }, { value: [selected] });
   const memberId = reference(page);
   const memberArgs = { ...args, memberId };
@@ -557,5 +564,7 @@ test("team mention tags retain their own membership references and cannot select
   await f.denied("teams.tagMember", { ...memberArgs, memberId: "member=" });
   await f.denied("teams.chatMember", { chatId: await ownChat(f), memberId });
   await f.denied("teams.tagMember", memberArgs, { ...f.grant, rights: f.grant.rights.filter(r => r.id !== "teams.tags") });
-  await f.badPage("teams.tagMember", memberArgs, { ...selected, id: "other" }, "provider_error");
+  for (const change of [{ id: "other" }, { tenantId: null }, { tenantId: userId }, { userId: team }]) {
+    await f.badPage("teams.tagMember", memberArgs, { ...selected, ...change }, "provider_error");
+  }
 });
