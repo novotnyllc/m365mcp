@@ -272,6 +272,7 @@ for (const stage of ["renewal", "dispatch"]) {
       const review = await preview(next);
       const html = await review.clone().text();
       assert.match(html, /required name="acknowledgment"/);
+      assert.match(html, /Cancel if you cannot identify it/);
       assert.doesNotMatch(html, /Private subject/);
       assert.ok(!html.includes(proposal.intentId));
       assert.equal((await f.consent(review)).status, 400);
@@ -524,7 +525,7 @@ test("shared changes use resolved targets across connections, with independent r
   assert.equal((await a.status(first.intentId)).guidance, "Check Planner.");
   const next = await preview(await b.propose(b.request(), other.intentId), {}, "es");
   const warning = await next.clone().text();
-  assert.match(warning, /Comprueba Planner/);
+  assert.match(warning, /Comprueba el cambio anterior en su destino/);
   assert.match(warning, /Los miembros verán/);
   assert.doesNotMatch(warning, /Outlook|Sent Items/);
   assert.equal((await f.consent(next)).status, 400);
