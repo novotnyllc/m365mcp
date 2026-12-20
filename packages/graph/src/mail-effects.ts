@@ -370,8 +370,13 @@ export function mailEffect(grant: GraphGrant, op: string, args: unknown, reader:
   }
 
   return {
-    right: op, transportRevision: JSON.stringify(op === "mail.move" ? [6, effectRoutes, detail, "msgfolderroot", "deleteditems", removalRight] :
-      [op === "mail.createReply" || op === "mail.createDraft" || op === "mail.editDraft" ? 4 : 2, effectRoutes, detail]),
+    right: op, transportRevision: mailTransportRevision(op),
     args: structuredClone(action.args), lock, review, prepare,
   };
+}
+
+export function mailTransportRevision(op: string): string {
+  if (!effectRights.some(item => item.id === op)) throw new GraphError("unavailable");
+  return JSON.stringify(op === "mail.move" ? [6, effectRoutes, detail, "msgfolderroot", "deleteditems", removalRight] :
+    [op === "mail.createReply" || op === "mail.createDraft" || op === "mail.editDraft" ? 4 : 2, effectRoutes, detail]);
 }
