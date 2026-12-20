@@ -243,7 +243,7 @@ export class MailReader {
   async resolveChange(grant: GraphGrant, consumes: Consumes, args: Record<string, unknown>, ids: readonly string[] = Object.keys(args)) {
     validateConsumers(consumes, ids);
     const proof = await this.#resolve(grant, consumes, args);
-    return { args: proof.args, recheck: proof.recheck };
+    return { args: proof.args, expiresAt: proof.expiresAt, recheck: proof.recheck };
   }
 
   async read(grant: GraphGrant, op: string, args: unknown, cursor?: string, signal?: AbortSignal): Promise<Page> {

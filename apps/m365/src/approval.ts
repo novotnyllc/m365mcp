@@ -98,6 +98,20 @@ function mailField(label: string, value: string, locale: Locale) {
   return { label: labels.get(label)?.[index] ?? label, value };
 }
 
+function changeField(field: EffectReview["fields"][number], locale: Locale) {
+  if (locale === "en") return field;
+  if (field.label === "Concurrency" && field.value ===
+      "A simultaneous change after the final check may be lost. There is no atomic version check.") return locale === "es"
+    ? { label: "Ediciones simultáneas", value: "El servicio no puede comprobar la versión y guardar a la vez. Los cambios realizados justo después de la comprobación podrían perderse." }
+    : { label: "同時編集", value: "バージョンの確認と保存は同時には行えません。最終確認の直後に行われた変更が失われる場合があります。" };
+  const { label, value } = field;
+  const current = label.startsWith("Current ");
+  if (!current && !label.startsWith("New ")) return field;
+  const key = label.slice(current ? 8 : 4);
+  return { label: locale === "es" ? (current ? "Valor actual de " : "Nuevo valor de ") + key
+    : key + (current ? "（現在）" : "（変更後）"), value };
+}
+
 function inert(text: string) {
   return escape(text).replace(/[\p{Cf}\p{Cc}]/gu, c =>
     c === "\n" || c === "\t" ? c : "U+" + c.codePointAt(0)?.toString(16).padStart(4, "0"));
@@ -116,7 +130,7 @@ export function renderApproval(
   const text = messages[locale];
   const { title, submitLabel, consequence, reconcile } = copy[locale];
   const fields = review.fields.map(field => {
-    const { label, value } = mailApprovals.has(op) ? mailField(field.label, field.value, locale) : field;
+    const { label, value } = mailApprovals.has(op) ? mailField(field.label, field.value, locale) : changeField(field, locale);
     return `<dt><strong>${inert(label)}</strong>${value === "" ? " " + text.empty : ""}</dt><dd><pre><bdi>${inert(value)}</bdi></pre></dd>`;
   });
   const warning = acknowledgment ? `<aside class="warning"><p><strong>${text.unknown}</strong> ${inert(reconcile)}</p></aside>

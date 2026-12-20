@@ -187,18 +187,18 @@ test("reread compares available versions without sending an unapproved condition
 });
 
 test("a representation must match the target and every changed field", async t => {
-  const spec = { ...patch, status: 200, fields: ["title", "percentComplete"],
-    example: { ...patch.example, percentComplete: 10 } } as const;
-  const updated = { ...row, title: "New", percentComplete: 10 };
+  const spec = { ...patch, status: 200, fields: ["title", "importance"],
+    example: { ...patch.example, importance: "high" } } as const;
+  const updated = { ...row, title: "New", importance: "high" };
   const { plan, calls } = await fixture(t, spec, ...[updated, { ...updated, id: "other" },
-    { ...updated, percentComplete: 20 }].flatMap(after => [Response.json({ ...row, percentComplete: 0 }), Response.json(after)]));
+    { ...updated, importance: "low" }].flatMap(after => [Response.json({ ...row, importance: "normal" }), Response.json(after)]));
   for (const status of ["Completed", "Unknown", "Unknown"]) {
     const effect = plan();
     const approved = await effect.review();
     const outcome = await effect.prepare(approved, "synthetic")();
     assert.equal(outcome.status, status);
   }
-  assert.deepEqual(await calls[1]?.json(), { title: "New", percentComplete: 10 });
+  assert.deepEqual(await calls[1]?.json(), { title: "New", importance: "high" });
 });
 
 test("an already prepared request does not start after its change right is withdrawn", async t => {
@@ -208,4 +208,37 @@ test("an already prepared request does not start after its change right is withd
   grant.rights = grant.rights.filter(r => r.id !== contract.right.id);
   await assert.rejects(run());
   assert.equal(calls.length, 1);
+});
+
+const finish = { ...patch, op: "tasks.planner.complete", complete: "percentComplete",
+  fields: [], example: { task: "abc" }, guidance: { ...patch.guidance, consequence: "Complete this task for the whole plan." } } as const;
+
+test("completion requires an exact separate right, verifies title and progress and fixes the wire value", async t => {
+  const { plan, args, grant, contract, reader, calls } = await fixture(t, finish,
+    ...[100, -1, 1.5, null, "5", 20].map(percentComplete => Response.json({ ...row, percentComplete })),
+    new Response(null, { status: 204 }));
+  assert.throws(() => defineChange({ ...finish, fields: ["title"] }));
+  assert.throws(() => defineChange({ ...finish, complete: "status" }));
+  assert.throws(() => contract.plan(grant, { ...args, percentComplete: 100 }, reader));
+  assert.throws(() => defineChange(patch).plan(grant, { ...args, title: "T" }, reader));
+  assert.deepEqual(JSON.parse(contract.transport.preconditions).fixed, { percentComplete: 100 });
+  for (let i = 0; i < 5; i++) await assert.rejects(plan().review());
+  const effect = plan();
+  const review = await effect.review();
+  assert.match(JSON.stringify(review), /Old.*20.*100/);
+  assert.equal((await effect.prepare(review, "synthetic")()).status, "Completed");
+  assert.deepEqual(await calls.at(-1)?.json(), { percentComplete: 100 });
+});
+
+test("To Do completion pins the task and rejects caller-supplied status", async t => {
+  const path = lists + "/tasks/{todoTask-id}";
+  const spec = { ...finish, op: "tasks.todo.complete", target: "me", path, complete: "status", status: 200,
+    guard: "reread", operationId: "me.todo.lists.UpdateTasks", documentation: "todotask-update",
+    ids: { ...create.ids, "todoTask-id": "task" }, consumes: { ...create.consumes,
+      task: { kind: "task", from: ["tasks.todo.tasks"], parents: ["list"] } },
+    preflight: { path, operationId: "me.todo.lists.GetTasks", documentation: "todotask-get", display: "title" },
+    example: { list: "L", task: "T" } } as const;
+  const { contract, grant, reader } = await fixture(t, spec);
+  assert.deepEqual(JSON.parse(contract.transport.preconditions).fixed, { status: "completed" });
+  assert.throws(() => contract.plan(grant, { ...contract.operation.example, status: "completed" }, reader));
 });
