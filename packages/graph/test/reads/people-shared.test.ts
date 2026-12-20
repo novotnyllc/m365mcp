@@ -128,6 +128,11 @@ test("ambiguity, stale access, moved contacts and contradictory folder metadata 
     await assert.rejects(reader.read(grant, lookup, { email: member.mail }));
   }
   for (const invalid of [[disabled], [member, { id: "Changed" }],
+    [{ ...member, "@removed": {} }], [{ ...member, "@odata.type": "#microsoft.graph.orgContact" }],
+    [member, { ...folder, "@odata.type": "#microsoft.graph.contact" }],
+    [member, folder, { value: [contact] }, { ...folder, "@removed": {} }],
+    [member, folder, { value: [{ ...contact, "@removed": {} }] }, folder, member],
+    [member, folder, { value: [{ ...contact, "@odata.type": "#microsoft.graph.contactFolder" }] }, folder, member],
     [member, folder, { value: [contact] }, { id: "Moved" }],
     [member, folder, { value: [contact] }, folder, disabled],
     [member, folder, { value: [{ ...contact, parentFolderId: "Changed" }] }, folder, member]]) {
@@ -162,6 +167,7 @@ test("colleague reads select one current member and omit hidden and unrequested 
     ["patents", "profile/patents", { ...name, isPending: false, issuedDate: null }, false],
   ] as const) {
     const data = { ...row, allowedAudiences: "organization", description: "PRIVATE", id: "PRIVATE", accountEnabled: true, notes: "PRIVATE" };
+    if (op === "manager" || op === "directReports") Object.assign(data, { id: other.id, "@odata.type": "#microsoft.graph.user" });
     replies.push(member, single ? data : { value: [data] }, member);
     const result = await reader.read(grant, "people.colleague." + op, args);
     assert.deepEqual(result.items, [row]);
@@ -212,4 +218,17 @@ test("contact pagination rechecks the same member, current folder access and exa
   assert(result.complete);
   ref(result);
   assert.equal(requests.at(-3)?.href, next.href);
+});
+
+test("reporting relationships cannot return the selected peer as their own manager or report", async t => {
+  const { reader, grant, replies, select, stored } = setup(t);
+  const target = await select();
+  const size = stored.size;
+  for (const id of [member.id, "invalid"]) {
+    const row = { ...member, id, "@odata.type": "#microsoft.graph.user" };
+    replies.push(member, row, member, member, { value: [row] }, member);
+    await assert.rejects(reader.read(grant, "people.colleague.manager", target), { code: "provider_error" });
+    await assert.rejects(reader.read(grant, "people.colleague.directReports", target), { code: "provider_error" });
+  }
+  assert.equal(stored.size, size);
 });
