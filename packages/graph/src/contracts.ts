@@ -3,6 +3,7 @@ import { z } from "zod";
 import { GraphError, object, type Operation } from "./mail.ts";
 import { fieldName, identifier, identifiers, projection, type Fields } from "./projection.ts";
 import { calendarChecks, calendarWindow, namedCalendar, schedulePolicy, scheduleQuery, smtp, smtpList, windowDays } from "./calendar-guard.ts";
+import { checkHostedType, teamsMessage, tenantParticipant, validateTeams } from "./teams-text.ts";
 import { taskRow, validateTaskData, type TaskData } from "./task-data.ts";
 import { attachmentHelpers, attachmentParent } from "./attachment-parent.ts";
 import { mediaSpec, type Media } from "./media.ts";
@@ -30,6 +31,7 @@ export type ReadSpec = ReferenceRules & {
   fields: Fields; paging: "single" | "page"; args?: Readonly<Record<string, Arg>>; ids?: Bindings;
 } & (
   { method: "GET"; driveSearch?: true; mailAttachmentParent?: true; taskData?: TaskData; binary?: Media; skipSelect?: true; skipTop?: true; pagingKey?: "$skip" | "$skiptoken" | "$skipToken";
+    teamsText?: true; teamsUser?: true;
     calendarWindow?: true; calendarShared?: boolean;
     workbook?: true; expandParent?: "parentNotebook" | "parentSectionGroup" | "parentSection";
     tenantSite?: true; termSet?: true; ownNotebook?: true; sharedNotebook?: true; customContactFolder?: true;
@@ -85,6 +87,7 @@ function validateTermSet(spec: Extract<ReadSpec, { method: "GET" }>) {
 }
 
 function parameters(spec: ReadSpec) {
+  validateTeams(spec);
   const { args = {}, ids = {} } = spec;
   const shape: Record<string, z.ZodType> = {};
   const types: string[] = [];
@@ -382,6 +385,7 @@ export function defineRead(descriptor: ReadSpec) {
     ...(spec.method === "POST" && { sideEffectFree: spec.sideEffectFree }),
     preconditions: JSON.stringify({ args: spec.args, ids: spec.ids, produces, consumes,
       ...(spec.method === "GET" ? { filter: spec.filter, skipSelect: spec.skipSelect,
+        teamsText: spec.teamsText, teamsUser: spec.teamsUser,
         binary, binaryHelpers, mailAttachmentHelpers, taskData, deltaExpand: taskData === "delta" ? "details" : undefined, calendarWindowDays: spec.calendarWindow && windowDays, calendarShared: spec.calendarShared,
         workbookHelpers: workbook ? workbookHelpers(operationId, op) : undefined,
         expandParent, tenantSite: spec.tenantSite, termSet: spec.termSet, ownNotebook: spec.ownNotebook,
@@ -472,7 +476,10 @@ export function defineRead(descriptor: ReadSpec) {
         throw new GraphError("provider_error");
       }
       if (cells) checkCells(cells, row, args.address);
-      const item = fields.project(taskData ? taskRow(taskData, row, identity?.oid) : row);
+      if (spec.documentation === "chatmessage-list-hostedcontents") checkHostedType(row);
+      if (spec.method === "GET" && spec.teamsUser) tenantParticipant(row, identity?.tid);
+      const item = fields.project(taskData ? taskRow(taskData, row, identity?.oid) :
+        spec.method === "GET" && spec.teamsText ? teamsMessage(row, op) : row);
       if (spec.method === "GET" && spec.tenantSite) {
         const ids = property(row, ["sharepointIds"]);
         const [, site, web] = String(item.id).toLowerCase().split(",");

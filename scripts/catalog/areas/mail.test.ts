@@ -4,7 +4,7 @@ import { actions, reviewedActions } from "../../../packages/graph/src/changes/ma
 import { reads } from "../../../packages/graph/src/reads/mail.ts";
 import { resolveSources, trustedChanges, trustedReads, verifyPrerequisites, type Resolution } from "../resolution.ts";
 import { classify, documentationSource, families, type Source } from "../families.ts";
-import { actionResolutions, area, resolutions } from "./mail.ts";
+import { actionResolutions, area, resolutions, ruleResolution } from "./mail.ts";
 
 function operation(method: string, path: string, pages: string[] = [], version = "beta") {
   const row: Source = {
@@ -221,4 +221,21 @@ test("only the three documented, separately delegated Inbox requests have shared
       assert.equal(classify(area, { ...source, ...changed }), undefined);
     }
   }
+});
+
+test("disabling an Inbox rule binds the exact documented PATCH to a separate GET", () => {
+  const proof = ruleResolution;
+  assert.equal(proof.kind, "omission");
+  assert.equal(proof.sourceId, "v1.0:api/messagerule-update.md#PATCH /me/mailFolders/inbox/messageRules/{}");
+  assert.equal(proof.familyEffect, "automate future mail");
+  assert.equal(proof.scope, "MailboxSettings.ReadWrite");
+  const pre = JSON.parse(proof.preconditions);
+  assert.equal(pre.args.properties.isEnabled.const, false);
+  assert.deepEqual(pre.fields, ["isEnabled"]);
+  assert.deepEqual(pre.consumes.ruleId, { kind: "mail.rule", from: ["mail.rules.get"] });
+  assert.equal(proof.preflights?.length, 1);
+  const check = proof.preflights?.[0];
+  assert.equal(check?.sourceId, "v1.0:api/messagerule-get.md#GET /me/mailFolders/inbox/messageRules/{}");
+  assert.equal(check?.scope, "MailboxSettings.Read");
+  assert.equal(check?.consumer, proof.sourceId);
 });

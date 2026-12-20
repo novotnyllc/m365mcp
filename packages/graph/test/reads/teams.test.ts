@@ -328,6 +328,7 @@ test("inline references conceal embedded locations and retain the chat, post or 
     const result = await f.request(op, args, path + "/hostedContents", {}, data);
     assert.deepEqual(result.items, [{ id: reference(result), contentType: null }]);
     assert.ok(!JSON.stringify(result).includes(id));
+    await f.wrongResponse(op, args, { id, contentType: "https://example.test/hidden" });
     await f.denied(op, { ...args, limit: 1 });
   }
   await f.denied("teams.replyHosted", { ...a.inReply, messageId: a.otherPost });
@@ -343,4 +344,71 @@ test("chat detail discards meeting links, participants and message previews", as
     { ...details, id: chat, ...extra, viewpoint: { ...details.viewpoint, lastMessageReadDateTime: "hidden" } });
   assert.deepEqual(info.items, [{ id: chatId, ...details }]);
   await f.badPage("teams.chat", { chatId }, { ...details, id: "19:other@thread.v2" }, "provider_error");
+});
+
+test("message content stays attached to one selected chat, channel post or reply", async t => {
+  const f = fixture(t);
+  const a = await thread(f);
+  const body = { contentType: "html", content: '<p>Hello <at id="0">Alex</at></p>' +
+    '<p><a href="https://example.test/hidden">hidden</a><attachment id="hidden"></attachment>Approved</p>' };
+  const raw = {
+    ...metadata, ...extra, id: post, body, replyToId: null,
+    mentions: [{ mentionText: "Alex", mentioned: { user: { id: "hidden" } } }],
+    attachments: [{ name: "Review.docx", contentType: "reference", contentUrl: "https://example.test/hidden", content: "hidden" }],
+  };
+  const details = { text: "Hello Alex\nApproved", attachments: [{ name: "Review.docx", contentType: "reference" }],
+    mentions: [{ mentionText: "Alex" }], createdDateTime: metadata.createdDateTime, lastModifiedDateTime: metadata.lastModifiedDateTime };
+  const reply = { ...raw, channelIdentity, id: "reply", replyToId: post };
+  for (const [op, args, path, row, expected] of [
+    ["teams.chatMessage", a.inChat, a.messagePath, { ...raw, chatId: chat }, a.inChat.messageId],
+    ["teams.post", a.inPost, a.postPath, { ...raw, channelIdentity }, a.inPost.messageId],
+    ["teams.reply", a.inReply, a.replyPath, reply, a.inReply.replyId],
+  ] as const) {
+    const result = await f.request(op, args, path, {}, row);
+    assert.deepEqual(result.items, [{ ...details, id: expected }]);
+    await f.denied(op, args, { ...f.grant, rights: f.grant.rights.filter(r => r.id !== op) });
+    await f.badPage(op, args, { ...row, policyViolation: {} }, "provider_error");
+    await f.badPage(op, args, { ...row, deletedDateTime: metadata.createdDateTime }, "provider_error");
+    await f.badPage(op, args, { ...row, attachments: [{ name: "https://example.test/hidden", contentType: "reference" }] }, "provider_error");
+  }
+  await f.denied("teams.chatMessage", { ...a.inChat, messageId: a.inPost.messageId });
+  await f.denied("teams.reply", { ...a.inReply, messageId: a.otherPost });
+  await f.denied("teams.post", { ...a.inPost, channelId: a.otherChannel });
+  await f.badPage("teams.reply", a.inReply, { ...reply, replyToId: "other" }, "provider_error");
+  await f.badPage("teams.post", a.inPost, { ...raw, channelIdentity, replyToId: "other" }, "provider_error");
+  await f.badPage("teams.chatMessage", a.inChat, { ...raw, chatId: "19:other@thread.v2" }, "provider_error");
+  await f.badPage("teams.reply", a.inReply, { ...reply, channelIdentity: { teamId: team, channelId: chat } }, "provider_error");
+});
+
+test("another person's presence requires a protected participant from the same tenant and every producer right", async t => {
+  const f = fixture(t);
+  const tenantId = "42345678-1234-4123-8123-123456789abc";
+  const userId = "52345678-1234-4123-8123-123456789abc";
+  f.grant.identity = { tid: tenantId, oid: "62345678-1234-4123-8123-123456789abc" };
+  const chatId = await ownChat(f);
+  const participant = { ...member, ...extra, userId, tenantId, id: "member=", "@odata.type": "#microsoft.graph.aadUserConversationMember" };
+  const roster = await f.request("teams.chatMembers", { chatId }, chatPath + "/members", {}, { value: [participant] });
+  const memberId = reference(roster);
+  const args = { chatId, memberId };
+  const result = await f.request("teams.chatMember", args, chatPath + "/members/member%3D", {}, participant);
+  const ref = result.items[0]?.userId;
+  assert.ok(typeof ref === "string" && ref.startsWith("ref_") && ref !== memberId);
+  assert.deepEqual(result.items, [{ ...member, id: memberId, userId: ref }]);
+  const query = { userId: ref };
+  const details = { availability: "Busy", activity: "InAMeeting" };
+  const data = { ...extra, ...details, id: userId, workLocation: { source: "hidden" } };
+  const presence = await f.request("teams.memberPresence", query, "/users/" + userId + "/presence", {}, data);
+  assert.deepEqual(presence.items, [details]);
+  await f.badPage("teams.memberPresence", query, { ...data, id: tenantId }, "provider_error");
+  await f.badPage("teams.chatMember", args, { ...participant, tenantId: userId }, "provider_error");
+  await f.badPage("teams.chatMember", args, { ...participant, "@odata.type": "guest" }, "provider_error");
+  await f.denied("teams.memberPresence", { userId });
+  await f.denied("teams.memberPresence", { userId: memberId });
+  await f.denied("teams.memberPresence", { userId: chatId });
+  for (const id of ["teams.chats", "teams.chatMembers", "teams.chatMember", "teams.memberPresence"]) {
+    await f.denied("teams.memberPresence", query, { ...f.grant, rights: f.grant.rights.filter(r => r.id !== id) });
+  }
+  await f.denied("teams.memberPresence", query, {
+    ...f.grant, rights: f.grant.rights.map(r => r.id === "teams.memberPresence" ? { ...r, scopes: ["Presence.Read"] } : r),
+  });
 });
