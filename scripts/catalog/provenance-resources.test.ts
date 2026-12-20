@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { classify } from "./families.ts";
 import { area } from "./areas/files.ts";
-import { calendarEvidence, noteEvidence, resourceEvidence, siteEvidence } from "./provenance-resources.ts";
+import { calendarEvidence, messageAttachmentEvidence, noteEvidence, resourceEvidence, siteEvidence } from "./provenance-resources.ts";
 import type { Source } from "./families.ts";
 
 const root = "/drives/{drive-id}/root/children";
@@ -93,9 +93,30 @@ test("OneNote page content proof rejects a different selector, $value and absent
     method: "GET", path: "/me/onenote/pages/{onenotePage-id}/content", topic: "OneNote", subgroup: "pages",
     scopes: [], documentation: [], selector: "me", parameters: [], grouped: [], unusual: false, body: false,
   };
-  const evidence = { sources: [source], pageScopes: new Map([["v1.0:api/page-get.md", ["Notes.Read"]]]) };
-  assert.deepEqual(noteEvidence("v1.0", page, evidence).source.scopes, ["Notes.Read"]);
+  const evidence = { sources: [source], pageScopes: new Map([["v1.0:api/page-get.md", ["Notes.Read", "Notes.Read.All"]]]) };
+  assert.deepEqual(noteEvidence("v1.0", page, evidence).source.scopes, ["Notes.Read", "Notes.Read.All"]);
+  assert.throws(() => noteEvidence("v1.0", page, { ...evidence, pageScopes: new Map([["v1.0:api/page-get.md", ["Notes.Read"]]]) }), /shared/);
   assert.throws(() => noteEvidence("v1.0", page.replace("/me/", "/users/{id}/"), evidence));
   assert.throws(() => noteEvidence("v1.0", page.replace("/content", "/$value"), evidence));
   assert.throws(() => noteEvidence("v1.0", page, { ...evidence, pageScopes: new Map() }));
+});
+
+test("message attachment work scope is local to the exact operation and its containing resource", () => {
+  const operationId = "me.messages.GetAttachments";
+  const row: Source = { kind: "operation", version: "v1.0", id: "v1.0:" + operationId, operationId,
+    topic: "Mail", subgroup: "attachments", method: "GET", path: "/me/messages/{message-id}/attachments/{attachment-id}",
+    documentation: ["attachment-get"], scopes: [], grouped: [], selector: "me", body: false, unusual: false, parameters: [] };
+  const page = [
+    "## Permissions", "| Supported resource | Delegated (work or school account) | Delegated (personal Microsoft account) | Application |",
+    "| [message](../resources/message.md) | Mail.Read | Mail.Read | Mail.Read |", "## HTTP request",
+    "GET /me/messages/{id}/attachments/{id}",
+  ].join("\n");
+  const check = (text: string, source = row) => messageAttachmentEvidence("v1.0", text, { sources: [source], pageScopes: new Map() });
+  assert.equal(check(page).page, "v1.0:api/attachment-get.md#" + row.id);
+  assert.deepEqual(check(page).source.scopes, ["Mail.Read"]);
+  assert.deepEqual(row.scopes, []);
+  assert.throws(() => check(page.replace("Mail.Read", "Not supported")));
+  assert.throws(() => check(page.replace("[message]", "[event]")));
+  assert.throws(() => check(page.replace("/me/", "/users/{id}/")));
+  assert.throws(() => check(page, { ...row, path: row.path + "/$value" }));
 });

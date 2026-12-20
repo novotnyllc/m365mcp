@@ -53,7 +53,7 @@ async function fixture(t: TestContext) {
   calls.length = 0;
   const create = { notebookId, sectionId, title, text };
   const append = { notebookId, sectionId, pageId, text };
-  const plan = (action: "createPage" | "appendPage", args: object = action === "createPage" ? create : append) => {
+  const plan = (action: "createPage" | "appendPage" | "createNotebook" | "createSection" | "createSectionGroup", args: object = action === "createPage" ? create : append) => {
     const change = changes.find(c => c.right.id === "onenote." + action);
     assert.ok(change);
     return change.plan(grant, args, reader);
@@ -61,11 +61,12 @@ async function fixture(t: TestContext) {
   return { calls, replies, grant, create, append, sharedId, otherId, plan };
 }
 
-test("only the two static OneNote descriptors compile, with narrow scopes and disjoint effects", () => {
-  assert.deepEqual(changes.map(c => [c.right.id, c.transport.method, c.right.scopes]), [
+test("static OneNote page descriptors compile with narrow scopes and disjoint effects", () => {
+  const actions = changes.filter(c => c.operation.topic === "onenote.pages");
+  assert.deepEqual(actions.map(c => [c.right.id, c.transport.method, c.right.scopes]), [
     ["onenote.createPage", "POST", ["Notes.Create"]], ["onenote.appendPage", "PATCH", ["Notes.ReadWrite"]],
   ]);
-  for (const change of changes) {
+  for (const change of actions) {
     assert.ok(isChangeContract(change) && change.requiresProof);
     assert.equal(change.preflights.length, 1);
     assert.equal(change.preflights[0]?.consumer, change.transport.operationId);
@@ -170,4 +171,103 @@ test("inconsistent create results and ambiguous append failures never trigger a 
       status === 412 ? { status: "Rejected", conflict: true } : { status: "Unknown" });
   }
   assert.equal(calls.filter(r => r.method !== "GET").length, 5);
+});
+
+test("notebook creation has one personal destination, one name, and no remote preflight", async t => {
+  const { calls, replies, grant, plan } = await fixture(t);
+  const action = "createNotebook";
+  grant.rights = grant.rights.filter(r => r.id === "onenote.createNotebook");
+  const args = { displayName: "旅の計画" };
+  for (const displayName of ["", "a".repeat(129), "A/B", "C:D", "A\\B", "a?b", "a|b", "<b>", "a*b", " ", "name.", "name\u200b"]) {
+    assert.throws(() => plan(action, { displayName }), { code: "invalid_arguments" });
+  }
+  assert.throws(() => plan(action, { ...args, userId: "other" }), { code: "invalid_arguments" });
+  assert.throws(() => plan(action, { ...args, isShared: true }), { code: "invalid_arguments" });
+  const effect = plan(action, args);
+  const review = await effect.review();
+  assert.deepEqual(review.fields, [
+    { label: "Destination", value: "/me/onenote/notebooks" }, { label: "New notebook name", value: args.displayName },
+  ]);
+  assert.equal(review.expiresAt, undefined);
+  assert.equal(calls.length, 0);
+  replies.push(Response.json({ ...notebook, ...args, isShared: false, links: "hidden" }, { status: 201 }));
+  const start = effect.prepare(review, "synthetic");
+  assert.deepEqual(await start(), { status: "Completed" });
+  await assert.rejects(start());
+  const [request] = calls;
+  assert.ok(request);
+  assert.equal(calls.length, 1);
+  assert.equal(request.url, base + "/notebooks");
+  assert.equal(request.method, "POST");
+  assert.equal(request.redirect, "manual");
+  assert.equal(request.headers.get("content-type"), "application/json");
+  assert.deepEqual(await request.json(), args);
+});
+
+test("section and group creation bind the same owner notebook, role, audience and last modification", async t => {
+  const { calls, replies, grant, create, sharedId, plan } = await fixture(t);
+  const args = { notebookId: create.notebookId, displayName: "Weekend" };
+  const current = { ...notebook, lastModifiedDateTime };
+  const targets = new Set<string>();
+  for (const action of ["createSection", "createSectionGroup"] as const) {
+    for (const displayName of ["x".repeat(51), "a#b", "a&b", "a~b", "a%b", "a'b", "test\nline"]) {
+      assert.throws(() => plan(action, { ...args, displayName }), { code: "invalid_arguments" });
+    }
+    assert.throws(() => plan(action, { ...args, notebookId: "1-book" }), { code: "invalid_arguments" });
+    await assert.rejects(plan(action, { ...args, notebookId: sharedId }).review());
+    assert.equal(calls.length, 0);
+    const effect = plan(action, args);
+    replies.push(Response.json(current), Response.json(current),
+      Response.json({ id: "1-created", displayName: args.displayName, parentNotebook: notebook }, { status: 201 }));
+    const approved = await effect.review();
+    assert.ok(approved.expiresAt && approved.target);
+    targets.add(approved.target);
+    assert.match(JSON.stringify(approved.fields), /Travel.*1-book.*true.*no atomic version check.*Weekend/);
+    assert.deepEqual(await effect.review(), approved);
+    assert.deepEqual(await effect.prepare(approved, "synthetic")(), { status: "Completed" });
+    assert.equal(calls.length, 3);
+    for (const request of calls.splice(0, 2)) {
+      assert.equal(request.method, "GET");
+      const url = new URL(request.url);
+      assert.equal(url.origin + url.pathname, base + "/notebooks/1-book");
+      assert.deepEqual(Object.fromEntries(url.searchParams), { $select: "id,displayName,lastModifiedDateTime,userRole,isShared" });
+    }
+    const request = calls.shift();
+    assert.ok(request);
+    assert.equal(request.method, "POST");
+    assert.equal(request.redirect, "manual");
+    assert.equal(request.url, base + "/notebooks/1-book/" + (action === "createSection" ? "sections" : "sectionGroups"));
+    assert.deepEqual(await request.json(), { displayName: "Weekend" });
+  }
+  assert.equal(targets.size, 1);
+  const effect = plan("createSection", args);
+  replies.push(Response.json(current), Response.json({ ...current, isShared: false }));
+  const before = await effect.review();
+  await effect.review();
+  assert.throws(() => effect.prepare(before, "synthetic"));
+  replies.push(Response.json(current));
+  const start = effect.prepare(await effect.review(), "synthetic");
+  grant.rights = grant.rights.filter(r => r.id !== "onenote.notebooks");
+  await assert.rejects(start());
+  assert.ok(calls.every(r => r.method === "GET"));
+});
+
+test("unknown ownership blocks creation, and ambiguous responses stay unknown", async t => {
+  const { calls, replies, create, plan } = await fixture(t);
+  const args = { notebookId: create.notebookId, displayName: "Travel" };
+  const current = { ...notebook, lastModifiedDateTime };
+  for (const modified of [{ userRole: "Contributor" }, { id: "other" }, { isShared: null }, { lastModifiedDateTime: null }]) {
+    replies.push(Response.json({ ...current, ...modified }));
+    await assert.rejects(plan("createSection", args).review());
+  }
+  assert.ok(calls.every(r => r.method === "GET"));
+  for (const modified of [{ isShared: true }, { userRole: "Reader" }, { displayName: "Different" }]) {
+    const effect = plan("createNotebook", { displayName: "Travel" });
+    replies.push(Response.json({ ...notebook, isShared: false, ...modified }, { status: 201 }));
+    assert.deepEqual(await effect.prepare(await effect.review(), "synthetic")(), { status: "Unknown" });
+  }
+  const effect = plan("createSectionGroup", args);
+  replies.push(Response.json(current), Response.json({ id: "1-group", displayName: "Travel" }, { status: 200 }));
+  assert.deepEqual(await effect.prepare(await effect.review(), "synthetic")(), { status: "Unknown" });
+  assert.equal(calls.filter(r => r.method === "POST").length, 4);
 });
