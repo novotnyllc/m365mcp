@@ -37,13 +37,14 @@ const row = { id: "abc", title: "Old", displayName: "List", "@odata.etag": 'W/"1
 async function fixture(t: TestContext, spec: ChangeSpec, ...responses: Response[]) {
   const contract = defineChange(spec);
   const todo = spec.target === "me";
+  const [first] = Object.entries(spec.consumes);
   const producer = defineRead({
-    op: todo ? "tasks.lists" : "tasks.assigned", label, source: spec.source, description: "List items.",
+    op: first?.[1].from[0] ?? "tasks.lists", label, source: spec.source, description: "List items.",
     terms: "items", topic: spec.topic, revision: "1", effect: "read", scope: "Tasks.Read", method: "GET",
     target: "me", version: "v1.0", path: todo ? "/me/todo/lists" : "/me/planner/tasks",
     operationId: todo ? "me.todo.ListLists" : "me.planner.ListTasks",
     documentation: todo ? "todo-list-lists" : "planneruser-list-tasks", example: {}, paging: "page",
-    fields: { id: "id" }, produces: { field: "id", kind: todo ? "list" : "task" },
+    fields: { id: "id" }, produces: { field: "id", kind: first?.[1].kind ?? "list" },
   });
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
@@ -74,7 +75,7 @@ async function fixture(t: TestContext, spec: ChangeSpec, ...responses: Response[
     return response;
   });
   const ref = (await reader.read(grant, producer.right.id, {})).items[0]?.id;
-  const args = { ...spec.example, [todo ? "list" : "task"]: ref };
+  const args = { ...spec.example, ...(first && { [first[0]]: ref }) };
   const plan = () => contract.plan(grant, args, reader);
   return { calls, grant, reader, contract, args, plan };
 }
@@ -218,7 +219,7 @@ test("completion requires an exact separate right, verifies title and progress a
     ...[100, -1, 1.5, null, "5", 20].map(percentComplete => Response.json({ ...row, percentComplete })),
     new Response(null, { status: 204 }));
   assert.throws(() => defineChange({ ...finish, fields: ["title"] }));
-  assert.throws(() => defineChange({ ...finish, complete: "status" }));
+  assert.throws(() => defineChange({ ...finish, complete: "status" as const }));
   assert.throws(() => contract.plan(grant, { ...args, percentComplete: 100 }, reader));
   assert.throws(() => defineChange(patch).plan(grant, { ...args, title: "T" }, reader));
   assert.deepEqual(JSON.parse(contract.transport.preconditions).fixed, { percentComplete: 100 });
@@ -241,4 +242,142 @@ test("To Do completion pins the task and rejects caller-supplied status", async 
   const { contract, grant, reader } = await fixture(t, spec);
   assert.deepEqual(JSON.parse(contract.transport.preconditions).fixed, { status: "completed" });
   assert.throws(() => contract.plan(grant, { ...contract.operation.example, status: "completed" }, reader));
+});
+
+const rootFolder = {
+  op: "mail.folders.create", topic: "mail.folders", label: { en: "Create folder", es: "Crear carpeta", ja: "フォルダーを作成" },
+  terms: "folders", source: "Outlook", description: "Create a folder.", revision: "1", scope: "Mail.ReadWrite",
+  version: "v1.0", target: "me", method: "POST", status: 201, path: "/me/mailFolders",
+  operationId: "me.CreateMailFolders", documentation: "user-post-mailfolders", guard: "create",
+  guidance: { consequence: "Adds a folder in your mailbox.", reconcile: "Check Outlook.", changed: "Review the folder again." },
+  fields: ["displayName"], ids: {}, consumes: {}, example: { displayName: "Project" },
+} as const satisfies ChangeSpec;
+const master = {
+  ...rootFolder, op: "mail.categories.create", path: "/me/outlook/masterCategories", scope: "MailboxSettings.ReadWrite",
+  operationId: "me.outlook.CreateMasterCategories", documentation: "outlookuser-post-mastercategories",
+  fields: ["displayName", "color"], example: { displayName: "Project", color: "preset24" },
+} as const satisfies ChangeSpec;
+
+for (const spec of [rootFolder, master]) {
+  test(spec.op + " pins root location, grants and body without preflight or retry", async t => {
+    const { contract, calls, grant, plan, reader } = await fixture(t, spec,
+      Response.json({ ...spec.example, id: "created" }, { status: 201 }));
+    assert.equal(contract.requiresProof, false);
+    assert.deepEqual(contract.preflights, []);
+    assert.throws(() => defineChange({ ...spec, path: spec.path + "/other" }));
+    assert.throws(() => defineChange({ ...spec, version: "beta" as const }));
+    assert.throws(() => contract.plan(grant, { ...spec.example, color: "preset25" }, reader));
+    assert.throws(() => contract.plan(grant, { ...spec.example, parentFolderId: "other" }, reader));
+    for (const status of ["Completed", "Unknown"]) {
+      const effect = plan();
+      const review = await effect.review();
+      assert.equal(review.fields[0]?.value, spec.path);
+      const run = effect.prepare(review, "synthetic");
+      assert.equal((await run()).status, status);
+      await assert.rejects(run());
+    }
+    grant.rights = [{ ...contract.right, scopes: ["Mail.Read"] }];
+    assert.throws(plan);
+    assert.deepEqual(calls.map(r => r.method), ["POST", "POST"]);
+    assert.equal(calls[0]?.url, "https://graph.microsoft.com/v1.0" + spec.path);
+    assert.deepEqual(await calls[0]?.json(), spec.example);
+  });
+}
+
+test("child folder confirmation requires the resolved parent on the new item", async t => {
+  const parent = "/me/mailFolders/{mailFolder-id}";
+  const child = { ...rootFolder, op: "mail.folders.createChild", guard: "reread", path: parent + "/childFolders",
+    operationId: "me.mailFolders.CreateChildFolders", documentation: "mailfolder-post-childfolders",
+    ids: { "mailFolder-id": "folderId" }, consumes: { folderId: { kind: "mail.folder", from: ["mail.folders.targets"] } },
+    preflight: { path: parent, operationId: "me.GetMailFolders", documentation: "mailfolder-get", display: "displayName" },
+    parentField: "parentFolderId", example: { folderId: "parent", displayName: "Project" } } as const;
+  const { plan } = await fixture(t, child, ...["abc", "other", undefined].flatMap(parentFolderId => [
+    Response.json(row), Response.json({ id: "child", displayName: "Project", parentFolderId }, { status: 201 }),
+  ]));
+  for (const status of ["Completed", "Unknown", "Unknown"]) {
+    const effect = plan();
+    assert.equal((await effect.prepare(await effect.review(), "synthetic")()).status, status);
+  }
+});
+
+const msg = "/me/messages/{message-id}";
+const organize = {
+  ...rootFolder, op: "mail.messages.organize", path: msg, version: "beta", method: "PATCH", status: 200,
+  guard: "reread", operationId: "me.UpdateMessages", documentation: "message-update",
+  preflight: { path: msg, operationId: "me.GetMessages", documentation: "message-get", display: "subject", scope: "Mail.Read" },
+  ids: { "message-id": "messageId" }, consumes: { messageId: { kind: "mail.message", from: ["mail.messages.targets"] } },
+  fields: ["categories", "flag"], example: { messageId: "msg", categories: ["New"] },
+} as const satisfies ChangeSpec;
+
+test("message organization binds one selected field and refuses date loss, untyped content or wrong read authority", async t => {
+  const original = { id: "abc", subject: null, categories: ["Old"], flag: { flagStatus: "notFlagged" } };
+  const { grant, args, reader, contract, calls } = await fixture(t, organize,
+    Response.json(original), Response.json({ ...original, categories: [] }),
+    Response.json({ ...original, flag: { flagStatus: "flagged", dueDateTime: {} } }),
+    Response.json(original), Response.json({ ...original, flag: { flagStatus: "flagged" } }));
+  const messageId = args.messageId;
+  const flag = { flagStatus: "flagged" };
+  assert.equal(contract.preflights[0]?.scope, "Mail.Read");
+  assert.deepEqual(contract.right.scopes, ["Mail.ReadWrite"]);
+  assert.throws(() => defineChange({ ...organize, preflight: { ...organize.preflight, scope: "Other.Read" } }));
+  for (const fields of [{}, { categories: [""] }, { categories: ["X","X"] }, { flag: { ...flag, dueDateTime: null } },
+    { flag: { flagStatus: "complete" } }, { subject: "new" }]) {
+    assert.throws(() => contract.plan(grant, { messageId, ...fields }, reader));
+  }
+  const clear = contract.plan(grant, { messageId, categories: [] }, reader);
+  assert.equal((await clear.prepare(await clear.review(), "synthetic")()).status, "Completed");
+  assert.deepEqual(await calls[1]?.json(), { categories: [] });
+  const mark = contract.plan(grant, { messageId, flag }, reader);
+  await assert.rejects(mark.review());
+  assert.equal((await mark.prepare(await mark.review(), "synthetic")()).status, "Completed");
+  assert.deepEqual(await calls[4]?.json(), { flag });
+});
+
+test("only the pinned ShortNotes pair allows a subject change", async t => {
+  const path = "/me/notes/{note-id}";
+  const spec = { ...organize, op: "mail.notes.rename", version: "v1.0", scope: "ShortNotes.ReadWrite",
+    path, operationId: "me.UpdateNotes", documentation: "note-update", fields: ["subject"],
+    preflight: { path, operationId: "me.GetNotes", documentation: "note-get", display: "subject" },
+    ids: { "note-id": "noteId" }, consumes: { noteId: { kind: "mail.note", from: ["mail.notes.get"] } },
+    example: { noteId: "abc", subject: "New" } } as const;
+  const { plan, calls } = await fixture(t, spec, Response.json({ id: "abc", subject: null }),
+    Response.json({ id: "abc", subject: "New" }));
+  assert.throws(() => defineChange({ ...spec, scope: "Mail.ReadWrite" }));
+  assert.throws(() => defineChange({ ...spec, path: msg, preflight: { ...spec.preflight, path: msg } }));
+  const change = plan();
+  assert.equal((await change.prepare(await change.review(), "synthetic")()).status, "Completed");
+  assert.deepEqual(await calls[1]?.json(), { subject: "New" });
+});
+
+test("settings preflight cannot enable an Inbox rule or widen the grant", async t => {
+  const path = "/me/mailFolders/inbox/messageRules/{messageRule-id}";
+  const spec = { ...organize, op: "mail.rules.disable", version: "v1.0", scope: "MailboxSettings.ReadWrite", path,
+    operationId: "v1.0:api/messagerule-update.md#PATCH /me/mailFolders/inbox/messageRules/{}",
+    documentation: "messagerule-update", fields: ["isEnabled"],
+    preflight: { path, operationId: "v1.0:api/messagerule-get.md#GET /me/mailFolders/inbox/messageRules/{}",
+      documentation: "messagerule-get", display: "displayName", scope: "MailboxSettings.Read" },
+    ids: { "messageRule-id": "ruleId" }, consumes: { ruleId: { kind: "mail.rule", from: ["mail.rules.get"] } },
+    example: { ruleId: "abc", isEnabled: false } } as const;
+  const { args, grant, reader, plan, contract, calls } = await fixture(t, spec,
+    ...[false, true, false].map(isEnabled => Response.json({ ...row, isEnabled })));
+  assert.throws(() => contract.plan(grant, { ...args, isEnabled: true }, reader));
+  assert.throws(() => defineChange({ ...spec, preflight: { ...spec.preflight, scope: "Mail.Read" } }));
+  await assert.rejects(plan().review());
+  const change = plan();
+  assert.equal((await change.prepare(await change.review(), "synthetic")()).status, "Completed");
+  assert.deepEqual(await calls[2]?.json(), { isEnabled: false });
+});
+
+test("a master category change binds the exact reviewed palette entry", async t => {
+  const path = "/me/outlook/masterCategories/{outlookCategory-id}";
+  const spec = { ...organize, op: "mail.categories.recolor", version: "v1.0", scope: "MailboxSettings.ReadWrite", path,
+    operationId: "me.outlook.UpdateMasterCategories", documentation: "outlookcategory-update", fields: ["color"],
+    preflight: { path, operationId: "me.outlook.GetMasterCategories", documentation: "outlookcategory-get",
+      display: "displayName", scope: "MailboxSettings.Read" },
+    ids: { "outlookCategory-id": "categoryId" },
+    consumes: { categoryId: { kind: "mail.category", from: ["mail.categories.get"] } },
+    example: { categoryId: "abc", color: "none" } } as const;
+  const { plan } = await fixture(t, spec, Response.json({ ...row, color: "preset24" }), Response.json({ ...row, color: "preset2" }));
+  const effect = plan();
+  assert.equal((await effect.prepare(await effect.review(), "synthetic")()).status, "Unknown");
 });
