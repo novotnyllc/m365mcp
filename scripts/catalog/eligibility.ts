@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { administrativeAction } from "./eligibility-administration.ts";
+import { generatedMutation } from "./eligibility-generated.ts";
 import { applicationData } from "./eligibility-application.ts";
 import type { Evidence, Source } from "./families.ts";
 
@@ -363,6 +364,8 @@ function assess(row: Source, input: Evidence): Finding {
   const hint = linked?.[1] && linked[2] === (version === "beta" ? version : "1.0") ? page(linked[1]) : undefined;
   const denied = (id: string) => input.unsupported?.has(id) && input.pageScopes.get(id)?.length === 0;
   if (!method || !path) return { kind: "pending", reason: "No unambiguous request template to evaluate." };
+  const generated = generatedMutation(row, input);
+  if (generated) return generated;
   const retired = withdrawn(row, metadata);
   if (retired) return retired;
   if (!scopes.length && (!hint || denied(hint))) {

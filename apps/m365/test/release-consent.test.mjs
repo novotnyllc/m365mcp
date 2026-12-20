@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { describeChoice } from "../src/consent.ts";
+import { programRight } from "../src/program-policy.ts";
+import { describeChoice, groupChoice, renderChoices } from "../src/consent.ts";
 import { locales, release } from "../src/release-selection.ts";
 
 const disabled = {
@@ -17,6 +18,32 @@ test("localized program names distinguish services even with identical task labe
   for (const locale of locales) {
     const labels = release.programRights.map(right => describeChoice(right, locale).label);
     assert.equal(new Set(labels).size, labels.length);
+  }
+});
+
+test("only reviewed personal mail changes enter write presets in any workload or locale", () => {
+  const eligible = [...release.rights, ...release.programRights, programRight];
+  const writes = ["mail.createDraft", "mail.createReply", "mail.editDraft", "mail.move"];
+  for (const language of locales) {
+    const html = renderChoices({}, eligible, { selected: [], pending: [], language });
+    const rows = [...html.matchAll(/<input type="checkbox"[^>]*data-access="([a-z]+)"[^>]*name="right" value="([^"]+)"/g)];
+    const access = new Map(rows.map(([, mode, id]) => [id, mode]));
+    assert.equal(rows.length, eligible.length);
+    assert.deepEqual(rows.filter(([, mode]) => mode === "write").map(([, , id]) => id).sort(), writes);
+    for (const right of eligible) {
+      const expected = right.mode || right.readChoice?.separate ? "individual" :
+        right.effect === "read" ? "read" : writes.includes(right.id) ? "write" : "individual";
+      assert.equal(access.get(right.id), expected, right.id);
+      assert.equal(groupChoice(right, language).separate, expected === "individual", right.id);
+      if (expected === "write") {
+        for (const patch of [{ revision: "obsolete" }, { effect: "send" }, { scopes: ["Mail.Send"] }, { limits: {} }]) {
+          assert.equal(groupChoice({ ...right, ...patch }, language).separate, true, right.id);
+        }
+      }
+    }
+    for (const id of ["mail.send", "mail.remove", "mail.unsubscribe", "mail.recall", "mail.programs"]) {
+      assert.equal(access.get(id), "individual", id);
+    }
   }
 });
 
