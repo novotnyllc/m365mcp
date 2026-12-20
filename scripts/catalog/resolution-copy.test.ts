@@ -20,3 +20,15 @@ test("copy requires both locked GET selectors under independent read authority",
   assert.throws(() => copyLookup("v1.0:me.ListMessages", []));
   assert.throws(() => copyAliases("| deleteditems | msgfolderroot |"));
 });
+
+test("copy cannot reuse the move approval or omit the post-copy read", async () => {
+  const { copyProof } = await import("./resolution-copy.ts");
+  const input = { id: "mail.copy", authority: "mail.copy", role: "change" as const, effect: "write",
+    target: "me", method: "POST", version: "v1.0" as const, operationId: "me.messages.message.copy",
+    scope: "Mail.ReadWrite", path: "/me/messages/{message-id}/copy", documentation: "message-copy", paging: "single",
+    projection: '{"status":"Completed"}', preflights: [], preconditions: JSON.stringify({
+      status: 201, receiptRevision: "graph:change-receipt:v2", args: { type: "object", additionalProperties: false },
+    }) };
+  assert.throws(() => copyProof(input), /unverified message copy/);
+  assert.throws(() => copyProof({ ...input, authority: "mail.move" }), /unverified message copy/);
+});
