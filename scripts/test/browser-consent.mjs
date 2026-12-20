@@ -5,7 +5,7 @@ import { resolve } from "node:path";
 import test from "node:test";
 import { build } from "esbuild";
 import { Miniflare, Response, convertV4MiniflareOptions } from "miniflare";
-import { chromium } from "playwright-core";
+import { capture, intercept, launch } from "./browser-driver.mjs";
 import { provider } from "@m365mcp/broker/test/provider.mjs";
 import { approvalChecks, mailbox } from "./browser-consent-approvals.mjs";
 
@@ -58,7 +58,9 @@ async function worker(microsoft, reads, profiles, mail) {
       bindings: {
         ISSUER: issuer, ENTRA_CLIENT_ID: clientId,
         BROKER_KEYS: JSON.stringify({ active: "test", keys: { test: opaque() } }),
-        BROKER_POLICY: JSON.stringify({ version: "test", tenants: { [first]: policy, [second]: policy } }),
+        BROKER_POLICY: JSON.stringify({ version: "test", tenants: {
+          [first]: { ...policy, label: organizations[first] }, [second]: { ...policy, label: organizations[second] },
+        } }),
       },
       serviceBindings: { [oidc.binding]: "oidc" },
       async outboundService(request) {
@@ -114,22 +116,6 @@ async function worker(microsoft, reads, profiles, mail) {
   }));
 }
 
-// CDP intercepts every redirect hop, including the cross-origin 303s missed by page.route.
-async function intercept(page, handler) {
-  const session = await page.context().newCDPSession(page);
-  await session.send("Fetch.enable");
-  session.on("Fetch.requestPaused", async ({ requestId, request }) => {
-    const response = await handler(new URL(request.url), request);
-    const responseHeaders = [...response.headers].filter(([key]) => key !== "set-cookie");
-    for (const cookie of response.headers.getSetCookie()) responseHeaders.push(["set-cookie", cookie]);
-    await session.send("Fetch.fulfillRequest", {
-      requestId, responseCode: response.status,
-      responseHeaders: responseHeaders.map(([name, value]) => ({ name, value })),
-      body: Buffer.from(await response.arrayBuffer()).toString("base64"),
-    });
-  });
-}
-
 function form(send, path, fields, headers) {
   return send(path, { method: "POST", headers, body: new URLSearchParams(fields) });
 }
@@ -164,6 +150,11 @@ async function connect(browser, send, microsoft, tid, { mode, right = "mail.read
     });
     const start = await page.goto(issuer + "/authorize?" + params);
     assert.equal(start.status(), 200);
+    if (mode === "cancel") {
+      const startText = await page.locator("main").innerText();
+      assert.ok(startText.includes("Productivity Connector") && startText.includes("Connect your Microsoft 365 work account."));
+      await capture(page, "mail-start");
+    }
     const [cookie] = await page.context().cookies();
     assert.ok(cookie.name.startsWith("__Host-") && cookie.httpOnly && cookie.secure && cookie.sameSite === "Lax");
     const csrf = await page.locator('input[name="csrf"]').inputValue();
@@ -181,14 +172,22 @@ async function connect(browser, send, microsoft, tid, { mode, right = "mail.read
     await allow.click();
     assert.equal(legs, 1);
     await denied(csrf, headers);
+    if (mode === "cancel") await capture(page, "mail-picker");
     const choice = page.getByRole("checkbox", { name: label });
-    assert.ok((await page.locator("main").innerText()).includes(tid));
+    assert.ok((await page.locator("main").textContent()).includes(tid));
     assert.equal(await choice.isChecked(), false);
     await choice.check();
     await allow.click();
     assert.ok((await page.locator("main").innerText()).includes(scope));
-    if (mode === "cancel") await page.locator('button[value="cancel"]').click();
-    else await allow.click();
+    if (mode === "cancel") {
+      await capture(page, "mail-review");
+      await page.getByRole("button", { name: "Edit choices" }).click();
+      assert.ok(await choice.isChecked());
+      await page.locator('input[value="mail.send"]').check();
+      await allow.click();
+      assert.ok((await page.locator("main").innerText()).includes("Mail.Send"));
+      await page.locator('button[value="cancel"]').click();
+    } else await allow.click();
     const result = new URL(page.url());
     if (mode === "switch") {
       assert.equal(legs, 2);
@@ -254,9 +253,7 @@ test("Chromium consent and two same-name accounts through the M365 SQLite Worker
   const mail = mailbox();
   const mf = await worker(microsoft, reads, profiles, mail);
   t.after(() => mf.dispose());
-  const browser = await chromium.launch({
-    headless: true, args: ["--host-resolver-rules=MAP * ~NOTFOUND", "--no-proxy-server"],
-  });
+  const browser = await launch();
   t.after(() => browser.close());
   const send = (path, init) => mf.dispatchFetch(issuer + path, { ...init, redirect: "manual" });
   async function signIn(tid, { mode, right } = {}) {
@@ -293,7 +290,7 @@ test("Chromium consent and two same-name accounts through the M365 SQLite Worker
   }
 
   async function reviewApproval({ approvalUrl, intentId }, decision, verify) {
-    const page = await browser.newPage();
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, colorScheme: "dark" });
     const foreign = await browser.newPage();
     let submitted;
     const writes = mail.writes.length;
@@ -314,18 +311,22 @@ test("Chromium consent and two same-name accounts through the M365 SQLite Worker
         tab.setDefaultTimeout(5000);
         await intercept(tab, route);
         assert.equal((await tab.goto(approvalUrl)).status(), 200);
-        assert.equal(await tab.locator("dl").count(), 0);
+        assert.ok(!(await tab.locator("main").textContent()).includes(intentId));
       }
       await page.locator('button[value="allow"]').click();
       if (decision === "switch") {
-        assert.equal(await page.locator("dl").count(), 0);
+        assert.ok(!(await page.locator("main").textContent()).includes(intentId));
         assert.match(await page.locator("body").innerText(), /invalid_request/);
         return;
       }
-      const text = await page.locator("main").innerText();
+      const text = await page.locator("main").textContent();
       assert.ok(text.includes(first) && text.includes(client_id) && text.includes(intentId));
       assert.equal(await page.locator("main img, main script").count(), 0);
       await verify(page);
+      if (decision === "cancel") {
+        const acknowledgment = await page.locator('input[name="acknowledgment"]').count();
+        await capture(page, acknowledgment ? "acknowledgment" : "send-approval");
+      }
       // A copied confirmation token must fail in a different cookie jar.
       const csrf = await page.locator('input[name="csrf"]').inputValue();
       await foreign.locator('input[name="csrf"]').evaluate((field, value) => field.value = value, csrf);
@@ -334,6 +335,10 @@ test("Chromium consent and two same-name accounts through the M365 SQLite Worker
       assert.equal(mail.writes.length, writes);
       await page.locator(`button[value="${decision}"]`).click();
       const result = await page.locator("body").innerText();
+      if (decision === "cancel") await capture(page, "canceled");
+      if (result.includes("Not sent")) await capture(page, "stale");
+      if (result.includes("Unknown")) await capture(page, "unknown");
+      if (result.includes("Accepted")) await capture(page, "accepted");
       assert.equal((await send("/oauth/consent", submitted)).status, 400);
       return result;
     } finally {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createHash } from "node:crypto";
+import { defineRead } from "../../packages/graph/src/contracts.ts";
 import { documentationSource, families, type Source } from "./families.ts";
 import { resolveSources, trustedReads, verifyCoverage, type Resolution, type Transport } from "./resolution.ts";
 
@@ -83,14 +83,20 @@ test("reject stale, duplicate, orphan and unregistered selections", () => {
   assert.throws(() => resolve([primary], [selected], [{ ...transport, scope: "Other.Read" }]), /scope/);
 });
 
-test("runtime operation, right and transport must agree before proof review", () => {
-  const right = { id: transport.id, effect: "read", scopes: ["Example.Read"],
-    limits: createHash("sha256").update(JSON.stringify(transport)).digest("base64url") };
-  const operation = { op: transport.id, right: right.id, effect: "read" };
-  assert.deepEqual(trustedReads([{ operation, right, transport }]), [transport]);
-  assert.throws(() => trustedReads([{ operation, right, transport: { ...transport, paging: "changed" } }]), /limits/);
-  assert.throws(() => trustedReads([{ operation, right: { ...right, scopes: ["Example.Write"] }, transport }]), /scope/);
-  assert.throws(() => trustedReads([{ operation: { ...operation, op: "other" }, right, transport }]), /authority/);
+test("registered reads must come from the runtime compiler under independent rights", () => {
+  const spec = {
+    op: "example.items", topic: "example.items", source: "Example", label: { en: "List", es: "Lista", ja: "一覧" },
+    description: "List items.", terms: "items", example: {}, revision: "1", scope: "Example.Read",
+    target: "me", effect: "read", version: "v1.0", method: "GET", path: "/me/items", operationId: "example.list",
+    documentation: "item-list", paging: "page", fields: { id: "id" },
+  } as const;
+  const entry = defineRead(spec);
+  const registered = trustedReads([entry]);
+  assert.deepEqual(registered, [transport]);
+  verifyCoverage(resolve([primary], [selected], registered));
+  assert.throws(() => trustedReads([{ ...entry }]), /untrusted/);
+  assert.throws(() => trustedReads([entry, entry]), /duplicate/);
+  assert.throws(() => trustedReads([defineRead({ ...spec, op: "mail.move" })]), /reserved/);
 });
 
 test("a family exclusion cannot conceal or overlap a selection", () => {
@@ -103,4 +109,43 @@ test("a family exclusion cannot conceal or overlap a selection", () => {
   assert.throws(() => resolveSources(groups, pages, [], proofs), /overlap/);
   assert.throws(() => resolveSources(groups, pages, [transport], proofs), /excluded/);
   assert.throws(() => resolveSources(groups.concat(groups), pages, [], new Map()), /duplicate/);
+});
+
+test("documentation twins and versions retain independent scope and route evidence", () => {
+  const request = { request: "GET /me/items/{}", topic: "Example", subgroup: "items" };
+  const twin = documentationSource("beta", "another-list", ["Example.Read"], request);
+  const stable = documentationSource("v1.0", "item-list", ["Example.Read"], request);
+  const groups = families([{ topic: "Example", rules: [{ id: "items", classify: () => ({
+    task: "read item", target: "own item", effect: "read",
+  }) }] }], [gap, twin, stable]);
+  const anchor: Resolution = { ...selected, sourceId: gap.id, version: "beta", kind: "omission", path: gap.path ?? "" };
+  const sibling: Resolution = { ...anchor, sourceId: twin.id, kind: "twin", documentation: "another-list" };
+  const other: Resolution = { ...anchor, sourceId: stable.id, kind: "alternate", version: "v1.0" };
+  const exact: Transport = { ...transport, version: "beta", operationId: gap.id, path: "/me/items/{item-id}" };
+  function check(scopes: string[], proof = sibling) {
+    const refs = new Map(pages).set("beta:api/another-list.md", scopes);
+    return resolveSources(groups, refs, [exact], new Map([["Example", [anchor, proof, other]]]));
+  }
+  verifyCoverage(check(["Example.Read"]));
+  assert.throws(() => check(["Example.ReadWrite"]), /delegated scope/);
+  assert.throws(() => check(["Example.Read"], { ...sibling, path: "/drives/{}/items/{}" }), /route/);
+  assert.throws(() => check(["Example.Read"], { ...sibling, paging: "single" }), /paging/);
+});
+
+test("a mail move preflight confers no folder read without a separately registered, scoped proof", () => {
+  const folder: Source = {
+    ...primary, id: "v1.0:me.GetMailFolders", operationId: "me.GetMailFolders", topic: "Mail",
+    path: "/me/mailFolders/{mailFolder-id}", documentation: ["mailfolder-get"], scopes: ["Mail.ReadWrite", "Mail.Read"],
+  };
+  const read: Transport = { ...transport, operationId: folder.operationId, path: folder.path, paging: "single",
+    scope: "Mail.Read", documentation: "mailfolder-get", authority: "mail.folder", id: "mail.folder" };
+  const reuse: Resolution = { ...read, kind: "reuse", transportId: read.id, sourceId: folder.id, reason: "Read folder name independently" };
+  const refs = new Map([["v1.0:api/mailfolder-get.md", ["Mail.ReadWrite", "Mail.Read"]]]);
+  const proofs = new Map([["Mail", [reuse]]]);
+  assert.deepEqual(resolveSources([], refs, [], new Map(), [folder]), []);
+  assert.throws(() => resolveSources([], refs, [read], new Map(), [folder]), /untrusted/);
+  assert.throws(() => resolveSources([], refs, [], proofs, [folder]), /unregistered/);
+  assert.throws(() => resolveSources([], refs, [read], proofs, []), /invalid auxiliary/);
+  assert.throws(() => resolveSources([], refs, [read], new Map([["Mail", [{ ...reuse, scope: "Mail.ReadWrite" }]]]), [folder]), /invalid auxiliary/);
+  assert.equal(resolveSources([], refs, [read], proofs, [folder])[0]?.kind, "reuse");
 });

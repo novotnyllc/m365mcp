@@ -53,11 +53,13 @@ function setup(t) {
       status: id => f.options.status(grant, id),
     };
   }
-  async function preview({ approvalUrl }, claims) {
+  async function preview({ approvalUrl }, claims, language) {
     const first = await f.broker.fetch(new Request(approvalUrl));
     assert.equal(first.status, 200);
     assert.ok(!(await first.clone().text()).includes(send.args.subject));
-    return f.broker.fetch(f.callback(await f.consent(first), claims));
+    const callback = f.callback(await f.consent(first), claims);
+    if (language) callback.headers.set("Accept-Language", language);
+    return f.broker.fetch(callback);
   }
   function row(id) {
     return sql.exec("SELECT * FROM m365_effects WHERE id=?", digest(id)).one();
@@ -74,9 +76,18 @@ test("independent account and CSRF checks, inert exact preview, one durable clai
   const page = await preview(second);
   const html = await page.clone().text();
   assert.match(html, /Send new message/);
+  assert.match(html, /aria-describedby="consequence"[^>]*>Send message now/);
+  assert.match(html, /id="consequence"/);
+  assert.ok(html.indexOf("Approving sends this message now") > html.indexOf("</dl>"));
   assert.match(html, /hidden@example.test/);
   assert.match(html, /&lt;img/);
-  assert.doesNotMatch(html, /<img|<script/);
+  assert.match(html, /&lt;script&gt;bad\(\)&lt;\/script&gt;/);
+  const csp = page.headers.get("Content-Security-Policy");
+  const nonce = /script-src 'nonce-([\w-]+)'/.exec(csp)?.[1];
+  assert.ok(nonce);
+  assert.equal(html.match(/<script/gi)?.length, 1);
+  assert.ok(html.includes(`<script nonce="${nonce}">`));
+  assert.doesNotMatch(html.slice(html.indexOf("<body")), /<img|<script/i);
   assert.equal(page.headers.get("X-Frame-Options"), "DENY");
   assert.match(page.headers.get("Cache-Control"), /no-store/);
   const serialized = JSON.stringify(row(intentId));
@@ -360,4 +371,18 @@ test("a reduction after dispatch withholds the result and preserves the claim ac
   f.options.handle = async (_, grant) => Response.json(await ledger.status(grant, proposal.intentId));
   assert.equal((await (await f.call(account.access)).json()).status, "Unknown");
   assert.equal(calls.length, 1);
+});
+
+test("localized approval verbs and consequences stay separate from untrusted mail text", async t => {
+  const { connect, preview, calls } = setup(t);
+  const account = await connect();
+  for (const [language, subject, verb, consequence, details] of [
+    ["es-MX", "Asunto", "Enviar mensaje ahora", "el mensaje se enviará ahora", "Detalles de la solicitud"],
+    ["ja", "件名", "今すぐ送信", "全員に今すぐ送信", "リクエストの詳細"],
+  ]) {
+    const html = await (await preview(await account.propose(), {}, language)).text();
+    for (const text of [subject, verb, consequence, details, send.args.subject]) assert.ok(html.includes(text), text);
+    assert.doesNotMatch(html, /Send message now|Approving sends|<script>bad/);
+  }
+  assert.equal(calls.length, 0);
 });
