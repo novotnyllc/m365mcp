@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { platformEvidence } from "./eligibility-platform.ts";
+import { requestKey } from "./eligibility-restrictions.ts";
 import { verifyRoutes } from "./eligibility-routes.ts";
 import type { Evidence, Source } from "./families.ts";
 
@@ -105,24 +106,12 @@ for (const command of ["clockOut", "startBreak", "endBreak", "confirm", "confirm
 }
 verifyRoutes(routes, "a78341c083a2aa1af6e627f82f1c5b02379308e1544f194347750d691d0c93b6");
 
-export function documentedTemplateRequests(input: Evidence) {
-  const requests = new Set<string>();
-  for (const [page, entries] of input.apiRequests ?? []) {
-    if (page.startsWith("beta:")) {
-      for (const request of entries) {
-        if (request.toLowerCase().includes("/teamdefinition/")) requests.add(request.toLowerCase());
-      }
-    }
-  }
-  return requests;
-}
-
 export function templateActivity(row: Source, input: Evidence, documented: ReadonlySet<string>) {
   if (row.version !== "beta" || row.kind !== "operation") return;
   const key = row.method + " " + row.path;
   const task = activity.get(key);
   if (!task || row.scopes.length || row.documentation.length || !input.models || !input.resourcePages) return;
-  if (documented.has(key.replace(/\{[\w-]+\}/g, "{}").toLowerCase())) return;
+  if (documented.has(requestKey(row.version, key))) return;
   // The two template roots are filed under different topics for Planner.
   const nested = row.path.startsWith("/teamwork/teamTemplates/");
   if (row.topic !== (task === "plan" && nested ? "Tasks" : "Teams")) return;
