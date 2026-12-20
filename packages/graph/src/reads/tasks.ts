@@ -95,6 +95,15 @@ export const reads: readonly ReadContract[] = [
     terms: "tasks due priority tareas vencimiento prioridad タスク 期限 重要度",
   }),
   defineRead({
+    ...todo, ...inList, ...noQuery, op: "tasks.todo.taskDelta", documentation: "todotask-delta",
+    operationId: "v1.0:api/todotask-delta.md#GET /me/todo/lists/{}/tasks/delta",
+    path: "/me/todo/lists/{todoTaskList-id}/tasks/delta", pagingKey: "$skiptoken",
+    fields: taskFields("todoDelta"), taskData: "todoDelta", produces: { field: "id", kind: "tasks.todo.deltaTask" },
+    label: { en: "Track To Do task changes", es: "Ver cambios de tareas de To Do", ja: "To Do タスクの変更を確認" },
+    description: "Read changes to tasks in one To Do list. Use cursor for more pages and deltaCursor for a later round. IDs are temporary.",
+    terms: "changed tasks removals updates delta cambios tareas eliminadas タスク 変更 削除 差分",
+  }),
+  defineRead({
     ...todo, ...inTodoTask, op: "tasks.todo.task", paging: "single",
     operationId: "me.todo.lists.GetTasks", documentation: "todotask-get",
     path: "/me/todo/lists/{todoTaskList-id}/tasks/{todoTask-id}",
@@ -223,6 +232,26 @@ export const reads: readonly ReadContract[] = [
     label: { en: "List Planner buckets", es: "Ver depósitos de Planner", ja: "Planner のバケット一覧" },
     description: "Read the buckets in a selected basic Planner plan.",
     terms: "buckets board depósitos tablero バケット ボード",
+  }),
+  defineRead({
+    ...planner, ...inPlan, ...noQuery, version: "beta", op: "tasks.planner.bucketDelta", documentation: "plannerbucket-delta",
+    operationId: "beta:api/plannerbucket-delta.md#GET /planner/plans/{}/buckets/delta",
+    path: "/planner/plans/{plannerPlan-id}/buckets/delta", pagingKey: "$skipToken",
+    fields: taskFields("bucketDelta"), taskData: "bucketDelta", produces: { field: "id", kind: "tasks.planner.deltaBucket" },
+    label: { en: "Track Planner bucket changes", es: "Ver cambios en depósitos de Planner", ja: "Planner バケットの変更を確認" },
+    description: "Read bucket changes in one Planner plan. Use cursor for more pages and deltaCursor for a later round. IDs are temporary.",
+    terms: "bucket board changes delta cambios depósitos tablero バケット 変更 差分",
+  }),
+  defineRead({
+    ...planner, ...inPlan, version: "beta", op: "tasks.planner.usageRights", documentation: "plannerplan-getusagerights",
+    operationId: "beta:api/plannerplan-getusagerights.md#GET /planner/plans/{}/getUsageRights",
+    path: "/planner/plans/{plannerPlan-id}/getUsageRights", skipSelect: true, paging: "single",
+    fields: { hasSensitivityLabel: "boolean", usageRights: { nullable: {
+      allowView: "boolean", allowEdit: "boolean", allowPrint: "boolean", allowCopy: "boolean", allowExport: "boolean",
+    } } },
+    label: { en: "Check Planner usage rights", es: "Consultar derechos de uso de Planner", ja: "Planner の使用権限を確認" },
+    description: "Read the selected plan’s sensitivity label status and reported usage rights. This grants no access or additional permissions.",
+    terms: "sensitivity label rights copy print export derechos uso etiqueta confidencialidad 秘密度ラベル 使用権限",
   }),
   defineRead({
     ...planner, ...inPlan, op: "tasks.planner.planTasks", operationId: "planner.plans.ListTasks",

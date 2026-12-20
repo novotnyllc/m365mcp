@@ -91,11 +91,11 @@ test("Tasks evidence binds every read to one primary and keeps alternate version
   assert.equal(new Set(resolutions.map(proof => proof.sourceId)).size, resolutions.length);
   assert.equal(resolutions.filter(proof => (proof.kind === "selected" || proof.kind === "omission") && proof.effect === "read").length, transports.length);
   for (const transport of transports) {
-    const delta = transport.id === "tasks.planner.assignedDelta";
-    const primary = resolutions.find(proof => proof.sourceId === (delta ? transport.operationId : transport.version + ":" + transport.operationId));
+    const documented = transport.operationId.includes(":api/");
+    const primary = resolutions.find(proof => proof.sourceId === (documented ? transport.operationId : transport.version + ":" + transport.operationId));
     assert.ok(primary && (primary.kind === "selected" || primary.kind === "omission"));
-    assert.equal(primary.kind, delta ? "omission" : "selected");
-    if (delta) {
+    assert.equal(primary.kind, documented ? "omission" : "selected");
+    if (transport.id === "tasks.planner.assignedDelta") {
       assert.equal(primary.sourceId, "beta:api/plannertask-delta.md#GET /me/planner/tasks/delta");
       assert.equal(JSON.parse(primary.preconditions).deltaExpand, "details");
     }
@@ -108,7 +108,7 @@ test("Tasks evidence binds every read to one primary and keeps alternate version
     assert.equal(primary.transportId.split(".")[1], primary.path.startsWith("/me/todo/") ? "todo" : "planner");
     if (primary.version === "beta") {
       assert.ok(["planneruser-list-mydaytasks", "plannerplan-list-goals", "plannerplan-list-historyitems",
-        "plannertask-delta", "plannertask-get", "planneruser-list-favoriteplans", "planneruser-list-recentplans", "plannertask-list-messages"].includes(primary.documentation));
+        "plannerbucket-delta", "plannerplan-getusagerights", "plannertask-delta", "plannertask-get", "planneruser-list-favoriteplans", "planneruser-list-recentplans", "plannertask-list-messages"].includes(primary.documentation));
     }
   }
   for (const proof of resolutions) {
@@ -116,9 +116,9 @@ test("Tasks evidence binds every read to one primary and keeps alternate version
     assert.equal(proof.kind, "alternate");
     const stable = transports.find(item => item.id === proof.transportId);
     assert.ok(stable);
-    assert.equal(proof.sourceId, "beta:" + stable.operationId);
+    assert.equal(proof.sourceId, "beta:" + stable.operationId.replace(/^v1\.0:/, ""));
     assert.equal(stable.version, "v1.0");
-    assert.equal(proof.path, stable.path);
+    assert.equal(proof.path, stable.operationId.includes(":api/") ? stable.path.replace(/\{[\w-]+\}/g, "{}") : stable.path);
     assert.equal(proof.preconditions, stable.preconditions);
     assert.equal(proof.projection, stable.projection);
     assert.equal(proof.scope, stable.scope);
