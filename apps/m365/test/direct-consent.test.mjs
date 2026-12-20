@@ -134,6 +134,45 @@ for (const locale of locales) test("each selector and detail is opt-in with loca
   }
 });
 
+for (const locale of locales) test("operation details match permission and placement disclosures in " + locale, async () => {
+  const all = grant(catalog);
+  async function disclosed(id) {
+    const right = byId.get(id);
+    const text = describeChoice(right, locale).description;
+    const detail = await release.discovery.discover(all, { op: id, locale }, {});
+    assert.ok(detail.includes(text), id);
+    return { text, detail, description: right.description };
+  }
+  for (const name of ["permissions", "permission", "eventPermissions", "eventPermission"]) {
+    const { text, detail, description } = await disclosed("calendar.self." + name);
+    assert.match(text, /Microsoft.*(?:owner|propietario|所有者)/);
+    assert.match(text, /organization|organización|組織/);
+    assert.match(description, /display name.*organization status.*calendar owner/i);
+    assert.match(detail, /emailAddress:.*name:.*isInsideOrganization:boolean/);
+    if (!name.endsWith("s")) {
+      assert.match(text, /removed|quitar|解除/);
+      assert.match(description, /removed/);
+      assert.match(detail, /isRemovable:boolean.*allowedRoles:/);
+    } else assert.doesNotMatch(detail, /isRemovable|allowedRoles/);
+  }
+  for (const name of ["schedule", "selfSchedule", "suggestions", "selfSuggestions"]) {
+    const { text, description } = await disclosed("calendar.availability." + name);
+    assert.match(text, /1[～–]5|1 a 5/);
+    assert.match(text, /Exchange/);
+    assert.match(text, /outside your organization|externas|組織外/);
+    assert.match(description, /Exchange.*external/);
+  }
+  for (const area of ["column", "vertical"]) {
+    for (const action of ["PartsAt", "PartAtIndex"]) {
+      const { detail, text, description } = await disclosed("sharepoint.pages." + area + action);
+      assert.match(text, /title.*version|título.*versi[oó]n|タイトル.*バージョン/);
+      assert.match(description, /title.*dataVersion/);
+      assert.match(detail, /title.*dataVersion/);
+    }
+    const { detail, description } = await disclosed("sharepoint.pages." + area + "PositionAtIndex");
+    assert.doesNotMatch(detail + description, /dataVersion/);
+  }
+});
 
 test("mixed prior consent never inherits a new selector and parent withdrawal survives restoration", async t => {
   const f = fixture(t);

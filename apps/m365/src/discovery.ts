@@ -51,6 +51,7 @@ type Option = {
   labels: Operation['label'];
   terms: string;
   context?: string;
+  disclosure?: Operation['label'];
   actions: readonly (Omit<Operation, 'effect' | 'js'> & { effect: string; js?: string; terms: string; example: unknown })[];
 };
 type Choice = Option & { status: Grant['eligible'][number]['status'] };
@@ -704,6 +705,7 @@ export function createDiscovery(additions: readonly Option[], search?: Search, p
           signature(action, locale),
           `requires ${choice.right.id} ${[...choice.right.scopes, ...(choice.right.requiresRights ?? [])].join(' ')}`,
           `args ${argumentSchema(action, choices)}`,
+          ...(choice.disclosure ? [choice.disclosure[locale]] : []),
           ...mailReferenceHelp(action.op, choices, locale, mailProgram),
           ...(action.op.startsWith('excel.drive.') || action.op.startsWith('excel.functions.') ? [listedWorkbookHelp[locale]] : []),
           ...(action.op.startsWith('excel.functions.') ? [calculatorHelp[locale].scalar] : []),

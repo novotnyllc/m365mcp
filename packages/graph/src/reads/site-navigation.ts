@@ -26,7 +26,8 @@ export const heldSiteNavigation: readonly ReadContract[] = Object.freeze(siteNav
   const [en, es, ja] = labels[spec.op];
   const example = Object.fromEntries(Object.entries(spec.args).map(([key, type]) => [key, examples[type]]));
   return defineRead({ ...spec, label: siteLabel(en, es, ja), example, terms: [en, es, ja].join(" "),
-    description: en + " within the verified SharePoint site." });
+    description: en + " within the verified SharePoint site." + (spec.documentation === "sitepage-getwebpartsbyposition" ?
+      " Returns each web part’s type and, when available, its title and data version (dataVersion)." : "") });
 }));
 
 const placementLabels: Record<string, [string, string, string]> = {
@@ -41,6 +42,6 @@ export const heldPagePlacements: readonly ReadContract[] = Object.freeze(placeme
     [key, type === "integer" ? 1 : key === "partId" && type === "id" ? "1_" + guid : examples[type]]));
   return defineRead({ ...spec, label: siteLabel(en, es, ja), example, terms: [en, es, ja].join(" "),
     description: en + (spec.documentation === "webpart-get" ?
-      ". Use the SharePoint index from 0 through 9 exactly as supplied. Check the selected web part’s identity." :
+      ". Use the SharePoint index from 0 through 9 exactly as supplied. Check the selected web part’s identity and type, including its title and data version (dataVersion) when available." :
       ". Check the same web part before and after reading its location. No page text or settings are returned.") });
 }));
