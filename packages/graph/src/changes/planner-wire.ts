@@ -179,9 +179,16 @@ export function definePlannerChange(spec: PlannerChangeSpec) {
       const review: EffectReview = {
         title: en, target: digest((column ? "/planner/buckets/" : "/planner/tasks/") + id), expiresAt: Math.min(proof.expiresAt, other?.expiresAt ?? Infinity),
         fields: [
+          { label: "Plan fingerprint", value: digest(before.target.task.planId).slice(0, 12) },
           { label: column ? "Bucket" : "Task", value: before.target.task.title },
+          { label: "Item version", value: digest(before.target).slice(0, 12) },
+          ...(board === "progressOrder" ? [{ label: "Progress column", value: String(before.target.task.column) }] : []),
+          ...(board === "bucketOrder" ? [{ label: "Bucket fingerprint", value: digest(before.target.task.column).slice(0, 12) }] : []),
           ...(before.anchor && "position" in values ? [
-            { label: "Move", value: values.position }, { label: "Relative to", value: before.anchor.task.title },
+            { label: "Relative to", value: before.anchor.task.title },
+            { label: "Anchor version", value: digest(before.anchor).slice(0, 12) },
+            { label: "Current position", value: values.position === "before" ? "after" : "before" },
+            { label: "New position", value: values.position },
           ] : "isChecked" in values ? [
             { label: "Checklist step", value: values.stepTitle }, { label: "Current isChecked", value: String(before.target.format.step?.isChecked) },
             { label: "New isChecked", value: String(values.isChecked) },

@@ -548,9 +548,9 @@ const prior = "2026-01-02T00:00:00.123Z";
 const unreadChat = { id: chatId, chatType: "group", topic: "Working group",
   viewpoint: { isHidden: false, lastMessageReadDateTime: prior } };
 
-test("held unread marker discloses both exact positions and changes only the verified caller’s marker", async t => {
+test("personal unread marker discloses both exact positions and changes only the verified caller’s marker", async t => {
   const f = await fixture(t);
-  assert.ok(evidenceChanges.includes(unreadAfter) && !extraChanges.includes(unreadAfter));
+  assert.ok(evidenceChanges.includes(unreadAfter) && extraChanges.includes(unreadAfter));
   const { guidance, right, operation } = unreadAfter;
   assert.equal(right.id, "teams.markUnreadAfter");
   assert.deepEqual(right.scopes, ["Chat.ReadWrite"]);

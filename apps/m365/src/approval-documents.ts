@@ -38,10 +38,12 @@ export function documentApproval(change: ChangeContract): ApprovedChange {
   const home = op.endsWith("InRoot");
   const office = match?.[1] !== "text";
   const es = copy ? "Se creará un archivo nuevo con el texto revisado y se conservará el original. No se incluirán cambios posteriores ni el historial. Si el nombre ya existe, se detendrá la carga." :
+    workbook ? "Se creará un libro con el texto y los enteros indicados en la hoja Data, sin fórmulas. Se solicita detener la carga si el nombre ya existe. Si el servicio ignora esta condición, podría reemplazar un archivo existente." :
     create ? "Se creará un archivo en esta carpeta. Si el nombre ya existe, la carga debe detenerse."
     : "Se reemplazará el archivo entero tras una sustitución literal de texto. Se excluirán los cambios sin guardar. Si el servicio ignora la condición de versión, podrían perderse cambios simultáneos." +
       (office ? " Se reconstruirá el archivo de Office y el diseño podría cambiar." : "");
   const ja = copy ? "確認したテキストを新しいファイルにコピーし、元のファイルは変更しません。後の変更やバージョン履歴は含まれません。同じ名前がある場合、アップロードは中止されます。" :
+    workbook ? "Data シートに表示された文字列と整数だけを含む新しいブックを作成します。数式は含みません。同じ名前がある場合は中止を要求しますが、サービスが条件を無視すると既存ファイルが置き換わるおそれがあります。" :
     create ? "このフォルダーにファイルを 1 件作成します。同じ名前がある場合、アップロードは中止される必要があります。"
     : "指定した文字列を 1 か所置換し、ファイル全体を置き換えます。未保存の変更は含まれません。サービスがバージョン条件を無視した場合、同時編集の内容が失われることがあります。" +
       (office ? "Office ファイルを再構築するため、レイアウトが変わる場合があります。" : "");

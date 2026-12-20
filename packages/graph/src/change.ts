@@ -359,6 +359,12 @@ export function defineChange(descriptor: ChangeSpec | MailActionSpec | TeamsChan
       return id;
     }));
   });
+  // Planner moves resolve two distinct handles. The identical issuer choice
+  // appears once in consent, while both bindings stay in the transport digest.
+  if ("plannerAction" in descriptor && "anchorId" in destination) {
+    check(producers.length === 2 && JSON.stringify(producers[0]) === JSON.stringify(producers[1]));
+    producers.pop();
+  }
   const baseline = right.id === "mail.createReplyAll" || right.id === "mail.createForward";
   const reference = JSON.parse(transport.preconditions).mailReference;
   if (baseline) {

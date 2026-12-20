@@ -33,7 +33,7 @@ async function connection(t, selection, ids, graph) {
     if (pathname === "/v1.0/me") return Response.json({ id: oid });
     if (pathname === "/v1.0/organization") return Response.json({ value: [{ id: tid }] });
     calls.push(request.method + " " + pathname);
-    if (graph) return graph(pathname, searchParams);
+    if (graph) return graph(pathname, searchParams, request);
     if (pathname === "/v1.0/me/messages" || pathname === "/v1.0/me/messages/PrivateMessage") {
       const mail = { id: "PrivateMessage", subject: "Travel", conversationId: "PrivateConversation",
         receivedDateTime: "2026-01-01T00:00:00Z", isRead: true, from: null,
@@ -60,7 +60,8 @@ async function connection(t, selection, ids, graph) {
   };
   Object.assign(f.tenant, { rights: all, approved: staged.delegatedScopes, reviewed: staged.delegatedScopes });
   const env = { ...f.env, BROKER_POLICY: JSON.stringify(f.policy) };
-  const app = createApplication(f.db, env, () => assert.fail("Guest disabled"), selection);
+  const start = () => createApplication(f.db, env, () => assert.fail("Guest disabled"), selection);
+  let app = start();
   async function submit(page, selected = []) {
     return app.fetch(post(issuer + "/oauth/consent", [
       ["csrf", await csrf(page)], ["decision", "allow"], ...selected.map(id => ["right", id]),
@@ -106,13 +107,15 @@ async function connection(t, selection, ids, graph) {
   const execute = async (data, readOnly) => (await rpc("tools/call", {
     name: "microsoft365_execute", arguments: { rev, ...data }, _meta: { "openai/readOnly": readOnly },
   })).content[0].text;
-  async function approve(url) {
+  async function approve(url, inspect = html => assert.ok(html.includes("Travel")), language = "en") {
     const first = await app.fetch(new Request(url));
-    const page = await app.fetch(f.callback(await submit(first)));
-    assert.ok((await page.clone().text()).includes("Travel"));
+    const callback = f.callback(await submit(first));
+    callback.headers.set("Accept-Language", language);
+    const page = await app.fetch(callback);
+    inspect(await page.clone().text());
     return submit(page);
   }
-  return { calls, tools, discover, summary, execute, approve };
+  return { calls, tools, discover, summary, execute, approve, restart() { app = start(); } };
 }
 
 test("selection preflight rejects duplicates, missing producers, clones and unreviewed or incomplete changes", () => {
@@ -479,3 +482,75 @@ test("read-only meeting suggestions use only the authorized signed-in route and 
   assert.deepEqual(page.items, [{ meetingTimeSuggestions: [{ start: start + ".000Z", end: end + ".000Z" }] }]);
   assert.deepEqual(calls, ["POST " + expected]);
 });
+
+for (const [op, view] of [
+  ["tasks.planner.moveBucket", ""], ["tasks.planner.moveInBucket", "/bucketTaskBoardFormat"],
+  ["tasks.planner.moveInProgress", "/progressTaskBoardFormat"], ["tasks.planner.moveUnassigned", "/assignedToTaskBoardFormat"],
+  ["tasks.planner.checkStep", "/details"],
+]) {
+  test(op + " uses only the selected producer, reviews both versions and records a lost PATCH across restart", async t => {
+    const column = !view, step = view === "/details";
+    const ids = column ? ["tasks.planner.plans", "tasks.planner.buckets"] : ["tasks.planner.assigned"];
+    const planId = "P".repeat(28);
+    const key = "00000000-0000-4000-8000-000000000001";
+    const target = "T".repeat(28), relative = "R".repeat(28);
+    const item = (id, title) => ({ id, title, "@odata.etag": '"task"', planId,
+      bucketId: "B".repeat(28), assignments: {}, percentComplete: 50, dueDateTime: null });
+    const field = op.endsWith("Unassigned") ? "unassignedOrderHint" : "orderHint";
+    const first = item(target, "Prepare"), second = item(relative, "Submit");
+    const format = (task, hint) => ({ id: task.id, "@odata.etag": 'W/"format"', orderHintsByAssignee: {},
+      ...(column && { name: task.title, planId }), ...(step ? { checklist: { [key]: { title: "Measure", isChecked: false } } } : { [field]: hint }) });
+    const before = format(first, "recent"), anchor = format(second, "middle");
+    const root = "/v1.0/planner/" + (column ? "buckets/" : "tasks/");
+    const writes = [];
+    const { execute, discover, calls, approve, restart } = await connection(t, release, [...ids, op], (path, _, wire) => {
+      if (wire.method === "PATCH") {
+        writes.push(wire);
+        throw Error("lost response");
+      }
+      if (path.endsWith("/me/planner/tasks")) return Response.json({ value: [first, second] });
+      if (path.endsWith("/me/planner/plans")) return Response.json({ value: [{ id: planId, title: "Launch", createdDateTime: null }] });
+      if (path.endsWith("/plans/" + planId + "/buckets")) return Response.json({ value: [before, anchor] });
+      if (path === root + target + view) return Response.json(before);
+      if (path === root + relative + view) return Response.json(anchor);
+      if (path === root + target) return Response.json(first);
+      if (path === root + relative) return Response.json(second);
+      assert.fail("unexpected Planner request");
+    });
+    assert.deepEqual(calls, []);
+    const selected = release.rights.find(r => r.id === op);
+    assert.equal(selected.requiresAny.length, 1);
+    assert.ok((await discover({ op })).includes(op));
+    const read = async (op, args = {}) => JSON.parse(await execute({ op, args }, true)).items;
+    const items = column ? await read(ids[1], { plannerPlanId: (await read(ids[0]))[0].id }) : await read(ids[0]);
+    const args = { [column ? "plannerBucketId" : "plannerTaskId"]: items[0].id,
+      ...(step ? { stepTitle: "Measure", isChecked: true } : { anchorId: items[1].id, position: "before" }) };
+    const proposal = () => ({ op, args, intentId: newIntentId() });
+    if (!step) {
+      const denied = await execute({ ...proposal(), args: { ...args, anchorId: items[0].id } });
+      assert.doesNotMatch(denied, /approvalUrl/);
+    }
+    assert.equal(await execute(proposal(), true), "unavailable");
+    const stale = JSON.parse(await execute(proposal()));
+    (step ? before : anchor)["@odata.etag"] = '"changed"';
+    await approve(stale.approvalUrl, html => assert.match(html, /Prepare/));
+    assert.equal(writes.length, 0);
+    const request = proposal();
+    const pending = JSON.parse(await execute(request));
+    assert.equal(pending.status, "Proposed");
+    assert.equal(writes.length, 0);
+    const language = column ? "es" : step ? "ja" : "en";
+    await approve(pending.approvalUrl, html => {
+      assert.match(html, step ? /Prepare.*Measure.*オフ.*オン/s : /Prepare.*Submit/s);
+      assert.match(html, /notificaciones|通知|notifications/);
+      assert.doesNotMatch(html, /ref_|W\/|TTTTTTTT|RRRRRRRR|00000000-0000-4000-8000-000000000001/);
+    }, language);
+    restart();
+    assert.equal(JSON.parse(await execute(request)).status, "Unknown");
+    assert.equal(writes.length, 1);
+    assert.equal(new URL(writes[0].url).pathname, root + target + view);
+    assert.equal(writes[0].headers.get("If-Match"), before["@odata.etag"]);
+    assert.deepEqual(await writes[0].json(), step ?
+      { checklist: { [key]: { "@odata.type": "microsoft.graph.plannerChecklistItem", isChecked: true } } } : { [field]: " middle!" });
+  });
+}

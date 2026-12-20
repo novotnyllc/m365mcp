@@ -24,7 +24,7 @@ export async function rootFixture(t, change, byName = false) {
   const account = await connect([...ops, op]);
   const root = { id: "root-opaque", root: {}, folder: {}, parentReference: { driveId }, sharepointIds: metadata.sharepointIds };
   const actor = { user: { id: oid } };
-  const original = format === "text" ? new TextEncoder().encode("Draft note") : createDocument(format, "Draft note");
+  const original = format === "xlsx" ? new Uint8Array() : format === "text" ? new TextEncoder().encode("Draft note") : createDocument(format, "Draft note");
   let bytes = original;
   const item = { ...metadata, name, id: "item-opaque", size: bytes.length, file: { mimeType: mime }, cTag: "before",
     createdBy: actor, lastModifiedBy: actor, parentReference: { id: root.id, driveId,
@@ -50,6 +50,6 @@ export async function rootFixture(t, change, byName = false) {
   const ref = byName && !create ?
     (await account.read(rootByName.right.id, { driveId: drive, driveItemId: parent, name })).items[0].id : parent;
   const request = { op, args: { driveId: drive, driveItemId: ref,
-    ...(create ? { name, text: "Final note" } : { find: "Draft", replacement: "Final" }) } };
+    ...(format === "xlsx" ? { name, rows: [["7", 7], ["<Title>", -4]] } : create ? { name, text: "Final note" } : { find: "Draft", replacement: "Final" }) } };
   return { ...state, selected, account, request, name, item, create };
 }

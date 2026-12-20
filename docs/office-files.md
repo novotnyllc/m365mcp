@@ -20,15 +20,18 @@ The local writer creates one Word paragraph or one PowerPoint slide with a text 
 
 ## Changes in the top level of OneDrive
 
-When enabled, the six home actions create a new TXT, DOCX or PPTX file or replace one literal match in an existing file of the selected type. Each action requires its own permission and a separate approval. Only unshared files directly in the signed-in member’s business OneDrive root qualify. The connector checks the drive owner, root, tenant, site, web, list and parent. For existing files it also requires the member to be the creator and last editor. A folder reference, a link, a nested file or a file from another drive cannot stand in for the approved target.
+When enabled, the home actions create a new TXT, DOCX, PPTX or XLSX file or replace one literal match in an existing file of the selected type. Each action requires its own permission and a separate approval. Only unshared files directly in the signed-in member’s business OneDrive root qualify. The connector checks the drive owner, root, tenant, site, web, list and parent. For existing files it also requires the member to be the creator and last editor. A folder reference, a link, a nested file or a file from another drive cannot stand in for the approved target.
 
 | File | Create | Replace one match |
 | --- | --- | --- |
 | UTF-8 text | `files.text.createInRoot` | `files.text.replaceInRoot` |
 | Word | `files.docx.createInRoot` | `files.docx.replaceInRoot` |
 | PowerPoint | `files.pptx.createInRoot` | `files.pptx.replaceInRoot` |
+| Excel | `files.xlsx.createInRoot` | Unavailable |
 
-Start with `files.drives.list`. For creation, use the protected root reference from `files.drive.root.get`. For replacement, use the protected root reference and the exact filename with `files.drive.root.byName.get`. This lookup returns one protected file reference without listing the drive’s contents. Spelling and case must match. Only one simple name ending in TXT, DOCX, PPTX or XLSX is accepted. The XLSX reference is for reading saved values only. If you have separately allowed root listing, you can also select the file from `files.drive.root.children.list`. Use the same drive throughout. A new name must have one matching lowercase extension and a short, simple stem. Text inputs are single lines of up to 4,000 UTF-16 code units each. A TXT file is limited to 8,192 bytes. The Office limits above also apply to the result.
+A new workbook contains one Data sheet with at most eight rows of up to six cells each, starting at A1. Review each address, quoted text or integer, filename and file digest. Text is limited to 64 UTF-16 code units per cell. Formulas are excluded. A name conflict requests failure. A provider that ignores this condition could replace an existing file.
+
+Start with `files.drives.list`. For creation, use the protected root reference from `files.drive.root.get`. For replacement, use the protected root reference and the exact filename with `files.drive.root.byName.get`. This lookup returns one protected file reference without listing the drive’s contents. Spelling and case must match. Only one simple name ending in TXT, DOCX, PPTX or XLSX is accepted. An XLSX reference cannot authorize file replacement. If you have separately allowed root listing, you can also select the file from `files.drive.root.children.list`. Use the same drive throughout. A new name must have one matching lowercase extension and a short, simple stem. Text inputs are single lines of up to 4,000 UTF-16 code units each. A TXT file is limited to 8,192 bytes. The Office limits above also apply to the result.
 
 Review the name, root path, proposed text or exact substitution, size and SHA-256 digest. A replacement uploads the whole file. Save pending edits before approval. The connector checks the saved version and content before review and again at approval. If they change, obtain a fresh reference and review. A create requests failure on a name conflict. A replacement sends the reviewed strong ETag in `If-Match`. Neither action automatically retries a PUT.
 

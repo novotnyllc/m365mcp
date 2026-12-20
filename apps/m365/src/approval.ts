@@ -1,8 +1,9 @@
+import { plannerAction, plannerField } from "./approval-planner.ts";
 import { filingAction, filingField } from "./approval-mail-filing.ts";
 import { meetingField } from "./approval-meetings.ts";
 import { excelField } from "./approval-excel.ts";
 import { documentField } from "./approval-documents.ts";
-import { chatVisibility, visibilityField } from "./approval-teams.ts";
+import { chatVisibility, unreadField, visibilityField } from "./approval-teams.ts";
 import { peopleField } from "./approval-people.ts";
 import { siteField } from "./approval-sharepoint.ts";
 import { notesField } from "./approval-onenote.ts";
@@ -98,6 +99,8 @@ const labels = new Map<string, [string, string]>([
   ["Original Reply-To", ["Dirección de respuesta original", "元の返信先（Reply-To）"]],
   ["Original TO", ["Para original", "元の宛先"]], ["Original CC", ["Cc original", "元の Cc"]],
   ["Original BCC", ["Cco original", "元の Bcc"]],
+  ["Non-inline attachments", ["Adjuntos fuera del cuerpo del mensaje", "添付ファイル（インラインを除く）"]],
+  ["Message version fingerprint", ["Huella de la versión del mensaje", "メッセージのバージョン識別用ハッシュ"]],
   ["Original non-inline attachments", ["Adjuntos originales fuera del cuerpo del mensaje", "元の添付ファイル（インラインを除く）"]],
   ["Reply attachments", ["Adjuntos de la respuesta", "返信の添付ファイル"]],
   ["Current TO", ["Para actual", "現在の宛先"]], ["Current CC", ["Cc actual", "現在の Cc"]], ["Current BCC", ["Cco actual", "現在の Bcc"]],
@@ -129,7 +132,7 @@ function mailField(label: string, value: string, locale: Locale) {
     value = index === 0
       ? "No se han solicitado adjuntos. Antes de enviar, comprueba si hay contenido insertado en el borrador de Outlook."
       : "ファイルの添付はリクエストされていません。送信前に Outlook の下書きで本文に埋め込まれた内容を確認してください。";
-  } else if ((label === "Draft" || label === "Original non-inline attachments") && (value === "Yes" || value === "No")) {
+  } else if ((label === "Draft" || label === "Non-inline attachments" || label === "Original non-inline attachments") && (value === "Yes" || value === "No")) {
     value = value === "Yes" ? (index === 0 ? "Sí" : "はい") : (index === 0 ? "No" : "いいえ");
   } else if (/(?:^| )(TO|CC|BCC|Reply-To)$/.test(label) && value === "(none)") {
     value = index === 0 ? "(ninguno)" : "（なし）";
@@ -272,8 +275,13 @@ export function renderApproval(
   const text = messages[locale];
   const { title, submitLabel, consequence } = copy[locale];
   function localize(field: EffectReview["fields"][number]) {
-    if (mailApprovals.has(op) || op === "mail.createReplyAll" || op === "mail.createForward") return mailField(field.label, field.value, locale);
+    if (op === "mail.copy" && locale === "ja" && (field.label === "Source folder" || field.label === "Destination folder")) {
+      return { label: field.label === "Source folder" ? "コピー元フォルダー" : "コピー先フォルダー", value: field.value };
+    }
+    if (mailApprovals.has(op) || op === "mail.copy" || op === "mail.createReplyAll" || op === "mail.createForward") return mailField(field.label, field.value, locale);
+    if (plannerAction(op)) return plannerField(field, locale, consequence);
     if (filingAction(op)) return filingField(field, locale);
+    if (op === "teams.markUnreadAfter") return unreadField(field, locale);
     if (chatVisibility(op)) return visibilityField(field, locale);
     if (op === "excel.comments.create" || op === "excel.worksheets.add") return excelField(field, locale);
     if (op.startsWith("files.")) return documentField(field, locale);

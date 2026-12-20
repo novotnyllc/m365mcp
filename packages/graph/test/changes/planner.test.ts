@@ -24,7 +24,11 @@ type Row = Record<string, unknown>;
 
 async function fixture(t: TestContext, name: Action, after = false) {
   const entry = plannerChanges.find(e => e.right.id === "tasks.planner." + name);
-  assert.ok(entry && evidenceChanges.includes(entry) && !extraChanges.includes(entry));
+  assert.ok(entry && evidenceChanges.includes(entry) && extraChanges.includes(entry));
+  const { consumes, destination } = JSON.parse(entry.transport.preconditions);
+  const issuer = consumes.plannerTaskId ?? consumes.plannerBucketId;
+  assert.deepEqual(entry.right.requiresAny, [issuer.from]);
+  assert.deepEqual(destination, name === "checkStep" ? undefined : { anchorId: issuer });
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
   const records = new Map<string, string>();
@@ -108,7 +112,7 @@ async function fixture(t: TestContext, name: Action, after = false) {
 }
 
 for (const name of Object.keys(views) as Action[]) {
-  test("held " + name + " binds exact protected tasks, conditional payload and verified result", async t => {
+  test(name + " binds exact protected tasks, conditional payload and verified result", async t => {
     const { action, calls, expected, writes } = await fixture(t, name, name === "moveInProgress");
     const plan = action();
     const review = await plan.review();

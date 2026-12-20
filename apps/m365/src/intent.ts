@@ -1,5 +1,6 @@
 import { withdrawn, maskValues, requestClause, disposition, inspection as describesAction } from './routing-policy.ts';
 import { calendarIntent, shortResponse } from './calendar-intent.ts';
+import { scopedChange, requiresDirective } from './scoped-change-intent.ts';
 
 // Concepts are retrieval evidence only. Effects and access always come from
 // the registered operation and the broker, never from translated text.
@@ -570,7 +571,11 @@ export function intent(text: string, tokens: string[]) {
   const stateTime = /(?:作成|変更|チェック|更新|削除|追加|完了)(?:した|された)?(?:日|日時|時間|時刻)|(?:はいつ|いつ.*(?:した|された))/u.test(normalized);
   const question = /(?:どこ|誰|どれ|何|いつ|どう)[^。?!]*[?？]$/u.test(normalized) || keys.has('count') && /(?:教え|表示|数え|調べ|知りたい)/.test(normalized) || /^(?:how (?:much|far|often|many|long)|¿(?!puedes\b|podrias\b|quieres\b))|(?:何(?:件|人|個|回)|いくつ|どこまで|どれだけ|いつから|どんな|どうなっ)|(?:た|る|い|す|か)\?$/u.test(normalized);
   const inquiry = question || stateTime || stateQuestion || inspection || /^(?:[¿]?(?:can i|may i|could i|am i|are we|is|does|has|was|were|puedo|puede|se puede|es posible|esta permitido|como puedo)\b)|\b(?:possible|supported|supports|ability|permission|permissions|allowed|permitido|permite|posible)\b|可能|でき(?:ますか|るか|る？)|対応して|可否|権限|許可/u.test(normalized);
-  const polarity = normalized.replace(shortResponse, 'response')
+  const specific = scopedChange(request);
+  // Only these complete directives use a negative word to name a state.
+  const stateText = specific === 'tasks.planner.moveUnassigned' ? normalized.replace(/sin asignar|未割り当て/u, 'unassigned') :
+    specific === 'teams.markUnreadAfter' ? normalized.replace('no leidos', 'unread') : normalized;
+  const polarity = stateText.replace(shortResponse, 'response')
     // In a reported attendance response the negation belongs to the
     // attendee. Preserve the recipient for the calendar conflict check.
     .replace(/^(dile|di|avisa|responde|contesta|comunica|confirma(?:le)?) (a(?:l)? [^.?!]+? que) no (?=asistire|puedo asistir|voy a asistir)/u, '$1 $2 ')
@@ -629,7 +634,7 @@ export function intent(text: string, tokens: string[]) {
   const append = !newPage && /\b(?:append|appendix|paragraph|at the (?:end|bottom)|(?:at|to) the foot|existing (?:\w+ )?page|pagina existente|al pie|notes? to|line to|text to|texto a|parrafo|al final|texto|page content)\b|追記|書き足|付け足|最後に|末尾|最下部|既存のページ|文章|段落|テキスト/u.test(normalized);
   if (append && keys.has('page') && !readOnly && /\bappend\b|追記|書き足/.test(normalized)) acts.add('create');
   const document = !readOnly && (homeDocument(normalized, keys, acts) || workbookChange(normalized, keys, acts));
-  const directed = !!document || !!calendar || ['share', 'disable', 'hide', 'unhide', 'delete', 'rename', 'create', 'edit', 'move', 'react', 'unreact', 'forward', 'send',
+  const directed = !!specific || !!document || !!calendar || ['share', 'disable', 'hide', 'unhide', 'delete', 'rename', 'create', 'edit', 'move', 'react', 'unreact', 'forward', 'send',
     'recolor', 'quote', 'mention', 'unsubscribe', 'recall', 'organize'].some(verb => acts.has(verb)) ||
     (acts.has('complete') && keys.has('task')) || (acts.has('check') && keys.has('step')) ||
     (acts.has('reply') && (keys.has('mail') || keys.has('draft') || !acts.has('post'))) || (acts.has('post') && (keys.has('chat') || keys.has('channel') || keys.has('comment')));
@@ -652,7 +657,7 @@ export function intent(text: string, tokens: string[]) {
     ? quotedDraft(normalized, keys, acts, noDelivery) : undefined;
   // Keep independent bulk and account checks. Only the bound recipient
   // quantifier (or the noun for a forward draft) has a different role.
-  const policyRequest = draftVariant === 'mail.createReplyAll' ? request.replace(replyAll, 'reply') :
+  const policyRequest = specific ? stateText : draftVariant === 'mail.createReplyAll' ? request.replace(replyAll, 'reply') :
     draftVariant === 'mail.createForward' ? request.replace(/\b(?:reenvio|forwarding)\b/u, 'forward') : request;
   // Both quotes and naming clauses mask titles. After identifying a
   // calendar command, use original nouns only to veto a conflicting target.
@@ -660,7 +665,7 @@ export function intent(text: string, tokens: string[]) {
   const outcome = withdrawn(request) ? 'paused' : (artifact || stepCollection && acts.has('check')) && directed ? 'unsupported' : calendarAction === 'statement' ? 'paused' :
     draftConflict || calendarAction === 'conflict' || calendarAction && (targets.has('webinar') || targets.has('townhall')) ? 'ambiguous' :
     disposition(policyRequest, { keys, acts, directed, calendar, readOnly, bulk, noDelivery });
-  return { keys, acts, outcome, draftVariant, contactAction, document, readOnly, directed, noDelivery, taskTarget, calendar, append, filing, bulk, existingNotebook };
+  return { keys, acts, outcome, specific, draftVariant, contactAction, document, readOnly, directed, noDelivery, taskTarget, calendar, append, filing, bulk, existingNotebook };
 }
 
 type Intent = ReturnType<typeof intent>;
@@ -734,6 +739,7 @@ export function changeIntent(query: Intent, id: string, contextMatched = false) 
   // A matching noun or an enabled right cannot supply missing action evidence.
   if (!query.directed) return false;
   if (query.outcome !== 'normal') return false;
+  if (query.specific || requiresDirective(id)) return query.specific === id;
   if (query.document || id.endsWith('InRoot') || source === 'excel') return query.document === id;
   if (query.calendar === 'standalone') return id === 'meetings.online.create';
   if (query.calendar) return source === 'calendar' && id.slice('calendar.'.length) === query.calendar;

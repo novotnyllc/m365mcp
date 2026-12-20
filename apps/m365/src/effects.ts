@@ -148,7 +148,7 @@ export function effects(sql: SqlStorage, keys: Keyring, reader: MailReader, sele
   function lockKey(grant: Grant, op: string, review: EffectReview) {
     const owner = subject(grant.identity);
     if (mailApprovals.has(op) || filingAction(op) || op === "mail.createReplyAll" || op === "mail.createForward" ||
-        op === "mail.messages.organize" || op === "mail.recall" ||
+        op === "mail.copy" || op === "mail.messages.organize" || op === "mail.recall" ||
         op === "mail.unsubscribe" || op === "mail.folders.markRead") return owner;
     if (!review.target || !/^[A-Za-z0-9_-]{43}$/.test(review.target)) throw new GraphError("unavailable");
     return digest(JSON.stringify(["m365:target:v1", shared.has(op) ? null : owner, review.target]));
