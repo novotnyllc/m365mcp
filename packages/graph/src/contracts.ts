@@ -134,7 +134,7 @@ function parameters(spec: ReadSpec) {
   if ("groupMail" in spec || spec.op.startsWith("mail.groups.") || spec.op === "tasks.planner.membershipPlans" ||
       spec.produces?.kind.startsWith("mail.group") ||
       Object.values(spec.consumes ?? {}).some(rule => rule.kind.startsWith("mail.group")) ||
-      /^\/me\/memberOf(?:\/|$)|^\/groups\/[^/]+\/(?:conversations|threads|posts)(?:\/|$)/i.test(spec.path)) {
+      /^\/me\/memberOf(?:\/|$)|^\/groups\/[^/]+(?:$|\/(?:members|owners|conversations|threads|posts)(?:\/|$))/i.test(spec.path)) {
     requireSpec(groupMail);
   }
   const shape: Record<string, z.ZodType> = {};

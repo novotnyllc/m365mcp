@@ -884,3 +884,11 @@ test("mail delta keeps update markers local to a single non-extending sealed ser
   for (const call of calls) assert.equal(call.headers.get("Prefer"), "odata.maxpagesize=10");
   assert.deepEqual(Object.fromEntries(new URL(calls[0]!.url).searchParams), { $select: "id,displayName,parentFolderId" });
 });
+
+test("group metadata and rosters require membership policy even under unrelated operation and selector names", () => {
+  const spec = { ...list, target: "groups", scope: "GroupMember.Read.All", path: "/groups/{list-id}" };
+  for (const suffix of ["", "/members", "/owners", "/Members", "/owners/microsoft.graph.user"]) {
+    assert.throws(() => defineRead({ ...spec, path: spec.path + suffix }));
+  }
+  assert.doesNotThrow(() => defineRead({ ...spec, path: spec.path + "/fixture" }));
+});
