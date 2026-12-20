@@ -62,7 +62,7 @@ sequenceDiagram
     Worker-->>Client: Code, then an opaque MCP bearer
 ```
 
-The Worker names the selected Graph scopes, together with `openid`, `profile` and `offline_access`, at authorization, at the code exchange and at each refresh. It never requests `.default` and makes no attempt to narrow the token. Microsoft can return more than was requested, because a token can carry [previously granted permissions](https://learn.microsoft.com/en-us/entra/architecture/authorize-applications-resources-workloads) for the same person and application. The Worker accepts a token when every requested scope is present and every returned Graph scope is in the tenant's configured list. The connection then has every scope in the token, and `microsoft365_discover` reports them.
+The Worker names the selected Graph scopes, together with `openid`, `profile` and `offline_access`, at authorization, at the code exchange and at each refresh. It does not narrow the token. Only the [setup script](setup.md#grant-consent) uses `.default` for the one-time admin consent link. Microsoft can return more than was requested, because a token can carry [previously granted permissions](https://learn.microsoft.com/en-us/entra/architecture/authorize-applications-resources-workloads) for the same person and application. The Worker accepts a token when every requested scope is present and every returned Graph scope is in the tenant's configured list. The connection then has every scope in the token, and `microsoft365_discover` reports them.
 
 ## A request
 

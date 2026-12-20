@@ -45,9 +45,9 @@ flowchart LR
 1. Deploy with the closed policy and no route. Record the OIDC issuer and Worker subject from the deployment and compare them with your account.
 2. Complete [setup](setup.md) through consent verification.
 3. Bind a [custom domain](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/) equal to `ISSUER`. The MCP endpoint is `ISSUER/mcp`.
-4. Add one test member and a read scope to the policy. Run the [Connection check](setup.md#operator-connection-check) and confirm sign-in, one read, renewal and revocation.
+4. Invite only one test member. The tenant policy must cover all prior Graph grants for this app, even if you check only `Mail.Read`. If any grant is unacceptable, keep the policy closed and resolve it in Entra. Run the [Connection check](setup.md#operator-connection-check), inspect the granted scopes with `microsoft365_discover`, then test one read, renewal and revocation.
 5. Confirm that a guest, an uninvited member and a member of another tenant are refused.
-6. Open the policy to the intended members and scopes.
+6. Keep invitations limited to the members who need this access.
 
 ## Verify
 

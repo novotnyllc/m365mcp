@@ -6,7 +6,7 @@ Keep a private record of the Cloudflare account, Worker name and version, Durabl
 
 Build from a reviewed checkout, upload, and compare the deployed bindings with your record before activating. Keep the previous version available for rollback. A version that changes the scope list needs the registration updated and consent verified again before any tenant uses the new scopes.
 
-The first upgrade from a build that predates the scope picker retires connections made with that build, once. Later upgrades leave connections in place.
+The upgrade to the effective-scope disclosure retires older Graph connections and unfinished sign-ins once. Existing users must reconnect and review the warning about previously granted permissions. If there are no active connections, nobody needs to reconnect. Updating the discovery index alone does not retire connections.
 
 ## Change access
 

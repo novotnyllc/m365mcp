@@ -34,7 +34,7 @@ An administrator who wants a read-only deployment should leave write scopes out 
 
 ## Effective scopes
 
-The connector requests the selected Graph scope names explicitly, with the protocol scopes, at authorization, at the code exchange and at each refresh. It never requests `.default` and makes no attempt to narrow what Microsoft returns.
+The connector requests the selected Graph scope names explicitly, with the protocol scopes, at authorization, at the code exchange and at each refresh. The Worker does not narrow what Microsoft returns. Only the setup script uses `https://graph.microsoft.com/.default`, in the one-time [admin consent link](setup.md#grant-consent).
 
 Microsoft decides which scopes a token carries. A token can include [previously granted permissions](https://learn.microsoft.com/en-us/entra/architecture/authorize-applications-resources-workloads) for the same person and application, including write and send scopes that were left unchecked this time. Those scopes are usable on the connection.
 
@@ -56,3 +56,5 @@ Microsoft must have consent on record for each scope before it issues a token. M
 - [Discovery](clients.md#discover) matches the HTTP method and path against delegated permissions. Its results do not restrict execution or guarantee access.
 - Some Graph APIs need licenses, roles or policies that a scope alone does not provide.
 - Beta endpoints can change without notice.
+
+Keep invitations tightly limited. The tenant policy must cover all Graph scopes previously granted to this app, even for a test with only `Mail.Read` checked. If Microsoft includes a scope outside the policy, the broker refuses the token. Resolve unwanted grants in Entra before inviting members.

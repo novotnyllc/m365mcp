@@ -76,7 +76,7 @@ The Worker reads its policy from the `BROKER_POLICY` secret. Start closed, with 
 {"version": "v1", "tenants": {}}
 ```
 
-Add a tenant after its consent verifies. All values below are synthetic.
+Add a tenant after its consent verifies. The synthetic example below assumes only two Graph grants. For a full tenant grant, list all 54 [Graph scopes](../packages/graph/src/catalog.ts) and keep invitations limited to approved members. Omit the three identity scopes from the policy.
 
 ```json
 {
@@ -101,4 +101,4 @@ List write scopes only for tenants that accept immediate writes. See [scopes and
 
 ## Operator connection check
 
-The broker pins a second client named **Connection check** for testing the sign-in and token path without a host application. Its identifier is the issuer origin followed by `/clients/connection-check.json`, and its connections end 2 hours after sign-in. Use it with the fewest scopes that prove the path, keep its credentials in memory and revoke the connection when finished. Continue a sign-in only when you started it yourself.
+The broker pins a second client named **Connection check** for testing the sign-in and token path without a host application. Its identifier is the issuer origin followed by `/clients/connection-check.json`, and its connections end 2 hours after sign-in. Check only the scopes needed for the test, inspect the effective scopes, keep its credentials in memory and revoke the connection when finished. Continue a sign-in only when you started it yourself.
