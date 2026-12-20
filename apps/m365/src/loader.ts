@@ -22,7 +22,7 @@ interface Guest extends WorkerEntrypoint {
   run(read: (value: string) => Promise<string>, source: string): Promise<string>;
 }
 
-export function programs(storage: Pick<DurableObjectStorage, "sql" | "sync">, env: ProgramEnv, mail: Pick<MailReader, "read">,
+export function programs(storage: Pick<DurableObjectStorage, "sql" | "sync">, env: ProgramEnv, mail: Pick<MailReader, "read" | "pageExpiry">,
   guestModules: () => WorkerLoaderWorkerCode["modules"], signals?: Pick<Signals, "count">, selected?: ProgramSelection) {
   const access = programAccess(selected?.programReads, selected?.reads);
   const { sql } = storage;
