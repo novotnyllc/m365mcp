@@ -46,4 +46,3 @@ export function disposition(text: string, evidence: Evidence) {
       !has('files') && !has('sharepoint') && !has('onenote')) return 'ambiguous';
   return 'normal';
 }
-
