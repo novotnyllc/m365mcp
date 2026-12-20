@@ -270,3 +270,11 @@ test("shared notebooks and private page text require separate, matching producer
     assert.match(describeChoice(text, language).description, /links|enlaces|リンク/i);
   }
 });
+
+test("site terminology requires both its own selection and a visible site lookup", () => {
+  const terms = registered.filter(r => r.readChoice.topic === "sharepoint.taxonomy");
+  assert.ok(terms.length >= 4 && terms.every(r => r.readChoice.separate && r.scopes.includes("TermStore.Read.All")));
+  assert.ok(!select(terms).includes('name="right"'));
+  const html = select(registered, { selected: ["sharepoint.sites.root"] });
+  for (const term of terms) assert.ok(html.includes(`value="${term.id}"`) && !html.includes(`value="${term.id}" checked`));
+});
