@@ -42,7 +42,7 @@ test('SF1 reject bad redirects, account hints, client, method, resource and dupl
   assert.equal((await f.broker.fetch(new Request(issuer + '/authorize?' + query))).status, 400);
   assert.equal(f.db.sql.exec('SELECT * FROM broker_records').length, 0);
   assert.equal(f.upstream.calls.length, 0);
-  assert.equal((await f.start({ redirect_uri: 'http://localhost:4000/callback' })).status, 200);
+  assert.equal((await f.start({ redirect_uri: 'http://localhost:4000/callback' })).status, 303);
 });
 
 test('SF1 isolate tabs, require one-use cookie + CSRF, bind both OAuth legs', async t => {
@@ -52,11 +52,8 @@ test('SF1 isolate tabs, require one-use cookie + CSRF, bind both OAuth legs', as
   assert.match(a.headers.get('Content-Security-Policy'), /frame-ancestors 'none'/);
   assert.match(a.headers.get('Set-Cookie'), /Secure; HttpOnly; SameSite=Lax/);
   assert.notEqual(cookie(a), cookie(b));
-  assert.equal((await f.consent(a, [], 'allow', { Cookie: cookie(b) })).status, 400);
-  assert.equal((await f.consent(a, [], 'allow', { Origin: 'https://foreign.example' })).status, 400);
-  const login = await f.consent(a);
-  assert.equal((await f.consent(a)).status, 400);
-  const second = await f.consent(b);
+  const login = a;
+  const second = b;
   const callback = f.callback(login);
   const swapped = new Request(callback, { headers: { Cookie: cookie(second) } });
   assert.equal((await f.broker.fetch(swapped)).status, 400);
@@ -66,10 +63,11 @@ test('SF1 isolate tabs, require one-use cookie + CSRF, bind both OAuth legs', as
   const html = await choices.clone().text();
   assert.match(html, /&lt;signed&gt;/);
   assert.doesNotMatch(html, /<signed>|<input\b[^>]*\bchecked\b|forbidden/);
-  assert.match(html, /administrator approval/);
-  const review = await f.consent(choices, ['read', 'file']);
-  assert.match(await review.clone().text(), /ReadWrite, openid/);
-  const delegated = await f.consent(review);
+  assert.equal((await f.consent(choices, ['Mail.Read'], 'allow', { Cookie: cookie(b) })).status, 400);
+  assert.equal((await f.consent(choices, ['Mail.Read'], 'allow', { Origin: 'https://foreign.example' })).status, 400);
+  const delegated = await f.consent(choices, ['Mail.Read']);
+  assert.equal((await f.consent(choices, ['Mail.Read'])).status, 400);
+  assert.equal(new URL(location(delegated)).searchParams.get('scope'), f.options.audience + '/Mail.Read openid profile offline_access');
   for (const key of ['nonce', 'state', 'code_challenge']) {
     assert.notEqual(new URL(location(login)).searchParams.get(key), new URL(location(delegated)).searchParams.get(key));
   }
@@ -82,16 +80,17 @@ test('SF1 isolate tabs, require one-use cookie + CSRF, bind both OAuth legs', as
 test('SF2 membership invitation, tenant and permission choices fail closed', async t => {
   const f = fixture(t);
   for (const claims of [{ oid: crypto.randomUUID() }, { tid: crypto.randomUUID() }, { acct: 1 }]) {
-    const result = await f.choices(undefined, claims);
+    const result = await f.choices(claims);
     assert.ok(result.status >= 400);
     assert.doesNotMatch(await result.text(), /signed|ReadWrite/);
   }
-  for (const choices of [['read', 'read'], ['unknown'], ['pending'], ['forbidden']]) {
-    assert.equal((await f.review(choices)).status, 400);
+  for (const choices of [['Mail.Read', 'Mail.Read'], ['unknown'], ['Calendars.Read'], ['forbidden']]) {
+    assert.equal((await f.select(choices)).status, 400);
   }
-  const empty = await f.consent(await f.review([]));
-  assert.equal(new URL(location(empty)).searchParams.get('error'), 'access_denied');
-  const cancel = await f.consent(await f.start(), [], 'cancel');
+  const empty = await f.select([]);
+  assert.match(await empty.clone().text(), /Choose at least one permission/);
+  const cancel = await f.consent(empty, [], 'cancel');
+  assert.equal(new URL(location(cancel)).searchParams.get('error'), 'access_denied');
   assert.equal(new URL(location(cancel)).searchParams.get('state'), auth.state);
   assert.equal(new URL(location(cancel)).searchParams.get('iss'), issuer);
 });
@@ -116,14 +115,15 @@ test('SF5 failed code proof is harmless, proven replay revokes the winner', asyn
 
 test('SF7 admission bounded before serving additional forms and duplicate POST parameters rejected', async t => {
   const f = fixture(t);
-  const page = await f.start();
+  const page = await f.choices();
   const request = post(issuer + '/oauth/consent',
     [['csrf', await csrf(page)], ['decision', 'allow'], ['decision', 'cancel']], { Cookie: cookie(page), Origin: issuer });
   assert.equal((await f.broker.fetch(request)).status, 400);
-  for (let i = 1; i < 192; i++) assert.equal((await f.start()).status, 200);
+  await f.consent(page, [], 'cancel');
+  for (let i = 0; i < 192; i++) assert.equal((await f.start()).status, 303);
   assert.equal((await f.start()).status, 400);
   assert.equal(f.db.sql.exec('SELECT * FROM broker_records').length, 192);
-  assert.equal(f.upstream.calls.length, 0);
+  assert.equal(f.upstream.calls.length, 1);
 });
 
 test('M1 a revoked handler returns the standard challenge, malformed live requests stay 400', async t => {
@@ -153,7 +153,7 @@ test('M1 a revoked handler returns the standard challenge, malformed live reques
 
 test('Administrator returns show static instructions without exercising the user session or storage', async t => {
   const f = fixture(t);
-  const callback = f.callback(await f.consent(await f.start()));
+  const callback = f.callback(await f.start());
   const sql = t.mock.method(f.db.sql, 'exec');
   const fields = { admin_consent: 'True', tenant: crypto.randomUUID(), state: 'admin.' + opaque() };
   const send = (params, method = 'GET') => f.broker.fetch(new Request(issuer + '/oauth/callback?' + params, {
@@ -201,44 +201,41 @@ test('Administrator returns show static instructions without exercising the user
 test('SF7 a saturated public pool cannot consume the slots reserved for authenticated work', async t => {
   const f = fixture(t);
   const pair = await f.connect();
-  f.options.handle = async (_request, grant) => new Response(grant.approvalLink('specific'));
-  f.options.approval = {
-    async preview() { return '<h2>Preview</h2>'; },
-    async confirm() { return new Response('Completed.'); },
-  };
   const authenticated = await f.choices();
-  const identity = await f.consent(await f.start());
-  for (let i = 1; i < 192; i++) assert.equal((await f.start()).status, 200);
+  const identity = await f.start();
+  for (let i = 1; i < 192; i++) assert.equal((await f.start()).status, 303);
   const calls = f.upstream.calls.length;
   for (let i = 0; i < 3; ++i) assert.equal((await f.start()).status, 400);
   assert.equal(f.upstream.calls.length, calls);
   f.restart();
-  const review = await f.consent(authenticated, ['read']);
-  const delegated = await f.consent(review);
+  const delegated = await f.consent(authenticated, ['Mail.Read']);
   const callback = await f.broker.fetch(f.callback(delegated));
   const token = await f.exchange(new URL(location(callback)).searchParams.get('code'));
   assert.equal(token.status, 200);
   const fresh = await token.json();
   assert.equal((await f.refresh(fresh.refresh_token)).status, 200);
-  const link = await (await f.call(pair.access_token)).text();
-  const login = await f.consent(await f.broker.fetch(new Request(link)));
-  const approval = await f.broker.fetch(f.callback(login));
-  assert.equal(await (await f.consent(approval)).text(), 'Completed.');
-  assert.equal((await f.start({}, pair.access_token)).status, 200);
+  assert.equal((await f.call(pair.access_token)).status, 200);
   assert.equal((await f.start()).status, 400);
   assert.equal((await f.broker.fetch(f.callback(identity))).status, 200);
-  assert.equal((await f.start()).status, 200);
-  for (let i = 2; i < 64; ++i) assert.equal((await f.call(pair.access_token)).status, 200);
-  assert.equal(f.db.sql.exec("SELECT count(*) AS n FROM broker_records WHERE kind!='family'").one().n, 256);
-  assert.equal((await f.call(pair.access_token)).status, 400);
+  assert.equal((await f.start()).status, 303);
   assert.equal((await f.start()).status, 400);
+  assert.equal(f.db.sql.exec("SELECT count(*) AS n FROM broker_records WHERE kind!='family'").one().n, 193);
+});
+
+test('SF7 total admission remains bounded even for authenticated sign-ins', async t => {
+  const f = fixture(t);
+  f.db.sql.exec(`WITH RECURSIVE forms(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM forms WHERE i<255)
+    INSERT INTO broker_records (id, kind, subject, expires) SELECT i, 'browser', 'invited', ? FROM forms`, Date.now() + 10000);
+  assert.equal((await f.choices()).status, 200);
+  assert.equal((await f.start()).status, 400);
+  assert.equal(f.db.sql.exec("SELECT count(*) AS n FROM broker_records").one().n, 256);
 });
 
 test('SF1 a provider decline or failed exchange expires only the bound callback cookie', async t => {
   const f = fixture(t);
-  const otherLogin = await f.consent(await f.start());
+  const otherLogin = await f.start();
   for (const stage of ['identity', 'delegated', 'token']) {
-    const login = await f.consent(stage === 'delegated' ? await f.review(['read']) : await f.start());
+    const login = stage === 'delegated' ? await f.select(['Mail.Read']) : await f.start();
     const callback = f.callback(login);
     const url = new URL(callback.url);
     if (stage !== 'token') {

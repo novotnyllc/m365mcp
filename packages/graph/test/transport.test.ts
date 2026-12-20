@@ -1,0 +1,175 @@
+import assert from "node:assert/strict";
+import test, { type TestContext } from "node:test";
+import { graphRequest, type GraphGrant } from "../src/transport.ts";
+
+const path = "/v1.0/me/messages";
+const origin = "https://graph.microsoft.com";
+const token = "synthetic.delegated.credential";
+const invalid = { code: "invalid_arguments" };
+const readonly = { readOnly: true };
+
+function fixture(t: TestContext, respond: () => Response = () => Response.json({})) {
+  const requests: Request[] = [];
+  let dispatches = 0, live = true, ready = false;
+  const grant: GraphGrant = {
+    scopes: ["User.Read"],
+    async dispatch(prepare) {
+      dispatches++;
+      const start = prepare(token);
+      if (!live) throw Error("revoked");
+      ready = true;
+      const running = start();
+      ready = false;
+      const result = await running;
+      if (!live) throw Error("revoked");
+      return result;
+    },
+  };
+  t.mock.method(globalThis, "fetch", async (request: Request) => {
+    assert.ok(ready);
+    assert.equal(request.headers.get("authorization"), "Bearer " + token);
+    assert.equal(request.redirect, "manual");
+    assert.equal(new URL(request.url).origin, origin);
+    requests.push(request);
+    return respond();
+  });
+  return { grant, requests, revoke() { live = false; }, get calls() { return dispatches; } };
+}
+
+test("delegated native GET preserves query semantics and opaque Graph page links with one fetch per request", async t => {
+  const next = origin + path + "?%24skiptoken=opaque%2B%3D%26%24filter%3D&custom=raw+text";
+  const page = { "@odata.nextLink": next, value: [{ id: "native-id", subject: "📚" }] };
+  const f = fixture(t, () => Response.json(page));
+  const first = await graphRequest(f.grant, { path, query: { $search: '"Project review"', $top: 2, $count: true },
+    headers: { Prefer: 'outlook.body-content-type="text"', ConsistencyLevel: "eventual" } }, undefined, readonly);
+  assert.deepEqual(first.body, page);
+  assert.equal(f.requests.length, 1);
+  const url = new URL(f.requests[0]!.url);
+  assert.deepEqual(Object.fromEntries(url.searchParams), { $search: '"Project review"', $top: "2", $count: "true" });
+  assert.equal(f.requests[0]!.headers.get("prefer"), 'outlook.body-content-type="text"');
+  await graphRequest(f.grant, { path: next });
+  assert.equal(f.requests[1]!.url, next);
+});
+
+test("writes including send invoke the grant once without a per-operation permission list or automatic retry", async t => {
+  const f = fixture(t, () => new Response(null, { status: 202 }));
+  const body = { message: { subject: "Test", body: { content: "Offline" } }, saveToSentItems: false };
+  const result = await graphRequest(f.grant, { method: "POST", path: "/v1.0/me/sendMail", body });
+  assert.deepEqual(result, { status: 202, headers: {}, body: null });
+  assert.equal(f.calls, 1);
+  assert.equal(f.requests.length, 1);
+  const req = f.requests[0]!;
+  assert.equal(req.method, "POST");
+  assert.equal(req.headers.get("content-type"), "application/json");
+  assert.deepEqual(await req.json(), body);
+});
+
+test("Graph evaluates consent and returns native 403 and throttling responses even outside discovery", async t => {
+  const error = { error: { code: "Forbidden", message: "No access" } };
+  let status = 403;
+  const f = fixture(t, () => Response.json(error, { status, headers: {
+    "www-authenticate": token, "set-cookie": token, "retry-after": "1", "request-id": "trace",
+  } }));
+  for (status of [403, 429, 503]) {
+    const response = await graphRequest(f.grant, { method: "PATCH", path: "/beta/someResource/folder",
+      body: { hello: "world" }, headers: { "If-Match": '"item-tag"' } });
+    assert.deepEqual(response, { status, body: error, headers: {
+      "content-type": "application/json", "request-id": "trace", "retry-after": "1",
+    } });
+  }
+  assert.equal(f.calls, 3);
+  assert.equal(f.requests.length, 3);
+});
+
+test("UTF-8 uploads and text, binary and empty results retain the native HTTP status", async t => {
+  let response = new Response("text");
+  const f = fixture(t, () => response);
+  const put = await graphRequest(f.grant, { method: "PUT", path: "/beta/me/drive/root:/Test%20report.txt:/content",
+    headers: { "Content-Type": "text/plain" }, body: "héllo" });
+  assert.equal(put.body, "text");
+  assert.equal(await f.requests[0]!.text(), "héllo");
+  response = new Response(new Uint8Array([255, 1, 2]), { status: 206, headers: { "content-type": "image/jpeg" } });
+  assert.deepEqual((await graphRequest(f.grant, { path: "/v1.0/me/photo/$value" })).body, { base64: "/wEC" });
+  response = new Response(null, { status: 204 });
+  assert.equal((await graphRequest(f.grant, { method: "DELETE", path: path + "/id" })).body, null);
+});
+
+test("alternate origins, ambiguous paths, query overrides and injected headers fail before dispatch", async t => {
+  const f = fixture(t);
+  for (const value of [undefined, null, {}, [], "bad", ...[
+    "//other.test/v1.0/me", "http://graph.microsoft.com/v1.0/me", origin + ".evil.test" + path,
+    origin + "@other.test" + path, "https://acct@graph.microsoft.com" + path, origin + ":443" + path,
+    "/me", "/v1.0/", "/beta//other.test", "/v1.0/../beta/me", "/v1.0/me/%2E%2e/photos",
+    "/v1.0/me\\bad", "/v1.0/%", "/v1.0/me\n", "/v1.0/me#fragment", path + "?%61ccess_token=secret",
+  ].map(path => ({ path })), { path, extra: true }, { path, body: {} }, { path, method: "TRACE" },
+  { path, query: { foo: {} } }, { path, query: { $top: Infinity } }, { path: path + "?a=1", query: { a: 2 } },
+  { path, headers: { "Prefer": "abc\r\nAuthorization: bad" } }, { path, headers: { Prefer: "one", prefer: "two" } },
+  ...["Authorization", "HOST", "proxy-Authorization", "cookie", "X-HTTP-Method-Override", "connection"].map(
+    key => ({ path, headers: { [key]: "override" } })),
+  ]) await assert.rejects(graphRequest(f.grant, value), invalid);
+  assert.equal(f.calls, 0);
+});
+
+test("read-only requests reject writes, bodies, tunneling and sharing redemption", async t => {
+  const f = fixture(t);
+  for (const input of [{ path, body: null }, { path: "/v1.0/$batch" }, { path, query: { _method: "DELETE" } },
+    { path, headers: { Prefer: "respond-async, redeemSharingLinkIfNecessary" } },
+    ...["PUT", "DELETE", "PATCH", "POST"].map(method => ({ method, path }))]) {
+    await assert.rejects(graphRequest(f.grant, input, undefined, readonly), invalid);
+  }
+  assert.equal(f.calls, 0);
+});
+
+test("batches permit relative service routes and safe headers only", async t => {
+  const f = fixture(t);
+  const request = (part: unknown) => graphRequest(f.grant, { path: "/beta/$batch", method: "POST", body: { requests: [part] } });
+  const part = { id: "a", method: "GET", url: "/me" };
+  for (const patch of [{ headers: { Authorization: "bad" } }, { url: "//evil.test" }, { url: "https://evil.test" },
+    { url: "/$batch" }, { url: "/../users" }]) await assert.rejects(request({ ...part, ...patch }), invalid);
+  assert.equal(f.calls, 0);
+  await request(part);
+  assert.equal(f.calls, 1);
+});
+
+test("redirects never forward the credential, disclose Location or return the redirect body", async t => {
+  const f = fixture(t, () => new Response("private", { status: 302, headers: { location: "https://other.test/secret" } }));
+  const result = await graphRequest(f.grant, { path });
+  assert.equal(result.status, 302);
+  assert.doesNotMatch(JSON.stringify(result), /private|secret/);
+  assert.equal(f.requests.length, 1);
+});
+
+test("bearer echo, duplicate JSON and fetch failures remain opaque with no retry", async t => {
+  let response: Response | undefined;
+  const f = fixture(t, () => { if (!response) throw Error("unexpected " + token); return response; });
+  for (response of [undefined, Response.json({ value: token }), new Response(token),
+    new Response('{"a":1,"a":2}', { headers: { "content-type": "application/json" } }),
+    new Response("secret", { headers: { etag: token } })]) {
+    await assert.rejects(graphRequest(f.grant, { path, method: "POST" }), { message: "provider_error" });
+  }
+  assert.equal(f.requests.length, 5);
+});
+
+test("oversized inputs and streaming outputs fail without truncating or replaying a write", async t => {
+  let cancelled = false;
+  const f = fixture(t, () => new Response(new ReadableStream({
+    pull(c) { c.enqueue(new Uint8Array(24 * 1024)); },
+    cancel() { cancelled = true; },
+  })));
+  await assert.rejects(graphRequest(f.grant, { path, method: "POST", body: "🪴".repeat(65536) }), { code: "too_large" });
+  assert.equal(f.calls, 0);
+  await assert.rejects(graphRequest(f.grant, { path, method: "POST" }), { code: "too_large" });
+  assert.equal(f.requests.length, 1);
+  assert.ok(cancelled);
+});
+
+test("abort and revoked grants stop dispatch or release", async t => {
+  const abort = new AbortController();
+  const f = fixture(t, () => { f.revoke(); return Response.json({ value: "must not release" }); });
+  abort.abort();
+  await assert.rejects(graphRequest(f.grant, { path }, abort.signal), { code: "timeout" });
+  assert.equal(f.calls, 0);
+  await assert.rejects(graphRequest(f.grant, { path }), /revoked/);
+  await assert.rejects(graphRequest(f.grant, { path }), /revoked/);
+  assert.equal(f.requests.length, 1);
+});

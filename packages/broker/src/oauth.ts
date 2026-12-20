@@ -6,8 +6,8 @@ import { Authority, type BrokerOptions } from './grants.ts';
 import type { BrokerEnv } from './state.ts';
 
 export type { Identity } from './entra.ts';
-export type { BrokerOptions, Eligible, Grant, Right } from './grants.ts';
-export type { BrokerEnv } from './state.ts';
+export type { BrokerOptions, Grant, Scope } from './grants.ts';
+export type { BrokerEnv, Policy, Tenant } from './state.ts';
 
 const resourceMetadata = '/.well-known/oauth-protected-resource';
 const discovery = resourceMetadata + '/mcp';
@@ -61,16 +61,12 @@ export class Broker {
   constructor(storage: DurableObjectStorage, env: BrokerEnv, options: BrokerOptions) {
     this.#authority = new Authority(storage, env, options);
     this.#resource = env.ISSUER + '/mcp';
-    options.expire?.(Date.now());
   }
 
   async alarm() {
-    const { vault, options } = this.#authority;
-    vault.storage.transactionSync(() => {
-      vault.cleanup();
-      options.expire?.(Date.now());
-    });
-    await vault.schedule(options.nextExpiry?.());
+    const { vault } = this.#authority;
+    vault.storage.transactionSync(() => vault.cleanup());
+    await vault.schedule();
     await this.#authority.signals.alarm();
   }
 
@@ -128,24 +124,14 @@ export class Broker {
     }
   }
 
-  // Trusted integration only. No URL parameter, cookie or public route can select an existing grant.
-  authorizeReplacement(request: Request, priorAccess: string) {
-    return this.#serve(request, priorAccess);
-  }
-
-  fetch(request: Request) {
-    return this.#serve(request);
-  }
-
-  async #serve(request: Request, priorAccess?: string) {
+  async fetch(request: Request) {
     const { issuer, vault, options, signals } = this.#authority;
     const url = new URL(request.url);
     const path = url.pathname;
     let browser: Browser | undefined;
     try {
       requireValid(url.origin === issuer && !url.username && !url.password && !url.hash && request.url.length <= 16384);
-      requireValid(priorAccess === undefined || path === '/authorize');
-      requireValid(!url.search || ['/authorize', '/oauth/callback', '/approve'].includes(path));
+      requireValid(!url.search || ['/authorize', '/oauth/callback'].includes(path));
       browser = new Browser(this.#authority, request, url);
       let response: Response;
       switch (path) {
@@ -163,10 +149,7 @@ export class Broker {
           requireValid(request.method === 'GET');
           return protect(Response.json(metadata(issuer)));
         case '/authorize':
-          response = browser.start(priorAccess);
-          break;
-        case '/approve':
-          response = browser.approve();
+          response = browser.start();
           break;
         case '/oauth/consent':
           response = await browser.post();
@@ -186,7 +169,7 @@ export class Broker {
           return protect(new Response(null, { status: 404 }));
       }
       await signals.flush();
-      await vault.schedule(options.nextExpiry?.());
+      await vault.schedule();
       try {
         browser.release?.();
       } catch (error) {
@@ -199,14 +182,14 @@ export class Broker {
       if (path === '/oauth/callback' && !url.searchParams.has('admin_consent') &&
         !browser?.expiredCallbackCookie && error instanceof Denied) signals.count('callback_binding');
       await signals.flush();
-      if (['/authorize', '/approve', '/oauth/consent', '/oauth/callback'].includes(path) && wantsHTML(request)) {
+      if (['/authorize', '/oauth/consent', '/oauth/callback'].includes(path) && wantsHTML(request)) {
         const denied = error instanceof Denied;
         const language = request.headers.get('Accept-Language');
         const text = messages(language);
         return protect(screen({
           stage: 'error', name: options.name, subtitle: options.subtitle, language, status: denied ? 400 : 503,
           title: denied ? text.invalid : text.outage,
-          content: `<p>${denied ? text.invalidHelp : text.outageHelp}</p><p>${text.recovery}</p><p>${text.removalReminder}</p>
+          content: `<p>${denied ? text.invalidHelp : text.outageHelp}</p><p>${text.recovery}</p>
             <p><code>${denied ? 'invalid_request' : 'temporarily_unavailable'}</code></p>`,
         }), browser?.expiredCallbackCookie);
       }

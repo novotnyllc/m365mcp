@@ -1,0 +1,64 @@
+import { Broker, type BrokerEnv } from "@m365mcp/broker/src/oauth.ts";
+import { Signals } from "@m365mcp/broker/src/signals.ts";
+import { localeFor } from "@m365mcp/broker/src/messages.ts";
+import { handle, scopes, serverInfo, type BackendBindings } from "./backend.ts";
+
+const graphAppId = "00000003-0000-0000-c000-000000000000";
+
+const consent = {
+  es: {
+    read: { label: "Leer el ejemplo", description: "Lee un único ejemplo que siempre devuelve «sample»." },
+    write: { label: "Simular una escritura", description: "Envía el valor de prueba «probe» al ejemplo. No se modifica ningún dato." },
+  },
+  ja: {
+    read: { label: "サンプルを読み取る", description: "読み取れるのは「sample」という固定の値だけです。" },
+    write: { label: "書き込みをシミュレートする", description: "テスト用の値「probe」を送信します。データは変更されません。" },
+  },
+};
+
+interface Env extends BrokerEnv, BackendBindings {
+  BROKER: DurableObjectNamespace;
+  BACKEND_APP_ID: string;
+}
+
+export class ExampleAuthority implements DurableObject {
+  private readonly broker: Broker;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(env.BACKEND_APP_ID)
+      || env.BACKEND_APP_ID === env.ENTRA_CLIENT_ID || env.BACKEND_APP_ID === graphAppId
+      || !env.BACKEND || !env.BACKEND_OIDC) {
+      throw Error("Invalid backend configuration");
+    }
+    const signals = new Signals(ctx.storage);
+    this.broker = new Broker(ctx.storage, env, {
+      signals,
+      name: serverInfo.title,
+      describeChoice(scope, language) {
+        const locale = localeFor(language);
+        if (locale === "en") return scope;
+        const text = consent[locale];
+        if (scope.id === "Fixture.Read") return text.read;
+        if (scope.id === "Fixture.Write") return text.write;
+        return scope;
+      },
+      audience: "api://" + env.BACKEND_APP_ID,
+      scopes,
+      handle: (request, grant) => handle(request, grant, env, signals),
+    });
+  }
+
+  fetch(request: Request) {
+    return this.broker.fetch(request);
+  }
+
+  alarm() {
+    return this.broker.alarm();
+  }
+}
+
+export default {
+  fetch(request, env) {
+    return env.BROKER.getByName("authority").fetch(request);
+  },
+} satisfies ExportedHandler<Env>;

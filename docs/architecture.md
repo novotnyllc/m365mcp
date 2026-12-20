@@ -1,114 +1,45 @@
 # Architecture
 
-The repository contains two deployables. The Productivity Connector for Microsoft 365 calls Microsoft Graph. Scope Ferry calls one private MCP backend and ships with a synthetic sample. Both use the same [broker](../packages/broker) code, and each installation has its own Worker, storage, keys, policy and Entra registration. See the [README](../README.md) for an introduction.
+The Productivity Connector for Microsoft 365 is one Cloudflare Worker with one SQLite Durable Object. It signs users in with Microsoft Entra ID, stores each user's delegated tokens encrypted, and forwards Graph requests on their behalf.
 
-## Components and trust boundaries
+## Components
 
 ```mermaid
 flowchart TB
     subgraph Device["User device"]
-        Client["MCP client"]
+        Client["MCP client and model"]
         Browser["Browser"]
     end
-    subgraph Cloudflare["Cloudflare account of the operator"]
+    subgraph Cloudflare["Operator's Cloudflare account"]
         Worker["Connector Worker"]
-        Store[("SQLite Durable Object with encrypted grants")]
-        Keys["Native secret bindings for state keys and policy"]
-        Oidc["Workers OIDC token issuer"]
+        Store[("Durable Object with encrypted grants")]
+        Secrets["Secret bindings for storage keys and policy"]
+        Oidc["Workers OIDC issuer"]
     end
-    subgraph Microsoft["Microsoft Entra ID"]
-        Registration["Application registration with a federated credential"]
-        Consent["Tenant or individual delegated consent"]
+    subgraph Microsoft
+        Entra["Entra ID registration with a federated credential"]
+        Graph["Microsoft Graph"]
     end
-    Resource["Microsoft Graph or the private MCP backend"]
     Client -->|"opaque MCP bearer"| Worker
-    Browser -->|"sign-in, choices and approvals"| Worker
+    Browser -->|"sign-in and scope selection"| Worker
     Worker --- Store
-    Keys -.-> Worker
-    Oidc -->|"short-lived Worker assertion"| Worker
-    Worker -->|"assertion in place of a client secret"| Registration
-    Consent -->|"upper limit on scopes"| Registration
-    Registration -->|"delegated token for selected scopes"| Worker
-    Worker -->|"reviewed operation only"| Resource
+    Secrets -.-> Worker
+    Oidc -->|"short-lived assertion"| Worker
+    Worker -->|"assertion in place of a secret"| Entra
+    Entra -->|"delegated token"| Worker
+    Worker -->|"one request"| Graph
 ```
-
-| Element | Productivity Connector for Microsoft 365 | Scope Ferry |
-| --- | --- | --- |
-| Source | [apps/m365](../apps/m365) | [apps/scope-ferry](../apps/scope-ferry) |
-| Entra display name | Productivity Connector | Sample Workspace, a synthetic name for the sample |
-| Resource | Microsoft Graph v1.0 with pinned routes | One private Worker reached through a service binding |
-| Extra Worker identity | None | A second OIDC assertion that the backend verifies |
-| Operation list | A [build-time selection](#build-time-selections) | [Backend policy](../apps/scope-ferry/src/backend.ts) |
-
-Publisher information is recorded in the Entra publisher field. It is separate from both display names.
-
-## Build-time selections
-
-The operation list of the Productivity Connector is fixed when the Worker is built. Two entry points exist.
-
-```mermaid
-flowchart TB
-    Registry["Reviewed reads and changes in packages/graph"]
-    Registry --> Mail["Default mail catalog"]
-    Registry --> Release["Expanded release selection"]
-    Mail --> Index["src/index.ts, the configured entry point"]
-    Release --> Opt["src/release.ts, an opt-in entry point"]
-    Release --> Generator["release-policy.mjs"]
-    Generator --> Json["JSON inventory with fingerprints"]
-    Release --> Installer["setup-entra.ts with the release manifest"]
-    Json -. scope fingerprint must match .- Installer
-```
-
-| Selection | Entry point | Groups |
-| --- | --- | --- |
-| Default | [src/index.ts](../apps/m365/src/index.ts) | Outlook mail with six choices |
-| Expanded | [src/release.ts](../apps/m365/src/release.ts) | Calendar, Excel, Files, Mail, Meetings, OneNote, People, SharePoint, Tasks and Teams |
-
-The [compiled selection](../apps/m365/src/release-selection.ts) is the only input to the expanded entry point, the [policy generator](../apps/m365/scripts/README.md) and the release manifest of the [setup script](../scripts/setup-entra.ts). A request, a binding or a tenant policy can narrow what a connection may do. None of them can add an operation. The checked-in [Worker configuration](../apps/m365/wrangler.jsonc) names the default entry point, and [setup](setup.md) describes the release manifest as an offline candidate.
-
-The generator needs no account or network. Its inventory describes what a build could request. It cannot show that a deployment exists, that a tenant approved anything or what a user selected.
-
-## Credentials
 
 | Credential | Held by | Purpose |
 | --- | --- | --- |
-| Opaque MCP bearer | The MCP client | Selects one grant on one connector. It carries no Microsoft token |
-| Workers OIDC assertion | Issued to the Worker at run time | Authenticates the Worker to Entra through a federated credential |
-| Delegated access and refresh tokens | The encrypted grant store | Reach Graph or the pinned backend for one user. The MCP client never receives them |
-| State keys and policy | Native Worker secret bindings | Encrypt stored state and list invited tenants and members |
+| Opaque MCP bearer | The MCP client | Selects one connection. It carries no Microsoft token |
+| Workers OIDC assertion | The Worker, at run time | Authenticates the Worker to Entra |
+| Delegated access and refresh tokens | The encrypted grant store | Call Graph for one user. No tool returns them |
+| Storage keys and policy | Worker secret bindings | Encrypt stored state and list invited tenants, members and allowed scopes |
 
-The application registration has no password or certificate, and the repository contains no credential. The MCP client is a public client. The connector accepts two pinned client identifiers with PKCE and a loopback callback, described under [Clients](#clients). Dynamic client registration is disabled. Details are in [client qualification](clients.md).
+The application registration has no password or certificate, and the repository contains no credential.
 
-## Clients
-
-The broker accepts exactly two client identifiers. Both are fixed in the [broker source](../packages/broker/src/clients.ts). A client cannot register itself, and the broker never fetches a metadata document that a caller names.
-
-```mermaid
-flowchart LR
-    Codex["Codex"] --> Pin{"Identifier matches one of two pins"}
-    Check["Connection check"] --> Pin
-    Other["Any other identifier"] --> Pin
-    Pin -->|no| Denied["Rejected before sign-in"]
-    Pin -->|yes| Review["User signs in and reviews choices on a page that names the client"]
-    Review --> Grant["Grant bound to that client identifier"]
-```
-
-| Property | Codex | Connection check |
-| --- | --- | --- |
-| Identifier | `https://chatgpt.com/oauth/codex/client.json` | The issuer origin followed by `/clients/connection-check.json`, a document the broker serves |
-| Use | Ordinary connections | A short check of the sign-in and token path by an operator |
-| Loopback redirect | `127.0.0.1` or `localhost` with a port | `127.0.0.1` with a port |
-| Longest grant life | 90 days, and 30 days without use | 2 hours from the code exchange. Refreshing never extends it |
-| Stored credential digests | The original form | A separate form that includes the client identifier |
-| Rollback to a build that knows only Codex | Grants remain, subject to current policy | Grants are retired during activation and need fresh consent after a later upgrade |
-
-Both clients are native public clients that request the single scope `mcp`. Both use S256 PKCE, an exact redirect match, the same resource, a code valid for at most 60 seconds, access tokens of at most 15 minutes and a rotating refresh token. Neither receives extra rights. The choices a connection can use come only from tenant policy and the user's selection.
-
-Each grant belongs to the client that obtained it. Codes, access tokens and refresh tokens are looked up through digests tied to that client, so a credential presented under the other identifier is unknown. Replacement requires proof of a grant held by the same client, and revocation applies to the presenting client's own credential.
-
-**A client identifier is a name, and it is self-declared.** Both identifiers are public, and any local process can present either one. Matching a pin shows only that the request uses an identifier the broker recognizes. It does not authenticate the software, and it grants nothing. Access comes from the invited user signing in with Microsoft, reading the consent page that names the client and confirming specific choices. A person should continue only when they started that sign-in themselves.
-
-## Sign-in, choices and one approved change
+## Sign-in
 
 ```mermaid
 sequenceDiagram
@@ -117,67 +48,76 @@ sequenceDiagram
     participant Client as MCP client
     participant Worker as Connector Worker
     participant Entra as Microsoft Entra ID
-    participant Resource as Graph or backend
-
-    Note over Client,Worker: Connect
-    Client->>Worker: Authorization request with PKCE for scope mcp
-    Worker->>Entra: Sign-in for identity only
-    Entra-->>Worker: Tenant and member identity
+    Client->>Worker: Authorization request with PKCE
+    Worker->>Entra: Sign-in for identity
+    Entra-->>Worker: Tenant and member
     Worker->>Worker: Check invitation and tenant policy
-    Worker-->>User: Choices, all off
-    User->>Worker: Confirm selected choices
-    Worker->>Entra: Request only the selected delegated scopes
-    Entra-->>Worker: Authorization code at the registered callback
-    Worker->>Entra: Redeem code with a Workers OIDC assertion
+    Worker-->>User: One page of scopes, all off
+    User->>Worker: Select scopes and choose Connect
+    Worker->>Entra: Request those scope names and the protocol scopes
+    Entra-->>Worker: Authorization code
+    Worker->>Entra: Redeem with a Workers OIDC assertion
     Entra-->>Worker: Delegated tokens
-    Worker->>Worker: Encrypt and store the grant
+    Worker->>Worker: Require returned scopes to equal the request, then encrypt and store
     Worker-->>Client: Code, then an opaque MCP bearer
-
-    Note over Client,Resource: Read
-    Client->>Worker: Call a reviewed read
-    Worker->>Worker: Check grant, right and arguments
-    Worker->>Resource: Fixed request with the delegated token
-    Resource-->>Worker: Result
-    Worker-->>Client: Projected fields only
-
-    Note over User,Resource: Change
-    Client->>Worker: Propose one exact change
-    Worker-->>Client: Review link
-    User->>Worker: Sign in, inspect and approve once
-    Worker->>Worker: Recheck target and access
-    Worker->>Resource: Dispatch once
-    Client->>Worker: Request the receipt
 ```
 
-The steps under Change apply to the Productivity Connector. Scope Ferry forwards each authorized call with a fresh Worker assertion, and its backend verifies the Worker and the user independently. The [Scope Ferry guide](scope-ferry.md#verify-the-private-contract) shows that exchange.
+The Worker names the selected Graph scopes, together with `openid`, `profile` and `offline_access`, at authorization, at the code exchange and at each refresh. It does not narrow the token. Only the [setup script](setup.md#grant-consent) uses `.default` for the one-time admin consent link. Microsoft can return more than was requested, because a token can carry [previously granted permissions](https://learn.microsoft.com/en-us/entra/architecture/authorize-applications-resources-workloads) for the same person and application. The Worker accepts a token when every requested scope is present and every returned Graph scope is in the tenant's configured list. The connection then has every scope in the token, and `microsoft365_discover` reports them.
 
-## Three limits on access
+## A request
 
 ```mermaid
-flowchart LR
-    Reviewed["Reviewed list in the registration"] --> Approved["Tenant or individual consent"]
-    Approved --> Selected["Choices switched on for this connection"]
-    Selected --> Exact["Exact approval for each change"]
+sequenceDiagram
+    participant Client as MCP client
+    participant Worker as Connector Worker
+    participant Graph as Microsoft Graph
+    Client->>Worker: microsoft365_execute with method, path, query, headers and body
+    Worker->>Worker: Check the connection, invitation and policy
+    Worker->>Worker: Validate the path, headers and size
+    Worker->>Graph: One request with the user's token
+    Graph-->>Worker: Status, headers and body
+    Worker-->>Client: The same status and body, without tokens
 ```
+
+The Worker sends each request once and never retries. It does not interpret the request beyond these checks. Microsoft Graph decides whether the user's scopes and the user's own permissions allow it.
+
+## What limits access
 
 | Limit | Set by | Effect |
 | --- | --- | --- |
-| Reviewed list | The build-time selection and the application registration | Bounds the scopes the software can ever request. There is no free-form scope option |
-| Tenant approval | A tenant administrator, once for each client application | Approves the whole reviewed list for the organization. It switches nothing on |
-| Individual consent | One member | Keeps Microsoft consent with that member when organization-wide approval is unwanted |
-| Local choices | The user, for each connection | Start off. Only selected scopes are requested, and a broader returned token adds no rights |
-| Exact approval | The user, for each proposed change | Covers one target and one set of arguments, once, within ten minutes |
+| Registered permissions | The application registration | The full list of Graph scopes the software can ever request |
+| Consent | A tenant administrator or, where the tenant allows it, the user | Microsoft's approval of those scopes for the organization or person |
+| Tenant policy | The operator | Invited tenants and members, and the scopes each tenant's connections may hold |
+| Selected scopes | The user, for each connection | The scopes requested for this connection. Microsoft can add earlier grants, so this is a request and the token decides |
+| The user's own access | Microsoft 365 | Graph returns only what this person can already reach |
 
-Tenant approval and local choices are independent. Removing a local choice leaves tenant consent in place, and tenant consent never selects a choice for a user. The operator also lists the invited tenants and members in private policy. An approved organization can therefore still be limited to one invited member. See [setup](setup.md#choose-the-authorization-boundary), [individual consent](individual-consent.md) and [consent and approval](consent.md).
+The connector adds no per-operation rules and no approval step for writes. The MCP client decides when to ask the user before a write.
 
-## Federation with Microsoft Entra ID
+## Clients
 
-Each Worker has a Cloudflare [OIDC token binding](https://developers.cloudflare.com/workers/configuration/federated-credentials/oidc-tokens/) with the audience `api://AzureADTokenExchange`. The application registration holds one [federated identity credential](https://learn.microsoft.com/en-us/graph/api/resources/federatedidentitycredential) pinned to the Cloudflare account issuer and the exact production Worker subject. At token exchange the Worker presents a fresh assertion where a confidential client would present a secret. Setup pins the production Worker subject, which excludes preview deployments.
+The broker accepts exactly two client identifiers, fixed in the [broker source](../packages/broker/src/clients.ts). A client cannot register itself, and the broker fetches no client metadata named by a caller.
 
-The [setup script](../scripts/setup-entra.ts) creates the registration and the credential through a reviewed, digest-pinned plan. It never writes consent. The procedure is in [Enroll a closed deployment](setup.md).
+| Property | Codex | Connection check |
+| --- | --- | --- |
+| Identifier | `https://chatgpt.com/oauth/codex/client.json` | The issuer origin followed by `/clients/connection-check.json` |
+| Use | Ordinary connections | A short operator check of the sign-in and token path |
+| Loopback redirect | `127.0.0.1` or `localhost` with a port | `127.0.0.1` with a port |
+| Longest connection life | 90 days, and 30 days without use | 2 hours from the code exchange |
 
-## What these diagrams leave unproven
+Both use S256 PKCE, an exact redirect match, a code valid for at most 60 seconds, access tokens of at most 15 minutes and a rotating refresh token. Credentials are bound to the client that obtained them.
 
-The diagrams describe the design in this repository. Tests run against synthetic identity providers and synthetic data. Live federation, tenant consent, client routing and backend ingress need verification in each installation. The [client](clients.md), [Scope Ferry](scope-ferry.md) and [security](../SECURITY.md) guides list the checks that remain pending.
+A client identifier is a public, self-declared name. Matching one authenticates nothing. Access comes from the invited user signing in and confirming scopes on a page that names the client.
 
-The diagrams use Mermaid shapes and plain labels. No Microsoft or Azure icon files are included in this repository.
+## Discovery metadata
+
+The discovery index pairs Microsoft Graph OpenAPI methods and paths with delegated work account permissions (`DelegatedWork`). For default drives, the generator also checks equivalent path templates against the permission data. Discovery filters the index by the scopes Microsoft returned for the connection. Execution goes directly to Graph.
+
+To refresh the index offline, put `devx-permissions.json`, `v1.0.yaml` and `beta.yaml` from the [Microsoft sources](../THIRD-PARTY-NOTICES.md) in one directory. When updating an input, review its revision and SHA-256 pin in the [generator](../packages/graph/generate.mjs). Run `node packages/graph/generate.mjs <directory>` from the repository root, review the changes and run `npm test`. Normal builds use the checked-in index.
+
+## Optional JavaScript reads
+
+A build can include an isolated interpreter that runs a short program making GET requests through the same request path. The default build leaves it out entirely. See [JavaScript reads](programs.md).
+
+## What this leaves unproven
+
+These diagrams describe the code in this repository. Tests use synthetic identity providers and synthetic data. Federation, consent and client behavior need verification in each installation.

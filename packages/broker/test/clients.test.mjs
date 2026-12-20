@@ -10,14 +10,14 @@ const check = issuer + '/clients/connection-check.json';
 const codex = auth.client_id;
 const native = { client_id: check };
 
-async function checkReview(f, selected, prior) {
-  const login = await f.consent(await f.start(native, prior));
+async function checkSelection(f, selected) {
+  const login = await f.start(native);
   const page = await f.broker.fetch(f.callback(login));
   return f.consent(page, selected);
 }
 
-async function checkCode(f, selected = ['read'], prior) {
-  const login = await f.consent(await checkReview(f, selected, prior));
+async function checkCode(f, selected = ['Mail.Read']) {
+  const login = await checkSelection(f, selected);
   const callback = await f.broker.fetch(f.callback(login));
   const url = new URL(location(callback));
   assert.equal(url.origin + url.pathname, auth.redirect_uri);
@@ -26,8 +26,8 @@ async function checkCode(f, selected = ['read'], prior) {
   return url.searchParams.get('code');
 }
 
-async function connect(f, selected, prior) {
-  const response = await f.exchange(await checkCode(f, selected, prior), native);
+async function connect(f, selected) {
+  const response = await f.exchange(await checkCode(f, selected), native);
   assert.equal(response.status, 200);
   return response.json();
 }
@@ -60,8 +60,8 @@ test('SF1 the issuer serves one exact public native document, independent of hos
   assert.equal(f.upstream.calls.length, 0);
   for (const port of [1, 65535]) {
     const start = await f.start({ ...native, redirect_uri: 'http://127.0.0.1:' + port + '/callback' });
-    assert.equal(start.status, 200);
-    const cancel = await f.consent(start, [], 'cancel');
+    assert.equal(start.status, 303);
+    const cancel = await f.consent(await f.broker.fetch(f.callback(start)), [], 'cancel');
     const url = new URL(location(cancel));
     assert.equal(url.port, String(port));
     assert.equal(url.searchParams.get('error'), 'access_denied');
@@ -80,7 +80,6 @@ for (const [client_id, wrong] of [[check, codex], [codex, check]]) {
     const calls = f.upstream.calls.length;
     assert.equal((await f.exchange(code, { client_id: wrong })).status, 400);
     assert.equal((await f.refresh(pair.refresh_token, { client_id: wrong })).status, 400);
-    assert.equal((await f.start({ client_id: wrong }, pair.access_token)).status, 400);
     assert.equal(f.upstream.calls.length, calls);
     const renewed = await (await f.refresh(pair.refresh_token, { client_id })).json();
     assert.equal((await f.refresh(pair.refresh_token, { client_id: wrong })).status, 400);
@@ -94,7 +93,7 @@ for (const [client_id, wrong] of [[check, codex], [codex, check]]) {
   });
 }
 
-test('SF8 new pins cannot take over existing consent and disjoint replacement remains revocable', async t => {
+test('SF1 pinned clients cannot take over each other’s grants via client-supplied headers', async t => {
   const f = fixture(t);
   f.options.handle = async (_, grant) => Response.json({ id: grant.clientId, lineage: grant.lineage });
   const a = await f.connect();
@@ -105,74 +104,17 @@ test('SF8 new pins cannot take over existing consent and disjoint replacement re
   assert.equal(first.id, codex);
   assert.equal(second.id, check);
   assert.notEqual(first.lineage, second.lineage);
-  const interim = await checkCode(f, ['send'], b.access_token);
   await f.revoke(b.refresh_token, codex);
-  const successor = await (await f.exchange(interim, native)).json();
-  assert.deepEqual(await get(successor), second);
-  assert.equal((await f.call(b.access_token)).status, 401);
-  const pending = await checkCode(f, ['read'], successor.access_token);
-  await f.revoke(successor.refresh_token, check);
+  assert.deepEqual(await get(b), second);
+  await f.revoke(b.refresh_token, check);
   f.restart();
-  assert.equal((await f.exchange(pending, native)).status, 400);
+  assert.equal((await f.call(b.access_token)).status, 401);
   assert.deepEqual(await get(a), first);
-});
-
-test('SF1 approval links and revocation receipts use only the authenticated pin', async t => {
-  const f = fixture(t);
-  f.options.handle = async (_, grant) => new Response(grant.approvalLink('ref'));
-  f.options.approval = {
-    async preview(_, grant) { assert.equal(grant.clientId, check); return '<h2>Confirm</h2>'; },
-    async confirm(_, grant) { assert.equal(grant.clientId, check); return new Response('Completed.'); },
-  };
-  const b = await connect(f);
-  const headers = { Accept: 'text/html', 'Accept-Language': 'ja-JP' };
-  const link = await (await f.call(b.access_token)).text();
-  const start = await f.broker.fetch(new Request(link, { headers }));
-  const login = await f.consent(start);
-  const page = await f.broker.fetch(f.callback(login));
-  const outcome = await f.consent(page, [], 'allow', headers);
-  const receipt = await f.consent(await checkReview(f, [], b.access_token), [], 'allow', headers);
-  for (const response of [start, page, outcome, receipt]) {
-    const html = await response.clone().text();
-    assert.match(html, /Connection check/);
-    assert.doesNotMatch(html, /Codex|chatgpt\.com/);
-  }
-  assert.equal((await f.call(b.access_token)).status, 401);
-  const stale = await f.broker.fetch(new Request(link, { headers }));
-  assert.doesNotMatch(await stale.text(), /Codex|Connection check/);
-});
-
-test('SF5 legacy single-client grants remain pinned and carry no authority into a new registration', async t => {
-  const f = fixture(t);
-  const legacy = await f.connect();
-  const fresh = await connect(f);
-  const vault = new Vault(f.db, f.env, f.options.audience, new Signals(f.db));
-  const family = vault.read('family', vault.token(digest(legacy.access_token)).lineage);
-  const next = vault.read('family', (await (await f.call(fresh.access_token)).json()).lineage);
-  assert.equal(vault.token(digest(fresh.access_token)), undefined);
-  assert.equal(vault.token(digest(fresh.refresh_token)), undefined);
-  assert.notEqual(next.frozen[0][1], family.frozen[0][1]);
-  delete family.clientId;
-  const contracts = f.rights.map(({ id, revision, effect, limits, mode, scopes }) =>
-    [id, digest(JSON.stringify([revision, effect, limits, mode, scopes, f.options.baseScopes]))]);
-  family.policy = digest(JSON.stringify([f.policy, contracts]));
-  vault.put('family', family.lineage, family, family);
-  f.restart();
-  assert.equal(vault.read('family', family.lineage).clientId, codex);
-  assert.equal((await f.refresh(legacy.refresh_token, native)).status, 400);
-  assert.equal((await f.refresh(legacy.refresh_token)).status, 200);
-  next.clientId = 'https://invalid.example/unknown';
-  vault.put('family', next.lineage, next, next);
-  f.restart();
-  assert.equal((await f.call(fresh.access_token)).status, 401);
-  assert.equal(vault.read('family', next.lineage), undefined);
 });
 
 test('SF1 no implicit client for protected progress, absent request IDs or unrecognized family versions', async t => {
   const f = fixture(t);
-  for (const stage of ['start', 'choices', 'review', 'confirm', 'outcome']) {
-    assert.throws(() => screen({ stage, name: 'Sample', title: 'Sample', content: '' }));
-  }
+  assert.throws(() => screen({ stage: 'choices', name: 'Sample', title: 'Sample', content: '' }));
   const query = new URLSearchParams(auth);
   query.delete('client_id');
   assert.equal((await f.broker.fetch(new Request(issuer + '/authorize?' + query))).status, 400);
@@ -189,19 +131,17 @@ test('SF1 no implicit client for protected progress, absent request IDs or unrec
 
 test('SF1 duration and local operator warning appear only for Connection check in every locale', async t => {
   const f = fixture(t);
-  for (const [language, startCopy, reviewCopy] of [
-    ['en', 'Only continue if you started this check.', 'Renewal cannot extend the two-hour limit.'],
-    ['es', 'Continúa solo si iniciaste esta comprobación.', 'La renovación no amplía el límite de dos horas.'],
-    ['ja', 'ご自身で接続確認を開始した場合のみ続行してください。', '更新しても最長 2 時間の制限は延長されません。'],
+  for (const [language, warning, connect] of [
+    ['en', 'Only continue if you started this check.', 'Connect'],
+    ['es', 'Continúa solo si iniciaste esta comprobación.', 'Conectar'],
+    ['ja', 'ご自身で接続確認を開始した場合のみ続行してください。', '接続'],
   ]) {
-    const headers = { 'Accept-Language': language };
     for (const client_id of [codex, check]) {
-      const start = await f.broker.fetch(new Request(issuer + '/authorize?' + new URLSearchParams({ ...auth, client_id }), { headers }));
-      const intro = await start.clone().text();
-      assert.equal(intro.includes('<p class="warning">' + startCopy), client_id === check);
-      const choices = await f.broker.fetch(f.callback(await f.consent(start)));
-      const review = await f.consent(choices, ['read'], 'allow', headers);
-      assert.equal((await review.text()).includes(reviewCopy), client_id === check);
+      const callback = f.callback(await f.start({ client_id }));
+      callback.headers.set('Accept-Language', language);
+      const html = await (await f.broker.fetch(callback)).text();
+      assert.equal(html.includes(warning), client_id === check);
+      assert.ok(html.includes('value="allow">' + connect));
     }
   }
 });

@@ -79,7 +79,7 @@ function fixture(t: TestContext, audience = graph) {
     }).setProtectedHeader({ alg: "RS256", kid: provider.kid }).sign(provider.signer);
     return Response.json({
       id_token, token_type: "Bearer", access_token: "opaque-access", refresh_token: "refresh",
-      expires_in: 3600, scope: "openid profile " + reviewed.map(s => audience + "/" + s).join(" "),
+      expires_in: 3600, scope: body.get("scope"),
       ...provider.fields,
     }, { status: provider.status });
   });
@@ -110,6 +110,7 @@ test("a second allowed organization gets its own authority, signing keys and rev
   const alternate = { ...config, tenants: { ...config.tenants, [other]: ["Mail.Read"] } };
   const leg = { ...second, identity: secondIdentity, scopes: ["Mail.Read"] };
   provider.claims = { tid: other, iss: login + other + "/v2.0" };
+  provider.fields.scope = "Mail.Read User.Read";
   await assert.rejects(redeem(alternate, leg, "code", verifier), failure);
   provider.fields.scope = "Mail.Read";
   const { credential } = await redeem(alternate, leg, "code", verifier);
@@ -169,7 +170,7 @@ test("fresh assertions, opaque Graph access, narrowed refresh and rotation witho
   assert.equal(credential.accessToken, "opaque-access");
   assert.deepEqual(credential.scopes, second.scopes);
   provider.claims = { nonce: undefined };
-  provider.fields = { refresh_token: "rotation", scope: "Mail.Read Calendars.Read User.Read" };
+  provider.fields = { refresh_token: "rotation", scope: "Mail.Read" };
   const narrowed = await renew(config, identity, credential, ["Mail.Read"]);
   assert.deepEqual(narrowed.scopes, ["Mail.Read"]);
   assert.equal(narrowed.refreshToken, "rotation");
@@ -200,7 +201,7 @@ test("a distinct backend accepts its own qualified and bare scopes only", async 
   assert.equal(calls[0]?.body.get("scope"), backend + "/Fixture.Read openid profile offline_access");
   provider.fields = { scope: "Fixture.Read" };
   assert.deepEqual((await renew(config, identity, credential, leg.scopes)).scopes, leg.scopes);
-  for (const scope of [graph + "/Fixture.Read", "Fixture.Read User.Read", "Fixture.Write", undefined]) {
+  for (const scope of ["Fixture.Read Fixture.Write", graph + "/Fixture.Read", "Fixture.Read User.Read", "Fixture.Write", undefined]) {
     provider.fields = { scope };
     await assert.rejects(renew(config, identity, credential, leg.scopes), InteractionRequired);
     await assert.rejects(redeem(config, leg, "code", verifier), failure);

@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { opaque } from '../src/clients.ts';
-import { Keyring } from '../src/state.ts';
-import { fixture, location, oid, other, tid } from './flow.mjs';
+import { Signals } from '../src/signals.ts';
+import { Keyring, Vault } from '../src/state.ts';
+import { fixture, oid, other, tid } from './flow.mjs';
 
 const day = 86_400_000;
 function clock(t) {
@@ -24,7 +25,7 @@ test('SF3 permits unpinned bootstrap only while there are no invitations', async
   const invited = f.tenant.invited;
   f.tenant.invited = [];
   f.restart();
-  const response = await f.consent(await f.start());
+  const response = await f.start();
   assert.equal(response.headers.has('Location'), false);
   assert.equal(f.upstream.calls.length, 0);
   f.env.ENTRA_OIDC_ISSUER = ENTRA_OIDC_ISSUER;
@@ -61,7 +62,7 @@ test('SF5 code, browser, earlier upstream, access, idle and absolute expiry at e
   const f = fixture(t);
   const browser = await f.start();
   advance(600_000);
-  assert.equal((await f.consent(browser)).status, 400);
+  assert.equal((await f.broker.fetch(f.callback(browser))).status, 400);
   const code = await f.code();
   advance(60_000);
   assert.equal((await f.exchange(code)).status, 400);
@@ -112,16 +113,16 @@ test('SF6 seal credentials and identity, reject swapped rows, rotate key, keep o
   const f = fixture(t);
   f.upstream.fields.access_token = 'synthetic-upstream';
   const first = await f.connect();
-  const second = await f.connect(['file']);
+  const second = await f.connect(['Files.Read']);
   const a = await (await f.call(first.access_token)).json();
   const b = await (await f.call(second.access_token)).json();
   assert.equal(a.profile, b.profile);
   assert.notEqual(a.lineage, b.lineage);
-  assert.notEqual(a.rev, b.rev);
+  assert.notDeepEqual(a.scopes, b.scopes);
   const rows = f.db.sql.exec("SELECT * FROM broker_records WHERE kind='family'").toArray();
   assert.equal(rows.length, 2);
   const stored = JSON.stringify([rows, f.db.sql.exec('SELECT * FROM broker_tokens').toArray()]);
-  for (const forbidden of [first.access_token, first.refresh_token, 'synthetic-upstream', '<signed>', 'ReadWrite', tid]) {
+  for (const forbidden of [first.access_token, first.refresh_token, 'synthetic-upstream', '<signed>', 'Mail.Read', tid]) {
     assert.ok(!stored.includes(forbidden));
   }
   const [left, right] = rows;
@@ -142,35 +143,6 @@ test('SF6 seal credentials and identity, reject swapped rows, rotate key, keep o
   assert.throws(() => new Keyring(f.env, 'https://other.example').open(['cursor', a.lineage], sealed));
 });
 
-test('SF5 rights, effects, limits and reviewed scopes stay frozen even across rollback and release expansion', async t => {
-  const f = fixture(t);
-  const grant = await f.connect(['read', 'file']);
-  const before = await (await f.call(grant.access_token)).json();
-  assert.deepEqual(before.eligible, { read: 'on', file: 'on', send: 'off', pending: 'admin-pending' });
-  f.rights[0].label = 'Localized label';
-  f.restart();
-  assert.deepEqual(await (await f.call(grant.access_token)).json(), before);
-  f.rights[1].limits.target = 'wider';
-  f.restart();
-  f.rights[1].limits.target = 'sample';
-  f.tenant.approved.push('Calendar');
-  f.tenant.rights.push('forbidden');
-  f.restart();
-  const after = await (await f.call(grant.access_token)).json();
-  assert.deepEqual(after.rights, ['read']);
-  assert.equal(after.eligible.file, 'off');
-  assert.equal(after.eligible.pending, 'off');
-  assert.equal(after.eligible.forbidden, 'off');
-  assert.notEqual(after.rev, before.rev);
-  const refreshed = await (await f.refresh(grant.refresh_token)).json();
-  assert.deepEqual((await (await f.call(refreshed.access_token)).json()).rights, ['read']);
-  f.tenant.approved = ['Send'];
-  f.restart();
-  f.tenant.approved.push('ReadWrite');
-  f.restart();
-  assert.equal((await f.call(grant.access_token)).status, 401);
-});
-
 test('SF5 invitation cutoff revokes all affected grants and pending codes even after rollback', async t => {
   const f = fixture(t);
   const first = await f.connect();
@@ -184,70 +156,11 @@ test('SF5 invitation cutoff revokes all affected grants and pending codes even a
   f.tenant.invited = saved;
   f.restart();
   assert.equal((await f.exchange(code)).status, 400);
-  assert.equal((await f.consent(consent, ['read'])).status, 400);
+  assert.equal((await f.consent(consent, ['Mail.Read'])).status, 400);
   assert.equal((await f.call(first.access_token)).status, 401);
   assert.equal((await f.call(second.access_token)).status, 401);
   const fresh = await f.connect();
   assert.notEqual((await (await f.call(fresh.access_token)).json()).profile, before.profile);
-});
-
-test('SF8 cancel before save changes nothing. Confirmed restrictions survive failed additions and stale tabs', async t => {
-  const f = fixture(t);
-  const first = await f.connect(['read', 'file']);
-  const sibling = await f.connect(['file']);
-  const before = await (await f.call(first.access_token)).json();
-  const consent = await f.review(['read'], first.access_token);
-  await f.consent(consent, [], 'cancel');
-  assert.deepEqual(await (await f.call(first.access_token)).json(), before);
-  const stale = await f.review(['read', 'file', 'send'], first.access_token);
-  const valid = await f.review(['read', 'send'], first.access_token);
-  const delegated = await f.consent(valid);
-  assert.equal((await f.consent(stale)).status, 400);
-  f.upstream.fields.scope = 'ReadWrite';
-  assert.ok((await f.broker.fetch(f.callback(delegated))).status >= 400);
-  const after = await (await f.call(first.access_token)).json();
-  assert.equal(after.revision, before.revision + 1);
-  assert.deepEqual(after.rights, ['read']);
-  assert.deepEqual((await (await f.call(sibling.access_token)).json()).rights, ['file']);
-  const rotated = await (await f.refresh(first.refresh_token)).json();
-  assert.deepEqual((await (await f.call(rotated.access_token)).json()).rights, ['read']);
-});
-
-test('SF8 only exact same-account replacement commits, only one redemption wins, old family retired', async t => {
-  const f = fixture(t);
-  const grant = await f.connect();
-  const old = await (await f.call(grant.access_token)).json();
-  assert.equal((await f.choices(grant.access_token, { oid: other })).status, 400);
-  const codes = await Promise.all([f.code(['read', 'file'], grant.access_token), f.code(['read', 'send'], grant.access_token)]);
-  const responses = await Promise.all(codes.map(code => f.exchange(code)));
-  assert.deepEqual(responses.map(r => r.status).sort(), [200, 400]);
-  const fresh = await responses.find(r => r.ok).json();
-  const after = await (await f.call(fresh.access_token)).json();
-  assert.equal(after.lineage, old.lineage);
-  assert.equal(after.profile, old.profile);
-  assert.equal(after.generation, old.generation + 1);
-  assert.equal(after.revision, old.revision + 1);
-  assert.equal(after.rights.length, 2);
-  assert.equal((await f.call(grant.access_token)).status, 401);
-  assert.equal((await f.refresh(grant.refresh_token)).status, 400);
-});
-
-test('SF8 all off during renewal revokes family and late credentials cannot restore it', async t => {
-  const f = fixture(t);
-  f.upstream.fields.expires_in = 120;
-  const first = await f.connect();
-  const review = await f.review([], first.access_token);
-  const started = Promise.withResolvers();
-  const release = Promise.withResolvers();
-  f.upstream.beforeToken = () => { started.resolve(); return release.promise; };
-  const refresh = f.refresh(first.refresh_token);
-  await started.promise;
-  const result = await f.consent(review);
-  assert.equal(new URL(location(result)).searchParams.get('error'), 'access_denied');
-  release.resolve();
-  assert.equal((await refresh).status, 400);
-  assert.equal((await f.call(first.access_token)).status, 401);
-  assert.equal(f.db.sql.exec("SELECT * FROM broker_records WHERE kind='family'").length, 0);
 });
 
 test('SF5 concurrent renewal is serialized and revoked reads never dispatch or release', async t => {
@@ -258,7 +171,7 @@ test('SF5 concurrent renewal is serialized and revoked reads never dispatch or r
   const started = Promise.withResolvers();
   const release = Promise.withResolvers();
   f.upstream.beforeToken = () => { started.resolve(); return release.promise; };
-  f.options.handle = async (_request, context) => context.dispatch('read', () => async () => {
+  f.options.handle = async (_request, context) => context.dispatch(() => async () => {
     sent++;
     return new Response('sensitive');
   });
@@ -275,102 +188,15 @@ test('SF5 concurrent renewal is serialized and revoked reads never dispatch or r
   }
 });
 
-test('SF5 claim is transactional, local rights checked before prepare, stale output discarded', async t => {
-  const f = fixture(t);
-  const grant = await f.connect();
-  const started = Promise.withResolvers();
-  const release = Promise.withResolvers();
-  let prepared = 0;
-  let sent = 0;
-  f.db.sql.exec('CREATE TABLE claims(state TEXT)');
-  const prepare = bearer => {
-    prepared++;
-    assert.match(bearer, /^upstream-/);
-    return async () => {
-      assert.equal(f.db.sql.exec('SELECT state FROM claims').one().state, 'dispatching');
-      sent++;
-      started.resolve();
-      await release.promise;
-      return new Response('sensitive');
-    };
-  };
-  f.options.handle = async (_request, context) => context.dispatch('file', prepare);
-  assert.ok((await f.call(grant.access_token)).status >= 400);
-  assert.equal(prepared, 0);
-  f.options.handle = async (_request, context) => context.dispatch('read', prepare, () => {
-    f.db.sql.exec("INSERT INTO claims VALUES ('dispatching')");
-    throw Error('boom');
-  });
-  assert.equal((await f.call(grant.access_token)).status, 503);
-  assert.equal(f.db.sql.exec('SELECT * FROM claims').length, 0);
-  assert.equal(sent, 0);
-  f.options.handle = async (_request, context) => context.dispatch('read', prepare, () => {
-    f.db.sql.exec("INSERT INTO claims VALUES ('dispatching')");
-  });
-  const pending = f.call(grant.access_token);
-  await started.promise;
-  await f.revoke(grant.access_token);
-  release.resolve();
-  const result = await pending;
-  assert.equal(result.status, 401);
-  assert.doesNotMatch(await result.text(), /sensitive/);
-  assert.equal(sent, 1);
-});
-
-test('M3 approval requires independent matching identity and one-use proof bound to one grant', async t => {
-  const f = fixture(t);
-  const grant = await f.connect();
-  let previews = 0;
-  let changes = 0;
-  const original = (await (await f.call(grant.access_token)).json()).lineage;
-  f.options.handle = async (_request, context) => new Response(context.approvalLink('exact-change'));
-  f.options.approval = {
-    async preview(ref, ctx) {
-      assert.equal(ref, 'exact-change');
-      assert.equal(ctx.lineage, original);
-      previews++;
-      return '<p>Private preview</p>';
-    },
-    async confirm(ref, ctx) {
-      assert.equal(ref, 'exact-change');
-      assert.equal(ctx.lineage, original);
-      changes++;
-      return new Response('Approved');
-    },
-  };
-  async function signIn() {
-    const link = await (await f.call(grant.access_token)).text();
-    const page = await f.broker.fetch(new Request(link));
-    assert.doesNotMatch(await page.clone().text(), /Private preview|signed/);
-    assert.ok((await f.broker.fetch(new Request(link))).ok);
-    const login = await f.consent(page);
-    assert.equal((await f.broker.fetch(new Request(link))).status, 400);
-    return login;
-  }
-  const wrong = await f.broker.fetch(f.callback(await signIn(), { oid: other }));
-  assert.equal(wrong.status, 400);
-  assert.equal(previews, 0);
-  const preview = await f.broker.fetch(f.callback(await signIn()));
-  assert.match(await preview.clone().text(), /Private preview/);
-  assert.equal(changes, 0);
-  assert.equal((await f.consent(preview)).status, 200);
-  assert.equal((await f.consent(preview)).status, 400);
-  assert.equal(changes, 1);
-  const stale = await f.broker.fetch(f.callback(await signIn()));
-  await f.revoke(grant.access_token);
-  assert.equal((await f.consent(stale)).status, 400);
-  assert.equal(changes, 1);
-});
-
 test('SF5 transient outage does not retire a grant, verified membership or minimum scope loss does', async t => {
   const f = fixture(t);
   f.upstream.fields.expires_in = 700;
-  const grant = await f.connect(['read', 'send']);
+  const grant = await f.connect(['Mail.Read', 'Mail.Send']);
   f.upstream.status = 500;
   assert.equal((await f.refresh(grant.refresh_token)).status, 503);
   assert.equal((await f.call(grant.access_token)).status, 200);
   f.upstream.status = 200;
-  f.upstream.fields.scope = 'ReadWrite';
+  f.upstream.fields.scope = 'Mail.Read';
   assert.equal((await f.refresh(grant.refresh_token)).status, 400);
   assert.equal((await f.call(grant.access_token)).status, 401);
   delete f.upstream.fields.scope;
@@ -400,28 +226,6 @@ test('SF5 no delegated refresh starts if revoked during assertion retrieval', as
   assert.equal(f.upstream.calls.filter(c => c.get('grant_type') === 'refresh_token').length, 0);
 });
 
-test('SF5 a concurrent reduction joins the same upstream renewal and retains only the restricted ceiling', async t => {
-  const f = fixture(t);
-  f.upstream.fields.expires_in = 700;
-  const grant = await f.connect(['read', 'send']);
-  const review = await f.review(['read'], grant.access_token);
-  const started = Promise.withResolvers();
-  const release = Promise.withResolvers();
-  f.upstream.beforeToken = () => { started.resolve(); return release.promise; };
-  const stale = f.refresh(grant.refresh_token);
-  await started.promise;
-  assert.equal((await f.consent(review)).status, 303);
-  const reduced = f.refresh(grant.refresh_token);
-  await new Promise(resolve => setImmediate(resolve));
-  release.resolve();
-  assert.equal((await stale).status, 400);
-  const result = await reduced;
-  assert.equal(result.status, 200);
-  assert.equal(f.upstream.calls.filter(c => c.get('grant_type') === 'refresh_token').length, 1);
-  const { access_token } = await result.json();
-  assert.deepEqual((await (await f.call(access_token)).json()).rights, ['read']);
-});
-
 test('SF5 suppress rotated token response after revocation during alarm scheduling', async t => {
   const f = fixture(t);
   const grant = await f.connect();
@@ -443,145 +247,17 @@ test('SF5 suppress rotated token response after revocation during alarm scheduli
   assert.doesNotMatch(await result.text(), /access_token|refresh_token/);
 });
 
-test('M1 consent binds the delegated profile, ignores routing fields, limits labels and closes dispatch', async t => {
+test('SF5 replay of a spent refresh or redeemed code cannot revoke another connection', async t => {
   const f = fixture(t);
-  f.tenant.label = 'Approved tenant';
-  let retained;
-  let calls = 0;
-  f.options.profile = async (identity, dispatch) => {
-    assert.equal(identity.name, 'Second leg');
-    assert.equal(identity.nickname, f.tenant.label);
-    retained = dispatch;
-    return dispatch(token => {
-      assert.match(token, /^upstream-/);
-      return async () => {
-        calls++;
-        return { ...identity, oid: other, name: 'Display', email: 'untrusted\n@example.org' };
-      };
-    });
-  };
-  f.options.handle = async (_request, grant) => Response.json(grant.identity);
-  f.restart();
-  const login = await f.consent(await f.review(['read']));
-  const result = await f.broker.fetch(f.callback(login, { name: 'Second leg' }));
-  const code = new URL(location(result)).searchParams.get('code');
-  const grant = await (await f.exchange(code)).json();
-  const account = await (await f.call(grant.access_token)).json();
-  assert.notEqual(account.oid, other);
-  assert.equal(account.name, 'Display');
-  assert.equal(account.nickname, f.tenant.label);
-  assert.equal(account.email, undefined);
-  await assert.rejects(retained(() => async () => calls++));
-  assert.equal(calls, 1);
-});
-
-test('M1 withdrawing the invitation during profile lookup discards the result and issues no code', async t => {
-  const f = fixture(t);
-  const started = Promise.withResolvers();
-  const release = Promise.withResolvers();
-  f.options.profile = (_identity, dispatch) => dispatch(() => async () => {
-    started.resolve();
-    await release.promise;
-    return { name: 'private' };
-  });
-  const login = await f.consent(await f.review(['read']));
-  const pending = f.broker.fetch(f.callback(login));
-  await started.promise;
-  f.tenant.invited = [];
-  f.restart();
-  release.resolve();
-  const response = await pending;
-  assert.equal(response.status, 400);
-  assert.equal(location(response), null);
-  assert.doesNotMatch(await response.text(), /private/);
-  assert.equal(f.db.sql.exec("SELECT * FROM broker_records WHERE kind='code'").length, 0);
-});
-
-test('SF5 rotation releases the new pair under a narrower ceiling but never after replacement', async t => {
-  const f = fixture(t);
-  for (const replace of [false, true]) {
-    const grant = await f.connect(['read', 'send']);
-    const review = await f.review(['read'], grant.access_token);
-    const handle = f.options.handle;
-    let recheck;
-    f.options.handle = async (_request, context) => {
-      recheck = context.recheck;
-      return new Response(null);
-    };
-    assert.equal((await f.call(grant.access_token)).status, 200);
-    f.options.handle = handle;
-    const previous = f.db.getAlarm;
-    const started = Promise.withResolvers();
-    const release = Promise.withResolvers();
-    f.db.getAlarm = async () => {
-      started.resolve();
-      await release.promise;
-      return previous();
-    };
-    const pending = f.refresh(grant.refresh_token);
-    await started.promise;
-    f.db.getAlarm = previous;
-    const delegated = await f.consent(review);
-    assert.equal(delegated.status, 303);
-    assert.throws(recheck);
-    if (replace) {
-      const callback = await f.broker.fetch(f.callback(delegated));
-      assert.equal((await f.exchange(new URL(location(callback)).searchParams.get('code'))).status, 200);
-    }
-    release.resolve();
-    const response = await pending;
-    if (replace) {
-      assert.equal(response.status, 400);
-      assert.doesNotMatch(await response.text(), /access_token|refresh_token/);
-    } else {
-      assert.equal(response.status, 200);
-      const pair = await response.json();
-      const next = await f.refresh(pair.refresh_token);
-      assert.equal(next.status, 200);
-      for (const token of [grant.access_token, pair.access_token, (await next.json()).access_token]) {
-        assert.deepEqual((await (await f.call(token)).json()).rights, ['read']);
-      }
-    }
-  }
-});
-
-test('SF5 spent refresh and code proofs cannot retire a successor sharing the same lineage', async t => {
-  const advance = clock(t);
-  const f = fixture(t);
-  const originalCode = await f.code(['read']);
-  const original = await (await f.exchange(originalCode)).json();
+  const code = await f.code();
+  const original = await (await f.exchange(code)).json();
   const rotated = await (await f.refresh(original.refresh_token)).json();
-  const first = await (await f.call(rotated.access_token)).json();
-  const cutoff = Date.now() + 90 * day;
-  advance(1_000);
-  const next = await f.connect(['read', 'file'], rotated.access_token);
-  const second = await (await f.call(next.access_token)).json();
-  assert.equal(first.lineage, second.lineage);
-  assert.equal(second.generation, first.generation + 1);
-  const previous = f.db.sql.exec('SELECT * FROM broker_tokens WHERE generation=? ORDER BY kind', first.generation);
-  assert.deepEqual(previous.map(row => row.kind), ['redeemed', 'spent']);
-  assert.ok(previous.every(row => row.lineage === second.lineage && row.expires === cutoff));
-  const replay = async () => {
-    assert.equal((await f.exchange(originalCode)).status, 400);
-    assert.equal((await f.refresh(original.refresh_token)).status, 400);
-    assert.equal((await f.refresh(rotated.refresh_token)).status, 400);
-    for (const token of [original.refresh_token, rotated.access_token, rotated.refresh_token]) {
-      assert.equal((await f.revoke(token)).status, 200);
-    }
-  };
+  const independent = await f.connect(['Mail.Send']);
   f.restart();
-  await replay();
-  assert.deepEqual(await (await f.call(next.access_token)).json(), second);
-  const interim = await f.consent(await f.review(['send'], next.access_token));
-  await replay();
-  const approved = await f.broker.fetch(f.callback(interim));
-  const successor = await (await f.exchange(new URL(location(approved)).searchParams.get('code'))).json();
-  await replay();
-  assert.deepEqual((await (await f.call(successor.access_token)).json()).rights, ['send']);
-  const current = await (await f.refresh(successor.refresh_token)).json();
-  assert.equal((await f.revoke(successor.refresh_token)).status, 200);
-  assert.equal((await f.call(current.access_token)).status, 401);
-  assert.equal((await f.refresh(current.refresh_token)).status, 400);
+  assert.equal((await f.refresh(original.refresh_token)).status, 400);
+  assert.equal((await f.exchange(code)).status, 400);
+  assert.equal((await f.call(rotated.access_token)).status, 401);
+  assert.deepEqual((await (await f.call(independent.access_token)).json()).scopes, ['Mail.Send']);
 });
 
 test('SF5 retirement unlinks replay markers, preserves original cutoffs and schedules cleanup at equality', async t => {
@@ -593,7 +269,7 @@ test('SF5 retirement unlinks replay markers, preserves original cutoffs and sche
   const before = await (await f.call(prior.access_token)).json();
   const rotated = await (await f.refresh(prior.refresh_token)).json();
   advance(2_000);
-  const replacement = await f.connect(['file'], rotated.access_token);
+  const separate = await f.connect(['Files.Read']);
   const markers = () => f.db.sql.exec('SELECT * FROM broker_tokens ORDER BY expires, kind').toArray();
   f.tenant.invited = [];
   f.restart();
@@ -627,6 +303,195 @@ test('SF5 retirement unlinks replay markers, preserves original cutoffs and sche
   const fresh = await f.connect();
   assert.equal((await f.exchange(code)).status, 400);
   assert.equal((await f.refresh(prior.refresh_token)).status, 400);
-  assert.equal((await f.refresh(replacement.refresh_token)).status, 400);
+  assert.equal((await f.refresh(separate.refresh_token)).status, 400);
   assert.equal((await f.call(fresh.access_token)).status, 200);
+});
+
+test('SF5 policy updates preserve exactly selected scopes and never revive a withdrawn credential', async t => {
+  const f = fixture(t);
+  f.tenant.scopes = ['Mail.Read'];
+  f.restart();
+  const read = await f.connect();
+  const before = await (await f.call(read.access_token)).json();
+  assert.deepEqual(before.scopes, ['Mail.Read']);
+  f.policy.version = 'new-deployment';
+  f.tenant.scopes.push('User.Read', 'Mail.Send');
+  f.restart();
+  const rotated = await (await f.refresh(read.refresh_token)).json();
+  assert.deepEqual(await (await f.call(rotated.access_token)).json(), before);
+  const extra = await f.connect(['Mail.Read', 'Mail.Send']);
+  const profile = await f.connect(['User.Read']);
+  f.tenant.scopes.pop();
+  f.restart();
+  f.tenant.scopes.push('Mail.Send');
+  f.restart();
+  assert.equal((await f.call(extra.access_token)).status, 401);
+  assert.equal((await f.refresh(extra.refresh_token)).status, 400);
+  assert.deepEqual(await (await f.call(rotated.access_token)).json(), before);
+  assert.deepEqual((await (await f.call(profile.access_token)).json()).scopes, ['User.Read']);
+});
+
+test('SF5 first scope-only activation retires legacy credentials, codes and browser state once', async t => {
+  const f = fixture(t);
+  const legacy = await f.connect();
+  const code = await f.code();
+  const page = await f.choices();
+  f.db.sql.exec('UPDATE broker_policy SET version=?', opaque());
+  f.restart();
+  assert.equal(f.db.sql.exec('SELECT * FROM broker_records').length, 0);
+  assert.deepEqual(f.db.sql.exec('SELECT kind,lineage FROM broker_tokens').map(r => [r.kind, r.lineage]), [['redeemed', '']]);
+  assert.equal((await f.call(legacy.access_token)).status, 401);
+  assert.equal((await f.refresh(legacy.refresh_token)).status, 400);
+  assert.equal((await f.exchange(code)).status, 400);
+  assert.equal((await f.consent(page, ['Mail.Send'])).status, 400);
+  const fresh = await f.connect();
+  f.restart();
+  assert.equal((await f.call(fresh.access_token)).status, 200);
+  assert.equal((await f.call(legacy.access_token)).status, 401);
+});
+
+test('SF5 reject old policy shapes, duplicates, protocol scopes and unknown workload scopes', t => {
+  const f = fixture(t);
+  const tenant = f.tenant;
+  for (const change of [
+    { approved: [], reviewed: [], rights: [] }, { scopes: ['openid'] }, { scopes: ['.default'] },
+    { scopes: ['Mail.Read','Mail.Read'] }, { scopes: ['mail.read'] }, { scopes: ['Unknown'] },
+  ]) {
+    f.policy.tenants[tid] = { ...tenant, ...change };
+    assert.throws(f.restart);
+  }
+  f.policy.tenants[tid] = tenant;
+  f.options.scopes.push({ ...f.scopes[0], id: 'mail.read' });
+  assert.throws(f.restart);
+});
+
+test('SF5 failed token issuance commits neither a partial family nor a consumed code', async t => {
+  const f = fixture(t);
+  const code = await f.code();
+  f.db.sql.exec(`CREATE TRIGGER fail_issue BEFORE INSERT ON broker_tokens
+    WHEN new.kind='refresh' BEGIN SELECT RAISE(ABORT, 'failed'); END`);
+  assert.equal((await f.exchange(code)).status, 503);
+  f.restart();
+  assert.equal(f.db.sql.exec('SELECT * FROM broker_tokens').length, 0);
+  assert.deepEqual(f.db.sql.exec('SELECT kind FROM broker_records').map(row => row.kind), ['code']);
+  f.db.sql.exec('DROP TRIGGER fail_issue');
+  assert.equal((await f.exchange(code)).status, 200);
+});
+
+test('SF5 a wider non-Graph response is rejected at sign-in and retires a renewing grant', async t => {
+  const f = fixture(t);
+  f.upstream.fields.scope = 'Mail.Read Mail.Send';
+  const start = await f.select(['Mail.Read']);
+  assert.equal((await f.broker.fetch(f.callback(start))).status, 503);
+  assert.equal(f.db.sql.exec('SELECT * FROM broker_records').length, 0);
+  f.upstream.fields = { expires_in: 120, scope: 'Mail.Read' };
+  const read = await f.connect();
+  f.upstream.fields.scope = 'Mail.Read User.Read';
+  assert.equal((await f.refresh(read.refresh_token)).status, 400);
+  f.restart();
+  assert.equal((await f.call(read.access_token)).status, 401);
+});
+
+test('SF5 form schema upgrade keeps live scope grants and clears pending sign-ins and orphaned credentials', async t => {
+  const f = fixture(t);
+  const live = await f.connect();
+  const abandoned = await f.connect(['Files.Read']);
+  const { lineage } = await (await f.call(abandoned.access_token)).json();
+  const page = await f.choices();
+  const code = await f.code();
+  f.db.sql.exec('UPDATE broker_policy SET version=?', 'scope-v1:' + opaque());
+  f.db.sql.exec("UPDATE broker_records SET kind='obsolete' WHERE id=?", lineage);
+  f.restart();
+  assert.equal((await f.consent(page, ['Mail.Send'])).status, 400);
+  assert.equal((await f.exchange(code)).status, 400);
+  assert.equal((await f.refresh(abandoned.refresh_token)).status, 400);
+  assert.equal(f.db.sql.exec('SELECT 1 FROM broker_tokens WHERE lineage=?', lineage).length, 0);
+  assert.deepEqual((await (await f.call(live.access_token)).json()).scopes, ['Mail.Read']);
+  assert.equal((await f.refresh(live.refresh_token)).status, 200);
+});
+
+function graphFixture(t) {
+  const f = fixture(t);
+  f.options.audience = 'https://graph.microsoft.com';
+  f.restart();
+  return f;
+}
+
+test('Graph reports effective scopes and never requests prior grants on initial exchange or renewal', async t => {
+  const f = graphFixture(t);
+  const requested = f.options.audience + '/Mail.Read openid profile offline_access';
+  f.upstream.fields = { scope: 'openid Mail.Read https://graph.microsoft.com/Mail.Send', expires_in: 120 };
+  const pair = await f.connect();
+  assert.deepEqual(f.upstream.calls.map(body => body.get('scope')), ['openid profile', requested]);
+  const scopes = async token => (await (await f.call(token)).json()).scopes;
+  assert.deepEqual(await scopes(pair.access_token), ['Mail.Read', 'Mail.Send']);
+  f.restart();
+  f.upstream.fields.scope = 'Mail.Read';
+  const next = await (await f.refresh(pair.refresh_token)).json();
+  assert.deepEqual(await scopes(next.access_token), ['Mail.Read']);
+  f.upstream.fields.scope = 'Mail.Read User.Read';
+  const last = await (await f.refresh(next.refresh_token)).json();
+  assert.deepEqual(await scopes(last.access_token), ['Mail.Read', 'User.Read']);
+  assert.deepEqual(f.upstream.calls.slice(2).map(body => [body.get('grant_type'), body.get('scope')]),
+    [['refresh_token', requested], ['refresh_token', requested]]);
+  f.tenant.scopes = ['Mail.Read'];
+  f.restart();
+  assert.equal((await f.call(last.access_token)).status, 401);
+  assert.equal((await f.refresh(last.refresh_token)).status, 400);
+});
+
+test('Graph must prove every request and only recognized tenant scopes, without retries', async t => {
+  const f = graphFixture(t);
+  for (const scope of [undefined, 'Mail.Send', 'Mail.Read Calendars.Read', 'Mail.Read Mail.Read',
+    'Mail.Read api://other/Mail.Send', 'Mail.Read  Mail.Send', 'Mail.Read openid openid']) {
+    f.upstream.fields = { scope };
+    const page = await f.select(['Mail.Read']);
+    const calls = f.upstream.calls.length;
+    assert.equal((await f.broker.fetch(f.callback(page))).status, 503);
+    assert.equal(f.upstream.calls.length, calls + 1);
+    assert.equal(f.db.sql.exec('SELECT * FROM broker_records').length, 0);
+  }
+  f.upstream.fields = { scope: 'Mail.Read Mail.Send', expires_in: 120 };
+  const pair = await f.connect();
+  f.upstream.fields.scope = 'Mail.Send';
+  const calls = f.upstream.calls.length;
+  assert.equal((await f.refresh(pair.refresh_token)).status, 400);
+  assert.equal(f.upstream.calls.length, calls + 1);
+  assert.equal((await f.call(pair.access_token)).status, 401);
+});
+
+test('Graph scope discovery follows a dispatch renewal and remains isolated across connections', async t => {
+  const f = graphFixture(t);
+  f.upstream.fields = { scope: 'Mail.Read', expires_in: 20 };
+  const a = await f.connect();
+  f.upstream.fields = { scope: 'Mail.Send', expires_in: 3600 };
+  const b = await f.connect(['Mail.Send']);
+  f.upstream.fields = { scope: 'Mail.Read User.Read', access_token: 'fresh' };
+  f.options.handle = async (_, grant) => {
+    const before = grant.scopes;
+    await grant.dispatch(bearer => async () => {
+      if (before.includes('Mail.Read')) assert.equal(bearer, 'fresh');
+    });
+    return Response.json([before, grant.scopes]);
+  };
+  assert.deepEqual(await (await f.call(a.access_token)).json(), [['Mail.Read'], ['Mail.Read', 'User.Read']]);
+  assert.deepEqual(await (await f.call(b.access_token)).json(), [['Mail.Send'], ['Mail.Send']]);
+  await f.revoke(a.refresh_token);
+  assert.equal((await f.call(a.access_token)).status, 401);
+  assert.equal((await f.call(b.access_token)).status, 200);
+});
+
+test('Prior exact-only Graph grants cannot acquire additional authority after upgrade', async t => {
+  const f = graphFixture(t);
+  const pair = await f.connect();
+  const vault = new Vault(f.db, f.env, f.options.audience, new Signals(f.db));
+  const { lineage } = await (await f.call(pair.access_token)).json();
+  const family = vault.read('family', lineage);
+  family.format = 'scope-v1';
+  delete family.selected;
+  vault.put('family', lineage, family, family);
+  f.restart();
+  assert.equal((await f.call(pair.access_token)).status, 401);
+  assert.equal((await f.refresh(pair.refresh_token)).status, 400);
+  assert.equal(vault.read('family', lineage), undefined);
 });

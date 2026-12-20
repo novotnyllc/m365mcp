@@ -3,19 +3,19 @@ import { requireValid } from './clients.ts';
 // Append only. The index identifies the fixed SQLite slots for each reason.
 const reasons = [
   'callback_binding', 'identity', 'worker_identity', 'code_reuse', 'refresh_reuse', 'stale',
-  'replacement', 'decrypt', 'admission', 'upstream', 'timeout', 'scope', 'renewed',
-  'effect_proposed', 'effect_completed', 'effect_accepted', 'effect_rejected', 'effect_unknown',
-  'effect_denied', 'guest_start', 'guest_limit', 'guest_denied', 'guest_failed',
+  null, 'decrypt', 'admission', 'upstream', 'timeout', 'scope', 'renewed',
+  null, null, null, null, null, null, // Retired slots. Never reuse persisted counters.
+  'guest_start', 'guest_limit', 'guest_denied', 'guest_failed',
   'backend_denied', 'backend_failure',
 ] as const;
-export type Reason = typeof reasons[number];
+export type Reason = NonNullable<typeof reasons[number]>;
 const day = 86_400_000;
 const keep = 7;
 const limit = 1024;
 
 // One installation, no per-request context. Counting in memory lets a failed
 // authority transaction roll back without erasing the observation or writing
-// telemetry between a dispatch claim and the start of its outbound request.
+// telemetry during an outbound request.
 export class Signals {
   readonly #storage: DurableObjectStorage;
   readonly #pending = new Map<Reason, number>();
@@ -34,7 +34,7 @@ export class Signals {
   }
 
   count(reason: Reason) {
-    if (!reasons.includes(reason)) return;
+    if (!reason || !reasons.includes(reason)) return;
     const today = Math.floor(Date.now() / day);
     if (this.#day !== today) {
       this.#day = today;

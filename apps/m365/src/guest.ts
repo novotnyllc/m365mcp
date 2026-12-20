@@ -36,13 +36,12 @@ const bootstrap = String.raw`source => {
   }
   const queue = Object.create(null);
   let count = 0, sent = 0, done = 0, failed = false, output;
-  function read(op, args, cursor) {
+  function read(input) {
     if (count >= 8 || count - done >= 2) {
       failed = true;
       throw 0;
     }
     const id = count++;
-    const input = { op, args, ...(cursor === undefined ? {} : { cursor }) };
     return new PromiseClass(resolve => {
       queue[id] = { text: encode(input, 4096), resolve };
     });
