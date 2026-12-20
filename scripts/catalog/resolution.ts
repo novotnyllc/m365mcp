@@ -1,6 +1,7 @@
 import { filingPair, verifyFilingPair } from "./resolution-mail-filing.ts";
 import { placementHelper, siteNavigationPair, siteNavigationPairs } from "./areas/sharepoint-navigation.proofs.ts";
 import { siteBranches, siteBranchPair } from "./resolution-site-branches.ts";
+import { driveWorkbookProof } from "./resolution-drive-workbook.ts";
 import { driveCalculation, drivePage } from "./resolution-drive-calculators.ts";
 import { draftAction, draftIdentity, identityLookup } from "./resolution-mail-drafts.ts";
 import { libraryAnchors, libraryPair, libraryRoot } from "./resolution-libraries.ts";
@@ -210,7 +211,9 @@ function verifyBinding(binding: Binding, proof: Exclude<Resolution, { kind: "exc
     const recording = source.id === transcript && group.effect === "read recorded content" &&
       JSON.parse(transport.preconditions).binary === "transcript" && proof.kind === "selected";
     const effect = driveCalculation(transport)
-      ? group.topic === "Excel" && group.effect === "calculate" && proof.kind === "selected"
+      ? group.topic === "Excel" && group.effect === "calculate" &&
+        (proof.kind === "selected" || (proof.kind === "alternate" && source.kind === "operation" && source.version === "beta" &&
+          source.operationId === transport.operationId && proof.documentation === transport.documentation))
       : scalarFunction(transport)
       ? group.topic === "Excel" && group.effect === "calculate" && proof.kind === "omission"
       : recording || group.effect === "read";
@@ -394,6 +397,9 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
     }
     verifyBinding(binding, proof, entry.transport, entry.anchor);
     const { transport } = entry;
+    if (proof.kind === "alternate" && driveCalculation(transport)) {
+      helpers.set(proof.sourceId, driveWorkbookProof(transport, id => members.get(id), pages, "beta"));
+    }
     if ("role" in transport && entry.anchor.source.id === proof.sourceId) {
       const scope = mailbox.get(proof.sourceId)?.[2];
       if (scope === null) {

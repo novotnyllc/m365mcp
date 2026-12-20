@@ -22,15 +22,15 @@ export function driveCalculation(t: Transport) {
   return true;
 }
 
-export const drivePage = (id: string) => "v1.0:resources/workbook.md#" + id;
+export const drivePage = (id: string) => id.split(":")[0] + ":resources/workbook.md#" + id;
 
-// Proof is local to a detached replay. The actual operation (not an invented
-// /me alias) must be an unlinked POST in the signed-in user's own file chain.
-export function driveClaim(t: Transport, source: Source | undefined, functions: ReadonlySet<string>) {
+// A beta row is a comparison against the same restricted scalar operation.
+// Only the v1.0 descriptor can be selected. Neither selector substitutes /me.
+export function driveClaim(t: Transport, source: Source | undefined, functions: ReadonlySet<string>, version: "v1.0" | "beta" = "v1.0") {
   assert(driveCalculation(t));
   const name = t.operationId.slice(driveAction.length);
-  const sourceId = "v1.0:" + t.operationId;
-  assert(functions.has(name) && source?.kind === "operation" && source.id === sourceId && source.version === "v1.0" &&
+  const sourceId = version + ":" + t.operationId;
+  assert(functions.has(name) && source?.kind === "operation" && source.id === sourceId && source.version === version &&
     source.operationId === t.operationId && source.path === t.path && source.selector === "drives" &&
     source.topic === "Excel" && source.method === "POST" && source.body &&
     !source.scopes.length && !source.documentation.length, "unexpected drive function source " + sourceId);
@@ -43,8 +43,8 @@ export function driveClaim(t: Transport, source: Source | undefined, functions: 
     "/drives/{drive-id}/list/items/delta(token='{token}')",
   ] : []);
   assert.deepEqual(source.parameters, ["drive-id", "driveItem-id"]);
-  const proof: Resolution = { ...t, sourceId, transportId: t.id, kind: "selected",
-    reason: "Exact v1.0 " + name + " workbook action by drive and item ID. Excel resource Files.ReadWrite scope, " +
-      "owned business drive, typed scalar JSON only, one nonpersistent session and no continuation." };
+  const proof: Resolution = { ...t, version, sourceId, transportId: t.id, kind: version === "beta" ? "alternate" : "selected",
+    reason: "Exact " + version + " " + name + " workbook action by drive and item ID. Excel resource Files.ReadWrite scope, " +
+      "owned business drive, typed scalar JSON only, one nonpersistent session and no continuation. Beta adds no fields or call savings for this signature. Select stable." };
   return { proof, source: { ...source, documentation: [t.documentation], scopes: [t.scope] } };
 }

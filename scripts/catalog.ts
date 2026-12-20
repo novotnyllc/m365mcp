@@ -1,7 +1,8 @@
+import { calculatorEvidence, calculatorReport } from "./catalog/drive-calculator-replay.ts";
 import { lookupSample, verifyDriveModel } from "./catalog/provenance-drive-calculators.ts";
 import { sdkReadEvidence, sdkReadSamples } from "./catalog/provenance-sdk-reads.ts";
 import { enrolledDriveWorkbooks, heldDriveWorkbooks } from "./catalog/resolution-drive-workbook.ts";
-import { driveSamples, driveWorkbookEvidence } from "./catalog/provenance-drive-workbook.ts";
+import { betaSessionSamples, driveSamples, driveWorkbookEvidence } from "./catalog/provenance-drive-workbook.ts";
 import { librarySources } from "./catalog/resolution-libraries.ts";
 import { assertEligibleCounterparts } from "./catalog/eligibility.ts";
 import { calendarDelegation, calendarWindowDelegation, contactDelegation, sharedCalendar, sharedContacts } from "./catalog/provenance-delegated.ts";
@@ -129,7 +130,7 @@ export function inventory(
   const document = object(load(yaml, { schema: JSON_SCHEMA }));
   assert.equal(object(document.info).version, version);
   const paths = object(document.paths);
-  if (calculatorModel) verifyDriveModel(version, calculatorModel, paths);
+  if (calculatorModel) verifyDriveModel(version, calculatorModel, paths, object(object(document.components).schemas));
   if (metadataRevision !== undefined) {
     assertManagementPages(version, pages);
     assertGrantPages(pages);
@@ -283,7 +284,10 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
     "pending sources changed, review family membership");
   const resources = versions.map(version => resourceEvidence(version, readFileSync(join(resourceDir(version), "onedrive.md"), "utf8"), evidence));
   const file = (name: string) => readFileSync(join(resourceDir("v1.0"), name), "utf8");
-  const driveWorkbookLinks = driveWorkbookEvidence(file, evidence);
+  const betaFile = (name: string) => readFileSync(join(resourceDir("beta"), name), "utf8");
+  const driveWorkbookLinks = [...driveWorkbookEvidence(file, evidence), ...driveWorkbookEvidence(betaFile, evidence, "beta")];
+  const calculators = calculatorEvidence(file, betaFile, evidence);
+  const driveCalculatorLinks = calculators.links.map(({ source }) => ({ source }));
   const sdkReadLinks = versions.flatMap(v => sdkReadEvidence(v,
     (version, path) => readFileSync(join(resourceDir(version), "..", path), "utf8"), evidence));
   for (const link of [...driveWorkbookLinks, ...sdkReadLinks]) pageScopes.set(link.page, link.scopes);
@@ -338,7 +342,7 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
   const sharedCalendarLinks = [...calendarDelegation(guide, owners),
     ...calendarWindowDelegation(guide, slug => file("../api/" + slug + ".md"), owners)];
   for (const link of sharedCalendarLinks) pageScopes.set(link.page, link.scopes);
-  const pins = { metadata: lock.metadata.commit, docs: lock.docs.commit, digest, resources, driveWorkbookLinks, sdkReadLinks, siteLinks, calendarLinks, noteLinks, functionLinks, attachmentLinks, sharedMailLinks, placeLinks, rootLinks, reminderLinks, selfLinks, sharedContactLinks, sharedCalendarLinks, childContactLinks };
+  const pins = { metadata: lock.metadata.commit, docs: lock.docs.commit, digest, resources, driveCalculatorLinks, driveWorkbookLinks, sdkReadLinks, siteLinks, calendarLinks, noteLinks, functionLinks, attachmentLinks, sharedMailLinks, placeLinks, rootLinks, reminderLinks, selfLinks, sharedContactLinks, sharedCalendarLinks, childContactLinks };
   if (mode === "--provenance") return {
     ...pins, candidates: provenance(evidence),
     locked: lock.selected.map(s => ({
@@ -360,7 +364,7 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
     areas.push(area);
     proofs.set(area.topic, resolutions);
   }
-  const linked = new Map([...driveWorkbookLinks, ...sdkReadLinks, ...siteLinks, ...calendarLinks, ...noteLinks, ...attachmentLinks, ...sharedCalendarLinks, ...childContactLinks].map(link => [link.source.id, link.source]));
+  const linked = new Map([...driveCalculatorLinks, ...driveWorkbookLinks, ...sdkReadLinks, ...siteLinks, ...calendarLinks, ...noteLinks, ...attachmentLinks, ...sharedCalendarLinks, ...childContactLinks].map(link => [link.source.id, link.source]));
   const resourcePages = new Map<string, string>();
   for (const version of versions) {
     const folder = resourceDir(version);
@@ -380,13 +384,15 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
   }
   const groups = families(areas, [...reviewed.sources, ...resourceSources]);
 
+  proofs.set("Excel", [...(proofs.get("Excel") ?? []), ...calculators.links.map(link => link.proof)]);
   const reads = trustedReads(evidenceReads);
-  const transports = [...reads, ...trustedChanges(evidenceChanges, reads)];
+  const registered = [...reads, ...trustedChanges(evidenceChanges, reads)];
+  const transports = [...registered, ...calculators.direct];
   verifyPrerequisites(transports);
   const available = new Set(resourcePages.keys());
   const held = heldDriveWorkbooks();
   const workbookTransports = trustedReads(held.reads);
-  const enrolled = enrolledDriveWorkbooks(transports, workbookTransports);
+  const enrolled = enrolledDriveWorkbooks(registered, workbookTransports);
   const claims = new Map(proofs);
   claims.set("Excel", [...(claims.get("Excel") ?? []), ...held.resolutions]);
   const all = resolveSources(groups, pageScopes, transports, enrolled ? claims : proofs, evidence.auxiliary);
@@ -412,13 +418,8 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
   assertEligibleCounterparts([...decisions, ...resourceDecisions]);
   const reuses = all.filter(d => d.kind === "reuse");
   assert.equal(decisions.length, sources.length, "incomplete source accounting");
-  if (mode === "--drive-calculators") {
-    const { driveCalculations } = await import("../packages/graph/src/reads/excel-drive-functions.ts");
-    const { defineRead } = await import("../packages/graph/src/contracts.ts");
-    const { replayDriveCalculators } = await import("./catalog/drive-calculator-replay.ts");
-    return replayDriveCalculators(driveCalculations.map(defineRead), file, reviewed, groups, transports,
-      enrolled ? claims : proofs, decisions);
-  }
+  const calculatorSummary = calculatorReport(calculators, decisions);
+  if (mode === "--drive-calculators") return calculatorSummary;
   if (mode === "--groups") return {
     ...pins, groups: reviewGroups(groups, [...decisions, ...resourceDecisions], evidence), reuses,
     entryPoints: entryPoints(groups, [...decisions, ...resourceDecisions], evidence, transports),
@@ -437,7 +438,7 @@ async function check(stable: string, beta: string, archive: string, mode?: strin
     const resources = (v: string) => root + "/api-reference/" + v + "/resources";
     const permissions = root + "/" + lock.docs.permissions;
     execFileSync("tar", ["-xzf", "-", "-C", dir, permissions, ...versions.map(api), ...versions.map(tables), ...versions.map(resources),
-      ...(mode === "--drive-calculators" ? [root + "/" + lookupSample] : []),
+      root + "/" + lookupSample, ...betaSessionSamples.map(sample => root + "/api-reference/beta/" + sample),
       ...driveSamples.map(sample => root + "/api-reference/v1.0/" + sample),
       ...versions.flatMap(v => sdkReadSamples(v).map(sample => root + "/api-reference/" + v + "/" + sample)),
       root + "/api-reference/includes/call-delegation-deprecation.md",
@@ -469,7 +470,7 @@ async function check(stable: string, beta: string, archive: string, mode?: strin
       const bytes = verify(readFileSync(version === "beta" ? beta : stable), pin);
       return [version, inventory(version, bytes.toString(), pages, lock, row => {
         if (mode === "--inventory") listing.push(row);
-      }, includes, rows, gaps, evidence, projections, lock.metadata.commit, mode === "--drive-calculators"
+      }, includes, rows, gaps, evidence, projections, lock.metadata.commit, evidence
         ? readFileSync(join(dirname(version === "beta" ? beta : stable), version + "-Prod.csdl")) : undefined)] as const;
     });
     const summary = Object.fromEntries(results);

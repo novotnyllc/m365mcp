@@ -1,51 +1,52 @@
-// Build-only rehearsal. The caller has verified both OpenAPI and CSDL models.
-// No evidence or runtime registry is changed by this comparison.
+// Build-only evidence. This import is deliberately outside both runtime and
+// release registries. The caller verifies both CSDL and OpenAPI pins first.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { defineRead } from "../../packages/graph/src/contracts.ts";
+import { driveCalculations } from "../../packages/graph/src/reads/excel-drive-functions.ts";
 import type { Evidence } from "./families.ts";
-import { driveAction, verifyDriveDocumentation } from "./provenance-drive-calculators.ts";
+import { driveAction, verifyBetaCalculatorPages, verifyDriveDocumentation } from "./provenance-drive-calculators.ts";
 import { driveClaim, drivePage } from "./resolution-drive-calculators.ts";
-import { resolveSources, trustedReads, verifyPrerequisites } from "./resolution.ts";
+import { trustedReads, type resolveSources } from "./resolution.ts";
 
-export function replayDriveCalculators(candidates: readonly unknown[], file: (name: string) => string,
-  evidence: Evidence, groups: Parameters<typeof resolveSources>[0], transports: Parameters<typeof resolveSources>[2],
-  proofs: Parameters<typeof resolveSources>[3], decisions: ReturnType<typeof resolveSources>) {
+function digest(ids: string[]) {
+  return createHash("sha256").update(JSON.stringify(ids.sort())).digest("hex");
+}
+
+export function calculatorEvidence(file: (name: string) => string, beta: (name: string) => string, evidence: Evidence) {
   const { functionNames, pageScopes } = evidence;
   assert(functionNames?.size === 232);
   verifyDriveDocumentation(file, pageScopes);
-  const pending = decisions.filter(d => d.sourceId.startsWith("v1.0:" + driveAction) || d.sourceId.startsWith("beta:" + driveAction));
-  assert(pending.length === 732 && pending.every(d => d.kind === "pending"), "review previously pending workbook actions");
-  const original = pending.map(row => row.sourceId).sort();
-  assert.equal(createHash("sha256").update(JSON.stringify(original)).digest("hex"),
-    "1b49047d452977b6d0e61b33e2908c5426b0010631379e8584bd8df161604b10", "review the original drive action set");
-  const direct = trustedReads(candidates);
-  assert(direct.length === 231 && direct.every(t => t.id !== "excel.drive.functions.days360"),
-    "review the held calculator subset");
-  const sources = new Map(evidence.sources.map(s => [s.id, s]));
-  const links = direct.map(t => driveClaim(t, sources.get("v1.0:" + t.operationId), functionNames));
-  const enriched = new Map(links.map(link => [link.source.id, link.source]));
-  assert.equal(enriched.size, direct.length);
-  const held = [...transports, ...direct];
-  verifyPrerequisites(held);
-  const pages = new Map(pageScopes);
-  for (const row of enriched.values()) pages.set(drivePage(row.id), row.scopes);
-  const claims = new Map(proofs);
-  claims.set("Excel", [...(proofs.get("Excel") ?? []), ...links.map(link => link.proof)]);
-  const detached = groups.map(group => ({ ...group, members: group.members.map(member => ({
-    ...member, source: enriched.get(member.source.id) ?? member.source,
-  })) }));
-  const result = resolveSources(detached, pages, held, claims, evidence.auxiliary);
-  const bySource = new Map(result.map(r => [r.sourceId, r]));
-  for (const { proof } of links) {
+  verifyBetaCalculatorPages(beta, pageScopes);
+  const original = evidence.sources.filter(s => s.kind === "operation" && s.operationId.startsWith(driveAction));
+  assert.equal(digest(original.map(s => s.id)), "1b49047d452977b6d0e61b33e2908c5426b0010631379e8584bd8df161604b10");
+  const direct = trustedReads(driveCalculations.map(defineRead));
+  const sources = new Map(original.map(s => [s.id, s]));
+  const pairs = direct.map(t => {
+    const stable = driveClaim(t, sources.get("v1.0:" + t.operationId), functionNames);
+    const alternate = driveClaim(t, sources.get("beta:" + t.operationId), functionNames, "beta");
+    return { stable, alternate };
+  });
+  const sourceDigest = digest(pairs.map(p => p.stable.source.id));
+  assert.equal(sourceDigest, "d5f9a57ef1f3564f3b0410dc4cf21144360c54e45ce0c7d13c4458b5fc35df36", "review calculator subset");
+  const links = pairs.flatMap(({ stable, alternate }) => [stable, alternate]);
+  for (const { source } of links) pageScopes.set(drivePage(source.id), source.scopes);
+  return { direct, links, sourceDigest };
+}
+
+export function calculatorReport(evidence: ReturnType<typeof calculatorEvidence>, decisions: ReturnType<typeof resolveSources>) {
+  const rows = decisions.filter(d => d.sourceId.startsWith("v1.0:" + driveAction) || d.sourceId.startsWith("beta:" + driveAction));
+  const bySource = new Map(rows.map(r => [r.sourceId, r]));
+  assert.equal(bySource.size, 732);
+  for (const { proof } of evidence.links) {
     const row = bySource.get(proof.sourceId);
-    assert(row?.kind === "selected" && row.transportId === proof.transportId && row.preflights?.length === 3);
+    assert(row?.kind === proof.kind && row.transportId === proof.transportId);
+    assert.deepEqual(row.preflights, ["drives.GetItems", "drives.drive.items.driveItem.workbook.createSession",
+      "drives.drive.items.driveItem.workbook.closeSession"].map(id => proof.version + ":" + id));
+    bySource.delete(proof.sourceId);
   }
-  for (const row of pending) if (!enriched.has(row.sourceId)) assert.equal(bySource.get(row.sourceId)?.kind, "pending");
-  const ids = [...enriched.keys()].sort();
-  return { signaturesPerVersion: 366, scalarSignatures: functionNames.size, registered: 0, heldStable: ids.length, stableWithoutCandidate: 366 - ids.length, betaPending: 366,
-    sourceDigest: createHash("sha256").update(JSON.stringify(ids)).digest("hex"),
-    evidence: ["v1.0:resources/excel.md", "v1.0:resources/workbook.md", "v1.0:resources/driveitem.md",
-      "v1.0:api/driveitem-get.md", "v1.0:api/workbook-createsession.md", "v1.0:api/workbook-closesession.md",
-      "concepts/excel-use-functions.md", "concepts/workbook-best-practice.md"],
-    reason: "v1.0 supplied drive and item only. Signature parity alone does not establish beta session authorization." };
+  assert([...bySource.values()].every(row => row.kind === "pending"), "review remaining workbook actions");
+  return { signaturesPerVersion: 366, selectedStable: evidence.direct.length, comparedBeta: evidence.direct.length,
+    pending: bySource.size, sourceDigest: evidence.sourceDigest,
+    reason: "Owned supplied-drive references only. Beta has the same scalar signature and session steps. Select v1.0 for equal fit. No release grants." };
 }
