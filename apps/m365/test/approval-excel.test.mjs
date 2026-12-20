@@ -14,11 +14,12 @@ const [change] = changes;
 const op = "excel.comments.create";
 const readers = [listDrives, rootChildren, listWorksheets];
 
-async function fixture(t) {
-  const selected = approvedChange(change);
-  const state = setup(t, readers, [selected]);
+async function fixture(t, add = false) {
+  const selected = approvedChange(add ? changes[1] : change);
+  const needed = add ? [listDrives, rootChildren] : readers;
+  const state = setup(t, needed, [selected]);
   const { f, connect } = state;
-  const account = await connect([...readers.map(r => r.right.id), op]);
+  const account = await connect([...needed.map(r => r.right.id), selected.change.right.id]);
   const item = { id: "01BOOK", name: "Budget.xlsx", size: 128, file: { mimeType: documentMime.xlsx },
     parentReference: { driveId: drive, id: "01ROOT", path: "/drive/root:" }, eTag: '"v1"', cTag: '"c1"',
     sharepointIds: { tenantId: tid, siteId: "00000000-0000-0000-0000-000000000002",
@@ -35,6 +36,8 @@ async function fixture(t) {
     if (path.endsWith("/worksheets")) return Response.json({ value: [{ ...sheet, position: 0 }] });
     return Response.json(item);
   };
+  if (add) return { ...state, selected, item, sheet, account,
+    request: { op: selected.change.operation.op, args: { driveId, driveItemId, name: "Forecast" } } };
   const worksheetId = (await account.read(listWorksheets.right.id, { driveId, driveItemId })).items[0].id;
   const args = { driveId, driveItemId, worksheetId, address: "B7", content: "Please check these totals." };
   f.graph = request => {
@@ -95,3 +98,37 @@ test("a changed sheet or revoked connection prevents posting an approved Excel c
   assert.equal((await f.consent(second)).status, 400);
   assert.ok(calls.every(call => !call.url.endsWith("/workbook/comments")));
 });
+
+for (const [lang, impact] of [
+  ["en", /blank, visible worksheet.*recalculate.*automation.*final check.*no undo/],
+  ["es", /vacía y visible.*fórmulas.*automatizaciones.*última comprobación.*deshacer/],
+  ["ja", /空白のワークシート.*再計算.*自動処理.*最終確認後.*取り消せません/],
+]) {
+  test("Excel " + lang + " reviews a blank sheet independently of reading or commenting", async t => {
+    const { selected, f, preview, calls, account, request, item, sheet } = await fixture(t, true);
+    assert.equal(request.op, "excel.worksheets.add");
+    assert.ok(!extraChanges.some(c => c.operation.op === request.op));
+    assert.equal(selected.scope, "shared");
+    const pending = await account.propose(request);
+    const page = await preview(pending, {}, lang);
+    const html = await page.clone().text();
+    assert.match(html, impact);
+    assert.match(html, /Budget\.xlsx.*01BOOK.*Forecast/);
+    assert.ok(html.includes(selected.submitLabel[lang]));
+    assert.doesNotMatch(html, /Summary|ref_|workbook\/worksheets|@odata/);
+    const added = { ...sheet, id: "{00000000-0000-4000-8000-000000000001}", name: "Forecast", position: 1 };
+    const value = [{ ...sheet, position: 0 }];
+    f.graph = wire => {
+      if (wire.method === "POST") {
+        value.push(added);
+        return Response.json(added, { status: 201 });
+      }
+      return Response.json(new URL(wire.url).pathname.endsWith("/worksheets") ? { value } : item);
+    };
+    await f.consent(page, [], "allow", { "Accept-Language": lang, Accept: "text/html" });
+    assert.equal((await account.status(pending.intentId)).status, "Completed");
+    const writes = calls.filter(r => r.method === "POST");
+    assert.equal(writes.length, 1);
+    assert.deepEqual(await writes[0].json(), { name: "Forecast" });
+  });
+}

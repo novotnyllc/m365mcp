@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { inspectItem, check } from "./changes/documents-target.ts";
+import { addition, newWorksheet } from "./change-excel-sheet.ts";
 import { effectReceipt } from "./effect-receipt.ts";
 import type { EffectOutcome, EffectPlan, EffectReview } from "./effects.ts";
 import { fileChecks, fileEvidence } from "./file-evidence.ts";
@@ -11,7 +12,7 @@ import { backoff, graphObject, type GraphGrant, type MailReader } from "./transp
 import { workbookDigest, workbookHelpers } from "./workbook.ts";
 import { a1, addressSegment } from "./workbook-selection.ts";
 
-export type ExcelChangeSpec = { excelAction: "comment" };
+export type ExcelChangeSpec = { excelAction: "comment" | "addWorksheet" };
 
 const op = "excel.comments.create";
 const scope = "Files.ReadWrite";
@@ -114,7 +115,11 @@ async function send(wire: Request, throttle: (wait: number) => void) {
   return response;
 }
 
-function plan(grant: GraphGrant, input: unknown, reader: MailReader): EffectPlan {
+const comment = { schema, consumes, right, operation, transport, guidance, preflights };
+
+function plan(action: typeof comment | typeof addition, grant: GraphGrant, input: unknown, reader: MailReader): EffectPlan {
+  const { right, transport, schema, consumes } = action;
+  const { id: op, operationId } = transport;
   function authorize() {
     grant.recheck();
     check(grant.rights.some(r => r.id === op && r.revision === right.revision && r.effect === right.effect &&
@@ -123,17 +128,20 @@ function plan(grant: GraphGrant, input: unknown, reader: MailReader): EffectPlan
   authorize();
   const parsed = schema.safeParse(input);
   if (!parsed.success) throw new GraphError("invalid_arguments");
-  const { content, address, ...refs } = parsed.data;
+  const data = parsed.data;
+  const refs = { driveId: data.driveId, driveItemId: data.driveItemId,
+    ...("worksheetId" in data && { worksheetId: data.worksheetId }) };
   let prepared = false, reviewing = false;
-  let state: { snapshot: string; url: URL; payload: string; recheck(): void; corroborate(): Promise<void> } | undefined;
+  let state: { snapshot: string; url: URL; payload: string; recheck(): void; corroborate(data: unknown): Promise<void> } | undefined;
 
   async function inspect() {
     const proof = await reader.resolveChange(grant, consumes, refs);
-    const ids = resolved.parse(proof.args);
-    const { driveId, driveItemId, worksheetId } = ids;
+    const ids = ("worksheetId" in data ? resolved : resolved.omit({ worksheetId: true })).parse(proof.args);
+    const { driveId, driveItemId } = ids;
+    const worksheetId = "worksheetId" in ids ? identifiers.bracedGuid.parse(ids.worksheetId) : undefined;
     const snapshot = proof.workbooks.get("driveItemId");
     const stamp = proof.files.get("driveItemId");
-    check(proof.business.has("driveId") && snapshot && snapshot === proof.workbooks.get("worksheetId") &&
+    check(proof.business.has("driveId") && snapshot && (!worksheetId || snapshot === proof.workbooks.get("worksheetId")) &&
       stamp?.kind === "xlsx");
     function recheck() {
       authorize();
@@ -141,7 +149,7 @@ function plan(grant: GraphGrant, input: unknown, reader: MailReader): EffectPlan
     }
     const endpoint = (version: string, path: string) => new URL("https://graph.microsoft.com/" + version +
       path.replace("{driveItem-id}", encodeURIComponent(driveItemId))
-        .replace("{id|name}", encodeURIComponent(worksheetId)).replace("{address}", address));
+        .replace("{id|name}", encodeURIComponent(worksheetId ?? "")).replace("{address}", "address" in data ? data.address : ""));
     async function get(path: string, fields: readonly string[]) {
       const url = endpoint("v1.0", path);
       url.searchParams.set("$select", fields.join(","));
@@ -160,7 +168,7 @@ function plan(grant: GraphGrant, input: unknown, reader: MailReader): EffectPlan
       recheck();
       return data;
     }
-    // Match the sealed file and its realm both before and after addressing the cell.
+    // Match the sealed file and its realm on both sides of the workbook lookups.
     async function metadata() {
       const row = await get(itemPath, fileChecks);
       const parent = stamp?.parentId ? { driveId, parentId: stamp.parentId } : undefined;
@@ -174,27 +182,37 @@ function plan(grant: GraphGrant, input: unknown, reader: MailReader): EffectPlan
       check(row.id === worksheetId);
       return row.name;
     }
+    async function inspectCell(address: string, content: string) {
+      check(worksheetId);
+      const sheet = await readSheet();
+      const cellAddress = sheet + "!" + address;
+      const cell = await get(cellGet.path, JSON.parse(cellGet.projection));
+      check(cell.address === cellAddress && cell.cellCount === 1 && cell.rowCount === 1 && cell.columnCount === 1 &&
+        Object.keys(cell).every(k => ["address", "rowCount", "columnCount", "cellCount", "@odata.context"].includes(k)));
+      return {
+        sheet, payload: { cellAddress, content, contentType: "plain" }, evidence: {},
+        fields: [{ label: "Cell", value: cellAddress }, { label: "Comment", value: content }],
+        async corroborate(result: unknown) {
+          const saved = receipt.parse(result);
+          check(saved.content === content && saved.cellAddress === cellAddress);
+          // A name-based POST can race a transient rename even with this second ID check.
+          check(await readSheet() === sheet);
+        },
+      };
+    }
     const item = await metadata();
-    const sheet = await readSheet();
-    const cellAddress = sheet + "!" + address;
-    const cell = await get(cellGet.path, JSON.parse(cellGet.projection));
-    check(cell.address === cellAddress && cell.cellCount === 1 && cell.rowCount === 1 && cell.columnCount === 1 &&
-      Object.keys(cell).every(k => ["address", "rowCount", "columnCount", "cellCount", "@odata.context"].includes(k)));
+    const { sheet, payload, evidence, fields, corroborate } = "name" in data ?
+      await newWorksheet(data.name, get) : await inspectCell(data.address, data.content);
     check(JSON.stringify(await metadata()) === JSON.stringify(item));
-    const payload = { cellAddress, content, contentType: "plain" };
     const review: EffectReview = {
-      title: label.en, target: digest(["files.drive", driveId]), expiresAt: proof.expiresAt,
+      title: right.label, target: digest(["files.drive", driveId]), expiresAt: proof.expiresAt,
       fields: [{ label: "Drive", value: driveId }, { label: "Folder", value: item.parentPath },
         { label: "Workbook", value: item.name }, { label: "Item ID", value: driveItemId },
-        { label: "Version", value: item.eTag }, { label: "Worksheet", value: sheet },
-        { label: "Cell", value: cellAddress }, { label: "Comment", value: content }],
-      preconditions: { ids, item, snapshot, sheet, payload, operationId },
+        { label: "Version", value: item.eTag }, { label: "Worksheet", value: sheet }, ...fields],
+      preconditions: { ids, item, snapshot, sheet, payload, operationId, ...evidence },
     };
     state = { snapshot: JSON.stringify(review), url: endpoint(transport.version, transport.path),
-      payload: JSON.stringify(payload), recheck,
-      // Excel addresses a comment by sheet name, without a conditional header.
-      // Check the ID again after the echo. This cannot rule out a transient rename.
-      async corroborate() { check(await readSheet() === sheet); } };
+      payload: JSON.stringify(payload), recheck, corroborate };
     return review;
   }
 
@@ -220,9 +238,7 @@ function plan(grant: GraphGrant, input: unknown, reader: MailReader): EffectPlan
         const response = await send(wire, throttle);
         const outcome = await effectReceipt(response, wire.url, 201);
         if (outcome) return outcome;
-        const saved = receipt.parse(await graphObject(response, 201));
-        check(saved.content === content && saved.cellAddress === JSON.parse(step.payload).cellAddress);
-        await step.corroborate();
+        await step.corroborate(await graphObject(response, 201));
         step.recheck();
         return { status: "Completed" };
       } catch {
@@ -235,7 +251,11 @@ function plan(grant: GraphGrant, input: unknown, reader: MailReader): EffectPlan
 }
 
 export function defineExcelChange(spec: ExcelChangeSpec) {
-  check(Object.keys(spec).length === 1 && Object.hasOwn(spec, "excelAction") && spec.excelAction === "comment");
-  return Object.freeze({ right, operation, transport, guidance, preflights, plan,
+  check(Object.keys(spec).length === 1 && Object.hasOwn(spec, "excelAction") &&
+    (spec.excelAction === "comment" || spec.excelAction === "addWorksheet"));
+  const action = spec.excelAction === "comment" ? comment : addition;
+  const { right, operation, transport, guidance, preflights } = action;
+  return Object.freeze({ right, operation, transport, guidance, preflights,
+    plan: (grant: GraphGrant, input: unknown, reader: MailReader) => plan(action, grant, input, reader),
     requiresProof: true, requiresRights: Object.freeze<string[]>([]) });
 }
