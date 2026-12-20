@@ -43,7 +43,8 @@ export type CursorStore = {
 
 type Sql = { exec(query: string, ...bindings: (string | number)[]): Iterable<Record<string, unknown>> };
 
-const transportRevision = "1";
+// Additional reads pin this transport version alongside their individual limits.
+export const transportRevision = "1";
 const cursorPattern = /^[A-Za-z0-9_-]{22,128}$/;
 const ttl = 600_000;
 const encoder = new TextEncoder();
