@@ -286,6 +286,14 @@ const actionImpacts = new Map<string, Topic["impact"]>([
     es: "Ver los nombres y correos de quienes dependen de ti. Microsoft exige acceso a los datos básicos de los perfiles de toda la organización.",
     ja: "直属の部下の名前とメールアドレスを表示します。Microsoft は組織全体のプロフィールの基本情報を読み取る権限を要求します。",
   }],
+  ["mail.folders.operation", {
+    es: "Consultar el estado actual de una operación de la carpeta de correo seleccionada.",
+    ja: "選択したメールフォルダーの操作 1 件の現在の状態を確認します。",
+  }],
+  ["mail.attachments.get", {
+    es: "Ver el nombre, tipo, tamaño y fecha de modificación de un adjunto y si está insertado en el mensaje. No se descarga su contenido.",
+    ja: "添付ファイルの名前、種類、サイズ、更新日時と本文内への埋め込みの有無を確認します。内容はダウンロードしません。",
+  }],
   ["mail.folders.messages", {
     es: "Ver los asuntos de los mensajes de una carpeta, si se han leído y si son borradores. No se incluye el cuerpo.",
     ja: "フォルダー内のメッセージの件名、既読・未読、下書きかどうかを確認します。本文は取得しません。",
