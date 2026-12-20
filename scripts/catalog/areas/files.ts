@@ -279,3 +279,8 @@ export const area: Area = {
     },
   })),
 };
+
+import type { Resolution } from "../resolution.ts";
+
+// No Files source is resolved yet. Unresolved rows stay absent, see ../../../../logs/files-work.md.
+export const resolutions: readonly Resolution[] = Object.freeze([]);
