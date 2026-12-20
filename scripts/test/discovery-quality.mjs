@@ -138,7 +138,7 @@ function cursors() {
 }
 
 async function boundaries() {
-  const target = extraReads.find(c => c.operation.op === "meetings.transcripts.list");
+  const target = extraReads.find(c => c.operation.op === "meetings.online.find");
   const { right, operation } = target;
   const store = cursors();
   const hidden = grant("limited", readRights);
@@ -163,6 +163,22 @@ async function boundaries() {
     const enabled = grant("limited", [...readRights, right]);
     assert.ok((await call(enabled, { task, locale })).includes(operation.signature));
   }
+  const list = extraReads.find(c => c.operation.op === "meetings.transcripts.list");
+  const content = extraReads.find(c => c.operation.op === "meetings.transcripts.content");
+  // A downstream selection cannot supply a missing meeting or transcript reference.
+  for (const current of [
+    grant("limited", [list.right, content.right]),
+    grant("limited", [list.right, content.right], [right]),
+    grant("limited", [list.right, content.right], [], [right]),
+    grant("limited", [right, content.right]),
+  ]) {
+    assert.ok(!catalog.topics(current).includes(content.operation.topic));
+    await assert.rejects(call(current, { op: content.operation.op }), { code: "unavailable" });
+    await assert.rejects(call(current, { topic: content.operation.topic }), { code: "unavailable" });
+    assert.ok(!(await call(current, {})).includes(content.right.id));
+  }
+  const complete = grant("limited", [right, list.right, content.right]);
+  assert.ok((await call(complete, { op: content.operation.op })).includes(content.operation.signature));
   const summary = await call(expanded.current, { locale: "ja" });
   const cursor = /^cursor (\S+)$/m.exec(summary)?.[1];
   assert.ok(cursor);
