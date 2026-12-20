@@ -115,11 +115,18 @@ export class Browser {
     requireValid(stage !== 'identity' && stage !== 'delegated');
     const { name, choiceAssets } = this.authority.options;
     const csrf = opaque();
-    const identity = page.identity && { ...page.identity, nickname: this.authority.invited(page.identity).label };
+    const bound = this.#bound(intent);
+    const profile = page.identity && bound && this.authority.current(bound).identity;
+    const identity = page.identity && {
+      ...page.identity,
+      name: page.identity.name || profile?.name || '',
+      email: page.identity.email || profile?.email,
+      nickname: this.authority.invited(page.identity).label?.trim() || profile?.nickname,
+    };
     return this.#save(page, csrf, screen({
       stage, title, name, content, identity, approval: intent.kind === 'approval',
       form: { csrf, label, redirect: intent.kind === 'connect' ? intent.auth.redirect : undefined },
-      assets: choiceAssets,
+      assets: choiceAssets, language: this.request.headers.get('Accept-Language'),
     }));
   }
 
