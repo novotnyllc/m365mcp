@@ -1,7 +1,7 @@
 import { messages } from './messages.ts';
 import { Browser } from './browser.ts';
 import { browserSecurity, screen, wantsHTML } from './screen.ts';
-import { binding, client, Denied, form, metadata, parameters, required, requireValid } from './clients.ts';
+import { binding, checkDocument, checkPath, pinnedName, Denied, form, metadata, parameters, required, requireValid } from './clients.ts';
 import { Authority, type BrokerOptions } from './grants.ts';
 import type { BrokerEnv } from './state.ts';
 
@@ -77,25 +77,26 @@ export class Broker {
   async #token(request: Request, revoking: boolean, browser: Browser) {
     const params = await form(request);
     requireValid(!request.headers.has('Authorization'));
-    if (params.get('client_id') !== client) return Response.json({ error: 'invalid_client' }, { status: 400 });
+    const clientId = params.get('client_id');
+    if (!clientId || !pinnedName(clientId, this.#authority.issuer)) return Response.json({ error: 'invalid_client' }, { status: 400 });
     if (revoking) {
       parameters(params, ['token', 'token_type_hint', 'client_id', 'resource']);
       requireValid(!params.has('resource') || params.get('resource') === this.#resource);
-      this.#authority.revoke(required(params, 'token'));
+      this.#authority.revoke(clientId, required(params, 'token'));
       return new Response(null);
     }
-    binding(params, this.#resource);
+    binding(params, this.#authority.issuer);
     const shared = ['grant_type', 'client_id', 'resource', 'scope'];
     let minted;
     switch (required(params, 'grant_type')) {
       case 'authorization_code':
         parameters(params, [...shared, 'code', 'redirect_uri', 'code_verifier']);
-        minted = this.#authority.exchange(required(params, 'code'),
+        minted = this.#authority.exchange(clientId, required(params, 'code'),
           required(params, 'redirect_uri'), required(params, 'code_verifier'));
         break;
       case 'refresh_token':
         parameters(params, [...shared, 'refresh_token']);
-        minted = await this.#authority.refresh(required(params, 'refresh_token'));
+        minted = await this.#authority.refresh(clientId, required(params, 'refresh_token'));
         break;
       default:
         return Response.json({ error: 'unsupported_grant_type' }, { status: 400 });
@@ -148,6 +149,9 @@ export class Broker {
       browser = new Browser(this.#authority, request, url);
       let response: Response;
       switch (path) {
+        case checkPath:
+          requireValid(request.method === 'GET' && request.url === issuer + checkPath);
+          return protect(Response.json(checkDocument(issuer)));
         case resourceMetadata:
         case discovery:
           requireValid(request.method === 'GET');
