@@ -5,11 +5,12 @@ Use Node 26, `npm ci --ignore-scripts`, Azure CLI and a private operator termina
 | Registration | Web callback | Static delegated permissions |
 | --- | --- | --- |
 | Microsoft 365 startup (`mail-read`) | Microsoft 365 origin + `/oauth/callback` | Graph `openid profile offline_access User.Read Mail.Read` |
-| Microsoft 365 expanded (`catalog`) | Same Microsoft 365 callback | Startup permissions plus `Mail.ReadWrite Mail.Send` |
+| Microsoft 365 mail only (`mail`) | Same Microsoft 365 callback | Startup permissions plus `Mail.ReadWrite Mail.Send` |
+| Microsoft 365 current (`catalog`) | Same Microsoft 365 callback | Graph `openid profile offline_access` plus the full delegated union from the reviewed catalog revision |
 | Scope Ferry | Ferry origin + `/oauth/callback` | Graph `openid profile offline_access` and the fixture API's `Fixture.Read Fixture.Write` |
 | Fixture API | None | None. Exposes two admin-only delegated scopes at `api://<backend-app-id>` |
 
-Choose the Microsoft 365 row matching the actual registration. New installations use `catalog`. Existing read-only installations can stay on `mail-read` until a reviewed upgrade. The [Microsoft 365 catalog](../packages/graph/src/catalog.ts) supplies the Graph workload union. The [setup script](../scripts/setup-entra.ts) resolves enabled delegated permission IDs on the intended resource and checks the fixture definitions. Review the catalog revision together with the generated diff. There is no free-form scope option. Run `node --test scripts/setup-entra.test.ts` for the synthetic CLI checks.
+Choose the Microsoft 365 row matching the actual registration. New installations use `catalog`. The `mail-read` and `mail` rows are fixed baselines for existing installations. A mail-only build can have identical `mail` and `catalog` rows. The [Microsoft 365 catalog](../packages/graph/src/catalog.ts) supplies the Graph workload union. The [setup script](../scripts/setup-entra.ts) resolves enabled delegated permission IDs on the intended resource and checks the fixture definitions. Review the catalog revision together with the generated diff. There is no free-form scope option. Run `node --test scripts/setup-entra.test.ts` for the synthetic CLI checks.
 
 ## Pin the operator
 
@@ -35,14 +36,15 @@ setup_m365() { setup_entra --kind m365 --name "$M365_NAME" --origin "$M365_ORIGI
 
 ## Register and review
 
-For new Entra Web registrations, use the public display names below. Keep publisher information in the publisher field. Use “Works with Microsoft 365” in compatibility text.
+For new Entra registrations, use the public display names below. Keep publisher information in the publisher field. Use “Works with Microsoft 365” in compatibility text.
 
 | Variable | Production | Staging |
 | --- | --- | --- |
-| `M365_NAME` | Productivity Connector | Productivity Connector (Staging) |
-| `FERRY_NAME` | Sample Workspace | Sample Workspace (Staging) |
+| `M365_NAME` | Productivity Connector | Productivity Connector (Stage) |
+| `FERRY_NAME` | Sample Workspace | Sample Workspace (Stage) |
+| `BACKEND_NAME` | Sample Workspace API | Sample Workspace API (Stage) |
 
-Give the fixture API its own distinct `BACKEND_NAME`. For an existing registration, retain its verified name and client ID during readback. A rename requires separate review. The setup script never renames a registration.
+For an existing registration, retain its verified name and client ID during readback. Any [staging rename](#reconcile-existing-staging-names) requires separate review.
 
 Use distinct canonical HTTPS origins, without paths or trailing slashes. Skip the fixture and Ferry steps for Microsoft 365 alone. For **each** command below first read the JSON diff. Check the target, permissions, callback and any trust against the deployment inventory. Only after approval, repeat that exact command with `--apply "$REVIEWED_DIGEST"`, using its displayed digest. Never pipe a fresh digest into apply. The digest covers the plan and a fingerprint of current consent. Review the grant count and reconcile existing grants independently before enabling federation. The script checks consent again immediately before attaching trust and on readback. Graph offers no atomic transaction across these objects.
 
@@ -58,32 +60,55 @@ setup_m365 --client-id "$M365_ID" --issuer "$M365_CF_ISSUER" --subject "$M365_CF
 
 Directory replication can delay readback. On any failure stop and inspect the exact objects in Entra before retrying. Recover a missing client ID from the dedicated registration and audit trail. Never repeat a create blindly. The script refuses an existing name during bootstrap, ambiguous results and unexpected trust or scope drift. It cannot repair an existing registration or roll back a partial write. Freeze other writers during review and apply.
 
+## Reconcile existing staging names
+
+Skip this step unless an existing dedicated staging registration needs its new title. Freeze directory changes and verify the old name, application (client) ID, application object ID and home enterprise application object ID independently. Use the pinned member operator and the usual finalization arguments. Keep the name variables set to the exact **old** names for the first pass.
+
+| Kind | Accepted legacy stage name | Target |
+| --- | --- | --- |
+| `m365` | M365 MCP Cloudflare Stage | Productivity Connector (Stage) |
+| `ferry` | Scope Ferry Cloudflare Stage | Sample Workspace (Stage) |
+| `backend` | Scope Ferry Fixture Stage | Sample Workspace API (Stage) |
+
+The corresponding title with the older `(Staging)` suffix is also accepted. Run a **read-only preview** for one pair at a time. Use the exact registered manifest for each Web client. The example assumes a startup Microsoft 365 registration.
+
+```sh
+setup_m365 --client-id "$M365_ID" --issuer "$M365_CF_ISSUER" --subject "$M365_CF_SUBJECT" \
+  --manifest mail-read --rename-stage --application-object-id "$M365_OBJECT_ID" --principal-object-id "$M365_SP_ID"
+setup_ferry --client-id "$FERRY_ID" --issuer "$FERRY_CF_ISSUER" --subject "$FERRY_CF_SUBJECT" \
+  --manifest catalog --rename-stage --application-object-id "$FERRY_OBJECT_ID" --principal-object-id "$FERRY_SP_ID"
+setup_backend --client-id "$BACKEND_ID" --rename-stage --application-object-id "$BACKEND_OBJECT_ID" --principal-object-id "$BACKEND_SP_ID"
+```
+
+Require only `displayName` changes on the pinned [application](https://learn.microsoft.com/en-us/graph/api/application-update) and [service principal](https://learn.microsoft.com/en-us/graph/api/serviceprincipal-update). Check both names, the grant count and fingerprint, trust, tags and delegated manifest before approving that pair's digest. Grants for another individual block the rename. The script rereads the objects and skips the second PATCH if Entra synchronized the name. On interruption, inspect both objects, repeat the preview and review any remaining change separately. Require an empty diff with the original arguments and independently confirm both new names. Then update the private name variables and inventory. Never combine this step with a permission change or consent action.
+
 ## Choose the authorization boundary
 
 An administrator can approve the entire reviewed delegated union **once per client application in each tenant**. That approval can cover an organization while the broker admits only one invited member. Keep the invitation list restricted to the intended member. Users still choose local rights from Off for each new connection. Only the selected scopes are requested at sign-in. A broader returned token gives no additional local rights.
 
 If authorization itself must be limited to one member, use [individual consent](individual-consent.md) instead. For tenant consent proceed to [admin approval](#obtain-tenant-approval-separately) unless you are expanding an existing registration.
 
-## Upgrade an existing read-only Microsoft 365 registration
+## Upgrade an existing Microsoft 365 registration
 
-Use this procedure only for an existing, fully configured installation of the [mail-read manifest](../packages/graph/src/mail.ts). Skip it for new registrations.
+Use only for an existing, fully configured `mail-read` or `mail` installation. Skip it for new registrations.
 
-1. Review the wider [delegated permissions](https://learn.microsoft.com/en-us/graph/permissions-reference#mailreadwrite). `Mail.ReadWrite` allows message creation, modification and deletion. `Mail.Send` allows sending as the user. Review the narrower local controls for filing, drafts and sending before proceeding.
-2. First publish and qualify the expanded `reviewed` list on **both serving and rollback builds**. Keep `approved` at `User.Read` and `Mail.Read` and `rights` at `mail.read`. Verify a read-only grant can renew and read when Microsoft includes both extra scopes. A build with the old reviewed ceiling can reject that response and retire the grant.
-3. Review the upgrade with the same account and pins used at finalization.
+1. Pin the intended build and review its entire [catalog](../packages/graph/src/catalog.ts) and [delegated permissions](https://learn.microsoft.com/en-us/graph/permissions-reference). For example, moving from startup to mail only adds `Mail.ReadWrite` (create, modify and delete messages) and `Mail.Send` (send as the user). A broader build can add more. Review each operation and scope before proceeding.
+2. Qualify the expanded `reviewed` ceiling on **both serving and rollback builds** before new consent. Keep `approved` and `rights` at their previously verified settings. For startup, these are `User.Read` and `Mail.Read`, and only `mail.read`. Verify the original grant can renew and read when Microsoft includes additional reviewed scopes. An old ceiling can cause the broker to retire the grant.
+3. Preview with the original finalization pins. Use `--upgrade-from mail` instead if the existing registration and tenant grant match the complete mail-only row.
 
    ```sh
    setup_m365 --client-id "$M365_ID" --issuer "$M365_CF_ISSUER" --subject "$M365_CF_SUBJECT" --upgrade-from mail-read --consent tenant
    ```
 
-   Require the exact original tenant grant (`openid profile offline_access User.Read Mail.Read`), existing trust and one [application PATCH](https://learn.microsoft.com/en-us/graph/api/application-update) to `requiredResourceAccess`. The only additions are `Mail.ReadWrite` and `Mail.Send`. Any other registration drift, missing grant or unexpected scope blocks the upgrade. Repeat with the reviewed `--apply` digest. The script compares the grant fingerprint before the update and on readback. It never writes consent. Repeat without `--apply` and require an empty diff while the original grant remains in place.
+   Match `previous` against the exact prior grant. Review **every** entry in `resources` (the entire proposed union), `additions` (the new permissions that will need approval) and `changes` (the resolved delegated IDs). Expect one [application PATCH](https://learn.microsoft.com/en-us/graph/api/application-update) to `requiredResourceAccess`, or no change if already registered. The script rejects removals, duplicate IDs, unrelated drift and manifests exceeding Microsoft's registration or [delegated grant](https://learn.microsoft.com/en-us/graph/api/resources/oauth2permissiongrant) limits.
 
-4. Obtain the independent approval below in each tenant. Until that tenant passes `--verify-consent` for the expanded union, leave it read-only. Use normal finalization checks without `--upgrade-from` after approval. Record the new verified `approved` list privately and enable only reviewed local rights. Existing users must still select any new rights and approve each proposed effect.
-5. To roll back, keep the expanded `reviewed` list, restrict local rights to `mail.read` and restore the qualified read-only build. Check renewal and denial of effect operations. Review upstream consent separately with the tenant administrator.
+4. Only after review, repeat the same command with `--apply "$REVIEWED_DIGEST"` for a pending change. The script compares trust and the grant fingerprint before writing and on readback. It never writes consent. Repeat without `--apply` and require an empty diff while the original grant remains in place.
+5. Obtain the separate approval below with `--manifest catalog`. Until each tenant passes `--verify-consent` for that union, keep additions disabled. After approval, omit `--upgrade-from`, record the verified `approved` list privately and enable only reviewed local rights. Users still choose new rights and approve each proposed effect.
+6. To roll back, keep the expanded `reviewed` list, restore the qualified prior build and local restrictions, and check renewal and denial of newly disabled operations. Review upstream consent separately with the tenant administrator.
 
 ## Obtain tenant approval separately
 
-Prepare each Web client separately in its home tenant with the pinned setup operator. The fixture API needs no separate approval as a client. Keep other directory writers paused. Choose the manifest deliberately. Use `mail-read` for the original Microsoft 365 registration or `catalog` after expansion. Ferry always uses `catalog`.
+Prepare each Web client separately in its home tenant with the pinned setup operator. The fixture API needs no separate approval as a client. Keep other directory writers paused. Choose the manifest deliberately. Use `mail-read` for startup, `mail` for a fixed mail-only registration or `catalog` for the full current build. Replace `mail-read` in both examples below with that selection. Ferry always uses `catalog`.
 
 ```sh
 setup_m365 --client-id "$M365_ID" --issuer "$M365_CF_ISSUER" --subject "$M365_CF_SUBJECT" --prepare-admin-consent --manifest mail-read
@@ -93,10 +118,10 @@ setup_ferry --client-id "$FERRY_ID" --issuer "$FERRY_CF_ISSUER" --subject "$FERR
 These read-only checks require the exact registered permissions, callback, Worker trust, service principal and resource IDs. They reject application roles, unrecognized scopes and inconsistent grants. Keep the output private.
 
 - `already-approved` with `verifiedConsent: true` means Graph returned the exact tenant grants. Skip the prompt.
-- `approval-required` means the administrator needs to approve this application. `upgrade-required` means the registered catalog has expanded beyond the original mail-read grant.
+- `approval-required` means the administrator needs to approve this application. `upgrade-required` means the registered permissions have expanded beyond an exact prior mail grant.
 - For either pending status, an interactive private terminal outside CI prints `adminConsentUrl`. Use the link only with the reviewed broker version that handles the `admin.` return state. Do not send, log or bookmark the URL. If the deployment lacks that handler, use the portal below.
 
-The administrator opens the link and confirms the intended directory, publisher, client and **entire** delegated permission list. Stop on any mismatch. The [Microsoft v2 admin consent request](https://learn.microsoft.com/en-us/entra/identity-platform/v2-admin-consent) uses the tenant GUID, exact client ID, registered callback and `https://graph.microsoft.com/.default`. This requests the permissions statically configured on that client across resources, including both Ferry resources. It does not select every Graph permission. The return page only directs the operator back to verification. Neither the state nor any browser response authorizes access.
+The administrator opens the link and confirms the intended directory, publisher, client and **entire** delegated permission list. Stop on any mismatch. The [Microsoft v2 admin consent request](https://learn.microsoft.com/en-us/entra/identity-platform/v2-admin-consent) uses the tenant GUID, exact client ID, registered callback and `https://graph.microsoft.com/.default`. This [static consent request](https://learn.microsoft.com/en-us/entra/identity-platform/scopes-oidc#the-default-scope) covers all permissions configured on that client across resources, including both Ferry resources. It does not select every Graph permission. The return page only directs the operator back to verification. Neither the state nor any browser response authorizes access.
 
 For a portal fallback use [Microsoft Entra admin center](https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/grant-admin-consent#grant-tenant-wide-admin-consent-in-enterprise-apps-pane). Choose the intended directory, then **Enterprise apps → All applications**. Match the client ID and enterprise application object ID (`servicePrincipalId`). Under **Security → Permissions**, review the same union and select **Grant admin consent**. Use this path for another tenant after provisioning its enterprise applications and independently matching the home registration. The service principal object IDs differ by tenant.
 
