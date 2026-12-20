@@ -51,6 +51,26 @@ For Codex, the [administrative protocol](https://github.com/openai/codex/blob/ru
 
 The loopback run returned the expected `structuredContent` on all three calls. Codex initialized with MCP `2025-06-18` and sent that version header on subsequent requests. Calls included `_meta.threadId` and `_meta.progressToken`. Treat these as untrusted client metadata. The fixture used no OAuth or Graph access and verified only explicit routing.
 
+## Default and expanded builds
+
+Both builds expose the same three tools, `get_me`, `microsoft365_discover` and `microsoft365_execute`. Qualify a client against the build it will use. A result for one build says nothing about the other.
+
+| Behavior | Default build | Expanded build |
+| --- | --- | --- |
+| Topic hint in the discovery schema | A short list of mail topics | A list only while the enabled topics fit in 128 bytes. Otherwise a free string |
+| Finding an operation | By topic or operation name | Also by `{"task":"..."}` or by paging `{}` with the returned cursor |
+| Change proposals | Five mail changes | Each change is its own choice with its own prerequisites |
+| Cross-source search | Absent | `search.permitted` over selected reads |
+
+A client must not depend on a fixed topic list or operation count. Read the listing after every connection and every permission change. The [policy generator](../apps/m365/scripts/README.md) prints the operations a build can offer. What one connection can use comes only from `microsoft365_discover`.
+
+Add these checks for the expanded build, using synthetic data.
+
+1. Call discovery with `{}` and follow each cursor to the end. Confirm the client handles a multi-page listing.
+2. Ask for a task whose choice is off. Expect the choice marked `off` with reconnect guidance, no schema and no dispatch. [Consent examples](consent.md#when-a-request-is-refused) list the expected replies.
+3. Execute an operation whose choice is off. Expect `unavailable` and no provider request.
+4. Reconnect with one added choice. Confirm the client refreshes its listing and that earlier choices need reselecting on a fresh sign-in.
+
 ## Live acceptance checks
 
 1. Inspect each host listing before use. Expect only `get_me`, `microsoft365_discover` and `microsoft365_execute`. Record whether the host honors `_meta["openai/profile"]`, calls automatically or needs explicit `get_me({})`. Check the structured profile against the intended identity in memory. IDs differ across accounts and survive label changes and reconnect. Optional labels can be absent. Reject extra selectors. Stop on a wrong valid profile and record a routing failure. Never retry on the other account.

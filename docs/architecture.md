@@ -38,9 +38,35 @@ flowchart TB
 | Entra display name | Productivity Connector | Sample Workspace, a synthetic name for the sample |
 | Resource | Microsoft Graph v1.0 with pinned routes | One private Worker reached through a service binding |
 | Extra Worker identity | None | A second OIDC assertion that the backend verifies |
-| Operation list | [Graph catalog](../packages/graph/src/catalog.ts) | [Backend policy](../apps/scope-ferry/src/backend.ts) |
+| Operation list | A [build-time selection](#build-time-selections) | [Backend policy](../apps/scope-ferry/src/backend.ts) |
 
 Publisher information is recorded in the Entra publisher field. It is separate from both display names.
+
+## Build-time selections
+
+The operation list of the Productivity Connector is fixed when the Worker is built. Two entry points exist.
+
+```mermaid
+flowchart TB
+    Registry["Reviewed reads and changes in packages/graph"]
+    Registry --> Mail["Default mail catalog"]
+    Registry --> Release["Expanded release selection"]
+    Mail --> Index["src/index.ts, the configured entry point"]
+    Release --> Opt["src/release.ts, an opt-in entry point"]
+    Release --> Generator["release-policy.mjs"]
+    Generator --> Json["JSON inventory with fingerprints"]
+    Release --> Installer["setup-entra.ts with the release manifest"]
+    Json -. scope fingerprint must match .- Installer
+```
+
+| Selection | Entry point | Groups |
+| --- | --- | --- |
+| Default | [src/index.ts](../apps/m365/src/index.ts) | Outlook mail with six choices |
+| Expanded | [src/release.ts](../apps/m365/src/release.ts) | Calendar, Excel, Files, Mail, Meetings, OneNote, People, SharePoint, Tasks and Teams |
+
+The [compiled selection](../apps/m365/src/release-selection.ts) is the only input to the expanded entry point, the [policy generator](../apps/m365/scripts/README.md) and the release manifest of the [setup script](../scripts/setup-entra.ts). A request, a binding or a tenant policy can narrow what a connection may do. None of them can add an operation. The checked-in [Worker configuration](../apps/m365/wrangler.jsonc) names the default entry point, and [setup](setup.md) describes the release manifest as an offline candidate.
+
+The generator needs no account or network. Its inventory describes what a build could request. It cannot show that a deployment exists, that a tenant approved anything or what a user selected.
 
 ## Credentials
 
@@ -107,7 +133,7 @@ flowchart LR
 
 | Limit | Set by | Effect |
 | --- | --- | --- |
-| Reviewed list | The catalog and the application registration | Bounds the scopes the software can ever request. There is no free-form scope option |
+| Reviewed list | The build-time selection and the application registration | Bounds the scopes the software can ever request. There is no free-form scope option |
 | Tenant approval | A tenant administrator, once for each client application | Approves the whole reviewed list for the organization. It switches nothing on |
 | Individual consent | One member | Keeps Microsoft consent with that member when organization-wide approval is unwanted |
 | Local choices | The user, for each connection | Start off. Only selected scopes are requested, and a broader returned token adds no rights |
