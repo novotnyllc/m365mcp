@@ -158,8 +158,27 @@ test("a channel mentioned in mail is search content, not a second delivery targe
       const text = await session.call(tool, { task, locale });
       assert.ok(text.startsWith(header + "mail.search("), task);
       assert.doesNotMatch(text, /approvalUrl|intentId| off$/m);
-      const mixed = ["Search my emails or the Teams channel", "Busca en el correo o en el canal de Teams", "メールかTeamsのチャネルを検索して"][i];
-      assert.equal(await session.call(tool, { task: mixed, locale }), header + clarify[i], mixed);
+      for (const examples of [
+        ["Search my emails or the Teams channel", "Busca en el correo o en el canal de Teams", "メールかTeamsのチャネルを検索して"],
+        ["Find emails containing invoices and show the Teams channel posts", "Busca correos que contienen facturas y muestra las publicaciones del canal de Teams", "請求書を含むメールを検索してTeamsのチャネルの投稿を見せて"],
+        ["Find emails mentioning the Teams channel or show another channel", "Busca correos que mencionen el canal de Teams o muestra otro canal", "Teamsのチャネルを含むメールか別のチャネルの投稿を見せて"],
+      ]) {
+        const mixed = examples[i];
+        assert.equal(await session.call(tool, { task: mixed, locale }), header + clarify[i], mixed);
+      }
+    }
+  }
+});
+
+test("time adjuncts do not turn an indirect object into the meeting host", async () => {
+  for (const mode of ["on", "off", "hidden"]) {
+    const session = discovery(mode);
+    for (const examples of [
+      ["Send a no to my manager before the meeting", "Di que no a mi gerente antes de la reunión", "会議の前に上司へ欠席と返信して"],
+      ["Reply yes to the team after the meeting invitation arrives", "Envía un sí a mi equipo después de la reunión", "会議の後で上司に出席と返信して"],
+    ]) for (const [i, locale] of locales.entries()) {
+      const task = examples[i];
+      assert.equal(await session.call(tool, { task, locale }), header + clarify[i], task);
     }
   }
 });
