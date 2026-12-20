@@ -6,6 +6,7 @@ import { identifiers } from "../projection.ts";
 import { graphObject } from "../transport.ts";
 
 export type Format = "text" | "docx" | "pptx";
+type UploadFormat = Format | "xlsx";
 export const select = Object.freeze([...fileChecks]);
 export const targetIds = z.strictObject({ driveId: identifiers.driveId, driveItemId: identifiers.driveItemId });
 
@@ -15,7 +16,7 @@ export function check(ok: unknown): asserts ok {
 
 // Reject ambiguous names and path syntax, including encoded separators,
 // alternate extensions, device names and names OneDrive treats specially.
-export function fileName(format: Format) {
+export function fileName(format: UploadFormat) {
   const extension = format === "text" ? "txt" : format;
   return z.string().regex(new RegExp("^[A-Za-z0-9](?:[A-Za-z0-9 _-]{0,78}[A-Za-z0-9_-])?\\." + extension + "$"))
     .regex(/^(?!(?:con|prn|aux|nul|com[0-9]|lpt[0-9])\.)/i).regex(/^(?!.*_vti_)/i);
@@ -88,7 +89,7 @@ export function folderPath(item: Destination, create: boolean) {
 }
 
 export type Expected = {
-  item: Destination; drive: string; format: Format; tenant: string;
+  item: Destination; drive: string; format: UploadFormat; tenant: string;
   name: string; size: number; create: boolean; cTag?: string;
   home?: { root: ReturnType<typeof inspectRoot>; subject: string };
 };
@@ -97,7 +98,7 @@ export type Expected = {
 // corroborates a previously authorized location. Never supply missing IDs
 // to fileRealm or fileEvidence. Only a fresh GET can prove the saved realm.
 export function checkSparseReceipt(data: Record<string, unknown>, expected: {
-  drive: string; parentId: string; path: string; siteId: string; format: Format;
+  drive: string; parentId: string; path: string; siteId: string; format: UploadFormat;
 }) {
   const parent = data.parentReference;
   check(!("sharepointIds" in data) && object(parent) && parent.driveId === expected.drive &&
@@ -114,6 +115,7 @@ export function checkSparseReceipt(data: Record<string, unknown>, expected: {
 // and old versions. Check every supplied field before allowing one GET.
 export function uploadReceipt(data: Record<string, unknown>, expected: Expected) {
   const { item, drive, name, size, format, create } = expected;
+  check(format !== "xlsx" || create && item.root && expected.home);
   check(create || !item.root && (expected.home || format === "text") && data.id === item.id &&
     data.eTag !== item.eTag && data.cTag !== expected.cTag);
   const parentId = item.root || create ? item.id : item.parentId;
