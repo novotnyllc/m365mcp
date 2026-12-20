@@ -1,3 +1,4 @@
+import { filingProof } from "./resolution-mail-filing.ts";
 import { draftAction, draftProof } from "./resolution-mail-drafts.ts";
 import assert from "node:assert/strict";
 import { documentProof } from "./resolution-documents.ts";
@@ -30,6 +31,8 @@ export function actionProof(t: ChangeTransport): Action | undefined {
   if (p.guard === "meeting" || t.id.startsWith("meetings.")) return meetingProof(t);
   if (p.guard === "teams" || t.id.startsWith("teams.")) return teamsProof(t);
   if (draftAction(t.id)) return draftProof(t);
+  const filing = filingProof(t);
+  if (filing) return filing;
   if (t.id === "mail.copy") return copyProof(t);
   if (t.id === "mail.rules.disable") {
     const sourceId = "v1.0:api/messagerule-update.md#PATCH /me/mailFolders/inbox/messageRules/{}";

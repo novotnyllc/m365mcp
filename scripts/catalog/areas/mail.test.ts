@@ -1,9 +1,12 @@
+import { filingChanges } from "../../../packages/graph/src/changes/mail-filing.ts";
+import { filingProof, verifyFilingPair } from "../resolution-mail-filing.ts";
+import { filingResolutions } from "./mail-filing.proofs.ts";
 import { draftProof, identityLookup } from "../resolution-mail-drafts.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { actions, copy, draftActions, reviewedActions } from "../../../packages/graph/src/changes/mail-actions.ts";
 import { reads } from "../../../packages/graph/src/reads/mail.ts";
-import { resolveSources, trustedChanges, trustedReads, verifyPrerequisites, type Resolution } from "../resolution.ts";
+import { resolveSources, trustedChanges, trustedReads, verifyPrerequisites, type SiblingProof, type Resolution } from "../resolution.ts";
 import { classify, documentationSource, families, type Source } from "../families.ts";
 import { actionResolutions, area, copyResolution, deltaResolutions, draftResolutions, groupResolutions, resolutions, ruleResolution, sharedResolutions } from "./mail.ts";
 
@@ -146,7 +149,7 @@ test("Mail changes require an independent item check except for the two fixed ro
   const seen: string[] = [];
   for (const proof of resolutions) {
     if (proof.kind === "excluded" || proof.effect === "read" || actionResolutions.includes(proof) ||
-        proof === ruleResolution || proof === copyResolution || draftResolutions.includes(proof)) continue;
+        proof === ruleResolution || proof === copyResolution || draftResolutions.includes(proof) || filingResolutions.includes(proof)) continue;
     assert.equal(proof.effect, "write");
     assert.equal(proof.familyEffect, "write");
     assert.equal(proof.target, "me");
@@ -356,4 +359,37 @@ test("draft actions prove every auxiliary check and never alias an immediate rep
   for (const patch of [{ path: "/users/{user-id}" }, { topic: "Mail" }, { scopes: ["User.Read.All"] }, { body: true }]) {
     assert.throws(() => identityLookup([{ ...identity, ...patch }]));
   }
+});
+
+test("folder changes share only a verified message target and never imply another field or a delivery", () => {
+  const [first, rule] = filingResolutions;
+  assert.ok(first?.kind === "selected" && first.siblings?.length === 1 && rule?.kind === "omission");
+  const second = first.siblings[0]!;
+  verifyFilingPair(first, second);
+  assert.throws(() => verifyFilingPair(first, { ...second, transportId: first.transportId }));
+  assert.deepEqual([first.familyEffect, second.familyEffect, rule.familyEffect], ["write", "write", "automate future mail"]);
+  const actions = trustedChanges(filingChanges, []);
+  assert.equal(actions.length, 3);
+  verifyPrerequisites([...trustedReads(reads), ...actions]);
+  assert.throws(() => verifyPrerequisites([...trustedReads(reads.filter(r => r.right.id !== "mail.rules.list")), ...actions]));
+  for (const transport of actions) {
+    const proof: Exclude<Resolution, { kind: "excluded" }> | SiblingProof | undefined = [first, second, rule].find(entry => entry.transportId === transport.id);
+    const action = filingProof(transport);
+    assert.ok(action && proof && action.sourceId === proof.sourceId && action.effect === proof.familyEffect);
+    assert.deepEqual(proof.preflights?.map(p => p.sourceId), action.checks.map(c => c.sourceId));
+    assert.throws(() => filingProof({ ...transport, path: "/me/messages/{message-id}/send" }));
+    const p = JSON.parse(transport.preconditions);
+    for (const patch of [{ body: { ...p.body, isEnabled: true } }, { status: 202 }, { consumes: {} },
+      { guard: "unconditional" }, { requiresRights: ["mail.send"] }]) {
+      assert.throws(() => filingProof({ ...transport, preconditions: JSON.stringify({ ...p, ...patch }) }));
+    }
+    for (const index of transport.preflights.keys()) {
+      const preflights = transport.preflights.map((entry, i) => i !== index ? entry : { ...entry, preconditions: "{}" });
+      assert.throws(() => filingProof({ ...transport, preflights, preconditions: JSON.stringify({ ...p, preflights }) }));
+    }
+  }
+  const send = operation("POST", "/me/messages/{message-id}/send", ["message-send"], "v1.0");
+  assert.equal(send?.effect, "send existing draft");
+  assert.match(send?.reason ?? "", /exact approved draft/);
+  assert.equal(resolutions.some(r => r.kind !== "excluded" && r.path.endsWith("/send")), false);
 });

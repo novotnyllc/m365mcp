@@ -1,3 +1,4 @@
+import { filingAction, filingField } from "./approval-mail-filing.ts";
 import { meetingField } from "./approval-meetings.ts";
 import { excelField } from "./approval-excel.ts";
 import { documentField } from "./approval-documents.ts";
@@ -272,6 +273,7 @@ export function renderApproval(
   const { title, submitLabel, consequence } = copy[locale];
   function localize(field: EffectReview["fields"][number]) {
     if (mailApprovals.has(op) || op === "mail.createReplyAll" || op === "mail.createForward") return mailField(field.label, field.value, locale);
+    if (filingAction(op)) return filingField(field, locale);
     if (chatVisibility(op)) return visibilityField(field, locale);
     if (op === "excel.comments.create" || op === "excel.worksheets.add") return excelField(field, locale);
     if (op.startsWith("files.")) return documentField(field, locale);

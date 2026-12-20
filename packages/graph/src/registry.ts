@@ -4,6 +4,7 @@ import { homeChanges } from "./changes/documents.ts";
 import { createRootWorkbook } from "./changes/documents-xlsx.ts";
 import { changes as workbookChanges } from "./changes/excel.ts";
 import { copy, draftActions, reviewedActions } from "./changes/mail-actions.ts";
+import { filingChanges } from "./changes/mail-filing.ts";
 import { changes as mailChanges, disableRule } from "./changes/mail.ts";
 import { changes as meetingChanges } from "./changes/meetings.ts";
 import { changes as noteChanges } from "./changes/onenote.ts";
@@ -80,5 +81,6 @@ export const extraChanges: readonly ChangeContract[] = Object.freeze([
 
 // Additional contracts here are for source verification only.
 export const evidenceChanges: readonly ChangeContract[] = Object.freeze([
+  ...filingChanges,
   ...extraChanges, createRootWorkbook, copy, ...reminderChanges, ...meetingChanges,
 ]);
