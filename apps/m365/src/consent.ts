@@ -1,3 +1,4 @@
+import { clientName } from "@m365mcp/broker/src/clients.ts";
 import type { BrokerOptions, Right } from "@m365mcp/broker/src/oauth.ts";
 import { rights as mailRights } from "@m365mcp/graph/src/catalog.ts";
 import { language, localizedGroup, localizedLabel } from "./discovery.ts";
@@ -9,11 +10,13 @@ const notices = {
     profile: "The client and its model can see your account ID, name, email, organization and requested results when available. Your ID stays the same after reconnecting.",
     shared: "Several actions use Mail.ReadWrite. Keeping any one of them requires that Microsoft permission. Only the actions you choose are enabled here.",
     program: programRight.description,
-    pending: "Requires administrator approval",
+    pending: "Unavailable until your administrator approves",
+    somePending: "Some actions need administrator approval",
+    readNotice: `${clientName} can read selected data without asking again.`,
     empty: "No access options are available for this account.",
     intro: "You’ll approve each change separately.",
-    separate: "Separate permissions", separateHelp: "Select each one yourself. Presets never enable these actions.",
-    reset: "Choosing a preset resets the individual choices in that group.",
+    separate: "Separate permissions", separateHelp: "Select these individually. Presets never turn them on.",
+    reset: "A group preset clears custom choices in that group, including separate permissions.",
     messages: "Messages and folders", drafts: "Drafts",
     off: "Off", read: "Read", both: "Read & write", write: "Write", mixed: "Mixed",
     added: "Added", removed: "Removed", selected: "Selected", privacy: "What the client can see",
@@ -22,11 +25,13 @@ const notices = {
     profile: "El cliente y su modelo pueden ver el identificador de tu cuenta, tu nombre, correo electrónico, organización y resultados solicitados si están disponibles. El identificador se mantiene al volver a conectarte.",
     shared: "Varias acciones usan Mail.ReadWrite. Conservar cualquiera de ellas requiere ese permiso de Microsoft. Solo se habilitan las acciones seleccionadas.",
     program: "Selecciona también Leer correo. Esta opción por sí sola no da acceso al correo. Los cambios requieren permisos y aprobación por separado.",
-    pending: "Requiere aprobación del administrador",
+    pending: "No disponible hasta que lo apruebe el administrador",
+    somePending: "Algunas acciones requieren aprobación del administrador",
+    readNotice: `${clientName} puede leer los datos seleccionados sin volver a preguntar.`,
     empty: "No hay opciones de acceso disponibles para esta cuenta.",
-    intro: "Elige las acciones que quieres permitir. Revisarás cada cambio antes de aplicarlo.",
+    intro: "Revisarás cada cambio antes de aplicarlo.",
     separate: "Elegir por separado", separateHelp: "Los ajustes del grupo no activan estas opciones.",
-    reset: "Aplicar un ajuste elimina las excepciones individuales de ese grupo.",
+    reset: "Un ajuste del grupo restablece sus opciones individuales, incluidos los permisos separados.",
     messages: "Mensajes y carpetas", drafts: "Borradores",
     off: "Desactivado", read: "Lectura", both: "Lectura y escritura", write: "Escritura", mixed: "Mixto",
     added: "Añadidas", removed: "Eliminadas", selected: "Seleccionadas", privacy: "Información que verá el cliente",
@@ -35,11 +40,13 @@ const notices = {
     profile: "クライアントとそのモデルには、アカウント識別子、利用可能な名前、メールアドレス、組織名、要求された結果が表示されます。再接続しても識別子は変わりません。",
     shared: "複数の操作で Mail.ReadWrite を使用します。いずれかを維持するにはこの権限が必要です。選択した操作だけが有効になります。",
     program: "「メールの読み取り」も選択してください。この項目だけではメールにアクセスできません。変更には別途の権限と承認が必要です。",
-    pending: "管理者の承認が必要です",
+    pending: "管理者が承認するまで利用できません",
+    somePending: "一部の操作に管理者の承認が必要です",
+    readNotice: `${clientName} は再確認せずに選択したデータを読み取れます。`,
     empty: "このアカウントで選択できる権限はありません。",
-    intro: "許可する操作を選択してください。変更は実行前に毎回確認できます。",
+    intro: "変更は実行前に毎回確認できます。",
     separate: "個別に選択", separateHelp: "一括設定では有効になりません。",
-    reset: "一括設定を適用すると、グループ内の個別設定が解除されます。",
+    reset: "一括設定を適用すると、対象グループ内の個別の権限と例外がすべて解除されます。",
     messages: "メッセージとフォルダー", drafts: "下書き",
     off: "オフ", read: "読み取り", both: "読み書き", write: "書き込み", mixed: "混在",
     added: "追加", removed: "削除", selected: "選択済み", privacy: "クライアントに表示される情報",
@@ -73,7 +80,7 @@ const descriptions = new Map([
     ja: "下書きを送信せずに編集します。同時に Outlook で保存した変更が失われる場合があります。",
   }],
   ["mail.send", {
-    en: "Send a new plain-text message after your approval. Send existing drafts yourself in Outlook.",
+    en: "Each new plain-text message needs your approval before sending. Send existing drafts yourself in Outlook.",
     es: "Enviar un mensaje de texto sin formato tras tu aprobación. Envía tú los borradores existentes en Outlook.",
     ja: "承認後にプレーンテキストの新規メールを送信します。既存の下書きは Outlook で手動送信してください。",
   }],
@@ -191,7 +198,7 @@ export const renderChoices: NonNullable<BrokerOptions["renderChoices"]> = (_, ri
       <h2><button data-expand aria-controls="pick-${index}" aria-expanded="true" type="button" disabled>
         ${icon(icons.get(id) ?? "M3 3h18v18H3z")}
         <span class="pick-name">${escape(title)}</span>${items.length ? state : ""}
-        ${pending.length ? `<span class="pick-wait">${text.pending}</span>` : ""}
+        ${pending.length ? `<span class="pick-wait">${items.length ? text.somePending : text.pending}</span>` : ""}
         ${icon("M9 6l6 6-6 6", true)}
       </button></h2>${buttons}</div>`;
     const ordinary = Map.groupBy(items.filter(item => item.access !== "individual"), item => item.section);
@@ -201,14 +208,19 @@ export const renderChoices: NonNullable<BrokerOptions["renderChoices"]> = (_, ri
     return `<section class="pick-group" data-workload="${escape(id)}" aria-label="${escape(title)}"
         ${items.length ? "data-block" : ""}${expanded ? " data-open" : ""}>
       ${header}
+      ${separate.length ? '<p hidden data-separate class="pick-alert"></p>' : ""}
       <div id="pick-${index}">${rows}${separate.length ? section(separate, false) : ""}
       ${holds ? `<div class="pick-section pick-pending"><strong>${text.pending}</strong><ul>${holds}</ul></div>` : ""}
       </div></section>`;
   });
+  const hasReads = available.some(r => r.effect === "read" && r.id !== programRight.id);
+  const hasWrites = available.some(r => r.effect !== "read");
+  const hasPresets = available.some(r => choice(r, text).access !== "individual");
   const shared = available.filter(r => r.scopes.includes("Mail.ReadWrite")).length > 1;
   return `<div class="access-picker" lang="${locale}" data-mixed="${text.mixed}" data-selected="${text.selected}"
     data-added="${text.added}" data-removed="${text.removed}"${prior.size ? " data-replacing=\"yes\"" : ""}>
-    ${available.length ? `<p class="pick-intro">${text.intro} <span data-enhance hidden>${text.reset}</span></p>` : ""}
+    ${available.length ? `<p class="pick-intro">${hasReads ? escape(text.readNotice) : ""} ${hasWrites ? text.intro : ""}
+      ${hasPresets ? `<span data-enhance hidden>${text.reset}</span>` : ""}</p>` : ""}
     ${sections.join("")}
     <p ${available.length ? "data-enhance " : ""}hidden data-tally role="status"></p>
     ${shared ? `<p class="pick-info">${text.shared}</p>` : ""}
