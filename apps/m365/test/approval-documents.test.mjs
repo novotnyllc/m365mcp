@@ -13,6 +13,18 @@ const metadata = { sharepointIds: { tenantId: tid, siteId: "00000000-0000-0000-0
   webId: "00000000-0000-0000-0000-000000000003", listId: "00000000-0000-0000-0000-000000000004" },
   eTag: '"v1"' };
 
+test("every file review distinguishes confirmed metadata from stored content", () => {
+  const actions = [...changes, ...rootChanges];
+  assert.equal(actions.length, 9);
+  for (const change of actions) {
+    assert.equal(change.right.revision, "4");
+    const { translations } = approvedChange(change);
+    assert.match(change.guidance.consequence, /provider acceptance and file metadata. Stored bytes are not read back\./);
+    assert.match(translations.es.consequence, /proveedor aceptó la carga.*metadatos.*No se vuelven a leer los bytes almacenados/);
+    assert.match(translations.ja.consequence, /アップロードを受け付け.*メタデータ.*保存されたバイト列は読み直しません/);
+  }
+});
+
 for (const change of changes) {
   const { op } = change.operation;
   test(op + " shows the exact target and reviewed file, then rechecks authority", async t => {
