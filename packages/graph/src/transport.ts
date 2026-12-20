@@ -302,10 +302,10 @@ export class MailReader {
     return resolveMail(grant, this.#storeFor(grant), value, kind);
   }
 
-  async mailResult(grant: GraphGrant, op: string, id: string) {
-    const row = { id };
+  async mailResult(grant: GraphGrant, op: string, id: string, moved?: { parent: string; thread: string }) {
+    const row = { id, conversationId: moved?.thread };
     const referenceExpiresAt = Date.now() + ttl;
-    await issueMail(grant, this.#storeFor(grant), op, [row], referenceExpiresAt, () => grant.recheck());
+    await issueMail(grant, this.#storeFor(grant), op, [row], referenceExpiresAt, () => grant.recheck(), moved?.parent);
     return { id: row.id, referenceExpiresAt };
   }
 
