@@ -194,10 +194,14 @@ export class MailReader {
         });
       });
       if (result.wait === undefined) return result.parsed;
-      if (attempt >= 2 || result.wait > 2000 || Date.now() + result.wait >= deadline) {
+      const retryAt = Date.now() + result.wait;
+      if (attempt >= 2 || result.wait > 2000 || retryAt >= deadline) {
         throw new GraphError("throttled", Math.ceil(result.wait / 1000));
       }
-      await new Promise(resolve => setTimeout(resolve, result.wait));
+      // A timer may wake just before the shared mailbox block expires.
+      for (let delay = retryAt - Date.now(); delay > 0; delay = retryAt - Date.now()) {
+        await new Promise(resolve => setTimeout(resolve, delay));
+      }
     }
   }
 
