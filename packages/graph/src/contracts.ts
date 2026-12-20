@@ -8,12 +8,13 @@ import { attachmentHelpers, attachmentParent } from "./attachment-parent.ts";
 import { mediaSpec, type Media } from "./media.ts";
 import { checkDriveHit, driveLiteral, driveQuery, searchSegment, validateDriveSearch } from "./drive-search.ts";
 import { fileChecks } from "./file-evidence.ts";
+import { a1, addressSegment, checkCells, workbookSelection } from "./workbook-selection.ts";
 import { validateCalculation, workbookFields, workbookHelpers } from "./workbook.ts";
 import { referenceExample, referencePattern, validateConsumers, type ReferenceRules } from "./references.ts";
 
 const inputs = {
   ...identifiers,
-  smtp, smtpList,
+  a1, smtp, smtpList,
   text: z.string().min(1).max(256).regex(/^[^\p{Cc}\p{Cs}]+$/u),
   boolean: z.boolean(),
   integer: z.int(),
@@ -100,6 +101,7 @@ function parameters(spec: ReadSpec) {
         spec.filter?.field === "joinMeetingIdSettings/joinMeetingId" && spec.filter.op === "eq" && spec.filter.arg === key &&
         spec.produces?.kind === "meetings.online" && spec.produces.field === "id");
     }
+    if (type === "a1") requireSpec(key === "address" && spec.method === "GET" && spec.workbook);
     if (type === "number") requireSpec(spec.method === "POST" && spec.workbook);
     if (type === "smtp") requireSpec(key === "email" && spec.method === "GET" && spec.path === "/users" &&
       spec.version === "v1.0" && spec.documentation === "user-list" && spec.scope === "User.ReadBasic.All" &&
@@ -114,6 +116,7 @@ function parameters(spec: ReadSpec) {
   }
   const bound = new Set<string>();
   const slots = new Set<string>();
+  let cells: "range" | "row" | undefined;
   const parts = spec.path.split("/");
   requireSpec(parts.shift() === "" && fieldName(spec.target) && parts[0] === spec.target);
   const binaryHelpers = spec.method === "GET" && spec.binary !== undefined ? mediaSpec(spec, bound) : undefined;
@@ -123,13 +126,14 @@ function parameters(spec: ReadSpec) {
   }
   for (const segment of parts) {
     if (spec.method === "GET" && spec.driveSearch && segment === searchSegment) continue;
+    if (spec.method === "GET" && spec.workbook && segment === addressSegment) continue;
     if (segment === "$value" && spec.method === "GET" && spec.binary === "photo") continue;
     if (/^[a-zA-Z][a-zA-Z0-9_.-]*$/.test(segment)) continue;
     const slot = /^\{([a-zA-Z][\w-]*|id\|name)\}$/.exec(segment)?.[1];
     requireSpec(slot && Object.hasOwn(ids, slot));
     const key = ids[slot];
     requireSpec(key && identifier(args[key]) && spec.consumes?.[key]);
-    if (slot === "id|name") requireSpec(args[key] === "bracedGuid");
+    if (slot === "id|name") requireSpec(args[key] === "bracedGuid" || spec.workbook && args[key] === "id");
     slots.add(slot);
     bound.add(key);
   }
@@ -184,9 +188,10 @@ function parameters(spec: ReadSpec) {
         spec.produces?.field === "id" && spec.fields.id === "id");
     }
     if (spec.workbook) {
-      requireSpec(spec.paging === "page" && !spec.filter && !spec.matchArgs &&
-        ["worksheets", "tables", "names", "comments"].some(suffix =>
-          spec.path === "/me/drive/items/{driveItem-id}/workbook/" + suffix));
+      requireSpec(!spec.filter && !spec.matchArgs);
+      if (Object.hasOwn(ids, "id|name")) cells = workbookSelection(spec, bound);
+      else requireSpec(spec.paging === "page" && ["worksheets", "tables", "names", "comments"].some(suffix =>
+        spec.path === "/me/drive/items/{driveItem-id}/workbook/" + suffix));
     }
     if (spec.channelToken !== undefined) {
       requireSpec(spec.channelToken === true && spec.pagingKey === "$skiptoken" &&
@@ -271,7 +276,7 @@ function parameters(spec: ReadSpec) {
     shape.limit = z.int().min(1).max(10).optional();
     types.push("limit?:number");
   }
-  return { binaryHelpers, schema: z.strictObject(shape), params: types.join(",") };
+  return { binaryHelpers, cells, schema: z.strictObject(shape), params: types.join(",") };
 }
 
 // Only trusted, statically reviewed specs enter this compiler. No MCP arguments can supply a descriptor.
@@ -282,7 +287,7 @@ export function defineRead(descriptor: ReadSpec) {
   requireSpec((version === "v1.0" || version === "beta") && (method === "GET" || method === "POST") &&
     (paging === "page" || paging === "single") && operationId.trim() && /^[\w.-]+$/.test(documentation) &&
     /^[a-zA-Z][\w-]*(?:\.[\w-]+)+$/.test(scope));
-  const { schema, params, binaryHelpers } = parameters(spec);
+  const { schema, params, binaryHelpers, cells } = parameters(spec);
   const mailAttachmentHelpers = spec.method === "GET" && spec.mailAttachmentParent !== undefined ?
     attachmentHelpers(spec) : undefined;
   const binary = spec.method === "GET" ? spec.binary : undefined;
@@ -295,7 +300,7 @@ export function defineRead(descriptor: ReadSpec) {
   requireSpec(schema.safeParse(spec.example).success);
   if (spec.method === "GET" && spec.calendarWindow) calendarWindow(spec.example);
   if (spec.method === "POST" && spec.schedule) scheduleQuery(spec.example);
-  const fields = projection(spec.fields, binary ? 16_000 : 4096);
+  const fields = projection(spec.fields, binary ? 16_000 : 4096, !!cells);
   const single = paging === "single";
   const last = single && method === "GET" && /\{([\w-]+|id\|name)\}$/.exec(path)?.[1];
   const itemKey = last && spec.ids?.[last];
@@ -399,6 +404,7 @@ export function defineRead(descriptor: ReadSpec) {
     const args = parsed.data;
     const resolved = path.replace(/\{([\w-]+|id\|name)\}/g, (_, slot: string) => {
       if (spec.method === "GET" && spec.driveSearch && slot === "q") return driveLiteral(args.q);
+      if (spec.workbook && slot === "address" && typeof args.address === "string") return args.address;
       const key = spec.ids?.[slot];
       const segment = key && args[key];
       if (typeof segment !== "string") throw new GraphError("invalid_arguments");
@@ -465,6 +471,7 @@ export function defineRead(descriptor: ReadSpec) {
       if (spec.method === "GET" && spec.ownNotebook && property(row, ["userRole"]) !== "Owner") {
         throw new GraphError("provider_error");
       }
+      if (cells) checkCells(cells, row, args.address);
       const item = fields.project(taskData ? taskRow(taskData, row, identity?.oid) : row);
       if (spec.method === "GET" && spec.tenantSite) {
         const ids = property(row, ["sharepointIds"]);

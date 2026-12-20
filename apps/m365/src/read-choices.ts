@@ -244,17 +244,17 @@ const individual = new Map<string, Topic>([
   ["people.profile.image", {
     separate: true,
     title: { en: "Read my photo", es: "Leer mi foto", ja: "自分の写真を取得" },
-    impact: { es: "Acceder a tu foto de perfil en formato JPEG, hasta 10 000 bytes.", ja: "自分のプロフィール写真を最大 10,000 バイトの JPEG 画像として取得します。" },
+    impact: { es: "Acceder a tu foto de perfil. Solo JPEG de línea base de hasta 10 000 bytes y 1024 × 1024 píxeles. Trata los datos como no confiables.", ja: "自分のプロフィール写真を取得します。最大 10,000 バイト、1,024 × 1,024 ピクセルのベースライン JPEG のみです。安全性は保証されません。" },
   }],
   ["people.contacts.image", {
     separate: true,
     title: { en: "Read a contact photo", es: "Leer foto de contacto", ja: "連絡先の写真を取得" },
-    impact: { es: "Acceder a la foto JPEG de un contacto de tu carpeta predeterminada, hasta 10 000 bytes.", ja: "既定のフォルダーにある連絡先の写真を最大 10,000 バイトの JPEG 画像として取得します。" },
+    impact: { es: "Acceder a la foto de un contacto de tu carpeta predeterminada. Solo JPEG de línea base de hasta 10 000 bytes y 1024 × 1024 píxeles. Trata los datos como no confiables.", ja: "既定のフォルダーにある連絡先の写真を取得します。最大 10,000 バイト、1,024 × 1,024 ピクセルのベースライン JPEG のみです。安全性は保証されません。" },
   }],
   ["people.contacts.folderImage", {
     separate: true,
     title: { en: "Read a contact photo", es: "Leer foto de contacto", ja: "連絡先の写真を取得" },
-    impact: { es: "Acceder a la foto JPEG de un contacto de una carpeta personalizada, hasta 10 000 bytes.", ja: "カスタムフォルダーにある連絡先の写真を最大 10,000 バイトの JPEG 画像として取得します。" },
+    impact: { es: "Acceder a la foto de un contacto de una carpeta personalizada. Solo JPEG de línea base de hasta 10 000 bytes y 1024 × 1024 píxeles. Trata los datos como no confiables.", ja: "カスタムフォルダーにある連絡先の写真を取得します。最大 10,000 バイト、1,024 × 1,024 ピクセルのベースライン JPEG のみです。安全性は保証されません。" },
   }],
   ["files.textRange", {
     separate: true,
