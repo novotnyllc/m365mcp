@@ -247,7 +247,7 @@ export async function setup(args: string[], { run, send, interactive, ci }: Oper
     requiredResourceAccess,
   };
   type Change = { method: "POST"; path: string; body: object };
-  const empty: Awaited<ReturnType<typeof principal>> = { grantCount: 0, consentFingerprint: fingerprint([]) };
+  const empty: Partial<Awaited<ReturnType<typeof principal>>> = { grantCount: 0, consentFingerprint: fingerprint([]) };
   async function inspect(id?: string) {
     const filter = id ? `appId eq '${id}'` : `displayName eq '${name}'`;
     const app = await find("applications", filter, "id,appId,keyCredentials,passwordCredentials,appRoles,identifierUris," +
