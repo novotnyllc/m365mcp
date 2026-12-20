@@ -1,16 +1,20 @@
 import { parseFragment, type DefaultTreeAdapterTypes as Tree } from "parse5";
+import { boardRoute, boardStatus, type Board } from "./planner-board.ts";
 import { z } from "zod";
 import type { ReadSpec } from "./contracts.ts";
 import { GraphError, object } from "./mail.ts";
 import { identifiers, type Fields } from "./projection.ts";
 
-export type TaskData = "activity" | "assignments" | "requirements" | "details" | "comments" | "delta" | "planTaskDelta" | "listDelta" | "rosterDelta" | "todoDelta" | "bucketDelta" | "groupPlanDelta";
+export type TaskData = Board | "activity" | "assignments" | "requirements" | "details" | "comments" | "delta" | "planTaskDelta" | "listDelta" | "rosterDelta" | "todoDelta" | "bucketDelta" | "groupPlanDelta";
 export function isTaskDelta(kind?: TaskData) {
   return kind === "rosterDelta" || kind === "planTaskDelta" || kind === "listDelta" || kind === "delta" || kind === "todoDelta" || kind === "bucketDelta" || kind === "groupPlanDelta";
 }
 
 const text = { nullable: "string" } as const;
 const fields = {
+  bucketOrder: { hasOrder: "boolean" },
+  progressOrder: { hasOrder: "boolean" },
+  assignmentOrder: { hasUnassignedOrder: "boolean", assigneeOrderCount: "number" },
   activity: { favoriteReferencesReturned: "number", lastAccessedInPastDay: ["string"] },
   assignments: {
     id: "id", assignedToMe: "boolean", assigneeCount: "number",
@@ -244,6 +248,17 @@ export function validateTaskData(spec: ReadSpec & { taskData?: TaskData }) {
     } else if (spec.target === "planner" && spec.ids?.["plannerTask-id"] === "plannerTaskId" &&
         spec.consumes?.plannerTaskId?.kind === "tasks.planner.task" && spec.consumes.plannerTaskId.global &&
         !spec.produces) {
+      if (kind === "bucketOrder" || kind === "progressOrder" || kind === "assignmentOrder") {
+        const route = boardRoute(kind);
+        if (spec.version === "v1.0" && spec.topic === "tasks.planner" && spec.op === "tasks.planner." + kind &&
+            spec.operationId === route.get && spec.path === route.path && spec.documentation === route.document + "-get" &&
+            spec.paging === "single" && !spec.skipTop && !spec.pagingKey && !spec.expandParent &&
+            spec.matchArgs?.id === "plannerTaskId" && Object.keys(spec.matchArgs).length === 1 &&
+            spec.args?.plannerTaskId === "id" && Object.keys(spec.args).length === 1 &&
+            !spec.consumes.plannerTaskId.parents && JSON.stringify(spec.consumes.plannerTaskId.from) === JSON.stringify([
+              "tasks.planner.assigned", "tasks.planner.myDay", "tasks.planner.planTasks", "tasks.planner.bucketTasks",
+            ])) return;
+      }
       if (kind === "assignments" && spec.op === "tasks.planner.assignments" && spec.version === "beta" &&
           spec.operationId === "planner.GetTasks" && spec.documentation === "plannertask-get" &&
           spec.path === taskPath && spec.matchArgs?.id === "plannerTaskId" && spec.paging === "single") return;
@@ -424,6 +439,7 @@ function requirements(row: Record<string, unknown>) {
 
 export function taskRow(kind: TaskData, row: unknown, oid?: string): unknown {
   if (!object(row)) throw new GraphError("provider_error");
+  if (kind === "bucketOrder" || kind === "progressOrder" || kind === "assignmentOrder") return boardStatus(kind, row);
   if (kind === "activity") return activity(row, oid);
   if (kind === "requirements") return requirements(row);
   if (kind === "assignments") {
