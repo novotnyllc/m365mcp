@@ -33,6 +33,8 @@ export function readEvidence(text: string, keys: Keys) {
   // A topic inside a message query can refer to other workloads.
   // Preserve delegated scope and container selection before narrowing.
   const mailTopic = /\b(?:e-?mail|message|correo|mensaje)s? (?:about|regarding|sobre|acerca de)\b|についてのメール/u.test(q);
+  if (mailTopic && /\b(?:look|check|search) (?:in |through )?(?:my )?(?:e-?mail|mailbox)\b|\b(?:busca\w*|encuentra\w*|localiza\w*)\b/.test(q))
+    facts.add('search');
   if (facts.has('delegatedInbox') && facts.has('search') &&
       /\b(?:e-?mails?|messages?|correos?|mensajes?)\b|メール(?!ボックス)/u.test(q)) facts.add('message');
   // In a mailbox search a relative clause supplies the query, not
@@ -100,7 +102,10 @@ export function readEvidence(text: string, keys: Keys) {
   }
   if (keys.has('sharepoint') && keys.has('list') && /\b(?:records?|registros?)\b/.test(q)) facts.add('item');
   if (keys.has('sharepoint') && /版(?:ごと|の一覧|履歴)/.test(q)) facts.add('version');
-  if (keys.has('mail') && /勤務(?:日|時間)|稼働日/.test(q)) facts.add('hours');
+  if (facts.has('mail') && /勤務(?:日|時間|開始|終了)|稼働日|\bworkday\b/.test(q)) facts.add('hours');
+  if (facts.has('mail') && /いくつ|何個|何件/.test(q)) facts.add('count');
+  if (facts.has('calendar') && /スケジュール|第?\d+週|一週間/.test(q)) facts.add('view');
+  if (/ワークスペース|作業スペース/.test(q) && /車椅子|バリアフリー|定員|設備/.test(q)) facts.add('room');
   if (keys.has('calendar') || keys.has('event')) {
     if (/\b(?:periodic[oa]s?|repetid[oa]s?|recurrentes?|exceptions?|excepciones)\b|定期|例外/.test(q)) facts.add('instances');
     if (/\b(?:handouts?|enclosures?|anexos?|ficheros adjuntos)\b|配布資料|添付物/.test(q)) facts.add('attachment');
@@ -110,7 +115,7 @@ export function readEvidence(text: string, keys: Keys) {
   if (keys.has('root') && /onedrive/.test(q)) facts.add('files');
   if (keys.has('root') && (facts.has('files') || facts.has('drive')) && !facts.has('shared') && !facts.has('sharepoint')) {
     const basename = /\.(?:docx|pptx|txt|xlsx)\b/.test(q);
-    const identity = /\b(?:by (?:file)?name|por (?:el )?nombre|exact (?:match|name))\b|名前(?:で|を指定)|ファイル名|完全一致/.test(q);
+    const identity = /\b(?:by (?:file)?name|por (?:el )?nombre|exact (?:match|name)|named|called|llamad[oa])\b|という名前|名前(?:で|を指定)|ファイル名|完全一致/.test(q);
     if (basename && identity && !/\b(?:content|body|contenido|cuerpo)\b|本文|内容/.test(q)) facts.add('exactRoot');
   }
   return facts;
@@ -175,14 +180,14 @@ function task(text: string, keys: Keys) {
     return single && item ? 'tasks.todo.attachment' : 'tasks.todo.attachments';
   }
   if (keys.has('link') || /\b(references?|referencias?)\b|参照/.test(text))
-    return item && !/\b(links|references|enlaces|referencias)\b|一覧/.test(text) ? 'tasks.todo.reference' : 'tasks.todo.references';
+    return item && !/\b(links|references|resources|recursos|enlaces|referencias)\b|一覧|どんなリソース|各リソース/.test(text) ? 'tasks.todo.reference' : 'tasks.todo.references';
   if (keys.has('list') && !keys.has('task') && /\b(lists|listas)\b|リスト(?:を)?一覧|どんなリスト|リストが(?:いくつ|ある)/.test(text)) return 'tasks.todo.lists';
   if (keys.has('list') && !keys.has('task') && item && !/\b(lists|listas)\b|一覧/.test(text)) return 'tasks.todo.list';
   if (/\b(task lists?|listas? de tareas|list owner|lists? shared)\b|タスクリスト|リストの所有者/.test(text))
     return item && !/\b(lists|listas)\b|一覧/.test(text) ? 'tasks.todo.list' : 'tasks.todo.lists';
   if (keys.has('list') && keys.has('enumerate')) return keys.has('task') ? 'tasks.todo.tasks' : 'tasks.todo.lists';
   if (keys.has('task')) {
-    if (/\b(tasks|items|tareas|elementos)\b|タスク.*一覧|リスト(?:内|で|のタスク)/.test(text)) return 'tasks.todo.tasks';
+    if (/\b(tasks|items|tareas|elementos)\b|タスク.*(?:一覧|それぞれ)|リスト(?:内|で|のタスク)/.test(text)) return 'tasks.todo.tasks';
     if (item || keys.has('status') || /\b(priority|due|completed|completion|prioridad|vencimiento|completada)\b|期限|優先度|完了/.test(text)) return 'tasks.todo.task';
   }
 }
@@ -194,7 +199,7 @@ function notes(text: string, keys: Keys) {
     if (/\b(plain text|text|body|contents?|written|says|texto|contenido|cuerpo|dice|pone)\b|本文|テキスト|書いてある|書かれ|内容/.test(text)) return pick('text');
     if (childCollection(text, /セクション/, /ページ/) || /\b(pages|paginas|titles|titulos)\b|一覧|ページ名/.test(text)) return pick('pages');
     if (keys.has('content') && !keys.has('detail')) return pick('text');
-    if (keys.has('detail') || /\b(title|creation|modified|created|titulo|modifico|creacion)\b|作成日|更新日|タイトル/.test(text)) return pick('page');
+    if (keys.has('detail') || /\b(title|creation|modified|edited|created|titulo|modifico|edito|creacion)\b|作成日|更新日|編集され|タイトル/.test(text)) return pick('page');
     return;
   }
   if (keys.has('group')) {
@@ -273,6 +278,10 @@ function site(text: string, keys: Keys) {
     if (keys.has('root')) return 'sharepoint.taxonomy.terms';
     return;
   }
+  if (!list && keys.has('site') && !keys.has('page') &&
+      /\b(?:view(?:s|ed)?|visits?|visitors?|visita\w*|vieron)\b|閲覧|訪問/.test(text) &&
+      /\b(?:(?:7|seven|siete) (?:days|dias)|ultima semana)\b|(?:7|七)日間|直近一週間/.test(text))
+    return 'sharepoint.sites.weekViews';
   if (keys.has('site') && keys.has('child') && !list && !keys.has('page')) return 'sharepoint.sites.children';
   if (/\b(subsites?|subsitios?)\b|サブサイト/.test(text)) return 'sharepoint.sites.children';
   if (keys.has('followed') && keys.has('site')) return 'sharepoint.sites.followed';
@@ -287,7 +296,7 @@ function site(text: string, keys: Keys) {
       if (/\b(vertical|side)\b|縦|垂直/.test(text)) return 'sharepoint.pages.verticalSection';
       return specific && !/\b(sections|secciones)\b/.test(text) ? 'sharepoint.pages.section' : 'sharepoint.pages.sections';
     }
-    if (keys.has('template')) return specific && !/\b(templates|plantillas)\b|一覧/.test(text) ? 'sharepoint.pages.template' : 'sharepoint.pages.templates';
+    if (keys.has('template')) return specific && !/\b(templates|plantillas)\b|一覧|どんな|利用できる/.test(text) ? 'sharepoint.pages.template' : 'sharepoint.pages.templates';
     if (keys.has('link')) return specific && !/\b(links|enlaces|vinculos)\b|一覧/.test(text) ? 'sharepoint.pages.newsLink' : 'sharepoint.pages.newsLinks';
     if (keys.has('comment') || /\b(news|articles?|promotion|noticias|articulos?)\b|ニュース|記事/.test(text))
       return specific && !/\b(pages|paginas|posts)\b/.test(text) ? 'sharepoint.pages.article' : 'sharepoint.pages.articles';
@@ -532,7 +541,7 @@ function mail(text: string, keys: Keys) {
     return 'mail.messages.status';
   if (keys.has('category')) return 'mail.messages.targets';
   if (keys.has('thread')) return 'mail.thread';
-  if (keys.has('unread') || /\b(?:haven['’]t|have not|not yet|never) (?:i |been )?(?:read|opened)\b/.test(text)) return 'mail.unread';
+  if (keys.has('unread') || /\bpor leer\b/.test(text) || /\b(?:haven['’]t|have not|not yet|never) (?:i |been )?(?:read|opened)\b/.test(text)) return 'mail.unread';
   if (/\b(search|lookup|find|matching|containing|mentions?|mentioning|se habla de|hablan de|busca\w*|rastrea\w*|localiza\w*|encuentra|contienen|mencionan)\b|検索|探して|を含む/u.test(text)) return 'mail.search';
   if (single || /\b(body|contents?|text|cuerpo|contenido|texto)\b|本文|文面/.test(text)) return 'mail.get';
   if (/\b(latest|recent|recentes|recientes|ultimos|newest|emails|messages|correos|mensajes)\b|一覧|最新|最近/.test(text)) return 'mail.list';
@@ -620,6 +629,11 @@ export function readIntent(text: string, keys: Keys): string | undefined {
   // Don't turn requests to change state into hints for an adjacent read.
   // The caller also applies its command gate before considering a hint.
   if (/^(?:please |por favor )?(?:send|create|invite|post|reply|forward|cancel|delete|remove|move|rename|edit|update|mark|crear?|enviar?|borrar?|eliminar?|cancelar?|mover|renombrar|actualizar?)\b|(?:作成|削除|変更|送信|追加|返信)して/.test(q)) return;
+  // File values saved to disk and live ranges use different producers.
+  if (has('files') && (has('excel') || has('xlsx')) && !has('worksheet') && !has('table') && !has('range') &&
+      !has('shared') && !has('sharepoint') && !has('mail') && !has('attachment') &&
+      /\b(?:saved|stored|guardad[oa]s?|almacenad[oa]s?)\b|保存/.test(q) && /\b(?:values?|valores?)\b|値/.test(q) &&
+      !/\b(?:recalculate|recalcular)\b|再計算(?!せず|しない)/.test(q)) return 'files.document.xlsx';
   if (/\b(recalculate|recalcular)\b|再計算/.test(q)) return;
   const address = /\b[a-z]{1,3}[1-9]\d{0,6}\b/.test(q);
   if (!address && /\bformulas?\b|数式/.test(q)) return;
@@ -639,7 +653,7 @@ export function readIntent(text: string, keys: Keys): string | undefined {
       if (/\b(?:questions?|fields?|preguntas?|campos?)\b|質問|設問/.test(q)) return prefix + 'registrationQuestions';
       return prefix + 'registrationSettings';
     }
-    if (/\b(?:i (?:organi[sz]e|host)|am i (?:organi[sz]ing|hosting)|organizo yo|i am (?:the )?organi[sz]er|que organizo|soy (?:el |la )?organizadora?)\b|(?:自分|私)が(?:開催|主催)/.test(q))
+    if (/\b(?:i (?:organi[sz]e|host)|am i (?:organi[sz]ing|hosting)|organizo yo|i am (?:the )?organi[sz]er|(?:i am|am i) (?:listed |shown )?as (?:the )?(?:main |primary )?organi[sz]er|(?:figuro|aparezco) como organizadora?|que organizo|soy (?:el |la )?organizadora?)\b|(?:自分|私)が(?:開催|主催)/.test(q))
       return prefix + 'organizer';
     if (/\b(?:co[ -]?organi[sz]ers?|coorganizador(?:a|es|as)?)\b|共同(?:開催|主催)/.test(q)) return prefix + 'coOrganizer';
     if (/\b(?:quienes? (?:van? a )?presentar|who (?:will present|is presenting))\b|発表するのは誰/u.test(q)) return prefix + 'presenters';
@@ -672,6 +686,10 @@ export function readIntent(text: string, keys: Keys): string | undefined {
     if (/\b(?:pivot tables?|tablas? dinamicas?)\b|ピボットテーブル/.test(q)) return 'excel.worksheet.pivotTables.list';
     if (/\b(?:charts?|graphs?|graficos?)\b|グラフ/.test(q)) return 'excel.worksheet.charts.list';
     if (has('table')) {
+      // The table collection projects visibility flags, not row values.
+      if (has('worksheet') && has('enumerate') && /\b(?:shows?|displays?|visible|muestran?|visibles)\b|表示/.test(q) &&
+          /\b(?:totals? row|headers?|fila de totales|encabezados?)\b|集計行|合計行|見出し/.test(q))
+        return 'excel.worksheet.tables.list';
       if (/\b(?:totals? row|fila de totales)\b|集計行|合計行/.test(q)) return 'excel.table.totalRowRange.get';
       if (has('header')) return 'excel.table.headerRowRange.get';
       if (has('column')) return 'excel.table.columns.list';
