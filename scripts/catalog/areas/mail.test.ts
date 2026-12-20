@@ -114,7 +114,7 @@ test("Mail proofs use named own-mailbox GETs and preserve the documented Inbox a
   assert.equal(new Set(resolutions.map(proof => proof.sourceId)).size, resolutions.length);
   for (const proof of resolutions) {
     assert.ok(proof.kind !== "excluded");
-    if (proof.effect !== "read") continue;
+    if (proof.effect !== "read" || sharedResolutions.includes(proof)) continue;
     assert.equal(proof.method, "GET");
     assert.equal(proof.target, "me");
     assert.match(proof.path, /^\/me\//);
@@ -126,7 +126,8 @@ test("Mail proofs use named own-mailbox GETs and preserve the documented Inbox a
         row.projection === proof.projection && row.preconditions === proof.preconditions));
     }
   }
-  const omissions = resolutions.filter(r => r.kind === "omission" && r.effect === "read").map(r => r.sourceId);
+  const omissions = resolutions.filter(r => r.kind === "omission" && r.effect === "read" && r.target === "me")
+    .map(r => r.sourceId);
   assert.deepEqual(omissions, [
     "v1.0:api/mailfolder-list-messagerules.md#GET /me/mailFolders/inbox/messageRules",
     "v1.0:api/messagerule-get.md#GET /me/mailFolders/inbox/messageRules/{}",
@@ -244,6 +245,7 @@ test("disabling an Inbox rule binds the exact documented PATCH to a separate GET
 test("delegated Inbox proofs use checked identities and Mail.Read.Shared only", () => {
   const ids: string[] = [];
   for (const proof of sharedResolutions) {
+    assert.ok(resolutions.includes(proof));
     assert.equal(proof.kind, "omission");
     assert.equal(proof.target, "users");
     assert.equal(proof.scope, "Mail.Read.Shared");
