@@ -132,6 +132,7 @@ function validateCandidate(source: Source, candidate: Candidate, pages: Readonly
   assert(text(documentation) && matchesPage(source, documentation), "unrelated documentation");
   const page = version + ":api/" + documentation + ".md";
   const scopes = source.id.startsWith("v1.0:resources/workbook.md#") ||
+    source.id.startsWith("v1.0:concepts/outlook-get-shared-contacts-folders.md#") ||
     source.id.startsWith("v1.0:concepts/outlook-share-messages-folders.md#") ? pages.get(source.id) :
     pages.get(page + "#" + source.id) ?? pages.get(page);
   assert(text(scope) && source.scopes.includes(scope) && scopes?.includes(scope), "missing delegated scope on cited page");
