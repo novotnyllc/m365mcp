@@ -5,7 +5,7 @@ import { isReadContract } from "../../packages/graph/src/contracts.ts";
 import { operations, rights } from "../../packages/graph/src/mail.ts";
 import { effectRights } from "../../packages/graph/src/mail-effect-contracts.ts";
 import { eligibility } from "./eligibility.ts";
-import { workbookEvidence } from "./resolution-workbook.ts";
+import { verifyWorkbookChain, workbookEvidence } from "./resolution-workbook.ts";
 import type { families, Source, Evidence } from "./families.ts";
 
 type Comparison = {
@@ -232,6 +232,7 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
     } });
   }
   const registry = new Map<string, { transport: Transport | ChangeTransport; anchor: Binding }>();
+  const byId = new Map(transports.map(t => [t.id, t]));
   const anchors = new Set<string>();
   const helpers = new Map<string, string[]>();
   for (const transport of transports) {
@@ -241,7 +242,10 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
     const { source } = anchor;
     checkRoute(source, transport);
     const ids = workbookEvidence(transport, source.topic, id => members.get(id), pages);
-    if (ids) helpers.set(source.id, ids);
+    if (ids) {
+      verifyWorkbookChain(transport, byId);
+      helpers.set(source.id, ids);
+    }
     assert("role" in transport ? transport.role === "change" && transport.effect === "write" :
       transport.effect === "read", "invalid primary role");
     assert(!anchors.has(source.id) || taskEdits.has(source.id), "overlapping transport selections");

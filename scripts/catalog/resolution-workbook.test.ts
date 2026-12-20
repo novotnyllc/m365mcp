@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { documentationSource, type Source } from "./families.ts";
 import { resolvePending, type Transport } from "./resolution.ts";
-import { workbookEvidence } from "./resolution-workbook.ts";
+import { defineRead } from "../../packages/graph/src/contracts.ts";
+import { reads } from "../../packages/graph/src/reads/files.ts";
+import { verifyWorkbookChain, workbookEvidence } from "./resolution-workbook.ts";
 
 const root = "/me/drive/items/{driveItem-id}";
 const authority = "excel.worksheets";
@@ -52,4 +54,27 @@ test("eligibility cannot silently remove a helper or unreviewed source", () => {
   assert.equal(resolvePending([pending], denied, new Set())[0]?.kind, "excluded");
   assert.throws(() => resolvePending([pending, { sourceId: consumer, kind: "selected", preflights: [source.id] }],
     denied, new Set()), /ineligible/);
+});
+
+test("the compiled helper list requires reachable drive and snapshot producers", () => {
+  const sheet = defineRead({
+    op: authority, scope, method: "GET", target: "me", effect: "read", version: "v1.0", paging: "page",
+    topic: "excel.worksheets", source: "Excel", terms: "worksheets", description: "List worksheets.", revision: "1",
+    label: { en: "Worksheets", es: "Hojas", ja: "シート" }, fields: { name: "string" }, workbook: true,
+    operationId: consumer, documentation: transport.documentation, path: transport.path,
+    args: { driveId: "driveId", driveItemId: "driveItemId" }, ids: { "driveItem-id": "driveItemId" },
+    example: { driveId: "b!local", driveItemId: "book" },
+    consumes: {
+      driveId: { kind: "files.drive", from: ["files.drives.list"] },
+      driveItemId: { kind: "files.driveItem", from: ["files.drive.root.children.list", "files.drive.item.children.list"], parents: ["driveId"] },
+    },
+  }).transport;
+  assert.deepEqual(workbookEvidence(sheet, "Excel", key => rows.get(key), pages), [...rows.keys()]);
+  const byId = new Map(reads.map(r => [r.transport.id, r.transport]));
+  verifyWorkbookChain(sheet, byId);
+  for (const id of ["files.drives.list", "files.drive.root.children.list", "files.drive.item.children.list"]) {
+    const incomplete = new Map(byId);
+    incomplete.delete(id);
+    assert.throws(() => verifyWorkbookChain(sheet, incomplete), /missing workbook producer/);
+  }
 });
