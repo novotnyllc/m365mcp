@@ -300,8 +300,12 @@ export class MailReader {
       files: proof.files, business: proof.business };
   }
 
-  async read(grant: GraphGrant, op: string, args: unknown, cursor?: string, signal?: AbortSignal): Promise<Page> {
+  async read(grant: GraphGrant, op: string, args: unknown, cursor?: string, signal?: AbortSignal,
+    outerExpiry = Infinity): Promise<Page> {
     grant.recheck();
+    if (outerExpiry !== Infinity && (!Number.isSafeInteger(outerExpiry) || outerExpiry <= Date.now())) {
+      throw new GraphError("invalid_cursor");
+    }
     const extra = this.#extra.get(op);
     const right = extra?.right ?? read;
     if (!grant.rights.some(r => r.id === right.id && r.effect === "read" && r.revision === right.revision &&
@@ -328,6 +332,7 @@ export class MailReader {
     }
     // A continuation can only shorten a chain. The same deadline applies to
     // every child reference, next/delta cursor and release of the page itself.
+    page.expiresAt = Math.min(page.expiresAt, outerExpiry);
     const expiresAt = Math.min(page.expiresAt, proof?.expiresAt ?? Infinity, Date.now() + ttl);
     function recheck() {
       signal?.throwIfAborted();
@@ -338,19 +343,18 @@ export class MailReader {
     recheck();
     const until = Date.now() + 12_000;
     const sendMedia = (url: string, media?: MediaCall) => {
-      grant.recheck();
-      proof?.recheck();
+      recheck();
       if (Date.now() >= until) throw new GraphError("provider_error");
       return this.#fetch(grant, right.id, { method: "GET", single: true },
-        { url, expiresAt: Infinity }, signal, proof?.recheck, undefined, media, until);
+        { url, expiresAt: page.expiresAt }, signal, recheck, undefined, media, until);
     };
     const data = "binary" in step && step.binary ?
       await readMedia(step.binary, step.url, tid, resolved ?? args, proof, sendMedia, call => sendMedia(call.url, call)) :
       workbook ? await readWorkbook(step.url.href, proof, call => {
-      proof?.recheck();
+      recheck();
       if (Date.now() >= call.deadline) throw new GraphError("provider_error");
       return this.#fetch(grant, right.id, { method: call.method, body: call.body, single: true },
-        { url: call.url, expiresAt: Infinity }, signal, proof?.recheck, call);
+        { url: call.url, expiresAt: page.expiresAt }, signal, recheck, call);
     }, "body" in step ? step.body : undefined) :
       await this.#fetch(grant, right.id, step, page, signal, recheck);
     recheck();
