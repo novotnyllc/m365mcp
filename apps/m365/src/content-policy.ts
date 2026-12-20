@@ -80,6 +80,15 @@ const content = new Map<string, string[]>([
   ["people.profile.image", ["base64"]],
 ]);
 
+for (const family of ["meetings.webinars.", "meetings.townhalls."]) {
+  const time = ["endDateTime.dateTime", "endDateTime.timeZone"];
+  for (const operation of ["organizer", "coOrganizer", "get"]) specificMetadata.set(family + operation, ["audience", ...time]);
+  for (const operation of ["session", "sessions"]) specificMetadata.set(family + operation, time);
+  specificMetadata.set(family + "presenters", ["presenterDetails.company", "presenterDetails.jobTitle"]);
+  specificMetadata.set(family + "registrationQuestions", ["answerInputType"]);
+  content.set(family + "registrationQuestions", ["label", "answerChoices"]);
+}
+
 export function contentProjection(op: string, projection: string, separate = false): boolean {
   const expected = new Set(content.get(op));
   const individual = expected.size > 0;

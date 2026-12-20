@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { effectReceipt } from "../src/effect-receipt.ts";
+import { effectReceipt, receiptRevision } from "../src/effect-receipt.ts";
+import { extraChanges } from "../src/registry.ts";
+import { effectRights, mailTransportRevision } from "../src/mail-effects.ts";
 
 const url = "https://graph.microsoft.com/v1.0/me/onenote/pages/one/content";
 function empty(status: number, fields: object = {}, headers?: Record<string, string>) {
@@ -39,4 +41,19 @@ test("only recall may acknowledge a 202 with server details and only on its orig
   assert.deepEqual(await effectReceipt(empty(202, { url: url + "/other" }), url, "recall"), { status: "Unknown" });
   assert.deepEqual(await effectReceipt(empty(204), url, "recall"), { status: "Unknown" });
   assert.deepEqual(await effectReceipt(new Response("", { status: 202 }), url, 202), { status: "Accepted" });
+});
+
+test("only changed receipt contracts carry the new transport revision and generic signatures omit IDs", () => {
+  assert.equal(receiptRevision, "graph:change-receipt:v2");
+  for (const { operation, transport } of extraChanges) {
+    const { op } = operation;
+    const pinned = JSON.parse(transport.preconditions);
+    const affected = [202, 204].includes(pinned.status) || /^(tasks|people|mail)\./.test(op);
+    assert.equal(pinned.receiptRevision, affected ? receiptRevision : undefined, op);
+    assert.doesNotMatch(operation.result, /\bid\??:/, op);
+    assert.ok(operation.signature.endsWith(" -> " + operation.result), op);
+  }
+  for (const { id } of effectRights) {
+    assert.equal(JSON.parse(mailTransportRevision(id)).includes(receiptRevision), id === "mail.send", id);
+  }
 });

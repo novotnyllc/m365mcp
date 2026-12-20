@@ -802,3 +802,32 @@ test("identifier grammars cannot leave a read as unprotected aliases or nested f
   assert.throws(() => defineRead({ ...list, fields: { title: "string", parentId: "id" } }));
   assert.throws(() => defineRead({ ...list, fields: { title: "string", joinMeetingIdSettings: { joinMeetingId: "id" } } }));
 });
+
+test("only the signed-in account can fill the exact beta Planner unified task and plan paths", () => {
+  const identity = { oid: "00000000-0000-4000-a000-000000000001", tid: "00000000-0000-4000-a000-000000000002" };
+  for (const tasks of [true, false]) {
+    const suffix = tasks ? "tasks_v2" : "plans_v2";
+    const spec = {
+      ...template, op: tasks ? "tasks.planner.unifiedAssigned" : "tasks.planner.unifiedPlans",
+      target: "users", scope: "Tasks.Read", path: "/users/{user-id}/planner/" + suffix,
+      operationId: tasks ? "users.planner.ListTasks_v2" : "users.planner.ListPlans_v2",
+      documentation: "planneruser-list-" + suffix, example: {}, args: {}, ids: {}, filter: undefined, ownPlanner: true,
+      produces: { field: "id", kind: tasks ? "tasks.planner.unifiedTask" : "tasks.planner.unifiedPlan" },
+      fields: { id: "id", displayName: "string", ...(tasks && { status: { nullable: "string" } as const }) },
+    } as const;
+    const contract = defineRead(spec);
+    const step = contract.plan({}, identity);
+    assert.equal(step.url.pathname, "/beta/users/" + identity.oid + "/planner/" + suffix);
+    assert.deepEqual(Object.fromEntries(step.url.searchParams), { $select: Object.keys(spec.fields).join(","), $top: "5" });
+    assert.equal(JSON.parse(contract.transport.preconditions).ownPlanner, true);
+    assert.throws(() => contract.plan({ userId: identity.oid }, identity), { code: "invalid_arguments" });
+    for (const account of [undefined, { oid: identity.oid }, { ...identity, oid: "../other" }]) {
+      assert.throws(() => contract.plan({}, account), { code: "unavailable" });
+    }
+    for (const patch of [{ op: "tasks.mine" }, { ownPlanner: undefined }, { version: "v1.0" as const },
+      { path: "/users/other/planner/" + suffix }, { fields: { ...spec.fields, body: "string" as const } },
+      { operationId: "me.ListTasks" }, { scope: "User.Read.All" }, { skipSelect: true as const }]) {
+      assert.throws(() => defineRead({ ...spec, ...patch }));
+    }
+  }
+});

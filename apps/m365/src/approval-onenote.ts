@@ -45,13 +45,13 @@ export function notesApproval(change: ChangeContract): ApprovedChange {
           consequence: root ? "Se creará un bloc de notas en tu ubicación predeterminada de OneNote. No se cambiarán los permisos para compartir."
             : "Se creará " + es + " en el bloc de notas seleccionado. Quienes tengan acceso a ese bloc podrán ver el nombre.",
           changed: "Comprueba el destino y el nombre en OneNote antes de solicitar otra aprobación.",
-          reconcile: "Comprueba en OneNote si ya existe " + es + " con este nombre. No repitas la acción si el resultado sigue siendo incierto.",
+          reconcile: "Comprueba en OneNote si ya existe " + es + " con este nombre. No repitas la acción si el resultado sigue siendo incierto. Cada nueva solicitud requiere otra aprobación.",
         },
         ja: {
           consequence: root ? "自分の OneNote の既定の保存先にノートブックを作成します。共有設定は変更しません。"
             : "選択したノートブックに" + ja + "を作成します。ノートブックにアクセスできる人に名前が表示されます。",
           changed: "OneNote で保存先と名前を確認してから、改めて承認を依頼してください。",
-          reconcile: "OneNote で同じ名前の" + ja + "があるか確認してください。結果が不明な間は作成を繰り返さないでください。",
+          reconcile: "OneNote で同じ名前の" + ja + "があるか確認してください。結果が不明な間は作成を繰り返さないでください。新しいリクエストには改めて承認が必要です。",
         },
       },
     };
@@ -65,14 +65,14 @@ export function notesApproval(change: ChangeContract): ApprovedChange {
         consequence: create ? "Se creará una página en esta sección. Quienes tengan acceso al bloc de notas podrán ver el título y el texto."
           : "Se añadirá un párrafo al final de esta página. Quienes tengan acceso al bloc de notas podrán ver el texto añadido.",
         changed: "El destino ha cambiado. Comprueba el bloc de notas y la sección en OneNote antes de solicitar otra aprobación.",
-        reconcile: create ? "Busca la nueva página en la sección de OneNote. No vuelvas a crearla si el resultado sigue siendo incierto."
+        reconcile: create ? "Busca la nueva página en la sección de OneNote. No vuelvas a crearla si el resultado sigue siendo incierto. Cada nueva solicitud requiere otra aprobación."
           : "Busca el nuevo párrafo al final de la página en OneNote. No repitas la solicitud.",
       },
       ja: {
         consequence: create ? "このセクションにページを作成します。ノートブックにアクセスできる人にタイトルと本文が表示されます。"
           : "このページの末尾に段落を追加します。ノートブックにアクセスできる人に追加したテキストが表示されます。",
         changed: "変更先が変わりました。OneNote でノートブックとセクションを確認し、改めて承認を依頼してください。",
-        reconcile: create ? "OneNote のセクションで新しいページを確認してください。結果が不明な間は作成を繰り返さないでください。"
+        reconcile: create ? "OneNote のセクションで新しいページを確認してください。結果が不明な間は作成を繰り返さないでください。新しいリクエストには改めて承認が必要です。"
           : "OneNote でページ末尾に新しい段落があるか確認してください。同じ操作を繰り返さないでください。",
       },
     },

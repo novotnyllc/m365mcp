@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
-import { reads } from "../../src/reads/meetings.ts";
+import { eventReadContracts, reads as registered } from "../../src/reads/meetings.ts";
 import { MailReader, type GraphGrant } from "../../src/transport.ts";
 
+const reads = [...registered, ...eventReadContracts];
 const meetingId = "MSo1N2Y5ZGFjYy03MWJm_A==";
 const otherMeeting = "MSoOtherMeeting";
 const reportId = "c9b6db1c-d5eb-427d-a5c0-20088d9b22d7";
@@ -21,7 +22,14 @@ const report = { id: reportId, meetingStartDateTime: time, meetingEndDateTime: t
 const ref = /^ref_[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{22}$/;
 // Exact keys and values injected into provider responses. Opaque references are random, so
 // substring checks would reject legitimate output; only exact keys and values count as leaks.
-const injected = { ...leaks, passcode: "secret", isPasscodeRequired: true, tenantId: "t", "@odata.type": "#x", id: "hidden" };
+const eventLeaks = { description: { contentType: "html", content: "<p>agenda</p>" }, createdBy: { user: { id: "creator" } },
+  coOrganizers: [{ id: "co" }], invitedAttendees: [{ id: "invitee" }], settings: { isAttendeeEmailNotificationEnabled: true },
+  externalEventInformation: [{ applicationId: "app" }], email: "speaker@example.test", registrationWebUrl: "https://register.example",
+  registrationId: "registration", externalRegistrationInformation: { referrer: "ad" }, joinInformation: { content: "dial-in" } };
+const presenterLeaks = { bio: { content: "biography" }, linkedInProfileWebUrl: "https://social.example/p",
+  personalSiteWebUrl: "https://site.example", twitterProfileWebUrl: "https://social.example/t", photo: "BYTES" };
+const injected = { ...leaks, ...eventLeaks, ...presenterLeaks, passcode: "secret", isPasscodeRequired: true, tenantId: "t",
+  "@odata.type": "#x", id: "hidden" };
 function leaves(value: unknown, keys: Set<string>, values: Set<unknown>) {
   if (Array.isArray(value)) for (const item of value) leaves(item, keys, values);
   else if (value && typeof value === "object") {
@@ -165,7 +173,8 @@ test("raw IDs, wrong reference kinds, other meetings and missing rights are refu
 });
 
 test("each read is a separate authority with its own documented delegated scope and no file or calendar route", () => {
-  assert.deepEqual(Object.fromEntries(reads.map(r => [r.operation.op, r.right.scopes])), {
+  const own = reads.filter(r => r.operation.topic !== "meetings.events");
+  assert.deepEqual(Object.fromEntries(own.map(r => [r.operation.op, r.right.scopes])), {
     "meetings.online.find": ["OnlineMeetings.Read"],
     "meetings.online.get": ["OnlineMeetings.Read"],
     "meetings.attendance.reports": ["OnlineMeetingArtifact.Read.All"],
@@ -177,7 +186,7 @@ test("each read is a separate authority with its own documented delegated scope 
     "meetings.transcripts.get": ["OnlineMeetingTranscript.Read.All"],
     "meetings.transcripts.content": ["OnlineMeetingTranscript.Read.All"],
   });
-  for (const r of reads) {
+  for (const r of own) {
     assert.equal(r.right.id, r.operation.op);
     assert.equal(r.transport.target, "me");
     assert.match(r.transport.path, /^\/me\/onlineMeetings(\/|$)/);
@@ -231,4 +240,81 @@ test("leak checks match exact injected keys and values, not fragments of opaque 
   for (const key of ["joinWebUrl", "passcode", "isPasscodeRequired", "emailAddress", "tenantId", "recordingContentUrl",
     "transcriptContentUrl", "content", "meetingOrganizer", "tollNumber", "upn"]) assert.ok(forbiddenKeys.has(key), key);
   assert.equal(forbiddenKeys.has("id"), false);
+});
+const webinarId = "f8ce2a5f-0e6a-4186-aa90-1f64bc023566@5466a424-aadf-425c-9b24-034ca28d4bdd";
+const otherWebinar = "11111111-0e6a-4186-aa90-1f64bc023566@5466a424-aadf-425c-9b24-034ca28d4bdd";
+const sessionId = "8d62dd52-4dff-4c75-96a9-f905cc3ff942";
+const zone = { dateTime: "2026-01-01T10:00:00.0000000", timeZone: "UTC" };
+const eventRow = (id: string) => ({ id, displayName: "Launch", status: "published", audience: "organization",
+  startDateTime: zone, endDateTime: zone, isRegistrationRequired: true });
+const sessionRow = { id: sessionId, subject: "Launch", startDateTime: zone, endDateTime: zone, allowRecording: true,
+  allowTranscription: null };
+const roleBase = "/solutions/virtualEvents/webinars";
+
+test("webinar reads start from a closed role lookup and bind sessions and reports to their parents", async t => {
+  const { request, denied } = fixture(t);
+  const lookup = async (role: string, id: string) => only(await request("meetings.webinars." + role, {},
+    roleBase + "/getByUserRole(role='" + role + "')", {}, { value: [{ ...eventRow(id), ...eventLeaks }] }));
+  const webinarRef = await lookup("organizer", webinarId);
+  const otherRef = await lookup("coOrganizer", otherWebinar);
+  const event = roleBase + "/" + encodeURIComponent(webinarId);
+  assert.ok(event.includes("%40"));
+  same(await request("meetings.webinars.get", { webinarId: webinarRef }, event, {}, { ...eventRow(webinarId), ...eventLeaks }),
+    eventRow(webinarId));
+  const sessionRef = only(await request("meetings.webinars.sessions", { webinarId: webinarRef }, event + "/sessions", {},
+    { value: [{ ...sessionRow, ...leaks, ...eventLeaks }] }));
+  const inSession = { webinarId: webinarRef, sessionId: sessionRef };
+  same(await request("meetings.webinars.session", inSession, event + "/sessions/" + sessionId, {},
+    { ...sessionRow, ...leaks }), sessionRow);
+  const reportSelect = "id,meetingStartDateTime,meetingEndDateTime,totalParticipantCount";
+  const reportRef = only(await request("meetings.webinars.attendanceReports", inSession, event + "/sessions/" + sessionId +
+    "/attendanceReports", { $select: reportSelect, $top: "5" }, { value: [{ ...report, ...eventLeaks }] }));
+  const inReport = { ...inSession, reportId: reportRef };
+  same(await request("meetings.webinars.attendanceReport", inReport, event + "/sessions/" + sessionId + "/attendanceReports/" + reportId,
+    { $select: reportSelect }, report), report);
+  const attendee = { role: "Attendee", totalAttendanceInSeconds: 30, identity: { displayName: "Pat" },
+    attendanceIntervals: [{ joinDateTime: time, leaveDateTime: time, durationInSeconds: 30 }] };
+  assert.deepEqual((await request("meetings.webinars.attendanceRecords", inReport, event + "/sessions/" + sessionId +
+    "/attendanceReports/" + reportId + "/attendanceRecords",
+  { $select: "role,totalAttendanceInSeconds,identity,attendanceIntervals", $top: "5" },
+  { value: [{ ...attendee, ...eventLeaks, emailAddress: "pat@example.test" }] })).items, [attendee]);
+  const presenter = { identity: { displayName: "Sam" }, presenterDetails: { company: "Contoso", jobTitle: "Host" } };
+  assert.deepEqual((await request("meetings.webinars.presenters", { webinarId: webinarRef }, event + "/presenters", {},
+    { value: [{ ...presenter, email: "speaker@example.test", presenterDetails: { ...presenter.presenterDetails, ...presenterLeaks } },
+      { identity: { displayName: "Lee" }, id: "hidden" }] })).items, [presenter, { identity: { displayName: "Lee" } }]);
+  assert.deepEqual((await request("meetings.webinars.registrationSettings", { webinarId: webinarRef }, event + "/registrationConfiguration",
+    {}, { id: "hidden", capacity: null, isManualApprovalEnabled: false, isWaitlistEnabled: false,
+      registrationWebUrl: "https://register.example" })).items,
+  [{ capacity: null, isManualApprovalEnabled: false, isWaitlistEnabled: false }]);
+  const questions = [{ displayName: "Company", isRequired: true, answerInputType: "singleChoice", answerChoices: ["A", "B"] },
+    { label: "jobTitle", isRequired: false }];
+  assert.deepEqual((await request("meetings.webinars.registrationQuestions", { webinarId: webinarRef },
+    event + "/registrationConfiguration/questions", {}, { value: questions.map(q => ({ ...q, id: "hidden" })) })).items, questions);
+
+  await denied("meetings.webinars.get", { webinarId });
+  await denied("meetings.webinars.get", { webinarId: sessionRef });
+  await denied("meetings.webinars.session", { webinarId: otherRef, sessionId: sessionRef });
+  await denied("meetings.webinars.attendanceReport", { webinarId: webinarRef, sessionId: sessionRef, reportId: sessionRef });
+  await denied("meetings.webinars.organizer", { role: "attendee" });
+  const townhallRef = only(await request("meetings.townhalls.coOrganizer", {},
+    "/solutions/virtualEvents/townhalls/getByUserRole(role='coOrganizer')", {},
+    { value: [{ ...eventRow(webinarId), isInviteOnly: false, ...eventLeaks }] }));
+  await denied("meetings.webinars.get", { webinarId: townhallRef });
+  await denied("meetings.webinars.sessions", { webinarId: townhallRef });
+  same(await request("meetings.townhalls.get", { townhallId: townhallRef }, "/solutions/virtualEvents/townhalls/" +
+    encodeURIComponent(webinarId), {}, { ...eventRow(webinarId), isInviteOnly: false, ...eventLeaks }),
+  { ...eventRow(webinarId), isInviteOnly: false });
+});
+
+test("event reads keep distinct documented scopes and state organizer-only attendance", () => {
+  const events = reads.filter(r => r.operation.topic === "meetings.events");
+  assert.equal(events.length, 22);
+  for (const r of events) {
+    assert.equal(r.transport.target, "solutions");
+    assert.equal(r.transport.version, "v1.0");
+    const attendance = /attendance/i.test(r.operation.op);
+    assert.deepEqual(r.right.scopes, [attendance ? "OnlineMeetingArtifact.Read.All" : "VirtualEvent.Read"], r.operation.op);
+    if (attendance) assert.match(r.right.description, /Only the organizer or a co-organizer/);
+    assert.doesNotMatch(r.transport.path, /registrations|users|\/me\//);
+  }
 });

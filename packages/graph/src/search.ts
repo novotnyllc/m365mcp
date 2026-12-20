@@ -111,7 +111,7 @@ type Source = {
   contract?: ReadContract;
 };
 
-function available(grant: GraphGrant, registered: readonly ReadContract[]) {
+function available(grant: Pick<GraphGrant, "rights" | "recheck">, registered: readonly ReadContract[]) {
   grant.recheck();
   const contracts = new Map<string, ReadContract>();
   for (const contract of registered) {
@@ -145,7 +145,7 @@ function available(grant: GraphGrant, registered: readonly ReadContract[]) {
 
 // Use the topic for display only. There is no independent search grant or JS
 // capability. Discovery must use the same runtime registration as execution.
-export function searchOperation(grant: GraphGrant, registered: readonly ReadContract[]) {
+export function searchOperation(grant: Pick<GraphGrant, "rights" | "recheck">, registered: readonly ReadContract[]) {
   const { sources } = available(grant, registered);
   const first = sources.values().next().value;
   if (!first) return;

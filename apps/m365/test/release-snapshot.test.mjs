@@ -1,0 +1,81 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { delegatedScopes, rights as mailRights } from "@m365mcp/graph/src/catalog.ts";
+import { mailTransportRevision } from "@m365mcp/graph/src/mail-effects.ts";
+import { transportRevision } from "@m365mcp/graph/src/transport.ts";
+import { generate } from "../scripts/release-snapshot.mjs";
+import { releasePins } from "../src/release-pins.ts";
+import { release } from "../src/release-selection.ts";
+import { candidateFor, fingerprint, pinnedRelease, snapshot } from "../src/release-snapshot.ts";
+
+const narrow = { reads: [], changes: [], programReads: [], removal: false, search: false };
+const script = fileURLToPath(new URL("../scripts/release-snapshot.mjs", import.meta.url));
+const source = readFileSync(new URL("../src/release-pins.ts", import.meta.url), "utf8");
+
+test("the installer and expanded entry point reproduce only reviewed rights and transports", () => {
+  assert.deepEqual(release.reads.map(r => r.right.id), releasePins.reads.map(([id]) => id));
+  assert.deepEqual(release.changes.map(r => r.change.right.id), releasePins.changes.map(([id]) => id));
+  assert.deepEqual(release.programReads.map(r => r.right.id), releasePins.programReads);
+  assert.equal(transportRevision, releasePins.readTransport);
+  for (const [id, revision, , transport] of releasePins.mail) {
+    assert.equal(transport, id === "mail.read" ? revision : fingerprint(mailTransportRevision(id)));
+  }
+  for (const [id, revision, limits] of [...releasePins.reads, ...releasePins.changes]) {
+    const right = release.rights.find(r => r.id === id);
+    assert.equal(right.revision, revision, id);
+    assert.ok(limits);
+    assert.equal(right.limits, limits, id);
+  }
+  assert.equal(generate(JSON.stringify(candidateFor(releasePins))), source);
+});
+
+test("selection drift fails closed instead of granting a newer revision or falling back silently", () => {
+  for (const change of [
+    p => p.version++, p => p.reads[0][0] = "unknown", p => p.reads[0][1] += "x", p => p.reads[0][2] = null,
+    p => p.reads.pop(), p => p.changes[0][2] += "x", p => p.programs.pop(), p => p.programReads.pop(),
+    p => p.mail[1][3] += "x", p => p.programs[0][1] += "x", p => p.removal = null,
+    p => p.readTransport += "x", p => p.search += "x", p => p.authority += "x",
+  ]) {
+    const copy = structuredClone(releasePins);
+    change(copy);
+    assert.throws(() => pinnedRelease(copy));
+  }
+});
+
+test("a reviewed narrower snapshot is independently usable without unrelated catalog additions", () => {
+  const fallback = pinnedRelease(snapshot(narrow).pins);
+  assert.deepEqual(fallback.rights, mailRights);
+  assert.deepEqual(fallback.delegatedScopes, delegatedScopes);
+  assert.equal(fallback.search, undefined);
+  assert.deepEqual(fallback.programRights, []);
+  const choice = { ...narrow, reads: ["tasks.todo.lists"] };
+  const small = pinnedRelease(snapshot(choice).pins);
+  assert.deepEqual(small.rights.map(r => r.id), [...mailRights.map(r => r.id), "tasks.todo.lists"]);
+  assert.equal(small.programRights.length, 0);
+  assert.ok(!small.rights.some(r => r.id === "tasks.todo.tasks"));
+  assert.deepEqual(pinnedRelease(snapshot(narrow).pins).rights, fallback.rights);
+  for (const bad of [
+    { reads: ["tasks.todo.tasks"] }, { reads: ["files.textDownload"] }, { reads: ["tasks.todo.lists", "tasks.todo.lists"] },
+    { programReads: ["tasks.todo.lists"] }, { changes: ["mail.send"] }, { changes: ["mail.folders.markRead"] },
+    { removal: true }, { reads: ["*"] }, { scopes: ["Mail.Send"] },
+  ]) assert.throws(() => generate(JSON.stringify({ ...narrow, ...bad })));
+});
+
+test("generation is explicit, offline, deterministic and independent of environment and operator identity", () => {
+  const run = (args, input) => spawnSync(process.execPath, ["--permission", "--allow-fs-read=" + process.cwd(), script, ...args],
+    { input, encoding: "utf8", env: { LANG: "ja_JP.UTF-8", BROKER_POLICY: "sentinel", ENTRA_CLIENT_ID: "sentinel" } });
+  const input = run(["--input"]);
+  assert.equal(input.status, 0);
+  assert.deepEqual(JSON.parse(input.stdout), candidateFor(releasePins));
+  assert.equal(run(["--generate"], input.stdout).stdout, source);
+  assert.equal(run(["--check"]).status, 0);
+  for (const args of [[], ["--all"], ["--generate", "--all"], ["--generate"]]) {
+    const failure = run(args, '{"reads":["sentinel"],"reads":' + JSON.stringify(narrow).slice(9));
+    assert.equal(failure.status, 2);
+    assert.equal(failure.stdout, "");
+    assert.ok(!failure.stderr.includes("sentinel"));
+  }
+});
