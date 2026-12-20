@@ -168,7 +168,10 @@ test("organization-wide permissions require separate consent even beside ordinar
       assert.ok(choices.includes(`data-access="individual" name="right" value="${right.id}"`));
     }
     assert.ok(!choices.includes(" checked"));
-    assert.ok(choices.includes(broader));
+    assert.ok(!choices.includes(broader));
+    assert.match(describeChoice(separate[0], language).description, /all user profiles|toda la organización|組織全体/);
+    const [photo] = pick("people.profile.image");
+    assert.ok(!review([photo], [], language).disclosure.includes(broader));
     assert.notEqual(describeChoice(separate[0], language).description, describeChoice(separate[1], language).description);
     const only = review([catalog[0]], [], language);
     assert.ok(!only.disclosure.includes(broader));
@@ -282,6 +285,10 @@ test("file browsing never opts into byte ranges or any saved Office format", asy
       const { label, description } = describeChoice(row, language);
       assert.equal(label, operation.label[language]);
       assert.notEqual(description, describeChoice(roots[1], language).description);
+      if (i !== 0) {
+        assert.match(description, /Formatting can hide|formato puede ocultar|書式によって非表示/);
+        assert.equal(description.match(/untrusted|confianza|信頼/g)?.length, 1);
+      }
       assert.deepEqual(Object.keys(operation.args.properties).sort(),
         i === 0 ? ["driveId", "driveItemId", "length", "offset"] : ["driveId", "driveItemId"]);
       assert.match(operation.result, i === 0 ? /base64/ : /truncated/);
@@ -309,6 +316,7 @@ test("directory, transcript speakers and JPEG content need individual permission
       else if (right.id === "meetings.transcripts.content") assert.match(description, /speaker|oradores|発言者/);
       else {
         assert.match(description, /JPEG/);
+        assert.match(description, /not decode|sin decodificar|デコードせず/);
         assert.match(description, /untrusted|no confiables|安全性は保証されません/);
       }
     }
@@ -441,6 +449,23 @@ test("Teams tab settings remain outside the two separate names-only options", ()
       assert.match(description, /settings|configuraciones|設定/);
       assert.ok(html.includes(description));
     }
+  }
+});
+
+test("organization places are independent of calendars, groups and event attachment metadata", () => {
+  const rooms = pick("calendar.places.rooms", "calendar.places.roomLists", "calendar.places.workspaces");
+  const attachments = pick("calendar.personal.attachments", "calendar.personal.namedAttachments", "calendar.groups.attachments");
+  const options = registered.filter(r => r.id.startsWith("calendar."));
+  assert.ok(rooms.every(r => r.readChoice.separate && r.scopes.includes("Place.Read.All")));
+  for (const language of ["en", "es", "ja"]) {
+    const html = select(options, { language, selected: options.filter(r => !r.readChoice.separate).map(r => r.id) });
+    for (const row of rooms) {
+      assert.ok(html.includes(`value="${row.id}"`) && !html.includes(`value="${row.id}" checked`));
+      const { description } = describeChoice(row, language);
+      assert.match(description, /organization|organización|組織/);
+      assert.equal(/wheelchair|silla de ruedas|車いす/.test(description), row.id !== "calendar.places.roomLists");
+    }
+    for (const row of attachments) assert.match(describeChoice(row, language).description, /contents are omitted|No se incluye el contenido|内容は取得しません/);
   }
 });
 

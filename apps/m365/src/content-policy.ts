@@ -6,11 +6,11 @@ const metadata = new Set(`
   availability availabilityView businessPhones categories chatType checkedDateTime classifyAs color
   companyName completedDateTime completedDateTime.dateTime completedDateTime.timeZone contentType
   contentType.name createdDateTime dateFormat daysOfWeek defaultLanguageTag deletedDateTime deletedTime
-  displayName driveType dueDateTime dueDateTime.dateTime dueDateTime.timeZone emailAddresses.address
+  displayName driveType dueDateTime dueDateTime.dateTime dueDateTime.timeZone emailAddress emailAddresses.address
   emphasis end.dateTime end.timeZone endDateTime endTime entityType error eventType file.mimeType finishDate flag.flagStatus
   format identity.displayName importance jobTitle labels.languageTag labels.name language.locale languageTag
   languageTags lastActionDateTime lastModifiedDateTime lastUpdatedDateTime layout list.template
-  localizedNames.languageTag localizedNames.name mail mediaType meetingEndDateTime meetingStartDateTime
+  localizedNames.languageTag localizedNames.name mail maxSharedWorkLocationDetails mediaType meetingEndDateTime meetingStartDateTime
   membershipType messageType mobilePhone name newData.completedDateTime newData.dueDateTime
   newData.startDateTime newData.title occurredDateTime oldData.completedDateTime oldData.dueDateTime
   oldData.startDateTime oldData.title originalStart pageLayout proficiency promotionKind recurrence.pattern.daysOfWeek
