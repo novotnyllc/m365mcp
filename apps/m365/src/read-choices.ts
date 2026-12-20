@@ -330,6 +330,22 @@ const inlineItems = {
   ja: "埋め込み項目の保護された参照を表示します。ファイルの内容とリンクは含みません。",
 };
 const actionImpacts = new Map<string, Topic["impact"]>([
+  ["tasks.todo.taskDelta", {
+    es: "Consultar cambios y eliminaciones de tareas de una lista de To Do, incluidos títulos, estado, importancia y última modificación.",
+    ja: "To Do リスト内のタスクの変更と削除を確認します。タイトル、状態、重要度と最終更新日時が含まれます。",
+  }],
+  ["tasks.planner.bucketDelta", {
+    es: "Consultar cambios de nombre y eliminaciones de depósitos de un plan de Planner.",
+    ja: "Planner プランのバケットの名前の変更と削除を確認します。",
+  }],
+  ["tasks.planner.usageRights", {
+    es: "Ver si el plan tiene una etiqueta de confidencialidad y qué usos indica Planner que están permitidos. Esto no concede acceso ni permisos adicionales.",
+    ja: "プランの秘密度ラベルの有無と Planner が示す利用上の権限を確認します。アクセスや追加の権限は付与されません。",
+  }],
+  ["tasks.planner.goal", {
+    es: "Consultar el nombre, el estado, la prioridad y las fechas de un objetivo de Planner.",
+    ja: "Planner の目標 1 件の名前、状態、優先度と日付を確認します。",
+  }],
   ["teams.chatViews", {
     es: "Ver el tipo, la última actualización y si cada chat está oculto en tu lista.",
     ja: "各チャットの種類、最終更新日時、自分の一覧で非表示かどうかを確認します。",
