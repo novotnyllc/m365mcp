@@ -5,7 +5,7 @@ import { maskValues } from './routing-policy.ts';
 // task has identified one read, so reducing access cannot change the target.
 export const directOnly = /^(?:files\.owner\.|people\.(?:personal\.|groups\.|(?:profile|colleague)\.sizedPhoto$|colleague\.image$|contacts\.(?:folderNames?|categories|folderChanges|changes)$)|teams\.(?:members\.select|member|participantTeams|userChat(?:Members?)?|userMessages?|userHosted(?:Item)?|participantStatus|channelTags?|channelTagMembers?)$|tasks\.(?:todo\.(?:self\.|listDelta$)|planner\.(?:self\.|(?:rosterPlans|rosterDelta|byOwner|bucketsByPlan|tasksByPlan|unifiedByGroup|unifiedByPlan|planTaskDelta)$))|calendar\.(?:delta|selfDelta|self|mailbox)\.)/;
 
-const selfId = /\b(?:signed[ -]in (?:user(?:'s)? |profile )?id|id\.? (?:de mi perfil|del usuario) actual|identificador de mi sesion)\b|サインイン中の(?:ユーザー)?\s*id/;
+export const selfId = /\b(?:signed[ -]in (?:user(?:'s)? |profile )?id|id\.? (?:de mi perfil|del usuario) actual|identificador de mi sesion)\b|サインイン中の(?:ユーザー)?\s*id/;
 const changes = /\b(?:delta|changes|changed since|track|cambios)\b|差分|変更履歴|変更を(?:期間で)?追跡|変更を確認/;
 const folder = /\b(?:folders?|carpetas?)\b|フォルダ/;
 const photo = /\b(?:photo|picture|profile image|foto|imagen)\b|写真|画像/;

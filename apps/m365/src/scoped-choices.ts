@@ -1,3 +1,4 @@
+import { registerDirectChoices } from "./direct-choices.ts";
 import type { ReadContract } from "@m365mcp/graph/src/contracts.ts";
 
 type Copy = readonly [en: string, es: string, ja: string];
@@ -14,6 +15,14 @@ function section(key: string, title: Copy) {
     }
   };
 }
+
+registerDirectChoices(section);
+
+const queries = new Map([
+  ["calendar.availability.suggestions", "/me/findMeetingTimes"],
+  ["calendar.availability.selfSuggestions", "/users/{user-id}/findMeetingTimes"],
+  ["calendar.availability.selfSchedule", "/users/{user-id}/calendar/getSchedule"],
+]);
 
 const refs: Copy = [
   "Items are identified by temporary references.",
@@ -48,7 +57,9 @@ function localized(parts: Copy[]) {
 export function scopedRead({ right, transport, operation }: ReadContract) {
   const choice = choices.get(right.id);
   if (!choice) return;
-  if (right.scopes.length !== 1 || choice.scope !== right.scopes[0] || transport.method !== "GET" ||
+  const query = queries.get(right.id);
+  const readOnly = query ? transport.method === "POST" && transport.path === query : transport.method === "GET";
+  if (right.scopes.length !== 1 || choice.scope !== right.scopes[0] || !readOnly ||
       transport.effect !== "read" || transport.scope !== choice.scope) throw new Error("Scoped read authority changed");
   const { title, section, impact, content } = choice;
   const fields = JSON.parse(transport.projection);

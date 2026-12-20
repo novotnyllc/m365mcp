@@ -24,8 +24,7 @@ test("all signed-in calendar routes have a closed authority and selector", () =>
   for (const spec of selfCalendarSpecs()) {
     const read = selfCalendarReads.find(r => r.transport.id === spec.op);
     assert.ok(read && evidenceReads.includes(read));
-    assert.equal(extraReads.includes(read), !["calendar.mailbox.view", "calendar.mailbox.reminders", "calendar.self.reminders",
-      "calendar.self.permissions", "calendar.self.permission", "calendar.self.eventPermissions", "calendar.self.eventPermission"].includes(read.right.id));
+    assert.ok(extraReads.includes(read));
     const { example, label, terms } = read.operation;
     const values: Record<string, string> = { ...range, permissionId: "Role=", calendarGroupId: "Group=", calendarId: calendar.id, eventId: master.id };
     const args = Object.fromEntries(Object.keys(example).map(name => [name, values[name]]));

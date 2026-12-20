@@ -454,3 +454,28 @@ test("Tasks.ReadWrite list changes are separate read-only paths with non-transfe
     assert.deepEqual(calls.slice(before), Array(3).fill("GET " + path));
   }
 });
+
+test("read-only meeting suggestions use only the authorized signed-in route and do not issue invitations", async t => {
+  const self = "calendar.availability.selfSuggestions";
+  const me = "calendar.availability.suggestions";
+  const start = "2030-02-04T08:00:00", end = "2030-02-04T08:30:00";
+  const address = "member@example.org";
+  const args = { attendees: [address], startDateTime: start + "Z", endDateTime: "2030-02-04T10:00:00Z" };
+  const expected = "/v1.0/users/" + oid + "/findMeetingTimes";
+  const { calls, execute, discover } = await connection(t, release, [self], path => {
+    assert.equal(path, expected);
+    return Response.json({ meetingTimeSuggestions: [{
+      confidence: 100, organizerAvailability: "free", suggestionReason: "Private", locations: ["Private"],
+      meetingTimeSlot: { start: { dateTime: start, timeZone: "UTC" }, end: { dateTime: end, timeZone: "UTC" } },
+      attendeeAvailability: [{ availability: "free", attendee: { emailAddress: { address } } }],
+    }] });
+  });
+  assert.equal(await discover({ op: me }), "unavailable");
+  assert.equal(await execute({ op: me, args }, true), "unavailable");
+  assert.equal(await execute({ op: self, args: { ...args, userId: oid } }, true), "invalid_arguments");
+  assert.equal(await execute({ op: "calendar.invite", args, intentId: newIntentId() }), "unavailable");
+  assert.deepEqual(calls, []);
+  const page = JSON.parse(await execute({ op: self, args }, true));
+  assert.deepEqual(page.items, [{ meetingTimeSuggestions: [{ start: start + ".000Z", end: end + ".000Z" }] }]);
+  assert.deepEqual(calls, ["POST " + expected]);
+});

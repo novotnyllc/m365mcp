@@ -78,6 +78,14 @@ test("site branch relationships require source evidence independently of child l
 });
 
 const locales = ["en", "es", "ja"];
+test("a group page listing cannot substitute for the separate body read", async () => {
+  const tasks = ["Read the body of this OneNote page in the Microsoft 365 group", "Texto de la página de OneNote del grupo de Microsoft 365", "Microsoft 365グループのOneNoteページ本文"];
+  for (const [i, locale] of locales.entries()) {
+    const result = await query("onenote.groups.text", "hidden", locale, tasks[i]);
+    assert.equal(result, "");
+  }
+});
+
 for (const [id, prompts] of Object.entries(tasks)) {
   test("localized read routing preserves the selected source for " + id, async () => {
     const { operation } = catalog.find(r => r.right.id === id);
@@ -100,7 +108,7 @@ for (const [id, prompts] of Object.entries(tasks)) {
 
 for (const [id, ...prompts] of [
   ["onenote.sites.pages", "Show OneNote pages from a SharePoint site and a Microsoft 365 group", "Páginas de OneNote del sitio y del grupo de Microsoft 365", "SharePointサイトとMicrosoft 365グループのOneNoteページ一覧"],
-  ["onenote.groups.pages", "Read the body of this OneNote page in the Microsoft 365 group", "Texto de la página de OneNote del grupo de Microsoft 365", "Microsoft 365グループのOneNoteページ本文"],
+  ["onenote.groups.pages", "Read links from this OneNote page in the Microsoft 365 group", "Enlaces de la página de OneNote del grupo de Microsoft 365", "Microsoft 365グループのOneNoteページのリンク"],
   ["onenote.sites.notebook", "Create a OneNote notebook on the SharePoint site", "Crea un bloc de OneNote en el sitio SharePoint", "SharePointサイトにOneNoteノートブックを作成して"],
   ["sharepoint.terms.group", "List all global term groups", "Ver todos los grupos de términos globales", "グローバル用語グループ一覧"],
   ["sharepoint.terms.sets", "List global and site term sets", "Conjuntos de términos globales y del sitio", "グローバルとサイトの用語セット一覧"],

@@ -341,7 +341,7 @@ const suggestion = {
   attendeeAvailability: [free("robin@example.org"), free("alex@example.org")],
 };
 
-test("meeting suggestions are held and return only exact, independently free UTC slots", async t => {
+test("meeting suggestions return only exact, independently free UTC slots", async t => {
   const { grant, reader, calls, reply } = fixture(t);
   const signed = { ...grant, identity: account };
   for (const own of [false, true]) {
@@ -412,7 +412,7 @@ test("signed-in schedule binds the account and can never return event details", 
 test("the availability query compiler rejects a replaced path, grant, body, policy or projection", () => {
   for (const spec of availabilitySpecs()) {
     const read = availabilityReads.find(r => r.transport.id === spec.op);
-    assert.ok(read && evidenceReads.includes(read) && !extraReads.includes(read));
+    assert.ok(read && evidenceReads.includes(read) && extraReads.includes(read));
     const { label, terms, example } = read.operation;
     for (const patch of [{ path: "/me/events" }, { scope: "Calendars.ReadWrite.Shared" }, { version: "beta" }, { body: {} },
       { fields: { attendees: "string" } }, { ownAvailability: false }, { meetingTimes: false }]) {

@@ -52,28 +52,23 @@ import { driveWorkbookSpecs } from "./workbook-drive.ts";
 const driveWorkbooks = driveWorkbookSpecs().map(spec => defineRead(spec));
 const typedCalculations = [...booleanCalculations, ...dateCalculations, ...textCalculations];
 const membershipChecks = new Set(["teams.associatedTeams", "teams.myChatMembers", "teams.myChannelAccess"]);
-const pendingSelectors = new Set([
-  "calendar.mailbox.view", "calendar.mailbox.reminders", "calendar.self.reminders",
-  "calendar.self.permissions", "calendar.self.permission", "calendar.self.eventPermissions", "calendar.self.eventPermission",
-  "people.contacts.childCompanies", "people.contacts.childCategories"]);
 const pendingReads: readonly ReadContract[] = [
   ...selectorReads, ...roleReads, ...metricReads,
-  ...mailPreviewReads, folderAttachmentDetail,
-  ...heldSiteNavigation, ...heldPagePlacements, ...heldVocabularies,
+  ...heldVocabularies,
   ...heldTeamsReads.filter(read => !membershipChecks.has(read.right.id)),
-  ...channelRosterReads, ...scheduleReads, ...defaultItemReads, ...libraryHistoryReads,
-  ...locationMediaReads, ...boardReads,
-  ...groupCalendarReads, ...availabilityReads,
-  ...profileSummaries, ...facetReads,
-  ...personalPeopleReads.filter(read => pendingSelectors.has(read.right.id)),
-  ...selfCalendarReads.filter(read => pendingSelectors.has(read.right.id)),
+  ...scheduleReads, ...groupCalendarReads,
 ];
 const directReads: readonly ReadContract[] = [
+  ...mailPreviewReads, folderAttachmentDetail,
+  ...heldSiteNavigation, ...heldPagePlacements,
+  ...channelRosterReads, ...defaultItemReads, ...libraryHistoryReads,
+  ...locationMediaReads, ...boardReads, ...availabilityReads,
+  ...profileSummaries, ...facetReads,
   ...ownerReads,
-  ...photoReads, ...personalPeopleReads.filter(read => !pendingSelectors.has(read.right.id)),
+  ...photoReads, ...personalPeopleReads,
   ...familyTeamsReads,
   ...heldTaskReads,
-  ...calendarDeltaReads, ...selfCalendarReads.filter(read => !pendingSelectors.has(read.right.id)),
+  ...calendarDeltaReads, ...selfCalendarReads,
 ];
 
 // Redirect targets need separate proof. New Teams scopes need a distinct

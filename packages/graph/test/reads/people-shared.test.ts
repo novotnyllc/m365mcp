@@ -387,7 +387,7 @@ test("each collaboration record requires its own protected selector, the same me
     manager: "PRIVATE", userId: "PRIVATE", date: "PRIVATE", description: "PRIVATE", notes: "PRIVATE" };
   assert.equal(facetReads.length, 34);
   for (const read of facetReads) {
-    assert(evidenceReads.includes(read) && !extraReads.includes(read));
+    assert(evidenceReads.includes(read) && extraReads.includes(read));
     assert.deepEqual(read.right.scopes, ["User.Read.All"]);
     assert.deepEqual(JSON.parse(read.transport.preconditions).sharedSelect, ["allowedAudiences"]);
   }
@@ -460,7 +460,7 @@ test("summary expands only names and skills with no nested continuation, identif
   const { reader, grant, replies, requests, select, rights, types } = setup(t);
   const selection = await select();
   for (const choice of profileSummaries) {
-    assert(evidenceReads.includes(choice) && !extraReads.includes(choice));
+    assert(evidenceReads.includes(choice) && extraReads.includes(choice));
     const op = choice.right.id;
     const peer = choice.transport.target === "users";
     const args = peer ? selection : {};

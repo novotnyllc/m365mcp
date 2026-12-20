@@ -2,6 +2,10 @@ import { placementSpecs } from "../site-placement.ts";
 import { defineRead, type ReadContract } from "../contracts.ts";
 import { siteNavigationSpecs } from "../site-navigation.ts";
 
+function siteLabel(en: string, es: string, ja: string) {
+  return { en: "SharePoint · " + en, es: "SharePoint · " + es, ja: "SharePoint · " + ja };
+}
+
 const labels = {
   "sharepoint.sites.operations": ["List operations to track on this site", "Ver operaciones para seguir en este sitio", "このサイトで追跡する操作の一覧"],
   "sharepoint.lists.operations": ["List operations to track on this list", "Ver operaciones para seguir en esta lista", "このリストで追跡する操作の一覧"],
@@ -21,7 +25,7 @@ const examples = { siteId: "example.sharepoint.com," + guid + "," + guid, guid, 
 export const heldSiteNavigation: readonly ReadContract[] = Object.freeze(siteNavigationSpecs().map(spec => {
   const [en, es, ja] = labels[spec.op];
   const example = Object.fromEntries(Object.entries(spec.args).map(([key, type]) => [key, examples[type]]));
-  return defineRead({ ...spec, label: { en, es, ja }, example, terms: [en, es, ja].join(" "),
+  return defineRead({ ...spec, label: siteLabel(en, es, ja), example, terms: [en, es, ja].join(" "),
     description: en + " within the verified SharePoint site." });
 }));
 
@@ -35,7 +39,7 @@ export const heldPagePlacements: readonly ReadContract[] = Object.freeze(placeme
   const [en, es, ja] = placementLabels[spec.op]!;
   const example = Object.fromEntries(Object.entries(spec.args).map(([key, type]) =>
     [key, type === "integer" ? 1 : key === "partId" && type === "id" ? "1_" + guid : examples[type]]));
-  return defineRead({ ...spec, label: { en, es, ja }, example, terms: [en, es, ja].join(" "),
+  return defineRead({ ...spec, label: siteLabel(en, es, ja), example, terms: [en, es, ja].join(" "),
     description: en + (spec.documentation === "webpart-get" ?
       ". Use the SharePoint index from 0 through 9 exactly as supplied. Check the selected web part’s identity." :
       ". Check the same web part before and after reading its location. No page text or settings are returned.") });

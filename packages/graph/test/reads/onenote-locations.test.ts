@@ -235,10 +235,10 @@ const document = (body: string) => new Response("<!DOCTYPE html><html><head><tit
   body + "</div></body></html>", { headers: { "Content-Type": "text/html; charset=utf-8" } });
 const attachment = (link: string) => '<object data="' + link + '" data-attachment="Plan.txt" type="text/plain" />';
 
-test("location content choices are held and pin exact target, page issuer and read permission", () => {
+test("location content choices pin exact target, page issuer and read permission", () => {
   assert.equal(locationMediaReads.length, 4);
   for (const contract of locationMediaReads) {
-    assert.ok(evidenceReads.includes(contract) && !extraReads.includes(contract));
+    assert.ok(evidenceReads.includes(contract) && extraReads.includes(contract));
     assert.deepEqual(contract.right.scopes, ["Notes.Read.All"]);
     const spec = locationMediaSpecs().find(s => s.op === contract.right.id);
     assert.ok(spec);

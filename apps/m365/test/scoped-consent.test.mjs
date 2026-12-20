@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { reachable } from "@m365mcp/broker/src/grants.ts";
 import { fixture } from "@m365mcp/broker/test/flow.mjs";
 import { searchOperation } from "@m365mcp/graph/src/search.ts";
 import { describeChoice, groupChoice, renderChoices } from "../src/consent.ts";
@@ -120,8 +121,13 @@ for (const locale of locales) test("scope, impact and separate opt-in for each d
 test("prior selections gain no scoped reads and rollback permanently removes newly selected rights", async t => {
   const f = fixture(t);
   t.after(() => f.db.db.close());
-  const previous = catalog.filter(r => !rows.has(r.id));
   const ids = rights => rights.map(r => r.id).sort();
+  // A later detail read cannot have existed without its earlier selector.
+  const earlier = catalog.filter(r => !rows.has(r.id));
+  const previous = reachable(earlier, "eligible");
+  assert.deepEqual(ids(earlier.filter(r => !previous.includes(r))), [
+    "calendar.self.eventPermission", "calendar.self.eventPermissions", "people.contacts.childCategories", "people.contacts.childCompanies",
+  ]);
   assert.deepEqual(new Set(previous.flatMap(r => r.scopes)), new Set(catalog.flatMap(r => r.scopes)));
   f.options.rights = previous;
   Object.assign(f.tenant, { rights: ids(catalog), reviewed: release.delegatedScopes, approved: release.delegatedScopes });
