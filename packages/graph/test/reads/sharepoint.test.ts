@@ -61,6 +61,7 @@ function fixture(t: TestContext) {
     if (select) {
       expected.searchParams.set("$select", select);
       if (!single) expected.searchParams.set("$top", "5");
+      if (op === "taxonomy.set") expected.searchParams.set("$expand", "parentGroup");
     }
     assert.equal(calls[before]?.url, expected.href);
     assert.doesNotMatch(JSON.stringify(result), /PRIVATE|sharepoint\.com|tenantId/);
@@ -262,4 +263,43 @@ test("taxonomy is site-bound and separately authorized, with localized names onl
   await denied("taxonomy.sets", { ...args, groupId: row.id });
   await denied("taxonomy.groups", parent, { ...grant, rights: grant.rights.filter(r => !r.scopes.includes("TermStore.Read.All")) });
   await denied("taxonomy.groups", {}, grant);
+});
+
+test("a term set requires its original group before exposing child labels or reuse types", async t => {
+  const { followed, read, denied, reader, grant, respond } = fixture(t);
+  const parent = await followed();
+  const store = root + "/termStore";
+  const groups = store + "/groups";
+  const group = { id: other, displayName: "Topics" };
+  const groupId = (await read("taxonomy.groups", parent, groups, "id,displayName,scope", group)).id;
+  const another = (await read("taxonomy.groups", parent, groups, "id,displayName,scope", { ...group, id: web })).id;
+  const names = [{ languageTag: "en-US", name: "Transport" }];
+  const row = { id: collection, localizedNames: names };
+  const found = await read("taxonomy.sets", { ...parent, groupId }, groups + "/" + other + "/sets", "id,localizedNames", row);
+  const check = { ...parent, groupId, setId: found.id };
+  await denied("taxonomy.set", { ...check, groupId: another });
+  await denied("taxonomy.terms", { ...parent, setId: found.id });
+  for (const invalid of [row, { ...row, parentGroup: { id: web } }]) {
+    respond(invalid);
+    await assert.rejects(reader.read(grant, "sharepoint.taxonomy.set", check), { code: "provider_error" });
+  }
+  const set = store + "/sets/" + collection;
+  const verified = await read("taxonomy.set", check, set, "id,localizedNames,createdDateTime",
+    { ...row, parentGroup: { id: other, description: "PRIVATE" } }, true);
+  const args = { ...parent, setId: verified.id };
+  const label = { languageTag: "en-US", name: "Bus", isDefault: true };
+  const term = { id: web, labels: [{ ...label, extra: "PRIVATE" }], descriptions: ["PRIVATE"] };
+  const first = await read("taxonomy.terms", args, set + "/children", "id,labels,lastModifiedDateTime", term);
+  assert.deepEqual(first.labels, [label]);
+  const selected = { ...args, termId: first.id };
+  const path = set + "/terms/" + web;
+  await read("taxonomy.term", selected, path, "id,labels,lastModifiedDateTime,createdDateTime", term, true);
+  const child = await read("taxonomy.children", selected, path + "/children", "labels,lastModifiedDateTime",
+    { ...term, id: other });
+  assert.deepEqual(child, { labels: [label] });
+  const relation = { relationship: "pin", fromTerm: "PRIVATE", toTerm: "PRIVATE" };
+  await read("taxonomy.relations", args, set + "/relations", "relationship", relation);
+  await read("taxonomy.termRelations", selected, path + "/relations", "relationship", relation);
+  await denied("taxonomy.term", selected, { ...grant,
+    rights: grant.rights.filter(right => right.id !== "sharepoint.taxonomy.groups") });
 });
