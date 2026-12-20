@@ -5,7 +5,7 @@ import { generalTermReads } from "../../packages/graph/src/reads/general-terms.t
 import { generalTermSelections, assertGeneralTermRoutes } from "./areas/sharepoint-general.proofs.ts";
 import { resolutions } from "./areas/sharepoint.ts";
 import { siteBranchPair, siteBranches } from "./resolution-site-branches.ts";
-import { termChain, termTask } from "./term-navigation.ts";
+import { localVocabularyTask, termChain, termTask } from "./term-navigation.ts";
 import { trustedReads, type Transport } from "./resolution.ts";
 import type { Source } from "./families.ts";
 
@@ -82,7 +82,12 @@ test("site descendant rights preserve approved wire fields and original summary 
     const primary = resolutions.find(r => r.sourceId === source);
     assert.ok(primary?.kind === "selected");
     const sibling = primary.siblings?.[0];
-    assert.ok(sibling && primary.siblings?.length === 1);
+    assert.ok(sibling && primary.siblings?.length === 3);
+    const action = primary.transportId.split(".").at(-1);
+    assert.deepEqual(primary.siblings.slice(1).map(s => s.transportId), [
+      "sharepoint.groupSite." + action, "sharepoint.localTerms." + action,
+    ]);
+    for (const held of primary.siblings.slice(1)) assert(!extraReads.some(r => r.transport.id === held.transportId));
     const t = registry.get(sibling.transportId)!;
     assert.ok(extraReads.some(r => r.transport.id === t.id));
     siteBranchPair(primary, sibling, t);
@@ -101,4 +106,64 @@ test("a parent group task needs an exact group reply and two distinct checked re
   assert.ok("task" in proof && proof.task === "sharepoint.taxonomy.group");
   assert.deepEqual(proof.rights.slice(-2).map(r => r.id), ["sharepoint.taxonomy.set", "sharepoint.taxonomy.group"]);
   assert.ok("blocked" in termTask("v1.0", source, { [source]: { get: { ...get, responses: { "2XX": {} } } } }, registry));
+});
+
+test("a group root must be reselected under direct membership before using a named site-local taxonomy", () => {
+  const selected = site + "/groups/{group-id}/sets";
+  const nested = "/groups/{group-id}" + site + "/groups/{group-id1}/sets";
+  const indexed = (type: string) => ({ ...key(type), schema: { type: "string" } });
+  const group = indexed("group"), selectedSite = indexed("site");
+  const sets = { ...get, operationId: "sites.termStore.groups.ListSets", "x-ms-pageable": { nextLinkName: "@odata.nextLink" } };
+  const owner = { ...sets, operationId: "groups." + sets.operationId };
+  const a = { get: owner, parameters: [group, selectedSite, { ...group, name: "group-id1" }] };
+  const b = { get: sets, parameters: [selectedSite, group] };
+  const source = { [nested]: a, [selected]: b };
+  const verified = localVocabularyTask("v1.0", nested, source, registry);
+  assert(verified && verified.member && !verified.member.reciprocal);
+  assert.deepEqual(verified.member.rename, ["group-id1", "group-id"]);
+  assert.deepEqual(verified.rights.map(r => r.id), ["mail.groups.memberships", "sharepoint.groupSite.root",
+    "sharepoint.groupSite.groups", "sharepoint.groupSite.group", "sharepoint.groupSite.sets"]);
+  assert.equal(verified.task, "sharepoint.groupSite.sets");
+  assert.deepEqual(verified.rights.map(r => r.scope), ["GroupMember.Read.All", "Sites.Read.All", ...Array(3).fill("TermStore.Read.All")]);
+  const direct = localVocabularyTask("v1.0", selected, source, registry);
+  assert(direct && !direct.member);
+  assert.equal(direct.task, "sharepoint.localTerms.sets");
+  assert.equal(localVocabularyTask("beta", nested, source, registry), undefined);
+  for (const route of [nested.replace("termStore", "termStores/{store-id}"), nested + "/$count",
+    nested.replace("/termStore", "/getByPath(path='{path}')/termStore")]) {
+    assert.equal(localVocabularyTask("v1.0", route, source, registry), undefined);
+  }
+  for (const patch of [{ operationId: "groups.other" }, { deprecated: true }, { security: ["appOnly"] },
+    { "x-ms-pageable": null }, { responses: { "2XX": "other" } }, { parameters: [{ name: "search" }] }]) {
+    assert.equal(localVocabularyTask("v1.0", nested, { ...source, [nested]: { ...a, get: { ...owner, ...patch } } }, registry), undefined);
+  }
+  const changed = new Map(registry);
+  const gate = changed.get("sharepoint.groupSite.groups")!;
+  const p = JSON.parse(gate.preconditions);
+  p.vocabulary.local.scope = "global";
+  changed.set(gate.id, { ...gate, preconditions: JSON.stringify(p) });
+  assert.throws(() => localVocabularyTask("v1.0", nested, source, changed));
+  for (const id of ["mail.groups.memberships", "sharepoint.groupSite.root", "sharepoint.groupSite.group"]) {
+    const missing = new Map(registry);
+    missing.delete(id);
+    assert.throws(() => localVocabularyTask("v1.0", nested, source, missing));
+  }
+});
+
+test("listing a selected set’s siblings verifies its group and compares both collection declarations", () => {
+  const parent = site + "/sets/{set-id}/parentGroup";
+  const nested = parent + "/sets";
+  const selected = site + "/groups/{group-id}/sets";
+  const getGroup = { operationId: "sites.termStore.sets.GetParentGroup", parameters: [{ name: "$select" }, { name: "$expand" }],
+    responses: { "2XX": { content: { "application/json": { schema: { $ref: "#/components/schemas/microsoft.graph.termStore.group" } } } } } };
+  const sets = { ...get, operationId: "sites.termStore.groups.ListSets", "x-ms-pageable": { nextLinkName: "@odata.nextLink" } };
+  const a = { get: { ...sets, operationId: "sites.termStore.sets.parentGroup.ListSets" }, parameters: [key("site"), key("set")] };
+  const b = { get: sets, parameters: [key("site"), key("group")] };
+  const source = { [nested]: a, [selected]: b, [parent]: { get: getGroup } };
+  const result = localVocabularyTask("v1.0", nested, source, registry);
+  assert(result && result.parentSets && result.parent);
+  assert.deepEqual(result.rights.slice(-3).map(r => r.id), ["set", "group", "sets"].map(name => "sharepoint.localTerms." + name));
+  assert.equal(localVocabularyTask("v1.0", nested, { [nested]: a, [selected]: b }, registry), undefined);
+  const paging = { ...b, get: { ...sets, "x-ms-pageable": null } };
+  assert.equal(localVocabularyTask("v1.0", nested, { ...source, [selected]: paging }, registry), undefined);
 });

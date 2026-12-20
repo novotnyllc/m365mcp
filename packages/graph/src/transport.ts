@@ -512,10 +512,18 @@ export class MailReader {
       if (!mailAddress) throw new GraphError("unavailable");
       return resource.adapter.probe?.(args, mailAddress, get);
     });
+    const vocabulary = "verifyVocabulary" in step ? step.verifyVocabulary : undefined;
+    const checkVocabulary = vocabulary && (() => vocabulary((authority, url) => {
+      if (!proof?.ancestors.some(issuer => issuer.id === authority)) throw new GraphError("unavailable");
+      recheck();
+      return this.#fetch(grant, authority, { method: "GET", single: true },
+        { url, expiresAt }, signal, recheck, undefined, undefined, until);
+    }));
+    const termContext = await checkVocabulary?.();
     const before = verifyResource ? await verifyResource() : undefined;
     if (sharing && !sharing.status && before !== shareStamp) throw new GraphError("unavailable");
     if (verifyParent) await verifyParent(sendBoundGet);
-    const guarded = (verifyParent || member || verifyResource) && !("binary" in step &&
+    const guarded = (checkVocabulary || verifyParent || member || verifyResource) && !("binary" in step &&
       (step.binary === "photo" || step.binary === "noteLocationText" || step.binary === "noteLocationResource"));
     const data = guarded ? await sendBoundGet(page.url) : "binary" in step && step.binary ?
       await readMedia(step.binary, step.url, tid, resolved ?? args, proof, sendBoundGet, call => sendBoundGet(call.url, call), oid) :
@@ -528,6 +536,7 @@ export class MailReader {
     }, tid, "body" in step ? step.body : undefined, extra?.transport.version, extra?.transport.target === "drives") :
       await this.#fetch(grant, right.id, step, page, signal, recheck);
     if (verifyParent) await verifyParent(sendBoundGet);
+    if (checkVocabulary && await checkVocabulary() !== termContext) throw new GraphError("unavailable");
     if (verifyResource && await verifyResource() !== before) throw new GraphError("unavailable");
     if (verifyPeer) await verifyPeer();
     recheck();

@@ -1,3 +1,4 @@
+import { vocabularyConsumers } from "./site-vocabulary.ts";
 import { columnConsumers, type ColumnPlacement } from "./site-placement.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
@@ -47,10 +48,11 @@ function invalid(): never {
   throw new GraphError("invalid_arguments");
 }
 
-export function validateConsumers(consumes: Consumes, ids: readonly string[], detail?: "teams.replyHostedItem" | ColumnPlacement) {
+export function validateConsumers(consumes: Consumes, ids: readonly string[], detail?: "teams.replyHostedItem" | ColumnPlacement | { vocabulary: string }) {
   const keys = Object.keys(consumes);
-  // Only the pinned inline-item and indexed page column reads have five receipts.
-  if (!keys.length || keys.length > 4 && !columnConsumers(detail ?? "", consumes) && (detail !== "teams.replyHostedItem" ||
+  // Each five-receipt exception is bound to one exact ancestor chain.
+  const pinned = typeof detail === "object" ? vocabularyConsumers(detail.vocabulary, consumes) : columnConsumers(detail ?? "", consumes);
+  if (!keys.length || keys.length > 4 && !pinned && (detail !== "teams.replyHostedItem" ||
       keys.join(",") !== "teamId,channelId,messageId,replyId,hostedId" ||
       consumes.hostedId?.kind !== "teams.replyHosted" ||
       consumes.hostedId.parents?.join(",") !== "teamId,channelId,messageId,replyId")) invalid();

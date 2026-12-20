@@ -67,7 +67,7 @@ function fingerprint(value: unknown) {
     ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])) : item));
 }
 
-function wire(path: Path, edge?: Relation) {
+function wire(path: Path, edge?: Pick<Relation, "remove" | "rename" | "type">) {
   const get = path.get;
   assert(get && !get.requestBody && get.responses?.["2XX"], "expected a body-free typed GET");
   const params = path.parameters ?? [];
@@ -102,6 +102,46 @@ export function compareNavigation(version: Version, path: string, paths: Record<
     wire: fingerprint(a), counterpartWire: fingerprint(b) };
 }
 
+// Structural comparison for a task on an independently verified group root.
+// The M365 group and taxonomy group occupy different slots. This comparison
+// never turns the nested URL into an authenticated Graph route.
+export function compareMemberSite(path: string, paths: Record<string, Path>) {
+  if (!below(path, team + "/termStore")) return;
+  const route = path.slice("/groups/{group-id}".length).replace("{group-id1}", "{group-id}");
+  const from = paths[path], to = paths[route];
+  if (!from?.get || !to?.get || from.get.deprecated || to.get.deprecated ||
+      from.get.operationId !== "groups." + to.get.operationId || !to.get.operationId.startsWith("sites.")) return;
+  const owner = from.parameters?.[0], siteKey = from.parameters?.[1];
+  if (owner?.name !== "group-id" || owner.schema?.type !== "string" || siteKey?.name !== "site-id" ||
+      siteKey.schema?.type !== "string" || siteKey["x-ms-docs-key-type"] !== "site" ||
+      siteKey.in !== "path" || !siteKey.required) return;
+  const remove = "group-id";
+  const rename = path.includes("{group-id1}") ? ["group-id1", "group-id"] as [string, string] : undefined;
+  const a = wire(from, { remove, type: "group", rename });
+  const b = wire(to);
+  if (fingerprint(a) !== fingerprint(b)) return;
+  return { route, wire: fingerprint(a), remove, rename,
+    reciprocal: !!(from["x-ms-docs-grouped-path"]?.includes(route) && to["x-ms-docs-grouped-path"]?.includes(path)) };
+}
+
+// Compare a selected set’s parent collection with the sets under a
+// verified group. The two keys are deliberately different. The set request
+// must supply the group identity before the collection can be selected.
+export function compareParentSets(path: string, paths: Record<string, Path>) {
+  const suffix = "/sets/{set-id}/parentGroup/sets";
+  if (!path.endsWith(suffix)) return;
+  const store = path.slice(0, -suffix.length);
+  if (store !== "/termStore" && store !== site + "/termStore") return;
+  const direct = store + "/groups/{group-id}/sets";
+  const from = paths[path], to = paths[direct];
+  if (!from?.get || !to?.get || from.get.deprecated || to.get.deprecated ||
+      from.get.operationId !== to.get.operationId.replace(".groups.ListSets", ".sets.parentGroup.ListSets")) return;
+  const a = wire(from, { remove: "set-id", type: "set" });
+  const b = wire(to, { remove: "group-id", type: "group" });
+  if (fingerprint(a) !== fingerprint(b)) return;
+  return { direct, wire: fingerprint(a) };
+}
+
 export function contractDifferences(a: Transport, b: Transport) {
   const fields = ["id", "version", "path", "operationId", "documentation", "method", "scope", "target", "authority", "effect", "projection", "paging", "preconditions"] as const;
   const differences: string[] = fields.filter(key => a[key] !== b[key]);
@@ -124,7 +164,9 @@ const facts = {
   workbookworksheet: ["tables that are part of the worksheet"],
   workbooktable: ["unique identifier for the table in the workbook", "worksheet containing the current table"],
   "termstore-store": ["Collection of all sets available in the term store"],
-  "termstore-group": ["All sets under the group"],
+  group: ["The list of SharePoint sites in this group. Access the default site with /sites/root."],
+  site: ["/groups/{group-id}/sites/root", "termStore under this site.", "sharepointIds"],
+  "termstore-group": ["All sets under the group", "ID of the parent site of this group.", "`global`, `system`, and `siteCollection`"],
   "termstore-set": ["Unique identifier.", "parent [group] that contains the set", "Children terms of set", "All the terms under the set"],
   "termstore-term": ["Unique identifier of term", "Children of current term", "in which the term is created"],
   "termstore-relation": ["a term can be pinned under a different term in a different term set", "in which the relation is relevant"],
@@ -234,10 +276,15 @@ export function navigationInputs(dir: string, version: Version) {
     digest(model) === csdl[version], "review metadata and CSDL together");
   const xml = model.toString();
   modelFacts(xml);
+  const groupBody = xml.split('<EntityType Name="group" BaseType="graph.directoryObject"')[1]?.split("</EntityType>")[0];
+  assert(groupBody?.includes('<NavigationProperty Name="sites" Type="Collection(graph.site)" ContainsTarget="true" />'));
   const siteBody = xml.split('<EntityType Name="site" BaseType="graph.baseItem">')[1]?.split("</EntityType>")[0];
   assert(siteBody?.includes('<NavigationProperty Name="termStore" Type="microsoft.graph.termStore.store" ContainsTarget="true" />'));
   if (version === "beta") assert(xml.includes('<Singleton Name="termStore" Type="microsoft.graph.termStore.store" />'));
   const terms = xml.split('<Schema Namespace="microsoft.graph.termStore"')[1]?.split("</Schema>")[0];
+  const termGroup = terms?.split('<EntityType Name="group" BaseType="graph.entity">')[1]?.split("</EntityType>")[0];
+  assert(termGroup?.includes('<Property Name="parentSiteId" Type="Edm.String" />') &&
+    termGroup.includes('<Property Name="scope" Type="microsoft.graph.termStore.termGroupScope" />'));
   for (const [source, key, type] of [["relation", "fromTerm", "term"], ["relation", "toTerm", "term"],
     ["relation", "set", "set"], ["term", "set", "set"]]) {
     const entry = terms?.split('<EntityType Name="' + source + '" BaseType="graph.entity">')[1]?.split("</EntityType>")[0];
@@ -251,6 +298,7 @@ export function navigationInputs(dir: string, version: Version) {
     execFileSync("tar", ["-xzf", archive, "-C", out, ...Object.keys(facts).map(k => prefix + k + ".md")]);
     for (const [resource, statements] of Object.entries(facts)) {
       const page = readFileSync(join(out, prefix + resource + ".md"), "utf8");
+      if (resource === "site" && version === "v1.0") assert(page.includes("The default termStore under this site."));
       for (const fact of statements) assert(page.includes(fact), "review " + resource + " evidence: " + fact);
     }
   } finally {

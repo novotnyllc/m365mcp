@@ -1,3 +1,4 @@
+import { vocabularyChecks, vocabularyPair, vocabularySources } from "./areas/sharepoint-vocabulary.proofs.ts";
 import { filingPair, verifyFilingPair } from "./resolution-mail-filing.ts";
 import { placementHelper, siteNavigationPair, siteNavigationPairs } from "./areas/sharepoint-navigation.proofs.ts";
 import { siteBranches, siteBranchPair } from "./resolution-site-branches.ts";
@@ -338,6 +339,8 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
     const { source } = anchor;
     checkRoute(source, transport, workbookTemplate(transport, byId));
     const shared = sharedMailEvidence(transport, source, byId, id => members.get(id), pages);
+    const vocabulary = vocabularyChecks(transport, byId);
+    if (vocabulary) helpers.set(source.id, vocabulary);
     const placement = placementHelper(transport, byId);
     if (placement) {
       helpers.set(source.id, [placement]);
@@ -358,7 +361,7 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
     }
     assert("role" in transport ? transport.role === "change" && (transport.effect === "write" || transport.effect === "send") :
       transport.effect === "read", "invalid primary role");
-    assert(!anchors.has(source.id) || filingPair(source.id) || siteBranches.has(source.id) || siteNavigationPairs.has(source.id) || libraryAnchors.has(source.id) || taskEdits.has(source.id) || documentSources.has(source.id) || source.id === stream ||
+    assert(!anchors.has(source.id) || filingPair(source.id) || vocabularySources.has(source.id) || siteBranches.has(source.id) || siteNavigationPairs.has(source.id) || libraryAnchors.has(source.id) || taskEdits.has(source.id) || documentSources.has(source.id) || source.id === stream ||
       source.id === delegatedMessage || source.id === directory || source.id === itemSource || notebooks.has(source.id) || calendarPairs.has(source.id) || mentions.has(source.id) ||
       source.id === teamRoster || profilePairs.has(source.id) || eventRolePairs.has(source.id), "overlapping transport selections");
     anchors.add(source.id);
@@ -489,6 +492,7 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
         } else if (proof.sourceId === directory || libraryAnchors.has(proof.sourceId)) {
           assert(proof.siblings.length <= (proof.sourceId === libraryRoot ? 6 : proof.sourceId === "v1.0:drives.GetItems" ? 4 : 3));
         }
+        else if (vocabularySources.has(proof.sourceId)) assert.equal(proof.siblings.length, siteBranches.has(proof.sourceId) ? 3 : 2);
         else if (!document) assert(proof.siblings.length === 1, "expected exactly one sibling");
         for (const second of proof.siblings) {
           assert(second.sourceId === proof.sourceId && second.kind === proof.kind && !("siblings" in second) &&
@@ -505,6 +509,8 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
             libraryPair(proof, second);
           } else if (siteNavigationPairs.has(proof.sourceId)) {
             siteNavigationPair(proof, second, byId.get(second.transportId));
+          } else if (vocabularySources.has(proof.sourceId) && vocabularyPair(proof, second, byId.get(second.transportId))) {
+            // The exact sibling has independent site and parent checks.
           } else if (siteBranches.has(proof.sourceId)) {
             siteBranchPair(proof, second, byId.get(second.transportId));
           } else if (proof.sourceId === itemSource) {
