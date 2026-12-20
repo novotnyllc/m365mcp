@@ -6,7 +6,7 @@ import { z } from "zod";
 import { boundedText, parseUniqueJSON } from "@m365mcp/broker/src/body.ts";
 import type { Grant } from "@m365mcp/broker/src/oauth.ts";
 import type { Programs } from "./loader.ts";
-import { call, message, tools } from "./tools.ts";
+import { call, toolError, tools } from "./tools.ts";
 
 const current = "2026-07-28";
 const legacy = ["2025-11-25", "2025-06-18"];
@@ -129,7 +129,7 @@ export async function mcp(
     });
     const data = encode(value);
     grant.recheck();
-    return new Response(Buffer.byteLength(data) <= limit ? data : encode(message("too_large", true)), {
+    return new Response(Buffer.byteLength(data) <= limit ? data : encode(toolError("too_large")), {
       headers: { ...privateHeaders, "Content-Type": "application/json" },
     });
   }

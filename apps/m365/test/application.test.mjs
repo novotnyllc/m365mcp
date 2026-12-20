@@ -76,7 +76,12 @@ function setup(t) {
       assert.equal(response.status,200);
       const result = (await response.json()).result;
       assert.equal(result.isError,false);
-      return result.structuredContent;
+      assert.equal(result.content.length, 1);
+      assert.equal(result.content[0].type, "text");
+      const data = JSON.parse(result.content[0].text);
+      if (name === "get_me") assert.deepEqual(result.structuredContent, data);
+      else assert.ok(!Object.hasOwn(result, "structuredContent"));
+      return data;
     };
   }
   return {requests,connect,callback,start};

@@ -41,6 +41,13 @@ async function json(res: Promise<Response>, expected = 200) {
   return JSON.parse(await response.text());
 }
 
+function singlePayload(result: { content: { type: string; text: string }[] }) {
+  assert.ok(!Object.hasOwn(result, "structuredContent"));
+  assert.equal(result.content.length, 1);
+  assert.equal(result.content[0]?.type, "text");
+  return JSON.parse(result.content[0]!.text);
+}
+
 test("SDK Streamable HTTP initialization, list, and closed profile with no session", async () => {
   const client = new Client({ name: "test", version: "1" });
   const transport = new StreamableHTTPClientTransport(url, {
@@ -60,6 +67,7 @@ test("SDK Streamable HTTP initialization, list, and closed profile with no sessi
     assert.equal(tools[2]?.annotations?.openWorldHint, true);
     assert.ok(Buffer.byteLength(JSON.stringify(tools)) < 5000);
     const result = await client.callTool({ name: "get_me", arguments: {} });
+    assert.deepEqual(result.content, [{type: "text", text: JSON.stringify(result.structuredContent)}]);
     assert.deepEqual(result.structuredContent, { id: "pr_first", name: "Sam", nickname: "Example", email: "sam@a.example" });
   } finally {
     await client.close();
@@ -133,10 +141,14 @@ test("closed inputs, local discovery and disabled guest code never dispatch a re
     execute({ ...args, intentId: "x" }), execute({ ...args, rev: "sibling" }),
     execute({ ...args, headers: { Authorization: "x" } }), execute({ path: "https://example.test/v1.0/me" }),
   ]) assert.equal((await json(post(body))).result.isError, true);
+  for (const input of [{}, { query: "" }, { query: " \t " }]) {
+    const { result } = await json(post(tool("microsoft365_discover", input)));
+    assert.deepEqual(singlePayload(result), { scopes: ["Mail.Read"], endpoints: [] });
+  }
   const { result } = await json(post(tool("microsoft365_discover", {query: "messages"})));
-  assert.deepEqual(result.structuredContent.scopes, ["Mail.Read"]);
-  assert.deepEqual(JSON.parse(result.content[0].text), result.structuredContent);
-  assert.ok(result.structuredContent.endpoints.length > 0);
+  const found = singlePayload(result);
+  assert.deepEqual(found.scopes, ["Mail.Read"]);
+  assert.ok(found.endpoints.length > 0);
   assert.doesNotMatch(JSON.stringify(await json(post(request("tools/list")))), /intentId|approvalUrl|JavaScript/);
 });
 
@@ -162,26 +174,28 @@ test("writes dispatch once with selected delegated credentials, including errors
     name: "microsoft365_execute", arguments: input, _meta: { "openai/readOnly": readOnly },
   }), {}, actor))).result;
   const draft = { path: "/v1.0/me/messages", method: "POST", body: { subject: "Draft" } };
-  assert.equal((await run(draft, true)).isError, true);
+  const restricted = await run(draft, true);
+  assert.equal(restricted.isError, true);
+  assert.deepEqual(singlePayload(restricted), { error: "read_only" });
   assert.equal(sent, 0);
-  const created = await run(draft);
-  assert.deepEqual(created.structuredContent.body, { id: "created" });
-  assert.equal(created.structuredContent.status, 201);
-  assert.deepEqual(JSON.parse(created.content[0].text), created.structuredContent);
+  const created = singlePayload(await run(draft));
+  assert.deepEqual(created.body, { id: "created" });
+  assert.equal(created.status, 201);
   assert.equal(calls.length, 1);
   assert.equal(calls[0]?.headers.get("authorization"), "Bearer fixture-secret");
   assert.deepEqual(await calls[0]?.json(), draft.body);
-  const removed = await run({method: "DELETE", path: "/beta/me/messages/created"});
-  assert.equal(removed.structuredContent.status, 204);
-  assert.equal(removed.structuredContent.body, null);
+  const removed = singlePayload(await run({method: "DELETE", path: "/beta/me/messages/created"}));
+  assert.equal(removed.status, 204);
+  assert.equal(removed.body, null);
   assert.equal(calls[1]?.url, "https://graph.microsoft.com/beta/me/messages/created");
   for (const status of [403, 429]) {
     const result = await run({ path: "/v1.0/me/drive" });
-    assert.equal(result.structuredContent.status, status);
+    assert.equal(singlePayload(result).status, status);
     assert.equal(result.isError, true);
   }
   const uncertain = await run(draft);
   assert.equal(uncertain.isError, true);
+  assert.deepEqual(singlePayload(uncertain), { error: "provider_error" });
   assert.doesNotMatch(JSON.stringify(uncertain), /network lost|fixture-secret/);
   assert.equal(sent, 5);
   assert.equal(calls.length, 5);

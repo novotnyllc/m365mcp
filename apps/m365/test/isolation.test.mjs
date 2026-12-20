@@ -89,7 +89,9 @@ test("workerd guest has no credentials, host bindings or direct network and read
   for (let i = 0; i < 2; i++) assert.deepEqual((await send(script)).data, Array(10).fill("undefined"));
   assert.equal(requests.length, 0);
   const result = await send(sample, {rpc:true});
-  assert.deepEqual(result.result.structuredContent, { data: 1 });
+  assert.deepEqual(result.result, { content: [{type:"text", text:'{"data":1}'}], isError:false });
+  const failed = await send("throw 1", {rpc:true});
+  assert.deepEqual(failed.result, { content: [{type:"text", text:'{"error":"program_failed"}'}], isError:true });
   assert.equal(requests.length, 1);
   assert.equal(requests[0].method, "GET");
   assert.equal(requests[0].headers.get("authorization"), "Bearer isolated-bearer");
