@@ -308,3 +308,28 @@ test('A browser receives a receipt only for committed removals with the bound OA
     else assert.equal(after.status, 401);
   }
 });
+
+test('Only configured products get escaped subtitles and recovery describes conditional removals', async t => {
+  const f = fixture(t);
+  f.options.name = name;
+  assert.doesNotMatch(await document(await f.start(), 'start'), /<header[^>]*>.*?<small>/s);
+  f.options.subtitle = 'For <example> & others';
+  for (const response of [await f.start(), await f.choices(), await f.review(['read'])]) {
+    const header = (await response.text()).split('</header>')[0];
+    assert.match(header, /<small>For &lt;example&gt; &amp; others<\/small>/);
+  }
+  f.options.subtitle = language => language?.startsWith('ja') ? 'Microsoft 365 向け' :
+    language?.startsWith('es') ? 'Para Microsoft 365' : 'For Microsoft 365';
+  for (const [language, description, reminder] of [
+    ['en-US', 'For Microsoft 365', 'If you confirmed any removals'],
+    ['es-MX', 'Para Microsoft 365', 'Si confirmaste la eliminación'],
+    ['ja-JP', 'Microsoft 365 向け', 'アクセス権の削除を確定した場合'],
+  ]) {
+    const headers = { ...browser, 'Accept-Language': language };
+    const response = await f.broker.fetch(new Request(issuer + '/oauth/callback?state=unverified', { headers }));
+    assert.equal(response.status, 400);
+    const page = await document(response, 'error');
+    assert.ok(page.includes('<small>' + description + '</small>') && page.includes(reminder));
+    assert.doesNotMatch(page, /unverified|Connection revoked|Access reduced|<a class="return"/);
+  }
+});

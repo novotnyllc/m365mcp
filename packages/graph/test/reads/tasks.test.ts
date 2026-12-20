@@ -81,9 +81,9 @@ test("To Do exposes shared list flags and binds the task to its original list", 
   const result = await read("todo.task", args, item, detail, todoFields + ",startDateTime,completedDateTime,isReminderOn", true);
   assert.equal(result.items[0]?.id, args.todoTaskId);
   assert.deepEqual(result.items[0]?.dueDateTime, due);
-  const step = { displayName: "Outline", isChecked: true };
+  const step = { id: "StepA", displayName: "Outline", isChecked: true };
   const checklist = await read("todo.checklist", args, item + "/checklistItems", step);
-  assert.deepEqual(checklist.items, [step]);
+  assert.deepEqual(checklist.items, [{ ...step, id: ref(checklist) }]);
   respond({ value: Array(11).fill(step) });
   await assert.rejects(reader.read(grant, "tasks.todo.checklist", args), { code: "too_large" });
   const link = { displayName: "Brief", applicationName: "Docs" };

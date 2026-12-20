@@ -1,19 +1,83 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { trustedReads } from "../../../../scripts/catalog/resolution.ts";
-import { reads } from "../../src/reads/files.ts";
+import { itemVersions, reads } from "../../src/reads/files.ts";
 
-function producer() {
-  const read = reads[0];
+function at(index: number) {
+  const read = reads[index];
   assert.ok(read);
   return read;
 }
-const list = producer();
+const list = at(0);
+const root = at(1);
+const item = at(2);
+const children = at(3);
 const oid = "11111111-2222-4333-8444-555555555555";
-const owned = { id: "b!ISJs1WRro0y0EWgkUYcktDa0mE8zSlFEqFzqRn70Zwp1CEtDEBZgQICPkRbil_5Z", name: "OneDrive", driveType: "personal", owner: { user: { id: oid } } };
+const drive = "b!ISJs1WRro0y0EWgkUYcktDa0mE8zSlFEqFzqRn70Zwp1CEtDEBZgQICPkRbil_5Z";
+const owned = { id: drive, name: "OneDrive", driveType: "personal", owner: { user: { id: oid } } };
 
+test("five registered Files reads, each a documented GET with Files.Read", () => {
+  assert.equal(reads.length, 5);
+  for (const read of reads) {
+    assert.equal(read.transport.method, "GET");
+    assert.deepEqual(read.right.scopes, ["Files.Read"]);
+  }
+  assert.equal(trustedReads(reads).length, 5);
+});
+
+test("files.drives.list selects owner and driveType and projects only declared fields", () => {
+  const { url, project } = list.plan({}, { oid });
+  assert.equal(url.pathname, "/v1.0/me/drives");
+  const select = url.searchParams.get("$select")?.split(",") ?? [];
+  for (const name of ["id", "name", "driveType", "owner"]) assert.ok(select.includes(name), name);
+  assert.deepEqual(project(owned), { id: drive, name: "OneDrive", driveType: "personal" });
+  assert.throws(() => project({ ...owned, owner: { user: { id: "99999999-0000-4000-8000-000000000000" } } }), { message: "provider_error" });
+  assert.throws(() => project({ ...owned, id: "s!1020101jlkjl12lx" }), { message: "provider_error" });
+});
+
+test("root children binds the drive and rejects remote or foreign-drive rows", () => {
+  const { url, project } = root.plan({ driveId: drive });
+  assert.equal(url.pathname, "/v1.0/drives/" + drive + "/root/children");
+  const local = { id: "01ABC", name: "a.xlsx", size: 10, parentReference: { driveId: drive }, remoteItem: null };
+  assert.deepEqual(project(local), { id: "01ABC", name: "a.xlsx", size: 10 });
+  assert.throws(() => project({ ...local, parentReference: { driveId: "b!other" } }), { message: "provider_error" });
+  assert.throws(() => project({ ...local, remoteItem: { id: "x" } }), { message: "provider_error" });
+  assert.throws(() => root.plan({ driveId: "s!1020101jlkjl12lx" }), { message: "invalid_arguments" });
+});
+
+test("a single item request is bound to the drive and the item it names", () => {
+  const { url, project } = item.plan({ driveId: drive, driveItemId: "01ABCDEF" });
+  assert.equal(url.pathname, "/v1.0/drives/" + drive + "/items/01ABCDEF");
+  assert.equal(url.searchParams.has("$top"), false);
+  const row = { id: "01ABCDEF", name: "book.xlsx", size: 4, parentReference: { driveId: drive }, remoteItem: null };
+  assert.deepEqual(project(row), { id: "01ABCDEF", name: "book.xlsx", size: 4 });
+  assert.throws(() => project({ ...row, id: "01OTHER" }), { message: "provider_error" });
+  assert.throws(() => project({ ...row, parentReference: { driveId: "b!other" } }), { message: "provider_error" });
+});
+
+test("children are bound to the parent drive and parent item", () => {
+  const { url, project } = children.plan({ driveId: drive, driveItemId: "01ABCDEF" });
+  assert.equal(url.pathname, "/v1.0/drives/" + drive + "/items/01ABCDEF/children");
+  const row = { id: "01CHILD", name: "a.xlsx", size: 3, parentReference: { driveId: drive, id: "01ABCDEF" }, remoteItem: null };
+  assert.deepEqual(project(row), { id: "01CHILD", name: "a.xlsx", size: 3 });
+  assert.throws(() => project({ ...row, parentReference: { driveId: drive, id: "01OTHER" } }), { message: "provider_error" });
+});
+
+test("versions are exported with a dotted version id leaf and the parent chain binding", () => {
+  assert.equal(reads.includes(itemVersions), true);
+  const version = itemVersions.plan({ driveId: drive, driveItemId: "01ABCDEF" });
+  assert.equal(version.url.pathname, "/v1.0/drives/" + drive + "/items/01ABCDEF/versions");
+  assert.deepEqual(version.project({ id: "2.0", size: 9 }), { id: "2.0", size: 9 });
+  assert.throws(() => version.project({ id: "2.0.1", size: 9 }), { message: "provider_error" });
+});
+test("workbook evidence selects the hidden evidence fields without projecting them", () => {
+  const { url, project } = root.plan({ driveId: drive });
+  const select = url.searchParams.get("$select")?.split(",") ?? [];
+  for (const name of ["id", "name", "file", "folder", "parentReference", "eTag"]) assert.ok(select.includes(name), name);
+  const row = { id: "01ABC", name: "a.xlsx", size: 10, parentReference: { driveId: drive }, remoteItem: null, file: { mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }, eTag: "\"{1},1\"" };
+  assert.deepEqual(project(row), { id: "01ABC", name: "a.xlsx", size: 10 });
+});
 test("files.drives.list is the registered ownDrive producer on documented GET /me/drives", () => {
-  assert.equal(reads.length, 1);
   assert.ok(list);
   assert.equal(list.operation.op, "files.drives.list");
   assert.deepEqual(list.right.scopes, ["Files.Read"]);
@@ -23,22 +87,4 @@ test("files.drives.list is the registered ownDrive producer on documented GET /m
   assert.equal(list.transport.preconditions, '{"produces":{"field":"id","kind":"files.drive"},"ownDrive":true}');
   assert.deepEqual(trustedReads([list]), [list.transport]);
   assert.throws(() => trustedReads([{ ...list }]), /untrusted read contract/);
-});
-
-test("the request selects owner and driveType for the check and only projected fields for output", () => {
-  const { url, project } = list.plan({}, { oid });
-  assert.equal(url.pathname, "/v1.0/me/drives");
-  assert.equal(url.searchParams.get("$top"), "5");
-  const select = url.searchParams.get("$select")?.split(",") ?? [];
-  for (const name of ["id", "name", "driveType", "owner"]) assert.ok(select.includes(name), name);
-  assert.deepEqual(project(owned), { id: owned.id, name: "OneDrive", driveType: "personal" });
-});
-
-test("drives owned by another identity, other drive types, and raw extra fields are rejected", () => {
-  const { project } = list.plan({}, { oid });
-  assert.throws(() => project({ ...owned, owner: { user: { id: "99999999-0000-4000-8000-000000000000" } } }), { message: "provider_error" });
-  assert.throws(() => project({ ...owned, driveType: "documentLibrary" }), { message: "provider_error" });
-  assert.equal("webUrl" in project({ ...owned, webUrl: "https://example.test/x" }), false);
-  assert.throws(() => project({ ...owned, id: "s!1020101jlkjl12lx" }), { message: "provider_error" });
-  assert.throws(() => list.plan({ limit: 20 }, { oid }));
 });

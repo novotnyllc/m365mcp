@@ -5,8 +5,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { documentationSource, families, type Area, type Evidence, type Source } from "./catalog/families.ts";
-import { extraReads } from "../packages/graph/src/registry.ts";
-import { extraChanges } from "../packages/graph/src/effect-registry.ts";
+import { extraChanges, extraReads } from "../packages/graph/src/registry.ts";
 import { resolvePending, resolveSources, trustedChanges, trustedReads, verifyCoverage, type Resolution } from "./catalog/resolution.ts";
 import { resourceEvidence } from "./catalog/provenance-resources.ts";
 import { provenance } from "./catalog/provenance.ts";

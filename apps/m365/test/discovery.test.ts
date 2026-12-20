@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { Grant, Right } from '@m365mcp/broker/src/oauth.ts';
+import { rights as catalogRights } from '@m365mcp/graph/src/catalog.ts';
 import { operations, rights, plan } from '@m365mcp/graph/src/mail.ts';
 import type { CursorStore } from '@m365mcp/graph/src/transport.ts';
 import { createDiscovery, discover, discoveryOption, localizedGroup, localizedLabel, topics } from '../src/discovery.ts';
@@ -379,4 +380,16 @@ test('overlapping action terms require the relevant workload before suggesting a
   const ambiguous = await catalog.discover(current, { task: 'share personal and team files' }, storage());
   assert.match(ambiguous, /Clarify/);
   assert.doesNotMatch(ambiguous, /perform|reconnect/);
+});
+
+test('weak matches and stale hints cannot surface a change without the right action', async () => {
+  const store = storage();
+  const current = grant([read], catalogRights.filter(r => r.effect !== 'read'));
+  for (const task of ['What did Pat send me?', 'Show me a file', 'mail.unregistered']) {
+    await assert.rejects(discover(current, { task }, store), { code: 'unavailable' });
+  }
+  assert.match(await discover(current, { task: 'File this invoice' }, store), /File mail off/);
+  const narrow = createDiscovery([{ ...send, terms: 'post', actions: send.actions.map(a => ({ ...a, terms: 'post' })) }]);
+  assert.doesNotMatch(await narrow.discover(grant([read, send.right]), { task: 'Show sent mail' }, store),
+    /mail.send|intentId/);
 });

@@ -78,6 +78,7 @@ main{width:100%;max-width:548px;margin:auto;border:1px solid var(--line);border-
 .product{gap:10px;font-weight:650;letter-spacing:-.025em;font-size:1.0625rem}
 svg{flex:none;display:block}
 .product svg{color:var(--accent)}
+.product small{display:block;font-size:.8125rem;line-height:1.3;font-weight:450;letter-spacing:normal;color:var(--muted)}
 .appearance{position:relative;gap:4px;color:var(--muted);font-size:.875rem}
 .appearance svg{position:absolute;pointer-events:none;left:10px}
 .appearance select{cursor:pointer;min-height:40px;max-width:100%;padding:6px 4px 6px 33px;background:var(--surface);border:1px solid var(--line);border-radius:8px}
@@ -199,11 +200,12 @@ function icon(path: string, size = 18) {
     <path d="${path}"/></svg>`;
 }
 
-function brand(name: string, text: Messages) {
+function brand(name: string, text: Messages, subtitle?: string) {
   const mark = name === 'Sample Workspace'
     ? 'M3 12l9-3 9 3-3 6-6 2-6-2zM6 11V6h12v5M10 6V3h4v3M12 9v7M2 21l4-1m12 0 4 1'
     : 'M12 2 2 7l10 5 10-5zM2 12l10 5 10-5M2 17l10 5 10-5';
-  return `<header class="brand"><div class="product">${icon(mark,32)}<span>${escape(name)}</span></div>
+  return `<header class="brand"><div class="product">${icon(mark,32)}<span>${escape(name)}
+      ${subtitle ? `<small>${escape(subtitle)}</small>` : ''}</span></div>
     <label class="appearance" hidden>${icon('M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 3v18M15 7v10M18 10v4')}
       <select id="appearance" aria-label="${text.appearance}" title="${text.appearance}">
         <option value="system">${text.system}</option><option value="light">${text.light}</option><option value="dark">${text.dark}</option>
@@ -251,6 +253,7 @@ function account(identity: Identity, language?: string | null) {
 
 type Screen = {
   name: string;
+  subtitle?: BrokerOptions['subtitle'];
   stage: 'start' | 'choices' | 'review' | 'confirm' | 'outcome' | 'admin' | 'error';
   title: string;
   content: string;
@@ -284,11 +287,12 @@ export function screen(options: Screen) {
     `<button name="decision" value="allow"${described}${form.destructive ? ' class="destructive"' : ''}>${escape(form.label)}
       ${stage === 'choices' ? icon('M4 12h16m-7-7 7 7-7 7') : ''}</button>` : '';
   const text = messages(options.language);
+  const subtitle = typeof options.subtitle === 'function' ? options.subtitle(options.language ?? null) : options.subtitle;
   const html = `<!doctype html><html lang="${localeFor(options.language)}" data-theme="system"><head><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">
     <title>${escape(title)} · ${escape(name)}</title><script nonce="${nonce}">${theme}</script>
     <style nonce="${nonce}">${css}\n${assets?.css ?? ''}</style></head>
-    <body data-stage="${stage}"><main>${brand(name, text)}
+    <body data-stage="${stage}"><main>${brand(name, text, subtitle)}
     ${form ? `<form method="post" action="/oauth/consent"><input type="hidden" name="csrf" value="${escape(form.csrf)}">` : ''}
     <div class="section"><div class="progress">${progress(options)}</div><h1>${escape(title)}</h1>
     ${identity ? account(identity, options.language) : ''}<div class="content">${content}

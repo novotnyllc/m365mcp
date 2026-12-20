@@ -8,6 +8,7 @@ export type BackendBindings = {
 type Access = Pick<Grant, "rights" | "dispatch" | "recheck">;
 type Fields = Record<string, unknown>;
 
+export const serverInfo = { name: "scope-ferry", title: "Sample Workspace", version: "1.0.0" } as const;
 const protocolVersion = "2025-11-25";
 const legacy = "2025-06-18";
 const contract = "fixture-v2";
@@ -18,12 +19,12 @@ const uuid = /^(?:[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-
 export const rights = [
   {
     id: "fixture.read", revision: contract, effect: "read", scopes: ["Fixture.Read"],
-    label: "Read the sample", description: "Read a fixed synthetic sample from the private fixture.",
+    label: "Read the sample", description: "Read a single example that always returns “sample”.",
     limits: { method, name: "fixture_read", arguments: { target: "sample" }, text: "sample" },
   },
   {
     id: "fixture.write", revision: contract, effect: "write", scopes: ["Fixture.Write"],
-    label: "Simulate a write", description: "Send the probe value to the sample. No data is changed.",
+    label: "Simulate a write", description: "Send the test value “probe” to the sample. No data is changed.",
     limits: { method, name: "fixture_write", arguments: { target: "sample", value: "probe" }, text: "simulated" },
   },
 ] as const satisfies readonly Right[];
@@ -145,7 +146,7 @@ export async function handle(request: Request, access: Access, backend: BackendB
     return done({
       protocolVersion: requested === legacy ? legacy : protocolVersion,
       capabilities: { tools: {} },
-      serverInfo: { name: "scope-ferry", version: "1.0.0" },
+      serverInfo,
     });
   }
   if (rpc.method === "notifications/initialized") return new Response(null, { status: only(fields) ? 202 : 400 });

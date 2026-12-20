@@ -4,9 +4,6 @@ import { GraphError } from "./mail.ts";
 import { effectRights, mailEffect } from "./mail-effects.ts";
 import type { GraphGrant, MailReader } from "./transport.ts";
 
-// Catalog evidence is independent of the explicit runtime selection.
-export const extraChanges: readonly ChangeContract[] = [];
-
 export function effectRegistry(selected: readonly ChangeContract[]) {
   const changes = new Map<string, ChangeContract>();
   for (const change of selected) {

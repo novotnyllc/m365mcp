@@ -24,7 +24,7 @@ function protect(response: Response) {
 }
 
 // This unauthenticated return can only display instructions. Microsoft remains the source of consent status.
-function adminReturn(request: Request, params: URLSearchParams, name: string) {
+function adminReturn(request: Request, params: URLSearchParams, { name, subtitle }: BrokerOptions) {
   parameters(params, ['admin_consent', 'state', 'tenant', 'scope']);
   requireValid(request.method === 'GET' && params.get('admin_consent') === 'True' &&
     /^admin\.[a-zA-Z0-9_-]{43}$/.test(required(params, 'state')) &&
@@ -36,7 +36,7 @@ function adminReturn(request: Request, params: URLSearchParams, name: string) {
   const language = request.headers.get('Accept-Language');
   const { instructions, verify } = messages(language);
   return wantsHTML(request)
-    ? screen({ stage: 'admin', name, language, title: verify, content: `<p>${instructions}</p>` })
+    ? screen({ stage: 'admin', name, subtitle, language, title: verify, content: `<p>${instructions}</p>` })
     : new Response(messages().instructions);
 }
 
@@ -165,7 +165,7 @@ export class Broker {
           response = await browser.post();
           break;
         case '/oauth/callback':
-          if (url.searchParams.has('admin_consent')) return protect(adminReturn(request, url.searchParams, options.name));
+          if (url.searchParams.has('admin_consent')) return protect(adminReturn(request, url.searchParams, options));
           response = await browser.callback();
           break;
         case '/token':
@@ -192,9 +192,9 @@ export class Broker {
         const language = request.headers.get('Accept-Language');
         const text = messages(language);
         return protect(screen({
-          stage: 'error', name: options.name, language, status: denied ? 400 : 503,
+          stage: 'error', name: options.name, subtitle: options.subtitle, language, status: denied ? 400 : 503,
           title: denied ? text.invalid : text.outage,
-          content: `<p>${denied ? text.invalidHelp : text.outageHelp}</p><p>${text.recovery}</p>
+          content: `<p>${denied ? text.invalidHelp : text.outageHelp}</p><p>${text.recovery}</p><p>${text.removalReminder}</p>
             <p><code>${denied ? 'invalid_request' : 'temporarily_unavailable'}</code></p>`,
         }));
       }
