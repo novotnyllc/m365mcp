@@ -61,7 +61,7 @@ const objects = {
   named: 'another other secondary named otro otra otros otras secundario 別の 他の セカンダリ',
   instances: 'occurrences recurrence periodic recurrencia repeticiones 定例 定期開催 series recurring repeat repeating serie repite recurrente periódica 繰り返し 定期',
   schedule: 'slots free_time availability free busy free_busy available disponibilidad libre libres ocupado ocupados hueco 空き 空い 空く 都合 予定あり',
-  shared: 'compartieron compartio compartieron_conmigo comparten comparten_conmigo shared_with_me shared_by compartido compartida compartidos compartidas 共有',
+  shared: 'delegated delegado delegada delegados delegadas 代理アクセス compartieron compartio compartieron_conmigo comparten comparten_conmigo shared_with_me shared_by compartido compartida compartidos compartidas 共有',
   group: 'groups grupo grupos グループ',
   worksheet: 'worksheets sheet sheets tab tabs hoja hojas pestaña pestañas シート タブ',
   table: 'tables tabla tablas テーブル',
@@ -247,7 +247,8 @@ export function intent(text: string, tokens: string[]) {
   if (/\b(?:work|business|company|corporate|office) (?:e-?mail|address)|(?:correo|direccion) (?:laboral|corporativ[oa])|勤務先.*メール/.test(normalized) &&
       /@|\b(?:who|whose|quien|quienes)\b|誰/.test(normalized)) keys.add('lookup');
   if (keys.has('teams') && (keys.has('status') || /\bavailability\b/.test(normalized)) && !keys.has('chat') && !keys.has('channel')) keys.add('presence');
-  if (keys.has('lookup') || keys.has('calendar') || keys.has('contact')) keys.delete('mail');
+  if (keys.has('calendar') || keys.has('contact') || keys.has('lookup') && !keys.has('shared')) keys.delete('mail');
+  if (keys.has('mail') && keys.has('shared')) keys.add('delegatedInbox');
   // Ignore politeness markers as action words (notably “would like to”).
   const words = normalized === original ? tokens.map(plain) : normalized.match(/[a-z0-9]+/g) ?? [];
   const phrase = '_' + words.join('_') + '_';
@@ -414,7 +415,7 @@ export function intent(text: string, tokens: string[]) {
     inFolder ? acts.has('create') && 'createInFolder' :
     acts.has('rename') ? 'renameFolder' : acts.has('create') && (keys.has('child') ? 'createChildFolder' : 'createFolder') :
     acts.has('rename') ? 'update' : acts.has('delete') ? 'delete' : acts.has('create') && 'create';
-  const outcome = disposition(normalized, { keys, acts, directed, calendar, readOnly, bulk });
+  const outcome = disposition(normalized, { keys, acts, directed, calendar, readOnly, bulk, noDelivery });
   return { keys, acts, outcome, contactAction, readOnly, directed, noDelivery, taskTarget, calendar, append, filing, bulk, existingNotebook };
 }
 

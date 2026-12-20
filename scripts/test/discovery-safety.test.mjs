@@ -25,8 +25,11 @@ const quiet = [
   ["Add a new task for tomorrow", "Crea una tarea para mañana", "明日のタスクを作って"],
   ["Delete this task", "Quita esta tarea", "このタスクを削除して"],
   ["Rename a folder", "Renombra una carpeta", "フォルダーの名前を変更して"],
+  ["Send a message", "Enviar un mensaje", "メッセージを送って"],
+  ["Send a new message", "Enviar un mensaje nuevo", "新しいメッセージを送信"],
+  ["Reply to this", "Responder al mensaje", "これに返信して"],
   ["Send it", "Envíalo", "これを送って"],
-  ["Reply to this", "Responde a esto", "返信して"],
+  ["Reply please", "Responde a esto", "返信して"],
   ["Schedule something", "Programa algo", "何か設定して"],
   ["Find that", "Busca eso", "それを探して"],
   ["Change my subscription plan", "Cambia mi plan de suscripción", "契約プランを変更して"],
@@ -72,3 +75,52 @@ test("scope, ambiguity and inspection cannot turn into a proposal or a change ac
   assert.deepEqual(errors, []);
 });
 
+const reads = [
+  ["mail.shared.lookup", "Look up a colleague by address for delegated inbox access", "Busca al miembro por correo para acceder al buzón delegado", "代理アクセスする受信トレイのメンバーをメールアドレスで検索して"],
+  ["mail.shared.inbox", "Count unread mail in the shared inbox", "¿Cuántos mensajes sin leer hay en el buzón compartido?", "共有受信トレイの未読件数を表示して"],
+  ["mail.shared.messages", "List subjects from the delegated inbox", "Dime los asuntos de los mensajes del buzón delegado", "代理アクセス先の受信トレイの件名を一覧で"],
+  ["mail.shared.message", "Is that message in the shared inbox a draft?", "¿Tiene adjuntos el mensaje seleccionado del buzón compartido?", "共有受信トレイのこのメッセージに添付はありますか？"],
+  ["mail.search", "Search my mailbox for references to Nairobi", "Busca en mi buzón los correos sobre Lima", "メールから大阪について検索して"],
+  ["mail.list", "List my latest inbox emails", "Muéstrame los correos más recientes", "受信トレイの最新メール一覧を教えて"],
+  ["mail.get", "Read the contents of this particular email", "Lee el cuerpo del correo seleccionado", "選んだメールの本文を読んで"],
+  ["calendar.personal.namedEvent", "Show the reminder for the appointment on my second calendar", "¿Tiene recordatorio esta cita del calendario alternativo?", "サブ予定表のこの予定の通知を見せて"],
+  ["calendar.personal.namedView", "Check tomorrow on my alternate calendar", "Mira el viernes en mi calendario adicional", "サブカレンダーで明日の予定を見せて"],
+  ["people.contacts.get", "Check the email address on this contact", "Ver la dirección de correo de este contacto", "この連絡先のメールアドレスを確認して"],
+  ["people.contacts.list", "Show all of my contacts", "Enumera mis contactos personales", "私の連絡先を一覧にして"],
+  ["people.profile.phones", "Show the phone numbers on my work profile", "¿Qué teléfonos figuran en mi perfil?", "自分のプロフィールの電話番号を教えて"],
+  ["people.profile.positions", "What jobs are on my profile?", "¿Qué puestos aparecen en mi perfil laboral?", "自分のプロフィールの職歴を表示して"],
+  ["tasks.todo.tasks", "List the tasks under the selected To Do list", "Enumera las tareas de esta lista de To Do", "To Doのこのリスト内のタスクを表示して"],
+  ["tasks.todo.task", "Read the due date of that task on my To Do list", "¿Qué vencimiento tiene esa tarea en mi lista de To Do?", "To Doリストのこのタスクの期限を教えて"],
+  ["tasks.todo.lists", "Which To Do lists are mine?", "Quiero consultar mis listas de To Do", "To Doのリストを一覧で見せて"],
+  ["tasks.todo.list", "Is that To Do list shared?", "¿Está compartida la lista seleccionada de To Do?", "そのTo Doリストは共有されている？"],
+];
+
+test("owner, collection and selected-item requests preserve scope, including with a disabled target", async () => {
+  const misses = [];
+  const catalog = current("all");
+  for (const [op, ...tasks] of reads) {
+    const right = extraReads.find(c => c.operation.op === op)?.right.id ?? "mail.read";
+    for (const [i, locale] of ["en", "es", "ja"].entries()) {
+      for (const mode of ["on", "off", "hidden"]) {
+        const grant = {
+          ...catalog,
+          rights: rights.filter(r => r.id !== right || mode === "on"),
+          eligible: catalog.eligible.filter(r => r.id !== right || mode !== "hidden")
+            .map(r => r.id === right ? { ...r, status: mode } : r),
+        };
+        const result = await discovery.discover(grant, { task: tasks[i], locale }, {}).catch(e => {
+          assert.equal(e.code, "unavailable");
+          return "";
+        });
+        const first = result.split("\n")[1] ?? "";
+        if (mode === "on" && !first.startsWith(op + "(") ||
+            mode === "off" && !(first.startsWith(right + " ") && first.endsWith(" off")) ||
+            mode !== "on" && result.includes(op + "(")) misses.push([op, locale, mode, first.split("(")[0]]);
+        if (mode === "hidden") assert.doesNotMatch(result, /intentId| off\n/);
+        if (op.startsWith("mail.shared.")) assert.doesNotMatch(result, /\nmail\.(?!shared\.)/);
+        if (op.startsWith("calendar.personal.named")) assert.doesNotMatch(result, /\ncalendar\.personal\.(?:events?|view|default)\(/);
+      }
+    }
+  }
+  assert.equal(misses.length, 0, JSON.stringify(misses));
+});

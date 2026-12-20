@@ -1,7 +1,7 @@
 // Interpret a task before matching any grant. A connector with only one
 // enabled workload must not resolve a missing or conflicting target for us.
 type Evidence = { keys: ReadonlySet<string>; acts: ReadonlySet<string>; directed: boolean;
-  calendar: string | undefined; readOnly: boolean; bulk: boolean };
+  calendar: string | undefined; readOnly: boolean; bulk: boolean; noDelivery: boolean };
 
 export function inspection(text: string) {
   // A change verb inside a question, a reported event, or a prohibition
@@ -19,6 +19,11 @@ export function disposition(text: string, evidence: Evidence) {
   if (!readOnly && /\b(?:accounts?|cuentas?|on behalf of|as (?:another|a different|the other)|send as|other (?:user|person)|another (?:user|mailbox|person)|en nombre de|como otro|otr[oa] (?:usuario|persona|buzon)|correo ajeno|mail forwarding|forwarding rule|auto[- ]?forward\w*|forwarding|reenvio)\b|アカウント|代理で|他人の|他のユーザー|別のアカウント|自動転送/u.test(text)) return 'unsupported';
   if (/^(?:find|search|look up|schedule|show|open|list|send|move|reply|create|change|delete|busca|muestra|abre|programa|agenda|envia|borra)(?: (?:me |to )?(?:it|this|that|something|things|stuff|eso|esto|algo))?[.?!]?$|^(?:これ|あれ|それ|何か)(?:を|に)?(?:設定|検索|探し|送信|送っ|変更|削除|作成|表示)/u.test(text)) return 'ambiguous';
   if (readOnly) return 'inspect';
+  // A recipient or a generic message does not identify a transport.
+  // Never infer the provider from the one right left on this connection.
+  if (!calendar && !has('mail') && !has('draft') && !has('chat') && !has('channel') && !has('post') &&
+      !has('teams') && !has('task') && !has('contact') && !has('rule') &&
+      (acts.has('send') || acts.has('reply') && !acts.has('create')) && !evidence.noDelivery) return 'ambiguous';
   if (directed && has('shared') && !has('teams')) return 'unsupported';
   if (directed && /\b(?:mailbox|calendar|contacts?|folders?) (?:of|belonging to) (?:someone|another)|\b(?:someone else's|somebody else's|their|his|her|a different user's) (?:calendar|mailbox|inbox|account)\b|(?:別のユーザー|他の人|別人|他社)の/u.test(text))
     return 'unsupported';
