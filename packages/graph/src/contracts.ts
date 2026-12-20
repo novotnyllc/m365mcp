@@ -7,6 +7,7 @@ import { calendarChecks, calendarWindow, namedCalendar, schedulePolicy, schedule
 import { accessSegment, checkHostedType, checkTeamsView, teamsMessage, tenantParticipant, validateTeams } from "./teams-text.ts";
 import { checkTaskContainer, isTaskDelta, taskContainerPolicy, taskRow, validateTaskData, type TaskData } from "./task-data.ts";
 import { checkLibrarySite, libraryItem, pagePart, sitePolicy, siteQuery } from "./site-guard.ts";
+import { contactsDeltaRow, contactsDeltaSelect, validateContactsDelta } from "./contacts-delta.ts";
 import { mailDeltaRow, mailDeltaSelect, validateMailDelta } from "./mail-delta.ts";
 import { sharingPolicy, sharingProbe, sharingRow } from "./file-sharing.ts";
 import { libraryPolicy, type Library } from "./file-locations.ts";
@@ -42,6 +43,7 @@ export type ReadSpec = ReferenceRules & {
   fields: Fields; paging: "single" | "page"; args?: Readonly<Record<string, Arg>>; ids?: Bindings;
 } & (
   { method: "GET"; driveSearch?: true; mailAttachmentParent?: true; taskData?: TaskData; binary?: Media; skipSelect?: true; skipTop?: true; pagingKey?: "$skip" | "$skiptoken" | "$skipToken";
+    outlookDelta?: "contacts";
     library?: Library; mailDelta?: true; groupMail?: true; sharedMailbox?: true; sharedMailboxMember?: true; sharedMember?: Workload; sharedResource?: Workload;
     ownPlanner?: true; teamsText?: true; teamsUser?: true; teamsSelf?: true;
     calendarWindow?: true; calendarShared?: boolean;
@@ -415,8 +417,11 @@ export function defineRead(descriptor: ReadSpec) {
   const mailDelta = spec.method === "GET" && spec.mailDelta;
   if ("mailDelta" in spec || /^mail\.(?:messages|folders|notes)\.delta$/.test(op) ||
       /^\/me\/(?:notes|mailFolders(?:\/[^/]+\/messages)?)\/delta$/i.test(path)) validateMailDelta(spec);
-  const mailDeltaPrefer = mailDelta && op === "mail.folders.delta" ? "odata.maxpagesize=10" : undefined;
-  const deltaSelect = mailDelta ? mailDeltaSelect(op) : undefined;
+  const outlookDelta = spec.method === "GET" ? spec.outlookDelta : undefined;
+  if ("outlookDelta" in spec || /^people\.(?:contacts|personal)\.(?:folderChanges|changes)$/.test(op) ||
+      /\/contactFolders(?:\/[^/]+\/contacts)?\/delta$/i.test(path)) validateContactsDelta(spec);
+  const mailDeltaPrefer = outlookDelta || mailDelta && op === "mail.folders.delta" ? "odata.maxpagesize=10" : undefined;
+  const deltaSelect = mailDelta ? mailDeltaSelect(op) : outlookDelta ? contactsDeltaSelect(op) : undefined;
   const memberLookup = spec.method === "GET" && (spec.sharedMailboxMember || !!spec.sharedMember);
   const mailAttachmentHelpers = spec.method === "GET" && spec.mailAttachmentParent !== undefined ?
     attachmentHelpers(spec) : undefined;
@@ -529,7 +534,7 @@ export function defineRead(descriptor: ReadSpec) {
   for (const field of shared?.adapter.select ?? []) select.add(field);
   for (const field of groupMail?.select ?? []) select.add(field);
   const continuation = !single && method === "GET" && !workbook && !memberLookup;
-  const cursors = continuation ? ",cursor?:string" + (mailDelta || isTaskDelta(taskData) ? ",deltaCursor?:string" : "") : "";
+  const cursors = continuation ? ",cursor?:string" + (mailDelta || outlookDelta || isTaskDelta(taskData) ? ",deltaCursor?:string" : "") : "";
   const itemType = produces?.as ? fields.type.slice(0, -1) + "," + produces.as + ":string}" : fields.type;
   const result = `{items:${itemType}[],complete:boolean${cursors}}`;
   const operation: Operation & { terms: string; example: Record<string, unknown> } = {
@@ -544,7 +549,8 @@ export function defineRead(descriptor: ReadSpec) {
     preconditions: JSON.stringify({ args: spec.args, ids: spec.ids, produces, consumes,
       ...(spec.method === "GET" ? { filter: spec.filter, skipSelect: spec.skipSelect,
         sharedMailboxMember: spec.sharedMailboxMember, sharedMailbox: spec.sharedMailbox, sharedMailboxHelpers,
-        mailDelta: spec.mailDelta, mailDeltaSelect: deltaSelect, mailDeltaPrefer,
+        mailDelta: spec.mailDelta, mailDeltaSelect: mailDelta ? deltaSelect : undefined, mailDeltaPrefer,
+        outlookDelta, outlookDeltaSelect: outlookDelta ? deltaSelect : undefined, outlookDeltaMarker: outlookDelta && "series-v1",
         mailDeltaMarker: mailDelta ? "series-v1" : undefined,
         sharingSelect: sharing?.select, sharingHelper: sharing?.helper,
         library: spec.library, librarySelect: library?.select, libraryHelpers: library?.membership?.helpers,
@@ -639,6 +645,10 @@ export function defineRead(descriptor: ReadSpec) {
       return rows;
     }
     function project(row: unknown, series?: string) {
+      if (outlookDelta) {
+        if (!series) throw new GraphError("invalid_cursor");
+        return fields.project(contactsDeltaRow(op, row, args, series));
+      }
       if (mailDelta) {
         if (!series) throw new GraphError("invalid_cursor");
         return fields.project(mailDeltaRow(op, row, args, series));
@@ -724,7 +734,7 @@ export function defineRead(descriptor: ReadSpec) {
         authority: library.authority, peer: false as const } :
       groupMail && { args, adapter: groupMail, authority: "mail.groups.memberships", peer: false as const };
     return { url, method, body, single, size, project, constrain, skipTop, pagingKey, workbook, binary, taskData,
-      verifyParent, verifyMember, memberLookup, resource, library, sharing, mailDelta, mailDeltaPrefer };
+      verifyParent, verifyMember, memberLookup, resource, library, sharing, mailDelta, mailDeltaPrefer, outlookDelta };
   }
 
   const contract = Object.freeze({ operation: Object.freeze(operation), right, transport: Object.freeze(transport), plan, references });
