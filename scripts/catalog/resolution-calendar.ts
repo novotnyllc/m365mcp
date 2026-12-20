@@ -31,6 +31,31 @@ export function calendarProof(t: ChangeTransport): Action {
     const event = t.preflights[1];
     const path = prefix + "/events/{event-id}";
     assert(event && event.path === path && p.ifMatch === true && p.timeZone === "UTC", "missing calendar event guard");
+    if (action === "snoozeReminder" || action === "dismissReminder") {
+      const view = t.preflights[2];
+      const reminderId = "v1.0:api/user-reminderview.md#GET /me/reminderView(startDateTime='{}',endDateTime='{}')";
+      assert(!named && p.role === "owner" && p.seriesMatch === undefined && p.occurrence === undefined &&
+        p.sendResponse === undefined && p.status === 200 && t.effect === "write" && t.method === "POST" &&
+        t.operationId === "me.calendar.events.event." + action && t.documentation === "event-" + action.toLowerCase() &&
+        t.path === path + "/" + action && t.preflights.length === 3 && view?.operationId === reminderId &&
+        view.path === "/me/reminderView(startDateTime='{startDateTime}',endDateTime='{endDateTime}')" &&
+        view.paging === "page" && t.preflights.every(r => r.target === "me" && r.version === "v1.0"),
+      "invalid reminder action or lookup");
+      assert.deepEqual(p.consumes, { calendarId, eventId: { kind: "calendar.reminderEvent", from: ["calendar.personal.reminders"] } });
+      assert.deepEqual(p.fields, action === "snoozeReminder" ? ["newReminderTime"] : []);
+      assert.deepEqual(JSON.parse(t.projection), []);
+      assert.deepEqual(JSON.parse(event.preconditions), { match: "eventId", etag: true, singleInstance: true, isReminderOn: true });
+      assert.deepEqual(JSON.parse(event.projection), ["id", "subject", "start", "end", "changeKey", "isReminderOn",
+        "isDraft", "isCancelled", "isAllDay", "type", "seriesMasterId", "recurrence"]);
+      assert.deepEqual(JSON.parse(view.projection), ["eventId", "eventSubject", "eventStartTime", "eventEndTime", "reminderFireTime", "changeKey"]);
+      assert.deepEqual(JSON.parse(view.preconditions), {
+        match: "eventId", unique: true, changeKey: true, triggered: true, timeZone: "UTC", complete: true,
+      });
+      return { topic: "Calendar", sourceId: "v1.0:" + t.operationId, effect: "update", checks: [...checks,
+        { sourceId: "v1.0:me.calendar.GetEvents", documentation: "event-get", scope: "Calendars.Read" },
+        { sourceId: reminderId, documentation: "user-reminderview", scope: "Calendars.ReadBasic", paging: "page" },
+      ] };
+    }
     const series = p.seriesMatch === true;
     assert(series || p.seriesMatch === undefined, "invalid occurrence guard");
     assert.deepEqual(p.occurrence, series ? { occurrenceId: named
