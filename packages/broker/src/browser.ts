@@ -266,11 +266,11 @@ export class Browser {
     const retained = new Set(reachable(prior.filter(right => selected.includes(right.id)), 'selected').map(right => right.id));
     const { options } = this.authority;
     const text = this.text;
-    const { html: changes, removing, keeping } = reviewSections(options, this.language, text,
+    const { html: changes, permissionsHeading, removing, keeping } = reviewSections(options, this.language, text,
       this.#describe(rights), this.#describe(prior), retained, Boolean(previous));
     const scopes = [...this.authority.scopes(rights), 'openid', 'profile', 'offline_access'];
     const permissions = rights.length
-      ? `<h2>${text.permissions}</h2><p>${text.effective}</p>
+      ? `${permissionsHeading}<p>${text.effective}</p>
         <dl class="details"><dt>${text.scopes}</dt><dd><code>${escape(scopes.join(', '))}</code></dd>
         <dt>${text.service}</dt><dd>${escape(options.audience)}</dd></dl>
         <p>${text.offline}${this.#clientName === checkName ? ` <strong>${text.checkLimit}</strong>` : ''}</p>`

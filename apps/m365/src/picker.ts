@@ -109,14 +109,12 @@ const js = `(() => {
     clearSearch();
     search.focus();
   });
-  function summarize(block, boxes, incomplete) {
+  function summarize(block, boxes, checked, incomplete) {
     const summary = block.querySelector("[data-summary]");
-    const checked = boxes.filter(box => box.checked);
     const separate = checked.filter(box => box.dataset.access === "individual");
     const parts = [];
     const compact = separate.length > 3;
     if (compact) {
-      parts.push(text.selected + " " + checked.length);
       for (const [kind, name] of [["read", text.read], ["change", text.changes], ["program", "JavaScript"]]) {
         const count = checked.filter(box => box.closest("label").dataset.kind === kind).length;
         if (count) parts.push(name + "\\u00a0" + count);
@@ -168,10 +166,12 @@ const js = `(() => {
         clearGroup.setAttribute("aria-disabled", String(empty));
         clearGroup.tabIndex = empty ? -1 : 0;
       }
-      summarize(block, boxes, incomplete);
+      const checked = boxes.filter(box => box.checked);
+      summarize(block, boxes, checked, incomplete);
       const output = block.querySelector("[data-state]");
       const single = boxes.length === 1 && boxes[0].dataset.access === "individual";
-      output.textContent = state ? output.dataset[state] : single ? text.selected : text.mixed;
+      output.textContent = state ? output.dataset[state] : single ? text.selected :
+        text.mixed + " · " + text.selected + " " + checked.length;
       output.dataset.active = state === "off" ? "no" : "yes";
       output.hidden = !!state && !!block.querySelector("[data-preset]");
       for (const button of block.querySelectorAll("[data-preset]")) {
