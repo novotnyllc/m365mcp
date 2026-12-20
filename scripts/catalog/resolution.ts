@@ -1,3 +1,4 @@
+import { siteNavigationPair, siteNavigationPairs } from "./areas/sharepoint-navigation.proofs.ts";
 import { siteBranches, siteBranchPair } from "./resolution-site-branches.ts";
 import { driveCalculation, drivePage } from "./resolution-drive-calculators.ts";
 import { draftAction, draftIdentity, identityLookup } from "./resolution-mail-drafts.ts";
@@ -327,7 +328,7 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
     }
     assert("role" in transport ? transport.role === "change" && (transport.effect === "write" || transport.effect === "send") :
       transport.effect === "read", "invalid primary role");
-    assert(!anchors.has(source.id) || siteBranches.has(source.id) || libraryAnchors.has(source.id) || taskEdits.has(source.id) || documentSources.has(source.id) || source.id === stream ||
+    assert(!anchors.has(source.id) || siteBranches.has(source.id) || siteNavigationPairs.has(source.id) || libraryAnchors.has(source.id) || taskEdits.has(source.id) || documentSources.has(source.id) || source.id === stream ||
       source.id === directory || source.id === itemSource || notebooks.has(source.id) || calendarPairs.has(source.id) || mentions.has(source.id) ||
       source.id === teamRoster || profilePairs.has(source.id) || eventRolePairs.has(source.id), "overlapping transport selections");
     anchors.add(source.id);
@@ -468,6 +469,8 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
             formats.add(format);
           } else if (libraryAnchors.has(proof.sourceId)) {
             libraryPair(proof, second);
+          } else if (siteNavigationPairs.has(proof.sourceId)) {
+            siteNavigationPair(proof, second, byId.get(second.transportId));
           } else if (siteBranches.has(proof.sourceId)) {
             siteBranchPair(proof, second, byId.get(second.transportId));
           } else if (proof.sourceId === itemSource) {

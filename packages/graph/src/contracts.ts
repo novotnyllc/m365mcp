@@ -8,6 +8,7 @@ import { calendarChecks, calendarWindow, namedCalendar, schedulePolicy, schedule
 import { accessSegment, checkHostedType, checkTeamsView, customSection, teamsMessage, tenantParticipant, validateTeams } from "./teams-text.ts";
 import { checkTaskSelf, projectTaskSelf } from "./task-self.ts";
 import { checkPlannerParent, plannerPredicate, plannerQuery, checkTaskContainer, isTaskDelta, taskContainerPolicy, taskRow, validateTaskData, type TaskData } from "./task-data.ts";
+import { siteNavigationPolicy, siteNavigationQuery, siteNavigationRow } from "./site-navigation.ts";
 import { branch, checkSiteBranch, siteBranchPolicy } from "./site-term-branches.ts";
 import { checkGeneralTerm, generalGroupEvidence, generalTermPolicy } from "./general-terms.ts";
 import { checkLibrarySite, libraryItem, pagePart, sitePolicy, siteQuery } from "./site-guard.ts";
@@ -200,6 +201,7 @@ function parameters(spec: ReadSpec) {
   const parts = spec.path.split("/");
   requireSpec(parts.shift() === "" && fieldName(spec.target) && parts[0] === spec.target);
   sitePolicy(spec, bound);
+  const navigation = siteNavigationPolicy(spec, bound);
   generalTermPolicy(spec);
   siteBranchPolicy(spec);
   if (spec.target === "termStore" && args.groupId) bound.add("groupId");
@@ -411,7 +413,7 @@ function parameters(spec: ReadSpec) {
     shape.limit = z.int().min(1).max(10).optional();
     types.push("limit?:number");
   }
-  return { ownerFile, photo, planner, binaryHelpers, sharedMailboxHelpers, shared, groupMail, notes, library, window, cells, schema: z.strictObject(shape), params: types.join(",") };
+  return { navigation, ownerFile, photo, planner, binaryHelpers, sharedMailboxHelpers, shared, groupMail, notes, library, window, cells, schema: z.strictObject(shape), params: types.join(",") };
 }
 
 // Projection has already validated field names and bounded the depth. Include
@@ -441,7 +443,7 @@ export function defineRead(descriptor: ReadSpec) {
   requireSpec((version === "v1.0" || version === "beta") && (method === "GET" || method === "POST") &&
     (paging === "page" || paging === "single") && operationId.trim() && /^[\w.-]+$/.test(documentation) &&
     /^[a-zA-Z][\w-]*(?:\.[\w-]+)+$/.test(scope));
-  const { ownerFile, photo, planner, schema, params, binaryHelpers, sharedMailboxHelpers, shared, groupMail, notes, library, window, cells } = parameters(spec);
+  const { navigation, ownerFile, photo, planner, schema, params, binaryHelpers, sharedMailboxHelpers, shared, groupMail, notes, library, window, cells } = parameters(spec);
   const mailDelta = spec.method === "GET" && spec.mailDelta;
   if ("mailDelta" in spec || /^mail\.(?:messages|folders|notes)\.delta$/.test(op) ||
       /^\/me\/(?:notes|mailFolders(?:\/[^/]+\/messages)?)\/delta$/i.test(path)) validateMailDelta(spec);
@@ -483,6 +485,7 @@ export function defineRead(descriptor: ReadSpec) {
     (spec.fields.id === "id" && spec.args?.[itemKey] === "guid"));
   const termSet = spec.method === "GET" && spec.termSet;
   const keys = [...new Set(Object.values(spec.ids ?? {}))].filter(key => !(shared?.knownFolder && key === "knownFolder"));
+  if (navigation?.position) keys.push(...Object.values(navigation.position));
   if (planner) keys.push(planner.key);
   if (binary === "noteResource") keys.push("notebookId", "sectionId", "pageId");
   if (library?.root) keys.unshift(library.key);
@@ -566,7 +569,7 @@ export function defineRead(descriptor: ReadSpec) {
   if (groupEvidence?.select) select.add(groupEvidence.select);
   for (const key of notes?.expand ?? []) select.delete(key);
   if (notes && !notes.recent && !notes.expand.length) select.add("userRole");
-  if (spec.method === "GET" && spec.listTitle) select.delete("fields");
+  if (navigation?.expand || spec.method === "GET" && spec.listTitle) select.delete("fields");
   if (spec.method === "GET" && spec.tenantSite) select.add("sharepointIds");
   if (spec.method === "GET" && (spec.ownNotebook || spec.sharedNotebook)) select.add("userRole");
   if (spec.method === "GET" && spec.sharedNotebook) select.add("isShared");
@@ -616,7 +619,7 @@ export function defineRead(descriptor: ReadSpec) {
         deltaExpand: taskData === "delta" || taskData === "planTaskDelta" ? "details" : undefined, calendarWindowDays: spec.calendarWindow && windowDays, calendarShared: spec.calendarShared,
         workbookHelpers: workbook && target === "drives" ? driveHelpers(operationId, op) :
           workbook ? workbookHelpers(operationId, op, version) : undefined,
-        siteSearch: spec.siteSearch, listTitle: spec.listTitle,
+        siteSearch: spec.siteSearch, listTitle: spec.listTitle, navigation,
         expandParent, groupEvidence, tenantSite: spec.tenantSite, termSet: spec.termSet, ownNotebook: spec.ownNotebook,
         customContactFolder: spec.customContactFolder, sharedNotebook: spec.sharedNotebook,
         rootEvidence: spec.rootEvidence, ownDrive: spec.ownDrive, driveSearch: spec.driveSearch, fileEvidence: spec.fileEvidence, workbookEvidence: spec.workbookEvidence, localItem: spec.localItem, channelToken: spec.channelToken,
@@ -681,6 +684,7 @@ export function defineRead(descriptor: ReadSpec) {
       if (!single && !skipTop) url.searchParams.set("$top", String(size));
       if (expandParent) url.searchParams.set("$expand", groupEvidence?.expand ?? expandParent);
       if (notes?.query) url.searchParams.set("$expand", notes.query);
+      if (navigation) siteNavigationQuery(navigation, url, args);
       if (spec.listTitle) url.searchParams.set("$expand", "fields(select=Title)");
       if (spec.sharedNotebook && !single) url.searchParams.set("$filter", "userRole eq 'Reader' or userRole eq 'Contributor'");
       if (spec.ownNotebook && !single) url.searchParams.set("$filter", "userRole eq 'Owner'");
@@ -720,6 +724,7 @@ export function defineRead(descriptor: ReadSpec) {
       }
       if (notes) verifyNoteLocation(row, notes);
       if (target === "termStore") checkGeneralTerm(op, row, args);
+      if (navigation) row = siteNavigationRow(navigation, row);
       if (target === "sites") checkSiteBranch(op, row, args.termId);
       if (ownerFile?.action === "delta") return fields.project(driveDeltaRow(row, args, series));
       if (ownerFile && !binary) ownerRow(ownerFile, row, args, identity);

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { changes } from "../../../packages/graph/src/changes/sharepoint.ts";
+import { assertSiteNavigation, siteNavigationSelections, withSiteNavigation } from "./sharepoint-navigation.proofs.ts";
 import { assertGeneralTermRoutes, generalTermSelections } from "./sharepoint-general.proofs.ts";
 import { assertTermRoutes, termSelections } from "./sharepoint-terms.proofs.ts";
 import { heldBranchReads, pendingSiteReads, reads } from "../../../packages/graph/src/reads/sharepoint.ts";
@@ -431,6 +432,7 @@ function definitionChange(row: Source) {
 // Verify each exact navigation against its own pinned schemas and the resource
 // definition in the same version. A similarly named method cannot stand in.
 export function assertEvidence(input: Evidence) {
+  assertSiteNavigation(input);
   assertTermRoutes(input);
   assertGeneralTermRoutes(input);
   const { sources, models, resourcePages } = input;
@@ -575,7 +577,8 @@ function withBranch(proof: Resolution): Resolution {
     reason: "Keep the selected site's verified set and the protected term from its child listing. No endpoint of a relation is followed." }] };
 }
 
-export const resolutions: readonly Resolution[] = [
+const siteResolutions: readonly Resolution[] = [
+  ...siteNavigationSelections,
   createItem(),
   titleChange(),
   ...pair("v1.0:me.ListFollowedSites", "beta:me.ListFollowedSites",
@@ -711,3 +714,5 @@ export const resolutions: readonly Resolution[] = [
   withBranch(selection("v1.0:sites.termStore.sets.terms.ListRelations",
     "Read relationship types for a selected term under its verified site and set.")),
 ];
+
+export const resolutions: readonly Resolution[] = siteResolutions.map(withSiteNavigation);

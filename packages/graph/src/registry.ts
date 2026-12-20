@@ -34,6 +34,7 @@ import { personalPeopleReads } from "./reads/people-personal.ts";
 import { profileReads, profileSelectors, profileVisibility } from "./reads/people-profile.ts";
 import { memberLookup as peopleMemberLookup, sharedPeopleReads } from "./reads/people-shared.ts";
 import { contactDetails, reads as people } from "./reads/people.ts";
+import { heldSiteNavigation } from "./reads/site-navigation.ts";
 import { reads as sharepoint, heldBranchReads, pendingSiteReads } from "./reads/sharepoint.ts";
 import { attachmentText, heldTaskReads, membershipPlans, plannerRequirements, personalActivity, reads as tasks } from "./reads/tasks.ts";
 import { reads as teams, pendingTeamsReads, heldTeamsReads, familyTeamsReads } from "./reads/teams.ts";
@@ -43,6 +44,7 @@ const driveWorkbooks = driveWorkbookSpecs().map(spec => defineRead(spec));
 const typedCalculations = [...booleanCalculations, ...dateCalculations, ...textCalculations];
 const membershipChecks = new Set(["teams.associatedTeams", "teams.myChatMembers", "teams.myChannelAccess"]);
 const pendingReads: readonly ReadContract[] = [
+  ...heldSiteNavigation,
   ...heldTeamsReads.filter(read => !membershipChecks.has(read.right.id)),
   ...ownerReads,
   ...photoReads, ...personalPeopleReads,
