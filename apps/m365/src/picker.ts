@@ -15,6 +15,15 @@ const js = `(() => {
     button.setAttribute("aria-expanded", String(open));
   }
   function refresh() {
+    const choices = new Map(inputs(picker).map(box => [box.value, box]));
+    for (const status of picker.querySelectorAll("[data-requires]")) {
+      const box = status.closest("label").querySelector("input");
+      const required = choices.get(status.dataset.requires);
+      const restored = box.hasAttribute("data-prior") && !required?.hasAttribute("data-prior");
+      const message = !required?.checked ? status.dataset.off : restored ? status.dataset.resumes : "";
+      status.textContent = box.checked ? message : "";
+      status.hidden = !status.textContent;
+    }
     for (const block of blocks) {
       const boxes = inputs(block);
       const state = ["off","read","write"].find(level => boxes.every(box => box.checked === matches(box,level)));
@@ -25,7 +34,11 @@ const js = `(() => {
       const separate = block.querySelector("[data-separate]");
       if (separate) {
         const labels = boxes.filter(box => box.checked && box.dataset.access === "individual")
-          .map(box => box.closest("label").querySelector("strong").textContent);
+          .map(box => {
+            const row = box.closest("label");
+            const status = row.querySelector("[data-requires]")?.textContent;
+            return [row.querySelector("strong").textContent, status].filter(Boolean).join(" · ");
+          });
         separate.textContent = labels.map(label => "+ " + label).join(" · ");
         separate.hidden = !labels.length;
       }
@@ -41,7 +54,7 @@ const js = `(() => {
       }
     }
     let added = 0, removed = 0, selected = 0;
-    for (const box of inputs(picker)) {
+    for (const box of choices.values()) {
       if (box.checked) selected++;
       const diff = box.checked !== box.hasAttribute("data-prior");
       if (diff && box.checked) added++;
@@ -165,6 +178,7 @@ const css = `
 .access-picker .pick-row code {
   background: none; font-size: .8125rem; padding: 2px 0 0; color: var(--muted); overflow-wrap: anywhere;
 }
+.access-picker [data-requires] { color: var(--warn); font-size: .875rem; font-weight: 600 }
 .access-picker .pick-alert { color: var(--warn); font-weight: 600; margin: 0; padding: 14px var(--pick-space) 0 }
 .access-picker [data-separate] { padding-block: 10px; font-size: .875rem }
 .access-picker .pick-head:has([aria-expanded=true]) + [data-separate] { display: none }

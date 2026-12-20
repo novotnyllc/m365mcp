@@ -13,6 +13,7 @@ const notices = {
     accepted: "Microsoft accepted the message for sending. Delivery is unconfirmed.",
     profile: `${clientName} and its model can see your results and account ID. This ID stays the same after reconnecting. Tool descriptions automatically share your name, email and organization when available.`,
     active: "JavaScript programs can read your mail.",
+    offProgram: "Inactive", resumes: "Will turn on",
     inactive: "JavaScript is selected but inactive. Adding Read mail will turn it on.",
     suspended: "Removing Read mail stops JavaScript programs immediately. JavaScript stays selected and will turn back on if you restore Read mail.",
     resumed: "Adding Read mail also turns on your previously selected JavaScript permission. To keep programs off, edit your choices and clear Run JavaScript on mail.",
@@ -34,6 +35,7 @@ const notices = {
     accepted: "Microsoft aceptó el mensaje para su envío. La entrega no está confirmada.",
     profile: `${clientName} y su modelo pueden ver los resultados y el identificador de tu cuenta. El identificador se mantiene al volver a conectarte. Las descripciones de las herramientas comparten automáticamente tu nombre, correo electrónico y organización cuando están disponibles.`,
     active: "Los programas de JavaScript podrán leer tu correo.",
+    offProgram: "Inactivo", resumes: "Se activará",
     inactive: "JavaScript está seleccionado, pero inactivo. Se activará si añades Leer correo.",
     suspended: "Quitar Leer correo detiene de inmediato los programas de JavaScript. JavaScript sigue seleccionado y se reactivará si restauras Leer correo.",
     resumed: "Añadir Leer correo activa también el permiso de JavaScript que seleccionaste antes. Para evitarlo, edita tus opciones y desmarca Ejecutar JavaScript en correo.",
@@ -55,6 +57,7 @@ const notices = {
     accepted: "Microsoft がメッセージの送信を受け付けました。配信は未確認です。",
     profile: `${clientName} とそのモデルは、結果とアカウント ID を確認できます。再接続しても ID は変わりません。名前、メールアドレス、組織名は、取得できた場合にツールの説明で自動的に共有されます。`,
     active: "JavaScript プログラムがメールを読み取れるようになります。",
+    offProgram: "無効", resumes: "有効に変更",
     inactive: "JavaScript は選択されていますが、現在は無効です。「メールの読み取り」を追加すると有効になります。",
     suspended: "「メールの読み取り」を外すと、JavaScript プログラムは直ちに停止します。JavaScript は選択されたままなので、「メールの読み取り」を再度選ぶと有効に戻ります。",
     resumed: "「メールの読み取り」を追加すると、以前選択した JavaScript も有効になります。無効のままにするには、選択内容を編集し、「メールで JavaScript を実行」を外してください。",
@@ -181,9 +184,11 @@ export const renderChoices: NonNullable<BrokerOptions["renderChoices"]> = (_, ri
   function action({ right, access }: Choice) {
     const checked = selected.has(right.id) ? " checked" : "";
     const { label, description } = describeChoice(right, locale);
+    const status = right.id === programRight.id
+      ? `<span hidden data-requires="${programRight.requiresEligible}" data-off="${text.offProgram}" data-resumes="${text.resumes}" role="status"></span>` : "";
     const scopes = right.scopes.length ? `<code>${escape(right.scopes.join(" "))}</code>` : "";
     return `<label class="pick-row"><input type="checkbox" autocomplete="off" data-access="${access}"${prior.has(right.id) ? " data-prior" : ""} name="right" value="${escape(right.id)}"${checked}>
-      <span><strong>${escape(label)}</strong> <span data-change></span>
+      <span><strong>${escape(label)}</strong> <span data-change></span> ${status}
       <span class="pick-description">${escape(description)}</span></span>${scopes}</label>`;
   }
 

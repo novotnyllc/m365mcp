@@ -89,6 +89,8 @@ for (const [locale, profile, ongoing, approval, resumes, stops, delivery] of [
     assert.ok(acceptedSummary(locale).includes(delivery));
     assert.notEqual(startSummary(locale), serverInfo.description);
     const html = renderChoices({}, all, { selected: [], pending: [], language: locale });
+    assert.ok(html.includes('hidden data-requires="mail.read"'));
+    assert.ok(!html.includes('data-off="Inactive"'));
     for (const right of all) {
       const { label, description } = describeChoice(right, locale);
       assert.notEqual(label, describeChoice(right, "en").label);
