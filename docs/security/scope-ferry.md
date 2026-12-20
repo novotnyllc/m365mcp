@@ -8,6 +8,22 @@ An untrusted MCP client reads resource and authorization metadata, opens browser
 - **Embedded** dispatches directly to [Microsoft Graph](m365.md) from the object. The standalone ingress rules apply only to the independent backend.
 - Share code only. Separate Worker identities, OAuth issuers, resources, app registrations, storage and keys. Try each installation’s credentials at the other. Require rejection before workload access.
 
+## Pinned clients
+
+The [broker](../../packages/broker/src/clients.ts) accepts two exact client identifiers. Codex is the ordinary client. Connection check is a native public client whose document the broker serves at the issuer origin followed by `/clients/connection-check.json`. It exists for a short operator check of the sign-in and token path. The broker fetches no client document, so a caller cannot introduce a third client.
+
+Treat both identifiers as public names that any process can present. A matching identifier is evidence of nothing about the caller. Authorization rests on the invited user's Microsoft sign-in and on the reviewed consent page, which names the client. Check the following for both installations.
+
+- **Separate credentials.** Codes, access tokens and refresh tokens are stored under digests tied to the client. Present each Connection check credential as Codex and each Codex credential as Connection check. Require denial with no effect on the other client's grants.
+- **Separate families.** A replacement needs proof of a grant held by the same client. Revoking one client's credential leaves the other client's grants for the same person in place.
+- **Same rights.** Neither client receives additional scopes or choices. The single OAuth scope is `mcp` for both. Local rights still come only from policy and selection.
+- **Short life.** A Connection check grant ends 2 hours after its code exchange. Refresh rotates credentials inside that limit and never moves it. Test the cutoff at equality.
+- **Redirect.** Connection check accepts `127.0.0.1` with an explicit port. Reject `localhost` and every other host for it.
+- **Rollback.** Activating a build that knows only Codex retires Connection check grants before any token can be used and clears pending sign-ins and approvals. A later upgrade requires fresh consent.
+- **Upgrade.** A grant stored before client pinning is treated as a Codex grant only when its recorded version equals the exact single-client policy and catalog digest. Any other unpinned record is retired. Never infer the client from a stale version.
+
+Remaining exposure is that a local process can start a sign-in under either name. A user who approves a sign-in they did not start grants that process the selected access until the grant ends or is revoked.
+
 ## Consent and failure traces
 
 For each installation verify either [individual consent](../individual-consent.md) or [tenant approval](../setup.md#obtain-tenant-approval-separately). A single invitation does not limit a tenant-wide Microsoft grant to one person. Reconcile that grant separately from local access. The reviewed response ceiling bounds accepted scopes. The approved subset and local policy constrain selectable rights. Reject an incomplete dependency set. A broader returned token cannot select a right.
@@ -65,6 +81,6 @@ Compare `backend_denied` for a disallowed local call with `backend_failure` for 
 
 Use an opaque secure session cookie. Keep one-use purpose, state, return target, nonce and PKCE material server-side for at most ten minutes. Clear on use or invalidation. Keep Worker assertions in request memory only.
 
-Store only digests of opaque MCP credentials. Enforce a one-use 60-second code, 15-minute access and rotating refresh with 30 days idle and 90 days absolute. Spent refresh and redeemed code proof digests remain non-authorizing until the original absolute cutoff. Final retirement severs their lineage link. Test each cutoff at equality with cleanup paused. Honor earlier provider expiry.
+Store only digests of opaque MCP credentials. Enforce a one-use 60-second code, 15-minute access and rotating refresh with 30 days idle and 90 days absolute. A Connection check grant ends 2 hours after its code exchange instead. Spent refresh and redeemed code proof digests remain non-authorizing until the original absolute cutoff. Final retirement severs their lineage link. Test each cutoff at equality with cleanup paused. Honor earlier provider expiry.
 
 Keep invitations and policy until withdrawn. Limit connection state to grant life except bounded replay and receipt records. Use versioned authenticated encryption for stored upstream credentials, connection selections and identity hints. Bind each record to its type, resource, client, tenant, subject, lineage and generation. Keep keys outside the object. During rotation retain earlier keys until all dependent records, including application receipts, have been re-encrypted or expired. Test old and new records before retirement. Treat unexpected `decrypt` failures as a reason to suspend access. Erase retired credentials. Verify provider retention, backup expiry and processing regions before enrollment.

@@ -35,6 +35,7 @@ flowchart LR
 - **An administrator sets the ceiling.** Tenant approval covers the reviewed delegated permission list once for each client application. [Individual consent](docs/individual-consent.md) is available when approval must stay with one member.
 - **Every connection starts with all choices off.** The user switches on individual choices during sign-in, and only the matching scopes are requested.
 - **Each change needs its own approval.** A write permission lets the client propose a change. The user reviews the exact proposal in the browser and approves it once.
+- **Two clients are accepted.** The broker pins Codex for ordinary use and Connection check for short operator checks. A client identifier is a self-declared name. Access always comes from the user's sign-in and consent.
 - **No client secret exists.** The Worker proves its identity to Entra with a Cloudflare-issued OIDC token and a federated credential. The application registration has no password or certificate.
 
 The [architecture overview](docs/architecture.md) shows the full sequence.
