@@ -1,3 +1,5 @@
+import { calendarIntent } from './calendar-intent.ts';
+
 // Concepts are retrieval evidence only. Effects and access always come from
 // the registered operation and the broker, never from translated text.
 const sources = {
@@ -101,7 +103,7 @@ const objects = {
   channel: 'channels canal canales チャネル チャンネル',
   chat: 'chats conversation conversación チャット',
   post: 'posts publication publications publicación publicaciones 投稿',
-  reply: 'replies response responses respuesta respuestas contestaciones 返信 返答',
+  reply: '返事 replies response responses respuesta respuestas contestaciones 返信 返答',
   all: 'inherited indirect heredado indirectos indirecto 経由 継承 間接',
   incoming: 'external other_teams externos entrantes 他チーム 外部',
   presence: 'online away status available busy estado conectado disponible ocupado ausente オンライン プレゼンス 退席 連絡可能',
@@ -176,6 +178,7 @@ export function intent(text: string, tokens: string[]) {
   const keys = dimensions(normalized);
   if (/\bfile (?:this|that|mail|the|selected)\b/.test(normalized)) keys.delete('files');
   if (keys.has('link') && /\battached\b/.test(normalized) && !/\battachments?\b/.test(normalized)) keys.delete('attachment');
+  if (keys.has('child') && /subfolder|subcarpeta|サブフォルダ/.test(normalized)) keys.add('folder');
   if (keys.has('manager') && !keys.has('meetings')) keys.delete('report');
   if (keys.has('duration') || keys.has('meetings')) keys.delete('joined');
   if (keys.has('bucket') && /\bin\b|\ben\b|内/.test(normalized)) keys.add('container');
@@ -213,7 +216,10 @@ export function intent(text: string, tokens: string[]) {
       if (words.includes(word)) return true;
       if (word.length < 5 || !/[aei]r$/.test(word)) return false;
       const imperative = word.replace(/[ei]r$/, 'e').replace(/ar$/, 'a');
-      return words.some(token => token.replace(/(?:les?|me|nos|s)$/, '').replace('ue', 'o').replace('ie', 'e') === imperative);
+      return words.some(token => {
+        const stem = token.replace(/(?:les?|me|nos|s)$/, '');
+        return token === imperative || stem === imperative || stem.replace('ue', 'o').replace('ie', 'e') === imperative;
+      });
     })) acts.add(verb);
   }
   if (noDelivery) acts.delete('send');
@@ -225,6 +231,7 @@ export function intent(text: string, tokens: string[]) {
   if (keys.has('draft') && /\b(?:new|nuevo|nueva|fresh|unsent)\b/.test(normalized)) acts.add('create');
   if (keys.has('step') && acts.has('complete')) acts.add('check');
   if (keys.has('category') && (acts.has('edit') || acts.has('create')) && keys.has('message')) acts.add('organize');
+  if (acts.has('react') && /\btake\b.*\boff\b/.test(normalized)) acts.add('unreact');
   if (acts.has('react') && (acts.has('delete') || /\b(undo|deshacer|retirar)\b/.test(normalized) || acts.has('recall') || /解除|外し|外す/.test(text))) acts.add('unreact');
 
   if (keys.has('comment') && acts.has('create')) acts.add('post');
@@ -239,14 +246,17 @@ export function intent(text: string, tokens: string[]) {
   if (/\b(?:this|that|the|a|channel|my|last|previous) reply\b/.test(normalized) && !acts.has('create')) acts.delete('reply');
   if (!acts.has('unreact') && /\b(?:my|the|a|this|that) reaction\b/.test(normalized) && !acts.has('create')) acts.delete('react');
   const inquiry = /^(?:[¿]?(?:can i|may i|could i|am i|are we|is|does|has|was|were|puedo|puede|se puede|es posible|esta permitido|como puedo)\b)|\b(?:possible|supported|supports|ability|permission|permissions|allowed|permitido|permite|posible)\b|可能|でき(?:ますか|るか|る？)|対応して|可否|権限|許可/u.test(normalized);
-  const readOnly = inquiry || /^(?:[¿]?(?:what|when|where|which|who|whose|why|did|has|have|should|show|tell me|let me see|see|look up|list|find|read|view|que|quienes?|cual|cuales|cuando|cuant[oa]s?|donde|muestrame|muestra|ver|busca|lee|ensename|dime|consulta)\b|how\s+(?:many|did|long|has))|\b(?:never|do not|don't|without|sin|no)\b|(?:した(?:の|か|時|履歴|？|$)|された|している|ですか|見せ|確認|読みたい|知りたい|見たい|しない|せず|しなく|履歴)/u.test(normalized);
+  const readOnly = inquiry || /^(?:[¿]?(?:what|when|where|which|who|whose|why|did|has|have|should|show|tell me|let me see|see|look up|list|find|read|view|que|quienes?|cual|cuales|cuando|cuant[oa]s?|donde|muestrame|muestra|ver|busca|lee|ensename|dime|consulta)\b|how\s+(?:many|did|long|has))|\b(?:never|do not|don't|without|sin|no)\b|(?:した(?:の|か|時|履歴|？|$)|された(?:の|か|時|履歴|？|$)|している|ですか|見せ|確認|読みたい|知りたい|見たい|しない|せず|しなく|履歴)/u.test(normalized);
   // A descriptive adjective or an object is insufficient evidence for a change.
   if (acts.has('edit') && keys.has('draft')) acts.delete('create');
   if (keys.has('event') && !keys.has('chat')) acts.delete('quote');
   if (readOnly) acts.clear();
   // A request for a specific change should never fall back to a nearby read.
   // Some verbs also describe state or inspection (check, complete, like).
-  const directed = ['delete', 'rename', 'create', 'edit', 'move', 'unreact', 'forward', 'send',
+  const calendar = calendarIntent(normalized, acts, readOnly);
+  const append = /\b(?:append|appendix|paragraph|at the end|existing page|parrafo|al final|texto|page content)\b|追記|書き足|末尾|文章|段落|テキスト/u.test(normalized);
+  if (append && keys.has('page') && !readOnly && /\bappend\b|追記|書き足/.test(normalized)) acts.add('create');
+  const directed = !!calendar || ['delete', 'rename', 'create', 'edit', 'move', 'unreact', 'forward', 'send',
     'recolor', 'quote', 'mention', 'unsubscribe', 'recall', 'organize'].some(verb => acts.has(verb)) ||
     (acts.has('complete') && keys.has('task')) || (acts.has('check') && keys.has('step')) ||
     (acts.has('reply') && !acts.has('post')) || (acts.has('post') && (keys.has('chat') || keys.has('channel') || keys.has('comment')));
@@ -255,7 +265,7 @@ export function intent(text: string, tokens: string[]) {
   const containerTarget = /\b(list|lista|bucket|deposito|cubo) (of|for|de|para) (tasks?|tareas?)\b|タスク(?:用の?|の)?(?:リスト|バケット)/.test(normalized);
   const taskTarget = (containerTarget ? ['list', 'bucket'] : ['step', 'comment', 'task', 'bucket', 'list', 'plan'])
     .find(key => keys.has(key));
-  return { keys, acts, readOnly, directed, noDelivery, taskTarget };
+  return { keys, acts, readOnly, directed, noDelivery, taskTarget, calendar, append };
 }
 
 type Intent = ReturnType<typeof intent>;
@@ -326,17 +336,16 @@ export function affinity(query: Intent, op: string) {
 export function changeIntent(query: Intent, id: string) {
   const { source, verb, target, keys } = profile(id);
   const { keys: nouns, acts } = query;
-  if (!acts.size) return false;
+  if (query.calendar) return source === 'calendar' && id.slice('calendar.'.length) === query.calendar;
+  if (source === 'calendar' || !acts.size) return false;
   const has = (key: string) => nouns.has(key);
-  const command = verb === 'add' ? 'create' : verb;
+  const command = verb === 'add' || verb === 'append' ? 'create' : verb;
   if (!(acts.has(command) || (target === 'reply' && acts.has('reply') && source === 'mail'))) return false;
-  if (source === 'calendar') {
-    return target === 'appointment' && (has('appointment') || has('event')) && !has('meetings');
-  }
   if (source === 'sharepoint') {
     return has('sharepoint') && has('item') && !has('folder') && !has('files');
   }
-  if (source === 'onenote') return has('onenote') && has('page');
+  if (source === 'onenote') return (has('onenote') || has('notebook')) && !has('sharepoint') &&
+    has('page') && (query.append ? verb === 'append' : verb === 'create');
   if (source === 'todo' || source === 'planner') {
     if (has('todo') && source !== 'todo' || has('planner') && source !== 'planner') return false;
     if (target === source || has('sharepoint') || has('onenote')) return false;
@@ -354,7 +363,7 @@ export function changeIntent(query: Intent, id: string) {
     if (has('chat') || has('channel') || has('teams') || has('post') || has('sharepoint') || has('calendar') || has('planner') || has('todo') || has('step') || has('task')) return false;
     if (target === 'reply') return acts.has('reply') && !has('automatic');
     if (acts.has('unsubscribe')) return command === 'unsubscribe';
-    if (target === 'draft') return !acts.has('reply') && !acts.has('send') &&
+    if (target === 'draft') return !acts.has('organize') && !has('flag') && !acts.has('reply') && !acts.has('send') &&
       (has('draft') || command === 'create' && (has('mail') || has('message')) && !has('folder') && !has('category'));
     if (keys.has('folder')) return has('folder') && !has('contact') && !has('files') &&
       !has('sharepoint') && (verb !== 'create' || (target === 'child') === has('child'));

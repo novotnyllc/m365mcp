@@ -1,0 +1,50 @@
+// Calendar changes distinguish personal events, organizers and attendees.
+// This classifier supplies retrieval evidence only for an already registered
+// choice. It cannot create rights or substitute for event-state validation.
+export function calendarIntent(text: string, acts: ReadonlySet<string>, readOnly: boolean) {
+  const privateEvent = /\b(?:appointment|private|personal|alone|solo|cita|individual|privad[ao])\b|個人|自分だけ|予約/u.test(text);
+  const noGuests = /\b(?:without|no|sin)\s+(?:any |sending |enviar )?(?:invit\w*|guests|attendees|asistentes|participants|participantes)\b|招待(?:状|を)?(?:せず|なし|しない)|参加者なし/u.test(text);
+  const meeting = /\b(?:meetings?|conference|call|reunion|reuniones|videollamada|junta|attendees?|guests?|asistentes?|invitados?|participantes?|everyone)\b|会議|打ち合わせ|ミーティング|参加者|出席者/u.test(text);
+  const invitation = /\b(?:invitation|invite|invites|invitations|invitacion|invitaciones|convocatoria|rsvp|organizer|organiser|organizador|anfitrion)\b|招待|主催者|出欠/u.test(text);
+  const single = /\b(?:occurrence|instance|session|sesion|ocurrencia|instancia)\b|今回|この回|この一回/u.test(text);
+  const event = /\b(?:event|evento|booking|slot|calendar|calendario|agenda)\b|予定(?!表)|イベント|カレンダー|予定表/u.test(text);
+  if (!(privateEvent || meeting || invitation || single || event)) return;
+  if (/\b(?:mail|email|correo|attachment|adjunto|folder|carpeta|task|tarea|planner|chat|channel|canal|post|transcript|recording|attendance)\b|メール|フォルダ|タスク|チャット|チャネル|文字起こし|録画|出席レポート/u.test(text)) return;
+  if (meeting && /\b(?:without|sin) (?:notifying|sending updates|avisar|notificar)\b|通知(?:しない|せず)/u.test(text)) return 'unsupported';
+  if (readOnly && (!noGuests || /^(?:what|when|how|is|can i|¿|show|list|do|did)\b|[?？]$/u.test(text))) return;
+  if (/\b(?:never|do not|don't|no quiero|no cambies|no canceles)\b|しないで|やめてください/u.test(text)) return;
+
+  const scope = !single && /\b(?:entire|whole|all|every|toda|todas) (?:the |la |las )?(?:series?|occurrences|instances|sessions|sesiones|ocurrencias|meetings|reuniones)\b|\b(?:series|serie|recurring|recurrente)\b|定期|シリーズ全体|すべての回|全回|全ての予定/u.test(text);
+  const tentative = /\b(?:tentative(?:ly)?|maybe|provisiona(?:l|lmente)|quiza[s]?|tal vez|might attend|not sure|possibly)\b|仮(?:の)?(?:出席|承諾|参加)|未定|暫定/u.test(text);
+  const yes = /\b(?:accept|rsvp yes|confirm attendance|attending|will attend|count me in|i'll be there|acepta(?:r|la)?|asistire|confirmar? asistencia|si asistire)\b|承諾|出席(?:で|する|します)|参加(?:で|する|します)|受諾/u.test(text);
+  const no = /\b(?:decline|reject|turn down|rsvp no|cannot attend|can't attend|won't attend|declina(?:r)?|rechaza(?:r)?|no asistire|no puedo asistir)\b|辞退|欠席|不参加|断って|断る/u.test(text);
+  const recipient = meeting || invitation || single || privateEvent;
+  const response = /\b(?:respond|reply|tell|send|rsvp|mark|answer|put me down|contesta|responde|dile|avisa|marca|confirma|confirmar)\b|回答|返事|返信|通知|伝え|連絡/u.test(text);
+  if (recipient && (yes || no || (tentative && response))) {
+    if (scope || (yes && no)) return 'unsupported';
+    return no ? 'decline' : tentative ? 'tentativelyAccept' : 'accept';
+  }
+
+  const reschedule = acts.has('move') ||
+    /\b(?:reschedule|postpone|shift|delay|bring forward|push|move|reprograma(?:r)?|pospon(?:er)?|aplaza(?:r)?|adelanta(?:r)?|retrasa(?:r)?|mueve|mover|cambia(?:r)? (?:la |el )?(?:hora|fecha))\b|延期|早め|遅らせ|ずら|変更|移して|移動|リスケ|振り替え/u.test(text) ||
+    (acts.has('edit') && /\b(?:time|hour|date|start|end|hora|fecha|inicio|fin)\b/u.test(text));
+  const cancel = acts.has('delete') ||
+    /\b(?:cancel|call off|scrap|take .+ off|cancela(?:r)?|anula(?:r)?|suprime|borra(?:r)?)\b|キャンセル|中止|削除|取消|取り消|消して/u.test(text);
+  const invite = !noGuests && /(?:^invite\s|\band invite\b|\b(?:send (?:an? |the )?(?:meeting )?(?:invitations?|invites?)|convoca(?:r)?|invita(?:r)?|enviar? (?:las? |una )?invitacion(?:es)?)\b)|招待(?:を)?(?:送|し|する)|案内を送/u.test(text);
+  const create = acts.has('create') || invite ||
+    /\b(?:book|block|reserve|arrange|set up|schedule (?:a|an|my|the|our|this|new|weekly)|put .+ on|programa(?:r)?|reserva(?:r)?|agenda(?:r)? una|crea(?:r)?)\b|入れて|押さえ|確保|設定し|作成|登録し|予定を立て/u.test(text);
+  if (!reschedule && !cancel && !create) return;
+  if (invitation && !meeting && !create && !privateEvent) return 'unsupported';
+  const appointment = privateEvent || noGuests || /\b(?:event|evento|block|slot)\b|予定(?!表)|イベント/u.test(text);
+  if (cancel || reschedule) {
+    // Neither mutation supports changing an entire existing series.
+    if (scope || (cancel && reschedule)) return 'unsupported';
+    if (meeting && !noGuests) return cancel ? 'cancel' : 'rescheduleMeeting';
+    if (appointment) return cancel ? 'deleteAppointment' : 'rescheduleAppointment';
+    return 'unsupported';
+  }
+  if (/\b(?:daily|monthly|yearly|annually|cada dia|cada mes|mensual|diari[ao])\b|毎日|毎月|毎年/u.test(text)) return 'unsupported';
+  if (invite || (meeting && !noGuests && !privateEvent)) return 'invite';
+  if (appointment || noGuests && event || /\b(?:reserve|book|reserva) (?:an? |un[ao]? )?(?:hour|time|hora|espacio)\b/u.test(text)) return 'appointment';
+  return 'unsupported';
+}
