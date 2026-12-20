@@ -31,13 +31,13 @@ const gap = documentationSource("beta", "item-list", ["Example.Read"],
 const transport: Transport = {
   id: "example.items", operationId: "example.list", version: "v1.0", method: "GET", path: "/me/items",
   scope: "Example.Read", documentation: "item-list", target: "me", effect: "read", authority: "example.items",
-  projection: '{"id":"id"}', paging: "page", preconditions: "{}",
+  projection: '{"title":"string"}', paging: "page", preconditions: "{}",
 };
 const selected: Resolution = {
   kind: "selected", sourceId: primary.id, reason: "Stable list with the reviewed fields",
   transportId: transport.id, version: "v1.0", method: "GET", path: "/me/items", scope: "Example.Read",
   documentation: "item-list", target: "me", effect: "read", authority: "example.items",
-  projection: '{"id":"id"}', paging: "page", preconditions: "{}",
+  projection: '{"title":"string"}', paging: "page", preconditions: "{}",
 };
 const beta: Resolution = { ...selected, kind: "alternate", sourceId: alternate.id, version: "beta",
   reason: "Same task, permissions and result in beta" };
@@ -103,7 +103,7 @@ test("registered reads must come from the runtime compiler under independent rig
     op: "example.items", topic: "example.items", source: "Example", label: { en: "List", es: "Lista", ja: "一覧" },
     description: "List items.", terms: "items", example: {}, revision: "1", scope: "Example.Read",
     target: "me", effect: "read", version: "v1.0", method: "GET", path: "/me/items", operationId: "example.list",
-    documentation: "item-list", paging: "page", fields: { id: "id" },
+    documentation: "item-list", paging: "page", fields: { title: "string" },
   } as const;
   const entry = defineRead(spec);
   const registered = trustedReads([entry]);

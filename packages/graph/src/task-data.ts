@@ -3,7 +3,11 @@ import type { ReadSpec } from "./contracts.ts";
 import { GraphError, object } from "./mail.ts";
 import { identifiers, type Fields } from "./projection.ts";
 
-export type TaskData = "assignments" | "details" | "comments" | "delta";
+export type TaskData = "assignments" | "details" | "comments" | "delta" | "todoDelta" | "bucketDelta";
+export function isTaskDelta(kind?: TaskData) {
+  return kind === "delta" || kind === "todoDelta" || kind === "bucketDelta";
+}
+
 const text = { nullable: "string" } as const;
 const fields = {
   assignments: {
@@ -16,6 +20,11 @@ const fields = {
     references: [{ alias: text, type: text }],
   },
   comments: { messageType: "string", createdDateTime: "string", deletedTime: text, text },
+  todoDelta: {
+    id: "id", removed: "boolean", title: { optional: text }, status: { optional: text },
+    importance: { optional: text }, lastModifiedDateTime: { optional: text },
+  },
+  bucketDelta: { id: "id", removed: "boolean", name: { optional: text } },
   delta: {
     id: "id", removed: "boolean", title: { optional: text },
     percentComplete: { optional: { nullable: "number" } }, dueDateTime: { optional: text },
@@ -32,6 +41,29 @@ const taskPath = "/planner/tasks/{plannerTask-id}";
 
 export function validateTaskData(spec: ReadSpec & { taskData?: TaskData }) {
   const kind = spec.taskData;
+  if (spec.method === "GET" && spec.skipSelect && !spec.filter && spec.scope === "Tasks.Read" &&
+      (kind === "todoDelta" || kind === "bucketDelta") && spec.paging === "page" && spec.skipTop &&
+      JSON.stringify(spec.fields) === JSON.stringify(fields[kind]) && spec.produces?.field === "id") {
+    const todo = kind === "todoDelta";
+    const key = todo ? "todoListId" : "plannerPlanId";
+    const parent = spec.consumes?.[key];
+    if (parent && !parent.global && parent.from.length === 1 && spec.args?.[key] === "id") {
+      if (todo && spec.op === "tasks.todo.taskDelta" && spec.version === "v1.0" && spec.source === "To Do" &&
+          spec.target === "me" && spec.path === "/me/todo/lists/{todoTaskList-id}/tasks/delta" &&
+          spec.operationId === "v1.0:api/todotask-delta.md#GET /me/todo/lists/{}/tasks/delta" &&
+          spec.documentation === "todotask-delta" && spec.ids?.["todoTaskList-id"] === key &&
+          parent.kind === "tasks.todo.list" && parent.from[0] === "tasks.todo.lists" && !spec.matchArgs &&
+          spec.produces.kind === "tasks.todo.deltaTask" && spec.pagingKey === "$skiptoken") return;
+      if (!todo && spec.op === "tasks.planner.bucketDelta" && spec.version === "beta" && spec.source === "Planner" &&
+          spec.target === "planner" && spec.path === "/planner/plans/{plannerPlan-id}/buckets/delta" &&
+          spec.operationId === "beta:api/plannerbucket-delta.md#GET /planner/plans/{}/buckets/delta" &&
+          spec.documentation === "plannerbucket-delta" && spec.ids?.["plannerPlan-id"] === key &&
+          parent.kind === "tasks.planner.plan" && parent.from[0] === "tasks.planner.plans" &&
+          spec.matchArgs?.planId === key && spec.produces.kind === "tasks.planner.deltaBucket" &&
+          spec.pagingKey === "$skipToken") return;
+    }
+    throw new Error("Invalid task change feed");
+  }
   if (spec.method === "GET" && spec.skipSelect && !spec.filter && spec.scope === "Tasks.Read" &&
       spec.source === "Planner" && kind && Object.hasOwn(fields, kind) &&
       JSON.stringify(spec.fields) === JSON.stringify(fields[kind])) {
@@ -60,14 +92,25 @@ export function validateTaskData(spec: ReadSpec & { taskData?: TaskData }) {
   throw new Error("Invalid Planner data contract");
 }
 
-// The assigned-task example returns a fixed details expansion in the state URL.
-// Preserve its spelling byte for byte and never project the expanded details.
+// Match raw bytes before URL normalization. The bucket example rewrites the
+// selector into OData key syntax. Derive it only from the original sealed plan.
 export function taskDeltaLink(value: unknown, first: URL, code: "invalid_cursor" | "provider_error"): string {
-  if (first.href !== deltaUrl || typeof value !== "string" || !value.startsWith(deltaUrl + "?") ||
-      value.length > 8192 ||
-      !/^(?:(?:%24|\$)expand=details&)?(?:%24|\$)delta[Tt]oken=[a-zA-Z0-9._~-]+(?:%257[eE][a-zA-Z0-9._~-]+)?$/
-        .test(value.slice(deltaUrl.length + 1))) throw new GraphError(code);
-  return value;
+  if (typeof value !== "string" || value.length > 8192 ||
+      first.origin !== "https://graph.microsoft.com" || first.href !== first.origin + first.pathname) throw new GraphError(code);
+  const index = value.indexOf("?");
+  const url = value.slice(0, index);
+  const query = value.slice(index + 1);
+  if (first.href === deltaUrl && url === deltaUrl &&
+      /^(?:(?:%24|\$)expand=details&)?(?:%24|\$)delta[Tt]oken=[a-zA-Z0-9._~-]+(?:%257[eE][a-zA-Z0-9._~-]+)?$/
+        .test(query)) return value;
+  const plan = /^\/beta\/planner\/plans\/([a-zA-Z0-9_-]{1,512})\/buckets\/delta$/.exec(first.pathname)?.[1];
+  if (plan && (url === first.origin + "/beta/planner/plans('" + plan + "')/buckets" &&
+      /^deltatoken=[a-zA-Z0-9._~-]+(?:%257[eE][a-zA-Z0-9._~-]+)?$/.test(query) ||
+      url === first.href && /^(?:%24|\$)deltaToken=[a-zA-Z0-9._~-]+$/.test(query))) return value;
+  if (/^\/v1\.0\/me\/todo\/lists\/[a-zA-Z0-9_-]{1,512}(?:%3D){0,2}\/tasks\/delta$/.test(first.pathname) &&
+      (url === first.href || url === first.href.replaceAll("%3D", "=")) &&
+      /^(?:%24|\$)deltatoken=[a-zA-Z0-9_-]+={0,2}$/.test(query)) return value;
+  throw new GraphError(code);
 }
 
 function plain(value: unknown) {
@@ -144,6 +187,11 @@ export function taskRow(kind: TaskData, row: unknown, oid?: string): unknown {
   if (removed !== undefined) {
     if (!object(removed) || (removed.reason !== "deleted" && removed.reason !== "changed")) throw new GraphError("provider_error");
     return { id: row.id, removed: true };
+  }
+  if (kind === "bucketDelta") return { id: row.id, removed: false, name: row.name };
+  if (kind === "todoDelta") {
+    const { id, title, status, importance, lastModifiedDateTime } = row;
+    return { id, title, status, importance, lastModifiedDateTime, removed: false };
   }
   const { id, title, percentComplete, dueDateTime } = row;
   return { id, title, percentComplete, dueDateTime, removed: false };
