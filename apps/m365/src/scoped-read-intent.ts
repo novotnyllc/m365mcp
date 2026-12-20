@@ -1,10 +1,11 @@
-import { directOnly, directRead } from './direct-read-intent.ts';
+import { selectorOnly, selectorRead } from './selector-read-intent.ts';
+import { directOnly, directRead, selfId } from './direct-read-intent.ts';
 import { maskValues } from './routing-policy.ts';
 
 // A shared noun isn't evidence for a particular reference issuer. These
 // reads require an explicit location, parent, or projection in the task.
 export function requiresSource(op: string) {
-  return directOnly.test(op) || /^(?:onenote\.(?:me|groups|sites)\.|sharepoint\.terms\.|sharepoint\.taxonomy\.(?:branch|descendant)|files\.sharing\.|teams\.(?:associatedTeams|myChatMembers|myChannelAccess)$|tasks\.(?:todo\.attachmentText|planner\.requirements)$)/.test(op);
+  return selectorOnly.test(op) || directOnly.test(op) || /^(?:onenote\.(?:me|groups|sites)\.|sharepoint\.terms\.|sharepoint\.taxonomy\.(?:branch|descendant)|files\.sharing\.|teams\.(?:associatedTeams|myChatMembers|myChannelAccess)$|tasks\.(?:todo\.attachmentText|planner\.requirements)$)/.test(op);
 }
 
 function notebook(q: string) {
@@ -20,8 +21,12 @@ function notebook(q: string) {
   const recent = /\b(?:recently (?:accessed|used|opened)|(?:used|opened|accessed) (?:most )?recently|recientes?|(?:utilizado|usado|abierto) ultimamente)\b|最近(?:開|使用|使)/.test(q);
   if (!group && !site && !accessible && !recent) return;
   if (shared || Number(group) + Number(site) + Number(accessible) > 1 ||
-      /\b(?:personal|content|text|body|texto|contenido|attachments?|adjuntos?)\b|本文|テキスト|添付|内容/.test(q)) return null;
+      /\b(?:personal|pdf|html|png|links?|enlaces?)\b|リンク/.test(q)) return null;
   const source = group ? 'onenote.groups.' : site ? 'onenote.sites.' : 'onenote.me.';
+  if (/\b(?:attachments?|adjuntos?|jpeg)\b|添付/.test(q))
+    return (group || site) && /\b(?:text|texto|jpeg)\b|テキスト/.test(q) ? source + 'resource' : null;
+  if (/\b(?:content|text|body|texto|contenido)\b|本文|テキスト|内容/.test(q))
+    return (group || site) && /\b(?:page|pagina)\b|ページ/.test(q) ? source + 'text' : null;
   // Remove the location before interpreting a nested parent. A Microsoft
   // 365 group is not itself a OneNote section group.
   const child = q.replace(/(?:section groups?|(?:sub)?grupos? de secciones|セクション\s*グループ)/g, '#');
@@ -94,9 +99,11 @@ function sharing(q: string) {
 }
 
 export function scopedRead(text: string) {
+  const q = maskValues(text).replace(/\p{Script=Latin}+/gu, part => part.normalize('NFD').replace(/\p{M}/gu, ''));
+  const selected = selectorRead(q, selfId.test(q));
+  if (selected !== undefined) return selected;
   const target = directRead(text);
   if (target !== undefined) return target;
-  const q = maskValues(text).replace(/\p{Script=Latin}+/gu, part => part.normalize('NFD').replace(/\p{M}/gu, ''));
   const targets = [notebook(q), taxonomy(q), sharing(q)];
   if (/\b(?:associated teams|teams associated|equipos asociados)\b|関連(?:する)?チーム/.test(q))
     targets.push('teams.associatedTeams');
@@ -120,6 +127,9 @@ export function scopedRead(text: string) {
 // Recheck intent with only the bound noun phrases normalized. A term
 // set is not an edit command, nor are labels a request to tag someone.
 export function readNouns(text: string, op: string) {
+  if (op.startsWith('people.colleague.') && op.endsWith('.detail')) return text
+    .replace(/\blast update\b/gu, 'modification date')
+    .replace(/\betiquetas de (?=mentoría|colaboración)/gu, 'categorías de ');
   if (op.startsWith('teams.channelTag')) return text
     .replace(/\b(?:mention )?tags?\b(?! (?:someone|them|him|her|me|us|everyone))/gu, 'label')
     .replace(/\betiquetas?(?= de| del)/gu, 'categorías');
