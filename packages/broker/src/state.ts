@@ -47,7 +47,7 @@ export type RecordBinding = {
   expires: number;
 };
 
-type Kind = 'browser' | 'ticket' | 'code' | 'family';
+type Kind = 'browser' | 'ticket' | 'code' | 'family' | 'replacement';
 type Sealed = RecordBinding & { id: string; kind: Kind; kid: string; body: string };
 type Token = { id: string; kind: 'access' | 'refresh' | 'spent' | 'redeemed'; lineage: string; generation: number; expires: number };
 type KeyRing = { active: string; keys: Record<string, string> };
@@ -99,9 +99,9 @@ export class Vault {
   readonly storage: DurableObjectStorage;
   readonly sql: SqlStorage;
   readonly #keys: Keyring;
-  readonly #invalidate?: (lineage: string) => void;
+  readonly #invalidate?: (lineage: string, retire: boolean) => void;
 
-  constructor(storage: DurableObjectStorage, env: BrokerEnv, audience: string, invalidate?: (lineage: string) => void) {
+  constructor(storage: DurableObjectStorage, env: BrokerEnv, audience: string, invalidate?: (lineage: string, retire: boolean) => void) {
     this.storage = storage;
     this.sql = storage.sql;
     this.#invalidate = invalidate;
@@ -170,6 +170,9 @@ export class Vault {
       this.sql.exec('CREATE TABLE IF NOT EXISTS broker_policy(id INTEGER PRIMARY KEY, version TEXT)');
       const prior = this.sql.exec<{ version: string }>('SELECT version FROM broker_policy WHERE id=1').toArray()[0];
       if (prior?.version !== version) {
+        for (const row of this.sql.exec<{ lineage: string }>("SELECT lineage FROM broker_records WHERE kind='replacement'").toArray()) {
+          this.invalidate(row.lineage, 'retire');
+        }
         this.sql.exec("DELETE FROM broker_records WHERE kind!='family'");
         this.sql.exec('INSERT OR REPLACE INTO broker_policy VALUES (1,?)', version);
       }
@@ -203,10 +206,10 @@ export class Vault {
     return this.sql.exec<Token>('SELECT * FROM broker_tokens WHERE id=? AND expires>?', id, Date.now()).toArray()[0];
   }
 
-  invalidate(lineage: string, retire: boolean) {
-    this.#invalidate?.(lineage);
+  invalidate(lineage: string, change: 'reduce' | 'replace' | 'retire') {
+    this.#invalidate?.(lineage, change === 'retire');
     this.sql.exec("DELETE FROM broker_records WHERE lineage=? AND kind!='family'", lineage);
-    if (retire) {
+    if (change !== 'reduce') {
       this.sql.exec('DELETE FROM broker_tokens WHERE lineage=?', lineage);
       this.sql.exec("DELETE FROM broker_records WHERE lineage=? AND kind='family'", lineage);
     }
@@ -215,8 +218,8 @@ export class Vault {
   cleanup() {
     const now = Date.now();
     for (const row of this.sql.exec<{ lineage: string }>(
-      "SELECT lineage FROM broker_records WHERE expires<=? AND kind='family'", now).toArray()) {
-      this.invalidate(row.lineage, true);
+      "SELECT lineage FROM broker_records WHERE expires<=? AND kind IN ('family','replacement')", now).toArray()) {
+      this.invalidate(row.lineage, 'retire');
     }
     this.sql.exec('DELETE FROM broker_records WHERE expires<=?', now);
     this.sql.exec('DELETE FROM broker_tokens WHERE expires<=?', now);
