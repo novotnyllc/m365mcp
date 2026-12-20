@@ -2,8 +2,11 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { baseScopes } from "../../src/mail.ts";
-import { reads } from "../../src/reads/people.ts";
+import { reads as personal } from "../../src/reads/people.ts";
+import { profileReads } from "../../src/reads/people-profile.ts";
 import { MailReader, type GraphGrant, type Page } from "../../src/transport.ts";
+
+const reads = [...personal, ...profileReads];
 
 function setup(t: TestContext) {
   const db = new DatabaseSync(":memory:");
@@ -275,4 +278,44 @@ test("work profile reads keep metadata separate from notes, authors, IDs and nes
     institution: { ...label, webUrl: "PRIVATE" }, program: { ...label, grade: "PRIVATE", notes: "PRIVATE" },
   });
   assert.deepEqual(education.items, [{ institution: label, program: label }]);
+});
+
+test("signed-in profile entries use protected references to check recorded audiences without note bodies or account IDs", async t => {
+  const { read, grant, reader, calls, respond } = setup(t);
+  const address = { type: "home", city: "Example", state: null, countryOrRegion: "ES" };
+  const saved = { allowedAudiences: "me", lastModifiedDateTime: "2026-09-27T12:00:00Z" };
+  const title = { displayName: "Example" };
+  const privateFields = {
+    id: "RawEntry=", ageGroup: "PRIVATE", userPrincipalName: "PRIVATE", userId: "PRIVATE", createdBy: { id: "PRIVATE" },
+    detail: { content: "PRIVATE" }, webUrl: "PRIVATE", description: "PRIVATE", statusMessage: "PRIVATE", lastModifiedBy: "PRIVATE",
+  };
+  let prior: string | undefined;
+  for (const [name, select, wire, expected] of [
+    ["account", "countryCode,userPersona", { countryCode: "ES", userPersona: null }, { countryCode: "ES", userPersona: null }],
+    ["addresses", "displayName,detail", { ...title, detail: { ...address, street: "PRIVATE", postalCode: "PRIVATE" } },
+      { ...title, detail: address }],
+    ["anniversaries", "type,date", { type: "birthday", date: "2001-01-01" }, { type: "birthday", date: "2001-01-01" }],
+    ["notes", "displayName", title, title],
+    ["webAccounts", "service", { service: { name: "Example", webUrl: "PRIVATE" } }, { service: { name: "Example" } }],
+    ["websites", "displayName", { ...title, categories: ["PRIVATE"] }, title],
+  ] as const) {
+    const op = "profile." + name;
+    const path = "beta/me/profile/" + name;
+    const page = await read(op, {}, path, "id," + select, { ...privateFields, ...wire });
+    const entryId = ref(page);
+    assert.deepEqual(page.items, [{ id: entryId, ...expected }]);
+    const check = op + ".visibility";
+    const current = await read(check, { entryId }, path + "/RawEntry%3D", "id,allowedAudiences,lastModifiedDateTime",
+      { ...privateFields, ...wire, ...saved }, "single");
+    assert.deepEqual(current.items, [{ id: entryId, ...saved }]);
+    const before = calls.length;
+    const removed = { ...grant, rights: grant.rights.filter(r => r.id !== "people." + op) };
+    await assert.rejects(reader.read(removed, "people." + check, { entryId }));
+    await assert.rejects(reader.read(grant, "people." + check, { entryId: privateFields.id }));
+    if (prior) await assert.rejects(reader.read(grant, "people." + check, { entryId: prior }));
+    assert.equal(calls.length, before);
+    respond({ id: "Other", ...saved });
+    await assert.rejects(reader.read(grant, "people." + check, { entryId }), { code: "provider_error" });
+    prior = entryId;
+  }
 });

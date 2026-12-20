@@ -16,6 +16,7 @@ import { memberLookup, sharedInboxReads } from "./reads/mail-shared.ts";
 import { reads as mail } from "./reads/mail.ts";
 import { eventReadContracts, reads as meetings } from "./reads/meetings.ts";
 import { reads as onenote } from "./reads/onenote.ts";
+import { profileReads } from "./reads/people-profile.ts";
 import { memberLookup as peopleMemberLookup, sharedPeopleReads } from "./reads/people-shared.ts";
 import { reads as people } from "./reads/people.ts";
 import { reads as sharepoint } from "./reads/sharepoint.ts";
@@ -24,6 +25,7 @@ import { reads as teams } from "./reads/teams.ts";
 
 const pendingReads: readonly ReadContract[] = [
   calendarMemberLookup, ...sharedCalendarReads, peopleMemberLookup, ...sharedPeopleReads,
+  ...profileReads,
 ];
 
 // Explicit catalog evidence only. Runtime grants are selected independently.
