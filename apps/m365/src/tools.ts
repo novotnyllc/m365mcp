@@ -51,8 +51,12 @@ export function topicSchema(enabled: string[]) {
   return compact ? { ...key, enum: enabled } : key;
 }
 
+function canUsePrograms(grant: Grant, selected?: Registration) {
+  return selected ? selected.allowedPrograms(grant).size > 0 : canRun(grant);
+}
+
 export function tools(grant: Grant, programsEnabled = false, selected?: Registration): Tool[] {
-  const program = programsEnabled && canRun(grant);
+  const program = programsEnabled && canUsePrograms(grant, selected);
   const { nickname, name, email } = profile(grant);
   const labels = [nickname, name, email].filter(Boolean);
   // Keep complete display labels within the listing budget, even for long Unicode mailboxes.
@@ -162,7 +166,7 @@ export async function call(
       }
       if (data.rev !== grant.rev) return message("Stale revision. Rediscover on the intended account.", true);
       if ("code" in data) {
-        if (!programs?.enabled || !canRun(grant) || signal.aborted) throw new GraphError("unavailable");
+        if (!programs?.enabled || !canUsePrograms(grant, selected) || signal.aborted) throw new GraphError("unavailable");
         const result = await programs.run(grant, data, signal);
         grant.recheck();
         if (signal.aborted) throw new GraphError("unavailable");
@@ -171,7 +175,8 @@ export async function call(
         const change = guestProposal.safeParse(result.proposal);
         if (!change.success) throw new GraphError("invalid_arguments");
         // Guest authority covers the original mail operations only.
-        if (!canPropose(grant, change.data.op)) throw new GraphError("unavailable");
+        if (!canRun(grant) || !data.reads.every(op => operations.some(a => a.op === op && a.effect === "read")) ||
+            !canPropose(grant, change.data.op)) throw new GraphError("unavailable");
         const receipt = await propose({ ...change.data, rev: grant.rev });
         return message(JSON.stringify({ ...output, proposal: receipt }));
       }

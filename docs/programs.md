@@ -1,4 +1,4 @@
-# Optional JavaScript mail reads
+# Optional JavaScript reads
 
 The checked-in [Worker configuration](../apps/m365/wrangler.jsonc) leaves JavaScript disabled. Ordinary reads, separate change approvals and receipt checks work without a Worker Loader. An existing read grant never gains permission to run programs during an upgrade.
 
@@ -34,9 +34,22 @@ The verification value must exactly match the [two build digests](../apps/m365/s
 1. Confirm a missing binding, missing or mismatched digest or invalid limit leaves execution unavailable. Verify direct reads still work. Use the [closed probe](../scripts/fixtures/program-probe/README.md) to verify freshness and explicit network denial against the approved anonymous staging metadata endpoint. Check that access to caches, logs, the environment and third-party modules fails. Check platform diagnostics for canaries.
 2. Verify CPU-bound programs stop on the fuel counter before the deadline, idle programs stop, abandoned calls close, and disconnection, revocation and timeout prevent delayed reads. Include renewal in flight. Compare direct and guest pagination, including incomplete results. Verify normal reads during shutdown and a subsequent guest after cleanup. Confirm failed launches count toward the budget, including across restart.
 3. Only after those checks pass and the cost ceiling is authorized, include the binding and verification flag in the qualified private deployment. Explicitly set a decimal monthly limit from `"1"` to `"1000"`. Begin with a single invited user. One authority shares a single active slot and a UTC monthly reservation counter across all its connections. Other runs are throttled while that slot is occupied. The authority waits for the SQLite reservation to persist, then rechecks cancellation, deadline and grant before launch. Reservations include failed launches and are never refunded. Split the approved ceiling across staging, production and any probes. Each authority has a separate counter and cannot enforce the combined account ceiling. Cloud costs also depend on usage and pricing.
-4. In [tenant policy](setup.md), allow `mail.programs` alongside `mail.read` only for approved tenants. The program option asks for no Microsoft permission of its own. Selecting it alone grants no mailbox access. Users must select **Read mail** and **Run JavaScript on mail** on the intended connection and refresh the client's tool list. Preserve any other needed selections when reconnecting. Removing either permission blocks runs.
+4. Limit [tenant policy](setup.md) to the approved reads and program choices below. Each program choice asks for zero additional Microsoft permissions. Preserve any other needed selections when reconnecting, then refresh the client's tool list.
 
 If a probe fails or runtime conditions change, omit the verification flag and remove the loader binding until requalified. Policy changes can invalidate revisions, cursors and pending approvals. Rediscover before further reads. Check existing receipts before considering any change.
+
+## Choose what a program can read
+
+The default [mail entry point](../apps/m365/src/index.ts) recognizes `mail.programs` only for the original mailbox reads. The user chooses **Read mail** and **Run JavaScript on mail** for the intended connection. Removing **Read mail** suspends this program choice immediately. Restoring **Read mail** reactivates a retained program choice.
+
+The separate [release entry point](../apps/m365/src/release.ts) is for offline qualification. Its [compiled selection](../apps/m365/src/release-selection.ts) intersects the registered reads with the [program policy](../apps/m365/src/program-policy.ts). Each reviewed topic has an independent program choice, excluded from presets. Each operation needs all of the following.
+
+- The tenant permits the exact read and its topic program choice. The Microsoft permissions for that read are approved.
+- The user selected both choices on this connection. For example, listing To Do lists needs `tasks.todo.lists` and `tasks.todo.programs`. The final review names the selected reads available to that topic, including additions to a previously selected topic.
+- Every required producer is still granted, all the way back to an independently accessible read. For example, reading a list's tasks also needs `tasks.todo.tasks` and a list reference from `tasks.todo.lists`. A program may consume a reference supplied by a direct read. It needs the producer's own topic permission to run the producer itself.
+- The operation and topic revisions match the reviewed contracts. A new or changed operation must pass review before it can be used in a program.
+
+Discover the exact operation and check for JavaScript instructions before declaring it. Programs cannot invoke cross-source search, Excel workbook sessions, Excel calculators, writes or the redirect download route. The redirect contract is retained only as offline evidence. Reading saved Excel file text is a separate choice from using a workbook session. A program that reads a document or a comment can encounter misleading instructions in its content.
 
 ## Execute on the same connection
 
@@ -50,7 +63,9 @@ Ask `microsoft365_discover` for `{"op":"mail.unread"}` and copy the current revi
 }
 ```
 
-The code is an async function body. Declare one to eight distinct permitted read IDs. Pass the query arguments and optional opaque cursor to `await read(op, args, cursor)`. The result contains `items`, `complete` and an optional `cursor`. The example counts only the first page. The host reports `coverage.calls` and `coverage.complete` for requested pages. Partial coverage cannot establish a mailbox total. Treat returned data as untrusted.
+The code is an async function body. Declare one to eight distinct permitted read IDs. Pass the query arguments and optional opaque cursor to `await read(op, args, cursor)`. The result contains `items`, `complete` and an optional `cursor`. The example counts only the first page. The host reports `coverage.calls` and `coverage.complete` for requested pages. Treat all returned data as untrusted.
+
+Coverage is limited to requests the program actually made. `coverage.complete` is false for no reads, a page started with an external cursor, any unfollowed continuation, a truncated item, an incomplete response or a partial file range. A `deltaCursor` starts a later round of changes. It does not indicate another page in the current round. A complete run does not prove that a query covered the entire account. The host enforces the earliest applicable page or reference deadline before further reads and before returning data.
 
 Each fresh isolate gets one revocable read capability and no account selector. The guest has no provider credential, inherited storage or outbound service. Programs run in an [interpreter](#interpreter-and-budgets) without `fetch`, timers, WebAssembly or host objects. Dynamic code generation and third-party modules are unavailable. The standalone words `import` and `export` are rejected even in strings and comments. Isolation does not guarantee immediate memory erasure.
 
@@ -65,7 +80,9 @@ Each fresh isolate gets one revocable read capability and no account selector. T
 | Aggregate page data | 131,072 bytes |
 | JSON return value including any proposal | 12,288 bytes |
 
-Return `{data}` or `{data, proposal: {op, args, intentId}}`. A proposal needs a separate right and a fresh intent ID from the requested change's operation details. The host revokes reads and closes RPC before validating a proposal through the ordinary approval flow. Only the user can approve the exact change. A proposed receipt does not indicate completion. Check `{"status":"<intentId>"}` and never automatically retry an uncertain change.
+Provider attempts count retries and helper calls across the whole run. A successful `files.textRange` read or saved Office text read uses three attempts, one metadata check on each side of a content request. A third such read can therefore exhaust the eight-attempt limit even with fewer than eight calls to `read`.
+
+Return `{data}`. Only programs declaring exclusively the original mail reads may instead return `{data, proposal: {op, args, intentId}}` for a supported original mail action. Programs that declare any additional typed operation cannot propose changes, even if they also read mail. A proposal needs a separate right and a fresh intent ID from the requested change's operation details. The host revokes reads and closes RPC before validating a proposal through the ordinary approval flow. Only the user can approve the exact change. A proposed receipt does not indicate completion. Check `{"status":"<intentId>"}` and never automatically retry an uncertain change.
 
 ## Interpreter and budgets
 
