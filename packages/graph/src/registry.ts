@@ -31,6 +31,7 @@ import { reads as mail } from "./reads/mail.ts";
 import { eventReadContracts, reads as meetings } from "./reads/meetings.ts";
 import { locationReads as noteLocations } from "./reads/onenote-locations.ts";
 import { reads as onenote, resourceReads } from "./reads/onenote.ts";
+import { facetReads, profileSummaries } from "./reads/people-facets.ts";
 import { photoReads } from "./reads/people-photo.ts";
 import { personalPeopleReads } from "./reads/people-personal.ts";
 import { profileReads, profileSelectors, profileVisibility } from "./reads/people-profile.ts";
@@ -52,6 +53,7 @@ const pendingReads: readonly ReadContract[] = [
   ...heldTaskReads,
   ...calendarDeltaReads, ...selfCalendarReads,
   ...groupCalendarReads, ...availabilityReads,
+  ...profileSummaries, ...facetReads,
 ];
 
 // Eligible for separate consent and review in the application release snapshot.

@@ -59,7 +59,7 @@ function setup(t: TestContext) {
 }
 
 test("each personal adapter pins its target, scope, projection and selector source and stays outside runtime", () => {
-  assert.equal(personalPeopleReads.length, 24);
+  assert.equal(personalPeopleReads.length, 26);
   for (const spec of personalPeopleSpecs()) {
     const item = personalPeopleReads.find(r => r.right.id === spec.op);
     assert(item && evidenceReads.includes(item) && !extraReads.includes(item));
@@ -121,8 +121,17 @@ test("nested contacts require both original ancestors, exact returned parent and
   assert.equal(url.searchParams.get("$select"), "id,displayName,companyName,jobTitle,department,parentFolderId");
   assert.deepEqual(page.items, [{ id: contactId, displayName: work.displayName,
     companyName: work.companyName, jobTitle: work.jobTitle, department: work.department }]);
+  const companies = await pick("contacts.childCompanies", { folderId, childId }, item);
+  const categoryArgs = { ...args, contactId: companies };
+  const categories = await read("contacts.childCategories", categoryArgs, { ...item, categories: ["Business"] });
+  assert.equal(new URL(calls.at(-1)!.url).pathname,
+    "/v1.0/me/contactFolders/RAWfolder%3D/childFolders/RAWchild%3D/contacts/RAWitem%3D");
+  assert.deepEqual(categories.items, [{ id: companies, displayName: work.displayName, categories: ["Business"] }]);
   const before = calls.length;
   const op = "people.personal.childContact";
+  await assert.rejects(reader.read(grant, op, categoryArgs));
+  await assert.rejects(reader.read(grant, "people.contacts.childCategories", args));
+  await assert.rejects(reader.read(grant, "people.contacts.childCategories", { ...categoryArgs, childId: sibling }));
   for (const change of [{ folderId: other }, { childId: sibling }, { contactId: childId }]) {
     await assert.rejects(reader.read(grant, op, { ...args, ...change }));
   }

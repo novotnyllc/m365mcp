@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { smtp } from "./calendar-guard.ts";
 import type { ReadSpec } from "./contracts.ts";
+import { profileSummaryPolicy } from "./people-summary.ts";
+import { colleagueFacetPolicy } from "./people-facets.ts";
 import { photoPolicy } from "./people-photo.ts";
 import { GraphError, object } from "./mail.ts";
 import { identifiers, type Fields } from "./projection.ts";
@@ -120,6 +122,9 @@ function checkedFolder(row: Row, expected: unknown) {
 }
 
 export function sharedPeople(spec: ReadSpec): Guard {
+  if (profileSummaryPolicy(spec)?.peer) return {};
+  const facet = colleagueFacetPolicy(spec);
+  if (facet) return facet;
   if (photoPolicy(spec)?.topic === "people.colleague") return {};
   const route = Object.entries(routes).find(([key]) => key === spec.op)?.[1];
   const metadata = ["op", "revision", "topic", "source", "label", "description", "terms", "example", "sharedResource"];

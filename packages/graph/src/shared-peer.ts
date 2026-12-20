@@ -27,8 +27,9 @@ type Adapter = {
 // the same directory permission. No user-controlled URL enters a probe.
 export function sharedPolicy(spec: ReadSpec, bound: Set<string>) {
   if (!("sharedMember" in spec || "sharedResource" in spec)) {
-    requireSpec(!kinds.has(spec.produces?.kind ?? "") &&
-      !Object.values(spec.consumes ?? {}).some(rule => kinds.has(rule.kind)) &&
+    const reserved = (kind: string) => kinds.has(kind) || kind.startsWith("people.colleague.");
+    requireSpec(!reserved(spec.produces?.kind ?? "") &&
+      !Object.values(spec.consumes ?? {}).some(rule => reserved(rule.kind)) &&
       !/^people\.(?:shared|colleague)\./.test(spec.op) && spec.op !== members.people.lookup &&
       !/^calendar\.shared\.(?:lookup|primary|events?|view|instances)$/.test(spec.op) &&
       ((spec.method === "GET" ? spec.ownPeople || spec.ownCalendar : spec.ownAvailability) || !/^\/users\/[^/]+\/(?:calendar|events|contactFolders|contacts|manager|directReports|photo|profile)(?:\/|$)/i.test(spec.path)));

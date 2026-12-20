@@ -125,7 +125,7 @@ test("organization-wide counts, sync and read-only directory changes preserve ta
 
 test("each selected colleague read retains its delegated permission and separate member rechecks", () => {
   const colleagues = resolutions.filter(proof => proof.kind !== "excluded" && proof.transportId.startsWith("people.colleague."));
-  assert.equal(colleagues.length, 19);
+  assert.equal(colleagues.length, 45);
   for (const proof of colleagues) {
     assert(proof.kind === "selected" || proof.kind === "alternate");
     assert.equal(proof.scope, proof.path.includes("/photo") ? "ProfilePhoto.Read.All" :
@@ -218,7 +218,7 @@ test("self profile visibility reads use their own item route, grant and protecte
 });
 
 test("entry visibility uses distinct selector authorities on exactly thirteen existing profile collections", () => {
-  const lists = resolutions.filter(row => row.kind === "selected" && row.siblings?.length);
+  const lists = resolutions.filter(row => row.kind === "selected" && row.target === "me" && row.siblings?.length);
   assert.equal(lists.length, 13);
   for (const list of lists) {
     assert(list.kind === "selected" && list.siblings?.length === 1);
@@ -300,6 +300,29 @@ test("photo proofs keep rendition, direct group membership, and stable peer requ
       assert.equal(row.preconditions, stable.preconditions);
       assert.equal(row.projection, stable.projection);
       assert.equal(row.paging, stable.paging);
+    }
+  }
+});
+
+test("colleague business channels keep private profile data out of the subresource projection", () => {
+  const peers = resolutions.filter(r => r.kind === "selected" && r.path.startsWith("/users/{user-id}/profile/"));
+  assert.equal(peers.length, 34);
+  for (const row of peers) {
+    assert(row.kind === "selected");
+    assert.doesNotMatch(row.path, /\/(anniversaries|notes)(\/|$)/);
+    const projected = row.siblings?.[0] ?? row;
+    const p = JSON.parse(projected.preconditions);
+    assert.doesNotMatch(projected.projection,
+      /"(?:number|address|street|postalCode|city|userPrincipalName|source|createdBy|description|manager|webUrl|userId|client|credentialId)"/);
+    assert.deepEqual(p.sharedSelect, ["allowedAudiences"]);
+    assert.equal(p.sharedHelpers[0].authority, "people.directory.member");
+    assert.equal(projected.scope, "User.Read.All");
+    if (projected.paging === "single") {
+      const op = projected.transportId.replace(/\.detail$/, ".select");
+      assert.deepEqual(p.consumes.entryId, { kind: op, from: [op], parents: ["userId"] });
+    } else {
+      assert.deepEqual(p.produces, { field: "id", kind: projected.transportId });
+      assert(projected.transportId.endsWith(".select"));
     }
   }
 });

@@ -20,6 +20,7 @@ import { sharingPolicy, sharingProbe, sharingRow } from "./file-sharing.ts";
 import { libraryPolicy, type Library } from "./file-locations.ts";
 import { noteLocation, recentSegment, verifyNoteLocation } from "./onenote-locations.ts";
 import { groupMailPolicy } from "./group-mail.ts";
+import { checkProfileSummary, profileContentType, profileSummaryPolicy } from "./people-summary.ts";
 import { photoPolicy, checkPhoto, photoSize } from "./people-photo.ts";
 import { validatePersonalPeople } from "./personal-people.ts";
 import { reportingUsers } from "./shared-people.ts";
@@ -478,6 +479,7 @@ export function defineRead(descriptor: ReadSpec) {
   if (spec.method === "POST" && spec.schedule) scheduleQuery(spec.example);
   if (spec.method === "POST" && spec.meetingTimes) meetingQuery(spec.example);
   const sharing = sharingPolicy(spec);
+  const profileSummary = profileSummaryPolicy(spec);
   const fields = projection(spec.fields, binary ? 16_000 : 4096, !!cells);
   const single = paging === "single";
   const last = single && method === "GET" && /\{([\w-]+|id\|name)\}$/.exec(path)?.[1];
@@ -557,7 +559,7 @@ export function defineRead(descriptor: ReadSpec) {
   }) : undefined;
   const checks = Object.entries(spec.method === "GET" ? spec.matchArgs ?? {} : {});
   const instance = spec.method === "GET" && spec.matchArgs?.seriesMasterId === "eventId";
-  const select = new Set((library?.history?.delta ? library.select : undefined) ?? ownerFile?.select ?? sharing?.select ?? deltaSelect ?? (root ? rootChecks : fields.select.split(",")));
+  const select = new Set(profileSummary ? [profileSummary.select] : (library?.history?.delta ? library.select : undefined) ?? ownerFile?.select ?? sharing?.select ?? deltaSelect ?? (root ? rootChecks : fields.select.split(",")));
   if (op === "tasks.planner.self.rosterPlans") {
     select.delete("rosterId");
     select.add("container");
@@ -613,6 +615,7 @@ export function defineRead(descriptor: ReadSpec) {
         sharedMember: spec.sharedMember, sharedResource: spec.sharedResource, sharedSelect: shared?.adapter.select, sharedHelpers: shared?.helpers,
         sectionType: op === "teams.sections" || op === "teams.section" ? "userDefined" : undefined,
         taskSelf: spec.taskSelf, ownPlanner: spec.ownPlanner, ownPeople: spec.ownPeople,
+        profileSummary, profileContentType: profileContentType(op),
         photoSizes: photo && "size" in photo.args ? photoSize.options : undefined, teamsText: spec.teamsText, teamsUser: spec.teamsUser, teamsSelf: spec.teamsSelf,
         binary, binaryHelpers, mailAttachmentHelpers, taskContainer, taskData, taskDeltaPrefer, planner,
         deltaExpand: taskData === "delta" || taskData === "planTaskDelta" ? "details" : undefined, calendarWindowDays: spec.calendarWindow && windowDays, calendarShared: spec.calendarShared,
@@ -683,6 +686,7 @@ export function defineRead(descriptor: ReadSpec) {
       if (planner) url.searchParams.set("$filter", plannerPredicate(planner, args));
       if (!spec.skipSelect && !binary) url.searchParams.set("$select", [...select].join(","));
       if (!single && !skipTop) url.searchParams.set("$top", String(size));
+      if (profileSummary) url.searchParams.set("$expand", profileSummary.expand);
       if (expandParent) url.searchParams.set("$expand", expandParent);
       if (notes?.query) url.searchParams.set("$expand", notes.query);
       if (spec.listTitle) url.searchParams.set("$expand", "fields(select=Title)");
@@ -748,6 +752,7 @@ export function defineRead(descriptor: ReadSpec) {
       for (const [name, key] of checks) {
         if (property(row, name.split(".")) !== args[key]) throw new GraphError("provider_error");
       }
+      if (profileSummary) checkProfileSummary(row, profileSummary);
       if (photo && !binary) checkPhoto(row, args.size);
       if (planner) checkPlannerParent(planner, row, args);
       if (instance && (property(row, ["id"]) === args.eventId ||
