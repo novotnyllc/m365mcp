@@ -248,7 +248,12 @@ export function intent(text: string, tokens: string[]) {
     'recolor', 'quote', 'mention', 'unsubscribe', 'recall', 'organize'].some(verb => acts.has(verb)) ||
     (acts.has('complete') && keys.has('task')) || (acts.has('check') && keys.has('step')) ||
     (acts.has('reply') && !acts.has('post')) || (acts.has('post') && (keys.has('chat') || keys.has('channel') || keys.has('comment')));
-  return { keys, acts, readOnly, directed, noDelivery };
+  // When two nouns occur, distinguish a container for tasks from an
+  // individual task inside that container. Never resolve by grant ordering.
+  const containerTarget = /\b(list|lista|bucket|deposito|cubo) (of|for|de|para) (tasks?|tareas?)\b|タスク(?:用の?|の)?(?:リスト|バケット)/.test(normalized);
+  const taskTarget = (containerTarget ? ['list', 'bucket'] : ['step', 'comment', 'task', 'bucket', 'list', 'plan'])
+    .find(key => keys.has(key));
+  return { keys, acts, readOnly, directed, noDelivery, taskTarget };
 }
 
 type Intent = ReturnType<typeof intent>;
@@ -333,8 +338,7 @@ export function changeIntent(query: Intent, id: string) {
   if (source === 'todo' || source === 'planner') {
     if (has('todo') && source !== 'todo' || has('planner') && source !== 'planner') return false;
     if (target === source || has('sharepoint') || has('onenote')) return false;
-    if (target !== 'step' && has('step') || target !== 'comment' && has('comment')) return false;
-    if (!has(target)) return false;
+    if (target !== query.taskTarget) return false;
   }
   if (source === 'teams') {
     if (!has('chat') && !has('post') && !has('channel') && !has('reply')) return false;
