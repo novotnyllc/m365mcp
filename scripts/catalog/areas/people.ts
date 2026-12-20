@@ -219,6 +219,12 @@ function administered(row: Source, decision: Family | undefined) {
 }
 
 export function assertEvidence(input: Evidence) {
+  for (const slug of ["skillproficiency", "languageproficiency", "workposition", "projectparticipation",
+    "personcertification", "educationalactivity", "itempublication", "personaward", "itempatent"]) {
+    const resource = input.resourcePages?.get("beta:resources/" + slug + ".md");
+    assert(resource && /^\|allowedAudiences\|String\|.*`organization`.*`everyone`/m.test(resource),
+      "review colleague profile audience " + slug);
+  }
   for (const version of ["v1.0", "beta"]) {
     const page = input.resourcePages?.get(version + ":resources/orgcontact.md");
     assert(page?.includes("Organizational contacts are managed by an organization's administrators") &&

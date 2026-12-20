@@ -165,6 +165,11 @@ test("other-member profile administration requires an exact page, target, method
 
 test("directory exclusions stop on absent or changed read-only resource evidence", () => {
   const evidence = { sources: [], pageScopes: new Map(), resourcePages: new Map<string, string>() };
+  assert.throws(() => assertEvidence(evidence), /review colleague profile audience/);
+  for (const slug of ["skillproficiency", "languageproficiency", "workposition", "projectparticipation",
+    "personcertification", "educationalactivity", "itempublication", "personaward", "itempatent"]) {
+    evidence.resourcePages.set("beta:resources/" + slug + ".md", "|allowedAudiences|String|`organization`, `everyone`|");
+  }
   assert.throws(() => assertEvidence(evidence), /review organizational contact/);
   const page = "Organizational contacts are managed by an organization's administrators. " +
     "read-only in Microsoft Graph ../api/orgcontact-list.md ../api/orgcontact-delta.md";
