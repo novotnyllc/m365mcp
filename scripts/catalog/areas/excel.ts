@@ -287,5 +287,68 @@ export const area: Area = { topic: "Excel", rules: [
   } },
 ] };
 
-// No source is resolved. No Excel read is registered, and no row has evidence for an exclusion.
+// No source is resolved. No Excel read is registered, a proof is only accepted for a registered transport, and no row
+// has evidence for an exclusion.
 export const resolutions: readonly Resolution[] = Object.freeze([]);
+
+// Proofs for three compiled workbook reads, kept apart from resolutions until those reads are registered. Every proof
+// cites the Files.ReadWrite evidence of its own page. The private steps are the item check, a session opened with
+// persistChanges false and its close call. They grant nothing on their own.
+const item = "/me/drive/items/{driveItem-id}";
+const steps = [
+  ["GET", "", "driveitem-get", null],
+  ["POST", "/workbook/createSession", "workbook-createsession", { persistChanges: false }],
+  ["POST", "/workbook/closeSession", "workbook-closesession", null],
+] as const;
+const consumes = {
+  driveId: { kind: "files.drive", from: ["files.drives.list"] },
+  driveItemId: {
+    kind: "files.driveItem", from: ["files.drive.root.children.list", "files.drive.item.children.list"], parents: ["driveId"],
+  },
+};
+const session = " The read runs inside one session opened with persistChanges false on an .xlsx item bound to the" +
+  " signed-in user's own business drive.";
+const repeat = {
+  alternate: " documents the same request with its own Files.ReadWrite evidence, so the v1.0 read is the equivalent proof.",
+  twin: " documents the same request on a second page with its own Files.ReadWrite evidence and the same session header.",
+};
+
+function candidate(tail: string, primary: string, projection: Record<string, string>, produces: string | undefined,
+  detail: string, repeats: readonly (readonly ["alternate" | "twin", "v1.0" | "beta", string])[]): Resolution[] {
+  const transportId = "excel." + tail + ".list";
+  const path = "/me/drive/items/{}/workbook/" + tail;
+  const consumer = "v1.0:api/" + primary + ".md#GET " + path;
+  const workbookHelpers = steps.map(([method, suffix, documentation, body]) => ({
+    method, path: item + suffix, documentation, body, consumer, authority: transportId, scope: "Files.ReadWrite", version: "v1.0",
+    operationId: "v1.0:api/" + documentation + ".md#" + method + " " + (item + suffix).replace("{driveItem-id}", "{}"),
+  }));
+  const preconditions = JSON.stringify({
+    args: { driveId: "driveId", driveItemId: "driveItemId" }, ids: { "driveItem-id": "driveItemId" },
+    ...(produces && { produces: { field: "id", kind: produces } }), consumes, workbookHelpers,
+  });
+  const proof = (kind: "omission" | "alternate" | "twin", version: "v1.0" | "beta", documentation: string,
+    reason: string): Resolution => ({
+    sourceId: version + ":api/" + documentation + ".md#GET " + path, kind, transportId, reason, version, method: "GET", path,
+    scope: "Files.ReadWrite", documentation, target: "me", effect: "read", authority: transportId,
+    projection: JSON.stringify(projection), paging: "page", preconditions,
+  });
+  return [
+    proof("omission", "v1.0", primary, "Pinned v1.0 " + primary + " documents GET /me/drive/items/{id}/workbook/" + tail +
+      " with " + detail + session),
+    ...repeats.map(([kind, version, documentation]) =>
+      proof(kind, version, documentation, "Pinned " + version + " " + documentation + repeat[kind])),
+  ];
+}
+
+// Not proven here and still pending: workbook-list-tables, whose page offers Files.Read only, both beta table pages, the
+// beta second pages worksheet-list and nameditem-list, and every comments page.
+export const candidates: readonly Resolution[] = Object.freeze([
+  ...candidate("worksheets", "workbook-list-worksheets", { id: "bracedGuid", name: "string", position: "number", visibility: "string" },
+    "excel.worksheet", "Files.ReadWrite and an optional Workbook-Session-Id header.",
+    [["alternate", "beta", "workbook-list-worksheets"], ["twin", "v1.0", "worksheet-list"]]),
+  ...candidate("tables", "table-list", { id: "id", name: "string", showHeaders: "boolean", showTotals: "boolean", style: "string" },
+    "excel.table", "Files.ReadWrite only, an optional Workbook-Session-Id header and no personal-account support.", []),
+  ...candidate("names", "workbook-list-names", { name: "string", type: "string", scope: "string", visible: "boolean" },
+    undefined, "Files.ReadWrite and an optional Workbook-Session-Id header.",
+    [["alternate", "beta", "workbook-list-names"], ["twin", "v1.0", "nameditem-list"]]),
+]);
