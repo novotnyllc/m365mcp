@@ -6,6 +6,7 @@ const reasons = [
   'replacement', 'decrypt', 'admission', 'upstream', 'timeout', 'scope', 'renewed',
   'effect_proposed', 'effect_completed', 'effect_accepted', 'effect_rejected', 'effect_unknown',
   'effect_denied', 'guest_start', 'guest_limit', 'guest_denied', 'guest_failed',
+  'backend_denied', 'backend_failure',
 ] as const;
 export type Reason = typeof reasons[number];
 const day = 86_400_000;
