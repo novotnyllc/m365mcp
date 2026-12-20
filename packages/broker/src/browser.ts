@@ -119,7 +119,7 @@ export class Browser {
   #form(page: Page, title: string, content: string, label?: string, consequence?: string) {
     const { stage, intent } = page;
     requireValid(stage !== 'identity' && stage !== 'delegated');
-    const { name, choiceAssets } = this.authority.options;
+    const { name, subtitle, choiceAssets } = this.authority.options;
     const csrf = opaque();
     const bound = this.#bound(intent);
     const profile = page.identity && bound && this.authority.current(bound).identity;
@@ -130,7 +130,7 @@ export class Browser {
       nickname: this.authority.invited(page.identity).label?.trim() || profile?.nickname,
     };
     return this.#save(page, csrf, screen({
-      stage, title, name, content, identity, approval: intent.kind === 'approval',
+      stage, title, name, subtitle, content, identity, approval: intent.kind === 'approval',
       form: {
         csrf, label, consequence, destructive: stage === 'review' && !page.selected?.length && !!bound,
         redirect: intent.kind === 'connect' ? intent.auth.redirect : undefined,
@@ -194,11 +194,11 @@ export class Browser {
 
   #finish(intent: Intent, code?: string) {
     const text = this.text;
-    const name = this.authority.options.name;
+    const { name, subtitle } = this.authority.options;
     const language = this.language;
     if (intent.kind === 'approval') {
       return wantsHTML(this.request) ? screen({
-        stage: 'outcome', name, language, title: text.canceled, content: `<p>${text.canceledHelp}</p>`,
+        stage: 'outcome', name, subtitle, language, title: text.canceled, content: `<p>${text.canceledHelp}</p>`,
       }) : new Response('Canceled. No change approved.');
     }
     if (intent.retired && !code) this.authority.cancelReplacement(intent.retired);
@@ -211,7 +211,7 @@ export class Browser {
       const { removed, revoked } = intent.recorded;
       const rights = this.authority.options.rights.filter(right => removed.includes(right.id));
       return screen({
-        stage: 'outcome', name, language, title: revoked || intent.retired ? text.revoked : text.reduced,
+        stage: 'outcome', name, subtitle, language, title: revoked || intent.retired ? text.revoked : text.reduced,
         content: `${revoked || intent.retired ? `<p>${text.ended}</p>` : ''}
           ${revoked ? '' : `<p>${text.noAdditions}</p>`}
           <h2>${text.removed}</h2>${list(this.#describe(rights))}
@@ -282,7 +282,8 @@ export class Browser {
     const result = state ? this.text[state] + message.slice(state.length) : message;
     const warning = state === 'Unknown' || state === 'Rejected' || state === 'Not sent';
     return screen({
-      stage: 'outcome', name: this.authority.options.name, language: this.language, title: this.text.status, status: response.status,
+      stage: 'outcome', name: this.authority.options.name, subtitle: this.authority.options.subtitle,
+      language: this.language, title: this.text.status, status: response.status,
       content: `<p${warning ? ' class="warning"' : ''}>${escape(result)}</p>
         ${summary ? `<p>${escape(summary)}</p>` : ''}
         <p>${state === 'Unknown' ? this.text.checkReceipt : this.text.close}</p>`,
