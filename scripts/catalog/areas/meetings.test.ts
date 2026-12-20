@@ -35,7 +35,7 @@ test("scheduled meeting media, ad hoc call media and owners stay distinct", () =
   assert.deepEqual([call.target, call.status], ["signed-in user's ad hoc call recordings", "review"]);
   assert.equal(transcript.target, "signed-in user's online meeting transcripts");
   const content = family(op("GET", "/me/onlineMeetings/{onlineMeeting-id}/recordings/{callRecording-id}/content", ["callrecording-get"]));
-  assert.deepEqual([content.task, content.effect], ["download recording content", "read"]);
+  assert.deepEqual([content.task, content.effect], ["download recording content", "read recorded content"]);
   assert.match(content.reason ?? "", /organizer-only/);
   const standalone = family(op("POST", "/me/onlineMeetings", ["application-post-onlinemeetings"]));
   assert.deepEqual([standalone.task, standalone.effect], ["create standalone online meeting", "create"]);
@@ -95,7 +95,7 @@ test("own-meeting resolutions select v1.0 reads and pair only same-path beta alt
   const own = { ...area, rules: area.rules.filter(rule => ["online-meetings", "meeting-attendance", "meeting-media"].includes(rule.id)) };
   const decisions = resolveSources(families([own], sources), pages, trustedReads(reads), new Map([["Meetings", resolutions]]));
   assert.deepEqual(decisions.map(d => d.kind), sources.map(s => s.version === "v1.0" ? "selected"
-    : s.id === "beta:me.ListOnlineMeetings" ? "pending" : "alternate"));
+    : ["beta:me.ListOnlineMeetings", "beta:me.onlineMeetings.GetTranscriptsContent"].includes(s.id) ? "pending" : "alternate"));
   assert.ok(resolutions.every(r => r.kind !== "excluded" && r.path.startsWith("/me/onlineMeetings")));
   const withoutBeta = resolutions.filter(r => r.kind !== "alternate");
   assert.equal(resolveSources(families([own], sources), pages, trustedReads(reads), new Map([["Meetings", withoutBeta]]))

@@ -110,6 +110,16 @@ const specs: readonly ReadSpec[] = [
     path: "/me/onlineMeetings/{onlineMeeting-id}/transcripts/{callTranscript-id}",
     operationId: "me.onlineMeetings.GetTranscripts", documentation: "calltranscript-get", paging: "single", fields: artifact,
   },
+  {
+    ...shared, ...transcript, op: "meetings.transcripts.content", topic: "meetings.transcripts",
+    label: { en: "Read meeting transcript text", es: "Leer el texto de la transcripción", ja: "会議の文字起こしテキストを読む" },
+    description: "Read the text of one transcript, with speaker names, from an online meeting you organized or were invited to on the calendar." +
+      " The text is limited in size. Not available if a tenant administrator turned off transcript access or speaker attribution." + scheduled,
+    terms: "transcript text speakers texto oradores 文字起こし 発言者", scope: "OnlineMeetingTranscript.Read.All",
+    path: "/me/onlineMeetings/{onlineMeeting-id}/transcripts/{callTranscript-id}/content",
+    operationId: "me.onlineMeetings.GetTranscriptsContent", documentation: "calltranscript-get", paging: "single",
+    binary: "transcript", fields: { text: "string" },
+  },
 ];
 
 export const reads = specs.map(spec => defineRead(spec));

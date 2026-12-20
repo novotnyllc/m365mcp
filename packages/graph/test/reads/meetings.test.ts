@@ -35,7 +35,10 @@ function fixture(t: TestContext) {
   };
   const calls: Request[] = [];
   let response: unknown;
-  t.mock.method(globalThis, "fetch", async (request: Request) => { calls.push(request); return Response.json(response); });
+  t.mock.method(globalThis, "fetch", async (request: Request) => {
+    calls.push(request);
+    return response instanceof Response ? response : Response.json(response);
+  });
   async function request(op: string, args: object, path: string, query: Record<string, string>, result: unknown) {
     response = result;
     const before = calls.length;
@@ -59,7 +62,16 @@ function fixture(t: TestContext) {
     await assert.rejects(reader.read(grant, op, args), { code: "provider_error" });
     assert.equal(calls.length, before + 1, op);
   }
-  return { grant, request, denied, wrong };
+  async function media(op: string, args: object, result: Response) {
+    response = result;
+    const before = calls.length;
+    try {
+      return await reader.read(grant, op, args);
+    } finally {
+      assert.equal(calls.length, before + 1, op);
+    }
+  }
+  return { grant, request, denied, wrong, media, calls };
 }
 
 function only(page: { items: Record<string, unknown>[] }, field = "id") {
@@ -140,17 +152,48 @@ test("each read is a separate authority with its own documented delegated scope 
     "meetings.recordings.get": ["OnlineMeetingRecording.Read.All"],
     "meetings.transcripts.list": ["OnlineMeetingTranscript.Read.All"],
     "meetings.transcripts.get": ["OnlineMeetingTranscript.Read.All"],
+    "meetings.transcripts.content": ["OnlineMeetingTranscript.Read.All"],
   });
   for (const r of reads) {
     assert.equal(r.right.id, r.operation.op);
     assert.equal(r.transport.target, "me");
     assert.match(r.transport.path, /^\/me\/onlineMeetings(\/|$)/);
-    assert.doesNotMatch(r.transport.path + r.transport.preconditions, /drive|calendar|events|users|content/i);
+    assert.doesNotMatch(r.transport.path + r.transport.preconditions, /drive|calendar|events|users|recordings\/\{[^}]+\}\/content/i);
   }
-  for (const op of ["meetings.recordings.list", "meetings.recordings.get", "meetings.transcripts.list", "meetings.transcripts.get"]) {
+  for (const op of ["meetings.recordings.list", "meetings.recordings.get", "meetings.transcripts.list", "meetings.transcripts.get",
+    "meetings.transcripts.content"]) {
     assert.match(reads.find(r => r.operation.op === op)?.right.description ?? "", /scheduled from a calendar event/);
   }
-  for (const op of ["meetings.transcripts.list", "meetings.transcripts.get"]) {
+  for (const op of ["meetings.transcripts.list", "meetings.transcripts.get", "meetings.transcripts.content"]) {
     assert.match(reads.find(r => r.operation.op === op)?.right.description ?? "", /tenant administrator/);
   }
+});
+test("transcript text needs a transcript reference from the same meeting and returns bounded VTT only", async t => {
+  const { request, denied, media, calls } = fixture(t);
+  const find = async (id: string) => only(await request("meetings.online.find", { joinMeetingId: "1" }, "/me/onlineMeetings",
+    { $filter: "joinMeetingIdSettings/joinMeetingId eq '1'" }, { value: [{ ...meeting, id, joinMeetingIdSettings: { joinMeetingId: "1" } }] }));
+  const meetingRef = await find(meetingId);
+  const otherRef = await find(otherMeeting);
+  const list = (ref: string, path: string, id: string) => request("meetings.transcripts.list", { meetingId: ref }, path + "/transcripts",
+    { $select: "id,createdDateTime,endDateTime", $top: "5" }, { value: [artifact(id)] });
+  const transcriptRef = only(await list(meetingRef, base, transcriptId));
+  const recordingRef = only(await request("meetings.recordings.list", { meetingId: meetingRef }, base + "/recordings",
+    { $select: "id,createdDateTime,endDateTime", $top: "5" }, { value: [artifact(recordingId)] }));
+  const vtt = (body: string, type = "text/vtt") => new Response(body, { headers: { "Content-Type": type } });
+  const text = "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\n<v Pat>Hello";
+  const args = { meetingId: meetingRef, transcriptId: transcriptRef };
+  assert.deepEqual(await media("meetings.transcripts.content", args, vtt(text)), { items: [{ text }], complete: true });
+  const call = calls.at(-1);
+  assert.ok(call);
+  assert.equal(call.url, "https://graph.microsoft.com/v1.0" + base + "/transcripts/" + transcriptId + "/content");
+  assert.equal(call.headers.get("Accept"), "text/vtt");
+  await assert.rejects(media("meetings.transcripts.content", args, vtt(text, "text/plain")), { code: "provider_error" });
+  await assert.rejects(media("meetings.transcripts.content", args,
+    Response.json({ error: { innerError: { code: "SpeakerAttributionNotAllowed" } } }, { status: 403 })), { code: "unavailable" });
+  await assert.rejects(media("meetings.transcripts.content", args, vtt("WEBVTT\n\n" + "x".repeat(12_001))), { code: "too_large" });
+  await denied("meetings.transcripts.content", { meetingId: meetingRef, transcriptId });
+  await denied("meetings.transcripts.content", { meetingId: meetingRef, transcriptId: recordingRef });
+  await denied("meetings.transcripts.content", { meetingId: otherRef, transcriptId: transcriptRef });
+  await denied("meetings.transcripts.content", { meetingId: meetingRef, transcriptId: transcriptRef, format: "text" });
+  assert.equal(reads.some(r => /recordings\/\{[^}]+\}\/content/.test(r.transport.path)), false);
 });

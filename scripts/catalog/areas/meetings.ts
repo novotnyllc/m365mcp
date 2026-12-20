@@ -100,10 +100,10 @@ function crud(at: Located, container: string, overrides: Record<string, readonly
   };
   const special = overrides[at.method + " " + part.name];
   if (special) return { task: special[0], target: target(at, container), effect: special[1] };
-  // Downloads keep a distinct task; the effect stays the plain read the transport compiler accepts.
+  // Downloads of recorded speech or video keep a distinct task and a more sensitive effect.
   const download = at.method === "GET" && /^(content|metadataContent)$/.test(part.name);
   return { task: (download ? "download" : verbs[at.method]) + " " + (part.count || part.delta ? part.plural : noun),
-    target: target(at, container), effect: basic };
+    target: target(at, container), effect: download ? "read recorded content" : basic };
 }
 
 function target(at: Located, container: string) {
@@ -314,8 +314,9 @@ export const area: Area = { topic: "Meetings", rules: decisions.map(([id, decide
 
 // Each own-meeting read selects its v1.0 source. The beta row of the same path is an alternate only
 // where the pinned beta page documents the same request, scope, query support and projected properties.
-// The beta page omits the join meeting ID filter, so that lookup keeps its beta row pending.
-const betaUndocumented = new Set(["meetings.online.find"]);
+// The beta page omits the join meeting ID filter, and transcript content is reviewed for v1.0 only,
+// so those beta rows stay pending.
+const betaUndocumented = new Set(["meetings.online.find", "meetings.transcripts.content"]);
 export const resolutions: readonly Resolution[] = reads.flatMap(({ transport }): Resolution[] => {
   const { id: transportId, operationId, method, path, scope, documentation, target, effect, authority, projection, paging,
     preconditions } = transport;
