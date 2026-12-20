@@ -2,10 +2,20 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { extraChanges, extraReads } from "@m365mcp/graph/src/registry.ts";
 import { operations } from "@m365mcp/graph/src/catalog.ts";
+import { changes as meetingChanges } from "@m365mcp/graph/src/changes/meetings.ts";
+import { createWorkloadDiscovery, discoveryOption } from "../../apps/m365/src/discovery.ts";
 import { compileSelection } from "../../apps/m365/src/registration.ts";
 
 // Natural variants distinct from both catalog labels and the retrieval benchmark.
 const cases = [
+  ["excel.comments.create", "Post a comment on cell J12 in my Excel workbook", "Deja un comentario en la celda C8 de Excel", "ExcelのセルB2にコメントを付けて"],
+  ["excel.worksheets.add", "Add a blank tab to this Excel workbook", "Crea una hoja nueva en el libro de Excel", "Excelのブックに新しいシートを追加して"],
+  ["files.text.createInRoot", "Make a plain text file at the top of OneDrive", "Crea un fichero de texto en la raíz de OneDrive", "OneDriveの最上位にテキストファイルを作って"],
+  ["files.docx.createInRoot", "Create a Word document in my OneDrive root folder", "Prepara un documento Word en la carpeta raíz de OneDrive", "OneDriveのルートフォルダーにWord文書を作成して"],
+  ["files.pptx.createInRoot", "Create one PowerPoint slide in the root of my drive", "Crea una diapositiva PowerPoint en la raíz de mi unidad", "ドライブの直下にPowerPointのスライドを作って"],
+  ["files.text.replaceInRoot", "Replace a phrase in my top-level OneDrive TXT file", "Sustituye una frase en el TXT de la raíz de OneDrive", "OneDrive直下のテキストファイルで語句を置き換えて"],
+  ["files.docx.replaceInRoot", "Replace text in that Word file at the root of my drive", "Reemplaza texto en el DOCX de la raíz de OneDrive", "OneDriveのルートにあるWord文書で文字列を置換して"],
+  ["files.pptx.replaceInRoot", "Substitute a word in the PowerPoint presentation in my drive root", "Sustituye el texto en la presentación de la raíz de mi unidad", "ドライブ直下のスライドの文言を差し替えて"],
   ["calendar.named.appointment", "Add a personal appointment to my other calendar", "Crea una cita en mi otro calendario", "別のカレンダーに個人の予定を入れて"],
   ["calendar.named.invite", "Invite Pat to a meeting on my secondary calendar", "Convoca una reunión en mi calendario secundario", "別の予定表で会議を設定して招待して"],
   ["calendar.named.rescheduleAppointment", "Move the appointment on my other calendar to Friday", "Aplaza la cita de mi calendario secundario", "別のカレンダーの個人予定を延期して"],
@@ -105,6 +115,7 @@ function grant(off, hidden) {
 test("change families keep the requested operation and right across languages", async () => {
   const ids = new Set(cases.map(([op]) => op));
   assert.deepEqual(ids, new Set(effects.map(o => o.op)));
+  const options = new Set([...operations, ...extraReads.map(c => c.operation), ...extraChanges.map(c => c.operation)].map(o => o.op));
   const misses = [];
   for (const [op, ...prompts] of cases) {
     const right = effects.find(o => o.op === op).right;
@@ -114,9 +125,11 @@ test("change families keep the requested operation and right across languages", 
         const response = await selection.discovery.discover(current, { task: prompts[index], locale }, {})
           .catch(e => { assert.equal(e.code, "unavailable"); return ""; });
         const first = response.split("\n")[1] ?? "";
+        // Hidden changes cannot be replaced by a read, a sibling change or an access prompt.
+        const offered = response.split("\n").some(line => options.has(line.split("(")[0]) || / (?:off|pending)$/.test(line));
         if (state === "active" ? !first.startsWith(op + "(") :
           state === "off" ? !(first.startsWith(right + " ") && first.endsWith(" off")) :
-            effects.some(o => response.includes("\n" + o.op + "("))) {
+            offered) {
           misses.push([locale, op, state, first.split("(")[0].slice(0, 35)]);
         }
       }
@@ -125,11 +138,47 @@ test("change families keep the requested operation and right across languages", 
   assert.equal(misses.length, 0, JSON.stringify(misses));
 });
 
+test("hidden reactions do not redirect to consent for disabled Teams reads", async () => {
+  for (const [op, ...prompts] of cases.filter(([id]) => id.startsWith("teams.react"))) {
+    const hidden = grant(undefined, effects.find(o => o.op === op).right);
+    const current = {
+      ...hidden, rights: [],
+      eligible: hidden.eligible.map(r => ({ ...r, status: "off" })),
+    };
+    for (const [index, locale] of ["en", "es", "ja"].entries()) {
+      const result = await selection.discovery.discover(current, { task: prompts[index], locale }, {})
+        .catch(e => { assert.equal(e.code, "unavailable"); return ""; });
+      assert.doesNotMatch(result, / off$|teams\./m, locale + " " + op);
+    }
+  }
+});
+
 test("unsupported scopes, ambiguous targets and questions never trigger proposals or access guidance", async () => {
   const choices = grant();
   const readOnly = { ...choices, rights: choices.rights.filter(r => r.effect === "read"),
     eligible: choices.eligible.map(r => r.effect === "read" ? r : { ...r, status: "off" }) };
   for (const task of [
+    "Create a summary of a standalone Teams meeting", "Create a reminder for my calendar appointment",
+    "Borra el recordatorio de esta cita en mi calendario", "予定表のイベントのリマインダーを削除して",
+    "Create a Teams meeting", "Invite Pat to a standalone online meeting", "Post a standalone Teams meeting link to the chat",
+    "Create a recurring standalone online meeting", "Set up a standalone Teams meeting on the shared calendar",
+    "Can I create a standalone Teams meeting?", "Delete a standalone online meeting", "Reschedule my standalone Teams meeting",
+    "Crea una reunión de Teams con invitados", "Cancela la reunión independiente de Teams",
+    "オンライン会議を作って全員を招待して", "単独のTeams会議を延期して", "Teamsの独立した会議を作成できますか？",
+    "Add a comment in Excel", "Create a new workbook with a sheet in Excel", "Add a tab to Teams",
+    "Comment on cells B2:B9 in Excel", "Add a chart to this worksheet in Excel", "Add a comment on Excel B2 mentioning Lee",
+    "Add a button to this Excel cell with a comment", "Add a worksheet and insert a chart into the Excel workbook",
+    "Put a Word file at the root of my drive", "Create a shortcut to a Word file in the OneDrive root",
+    "Add a button to this Excel worksheet", "Agrega un botón a la hoja de Excel", "Excelのシートにボタンを追加して",
+    "Add a column to this Excel worksheet", "Add a worksheet to the shared Excel workbook",
+    "Crea una hoja", "Pon un comentario en varias celdas de Excel", "Añade una fila a la hoja de Excel",
+    "Excelシートを複製して", "ExcelのA2とB3にコメントを追加して", "共有のExcelブックにシートを追加して",
+    "Replace the text file in my drive root", "Create then delete a Word document in my OneDrive root",
+    "Reemplaza el archivo de texto en la raíz de mi unidad", "OneDriveのルートでテキストファイルを置換して",
+    "Create a Word document in a OneDrive subfolder", "Create a Word document in the root of SharePoint",
+    "Move a Word file to my drive root", "Replace the PowerPoint file at the root of my drive",
+    "Crea un documento Word en una subcarpeta de OneDrive", "Crea un archivo de texto en la raíz compartida",
+    "OneDriveのサブフォルダーにWord文書を作って", "ルートにあるPowerPointを削除して",
     "Show this Teams chat", "Which chats have I hidden?", "¿Puedo ocultar este chat?", "チャットを非表示にできますか？",
     "Turn off all inbox rules", "Enable this mail rule", "Is the Inbox rule disabled?", "Can I turn this rule off?",
     "Desactiva todas las reglas de correo", "¿Está desactivada esta regla de Outlook?", "受信ルールをすべて無効にして",
@@ -210,5 +259,43 @@ test("a missing specific read does not prompt consent to a different disabled ri
       ...current, rights: [], eligible: current.eligible.map(r => ({ ...r, status: "off" })),
     }, { task }, {}).catch(e => { assert.equal(e.code, "unavailable"); return ""; });
     assert.doesNotMatch(result, / off\n|reconnect/, task);
+  }
+});
+
+// Exercise the compiled candidate in isolation. This fixture neither adds
+// the right to the registered catalog nor assumes the right is available.
+test("standalone creation keeps its own ID and cannot become an invitation", async () => {
+  const op = "meetings.online.create";
+  const meeting = meetingChanges.find(c => c.operation.op === op);
+  const invitation = extraChanges.find(c => c.operation.op === "calendar.invite");
+  const calendar = extraReads.find(c => c.operation.op === "calendar.personal.default");
+  const { discover } = createWorkloadDiscovery([meeting, invitation, calendar].map(c => discoveryOption(c)));
+  for (const [locale, task] of [
+    ["en", "Set up a standalone Teams meeting for Thursday"],
+    ["es", "Crea una reunión independiente de Teams para el viernes"],
+    ["ja", "Teamsで単独のオンライン会議を作って"],
+  ]) {
+    for (const mode of ["on", "off", "hidden"]) {
+      const current = {
+        ...grant(),
+        rights: [calendar.right, invitation.right, ...(mode === "on" ? [meeting.right] : [])],
+        eligible: [{ ...calendar.right, status: "on" }, { ...invitation.right, status: "on" },
+          ...(mode === "hidden" ? [] : [{ ...meeting.right, status: mode }])],
+      };
+      const request = query => discover(current, { ...query, locale }, {});
+      assert.ok((await request({ op: invitation.operation.op })).includes(invitation.operation.signature));
+      const result = await request({ task }).catch(e => { assert.equal(e.code, "unavailable"); return ""; });
+      assert.doesNotMatch(result, /calendar\.invite/);
+      if (mode === "on") {
+        assert.ok(result.split("\n")[1].startsWith(op + "("));
+        assert.ok((await request({ op })).includes(meeting.operation.signature));
+        assert.ok((await request({ task: op })).includes(meeting.operation.signature));
+      } else {
+        assert.doesNotMatch(result, /intentId|approvalUrl/);
+        if (mode === "off") assert.ok(result.split("\n")[1].endsWith(" off") && result.includes(op));
+        else assert.equal(result, "");
+        await assert.rejects(request({ op }), { code: "unavailable" });
+      }
+    }
   }
 });

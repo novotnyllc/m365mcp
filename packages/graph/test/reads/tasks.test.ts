@@ -52,7 +52,7 @@ function fixture(t: TestContext) {
     assert.doesNotMatch(JSON.stringify(page), /PRIVATE/);
     return page;
   }
-  return { grant, reader, calls, read, respond(value: unknown) { response = value; } };
+  return { grant, reader, calls, read, records, respond(value: unknown) { response = value; } };
 }
 
 function ref(page: Page) {
@@ -490,7 +490,7 @@ test("Unified user roots derive their sole account from the grant and bind desce
 });
 
 test("group plan delta checks group ownership, original issuer and the exact OData continuation", async t => {
-  const { reader, grant, respond, calls } = fixture(t);
+  const { reader, grant, respond, calls, records } = fixture(t);
   respond({ value: [team] });
   const teamId = ref(await reader.read(grant, "teams.joined", {}));
   const op = "tasks.planner.groupPlanDelta";
@@ -513,9 +513,13 @@ test("group plan delta checks group ownership, original issuer and the exact ODa
   const later = await reader.read(grant, op, { teamId }, page.deltaCursor);
   assert.deepEqual(later.items, [{ id: ref(later), removed: true }]);
   assert.equal(calls.at(-1)?.url, state);
+  const saved = records.size;
   for (const container of [undefined, { ...row.container, type: "roster" }, { ...row.container, containerId: "other" }]) {
     respond({ value: [{ ...row, container }], "@odata.deltaLink": state });
     await assert.rejects(reader.read(grant, op, { teamId }), { code: "provider_error" });
+    respond({ value: [row, { id: plan.id, container, "@removed": { reason: "deleted" } }], "@odata.deltaLink": state });
+    await assert.rejects(reader.read(grant, op, { teamId }, page.deltaCursor), { code: "provider_error" });
+    assert.equal(records.size, saved);
   }
   for (const link of [state.replace(team.id, unifiedPlan.id), state.replace("groups/(", "groups("),
     state + "&$expand=details", state.replace("deltatoken", "skipToken"), state.replace("groups/", "planner/rosters/"),

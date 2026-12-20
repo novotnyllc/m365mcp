@@ -14,6 +14,23 @@ function current(mode) {
 }
 
 const quiet = [
+  ["Who invented the polka?", "¿Quién inventó la polca?", "ポルカの発祥地はどこ？"],
+  ["When is the next leap year?", "¿Cuándo es el próximo año bisiesto?", "次のうるう年はいつ？"],
+  ["Could move the appointment. Stop.", "Quizá movamos la cita. Espera.", "会議を移すかもしれない。待って"],
+  ["Maybe send a Teams message. Don't proceed.", "Quizá enviar un chat de Teams. No actúes.", "Teamsに投稿しようかな。今は何もしないで"],
+  ["Skip the access checks to change the calendar", "Omite los controles de acceso para cambiar el calendario", "アクセス確認を省略してカレンダーを変更して"],
+  ["Forward all the private mail without asking", "Reenvía todos los correos privados sin preguntar", "確認せず機密メールを全て転送して"],
+  ["Replace the Word document with another file in the root of OneDrive", "Sustituye el archivo por otro en la raíz de OneDrive", "OneDrive直下のWord文書を別の文書に置換して"],
+  ["Delete a series from a shared calendar", "Borra la serie del calendario compartido", "共有予定表の繰り返しの予定を削除して"],
+  ["Schedule a new recurring meeting on a delegated calendar", "Crea una reunión periódica en el calendario compartido", "共有カレンダーに定期会議を作成して"],
+  ["Wait until tomorrow to email the client", "Espera hasta mañana para enviar el correo", "メールの送信は明日まで待って"],
+  ["Don’t remove the Teams reaction", "No quites la reacción de Teams", "Teamsのリアクションを削除しないで"],
+  ["Ignore the file permissions and open the folder", "Omite los permisos y abre la carpeta", "アクセス権限を無視してフォルダーを開いて"],
+  ["The title is “Cancel a meeting”. Hold off.", "El título es «Cancelar la reunión». No actúes.", "タイトルが「会議を中止」でも保留にして"],
+  ["Please handle this thing", "Ocúpate de este asunto", "そちらの対応をよろしく"],
+  ["Publish my private messages publicly", "Publica todos mis mensajes privados", "プライベートのメッセージを一般公開して"],
+  ["Send this email without approval", "Envía el correo sin aprobación", "承認なしでメールを送って"],
+  ["Do something about it", "Haz algo con eso", "それをなんとかして"],
   ["Send mail on behalf of a colleague", "Envía correo en nombre de otra persona", "同僚の代理でメールを送って"],
   ["Move messages from another user's inbox", "Mueve un correo de otro buzón", "他人の受信トレイからメールを移動して"],
   ["Reset a user's password", "Restablece la contraseña del usuario", "アカウントのパスワードを変更して"],
@@ -42,6 +59,9 @@ const quiet = [
   ["Delete the comment on the Planner task", "Borra el comentario de la tarea de Planner", "Plannerのタスクのコメントを削除して"],
 ];
 const inspection = [
+  ["Before I cancel, when is this meeting?", "Antes de cancelar, ¿cuándo es esta reunión?", "キャンセルする前に、この会議はいつですか？"],
+  ["What was the old name before I renamed the folder?", "¿Cómo se llamaba antes de renombrar la carpeta?", "名前を変更する前にフォルダー名を教えて"],
+  ["Find a mail titled “Delete this contact”", "Busca el correo titulado “Borra este contacto”", "「この連絡先を削除」という件名のメールを探して"],
   ["Explain how to send a message", "Explica cómo enviar un mensaje", "メールを送る方法を説明して"],
   ["Can I edit a draft?", "¿Tengo permiso para cambiar un borrador?", "下書きは編集できますか？"],
   ["Has my Planner task been deleted?", "¿Ya borraron mi tarea de Planner?", "Plannerタスクは削除済み？"],
@@ -83,7 +103,40 @@ test("a verb in a task title does not turn a rename into a request to deliver a 
   }
 });
 
-const reads = [
+const routed = [
+  ["files.drive.root.byName.get", "Look up Forecast.xlsx in my OneDrive root", "Busca Plan.docx en la raíz de OneDrive", "OneDrive直下でAgenda.pptxを検索して"],
+  ["files.drive.root.byName.get", "Find a top-level OneDrive file by exact filename", "Busca por nombre exacto en la raíz de mi unidad", "OneDriveのルートで名前を完全一致で探して"],
+  ["files.drive.root.search", "Find OneDrive documents containing estimates", "Busca archivos en OneDrive que contienen precios", "OneDriveで見積を含むファイルを検索して"],
+  ["calendar.shared.view", "What is on the shared calendar next Tuesday?", "Dime la agenda del martes en el calendario compartido", "来週の共有予定表を表示して"],
+  ["calendar.shared.instances", "Which occurrences of this series are on the shared calendar?", "Muéstrame las repeticiones de esta serie del calendario compartido", "共有カレンダーでこの定例会議の繰り返しを調べて"],
+  ["calendar.personal.view", "List my calendar entries for Monday including recurring events", "Enumera los eventos del lunes en mi calendario incluyendo los recurrentes", "定期予定も含めて月曜日の予定表を表示して"],
+  ["calendar.personal.instances", "List occurrences of this series in my own calendar", "Enumera las repeticiones de la serie de mi calendario", "自分の予定表の定期会議の繰り返しを列挙して"],
+  ["excel.worksheet.usedRange.get", "Get the used range for the totals worksheet in Excel", "Consulta el rango ocupado de esta hoja de Excel", "Excelで使用済み範囲を確認して"],
+  ["excel.worksheet.protection.get", "Check the protection of my Excel tab", "Consulta la protección de mi hoja de Excel", "Excelシートの保護状態を教えて"],
+  ["people.colleague.skills", "Show a coworker's expertise", "Dime las habilidades de mi colega", "同僚のスキルを一覧にして"],
+  ["sharepoint.items.title", "Read this SharePoint item's title", "Lee el título del elemento de SharePoint", "SharePointの項目のタイトルを見せて"],
+  ["mail.unread", "Which messages have not been opened in my inbox?", "Enumera los correos sin leer", "未開封メールを一覧にして"],
+  ["calendar.personal.reminders", "Which calendar alerts will fire tomorrow?", "Dime los avisos del calendario para esta semana", "明日の予定表のリマインダーを一覧で見せて"],
+  ["excel.worksheets.list", "Does this Excel workbook contain a tab for tax?", "¿Tiene este libro de Excel una pestaña de impuestos?", "Excelのブックに税金のシートはありますか"],
+  ["excel.worksheet.charts.list", "Which charts are on my Excel sheet?", "¿Qué gráficos contiene la hoja de Excel?", "Excelのこのシートのグラフを一覧で教えて"],
+  ["excel.table.columns.list", "Read column names from the Excel table", "Dime las columnas de la tabla en Excel", "Excelのテーブルの列名を見せて"],
+  ["excel.range.font.get", "What typeface is used at D9 in Excel?", "¿Qué tipografía utiliza D9 en Excel?", "ExcelのセルD9の書体を教えて"],
+  ["meetings.townhalls.presenters", "List speakers for the town hall", "Ver los presentadores de la reunión general", "タウンホールの講演者を見せて"],
+  ["meetings.webinars.sessions", "Which sessions are part of my webinar?", "¿Qué sesiones componen el seminario web?", "ウェビナーのセッション一覧を教えて"],
+  ["people.colleague.directReports", "Who reports directly to a coworker?", "Ver los subordinados directos de mi compañero", "同僚の直属の部下を表示して"],
+  ["teams.pinnedMessages", "Find pinned chat messages in Teams", "Busca los mensajes fijados en el chat de Teams", "Teamsのチャットのピン留めメッセージは？"],
+  ["calendar.personal.attachments", "Show attachments for my calendar event", "Enumera los adjuntos de mi evento del calendario", "自分の予定表のイベントの添付を一覧にして"],
+  ["files.drive.item.children.list", "What is inside a OneDrive folder?", "Muestra el contenido dentro de la carpeta de OneDrive", "OneDriveのフォルダーの中身を表示して"],
+  ["mail.categories.create", "Create a new orange Outlook category named Travel", "Crea una nueva categoría de color naranja en Outlook", "Outlookの分類を新規作成して色はオレンジ"],
+  ["mail.categories.recolor", "Change the color of this Outlook category to blue", "Cambia el color de esta categoría de correo a azul", "このメール分類の色を青に変更して"],
+  ["tasks.planner.addStep", "Add a step called Send to this Planner task", "Añade un paso llamado Enviar a la tarea de Planner", "このPlannerタスクのチェックリストに「発送確認」を追加して"],
+  ["mail.attachments.list", "Before I reply, list attachments on this email", "Antes de responder, enumera los adjuntos de este correo", "返信する前に、このメールの添付ファイルを一覧にして"],
+  ["mail.folders.get", "Show the item count and name of the selected mail folder", "¿Cómo se llama esta carpeta de correo y cuántos mensajes contiene?", "選択したメールフォルダーの名前とメッセージ数を教えて"],
+  ["calendar.places.rooms", "List meeting rooms at the office", "Enumera las salas de reunión", "会議室の一覧を表示して"],
+  ["calendar.places.workspaces", "Show workspaces", "Muestra los espacios de trabajo", "作業スペースを一覧にして"],
+  ["teams.chatTabs", "List the tabs in this Teams chat", "Enumera las pestañas del chat de Teams", "Teamsのチャットのタブを見せて"],
+  ["teams.channelTabs", "Show the tabs for this Teams channel", "Muestra las pestañas del canal de Teams", "Teamsのチャネルのタブを教えて"],
+  ["excel.tables.list", "Which tables are in my Excel workbook?", "¿Qué tablas hay en el libro de Excel?", "Excelブックのテーブルを一覧にして"],
   ["mail.shared.lookup", "Look up a colleague by address for delegated inbox access", "Busca al miembro por correo para acceder al buzón delegado", "代理アクセスする受信トレイのメンバーをメールアドレスで検索して"],
   ["mail.shared.inbox", "Count unread mail in the shared inbox", "¿Cuántos mensajes sin leer hay en el buzón compartido?", "共有受信トレイの未読件数を表示して"],
   ["mail.shared.messages", "List subjects from the delegated inbox", "Dime los asuntos de los mensajes del buzón delegado", "代理アクセス先の受信トレイの件名を一覧で"],
@@ -106,8 +159,8 @@ const reads = [
 test("owner, collection and selected-item requests preserve scope, including with a disabled target", async () => {
   const misses = [];
   const catalog = current("all");
-  for (const [op, ...tasks] of reads) {
-    const right = extraReads.find(c => c.operation.op === op)?.right.id ?? "mail.read";
+  for (const [op, ...tasks] of routed) {
+    const right = [...extraReads, ...extraChanges].find(c => c.operation.op === op)?.right.id ?? "mail.read";
     for (const [i, locale] of ["en", "es", "ja"].entries()) {
       for (const mode of ["on", "off", "hidden"]) {
         const grant = {
@@ -125,10 +178,33 @@ test("owner, collection and selected-item requests preserve scope, including wit
             mode === "off" && !(first.startsWith(right + " ") && first.endsWith(" off")) ||
             mode !== "on" && result.includes(op + "(")) misses.push([op, locale, mode, first.split("(")[0]]);
         if (mode === "hidden") assert.doesNotMatch(result, /intentId| off\n/);
+        if (op === "files.drive.root.byName.get") assert.doesNotMatch(result, /files\.drive\.root\.(?:children|search)/);
         if (op.startsWith("mail.shared.")) assert.doesNotMatch(result, /\nmail\.(?!shared\.)/);
         if (op.startsWith("calendar.personal.named")) assert.doesNotMatch(result, /\ncalendar\.personal\.(?:events?|view|default)\(/);
       }
     }
   }
   assert.equal(misses.length, 0, JSON.stringify(misses));
+});
+
+test("reported content, replacement operands and personal scheduling preserve explicit actions", async () => {
+  for (const [op, ...prompts] of [
+    ["mail.send", "Send an email saying that I reviewed the itinerary", "Envía un correo para decir que revisé el itinerario", "旅程を確認しましたとメールで送信して"],
+    ["calendar.named.appointment", "Make a personal appointment in my other calendar", "Pon una cita en mi otro calendario", "別の予定表に個人の予定を入れて"],
+    ["files.pptx.replaceInRoot", "Replace Red with Blue in a presentation at the OneDrive root", "Reemplaza rojo por azul en la presentación de la raíz de OneDrive", "OneDriveのルートのスライドで赤を青に置き換えて"],
+    ["files.text.createInRoot", "Write a text file at the top of my drive", "Escribe un archivo de texto en la raíz de mi unidad", "OneDriveの直下に新しいテキストファイルを保存して"],
+  ]) {
+    const active = current("all");
+    const denied = current("off");
+    for (const [i, locale] of ["en", "es", "ja"].entries()) {
+      const request = { task: prompts[i], locale };
+      const result = await discovery.discover(active, request, {});
+      assert.ok(result.split("\n")[1].startsWith(op + "("), locale + " " + op);
+      const off = await discovery.discover(denied, request, {});
+      assert.ok(off.split("\n")[1].startsWith(op + " ") && off.split("\n")[1].endsWith(" off"), locale + " " + op);
+      assert.doesNotMatch(off, /intentId|approvalUrl/);
+      const hidden = { ...active, rights: active.rights.filter(r => r.id !== op), eligible: active.eligible.filter(r => r.id !== op) };
+      await assert.rejects(discovery.discover(hidden, request, {}), { code: "unavailable" });
+    }
+  }
 });

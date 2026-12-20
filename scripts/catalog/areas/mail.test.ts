@@ -1,10 +1,11 @@
+import { draftProof, identityLookup } from "../resolution-mail-drafts.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { actions, reviewedActions } from "../../../packages/graph/src/changes/mail-actions.ts";
+import { actions, copy, draftActions, reviewedActions } from "../../../packages/graph/src/changes/mail-actions.ts";
 import { reads } from "../../../packages/graph/src/reads/mail.ts";
 import { resolveSources, trustedChanges, trustedReads, verifyPrerequisites, type Resolution } from "../resolution.ts";
 import { classify, documentationSource, families, type Source } from "../families.ts";
-import { actionResolutions, area, groupResolutions, resolutions, ruleResolution, sharedResolutions } from "./mail.ts";
+import { actionResolutions, area, copyResolution, deltaResolutions, draftResolutions, groupResolutions, resolutions, ruleResolution, sharedResolutions } from "./mail.ts";
 
 function operation(method: string, path: string, pages: string[] = [], version = "beta") {
   const row: Source = {
@@ -133,6 +134,9 @@ test("Mail proofs use named own-mailbox GETs and preserve the documented Inbox a
     "v1.0:api/messagerule-get.md#GET /me/mailFolders/inbox/messageRules/{}",
     "v1.0:api/user-get-mailboxsettings.md#GET /me/mailboxSettings/workingHours",
     "v1.0:api/user-get-mailboxsettings.md#GET /me/mailboxSettings/automaticRepliesSetting",
+    "v1.0:api/mailfolder-delta.md#GET /me/mailFolders/delta",
+    "v1.0:api/message-delta.md#GET /me/mailFolders/{}/messages/delta",
+    "v1.0:api/note-delta.md#GET /me/notes/delta",
   ]);
   assert.deepEqual(resolutions.filter(r => r.kind === "alternate" && r.sourceId.startsWith("beta:api/")).map(r => r.sourceId),
     omissions.map(id => id.replace("v1.0:", "beta:")));
@@ -141,7 +145,8 @@ test("Mail proofs use named own-mailbox GETs and preserve the documented Inbox a
 test("Mail changes require an independent item check except for the two fixed root creations", () => {
   const seen: string[] = [];
   for (const proof of resolutions) {
-    if (proof.kind === "excluded" || proof.effect === "read" || actionResolutions.includes(proof) || proof === ruleResolution) continue;
+    if (proof.kind === "excluded" || proof.effect === "read" || actionResolutions.includes(proof) ||
+        proof === ruleResolution || proof === copyResolution || draftResolutions.includes(proof)) continue;
     assert.equal(proof.effect, "write");
     assert.equal(proof.familyEffect, "write");
     assert.equal(proof.target, "me");
@@ -280,5 +285,75 @@ test("group mail proofs preserve the selected hierarchy and direct issuer on sta
     assert.ok(groupResolutions.some(other => other.kind !== "excluded" && other.kind !== proof.kind &&
       other.path === proof.path && other.projection === proof.projection && other.preconditions === proof.preconditions &&
       other.transportId === proof.transportId && other.documentation === proof.documentation && other.scope === proof.scope));
+  }
+});
+
+test("every mail delta proof binds the reviewed projection and temporary marker policy", () => {
+  assert.equal(deltaResolutions.length, 6);
+  for (const proof of deltaResolutions) {
+    assert.ok(proof.kind === "omission" || proof.kind === "alternate");
+    assert.equal(proof.method, "GET");
+    assert.equal(proof.target, "me");
+    const details = JSON.parse(proof.preconditions);
+    assert.equal(details.mailDeltaMarker, "series-v1");
+    assert.equal(details.mailDelta, true);
+    assert.ok(details.mailDeltaSelect.includes("id"));
+    assert.ok(!details.mailDeltaSelect.includes("body"));
+    if (proof.transportId === "mail.messages.delta") {
+      assert.deepEqual(details.consumes.folderId, { kind: "mail.folder", from: ["mail.folders.get"] });
+    }
+  }
+});
+
+test("copy requires one own-mailbox action with independent source, alias, ancestry and preservation proofs", () => {
+  const proof = copyResolution;
+  assert.ok(resolutions.includes(proof));
+  assert.ok(proof.kind === "selected" && proof.preflights);
+  assert.equal(proof.familyEffect, "copy");
+  assert.equal(operation(proof.method, proof.path, [proof.documentation], proof.version)?.effect, proof.familyEffect);
+  assert.equal(proof.effect, "write");
+  assert.equal(proof.method, "POST");
+  assert.equal(proof.target, "me");
+  assert.equal(proof.scope, "Mail.ReadWrite");
+  assert.equal(proof.path, "/me/messages/{message-id}/copy");
+  assert.equal(proof.sourceId, "v1.0:me.messages.message.copy");
+  const [candidate] = trustedChanges([copy], []);
+  assert.ok(candidate);
+  assert.deepEqual(candidate.preflights.map(r => r.id), proof.preflights.map(r => r.transportId));
+  assert.deepEqual(proof.preflights.map(r => r.sourceId), ["v1.0:me.GetMessages",
+    "v1.0:me.GetMailFolders", "v1.0:me.GetMailFolders", "v1.0:me.GetMailFolders", "v1.0:me.GetMessages"]);
+  const checks = proof.preflights.map(r => JSON.parse(r.preconditions));
+  assert.deepEqual(checks.map(c => c.alias), [undefined, "msgfolderroot", "deleteditems", undefined, undefined]);
+  assert.equal(checks[3].bound, 12);
+  assert.equal(checks[4].after, 201);
+  assert.equal(checks[4].unchanged, true);
+});
+
+test("draft actions prove every auxiliary check and never alias an immediate reply or forward", () => {
+  const selected = trustedChanges(draftActions, []);
+  assert.equal(selected.length, 2);
+  verifyPrerequisites(selected);
+  for (const transport of selected) {
+    const action = draftProof(transport);
+    const proof = draftResolutions.find(r => r.sourceId === action.sourceId);
+    assert.ok(proof && resolutions.includes(proof) && proof.kind === "selected");
+    assert.equal(proof.familyEffect, "draft");
+    assert.equal(operation(proof.method, proof.path, [proof.documentation], proof.version)?.effect, "draft");
+    assert.deepEqual(proof.preflights?.map(p => p.sourceId), action.checks.map(c => c.sourceId));
+    assert.throws(() => draftProof({ ...transport, path: transport.path.replace("createForward", "forward")
+      .replace("createReplyAll", "replyAll") }));
+    for (const index of transport.preflights.keys()) {
+      const preflights = transport.preflights.map((entry, i) => i !== index ? entry : { ...entry, preconditions: "{}" });
+      const preconditions = JSON.stringify({ ...JSON.parse(transport.preconditions), preflights });
+      assert.throws(() => draftProof({ ...transport, preconditions, preflights }));
+    }
+  }
+  const identity: Source = { id: "v1.0:me.user.GetUser", version: "v1.0", kind: "operation", method: "GET", path: "/me",
+    operationId: "me.user.GetUser", topic: "Sign-in", subgroup: "/me", documentation: ["user-get"],
+    scopes: ["User.Read"], body: false, selector: "me", grouped: [], parameters: [], unusual: false };
+  assert.equal(identityLookup([identity]).source, identity);
+  assert.throws(() => identityLookup([identity, identity]));
+  for (const patch of [{ path: "/users/{user-id}" }, { topic: "Mail" }, { scopes: ["User.Read.All"] }, { body: true }]) {
+    assert.throws(() => identityLookup([{ ...identity, ...patch }]));
   }
 });

@@ -18,11 +18,12 @@ export async function picker(t, browser, options = {}) {
     rights = sampleRights, viewport = desktop, colorScheme = "light", javaScriptEnabled = true,
     name = "Alex Morgan", pending = [], ferry = false, locale = "en-US",
   } = options;
+  const client = options.connectionCheck ? { client_id: issuer + "/clients/connection-check.json" } : {};
   const f = fixture(t);
   t.after(() => f.db.db.close());
   const scopes = [...new Set([...(ferry ? [] : baseScopes), ...rights.flatMap(right => right.scopes)])];
   Object.assign(f.tenant, {
-    label: "Example Organization", rights: options.permitted ?? rights.map(right => right.id),
+    label: options.organization ?? "Example Organization", rights: options.permitted ?? rights.map(right => right.id),
     reviewed: scopes, approved: scopes.filter(scope => !pending.includes(scope)),
   });
   if (!ferry) {
@@ -43,6 +44,10 @@ export async function picker(t, browser, options = {}) {
     viewport, colorScheme, javaScriptEnabled, isMobile: viewport.width < 500, reducedMotion: "reduce", locale,
   });
   page.setDefaultTimeout(4000);
+  if (options.fontSize) {
+    const session = await page.context().newCDPSession(page);
+    await session.send("Page.setFontSizes", { fontSizes: { standard: options.fontSize } });
+  }
   if (options.blockStorage) await page.addInitScript(() => {
     Object.defineProperty(window, "localStorage", { get() { throw new DOMException("Denied", "SecurityError"); } });
   });
@@ -61,7 +66,7 @@ export async function picker(t, browser, options = {}) {
       if (options.exchange && url.searchParams.has("code")) {
         assert.equal(url.searchParams.get("state"), auth.state);
         assert.equal(url.searchParams.get("iss"), issuer);
-        const response = await f.exchange(url.searchParams.get("code"));
+        const response = await f.exchange(url.searchParams.get("code"), client);
         assert.equal(response.status, 200);
         result = (await response.json()).access_token;
         return new Response("Connected");
@@ -74,10 +79,10 @@ export async function picker(t, browser, options = {}) {
     if (prior && url.pathname === "/authorize") return broker.authorizeReplacement(request, prior);
     return broker.fetch(request);
   });
-  const start = () => page.goto(issuer + "/authorize?" + new URLSearchParams(auth));
+  const start = () => page.goto(issuer + "/authorize?" + new URLSearchParams({ ...auth, ...client }));
   await start();
   const intro = await page.locator("main").innerText();
-  assert.ok(intro.includes(ferry ? "Sample Workspace" : product) && intro.includes("Codex"));
+  assert.ok(intro.includes(ferry ? "Sample Workspace" : product) && intro.includes(options.connectionCheck ? "Connection check" : "Codex"));
   if (!ferry && locale === "en-US") assert.ok(intro.includes(summary));
   if (!ferry) {
     const byLocale = { "en-US": "For Microsoft 365", "es-ES": "Para Microsoft 365", "ja-JP": "Microsoft 365 向け" };
@@ -95,6 +100,10 @@ export async function picker(t, browser, options = {}) {
       const grant = await f.call(result);
       assert.equal(grant.status, 200);
       return grant.json();
+    },
+    async disconnected() {
+      assert.ok(prior);
+      assert.equal((await f.call(prior)).status, 401);
     },
     async reconnect() {
       assert.ok(result);

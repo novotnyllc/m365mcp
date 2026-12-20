@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { smtp } from "./calendar-guard.ts";
 import type { ReadSpec } from "./contracts.ts";
 import { GraphError, object } from "./mail.ts";
 import { identifiers, type Fields } from "./projection.ts";
@@ -91,9 +92,28 @@ type Guard = {
   check?(data: Row, args: Row, mail: string): void;
 };
 
+function entity(row: unknown, type: string): row is Row {
+  return object(row) && (row["@odata.type"] === undefined || row["@odata.type"] === "#microsoft.graph." + type) &&
+    !["@odata.nextLink", "@odata.deltaLink", "@removed", "error", "value"].some(key => Object.hasOwn(row, key));
+}
+
+// Manager and directReports can also return organizational contacts and
+// limited-information stubs. A user label conveys no membership or authority.
+// Filter only after validating the raw page size and continuation.
+export function reportingUsers(rows: unknown[], target: unknown, single: boolean) {
+  const visible = rows.filter(row => {
+    if (!entity(row, "user") || !row["@odata.type"]) return false;
+    if (row.id !== undefined && (typeof row.id !== "string" || !identifiers.guid.safeParse(row.id).success ||
+        row.id.toLowerCase() === String(target).toLowerCase())) throw new GraphError("provider_error");
+    if (row.mail != null && !smtp.safeParse(row.mail).success) throw new GraphError("provider_error");
+    return row.mail != null || typeof row.displayName === "string" && row.displayName.trim() !== "";
+  });
+  if (single && !visible.length) throw new GraphError("unavailable");
+  return visible;
+}
+
 function checkedFolder(row: Row, expected: unknown) {
-  if (!identifiers.id.safeParse(expected).success || row.id !== expected ||
-      ["@odata.nextLink", "@odata.deltaLink", "@removed", "error", "value"].some(key => Object.hasOwn(row, key))) {
+  if (!entity(row, "contactFolder") || !identifiers.id.safeParse(expected).success || row.id !== expected) {
     throw new GraphError("unavailable");
   }
 }
@@ -126,6 +146,10 @@ export function sharedPeople(spec: ReadSpec): Guard {
   return {
     helpers: [{ operationId: folder.operationId, method: "GET", version: folder.version, path: folder.path,
       documentation, scope: folder.scope, authority: "people.shared.folder", body: null, select: ["id"], consumer: spec.operationId }],
+    check(data) {
+      const rows = spec.paging === "single" ? [data] : data.value;
+      if (!Array.isArray(rows) || rows.some(row => !entity(row, "contact"))) throw new GraphError("unavailable");
+    },
     async probe(args, _mail, get) {
       const user = identifiers.guid.safeParse(args.userId);
       const id = identifiers.id.safeParse(args.folderId);

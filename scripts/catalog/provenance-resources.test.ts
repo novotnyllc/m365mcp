@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { classify, documentationSource } from "./families.ts";
 import { area } from "./areas/files.ts";
-import { calendarEvidence, ownRootEvidence, placeEvidence, messageAttachmentEvidence, sharedInboxEvidence, noteEvidence, resourceEvidence, siteEvidence } from "./provenance-resources.ts";
+import { calendarEvidence, reminderEvidence, ownRootEvidence, placeEvidence, messageAttachmentEvidence, sharedInboxEvidence, noteEvidence, resourceEvidence, siteEvidence } from "./provenance-resources.ts";
 import type { Source } from "./families.ts";
 
 const root = "/drives/{drive-id}/root/children";
@@ -166,4 +166,23 @@ test("the own-drive root example cannot grant arbitrary drive, path or alternate
   }
   assert.throws(() => ownRootEvidence(page, { ...evidence, sources: [source] }));
   assert.throws(() => ownRootEvidence(page, { ...evidence, pageScopes: new Map([["beta:api/driveitem-get.md", ["Files.Read"]]]) }));
+});
+
+test("reminders require a quoted /me HTTP example, literal argument case and version-local delegated permission", () => {
+  for (const v of ["v1.0", "beta"]) {
+    const page = ['|startDateTime|String|ISO 8601 format|', '|endDateTime|String|ISO 8601 format|',
+      '# [HTTP](#tab/http)', '<!-- {', '  "blockType": "request",', '  "name": "user_reminderview"', '}-->',
+      '```msgraph-interactive', 'GET https://graph.microsoft.com/' + v +
+        "/me/reminderView(startDateTime='2017-06-05T10:00:00.0000000',endDateTime='2017-06-11T11:00:00.0000000')", '```'].join("\n");
+    const key = v + ":api/user-reminderview.md";
+    const evidence = { sources: [], pageScopes: new Map([[key, ["Calendars.ReadBasic"]]]) };
+    const { source } = reminderEvidence(v, page, evidence);
+    assert.equal(source.id, key + "#GET /me/reminderView(startDateTime='{}',endDateTime='{}')");
+    for (const invalid of [page + page, page.replace("/me/", "/users/{id}/"), page.replace(v + "/me/", "wrong/me/"),
+      page.replace("(startDateTime", "(StartDateTime"), page.replace("='2017", "=2017"), page.replace("ISO 8601", "other")]) {
+      assert.throws(() => reminderEvidence(v, invalid, evidence));
+    }
+    assert.throws(() => reminderEvidence(v, page, { ...evidence, sources: [source] }));
+    assert.throws(() => reminderEvidence(v, page, { ...evidence, pageScopes: new Map([[key, ["Calendars.Read"]]]) }));
+  }
 });

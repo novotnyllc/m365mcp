@@ -2,13 +2,16 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { fixture } from "@m365mcp/broker/test/flow.mjs";
 import { extraReads } from "@m365mcp/graph/src/registry.ts";
-import { calendarMemberLookup, sharedCalendarReads } from "@m365mcp/graph/src/reads/calendar-shared.ts";
+import { calendarMemberLookup, pendingSharedCalendarReads, sharedCalendarReads } from "@m365mcp/graph/src/reads/calendar-shared.ts";
 import { memberLookup as peopleMemberLookup, sharedPeopleReads } from "@m365mcp/graph/src/reads/people-shared.ts";
+import { release } from "../src/release-selection.ts";
 import { programSupported } from "../src/program-policy.ts";
 import { calculations, selections } from "@m365mcp/graph/src/reads/excel.ts";
 import { officeReads, rootSearch, textRange } from "@m365mcp/graph/src/reads/files.ts";
-import { groupMailReads, groupMembership } from "@m365mcp/graph/src/reads/mail-groups.ts";
-import { profileReads } from "@m365mcp/graph/src/reads/people-profile.ts";
+import { mailDeltaReads } from "@m365mcp/graph/src/reads/mail-delta.ts";
+import { groupMailReads, groupMembership, groupDirectoryReads } from "@m365mcp/graph/src/reads/mail-groups.ts";
+import { contactDetails } from "@m365mcp/graph/src/reads/people.ts";
+import { profileReads, profileSelectors, profileVisibility } from "@m365mcp/graph/src/reads/people-profile.ts";
 import { membershipPlans, personalActivity } from "@m365mcp/graph/src/reads/tasks.ts";
 import { memberLookup, sharedInboxReads } from "@m365mcp/graph/src/reads/mail-shared.ts";
 import { eventReadContracts } from "@m365mcp/graph/src/reads/meetings.ts";
@@ -59,7 +62,7 @@ test("all registered reads retain exact authority and localized labels without e
   assert.equal(html.match(/name="right"/g)?.length, rights.length + registered.length);
   assert.equal(html.match(/data-access="read"/g)?.length, registered.filter(r => !r.readChoice.separate).length + 1);
   assert.ok(html.includes('data-access="individual" name="right" value="mail.send"'));
-  assert.ok(!html.includes(" checked"));
+  assert.doesNotMatch(html, /<input\b[^>]*\schecked(?=[\s=/>])/i);
   assert.ok(!select(rights).includes('value="teams.joined"'));
 });
 
@@ -174,7 +177,7 @@ test("organization-wide permissions require separate consent even beside ordinar
     for (const right of separate) {
       assert.ok(choices.includes(`data-access="individual" name="right" value="${right.id}"`));
     }
-    assert.ok(!choices.includes(" checked"));
+    assert.doesNotMatch(choices, /<input\b[^>]*\schecked(?=[\s=/>])/i);
     assert.ok(!choices.includes(broader));
     assert.match(describeChoice(separate[0], language).description, /all user profiles|toda la organización|組織全体/);
     const [photo] = pick("people.profile.image");
@@ -485,7 +488,7 @@ test("Teams rosters and message lists do not authorize presence or any of the th
   assert.deepEqual((await (await f.call(grant.access_token)).json()).rights.sort(), ids.sort());
 });
 
-test("Teams tab settings remain outside the two separate names-only options", () => {
+test("Teams tab settings remain outside the two separate tab reference options", () => {
   const tabs = pick("teams.chatTabs", "teams.channelTabs");
   const chatViews = pick("teams.chatViews", "teams.chat", "teams.pinnedMessages", ...tabs.map(row => row.id));
   const viewsOnly = select(chatViews);
@@ -498,6 +501,7 @@ test("Teams tab settings remain outside the two separate names-only options", ()
       assert.ok(html.includes(`value="${right.id}"`) && !html.includes(`value="${right.id}" checked`));
       const { description } = describeChoice(right, language);
       assert.match(description, /settings|configuraciones|設定/);
+      assert.match(description, /protected references|referencias protegidas|保護された参照/);
       assert.ok(html.includes(description));
     }
   }
@@ -582,7 +586,7 @@ test("organizer and co-organizer meeting permissions preserve every separate att
   assert.equal(rows.length, 22);
   for (const language of ["en", "es", "ja"]) {
     const html = select(rows, { language });
-    assert.doesNotMatch(html, /data-preset=| checked/);
+    assert.doesNotMatch(html, /data-preset=|<input\b[^>]*\schecked(?=[\s=/>])/i);
     for (const right of rows) {
       assert.ok(right.readChoice.separate);
       assert.equal(right.readChoice.topic, "meetings.events");
@@ -675,7 +679,7 @@ test("adding new Planner sources retires all four old descendant grants, includi
 });
 
 test("delegated calendar and people permissions require their own member and resource checks", async t => {
-  const contracts = [calendarMemberLookup, ...sharedCalendarReads, peopleMemberLookup, ...sharedPeopleReads];
+  const contracts = [calendarMemberLookup, ...sharedCalendarReads, ...pendingSharedCalendarReads, peopleMemberLookup, ...sharedPeopleReads];
   assert.ok(!contracts.some(programSupported));
   const choices = readChoices(contracts);
   const ids = [calendarMemberLookup.right.id, peopleMemberLookup.right.id];
@@ -689,13 +693,21 @@ test("delegated calendar and people permissions require their own member and res
       if (language !== "en") assert.notEqual(description, row.description);
       if (ids.includes(row.id)) assert.match(description, /all user profiles|todos los perfiles|全員のプロフィール/);
       if (row.id.startsWith("calendar.shared.event")) assert.match(description, /confidential|confidenciales|社外秘/);
-      if (row.id === "people.colleague.photo") assert.match(description, /dimensions|dimensiones|縦横/);
+      if (pendingSharedCalendarReads.some(r => r.right.id === row.id)) {
+        assert.match(description, /31.*(?:confidential|confidenciales|社外秘)/);
+        assert.deepEqual(row.scopes, ["Calendars.Read.Shared"]);
+      }
+      if (row.id === "people.colleague.photo") {
+        assert.match(description, /dimensions|dimensiones|縦横/);
+        assert.match(description, /administrator|administrador|管理者/i);
+      }
     }
   }
   const f = configure(t, choices);
   for (const denied of [
     [ids[0], "people.colleague.manager"], [ids[1], "calendar.shared.primary"],
     [...ids, "calendar.shared.event"], [...ids, "people.shared.contact"],
+    [ids[0], "calendar.shared.view"], [ids[0], "calendar.shared.primary", "calendar.shared.instances"],
   ]) {
     const draft = await f.review(denied);
     assert.ok((await draft.text()).includes('role="alert"'));
@@ -711,12 +723,13 @@ test("group mail and Planner history require explicit consent with direct member
   const choices = readChoices(contracts);
   for (const language of ["en", "es", "ja"]) {
     const html = select(choices, { language });
-    assert.doesNotMatch(html, /data-preset=| checked/);
+    assert.doesNotMatch(html, /data-preset=|<input\b[^>]*\schecked(?=[\s=/>])/i);
     for (const row of choices) {
       assert.ok(row.readChoice.separate);
       const { description } = describeChoice(row, language);
       assert.ok(html.includes(description), row.id);
       if (row === choices[0]) assert.match(description, /directly|directamente|直接/);
+      if (row.id.startsWith("mail.groups.")) assert.match(description, /administrator|administrador|管理者/i);
       if (row.scopes.includes("Group-Conversation.Read.All")) {
         assert.match(description, /broader|más amplio|幅広い/);
         if (row.readChoice.content) assert.match(description, /untrusted|confianza|信頼/);
@@ -747,7 +760,7 @@ test("profile history, location, notes and each visibility check require separat
   assert.ok(!profileReads.some(programSupported));
   for (const language of ["en", "es", "ja"]) {
     const html = select(choices, { language });
-    assert.doesNotMatch(html, /data-preset=| checked/);
+    assert.doesNotMatch(html, /data-preset=|<input\b[^>]*\schecked(?=[\s=/>])/i);
     for (const row of choices) {
       assert.ok(row.readChoice.separate);
       const { description } = describeChoice(row, language);
@@ -766,4 +779,222 @@ test("profile history, location, notes and each visibility check require separat
   assert.match(await (await f.review(ids)).text(), /role="alert"/);
   const grant = await f.connect([ids[0]]);
   assert.deepEqual((await (await f.call(grant.access_token)).json()).rights, [ids[0]]);
+});
+
+test("personal labels and visibility require independent, exactly matched references", async t => {
+  const additions = [...profileSelectors, ...profileVisibility, ...contactDetails];
+  assert.equal(additions.length, 29);
+  assert.ok(!additions.some(programSupported));
+  const rows = pick(...additions.map(c => c.right.id));
+  const selected = ["people.profile.names", "people.profile.phones", "people.profile.emails"];
+  for (const row of rows) {
+    assert.ok(row.readChoice.separate, row.id);
+    assert.equal(new Set(["en", "es", "ja"].map(lang => describeChoice(row, lang).description)).size, 3);
+    if (!row.id.endsWith(".visibility")) continue;
+    const base = row.id.slice(0, -".visibility".length);
+    assert.deepEqual(row.requiresAny, [[base + ".select"]]);
+    const original = extraReads.find(c => c.right.id === base);
+    assert.ok(original && !original.references?.produces);
+    assert.doesNotMatch(select(pick(base, row.id)), /value="[^"]+\.visibility"/);
+  }
+  const f = configure(t, [...pick(...selected), ...rows.filter(row => row.id.startsWith("people.profile."))]);
+  const wrong = await f.review([...selected, "people.profile.names.select", "people.profile.phones.visibility"]);
+  assert.match(await wrong.text(), /role="alert"/);
+  const grant = await f.connect(selected);
+  assert.deepEqual((await (await f.call(grant.access_token)).json()).rights.sort(), selected.toSorted());
+});
+
+test("direct membership cannot enable rosters or change history, and protected folder checks stay mandatory", async t => {
+  const additions = [...groupDirectoryReads, ...mailDeltaReads];
+  assert.equal(additions.length, 6);
+  assert.ok(!additions.some(programSupported));
+  const rows = pick(...additions.map(c => c.right.id));
+  for (const row of rows) {
+    assert.ok(row.readChoice.separate);
+    for (const lang of ["en", "es", "ja"]) {
+      const { description } = describeChoice(row, lang);
+      if (row.id.endsWith(".delta")) {
+        assert.match(description, /ten minutes|10 minutos|10 分/);
+        if (row.id !== "mail.folders.delta") assert.match(description, /untrusted|confianza|信頼/);
+      } else assert.deepEqual(row.requiresAny, [[groupMembership.right.id]]);
+    }
+  }
+  const member = groupMembership.right.id;
+  const f = configure(t, registered);
+  for (const ids of [["mail.groups.owners"], [member, "mail.messages.delta"]]) {
+    assert.match(await (await f.review(ids)).text(), /role="alert"/);
+  }
+  const grant = await f.connect([member]);
+  assert.deepEqual((await (await f.call(grant.access_token)).json()).rights, [member]);
+});
+
+test("issuing protected tab references requires fresh consent even when the underlying scope stays the same", async t => {
+  const limits = new Map([
+    ["teams.chatTabs", "NA2cu8NDUfHvyw7flbAd-el8vnG3WSZBSUpDxOlnnM4"],
+    ["teams.channelTabs", "YrxTVdHTfIqqnhb1rNozkpcFytp035rMIc-CeQ6I_YQ"],
+  ]);
+  const parents = ["teams.joined", "teams.channels", "teams.chats"];
+  const ids = [...parents, ...limits.keys()];
+  const current = pick(...ids, "teams.primaryChannel");
+  const prior = current.map(r => limits.has(r.id) ? { ...r, revision: "1", limits: limits.get(r.id) } : r);
+  const f = configure(t, prior);
+  const original = await f.connect(ids);
+  const inspect = async grant => (await (await f.call(grant.access_token)).json()).rights.sort();
+  assert.deepEqual(await inspect(original), ids.toSorted());
+  f.options.rights = current;
+  f.restart();
+  assert.deepEqual(await inspect(original), parents.toSorted());
+  const fresh = await f.connect(ids);
+  assert.deepEqual(await inspect(fresh), ids.toSorted());
+  f.options.rights = prior;
+  f.restart();
+  assert.deepEqual(await inspect(original), parents.toSorted());
+  assert.deepEqual(await inspect(fresh), parents.toSorted());
+});
+
+const byName = "files.drive.root.byName.get";
+const rootLookup = ["files.drives.list", "files.drive.root.get", byName];
+const rootList = "files.drive.root.children.list";
+const fileCatalog = [...release.rights, ...release.programRights].filter(row => row.id.startsWith("files."));
+
+test("exact name lookup needs no directory listing, while file programs still do", async t => {
+  const named = [...rootLookup, "files.drive.item.get", "files.document.docx", "files.docx.replaceInRoot"];
+  const direct = fileCatalog.filter(r => named.includes(r.id));
+  assert.ok(release.canRead({ rights: direct }, byName));
+  assert.ok(release.canPropose({ rights: direct }, "files.docx.replaceInRoot"));
+  assert.ok(!release.canRead({ rights: direct }, rootList));
+  assert.ok(!release.canRead({ rights: direct }, "files.textRange"));
+  assert.ok(!release.canPropose({ rights: direct }, "files.docx.createInRoot"));
+  const [entry] = pick(byName);
+  assert.deepEqual(entry.requiresAny, [[rootLookup[0]], [rootLookup[1]]]);
+  assert.equal(entry.readChoice.separate, true);
+  const programs = fileCatalog.filter(r => ["files.document.programs", "files.drive.programs"].includes(r.id));
+  assert.equal(programs.length, 2);
+  const f = configure(t, fileCatalog);
+  for (const program of programs) {
+    assert.deepEqual(program.requiresRights, [rootList]);
+    const incomplete = await f.review([...named, program.id]);
+    assert.ok((await incomplete.text()).includes('role="alert"'));
+    assert.equal(release.allowedPrograms({ rights: [...direct, program] }).size, 0);
+    assert.ok(!select(fileCatalog.filter(r => r.id !== rootList)).includes(`value="${program.id}"`));
+  }
+  for (const [language, warning] of [["en", /Exact-name lookups/], ["es", /por nombre exacto/], ["ja", /完全一致検索/]]) {
+    const html = select(fileCatalog, { language, selected: rootLookup.slice(0, 2) });
+    const impact = describeChoice(entry, language).description;
+    assert.match(impact, /TXT.*DOCX.*PPTX.*XLSX.*JavaScript/);
+    assert.ok(html.includes(impact) && !html.includes(`value="${byName}" checked`));
+    for (const program of programs) {
+      const description = describeChoice(program, language).description;
+      assert.match(description, warning);
+      assert.ok(html.includes(description));
+    }
+  }
+  const grant = await f.connect(named);
+  assert.deepEqual((await (await f.call(grant.access_token)).json()).rights.sort(), named.toSorted());
+});
+
+test("changing file reference producers retires old consumer and topic grants across upgrade and rollback", async t => {
+  const old = new Map([
+    ["files.drive.item.get", ["1", "J2NykW9b1Og5KaCkeuRTF3LfAyFEvsAX61Dk71saJuY"]],
+    ["files.textRange", ["1", "wDoIRkVwsCLb6bvkPOCgAbZsUpwaG3VG_YsTVgNpf7Y"]],
+    ["files.document.docx", ["1", "sCV6HjPzJWeY7O-pTKV7XLzgIKE0rmkRPZat_ma5kMs"]],
+    ["files.document.pptx", ["1", "47TmS8dW2IFA1mtVmH4OgZElvAobPfiv5MIW1JC3zvU"]],
+    ["files.document.xlsx", ["1", "A85ZYaQXRszRygo-35zsSqCTtVsOQafV0MGW6avTZdE"]],
+    ["files.text.replaceInRoot", ["5", "4Nxt93kvDutHylPj1W02EMK9qtuoDxBpOQfOOEc6azo"]],
+    ["files.docx.replaceInRoot", ["5", "pqPCA2f4UwmeZefZ9Bxv-DQ2SkCQN6ZIQFLpFyC8L-4"]],
+    ["files.pptx.replaceInRoot", ["5", "YkCYMe3jvDzD8Bxu2YdVjGvY4mA6Ek4mURgPRzDCAnI"]],
+    ["files.drive.programs", ["oJ0Cd1mU0F-UEIj824bnqHetNq1mJIN-UgWRrTEt-3U"]],
+    ["files.document.programs", ["-PverYgD1XbyUG9aaibqOzeRFd2JTXCnNvWXW5G5GwI"]],
+  ]);
+  const retained = [rootLookup[0], rootLookup[1], rootList, "files.drives.programs"];
+  const ids = [...retained, ...old.keys()];
+  const prior = fileCatalog.filter(r => r.id !== byName).map(right => {
+    const pair = old.get(right.id);
+    if (!pair) return right;
+    return { ...right, revision: pair[0], limits: pair[1], requiresRights: right.mode ? undefined : right.requiresRights,
+      requiresAny: right.requiresAny.map(group => group.filter(id => id !== byName)) };
+  });
+  const f = configure(t, prior);
+  const inspect = async grant => (await (await f.call(grant.access_token)).json()).rights.sort();
+  const original = await f.connect(ids);
+  assert.deepEqual(await inspect(original), ids.toSorted());
+  f.options.rights = fileCatalog;
+  f.tenant.rights = fileCatalog.map(right => right.id);
+  f.restart();
+  assert.deepEqual(await inspect(original), retained.toSorted());
+  const fresh = await f.connect([...ids, byName]);
+  assert.deepEqual(await inspect(fresh), [...ids, byName].sort());
+  f.options.rights = prior;
+  f.tenant.rights = prior.map(right => right.id);
+  f.restart();
+  assert.deepEqual(await inspect(original), retained.toSorted());
+  assert.deepEqual(await inspect(fresh), retained.toSorted());
+});
+
+const sheets = "excel.worksheets.list";
+const addSheet = "excel.worksheets.add";
+const postComment = "excel.comments.create";
+const bookActions = [sheets, addSheet, postComment];
+
+test("an exact workbook lookup allows only the three selected Excel consumers", async t => {
+  const catalog = release.rights.filter(r => r.id.startsWith("excel.") || rootLookup.includes(r.id));
+  const requiringName = catalog.filter(r => r.requiresAny?.some(group => group.includes(byName)));
+  assert.deepEqual(requiringName.map(r => r.id).sort(), bookActions.toSorted());
+  const selected = (...ids) => ({ rights: catalog.filter(r => ids.includes(r.id)) });
+  const grant = selected(...rootLookup, ...bookActions);
+  assert.equal(release.canRead(grant, sheets), true);
+  assert.equal(release.canPropose(grant, postComment), true);
+  assert.equal(release.canPropose(selected(...rootLookup, addSheet), addSheet), true);
+  assert.equal(release.canPropose(selected(...rootLookup, postComment), postComment), false);
+  assert.equal(release.canPropose(selected(...rootLookup, sheets)), false);
+  for (const required of rootLookup) {
+    const missing = { rights: grant.rights.filter(r => r.id !== required) };
+    assert.equal(release.canRead(missing, sheets), false);
+    assert.equal(release.canPropose(missing), false);
+  }
+  const all = { rights: [...catalog, ...release.programRights] };
+  for (const { id } of catalog.filter(r => r.id.startsWith("excel.") && r.effect === "read"))
+    assert.equal(release.canRead(all, id), id === sheets, id);
+  for (const id of [byName, ...bookActions]) assert.ok(!release.allowedPrograms(all).has(id));
+  const f = configure(t, catalog);
+  const consent = await f.review([...rootLookup, postComment]);
+  assert.ok((await consent.text()).includes('role="alert"'));
+  for (const id of [sheets, addSheet]) {
+    const ids = [...rootLookup, id];
+    const grant = await f.connect(ids);
+    assert.deepEqual((await (await f.call(grant.access_token)).json()).rights.sort(), ids.toSorted());
+  }
+});
+
+test("upgrades and rollbacks retire only the three changed Excel authorities", async t => {
+  const old = new Map([
+    [sheets, "2yU38Iyz44JRZ6FYHRs0XUemjMrtu70xn4AA2iuawUw"],
+    [postComment, "lpOC5EaNY0kcaosLfCwUTlCGQMSt-JAdqTF8JoamIEI"],
+    [addSheet, "chIpF7UziK4QqcAiW8QC6A4GbxtLAq9c6U4to-Gx1bA"],
+  ]);
+  const kept = [...rootLookup, rootList, "excel.tables.list"];
+  const ids = [...kept, ...bookActions];
+  const current = release.rights.filter(r => ids.includes(r.id));
+  const previous = current.map(right => {
+    const limits = old.get(right.id);
+    if (!limits) return right;
+    return { ...right, revision: "1", limits,
+      requiresAny: right.requiresAny.map(group => group.filter(source => source !== byName)) };
+  });
+  const f = configure(t, previous);
+  const inspect = async grant => (await (await f.call(grant.access_token)).json()).rights.sort();
+  const original = await f.connect(ids);
+  assert.deepEqual(await inspect(original), ids.toSorted());
+  f.options.rights = current;
+  f.restart();
+  assert.deepEqual(await inspect(original), kept.toSorted());
+  const renewed = await f.connect(ids);
+  assert.deepEqual(await inspect(renewed), ids.toSorted());
+  f.options.rights = previous;
+  f.restart();
+  assert.deepEqual(await inspect(renewed), kept.toSorted());
+  assert.deepEqual(await inspect(original), kept.toSorted());
+  f.options.rights = current;
+  f.restart();
+  assert.deepEqual(await inspect(renewed), kept.toSorted());
 });

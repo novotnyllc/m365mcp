@@ -1,8 +1,17 @@
-import { calendarDelegation, contactDelegation, sharedCalendar, sharedContacts } from "./catalog/provenance-delegated.ts";
+import { sdkReadEvidence, sdkReadSamples } from "./catalog/provenance-sdk-reads.ts";
+import { heldDriveWorkbooks } from "./catalog/resolution-drive-workbook.ts";
+import { driveSamples, driveWorkbookEvidence } from "./catalog/provenance-drive-workbook.ts";
+import { librarySources } from "./catalog/resolution-libraries.ts";
+import { assertEligibleCounterparts } from "./catalog/eligibility.ts";
+import { calendarDelegation, calendarWindowDelegation, contactDelegation, sharedCalendar, sharedContacts } from "./catalog/provenance-delegated.ts";
 import { reviewedVersions } from "./catalog/resolution-versions.ts";
-import { selfEvidence } from "./catalog/provenance-self.ts";
+import { chatSelfEvidence, selfEvidence } from "./catalog/provenance-self.ts";
 import { modelIndex } from "./catalog/provenance-models.ts";
 import assert from "node:assert/strict";
+import { assertAdministrativeModels } from "./catalog/areas/cross-workload.metadata.ts";
+import { callDelegationNotice } from "./catalog/areas/cross-workload.evidence.ts";
+import { draftReferences } from "./catalog/resolution-mail-drafts.ts";
+import { copyAliases } from "./catalog/resolution-copy.ts";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
@@ -11,9 +20,9 @@ import { join } from "node:path";
 import { projectionIndex, type ProjectionIndex } from "./catalog/provenance-projection.ts";
 import { functionSchema, functionEvidence } from "./catalog/provenance-functions.ts";
 import { documentationSource, families, type Area, type Evidence, type Source } from "./catalog/families.ts";
-import { extraChanges, evidenceReads } from "../packages/graph/src/registry.ts";
+import { evidenceChanges, evidenceReads } from "../packages/graph/src/registry.ts";
 import { resolvePending, resolveSources, trustedChanges, trustedReads, verifyCoverage, verifyPrerequisites, type Resolution } from "./catalog/resolution.ts";
-import { calendarEvidence, ownRootEvidence, placeEvidence, messageAttachmentEvidence, sharedInboxEvidence, noteEvidence, resourceEvidence, siteEvidence } from "./catalog/provenance-resources.ts";
+import { calendarEvidence, reminderEvidence, ownRootEvidence, placeEvidence, messageAttachmentEvidence, sharedInboxEvidence, noteEvidence, resourceEvidence, siteEvidence } from "./catalog/provenance-resources.ts";
 import { comparisons, entryPoints, reviewGroups } from "./catalog/resolution-groups.ts";
 import { provenance } from "./catalog/provenance.ts";
 import { scope } from "./catalog/scope.ts";
@@ -109,11 +118,12 @@ const pathProperties = new Set(["description", "summary", "parameters", "servers
 export function inventory(
   version: string, yaml: string, pages: Map<string, string>, policy: Policy,
   emit: (row: object) => void, includes = new Map<string, string>(), rows: Row[] = [], gaps: Gap[] = [],
-  pendingSources?: Evidence, projections?: ProjectionIndex,
+  pendingSources?: Evidence, projections?: ProjectionIndex, metadataRevision?: string,
 ) {
   const document = object(load(yaml, { schema: JSON_SCHEMA }));
   assert.equal(object(document.info).version, version);
   const paths = object(document.paths);
+  if (metadataRevision !== undefined) assertAdministrativeModels(version, metadataRevision, yaml, paths, object(object(document.components).schemas));
   const models = modelIndex(paths, document.components);
   const selected = policy.selected.filter(s => s.version === version);
   selected.forEach(checkPurpose);
@@ -168,7 +178,10 @@ export function inventory(
         Array.isArray(value) ? value.map(p => object(p).name ?? object(p).$ref) : []);
       const body = Boolean(object(operation).requestBody);
       emit({ ...row, purpose: allow?.purpose, documentation: evidence, parameters, body });
-      const auxiliary = allow?.purpose === "mail-effect" && method === "GET" && operationId === "me.GetMailFolders";
+      const auxiliary = version === "v1.0" && method === "GET" && (
+        (allow?.purpose === "sign-in" && operationId === "me.user.GetUser") ||
+        (allow?.purpose === "mail-effect" && operationId === "me.GetMailFolders") ||
+        (allow?.purpose === "mail" && operationId === "me.GetMessages"));
       const sink = status === "review" ? pendingSources?.sources : auxiliary ? pendingSources?.auxiliary : undefined;
       if (sink) {
         assert(parameters.every(p => typeof p === "string"), "invalid parameter evidence");
@@ -259,16 +272,29 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
     "pending sources changed, review family membership");
   const resources = versions.map(version => resourceEvidence(version, readFileSync(join(resourceDir(version), "onedrive.md"), "utf8"), evidence));
   const file = (name: string) => readFileSync(join(resourceDir("v1.0"), name), "utf8");
+  const driveWorkbookLinks = driveWorkbookEvidence(file, evidence);
+  const sdkReadLinks = versions.flatMap(v => sdkReadEvidence(v,
+    (version, path) => readFileSync(join(resourceDir(version), "..", path), "utf8"), evidence));
+  for (const link of [...driveWorkbookLinks, ...sdkReadLinks]) pageScopes.set(link.page, link.scopes);
   const functionLinks = functionEvidence(evidence, file("excel.md"), file("workbook.md"),
     file("../../../concepts/excel-use-functions.md"), file("../../../concepts/workbook-best-practice.md"));
+  const driveApi = (slug: string) => readFileSync(join(resourceDir("beta"), "../api/" + slug + ".md"), "utf8");
+  librarySources(file("team.md"), driveApi("drive-list"), driveApi("drive-get"));
+  copyAliases(file("mailfolder.md"));
+  draftReferences(slug => file("../api/" + slug + ".md"), file("mailfolder.md"));
+  callDelegationNotice(file("../../includes/call-delegation-deprecation.md"));
   const sharedMailLinks = sharedInboxEvidence(file("../../../concepts/outlook-share-messages-folders.md"));
   const sharedContactLinks = contactDelegation(file("../../../concepts/" + sharedContacts + ".md"));
   for (const { source } of [...functionLinks, ...sharedMailLinks, ...sharedContactLinks]) pageScopes.set(source.id, source.scopes);
   const placeLinks = versions.flatMap(v => placeEvidence(v, readFileSync(join(resourceDir(v), "../api/place-list.md"), "utf8"), evidence));
-  const selfLinks = versions.flatMap(v => selfEvidence(v, slug => readFileSync(join(resourceDir(v), "../api/" + slug + ".md"), "utf8"), evidence));
+  const selfLinks = versions.flatMap(v => {
+    const page = (slug: string) => readFileSync(join(resourceDir(v), "../api/" + slug + ".md"), "utf8");
+    return [...selfEvidence(v, page, evidence), chatSelfEvidence(v, page("chat-list"), evidence)];
+  });
   for (const link of selfLinks) pageScopes.set(link.key, [link.scope]);
   const rootLinks = [ownRootEvidence(file("../api/driveitem-get.md"), evidence)];
-  const resourceSources = [...resources, ...functionLinks, ...sharedMailLinks, ...sharedContactLinks, ...placeLinks, ...rootLinks].map(row => row.source);
+  const reminderLinks = versions.map(v => reminderEvidence(v, readFileSync(join(resourceDir(v), "../api/user-reminderview.md"), "utf8"), evidence));
+  const resourceSources = [...resources, ...functionLinks, ...sharedMailLinks, ...sharedContactLinks, ...placeLinks, ...rootLinks, ...reminderLinks].map(row => row.source);
   const siteLinks = versions.map(v => siteEvidence(v, readFileSync(join(resourceDir(v), "site.md"), "utf8"),
     readFileSync(join(resourceDir(v), "../api/site-get.md"), "utf8"), evidence));
   const noteLinks = versions.map(v => noteEvidence(v, readFileSync(join(resourceDir(v), "../api/page-get.md"), "utf8"), evidence));
@@ -280,10 +306,12 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
   assert.equal(calendarLinks.length, 28, "changed calendar evidence set");
   for (const link of calendarLinks) pageScopes.set(link.page, link.scopes);
   const matrix = new Map(calendarLinks.map(link => [link.source.id, link.source]));
-  const sharedCalendarLinks = calendarDelegation(file("../../../concepts/" + sharedCalendar + ".md"),
-    { pageScopes, sources: sources.map(s => matrix.get(s.id) ?? s) });
+  const guide = file("../../../concepts/" + sharedCalendar + ".md");
+  const owners = { pageScopes, sources: sources.map(s => matrix.get(s.id) ?? s) };
+  const sharedCalendarLinks = [...calendarDelegation(guide, owners),
+    ...calendarWindowDelegation(guide, slug => file("../api/" + slug + ".md"), owners)];
   for (const link of sharedCalendarLinks) pageScopes.set(link.page, link.scopes);
-  const pins = { metadata: lock.metadata.commit, docs: lock.docs.commit, digest, resources, siteLinks, calendarLinks, noteLinks, functionLinks, attachmentLinks, sharedMailLinks, placeLinks, rootLinks, selfLinks, sharedContactLinks, sharedCalendarLinks };
+  const pins = { metadata: lock.metadata.commit, docs: lock.docs.commit, digest, resources, driveWorkbookLinks, sdkReadLinks, siteLinks, calendarLinks, noteLinks, functionLinks, attachmentLinks, sharedMailLinks, placeLinks, rootLinks, reminderLinks, selfLinks, sharedContactLinks, sharedCalendarLinks };
   if (mode === "--provenance") return {
     ...pins, candidates: provenance(evidence),
     locked: lock.selected.map(s => ({
@@ -305,7 +333,7 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
     areas.push(area);
     proofs.set(area.topic, resolutions);
   }
-  const linked = new Map([...siteLinks, ...calendarLinks, ...noteLinks, ...attachmentLinks, ...sharedCalendarLinks].map(link => [link.source.id, link.source]));
+  const linked = new Map([...driveWorkbookLinks, ...sdkReadLinks, ...siteLinks, ...calendarLinks, ...noteLinks, ...attachmentLinks, ...sharedCalendarLinks].map(link => [link.source.id, link.source]));
   const resourcePages = new Map<string, string>();
   for (const version of versions) {
     const folder = resourceDir(version);
@@ -326,10 +354,24 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
   const groups = families(areas, [...reviewed.sources, ...resourceSources]);
 
   const reads = trustedReads(evidenceReads);
-  const transports = [...reads, ...trustedChanges(extraChanges, reads)];
+  const transports = [...reads, ...trustedChanges(evidenceChanges, reads)];
   verifyPrerequisites(transports);
   const available = new Set(resourcePages.keys());
   const all = resolveSources(groups, pageScopes, transports, proofs, evidence.auxiliary);
+  if (mode === "--resolutions") {
+    // Rehearse detached selections without feeding the results into coverage.
+    const held = heldDriveWorkbooks();
+    const shadow = [...transports, ...trustedReads(held.reads)];
+    verifyPrerequisites(shadow);
+    const claims = new Map(proofs);
+    claims.set("Excel", [...(claims.get("Excel") ?? []), ...held.resolutions]);
+    const rehearsal = resolveSources(groups, pageScopes, shadow, claims, evidence.auxiliary);
+    for (const { sourceId } of held.resolutions) {
+      const row = rehearsal.find(r => r.sourceId === sourceId);
+      assert(row?.kind === "selected" && row.preflights?.length === 3 &&
+        all.find(r => r.sourceId === sourceId)?.kind === "pending", "detached workbook review drift");
+    }
+  }
   const resourceIds = new Set(resourceSources.map(s => s.id));
   const resourceDecisions = all.filter(d => resourceIds.has(d.sourceId));
   assert.equal(resourceDecisions.length, resourceSources.length, "incomplete resource accounting");
@@ -338,6 +380,7 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
   // Preserve exclusion conflicts above. Rebuild comparison hints only among
   // the remaining pending sources so every cited sibling stays unresolved.
   const decisions = resolvePending(alternates, reviewed, available);
+  assertEligibleCounterparts([...decisions, ...resourceDecisions]);
   const reuses = all.filter(d => d.kind === "reuse");
   assert.equal(decisions.length, sources.length, "incomplete source accounting");
   if (mode === "--groups") return {
@@ -358,6 +401,9 @@ async function check(stable: string, beta: string, archive: string, mode?: strin
     const resources = (v: string) => root + "/api-reference/" + v + "/resources";
     const permissions = root + "/" + lock.docs.permissions;
     execFileSync("tar", ["-xzf", "-", "-C", dir, permissions, ...versions.map(api), ...versions.map(tables), ...versions.map(resources),
+      ...driveSamples.map(sample => root + "/api-reference/v1.0/" + sample),
+      ...versions.flatMap(v => sdkReadSamples(v).map(sample => root + "/api-reference/" + v + "/" + sample)),
+      root + "/api-reference/includes/call-delegation-deprecation.md",
       ...[sharedCalendar, sharedContacts].map(slug => root + "/concepts/" + slug + ".md"),
       root + "/concepts/outlook-share-messages-folders.md", root + "/concepts/excel-use-functions.md", root + "/concepts/workbook-best-practice.md"], {
       input: verify(readFileSync(archive), lock.docs),
@@ -385,7 +431,7 @@ async function check(stable: string, beta: string, archive: string, mode?: strin
       const bytes = verify(readFileSync(version === "beta" ? beta : stable), pin);
       return [version, inventory(version, bytes.toString(), pages, lock, row => {
         if (mode === "--inventory") listing.push(row);
-      }, includes, rows, gaps, evidence, projections)] as const;
+      }, includes, rows, gaps, evidence, projections, lock.metadata.commit)] as const;
     });
     const summary = Object.fromEntries(results);
     console.error(JSON.stringify(summary, null, 2));

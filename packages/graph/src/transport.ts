@@ -1,13 +1,17 @@
 import { createHash } from "node:crypto";
 import { boundedText, parseUniqueJSON } from "@m365mcp/broker/src/body.ts";
 import { isReadContract, type ReadContract } from "./contracts.ts";
-import { GraphError, object, operations, plan, rights } from "./mail.ts";
+import { GraphError, id as graphId, object, operations, plan, rights } from "./mail.ts";
 import { issueMail, resolveMail } from "./mail-references.ts";
 export { mailItemKey } from "./mail-references.ts";
+import { mailDeltaLink, mailNextLink } from "./mail-delta.ts";
 import { isTaskDelta, taskDeltaLink } from "./task-data.ts";
 import { readMedia, type MediaCall } from "./media.ts";
 import { memberDigest } from "./shared-mail.ts";
-import { listedEvidence, rootEvidence } from "./file-evidence.ts";
+import { tagUser } from "./teams-text.ts";
+import { libraryInput, libraryReceipts } from "./file-locations.ts";
+import { namedRoot } from "./root-name.ts";
+import { checkNamedFile, listedEvidence, namedFile, rootChecks, rootEvidence } from "./file-evidence.ts";
 import { calculationResult, readWorkbook, workbookDigest, type WorkbookCall } from "./workbook.ts";
 import { issueReferences, resolveReferences, validateConsumers, type Consumes } from "./references.ts";
 
@@ -43,13 +47,17 @@ export type CursorStore = {
 
 type Sql = { exec(query: string, ...bindings: (string | number)[]): Iterable<Record<string, unknown>> };
 
-// Additional reads pin this transport version alongside their individual limits.
-export const transportRevision = "1";
+// Restart expanded reads after tightening tag membership, reporting labels
+// and OneNote resource checks. Existing grants and baseline mail are unchanged.
+export const transportRevision = "2";
 const cursorPattern = /^[A-Za-z0-9_-]{22,128}$/;
 const ttl = 600_000;
+const meetingCreate = "meetings.online.create";
+const meetingGet = "meetings.online.get";
+const meetingFind = "meetings.online.find";
 const encoder = new TextEncoder();
 const [read] = rights;
-type ReadStep = { method: string; single: boolean; body?: string };
+type ReadStep = { method: string; single: boolean; body?: string; mailDeltaPrefer?: string };
 
 // channel-list-messages also uses a single, percent-encoded token/range array.
 // Keep the provider's bytes verbatim. Reject extra fields, escapes and alternate encodings.
@@ -92,17 +100,27 @@ function nextLink(value: unknown, first: URL, code: "invalid_cursor" | "provider
   return value;
 }
 
-function resume(raw: string | undefined, binding: string, first: URL, pagingKey: string, deltaRead: boolean) {
+type Delta = "mail" | "task" | undefined;
+function resume(raw: string | undefined, binding: string, first: URL, pagingKey: string, deltaRead: Delta) {
   try {
     const record = raw && parseUniqueJSON(raw);
     if (object(record) && record.binding === binding && typeof record.expiresAt === "number" && Number.isSafeInteger(record.expiresAt) &&
         record.expiresAt > Date.now() && record.expiresAt <= Date.now() + ttl &&
         typeof record.seen === "number" && Number.isSafeInteger(record.seen) && record.seen >= 0) {
+      let series: string | undefined;
+      if (deltaRead === "mail") {
+        if (typeof record.series !== "string" || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(record.series)) {
+          throw new GraphError("invalid_cursor");
+        }
+        series = record.series;
+      } else if (Object.hasOwn(record, "series")) throw new GraphError("invalid_cursor");
       if (Object.hasOwn(record, "delta")) {
         if (!deltaRead || Object.hasOwn(record, "next")) throw new GraphError("invalid_cursor");
-        return { url: taskDeltaLink(record.delta, first, "invalid_cursor"), expiresAt: record.expiresAt, seen: 0 };
+        const link = deltaRead === "mail" ? mailDeltaLink : taskDeltaLink;
+        return { url: link(record.delta, first, "invalid_cursor"), expiresAt: record.expiresAt, seen: 0, series };
       }
-      return { url: nextLink(record.next, first, "invalid_cursor", pagingKey), expiresAt: record.expiresAt, seen: record.seen };
+      const link = deltaRead === "mail" ? mailNextLink : nextLink;
+      return { url: link(record.next, first, "invalid_cursor", pagingKey), expiresAt: record.expiresAt, seen: record.seen, series };
     }
   } catch {
     // Never expose a damaged record, provider URL or a parser excerpt.
@@ -118,10 +136,10 @@ export function backoff(value: string | null, attempt: number) {
 }
 
 export function graphObject(response: Response, status: number) {
-  return graphResponse(response, status, false);
+  return graphResponse(response, status);
 }
 
-async function graphResponse(response: Response, status: number, calculation: boolean): Promise<Record<string, unknown>> {
+async function graphResponse(response: Response, status: number, calculation?: WorkbookCall["calculation"]): Promise<Record<string, unknown>> {
   try {
     if (response.status !== status || response.redirected ||
         response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
@@ -130,7 +148,7 @@ async function graphResponse(response: Response, status: number, calculation: bo
     }
     const parsed = parseUniqueJSON(await boundedText(response, calculation ? 4096 : 1_048_576));
     if (!object(parsed)) throw new GraphError("provider_error");
-    if (calculation) return calculationResult(parsed);
+    if (calculation) return calculationResult(parsed, calculation);
     if (Object.hasOwn(parsed, "error")) throw new GraphError("provider_error");
     return parsed;
   } catch (error) {
@@ -241,6 +259,7 @@ export class MailReader {
         const { body } = step;
         if (workbook?.session) headers.set("Workbook-Session-Id", workbook.session);
         if (body !== undefined) headers.set("Content-Type", "application/json");
+        if (step.mailDeltaPrefer) headers.set("Prefer", step.mailDeltaPrefer);
         if (right === read.id && step.single) headers.set("Prefer", 'outlook.body-content-type="text"');
         const controller = new AbortController();
         const request = new Request(page.url, {
@@ -268,7 +287,7 @@ export class MailReader {
             if (workbook?.status === 204 && response.status === 204 && !response.redirected && !response.body) {
               return { parsed: {} };
             }
-            return { parsed: await graphResponse(response, workbook?.status ?? 200, workbook?.calculation === true) };
+            return { parsed: await graphResponse(response, workbook?.status ?? 200, workbook?.calculation) };
           } catch (error) {
             if (Date.now() >= page.expiresAt) throw new GraphError("invalid_cursor");
             if (error instanceof GraphError) throw error;
@@ -290,8 +309,62 @@ export class MailReader {
     }
   }
 
-  #resolve(grant: GraphGrant, consumes: Consumes, args: Record<string, unknown>) {
-    return resolveReferences(grant, this.#storeFor(grant), consumes, args, issuer => {
+  // Creation is an additional, terminal source only for the exact personal GET.
+  // Keep its existing read prerequisites. Never issue as find: that would also
+  // authorize the reference for meeting artifacts and changes.
+  #meetingRights(grant: GraphGrant) {
+    const get = this.#extra.get(meetingGet), find = this.#extra.get(meetingFind);
+    const rule = get?.references?.consumes?.meetingId;
+    if (!get || !find || get.transport.version !== "v1.0" || get.transport.method !== "GET" ||
+        get.transport.operationId !== "me.GetOnlineMeetings" || get.transport.path !== "/me/onlineMeetings/{onlineMeeting-id}" ||
+        get.references?.itemKey !== "meetingId" || get.references.produces || rule?.kind !== "meetings.online" ||
+        rule.from.length !== 1 || rule.from[0] !== meetingFind) return;
+    const create = grant.rights.find(r => r.id === meetingCreate);
+    if (create?.effect !== "write" || create.revision !== "1" || typeof create.limits !== "string" ||
+        !/^[A-Za-z0-9_-]{43}$/.test(create.limits) || create.scopes.length !== 1 ||
+        create.scopes[0] !== "OnlineMeetings.ReadWrite") return;
+    const reads = [get.right, find.right];
+    if (!reads.every(right => grant.rights.some(r => r.id === right.id && r.effect === "read" &&
+        r.revision === right.revision && r.limits === right.limits && r.scopes.length === 1 &&
+        r.scopes[0] === "OnlineMeetings.Read" && right.scopes[0] === r.scopes[0]))) return;
+    return { producer: { id: create.id, revision: create.revision, limits: create.limits },
+      ancestors: reads.map(({ id, revision, limits }) => ({ id, revision, limits })) };
+  }
+
+  meetingReferenceGrant(grant: GraphGrant) {
+    const rights = this.#meetingRights(grant);
+    if (!rights) return;
+    return createHash("sha256").update(JSON.stringify([grant.identity.tid, grant.identity.oid, grant.clientId,
+      grant.lineage, grant.generation, grant.revision, grant.rev, grant.policyVersion, rights])).digest("base64url");
+  }
+
+  async meetingResult(grant: GraphGrant, id: string) {
+    const rights = this.#meetingRights(grant);
+    if (!rights || typeof id !== "string" || !graphId.test(id)) throw new GraphError("unavailable");
+    const stamp = this.meetingReferenceGrant(grant);
+    const referenceExpiresAt = Date.now() + ttl;
+    const recheck = () => {
+      grant.recheck();
+      if (!stamp || stamp !== this.meetingReferenceGrant(grant) || Date.now() >= referenceExpiresAt) {
+        throw new GraphError("unavailable");
+      }
+    };
+    const row = { id };
+    await issueReferences(grant, this.#storeFor(grant), rights.producer, { field: "id", kind: "meetings.online" },
+      [], {}, [row], { expiresAt: referenceExpiresAt, recheck, ancestors: rights.ancestors });
+    recheck();
+    return { id: row.id, referenceExpiresAt };
+  }
+
+  #resolve(grant: GraphGrant, consumes: Consumes, args: Record<string, unknown>, readOp?: string) {
+    const meeting = readOp === meetingGet && this.#meetingRights(grant);
+    const rules = meeting && consumes.meetingId
+      ? { ...consumes, meetingId: { ...consumes.meetingId, from: [meetingFind, meetingCreate] } } : consumes;
+    return resolveReferences(grant, this.#storeFor(grant), rules, args, issuer => {
+      if (issuer.id === meetingCreate) {
+        const current = meeting && this.#meetingRights(grant)?.producer;
+        return !!current && current.revision === issuer.revision && current.limits === issuer.limits;
+      }
       const current = this.#extra.get(issuer.id)?.right;
       return current?.revision === issuer.revision && current.limits === issuer.limits &&
         grant.rights.some(r => r.id === issuer.id && r.effect === "read" && r.revision === issuer.revision &&
@@ -317,6 +390,7 @@ export class MailReader {
     const proof = await this.#resolve(grant, consumes, args);
     return { args: proof.args, expiresAt: proof.expiresAt, recheck: proof.recheck,
       workbooks: proof.workbooks as ReadonlyMap<string, string>,
+      namedRoot: proof.ancestors.some(issuer => issuer.id === namedRoot),
       files: proof.files, business: proof.business, roots: proof.roots as ReadonlyMap<string, string> };
   }
 
@@ -337,20 +411,30 @@ export class MailReader {
     const mail = selector ? await this.resolveMail(grant, object(args) ? args.id : undefined, selector) : undefined;
     const refs = extra?.references;
     const input = refs?.parse(args);
-    const proof = input && refs?.consumes ? await this.#resolve(grant, refs.consumes, input) : undefined;
+    const proof = input && refs?.consumes ? await this.#resolve(grant, refs.consumes, input, op) : undefined;
     if (refs?.rootEvidence && !proof?.business.has("driveId")) throw new GraphError("unavailable");
+    const rootStamp = op === namedRoot ? proof?.roots.get("driveItemId") : undefined;
+    if (op === namedRoot && (!rootStamp || !proof?.business.has("driveId"))) throw new GraphError("unavailable");
     const resolved = proof?.args ?? input;
     const step = extra ? extra.plan(resolved ?? args, grant.identity) : plan(op, args, mail);
+    const namedItem = op === "files.drive.item.get" && proof?.ancestors.some(issuer => issuer.id === namedRoot);
+    if (namedItem) step.url.searchParams.set("$select", rootChecks.join(","));
     const pagingKey = "pagingKey" in step ? step.pagingKey : "legacy";
-    const deltaRead = "taskData" in step && isTaskDelta(step.taskData);
+    const deltaRead = "mailDelta" in step && step.mailDelta ? "mail" :
+      "taskData" in step && isTaskDelta(step.taskData) ? "task" : undefined;
     const workbook = "workbook" in step && step.workbook;
     const memberLookup = "memberLookup" in step && step.memberLookup;
     const pageable = !step.single && step.method === "GET" && !workbook && !memberLookup;
     const { tid, oid } = grant.identity;
+    const library = "library" in step ? step.library : undefined;
+    const selectedUser = op === "teams.tagMember" && proof?.tagUsers.get("memberId");
+    if (op === "teams.tagMember" && !selectedUser) throw new GraphError("invalid_arguments");
+    const location = library && libraryInput(library, proof);
     const binding = JSON.stringify([grant.lineage, grant.generation, grant.revision, grant.rev, grant.policyVersion,
       tid, oid, grant.clientId, right.id, right.revision, extra ? transportRevision : read.revision, op, step.url.href,
-      ...(extra ? [extra.right.limits] : []), ...(mail ? [mail.parent, mail.thread] : []), ...(proof ? [proof.ancestors] : [])]);
-    let page = { url: step.url.href, expiresAt: Infinity, seen: 0 };
+      ...(extra ? [extra.right.limits] : []), ...(mail ? [mail.parent, mail.thread] : []), ...(proof ? [proof.ancestors] : []), ...(location ? [location.entry ? location : location.location] : [])]);
+    const series: string | undefined = deltaRead === "mail" && cursor === undefined ? crypto.randomUUID() : undefined;
+    let page = { url: step.url.href, expiresAt: Infinity, seen: 0, series };
     if (cursor !== undefined) {
       if (!pageable || typeof cursor !== "string" || !cursorPattern.test(cursor)) throw new GraphError("invalid_cursor");
       page = resume(await this.#storeFor(grant).get(grant.lineage, cursor), binding, step.url, pagingKey, deltaRead);
@@ -407,34 +491,39 @@ export class MailReader {
       if (Date.now() >= call.deadline) throw new GraphError("provider_error");
       return this.#fetch(grant, right.id, { method: call.method, body: call.body, single: true },
         { url: call.url, expiresAt: page.expiresAt }, signal, recheck, call);
-    }, "body" in step ? step.body : undefined) :
+    }, tid, "body" in step ? step.body : undefined, extra?.transport.version, extra?.transport.target === "drives") :
       await this.#fetch(grant, right.id, step, page, signal, recheck);
     if (verifyParent) await verifyParent(sendBoundGet);
     if (verifyResource && await verifyResource() !== before) throw new GraphError("unavailable");
     if (verifyPeer) await verifyPeer();
     recheck();
-    if (resource && !resource.peer) resource.adapter.check(data, resource.args);
+    if (resource && !resource.peer && "check" in resource.adapter) resource.adapter.check(data, resource.args);
     if (resource?.peer) {
       if (!mailAddress) throw new GraphError("unavailable");
       resource.adapter.check?.(data, resource.args, mailAddress);
     }
+    if (namedItem && proof) checkNamedFile(data, tid, proof.args, proof.files.get("driveItemId"));
     const rows = step.single ? [data] : data.value;
     const link = data["@odata.nextLink"];
     const deltaLink = data["@odata.deltaLink"];
     if (deltaRead ? (deltaLink === undefined) === (link === undefined) : deltaLink !== undefined) {
       throw new GraphError("provider_error");
     }
-    const delta = deltaLink === undefined ? undefined : taskDeltaLink(deltaLink, step.url, "provider_error");
+    const readDelta = deltaRead === "mail" ? mailDeltaLink : taskDeltaLink;
+    const delta = deltaLink === undefined ? undefined : readDelta(deltaLink, step.url, "provider_error");
     if ("skipTop" in step && step.skipTop && Array.isArray(rows) && rows.length > step.size) throw new GraphError("too_large");
     if (!Array.isArray(rows) || rows.length > step.size || (!pageable && link !== undefined)) {
       throw new GraphError("provider_error");
     }
-    const next = link === undefined ? undefined : nextLink(link, step.url, "provider_error", pagingKey);
+    const readNext = deltaRead === "mail" ? mailNextLink : nextLink;
+    const next = link === undefined ? undefined : readNext(link, step.url, "provider_error", pagingKey);
     if (next === page.url) throw new GraphError("provider_error");
     const seen = page.seen + rows.length;
     const capped = op === "mail.search" && seen >= 1000;
     const selected = "constrain" in step ? step.constrain(rows) : rows;
-    const result: Page = { items: selected.map(step.project), complete: link === undefined && !capped };
+    if (selectedUser && tagUser(data, tid) !== selectedUser) throw new GraphError("provider_error");
+    const libraries = library && libraryReceipts(library, selected, resolved ?? {}, tid, location);
+    const result: Page = { items: selected.map(row => step.project(row, page.series)), complete: link === undefined && !capped };
     if (input && refs?.itemKey && refs.consumes?.[refs.itemKey]) {
       const key = refs.itemKey;
       if (refs.produces?.field !== "id") for (const item of result.items) item.id = input[key];
@@ -446,12 +535,15 @@ export class MailReader {
     if (extra && resolved && refs?.produces) {
       recheck();
       await issueReferences(grant, this.#storeFor(grant), extra.right, refs.produces, refs.parents, resolved,
-        result.items, { expiresAt, recheck, ancestors: proof?.ancestors ?? [] }, selected.map(row => ({
+        result.items, { expiresAt, recheck, ancestors: proof?.ancestors ?? [] }, selected.map((row, index) => ({
+          tagUser: op === "teams.tagMembers" ? tagUser(row, tid) : undefined,
+          ...libraries?.[index],
           root: refs.rootEvidence ? rootEvidence(row, tid, String(resolved.driveId)) : undefined,
           peer: memberLookup ? memberDigest(row, grant.identity) : undefined,
-          workbook: refs.workbookEvidence ? workbookDigest(row) : workbook ? proof?.workbooks.get("driveItemId") : undefined,
+          workbook: refs.workbookEvidence || op === namedRoot ? workbookDigest(row) : workbook ? proof?.workbooks.get("driveItemId") : undefined,
           business: refs.ownDrive && object(row) && row.driveType === "business" ? true : undefined,
-          ...refs.fileEvidence && proof?.business.has("driveId") && typeof resolved.driveId === "string" &&
+          ...op === namedRoot ? namedFile(row, tid, resolved, rootStamp) :
+            refs.fileEvidence && proof?.business.has("driveId") && typeof resolved.driveId === "string" &&
             listedEvidence(row, tid, resolved.driveId, op === "files.drive.item.children.list" ?
               { id: resolved.driveItemId, digest: proof.directories.get("driveItemId") } : undefined),
         })));
@@ -460,7 +552,7 @@ export class MailReader {
     const json = JSON.stringify(result);
     if (encoder.encode(json + JSON.stringify(json)).length > 31_500) throw new GraphError("too_large");
     if ((next || delta) && !capped) {
-      const record = JSON.stringify({ binding, next, delta, expiresAt, seen });
+      const record = JSON.stringify({ binding, next, delta, expiresAt, seen, series: page.series });
       if (encoder.encode(record).length > 16_384) throw new GraphError("too_large");
       recheck();
       const token = await this.#storeFor(grant).put(grant.lineage, record, expiresAt, recheck);

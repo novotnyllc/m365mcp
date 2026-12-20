@@ -2,7 +2,7 @@ import { exampleDriveId as drive } from "../../src/drive-example.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { trustedReads } from "../../../../scripts/catalog/resolution.ts";
-import { buildOnlyReads, itemVersions, officeReads, pendingRootReads, reads } from "../../src/reads/files.ts";
+import { buildOnlyReads, itemVersions, officeReads, driveRootGet, rootByName, reads } from "../../src/reads/files.ts";
 
 function at(index: number) {
   const read = reads[index];
@@ -90,7 +90,7 @@ test("files.drives.list is the registered ownDrive producer on documented GET /m
   assert.throws(() => trustedReads([{ ...list }]), /untrusted read contract/);
 });
 
-test("Office text reads stay out of the shared array and are offline-only", () => {
+test("Office text reads have separate coverage", () => {
   assert.equal(reads.includes(officeReads[0]!), false);
   assert.equal(officeReads.length, 3);
   assert.equal(trustedReads(officeReads).length, 3);
@@ -102,9 +102,7 @@ test("the redirect read is build-only evidence inside the shared evidence array"
   assert.equal(trustedReads(buildOnlyReads).length, 1);
 });
 
-test("the own business root read is pending and offline, with a protected root producer", () => {
-  assert.equal(pendingRootReads.length, 1);
-  assert.equal(reads.includes(pendingRootReads[0]!), false);
-  assert.equal(pendingRootReads[0]!.operation.op, "files.drive.root.get");
-  assert.equal(JSON.parse(pendingRootReads[0]!.transport.preconditions).produces.kind, "files.driveRoot");
+test("the own business root and exact lookup issue distinct protected references", () => {
+  assert.equal(JSON.parse(driveRootGet.transport.preconditions).produces.kind, "files.driveRoot");
+  assert.equal(JSON.parse(rootByName.transport.preconditions).produces.kind, "files.driveItem");
 });

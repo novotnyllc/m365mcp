@@ -5,6 +5,7 @@ import { defineRead, type ReadSpec } from "./contracts.ts";
 import type { EffectGuidance, EffectOutcome, EffectPlan, EffectReview } from "./effects.ts";
 import { defineExcelChange, type ExcelChangeSpec } from "./change-excel.ts";
 import { defineCalendarChange, type CalendarChangeSpec } from "./change-calendar.ts";
+import { defineMeetingChange, type MeetingChangeSpec } from "./change-meetings.ts";
 import { defineDocumentChange, type DocumentChangeSpec } from "./changes/documents-wire.ts";
 import { defineOneNoteChange, type OneNoteChangeSpec } from "./change-onenote.ts";
 import { defineSharePointChange, type SharePointChangeSpec } from "./change-sharepoint.ts";
@@ -331,9 +332,10 @@ function compileChange(descriptor: ChangeSpec) {
     requiresProof: guard !== "create", requiresRights: Object.freeze<string[]>([]) });
 }
 
-export function defineChange(descriptor: ChangeSpec | MailActionSpec | TeamsChangeSpec | CalendarChangeSpec | DocumentChangeSpec | OneNoteChangeSpec | SharePointChangeSpec | ExcelChangeSpec) {
+export function defineChange(descriptor: ChangeSpec | MailActionSpec | TeamsChangeSpec | CalendarChangeSpec | MeetingChangeSpec | DocumentChangeSpec | OneNoteChangeSpec | SharePointChangeSpec | ExcelChangeSpec) {
   const contract = "excelAction" in descriptor ? defineExcelChange(descriptor) :
     "calendarAction" in descriptor ? defineCalendarChange(descriptor) :
+    "meetingAction" in descriptor ? defineMeetingChange(descriptor) :
     "documentAction" in descriptor ? defineDocumentChange(descriptor) :
     "notesAction" in descriptor ? defineOneNoteChange(descriptor) :
     "sharepointAction" in descriptor ? defineSharePointChange(descriptor) :
@@ -355,7 +357,14 @@ export function defineChange(descriptor: ChangeSpec | MailActionSpec | TeamsChan
       return id;
     }));
   });
-  check(contract.requiresProof === (producers.length > 0));
+  const baseline = right.id === "mail.createReplyAll" || right.id === "mail.createForward";
+  const reference = JSON.parse(transport.preconditions).mailReference;
+  if (baseline) {
+    check("mailAction" in descriptor && descriptor.mailAction === right.id && !producers.length &&
+      JSON.stringify(requiresRights) === '["mail.read"]' &&
+      JSON.stringify(reference) === '{"arg":"id","kind":"message","thread":true,"revision":"2"}');
+  } else check(reference === undefined);
+  check(contract.requiresProof === (baseline || producers.length > 0));
   const authority = Object.freeze({ ...right,
     ...(producers.length && { requiresAny: Object.freeze(producers) }),
     ...(contract.requiresRights.length && { requiresRights: contract.requiresRights }),

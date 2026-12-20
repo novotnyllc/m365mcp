@@ -1,6 +1,8 @@
 import type { Area, Family, Source } from "../families.ts";
 import type { Resolution } from "../resolution.ts";
+import { changes } from "../../../packages/graph/src/changes/excel.ts";
 import { numericFunctions } from "../../../packages/graph/src/numeric-functions.ts";
+import { extraChanges } from "../../../packages/graph/src/registry.ts";
 
 // Request shapes stay distinct: drive addressing, item addressing, containers and parameter variants are never merged.
 const locations: readonly (readonly [string, string])[] = [
@@ -313,6 +315,12 @@ const consumes = {
 };
 const session = " The read runs inside one session opened with persistChanges false on an .xlsx item bound to the" +
   " signed-in user's own business drive.";
+// Only the worksheet list also accepts an item from the exact root filename lookup. The lookup is a registered Files
+// read with its own Files.Read proof, and it grants nothing here beyond naming the one file to open.
+const byName = "files.drive.root.byName.get";
+const exactName = " The item comes from a registered listing of the drive or, for this read alone, from the registered" +
+  " lookup of one exact filename in the root of that drive, whose sealed file metadata is checked again on both sides" +
+  " of the session. No other workbook read accepts an item or a worksheet reached through that lookup.";
 const repeat = {
   alternate: " documents the same request with its own Files.ReadWrite evidence, so the v1.0 read is the equivalent proof.",
   twin: " documents the same request on a second page with its own Files.ReadWrite evidence and the same session header.",
@@ -331,14 +339,17 @@ const helpers = (consumer: string, authority: string) => steps.map(([method, suf
 }));
 
 function candidate(tail: string, primary: string, projection: Record<string, string>, produces: string | undefined,
-  detail: string, repeats: readonly (readonly ["alternate" | "twin", "v1.0" | "beta", string, string?])[]): Resolution[] {
+  detail: string, repeats: readonly (readonly ["alternate" | "twin", "v1.0" | "beta", string, string?])[],
+  named = false): Resolution[] {
   const transportId = "excel." + tail + ".list";
   const path = "/me/drive/items/{}/workbook/" + tail;
   const consumer = "v1.0:api/" + primary + ".md#GET " + path;
   const workbookHelpers = helpers(consumer, transportId);
+  const sources = named
+    ? { ...consumes, driveItemId: { ...consumes.driveItemId, from: [...consumes.driveItemId.from, byName] } } : consumes;
   const preconditions = JSON.stringify({
     args: { driveId: "driveId", driveItemId: "driveItemId" }, ids: { "driveItem-id": "driveItemId" },
-    ...(produces && { produces: { field: "id", kind: produces } }), consumes, workbookHelpers,
+    ...(produces && { produces: { field: "id", kind: produces } }), consumes: sources, workbookHelpers,
   });
   const proof = (kind: "omission" | "alternate" | "twin", version: "v1.0" | "beta", documentation: string,
     reason: string): Resolution => ({
@@ -348,9 +359,10 @@ function candidate(tail: string, primary: string, projection: Record<string, str
   });
   return [
     proof("omission", "v1.0", primary, "Pinned v1.0 " + primary + " documents GET /me/drive/items/{id}/workbook/" + tail +
-      " with " + detail + session),
+      " with " + detail + session + (named ? exactName : "")),
     ...repeats.map(([kind, version, documentation, boundary = ""]) =>
-      proof(kind, version, documentation, "Pinned " + version + " " + documentation + repeat[kind] + boundary)),
+      proof(kind, version, documentation, "Pinned " + version + " " + documentation + repeat[kind] + boundary +
+        (named ? exactName : ""))),
   ];
 }
 
@@ -434,6 +446,45 @@ function selection(slot: keyof typeof slots, tail: string, suffix: string, prima
   ];
 }
 
+// One proof per workbook change, each naming the pinned request it sends and the pinned reads it repeats first. A
+// check names its own v1.0 page, whose request is spelled with an anonymous worksheet slot and a literal address.
+function change(op: string, familyEffect: string, sourceId: string, reason: string,
+  checks: readonly (readonly [sourceId: string, reason: string])[]): Resolution {
+  const entry = changes.find(item => item.operation.op === op);
+  if (!entry || entry.preflights.length !== checks.length) throw new Error("Missing Excel change " + op);
+  const route = (id: string) => id.slice(id.indexOf(" ") + 1);
+  return {
+    ...entry.transport, transportId: op, kind: "omission", sourceId, path: route(sourceId), familyEffect, reason,
+    preflights: entry.preflights.map((read, index) => {
+      const [check, why] = checks[index]!;
+      return { ...read, transportId: read.id, sourceId: check, path: route(check), reason: why };
+    }),
+  };
+}
+
+// These proofs join the resolutions only while the matching change is registered, so the reviewed evidence and the
+// registration can arrive in either order without leaving a proof for an unregistered transport.
+const book = "/me/drive/items/{}/workbook";
+export const changeProofs: readonly Resolution[] = Object.freeze([
+  change("excel.comments.create", "post", "beta:api/workbookcomment-post-comments.md#POST " + book + "/comments",
+    "Pinned beta workbookcomment-post-comments documents this item ID request with Files.ReadWrite for delegated work or school" +
+    " accounts only. The stable reference has no page for it. The body is one plain text comment on one cell of one" +
+    " worksheet, the file metadata is checked on both sides of the lookups, and no pinned request removes a comment" +
+    " afterwards. Nothing was verified live.",
+    [["v1.0:api/worksheet-get.md#GET " + book + "/worksheets/{}",
+      "Read the selected worksheet by its typed reference and require the same ID and a visible sheet before posting."],
+    ["v1.0:api/range-get.md#GET " + book + "/worksheets/{}/range(address='<address>')",
+      "Read only the address and size of the one addressed cell and require a single cell on that sheet before posting." +
+      " No cell content is read."]]),
+  change("excel.worksheets.add", "create", "v1.0:api/worksheetcollection-add.md#POST " + book + "/worksheets/add",
+    "Pinned v1.0 worksheetcollection-add documents this item ID request with Files.ReadWrite. The body carries one new" +
+    " worksheet name, the file metadata is checked on both sides of the lookup and no existing worksheet is addressed." +
+    " Nothing was verified live.",
+    [["v1.0:api/workbook-list-worksheets.md#GET " + book + "/worksheets",
+      "List the worksheets in one page of at most 32 with no continuation and require the new name to be unused before" +
+      " adding it."]]),
+]);
+
 // Not proven here and still pending: v1.0 workbook-list-tables, whose page offers Files.Read only, beta
 // workbook-list-tables, which has no proven page of its own name on v1.0, the beta second pages worksheet-list,
 // nameditem-list, table-list on the worksheet route, chart-list, tablecolumn-list, tablerow-list and
@@ -444,7 +495,7 @@ function selection(slot: keyof typeof slots, tail: string, suffix: string, prima
 export const resolutions: readonly Resolution[] = Object.freeze([
   ...candidate("worksheets", "workbook-list-worksheets", { id: "bracedGuid", name: "string", position: "number", visibility: "string" },
     "excel.worksheet", "Files.ReadWrite and an optional Workbook-Session-Id header.",
-    [["alternate", "beta", "workbook-list-worksheets"], ["twin", "v1.0", "worksheet-list"]]),
+    [["alternate", "beta", "workbook-list-worksheets"], ["twin", "v1.0", "worksheet-list"]], true),
   ...candidate("tables", "table-list", { id: "id", name: "string", showHeaders: "boolean", showTotals: "boolean", style: "string" },
     "excel.table", "Files.ReadWrite only, an optional Workbook-Session-Id header and no personal-account support.",
     [["alternate", "beta", "table-list", workAccountsOnly]]),
@@ -491,4 +542,5 @@ export const resolutions: readonly Resolution[] = Object.freeze([
   ...selection("table", "/totalRowRange", "table.totalRowRange.get", "table-totalrowrange", grid, [], { skipSelect: true }),
   ...selection("table", "/sort", "table.sort.get", "tablesort-get", { matchCase: "boolean", method: "string" },
     [["alternate", "beta", "tablesort-get"]]),
+  ...changeProofs.filter(proof => proof.kind !== "excluded" && extraChanges.some(change => change.operation.op === proof.transportId)),
 ]);

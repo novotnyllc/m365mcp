@@ -1,124 +1,151 @@
-// Offline comparison of the closed synthetic build. The caller supplies the archive SHA.
+// Release entry point. Use only Node built-ins until the signed tree has been
+// reconstructed. Never run the checkout's build scripts or installed packages.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstatSync, readdirSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
-import { isDeepStrictEqual } from "node:util";
-import { buildSync } from "esbuild";
-import { parseUniqueJSON } from "../../packages/broker/src/body.ts";
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 
-const oidc = audience => ({ type: "oidc-token", audience, alg: "RS256" });
-const text = value => ({ type: "text", value });
-const flags = ["nodejs_compat", "fetch_redirect_error"];
-const context = { buildContext: { isPreview: false, mode: "production" } };
-const base = ".cloudflare/output/v1";
-const worker = base + "/workers/default";
-const modulePath = worker + "/bundle/index.js";
-export const wasmName = "492d068f81fe892077a264ee934a00bbf9f75451-quickjs.wasm";
-const wasmSha = "c0334a6e0ec027a03b78c63688ea17630266b60d38b369dbf3d6307a41005dcb";
-const wasmPath = worker + "/bundle/" + wasmName;
+const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
+const repository = resolve(import.meta.dirname, "../..");
+const editions = { mail: "apps/m365", expanded: "apps/m365", "scope-ferry": "apps/scope-ferry", backend: "scripts/fixtures/backend" };
+const pipe = { stdio: "pipe", maxBuffer: 64 * 1024 * 1024 };
 
-function expected(name, broker, compatibilityFlags, settings = {}) {
-  const modules = { "index.js": { type: "esm" } };
-  if (name === "m365mcp") modules[wasmName] = { type: "wasm" };
+// Diagnostics identify the failing stage without echoing paths, configuration or commands.
+let stage = "arguments and private configuration pin";
+
+function extract(source, commit, signers) {
+  stage = "checkout and SSH signature";
+  assert.match(commit, /^[0-9a-f]{40}$/);
+  assert(lstatSync(signers).isFile());
+  const git = (args, input) => execFileSync("git", [
+    "--no-replace-objects", "-C", repository, "-c", "gpg.ssh.allowedSignersFile=" + signers, ...args,
+  ], { ...pipe, input });
+  assert.equal(git(["rev-parse", "HEAD"]).toString().trim(), commit, "Wrong checkout");
+  const signature = git(["cat-file", "commit", commit]).toString().split("\n\n")[0];
+  assert.match(signature, /^gpgsig -----BEGIN SSH SIGNATURE-----$/m);
+  git(["verify-commit", commit]);
+  stage = "signed blobs and working tree";
+  // Avoid archive filters, export-ignore, symlinks and untracked inputs.
+  const listing = git(["ls-tree", "-rz", commit]);
+  const files = listing.toString().split("\0").slice(0, -1).map(line => {
+    const match = /^100644 blob ([a-f0-9]{40})\t([^\t\n]+)$/.exec(line);
+    assert(match && !match[2].split("/").some(p => ["", ".", "..", ".git", "node_modules"].includes(p)));
+    return { id: match[1], path: match[2] };
+  });
+  const blobs = git(["cat-file", "--batch"], files.map(f => f.id + "\n").join(""));
+  let offset = 0;
+  for (const file of files) {
+    const header = blobs.indexOf(10, offset);
+    const [id, type, size] = blobs.toString("ascii", offset, header).split(" ");
+    assert(header >= offset && id === file.id && type === "blob" && /^\d+$/.test(size));
+    const bytes = blobs.subarray(header + 1, header + 1 + Number(size));
+    offset = header + 2 + bytes.length;
+    assert.equal(blobs[offset - 1], 10);
+    assert.equal(createHash("sha1").update("blob " + size + "\0").update(bytes).digest("hex"), id);
+    // The operator later invokes Wrangler from the checkout. Refuse changed
+    // tracked inputs there, but only build from isolated Git objects here.
+    const local = join(repository, file.path);
+    assert(realpathSync(local) === local && lstatSync(local).isFile() && readFileSync(local).equals(bytes));
+    const path = join(source, file.path);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, bytes, { flag: "wx" });
+  }
+  assert.equal(offset, blobs.length);
+  assert(files.some(file => join(repository, file.path) === import.meta.filename));
   return {
-    name, compatibilityDate: "2026-12-17", compatibilityFlags,
-    workersDev: false, previewUrls: false, domains: [],
-    exports: broker ? { [broker]: { type: "durable-object", storage: "sqlite" } } : {},
-    env: broker ? {
-      BROKER: { type: "durable-object", worker: name, exportName: broker },
-      ENTRA_OIDC: oidc("api://AzureADTokenExchange"),
-      ...settings,
-    } : {},
-    manifest: { type: "complete", mainModule: "index.js", modules },
+    commit, tree: git(["rev-parse", commit + "^{tree}"]).toString().trim(),
+    blobs: files.length, inventory: sha256(listing), lock: sha256(readFileSync(join(source, "package-lock.json"))),
   };
 }
 
-export const reviewed = {
-  m365: {
-    ...expected("m365mcp", "M365Broker", [...flags, "rpc_dispose_cancels_call", "enable_abortsignal_rpc", "request_signal_passthrough"]),
-    observability: { enabled: false },
-  },
-  "scope-ferry": expected("scope-ferry", "ScopeFerryAuthority", flags, {
-    BACKEND: { type: "worker", worker: "scope-ferry-fixture", props: { gateway: "scope-ferry" } },
-    BACKEND_OIDC: oidc("urn:scope-ferry:fixture"),
-    ISSUER: text("https://scope-ferry.example.invalid"),
-    ENTRA_CLIENT_ID: text("11111111-1111-4111-8111-111111111111"),
-    BACKEND_APP_ID: text("22222222-2222-4222-8222-222222222222"),
-  }),
-  backend: expected("scope-ferry-fixture", null, []),
-};
-
-// Check each directory before descending, including the supplied roots and empty directories.
-function inventory(root, files) {
-  assert(lstatSync(root).isDirectory(), "Expected a directory, not a link");
-  const names = [...new Set(files.map(file => file.split("/")[0]))];
-  assert(isDeepStrictEqual(readdirSync(root).sort(), names.sort()), "Unexpected or missing artifact");
-  for (const name of names) {
-    const path = join(root, name);
-    if (files.includes(name)) assert(lstatSync(path).isFile(), "Expected a regular file");
-    else inventory(path, files.filter(f => f.startsWith(name + "/")).map(f => f.slice(name.length + 1)));
+export function reviewOptions(mode, edition, rest) {
+  const args = [...rest];
+  let workerIdSHA256;
+  if (args.at(-2) === "--activation") {
+    workerIdSHA256 = args.pop();
+    args.pop();
+    assert(/^[a-f0-9]{64}$/.test(workerIdSHA256));
   }
+  let programs;
+  if (args.at(-3) === "--programs") {
+    const [, seal, monthlyLimit] = args.splice(-3);
+    assert(edition === "expanded" && /^[a-f0-9]{64}\.[a-f0-9]{64}$/.test(seal));
+    assert(/^(?:[1-9]\d{0,2}|1000)$/.test(monthlyLimit));
+    programs = { seal, monthlyLimit };
+  }
+  assert(args.length === 0 || args.length === 3);
+  const [version, phase, namespace] = args;
+  if (version !== undefined) {
+    assert(mode === "verify" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(version));
+    assert(phase === "pinned" || (phase === "bootstrap" && !programs));
+    assert(edition === "backend" ? namespace === "-" : /^[a-f0-9]{64}$/.test(namespace));
+  }
+  if (workerIdSHA256) assert(phase === "pinned");
+  const purpose = workerIdSHA256 ? "activation" : phase === "pinned" ? "pinned-readback" : phase ?? "artifact";
+  return { version, phase, namespace, programs, purpose, workerIdSHA256 };
 }
 
-function checkModule(bytes, config) {
-  const source = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-  const code = source.replace(/\n\/\/# sourceMappingURL=index\.js\.map\s*$/, "");
-  assert(!/sourceMappingURL|sourcesContent|["']mappings["']\s*:|data:application\/json/i.test(code), "Embedded map or source material");
-  const { metafile } = buildSync({
-    stdin: { contents: code }, format: "esm", bundle: true, external: ["*"], write: false, metafile: true, logLevel: "silent",
-    // Computed imports have no entry in the metafile.
-    logOverride: { "unsupported-dynamic-import": "error", "unsupported-require-call": "error" },
-  });
-  const [module] = Object.values(metafile.outputs);
-  assert.deepEqual(module.exports.sort(), ["default", ...Object.keys(config.exports)].sort(), "Worker export drift");
-  const imports = Object.values(metafile.inputs)[0].imports;
-  const allowed = ["cloudflare:workers", "node:crypto", "node:buffer"];
-  if (config === reviewed.m365) allowed.push("node:zlib");
-  if (config.manifest.modules[wasmName]) {
-    const path = "./" + wasmName;
-    allowed.push(path);
-    assert.equal(imports.filter(i => i.path === path).length, 1, "Expected one metered WASM import");
-    assert.deepEqual([...code.matchAll(/^import [\w$]+ from "([^"]+\.wasm)";$/gm)].map(m => m[1]), [path]);
+function run([mode, commit, signers, edition, config, pin, output, approval, ...rest]) {
+  assert.equal(process.version, "v26.15.0");
+  assert.equal(realpathSync(process.cwd()), repository);
+  assert(["prepare", "verify"].includes(mode) && Object.hasOwn(editions, edition));
+  assert(edition === "expanded" ? /^[a-f0-9]{64}(?:\.[a-f0-9]{64}){2}$/.test(approval) : approval === "-");
+  const review = reviewOptions(mode, edition, rest);
+  const { version, phase, purpose } = review;
+  const file = resolve(config);
+  assert.equal(realpathSync(file), file);
+  assert.equal(dirname(file), join(repository, editions[edition], "private"));
+  assert(lstatSync(file).isFile() && /^[\w-]+\.jsonc$/.test(file.split("/").at(-1)));
+  assert.equal(sha256(readFileSync(file)), pin);
+  const root = mkdtempSync(join(tmpdir(), "signed-build-"));
+  try {
+    const source = join(root, "source");
+    const evidence = extract(source, commit, resolve(signers));
+    const home = join(root, "home");
+    mkdirSync(home);
+    // Reuse only the integrity-checked package cache. No inherited credentials,
+    // npm configuration, Worker profiles, dotenv files or build overrides.
+    const env = {
+      PATH: process.env.PATH, HOME: home, XDG_CONFIG_HOME: home, CI: "true",
+      npm_config_cache: resolve(process.env.npm_config_cache || join(homedir(), ".npm")),
+      npm_config_userconfig: "/dev/null", npm_config_globalconfig: join(home, "npmrc"),
+      WRANGLER_SEND_METRICS: "false", WRANGLER_WRITE_LOGS: "false", CLOUDFLARE_TELEMETRY_DISABLED: "1",
+    };
+    const options = { ...pipe, cwd: source, env };
+    stage = "offline locked install";
+    execFileSync("npm", ["ci", "--offline", "--ignore-scripts", "--no-audit", "--no-fund"], options);
+    const args = ["scripts/test/qualification-artifacts.mjs", mode, edition, file, pin, resolve(output), approval, JSON.stringify(review)];
+    stage = version ? "approval, rebuild and provider version" : "private config, approval, rebuild and artifacts";
+    const result = execFileSync(process.execPath, args, {
+      ...options, stdio: [version ? "inherit" : "ignore", "pipe", "pipe"],
+    });
+    assert.equal(sha256(readFileSync(file)), pin);
+    stage = "release receipt";
+    const { readback, ...artifacts } = JSON.parse(result);
+    assert.equal(readback !== undefined, version !== undefined);
+    const record = { ...evidence, edition, config: pin, ...artifacts };
+    const path = join(output, "qualification.json");
+    const receipt = JSON.stringify(record, null, 2) + "\n";
+    if (mode === "prepare") writeFileSync(path, receipt, { flag: "wx" });
+    else assert(readFileSync(path, "utf8") === receipt, "Prepared release drift");
+    return { mode, purpose, ...record, ...(version && { version, phase, readback }) };
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
-  assert(imports.every(i => i.kind === "import-statement" && allowed.includes(i.path)),
-    "Unexpected module import");
-}
-
-const hash = bytes => createHash("sha256").update(bytes).digest("hex");
-
-export function qualify(uploadRoot, privateRoot, commit) {
-  assert(typeof commit === "string" && /^[a-f0-9]{40}$/.test(commit), "Expected full archive commit SHA");
-  const names = Object.keys(reviewed);
-  const each = files => names.flatMap(name => files.map(file => name + "/" + file));
-  inventory(resolve(uploadRoot), [...each([base + "/config.json", worker + "/worker.config.json", modulePath]), "m365/" + wasmPath]);
-  inventory(resolve(privateRoot), [...each(["index.js", "index.js.map", "README.md"]), "m365/" + wasmName]);
-  const artifacts = {};
-  for (const [name, config] of Object.entries(reviewed)) {
-    const read = file => readFileSync(join(uploadRoot, name, file));
-    const root = read(base + "/config.json");
-    const settings = read(worker + "/worker.config.json");
-    assert(isDeepStrictEqual(parseUniqueJSON(root.toString()), context), name + " build context drift");
-    assert(isDeepStrictEqual(parseUniqueJSON(settings.toString()), config), name + " configuration drift");
-    const bytes = read(modulePath);
-    assert(bytes.equals(readFileSync(join(privateRoot, name, "index.js"))), name + " bundle mismatch");
-    checkModule(bytes, config);
-    if (name === "m365") {
-      const wasm = read(wasmPath);
-      assert.equal(hash(wasm), wasmSha, "Unexpected metered WASM");
-      assert(wasm.equals(readFileSync(join(privateRoot, name, wasmName))), "Private WASM mismatch");
-    }
-    artifacts[name] = { module: hash(bytes), ...(name === "m365" && { wasm: wasmSha }), workerConfig: hash(settings), rootConfig: hash(root) };
-  }
-  return { commit, artifacts };
 }
 
 if (import.meta.main) {
-  if (process.argv.length !== 5) throw Error("Usage: node scripts/test/qualification.mjs <upload-root> <private-root> <pinned SHA>");
+  process.umask(0o077);
   try {
-    console.log(JSON.stringify(qualify(...process.argv.slice(2)), null, 2));
+    if (process.argv.length < 10) {
+      console.error("Usage: node scripts/test/qualification.mjs prepare|verify SHA SSH_SIGNERS EDITION CONFIG CONFIG_SHA256 OUTPUT APPROVAL [VERSION PHASE NAMESPACE_SHA256] [--programs SEAL MONTHLY_LIMIT] [--activation WORKER_ID_SHA256]");
+      throw Error();
+    }
+    console.log(JSON.stringify(run(process.argv.slice(2)), null, 2));
   } catch {
-    console.error("Offline artifact qualification failed");
+    console.error("Signed artifact qualification failed during " + stage + ".");
     process.exitCode = 1;
   }
 }

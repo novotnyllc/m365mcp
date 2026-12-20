@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { reads as workbookReads } from "../../packages/graph/src/reads/excel.ts";
 import { numericFunctions } from "../../packages/graph/src/numeric-functions.ts";
 import { documentationSource, type Evidence } from "./families.ts";
 import type { Transport } from "./resolution.ts";
@@ -6,7 +7,28 @@ import type { Transport } from "./resolution.ts";
 // Names and wire keys come from the pinned v1.0 POST definitions. Graph's
 // schema leaves argument values unconstrained. Only reviewed scalar inputs
 // qualify in a non-persistent session on the signed-in user's own file.
-const numeric = new Map(Object.entries(numericFunctions));
+// A separate list pins the complete signatures of functions with a Boolean
+// input or output. Graph describes these properties as empty schemas. The
+// scalar restrictions below are local choices, not provider type assertions.
+const logical = new Map<string, readonly string[]>([
+  ["beta_Dist", ["x", "alpha", "beta", "cumulative", "A", "B"]],
+  ["binom_Dist", ["numberS", "trials", "probabilityS", "cumulative"]],
+  ["chiSq_Dist", ["x", "degFreedom", "cumulative"]],
+  ["expon_Dist", ["x", "lambda", "cumulative"]],
+  ["f_Dist", ["x", "degFreedom1", "degFreedom2", "cumulative"]],
+  ["gamma_Dist", ["x", "alpha", "beta", "cumulative"]],
+  ["hypGeom_Dist", ["sampleS", "numberSample", "populationS", "numberPop", "cumulative"]],
+  ["isEven", ["number"]], ["isOdd", ["number"]],
+  ["logNorm_Dist", ["x", "mean", "standardDev", "cumulative"]],
+  ["negBinom_Dist", ["numberF", "numberS", "probabilityS", "cumulative"]],
+  ["norm_Dist", ["x", "mean", "standardDev", "cumulative"]],
+  ["norm_S_Dist", ["z", "cumulative"]], ["not", ["logical"]],
+  ["poisson_Dist", ["x", "mean", "cumulative"]],
+  ["t_Dist", ["x", "degFreedom", "cumulative"]],
+  ["vdb", ["cost", "salvage", "life", "startPeriod", "endPeriod", "factor", "noSwitch"]],
+  ["weibull_Dist", ["x", "alpha", "beta", "cumulative"]],
+]);
+const numeric = new Map([...Object.entries(numericFunctions), ...logical]);
 const own = "/me/drive/items/{}/workbook/functions/";
 const resource = "v1.0:resources/workbook.md";
 const metadata = "drives.drive.items.driveItem.workbook.functions.";
@@ -37,6 +59,9 @@ export function functionSchema(operationId: string, detail: Record<string, unkno
     Array.isArray(choices) && choices.some(r => record(r).$ref === "#/components/schemas/microsoft.graph.workbookFunctionResult"),
   "changed workbook function signature");
   assert.deepEqual(Object.keys(record(schema.properties)), keys, "changed workbook argument names");
+  if (logical.has(name)) {
+    assert.deepEqual(schema.properties, Object.fromEntries(keys.map(k => [k, {}])), "changed scalar parameter schema");
+  }
   return name;
 }
 
@@ -52,14 +77,21 @@ export function functionEvidence({ sources, functionNames, pageScopes }: Evidenc
     practice.includes("POST https://graph.microsoft.com/v1.0/me/drive/items/{id}/workbook/functions/vlookup\n" +
       "Content-type: application/json\nworkbook-session-id: {session-id}") &&
     pageScopes.get("v1.0:api/workbook-createsession.md")?.includes("Files.ReadWrite"), "incomplete workbook location or session evidence");
-  assert.equal(numeric.size, 116, "review changes to numeric workbook functions");
+  assert.equal(numeric.size, 134, "review changes to numeric workbook functions");
   const operations = new Map(sources.map(s => [s.id, s]));
-  return Array.from(numeric, ([name, keys]) => {
+  const calculators = new Map(workbookReads.map(r => [r.transport.id, r.transport]));
+  const hasLogical = [...logical.keys()].some(name => calculators.has("excel.functions." + name));
+  return Array.from(numeric).flatMap(([name, keys]) => {
     const operation = operations.get("v1.0:" + metadata + name);
     assert(functionNames?.has(name) && operation?.kind === "operation" && operation.method === "POST" &&
       operation.path === "/drives/{drive-id}/items/{driveItem-id}/workbook/functions/" + name &&
       operation.operationId === metadata + name && operation.version === "v1.0" && operation.topic === "Excel" && operation.body,
     "missing exact workbook signature " + name);
+    // A verified signature only gets an own-drive source if its exact
+    // local scalar calculator exists in the workbook read set.
+    const calculator = calculators.get("excel.functions." + name);
+    if (logical.has(name) && !hasLogical) return [];
+    assert(calculator && numericFunction(calculator), "missing pinned workbook calculator " + name);
     const request = "POST " + own + name;
     const source = documentationSource("v1.0", "workbook", ["Files.ReadWrite"], { request, topic: "Excel", subgroup: "functions" });
     return { source: { ...source, id: resource + "#" + request }, signature: operation.id, keys,
@@ -83,7 +115,9 @@ export function numericFunction(t: Transport) {
   const { body, args, ids } = binding;
   assert.deepEqual(ids, { "driveItem-id": "driveItemId" });
   assert.deepEqual(body, Object.fromEntries(keys.map(k => [k, k])), "unreviewed function argument binding");
-  assert.deepEqual(args, { driveId: "driveId", driveItemId: "driveItemId", ...Object.fromEntries(keys.map(k => [k, "number"])) });
-  assert.deepEqual(JSON.parse(t.projection), { value: { nullable: "number" }, error: { nullable: "string" } });
+  const inputs = keys.map(k => [k, logical.has(name) && ["cumulative", "noSwitch", "logical"].includes(k) ? "boolean" : "number"]);
+  const result = ["isEven", "isOdd", "not"].includes(name) ? "boolean" : "number";
+  assert.deepEqual(args, { driveId: "driveId", driveItemId: "driveItemId", ...Object.fromEntries(inputs) });
+  assert.deepEqual(JSON.parse(t.projection), { value: { nullable: result }, error: { nullable: "string" } });
   return true;
 }

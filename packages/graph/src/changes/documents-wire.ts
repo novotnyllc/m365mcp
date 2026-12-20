@@ -2,15 +2,23 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { readBytes, readFileBytes } from "../bytes.ts";
 import { createDocument, documentByteLimit, documentMime, updateDocument } from "../documents.ts";
+import { createWorkbook, workbookRows } from "../documents-workbook.ts";
 import type { EffectOutcome, EffectPlan, EffectReview } from "../effects.ts";
-import { fileEvidence, rootChecks } from "../file-evidence.ts";
+import { fileEvidence, rootChecks, rootEvidence, type FileStamp } from "../file-evidence.ts";
 import { GraphError, object } from "../mail.ts";
-import { docxDocument, itemGet, pptxDocument, textRange } from "../reads/files.ts";
+import { docxDocument, driveRootGet, itemGet, pptxDocument, textRange, xlsxDocument } from "../reads/files.ts";
 import { referenceExample, referencePattern } from "../references.ts";
 import { backoff, graphObject, type GraphGrant, type MailReader } from "../transport.ts";
 import { check, fileName, folderPath, inspectItem, inspectRoot, outcome, savedMetadata, select, targetIds, type Format } from "./documents-target.ts";
 
+import { homeFile, homeOutcome, homeSelect } from "./documents-home.ts";
+import { receiptRevision } from "../effect-receipt.ts";
+
 const actions = {
+  "text.replaceInRoot": ["text", "Replace text in a root text file", "Reemplazar texto en un archivo de texto en la raíz", "ルートのテキストファイルの文字列を置換"],
+  "docx.replaceInRoot": ["docx", "Replace text in a root Word document", "Reemplazar texto en un documento de Word en la raíz", "ルートの Word 文書の文字列を置換"],
+  "pptx.replaceInRoot": ["pptx", "Replace text in a root PowerPoint file", "Reemplazar texto en una presentación en la raíz", "ルートの PowerPoint の文字列を置換"],
+  "xlsx.createInRoot": ["xlsx", "Create an Excel workbook in the drive root", "Crear un libro de Excel en la raíz", "ルートに Excel ブックを作成"],
   "text.createInRoot": ["text", "Create a text file in the drive root", "Crear un archivo de texto en la raíz", "ルートにテキストファイルを作成"],
   "docx.createInRoot": ["docx", "Create a Word document in the drive root", "Crear un documento de Word en la raíz", "ルートに Word 文書を作成"],
   "pptx.createInRoot": ["pptx", "Create a PowerPoint slide in the drive root", "Crear una presentación de PowerPoint en la raíz", "ルートに PowerPoint スライドを作成"],
@@ -63,39 +71,45 @@ function replace(format: Format, bytes: Uint8Array, find: string, replacement: s
 function compile(action: DocumentChangeSpec["documentAction"]) {
   const [format, en, es, ja] = actions[action];
   const root = action.endsWith(".createInRoot");
+  const home = action.endsWith("InRoot");
   const create = root || action.endsWith(".create");
   const consumes = root ? { driveId: itemSources.driveId,
-    driveItemId: { kind: "files.driveRoot", from: ["files.drive.root.get"], parents: ["driveId"] } } : itemSources;
-  const refs = root ? { ...itemRefs, driveItemId: z.string().regex(referencePattern).describe("Reference from files.drive.root.get") } : itemRefs;
+    driveItemId: { kind: "files.driveRoot", from: ["files.drive.root.get"], parents: ["driveId"] } } :
+    home ? { driveId: itemSources.driveId, driveItemId: { kind: "files.driveItem", from: ["files.drive.root.children.list", "files.drive.root.byName.get"], parents: ["driveId"] } } : itemSources;
+  const refs = home ? { ...itemRefs, driveItemId: z.string().regex(referencePattern).describe(
+    root ? "Reference from files.drive.root.get" : "Reference from files.drive.root.children.list or files.drive.root.byName.get") } : itemRefs;
   const op = "files." + action;
   const limit = format === "text" ? 8192 : documentByteLimit;
-  const schema = create ? z.strictObject({ ...refs, name: fileName(format), text }) :
+  const schema = format === "xlsx" ? z.strictObject({ ...refs, name: fileName(format), rows: workbookRows }) :
+    create ? z.strictObject({ ...refs, name: fileName(format), text }) :
     z.strictObject({ ...refs, find: text, replacement: text });
   const args = z.toJSONSchema(schema);
-  const fields = create ? ["name", "text"] : ["find", "replacement"];
+  const fields = format === "xlsx" ? ["name", "rows"] : create ? ["name", "text"] : ["find", "replacement"];
   const example = Object.freeze({ driveId: referenceExample, driveItemId: referenceExample,
-    ...(create ? { name: "Notes." + (format === "text" ? "txt" : format), text: "Draft" } :
+    ...(format === "xlsx" ? { name: "Notes.xlsx", rows: Object.freeze([Object.freeze(["Alpha", 7]), Object.freeze(["Beta", 12])]) } :
+      create ? { name: "Notes." + (format === "text" ? "txt" : format), text: "Draft" } :
       { find: "Draft", replacement: "Final" }) });
   const result = "{intentId:string,status:string,approvalUrl?:string,guidance?:string}";
-  const params = Object.keys(example).map(k => k + ":string").join(",");
+  const params = Object.keys(example).map(k => k + (k === "rows" ? ":Array<Array<string|number>>" : ":string")).join(",");
   const operation = Object.freeze({ op, right: op, effect: "write" as const,
     topic: format === "text" ? "files.drive" : "files.document", source: "Files", label: Object.freeze({ en, es, ja }),
     terms: [en, es, ja, format].join(" "), example, args, result, signature: op + "(" + params + ") -> " + result });
-  const content = { text: textRange, docx: docxDocument, pptx: pptxDocument }[format];
-  const required = create ? [itemGet.right] : [itemGet.right, content.right];
+  const content = { text: textRange, docx: docxDocument, pptx: pptxDocument, xlsx: xlsxDocument }[format];
+  const required = home ? [driveRootGet.right, itemGet.right, content.right] :
+    create ? [itemGet.right] : [itemGet.right, content.right];
   const requiresRights = Object.freeze(required.map(r => r.id));
   const operationId = create ? "v1.0:api/driveitem-put-content.md#PUT /drives/{}/items/{}:/{}:/content" : "drives.UpdateItemsContent";
   const base = { method: "GET", role: "preflight", consumer: operationId, authority: op, target: "drives",
     effect: "read", scope: "Files.Read", paging: "single" } as const;
   const preflights = Object.freeze([
-    root ? Object.freeze({ ...base, id: op + ".preflight", version: "v1.0" as const, target: "me", path: "/me/drive/root",
+    ...(home ? [Object.freeze({ ...base, id: op + ".preflight", version: "v1.0" as const, target: "me", path: "/me/drive/root",
       operationId: "v1.0:api/driveitem-get.md#GET /me/drive/root", documentation: "driveitem-get", projection: JSON.stringify(rootChecks),
-      preconditions: JSON.stringify({ ids: {}, select: true, business: true, unshared: true, rootEvidence: true }) }) :
-    Object.freeze({ ...base, id: op + ".preflight", version: "v1.0" as const, path: itemPath,
-      operationId: "drives.GetItems", documentation: "driveitem-get", projection: JSON.stringify(select),
+      preconditions: JSON.stringify({ ids: {}, select: true, business: true, unshared: true, rootEvidence: true }) })] : []),
+    ...(!root ? [Object.freeze({ ...base, id: op + (home ? ".preflight2" : ".preflight"), version: "v1.0" as const, path: itemPath,
+      operationId: "drives.GetItems", documentation: "driveitem-get", projection: JSON.stringify(home ? homeSelect : select),
       preconditions: JSON.stringify({ ids, select: true, business: true, unshared: true,
-        folderPath: "parentReference.path", repeatAfterContent: !create }) }),
-    ...(!create ? [Object.freeze({ ...base, id: op + ".preflight2", version: "beta" as const, path: itemPath + "/contentStream",
+        folderPath: "parentReference.path", repeatAfterContent: !create }) })] : []),
+    ...(!create ? [Object.freeze({ ...base, id: op + (home ? ".preflight3" : ".preflight2"), version: "beta" as const, path: itemPath + "/contentStream",
       operationId: "drives.GetItemsContentStream", documentation: "driveitem-get-contentstream",
       projection: JSON.stringify({ format, limit, accept: mime[format] }),
       preconditions: JSON.stringify({ ids, fileEvidence: true, range: format === "text" }) })] : []),
@@ -103,10 +117,17 @@ function compile(action: DocumentChangeSpec["documentAction"]) {
   const transport = Object.freeze({ id: op, authority: op, version: "v1.0" as const, target: "drives",
     method: "PUT" as const, path: itemPath + (create ? ":/{name}:/content" : "/content"), operationId,
     documentation: "driveitem-put-content", scope, paging: "single", effect: "write" as const, role: "change" as const,
-    projection: JSON.stringify(select),
+    projection: JSON.stringify(home ? homeSelect : select),
     preconditions: JSON.stringify({ args, ids: create ? { ...ids, name: "name" } : ids, consumes, fields, format, limit,
+      ...(format === "xlsx" && { sheet: "Data", origin: "A1", cells: "inline-string-or-integer", formulas: false }),
       guard: create ? "fail" : "etag", condition: create ? "@microsoft.graph.conflictBehavior=fail" : "If-Match",
-      ...((create || format === "text") && { [create ? "verifyIncompleteCreate" : "verifyIncompleteTextReplacement"]:
+      ...(home && { homeRoot: true, receiptRevision, verifySaved: {
+        metadata: { method: "GET", version: "v1.0", path: itemPath, operationId: "drives.GetItems",
+          documentation: "driveitem-get", scope: "Files.Read", select: homeSelect },
+        content: { method: "GET", version: "beta", path: itemPath + "/contentStream", operationId: "drives.GetItemsContentStream",
+          documentation: "driveitem-get-contentstream", scope: "Files.Read", accept: mime[format], range: format === "text" },
+        repeatMetadata: true, exactBytes: true, requireCaller: true } }),
+      ...(!home && (create || format === "text") && { [create ? "verifyIncompleteCreate" : "verifyIncompleteTextReplacement"]:
         { method: "GET", version: "v1.0", path: itemPath,
         operationId: "drives.GetItems", documentation: "driveitem-get", scope: "Files.Read", select } }),
       contentType: uploadContentType, storedMime: mime[format], status: create ? 201 : 200, requiresRights, preflights }),
@@ -116,18 +137,23 @@ function compile(action: DocumentChangeSpec["documentAction"]) {
       (format === "text" ? "" : " The Office package is rebuilt and layout may change.");
   const guidance = Object.freeze({
     consequence: consequence + " Anyone with access to the folder may see the result." +
-      " Success confirms provider acceptance and file metadata. Stored bytes are not read back.",
+      (home ? " Only the top level of your own business OneDrive is eligible. Success requires matching saved bytes and metadata." :
+        " Success confirms provider acceptance and file metadata. Stored bytes are not read back."),
     changed: "Check the folder, name and latest version in OneDrive before requesting a fresh review.",
     reconcile: "Check the file name, contents and version history in OneDrive. Do not repeat the upload while its outcome is uncertain.",
   });
   const limits = digest([1, transport, guidance, en]);
-  const right = Object.freeze({ id: op, effect: "write" as const, revision: "4", label: en, scopes: Object.freeze([scope]),
+  const right = Object.freeze({ id: op, effect: "write" as const, revision: home ? create ? "5" : "6" : "4", label: en, scopes: Object.freeze([scope]),
     limits, description: en + " in your own business drive. " + consequence });
-  return { operation, transport, right, requiresRights, guidance, preflights, required, schema, create, root, consumes, format, limit };
+  return { operation, transport, right, requiresRights, guidance, preflights, required, schema, create, root, home, consumes, format, limit, content };
 }
 
 async function send(request: Request, throttle: (wait: number) => void) {
   const response = await fetch(request);
+  if (response.redirected || response.url && response.url !== request.url || response.headers.has("location")) {
+    void response.body?.cancel().catch(() => {});
+    throw new GraphError("provider_error");
+  }
   if (response.status === 429 || response.status === 503) throttle(backoff(response.headers.get("Retry-After"), 0));
   return response;
 }
@@ -135,7 +161,7 @@ async function send(request: Request, throttle: (wait: number) => void) {
 export function defineDocumentChange(spec: DocumentChangeSpec) {
   check(Object.keys(spec).length === 1 && Object.hasOwn(spec, "documentAction") &&
     typeof spec.documentAction === "string" && Object.hasOwn(actions, spec.documentAction));
-  const { operation, transport, right, requiresRights, guidance, preflights, required, schema, create, root, consumes, format, limit } =
+  const { operation, transport, right, requiresRights, guidance, preflights, required, schema, create, root, home, consumes, format, limit, content } =
     compile(spec.documentAction);
 
   function plan(grant: GraphGrant, input: unknown, reader: MailReader): EffectPlan {
@@ -171,7 +197,7 @@ export function defineDocumentChange(spec: DocumentChangeSpec) {
       const path = "/drives/" + encodeURIComponent(drive) + "/items/" + encodeURIComponent(id);
       const itemUrl = "https://graph.microsoft.com/v1.0" + path;
       const metadata = new URL(root ? "https://graph.microsoft.com/v1.0/me/drive/root" : itemUrl);
-      metadata.searchParams.set("$select", (root ? rootChecks : select).join(","));
+      metadata.searchParams.set("$select", (root ? rootChecks : home ? homeSelect : select).join(","));
       const rootStamp = proof.roots.get("driveItemId");
       check(root ? create && rootStamp : !rootStamp);
       const deadline = AbortSignal.timeout(12_000);
@@ -194,17 +220,28 @@ export function defineDocumentChange(spec: DocumentChangeSpec) {
           });
         });
       }
-      // Only the sealed listing can supply a parent for a bare site GUID.
+      const rootUrl = new URL("https://graph.microsoft.com/v1.0/me/drive/root");
+      rootUrl.searchParams.set("$select", rootChecks.join(","));
+      const rootRow = home ? await get(rootUrl.href, "application/json", response => graphObject(response, 200)) : undefined;
+      const rootDigest = rootRow && rootEvidence(rootRow, tenant, drive);
+      if (home) check(rootDigest && (!root || rootDigest === rootStamp));
+      const location = rootRow && rootDigest ? {
+        root: inspectRoot(rootRow, tenant, drive, rootDigest), subject: grant.identity.oid,
+      } : undefined;
+      // Only a sealed file producer can supply a parent for a bare site GUID.
       // Corroborate the complete stamp on both sides of the content read.
       const parent = stamp?.parentId ? { driveId: drive, parentId: stamp.parentId } : undefined;
       const read = async () => {
         const data = await get(metadata.href, "application/json", response =>
           stamp ? savedMetadata(response, 200) : graphObject(response, 200));
-        if (stamp) check(data.id === id && fileEvidence(data, tenant, parent)?.digest === stamp.digest);
+        if (stamp) {
+          const verified = location ? homeFile(data, tenant, drive, location).stamp : fileEvidence(data, tenant, parent);
+          check(data.id === id && verified?.digest === stamp.digest);
+        }
         return data;
       };
-      const data = await read();
-      const item = rootStamp ? inspectRoot(data, tenant, drive, rootStamp) : inspectItem(data, tenant, drive, parent);
+      const data = root && rootRow ? rootRow : await read();
+      const item = root && location ? location.root : inspectItem(data, tenant, drive, parent);
       check(item.id === id);
       let bytes: Uint8Array;
       let name: string;
@@ -213,10 +250,16 @@ export function defineDocumentChange(spec: DocumentChangeSpec) {
       if ("name" in args) {
         check(create && object(data.folder) && data.file == null);
         name = args.name;
-        bytes = format === "text" ? new TextEncoder().encode(args.text) : createDocument(format, args.text);
+        if ("rows" in args) {
+          check(root && format === "xlsx");
+          bytes = createWorkbook(args.rows);
+        } else {
+          check(format !== "xlsx");
+          bytes = format === "text" ? new TextEncoder().encode(args.text) : createDocument(format, args.text);
+        }
         url = itemUrl + ":/" + encodeURIComponent(name) + ":/content?@microsoft.graph.conflictBehavior=fail";
       } else {
-        check(!item.root && !create && stamp && typeof data.cTag === "string");
+        check(format !== "xlsx" && !item.root && !create && stamp && typeof data.cTag === "string");
         name = item.name;
         const extent = "0-" + (stamp.size - 1);
         const before = await get("https://graph.microsoft.com/beta" + path + "/contentStream", mime[format],
@@ -233,19 +276,22 @@ export function defineDocumentChange(spec: DocumentChangeSpec) {
       deadline.throwIfAborted();
       recheck();
       const output = { name, size: bytes.length, sha256: digest(bytes) };
-      const fields = { Drive: drive, Site: item.siteId,
-        ...(!item.root && { "Parent ID": item.parentId }),
+      const fields = { ...(!home && { Drive: drive, Site: item.siteId, "Item ID": id }),
+        ...(!home && !item.root && { "Parent ID": item.parentId }),
         "Folder path": folderPath(item, create),
-        ...(!item.root && { [create ? "Folder" : "File"]: item.name }), "Item ID": id,
-        ...(!item.root && { Version: item.eTag }),
-        ...(source && { "Current SHA-256": source.sha256 }), ...("name" in args ?
-          { "New file": name, Text: args.text } : { Find: args.find, Replacement: args.replacement }),
+        ...(!item.root && { [create ? "Folder" : "File"]: item.name }),
+        ...(!home && !item.root && { Version: item.eTag }),
+        ...(source && { "Current SHA-256": source.sha256 }), ...("rows" in args ?
+          { "New file": name, "Data cells": args.rows.flatMap((row, i) => row.map((value, j) =>
+            "Data!" + String.fromCharCode(65 + j) + (i + 1) + " = " + JSON.stringify(value))).join("\n") } :
+          "name" in args ? { "New file": name, Text: args.text } : { Find: args.find, Replacement: args.replacement }),
         "New size in bytes": String(output.size), "New SHA-256": output.sha256 };
       const review: EffectReview = { title: right.label, target: digest(["files.drive", drive]), expiresAt: proof.expiresAt,
         fields: Object.entries(fields).map(([label, value]) => ({ label, value })),
-        preconditions: { drive, item, ...(source && { source }), output, format, operationId: transport.operationId } };
+        preconditions: home ? { evidence: digest([location, item, source, output, format, transport.operationId]) } :
+          { drive, item, ...(source && { source }), output, format, operationId: transport.operationId } };
       state = { approved: JSON.stringify(review), url, bytes, recheck, expected: {
-        item, tenant, drive, format, name, create, size: bytes.length, cTag: source?.cTag,
+        item, tenant, drive, format, name, create, size: bytes.length, cTag: source?.cTag, home: location,
       } };
       return structuredClone(review);
     }
@@ -272,31 +318,42 @@ export function defineDocumentChange(spec: DocumentChangeSpec) {
       const request = new Request(step.url, { method: "PUT", redirect: "manual", body: step.bytes,
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(12_000)]),
         headers });
-      const getSaved = (id: string) => {
+      const getSaved = <T>(id: string, binary: boolean, parse: (response: Response, signal: AbortSignal) => Promise<T>) => {
         step.recheck();
-        check(create || format === "text" && step.expected.item.id === id);
+        check(create || (home || format === "text") && step.expected.item.id === id);
         const path = "/drives/" + encodeURIComponent(step.expected.drive) + "/items/" + encodeURIComponent(id);
-        const url = new URL("https://graph.microsoft.com/v1.0" + path);
-        url.searchParams.set("$select", select.join(","));
-        return grant.dispatch(itemGet.right.id, token => {
+        const url = new URL("https://graph.microsoft.com/" + (binary ? "beta" + path + "/contentStream" : "v1.0" + path));
+        if (!binary) url.searchParams.set("$select", (home ? homeSelect : select).join(","));
+        return grant.dispatch(binary ? content.right.id : itemGet.right.id, token => {
           step.recheck();
           const verify = new AbortController();
           const read = new Request(url, { redirect: "manual", headers: { Authorization: "Bearer " + token,
-            Accept: "application/json" }, signal: AbortSignal.any([verify.signal, request.signal]) });
+            Accept: binary ? mime[format] : "application/json", ...(binary && { "Accept-Encoding": "identity" }),
+            ...(binary && format === "text" && { Range: "bytes=0-" + (step.bytes.length - 1) }) },
+            signal: AbortSignal.any([verify.signal, request.signal]) });
           return reader.prepareMail(grant, verify, async throttle => {
             step.recheck();
             read.signal.throwIfAborted();
-            const saved = await savedMetadata(await send(read, throttle), 200);
+            const saved = await parse(await send(read, throttle), read.signal);
             read.signal.throwIfAborted();
             step.recheck();
             return saved;
           });
         });
       };
+      const metadata = (id: string) => getSaved(id, false, response => savedMetadata(response, 200));
+      const stream = (id: string, stamp: FileStamp) => getSaved(id, true, (response, signal) =>
+        format === "text" ? readBytes(response, { accept: [mime.text], length: stamp.size, limit,
+          range: "bytes 0-" + (stamp.size - 1) + "/" + stamp.size }, signal, step.recheck) :
+          readFileBytes(response, stamp, signal, step.recheck));
       return reader.prepareMail(grant, controller, async (throttle): Promise<EffectOutcome> => {
         step.recheck();
         try {
-          const result = await outcome(await send(request, throttle), step.expected, getSaved);
+          request.signal.throwIfAborted();
+          const response = await send(request, throttle);
+          step.recheck();
+          const result = home ? await homeOutcome(response, request.url, step.expected, step.bytes, metadata, stream) :
+            await outcome(response, step.expected, metadata);
           step.recheck();
           return result;
         } catch {

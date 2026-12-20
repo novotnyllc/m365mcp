@@ -1,10 +1,10 @@
 import type { ChangeContract } from "@m365mcp/graph/src/change.ts";
 import { changes as mail, disableRule } from "@m365mcp/graph/src/changes/mail.ts";
-import { actions } from "@m365mcp/graph/src/changes/mail-actions.ts";
+import { actions, draftActions } from "@m365mcp/graph/src/changes/mail-actions.ts";
 import { changes as tasks } from "@m365mcp/graph/src/changes/tasks.ts";
 import { teamsApproval } from "./approval-teams.ts";
 import { changes as teams } from "@m365mcp/graph/src/changes/teams.ts";
-import { changes as calendar } from "@m365mcp/graph/src/changes/calendar.ts";
+import { changes as calendar, reminderChanges } from "@m365mcp/graph/src/changes/calendar.ts";
 import { calendarApproval } from "./approval-calendar.ts";
 import { changes as notes } from "@m365mcp/graph/src/changes/onenote.ts";
 import { notesApproval } from "./approval-onenote.ts";
@@ -12,8 +12,10 @@ import { changes as people } from "@m365mcp/graph/src/changes/people.ts";
 import { peopleApproval } from "./approval-people.ts";
 import { changes as sites } from "@m365mcp/graph/src/changes/sharepoint.ts";
 import { siteApproval } from "./approval-sharepoint.ts";
-import { changes as documents, rootChanges } from "@m365mcp/graph/src/changes/documents.ts";
+import { changes as documents, homeChanges } from "@m365mcp/graph/src/changes/documents.ts";
 import { changes as excel } from "@m365mcp/graph/src/changes/excel.ts";
+import { changes as meetings } from "@m365mcp/graph/src/changes/meetings.ts";
+import { meetingApproval } from "./approval-meetings.ts";
 import { excelApproval } from "./approval-excel.ts";
 import { documentApproval } from "./approval-documents.ts";
 import type { ApprovedChange } from "./effects.ts";
@@ -40,7 +42,15 @@ const deleteTask = {
   verify: ["si la tarea sigue en su ubicación original", "元の場所にタスクが残っているか"],
 } satisfies Omit<Wording, "consequence">;
 
+const unsent = {
+  consequence: ["Se guardará en Outlook un borrador sin enviar. Se muestran todos los destinatarios y la cita completa en texto sin formato. Sin adjuntos ni Cco. Outlook puede modificar el texto o los destinatarios al crear el borrador. Revísalo antes de enviarlo.",
+    "未送信の下書きを Outlook に保存します。宛先とプレーンテキストの引用をすべて表示しています。添付ファイルと Bcc はありません。下書き作成時に Outlook が本文や宛先を変更する場合があります。送信前にご確認ください。"],
+  verify: ["si ya existe un borrador, incluso con otro texto o destinatarios", "本文や宛先が異なるものも含め、下書きがすでに存在するか"],
+} satisfies Omit<Wording, "button">;
+
 const text = new Map<string, Wording>([
+  ["mail.createReplyAll", { ...unsent, button: ["Save reply-all draft", "Guardar borrador de respuesta a todos", "全員への返信の下書きを保存"] }],
+  ["mail.createForward", { ...unsent, button: ["Save forward draft", "Guardar borrador de reenvío", "転送の下書きを保存"] }],
   ["mail.rules.disable", {
     button: ["Disable rule", "Desactivar regla", "ルールを無効にする"],
     consequence: ["Esta regla de la bandeja de entrada dejará de aplicarse a los mensajes nuevos. Esto puede interrumpir la clasificación automática, las alertas o el reenvío. Las acciones anteriores se conservarán.",
@@ -197,16 +207,17 @@ const text = new Map<string, Wording>([
 
 // Only the reviewed instance can use an action's translated instructions.
 export function approvedChange(change: ChangeContract): ApprovedChange {
-  if (change === excel[0]) return excelApproval(change);
-  if (documents.includes(change) || rootChanges.includes(change)) return documentApproval(change);
+  if (meetings.includes(change)) return meetingApproval(change);
+  if (excel.includes(change)) return excelApproval(change);
+  if (documents.includes(change) || homeChanges.includes(change)) return documentApproval(change);
   if (people.includes(change)) return peopleApproval(change);
   if (sites.includes(change)) return siteApproval(change);
   if (notes.includes(change)) return notesApproval(change);
-  if (calendar.includes(change)) return calendarApproval(change);
+  if (calendar.includes(change) || reminderChanges.includes(change)) return calendarApproval(change);
   if (teams.includes(change)) return teamsApproval(change);
   const task = tasks.includes(change);
   const shared = task && change.operation.op !== "tasks.todo.createList";
-  if (!task && change !== disableRule && !mail.includes(change) && !actions.some(action => action === change)) throw new Error("Unreviewed change");
+  if (!task && change !== disableRule && !mail.includes(change) && !draftActions.includes(change) && !actions.some(action => action === change)) throw new Error("Unreviewed change");
   const wording = text.get(change.operation.op);
   if (!wording) throw new Error("Missing approval text");
   const { button: [en, es, ja], consequence, verify } = wording;

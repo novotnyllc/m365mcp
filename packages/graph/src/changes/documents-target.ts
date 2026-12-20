@@ -6,6 +6,7 @@ import { identifiers } from "../projection.ts";
 import { graphObject } from "../transport.ts";
 
 export type Format = "text" | "docx" | "pptx";
+type UploadFormat = Format | "xlsx";
 export const select = Object.freeze([...fileChecks]);
 export const targetIds = z.strictObject({ driveId: identifiers.driveId, driveItemId: identifiers.driveItemId });
 
@@ -15,7 +16,7 @@ export function check(ok: unknown): asserts ok {
 
 // Reject ambiguous names and path syntax, including encoded separators,
 // alternate extensions, device names and names OneDrive treats specially.
-export function fileName(format: Format) {
+export function fileName(format: UploadFormat) {
   const extension = format === "text" ? "txt" : format;
   return z.string().regex(new RegExp("^[A-Za-z0-9](?:[A-Za-z0-9 _-]{0,78}[A-Za-z0-9_-])?\\." + extension + "$"))
     .regex(/^(?!(?:con|prn|aux|nul|com[0-9]|lpt[0-9])\.)/i).regex(/^(?!.*_vti_)/i);
@@ -68,8 +69,10 @@ export function inspectItem(data: Record<string, unknown>, tenant: string, drive
 
 export function inspectRoot(data: Record<string, unknown>, tenant: string, drive: string, stamp: string) {
   const realm = fileRealm(data, tenant);
-  check(realm && typeof data.id === "string" && object(data.parentReference) && rootEvidence(data, tenant, drive) === stamp);
-  return { root: true as const, id: data.id, site: data.parentReference.siteId ?? null, ...realm };
+  check(realm && typeof data.id === "string" && object(data.parentReference) && data.parentReference.path == null &&
+    !("@odata.deltaLink" in data) && rootEvidence(data, tenant, drive) === stamp);
+  return { root: true as const, id: data.id, name: typeof data.name === "string" ? data.name : null,
+    site: data.parentReference.siteId ?? null, ...realm };
 }
 
 type Destination = ReturnType<typeof inspectItem> | ReturnType<typeof inspectRoot>;
@@ -85,16 +88,17 @@ export function folderPath(item: Destination, create: boolean) {
   return path;
 }
 
-type Expected = {
-  item: Destination; drive: string; format: Format; tenant: string;
+export type Expected = {
+  item: Destination; drive: string; format: UploadFormat; tenant: string;
   name: string; size: number; create: boolean; cTag?: string;
+  home?: { root: ReturnType<typeof inspectRoot>; subject: string };
 };
 
 // A successful PUT can omit sharepointIds entirely. The bare site GUID
 // corroborates a previously authorized location. Never supply missing IDs
 // to fileRealm or fileEvidence. Only a fresh GET can prove the saved realm.
 export function checkSparseReceipt(data: Record<string, unknown>, expected: {
-  drive: string; parentId: string; path: string; siteId: string; format: Format;
+  drive: string; parentId: string; path: string; siteId: string; format: UploadFormat;
 }) {
   const parent = data.parentReference;
   check(!("sharepointIds" in data) && object(parent) && parent.driveId === expected.drive &&
@@ -109,9 +113,10 @@ export function checkSparseReceipt(data: Record<string, unknown>, expected: {
 // The minimum receipt identifies the exact item, name, size and file facet.
 // For a TXT update the reviewed item already pins its drive, parent, realm
 // and old versions. Check every supplied field before allowing one GET.
-function uploadReceipt(data: Record<string, unknown>, expected: Expected) {
+export function uploadReceipt(data: Record<string, unknown>, expected: Expected) {
   const { item, drive, name, size, format, create } = expected;
-  check(create || !item.root && format === "text" && data.id === item.id &&
+  check(format !== "xlsx" || create && item.root && expected.home);
+  check(create || !item.root && (expected.home || format === "text") && data.id === item.id &&
     data.eTag !== item.eTag && data.cTag !== expected.cTag);
   const parentId = item.root || create ? item.id : item.parentId;
   const { id, file, parentReference: parent, sharepointIds: ids } = data;
@@ -140,7 +145,7 @@ function uploadReceipt(data: Record<string, unknown>, expected: Expected) {
     if ("id" in parent) check(parent.id === parentId);
     if ("path" in parent) check(parentPath(parent, drive) === folderPath(item, create));
     if (identifiers.guid.safeParse(parent.siteId).success) {
-      if (!create) check(typeof parent.siteId === "string" && parent.siteId.toLowerCase() === item.siteId);
+      if (!create || expected.home) check(typeof parent.siteId === "string" && parent.siteId.toLowerCase() === item.siteId);
       else if ("sharepointIds" in data) check(fileRealm(data, expected.tenant, { driveId: drive, parentId }));
       else {
         check(item.root);
@@ -155,7 +160,7 @@ function uploadReceipt(data: Record<string, unknown>, expected: Expected) {
   return id;
 }
 
-function responseTag(response: Response, data: Record<string, unknown>) {
+export function responseTag(response: Response, data: Record<string, unknown>) {
   const tags = [data.eTag];
   if (response.headers.has("etag")) tags.push(response.headers.get("etag"));
   if ("@odata.etag" in data) tags.push(data["@odata.etag"]);

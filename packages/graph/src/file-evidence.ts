@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { object } from "./mail.ts";
+import { GraphError, object } from "./mail.ts";
 import { documentMime } from "./documents.ts";
 import { identifiers } from "./projection.ts";
 
@@ -44,8 +44,12 @@ export function fileRealm(row: Record<string, unknown>, tid: string, expected?: 
   return { tenantId, siteId, webId, listId };
 }
 
-// An explicitly selected root is a destination for fail-on-conflict creation
-// only. No root ETag can authorize a replacement or stand in for a file tag.
+function rootDigest(realm: NonNullable<ReturnType<typeof fileRealm>>, driveId: string, id: unknown) {
+  return createHash("sha256").update(JSON.stringify([realm, driveId, id])).digest("base64url");
+}
+
+// A selected root can authorize a new name or corroborate a single-file lookup.
+// No root ETag can authorize a replacement or stand in for a file tag.
 export function rootEvidence(row: unknown, tid: string, driveId: string) {
   if (!object(row) || !object(row.root) || !object(row.folder) || !object(row.parentReference) ||
       !identifiers.driveId.safeParse(driveId).success || row.parentReference.driveId !== driveId ||
@@ -56,7 +60,30 @@ export function rootEvidence(row: unknown, tid: string, driveId: string) {
         "audio", "video", "image", "photo", "package", "@odata.nextLink"].some(key => row[key] != null)) return;
   const realm = fileRealm(row, tid);
   if (!realm) return;
-  return createHash("sha256").update(JSON.stringify([realm, driveId, row.id])).digest("base64url");
+  return rootDigest(realm, driveId, row.id);
+}
+
+// Compare the authenticated file's complete realm with the independently
+// sealed root. Never infer the parent from a name or a provider URL.
+export function namedFile(row: unknown, tid: string, args: Record<string, unknown>, root: string | undefined) {
+  const { driveId, driveItemId: parentId } = args;
+  if (!object(row) || Object.hasOwn(row, "value") || !object(row.parentReference) ||
+      typeof driveId !== "string" || typeof parentId !== "string" ||
+      row.parentReference.path !== "/drives/" + driveId + "/root:") throw new GraphError("provider_error");
+  const expected = { driveId, parentId };
+  const realm = fileRealm(row, tid, expected);
+  const file = fileEvidence(row, tid, expected);
+  if (!realm || !file || root !== rootDigest(realm, driveId, parentId)) throw new GraphError("provider_error");
+  return { file };
+}
+
+export function checkNamedFile(row: unknown, tid: string, args: Record<string, unknown>, stamp?: FileStamp) {
+  const { driveId, driveItemId } = args;
+  if (!stamp || typeof driveId !== "string" || !object(row) || Object.hasOwn(row, "value") || row.id !== driveItemId ||
+      !object(row.parentReference) || row.parentReference.path !== "/drives/" + driveId + "/root:" ||
+      fileEvidence(row, tid, stamp.parentId ? { driveId, parentId: stamp.parentId } : undefined)?.digest !== stamp.digest) {
+    throw new GraphError("provider_error");
+  }
 }
 
 function localEntry(row: Record<string, unknown>, parent: Record<string, unknown>) {
@@ -66,12 +93,12 @@ function localEntry(row: Record<string, unknown>, parent: Record<string, unknown
 }
 
 // Breadcrumbs corroborate location only. Never use a returned path to make a request.
-function folderName(value: unknown): value is string {
+export function folderName(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 && value.length <= 255 && value === value.trim() &&
     !value.endsWith(".") && !/[/\\%:?#\p{Cc}\p{Cs}]/u.test(value);
 }
 
-function breadcrumb(path: unknown, driveId: string): string[] | undefined {
+export function breadcrumb(path: unknown, driveId: string): string[] | undefined {
   const root = "/drives/" + driveId + "/root:";
   if (path === root) return [];
   if (typeof path !== "string" || path.length > 4096 || !path.startsWith(root + "/")) return;

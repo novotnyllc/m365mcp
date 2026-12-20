@@ -1,3 +1,4 @@
+import { reminderPath, reminderSource } from "../calendar-guard.ts";
 import { defineRead, type ReadContract } from "../contracts.ts";
 
 const read = {
@@ -81,6 +82,18 @@ function place(type: "room" | "roomlist" | "workspace") {
 }
 const placeName = { displayName: "string", emailAddress: { nullable: "string" } } as const;
 const facility = { ...placeName, capacity: { nullable: "number" }, isWheelChairAccessible: { nullable: "boolean" } } as const;
+
+export const reminderView = defineRead({
+  ...read, op: "calendar.personal.reminders", path: reminderPath, operationId: reminderSource,
+  documentation: "user-reminderview", calendarWindow: true, args: dates, example: day, skipSelect: true, skipTop: true,
+  fields: { eventId: "id", eventSubject: { nullable: "string" }, eventStartTime: time, eventEndTime: time, reminderFireTime: time },
+  produces: { field: "eventId", kind: "calendar.reminderEvent" },
+  label: { en: "View calendar reminders", es: "Ver recordatorios del calendario", ja: "予定表のリマインダーを確認" },
+  description: "List event subjects, times and scheduled reminder times for up to 31 days. Supply UTC times ending in Z. Use a shorter range for more than ten results.",
+  terms: "calendar reminders alerts notification times recordatorios del calendario avisos horarios 予定表 通知 リマインダー 時刻",
+});
+
+export const pendingCalendarReads: readonly ReadContract[] = [reminderView];
 
 export const reads: readonly ReadContract[] = [
   defineRead({

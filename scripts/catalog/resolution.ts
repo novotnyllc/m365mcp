@@ -1,12 +1,15 @@
+import { draftAction, draftIdentity, identityLookup } from "./resolution-mail-drafts.ts";
+import { libraryAnchors, libraryPair, libraryRoot } from "./resolution-libraries.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { isChangeContract } from "../../packages/graph/src/change.ts";
 import { isReadContract } from "../../packages/graph/src/contracts.ts";
 import { operations, rights } from "../../packages/graph/src/mail.ts";
 import { effectRights, removalRight } from "../../packages/graph/src/mail-effect-contracts.ts";
-import { workPlans } from "./provenance-self.ts";
+import { ownChats, workPlans } from "./provenance-self.ts";
 import { numericFunction } from "./provenance-functions.ts";
 import { membershipEvidence } from "./resolution-membership.ts";
+import { profilePair, profilePairs } from "./resolution-profile.ts";
 import { peerEvidence } from "./resolution-peer.ts";
 import { directory, directoryPair, sharedMailEvidence } from "./resolution-shared-mail.ts";
 import { notebookPair, notebooks } from "./resolution-notebooks.ts";
@@ -15,6 +18,8 @@ import { calendarPairs } from "./resolution-calendar.ts";
 import { mentions } from "./resolution-teams.ts";
 import { eventRolePairs, rolePath } from "./resolution-roles.ts";
 import { mediaEvidence, stream, transcript } from "./resolution-media.ts";
+import { documentSiblings, documentSources } from "./resolution-documents.ts";
+import { copyLookup } from "./resolution-copy.ts";
 import { actionProof } from "./resolution-actions.ts";
 import { eligibility } from "./eligibility.ts";
 import { verifyWorkbookChain, workbookEvidence, workbookTemplate } from "./resolution-workbook.ts";
@@ -303,7 +308,7 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
     checkRoute(source, transport, workbookTemplate(transport, byId));
     const shared = sharedMailEvidence(transport, source, byId, id => members.get(id), pages);
     const membership = membershipEvidence(transport, source, byId, id => members.get(id), pages);
-    if (membership) helpers.set(source.id, membership);
+    if (membership?.length) helpers.set(source.id, [...new Set([...(helpers.get(source.id) ?? []), ...membership])]);
     const peer = peerEvidence(transport, source, byId, id => members.get(id), pages);
     if (peer) helpers.set(source.id, peer);
     if (shared) helpers.set(source.id, shared);
@@ -312,13 +317,14 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
     const ids = workbookEvidence(transport, source.topic, id => members.get(id), pages);
     if (ids) {
       verifyWorkbookChain(transport, byId);
+      if (transport.effect === "write") verifyWorkbookChain(transport, byId, "fileEvidence");
       helpers.set(source.id, ids);
     }
     assert("role" in transport ? transport.role === "change" && (transport.effect === "write" || transport.effect === "send") :
       transport.effect === "read", "invalid primary role");
-    assert(!anchors.has(source.id) || taskEdits.has(source.id) || source.id === stream ||
+    assert(!anchors.has(source.id) || libraryAnchors.has(source.id) || taskEdits.has(source.id) || documentSources.has(source.id) || source.id === stream ||
       source.id === directory || source.id === itemSource || notebooks.has(source.id) || calendarPairs.has(source.id) || mentions.has(source.id) ||
-      eventRolePairs.has(source.id), "overlapping transport selections");
+      profilePairs.has(source.id) || eventRolePairs.has(source.id), "overlapping transport selections");
     anchors.add(source.id);
     registry.set(transport.id, { transport, anchor });
   }
@@ -327,8 +333,10 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
     assert(entry, "unregistered transport");
     validateCandidate(binding.source, proof, pages);
     if (proof.kind === "alias" && proof.target === "users" && entry.transport.target === "me") {
-      const row = workPlans.find(plan => proof.sourceId === proof.version + ":" + plan.user);
-      const canonical = byTopic.get("Calendar")?.find(candidate => candidate.sourceId === proof.version + ":" + row?.own);
+      const chats = proof.sourceId === proof.version + ":" + ownChats.user;
+      const topic = chats ? "Teams" : "Calendar";
+      const row = chats ? ownChats : workPlans.find(plan => proof.sourceId === proof.version + ":" + plan.user);
+      const canonical = byTopic.get(topic)?.find(candidate => candidate.sourceId === proof.version + ":" + row?.own);
       const { transport, anchor } = entry;
       const args = JSON.parse(transport.preconditions);
       assert(row && canonical && canonical.kind === (proof.version === "v1.0" ? "selected" : "alternate") &&
@@ -338,10 +346,16 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
         proof.path === row.alias && transport.path === row.path && transport.operationId === row.own &&
         transport.version === "v1.0" && transport.method === "GET" && transport.effect === "read" &&
         !args.ids && !args.consumes && !proof.familyEffect && !proof.siblings && !proof.preflights &&
-        binding.group.topic === "Calendar" && binding.group.target === "specified user mailbox" &&
-        anchor.group.target === "signed-in mailbox" && binding.group.task === anchor.group.task &&
-        binding.group.effect === "read", "unverified signed-in work plan alias");
-      assert.deepEqual(args, row.authority === "calendar.work.occurrences"
+        binding.group.topic === topic && anchor.group.topic === topic &&
+        binding.group.target === (chats ? "selected user / chats" : "specified user mailbox") &&
+        anchor.group.target === (chats ? "signed-in user / chats" : "signed-in mailbox") && binding.group.task === anchor.group.task &&
+        binding.group.effect === "read", "unverified signed-in selector alias");
+      if (chats) {
+        assert(transport.paging === "page" && transport.scope === ownChats.scope);
+        assert.deepEqual(JSON.parse(transport.projection), { id: "teamsChatId", chatType: "string",
+          lastUpdatedDateTime: { nullable: "string" }, viewpoint: { isHidden: "boolean" } });
+        assert.deepEqual(args, { produces: { field: "id", kind: "teams.chat" }, skipSelect: true, pagingKey: "$skiptoken" });
+      } else assert.deepEqual(args, row.authority === "calendar.work.occurrences"
         ? { args: { startDateTime: "dateTime", endDateTime: "dateTime" }, calendarWindowDays: 31 } : {});
       compare(binding.source, { ...proof, target: "me" }, transport);
       return;
@@ -357,6 +371,19 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
         return;
       }
       const checks = actionProof(transport)?.checks;
+      if (documentSources.has(proof.sourceId)) {
+        const saved = JSON.parse(transport.preconditions).verifySaved;
+        for (const read of [saved.metadata, saved.content]) {
+          const sourceId = read.version + ":" + read.operationId;
+          const stored = members.get(sourceId);
+          assert(stored?.group.status === "review" && stored.group.effect === "read" &&
+            stored.source.topic === "Files" && stored.source.kind === "operation" &&
+            stored.source.method === "GET" && stored.source.path === read.path &&
+            stored.source.documentation.includes(read.documentation) && stored.source.scopes.includes(read.scope) &&
+            pages.get(read.version + ":api/" + read.documentation + ".md")?.includes(read.scope),
+          "unverified saved document check");
+        }
+      }
       const count = checks?.length ?? 1;
       assert(proof.preflights?.length === count && transport.preflights.length === count, "missing or duplicate preflight");
       for (const [index, read] of transport.preflights.entries()) {
@@ -371,10 +398,15 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
         if (check) assert(review.sourceId === check.sourceId && read.documentation === check.documentation,
           "unexpected action lookup");
         else assert(read.version === transport.version && read.target === transport.target, "incorrect preflight selector");
-        const get = members.get(review.sourceId);
-        assert(get && get.group.status === "review" && get.group.effect === "read" && get.source.topic === binding.source.topic &&
+        const draft: boolean = draftAction(transport.id) && !!check;
+        const identity: boolean = draft && review.sourceId === draftIdentity;
+        const locked: boolean = transport.id === "mail.copy" && !!check || draft && !check?.paging;
+        const get: Binding | ReturnType<typeof copyLookup> | undefined = identity ? identityLookup(auxiliary) :
+          locked ? copyLookup(review.sourceId, auxiliary) : members.get(review.sourceId);
+        assert(get && get.group.status === "review" && get.group.effect === "read" &&
+          get.source.topic === (identity ? "Sign-in" : binding.source.topic) &&
           read.documentation === review.documentation, "unverified preflight source");
-        checkRoute(get.source, read);
+        checkRoute(get.source, read, transport.id === "excel.comments.create" ? workbookTemplate(read, byId) : undefined);
         validateCandidate(get.source, review, pages);
         compare(get.source, review, read);
       }
@@ -399,6 +431,8 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
       if (notebook) assert(proof.transportId === "onenote." + notebook && proof.scope === "Notes.Read",
         "expected primary notebook owner read");
       validateSelection(binding, proof);
+      const document = documentSources.has(proof.sourceId);
+      if (document) documentSiblings(proof, proof.siblings ?? []);
       if (proof.siblings) {
         assert(proof.siblings.length, "empty sibling list");
         const authorities = new Set([proof.transportId]);
@@ -406,8 +440,10 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
         if (proof.sourceId === stream) {
           assert(proof.kind === "selected" && JSON.parse(proof.preconditions).binary === "textRange",
             "expected text range primary");
-        } else if (proof.sourceId === directory) assert(proof.siblings.length <= 3);
-        else assert(proof.siblings.length === 1, "expected exactly one sibling");
+        } else if (proof.sourceId === directory || libraryAnchors.has(proof.sourceId)) {
+          assert(proof.siblings.length <= (proof.sourceId === libraryRoot ? 6 : 3));
+        }
+        else if (!document) assert(proof.siblings.length === 1, "expected exactly one sibling");
         for (const second of proof.siblings) {
           assert(second.sourceId === proof.sourceId && second.kind === proof.kind && !("siblings" in second) &&
             text(second.reason) && !authorities.has(second.transportId), "invalid sibling authorization");
@@ -419,10 +455,14 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
             assert.deepEqual(JSON.parse(second.preconditions).consumes, JSON.parse(proof.preconditions).consumes,
               "different saved file producers");
             formats.add(format);
+          } else if (libraryAnchors.has(proof.sourceId)) {
+            libraryPair(proof, second);
           } else if (proof.sourceId === itemSource) {
             titlePair(proof, second);
           } else if (proof.sourceId === directory) {
             directoryPair(proof, second);
+          } else if (profilePairs.has(proof.sourceId)) {
+            profilePair(proof, second, byId);
           } else if (notebooks.has(proof.sourceId)) {
             notebookPair(proof, second);
           } else if (calendarPairs.has(proof.sourceId)) {
@@ -431,7 +471,7 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
             assert.deepEqual([proof.transportId, second.transportId], mentions.get(proof.sourceId), "invalid mention pair");
           } else if (eventRolePairs.has(proof.sourceId)) {
             assert.deepEqual([proof.transportId, second.transportId], eventRolePairs.get(proof.sourceId), "invalid role pair");
-          } else checkSibling(proof, second);
+          } else if (!document) checkSibling(proof, second);
           validateSelection(binding, second);
         }
       }
@@ -439,15 +479,16 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
         reason: proof.reason, evidence: proof.documentation,
         ...(helpers.has(proof.sourceId) && { preflights: helpers.get(proof.sourceId) }),
         ...(proof.siblings && { siblings: proof.siblings.map(p => p.transportId) }),
-        ...(proof.preflights && { preflights: [...new Set([...proof.preflights,
-          ...(proof.siblings ?? []).flatMap(s => s.preflights ?? [])].map(p => p.sourceId))] }) });
+        ...(proof.preflights && { preflights: [...new Set([...(helpers.get(proof.sourceId) ?? []),
+          ...proof.preflights.map(p => p.sourceId),
+          ...(proof.siblings ?? []).flatMap(s => (s.preflights ?? []).map(p => p.sourceId))])] }) });
     }
   }
   for (const { transport, anchor } of registry.values()) {
     const decision = decisions.get(anchor.source.id);
     for (const id of decision?.preflights ?? []) assert(decisions.get(id)?.kind !== "excluded", "excluded preflight");
     assert(decision && (decision.transportId === transport.id || decision.siblings?.includes(transport.id)) &&
-      (decision.kind === "selected" || decision.kind === "omission" || decision.kind === "reuse"), "registered transport lacks primary proof");
+      (decision.kind === "selected" || decision.kind === "omission" || decision.kind === "reuse"), "registered transport lacks primary proof for " + transport.id);
   }
   return Array.from(members.keys(), (sourceId): Decision =>
     decisions.get(sourceId) ?? { sourceId, kind: "pending" });
@@ -457,7 +498,7 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
 export function resolvePending(decisions: readonly Decision[], evidence: Evidence, resources: ReadonlySet<string>) {
   const pending = new Set(decisions.filter(d => d.kind === "pending").map(d => d.sourceId));
   const sources = evidence.sources.filter(s => pending.has(s.id));
-  const findings = eligibility({ ...evidence, sources });
+  const findings = eligibility({ ...evidence, sources }, evidence.sources);
   assert.equal(findings.length, pending.size, "missing eligibility inputs");
   const reviewed = new Map<string, Decision>();
   for (const row of findings) {

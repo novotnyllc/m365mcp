@@ -1,6 +1,11 @@
+import { draftAction, draftProof } from "./resolution-mail-drafts.ts";
 import assert from "node:assert/strict";
+import { documentProof } from "./resolution-documents.ts";
+import { copyProof } from "./resolution-copy.ts";
 import { pageProof, titleProof } from "./resolution-content.ts";
+import { excelProof } from "./resolution-excel.ts";
 import { calendarProof } from "./resolution-calendar.ts";
+import { meetingProof } from "./resolution-meetings.ts";
 import { contactProof } from "./resolution-contacts.ts";
 import { teamsProof } from "./resolution-teams.ts";
 import type { ChangeTransport } from "./resolution.ts";
@@ -16,11 +21,16 @@ const recall = "beta:api/message-recall.md#POST /me/mailFolders/sentitems/messag
 // consumer, including cases where the read uses a different Graph selector.
 export function actionProof(t: ChangeTransport): Action | undefined {
   const p = JSON.parse(t.preconditions);
+  if (t.id.startsWith("excel.") || p.guard === "workbookComment" || p.guard === "newWorksheet") return excelProof(t);
+  if (t.id.startsWith("files.")) return documentProof(t);
   if (t.id.startsWith("people.") || t.scope === "Contacts.ReadWrite") return contactProof(t);
   if (p.notesAction || t.id.startsWith("onenote.")) return pageProof(t);
   if (t.id.startsWith("sharepoint.")) return titleProof(t);
   if (p.guard === "calendar" || t.id.startsWith("calendar.")) return calendarProof(t);
+  if (p.guard === "meeting" || t.id.startsWith("meetings.")) return meetingProof(t);
   if (p.guard === "teams" || t.id.startsWith("teams.")) return teamsProof(t);
+  if (draftAction(t.id)) return draftProof(t);
+  if (t.id === "mail.copy") return copyProof(t);
   if (t.id === "mail.rules.disable") {
     const sourceId = "v1.0:api/messagerule-update.md#PATCH /me/mailFolders/inbox/messageRules/{}";
     const lookup = "v1.0:api/messagerule-get.md#GET /me/mailFolders/inbox/messageRules/{}";

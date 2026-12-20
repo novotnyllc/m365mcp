@@ -167,11 +167,11 @@ test("a known contact folder seals only after member and access checks, and both
   assert.doesNotMatch(JSON.stringify(result), /Folder=|other|peer@example/);
 });
 
-test("delegated calendar, colleague and group contracts have evidence without default registration", () => {
+test("delegated calendar, colleague and group contracts have a single reviewed candidate for each authority", () => {
   for (const entry of [calendarMemberLookup, ...sharedCalendarReads, peopleMemberLookup, ...sharedPeopleReads,
     groupMembership, ...groupMailReads]) {
     assert.ok(evidenceReads.includes(entry));
-    assert.ok(!extraReads.some(read => read.operation.op === entry.operation.op));
+    assert.deepEqual(extraReads.filter(read => read.operation.op === entry.operation.op), [entry]);
   }
 });
 

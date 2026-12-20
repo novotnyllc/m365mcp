@@ -266,8 +266,9 @@ const topics = new Map<string, Topic>([
     separate: true,
     title: { en: "Find Teams tabs", es: "Buscar pestañas de Teams", ja: "Teams のタブを確認" },
     impact: {
-      es: "Ver solo los nombres de pestañas del chat o canal seleccionado. Microsoft exige permiso para leer nombres y configuraciones de pestañas en todo Teams.",
-      ja: "選択したチャットまたはチャネルのタブ名だけを確認します。Microsoft は Teams 全体のタブ名と設定を読み取る権限を要求します。",
+      en: "Microsoft requires permission to read tab names and settings across Teams. This choice returns only names and protected references in the selected chat or channel.",
+      es: "Microsoft exige permiso para leer nombres y configuraciones de pestañas en todo Teams. Esta opción solo devuelve nombres y referencias protegidas del chat o canal seleccionado.",
+      ja: "Microsoft は Teams 全体のタブ名と設定を読み取る権限を要求します。ここでは選択したチャットまたはチャネルのタブ名と保護された参照だけを返します。",
     },
   }],
   ["teams.participantPresence", {
@@ -363,6 +364,24 @@ const individual = new Map<string, Topic>([
       ja: "選択したリスト項目 1 件のタイトルだけを読み取ります。他のフィールドと添付ファイルは含みません。",
     },
   }],
+  ["files.drive.root.get", {
+    separate: true,
+    title: { en: "Verify my work OneDrive", es: "Verificar mi OneDrive de trabajo", ja: "職場用 OneDrive を確認" },
+    impact: {
+      en: "Verify the top level of your own work OneDrive and return only a protected reference. Listing, creating or replacing files requires separate permission.",
+      es: "Verificar la raíz de tu OneDrive de trabajo y devolver solo una referencia protegida. Listar, crear o reemplazar archivos requiere permisos independientes.",
+      ja: "自分の職場用 OneDrive のルートを確認し、保護された参照だけを返します。ファイルの一覧表示、作成、置き換えにはそれぞれ別の許可が必要です。",
+    },
+  }],
+  ["files.drive.root.byName.get", {
+    separate: true,
+    title: { en: "Find a file by name", es: "Buscar un archivo por nombre", ja: "名前でファイルを検索" },
+    impact: {
+      en: "Check one exact TXT, DOCX, PPTX or XLSX filename in the top level of your work OneDrive. Returns its name, size and a protected reference without listing other files. Files marked as shared are excluded. Reading contents or replacing a file requires separate access. JavaScript cannot use this lookup or its references.",
+      es: "Buscar un TXT, DOCX, PPTX o XLSX por nombre exacto en la raíz de tu OneDrive de trabajo. Devuelve su nombre, tamaño y una referencia protegida sin listar otros archivos. Se excluyen los marcados como compartidos. Leer el contenido o reemplazar el archivo requiere otro permiso. JavaScript no puede usar esta búsqueda ni sus referencias.",
+      ja: "職場用 OneDrive の最上位で TXT、DOCX、PPTX、XLSX のファイル名を完全一致で検索し、名前、サイズ、保護された参照を返します。他のファイルは一覧表示せず、共有表示のあるファイルは除外します。内容の読み取りや置き換えには別の許可が必要です。JavaScript はこの検索や参照を使用できません。",
+    },
+  }],
   ["files.drive.root.search", {
     separate: true,
     title: { en: "Search drive files", es: "Buscar archivos de la unidad", ja: "ドライブ内のファイルを検索" },
@@ -442,6 +461,161 @@ function independent(title: Text, choices: Record<string, Topic["impact"]>) {
   for (const [id, impact] of Object.entries(choices)) individual.set(id, { title, separate: true, impact });
 }
 
+independent({ en: "Check my chats", es: "Consultar mis chats", ja: "自分のチャットを確認" }, {
+  "teams.myChat": {
+    es: "Ver cuándo leíste por última vez el chat elegido y si está oculto en tu lista.",
+    ja: "一覧で選んだチャットを最後に読んだ日時と非表示かどうかを確認します。",
+  },
+  "teams.myChatMessages": {
+    es: "Ver tipos y fechas de mensajes de un chat de tu lista. Para leer el texto hace falta otro permiso.",
+    ja: "自分の一覧にあるチャットのメッセージの種類と日時を取得します。本文の読み取りには別の許可が必要です。",
+  },
+});
+
+independent({ en: "Check inline items", es: "Comprobar elementos incrustados", ja: "埋め込み項目を確認" }, {
+  "teams.chatHostedItem": {
+    es: "Comprobar si el elemento aún está en el mensaje del chat. Solo se devuelve una referencia protegida.",
+    ja: "チャットのメッセージ内にその項目が残っているかを確認し、保護された参照だけを返します。",
+  },
+  "teams.postHostedItem": {
+    es: "Comprobar si el elemento aún está en la publicación del canal. Solo se devuelve una referencia protegida.",
+    ja: "チャネルの投稿内にその項目が残っているかを確認し、保護された参照だけを返します。",
+  },
+  "teams.replyHostedItem": {
+    es: "Comprobar si el elemento aún está en la respuesta del canal. Solo se devuelve una referencia protegida.",
+    ja: "チャネルの返信内にその項目が残っているかを確認し、保護された参照だけを返します。",
+  },
+});
+
+const tagAccess = {
+  es: " Microsoft exige permiso para leer las etiquetas de Teams y sus miembros.",
+  ja: "Microsoft は Teams のタグとメンバーの読み取り権限を要求します。",
+};
+independent({ en: "Check team tags", es: "Consultar etiquetas del equipo", ja: "チームのタグを確認" }, {
+  "teams.tags": {
+    es: "Ver los nombres y el número de miembros de las etiquetas de un equipo al que perteneces." + tagAccess.es,
+    ja: "参加中のチームのタグ名と各タグの人数を取得します。" + tagAccess.ja,
+  },
+  "teams.tag": {
+    es: "Ver el nombre y el número de miembros de una etiqueta." + tagAccess.es,
+    ja: "選んだタグの名前と人数を取得します。" + tagAccess.ja,
+  },
+  "teams.tagMembers": {
+    es: "Ver los nombres de las personas asignadas a una etiqueta." + tagAccess.es,
+    ja: "選んだタグに属するメンバーの名前を一覧表示します。" + tagAccess.ja,
+  },
+  "teams.tagMember": {
+    es: "Consultar el nombre de una persona asignada a una etiqueta." + tagAccess.es,
+    ja: "タグに属するメンバー 1 人の名前を確認します。" + tagAccess.ja,
+  },
+});
+
+const libraryItems = {
+  en: "See names, sizes and modification times at the top level of the selected library in your organization. No file contents or sharing links are returned.",
+  es: "Ver nombres, tamaños y fechas de modificación en el primer nivel de la biblioteca seleccionada de tu organización. Se omiten el contenido y los enlaces para compartir.",
+  ja: "組織内で選んだライブラリの最上位にある項目の名前、サイズ、更新日時を確認します。ファイルの内容や共有リンクは取得しません。",
+};
+
+const libraryBrowse = {
+  en: "See names, sizes, modification times and folder counts, with protected references for further browsing. No file contents or sharing links are returned.",
+  es: "Ver nombres, tamaños, fechas de modificación y cantidades de elementos por carpeta, con referencias protegidas para seguir explorando. No se incluyen contenidos ni enlaces para compartir.",
+  ja: "名前、サイズ、更新日時、フォルダー内の項目数と、さらに参照するための保護された参照を取得します。ファイルの内容や共有リンクは取得しません。",
+};
+const libraryDetail = {
+  en: "See one listed item’s name, size, creation and modification times and folder count. No file contents or sharing links are returned.",
+  es: "Ver el nombre, tamaño, fechas de creación y modificación y cantidad de elementos de una carpeta o archivo de la lista. No se incluyen contenidos ni enlaces para compartir.",
+  ja: "一覧から選んだ項目の名前、サイズ、作成日時、更新日時、フォルダー内の項目数を確認します。ファイルの内容や共有リンクは取得しません。",
+};
+
+independent({ en: "Find team files", es: "Buscar archivos de un equipo", ja: "チームのファイルを探す" }, {
+  "files.teams.libraries": {
+    en: "List library names, types and protected references for a team you directly joined in your organization. No file contents or sharing links are returned.",
+    es: "Ver los nombres y tipos de las bibliotecas de un equipo de tu organización al que perteneces directamente. Solo se devuelven referencias protegidas, sin archivos ni enlaces.",
+    ja: "組織内で直接参加しているチームのライブラリ名、種類、保護された参照を取得します。ファイルやリンクは含みません。",
+  },
+  "files.teams.root": libraryItems,
+  "files.teams.browse": libraryBrowse,
+  "files.teams.children": libraryBrowse,
+  "files.teams.get": libraryDetail,
+});
+independent({ en: "Find group files", es: "Buscar archivos de un grupo", ja: "グループのファイルを探す" }, {
+  "files.shared.library": {
+    en: "See the name, type and protected reference of the default library of a Microsoft 365 group you belong to directly. No file contents or sharing links are returned.",
+    es: "Ver el nombre, el tipo y la referencia protegida de la biblioteca predeterminada de un grupo de Microsoft 365 al que perteneces directamente. No incluye archivos ni enlaces.",
+    ja: "直接所属している Microsoft 365 グループの既定ライブラリの名前、種類、保護された参照を取得します。ファイルやリンクは含みません。",
+  },
+  "files.shared.root": libraryItems,
+  "files.shared.browse": libraryBrowse,
+  "files.shared.children": libraryBrowse,
+  "files.shared.get": libraryDetail,
+});
+independent({ en: "Find SharePoint files", es: "Buscar archivos de SharePoint", ja: "SharePoint のファイルを探す" }, {
+  "files.sharepoint.libraries": {
+    en: "List library names, types and protected references on a verified SharePoint site in your organization. No file contents or sharing links are returned.",
+    es: "Ver nombres, tipos y referencias protegidas de las bibliotecas de un sitio verificado de SharePoint de tu organización, sin archivos ni enlaces.",
+    ja: "組織内の確認済み SharePoint サイトにあるライブラリの名前、種類、保護された参照を取得します。ファイルやリンクは含みません。",
+  },
+  "files.sharepoint.default": {
+    en: "See the name, type and protected reference of the default library on a verified SharePoint site in your organization. No file contents or sharing links are returned.",
+    es: "Ver el nombre, el tipo y la referencia protegida de la biblioteca predeterminada de un sitio verificado de SharePoint de tu organización, sin archivos ni enlaces.",
+    ja: "組織内の確認済み SharePoint サイトの既定ライブラリの名前、種類、保護された参照を取得します。ファイルやリンクは含みません。",
+  },
+  "files.sharepoint.root": libraryItems,
+  "files.sharepoint.browse": libraryBrowse,
+  "files.sharepoint.children": libraryBrowse,
+  "files.sharepoint.get": libraryDetail,
+});
+
+independent({ en: "Inspect library files", es: "Consultar archivos de biblioteca", ja: "ライブラリのファイルを確認" }, {
+  "sharepoint.items.file": {
+    es: "Ver el nombre, el tamaño y las fechas de un archivo de biblioteca. Se omiten el contenido y los enlaces.",
+    ja: "ライブラリ内のファイル名、サイズ、日時を確認します。内容やリンクは取得しません。",
+  },
+});
+independent({ en: "Check SharePoint activity", es: "Consultar actividad de SharePoint", ja: "SharePoint の利用状況を確認" }, {
+  "sharepoint.lists.activity": {
+    es: "Ver las fechas y horas de actividad reciente en una lista o biblioteca. No incluye nombres ni contenido.",
+    ja: "リストまたはライブラリの最近の操作日時を確認します。名前や項目の内容は取得しません。",
+  },
+  "sharepoint.items.activity": {
+    es: "Ver las fechas y horas de actividad reciente de un elemento, sin identificar a las personas.",
+    ja: "リストまたはライブラリの項目 1 件の最近の操作日時を確認します。操作した人は特定しません。",
+  },
+  "sharepoint.sites.views": {
+    es: "Ver el total de visitas, la cantidad de visitantes únicos y posibles lagunas en los datos de un sitio, sin identificar a los visitantes.",
+    ja: "サイトの総閲覧数、閲覧者数、データの欠損状況を確認します。閲覧者の個人情報は含みません。",
+  },
+  "sharepoint.sites.weekViews": {
+    es: "Ver las visitas, la cantidad de visitantes únicos y posibles lagunas de los últimos siete días, sin identificar a los visitantes.",
+    ja: "過去 7 日間のサイト閲覧数、閲覧者数、データの欠損状況を確認します。閲覧者の個人情報は含みません。",
+  },
+});
+
+const resourceKinds = {
+  en: " Choose one of the first ten images or files on a page in a direct section. Only plain text or small JPEG bytes are returned. Images are not decoded or verified safe.",
+  es: " Elige una de las primeras diez imágenes o archivos de una página de una sección directa. Solo se devuelve texto sin formato o un JPEG pequeño. No se decodifica ni se garantiza la seguridad de la imagen.",
+  ja: "直下のセクションのページにある先頭 10 件の画像・ファイルから 1 件を選び、プレーンテキストまたは小さな JPEG データを取得します。画像はデコードせず、安全性も保証されません。",
+};
+independent({ en: "Read OneNote attachments", es: "Leer adjuntos de OneNote", ja: "OneNote の添付ファイルを読む" }, {
+  "onenote.resource": {
+    en: "Read an item in a notebook you own." + resourceKinds.en,
+    es: "Leer un elemento de un bloc de tu propiedad." + resourceKinds.es,
+    ja: "自分が所有するノートブックが対象です。" + resourceKinds.ja,
+  },
+  "onenote.sharedResource": {
+    en: "Read an item in a shared notebook where you are a reader or contributor. Microsoft requires access to all notebooks you can read." + resourceKinds.en,
+    es: "Leer un elemento de un bloc compartido donde eres lector o colaborador. Microsoft exige acceso a todos los blocs que puedes leer." + resourceKinds.es,
+    ja: "閲覧者または共同作成者として共有されたノートブックが対象です。Microsoft は閲覧可能な全ノートブックの読み取り権限を要求します。" + resourceKinds.ja,
+  },
+});
+
+independent({ en: "Check upcoming reminders", es: "Consultar recordatorios", ja: "リマインダーを確認" }, {
+  "calendar.personal.reminders": {
+    es: "Ver los asuntos y horarios de tus eventos y cuándo están previstos los recordatorios, en periodos de hasta 31 días.",
+    ja: "最大 31 日間の自分の予定の件名と開始・終了時刻、リマインダーの設定時刻を確認します。",
+  },
+});
+
 independent({ en: "Read a shared primary calendar", es: "Consultar un calendario principal compartido", ja: "共有された既定の予定表を確認" }, {
   "calendar.shared.lookup": {
     es: "Verificar a una persona por su correo exacto. Microsoft exige acceso a todos los perfiles de la organización. El acceso a su calendario se comprueba aparte.",
@@ -454,6 +628,14 @@ independent({ en: "Read a shared primary calendar", es: "Consultar un calendario
   "calendar.shared.events": {
     es: "Leer asuntos y horarios de eventos y series del calendario principal compartido. Se excluyen los eventos privados, personales y confidenciales.",
     ja: "共有された既定の予定表から単発と定期の予定の件名と日時を読み取ります。非公開、個人用、社外秘の予定は除外します。",
+  },
+  "calendar.shared.view": {
+    es: "Ver los asuntos y horarios del calendario principal compartido de un miembro durante un máximo de 31 días. Se excluyen eventos privados, personales y confidenciales.",
+    ja: "組織のメンバーから共有された既定の予定表で最大 31 日分の件名と日時を確認します。非公開、個人用、社外秘の予定は除外します。",
+  },
+  "calendar.shared.instances": {
+    es: "Ver los asuntos y horarios de las repeticiones y excepciones de una serie del calendario principal compartido durante un máximo de 31 días. Se excluyen eventos privados, personales y confidenciales.",
+    ja: "共有された既定の予定表で、選んだ定期的な予定と例外の件名と日時を最大 31 日分確認します。非公開、個人用、社外秘の予定は除外します。",
   },
   "calendar.shared.event": {
     es: "Leer asunto, horario y disponibilidad de un evento del calendario principal compartido. Se excluyen los eventos privados, personales y confidenciales.",
@@ -475,9 +657,9 @@ independent({ en: "Check a colleague’s profile", es: "Consultar el perfil de u
     ja: "選択した同僚の直属の部下の名前とメールアドレスを確認します。",
   },
   "people.colleague.photo": {
-    en: "Microsoft requires access to profile photos across the organization. Only the selected colleague’s photo dimensions are returned.",
-    es: "Microsoft exige acceso a las fotos de perfil de toda la organización. Solo se devuelven las dimensiones de la foto del colega seleccionado.",
-    ja: "Microsoft は組織全体のプロフィール写真の読み取り権限を要求します。選択した同僚の写真の縦横のサイズだけを返します。",
+    en: "An administrator must approve access to user and group photos. Only the selected colleague’s photo dimensions are returned.",
+    es: "Un administrador debe aprobar el acceso a las fotos de usuarios y grupos. Solo se devuelven las dimensiones de la foto del colega seleccionado.",
+    ja: "ユーザーとグループのプロフィール写真の読み取りには管理者の同意が必要です。選択した同僚の写真の縦横のサイズだけを返します。",
   },
   "people.colleague.skills": {
     es: "Ver aptitudes y niveles de dominio del perfil de trabajo del colega seleccionado.",
@@ -575,11 +757,82 @@ for (const [key, impact] of Object.entries(profileEntries)) {
   independent(profileEntry, { [id]: impact, [id + ".visibility"]: visibility });
 }
 
+const selectors = {
+  names: ["nombres para mostrar", "表示名"],
+  emails: ["tipos de correo, sin direcciones", "メールの種類のみ（アドレスは除外）"],
+  phones: ["tipos de teléfono, sin números", "電話の種類のみ（番号は除外）"],
+  positions: ["cargos", "役職"],
+  education: ["nombres de centros educativos", "学校名"],
+  projects: ["nombres de proyectos", "プロジェクト名"],
+  certifications: ["nombres de certificaciones", "認定資格の名称"],
+  awards: ["nombres de premios", "受賞名"],
+  interests: ["nombres de intereses", "興味や関心の項目名"],
+  patents: ["títulos de patentes", "特許の名称"],
+  publications: ["títulos de publicaciones", "出版物のタイトル"],
+  skills: ["nombres de aptitudes", "スキル名"],
+  languages: ["nombres de idiomas", "言語名"],
+} as const;
+for (const [key, [es, ja]] of Object.entries(selectors)) {
+  const id = "people.profile." + key;
+  independent(profileEntry, {
+    [id + ".select"]: {
+      es: "Consultar " + es + " de tu perfil y devolver una referencia protegida por cada registro.",
+      ja: "プロフィールの" + ja + "を確認し、各項目の保護された参照を返します。",
+    },
+    [id + ".visibility"]: visibility,
+  });
+}
+independent({ en: "Check contact status", es: "Ver el estado de los contactos", ja: "連絡先の状態を確認" }, {
+  "people.contacts.followUp": {
+    es: "Ver la marca de seguimiento y la fecha de vencimiento de un contacto de la carpeta predeterminada.",
+    ja: "既定フォルダーの連絡先 1 件のフォローアップ フラグと期限を確認します。",
+  },
+  "people.contacts.folderFollowUp": {
+    es: "Ver la marca de seguimiento y la fecha de vencimiento de un contacto de la carpeta personalizada seleccionada.",
+    ja: "選択したカスタムフォルダーの連絡先 1 件のフォローアップ フラグと期限を確認します。",
+  },
+  "people.suggestions.favorites": {
+    es: "Ver nombres, tipos de buzón y marcas de favorito de personas y grupos sugeridos. Algunos favoritos pueden no aparecer.",
+    ja: "候補となる人とグループの名前、メールボックスの種類、お気に入りの設定を確認します。すべてのお気に入りが含まれるとは限りません。",
+  },
+});
+
+const deltaTime = {
+  es: " Las referencias de seguimiento solo se pueden comparar en la misma consulta, durante un máximo de 10 minutos.",
+  ja: "追跡用の印は同じ照会の続きでのみ比較でき、最長 10 分で失効します。",
+};
+independent({ en: "Track Outlook changes", es: "Seguir cambios de Outlook", ja: "Outlook の変更を確認" }, {
+  "mail.folders.delta": {
+    es: "Ver nombres, relaciones entre carpetas y eliminaciones desde la última consulta." + deltaTime.es,
+    ja: "前回の確認以降のフォルダー名、親子関係、削除を確認します。" + deltaTime.ja,
+  },
+  "mail.messages.delta": {
+    es: "Ver cambios de asunto, estado de lectura y borradores de una carpeta. Una desaparición puede deberse a un traslado." + deltaTime.es,
+    ja: "フォルダー内の件名や既読・下書き状態の変更を確認します。削除として表示されても、別のフォルダーへの移動の場合があります。" + deltaTime.ja,
+  },
+  "mail.notes.delta": {
+    es: "Ver títulos, fechas de modificación y eliminaciones de notas de Outlook desde la última consulta." + deltaTime.es,
+    ja: "前回の確認以降の Outlook メモのタイトル、更新日時と削除を確認します。" + deltaTime.ja,
+  },
+});
+
 independent({ en: "Check my Microsoft 365 groups", es: "Ver mis grupos de Microsoft 365", ja: "自分の Microsoft 365 グループを確認" }, {
+  "mail.groups.summary": {
+    es: "Ver el nombre y la visibilidad actuales de un grupo de Microsoft 365 al que perteneces directamente.",
+    ja: "自分が直接所属する Microsoft 365 グループの現在の名前と公開範囲を確認します。",
+  },
+  "mail.groups.members": {
+    es: "Ver los nombres visibles de usuarios que pertenecen directamente al grupo. Pueden faltar nombres. Se excluyen las identidades de aplicaciones.",
+    ja: "グループに直接所属するユーザーの公開されている名前を表示します。名前が取得できない場合があります。アプリの ID は除外します。",
+  },
+  "mail.groups.owners": {
+    es: "Ver los nombres visibles de los usuarios propietarios del grupo. Algunos grupos no muestran propietarios. Se excluyen las identidades de aplicaciones.",
+    ja: "グループ所有者のうち公開されているユーザー名を表示します。所有者が表示されない場合があります。アプリの ID は除外します。",
+  },
   "mail.groups.memberships": {
-    en: "List names of Microsoft 365 groups you belong to directly. Microsoft requires broader access to group memberships across your organization.",
-    es: "Ver nombres de grupos de Microsoft 365 a los que perteneces directamente. Microsoft exige acceso más amplio a la pertenencia a grupos de toda la organización.",
-    ja: "自分が直接所属する Microsoft 365 グループの名前を表示します。Microsoft は組織全体のグループ所属情報の読み取り権限を要求します。",
+    en: "List names of Microsoft 365 groups you belong to directly. An administrator must approve access to memberships and basic details for all groups you can access.",
+    es: "Ver nombres de grupos de Microsoft 365 a los que perteneces directamente. Un administrador debe aprobar el acceso a los miembros y datos básicos de todos los grupos a los que tienes acceso.",
+    ja: "自分が直接所属する Microsoft 365 グループの名前を表示します。アクセス可能な全グループの所属情報と基本情報の読み取りには管理者の同意が必要です。",
   },
 });
 
@@ -666,6 +919,11 @@ const inlineItems = {
   ja: "埋め込み項目の保護された参照を表示します。ファイルの内容とリンクは含みません。",
 };
 const actionImpacts = new Map<string, Topic["impact"]>([
+  ["sharepoint.taxonomy.groupTerm", {
+    en: "Read one term’s labels and dates in its original site, group and set. Microsoft requires access to the organization’s term stores.",
+    es: "Ver las etiquetas y fechas de un término en su sitio, grupo y conjunto originales. Microsoft exige acceso a los almacenes de términos de la organización.",
+    ja: "元のサイト、グループ、用語セットにある用語 1 件のラベルと日時を確認します。Microsoft は組織の用語ストアの読み取り権限を要求します。",
+  }],
   ["calendar.personal.attachments", eventAttachments],
   ["calendar.personal.namedAttachments", eventAttachments],
   ["calendar.groups.attachments", eventAttachments],
@@ -852,9 +1110,9 @@ export function programLabels(right: Right): Text {
 }
 
 const groupMailAccess = {
-  en: " Microsoft requests broader group conversation access. Only selected fields from your groups are available here.",
-  es: " Microsoft solicita acceso más amplio a las conversaciones de grupo. Aquí solo se devuelven los datos seleccionados de tus grupos.",
-  ja: "Microsoft はグループの会話の幅広い読み取り権限を要求します。ここでは所属グループの選択した情報だけを取得します。",
+  en: " Administrator approval covers a broader set of group conversations. Only selected fields from your groups are available here.",
+  es: " El administrador debe aprobar un acceso más amplio a las conversaciones de grupo. Aquí solo se devuelven los datos seleccionados de tus grupos.",
+  ja: "グループの会話の幅広い読み取りには管理者の同意が必要です。ここでは所属グループの選択した情報だけを取得します。",
 };
 
 // Pass only reviewed, explicitly selected registrations. This module never imports the offline catalog.

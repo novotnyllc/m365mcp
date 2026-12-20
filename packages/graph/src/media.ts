@@ -2,13 +2,15 @@ import { Buffer } from "node:buffer";
 import { validateJpeg } from "./jpeg.ts";
 import { readBytes, readFileBytes } from "./bytes.ts";
 import { documentByteLimit, documentMime, readDocument, type DocumentKind } from "./documents.ts";
-import { fileChecks, fileEvidence, type FileStamp } from "./file-evidence.ts";
+import { namedRoot } from "./root-name.ts";
+import { checkNamedFile, fileChecks, rootChecks, fileEvidence, type FileStamp } from "./file-evidence.ts";
 import { GraphError, object } from "./mail.ts";
+import { noteResourceHelpers, readNoteResource } from "./onenote-resource.ts";
 import { extractNoteText } from "./reads/onenote-text.ts";
 import type { ReadSpec } from "./contracts.ts";
 import type { resolveReferences } from "./references.ts";
 
-export type Media = "textRange" | "textDownload" | DocumentKind | "photo" | "noteText" | "transcript";
+export type Media = "textRange" | "textDownload" | DocumentKind | "photo" | "noteText" | "noteResource" | "transcript";
 const item = "/drives/{drive-id}/items/{driveItem-id}";
 const output = { base64: "string", mediaType: "string" };
 const text = { text: "string" };
@@ -55,6 +57,7 @@ export function mediaSpec(spec: ReadSpec, bound: Set<string>) {
       source("transcriptId", "meetings.transcript", ["meetings.transcripts.list"], "meetingId"));
     return;
   }
+  if (binary === "noteResource") return noteResourceHelpers(spec, bound);
   if (binary === "noteText") {
     reviewed(version === "v1.0" && documentation === "page-get" && spec.operationId === "me.onenote.GetPagesContent" &&
       path === "/me/onenote/pages/{onenotePage-id}/content" && ids["onenotePage-id"] === "pageId" &&
@@ -71,7 +74,8 @@ export function mediaSpec(spec: ReadSpec, bound: Set<string>) {
     ids["drive-id"] === "driveId" && ids["driveItem-id"] === "driveItemId" &&
     args.driveId === "driveId" && args.driveItemId === "driveItemId" &&
     source("driveId", "files.drive", ["files.drives.list"]) &&
-    source("driveItemId", "files.driveItem", ["files.drive.root.children.list", "files.drive.item.children.list"], "driveId"));
+    source("driveItemId", "files.driveItem", ["files.drive.root.children.list", "files.drive.item.children.list",
+      ...(!download ? [namedRoot] : [])], "driveId"));
   if (binary === "textRange" || download) {
     reviewed(same(fields, { ...output, offset: "number", total: "number" }) &&
       args.offset === "integer" && args.length === "integer");
@@ -147,6 +151,7 @@ function partial(url: string, download: boolean, stamp: FileStamp, offset: numbe
 export async function readMedia(binary: Media, url: URL, tid: string, args: unknown,
   proof: Awaited<ReturnType<typeof resolveReferences>> | undefined,
   metadata: (url: string) => Promise<Data>, send: (call: MediaCall) => Promise<Data>) {
+  if (binary === "noteResource") return readNoteResource(url, args, proof, metadata, send);
   if (binary === "photo" || binary === "noteText" || binary === "transcript") return send(simpleMedia(binary, url.href));
   const stamp = proof?.files.get("driveItemId");
   const range = binary === "textRange" || binary === "textDownload";
@@ -159,9 +164,11 @@ export async function readMedia(binary: Media, url: URL, tid: string, args: unkn
   if (!range && stamp.size > documentByteLimit) throw new GraphError("too_large");
   const target = new URL(url.href);
   target.pathname = target.pathname.replace(/^\/beta\//, "/v1.0/").replace(/\/content(?:Stream)?$/, "");
-  target.searchParams.set("$select", fileChecks.join(","));
+  const named = proof.ancestors.some(issuer => issuer.id === namedRoot);
+  target.searchParams.set("$select", (named ? rootChecks : fileChecks).join(","));
   async function verify() {
     const row = await metadata(target.href);
+    if (named) return checkNamedFile(row, tid, { driveId, driveItemId }, stamp);
     if (Object.hasOwn(row, "@odata.nextLink") || Object.hasOwn(row, "@odata.deltaLink") ||
         row.id !== driveItemId || !object(row.parentReference) || row.parentReference.driveId !== driveId ||
         fileEvidence(row, tid, expected)?.digest !== stamp?.digest) invalid();

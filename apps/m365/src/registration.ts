@@ -28,6 +28,12 @@ const programImpact = {
   ja: "選択した読み取り操作を組み合わせて実行できます。後から追加した操作も対象です。データの変更や変更の提案はできません。",
 };
 
+const listedFileImpact = {
+  en: "Programs can combine reads of listed files you allow now or later. Exact-name lookups and their references are excluded. Programs cannot change data or propose changes.",
+  es: "Los programas pueden combinar las lecturas de archivos de una lista que autorices ahora o más adelante. Se excluyen las búsquedas por nombre exacto y sus referencias. No pueden modificar datos ni proponer cambios.",
+  ja: "プログラムは一覧から取得したファイルの読み取りを組み合わせられます。後から許可する読み取りも対象です。名前の完全一致検索やその参照は使えません。データの変更や変更の提案はできません。",
+};
+
 // Offline preflight. Only exact reviewed instances can be selected. Production
 // does not import this module or derive a selection from policy or a request.
 export function compileSelection(selection: Selection) {
@@ -55,8 +61,9 @@ export function compileSelection(selection: Selection) {
   const allowedPrograms = programAccess(programReads, reads);
   const programRights = Object.freeze(programPermissions(programReads).map(right => {
     const label = programLabels(right);
-    return Object.freeze({ ...right, label: label.en, description: programImpact.en,
-      individualChoice: { label, impact: programImpact } });
+    const impact = right.requiresRights?.includes("files.drive.root.children.list") ? listedFileImpact : programImpact;
+    return Object.freeze({ ...right, label: label.en, description: impact.en,
+      individualChoice: { label, impact } });
   }));
   const all = [...rights, ...programRights];
   if (new Set(all.map(r => r.id)).size !== all.length || reachable(all, "eligible").length !== all.length) {

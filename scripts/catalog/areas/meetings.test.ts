@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { classify, families, review, type Source } from "../families.ts";
-import { resolveSources, trustedReads, type Resolution, type SiblingProof } from "../resolution.ts";
+import { resolveSources, trustedChanges, trustedReads, type Resolution, type SiblingProof } from "../resolution.ts";
+import { changes as meetingChanges } from "../../../packages/graph/src/changes/meetings.ts";
 import { eventRoleOps } from "../../../packages/graph/src/event-roles.ts";
 import { eventReadContracts, reads as registered } from "../../../packages/graph/src/reads/meetings.ts";
-import { area, eventResolutions, resolutions } from "./meetings.ts";
+import { area, changeResolutions, eventResolutions, resolutions as allResolutions } from "./meetings.ts";
 
 const reads = [...registered, ...eventReadContracts];
+const resolutions = allResolutions.filter(proof => !changeResolutions.includes(proof));
 
 function op(method: string, path: string, documentation: readonly string[] = [], version = "v1.0"): Source {
   return {
@@ -165,4 +167,32 @@ test("webinar and town hall evidence covers exactly the separate event contracts
   assert.deepEqual(ids.sort(), eventReadContracts.map(c => c.operation.op).sort());
   assert.ok(eventResolutions.every(proof => resolutions.includes(proof)));
   assert.equal(eventReadContracts.length, 22);
+});
+test("standalone meeting creation and organizer option changes resolve with exact effects and a bound preflight", () => {
+  const sources = [...synthetic(),
+    { ...op("POST", "/me/onlineMeetings", ["application-post-onlinemeetings"]), id: "v1.0:me.CreateOnlineMeetings",
+      operationId: "me.CreateOnlineMeetings", scopes: ["OnlineMeetings.ReadWrite"] },
+    { ...op("PATCH", "/me/onlineMeetings/{onlineMeeting-id}", ["onlinemeeting-update"]), id: "v1.0:me.UpdateOnlineMeetings",
+      operationId: "me.UpdateOnlineMeetings", scopes: ["OnlineMeetings.ReadWrite"] }];
+  const pages = new Map([...reads.flatMap(({ transport }) => ["v1.0", "beta"].map(version =>
+    [version + ":api/" + transport.documentation + ".md", [transport.scope]] as const)),
+  ["v1.0:api/application-post-onlinemeetings.md", ["OnlineMeetings.ReadWrite"]], ["v1.0:api/onlinemeeting-update.md", ["OnlineMeetings.ReadWrite"]]]);
+  const scoped = { ...area, rules: area.rules.filter(rule => covered.includes(rule.id)) };
+  const registry = trustedReads(reads);
+  const transports = [...registry, ...trustedChanges(meetingChanges, registry)];
+  const resolve = (proofs: readonly Resolution[]) =>
+    resolveSources(families([scoped], sources), pages, transports, new Map([["Meetings", [...resolutions, ...proofs]]]));
+  assert.deepEqual(allResolutions, [...resolutions, ...changeResolutions]);
+  const decisions = resolve(changeResolutions);
+  assert.deepEqual(decisions.filter(d => /^v1\.0:me\.(Get|Create|Update)OnlineMeetings$/.test(d.sourceId))
+    .map(d => [d.sourceId, d.kind, d.transportId, d.preflights ?? []]), [
+    ["v1.0:me.GetOnlineMeetings", "selected", "meetings.online.get", []],
+    ["v1.0:me.CreateOnlineMeetings", "selected", "meetings.online.create", []],
+    ["v1.0:me.UpdateOnlineMeetings", "selected", "meetings.online.options", ["v1.0:me.GetOnlineMeetings"]],
+  ]);
+  const [created, changed] = changeResolutions;
+  assert.ok(created && changed && created.kind === "selected" && changed.kind === "selected");
+  assert.throws(() => resolve([{ ...created, familyEffect: "delete" }, changed]));
+  assert.throws(() => resolve([created, { ...changed, preflights: [] }]), /preflight/);
+  assert.throws(() => resolve([created]), /lacks primary proof/);
 });

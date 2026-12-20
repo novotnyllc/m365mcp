@@ -7,7 +7,7 @@ const apps = ["apps/m365", "apps/scope-ferry"].filter(
 );
 execFileSync(process.execPath, ["scripts/guest.mjs"], { stdio: "inherit" });
 for (const cwd of [...apps, "scripts/fixtures/backend"]) {
-  execFileSync("wrangler", ["deploy", "--dry-run", "--config", "wrangler.jsonc", "--outdir", resolve("dist/workers", basename(cwd))], {
+  execFileSync(process.execPath, [resolve("node_modules/wrangler/bin/wrangler.js"), "deploy", "--dry-run", "--config", "wrangler.jsonc", "--outdir", resolve("dist/workers", basename(cwd))], {
     cwd,
     stdio: "inherit",
   });

@@ -1,3 +1,7 @@
+import { compileMailDraft } from "./mail-drafts.ts";
+import type { DraftOp } from "./mail-draft-review.ts";
+import { compileMailCopy } from "./mail-copy.ts";
+import { once, request } from "./mail-action-wire.ts";
 import { changeResult, effectReceipt, receiptRevision } from "./effect-receipt.ts";
 import { createHash } from "node:crypto";
 import { z } from "zod";
@@ -6,12 +10,12 @@ import { effectRights, removalRight } from "./mail-effect-contracts.ts";
 import type { EffectPlan, EffectReview, EffectOutcome } from "./effects.ts";
 import { GraphError, id, rights } from "./mail.ts";
 import { referenceExample, referencePattern, type Consumes } from "./references.ts";
-import { backoff, graphObject, type GraphGrant, type MailReader } from "./transport.ts";
+import { graphObject, type GraphGrant, type MailReader } from "./transport.ts";
 
 const recall = "mail.recall";
 const unsubscribe = "mail.unsubscribe";
 const bulk = "mail.folders.markRead";
-export type MailActionSpec = { mailAction: typeof recall | typeof unsubscribe | typeof bulk };
+export type MailActionSpec = { mailAction: typeof recall | typeof unsubscribe | typeof bulk | "mail.copy" | DraftOp };
 
 const version = "beta";
 const method = "POST";
@@ -75,7 +79,10 @@ const folder = { id: "id", displayName: "string", wellKnownName: { nullable: "st
 
 export function compileMailAction(spec: MailActionSpec) {
   const op = spec.mailAction;
-  check(Object.keys(spec).length === 1 && Object.hasOwn(descriptors, op));
+  check(Object.keys(spec).length === 1 && Object.hasOwn(spec, "mailAction"));
+  if (op === "mail.createReplyAll" || op === "mail.createForward") return compileMailDraft(op);
+  if (op === "mail.copy") return compileMailCopy();
+  check(Object.hasOwn(descriptors, op));
   const descriptor = descriptors[op];
   const { operationId, target, effect, path, scope, documentation, description, terms } = descriptor;
   const label = Object.freeze(descriptor.label);
@@ -218,19 +225,4 @@ const mailbox = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
 function endpoint(path: string, value: string) {
   return new URL("https://graph.microsoft.com/beta" + path.replace(/\{[\w-]+\}/, encodeURIComponent(value)));
-}
-
-function request(url: URL, bearer: string, controller: AbortController, method: "GET" | "POST") {
-  return new Request(url, { method, headers: { Authorization: "Bearer " + bearer, Accept: "application/json" },
-    redirect: "manual", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(12_000)]) });
-}
-
-async function once(request: Request, throttle: (wait: number) => void) {
-  try {
-    const response = await fetch(request);
-    if (response.status === 429 || response.status === 503) throttle(backoff(response.headers.get("Retry-After"), 0));
-    return response;
-  } catch {
-    throw new GraphError("provider_error");
-  }
 }

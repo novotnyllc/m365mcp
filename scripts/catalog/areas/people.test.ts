@@ -216,3 +216,26 @@ test("self profile visibility reads use their own item route, grant and protecte
     assert.deepEqual(Object.keys(JSON.parse(item.projection)), ["id", "allowedAudiences", "lastModifiedDateTime"]);
   }
 });
+
+test("entry visibility uses distinct selector authorities on exactly thirteen existing profile collections", () => {
+  const lists = resolutions.filter(row => row.kind === "selected" && row.siblings?.length);
+  assert.equal(lists.length, 13);
+  for (const list of lists) {
+    assert(list.kind === "selected" && list.siblings?.length === 1);
+    const selector = list.siblings[0];
+    assert(selector);
+    assert.equal(selector.transportId, list.transportId + ".select");
+    assert.equal(selector.authority, selector.transportId);
+    assert.equal(selector.sourceId, list.sourceId);
+    assert.equal(selector.scope, "User.Read");
+    assert.equal(selector.path, list.path);
+    assert.equal(JSON.parse(list.preconditions).produces, undefined);
+    assert.deepEqual(JSON.parse(selector.preconditions), { produces: { field: "id", kind: selector.transportId } });
+    const item = resolutions.find(row => row.kind === "selected" && row.transportId === list.transportId + ".visibility");
+    assert(item?.kind === "selected");
+    assert(item.path.startsWith(list.path + "/{"));
+    assert.deepEqual(JSON.parse(item.preconditions).consumes,
+      { entryId: { kind: selector.transportId, from: [selector.transportId] } });
+    assert.deepEqual(Object.keys(JSON.parse(item.projection)), ["id", "allowedAudiences", "lastModifiedDateTime"]);
+  }
+});

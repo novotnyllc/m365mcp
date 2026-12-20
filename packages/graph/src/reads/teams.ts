@@ -364,19 +364,151 @@ export const reads: readonly ReadContract[] = [
     produces: { field: "id", kind: "teams.chatMessage" },
   }),
   defineRead({
-    ...get, ...chat, op: "teams.chatTabs", topic: "teams.tabs",
+    ...get, ...chat, revision: "2", op: "teams.chatTabs", topic: "teams.tabs",
     label: { en: "List tab names in a chat", es: "Listar nombres de pestañas en un chat", ja: "チャットのタブ名を一覧表示" },
     description: "Show tab names in one chat. Microsoft requires permission to read tab names and settings across Teams.",
     terms: "chat tabs names pestañas chat nombres チャット タブ 一覧",
     scope: "TeamsTab.Read.All", path: "/chats/{chat-id}/tabs", operationId: "chats.ListTabs",
-    documentation: "chat-list-tabs", skipTop: true, fields: { displayName: "string" },
+    documentation: "chat-list-tabs", skipTop: true, fields: { id: "id", displayName: "string" },
+    produces: { field: "id", kind: "teams.chatTab" },
   }),
   defineRead({
-    ...get, ...channel, op: "teams.channelTabs", topic: "teams.tabs",
+    ...get, ...channel, revision: "2", op: "teams.channelTabs", topic: "teams.tabs",
     label: { en: "List tab names in a channel", es: "Listar nombres de pestañas en un canal", ja: "チャネルのタブ名を一覧表示" },
     description: "Show tab names in one channel. Microsoft requires permission to read tab names and settings across Teams.",
     terms: "channel tabs names pestañas canal nombres チャネル タブ 一覧",
     scope: "TeamsTab.Read.All", path: channelPath + "/tabs", operationId: "teams.channels.ListTabs",
-    documentation: "channel-list-tabs", skipTop: true, fields: { displayName: "string" },
+    documentation: "channel-list-tabs", skipTop: true, fields: { id: "id", displayName: "string" },
+    produces: { field: "id", kind: "teams.channelTab" },
+  }),
+];
+
+const myChat = {
+  ...chat, target: "me",
+  consumes: { chatId: { kind: "teams.chat", from: ["teams.chatViews"] } },
+} as const;
+const tagList = {
+  ...get, ...joined, topic: "teams.tags", scope: "TeamworkTag.Read", skipSelect: true,
+} as const;
+const tag = {
+  ...tagList, args: { ...joined.args, tagId: "id" }, ids: { ...joined.ids, "teamworkTag-id": "tagId" },
+  consumes: { ...joined.consumes, tagId: { kind: "teams.tag", from: ["teams.tags"], parents: ["teamId"] } },
+  example: { ...joined.example, tagId: "selected" },
+} as const;
+const tagPath = "/teams/{team-id}/tags/{teamworkTag-id}";
+const tagFields = { id: "id", displayName: "string", memberCount: "number" } as const;
+
+function hostedItem(parent: typeof chatMessage | typeof post | typeof reply,
+  issuer: "teams.chatHosted" | "teams.postHosted" | "teams.replyHosted") {
+  return {
+    ...get, ...parent, paging: "single", skipSelect: true, documentation: "chatmessagehostedcontent-get",
+    args: { ...parent.args, hostedId: "id" }, ids: { ...parent.ids, "chatMessageHostedContent-id": "hostedId" },
+    consumes: { ...parent.consumes, hostedId: { kind: issuer, from: [issuer], parents: Object.keys(parent.args) } },
+    example: { ...parent.example, hostedId: "selected" }, fields: { id: "id" },
+  } as const;
+}
+
+// Catalog evidence only. No additional right is available through an existing grant.
+export const pendingTeamsReads: readonly ReadContract[] = [
+  defineRead({
+    ...get, ...myChat, op: "teams.myChat", topic: "teams.chats",
+    label: { en: "Check my chat read position", es: "Consultar hasta cuándo he leído un chat", ja: "チャットの自分の既読位置を確認" },
+    description: "Show when you last read the selected chat and whether it is hidden from your list.",
+    terms: "chat last read visibility última lectura visibilidad chat チャット 既読 非表示",
+    scope: "Chat.ReadBasic", path: "/me/chats/{chat-id}", operationId: "me.GetChats", documentation: "chat-get",
+    paging: "single", skipSelect: true,
+    fields: { id: "teamsChatId", viewpoint: { isHidden: "boolean", lastMessageReadDateTime: textOrNull } },
+  }),
+  defineRead({
+    ...get, ...myChat, op: "teams.myChatMessages", topic: "teams.chats",
+    label: { en: "List messages from my chat list", es: "Listar mensajes de un chat de mi lista", ja: "自分のチャット一覧からメッセージを一覧表示" },
+    description: "List message types and timestamps in a chat from your visibility list. Reading text requires separate permission.",
+    terms: "my chat message metadata timestamps metadatos de mensajes de mi chat 自分のチャット メッセージ 日時",
+    scope: "Chat.Read", path: "/me/chats/{chat-id}/messages", operationId: "me.chats.ListMessages",
+    documentation: "chat-list-messages", skipSelect: true, pagingKey: "$skiptoken", matchArgs: { chatId: "chatId" },
+    fields: { id: "id", ...messageFields }, produces: { field: "id", kind: "teams.myChatMessage" },
+  }),
+  defineRead({
+    ...get, ...chatMessage, ...messageContent, target: "me", op: "teams.myChatMessage",
+    label: { en: "Read one message from my chat list", es: "Leer un mensaje de un chat de mi lista", ja: "自分のチャット一覧からメッセージを読む" },
+    description: "Read one selected message's text, timestamps, mention labels and attachment names and types. Omit links and files.",
+    terms: "my chat message mentions attachment names mensaje menciones adjuntos 自分のチャット 本文 メンション 添付",
+    scope: "Chat.Read", path: "/me" + chatPath, operationId: "me.chats.GetMessages", matchArgs: { chatId: "chatId" },
+    consumes: { ...myChat.consumes, messageId: { kind: "teams.myChatMessage", from: ["teams.myChatMessages"], parents: ["chatId"] } },
+  }),
+  defineRead({
+    ...hostedItem(chatMessage, "teams.chatHosted"), op: "teams.chatHostedItem", topic: "teams.chats",
+    label: { en: "Check an inline chat item", es: "Comprobar un elemento insertado del chat", ja: "チャットの埋め込み項目を確認" },
+    description: "Check whether an inline item is still available in the selected chat message. Return only its protected reference.",
+    terms: "chat inline item reference elemento insertado chat チャット 埋め込み 確認",
+    scope: "Chat.Read", path: chatPath + "/hostedContents/{chatMessageHostedContent-id}", operationId: "chats.messages.GetHostedContents",
+  }),
+  defineRead({
+    ...hostedItem(post, "teams.postHosted"), op: "teams.postHostedItem", topic: "teams.channels",
+    label: { en: "Check an inline channel post item", es: "Comprobar un elemento insertado de una publicación", ja: "チャネル投稿の埋め込み項目を確認" },
+    description: "Check whether an inline item is still available in the selected channel post. Return only its protected reference.",
+    terms: "channel post inline item elemento insertado publicación canal チャネル 投稿 埋め込み",
+    scope: "ChannelMessage.Read.All", path: postPath + "/hostedContents/{chatMessageHostedContent-id}",
+    operationId: "teams.channels.messages.GetHostedContents",
+  }),
+  defineRead({
+    ...hostedItem(reply, "teams.replyHosted"), op: "teams.replyHostedItem", topic: "teams.channels",
+    label: { en: "Check an inline channel reply item", es: "Comprobar un elemento insertado de una respuesta", ja: "チャネル返信の埋め込み項目を確認" },
+    description: "Check whether an inline item is still available in the selected channel reply. Return only its protected reference.",
+    terms: "channel thread reply inline item elemento insertado respuesta canal チャネル 返信 埋め込み",
+    scope: "ChannelMessage.Read.All", path: replyPath + "/hostedContents/{chatMessageHostedContent-id}",
+    operationId: "teams.channels.messages.replies.GetHostedContents",
+  }),
+  defineRead({
+    ...get, ...chat, op: "teams.chatTab", topic: "teams.tabs", paging: "single",
+    label: { en: "Check one chat tab name", es: "Consultar el nombre de una pestaña del chat", ja: "チャットのタブ名を確認" },
+    description: "Check one chat tab name without opening its app or links. Microsoft requires access to tab settings across Teams.",
+    terms: "chat tab name nombre pestaña chat チャット タブ名",
+    scope: "TeamsTab.Read.All", path: "/chats/{chat-id}/tabs/{teamsTab-id}", operationId: "chats.GetTabs", documentation: "chat-get-tabs",
+    args: { ...chat.args, tabId: "id" }, ids: { ...chat.ids, "teamsTab-id": "tabId" },
+    consumes: { ...chat.consumes, tabId: { kind: "teams.chatTab", from: ["teams.chatTabs"], parents: ["chatId"] } },
+    example: { ...chat.example, tabId: "selected" }, fields: { id: "id", displayName: "string" },
+  }),
+  defineRead({
+    ...get, ...channel, op: "teams.channelTab", topic: "teams.tabs", paging: "single",
+    label: { en: "Check one channel tab name", es: "Consultar el nombre de una pestaña del canal", ja: "チャネルのタブ名を確認" },
+    description: "Check one channel tab name without opening its app or links. Microsoft requires access to tab settings across Teams.",
+    terms: "channel tab name nombre pestaña canal チャネル タブ名",
+    scope: "TeamsTab.Read.All", path: channelPath + "/tabs/{teamsTab-id}", operationId: "teams.channels.GetTabs",
+    documentation: "channel-get-tabs", args: { ...channel.args, tabId: "id" }, ids: { ...channel.ids, "teamsTab-id": "tabId" },
+    consumes: { ...channel.consumes, tabId: { kind: "teams.channelTab", from: ["teams.channelTabs"], parents: ["teamId", "channelId"] } },
+    example: { ...channel.example, tabId: "selected" }, fields: { id: "id", displayName: "string" },
+  }),
+  defineRead({
+    ...tagList, op: "teams.tags", label: { en: "List team mention tags", es: "Listar etiquetas de mención del equipo", ja: "チームのメンション用タグを一覧表示" },
+    description: "List tag names and member counts in a team you joined. Microsoft requires permission to read Teams tags and membership.",
+    terms: "mention tags team members etiquetas mención equipo チーム メンション タグ",
+    path: "/teams/{team-id}/tags", operationId: "teams.ListTags", documentation: "teamworktag-list",
+    fields: tagFields, matchArgs: { teamId: "teamId" }, produces: { field: "id", kind: "teams.tag" },
+  }),
+  defineRead({
+    ...tag, op: "teams.tag", paging: "single",
+    label: { en: "Check one team mention tag", es: "Consultar una etiqueta de mención del equipo", ja: "チームのメンション用タグを確認" },
+    description: "Check a selected team tag's name and member count. Microsoft requires permission to read Teams tags and membership.",
+    terms: "mention tag name count etiqueta mención miembros メンション タグ 人数",
+    path: tagPath, operationId: "teams.GetTags", documentation: "teamworktag-get", fields: tagFields, matchArgs: { teamId: "teamId" },
+  }),
+  defineRead({
+    ...tag, op: "teams.tagMembers",
+    label: { en: "List team tag members", es: "Listar miembros de una etiqueta del equipo", ja: "チームのタグのメンバーを一覧表示" },
+    description: "List names assigned to one team tag. Microsoft requires permission to read Teams tags and membership.",
+    terms: "team tag members mention miembros etiqueta equipo チーム タグ メンバー",
+    path: tagPath + "/members", operationId: "teams.tags.ListMembers", documentation: "teamworktagmember-list",
+    fields: { id: "id", displayName: textOrNull }, produces: { field: "id", kind: "teams.tagMember" },
+  }),
+  defineRead({
+    ...tag, op: "teams.tagMember", paging: "single",
+    label: { en: "Check a team tag member", es: "Consultar un miembro de una etiqueta del equipo", ja: "チームのタグのメンバーを確認" },
+    description: "Check one person's name in a team tag. Microsoft requires permission to read Teams tags and membership.",
+    terms: "team tag member name miembro etiqueta equipo nombre チーム タグ メンバー 名前",
+    path: tagPath + "/members/{teamworkTagMember-id}", operationId: "teams.tags.GetMembers", documentation: "teamworktagmember-get",
+    args: { ...tag.args, memberId: "id" }, ids: { ...tag.ids, "teamworkTagMember-id": "memberId" },
+    consumes: { ...tag.consumes, memberId: { kind: "teams.tagMember", from: ["teams.tagMembers"], parents: ["teamId", "tagId"] } },
+    example: { ...tag.example, memberId: "selected" }, fields: { id: "id", displayName: textOrNull },
   }),
 ];

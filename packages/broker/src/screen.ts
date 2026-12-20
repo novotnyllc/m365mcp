@@ -1,4 +1,4 @@
-import { clientName, opaque, requireValid } from './clients.ts';
+import { clientName as codex, checkName, opaque, requireValid, type ClientName } from './clients.ts';
 import { localeFor, messages, type Messages } from './messages.ts';
 export { localeFor } from './messages.ts';
 import type { Identity } from './entra.ts';
@@ -74,12 +74,12 @@ main{width:100%;max-width:548px;margin:auto;border:1px solid var(--line);border-
 [data-stage=choices] main{max-width:840px}
 [data-stage=review] main,[data-stage=confirm] main{max-width:700px}
 .brand,.product,.appearance,.progress,.actions,.actions button,.account{display:flex;align-items:center}
-.brand{justify-content:space-between;gap:12px;padding:18px var(--gutter);border-bottom:1px solid var(--line)}
-.product{gap:10px;font-weight:650;letter-spacing:-.025em;font-size:1.0625rem}
+.brand{flex-wrap:wrap;justify-content:space-between;gap:12px;padding:18px var(--gutter);border-bottom:1px solid var(--line)}
+.product{flex:1 1 calc(6em + 42px);min-width:0;gap:10px;font-weight:650;letter-spacing:-.025em;font-size:1.0625rem}
 svg{flex:none;display:block}
 .product svg{color:var(--accent)}
 .product small{display:block;font-size:.8125rem;line-height:1.3;font-weight:450;letter-spacing:normal;color:var(--muted)}
-.appearance{position:relative;gap:4px;color:var(--muted);font-size:.875rem}
+.appearance{flex:none;max-width:100%;position:relative;gap:4px;color:var(--muted);font-size:.875rem}
 .appearance svg{position:absolute;pointer-events:none;left:10px}
 .appearance select{cursor:pointer;min-height:40px;max-width:100%;padding:6px 4px 6px 33px;background:var(--surface);border:1px solid var(--line);border-radius:8px}
 button,input,select{font:inherit;color:inherit}
@@ -179,10 +179,9 @@ pre{font:inherit;white-space:pre-wrap;tab-size:4}
   :root{--gutter:20px}
   body{padding:12px}
   .brand{padding-block:12px;gap:8px}
-  .appearance{flex:none}
-  .product{font-size:1rem;gap:7px;line-height:1.25;min-width:0}
+  .product{font-size:1rem;gap:7px;line-height:1.25}
   .product svg{width:26px}
-  .appearance select{font-size:.875rem;padding-left:6px;max-width:92px}
+  .appearance select{padding-left:6px}
   .appearance svg,.actions button>svg,.account svg{display:none}
   .actions{flex-wrap:wrap}
   .actions button{min-width:0;max-width:100%}
@@ -263,7 +262,7 @@ function signIn(language?: string | null) {
     <span aria-hidden="true">${microsoftSymbol}</span><span>${messages(language).signin}</span></button>`;
 }
 
-function account(identity: Identity, language?: string | null) {
+function account(identity: Identity, language?: string | null, clientName?: ClientName) {
   const locale = localeFor(language);
   const text = accountText[locale];
   const { email, oid, tid } = identity;
@@ -279,13 +278,15 @@ function account(identity: Identity, language?: string | null) {
       <dt>${text.tenant}</dt><dd><bdi>(${escape(tid)})</bdi></dd>
       ${email ? '' : `<dt>${text.id}</dt><dd><bdi>(${escape(oid)})</bdi></dd>`}
     </dl></details>
-    ${email ? '' : `<small class="check">${messages(language).checkAccount}</small>`}</div></div>`;
+    ${email ? '' : `<small class="check">${messages(language, clientName).checkAccount}</small>`}</div></div>`;
 }
 
-type Screen = {
+type Screen = (
+  | { stage: 'start' | 'choices' | 'review' | 'confirm' | 'outcome'; clientName: ClientName }
+  | { stage: 'admin' | 'error'; clientName?: never }
+) & {
   name: string;
   subtitle?: BrokerOptions['subtitle'];
-  stage: 'start' | 'choices' | 'review' | 'confirm' | 'outcome' | 'admin' | 'error';
   title: string;
   content: string;
   identity?: Identity;
@@ -296,16 +297,17 @@ type Screen = {
   status?: number;
 };
 
-function progress({ stage, approval, language }: Screen) {
+function progress({ stage, approval, language, clientName }: Screen) {
   const text = messages(language);
   if (stage === 'admin') return text.admin;
   if (stage === 'error') return text.unavailable;
-  if (stage === 'outcome') return clientName;
+  requireValid(clientName === codex || clientName === checkName);
+  if (stage === 'outcome') return escape(clientName);
   const step = stage === 'start' ? 1 : stage === 'review' ? 3 : 2;
   const total = approval ? 2 : 3;
   const bars = Array.from({ length: total }, (_, i) => i < step ? '<i class="active"></i>' : '<i></i>');
   const separator = { en: ' of ', es: ' de ', ja: '/' }[localeFor(language)];
-  return `<span aria-hidden="true" class="steps">${bars.join('')}</span>${text.step} ${step}${separator}${total} · ${clientName}`;
+  return `<span aria-hidden="true" class="steps">${bars.join('')}</span>${text.step} ${step}${separator}${total} · ${escape(clientName)}`;
 }
 
 export function screen(options: Screen) {
@@ -317,7 +319,7 @@ export function screen(options: Screen) {
   const allow = stage === 'start' ? signIn(options.language) : form?.label ?
     `<button name="decision" value="allow"${described}${form.destructive ? ' class="destructive"' : ''}>${escape(form.label)}
       ${stage === 'choices' ? icon('M4 12h16m-7-7 7 7-7 7') : ''}</button>` : '';
-  const text = messages(options.language);
+  const text = messages(options.language, options.clientName);
   const subtitle = typeof options.subtitle === 'function' ? options.subtitle(options.language ?? null) : options.subtitle;
   const html = `<!doctype html><html lang="${localeFor(options.language)}" data-theme="system"><head><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -326,7 +328,7 @@ export function screen(options: Screen) {
     <body data-stage="${stage}"><main>${brand(name, text, subtitle)}
     ${form ? `<form method="post" action="/oauth/consent"><input type="hidden" name="csrf" value="${escape(form.csrf)}">` : ''}
     <div class="section"><div class="progress">${progress(options)}</div><h1>${escape(title)}</h1>
-    ${identity ? account(identity, options.language) : ''}<div class="content">${content}
+    ${identity ? account(identity, options.language, options.clientName) : ''}<div class="content">${content}
       ${form?.consequence ? `<aside class="warning" id="consequence"><strong>${escape(form.consequence)}</strong></aside>` : ''}
     </div></div>
     ${form ? `<footer class="actions">

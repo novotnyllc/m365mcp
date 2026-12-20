@@ -40,6 +40,8 @@ export async function capture(page, name, { viewportOnly = false } = {}) {
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), name + " overflow");
   const directory = process.env.CONSENT_SCREENSHOTS;
   if (!directory) return;
+  const names = process.env.CONSENT_CAPTURE_NAMES;
+  if (names && !names.split(",").includes(name)) return;
   const viewport = page.viewportSize();
   const label = `${name}-${viewport.width}x${viewport.height}`;
   const save = suffix => page.screenshot({ path: join(directory, label + suffix + ".png"), animations: "disabled" });

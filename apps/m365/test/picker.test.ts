@@ -111,3 +111,23 @@ test("workload heading, disclosure and Fluent glyph stay aligned for every eligi
     }
   }
 });
+
+test("an individual-only group can clear just its own draft choices without an enabling preset", () => {
+  const excel = ["comment", "addSheet"].map(id => ({ ...send, id: "excel." + id }));
+  for (const [language, clear] of [
+    ["en", "Clear Excel selections"],
+    ["es", "Borrar selección de Excel"],
+    ["ja", "Excel の選択をすべて解除"],
+  ] as const) {
+    const html = renderChoices(identity, [...rights, ...excel], { ...defaults, language });
+    assert.equal(html.match(/data-clear-group/g)?.length, 1);
+    const group = html.split('data-workload="excel"')[1]!.split("</section>")[0]!;
+    assert.match(group, /data-enhance hidden class="pick-options"/);
+    assert.match(group, /<button type="button" data-clear-group aria-disabled="true"/);
+    assert.ok(group.includes(clear + "</button>"));
+    assert.doesNotMatch(group, /data-preset|aria-pressed| checked/);
+    assert.match(html, /data-tally role="status" aria-atomic="true"/);
+    const pending = renderChoices(identity, rights, { ...defaults, language, pending: excel });
+    assert.doesNotMatch(pending, /data-clear-group/);
+  }
+});

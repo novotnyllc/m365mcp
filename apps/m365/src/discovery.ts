@@ -6,7 +6,7 @@ import { GraphError, type Operation } from '@m365mcp/graph/src/mail.ts';
 import { referenceExample } from '@m365mcp/graph/src/reference-format.ts';
 import { operations, rights } from '@m365mcp/graph/src/catalog.ts';
 import { selectionIntent, propertyScore } from './selection-intent.ts';
-import { readIntent, readScope } from './read-intent.ts';
+import { readDecision, readEvidence } from './read-intent.ts';
 import { excelIntent } from './excel-intent.ts';
 import { intent, affinity, changeIntent } from './intent.ts';
 import { canRun, programRight } from './program-policy.ts';
@@ -57,7 +57,7 @@ const continuation = z.strictObject({
 }).refine(page => Boolean(page.topic) !== Boolean(page.group));
 
 const hints: Record<string, [string, unknown]> = {
-  'mail.search': ['find search mention mentioning mentions containing invoice invoices buscar encontrar busca encuentra sobre factura facturas 検索 探して 含む 請求書', { query: 'invoice', limit: 5 }],
+  'mail.search': ['find search mention mentioning mentions containing invoice invoices receipt receipts buscar encontrar busca encuentra sobre factura facturas recibo recibos 領収書 検索 探して 含む 請求書', { query: 'invoice', limit: 5 }],
   'mail.get': ['read open text body contents leer léeme abrir abre texto cuerpo contenido 本文 開いて 読んで 内容', { id: referenceExample }],
   'mail.unread': ['unread sin_leer no_leídos no_leído 未読', { limit: 5 }],
   'mail.thread': ['conversation conversations exchange thread chain correspondence hilo intercambio conversación conversaciones 会話 スレッド やり取り 履歴', { id: referenceExample }],
@@ -147,6 +147,7 @@ const guidance = {
     intent: 'Use this intentId within 10 minutes for one change only. Check {status:intentId} for its receipt. Never retry an uncertain change.',
     off: 'For the requested option only, reconnect Microsoft 365 in this client and select it. On fresh sign-in reselect any access to keep. Refresh tools and ask again. Enabling alone runs nothing.',
     pending: 'Wait for administrator approval.',
+    paused: 'No action requested.',
     clarify: 'Clarify which option is needed before changing access.',
   },
   es: {
@@ -155,6 +156,7 @@ const guidance = {
     intent: 'Usa este intentId en 10 minutos para un solo cambio. Consulta {status:intentId} para ver el resultado. No repitas un cambio con resultado incierto.',
     off: 'Solo para la opción solicitada, vuelve a conectar Microsoft 365 en este cliente y selecciónala. Al iniciar sesión de nuevo, vuelve a elegir los permisos que quieras conservar. Actualiza las herramientas y pregunta otra vez. Activarla no ejecuta nada.',
     pending: 'Espera la aprobación del administrador.',
+    paused: 'No se ha solicitado ninguna acción.',
     clarify: 'Aclara qué opción necesitas antes de cambiar el acceso.',
   },
   ja: {
@@ -163,6 +165,7 @@ const guidance = {
     intent: 'この intentId は10分以内に1つの変更にのみ使用してください。結果は {status:intentId} で確認してください。結果が不明な変更を再試行しないでください。',
     off: '必要な場合のみ、このクライアントで Microsoft 365 に再接続し、該当項目を選択してください。新規サインイン時は維持する権限も再選択し、ツールを更新して再度質問してください。有効にしただけでは実行されません。',
     pending: '管理者の承認をお待ちください。',
+    paused: '操作は要求されていません。',
     clarify: 'アクセスを変更する前に必要な項目を確認してください。',
   },
 };
@@ -280,16 +283,20 @@ function rank(task: string, choices: Choice[], lang: Language, room: number, opt
   const words = Array.from(new Intl.Segmenter(lang, { granularity: 'word' }).segment(text))
     .filter(s => s.isWordLike).map(s => s.segment);
   const request = intent(text, words);
+  if (request.outcome === 'paused') return guidance[lang].paused;
   if (request.outcome === 'unsupported') throw new GraphError('unavailable');
   // Resolve once. Never offer a neighboring function when the requested
   // calculator is absent, or infer its availability from the shared scope.
   const formula = excelIntent(task);
   const phrase = '_' + words.join('_') + '_';
-  const identifier = /^[\w-]+(?:\.[\w-]+)+$/.test(text);
+  const identifier = !request.keys.has('exactRoot') && /^[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}\p{M}_-]+)+$/u.test(text);
   const read = !identifier && !request.directed && !formula;
-  const scope = read ? readScope(request.keys) : undefined;
-  const property = read ? selectionIntent(text, request.keys) : undefined;
-  const preferred = read ? readIntent(text, request.keys) : undefined;
+  const readKeys = read ? readEvidence(text, request.keys) : request.keys;
+  const decision = read ? readDecision(text, readKeys) : undefined;
+  if (decision?.kind === 'ambiguous') return guidance[lang].clarify;
+  if (decision?.kind === 'unsupported') throw new GraphError('unavailable');
+  const { scope, library, preferred } = decision ?? {};
+  const property = read ? selectionIntent(text, readKeys) : undefined;
   const japanese = (word: string) => /[\p{Script=Han}\p{Script=Katakana}\p{Script=Hiragana}]/u.test(word);
   const fold = (word: string) => word.normalize('NFD').replace(/\p{M}/gu, '');
   const latin = words.filter(word => /\p{Script=Latin}/u.test(word)).map(fold);
@@ -338,10 +345,17 @@ function rank(task: string, choices: Choice[], lang: Language, room: number, opt
   }
   if (!request.calendar && !request.noDelivery && !request.readOnly && !request.keys.has('chat') && !request.keys.has('channel') &&
       choices.some(c => c.right.id === 'mail.send' || c.right.id === 'mail.createReply') &&
-      score('', 'send enviar envía 送信 送って') && score('', 'draft drafts reply replies response responses borrador borradores respuesta respuestas contestación contestaciones 下書き 返信 返事 回答')) {
+      request.acts.has('send') && (request.keys.has('draft') || request.keys.has('reply') || request.acts.has('reply'))) {
     return guidance[lang].send;
   }
-  if (request.outcome === 'ambiguous') return guidance[lang].clarify;
+  if (request.outcome === 'ambiguous') {
+    // A localized picker label may consist entirely of generic terms.
+    // Preserve exact access lookup without guessing an action or provider.
+    const labels = choices.filter(c => Object.values(c.labels).some(label => normalize(label) === text));
+    const match = labels.length === 1 ? labels[0] : undefined;
+    if (match && match.status !== 'on' && match.right.effect === 'read') return row(match, lang) + '\n' + guidance[lang][match.status === 'off' ? 'off' : 'pending'];
+    return guidance[lang].clarify;
+  }
   const draft = score('', 'draft drafts borrador borradores 下書き');
   const reply = score('', 'reply respond response replies reply_all respuesta respuestas responder contestar 返事 返信');
   const compose = score('', 'create compose prepare start write new fresh unsent crear redactar preparar preparado nuevo nueva 作成 新規 作って');
@@ -358,16 +372,19 @@ function rank(task: string, choices: Choice[], lang: Language, room: number, opt
   if (categories && score('', 'note nota メモ')) contextual.add('mail.notes.get');
   if (attachments && score('', 'to_do')) contextual.add('tasks.todo.attachments');
 
-  if (draft && !reply && !compose && !request.acts.has('create') && !request.acts.has('edit') && !request.readOnly &&
+  if (draft && request.keys.has('draft') && !request.keys.has('folder') && !reply && !compose && !request.acts.has('create') && !request.acts.has('edit') && !request.readOnly &&
       !score('', 'status check list read show estado ver leer mostrar 一覧 確認 状態') &&
       choices.some(c => c.right.id === 'mail.editDraft' || c.right.id === 'mail.createDraft')) {
     return guidance[lang].clarify;
   }
   const matches = choices.flatMap(choice => {
+    if (library && choice.right.id !== library) return [];
     const context = choice.context ? score(choice.right.id, choice.context) : 0;
     if (choice.context && !context) return [];
     const id = choice.right.id;
     const exactChoice = Object.values(choice.labels).some(value => normalize(value) === text) || text === id.toLowerCase();
+    // Location names alone (e.g. "my Teams") are not requests for file access.
+    if (!library && !exactChoice && /^files\.(teams|shared|sharepoint)\./.test(id)) return [];
     const change = choice.right.effect !== 'read';
     const off = choice.status !== 'on';
     // Only eligible options reach this step. Inactive actions can contribute
@@ -385,12 +402,20 @@ function rank(task: string, choices: Choice[], lang: Language, room: number, opt
         if (change) {
           if (changeIntent(request, id, context > 0)) weight = 50 + (choice.context ? 0 : affinity(request, id));
         } else if (!request.directed && (!scope || action.op.startsWith(scope))) {
-          weight = score(action.op, action.terms) + readScore(action) + affinity(request, action.op);
-          // Property/owner evidence outranks a label, which in turn
-          // outranks matching a word in a field or source description.
-          weight = Math.min(24, weight) + propertyScore(property, action);
-          if (action.op === preferred) weight += 20;
-          if (!weight && score(id, choice.terms)) weight = 0.1;
+          // A requested entity or exact return shape is positive evidence.
+          // An unavailable entity cannot transfer its relevance to siblings
+          // sharing the same workload, parent, or descriptive vocabulary.
+          const fields = propertyScore(property, action);
+          const target = action.op === preferred;
+          // A grouped catalog can represent a workload through one broad
+          // read option. An individual right cannot stand in for a neighbor.
+          const group = id !== action.op && choice.terms === action.terms && !property &&
+            preferred?.split('.')[0] === id.split('.')[0] && score(id, choice.terms) > 0;
+          if (property ? fields > 0 : target || group || !preferred) {
+            const lexical = score(action.op, action.terms) + readScore(action) + affinity(request, action.op);
+            weight = Math.min(20, lexical) + fields + (target ? 24 : 0);
+            if (!weight && score(id, choice.terms)) weight = 0.1;
+          }
         }
       }
       return { choice, score: weight, line: off ? row(choice, lang) : signature(action, lang) };
@@ -398,7 +423,17 @@ function rank(task: string, choices: Choice[], lang: Language, room: number, opt
     return off ? hits.sort((a,b) => b.score - a.score).slice(0, 1) : hits;
   }).filter(m => m.score > 0).sort((a, b) => b.score - a.score);
   const first = matches[0];
-  if (!first && scope) return guidance[lang].clarify;
+  // Question words and requests for content alone do not identify a
+  // workload. A matching field name cannot supply the missing entity.
+  if (first && first.score < 100 && read && !preferred && !property && readKeys.size &&
+      [...readKeys].every(key => ['content', 'count', 'detail', 'enumerate'].includes(key)))
+    return guidance[lang].clarify;
+  // An incidental match in a description is insufficient for a
+  // recommendation, even when the permission happens to be on.
+  if (first && first.choice.right.mode !== 'program' && read && !request.keys.size && !preferred && !property && first.score < 4 && !readKeys.has('search'))
+    return guidance[lang].clarify;
+  if (!first && (scope || library)) return guidance[lang].clarify;
+  if (!first && draft && !request.directed && !request.readOnly && !compose && !reply) return guidance[lang].paused;
   if (!first) throw new GraphError('unavailable');
   // A lexical advantage cannot choose between different mutations.
   if (first.score < 100 && matches.filter(m => m.choice.right.effect !== 'read').length > 1)
