@@ -243,7 +243,7 @@ export class MailReader {
   async resolveChange(grant: GraphGrant, consumes: Consumes, args: Record<string, unknown>, ids: readonly string[] = Object.keys(args)) {
     validateConsumers(consumes, ids);
     const proof = await this.#resolve(grant, consumes, args);
-    return { args: proof.args, recheck: proof.recheck };
+    return { args: proof.args, expiresAt: proof.expiresAt, recheck: proof.recheck };
   }
 
   async read(grant: GraphGrant, op: string, args: unknown, cursor?: string, signal?: AbortSignal): Promise<Page> {
@@ -258,7 +258,7 @@ export class MailReader {
     const input = refs?.parse(args);
     const proof = input && refs?.consumes ? await this.#resolve(grant, refs.consumes, input) : undefined;
     const resolved = proof?.args ?? input;
-    const step = extra ? extra.plan(resolved ?? args) : plan(op, args);
+    const step = extra ? extra.plan(resolved ?? args, grant.identity) : plan(op, args);
     const pagingKey = "pagingKey" in step ? step.pagingKey : "legacy";
     const pageable = !step.single && step.method === "GET";
     const { tid, oid } = grant.identity;
