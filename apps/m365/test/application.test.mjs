@@ -158,7 +158,7 @@ test("home documents and workbook changes require the exact reviewed readers and
   for (const change of actions) {
     const { id, revision, scopes } = change.right;
     assert.deepEqual(scopes, ["Files.ReadWrite"]);
-    if (homeChanges.includes(change)) assert.equal(revision, "5");
+    if (homeChanges.includes(change)) assert.equal(revision, id.endsWith(".replaceInRoot") ? "6" : "5");
     for (const required of [...change.requiresRights, ...change.right.requiresAny.flat()]) {
       const rest = sources.filter(source => source.right.id !== required);
       if (rest.length < sources.length) assert.throws(() => compileSelection({ reads: rest, changes: [change] }), /unreachable/);

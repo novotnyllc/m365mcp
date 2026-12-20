@@ -4,6 +4,7 @@ import { fixture } from "@m365mcp/broker/test/flow.mjs";
 import { extraReads } from "@m365mcp/graph/src/registry.ts";
 import { calendarMemberLookup, pendingSharedCalendarReads, sharedCalendarReads } from "@m365mcp/graph/src/reads/calendar-shared.ts";
 import { memberLookup as peopleMemberLookup, sharedPeopleReads } from "@m365mcp/graph/src/reads/people-shared.ts";
+import { release } from "../src/release-selection.ts";
 import { programSupported } from "../src/program-policy.ts";
 import { calculations, selections } from "@m365mcp/graph/src/reads/excel.ts";
 import { officeReads, rootSearch, textRange } from "@m365mcp/graph/src/reads/files.ts";
@@ -849,4 +850,83 @@ test("issuing protected tab references requires fresh consent even when the unde
   f.restart();
   assert.deepEqual(await inspect(original), parents.toSorted());
   assert.deepEqual(await inspect(fresh), parents.toSorted());
+});
+
+const byName = "files.drive.root.byName.get";
+const rootLookup = ["files.drives.list", "files.drive.root.get", byName];
+const rootList = "files.drive.root.children.list";
+const fileCatalog = [...release.rights, ...release.programRights].filter(row => row.id.startsWith("files."));
+
+test("exact name lookup needs no directory listing, while file programs still do", async t => {
+  const named = [...rootLookup, "files.drive.item.get", "files.document.docx", "files.docx.replaceInRoot"];
+  const direct = fileCatalog.filter(r => named.includes(r.id));
+  assert.ok(release.canRead({ rights: direct }, byName));
+  assert.ok(release.canPropose({ rights: direct }, "files.docx.replaceInRoot"));
+  assert.ok(!release.canRead({ rights: direct }, rootList));
+  assert.ok(!release.canRead({ rights: direct }, "files.textRange"));
+  assert.ok(!release.canPropose({ rights: direct }, "files.docx.createInRoot"));
+  const [entry] = pick(byName);
+  assert.deepEqual(entry.requiresAny, [[rootLookup[0]], [rootLookup[1]]]);
+  assert.equal(entry.readChoice.separate, true);
+  const programs = fileCatalog.filter(r => ["files.document.programs", "files.drive.programs"].includes(r.id));
+  assert.equal(programs.length, 2);
+  const f = configure(t, fileCatalog);
+  for (const program of programs) {
+    assert.deepEqual(program.requiresRights, [rootList]);
+    const incomplete = await f.review([...named, program.id]);
+    assert.ok((await incomplete.text()).includes('role="alert"'));
+    assert.equal(release.allowedPrograms({ rights: [...direct, program] }).size, 0);
+    assert.ok(!select(fileCatalog.filter(r => r.id !== rootList)).includes(`value="${program.id}"`));
+  }
+  for (const [language, warning] of [["en", /Exact-name lookups/], ["es", /por nombre exacto/], ["ja", /完全一致検索/]]) {
+    const html = select(fileCatalog, { language, selected: rootLookup.slice(0, 2) });
+    const impact = describeChoice(entry, language).description;
+    assert.match(impact, /TXT.*DOCX.*PPTX.*XLSX.*JavaScript/);
+    assert.ok(html.includes(impact) && !html.includes(`value="${byName}" checked`));
+    for (const program of programs) {
+      const description = describeChoice(program, language).description;
+      assert.match(description, warning);
+      assert.ok(html.includes(description));
+    }
+  }
+  const grant = await f.connect(named);
+  assert.deepEqual((await (await f.call(grant.access_token)).json()).rights.sort(), named.toSorted());
+});
+
+test("changing file reference producers retires old consumer and topic grants across upgrade and rollback", async t => {
+  const old = new Map([
+    ["files.drive.item.get", ["1", "J2NykW9b1Og5KaCkeuRTF3LfAyFEvsAX61Dk71saJuY"]],
+    ["files.textRange", ["1", "wDoIRkVwsCLb6bvkPOCgAbZsUpwaG3VG_YsTVgNpf7Y"]],
+    ["files.document.docx", ["1", "sCV6HjPzJWeY7O-pTKV7XLzgIKE0rmkRPZat_ma5kMs"]],
+    ["files.document.pptx", ["1", "47TmS8dW2IFA1mtVmH4OgZElvAobPfiv5MIW1JC3zvU"]],
+    ["files.document.xlsx", ["1", "A85ZYaQXRszRygo-35zsSqCTtVsOQafV0MGW6avTZdE"]],
+    ["files.text.replaceInRoot", ["5", "4Nxt93kvDutHylPj1W02EMK9qtuoDxBpOQfOOEc6azo"]],
+    ["files.docx.replaceInRoot", ["5", "pqPCA2f4UwmeZefZ9Bxv-DQ2SkCQN6ZIQFLpFyC8L-4"]],
+    ["files.pptx.replaceInRoot", ["5", "YkCYMe3jvDzD8Bxu2YdVjGvY4mA6Ek4mURgPRzDCAnI"]],
+    ["files.drive.programs", ["oJ0Cd1mU0F-UEIj824bnqHetNq1mJIN-UgWRrTEt-3U"]],
+    ["files.document.programs", ["-PverYgD1XbyUG9aaibqOzeRFd2JTXCnNvWXW5G5GwI"]],
+  ]);
+  const retained = [rootLookup[0], rootLookup[1], rootList, "files.drives.programs"];
+  const ids = [...retained, ...old.keys()];
+  const prior = fileCatalog.filter(r => r.id !== byName).map(right => {
+    const pair = old.get(right.id);
+    if (!pair) return right;
+    return { ...right, revision: pair[0], limits: pair[1], requiresRights: right.mode ? undefined : right.requiresRights,
+      requiresAny: right.requiresAny.map(group => group.filter(id => id !== byName)) };
+  });
+  const f = configure(t, prior);
+  const inspect = async grant => (await (await f.call(grant.access_token)).json()).rights.sort();
+  const original = await f.connect(ids);
+  assert.deepEqual(await inspect(original), ids.toSorted());
+  f.options.rights = fileCatalog;
+  f.tenant.rights = fileCatalog.map(right => right.id);
+  f.restart();
+  assert.deepEqual(await inspect(original), retained.toSorted());
+  const fresh = await f.connect([...ids, byName]);
+  assert.deepEqual(await inspect(fresh), [...ids, byName].sort());
+  f.options.rights = prior;
+  f.tenant.rights = prior.map(right => right.id);
+  f.restart();
+  assert.deepEqual(await inspect(original), retained.toSorted());
+  assert.deepEqual(await inspect(fresh), retained.toSorted());
 });

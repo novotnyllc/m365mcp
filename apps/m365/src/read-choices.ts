@@ -373,6 +373,15 @@ const individual = new Map<string, Topic>([
       ja: "自分の職場用 OneDrive のルートを確認し、保護された参照だけを返します。ファイルの一覧表示、作成、置き換えにはそれぞれ別の許可が必要です。",
     },
   }],
+  ["files.drive.root.byName.get", {
+    separate: true,
+    title: { en: "Find a file by name", es: "Buscar un archivo por nombre", ja: "名前でファイルを検索" },
+    impact: {
+      en: "Check one exact TXT, DOCX, PPTX or XLSX filename in the top level of your work OneDrive. Returns its name, size and a protected reference without listing other files. Files marked as shared are excluded. Reading contents or replacing a file requires separate access. JavaScript cannot use this lookup or its references.",
+      es: "Buscar un TXT, DOCX, PPTX o XLSX por nombre exacto en la raíz de tu OneDrive de trabajo. Devuelve su nombre, tamaño y una referencia protegida sin listar otros archivos. Se excluyen los marcados como compartidos. Leer el contenido o reemplazar el archivo requiere otro permiso. JavaScript no puede usar esta búsqueda ni sus referencias.",
+      ja: "職場用 OneDrive の最上位で TXT、DOCX、PPTX、XLSX のファイル名を完全一致で検索し、名前、サイズ、保護された参照を返します。他のファイルは一覧表示せず、共有表示のあるファイルは除外します。内容の読み取りや置き換えには別の許可が必要です。JavaScript はこの検索や参照を使用できません。",
+    },
+  }],
   ["files.drive.root.search", {
     separate: true,
     title: { en: "Search drive files", es: "Buscar archivos de la unidad", ja: "ドライブ内のファイルを検索" },
