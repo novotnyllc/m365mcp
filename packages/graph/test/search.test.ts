@@ -152,12 +152,30 @@ test("denied names, scopes, stale contracts and unknown sources leave no hints o
     const result = await f.run(stale, { ...term, sources: [
       { ...meeting, cursor: "x".repeat(30) }, denied, { op: "unknown" }, mail,
     ] });
-    assert.deepEqual(result, clean);
+    assert.deepEqual(result, { ...clean, complete: false });
   }
   for (const op of [meeting.op, "unknown", denied.op, "mail.send", "graph.request", "search.permitted"]) {
     await assert.rejects(f.run(g, { ...term, sources: [{ op }] }), { code: "unavailable" });
   }
   assert.deepEqual(f.dispatches, Array(5).fill("mail.read"));
+  assert.equal(f.gets(), 0);
+  assert.equal(f.records.size, 0);
+});
+
+test("mixed selections retain permitted hits and report only that coverage is incomplete", async t => {
+  const f = fixture(t, () => Response.json({ value: [message] }));
+  const grant = f.grant(mail.op, denied.op, root);
+  const clean = await f.run(grant, { ...term, sources: [mail] });
+  assert.equal(clean.complete, true);
+  assert.equal(clean.items.length, 1);
+  const skipped = ["unknown", denied.op, root, notes.op, "mail.send"];
+  for (const op of skipped) {
+    const attempted = { op, args: { meetingId: "secret" }, cursor: "x".repeat(30) };
+    const result = await f.run(grant, { ...term, sources: [attempted, mail] });
+    assert.deepEqual(result, { ...clean, complete: false });
+    await assert.rejects(f.run(grant, { ...term, sources: [attempted] }), { code: "unavailable" });
+  }
+  assert.deepEqual(f.dispatches, Array(skipped.length + 1).fill("mail.read"));
   assert.equal(f.gets(), 0);
   assert.equal(f.records.size, 0);
 });
