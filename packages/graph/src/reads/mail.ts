@@ -1,0 +1,161 @@
+import { defineRead, type ReadContract } from "../contracts.ts";
+
+const own = { source: "Outlook", target: "me", method: "GET", effect: "read", version: "v1.0", revision: "1" } as const;
+const settings = { ...own, scope: "MailboxSettings.Read" } as const;
+const preference = {
+  ...settings, topic: "mail.settings", documentation: "user-get-mailboxsettings", paging: "single", example: {}, skipSelect: true,
+} as const;
+const instant = { nullable: { dateTime: "string", timeZone: "string" } } as const;
+const notes = { ...own, scope: "ShortNotes.Read", topic: "mail.notes" } as const;
+const text = { nullable: "string" } as const;
+const flag = { nullable: "boolean" } as const;
+const count = { nullable: "number" } as const;
+const category = { id: "id", displayName: text, color: text } as const;
+const rule = { id: "id", displayName: text, sequence: count, isEnabled: flag } as const;
+const attachment = { id: "id", name: text, contentType: text, size: "number", isInline: "boolean" } as const;
+const folder = { args: { folderId: "id" }, ids: { "mailFolder-id": "folderId" }, example: { folderId: "folderId" } } as const;
+const message = { args: { messageId: "id" }, ids: { "message-id": "messageId" }, example: { messageId: "messageId" } } as const;
+const inFolder = {
+  args: { ...folder.args, ...message.args }, ids: { ...folder.ids, ...message.ids },
+  example: { ...folder.example, ...message.example },
+};
+const note = { args: { noteId: "id" }, ids: { "note-id": "noteId" }, example: { noteId: "noteId" } } as const;
+
+export const reads: readonly ReadContract[] = [
+  defineRead({
+    ...notes, op: "mail.notes.list", path: "/me/notes", operationId: "me.ListNotes", documentation: "user-list-notes",
+    label: { en: "List Outlook notes", es: "Ver notas de Outlook", ja: "Outlook のメモ一覧" },
+    terms: "notes sticky notas adhesivas メモ 付箋", description: "List your Outlook note titles and modification times.",
+    paging: "page", example: { limit: 5 }, fields: { id: "id", subject: text, lastModifiedDateTime: text },
+  }),
+  defineRead({
+    ...notes, ...note, op: "mail.notes.get", path: "/me/notes/{note-id}", operationId: "me.GetNotes", documentation: "note-get",
+    label: { en: "Read Outlook note details", es: "Ver detalles de una nota de Outlook", ja: "Outlook メモの詳細を表示" },
+    terms: "note details nota detalles メモ 詳細", description: "Read a note title, dates, categories and attachment status.",
+    paging: "single", fields: {
+      id: "id", subject: text, createdDateTime: text, lastModifiedDateTime: text, categories: ["string"], hasAttachments: flag,
+    },
+  }),
+  defineRead({
+    ...notes, ...note, op: "mail.notes.attachments", path: "/me/notes/{note-id}/attachments",
+    operationId: "me.notes.ListAttachments", documentation: "note-list-attachments",
+    label: { en: "List Outlook note attachments", es: "Ver adjuntos de una nota de Outlook", ja: "Outlook メモの添付一覧" },
+    terms: "notes attachments notas adjuntos メモ 添付", description: "List attachment names, types, sizes and inline status for one Outlook note.",
+    paging: "page", skipTop: true, fields: attachment,
+  }),
+  defineRead({
+    ...settings, op: "mail.categories.list", topic: "mail.categories", path: "/me/outlook/masterCategories",
+    operationId: "me.outlook.ListMasterCategories", documentation: "outlookuser-list-mastercategories",
+    label: { en: "List Outlook categories", es: "Ver categorías de Outlook", ja: "Outlook の分類項目一覧" },
+    terms: "categories colors categorías colores 分類 色", description: "List your Outlook master category names and color codes.",
+    paging: "page", fields: category, example: { limit: 5 },
+  }),
+  defineRead({
+    ...settings, op: "mail.categories.get", topic: "mail.categories", path: "/me/outlook/masterCategories/{outlookCategory-id}",
+    operationId: "me.outlook.GetMasterCategories", documentation: "outlookcategory-get",
+    label: { en: "Look up an Outlook category", es: "Consultar una categoría de Outlook", ja: "Outlook の分類項目を確認" },
+    terms: "category color categoría color 分類 色", description: "Look up one of your Outlook category names and its color code.",
+    paging: "single", fields: category, args: { categoryId: "id" }, ids: { "outlookCategory-id": "categoryId" },
+    example: { categoryId: "categoryId" },
+  }),
+  defineRead({
+    ...settings, op: "mail.rules.list", topic: "mail.rules", path: "/me/mailFolders/inbox/messageRules",
+    operationId: "v1.0:api/mailfolder-list-messagerules.md#GET /me/mailFolders/inbox/messageRules",
+    documentation: "mailfolder-list-messagerules",
+    label: { en: "List Inbox rules", es: "Ver reglas de la bandeja de entrada", ja: "受信トレイのルール一覧" },
+    terms: "rules inbox reglas bandeja 受信トレイ ルール", description: "List your Inbox rule names, order and enabled state.",
+    paging: "page", fields: rule, example: { limit: 5 },
+  }),
+  defineRead({
+    ...settings, op: "mail.rules.get", topic: "mail.rules", path: "/me/mailFolders/inbox/messageRules/{messageRule-id}",
+    operationId: "v1.0:api/messagerule-get.md#GET /me/mailFolders/inbox/messageRules/{}", documentation: "messagerule-get",
+    label: { en: "Check Inbox rule status", es: "Ver el estado de una regla", ja: "受信ルールの状態を確認" },
+    terms: "rule status errors regla estado errores ルール 状態 エラー", description: "Check one Inbox rule for errors and editing restrictions.",
+    paging: "single", fields: { ...rule, hasError: flag, isReadOnly: flag },
+    args: { ruleId: "id" }, ids: { "messageRule-id": "ruleId" }, example: { ruleId: "ruleId" },
+  }),
+  defineRead({
+    ...own, ...message, op: "mail.attachments.list", topic: "mail.attachments", scope: "Mail.Read",
+    path: "/me/messages/{message-id}/attachments", operationId: "me.messages.ListAttachments", documentation: "message-list-attachments",
+    label: { en: "List message attachments", es: "Ver adjuntos de un mensaje", ja: "メッセージの添付ファイル一覧" },
+    terms: "attachments files adjuntos archivos 添付 ファイル", description: "List attachment names, types, sizes and inline status on one message.",
+    paging: "page", fields: attachment,
+  }),
+  defineRead({
+    ...own, ...inFolder, op: "mail.attachments.inFolder", topic: "mail.attachments", scope: "Mail.Read",
+    path: "/me/mailFolders/{mailFolder-id}/messages/{message-id}/attachments",
+    operationId: "me.mailFolders.messages.ListAttachments", documentation: "message-list-attachments",
+    label: { en: "List attachments by folder and message", es: "Ver adjuntos por carpeta y mensaje", ja: "フォルダー内のメッセージの添付一覧" },
+    terms: "folder attachments carpeta adjuntos フォルダー 添付", description: "List attachment details on a message in a specified mail folder.",
+    paging: "page", fields: attachment,
+  }),
+  defineRead({
+    ...own, ...folder, op: "mail.folders.get", topic: "mail.folders", scope: "Mail.ReadBasic", version: "beta",
+    path: "/me/mailFolders/{mailFolder-id}", operationId: "me.GetMailFolders", documentation: "mailfolder-get",
+    label: { en: "Check mail folder details", es: "Consultar una carpeta de correo", ja: "メールフォルダーの詳細を確認" },
+    terms: "folder counts unread carpeta recuento no_leídos フォルダー 件数 未読",
+    description: "Read one mail folder's display name, built-in name, visibility and item counts.",
+    paging: "single", fields: {
+      id: "id", displayName: text, wellKnownName: text, isHidden: flag, childFolderCount: count, totalItemCount: count, unreadItemCount: count,
+    },
+  }),
+  defineRead({
+    ...own, ...folder, op: "mail.folders.operations", topic: "mail.folders", version: "beta", scope: "Mail.Read",
+    path: "/me/mailFolders/{mailFolder-id}/operations", operationId: "me.mailFolders.ListOperations",
+    documentation: "mailfolder-list-operations",
+    label: { en: "List folder operation statuses", es: "Ver operaciones de carpeta", ja: "フォルダー操作の状態一覧" },
+    terms: "progress folder operations progreso carpeta operaciones 進捗 フォルダー 操作",
+    description: "Check the status of long-running operations for one mail folder.",
+    paging: "page", skipTop: true, skipSelect: true, fields: { id: "id", status: "string" },
+  }),
+  defineRead({
+    ...own, ...inFolder, op: "mail.folders.message", topic: "mail.folders", scope: "Mail.ReadBasic",
+    path: "/me/mailFolders/{mailFolder-id}/messages/{message-id}", operationId: "me.mailFolders.GetMessages", documentation: "message-get",
+    label: { en: "Check a message in a folder", es: "Consultar un mensaje de una carpeta", ja: "フォルダー内のメッセージを確認" },
+    terms: "message status folder mensaje estado carpeta フォルダー メッセージ 状態",
+    description: "Read the subject, categories, read state and draft status of one message in a folder.",
+    paging: "single", matchArgs: { parentFolderId: "folderId" },
+    fields: { id: "id", subject: text, categories: ["string"], isRead: flag, isDraft: flag },
+  }),
+  defineRead({
+    ...own, ...message, op: "mail.messages.status", topic: "mail.messages", scope: "Mail.Read", version: "beta",
+    path: "/me/messages/{message-id}", operationId: "me.GetMessages", documentation: "message-get",
+    label: { en: "Check message status", es: "Consultar el estado del mensaje", ja: "メッセージの状態を確認" },
+    terms: "status unsubscribe draft estado baja borrador 状態 購読解除 下書き",
+    description: "Check read, draft and attachment flags and whether Outlook offers unsubscribe. No request is sent to the sender.",
+    paging: "single", fields: { id: "id", isRead: flag, isDraft: flag, hasAttachments: flag, unsubscribeEnabled: flag },
+  }),
+  defineRead({
+    ...own, op: "mail.focused.overrides", topic: "mail.focused", scope: "Mail.Read",
+    path: "/me/inferenceClassification/overrides", operationId: "me.inferenceClassification.ListOverrides",
+    documentation: "inferenceclassification-list-overrides",
+    label: { en: "List Focused Inbox overrides", es: "Ver excepciones de la bandeja Prioritarios", ja: "優先受信トレイの例外一覧" },
+    terms: "focused inbox overrides prioritarios excepciones 優先 受信トレイ 例外",
+    description: "List sender addresses and how your Focused Inbox classifies those senders.",
+    paging: "page", example: { limit: 5 }, fields: { id: "id", classifyAs: text, senderEmailAddress: { nullable: { address: text } } },
+  }),
+  defineRead({
+    ...settings, op: "mail.settings.locale", topic: "mail.settings", path: "/me/mailboxSettings",
+    operationId: "me.GetMailboxSettings", documentation: "user-get-mailboxsettings",
+    label: { en: "Read mailbox regional settings", es: "Ver la configuración regional del buzón", ja: "メールボックスの地域設定を表示" },
+    terms: "locale timezone language idioma zona_horaria 地域 タイムゾーン 言語",
+    description: "Read your mailbox locale, time zone and date and time formats.",
+    paging: "single", example: {}, fields: { language: { nullable: { locale: text } }, timeZone: text, dateFormat: text, timeFormat: text },
+  }),
+  defineRead({
+    ...preference, op: "mail.settings.hours", path: "/me/mailboxSettings/workingHours",
+    operationId: "v1.0:api/user-get-mailboxsettings.md#GET /me/mailboxSettings/workingHours",
+    label: { en: "Read working hours", es: "Ver horario laboral", ja: "勤務時間を確認" },
+    terms: "working days hours horario laboral días 勤務時間 曜日",
+    description: "Read your configured working days, local hours and time zone name.",
+    fields: { daysOfWeek: ["string"], startTime: "string", endTime: "string", timeZone: { name: "string" } },
+  }),
+  defineRead({
+    ...preference, op: "mail.settings.replies", path: "/me/mailboxSettings/automaticRepliesSetting",
+    operationId: "v1.0:api/user-get-mailboxsettings.md#GET /me/mailboxSettings/automaticRepliesSetting",
+    label: { en: "Check automatic reply status", es: "Ver estado de respuestas automáticas", ja: "自動応答の状態を確認" },
+    terms: "automatic replies out of office respuestas automáticas ausencia 自動応答 不在",
+    description: "Check the automatic reply setting and schedule. Reply text is discarded.",
+    fields: { status: "string", scheduledStartDateTime: instant, scheduledEndDateTime: instant },
+  }),
+];

@@ -279,3 +279,17 @@ export const area: Area = {
     },
   })),
 };
+
+import type { Resolution } from "../resolution.ts";
+
+// Resolved: v1.0 me.ListDrives is the selected primary proof for the registered files.drives.list transport.
+export const resolutions: readonly Resolution[] = Object.freeze([
+  {
+    sourceId: "v1.0:me.ListDrives", kind: "selected", transportId: "files.drives.list",
+    reason: "Pinned v1.0 drive-list documents GET /me/drives with Files.Read; the registered ownDrive producer matches method, path, scope, projection, paging, and preconditions.",
+    version: "v1.0", method: "GET", path: "/me/drives", scope: "Files.Read", documentation: "drive-list",
+    target: "me", effect: "read", authority: "files.drives.list",
+    projection: '{"id":"driveId","name":"string","driveType":"string"}', paging: "page",
+    preconditions: '{"produces":{"field":"id","kind":"files.drive"},"ownDrive":true}',
+  },
+]);

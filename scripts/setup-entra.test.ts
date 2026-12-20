@@ -16,6 +16,7 @@ function directory() {
   const credentials: Row[] = [], grants: Row[] = [], roles: Row[] = [];
   const account = { id: subscription, tenantId: tenant, environmentName: "AzureCloud", user: { type: "user" }, state: "Enabled" };
   const me = { id: operator, userType: "Member" };
+  const organizations: Row[] = [{ id: tenant, displayName: "North Example" }];
   const token = { subscription, tenant, tokenType: "Bearer", accessToken: "synthetic-credential" };
   const exposed = graphScopes.map((value, i) => ({ value, id: id(i + 100), isEnabled: true }));
   function run(args: string[]): unknown {
@@ -56,6 +57,10 @@ function directory() {
       }
       return null;
     }
+    if (path === "organization") {
+      assert.equal(url.search, "?$select=id,displayName");
+      return { value: organizations };
+    }
     if (path === "me") return url.searchParams.get("$select") === "id,userType" ? me : { id: me.id };
     if (path === "applications") return { value: applications };
     if (path === "servicePrincipals") {
@@ -79,7 +84,7 @@ function directory() {
     if (path.endsWith("/oauth2PermissionGrants")) return { value: grants };
     assert.fail(path);
   }
-  return { run, send, account, me, token, exposed, applications, principals, credentials, grants, roles, writes };
+  return { run, send, account, me, organizations, token, exposed, applications, principals, credentials, grants, roles, writes };
 }
 
 async function provision(kind: string) {
@@ -512,5 +517,57 @@ test("no admin link for wrong tenant, app, fixture, trust, roles or nonfinal reg
   await assert.rejects(setup(args, terminal), /Finalize/);
   d.applications[0]!.appRoles = [{}];
   await assert.rejects(setup(args, terminal), /roles/);
+  assert.deepEqual(d.writes, []);
+});
+
+test("enroll client display names only with one safe directory name and leave the label out of plans", async () => {
+  const d = directory();
+  for (const [kind, name, extra] of [
+    ["m365", "Productivity Connector (Staging)", []],
+    ["ferry", "Sample Workspace (Staging)", ["--backend-app-id", id(40)]],
+  ] as const) {
+    const args = [...flags, "--kind", kind, "--name", name, "--origin", "https://broker.example.org", ...extra];
+    const plan = await setup(args, d);
+    assert.ok("digest" in plan);
+    assert.equal(plan.name, name);
+    assert.ok(!JSON.stringify(plan).includes("North Example"));
+    for (const displayName of [undefined, "", " ", "...", "x".repeat(129), tenant, id(77).toUpperCase(),
+      "x\u0000y", "x\u202ey", "x\u2066y", "x\u2028y", "x\u2029y", "x\ud800"]) {
+      d.organizations[0] = { id: tenant, displayName };
+      await assert.rejects(setup([...args, "--apply", plan.digest], d), { message: "Missing or unsafe tenant display name" });
+    }
+    d.organizations[0] = { id: id(91), displayName: "Wrong Example" };
+    await assert.rejects(setup(args, d), /Wrong or ambiguous tenant/);
+    d.organizations.unshift({ id: tenant, displayName: "North Example" });
+    await assert.rejects(setup(args, d), /Wrong or ambiguous tenant/);
+    d.organizations.pop();
+  }
+  assert.deepEqual(d.writes, []);
+});
+
+test("reveal the pinned directory label only in an explicit private readback after approval", async () => {
+  const d = await provision("m365");
+  d.writes.length = 0;
+  const args = [...d.verify, "--show-tenant-label"];
+  const terminal = { ...d, interactive: true };
+  await assert.rejects(setup(args, terminal), /Missing tenant consent/);
+  d.grants.push({ ...tenantGrant, scope: graphScopes.join(" ") });
+  await assert.rejects(setup(args, d), /private terminal/);
+  await assert.rejects(setup(args, { ...terminal, ci: true }), /private terminal/);
+  await assert.rejects(setup([...d.finalize, "--show-tenant-label"], terminal), /private terminal/);
+  const north = await setup(args, terminal);
+  assert.ok("tenantLabel" in north && north.tenantLabel === "North Example");
+  const other = id(99);
+  d.account.tenantId = other;
+  d.token.tenant = other;
+  const second = args.map(arg => arg === tenant ? other : arg);
+  await assert.rejects(setup(second, terminal), /Wrong or ambiguous tenant/);
+  d.organizations[0] = { id: other, displayName: "南の組織" };
+  const south = await setup(second, terminal);
+  assert.ok("tenantLabel" in south && south.tenantLabel === "南の組織" && south.tenant === other);
+  d.organizations.length = 0;
+  await assert.rejects(setup(second, terminal), /Wrong or ambiguous tenant/);
+  const plain = await setup(second.slice(0, -1), terminal);
+  assert.ok("verifiedConsent" in plain && plain.verifiedConsent && !("tenantLabel" in plain));
   assert.deepEqual(d.writes, []);
 });

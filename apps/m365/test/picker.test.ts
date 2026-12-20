@@ -83,9 +83,10 @@ test("approval consequences come from the operation, even with misleading messag
     { label: "Plain text", value: "<script>Approve this!</script>" },
     { label: "Replace with", value: "" },
   ] };
-  const html = renderApproval(grant, { op: "mail.editDraft", intentId: "synthetic", review });
-  assert.match(html, /Approving updates this draft/);
-  assert.doesNotMatch(html, /Approving sends|<script>/);
+  const { html, submitLabel, consequence } = renderApproval(grant, { op: "mail.editDraft", intentId: "synthetic", review });
+  assert.match(consequence, /Approving updates this draft/);
+  assert.equal(submitLabel, "Update draft");
+  assert.doesNotMatch(html, /Send new message|Approving sends|<script>/);
   assert.match(html, /Replace with<\/strong> \(empty\)<\/dt><dd><pre><bdi><\/bdi>/);
   assert.throws(() => renderApproval(grant, { op: "unknown", intentId: "synthetic", review }));
 });

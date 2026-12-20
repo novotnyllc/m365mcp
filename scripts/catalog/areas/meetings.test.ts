@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { classify, review, type Source } from "../families.ts";
-import { area } from "./meetings.ts";
+import { classify, families, review, type Source } from "../families.ts";
+import { resolveSources, trustedReads } from "../resolution.ts";
+import { reads } from "../../../packages/graph/src/reads/meetings.ts";
+import { area, resolutions } from "./meetings.ts";
 
 function op(method: string, path: string, documentation: readonly string[] = [], version = "v1.0"): Source {
   return {
@@ -82,4 +84,19 @@ test("unknown routes and other topics are not absorbed", () => {
   assert.equal(classify(area, op("GET", "/me/messages")), undefined);
   assert.equal(classify(area, { ...op("GET", "/me/onlineMeetings"), topic: "Calendar" }), undefined);
   assert.throws(() => review(area, [op("GET", "/me/onlineMeetings", ["onlinemeeting-get"])]), /stale rules/);
+});
+test("own-meeting resolutions select v1.0 reads and pair only same-path beta alternates", () => {
+  const sources = reads.flatMap(({ transport }) => ["v1.0", "beta"].map(version => ({
+    ...op("GET", transport.path, [transport.documentation], version),
+    id: version + ":" + transport.operationId, operationId: transport.operationId, scopes: [transport.scope],
+  })));
+  const pages = new Map(reads.flatMap(({ transport }) => ["v1.0", "beta"].map(version =>
+    [version + ":api/" + transport.documentation + ".md", [transport.scope]] as const)));
+  const own = { ...area, rules: area.rules.filter(rule => ["online-meetings", "meeting-attendance", "meeting-media"].includes(rule.id)) };
+  const decisions = resolveSources(families([own], sources), pages, trustedReads(reads), new Map([["Meetings", resolutions]]));
+  assert.deepEqual(decisions.map(d => d.kind), sources.map(s => s.version === "v1.0" ? "selected" : "alternate"));
+  assert.ok(resolutions.every(r => r.kind !== "excluded" && r.path.startsWith("/me/onlineMeetings/")));
+  const withoutBeta = resolutions.filter(r => r.kind !== "alternate");
+  assert.equal(resolveSources(families([own], sources), pages, trustedReads(reads), new Map([["Meetings", withoutBeta]]))
+    .filter(d => d.kind === "pending").length, reads.length);
 });
