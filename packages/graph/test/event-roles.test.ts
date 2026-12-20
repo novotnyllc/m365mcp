@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { defineRead, type ReadSpec } from "../src/contracts.ts";
+import { evidenceReads, extraReads } from "../src/registry.ts";
 import { eventFields, eventRoleOps } from "../src/event-roles.ts";
 import { eventReadContracts as reads } from "../src/reads/meetings.ts";
 
@@ -53,4 +54,11 @@ test("role, path, key, scope, version, projection and producer variants are refu
   assert.throws(() => defineRead({ ...spec, op: "meetings.webinars.byUserAndRole",
     path: "/solutions/virtualEvents/webinars/getByUserIdAndRole(userId='a',role='organizer')" } as ReadSpec));
   assert.throws(() => defineRead({ ...spec, op: "meetings.other.lookup", path: "/me/onlineMeetings/getAll(role='organizer')" } as ReadSpec));
+});
+
+test("event contracts have offline evidence without changing default read permissions", () => {
+  for (const read of reads) {
+    assert.ok(evidenceReads.includes(read));
+    assert.ok(!extraReads.some(selected => selected.right.id === read.right.id));
+  }
 });

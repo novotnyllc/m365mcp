@@ -343,6 +343,12 @@ test("worksheet references bind to the same verified item version through a sepa
   responses[2] = () => Response.json({ value: [{ id: sheetId }] });
   const worksheetId = (await reader.read(grant, worksheetList.operation.op, args)).items[0]?.id;
   const input = { ...args, worksheetId, address: "A1:B2" };
+  const change = await reader.resolveChange(grant, area.consumes, { ...args, worksheetId });
+  assert.ok(change.business.has("driveId"));
+  assert.equal(change.workbooks.get("driveItemId"), workbookDigest(file));
+  assert.equal(change.workbooks.get("worksheetId"), workbookDigest(file));
+  assert.equal(change.args.worksheetId, sheetId);
+  change.recheck();
   await assert.rejects(reader.read(grant, area.op, { ...input, worksheetId: sheetId }), { code: "invalid_arguments" });
   await assert.rejects(reader.read(grant, area.op, { ...input, address: "A1:A101" }), { code: "invalid_arguments" });
   assert.equal(calls.length, 7);
