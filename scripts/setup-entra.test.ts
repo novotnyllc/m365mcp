@@ -15,6 +15,7 @@ function directory() {
   const writes: string[] = [], applications: Row[] = [], principals: Row[] = [];
   const credentials: Row[] = [], grants: Row[] = [], roles: Row[] = [];
   const account = { id: subscription, tenantId: tenant, environmentName: "AzureCloud", user: { type: "user" }, state: "Enabled" };
+  const me = { id: operator, userType: "Member" };
   const token = { subscription, tenant, tokenType: "Bearer", accessToken: "synthetic-credential" };
   const exposed = graphScopes.map((value, i) => ({ value, id: id(i + 100), isEnabled: true }));
   function run(args: string[]): unknown {
@@ -55,7 +56,7 @@ function directory() {
       }
       return null;
     }
-    if (path === "me") return { id: operator };
+    if (path === "me") return url.searchParams.get("$select") === "id,userType" ? me : { id: me.id };
     if (path === "applications") return { value: applications };
     if (path === "servicePrincipals") {
       assert.ok(url.searchParams.get("$select")?.split(",").includes("replyUrls"));
@@ -78,7 +79,7 @@ function directory() {
     if (path.endsWith("/oauth2PermissionGrants")) return { value: grants };
     assert.fail(path);
   }
-  return { run, send, account, token, exposed, applications, principals, credentials, grants, roles, writes };
+  return { run, send, account, me, token, exposed, applications, principals, credentials, grants, roles, writes };
 }
 
 async function provision(kind: string) {
@@ -101,7 +102,7 @@ async function provision(kind: string) {
   assert.ok("changes" in plan);
   assert.deepEqual(plan.changes, []);
   assert.equal(d.writes.length, before);
-  return { ...d, create, finalize, verify: [...base, ...client, "--origin", "https://mcp.example.org", "--verify-consent"], resources: plan.resources };
+  return { ...d, create, finalize, verify: [...base, ...client, "--origin", "https://mcp.example.org", "--verify-consent", "--consent", "tenant"], resources: plan.resources };
 }
 
 test("M365 pins the catalog, confidential Web client and only the observed Worker", async () => {
@@ -273,7 +274,7 @@ async function existingMailRead() {
   app.requiredResourceAccess = [{ resourceAppId: graph, resourceAccess: readScopes.map((_, i) => ({ id: id(i + 100), type: "Scope" })) }];
   d.grants.push(grant);
   d.writes.length = 0;
-  return { ...d, app, expanded, grant, upgrade: [...d.finalize, "--upgrade-from", "mail-read"] };
+  return { ...d, app, expanded, grant, upgrade: [...d.finalize, "--upgrade-from", "mail-read", "--consent", "tenant"] };
 }
 
 test("mail-read upgrade changes only the registration and requires separate tenant approval", async () => {
@@ -333,5 +334,101 @@ test("upgrade refuses to report success if the original grant changed during the
     return response;
   };
   await assert.rejects(setup([...d.upgrade, "--apply", plan.digest], { ...d, send }), /Incomplete readback/);
+  assert.deepEqual(d.writes, ["applications/" + id(10)]);
+});
+
+function individual(args: string[], catalog = false) {
+  assert.equal(args.at(-1), "tenant");
+  return [...args.slice(0, -1), catalog ? "individual-catalog" : "individual-read"];
+}
+
+const userGrant = { clientId: id(21), resourceId: id(4), scope: readScopes.join(" "), consentType: "Principal", principalId: operator };
+
+test("consent verification and upgrade require explicit reviewed modes", async () => {
+  const d = await existingMailRead();
+  for (const args of [d.upgrade, d.verify]) {
+    await assert.rejects(setup(args.slice(0, -2), d), /explicit --consent/);
+    await assert.rejects(setup([...args.slice(0, -1), "Mail.Read"], d), /explicit --consent/);
+  }
+  await assert.rejects(setup(individual(d.upgrade, true), d), /explicit --consent/);
+  await assert.rejects(setup([...d.finalize, "--consent", "individual-read"], d), /only for verification/);
+  assert.deepEqual(d.writes, []);
+});
+
+test("individual mail consent accepts only one exact delegated grant for the signed-in member", async () => {
+  const d = await provision("m365");
+  const verify = individual(d.verify);
+  d.writes.length = 0;
+  await assert.rejects(setup(verify, d), /Missing individual consent/);
+  d.grants.push(userGrant);
+  const result = await setup(verify, d);
+  assert.ok("verifiedConsent" in result && result.verifiedConsent && result.grantCount === 1);
+  assert.equal(result.consentMode, "individual-read");
+  assert.deepEqual(result.resources, [{ appId: graph, scopes: readScopes }]);
+  await assert.rejects(setup(individual(d.verify, true), d), /Incomplete individual consent/);
+  await assert.rejects(setup(d.verify, d), /Missing tenant consent/);
+  for (const drift of [{ principalId: id(99) }, { principalId: null, consentType: "AllPrincipals" },
+    { resourceId: id(99) }, { clientId: id(99) }, { scope: "User.Read Mail.Read" },
+    { scope: userGrant.scope + " Mail.Read" }, { scope: graphScopes.join(" ") }]) {
+    d.grants[0] = { ...userGrant, ...drift };
+    await assert.rejects(setup(verify, d), /Unexpected|Incomplete/);
+  }
+  d.grants[0] = userGrant;
+  for (const extra of [userGrant, { ...userGrant, principalId: id(99) },
+    { ...userGrant, principalId: null, consentType: "AllPrincipals" }]) {
+    d.grants.push(extra);
+    await assert.rejects(setup(verify, d), /Duplicate|Unexpected/);
+    d.grants.pop();
+  }
+  d.me.id = id(99);
+  await assert.rejects(setup(verify, d), /Wrong Azure operator/);
+  d.me.id = operator;
+  d.me.userType = "Guest";
+  await assert.rejects(setup(verify, d), /verified member/);
+  d.me.userType = "Member";
+  d.roles.push({});
+  await assert.rejects(setup(verify, d), /Application permissions/);
+  assert.deepEqual(d.writes, []);
+});
+
+test("individual Ferry read consent separates Graph identity from the fixture grant", async () => {
+  const d = await provision("ferry");
+  const verify = individual(d.verify);
+  d.writes.length = 0;
+  const oidc = readScopes.slice(0, 3);
+  d.grants.push({ ...userGrant, scope: oidc.join(" ") });
+  await assert.rejects(setup(verify, d), /Missing individual consent/);
+  const sample = { ...userGrant, resourceId: id(41), scope: "Fixture.Read" };
+  d.grants.push(sample);
+  const result = await setup(verify, d);
+  assert.deepEqual(result.resources, [{ appId: graph, scopes: oidc }, { appId: id(40), scopes: ["Fixture.Read"] }]);
+  d.grants[0] = userGrant;
+  await assert.rejects(setup(verify, d), /Unexpected delegated scope/);
+  d.grants[0] = { ...userGrant, scope: oidc.join(" ") };
+  sample.scope = "Fixture.Read Fixture.Write";
+  await assert.rejects(setup(verify, d), /Unexpected delegated scope/);
+  assert.ok("verifiedConsent" in await setup(individual(d.verify, true), d));
+  assert.deepEqual(d.writes, []);
+});
+
+test("an individual mail upgrade preserves the member grant and rejects tenant or mixed approval", async () => {
+  const d = await existingMailRead();
+  const args = individual(d.upgrade);
+  await assert.rejects(setup(args, d), /Unexpected consent principal/);
+  d.grants[0] = userGrant;
+  await assert.rejects(setup(d.upgrade, d), /Missing tenant consent/);
+  const plan = await setup(args, d);
+  assert.ok("digest" in plan);
+  const apply = [...args, "--apply", plan.digest];
+  d.grants.push(d.grant);
+  await assert.rejects(setup(apply, d), /Unexpected consent principal/);
+  d.grants.pop();
+  await setup(apply, d);
+  assert.deepEqual(d.grants, [userGrant]);
+  assert.deepEqual(d.writes, ["applications/" + id(10)]);
+  assert.ok("verifiedConsent" in await setup(individual(d.verify), d));
+  await assert.rejects(setup(individual(d.verify, true), d), /Incomplete individual consent/);
+  d.grants[0] = { ...userGrant, scope: graphScopes.join(" ") };
+  assert.ok("verifiedConsent" in await setup(individual(d.verify, true), d));
   assert.deepEqual(d.writes, ["applications/" + id(10)]);
 });
