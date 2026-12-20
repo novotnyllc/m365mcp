@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
-import { reads as workbookReads } from "../../packages/graph/src/reads/excel.ts";
+import { createHash } from "node:crypto";
+import { dateFunctions } from "../../packages/graph/src/date-functions.ts";
+import { textFunctions } from "../../packages/graph/src/text-functions.ts";
+import { evidenceReads } from "../../packages/graph/src/registry.ts";
 import { numericFunctions } from "../../packages/graph/src/numeric-functions.ts";
 import { documentationSource, type Evidence } from "./families.ts";
 import type { Transport } from "./resolution.ts";
@@ -28,7 +31,19 @@ const logical = new Map<string, readonly string[]>([
   ["vdb", ["cost", "salvage", "life", "startPeriod", "endPeriod", "factor", "noSwitch"]],
   ["weibull_Dist", ["x", "alpha", "beta", "cumulative"]],
 ]);
-const numeric = new Map([...Object.entries(numericFunctions), ...logical]);
+// These digests pin ordered wire names, the text argument subsets and result
+// types independently from the graph compiler. Date inputs are workbook serial
+// numbers, never ISO strings. Do not infer types from the empty OAS schemas.
+function verifyTable(table: object, size: number, digest: string) {
+  assert.equal(Object.keys(table).length, size);
+  assert.equal(createHash("sha256").update(JSON.stringify(table)).digest("hex"), digest,
+    "review workbook scalar signatures");
+}
+verifyTable(dateFunctions, 44, "a40579a3df04db8c63aa936b3e44b7a5c07c8366b7f3c9b14d084b084933f19e");
+verifyTable(textFunctions, 54, "c75f1f2093ec5781c76f304d3fa81ebf54cc0f1a793f133b4a8a28075bc3e7ca");
+const signatures = new Map([...Object.entries(numericFunctions), ...logical, ...Object.entries(dateFunctions),
+  ...Object.entries(textFunctions).map(([name, spec]) => [name, spec.keys] as const)]);
+assert.equal(signatures.size, 232, "review changes to scalar workbook functions");
 const own = "/me/drive/items/{}/workbook/functions/";
 const resource = "v1.0:resources/workbook.md";
 const metadata = "drives.drive.items.driveItem.workbook.functions.";
@@ -50,7 +65,7 @@ function jsonSchema(value: unknown) {
 export function functionSchema(operationId: string, detail: Record<string, unknown>) {
   if (!operationId.startsWith(metadata)) return;
   const name = operationId.slice(metadata.length);
-  const keys = numeric.get(name);
+  const keys = signatures.get(name);
   if (!keys) return;
   const body = record(detail.requestBody);
   const schema = jsonSchema(body);
@@ -58,10 +73,10 @@ export function functionSchema(operationId: string, detail: Record<string, unkno
   assert(body.required === true && schema.type === "object" && detail["x-ms-docs-operation-type"] === "action" &&
     Array.isArray(choices) && choices.some(r => record(r).$ref === "#/components/schemas/microsoft.graph.workbookFunctionResult"),
   "changed workbook function signature");
+  assert.deepEqual(choices, [{ $ref: "#/components/schemas/microsoft.graph.workbookFunctionResult" },
+    { type: "object", nullable: true }], "changed workbook function result");
   assert.deepEqual(Object.keys(record(schema.properties)), keys, "changed workbook argument names");
-  if (logical.has(name)) {
-    assert.deepEqual(schema.properties, Object.fromEntries(keys.map(k => [k, {}])), "changed scalar parameter schema");
-  }
+  assert.deepEqual(schema.properties, Object.fromEntries(keys.map(k => [k, {}])), "changed scalar parameter schema");
   return name;
 }
 
@@ -77,11 +92,9 @@ export function functionEvidence({ sources, functionNames, pageScopes }: Evidenc
     practice.includes("POST https://graph.microsoft.com/v1.0/me/drive/items/{id}/workbook/functions/vlookup\n" +
       "Content-type: application/json\nworkbook-session-id: {session-id}") &&
     pageScopes.get("v1.0:api/workbook-createsession.md")?.includes("Files.ReadWrite"), "incomplete workbook location or session evidence");
-  assert.equal(numeric.size, 134, "review changes to numeric workbook functions");
   const operations = new Map(sources.map(s => [s.id, s]));
-  const calculators = new Map(workbookReads.map(r => [r.transport.id, r.transport]));
-  const hasLogical = [...logical.keys()].some(name => calculators.has("excel.functions." + name));
-  return Array.from(numeric).flatMap(([name, keys]) => {
+  const calculators = new Map(evidenceReads.map(r => [r.transport.id, r.transport]));
+  return Array.from(signatures).flatMap(([name, keys]) => {
     const operation = operations.get("v1.0:" + metadata + name);
     assert(functionNames?.has(name) && operation?.kind === "operation" && operation.method === "POST" &&
       operation.path === "/drives/{drive-id}/items/{driveItem-id}/workbook/functions/" + name &&
@@ -90,8 +103,8 @@ export function functionEvidence({ sources, functionNames, pageScopes }: Evidenc
     // A verified signature only gets an own-drive source if its exact
     // local scalar calculator exists in the workbook read set.
     const calculator = calculators.get("excel.functions." + name);
-    if (logical.has(name) && !hasLogical) return [];
-    assert(calculator && numericFunction(calculator), "missing pinned workbook calculator " + name);
+    if (!calculator && !Object.hasOwn(numericFunctions, name)) return [];
+    assert(calculator && scalarFunction(calculator), "missing pinned workbook calculator " + name);
     const request = "POST " + own + name;
     const source = documentationSource("v1.0", "workbook", ["Files.ReadWrite"], { request, topic: "Excel", subgroup: "functions" });
     return { source: { ...source, id: resource + "#" + request }, signature: operation.id, keys,
@@ -100,10 +113,10 @@ export function functionEvidence({ sources, functionNames, pageScopes }: Evidenc
   });
 }
 
-export function numericFunction(t: Transport) {
+export function scalarFunction(t: Transport) {
   if (!t.operationId.startsWith(resource + "#POST " + own)) return false;
   const name = t.operationId.slice((resource + "#POST " + own).length);
-  const keys = numeric.get(name);
+  const keys = signatures.get(name);
   assert(keys && t.id === "excel.functions." + name && t.authority === t.id &&
     t.path === "/me/drive/items/{driveItem-id}/workbook/functions/" + name && t.method === "POST" &&
     t.version === "v1.0" && t.documentation === "workbook" && t.scope === "Files.ReadWrite" &&
@@ -114,9 +127,16 @@ export function numericFunction(t: Transport) {
   assert.deepEqual(Object.keys(binding).sort(), ["args", "body", "consumes", "ids", "workbookHelpers"]);
   const { body, args, ids } = binding;
   assert.deepEqual(ids, { "driveItem-id": "driveItemId" });
+  assert.deepEqual(Object.keys(record(body)), keys, "changed workbook request order");
   assert.deepEqual(body, Object.fromEntries(keys.map(k => [k, k])), "unreviewed function argument binding");
-  const inputs = keys.map(k => [k, logical.has(name) && ["cumulative", "noSwitch", "logical"].includes(k) ? "boolean" : "number"]);
-  const result = ["isEven", "isOdd", "not"].includes(name) ? "boolean" : "number";
+  const text = textFunctions[name];
+  const inputs = keys.map(k => {
+    const flag = logical.has(name) && ["cumulative", "noSwitch", "logical"].includes(k) ||
+      dateFunctions[name] && ["calcMethod", "method"].includes(k);
+    return [k, flag ? "boolean" : text?.text.includes(k) ? "text" : "number"];
+  });
+  const result = text ? (text.result === "text" ? "string" : text.result) :
+    ["isEven", "isOdd", "not"].includes(name) ? "boolean" : "number";
   assert.deepEqual(args, { driveId: "driveId", driveItemId: "driveItemId", ...Object.fromEntries(inputs) });
   assert.deepEqual(JSON.parse(t.projection), { value: { nullable: result }, error: { nullable: "string" } });
   return true;
