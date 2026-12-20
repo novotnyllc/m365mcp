@@ -6,6 +6,12 @@ import { compileSelection } from "../../apps/m365/src/registration.ts";
 const { rights, discovery } = compileSelection({ reads: extraReads, changes: extraChanges, removal: true });
 
 const examples = {
+  "teams.joined": ["Which teams am I part of in Teams?", "¿A qué equipos de Teams pertenezco?", "自分の所属しているチームをTeamsで確認したい"],
+  "teams.members": ["Show members of this team in Teams", "Miembros del equipo elegido de Teams", "このチームのメンバーをTeamsで表示"],
+  "files.document.docx": ["Read the text of the Word document about reporting rules in OneDrive", "Lee el contenido del DOCX de reglas del club en OneDrive", "OneDriveのルール集のWord文書の本文を表示"],
+  "onenote.sharedText": ["Read the page about contacts in the shared OneNote notebook", "Lee la página de contactos de mi bloc compartido de OneNote", "共有のOneNoteで連絡先ページの内容を読んで"],
+  "onenote.pages": ["Which pages in this OneNote section were modified?", "¿Qué páginas tiene esta sección de OneNote y cuándo se modificaron?", "OneNoteのセクション内のページ一覧と更新日時は？"],
+  "mail.settings.locale": ["Check my Outlook time zone", "Dime el huso horario del buzón de Outlook", "Outlookのタイムゾーンを教えて"],
   "meetings.townhalls.registrationQuestions": ["Which registration fields are required for the town hall?", "Campos de registro obligatorios de la asamblea virtual", "タウンホールの登録時の質問を確認"],
   "calendar.personal.namedAttachments": ["Show attachments to this event on my secondary calendar", "Adjuntos del evento del calendario adicional", "既定以外のカレンダーの予定の添付ファイルを確認"],
   "tasks.planner.bucketTasks": ["List the tasks in this Planner bucket", "Enumera las tareas de este depósito de Planner", "Plannerのこのバケット内のタスク一覧"],
@@ -49,6 +55,38 @@ for (const [op, tasks] of Object.entries(examples)) {
           // Neither prerequisites nor siblings are a substitute. This also
           // covers duplicate result schemas with different access scopes.
           assert.doesNotMatch(result, /\w+\.\w+|\(.*\) -> /, task);
+        }
+      }
+    }
+  });
+}
+
+// Interpreting a conflict cannot depend on which of the two rights happens
+// to be selected, or even visible. No lexical runner-up or reconnection.
+const declined = [
+  ["teams.chatMessages", "teams.posts", "Show messages in a Teams chat or channel", "Mensajes del chat o del canal de Teams", "Teamsのチャットまたはチャネルのメッセージ一覧"],
+  ["meetings.transcripts.list", "meetings.recordings.list", "Show transcripts and recordings for my meeting", "Grabaciones y transcripciones de la reunión", "会議の録画と文字起こしを一覧にして"],
+  ["meetings.webinars.presenters", "meetings.townhalls.presenters", "Who presents at the webinar or town hall?", "Ponentes del seminario web y la asamblea general", "ウェビナーとタウンホールの登壇者は誰？"],
+  ["meetings.recordings.list", "meetings.recordings.get", "Play the meeting recording", "Descarga la grabación de la reunión", "会議の録画を再生して"],
+];
+
+for (const [a, b, ...phrases] of declined) {
+  test("declined read has no lexical fallback for " + a + " or " + b, async () => {
+    for (const [i, locale] of ["en", "es", "ja"].entries()) {
+      const task = phrases[i];
+      for (const target of [a, b]) {
+        for (const state of ["on", "off", "hidden"]) {
+          const grant = {
+            rights: rights.filter(r => state === "on" || r.id !== target),
+            eligible: rights.filter(r => state !== "hidden" || r.id !== target)
+              .map(r => ({ ...r, status: r.id === target ? state : "on" })),
+            rev: "test", recheck() {}, dispatch() { assert.fail("Unexpected workload access"); },
+          };
+          const result = await discovery.discover(grant, { task, locale }, {}).catch(error => {
+            assert.equal(error.code, "unavailable");
+            return "";
+          });
+          if (result) assert.match(result, /^rev test\n(?:Clarify|Aclara|アクセスを変更する前に)[^\n]*$/, task);
         }
       }
     }

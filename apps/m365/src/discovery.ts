@@ -6,7 +6,7 @@ import { GraphError, type Operation } from '@m365mcp/graph/src/mail.ts';
 import { referenceExample } from '@m365mcp/graph/src/reference-format.ts';
 import { operations, rights } from '@m365mcp/graph/src/catalog.ts';
 import { selectionIntent, propertyScore } from './selection-intent.ts';
-import { libraryIntent, readEvidence, readIntent, readScope } from './read-intent.ts';
+import { readDecision, readEvidence } from './read-intent.ts';
 import { excelIntent } from './excel-intent.ts';
 import { intent, affinity, changeIntent } from './intent.ts';
 import { canRun, programRight } from './program-policy.ts';
@@ -291,12 +291,12 @@ function rank(task: string, choices: Choice[], lang: Language, room: number, opt
   const phrase = '_' + words.join('_') + '_';
   const identifier = !request.keys.has('exactRoot') && /^[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}\p{M}_-]+)+$/u.test(text);
   const read = !identifier && !request.directed && !formula;
-  const library = read ? libraryIntent(text) : undefined;
-  if (library === null) return guidance[lang].clarify;
   const readKeys = read ? readEvidence(text, request.keys) : request.keys;
-  const scope = read ? readScope(readKeys) : undefined;
+  const decision = read ? readDecision(text, readKeys) : undefined;
+  if (decision?.kind === 'ambiguous') return guidance[lang].clarify;
+  if (decision?.kind === 'unsupported') throw new GraphError('unavailable');
+  const { scope, library, preferred } = decision ?? {};
   const property = read ? selectionIntent(text, readKeys) : undefined;
-  const preferred = read ? library ?? readIntent(text, readKeys) : undefined;
   const japanese = (word: string) => /[\p{Script=Han}\p{Script=Katakana}\p{Script=Hiragana}]/u.test(word);
   const fold = (word: string) => word.normalize('NFD').replace(/\p{M}/gu, '');
   const latin = words.filter(word => /\p{Script=Latin}/u.test(word)).map(fold);
@@ -423,6 +423,11 @@ function rank(task: string, choices: Choice[], lang: Language, room: number, opt
     return off ? hits.sort((a,b) => b.score - a.score).slice(0, 1) : hits;
   }).filter(m => m.score > 0).sort((a, b) => b.score - a.score);
   const first = matches[0];
+  // Question words and requests for content alone do not identify a
+  // workload. A matching field name cannot supply the missing entity.
+  if (first && first.score < 100 && read && !preferred && !property && readKeys.size &&
+      [...readKeys].every(key => ['content', 'count', 'detail', 'enumerate'].includes(key)))
+    return guidance[lang].clarify;
   // An incidental match in a description is insufficient for a
   // recommendation, even when the permission happens to be on.
   if (first && first.choice.right.mode !== 'program' && read && !request.keys.size && !preferred && !property && first.score < 4 && !readKeys.has('search'))
