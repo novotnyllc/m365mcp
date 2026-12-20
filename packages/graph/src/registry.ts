@@ -39,7 +39,7 @@ import { personalPeopleReads } from "./reads/people-personal.ts";
 import { profileReads, profileSelectors, profileVisibility } from "./reads/people-profile.ts";
 import { memberLookup as peopleMemberLookup, sharedPeopleReads } from "./reads/people-shared.ts";
 import { contactDetails, reads as people } from "./reads/people.ts";
-import { heldSiteNavigation } from "./reads/site-navigation.ts";
+import { heldSiteNavigation, heldPagePlacements } from "./reads/site-navigation.ts";
 import { reads as sharepoint, heldBranchReads, pendingSiteReads } from "./reads/sharepoint.ts";
 import { boardReads } from "./reads/planner-board.ts";
 import { attachmentText, heldTaskReads, membershipPlans, plannerRequirements, personalActivity, reads as tasks } from "./reads/tasks.ts";
@@ -54,7 +54,7 @@ const pendingSelectors = new Set([
   "calendar.self.permissions", "calendar.self.permission", "calendar.self.eventPermissions", "calendar.self.eventPermission",
   "people.contacts.childCompanies", "people.contacts.childCategories"]);
 const pendingReads: readonly ReadContract[] = [
-  ...heldSiteNavigation,
+  ...heldSiteNavigation, ...heldPagePlacements,
   ...heldTeamsReads.filter(read => !membershipChecks.has(read.right.id)),
   ...channelRosterReads, ...defaultItemReads, ...libraryHistoryReads,
   ...locationMediaReads, ...boardReads,

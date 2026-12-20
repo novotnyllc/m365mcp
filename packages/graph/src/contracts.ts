@@ -1,3 +1,4 @@
+import { placementBoundary, placementIndex, placementPolicy, placementRow } from "./site-placement.ts";
 import { driveDeltaRow } from "./file-delta.ts";
 import { driveHelpers, driveWorkbookPolicy } from "./workbook-drive.ts";
 import { createHash } from "node:crypto";
@@ -166,6 +167,7 @@ function parameters(spec: ReadSpec) {
       /^\/me\/memberOf(?:\/|$)|^\/groups\/[^/]+(?:$|\/(?:members|owners|conversations|threads|posts)(?:\/|$))/i.test(spec.path)) {
     requireSpec(groupMail || library?.library === "shared" || notes?.boundary?.authority === "mail.groups.memberships");
   }
+  const placement = placementPolicy(spec, bound);
   const shape: Record<string, z.ZodType> = {};
   const types: string[] = [];
   for (const [key, type] of Object.entries(args)) {
@@ -191,7 +193,7 @@ function parameters(spec: ReadSpec) {
     if (type === "smtpList") requireSpec(spec.method === "POST" &&
       (spec.schedule && key === "schedules" || spec.meetingTimes && key === "attendees"));
     const range = spec.method === "GET" && (spec.binary === "textRange" || spec.binary === "textDownload");
-    shape[key] = named && key === "name" ? rootName :
+    shape[key] = placement && key === "index" ? z.int().min(0).max(placement.maximumIndex) : named && key === "name" ? rootName :
       spec.method === "GET" && (spec.binary === "noteResource" || spec.binary === "noteLocationResource") && key === "index" ? z.int().min(1).max(10) :
       range && key === "offset" ? z.int().nonnegative() : range && key === "length" ?
       z.int().min(1).max(8192) : spec.method === "GET" && spec.driveSearch && key === "q" ? driveQuery :
@@ -237,6 +239,7 @@ function parameters(spec: ReadSpec) {
     bound.add("q");
   }
   for (const segment of parts) {
+    if (placement && segment === "{webpart-index}") continue;
     if (notes?.recent && segment === recentSegment) continue;
     if (photo && segment === "{profilePhoto-id}") {
       bound.add("size");
@@ -416,7 +419,7 @@ function parameters(spec: ReadSpec) {
     shape.limit = z.int().min(1).max(10).optional();
     types.push("limit?:number");
   }
-  return { navigation, ownerFile, photo, planner, binaryHelpers, sharedMailboxHelpers, shared, groupMail, notes, library, window, cells, schema: z.strictObject(shape), params: types.join(",") };
+  return { placement, navigation, ownerFile, photo, planner, binaryHelpers, sharedMailboxHelpers, shared, groupMail, notes, library, window, cells, schema: z.strictObject(shape), params: types.join(",") };
 }
 
 // Projection has already validated field names and bounded the depth. Include
@@ -447,7 +450,7 @@ export function defineRead(descriptor: ReadSpec) {
   requireSpec((version === "v1.0" || version === "beta") && (method === "GET" || method === "POST") &&
     (paging === "page" || paging === "single") && operationId.trim() && /^[\w.-]+$/.test(documentation) &&
     /^[a-zA-Z][\w-]*(?:\.[\w-]+)+$/.test(scope));
-  const { navigation, ownerFile, photo, planner, schema, params, binaryHelpers, sharedMailboxHelpers, shared, groupMail, notes, library, window, cells } = parameters(spec);
+  const { placement, navigation, ownerFile, photo, planner, schema, params, binaryHelpers, sharedMailboxHelpers, shared, groupMail, notes, library, window, cells } = parameters(spec);
   const mailDelta = spec.method === "GET" && spec.mailDelta;
   if ("mailDelta" in spec || /^mail\.(?:messages|folders|notes)\.delta$/.test(op) ||
       /^\/me\/(?:notes|mailFolders(?:\/[^/]+\/messages)?)\/delta$/i.test(path)) validateMailDelta(spec);
@@ -525,8 +528,9 @@ export function defineRead(descriptor: ReadSpec) {
   if (consumes) {
     // Only path selectors parent the new set reference. The group's issuer
     // remains in the transitive proof even though children use site + set.
-    validateConsumers(consumes, termSet ? [...keys, "groupId"] : op === namedRoot ? [...keys, "driveItemId"] : keys,
-      spec.op === "teams.replyHostedItem" ? spec.op : undefined);
+    validateConsumers(consumes, placement ? [...keys, "partId"] : termSet ? [...keys, "groupId"] : op === namedRoot ? [...keys, "driveItemId"] : keys,
+      spec.op === "teams.replyHostedItem" || spec.op === "sharepoint.pages.columnPartAtIndex" ||
+        spec.op === "sharepoint.pages.columnPositionAtIndex" ? spec.op : undefined);
     for (const [key, rule] of Object.entries(consumes)) {
       shape[key] = z.string().regex(referencePattern).describe("Reference from " + rule.from.join(" or "));
       example[key] = referenceExample;
@@ -627,7 +631,7 @@ export function defineRead(descriptor: ReadSpec) {
         deltaExpand: taskData === "delta" || taskData === "planTaskDelta" ? "details" : undefined, calendarWindowDays: spec.calendarWindow && windowDays, calendarShared: spec.calendarShared,
         workbookHelpers: workbook && target === "drives" ? driveHelpers(operationId, op) :
           workbook ? workbookHelpers(operationId, op, version) : undefined,
-        siteSearch: spec.siteSearch, listTitle: spec.listTitle, navigation,
+        siteSearch: spec.siteSearch, listTitle: spec.listTitle, navigation, placement,
         expandParent, groupEvidence, tenantSite: spec.tenantSite, termSet: spec.termSet, ownNotebook: spec.ownNotebook,
         customContactFolder: spec.customContactFolder, sharedNotebook: spec.sharedNotebook,
         rootEvidence: spec.rootEvidence, ownDrive: spec.ownDrive, driveSearch: spec.driveSearch, fileEvidence: spec.fileEvidence, workbookEvidence: spec.workbookEvidence, localItem: spec.localItem, channelToken: spec.channelToken,
@@ -658,6 +662,7 @@ export function defineRead(descriptor: ReadSpec) {
         memberAccount(identity);
         return String(identity?.oid);
       }
+      if (placement && slot === "webpart-index") return placementIndex(placement, args);
       if (photo && slot === "profilePhoto-id") return photoSize.parse(args.size);
       if (window === "utc" && (slot === "StartDateTime" || slot === "EndDateTime")) {
         return reminderLiteral(args[slot === "StartDateTime" ? "startDateTime" : "endDateTime"]);
@@ -741,6 +746,7 @@ export function defineRead(descriptor: ReadSpec) {
       }
       if (notes && !binary) verifyNoteLocation(row, notes);
       if (target === "termStore") checkGeneralTerm(op, row, args);
+      if (placement) row = placementRow(placement, args, row);
       if (navigation) row = siteNavigationRow(navigation, row);
       if (target === "sites") checkSiteBranch(op, row, args.termId);
       if (library?.history?.delta) return fields.project(driveDeltaRow(row, args, series, "documentLibrary"));
@@ -830,7 +836,7 @@ export function defineRead(descriptor: ReadSpec) {
       spec.method === "GET" ? spec.pagingKey ?? "graph" : "graph";
     const verifyParent = mailAttachmentHelpers ? attachmentParent(args) : undefined;
     const verifyMember = sharedMailboxHelpers || shared ? mailboxProbe(args.userId, identity, shared?.lookup) : undefined;
-    const resource = shared ? { args, adapter: shared.adapter, authority: shared.parent, peer: true as const } :
+    const resource = placement ? placementBoundary(placement, args, url) : shared ? { args, adapter: shared.adapter, authority: shared.parent, peer: true as const } :
       sharing?.helper ? { args: { ...args, tenant: identity?.tid, subject: identity?.oid },
         adapter: sharingProbe, authority: sharingProbe.authority, peer: false as const } :
       library?.membership ? { args: { ...args, tenant: identity?.tid?.toLowerCase() }, adapter: library.membership,

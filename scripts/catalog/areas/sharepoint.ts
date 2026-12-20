@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { changes } from "../../../packages/graph/src/changes/sharepoint.ts";
-import { assertSiteNavigation, siteNavigationSelections, withSiteNavigation } from "./sharepoint-navigation.proofs.ts";
+import { assertPlacements, assertSiteNavigation, siteNavigationSelections, withSiteNavigation } from "./sharepoint-navigation.proofs.ts";
 import { assertGeneralTermRoutes, generalTermSelections } from "./sharepoint-general.proofs.ts";
 import { assertTermRoutes, termSelections } from "./sharepoint-terms.proofs.ts";
 import { heldBranchReads, pendingSiteReads, reads } from "../../../packages/graph/src/reads/sharepoint.ts";
@@ -432,6 +432,7 @@ function definitionChange(row: Source) {
 // Verify each exact navigation against its own pinned schemas and the resource
 // definition in the same version. A similarly named method cannot stand in.
 export function assertEvidence(input: Evidence) {
+  assertPlacements(input);
   assertSiteNavigation(input);
   assertTermRoutes(input);
   assertGeneralTermRoutes(input);

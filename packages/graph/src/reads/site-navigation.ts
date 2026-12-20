@@ -1,3 +1,4 @@
+import { placementSpecs } from "../site-placement.ts";
 import { defineRead, type ReadContract } from "../contracts.ts";
 import { siteNavigationSpecs } from "../site-navigation.ts";
 
@@ -22,4 +23,20 @@ export const heldSiteNavigation: readonly ReadContract[] = Object.freeze(siteNav
   const example = Object.fromEntries(Object.entries(spec.args).map(([key, type]) => [key, examples[type]]));
   return defineRead({ ...spec, label: { en, es, ja }, example, terms: [en, es, ja].join(" "),
     description: en + " within the verified SharePoint site." });
+}));
+
+const placementLabels: Record<string, [string, string, string]> = {
+  "sharepoint.pages.verticalPartAtIndex": ["Check a sidebar web part at its index", "Comprobar un elemento lateral por índice", "縦セクションの指定位置の Web パーツを確認"],
+  "sharepoint.pages.columnPartAtIndex": ["Check a column web part at its index", "Comprobar un elemento de columna por índice", "列の指定位置の Web パーツを確認"],
+  "sharepoint.pages.verticalPositionAtIndex": ["Confirm the sidebar web part’s position", "Verificar la posición del elemento lateral", "縦セクションの Web パーツの位置を再確認"],
+  "sharepoint.pages.columnPositionAtIndex": ["Confirm the column web part’s position", "Verificar la posición del elemento de columna", "列の Web パーツの位置を再確認"],
+};
+export const heldPagePlacements: readonly ReadContract[] = Object.freeze(placementSpecs().map(spec => {
+  const [en, es, ja] = placementLabels[spec.op]!;
+  const example = Object.fromEntries(Object.entries(spec.args).map(([key, type]) =>
+    [key, type === "integer" ? 1 : key === "partId" && type === "id" ? "1_" + guid : examples[type]]));
+  return defineRead({ ...spec, label: { en, es, ja }, example, terms: [en, es, ja].join(" "),
+    description: en + (spec.documentation === "webpart-get" ?
+      ". Use the SharePoint index from 0 through 9 exactly as supplied. Check the selected web part’s identity." :
+      ". Check the same web part before and after reading its location. No page text or settings are returned.") });
 }));

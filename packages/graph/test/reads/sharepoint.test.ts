@@ -4,12 +4,14 @@ import test, { type TestContext } from "node:test";
 import { defineRead } from "../../src/contracts.ts";
 import { generalTermReads } from "../../src/reads/general-terms.ts";
 import { generalTermSpecs } from "../../src/general-terms.ts";
+import { placementSpecs } from "../../src/site-placement.ts";
+import { validateConsumers } from "../../src/references.ts";
 import { siteNavigationSpecs } from "../../src/site-navigation.ts";
-import { heldSiteNavigation } from "../../src/reads/site-navigation.ts";
+import { heldPagePlacements, heldSiteNavigation } from "../../src/reads/site-navigation.ts";
 import { heldBranchReads, pendingSiteReads, reads as currentReads } from "../../src/reads/sharepoint.ts";
 import { MailReader, type GraphGrant } from "../../src/transport.ts";
 
-const reads = [...heldSiteNavigation, ...currentReads, ...pendingSiteReads, ...heldBranchReads, ...generalTermReads];
+const reads = [...heldPagePlacements, ...heldSiteNavigation, ...currentReads, ...pendingSiteReads, ...heldBranchReads, ...generalTermReads];
 
 const tid = "aaaa1111-0000-0000-0000-000000000001";
 const collection = "aaaa1111-0000-0000-0000-000000000002";
@@ -51,7 +53,7 @@ function fixture(t: TestContext) {
   let response: unknown;
   t.mock.method(globalThis, "fetch", async (request: Request) => {
     calls.push(request);
-    return Response.json(response);
+    return Response.json(typeof response === "function" ? response() : response);
   });
   async function read(op: string, args: object, path: string, select: string, row: object, single = false) {
     const value = {
@@ -736,6 +738,95 @@ test("held site navigation pins its exact site issuer, query shape, scope and fi
     for (const change of [{ scope: "Sites.ReadWrite.All" }, { fields: { webUrl: "string" as const } },
       { consumes: { ...spec.consumes, siteId: { kind: "sharepoint.site", from: ["sharepoint.sites.followed"] } } }]) {
       assert.throws(() => defineRead({ ...copy, ...change }), /Invalid site navigation/);
+    }
+  }
+});
+
+test("indexed page reads bind the occupant, container, grant and unmodified provider index across layout changes", async t => {
+  const { reader, calls, grant, selectedSite, read, respond, denied } = fixture(t);
+  const selected = await selectedSite();
+  const pageId = (await read("pages.articles", selected, root + "/pages/microsoft.graph.sitePage",
+    pageSelect + ",promotionKind,showComments", { id: other, title: "News" })).id;
+  const page = { ...selected, pageId };
+  const path = root + "/pages/" + other + "/microsoft.graph.sitePage/canvasLayout";
+  const sections = path + "/horizontalSections";
+  const sectionId = (await read("pages.sections", page, sections, "id,layout,emphasis", { id: "1", layout: "oneColumn" })).id;
+  const section = { ...page, sectionId };
+  const columns = sections + "/1/columns";
+  const columnId = (await read("pages.columns", section, columns, "id,width", { id: "2", width: 12 })).id;
+  const different = (await read("pages.columns", section, columns, "id,width", { id: "3", width: 6 })).id;
+  const column = { ...section, columnId };
+  const row = { id: web, "@odata.type": "#microsoft.graph.standardWebPart", innerHtml: "PRIVATE",
+    data: { dataVersion: "2", title: "News", properties: "PRIVATE" } };
+  const changed = { ...row, id: collection };
+  const verticalPath = path + "/verticalSection/webparts";
+  const columnPath = columns + "/2/webparts";
+  const verticalPart = (await read("pages.verticalParts", page, verticalPath, "", row)).id;
+  const columnPart = (await read("pages.columnParts", column, columnPath, "", row)).id;
+  const positioned = { isInVerticalSection: false, horizontalSectionId: 1, columnId: 2 };
+  const sidebar = { isInVerticalSection: true };
+  for (const [kind, container, url, partId, wrong, position] of [
+    ["vertical", page, verticalPath, verticalPart, columnPart, sidebar],
+    ["column", column, columnPath, columnPart, verticalPart, positioned],
+  ] as const) {
+    const detail = "pages." + kind + "PartAtIndex";
+    const lookup = "pages." + kind + "PositionAtIndex";
+    const args = { ...container, partId, index: 1 };
+    const expected = "https://graph.microsoft.com/" + url + "/1";
+    for (const index of [-1, 10, 0.1, "1", "../1", web]) await denied(detail, { ...args, index });
+    for (const foreign of [web, wrong]) await denied(detail, { ...args, partId: foreign });
+    if (kind === "column") await denied(detail, { ...args, columnId: different });
+    for (const invalid of [{ value: changed }, { ...row, Id: collection }, { value: row, id: collection }]) {
+      respond(invalid);
+      await assert.rejects(reader.read(grant, "sharepoint." + detail, args), { code: "provider_error" });
+    }
+    respond({ value: row });
+    const result = await reader.read(grant, "sharepoint." + detail, args);
+    assert.equal(calls.at(-1)?.url, expected);
+    const receipt = result.items[0]?.id;
+    assert.match(String(receipt), /^ref_/);
+    assert.deepEqual(result.items, [{ id: receipt, kind: "standard", data: { title: "News", dataVersion: "2" }, webPartIndex: 1 }]);
+    const verified = { ...container, partId: receipt };
+    await denied(lookup, { ...verified, index: 2 });
+    await denied(lookup, { ...verified, partId });
+    await denied(lookup, verified, { ...grant, rights: grant.rights.filter(r => r.id !== "sharepoint." + detail) });
+    if (kind === "column") await denied(lookup, { ...verified, columnId: different });
+    const sequence = (...responses: object[]) => respond(() => responses.shift());
+    for (const spelling of ["webPartIndex", "webpartIndex"]) {
+      sequence(row, { ...position, [spelling]: 1, sensitive: "PRIVATE" }, { value: row });
+      const current = await reader.read(grant, "sharepoint." + lookup, verified);
+      assert.deepEqual(calls.slice(-3).map(c => c.url), [expected, expected + "/getPositionOfWebPart", expected]);
+      assert.deepEqual(current.items, [{ ...position, webPartIndex: 1 }]);
+    }
+    const valid = { ...position, webPartIndex: 1 };
+    for (const bad of [{ ...valid, id: collection }, { ...valid, ColumnId: 3 }, { ...valid, webPartIndex: 2 }, { ...valid, webpartIndex: 1 }, { ...valid, columnId: 7 },
+      { ...valid, horizontalSectionId: 2 }, { ...valid, isInVerticalSection: !position.isInVerticalSection }]) {
+      sequence(row, bad, row);
+      await assert.rejects(reader.read(grant, "sharepoint." + lookup, verified), { code: "provider_error" });
+    }
+    sequence(changed);
+    const before = calls.length;
+    await assert.rejects(reader.read(grant, "sharepoint." + lookup, verified), { code: "provider_error" });
+    assert.equal(calls.length, before + 1);
+    sequence(row, valid, changed);
+    await assert.rejects(reader.read(grant, "sharepoint." + lookup, verified), { code: "provider_error" });
+    assert.equal(calls.length, before + 4);
+  }
+});
+
+test("fifth reference allowance is restricted to exact column web part contracts", () => {
+  for (const spec of placementSpecs()) {
+    const keys = Object.keys(spec.consumes);
+    if (keys.length !== 5) continue;
+    const op = spec.documentation === "webpart-get" ? "sharepoint.pages.columnPartAtIndex" : "sharepoint.pages.columnPositionAtIndex";
+    validateConsumers(spec.consumes, keys, op);
+    assert.throws(() => validateConsumers(spec.consumes, keys));
+    assert.throws(() => validateConsumers(spec.consumes, keys, "teams.replyHostedItem"));
+    for (const change of [{ from: ["sharepoint.pages.parts"] }, { parents: ["siteId", "pageId"] }]) {
+      const consumes = { ...spec.consumes, partId: { ...spec.consumes.partId, ...change } };
+      assert.throws(() => validateConsumers(consumes, keys, op));
+      assert.throws(() => defineRead({ ...spec, consumes, example: {}, description: "", terms: "",
+        label: { en: "test", es: "test", ja: "test" } }), /Invalid indexed page contract/);
     }
   }
 });

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { heldSiteNavigation } from "../../../packages/graph/src/reads/site-navigation.ts";
+import { heldPagePlacements, heldSiteNavigation } from "../../../packages/graph/src/reads/site-navigation.ts";
 import type { Evidence } from "../families.ts";
 import type { Resolution, SiblingProof, Transport } from "../resolution.ts";
 
@@ -94,6 +94,59 @@ export function assertSiteNavigation(input: Evidence) {
       const model = input.models?.get(id);
       assert(model && !model.request && model.parent === parent && model.target === response &&
         model.response === response && model.collection === (many ? type : undefined), "unexpected site navigation model " + id);
+    }
+  }
+}
+
+// webpart-get and webpart-getposition both distinguish {webpart-id} at the
+// page root from {webpart-index} in a column or sidebar ({webPartIndex} in
+// beta). The latter is an order within that container, never an object ID.
+const placed = heldPagePlacements.map(r => r.transport);
+assert.equal(createHash("sha256").update(JSON.stringify(placed)).digest("hex"),
+  "30b06ba414d4ed8eb196223fbb4d9037e6b960c0616e18a2166a2e4b2004275f", "review indexed web part contracts");
+for (const t of placed) {
+  const path = t.path.replace(/\{[\w-]+\}/g, "{}");
+  assert.equal(t.operationId, "v1.0:api/" + t.documentation + ".md#GET " + path);
+  const reason = t.documentation === "webpart-get" ?
+    "Check the indexed occupant against the selected web part in this exact container before sealing its index and identity." :
+    "Check every coordinate and reverify the selected web part at that index before and after reading the position.";
+  const selected = { ...t, path, sourceId: t.operationId, transportId: t.id, kind: "omission" as const, reason };
+  siteNavigationSelections.push(selected, { ...selected, kind: "alternate", version: "beta",
+    sourceId: t.operationId.replace(/^v1\.0:/, "beta:"), reason: reason +
+      " The beta template has the same indexed selector, scope, single response and verified display fields." });
+}
+
+export function placementHelper(t: Transport, registry: ReadonlyMap<string, Transport>) {
+  const pin = placed.find(p => p.id === t.id);
+  if (!pin) return;
+  assert.deepEqual(t, pin, "different placement guard");
+  const { placement, consumes } = JSON.parse(t.preconditions);
+  if (!placement.verifyBeforeAndAfter) return;
+  const issuer = registry.get(placement.verifyBeforeAndAfter);
+  assert(issuer && issuer.path + "/getPositionOfWebPart" === t.path && issuer.scope === t.scope &&
+    issuer.documentation === "webpart-get" && consumes.partId.kind === issuer.id, "missing indexed web part check");
+  assert.deepEqual(issuer, placed.find(p => p.id === issuer.id), "different placement issuer");
+  return issuer.operationId;
+}
+
+export function assertPlacements(input: Evidence) {
+  const sources = new Map(input.sources.map(row => [row.id, row]));
+  for (const t of placed) {
+    for (const version of ["v1.0", "beta"]) {
+      const id = t.operationId.replace(/^v1\.0:/, version + ":");
+      const row = sources.get(id);
+      if (!row) continue;
+      const page = version + ":api/" + t.documentation + ".md";
+      const path = t.path.replace(/\{[\w-]+\}/g, "{}");
+      const position = input.resourcePages?.get(version + ":resources/webpartposition.md");
+      const part = input.resourcePages?.get(version + ":resources/webpart.md");
+      assert(row.topic === "SharePoint" && row.kind === "documentation" && row.documentation === t.documentation &&
+        row.method === "GET" && row.version === version && row.path === path && row.request === "GET " + path &&
+        row.scopes.includes(t.scope) && input.pageScopes.get(page)?.includes(t.scope) && !input.unsupported?.has(page) &&
+        input.apiRequests?.get(page)?.has(row.request) && part?.includes("../api/webpart-get.md") &&
+        position?.includes("webPartIndex") && position.includes("order of the web part in this column or section") &&
+        ["columnId", "horizontalSectionId", "isInVerticalSection"].every(key => position.includes(key)),
+      "unverified indexed web part placement " + id);
     }
   }
 }
