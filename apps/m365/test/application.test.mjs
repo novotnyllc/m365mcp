@@ -109,6 +109,20 @@ test("only selected Graph scopes, no implicit profile lookup or second connector
   assert.equal(requests.length,2);
 });
 
+test("discovery filters the same account’s APIs by the current grant", async t => {
+  const { connect, requests } = setup(t);
+  const read = await connect(["Mail.Read"]);
+  const send = await connect(["Mail.Send"]);
+  const endpoints = async (call, query) => (await call("microsoft365_discover", { query })).endpoints;
+  const messages = await endpoints(read, "GET /v1.0/me/messages");
+  assert.ok(messages.some(e => e.method === "GET" && e.path === "/v1.0/me/messages" && e.scopes.includes("Mail.Read")));
+  assert.deepEqual(await endpoints(read, "sendMail"), []);
+  const sending = await endpoints(send, "sendMail");
+  assert.ok(sending.some(e => e.method === "POST" && e.path === "/v1.0/me/sendMail" && e.scopes.includes("Mail.Send")));
+  assert.deepEqual(await endpoints(read, "sendMail"), []);
+  assert.equal(requests.length, 0);
+});
+
 test("an uninvited identity never reaches the scope picker or Graph", async t => {
   const {start,callback,requests} = setup(t);
   const denied = await callback(await start(), {oid:crypto.randomUUID()});
