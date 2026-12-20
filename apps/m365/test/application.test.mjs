@@ -3,6 +3,7 @@ import test from "node:test";
 import { client, digest, opaque } from "@m365mcp/broker/src/clients.ts";
 import { auth, cookie, csrf, fixture, issuer, location, oid, post, resource, tid } from "@m365mcp/broker/test/flow.mjs";
 import { baseScopes, delegatedScopes, rights } from "@m365mcp/graph/src/catalog.ts";
+import { changes as documentChanges } from "@m365mcp/graph/src/changes/documents.ts";
 import { actions } from "@m365mcp/graph/src/changes/mail-actions.ts";
 import { extraChanges as changes, extraReads as reads } from "@m365mcp/graph/src/registry.ts";
 import { createApplication } from "../src/application.ts";
@@ -112,6 +113,9 @@ test("selection preflight rejects duplicates, missing producers, clones and unre
   }
   assert.throws(() => compileSelection({ reads, changes }), /Removal/);
   assert.throws(() => compileSelection({ reads, changes: [], removal: true }), /Removal/);
+  for (const change of documentChanges) {
+    assert.throws(() => compileSelection({ reads, changes: [...changes, change], removal: true }), /Unreviewed registration/);
+  }
   for (const candidates of [[changes[0], changes[0]], [{ ...changes[0] }], actions]) {
     assert.throws(() => compileSelection({ reads, changes: candidates }));
   }

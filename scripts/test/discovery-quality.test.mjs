@@ -1,6 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { evidenceReads } from "@m365mcp/graph/src/registry.ts";
+import { textDownload } from "@m365mcp/graph/src/reads/files.ts";
+import { compileSelection } from "../../apps/m365/src/registration.ts";
+import { release } from "../../apps/m365/src/release-selection.ts";
 import { baseline, measureDiscovery } from "./discovery-quality.mjs";
+
+test("redirect downloads have evidence but cannot enter the release selection", () => {
+  assert.ok(evidenceReads.includes(textDownload));
+  assert.ok(!release.rights.some(right => right.id === textDownload.right.id));
+  assert.throws(() => compileSelection({ reads: evidenceReads, changes: [] }), /Unreviewed registration/);
+});
 
 test("offline multilingual retrieval, access boundaries and scaled wire budgets", async () => {
   const report = await measureDiscovery();
