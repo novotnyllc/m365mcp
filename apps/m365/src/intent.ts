@@ -180,6 +180,27 @@ function withoutDelivery(text: string) {
     .replace(/(?:送信|送)(?:は|を)?(?:しないで?|せずに?|らずに?|らないで?|しなくて|しません|る前に)/g, ' ');
 }
 
+// A recipient group is not a request to act on multiple messages. Keep
+// the object, polarity and unsupported-address checks on the full request.
+const replyAll = /\b(?:reply(?:ing)?|respond(?:ing)?|response|answer)[ -](?:to )?(?:all|everyone|everybody)\b|\b(?:respuesta|responder?|contestar?|contestacion) a tod[oa]s\b|全員(?:に|へ|への)?返信|返信先全員/u;
+
+function quotedDraft(text: string, keys: ReadonlySet<string>, acts: ReadonlySet<string>, noDelivery: boolean) {
+  if (keys.has('chat') || keys.has('channel') || keys.has('teams')) return;
+  const everyone = replyAll.test(text);
+  const forward = /\b(?:forward|forwarding|reenvio|reenviar?(?:lo|la)?)\b|転送/u.test(text);
+  if (!everyone && !forward) return;
+  // Reply-all is bound to participants in one message. An arbitrary
+  // audience or distribution list is a different request.
+  if (/\b(?:employees?|staff|company|organization|mailing list|distribution list|emplead[oa]s?|personal de|empresa|organizacion|lista de distribucion)\b|全社員|全社|社内全員|配布リスト/u.test(text))
+    return 'unsupported';
+  if (everyone && forward || forward && keys.has('reply') ||
+      !keys.has('draft') && !noDelivery || !acts.has('create') ||
+      ['send', 'edit', 'delete', 'move', 'share'].some(action => acts.has(action)) ||
+      /\b(?:bcc|cco|blind copy|copia oculta|automatic|automatica|rules?|reglas?)\b|自動|ルール|添付/u.test(text) ||
+      forward && /\b(?:cc|copy to|con copia)\b/u.test(text)) return 'unsupported';
+  return everyone ? 'mail.createReplyAll' : 'mail.createForward';
+}
+
 // Home changes are specific to the drive root and a single file format.
 // Replacing a file and replacing text inside it are different operations.
 function homeDocument(text: string, keys: ReadonlySet<string>, acts: ReadonlySet<string>) {
@@ -459,6 +480,8 @@ export function intent(text: string, tokens: string[]) {
   }
   if (!noDelivery && /^email\s.*\bto\b/.test(normalized)) acts.add('send');
   if (/^draft\s/.test(text)) acts.add('create');
+  if (acts.has('forward') && keys.has('draft') && /\b(?:as (?:an? )?(?:unsent )?draft|como borrador)\b/u.test(normalized))
+    acts.add('create');
   if (keys.has('reply') && acts.has('create')) acts.add('reply');
   // In noun phrases, post/reply/reaction describe an existing object.
   if (/\b(?:this|that|the|a|channel|chat|teams|my|last|previous) post\b/.test(normalized) && !/\b(?:publish|announce|send|write)\b/.test(normalized)) acts.delete('post');
@@ -551,8 +574,14 @@ export function intent(text: string, tokens: string[]) {
     inFolder ? acts.has('create') && 'createInFolder' :
     acts.has('rename') ? 'renameFolder' : acts.has('create') && (keys.has('child') ? 'createChildFolder' : 'createFolder') :
     acts.has('rename') ? 'update' : acts.has('delete') ? 'delete' : acts.has('create') && 'create';
-  const outcome = calendarAction === 'statement' ? 'paused' : disposition(request, { keys, acts, directed, calendar, readOnly, bulk, noDelivery });
-  return { keys, acts, outcome, contactAction, document, readOnly, directed, noDelivery, taskTarget, calendar, append, filing, bulk, existingNotebook };
+  const draftVariant = directed && !readOnly && !calendar
+    ? quotedDraft(normalized, keys, acts, noDelivery) : undefined;
+  // Keep independent bulk and account checks. Only the bound recipient
+  // quantifier (or the noun for a forward draft) has a different role.
+  const policyRequest = draftVariant === 'mail.createReplyAll' ? request.replace(replyAll, 'reply') :
+    draftVariant === 'mail.createForward' ? request.replace(/\b(?:reenvio|forwarding)\b/u, 'forward') : request;
+  const outcome = calendarAction === 'statement' ? 'paused' : disposition(policyRequest, { keys, acts, directed, calendar, readOnly, bulk, noDelivery });
+  return { keys, acts, outcome, draftVariant, contactAction, document, readOnly, directed, noDelivery, taskTarget, calendar, append, filing, bulk, existingNotebook };
 }
 
 type Intent = ReturnType<typeof intent>;
@@ -633,6 +662,7 @@ export function changeIntent(query: Intent, id: string, contextMatched = false) 
   const has = (key: string) => nouns.has(key);
   if (source === 'people') return has('contact') && !has('group') && !has('shared') && !has('photo') &&
     !has('files') && !has('sharepoint') && id === 'people.contacts.' + query.contactAction;
+  if (query.draftVariant && source !== 'mail') return false;
   const command = verb === 'add' || verb === 'append' ? 'create' : verb;
   if (!(acts.has(command) || (target === 'reply' && acts.has('reply') && source === 'mail'))) return false;
   if (source === 'sharepoint') {
@@ -669,6 +699,8 @@ export function changeIntent(query: Intent, id: string, contextMatched = false) 
     if (command === 'disable') return has('rule') && !has('files') && !has('sharepoint') && !has('teams') && !has('calendar');
     if (has('reaction') || has('onenote') || has('notebook') || has('rule') || has('contact') || has('reminder')) return false;
     if (has('chat') || has('channel') || has('teams') || has('post') || has('sharepoint') || has('calendar') || has('planner') || has('todo') || has('step') || has('task')) return false;
+    if (query.draftVariant || id === 'mail.createReplyAll' || id === 'mail.createForward')
+      return id === query.draftVariant && !has('meetings') && !has('folder') && !has('category');
     if (target === 'reply') return (has('mail') || has('draft') || has('message') || query.noDelivery) && acts.has('reply') && !has('automatic') && !has('meetings');
     if (acts.has('unsubscribe')) return command === 'unsubscribe' && (has('mail') || has('message') || has('subscription'));
     if (target === 'draft') return !acts.has('organize') && !has('flag') && !acts.has('reply') && !acts.has('send') &&

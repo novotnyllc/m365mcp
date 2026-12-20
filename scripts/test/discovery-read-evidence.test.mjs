@@ -6,6 +6,12 @@ import { compileSelection } from "../../apps/m365/src/registration.ts";
 const { rights, discovery } = compileSelection({ reads: extraReads, changes: extraChanges, removal: true });
 
 const examples = {
+  "sharepoint.items.file": ["File metadata for this SharePoint list item", "Metadatos del archivo de este elemento de lista de SharePoint", "SharePointのリストのこの項目のファイルの詳細"],
+  "excel.drive.worksheets": ["Which sheets are in the Excel workbook selected from the file list?", "Hojas del libro Excel elegido de la lista de archivos", "ファイル一覧で選択したExcelブックのシート名を一覧で確認"],
+  "excel.drive.tables": ["List tables in my Excel workbook from the file listing", "¿Qué tablas tiene el libro Excel de la lista de archivos?", "ファイル一覧で選んだExcelブックのテーブル名は？"],
+  "excel.drive.worksheet": ["Details of this sheet in the Excel workbook from the file list", "Detalles de esta hoja del libro de la lista de archivos", "ファイル一覧のExcelブックのこのシートを確認"],
+  "excel.drive.table": ["Show details of that table in the listed Excel workbook", "Detalles de esta tabla del Excel seleccionado de la lista de archivos", "ファイル一覧のExcelブックで指定したテーブルの詳細"],
+  "excel.drive.range": ["Read values in C5:D8 of the workbook selected from the file list", "Valores de C5:D8 en el libro Excel de la lista de archivos", "ファイル一覧のブックの範囲C5:D8の値を教えて"],
   "teams.joined": ["Which teams am I part of in Teams?", "¿A qué equipos de Teams pertenezco?", "自分の所属しているチームをTeamsで確認したい"],
   "teams.members": ["Show members of this team in Teams", "Miembros del equipo elegido de Teams", "このチームのメンバーをTeamsで表示"],
   "files.document.docx": ["Read the text of the Word document about reporting rules in OneDrive", "Lee el contenido del DOCX de reglas del club en OneDrive", "OneDriveのルール集のWord文書の本文を表示"],
@@ -29,6 +35,16 @@ const examples = {
   "files.drive.root.byName.get": ["Look up park.txt by name in the root of my OneDrive", "En la raíz de OneDrive busca por nombre park.txt", "OneDrive直下のファイル名park.txtを完全一致で検索"],
 };
 
+for (const [owner, en, es, ja] of [
+  ["teams", "team", "equipo", "チーム"],
+  ["shared", "group", "grupo", "グループ"],
+  ["sharepoint", "SharePoint site", "sitio de SharePoint", "SharePointサイト"],
+]) {
+  examples['files.' + owner + '.browse'] = ['Browse the root of the ' + en + ' library', 'Explora la raíz de la biblioteca del ' + es, ja + 'のライブラリ直下を探索'];
+  examples['files.' + owner + '.children'] = ['List files inside this ' + en + ' folder', 'Ver subcarpetas de esta carpeta del ' + es, ja + 'のフォルダー内を一覧で表示'];
+  examples['files.' + owner + '.get'] = ['Check the size of this ' + en + ' file', 'Consulta el tamaño del archivo del ' + es, ja + 'のこのファイルのサイズは？'];
+}
+
 for (const [op, tasks] of Object.entries(examples)) {
   test("Read evidence preserves active and inactive selection for " + op, async () => {
     for (const [i, locale] of ["en", "es", "ja"].entries()) {
@@ -46,6 +62,13 @@ for (const [op, tasks] of Object.entries(examples)) {
         });
         const first = result.split("\n")[1] ?? "";
         assert.doesNotMatch(result, /intentId/, task);
+        if (state === "on" && op.startsWith("excel.drive.")) {
+          const detail = await discovery.discover(grant, { op, locale }, {});
+          assert.match(detail, /Files\.ReadWrite/);
+          assert.match(detail, /temporary session|sesión temporal|一時セッション/);
+          assert.match(detail, /files\.drive\.root\.children\.list/);
+          assert.doesNotMatch(detail, /files\.drive\.root\.byName/);
+        }
         if (state === "on") assert.equal(first.split("(")[0], op, task);
         else if (state === "off") {
           assert.equal(first.split(" ")[0], op, task);

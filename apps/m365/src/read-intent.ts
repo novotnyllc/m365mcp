@@ -175,7 +175,11 @@ function notes(text: string, keys: Keys) {
 // A location and its library are separate from list schemas, content types
 // and item fields. A missing library must never fall back to another origin.
 export function libraryIntent(text: string): string | null | undefined {
-  if (!/\b(librar(?:y|ies)|bibliotecas?)\b|ライブラリ/.test(text)) return;
+  const library = /\b(librar(?:y|ies)|bibliotecas?)\b|ライブラリ/.test(text);
+  const folder = /\b(folders?|carpetas?)\b|フォルダ/.test(text);
+  const item = /\b(files?|archivos?|ficheros?)\b|ファイル/.test(text);
+  if (!library && !(folder || item)) return;
+  if (!library && /\b(?:chat|channel|canal|posts?|messages?|mensajes?|mail|correo|onedrive)\b|チャット|チャネル|メール|投稿/.test(text)) return;
   if (/\b(columns?|fields?|content types?|columnas?|campos?|tipos? de contenido|list (?:and|or)|lista (?:y|o)|lists|listas)\b|列|フィールド|コンテンツタイプ|リスト/.test(text)) return;
   const team = /\b(teams?|equipos?)\b|チーム/.test(text);
   const group = /\b(groups?|grupos?)\b|グループ/.test(text);
@@ -185,7 +189,17 @@ export function libraryIntent(text: string): string | null | undefined {
   if (!origins) return;
   if (/\b(contents?|download|sharing links?|contenido|descargar?|enlaces?|onedrive)\b|本文|共有リンク|ダウンロード/.test(text)) return null;
   const root = /\b(top[ -]level|root|primer nivel|ra[ií]z)\b|最上位|ルート|直下/.test(text);
-  if (root) return team ? 'files.teams.root' : group ? 'files.shared.root' : 'files.sharepoint.root';
+  const origin = team ? 'files.teams.' : group ? 'files.shared.' : 'files.sharepoint.';
+  const navigate = /\b(?:browse|navigate|explore|drill|explorar?|navegar?|recorrer|recorre)\b|たど|辿|参照|探索/.test(text);
+  if (root && library) return origin + (navigate ? 'browse' : 'root');
+  const metadata = /\b(?:inspect|metadata|size|details?|modified|timestamp|detalles?|tamano|tamaño|metadatos|modificaci[oó]n)\b|詳細|サイズ|更新日時|メタデータ/.test(text);
+  const children = /\b(?:children|subfolders?|subcarpetas?|inside|within|dentro|files|archivos|ficheros)\b|フォルダー?(?:内|の中|直下)|サブフォルダ/.test(text);
+  // A selected SharePoint list item uses listId/itemId. Do not silently
+  // exchange that selection for a driveId/driveItemId pair.
+  if (site && item && /\b(?:item|elemento|registro)\b|項目|アイテム/u.test(text)) return;
+  if (folder && (children || navigate)) return origin + 'children';
+  if ((item || folder) && metadata) return origin + 'get';
+  if (!library) return;
   const primary = /\b(default|predeterminad[oa])\b|既定/.test(text);
   if (primary) return site ? 'files.sharepoint.default' : group ? 'files.shared.library' : null;
   if (/\b(libraries|bibliotecas)\b|ライブラリ(?:名)?(?:の|を)?一覧|(?:どんな|どのような|利用できる)(?:ドキュメント)?ライブラリ/.test(text))
@@ -451,6 +465,20 @@ function mail(text: string, keys: Keys) {
   if (/\b(latest|recent|recentes|recientes|ultimos|newest|emails|messages|correos|mensajes)\b|一覧|最新|最近/.test(text)) return 'mail.list';
 }
 
+// Workbook selectors issued by the file-list flow are not interchangeable
+// with a worksheet/table selected under another drive or lookup contract.
+function listedWorkbook(text: string, keys: Keys) {
+  if (!keys.has('excel') && !keys.has('xlsx')) return;
+  if (!/\b(?:file list(?:ing)?|listed (?:excel )?workbook|lista(?:do)? de (?:archivos|ficheros))\b|ファイル一覧/u.test(text)) return;
+  if (keys.has('exactRoot') || keys.has('shared') || keys.has('sharepoint') ||
+      /\b(?:by name|por nombre|font|fill|borders?|charts?|fuente|relleno|bordes?|graficos?)\b|名前で|フォント|罫線|グラフ/u.test(text)) return null;
+  if (/\b(?:range|rango|[a-z]{1,3}[1-9]\d{0,6})\b|セル範囲/u.test(text)) return 'excel.drive.range';
+  const table = keys.has('table');
+  if (table === keys.has('worksheet')) return null;
+  const singular = /\b(?:(?:this|that|selected|este|esta|esa|ese) (?:sheet|worksheet|table|hoja|tabla)|details?|detalles?)\b|(?:この|その|指定した)(?:ワーク)?(?:シート|テーブル)|詳細/u.test(text);
+  return 'excel.drive.' + (table ? 'table' : 'worksheet') + (singular ? '' : 's');
+}
+
 // A conflict is a terminal read decision, distinct from a request without
 // an entity preference. Resolve it before any grant or schema tie-break.
 const incompatibleTargets = [
@@ -463,6 +491,9 @@ export function readDecision(text: string, keys: Keys) {
     return { kind: 'ambiguous' } as const;
   if (keys.has('recording') && /\b(?:play(?:back)?|watch|stream|download\w*|descarga\w*|reproduc\w*)\b|視聴|再生|ダウンロード/u.test(text))
     return { kind: 'unsupported' } as const;
+  const workbook = listedWorkbook(text, keys);
+  if (workbook === null) return { kind: 'unsupported' } as const;
+  if (workbook) return { kind: 'rank', scope: 'excel.drive.', library: undefined, preferred: workbook } as const;
   const library = libraryIntent(text);
   if (library === null) return { kind: 'ambiguous' } as const;
   return { kind: 'rank', scope: readScope(keys), library, preferred: library ?? readIntent(text, keys) } as const;
