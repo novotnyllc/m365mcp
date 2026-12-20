@@ -76,3 +76,11 @@ export function normalize(op: string, value: unknown) {
     default: throw new GraphError("unavailable");
   }
 }
+
+// This local permission has no standalone operation. Both the selected action
+// and removal permission are required for a move to Deleted Items.
+export const removalRight = Object.freeze({
+  id: "mail.remove", revision: "1", effect: "write", scopes: Object.freeze(["Mail.ReadWrite"]),
+  label: "Move mail to Deleted Items",
+  description: "Allow a reviewed move to Deleted Items, including when unsubscribing. Never permanently delete mail.",
+} as const);

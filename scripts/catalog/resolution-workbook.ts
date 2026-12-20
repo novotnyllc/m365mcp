@@ -43,7 +43,8 @@ export function workbookEvidence(transport: Transport, topic: string,
 
 // Compiling a consumer does not prove that its producers are registered. Walk
 // the typed item references back to an owned drive and a reachable root list.
-export function verifyWorkbookChain(consumer: Transport, registry: ReadonlyMap<string, Transport>) {
+export function verifyWorkbookChain(consumer: Transport, registry: ReadonlyMap<string, Transport>,
+  snapshot: "fileEvidence" | "workbookEvidence" = "workbookEvidence") {
   const root = "files.drive.root.children.list";
   const nested = "files.drive.item.children.list";
   const drive = "files.drives.list";
@@ -69,7 +70,7 @@ export function verifyWorkbookChain(consumer: Transport, registry: ReadonlyMap<s
       if (seen.has(id)) continue;
       seen.add(id);
       const child = producer(id, "/drives/{drive-id}/" + (id === root ? "root" : "items/{driveItem-id}") + "/children");
-      assert(child.workbookEvidence === true && child.localItem === true &&
+      assert(child[snapshot] === true && child.localItem === true &&
         child.matchArgs?.["parentReference.driveId"] === "driveId", "missing local workbook snapshot");
       assert.deepEqual(child.produces, { field: "id", kind: "files.driveItem" });
       walk(child, id === root);

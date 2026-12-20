@@ -56,7 +56,7 @@ Check `workers_dev: false`, `preview_urls: false`, `routes: []`, no other trigge
 
 Prepare one encrypted secret-manager item per Worker. Store one JSON object of string values. Encode nested JSON as strings. Review names and contents in the secure store. Never put values in arguments, environment variables, files in the checkout or console output.
 
-- Each broker needs `ISSUER` (canonical HTTPS origin), `ENTRA_CLIENT_ID`, `BROKER_KEYS` and `BROKER_POLICY`. Use [the key and policy formats](setup.md#configure-and-qualify-access). Start with policy `{"version":"closed","tenants":{}}`. Ferry also needs `BACKEND_APP_ID`.
+- Each broker needs `ISSUER` (canonical HTTPS origin), `ENTRA_CLIENT_ID`, `BROKER_KEYS` and `BROKER_POLICY`. Use [the key and policy formats](setup.md#configure-and-qualify-access). Start with policy `{"version":"closed","tenants":{}}`. Omit both `ENTRA_OIDC_ISSUER` and `ENTRA_OIDC_SUBJECT` only during initial identity discovery. A broker without both pins blocks sign-in and renewal and cannot start with invitations. Ferry also needs `BACKEND_APP_ID`.
 - The fixture needs `TENANT_ID`, `INVITED_OID`, `BROKER_APP_ID` (Ferry client ID) and `BACKEND_APP_ID` (API ID). Initially omit both identity pins so authorization fails closed.
 - Never supply an Entra client secret, user token or Worker assertion. The broker obtains short-lived assertions from the native binding.
 
@@ -95,6 +95,8 @@ cf --profile "$CF_PROFILE" workers versions get "$VERSION" --worker "$WORKER" |
 Require the expected secret names, service target, OIDC settings and SQLite exports. Confirm service properties in the reviewed upload. Provider readback may omit `props.gateway`. Treat that as unresolved until an authorized positive fixture call and [SF4 denial checks](security/scope-ferry.md) prove enforcement. Restrict who can create service bindings.
 
 For each broker follow [Worker OIDC identity lookup](https://developers.cloudflare.com/workers/configuration/federated-credentials/oidc-tokens/). Compare deployment output, when present, with `https://oidc.cloudflare.com/accounts/<account-id>` and `worker:<worker-id>` from the verified account and immutable Worker ID. If output is missing use the documented ID lookup and check the account discovery document and JWKS. Stop on disagreement, suffixes or preview identities. Metadata alone cannot prove a successful exchange.
+
+Add each broker’s verified issuer and subject to **that broker’s** secret-manager item as `ENTRA_OIDC_ISSUER` and `ENTRA_OIDC_SUBJECT`. Use exactly the pair supplied to its Entra federated credential. Keep invitations closed, [publish the pinned version](operations.md#publish-a-reviewed-version) and repeat the binding checks.
 
 1. For Ferry, add `BACKEND_OIDC_ISSUER` and `BACKEND_OIDC_SUBJECT` for **Ferry** to the fixture item. Re-select the fixture config, name and item and [publish its pinned version](operations.md#publish-a-reviewed-version). Recheck isolation.
 2. Finalize federation for each broker and require an empty follow-up diff. Keep the policy closed while you [choose the Microsoft consent boundary](setup.md#choose-the-authorization-boundary). Either mode supports a single broker invitation. Restrict the invitation list and local rights independently of the directory grant.

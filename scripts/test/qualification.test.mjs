@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { readFileSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { qualify, reviewed } from "./qualification.mjs";
+import { meterQuickJS } from "../meter-quickjs.mjs";
+import { qualify, reviewed, wasmName } from "./qualification.mjs";
 
+const wasm = await meterQuickJS(readFileSync(new URL(import.meta.resolve("@jitl/quickjs-wasmfile-release-sync/wasm"))));
 const sha = "a".repeat(40);
 
 function fixture(t) {
@@ -26,7 +28,13 @@ function fixture(t) {
     put(join(worker(name), "worker.config.json"), config);
     put(join(scratch, name, "README.md"), "private");
     put(join(scratch, name, "index.js.map"), "{}");
-    module(name, Object.keys(config.exports).map(key => "export class " + key + " {}").join("") +
+    if (name === "m365") {
+      mkdirSync(join(worker(name), "bundle"));
+      writeFileSync(join(worker(name), "bundle", wasmName), wasm, { flag: "wx" });
+      writeFileSync(join(scratch, name, wasmName), wasm);
+    }
+    const guest = name === "m365" ? 'import guest from "./' + wasmName + '";\n' : "";
+    module(name, guest + Object.keys(config.exports).map(key => "export class " + key + " {}").join("") +
       "export default {};\n//# sourceMappingURL=index.js.map\n");
   }
   return { root, upload, scratch, put, worker, module, run: (pin = sha) => qualify(upload, scratch, pin) };
@@ -39,6 +47,23 @@ test("closed prebuilt tree matches private modules, with private maps allowed", 
   assert.deepEqual(Object.keys(result.artifacts).sort(), ["backend", "m365", "scope-ferry"]);
   assert.match(result.artifacts.m365.module, /^[0-9a-f]{64}$/);
   assert.throws(() => run("HEAD"));
+});
+
+test("only M365 imports the pinned metered guest from an identical private build", t => {
+  const { worker, scratch, module, run } = fixture(t);
+  const privateWasm = join(scratch, "m365", wasmName);
+  const uploaded = join(worker("m365"), "bundle", wasmName);
+  writeFileSync(privateWasm, "drift");
+  assert.throws(run, /Private WASM mismatch/);
+  writeFileSync(uploaded, "drift");
+  assert.throws(run, /Unexpected metered WASM/);
+  for (const path of [privateWasm, uploaded]) writeFileSync(path, wasm);
+  const source = "export class M365Broker {} export default {};";
+  module("m365", source);
+  assert.throws(run, /Expected one metered WASM import/);
+  module("m365", 'import guest from "./' + wasmName + '";\n' + source);
+  module("backend", 'import guest from "./' + wasmName + '";\nexport default {};');
+  assert.throws(run, /Unexpected module import/);
 });
 
 test("rejects configuration drift even if both bundles match", t => {

@@ -120,9 +120,9 @@ test('SF7 admission bounded before serving additional forms and duplicate POST p
   const request = post(issuer + '/oauth/consent',
     [['csrf', await csrf(page)], ['decision', 'allow'], ['decision', 'cancel']], { Cookie: cookie(page), Origin: issuer });
   assert.equal((await f.broker.fetch(request)).status, 400);
-  for (let i = 1; i < 256; i++) assert.equal((await f.start()).status, 200);
+  for (let i = 1; i < 192; i++) assert.equal((await f.start()).status, 200);
   assert.equal((await f.start()).status, 400);
-  assert.equal(f.db.sql.exec('SELECT * FROM broker_records').length, 256);
+  assert.equal(f.db.sql.exec('SELECT * FROM broker_records').length, 192);
   assert.equal(f.upstream.calls.length, 0);
 });
 
@@ -196,4 +196,66 @@ test('Administrator returns show static instructions without exercising the user
   assert.equal(f.upstream.calls.length, 0);
   assert.equal((await f.broker.fetch(callback)).status, 200);
   assert.equal((await f.broker.fetch(callback)).status, 400);
+});
+
+test('SF7 a saturated public pool cannot consume the slots reserved for authenticated work', async t => {
+  const f = fixture(t);
+  const pair = await f.connect();
+  f.options.handle = async (_request, grant) => new Response(grant.approvalLink('specific'));
+  f.options.approval = {
+    async preview() { return '<h2>Preview</h2>'; },
+    async confirm() { return new Response('Completed.'); },
+  };
+  const authenticated = await f.choices();
+  const identity = await f.consent(await f.start());
+  for (let i = 1; i < 192; i++) assert.equal((await f.start()).status, 200);
+  const calls = f.upstream.calls.length;
+  for (let i = 0; i < 3; ++i) assert.equal((await f.start()).status, 400);
+  assert.equal(f.upstream.calls.length, calls);
+  f.restart();
+  const review = await f.consent(authenticated, ['read']);
+  const delegated = await f.consent(review);
+  const callback = await f.broker.fetch(f.callback(delegated));
+  const token = await f.exchange(new URL(location(callback)).searchParams.get('code'));
+  assert.equal(token.status, 200);
+  const fresh = await token.json();
+  assert.equal((await f.refresh(fresh.refresh_token)).status, 200);
+  const link = await (await f.call(pair.access_token)).text();
+  const login = await f.consent(await f.broker.fetch(new Request(link)));
+  const approval = await f.broker.fetch(f.callback(login));
+  assert.equal(await (await f.consent(approval)).text(), 'Completed.');
+  assert.equal((await f.start({}, pair.access_token)).status, 200);
+  assert.equal((await f.start()).status, 400);
+  assert.equal((await f.broker.fetch(f.callback(identity))).status, 200);
+  assert.equal((await f.start()).status, 200);
+  for (let i = 2; i < 64; ++i) assert.equal((await f.call(pair.access_token)).status, 200);
+  assert.equal(f.db.sql.exec("SELECT count(*) AS n FROM broker_records WHERE kind!='family'").one().n, 256);
+  assert.equal((await f.call(pair.access_token)).status, 400);
+  assert.equal((await f.start()).status, 400);
+});
+
+test('SF1 a provider decline or failed exchange expires only the bound callback cookie', async t => {
+  const f = fixture(t);
+  const otherLogin = await f.consent(await f.start());
+  for (const stage of ['identity', 'delegated', 'token']) {
+    const login = await f.consent(stage === 'delegated' ? await f.review(['read']) : await f.start());
+    const callback = f.callback(login);
+    const url = new URL(callback.url);
+    if (stage !== 'token') {
+      url.searchParams.delete('code');
+      url.searchParams.set('error', 'access_denied');
+    } else f.upstream.status = 503;
+    const send = Cookie => f.broker.fetch(new Request(url, { headers: { Cookie, Accept: 'text/html' } }));
+    const wrong = await send(cookie(otherLogin));
+    assert.equal(wrong.status, 400);
+    assert.deepEqual(wrong.headers.getSetCookie(), []);
+    const result = await send(cookie(otherLogin) + '; ' + cookie(login));
+    assert.equal(result.status, stage === 'token' ? 503 : 303);
+    assert.deepEqual(result.headers.getSetCookie(), [
+      cookie(login).split('=')[0] + '=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax',
+    ]);
+    assert.deepEqual((await send(cookie(login))).headers.getSetCookie(), []);
+  }
+  f.upstream.status = 200;
+  assert.equal((await f.broker.fetch(f.callback(otherLogin))).status, 200);
 });
