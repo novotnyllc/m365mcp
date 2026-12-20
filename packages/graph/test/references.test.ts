@@ -254,7 +254,7 @@ test("a site-scoped term set verifies both its sealed group and the provider par
     assert.throws(() => defineRead({ ...set, ...change }));
   }
   assert.deepEqual(item.references?.parents, ["siteId"]);
-  const child = defineRead({ ...base, op: "fixture.terms", path: set.path + "/children", produces: undefined,
+  const child = defineRead({ ...base, op: "fixture.terms", path: set.path + "/children", produces: { field: "id", kind: "fixture.term" },
     args: { ...base.args, setId: "guid" }, ids: set.ids, example: { ...base.example, setId: id },
     consumes: { siteId, setId: { kind: set.op, from: [set.op], parents: ["siteId"] } } });
   let parent: string | undefined;

@@ -1,13 +1,11 @@
 import { defineChange, type ChangeContract } from "../change.ts";
 
+const actions = [
+  "appointment", "invite", "rescheduleAppointment", "rescheduleMeeting", "deleteAppointment",
+  "accept", "tentativelyAccept", "decline", "cancel",
+] as const;
+
 export const changes: readonly ChangeContract[] = [
-  defineChange({ calendarAction: "appointment" }),
-  defineChange({ calendarAction: "invite" }),
-  defineChange({ calendarAction: "rescheduleAppointment" }),
-  defineChange({ calendarAction: "rescheduleMeeting" }),
-  defineChange({ calendarAction: "deleteAppointment" }),
-  defineChange({ calendarAction: "accept" }),
-  defineChange({ calendarAction: "tentativelyAccept" }),
-  defineChange({ calendarAction: "decline" }),
-  defineChange({ calendarAction: "cancel" }),
+  ...actions.map(calendarAction => defineChange({ calendarAction })),
+  ...actions.map(calendarAction => defineChange({ calendarAction, named: true })),
 ];
