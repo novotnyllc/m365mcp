@@ -7,6 +7,7 @@ import { effectRights, removalRight } from "../../packages/graph/src/mail-effect
 import { workPlans } from "./provenance-self.ts";
 import { numericFunction } from "./provenance-functions.ts";
 import { membershipEvidence } from "./resolution-membership.ts";
+import { profilePair, profilePairs } from "./resolution-profile.ts";
 import { peerEvidence } from "./resolution-peer.ts";
 import { directory, directoryPair, sharedMailEvidence } from "./resolution-shared-mail.ts";
 import { notebookPair, notebooks } from "./resolution-notebooks.ts";
@@ -15,6 +16,7 @@ import { calendarPairs } from "./resolution-calendar.ts";
 import { mentions } from "./resolution-teams.ts";
 import { eventRolePairs, rolePath } from "./resolution-roles.ts";
 import { mediaEvidence, stream, transcript } from "./resolution-media.ts";
+import { copyLookup } from "./resolution-copy.ts";
 import { actionProof } from "./resolution-actions.ts";
 import { eligibility } from "./eligibility.ts";
 import { verifyWorkbookChain, workbookEvidence, workbookTemplate } from "./resolution-workbook.ts";
@@ -318,7 +320,7 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
       transport.effect === "read", "invalid primary role");
     assert(!anchors.has(source.id) || taskEdits.has(source.id) || source.id === stream ||
       source.id === directory || source.id === itemSource || notebooks.has(source.id) || calendarPairs.has(source.id) || mentions.has(source.id) ||
-      eventRolePairs.has(source.id), "overlapping transport selections");
+      profilePairs.has(source.id) || eventRolePairs.has(source.id), "overlapping transport selections");
     anchors.add(source.id);
     registry.set(transport.id, { transport, anchor });
   }
@@ -371,7 +373,8 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
         if (check) assert(review.sourceId === check.sourceId && read.documentation === check.documentation,
           "unexpected action lookup");
         else assert(read.version === transport.version && read.target === transport.target, "incorrect preflight selector");
-        const get = members.get(review.sourceId);
+        const get: Binding | ReturnType<typeof copyLookup> | undefined = transport.id === "mail.copy" && check
+          ? copyLookup(review.sourceId, auxiliary) : members.get(review.sourceId);
         assert(get && get.group.status === "review" && get.group.effect === "read" && get.source.topic === binding.source.topic &&
           read.documentation === review.documentation, "unverified preflight source");
         checkRoute(get.source, read);
@@ -423,6 +426,8 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
             titlePair(proof, second);
           } else if (proof.sourceId === directory) {
             directoryPair(proof, second);
+          } else if (profilePairs.has(proof.sourceId)) {
+            profilePair(proof, second, byId);
           } else if (notebooks.has(proof.sourceId)) {
             notebookPair(proof, second);
           } else if (calendarPairs.has(proof.sourceId)) {

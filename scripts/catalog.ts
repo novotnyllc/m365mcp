@@ -3,6 +3,7 @@ import { reviewedVersions } from "./catalog/resolution-versions.ts";
 import { selfEvidence } from "./catalog/provenance-self.ts";
 import { modelIndex } from "./catalog/provenance-models.ts";
 import assert from "node:assert/strict";
+import { copyAliases } from "./catalog/resolution-copy.ts";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
@@ -168,7 +169,9 @@ export function inventory(
         Array.isArray(value) ? value.map(p => object(p).name ?? object(p).$ref) : []);
       const body = Boolean(object(operation).requestBody);
       emit({ ...row, purpose: allow?.purpose, documentation: evidence, parameters, body });
-      const auxiliary = allow?.purpose === "mail-effect" && method === "GET" && operationId === "me.GetMailFolders";
+      const auxiliary = version === "v1.0" && method === "GET" && (
+        (allow?.purpose === "mail-effect" && operationId === "me.GetMailFolders") ||
+        (allow?.purpose === "mail" && operationId === "me.GetMessages"));
       const sink = status === "review" ? pendingSources?.sources : auxiliary ? pendingSources?.auxiliary : undefined;
       if (sink) {
         assert(parameters.every(p => typeof p === "string"), "invalid parameter evidence");
@@ -261,6 +264,7 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
   const file = (name: string) => readFileSync(join(resourceDir("v1.0"), name), "utf8");
   const functionLinks = functionEvidence(evidence, file("excel.md"), file("workbook.md"),
     file("../../../concepts/excel-use-functions.md"), file("../../../concepts/workbook-best-practice.md"));
+  copyAliases(file("mailfolder.md"));
   const sharedMailLinks = sharedInboxEvidence(file("../../../concepts/outlook-share-messages-folders.md"));
   const sharedContactLinks = contactDelegation(file("../../../concepts/" + sharedContacts + ".md"));
   for (const { source } of [...functionLinks, ...sharedMailLinks, ...sharedContactLinks]) pageScopes.set(source.id, source.scopes);
