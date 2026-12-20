@@ -5,7 +5,7 @@ import { parseUniqueJSON } from "@m365mcp/broker/src/body.ts";
 import { reachable, type Right } from "@m365mcp/broker/src/grants.ts";
 import { isReadContract, type ReadContract } from "./contracts.ts";
 import { GraphError, object, operations, rights } from "./mail.ts";
-import type { CursorStore, GraphGrant, MailReader, Page } from "./transport.ts";
+import { pageExpiry, type CursorStore, type GraphGrant, type MailReader, type Page } from "./transport.ts";
 
 // Search composes existing typed reads. Only these columns participate in local
 // matches. Adding a read to the registry alone never adds a search source.
@@ -176,7 +176,7 @@ function resume(raw: string | undefined, binding: string) {
   try {
     const record = continuation.parse(raw && parseUniqueJSON(raw));
     if (record.binding === binding && record.expiresAt > Date.now() && record.expiresAt <= Date.now() + ttl) {
-      return record.cursor;
+      return record;
     }
   } catch {
     // Do not reveal parsing errors, stale records or provider cursors.
@@ -223,32 +223,50 @@ export async function search(grant: GraphGrant, reader: Pick<MailReader, "read">
   check();
   const { sources, active } = available(grant, registered);
   const { query, limit, reads, allSelected } = prepare(args, sources);
-  const scoped: GraphGrant = {
-    ...grant, rights: active, recheck: check,
-    dispatch(id, prepare) {
-      check();
-      return grant.dispatch(id, prepare);
-    },
-  };
   const term = fold(query);
   const items: Hit[] = [];
   const coverage: Coverage[] = [];
+  const deadlines = new Map<string, number>();
   for (const { entry, cursor: prior, input } of reads) {
     check();
     const { op, mode, field } = entry;
     const info = { op, field, mode, limit: mode === "single" ? 1 : limit, continued: !!prior };
     const key = binding(grant, entry, query, limit, input);
+    let expiresAt = Infinity;
+    function current() {
+      check();
+      if (Date.now() >= expiresAt) throw new GraphError("invalid_cursor");
+    }
     try {
-      const next = prior && resume(await store.get(grant.lineage, prior), key);
-      check();
-      const page = await reader.read(scoped, op, input, next, signal);
-      check();
+      const next = prior ? resume(await store.get(grant.lineage, prior), key) : undefined;
+      expiresAt = next?.expiresAt ?? Infinity;
+      const scoped: GraphGrant = {
+        ...grant, rights: active, recheck: current,
+        dispatch(id, prepare) {
+          current();
+          return grant.dispatch(id, bearer => {
+            current();
+            const start = prepare(bearer);
+            return () => {
+              // Renewal and the broker's final check can consume the remaining lifetime.
+              if (Date.now() >= expiresAt) throw new GraphError("invalid_cursor");
+              return start();
+            };
+          });
+        },
+      };
+      current();
+      const page = await reader.read(scoped, op, input, next?.cursor, signal, expiresAt);
+      expiresAt = Math.min(expiresAt, pageExpiry(page));
+      current();
       if (page.items.length > info.limit) throw new GraphError("too_large");
       const hits = matches(entry, page, term);
       if (page.cursor) {
-        const expiresAt = Date.now() + ttl;
+        expiresAt = Math.min(expiresAt, Date.now() + ttl);
+        current();
         const value = JSON.stringify({ type: "search-v1", binding: key, cursor: page.cursor, expiresAt });
-        const token = await store.put(grant.lineage, value, expiresAt, check);
+        const token = await store.put(grant.lineage, value, expiresAt, current);
+        current();
         if (!cursor.safeParse(token).success) throw new GraphError("provider_error");
         coverage.push({ ...info, status: "more", cursor: token });
       } else {
@@ -256,16 +274,28 @@ export async function search(grant: GraphGrant, reader: Pick<MailReader, "read">
         const capped = op.startsWith("excel.") && page.items.length === limit;
         coverage.push({ ...info, status: page.complete && !capped ? "end" : "partial" });
       }
+      deadlines.set(op, expiresAt);
       items.push(...hits);
     } catch (error) {
       check();
       if (!(error instanceof GraphError) || error.code === "unavailable") throw error;
-      coverage.push({ ...info, status: "failed", error: error.code });
+      coverage.push({ ...info, status: "failed", error: Date.now() >= expiresAt ? "invalid_cursor" : error.code });
     }
   }
   check();
   items.sort((a, b) => ranks[a.match] - ranks[b.match]);
   const result = { items, coverage, complete: allSelected && coverage.every(c => c.status === "end") };
   if (Buffer.byteLength(JSON.stringify(JSON.stringify(result))) > 31_500) throw new GraphError("too_large");
+  // A later source can outlast an earlier page. Keep its siblings independent.
+  check();
+  const now = Date.now();
+  for (const row of coverage) {
+    if (now < (deadlines.get(row.op) ?? Infinity)) continue;
+    result.complete = false;
+    result.items = result.items.filter(hit => hit.op !== row.op);
+    delete row.cursor;
+    row.status = "failed";
+    row.error = "invalid_cursor";
+  }
   return result;
 }
