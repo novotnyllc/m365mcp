@@ -491,7 +491,8 @@ export class MailReader {
     const before = verifyResource ? await verifyResource() : undefined;
     if (sharing && !sharing.status && before !== shareStamp) throw new GraphError("unavailable");
     if (verifyParent) await verifyParent(sendBoundGet);
-    const data = verifyParent || member || verifyResource ? await sendBoundGet(page.url) : "binary" in step && step.binary ?
+    const guarded = (verifyParent || member || verifyResource) && !("binary" in step && step.binary === "photo");
+    const data = guarded ? await sendBoundGet(page.url) : "binary" in step && step.binary ?
       await readMedia(step.binary, step.url, tid, resolved ?? args, proof, sendBoundGet, call => sendBoundGet(call.url, call)) :
       workbook ? await readWorkbook(step.url.href, proof, call => {
       recheck();

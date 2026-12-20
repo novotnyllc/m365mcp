@@ -35,7 +35,7 @@ export function sharedPolicy(spec: ReadSpec, bound: Set<string>) {
     return;
   }
   requireSpec(spec.method === "GET" && spec.target === "users" &&
-    !spec.sharedMailbox && !spec.sharedMailboxMember && !spec.binary &&
+    !spec.sharedMailbox && !spec.sharedMailboxMember && (!spec.binary || spec.binary === "photo" && spec.op === "people.colleague.image") &&
     !spec.workbook && !spec.expandParent && !spec.taskData && (!spec.calendarWindow || spec.sharedResource === "calendar") &&
     spec.calendarShared === undefined && !spec.customContactFolder);
   const workload = spec.sharedMember ?? spec.sharedResource;

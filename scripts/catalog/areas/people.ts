@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { changes } from "../../../packages/graph/src/changes/people.ts";
+import { photoReads } from "../../../packages/graph/src/reads/people-photo.ts";
 import { personalPeopleReads } from "../../../packages/graph/src/reads/people-personal.ts";
 import { profileReads, profileSelectors, profileVisibility } from "../../../packages/graph/src/reads/people-profile.ts";
 import { sharedPeopleReads } from "../../../packages/graph/src/reads/people-shared.ts";
@@ -330,7 +331,7 @@ export function assertEvidence(input: Evidence) {
       const page = input.resourcePages?.get(version + ":resources/" + name + ".md");
       for (const field of fields) assert(page?.includes("|" + field + "|"), "review " + version + " " + name + " " + field);
     }
-    for (const { transport: t } of personalPeopleReads) {
+    for (const { transport: t } of [...personalPeopleReads, ...photoReads]) {
       const page = version + ":api/" + t.documentation + ".md";
       const request = "GET " + t.path.replace(/\{[\w-]+\}/g, "{}");
       assert(input.apiRequests?.get(page)?.has(request) && input.pageScopes.get(page)?.includes(t.scope),
@@ -411,7 +412,7 @@ export const area: Area = {
   ],
 };
 
-const selections = new Map([...reads, ...personalPeopleReads, ...contactDetails, ...sharedPeopleReads, ...profileReads, ...profileVisibility].map(({ transport }) => [
+const selections = new Map([...reads, ...photoReads, ...personalPeopleReads, ...contactDetails, ...sharedPeopleReads, ...profileReads, ...profileVisibility].map(({ transport }) => [
   transport.operationId.includes(":") ? transport.operationId : transport.version + ":" + transport.operationId,
   transport,
 ]));
@@ -473,6 +474,17 @@ function personalResolutions(): Resolution[] {
 
 export const resolutions: readonly Resolution[] = [
   ...personalResolutions(),
+  ...photoReads.flatMap(({ transport: t, right }) => {
+    const id = t.operationId.includes(":") ? t.operationId : t.version + ":" + t.operationId;
+    const owner = t.target === "me" ? "User.Read applies to the signed-in user. " :
+      t.id.startsWith("people.groups.") ? "Require direct membership and ProfilePhoto.Read.All. " :
+      "Require an active member and ProfilePhoto.Read.All. ";
+    return [
+      primary(id, owner + right.description),
+      alternate(id.replace(/^v1\.0:/, "beta:"), owner + "Retain the stable request, rendition constraints and exact " +
+        (t.paging === "page" ? "paged width and height projection." : t.path.endsWith("$value") ? "bounded JPEG." : "width and height.")),
+    ];
+  }),
   primary("beta:me.GetContacts", "Read only the preview follow-up flag and due date for the protected default-folder contact."),
   primary("beta:api/contact-get.md#GET /me/contactfolders/{}/contacts/{}",
     "Use the documented contactfolders spelling and verify the parent for a selected custom-folder contact’s follow-up."),

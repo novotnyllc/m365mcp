@@ -125,10 +125,10 @@ test("organization-wide counts, sync and read-only directory changes preserve ta
 
 test("each selected colleague read retains its delegated permission and separate member rechecks", () => {
   const colleagues = resolutions.filter(proof => proof.kind !== "excluded" && proof.transportId.startsWith("people.colleague."));
-  assert.equal(colleagues.length, 15);
+  assert.equal(colleagues.length, 19);
   for (const proof of colleagues) {
     assert(proof.kind === "selected" || proof.kind === "alternate");
-    assert.equal(proof.scope, proof.path.endsWith("/photo") ? "ProfilePhoto.Read.All" :
+    assert.equal(proof.scope, proof.path.includes("/photo") ? "ProfilePhoto.Read.All" :
       proof.path.endsWith("/directReports") ? "User.ReadBasic.All" : "User.Read.All");
     assert.equal(proof.effect, "read");
     assert.match(proof.path, /^\/users\/\{user-id\}\//);
@@ -270,5 +270,36 @@ test("personal mailbox and suggestion alternatives preserve every field, right, 
     assert(original?.kind === "selected" || original?.kind === "omission");
     for (const key of ["target", "path", "projection", "preconditions", "transportId", "scope", "documentation",
       "method", "paging", "effect", "authority"] as const) assert.equal(row[key], original[key]);
+  }
+});
+
+test("photo proofs keep rendition, direct group membership, and stable peer requirements across versions", () => {
+  const photos = resolutions.filter(r => r.kind !== "excluded" &&
+    (r.transportId.startsWith("people.groups.") || ["people.colleague.image", "people.colleague.sizedPhoto",
+      "people.profile.sizedPhoto"].includes(r.transportId)));
+  assert.equal(photos.length, 16);
+  for (const row of photos) {
+    assert(row.kind === "alternate" || row.kind === "selected" || row.kind === "omission");
+    assert.equal(row.scope, row.target === "me" ? "User.Read" : "ProfilePhoto.Read.All");
+    const p = JSON.parse(row.preconditions);
+    const group = row.transportId.startsWith("people.groups.");
+    const content = row.path.endsWith("/$value");
+    assert.deepEqual(JSON.parse(row.projection), content ? { base64: "string", mediaType: "string" } :
+      { width: "number", height: "number" });
+    assert.equal(p.binary, content ? "photo" : undefined);
+    if (group) {
+      assert.deepEqual(p.consumes, { groupId: { kind: "mail.group", from: ["mail.groups.memberships"] } });
+      assert.equal(p.groupMailHelpers.length, 1);
+      assert.equal(p.groupMailHelpers[0].scope, "GroupMember.Read.All");
+      assert.equal(p.groupMailHelpers[0].path, "/me/memberOf");
+      assert.equal(p.ownPeople, row.target === "users" ? true : undefined);
+    }
+    if (row.kind === "alternate") {
+      const stable = photos.find(r => r.sourceId === row.sourceId.replace(/^beta:/, "v1.0:"));
+      assert(stable && stable.kind !== "excluded");
+      assert.equal(row.preconditions, stable.preconditions);
+      assert.equal(row.projection, stable.projection);
+      assert.equal(row.paging, stable.paging);
+    }
   }
 });

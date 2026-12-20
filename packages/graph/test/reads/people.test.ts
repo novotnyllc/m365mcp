@@ -1,3 +1,4 @@
+import { jpeg } from "./people-jpeg.ts";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
@@ -202,14 +203,6 @@ test("the default folder cannot supply a custom-folder reference, even with a lo
   respond({ ...folder, wellKnownName: "contacts" });
   await assert.rejects(reader.read(grant, "people.contacts.folder", { folderId }), { code: "provider_error" });
 });
-
-// One grayscale pixel, a single quantization table and one DC/AC symbol each.
-const jpeg = Uint8Array.from([
-  0xff, 0xd8, 0xff, 0xdb, 0, 67, 0, ...Array(64).fill(1),
-  0xff, 0xc0, 0, 11, 8, 0, 1, 0, 1, 1, 1, 0x11, 0,
-  0xff, 0xc4, 0, 38, 0, 1, ...Array(16).fill(0), 0x10, 1, ...Array(16).fill(0),
-  0xff, 0xda, 0, 8, 1, 1, 0, 0, 63, 0, 0x3f, 0xff, 0xd9,
-]);
 
 test("photo bytes require separate rights and exact original references, and reject oversized or non-JPEG data", async t => {
   const { read, reader, grant, calls, respond } = setup(t);

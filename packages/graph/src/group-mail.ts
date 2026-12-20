@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { ReadSpec } from "./contracts.ts";
+import { photoPolicy } from "./people-photo.ts";
 import { GraphError, object } from "./mail.ts";
 import { identifiers } from "./projection.ts";
 
@@ -131,6 +132,10 @@ type Policy = {
 };
 
 export function groupMailPolicy(spec: ReadSpec): Policy {
+  if (photoPolicy(spec)?.topic === "people.groups") return {
+    ...groupMembershipProbe(spec.operationId),
+    check(data) { validate(!Object.hasOwn(data, "error") && !Object.hasOwn(data, "@removed")); },
+  };
   const expected = [...selected, ...directoryReads, planner].find(candidate => candidate.op === spec.op);
   const { label: _label, description: _desc, example: _example, terms: _terms, topic, source: _source, ...wire } = spec;
   if (!expected || topic !== (expected === planner ? "tasks.planner" : "mail.groups") ||
