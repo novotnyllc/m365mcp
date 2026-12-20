@@ -34,3 +34,15 @@ test("a direct group probe preserves the Planner scope and exact container bindi
     assert.throws(() => verify({ ...t, preconditions: JSON.stringify({ ...p, ...change }) }));
   }
 });
+
+test("each direct group mail read pins its own consumer and protected group chain", async () => {
+  const { groupMailReads, groupMembership } = await import("../../packages/graph/src/reads/mail-groups.ts");
+  assert.equal(verify(groupMembership.transport), undefined);
+  assert.equal(groupMailReads.length, 11);
+  for (const { transport } of groupMailReads) {
+    assert.deepEqual(verify(transport), [source.id]);
+    const p = JSON.parse(transport.preconditions);
+    p.groupMailHelpers[0].consumer = "groups.unrelated";
+    assert.throws(() => verify({ ...transport, preconditions: JSON.stringify(p) }));
+  }
+});
