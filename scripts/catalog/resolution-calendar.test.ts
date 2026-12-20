@@ -1,0 +1,77 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { ChangeTransport } from "./resolution.ts";
+import { actionProof } from "./resolution-actions.ts";
+
+function creation(invite: boolean): ChangeTransport {
+  const calendarAction = invite ? "invite" : "appointment";
+  const id = "calendar." + calendarAction;
+  const operationId = "me.calendar.CreateEvents";
+  const preflights = [{
+    version: "v1.0", path: "/me/calendar", method: "GET", operationId: "me.GetCalendar", consumer: operationId,
+    scope: "Calendars.ReadBasic", documentation: "calendar-get", role: "preflight", paging: "single",
+    effect: "read", id: id + ".preflight", authority: id, target: "me", projection: "{}",
+    preconditions: JSON.stringify({ match: "calendarId", owner: true, isDefaultCalendar: true, canEdit: true }),
+  }] as const;
+  return {
+    version: "v1.0", path: "/me/calendar/events", method: "POST", operationId,
+    scope: "Calendars.ReadWrite", documentation: "user-post-events", role: "change", paging: "single",
+    effect: invite ? "send" : "write", id, authority: id, target: "me", preflights,
+    projection: JSON.stringify(["id", "subject", "start", "end", "attendees", "recurrence", "type", "isOrganizer", "isCancelled"]),
+    preconditions: JSON.stringify({ preflights, guard: "calendar", calendarAction, status: 201, role: "owner",
+      timeZone: "UTC", pattern: "weekly", attendeeType: invite ? "required" : null,
+      consumes: { calendarId: { kind: "calendar.default", from: ["calendar.personal.default"] } },
+      fields: ["subject", "startDateTime", "endDateTime", "weeklyCount", ...(invite ? ["attendees"] : [])] }),
+  };
+}
+
+test("calendar create rights distinguish appointments from meeting invitations", () => {
+  const own = creation(false);
+  const send = creation(true);
+  assert.equal(actionProof(own)?.sourceId, "v1.0:me.calendar.CreateEvents");
+  assert.deepEqual(actionProof(send), actionProof(own));
+  assert.throws(() => actionProof({ ...send, effect: "write" }));
+  assert.throws(() => actionProof({ ...own, scope: "Calendars.ReadWrite.Shared" }));
+  assert.throws(() => actionProof({ ...own, preflights: [] }));
+  const p = JSON.parse(own.preconditions);
+  for (const change of [{ fields: [...p.fields, "attendees"] }, { attendeeType: "required" }, { role: "attendee" },
+    { consumes: { calendarId: { kind: "calendar.default", from: ["calendar.shared.calendars"] } } }]) {
+    assert.throws(() => actionProof({ ...own, preconditions: JSON.stringify({ ...p, ...change }) }));
+  }
+});
+
+test("event actions bind the exact actor, guarded event and notification decision", () => {
+  for (const [name, verb, slug, effect, status] of [
+    ["rescheduleAppointment", "PATCH", "update", "write", 200],
+    ["rescheduleMeeting", "PATCH", "update", "send", 200],
+    ["deleteAppointment", "DELETE", "delete", "write", 204],
+    ["accept", "POST", "accept", "send", 202],
+    ["decline", "POST", "decline", "send", 202],
+    ["tentativelyAccept", "POST", "tentativelyaccept", "send", 202],
+    ["cancel", "POST", "cancel", "send", 202],
+  ] as const) {
+    const base = creation(false);
+    const [first] = base.preflights;
+    assert(first);
+    const event = { ...first, path: "/me/calendar/events/{event-id}",
+      preconditions: JSON.stringify({ match: "eventId", etag: true, recipientLimit: 5, seriesMaster: false }) };
+    const response = verb === "POST" && name !== "cancel";
+    const id = "calendar." + name;
+    const binding = { guard: "calendar", calendarAction: name, role: response ? "attendee" : "organizer",
+      sendResponse: response ? true : undefined, status, ifMatch: true, timeZone: "UTC",
+      fields: verb === "PATCH" ? ["startDateTime", "endDateTime"] : [],
+      consumes: { calendarId: { kind: "calendar.default", from: ["calendar.personal.default"] },
+        eventId: { kind: "calendar.defaultEvent", from: ["calendar.personal.events", "calendar.personal.view"] } } };
+    const operationId = verb === "PATCH" ? "me.calendar.UpdateEvents" : verb === "DELETE"
+      ? "me.calendar.DeleteEvents" : "me.calendar.events.event." + name;
+    const t = { ...base, operationId, id, authority: id, effect, preflights: [first, event], method: verb,
+      path: event.path + (verb === "POST" ? "/" + name : ""), documentation: "event-" + slug,
+      preconditions: JSON.stringify(binding),
+      projection: JSON.stringify(verb === "PATCH" ? ["id", "start", "end", "attendees", "type", "isOrganizer", "isCancelled"] : []) };
+    assert.equal(actionProof(t)?.checks[1]?.sourceId, "v1.0:me.calendar.GetEvents");
+    assert.throws(() => actionProof({ ...t, preflights: [first] }));
+    for (const change of [{ ifMatch: false }, { role: "owner" }, { sendResponse: false }, { fields: ["attendees"] }]) {
+      assert.throws(() => actionProof({ ...t, preconditions: JSON.stringify({ ...binding, ...change }) }));
+    }
+  }
+});
