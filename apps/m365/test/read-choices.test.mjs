@@ -4,6 +4,7 @@ import { fixture } from "@m365mcp/broker/test/flow.mjs";
 import { extraReads } from "@m365mcp/graph/src/registry.ts";
 import { calculations } from "@m365mcp/graph/src/reads/excel.ts";
 import { officeReads, rootSearch, textRange } from "@m365mcp/graph/src/reads/files.ts";
+import { memberLookup, sharedInboxReads } from "@m365mcp/graph/src/reads/mail-shared.ts";
 import { actions } from "@m365mcp/graph/src/changes/mail-actions.ts";
 import { removalRight } from "@m365mcp/graph/src/mail-effect-contracts.ts";
 import { rights } from "@m365mcp/graph/src/catalog.ts";
@@ -92,6 +93,34 @@ test("folder-bound permissions retain message details in a group and require eac
     }
     assert.ok(!describeChoice(chain[1], language).description.includes(subject));
   }
+});
+
+test("delegated Inbox summary and detail remain separate from own mail and organization lookup", async t => {
+  const chain = readChoices([memberLookup, ...sharedInboxReads]);
+  const [lookup, inbox, summaries, detail] = chain;
+  assert.deepEqual(lookup.scopes, ["User.Read.All"]);
+  assert.ok(chain.slice(1).every(r => r.scopes.length === 1 && r.scopes[0] === "Mail.Read.Shared"));
+  assert.ok(chain.every(r => r.readChoice.separate));
+  for (const missing of chain.slice(0, -1)) {
+    const html = select([...rights, ...chain.filter(r => r !== missing)]);
+    assert.ok(!html.includes(`value="${detail.id}"`));
+  }
+  for (const language of ["en", "es", "ja"]) {
+    const html = select([...rights, ...chain], { language, selected: ["mail.read"] });
+    assert.match(describeChoice(lookup, language).description, /all user profiles|todos los perfiles|全ユーザー/);
+    assert.match(describeChoice(inbox, language).description, /counts|total|総件数/);
+    assert.match(describeChoice(summaries, language).description, /subjects|asuntos|件名/);
+    assert.match(describeChoice(detail, language).description, /attachment|adjuntos|添付/);
+    for (const row of chain) {
+      assert.ok(html.includes(describeChoice(row, language).description));
+      assert.ok(html.includes(`value="${row.id}"`) && !html.includes(`value="${row.id}" checked`));
+    }
+  }
+  const f = configure(t, [...rights, ...chain]);
+  const draft = await f.review(["mail.read", lookup.id, detail.id]);
+  assert.ok((await draft.text()).includes('role="alert"'));
+  const grant = await f.connect([lookup.id]);
+  assert.deepEqual((await (await f.call(grant.access_token)).json()).rights, [lookup.id]);
 });
 
 test("incomplete drafts stay editable, never grant a producer and never cross an admin gate", async t => {
