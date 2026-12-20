@@ -206,6 +206,7 @@ test("an outer search cursor may shorten but never extend all inner capabilities
   const original = await reader.read(grant, spec.op, {});
   const page = await reader.read(grant, spec.op, {}, original.cursor, undefined, deadline);
   assert.equal(pageExpiry(page), deadline);
+  assert.equal(reader.pageExpiry(page), deadline);
   for (const value of [...saved.values()].slice(2)) assert.equal(JSON.parse(value).expiresAt, deadline);
   now = deadline;
   await assert.rejects(reader.read(grant, spec.op, {}, page.cursor, undefined, now + 600_000), { code: "invalid_cursor" });
