@@ -140,13 +140,13 @@ const helperRows = [
   page("v1.0", "workbook-closesession", "POST " + own + "/closeSession"),
 ];
 const unproven = [
-  page("v1.0", "workbook-list-tables", lists.tables, ["Files.Read"]), page("beta", "table-list", lists.tables),
+  page("v1.0", "workbook-list-tables", lists.tables, ["Files.Read"]), page("beta", "workbook-list-tables", lists.tables),
   page("beta", "worksheet-list", lists.worksheets), operation("GET", "/worksheets"),
 ];
 const rootChildren = "GET /drives/{}/root/children";
 const sources = [
   page("v1.0", "workbook-list-worksheets", lists.worksheets), page("beta", "workbook-list-worksheets", lists.worksheets),
-  page("v1.0", "worksheet-list", lists.worksheets), page("v1.0", "table-list", lists.tables),
+  page("v1.0", "worksheet-list", lists.worksheets), page("v1.0", "table-list", lists.tables), page("beta", "table-list", lists.tables),
   page("v1.0", "workbook-list-names", lists.names), page("beta", "workbook-list-names", lists.names),
   page("v1.0", "nameditem-list", lists.names), ...helperRows, ...unproven,
   drive("me.ListDrives", "/me/drives", "drive-list"),
@@ -187,13 +187,14 @@ test("no source is resolved while no Excel read is registered", () => {
   assert.equal(resolve(resolutions, trustedReads(fileReads)).filter(d => d.kind !== "pending" && !d.transportId?.startsWith("files.")).length, 0);
 });
 
-test("candidate proofs name only the seven list pages that carry their own Files.ReadWrite evidence", () => {
+test("candidate proofs name only the eight list pages that carry their own Files.ReadWrite evidence", () => {
   assert.equal(Object.isFrozen(candidates), true);
   assert.deepEqual(candidates.map(proof => [proof.kind, proof.sourceId]), [
     ["omission", "v1.0:api/workbook-list-worksheets.md#" + lists.worksheets],
     ["alternate", "beta:api/workbook-list-worksheets.md#" + lists.worksheets],
     ["twin", "v1.0:api/worksheet-list.md#" + lists.worksheets],
     ["omission", "v1.0:api/table-list.md#" + lists.tables],
+    ["alternate", "beta:api/table-list.md#" + lists.tables],
     ["omission", "v1.0:api/workbook-list-names.md#" + lists.names],
     ["alternate", "beta:api/workbook-list-names.md#" + lists.names],
     ["twin", "v1.0:api/nameditem-list.md#" + lists.names],
@@ -206,6 +207,9 @@ test("candidate proofs name only the seven list pages that carry their own Files
     assert.match(proof.path, /^\/me\/drive\/items\/\{\}\/workbook\/(worksheets|tables|names)$/);
     assert.doesNotMatch(proof.preconditions, /"persistChanges":true|Files\.Read"|\/drives\/|root:/);
   }
+  const boundary = candidates.filter(proof => /work or school accounts only/.test(proof.reason));
+  assert.deepEqual(boundary.map(proof => proof.sourceId), ["beta:api/table-list.md#" + lists.tables]);
+  assert.match(boundary[0]?.reason ?? "", /personal accounts, which the v1\.0 page does not support and the read never serves/);
 });
 
 test("each candidate proof equals the compiled read it names", () => {
@@ -247,6 +251,10 @@ test("the paired proof binds each read to its page, its three private steps and 
   assert.throws(() => resolve(replace(3, { projection: sheet.projection })), /mismatched projection/);
   assert.throws(() => resolve([...candidates, { ...table, kind: "twin", documentation: "workbook-list-tables",
     sourceId: "v1.0:api/workbook-list-tables.md#" + lists.tables }]), /missing delegated scope/);
+  for (const [kind, rejection] of [["twin", /invalid documentation twin/], ["alternate", /invalid alternate/]] as const) {
+    assert.throws(() => resolve([...candidates, { ...table, kind, version: "beta", documentation: "workbook-list-tables",
+      sourceId: "beta:api/workbook-list-tables.md#" + lists.tables }]), rejection);
+  }
   assert.throws(() => resolve([...candidates, { ...sheet, kind: "alternate", version: "beta", documentation: "worksheet-list",
     sourceId: "beta:api/worksheet-list.md#" + lists.worksheets }]), /invalid alternate/);
   assert.throws(() => resolve([...candidates, { ...sheet, kind: "alias", target: "drives", path: drives + "/worksheets",

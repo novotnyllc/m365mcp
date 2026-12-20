@@ -312,9 +312,13 @@ const repeat = {
   alternate: " documents the same request with its own Files.ReadWrite evidence, so the v1.0 read is the equivalent proof.",
   twin: " documents the same request on a second page with its own Files.ReadWrite evidence and the same session header.",
 };
+// The beta page matches the v1.0 page for work or school accounts only, so the equivalence is claimed for those alone.
+const workAccountsOnly = " The equivalence covers delegated work or school accounts only. The beta page also lists" +
+  " personal accounts, which the v1.0 page does not support and the read never serves, and the $top paging note exists" +
+  " only on the v1.0 page where the read runs.";
 
 function candidate(tail: string, primary: string, projection: Record<string, string>, produces: string | undefined,
-  detail: string, repeats: readonly (readonly ["alternate" | "twin", "v1.0" | "beta", string])[]): Resolution[] {
+  detail: string, repeats: readonly (readonly ["alternate" | "twin", "v1.0" | "beta", string, string?])[]): Resolution[] {
   const transportId = "excel." + tail + ".list";
   const path = "/me/drive/items/{}/workbook/" + tail;
   const consumer = "v1.0:api/" + primary + ".md#GET " + path;
@@ -335,19 +339,21 @@ function candidate(tail: string, primary: string, projection: Record<string, str
   return [
     proof("omission", "v1.0", primary, "Pinned v1.0 " + primary + " documents GET /me/drive/items/{id}/workbook/" + tail +
       " with " + detail + session),
-    ...repeats.map(([kind, version, documentation]) =>
-      proof(kind, version, documentation, "Pinned " + version + " " + documentation + repeat[kind])),
+    ...repeats.map(([kind, version, documentation, boundary = ""]) =>
+      proof(kind, version, documentation, "Pinned " + version + " " + documentation + repeat[kind] + boundary)),
   ];
 }
 
-// Not proven here and still pending: workbook-list-tables, whose page offers Files.Read only, both beta table pages, the
-// beta second pages worksheet-list and nameditem-list, and every comments page.
+// Not proven here and still pending: v1.0 workbook-list-tables, whose page offers Files.Read only, beta
+// workbook-list-tables, which has no proven page of its own name on v1.0, the beta second pages worksheet-list and
+// nameditem-list, and every comments page.
 export const candidates: readonly Resolution[] = Object.freeze([
   ...candidate("worksheets", "workbook-list-worksheets", { id: "bracedGuid", name: "string", position: "number", visibility: "string" },
     "excel.worksheet", "Files.ReadWrite and an optional Workbook-Session-Id header.",
     [["alternate", "beta", "workbook-list-worksheets"], ["twin", "v1.0", "worksheet-list"]]),
   ...candidate("tables", "table-list", { id: "id", name: "string", showHeaders: "boolean", showTotals: "boolean", style: "string" },
-    "excel.table", "Files.ReadWrite only, an optional Workbook-Session-Id header and no personal-account support.", []),
+    "excel.table", "Files.ReadWrite only, an optional Workbook-Session-Id header and no personal-account support.",
+    [["alternate", "beta", "table-list", workAccountsOnly]]),
   ...candidate("names", "workbook-list-names", { name: "string", type: "string", scope: "string", visible: "boolean" },
     undefined, "Files.ReadWrite and an optional Workbook-Session-Id header.",
     [["alternate", "beta", "workbook-list-names"], ["twin", "v1.0", "nameditem-list"]]),
