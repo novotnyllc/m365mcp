@@ -319,3 +319,48 @@ test("nested meeting ID filters verify the returned scalar and strip the passcod
     assert.throws(() => defineRead({ ...find, filter: { ...find.filter, field } }));
   }
 });
+
+test("only the typed channel page accepts a canonical encoded token/range and unchanged query", async t => {
+  const example = { teamId: "00000000-0000-0000-0000-000000000001", channelId: "19:abc@thread.tacv2" };
+  const channel = { ...list, target: "teams", path: "/teams/{team-id}/channels/{channel-id}/messages", example,
+    args: { teamId: "guid", channelId: "teamsChannelId" }, ids: { "team-id": "teamId", "channel-id": "channelId" },
+    filter: undefined, documentation: "channel-list-messages", skipSelect: true, pagingKey: "$skiptoken", channelToken: true,
+    fields: { id: "id" } } as const;
+  const contract = defineRead(channel);
+  assert.throws(() => defineRead({ ...channel, path: channel.path + "/replies" }));
+  const array = [{ token: "+RID:~abc/123==#RT:1#ISV:2", range: { min: "1234ABCDEF5678", max: "5678ABCDEF1234" } }];
+  const raw = JSON.stringify(array);
+  const first = contract.plan(example).url.href.replace("%3A", ":").replace("%40", "@");
+  const next = first + "&$skiptoken=" + encodeURIComponent(raw).replaceAll("%3A", "%3a");
+  let link = next;
+  const { reader, grant, calls } = fixture(t, contract, req => Response.json({
+    value: [], "@odata.nextLink": req.url === next ? undefined : link,
+  }));
+  await reader.read(grant, list.op, example);
+  await reader.read(grant, list.op, example, cursor);
+  assert.equal(calls[1]?.url, next);
+  for (link of [next.replace("%24top=5&", ""), next + "&$expand=x", next.replace("abc@", "else@"),
+    next.replace("%5B", "["), next.replace("%2B", "%252B"), next.replace("min", "max"),
+    next.replace("RID", "URL"), next.replace("1234AB", "123"), next.replace("range", "url"),
+    first + "&$skiptoken=" + encodeURIComponent(JSON.stringify([...array, ...array]))]) {
+    await assert.rejects(reader.read(grant, list.op, example), { code: "provider_error" });
+  }
+});
+
+test("nested local item issuance checks the immediate folder and keeps the drive as ID namespace", () => {
+  const folder = { ...list, path: "/drives/{drive-id}/items/{driveItem-id}/children", target: "drives",
+    ids: { "drive-id": "driveId", "driveItem-id": "driveItemId" }, args: { driveId: "driveId", driveItemId: "driveItemId" },
+    filter: undefined, example: { driveId: "b!drive", driveItemId: "parent" }, fields: { id: "driveItemId" },
+    localItem: true, consumes: { driveId: { kind: "files.drive", from: ["files.drives.list"] },
+      driveItemId: { kind: "files.driveItem", from: ["files.children"], parents: ["driveId"] } },
+    produces: { field: "id", kind: "files.driveItem" },
+    matchArgs: { "parentReference.driveId": "driveId", "parentReference.id": "driveItemId" } } as const;
+  assert.throws(() => defineRead({ ...folder, matchArgs: { "parentReference.driveId": "driveId" } }));
+  const contract = defineRead(folder);
+  assert.deepEqual(contract.references?.parents, ["driveId"]);
+  const step = contract.plan(folder.example);
+  const row = { id: "child", parentReference: { driveId: "b!drive", id: "parent" } };
+  assert.deepEqual(step.project(row), { id: "child" });
+  assert.throws(() => step.project({ ...row, parentReference: { ...row.parentReference, id: "wrong" } }),
+    { code: "provider_error" });
+});
