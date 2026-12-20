@@ -116,7 +116,7 @@ test("unexpected verbs, parents, actions and documentation-only paths fail close
 test("reviewed read pairs preserve authority, projection and request shape across versions", () => {
   const reads = resolutions.filter(r => r.kind !== "excluded" && r.kind !== "alias" && r.effect === "read");
   const selected = reads.filter(r => r.kind === "selected");
-  assert.equal(selected.length, 45);
+  assert.equal(selected.length, 49);
   const stableOnly = ["teams.tags", "teams.tagMembers"];
   assert.equal(reads.length, selected.length * 2 - stableOnly.length);
   for (const route of selected) {
@@ -132,6 +132,10 @@ test("reviewed read pairs preserve authority, projection and request shape acros
       assert.equal(proof.scope, "Presence.Read.All");
       assert.deepEqual(JSON.parse(proof.preconditions).consumes,
         { userId: { kind: "teams.participant", from: ["teams.chatMember"], global: true } });
+    } else if (proof.transportId === "teams.myLocale") {
+      assert.equal(proof.path, "/users/{user-id}/teamwork");
+      assert.equal(proof.scope, "UserTeamwork.Read");
+      assert.deepEqual(JSON.parse(proof.preconditions), { skipSelect: true, teamsSelf: true });
     } else assert.doesNotMatch(proof.path, /users|groups|filesFolder|deletedTeams|targetedMessages/);
     const other = resolutions.find(r => r.sourceId === sourceId.replace(/^v1\.0:/, "beta:"));
     if (stableOnly.includes(proof.transportId)) {
@@ -150,6 +154,10 @@ test("reviewed read pairs preserve authority, projection and request shape acros
     assert.equal(match.documentation, documentation);
   };
   check("/me/joinedTeams", "Team.ReadBasic.All", "user-list-joinedteams");
+  check("/me/teamwork/associatedTeams", "Team.ReadBasic.All", "associatedteaminfo-list");
+  check("/me/chats/{chat-id}/members", "Chat.ReadBasic", "chat-list-members");
+  check(channel + "/doesUserHaveAccess(userId='@userId',tenantId='@tenantId',userPrincipalName='@userPrincipalName')",
+    "ChannelMember.Read.All", "channel-doesuserhaveaccess");
   check("/me/presence", "Presence.Read", "presence-get");
   check("/me/chats/{chat-id}", "Chat.ReadBasic", "chat-get");
   check("/me/chats/{chat-id}/messages", "Chat.Read", "chat-list-messages");

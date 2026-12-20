@@ -83,7 +83,31 @@ const hostedItems = references.filter(route => route.documentation === "chatmess
   fields: { id: "id" }, produces: undefined,
 }));
 
+export const accessSegment = "doesUserHaveAccess(userId='@userId',tenantId='@tenantId',userPrincipalName='@userPrincipalName')";
+const channelAccess = {
+  op: "teams.myChannelAccess", operationId: "teams.team.channels.channel.doesUserHaveAccess",
+  path: "/teams/{team-id}/channels/{channel-id}/" + accessSegment,
+  documentation: "channel-doesuserhaveaccess", scope: "ChannelMember.Read.All",
+  args: { teamId: "guid", channelId: "teamsChannelId" }, ids: { "team-id": "teamId", "channel-id": "channelId" },
+  consumes: { teamId: channelPost.consumes.teamId, channelId: channelPost.consumes.channelId },
+  fields: { value: "boolean" },
+};
+const ownLocale = {
+  op: "teams.myLocale", operationId: "users.GetTeamwork", path: "/users/{user-id}/teamwork",
+  documentation: "userteamwork-get", scope: "UserTeamwork.Read", args: undefined, ids: undefined,
+  consumes: undefined, fields: { locale: "string" },
+};
+
 export function validateTeams(spec: ReadSpec) {
+  const self = [channelAccess, ownLocale].find(r => r.op === spec.op || r.operationId === spec.operationId || r.path === spec.path);
+  if (self || "teamsSelf" in spec) {
+    if (!self || spec.method !== "GET" || spec.version !== "v1.0" || spec.paging !== "single" || !spec.skipSelect ||
+        spec.teamsSelf !== true || spec.filter || spec.matchArgs || spec.produces || spec.teamsUser || spec.teamsText ||
+        Object.entries(self).some(([key, value]) => JSON.stringify(spec[key as keyof typeof spec]) !== JSON.stringify(value))) {
+      throw new Error("Invalid signed-in Teams selector");
+    }
+    return;
+  }
   const hosted = hostedItems.find(route => route.op === spec.op || route.path === spec.path);
   if (hosted || spec.documentation === "chatmessagehostedcontent-get") {
     if (!hosted || spec.method !== "GET" || spec.version !== "v1.0" || spec.paging !== "single" || !spec.skipSelect ||
@@ -152,6 +176,24 @@ function plain(value: unknown, body = false) {
   if (/[<>\p{Cc}\p{Cf}\uFFFD]/u.test(body ? normalized.replace(/[\t\n\r]/g, "") : normalized) ||
       /(?:\/\/|\\|(?:https?|mailto|javascript|data|file|ftp|msteams):|www\.|(?:authkey|access_token|token|code|sig|signature)\s*=)/i.test(normalized)) invalid();
   return value;
+}
+
+export function checkTeamsView(row: unknown, op: string) {
+  if (!object(row)) invalid();
+  if (op === "teams.myLocale") {
+    if (row.id !== "userTeamwork" || typeof row.locale !== "string" ||
+        !/^[a-z]{2,3}(?:-[a-z0-9]{2,8}){0,3}$/i.test(row.locale)) invalid();
+    return;
+  }
+  // Names are untrusted display text. A shared channel association is not a
+  // direct membership and these rows must never issue directory references.
+  const name = row.displayName;
+  if (name !== null || op === "teams.associatedTeams") {
+    if (typeof name !== "string" || name.length > 256 || /[\p{Cc}]/u.test(name)) invalid();
+    plain(name, true);
+  }
+  if (op === "teams.myChatMembers" && (!Array.isArray(row.roles) ||
+      row.roles.some(role => role !== "owner" && role !== "guest" && role !== "member"))) invalid();
 }
 
 const timestamp = z.iso.datetime({ offset: true }).nullable();

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { changes } from "../../../packages/graph/src/changes/teams.ts";
-import { pendingTeamsReads, reads } from "../../../packages/graph/src/reads/teams.ts";
+import { heldTeamsReads, pendingTeamsReads, reads } from "../../../packages/graph/src/reads/teams.ts";
 import type { Area, Family, Rule, Source } from "../families.ts";
 import type { Resolution, SiblingProof, Transport } from "../resolution.ts";
 
@@ -544,7 +544,7 @@ export const area: Area = { topic: "Teams", rules: [
 // Only pairs checked against both request pages and both metadata pins belong
 // here. A different navigation path or projection needs a separate decision.
 function stable(operationId: string, reason: string) {
-  const transport = [...reads, ...pendingTeamsReads].find(read => read.transport.operationId === operationId)?.transport;
+  const transport = [...reads, ...pendingTeamsReads, ...heldTeamsReads].find(read => read.transport.operationId === operationId)?.transport;
   assert(transport && transport.version === "v1.0");
   const { id: transportId, method, path, scope, documentation, target, effect, authority, projection,
     paging, preconditions } = transport;
@@ -696,6 +696,14 @@ export const resolutions: readonly Resolution[] = [
     "Only the stable page documents bounded $top. Issue member references confined to the joined team and selected tag."),
   ...pair("teams.tags.GetMembers",
     "Read one tag member's display name with the entire team and tag chain, without exposing a directory or tenant ID."),
+  ...pair("me.teamwork.ListAssociatedTeams",
+    "The paired delegated request and SDK sample support /me only. Omit query options and return names without granting direct team membership."),
+  ...pair("me.chats.ListMembers",
+    "The HTTP and SDK samples use the signed-in chat list. Bind the chat to its visibility proof and return names and roles without query options."),
+  ...pair("teams.team.channels.channel.doesUserHaveAccess",
+    "Use the documented userId-only form with the verified caller ID and default tenant. Require a hosted channel from a joined team and return one Boolean."),
+  ...pair("users.GetTeamwork",
+    "Use only the signed-in account ID from the grant and read its Teams locale without query options, team identities or other settings."),
   action("hideChat", "hide", "Hide an existing visible chat for the signed-in participant only."),
   action("unhideChat", "unhide", "Restore a hidden chat in the signed-in participant's own list."),
   action("postChat", "post", "Send plain text to a reviewed existing chat.", "mentionChat"),

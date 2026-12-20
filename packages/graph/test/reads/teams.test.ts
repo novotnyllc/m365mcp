@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
-import { pendingTeamsReads, reads as existing } from "../../src/reads/teams.ts";
+import { evidenceReads, extraReads } from "../../src/registry.ts";
+import { heldTeamsReads, pendingTeamsReads, reads as existing } from "../../src/reads/teams.ts";
 import { MailReader, type GraphGrant, type Page } from "../../src/transport.ts";
 
-const reads = [...existing, ...pendingTeamsReads];
+const reads = [...existing, ...pendingTeamsReads, ...heldTeamsReads];
 const team = "12345678-1234-4123-8123-123456789abc";
 const channel = "19:demo@thread.tacv2";
 const chat = "19:meeting_demo@thread.v2";
@@ -566,5 +567,75 @@ test("team mention tags retain their own membership references and cannot select
   await f.denied("teams.tagMember", memberArgs, { ...f.grant, rights: f.grant.rights.filter(r => r.id !== "teams.tags") });
   for (const change of [{ id: "other" }, { tenantId: null }, { tenantId: userId }, { userId: team }]) {
     await f.badPage("teams.tagMember", memberArgs, { ...selected, ...change }, "provider_error");
+  }
+});
+
+test("associated teams confer no joined-team handles and personal chat members cannot issue contact references", async t => {
+  const f = fixture(t);
+  const op = "teams.associatedTeams";
+  const path = "/me/teamwork/associatedTeams";
+  const association = { ...extra, id: team, displayName: "External & Shared" };
+  const list = await f.request(op, {}, path, {}, { value: [association] });
+  assert.deepEqual(list.items, [{ displayName: "External & Shared" }]);
+  await f.denied("teams.team", { teamId: team });
+  await f.denied(op, { limit: 1 });
+  await f.denied(op, { userId: team });
+  await f.badPage(op, {}, { value: Array(11).fill(association) }, "too_large");
+  await f.wrongResponse(op, {}, { ...association, displayName: "https://example.test/private" });
+  const view = { id: chat, chatType: "meeting", lastUpdatedDateTime: null, viewpoint: { isHidden: true } };
+  const views = await f.request("teams.chatViews", {}, "/me/chats", { $top: "5" }, { value: [view] });
+  const chatId = reference(views);
+  const args = { chatId };
+  const members = "teams.myChatMembers";
+  const source = { ...extra, id: "participant", displayName: "A & B", roles: ["guest"] };
+  const result = await f.request(members, args, "/me" + chatPath + "/members", {}, { value: [source] });
+  assert.deepEqual(result.items, [{ displayName: "A & B", roles: ["guest"] }]);
+  await f.denied(members, { chatId: await ownChat(f) });
+  await f.denied(members, { ...args, limit: 1 });
+  await f.denied(members, args, { ...f.grant, rights: f.grant.rights.filter(r => r.id !== "teams.chatViews") });
+  await f.badPage(members, args, { value: Array(11).fill(source) }, "too_large");
+  await f.badPage(members, args, { value: [source], "@odata.nextLink":
+    "https://graph.microsoft.com/v1.0" + chatPath + "/members?$skiptoken=other" }, "provider_error");
+  for (const diff of [{ displayName: "<a>unsafe</a>" }, { roles: ["unexpected"] }]) {
+    await f.wrongResponse(members, args, { ...source, ...diff });
+  }
+});
+
+test("channel access and locale fix identity to the grant and expose only the Boolean or locale", async t => {
+  const f = fixture(t);
+  const oid = "22345678-1234-4123-8123-123456789abc";
+  f.grant.identity = { oid, tid: "32345678-1234-4123-8123-123456789abc" };
+  const { teamId, channelId, otherTeam } = await hosted(f);
+  const op = "teams.myChannelAccess";
+  const input = { teamId, channelId };
+  for (const value of [true, false]) {
+    const result = await f.request(op, input, channelPath + "/doesUserHaveAccess(userId='" + oid + "')", {}, { ...extra, value });
+    assert.deepEqual(result.items, [{ value }]);
+  }
+  await f.denied(op, { ...input, teamId: otherTeam });
+  await f.denied(op, { ...input, channelId: channel });
+  for (const key of ["userId", "userPrincipalName", "tenantId", "oid", "tid"]) {
+    await f.denied(op, { ...input, [key]: oid });
+    await f.denied("teams.myLocale", { [key]: oid });
+  }
+  for (const id of [op, "teams.joined", "teams.channels"]) {
+    await f.denied(op, input, { ...f.grant, rights: f.grant.rights.filter(r => r.id !== id) });
+  }
+  for (const value of ["true", null, 1, ["hidden"]]) await f.badPage(op, input, { value }, "provider_error");
+  const locale = { ...extra, id: "userTeamwork", locale: "es-MX" };
+  const own = await f.request("teams.myLocale", {}, "/users/" + oid + "/teamwork", {}, locale);
+  assert.deepEqual(own.items, [{ locale: "es-MX" }]);
+  await f.badPage("teams.myLocale", {}, { ...locale, id: oid }, "provider_error");
+  await f.badPage("teams.myLocale", {}, { ...locale, locale: "https://example.test/private" }, "provider_error");
+  await f.denied("teams.myLocale", {}, { ...f.grant, identity: { ...f.grant.identity, oid: "unknown" } });
+});
+
+test("the four Teams membership and context reads are held outside runtime and program candidates", () => {
+  assert.deepEqual(heldTeamsReads.map(r => r.right.id),
+    ["teams.associatedTeams", "teams.myChatMembers", "teams.myChannelAccess", "teams.myLocale"]);
+  for (const r of heldTeamsReads) {
+    assert.ok(evidenceReads.includes(r));
+    assert.ok(!extraReads.some(active => active.right.id === r.right.id));
+    assert.ok(!existing.includes(r) && !pendingTeamsReads.includes(r));
   }
 });

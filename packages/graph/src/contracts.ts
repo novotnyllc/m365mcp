@@ -4,7 +4,7 @@ import { z } from "zod";
 import { GraphError, object, type Operation } from "./mail.ts";
 import { fieldName, identifier, identifiers, projection, type Fields } from "./projection.ts";
 import { calendarChecks, calendarWindow, namedCalendar, schedulePolicy, scheduleQuery, smtp, smtpList, windowDays, occurrenceSegment, reminderLiteral, reminderSegment, windowPath } from "./calendar-guard.ts";
-import { checkHostedType, teamsMessage, tenantParticipant, validateTeams } from "./teams-text.ts";
+import { accessSegment, checkHostedType, checkTeamsView, teamsMessage, tenantParticipant, validateTeams } from "./teams-text.ts";
 import { checkTaskContainer, isTaskDelta, taskContainerPolicy, taskRow, validateTaskData, type TaskData } from "./task-data.ts";
 import { checkLibrarySite, libraryItem, pagePart, sitePolicy, siteQuery } from "./site-guard.ts";
 import { mailDeltaRow, mailDeltaSelect, validateMailDelta } from "./mail-delta.ts";
@@ -42,7 +42,7 @@ export type ReadSpec = ReferenceRules & {
 } & (
   { method: "GET"; driveSearch?: true; mailAttachmentParent?: true; taskData?: TaskData; binary?: Media; skipSelect?: true; skipTop?: true; pagingKey?: "$skip" | "$skiptoken" | "$skipToken";
     library?: Library; mailDelta?: true; groupMail?: true; sharedMailbox?: true; sharedMailboxMember?: true; sharedMember?: Workload; sharedResource?: Workload;
-    ownPlanner?: true; teamsText?: true; teamsUser?: true;
+    ownPlanner?: true; teamsText?: true; teamsUser?: true; teamsSelf?: true;
     calendarWindow?: true; calendarShared?: boolean;
     workbook?: true; expandParent?: "parentNotebook" | "parentSectionGroup" | "parentSection";
     siteSearch?: true; listTitle?: true;
@@ -204,6 +204,7 @@ function parameters(spec: ReadSpec) {
   for (const segment of parts) {
     if (named && (segment === "root:" || segment === "{item-path}")) continue;
     if (spec.method === "GET" && spec.ownPlanner && segment === "{user-id}") continue;
+    if (spec.method === "GET" && spec.teamsSelf && (segment === "{user-id}" || segment === accessSegment)) continue;
     if (window === "utc" && (segment === occurrenceSegment || segment === reminderSegment)) continue;
     if (sharedMailboxHelpers && segment === inboxSegment) continue;
     if (spec.method === "GET" && spec.driveSearch && segment === searchSegment) continue;
@@ -539,7 +540,7 @@ export function defineRead(descriptor: ReadSpec) {
         library: spec.library, librarySelect: library?.select, libraryHelpers: library?.membership?.helpers,
         groupMail: spec.groupMail, groupMailHelpers: groupMail?.helpers, groupMailSelect: groupMail?.select,
         sharedMember: spec.sharedMember, sharedResource: spec.sharedResource, sharedSelect: shared?.adapter.select, sharedHelpers: shared?.helpers,
-        ownPlanner: spec.ownPlanner, teamsText: spec.teamsText, teamsUser: spec.teamsUser,
+        ownPlanner: spec.ownPlanner, teamsText: spec.teamsText, teamsUser: spec.teamsUser, teamsSelf: spec.teamsSelf,
         binary, binaryHelpers, mailAttachmentHelpers, taskContainer, taskData, deltaExpand: taskData === "delta" ? "details" : undefined, calendarWindowDays: spec.calendarWindow && windowDays, calendarShared: spec.calendarShared,
         workbookHelpers: workbook && target === "drives" ? driveHelpers(operationId, op) :
           workbook ? workbookHelpers(operationId, op, version) : undefined,
@@ -564,9 +565,9 @@ export function defineRead(descriptor: ReadSpec) {
     const args = parsed.data;
     if (window) calendarWindow(args, window === "utc");
     // A resource ID is derived privately from the selected page's returned HTML.
-    const resolved = binary === "noteResource" ? "/me/onenote/pages/" + encodeURIComponent(String(args.pageId)) :
+    let resolved = binary === "noteResource" ? "/me/onenote/pages/" + encodeURIComponent(String(args.pageId)) :
       path.replace(/\{([\w-]+|id\|name)\}/g, (_, slot: string) => {
-      if (spec.method === "GET" && spec.ownPlanner && slot === "user-id") {
+      if (spec.method === "GET" && (spec.ownPlanner || spec.teamsSelf) && slot === "user-id") {
         memberAccount(identity);
         return String(identity?.oid);
       }
@@ -581,6 +582,11 @@ export function defineRead(descriptor: ReadSpec) {
       if (typeof segment !== "string") throw new GraphError("invalid_arguments");
       return encodeURIComponent(segment);
     });
+    if (op === "teams.myChannelAccess") {
+      memberAccount(identity);
+      // The documented userId-only overload defaults to the caller's tenant.
+      resolved = resolved.replace(accessSegment, "doesUserHaveAccess(userId='" + identity?.oid + "')");
+    }
     const url = new URL(`https://graph.microsoft.com/${version}${resolved}`);
     const skipTop = spec.method === "GET" && spec.skipTop;
     const scheduled = spec.method === "POST" && spec.schedule ? scheduleQuery(args) : undefined;
@@ -666,6 +672,7 @@ export function defineRead(descriptor: ReadSpec) {
       if (cells) checkCells(cells, row, args.address);
       if (spec.documentation === "chatmessage-list-hostedcontents" || spec.documentation === "chatmessagehostedcontent-get") checkHostedType(row);
       if (spec.method === "GET" && spec.teamsUser) tenantParticipant(row, identity?.tid);
+      if (op === "teams.myLocale" || op === "teams.associatedTeams" || op === "teams.myChatMembers") checkTeamsView(row, op);
       const item = fields.project(taskData ? taskRow(taskData, row, identity?.oid) :
         spec.method === "GET" && spec.teamsText ? teamsMessage(row, op) : row);
       if (spec.method === "GET" && spec.tenantSite) {

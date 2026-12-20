@@ -28,12 +28,12 @@ import { memberLookup as peopleMemberLookup, sharedPeopleReads } from "./reads/p
 import { contactDetails, reads as people } from "./reads/people.ts";
 import { reads as sharepoint, pendingSiteReads } from "./reads/sharepoint.ts";
 import { membershipPlans, personalActivity, reads as tasks } from "./reads/tasks.ts";
-import { reads as teams, pendingTeamsReads } from "./reads/teams.ts";
+import { reads as teams, pendingTeamsReads, heldTeamsReads } from "./reads/teams.ts";
 import { driveWorkbookSpecs } from "./workbook-drive.ts";
 
 const driveWorkbooks = driveWorkbookSpecs().map(spec => defineRead(spec));
 const typedCalculations = [...booleanCalculations, ...dateCalculations, ...textCalculations];
-const pendingReads: readonly ReadContract[] = [];
+const pendingReads: readonly ReadContract[] = [...heldTeamsReads];
 
 // Eligible for separate consent and review in the application release snapshot.
 const candidates: readonly ReadContract[] = [
