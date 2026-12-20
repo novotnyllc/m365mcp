@@ -6,6 +6,7 @@ import { operations, rights } from "../../packages/graph/src/mail.ts";
 import { effectRights, removalRight } from "../../packages/graph/src/mail-effect-contracts.ts";
 import { workPlans } from "./provenance-self.ts";
 import { numericFunction } from "./provenance-functions.ts";
+import { membershipEvidence } from "./resolution-membership.ts";
 import { peerEvidence } from "./resolution-peer.ts";
 import { directory, directoryPair, sharedMailEvidence } from "./resolution-shared-mail.ts";
 import { notebookPair, notebooks } from "./resolution-notebooks.ts";
@@ -301,6 +302,8 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
     const { source } = anchor;
     checkRoute(source, transport, workbookTemplate(transport, byId));
     const shared = sharedMailEvidence(transport, source, byId, id => members.get(id), pages);
+    const membership = membershipEvidence(transport, source, byId, id => members.get(id), pages);
+    if (membership) helpers.set(source.id, membership);
     const peer = peerEvidence(transport, source, byId, id => members.get(id), pages);
     if (peer) helpers.set(source.id, peer);
     if (shared) helpers.set(source.id, shared);

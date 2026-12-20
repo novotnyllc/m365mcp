@@ -650,10 +650,20 @@ test("read-only lists never accept an unsolicited delta state", async t => {
   await assert.rejects(reader.read(grant, list.op, await protect(args)), { code: "provider_error" });
 });
 
-test("every registered path selector requires a protected reference, including each part of a nested path", () => {
+test("path selectors require protected references except for one explicit delegated folder lookup", () => {
   for (const contract of extraReads) {
-    const { args, ids } = JSON.parse(contract.transport.preconditions);
+    const { args, ids, sharedResource } = JSON.parse(contract.transport.preconditions);
     for (const selector of Object.values<string>(ids ?? {})) {
+      if (contract.transport.id === "people.shared.folder" && selector === "knownFolder") {
+        assert.equal(contract.transport.path, "/users/{user-id}/contactFolders/{contactFolder-id}");
+        assert.equal(contract.transport.scope, "Contacts.Read.Shared");
+        assert.equal(sharedResource, "people");
+        assert.deepEqual(args, { userId: "guid", knownFolder: "id" });
+        assert.deepEqual(ids, { "user-id": "userId", "contactFolder-id": "knownFolder" });
+        assert.deepEqual(contract.references?.consumes, { userId: { kind: "people.member", from: ["people.directory.member"] } });
+        assert.deepEqual(contract.references?.produces, { field: "id", kind: "people.sharedFolder" });
+        continue;
+      }
       assert.ok(args[selector] && contract.references?.consumes?.[selector], contract.transport.id + " " + selector);
     }
   }

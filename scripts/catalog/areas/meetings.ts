@@ -344,6 +344,6 @@ const roleLookups = (["webinars", "townhalls"] as const).map((kind): Resolution 
   return { ...candidate(organizer, template), kind: "selected", version: "v1.0", sourceId, siblings: [sibling],
     reason: "Documented organizer role value pinned in the closed path; delegated access only" };
 });
-export const resolutions: readonly Resolution[] = routine(reads);
-// Build-only proofs for the unregistered webinar and town hall reads.
+// Event evidence is independent of the pinned release selection.
 export const eventResolutions: readonly Resolution[] = [...routine(eventReadContracts), ...roleLookups];
+export const resolutions: readonly Resolution[] = [...routine(reads), ...eventResolutions];

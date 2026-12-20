@@ -1,4 +1,4 @@
-import { effectReceipt } from "./effect-receipt.ts";
+import { effectReceipt, receiptRevision } from "./effect-receipt.ts";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { parseUniqueJSON } from "@m365mcp/broker/src/body.ts";
@@ -415,6 +415,7 @@ function compile(teamsAction: TeamsChangeSpec["teamsAction"]) {
         "deletedDateTime", "lastEditedDateTime", "subject", "summary", "importance", "onBehalfOf", "policyViolation",
         "eventDetail", "hostedContents"]),
     preconditions: JSON.stringify({ guard: "teams", teamsAction, args, ids, consumes, destination, fields, status,
+      ...(status === 204 && { receiptRevision }),
       ...(r.visibility && { viewer: "self", requireHidden: r.action === "unhide" }), requiresRights, preflights }),
   });
   const guidance = Object.freeze(r.visibility ? {

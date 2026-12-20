@@ -4,7 +4,7 @@ import { actions, reviewedActions } from "../../../packages/graph/src/changes/ma
 import { reads } from "../../../packages/graph/src/reads/mail.ts";
 import { resolveSources, trustedChanges, trustedReads, verifyPrerequisites, type Resolution } from "../resolution.ts";
 import { classify, documentationSource, families, type Source } from "../families.ts";
-import { actionResolutions, area, resolutions, ruleResolution, sharedResolutions } from "./mail.ts";
+import { actionResolutions, area, groupResolutions, resolutions, ruleResolution, sharedResolutions } from "./mail.ts";
 
 function operation(method: string, path: string, pages: string[] = [], version = "beta") {
   const row: Source = {
@@ -114,7 +114,7 @@ test("Mail proofs use named own-mailbox GETs and preserve the documented Inbox a
   assert.equal(new Set(resolutions.map(proof => proof.sourceId)).size, resolutions.length);
   for (const proof of resolutions) {
     assert.ok(proof.kind !== "excluded");
-    if (proof.effect !== "read" || sharedResolutions.includes(proof)) continue;
+    if (proof.effect !== "read" || sharedResolutions.includes(proof) || groupResolutions.includes(proof)) continue;
     assert.equal(proof.method, "GET");
     assert.equal(proof.target, "me");
     assert.match(proof.path, /^\/me\//);
@@ -260,4 +260,25 @@ test("delegated Inbox proofs use checked identities and Mail.Read.Shared only", 
     ids.push(proof.transportId);
   }
   assert.deepEqual(ids, ["mail.shared.inbox", "mail.shared.messages", "mail.shared.message"]);
+});
+
+test("group mail proofs preserve the selected hierarchy and direct issuer on stable and beta pages", () => {
+  assert.equal(groupResolutions.length, 22);
+  for (const proof of groupResolutions) {
+    assert.ok(proof.kind === "selected" || proof.kind === "alternate");
+    assert.ok(resolutions.includes(proof));
+    assert.equal(proof.method, "GET");
+    assert.equal(proof.target, "groups");
+    assert.equal(proof.scope, "Group-Conversation.Read.All");
+    assert.equal(operation(proof.method, proof.path, [proof.documentation], proof.version)?.effect, "read");
+    assert.notEqual(proof.documentation, "conversation-get");
+    const { consumes, groupMailHelpers } = JSON.parse(proof.preconditions);
+    assert.deepEqual(consumes.groupId, { kind: "mail.group", from: ["mail.groups.memberships"] });
+    assert.equal(groupMailHelpers[0].authority, "mail.groups.memberships");
+    assert.equal(groupMailHelpers[0].path, "/me/memberOf");
+    assert.equal(groupMailHelpers[0].version, "v1.0");
+    assert.ok(groupResolutions.some(other => other.kind !== "excluded" && other.kind !== proof.kind &&
+      other.path === proof.path && other.projection === proof.projection && other.preconditions === proof.preconditions &&
+      other.transportId === proof.transportId && other.documentation === proof.documentation && other.scope === proof.scope));
+  }
 });

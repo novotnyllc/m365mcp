@@ -134,6 +134,7 @@ test("each selected colleague read retains its delegated permission and separate
     assert.match(proof.path, /^\/users\/\{user-id\}\//);
     const controls = JSON.parse(proof.preconditions);
     assert.equal(controls.sharedResource, "people");
+    assert.deepEqual(controls.sharedSelect, proof.path.includes("/profile/") ? ["allowedAudiences"] : undefined);
     assert.deepEqual(controls.consumes.userId, { kind: "people.member", from: ["people.directory.member"] });
     assert.equal(controls.sharedHelpers[0].authority, "people.directory.member");
     assert.equal(controls.sharedHelpers[0].scope, "User.Read.All");
@@ -177,4 +178,41 @@ test("directory exclusions stop on absent or changed read-only resource evidence
   assert.throws(() => assertEvidence(evidence), /changed organization contact inventory/);
   evidence.resourcePages.set("beta:resources/orgcontact.md", page.replace("read-only", "editable"));
   assert.throws(() => assertEvidence(evidence), /review organizational contact/);
+});
+
+test("unsupported contact photo deletion and administrator methods do not remove user tasks", () => {
+  const op = { kind: "operation", version: "v1.0", topic: "People", subgroup: "Photos", id: "fixture",
+    operationId: "me.contacts.DeletePhotoContent", method: "DELETE", path: "/me/contacts/{contact-id}/photo/$value",
+    documentation: [], grouped: [], scopes: [], selector: "me", unusual: false, body: false, parameters: [] } as const;
+  const photo = classify(area, op);
+  assert(photo?.status === "excluded");
+  assert.match(photo.evidence, /resources\/profilephoto/);
+  for (const change of [{ method: "GET" }, { method: "PUT" }, { path: "/me/photo/$value" }, { path: "/groups/{group-id}/photo/$value" },
+    { documentation: ["new-evidence"] }]) assert.notEqual(classify(area, { ...op, ...change })?.status, "excluded");
+  const manager = { ...op, operationId: "me.DeleteRefManager", path: "/me/manager/$ref" };
+  assert.equal(classify(area, manager)?.status, "excluded");
+  assert.notEqual(classify(area, { ...manager, method: "GET" })?.status, "excluded");
+  const tenant = { ...op, operationId: "copilot.settings.GetPeople", path: "/copilot/settings/people", method: "GET" };
+  assert.equal(classify(area, { ...tenant, version: "beta" })?.status, "excluded");
+  assert.notEqual(classify(area, tenant)?.status, "excluded");
+});
+
+test("self profile visibility reads use their own item route, grant and protected collection", () => {
+  for (const name of ["account", "addresses", "anniversaries", "notes", "webAccounts", "websites"]) {
+    const op = "people.profile." + name;
+    const list = resolutions.find(row => row.kind !== "excluded" && row.transportId === op);
+    const item = resolutions.find(row => row.kind !== "excluded" && row.transportId === op + ".visibility");
+    assert(list?.kind === "selected" && item?.kind === "selected");
+    for (const proof of [list, item]) {
+      assert.equal(proof.method, "GET");
+      assert.equal(proof.scope, "User.Read");
+      assert.equal(proof.target, "me");
+      assert.equal(proof.version, "beta");
+    }
+    assert.equal(list.path, "/me/profile/" + name);
+    assert(item.path.startsWith(list.path + "/{"));
+    assert.deepEqual(JSON.parse(list.preconditions).produces, { field: "id", kind: op });
+    assert.deepEqual(JSON.parse(item.preconditions).consumes, { entryId: { kind: op, from: [op] } });
+    assert.deepEqual(Object.keys(JSON.parse(item.projection)), ["id", "allowedAudiences", "lastModifiedDateTime"]);
+  }
 });

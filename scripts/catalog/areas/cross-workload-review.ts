@@ -6,6 +6,10 @@ import { reads } from "../../../packages/graph/src/reads/people.ts";
 import type { Resolution } from "../resolution.ts";
 import type { Area, Family, Rule, Source } from "../families.ts";
 
+import { groupMailProofs } from "./group-mail.proofs.ts";
+import { disposition } from "./cross-workload.evidence.ts";
+export { assertEvidence } from "./cross-workload.evidence.ts";
+
 const names = (words: string) => new Set(words.trim().split(/\s+/));
 
 // Review by navigation property, retaining the source selector and the complete hierarchy.
@@ -106,6 +110,8 @@ function classifyPath(row: Source, label: string): Family | undefined {
   const resource = navigation.length ? navigation.join(" / ") : root;
   const item = /\/\{[^/]+\}\/?$/.test(row.path) ? " item" : "";
   const family = { task: label + " · " + row.method + " " + resource + item, target, effect: action };
+  const outside = disposition(row);
+  if (outside) return exclude(family, outside.evidence, outside.reason);
   const pages = row.kind === "operation" ? row.documentation : [row.documentation];
   const evidence = pages.find(p => /^(?:intune-raimportcerts-|schemaextension-|directorysetting-|workplacesensordevice-|workplace-.*sensordevices|networkaccess-filteringpolicylink-)/.test(p));
   if (evidence) return exclude(family, evidence, "Device, schema or directory configuration is outside delegated productivity tasks.");
@@ -225,6 +231,7 @@ export const area: Area = {
 const lookup = reads.find(read => read.operation.op === "people.directory.lookup")?.transport;
 assert(lookup && lookup.path === "/users" && lookup.operationId === "users.user.ListUser");
 export const resolutions: readonly Resolution[] = [
+  ...groupMailProofs,
   {
     ...lookup, kind: "selected", sourceId: "v1.0:users.user.ListUser", transportId: lookup.id,
     siblings: [{

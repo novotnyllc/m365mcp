@@ -33,6 +33,15 @@ const pairs: readonly Review[] = [
   ["api/driveitem-search.md#GET /drives/{}/root/search(q='{}')", ["files.drive.root.search"],
     "e8f8442e39f4f94e5b0e9d29d6358727f360fd0e25fbb326b5465b447af21a4a",
     "Both document a drive-root search by q, select and top with nextLink paging. Preserve the drive reference, location and four metadata fields."],
+  ["me.GetNotes", ["mail.notes.get"],
+    "b27d50a8da4c8c62bd57a77a2b478598a66f96587d7baceccccf28eaac822cc3",
+    "Both note-get pages select a single note from the signed-in user's notes by protected ID and support the same metadata projection."],
+  ["me.notes.ListAttachments", ["mail.notes.attachments"],
+    "68df12f9aed0470ebabdf578880ee94fa18dbb41d74dbf3526153c0228d7e3d9",
+    "Both attachment collections support select under the same protected note. Request no top and preserve service-provided continuations."],
+  ["me.todo.lists.tasks.UpdateChecklistItems", ["tasks.todo.renameStep", "tasks.todo.checkStep"],
+    "12951871cedcc0657af4d773a55213b0e9920fa7c28e9539141e4feaeb0beb00",
+    "Both To Do routes reread the protected step and PATCH displayName or isChecked separately. Both return the updated step. Neither guarantees If-Match."],
   ["me.ListNotes", ["mail.notes.list"],
     "397ab7633b3d1e8f1e77ca267aeb40785d69c8256886eb92813868b2769a55fb",
     "Both list signed-in notes and document select, top and nextLink. Expose only a note reference, subject and last modification time."],
@@ -46,19 +55,19 @@ const pairs: readonly Review[] = [
     "58a7ac78582f4b634445995d4e5f9330337c3aa96c94ef0dadc59986d79830fb",
     "Named owned calendar, never shared. The protected calendar and two invitation choices are unchanged."],
   ["me.CreateContacts", ["people.contacts.create"],
-    "9ec1839ed111f08b72fad31d3301d1bcbd9be0093880a9aa7d1e498d7a4c9b41",
+    "afa9e7ce26f16cb5abb744e652f95113e48d58d28904397a60f3bcaaa3534513",
     "Default folder only. Both return the newly created contact for the given name and surname."],
   ["me.CreateContactFolders", ["people.contacts.createFolder"],
-    "4f5f44c14132dbb1aaf67f3262084c754bfb7eb0cf78f33ec96a4f412987e4ea",
+    "35a7f99e5100046960939ba7edf7895c03260183cd882f8bff5489d102ee2c06",
     "Top-level folder only, with display name and the created folder receipt."],
   ["me.CreateMailFolders", ["mail.folders.create"],
-    "b4212f43586a443bac7c842ecdf808f02f99b9d24f0d25b55959a98025746daa",
+    "c194b8eadd9c744f34520cc5740256b690d948ece6a367306e4d057b53562285",
     "Top-level mail folder with a display name and a created folder receipt. No custom parent or folder reclassification."],
   ["me.outlook.CreateMasterCategories", ["mail.categories.create"],
-    "9ed981348cd6ebb59f9da8b7a7a65a9ee72291e085edd1b7c71b7dc488625de4",
+    "0de99042e1bdfcc0ef40133d2fb33c32caa26152c75dfe85cc1a67b052329361",
     "Create one category with a display name and preset color. The same category object is returned."],
   ["me.outlook.UpdateMasterCategories", ["mail.categories.recolor"],
-    "0b9e401b12e2f326e2869743a604e40cd78986bb2c3b73936da1094db131f6b9",
+    "8c6b5f318913f3b2e1a4f8fd42d725fe8d00c20c871fc51cbd3963cf4e42153c",
     "Recheck the same protected category and change only its preset color. Both pages define the same 25 colors."],
   ["me.onenote.CreateNotebooks", ["onenote.createNotebook"],
     "2c0e8bddd078f635a4878842f074bdc4b31f50fe111500dd9dffb147b3ec23d6",
@@ -70,22 +79,22 @@ const pairs: readonly Review[] = [
     "b914d41c3be5b9e5dd0d39c8f28d68317a9d8f823eb3608133a532c07fed68ce",
     "Create only a named group within an owner-verified notebook and return that group."],
   ["me.todo.CreateLists", ["tasks.todo.createList"],
-    "6e9455ac1b84316b7c71037131e58125ad6fdd03c8ce8b4422984a681aa7d03d",
+    "d7f0b3afc3dd6bd916c1c14625c2eb08a50a3ac184a702001c2e5aec8f989990",
     "Create a personal list by display name. Differences in application permissions do not affect delegated access."],
   ["me.todo.lists.UpdateTasks", ["tasks.todo.renameTask", "tasks.todo.completeTask"],
-    "f3c9793aee6fa58bc9169940022bc4e5d268bbd2b4e7cab471c537d84c27a734",
+    "5d5d1ed4d3ab22438e33a6d92dc35c7006036a0ca2c7064fe74cb4e0c0dca1af",
     "Same list and task reread. Rename and literal completion are independent rights with distinct fields."],
   ["planner.CreateTasks", ["tasks.planner.createTask"],
-    "ad0ba463688a245ac68b9e59c075c5fb0843e8191661b1ae0c7e4e34f42d0254",
+    "60cb170c532804c0f76e8c1654e8a720cd9c9d22ef307b01d66d76724389db46",
     "Use the verified plan as parent. Supply only title, without bucket or assignee changes."],
   ["planner.CreateBuckets", ["tasks.planner.createBucket"],
-    "29fe781a0f3d12b460201e79b4921bac86fc741aea9398092224aee6e252e3f5",
+    "5f58b4a3c35e4766f0b448a7137e5b622e6542dd889f4673d94b53bc4e1bd024",
     "Same verified plan, name and fixed ordering hint. Return a bucket bound to the same plan."],
   ["planner.UpdateTasks", ["tasks.planner.renameTask", "tasks.planner.completeTask"],
-    "58b66f934612f2ecde6121792107355e084d20ef5bbbb5ae105ad91e95531520",
+    "89f87ff9edf1821d7153fd812d8f0778a1d51743e615d36a871b9b60fde4dc10",
     "Both require If-Match and return no content by default. Only title or fixed completion is approved, with separate grants."],
   ["planner.tasks.UpdateDetails", ["tasks.planner.addStep"],
-    "66b4b9092690a3533c19c90b27499abd9816cb249db4ecea9c3630f00c3eec4e",
+    "4ee9c92c21d2714cea2b69ec4d257c4e20bc9325a88c19289338158eaa9c24f6",
     "Read task and details separately. Both pages require the details ETag, allow checklist updates and default to no content. Rich text is outside this request."],
   ["sites.lists.CreateItems", ["sharepoint.items.create"],
     "ca2dccad57c5af7221be3ee17fe8de4df06a1cf24dc9cbfa1ead12f52110f0f6",
@@ -95,10 +104,15 @@ const pairs: readonly Review[] = [
     "Both document the fields endpoint and If-Match. Verify the generic list, text column and item before changing Title alone."],
 ];
 
-// The beta notes collection is documented without a generated operation.
+const notes = new Map([
+  ["me.ListNotes", "beta:api/user-list-notes.md#GET /me/notes"],
+  ["me.GetNotes", "beta:api/note-get.md#GET /me/notes/{}"],
+  ["me.notes.ListAttachments", "beta:api/note-list-attachments.md#GET /me/notes/{}/attachments"],
+]);
+// These beta notes routes are documented without generated operations.
 // Keep the actual page key rather than inventing a beta operation ID.
 function alternateId(operation: string) {
-  return operation === "me.ListNotes" ? "beta:api/user-list-notes.md#GET /me/notes" : "beta:" + operation;
+  return notes.get(operation) ?? "beta:" + operation;
 }
 
 export function reviewedVersions(groups: ReturnType<typeof families>, decisions: Decision[],
@@ -122,7 +136,7 @@ export function reviewedVersions(groups: ReturnType<typeof families>, decisions:
       const request = template(t.method, t.path);
       assert(t.version === "v1.0" && t.method === "GET" && t.effect === "read" && (a.source.kind === "documentation"
           ? t.operationId === a.source.id && a.source.documentation === t.documentation && a.source.request === request
-          : operation === "me.ListNotes" && a.source.operationId === operation && a.source.path === t.path &&
+          : notes.has(operation) && a.source.operationId === operation && a.source.path === t.path &&
             a.source.method === t.method && a.source.documentation.includes(t.documentation)) &&
         b.source.documentation === t.documentation && b.source.request === request &&
         a.group === b.group && a.group.status === "review" && [a.source, b.source].every(s => {
