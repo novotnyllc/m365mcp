@@ -203,3 +203,58 @@ test("timestamp predicates require ISO values and compare instants across offset
   assert.throws(() => step.project({ created: "2026-01-02T00:00:00Z" }), { code: "provider_error" });
   assert.throws(() => date.plan({ ...date.operation.example, before: "today" }), { code: "invalid_arguments" });
 });
+
+test("typed Teams thread paths retain parent checks even with no select", async t => {
+  const chatId = "19:meeting_A-_9@thread.v2";
+  const channelId = "19:opaque@thread.tacv2";
+  const chat = { ...list, path: "/chats/{chat-id}/messages", target: "chats", args: { chatId: "teamsChatId" },
+    ids: { "chat-id": "chatId" }, example: { chatId }, fields: { id: "id", subject: { optional: { nullable: "string" } } },
+    skipSelect: true, filter: undefined, matchArgs: { chatId: "chatId" } } as const;
+  const contract = defineRead(chat);
+  let next = "https://graph.microsoft.com/beta/chats/" + chatId + "/messages?$top=5&$skiptoken=abc";
+  let actual = chatId;
+  const { reader, grant, calls } = fixture(t, contract, req => Response.json({
+    value: [{ id: "1", chatId: actual, private: "PRIVATE" }], "@odata.nextLink": req.url === next ? undefined : next,
+  }));
+  for (const bad of [channelId, "19:../../@thread.v2", "19:%2f@thread.v2", chatId + "?x", "opaque"]) {
+    await assert.rejects(reader.read(grant, list.op, { chatId: bad }), { code: "invalid_arguments" });
+  }
+  assert.match(contract.operation.js, /subject\?:/);
+  const page = await reader.read(grant, list.op, { chatId });
+  assert.deepEqual(page, { items: [{ id: "1" }], complete: false, cursor });
+  assert.equal(calls[0]?.url, "https://graph.microsoft.com/beta/chats/19%3Ameeting_A-_9%40thread.v2/messages?%24top=5");
+  await reader.read(grant, list.op, { chatId }, cursor);
+  assert.equal(calls[1]?.url, next);
+  const valid = next;
+  for (next of [valid.replace(":", "%3a"), valid.replace(chatId, channelId), valid.replace("$top=5&", "")]) {
+    await assert.rejects(reader.read(grant, list.op, { chatId }), { code: "provider_error" });
+  }
+  actual = "19:other@thread.v2";
+  next = valid;
+  await assert.rejects(reader.read(grant, list.op, { chatId }), { code: "provider_error" });
+  const channel = defineRead({ ...chat, args: { chatId: "teamsChannelId" }, skipSelect: undefined,
+    fields: { id: "teamsChannelId" }, matchArgs: { "channelIdentity.channelId": "chatId" }, example: { chatId: channelId } });
+  const step = channel.plan({ chatId: channelId });
+  assert.equal(step.url.searchParams.get("$select"), "id,channelIdentity");
+  assert.deepEqual(step.project({ id: channelId, channelIdentity: { channelId } }), { id: channelId });
+  assert.throws(() => step.project({ id: channelId, channelIdentity: { channelId: "other" } }), { code: "provider_error" });
+  assert.throws(() => step.project({ id: chatId, channelIdentity: { channelId } }), { code: "provider_error" });
+});
+
+test("queryless pages have a hard row bound and can pin one continuation spelling", async t => {
+  const contract = defineRead({ ...list, fields: { id: "id" }, args: { listId: "id" }, example: { listId: "A" },
+    filter: undefined, skipTop: true, skipSelect: true, pagingKey: "$skipToken" });
+  const first = "https://graph.microsoft.com/beta/me/lists/A/rows";
+  let count = 11;
+  let key = "$skipToken";
+  const { reader, grant, calls } = fixture(t, contract, () => Response.json({
+    value: Array(count).fill(row), "@odata.nextLink": first + "?" + key + "=abc",
+  }));
+  await assert.rejects(reader.read(grant, list.op, { listId: "A", limit: 1 }), { code: "invalid_arguments" });
+  await assert.rejects(reader.read(grant, list.op, { listId: "A" }), { code: "too_large" });
+  assert.equal(calls[0]?.url, first);
+  count = 10;
+  assert.equal((await reader.read(grant, list.op, { listId: "A" })).cursor, cursor);
+  key = "$skiptoken";
+  await assert.rejects(reader.read(grant, list.op, { listId: "A" }), { code: "provider_error" });
+});
