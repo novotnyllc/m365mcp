@@ -2,6 +2,10 @@ import { defineRead, type ReadContract } from "../contracts.ts";
 
 const own = { source: "Outlook", target: "me", method: "GET", effect: "read", version: "v1.0", revision: "1" } as const;
 const settings = { ...own, scope: "MailboxSettings.Read" } as const;
+const preference = {
+  ...settings, topic: "mail.settings", documentation: "user-get-mailboxsettings", paging: "single", example: {}, skipSelect: true,
+} as const;
+const instant = { nullable: { dateTime: "string", timeZone: "string" } } as const;
 const notes = { ...own, scope: "ShortNotes.Read", topic: "mail.notes" } as const;
 const text = { nullable: "string" } as const;
 const flag = { nullable: "boolean" } as const;
@@ -31,6 +35,13 @@ export const reads: readonly ReadContract[] = [
     paging: "single", fields: {
       id: "id", subject: text, createdDateTime: text, lastModifiedDateTime: text, categories: ["string"], hasAttachments: flag,
     },
+  }),
+  defineRead({
+    ...notes, ...note, op: "mail.notes.attachments", path: "/me/notes/{note-id}/attachments",
+    operationId: "me.notes.ListAttachments", documentation: "note-list-attachments",
+    label: { en: "List Outlook note attachments", es: "Ver adjuntos de una nota de Outlook", ja: "Outlook メモの添付一覧" },
+    terms: "notes attachments notas adjuntos メモ 添付", description: "List attachment names, types, sizes and inline status for one Outlook note.",
+    paging: "page", skipTop: true, fields: attachment,
   }),
   defineRead({
     ...settings, op: "mail.categories.list", topic: "mail.categories", path: "/me/outlook/masterCategories",
@@ -89,12 +100,22 @@ export const reads: readonly ReadContract[] = [
     },
   }),
   defineRead({
+    ...own, ...folder, op: "mail.folders.operations", topic: "mail.folders", version: "beta", scope: "Mail.Read",
+    path: "/me/mailFolders/{mailFolder-id}/operations", operationId: "me.mailFolders.ListOperations",
+    documentation: "mailfolder-list-operations",
+    label: { en: "List folder operation statuses", es: "Ver operaciones de carpeta", ja: "フォルダー操作の状態一覧" },
+    terms: "progress folder operations progreso carpeta operaciones 進捗 フォルダー 操作",
+    description: "Check the status of long-running operations for one mail folder.",
+    paging: "page", skipTop: true, skipSelect: true, fields: { id: "id", status: "string" },
+  }),
+  defineRead({
     ...own, ...inFolder, op: "mail.folders.message", topic: "mail.folders", scope: "Mail.ReadBasic",
     path: "/me/mailFolders/{mailFolder-id}/messages/{message-id}", operationId: "me.mailFolders.GetMessages", documentation: "message-get",
     label: { en: "Check a message in a folder", es: "Consultar un mensaje de una carpeta", ja: "フォルダー内のメッセージを確認" },
     terms: "message status folder mensaje estado carpeta フォルダー メッセージ 状態",
     description: "Read the subject, categories, read state and draft status of one message in a folder.",
-    paging: "single", fields: { id: "id", subject: text, categories: ["string"], isRead: flag, isDraft: flag },
+    paging: "single", matchArgs: { parentFolderId: "folderId" },
+    fields: { id: "id", subject: text, categories: ["string"], isRead: flag, isDraft: flag },
   }),
   defineRead({
     ...own, ...message, op: "mail.messages.status", topic: "mail.messages", scope: "Mail.Read", version: "beta",
@@ -105,11 +126,36 @@ export const reads: readonly ReadContract[] = [
     paging: "single", fields: { id: "id", isRead: flag, isDraft: flag, hasAttachments: flag, unsubscribeEnabled: flag },
   }),
   defineRead({
+    ...own, op: "mail.focused.overrides", topic: "mail.focused", scope: "Mail.Read",
+    path: "/me/inferenceClassification/overrides", operationId: "me.inferenceClassification.ListOverrides",
+    documentation: "inferenceclassification-list-overrides",
+    label: { en: "List Focused Inbox overrides", es: "Ver excepciones de la bandeja Prioritarios", ja: "優先受信トレイの例外一覧" },
+    terms: "focused inbox overrides prioritarios excepciones 優先 受信トレイ 例外",
+    description: "List sender addresses and how your Focused Inbox classifies those senders.",
+    paging: "page", example: { limit: 5 }, fields: { id: "id", classifyAs: text, senderEmailAddress: { nullable: { address: text } } },
+  }),
+  defineRead({
     ...settings, op: "mail.settings.locale", topic: "mail.settings", path: "/me/mailboxSettings",
     operationId: "me.GetMailboxSettings", documentation: "user-get-mailboxsettings",
     label: { en: "Read mailbox regional settings", es: "Ver la configuración regional del buzón", ja: "メールボックスの地域設定を表示" },
     terms: "locale timezone language idioma zona_horaria 地域 タイムゾーン 言語",
     description: "Read your mailbox locale, time zone and date and time formats.",
     paging: "single", example: {}, fields: { language: { nullable: { locale: text } }, timeZone: text, dateFormat: text, timeFormat: text },
+  }),
+  defineRead({
+    ...preference, op: "mail.settings.hours", path: "/me/mailboxSettings/workingHours",
+    operationId: "v1.0:api/user-get-mailboxsettings.md#GET /me/mailboxSettings/workingHours",
+    label: { en: "Read working hours", es: "Ver horario laboral", ja: "勤務時間を確認" },
+    terms: "working days hours horario laboral días 勤務時間 曜日",
+    description: "Read your configured working days, local hours and time zone name.",
+    fields: { daysOfWeek: ["string"], startTime: "string", endTime: "string", timeZone: { name: "string" } },
+  }),
+  defineRead({
+    ...preference, op: "mail.settings.replies", path: "/me/mailboxSettings/automaticRepliesSetting",
+    operationId: "v1.0:api/user-get-mailboxsettings.md#GET /me/mailboxSettings/automaticRepliesSetting",
+    label: { en: "Check automatic reply status", es: "Ver estado de respuestas automáticas", ja: "自動応答の状態を確認" },
+    terms: "automatic replies out of office respuestas automáticas ausencia 自動応答 不在",
+    description: "Check the automatic reply setting and schedule. Reply text is discarded.",
+    fields: { status: "string", scheduledStartDateTime: instant, scheduledEndDateTime: instant },
   }),
 ];

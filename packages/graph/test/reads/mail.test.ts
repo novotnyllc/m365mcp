@@ -12,13 +12,14 @@ const folderId = "F=";
 const messageId = "M=";
 const settings = "MailboxSettings.Read";
 const notes = "ShortNotes.Read";
-type Example = [op: string, scope: string, path: string, args: Record<string, unknown>, row: Record<string, unknown>, page?: boolean];
+type Example = [op: string, scope: string, path: string, args: Record<string, unknown>, row: Record<string, unknown>, page?: boolean | "provider"];
 const cases: Example[] = [
   ["mail.notes.list", notes, "v1.0/me/notes", {}, note, true],
   ["mail.notes.get", notes, "v1.0/me/notes/N%3D", { noteId: note.id }, {
     id: note.id, subject: note.subject, createdDateTime: null, lastModifiedDateTime: note.lastModifiedDateTime,
     categories: ["Travel"], hasAttachments: true,
   }],
+  ["mail.notes.attachments", notes, "v1.0/me/notes/N%3D/attachments", { noteId: note.id }, attachment, "provider"],
   ["mail.categories.list", settings, "v1.0/me/outlook/masterCategories", {}, category, true],
   ["mail.categories.get", settings, "v1.0/me/outlook/masterCategories/" + category.id, { categoryId: category.id }, category],
   ["mail.rules.list", settings, "v1.0/me/mailFolders/inbox/messageRules", {}, rule, true],
@@ -29,12 +30,23 @@ const cases: Example[] = [
   ["mail.folders.get", "Mail.ReadBasic", "beta/me/mailFolders/F%3D", { folderId }, {
     id: folderId, displayName: "Inbox", wellKnownName: "inbox", isHidden: false, childFolderCount: 2, totalItemCount: 12, unreadItemCount: 3,
   }],
+  ["mail.folders.operations", "Mail.Read", "beta/me/mailFolders/F%3D/operations", { folderId },
+    { id: "4a9c8bee-4771-4a30-aafe-ea4221cab9e9", status: "running" }, "provider"],
   ["mail.folders.message", "Mail.ReadBasic", "v1.0/me/mailFolders/F%3D/messages/M%3D", { folderId, messageId },
     { id: messageId, subject: null, categories: ["Travel"], isRead: false, isDraft: false }],
   ["mail.messages.status", "Mail.Read", "beta/me/messages/M%3D", { messageId },
     { id: messageId, isRead: false, isDraft: false, hasAttachments: true, unsubscribeEnabled: true }],
+  ["mail.focused.overrides", "Mail.Read", "v1.0/me/inferenceClassification/overrides", {},
+    { id: "overrideId", classifyAs: "focused", senderEmailAddress: { address: "pat@example.test" } }, true],
   ["mail.settings.locale", settings, "v1.0/me/mailboxSettings", {},
     { language: { locale: "es-ES" }, timeZone: "UTC", dateFormat: "d/M/yyyy", timeFormat: "HH:mm" }],
+  ["mail.settings.hours", settings, "v1.0/me/mailboxSettings/workingHours", {}, {
+    daysOfWeek: ["monday", "friday"], startTime: "08:00:00", endTime: "17:00:00", timeZone: { name: "UTC" },
+  }],
+  ["mail.settings.replies", settings, "v1.0/me/mailboxSettings/automaticRepliesSetting", {}, {
+    status: "scheduled", scheduledStartDateTime: { dateTime: "2026-01-01T00:00:00", timeZone: "UTC" },
+    scheduledEndDateTime: { dateTime: "2026-01-03T00:00:00", timeZone: "UTC" },
+  }],
 ];
 
 test("each candidate covers an independent read and has a closed discovery example", () => {
@@ -72,13 +84,16 @@ for (const [op, scope, path, args, expected, page] of cases) {
       body: { content: "PRIVATE" }, bodyPreview: "PRIVATE", contentBytes: "PRIVATE", actions: { forwardTo: ["PRIVATE"] },
       conditions: { fromAddresses: ["PRIVATE"] }, unsubscribeData: ["PRIVATE"], internetMessageHeaders: ["PRIVATE"],
       attachments: ["PRIVATE"], automaticRepliesSetting: { externalReplyMessage: "PRIVATE" },
-      language: { locale: "es-ES", displayName: "PRIVATE" },
+      language: { locale: "es-ES", displayName: "PRIVATE" }, resourceLocation: "https://example.test/private",
+      externalReplyMessage: "<html>PRIVATE</html>", internalReplyMessage: "PRIVATE", externalAudience: "PRIVATE",
+      ...(op === "mail.settings.hours" && { timeZone: { name: "UTC", standardOffset: "PRIVATE" } }),
+      senderEmailAddress: { address: "pat@example.test", name: "PRIVATE" },
     };
     t.mock.method(globalThis, "fetch", async (req: Request) => {
       calls.push(req);
       return Response.json(page ? { value: [row] } : row);
     });
-    const input = page ? { ...args, limit: 3 } : args;
+    const input = page === true ? { ...args, limit: 3 } : args;
     const sibling = reads.filter(r => r.operation.op !== op).map(r => r.right);
     await assert.rejects(reader.read({ ...grant, rights: sibling }, op, input), { code: "unavailable" });
     await assert.rejects(reader.read({ ...grant, rights: [{ ...entry.right, scopes: ["Notes.Read"] }] }, op, input),
@@ -99,8 +114,15 @@ for (const [op, scope, path, args, expected, page] of cases) {
     assert.equal(request.redirect, "manual");
     const url = new URL(request.url);
     assert.equal(url.origin + url.pathname, "https://graph.microsoft.com/" + path);
-    assert.deepEqual(Object.fromEntries(url.searchParams), {
-      $select: Object.keys(expected).join(","), ...(page && { $top: "3" }),
+    const selected = Object.keys(expected);
+    if (op === "mail.folders.message") {
+      selected.push("parentFolderId");
+      assert.throws(() => entry.plan(args).project({ ...row, parentFolderId: "OTHER" }), { code: "provider_error" });
+    }
+    if (page === "provider") assert.throws(() => entry.plan({ ...args, limit: 1 }), { code: "invalid_arguments" });
+    const queryless = ["mail.folders.operations", "mail.settings.hours", "mail.settings.replies"].includes(op);
+    assert.deepEqual(Object.fromEntries(url.searchParams), queryless ? {} : {
+      $select: selected.join(","), ...(page === true && { $top: "3" }),
     });
     if (!page && expected.id) {
       assert.throws(() => entry.plan(args).project({ ...row, id: "OTHER" }), { code: "provider_error" });
