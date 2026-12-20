@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { groupMailSpecs } from "../../packages/graph/src/group-mail.ts";
+import { groupDirectorySpecs, groupMailSpecs } from "../../packages/graph/src/group-mail.ts";
 import type { sharedMailEvidence } from "./resolution-shared-mail.ts";
 
 const authority = "mail.groups.memberships";
@@ -13,7 +13,7 @@ const planner = {
   fields: { title: "string", createdDateTime: { nullable: "string" } },
   consumes: { groupId: { kind: "mail.group", from: [authority] } }, matchArgs: { "container.containerId": "groupId" },
 };
-const consumers = [...mail, planner];
+const consumers = [...mail, ...groupDirectorySpecs(), planner];
 
 // Direct membership can establish the group selector only. Each child still
 // needs an independent source, grant, parent chain and projection.
@@ -47,6 +47,7 @@ export const membershipEvidence: typeof sharedMailEvidence = (t, source, registr
   assert.deepEqual(JSON.parse(t.projection), route.fields);
   assert.deepEqual(p, { args: route.args, ids: route.ids, consumes: route.consumes, groupMail: true,
     ...("produces" in route && { produces: route.produces }), ...("skipTop" in route && { skipTop: route.skipTop }),
+    ...(t.id === "mail.groups.summary" && { groupMailSelect: ["groupTypes"] }),
     ...(route === planner && { taskContainer: "basicGroup" }),
     ...("matchArgs" in route && { matchArgs: route.matchArgs }),
     groupMailHelpers: [{ operationId: "me.ListMemberOf", method: "GET", version: "v1.0", path: "/me/memberOf",
