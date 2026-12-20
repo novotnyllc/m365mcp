@@ -2,6 +2,8 @@
 
 Treat M365, Scope Ferry and the private fixture as separate deployments. Keep a private inventory of the account, zone, Worker IDs, active versions, approved code and config digests, SQLite namespaces and migration tags, client and resource IDs, key IDs, policy revisions and rollback targets. Keep secret values in the secret manager. Review every change against the current deployment and the [security contacts](../SECURITY.md).
 
+For a [single-member read deployment](individual-consent.md), keep invitations limited to the verified member and preserve read-only `approved` scopes and rights on updates and rollback. Retain the qualified `reviewed` response ceiling for renewal. Recheck externally granted permissions as that member with `--verify-consent --consent individual-read` after authorization changes. Keep writes and JavaScript disabled. Never widen directory consent to recover a failed check.
+
 ## Publish a reviewed version
 
 Use the [deployment environment and secret pipe](deploy.md#supply-bindings-once-per-version). Recheck the selected account, Worker name, configuration path and secret item together. Freeze concurrent changes. Verify the existing deployment, live routes and namespace identities before uploading. Keep any restriction already in force. Do not upload a policy that silently restores old invitations or approvals.
@@ -37,7 +39,7 @@ For the brokers, send a clean request to the protected-resource metadata endpoin
 
 - Freeze new enrollment by halting invitation changes. Existing invitees can still authorize. To stop their access too, withdraw the affected invitations and activate the new policy.
 - Remove effectful rights such as `fixture.write` while retaining only reviewed reads. Verify denial before dispatch and confirm the read control still works.
-- For a build with guest execution, disable guest admission and remove the loader from the reviewed serving config. Check direct reads separately. If isolated shutdown cannot be verified, suspend the installation.
+- To suspend M365 programs, withdraw `mail.programs`, remove the `LOADER` binding and omit `PROGRAMS_VERIFIED`. Activate the restricted policy. Check direct reads separately. If isolated shutdown cannot be verified, suspend the installation.
 
 ## Monitor privately
 
@@ -59,6 +61,6 @@ Recheck live rates and the account's existing consumption before launch. The [Wo
 | SQLite rows written | 50 million | 1 per million |
 | SQLite storage | 5 GB-month | 0.20 per GB-month |
 
-[Dynamic Workers](https://developers.cloudflare.com/dynamic-workers/pricing/) require Paid. Each distinct ID and code combination counts once per day. The first 1,000 creations per month are included, then USD 0.002 each. With the full allowance available, 10,000 distinct creations add USD 18 before other usage. CPU and requests also consume Workers allowances. Keep guest execution disabled without a reviewed loader, isolation evidence and enforced admission limits. Never change plans or increase limits automatically.
+[Dynamic Workers](https://developers.cloudflare.com/dynamic-workers/pricing/) require Paid. Each distinct ID and code combination counts once per day. The first 1,000 creations per month are included, then USD 0.002 each. With the full allowance available, 10,000 distinct creations add USD 18 before other usage. CPU and requests also consume Workers allowances. The default M365 config omits the loader. For separately approved [program execution](programs.md#qualify-a-private-deployment), require deployed synthetic isolation checks before setting `PROGRAMS_VERIFIED` to `"true"`. Set `PROGRAMS_MONTHLY_LIMIT` to a decimal string from `"1"` to `"1000"`. The SQLite counter covers the whole deployment per UTC month, including failed launches. Other deployments can consume the shared allowance. Never change plans or increase limits automatically.
 
 Each broker uses one named authority. Watch for contention and storage growth even below account allowances. The M365 mail transport limits each mailbox to four concurrent requests and a 10,000-request window using minute buckets. Respect provider throttling and retry delays. These checks do not cap total spend. Count failed requests and retries too. Set a private spending ceiling and review threshold. Reduce invitations, narrow enabled rights or suspend access before exhaustion. Use reviewed edge rate limits and CPU limits where available. Test that authorization callbacks, revocation and recovery still work under those controls.

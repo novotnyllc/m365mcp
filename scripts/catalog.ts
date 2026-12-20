@@ -1,15 +1,16 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { documentationSource, families, type Area, type Evidence, type Source } from "./catalog/families.ts";
 import { scope } from "./catalog/scope.ts";
 import { reference, reconcile, template, verbs, type Omission } from "./catalog/docs.ts";
 import { report, type Row, type Gap } from "./catalog/report.ts";
 import { JSON_SCHEMA, load } from "js-yaml";
 
-const versions = ["v1.0", "beta"];
+const versions = ["v1.0", "beta"] as const;
 type Selection = {
   purpose: "mail" | "sign-in" | "mail-effect";
   scope?: string;
@@ -27,7 +28,7 @@ type Policy = {
 };
 type Pin = { sha256: string; blob?: string };
 const lock: Policy & {
-  metadata: Record<string, Pin>;
+  metadata: Record<"v1.0" | "beta", Pin> & { commit: string };
   docs: Pin & { commit: string; permissions: string; permissionsBlob: string };
   inventory: unknown;
 } = JSON.parse(readFileSync(join(import.meta.dirname, "../packages/graph/openapi.lock"), "utf8"));
@@ -97,6 +98,7 @@ const pathProperties = new Set(["description", "summary", "parameters", "servers
 export function inventory(
   version: string, yaml: string, pages: Map<string, string>, policy: Policy,
   emit: (row: object) => void, includes = new Map<string, string>(), rows: Row[] = [], gaps: Gap[] = [],
+  pendingSources?: Evidence,
 ) {
   const document = object(load(yaml, { schema: JSON_SCHEMA }));
   assert.equal(object(document.info).version, version);
@@ -151,7 +153,16 @@ export function inventory(
       rows.push(row);
       const parameters = [object(item).parameters, object(operation).parameters].flatMap(value =>
         Array.isArray(value) ? value.map(p => object(p).name ?? object(p).$ref) : []);
-      emit({ ...row, purpose: allow?.purpose, documentation: evidence, parameters, body: Boolean(object(operation).requestBody) });
+      const body = Boolean(object(operation).requestBody);
+      emit({ ...row, purpose: allow?.purpose, documentation: evidence, parameters, body });
+      if (pendingSources && status === "review") {
+        assert(parameters.every(p => typeof p === "string"), "invalid parameter evidence");
+        pendingSources.sources.push({
+          id: version + ":" + operationId, kind: "operation", version, method, path, operationId,
+          topic, subgroup, grouped, selector: row.selector, unusual: row.unusual, scopes: row.scopes,
+          documentation: evidence, parameters, body,
+        });
+      }
     }
   }
   assert.equal(counts.allow, selected.length, "missing or duplicate selected route");
@@ -174,7 +185,11 @@ export function inventory(
     if (requests.size) unmatched += missing.length;
     advisory += hints.length;
     pendingDocs += pending.length;
-    for (const gap of pending) gaps.push({ topic: gap.topic, subgroup: gap.subgroup, scopes });
+    pendingSources?.pageScopes.set(version + ":api/" + slug + ".md", scopes);
+    for (const gap of pending) {
+      gaps.push({ topic: gap.topic, subgroup: gap.subgroup, scopes });
+      pendingSources?.sources.push(documentationSource(version, slug, scopes, gap));
+    }
     for (const s of selected.filter(s => s.documentation === slug)) {
       if (s.scope) assert(scopes.includes(s.scope), "missing delegated scope in " + slug);
       assert(requests.has(template(s.method, s.path)), "missing documented request in " + slug);
@@ -198,7 +213,30 @@ export function requireCoverage(summaries: { review: number; pendingDocs: number
   assert(summaries.length && summaries.every(s => s.review === 0 && s.pendingDocs === 0), "coverage review incomplete");
 }
 
-function check(stable: string, beta: string, archive: string, mode?: string) {
+// Pin the exact review set separately. A broad rule must not silently absorb a new route.
+export function sourceDigest(sources: readonly Source[]) {
+  return sha256(JSON.stringify(sources.map(source => JSON.stringify(source, canonical)).sort()));
+}
+
+async function familyReport({ sources, pageScopes }: Evidence) {
+  const digest = sourceDigest(sources);
+  assert.equal(digest, "901aefaa71ac765b6c8dba8302ccc931ef6ecf46ad7493e7733483db32d3c424",
+    "pending sources changed, review family membership");
+  const dir = join(import.meta.dirname, "catalog/areas");
+  const files = existsSync(dir) ? readdirSync(dir).filter(name => /^[a-z-]+\.ts$/.test(name)) : [];
+  const areas: Area[] = [];
+  for (const file of files.sort()) {
+    const { area }: { area: Area } = await import("./catalog/areas/" + file);
+    assert.equal(file, area.topic.toLowerCase().replaceAll(" ", "-") + ".ts", "area topic mismatch");
+    areas.push(area);
+  }
+  return {
+    metadata: lock.metadata.commit, docs: lock.docs.commit, digest, pageScopes: Object.fromEntries(pageScopes),
+    families: families(areas, sources),
+  };
+}
+
+async function check(stable: string, beta: string, archive: string, mode?: string) {
   const dir = mkdtempSync(join(tmpdir(), "graph-catalog-"));
   try {
     const root = "microsoft-graph-docs-contrib-" + lock.docs.commit;
@@ -211,10 +249,11 @@ function check(stable: string, beta: string, archive: string, mode?: string) {
     assert.equal(blob(readFileSync(join(dir, permissions))), lock.docs.permissionsBlob);
     for (const path of identity.keys()) assert(lock.selected.some(s => s.path === path), "missing sign-in selection");
     assert.equal(lock.selected.filter(s => s.purpose === "mail-effect").length, mailEffects.size, "missing mail effect");
-    assert(lock.selected.every(s => versions.includes(s.version)), "unrecognized selection version");
-    assert(lock.omissions?.every(s => versions.includes(s.version)), "unrecognized exception version");
+    assert(lock.selected.every(s => versions.some(v => v === s.version)), "unrecognized selection version");
+    assert(lock.omissions?.every(s => versions.some(v => v === s.version)), "unrecognized exception version");
     const rows: Row[] = [];
     const listing: object[] = [];
+    const evidence: Evidence | undefined = mode === "--families" ? { sources: [], pageScopes: new Map() } : undefined;
     const gaps: Gap[] = [];
     const results = versions.map(version => {
       const tableDir = join(dir, tables(version));
@@ -228,12 +267,13 @@ function check(stable: string, beta: string, archive: string, mode?: string) {
       const bytes = verify(readFileSync(version === "beta" ? beta : stable), pin);
       return [version, inventory(version, bytes.toString(), pages, lock, row => {
         if (mode === "--inventory") listing.push(row);
-      }, includes, rows, gaps)] as const;
+      }, includes, rows, gaps, evidence)] as const;
     });
     const summary = Object.fromEntries(results);
     console.error(JSON.stringify(summary, null, 2));
     assert.deepEqual(summary, lock.inventory, "catalog drift requires review");
     for (const row of listing) console.log(JSON.stringify(row));
+    if (evidence) console.log(JSON.stringify(await familyReport(evidence)));
     if (mode === "--summary") console.log(JSON.stringify(report(rows, gaps), null, 2));
     if (mode === "--coverage") requireCoverage(Object.values(summary));
   } finally {
@@ -243,7 +283,7 @@ function check(stable: string, beta: string, archive: string, mode?: string) {
 
 if (import.meta.main) {
   const [stable, beta, archive, mode, ...extra] = process.argv.slice(2);
-  assert(stable && beta && archive && !extra.length && (!mode || mode === "--inventory" || mode === "--summary" || mode === "--coverage"),
-    "node scripts/catalog.ts <v1.0.yaml> <beta.yaml> <docs.tar.gz> [--inventory|--summary|--coverage]");
-  check(stable, beta, archive, mode);
+  assert(stable && beta && archive && !extra.length && (!mode || ["--inventory", "--summary", "--coverage", "--families"].includes(mode)),
+    "node scripts/catalog.ts <v1.0.yaml> <beta.yaml> <docs.tar.gz> [--inventory|--summary|--coverage|--families]");
+  await check(stable, beta, archive, mode);
 }
