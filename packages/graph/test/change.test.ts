@@ -365,13 +365,17 @@ test("settings preflight cannot enable an Inbox rule or widen the grant", async 
     ids: { "messageRule-id": "ruleId" }, consumes: { ruleId: { kind: "mail.rule", from: ["mail.rules.get"] } },
     example: { ruleId: "abc", isEnabled: false } } as const;
   const { args, grant, reader, plan, contract, calls } = await fixture(t, spec,
-    ...[false, true, false].map(isEnabled => Response.json({ ...row, isEnabled })));
+    ...[{ isEnabled: false }, { isReadOnly: true }, { hasError: true }, { hasError: undefined }, {}, { isEnabled: false }].map(extra =>
+      Response.json({ ...row, isEnabled: true, hasError: false, isReadOnly: false, ...extra })));
   assert.throws(() => contract.plan(grant, { ...args, isEnabled: true }, reader));
   assert.throws(() => defineChange({ ...spec, preflight: { ...spec.preflight, scope: "Mail.Read" } }));
-  await assert.rejects(plan().review());
+  for (let i = 0; i < 4; i++) await assert.rejects(plan().review());
   const change = plan();
-  assert.equal((await change.prepare(await change.review(), "synthetic")()).status, "Completed");
-  assert.deepEqual(await calls[2]?.json(), { isEnabled: false });
+  const approved = await change.review();
+  assert.doesNotMatch(JSON.stringify(approved.fields), /hasError|isReadOnly/);
+  assert.match(calls[0]?.url ?? "", /isReadOnly%2ChasError/);
+  assert.equal((await change.prepare(approved, "synthetic")()).status, "Completed");
+  assert.deepEqual(await calls[5]?.json(), { isEnabled: false });
 });
 
 test("a master category change binds the exact reviewed palette entry", async t => {
