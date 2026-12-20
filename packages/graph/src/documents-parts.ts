@@ -4,6 +4,7 @@ import { bounded, requirePart, type Parts } from "./documents-archive.ts";
 export const office = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 export const rels = "http://schemas.openxmlformats.org/package/2006/relationships";
 export const types = "http://schemas.openxmlformats.org/package/2006/content-types";
+const vml = "urn:schemas-microsoft-com:vml";
 export const word = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 export const slides = "http://schemas.openxmlformats.org/presentationml/2006/main";
 export const drawing = "http://schemas.openxmlformats.org/drawingml/2006/main";
@@ -188,10 +189,13 @@ export function inspect(kind: DocumentKind, parts: Parts) {
       const refs = relationships(owner, content, parts);
       if (owner === root) links = refs;
     } else {
-      // Word style inheritance is outside this reader. A hidden property in a
-      // separate part can change body visibility, even through a base style.
       walk(content, ({ tag }) => {
-        if (kind === "docx" && name !== root) requirePart(!hiddenWordProperty(tag));
+        if (kind !== "docx") return;
+        // VML style and group inheritance can hide otherwise ordinary runs.
+        // Template settings can carry harmless v:ext attributes without shapes.
+        requirePart(tag.uri !== vml && !(tag.uri === word && tag.local === "pict"));
+        // A hidden property in a separate part can affect a derived style.
+        if (name !== root) requirePart(!hiddenWordProperty(tag));
       });
     }
   }
