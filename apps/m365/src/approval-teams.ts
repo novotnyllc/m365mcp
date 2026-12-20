@@ -59,6 +59,7 @@ export function teamsApproval(change: ChangeContract): ApprovedChange {
   if (!publish.has(op)) throw new Error("Unreviewed Teams action");
   const mention = op.startsWith("teams.mention");
   const forward = op.startsWith("teams.forward");
+  const reaction = op.startsWith("teams.react") || op.startsWith("teams.unreact");
   const es = mention ? "Se publicará el mensaje y se notificará a la persona mencionada."
     : forward ? "El mensaje seleccionado se compartirá con los participantes del chat de destino." : label.es + ".";
   const ja = mention ? "メッセージを投稿し、メンションした相手に通知します。"
@@ -67,14 +68,22 @@ export function teamsApproval(change: ChangeContract): ApprovedChange {
     change, scope: "shared", submitLabel: label,
     translations: {
       es: {
-        consequence: es + " Quienes tengan acceso al destino podrán verlo y recibir notificaciones.",
+        consequence: es + " Quienes tengan acceso al destino podrán verlo y recibir notificaciones." +
+          (forward ? " El recibo no confirma qué mensaje se reenvió ni quién lo envió." : ""),
         changed: "Revisa la conversación, el mensaje y los destinatarios actuales en Teams antes de solicitar otra aprobación.",
-        reconcile: "Comprueba el destino en Teams. No repitas la acción si el resultado sigue siendo incierto.",
+        reconcile: forward
+          ? "En Teams, comprueba si el mensaje seleccionado aparece a tu nombre en el chat de destino. No repitas el reenvío si el resultado sigue siendo incierto."
+          : reaction ? "Comprueba tu reacción al mensaje seleccionado en Teams. No repitas la acción si el resultado sigue siendo incierto."
+          : "Comprueba el destino en Teams. No repitas la acción si el resultado sigue siendo incierto.",
       },
       ja: {
-        consequence: ja + "送信先にアクセスできる人に表示され、通知が届く場合があります。",
+        consequence: ja + "送信先にアクセスできる人に表示され、通知が届く場合があります。" +
+          (forward ? "この受領通知では、誰がどのメッセージを転送したかは確認できません。" : ""),
         changed: "Teams で現在の会話、メッセージ、公開範囲を確認してから、改めて承認を依頼してください。",
-        reconcile: "Teams で送信先を確認してください。結果が不明な間は操作を繰り返さないでください。",
+        reconcile: forward
+          ? "Teams の転送先のチャットで、選択したメッセージが自分の名前で表示されているか確認してください。結果が不明な間は再度転送しないでください。"
+          : reaction ? "Teams で選択したメッセージへの自分のリアクションを確認してください。結果が不明な間は操作を繰り返さないでください。"
+          : "Teams で送信先を確認してください。結果が不明な間は操作を繰り返さないでください。",
       },
     },
   };
