@@ -1,3 +1,4 @@
+import { driveItem } from "./workbook-drive.ts";
 import { createHash } from "node:crypto";
 import type { ReadSpec } from "./contracts.ts";
 import { booleanFunctions } from "./boolean-functions.ts";
@@ -91,7 +92,7 @@ export type WorkbookCall = {
 // The default-drive item GET is only attempted with a reference from an existing
 // owned business drive and an item snapshot. Never look up a bare /me/drive.
 export async function readWorkbook(url: string, proof: Awaited<ReturnType<typeof resolveReferences>> | undefined,
-  send: (call: WorkbookCall) => Promise<Record<string, unknown>>, body?: string, version: Version = "v1.0") {
+  send: (call: WorkbookCall) => Promise<Record<string, unknown>>, body?: string, version: Version = "v1.0", byDrive = false) {
   const snapshot = proof?.workbooks.get("driveItemId");
   const id = proof?.args.driveItemId;
   if (!snapshot || !proof?.business.has("driveId") || typeof id !== "string" ||
@@ -101,8 +102,12 @@ export async function readWorkbook(url: string, proof: Awaited<ReturnType<typeof
   for (const key of ["worksheetId", "tableId", "nameRef", "chartRef", "commentId", "taskId"]) {
     if (Object.hasOwn(proof.args, key) && proof.workbooks.get(key) !== snapshot) throw new GraphError("invalid_arguments");
   }
+  const drive = proof.args.driveId;
+  if (byDrive && (version !== "v1.0" || body !== undefined || typeof drive !== "string" ||
+      !identifiers.driveId.safeParse(drive).success)) throw new GraphError("invalid_arguments");
+  const base = byDrive ? driveItem.replace("{drive-id}", encodeURIComponent(String(drive))) : item;
   const endpoint = (path: string) => "https://graph.microsoft.com/" + version +
-    path.replace("{driveItem-id}", encodeURIComponent(id));
+    base.replace("{driveItem-id}", encodeURIComponent(id)) + path.slice(item.length);
   const [metadata, begin, end] = routes;
   const deadline = Date.now() + 12_000;
   const check = async () => {

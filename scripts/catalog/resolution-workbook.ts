@@ -1,3 +1,4 @@
+import { driveWorkbookProof } from "./resolution-drive-workbook.ts";
 import assert from "node:assert/strict";
 import type { Consumes } from "../../packages/graph/src/references.ts";
 import { assetTemplate, workbookTask } from "./resolution-workbook-assets.ts";
@@ -22,6 +23,7 @@ export function workbookEvidence(transport: Transport, topic: string,
     assert(workbookHelpers === undefined, "unexpected workbook helpers");
     return;
   }
+  if (transport.target === "drives") return driveWorkbookProof(transport, lookup, pages);
   const comment = transport.id === "excel.comments.create" && transport.method === "POST" &&
     transport.path === item + "/workbook/comments" && transport.version === "beta" && transport.effect === "write" &&
     transport.operationId === "beta:api/workbookcomment-post-comments.md#POST /me/drive/items/{}/workbook/comments";
