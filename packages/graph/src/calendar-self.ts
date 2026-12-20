@@ -36,7 +36,17 @@ const { id: _id, ...viewSummary } = occurrence;
 const reminders = { calendarWindow: true, documentation: "user-reminderview", args: dates, skipSelect: true, skipTop: true,
   fields: { eventSubject: { nullable: "string" }, eventStartTime: { nullable: time },
     eventEndTime: { nullable: time }, reminderFireTime: { nullable: time } } } as const;
+const permission = { ...self, topic: "calendar.permissions" } as const;
+const role = { id: "id", emailAddress: { name: { nullable: "string" } }, role: "string", isInsideOrganization: "boolean" } as const;
+const permissions = user + "/calendar/calendarPermissions";
 const owners = [
+  { ...permission, op: "calendar.self.permissions", operationId: "users.calendar.ListCalendarPermissions",
+    path: permissions, documentation: "calendar-list-calendarpermissions", fields: role, produces: produce("calendar.self.permissions") },
+  { ...permission, op: "calendar.self.permission", operationId: "users.calendar.GetCalendarPermissions",
+    path: permissions + "/{calendarPermission-id}", documentation: "calendarpermission-get", paging: "single",
+    args: { permissionId: "id" }, ids: { "calendarPermission-id": "permissionId" },
+    consumes: { permissionId: { kind: "calendar.self.permissions", from: ["calendar.self.permissions"] } },
+    fields: { ...role, isRemovable: "boolean", allowedRoles: ["string"] } },
   { ...base, ...reminders, target: "me", op: "calendar.mailbox.reminders", path: "/me/" + typedReminderSegment,
     operationId: "me.reminderView" },
   { ...self, ...reminders, op: "calendar.self.reminders", path: user + "/" + typedReminderSegment,

@@ -3,6 +3,10 @@ import { defineRead, type ReadContract } from "../contracts.ts";
 
 type Labels = readonly [string, string, string, string];
 const labels: Record<string, Labels> = {
+  permissions: ["List access to my default calendar", "Ver quién tiene acceso a mi calendario predeterminado", "自分の既定の予定表の共有先を一覧表示",
+    "List recipient and delegate display names, roles and organization status on your default calendar. A display name can be an email address."],
+  permission: ["Check a default calendar sharing role", "Consultar un permiso de mi calendario predeterminado", "既定の予定表の共有権限を確認",
+    "Check one listed recipient’s current and available roles, organization status and whether access can be removed. No changes are made."],
   reminders: ["View my reminder times", "Consultar las horas de mis recordatorios", "自分の通知時刻を確認",
     "Read event subjects, times and reminder times for up to 31 days. Supply UTC dates ending in Z. No action references are issued."],
   groups: ["List my calendar groups", "Ver mis grupos de calendarios", "自分の予定表グループを一覧表示", "List the names of your calendar groups."],
@@ -33,7 +37,7 @@ const targets: Record<string, readonly [string, string, string]> = {
   named: ["Another calendar I own", "Otro calendario propio", "自分の他の予定表"],
   grouped: ["My calendar in a group", "Mi calendario de un grupo", "グループ内の自分の予定表"],
 };
-const example = { calendarGroupId: "GroupA=", calendarId: "CalendarA=", eventId: "EventA=",
+const example = { permissionId: "RoleA=", calendarGroupId: "GroupA=", calendarId: "CalendarA=", eventId: "EventA=",
   startDateTime: "2030-01-07T00:00:00Z", endDateTime: "2030-01-08T00:00:00Z" };
 
 export const selfCalendarReads: readonly ReadContract[] = Object.freeze(selfCalendarSpecs().map(spec => {

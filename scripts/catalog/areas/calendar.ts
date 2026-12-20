@@ -352,7 +352,8 @@ export function assertCalendarOperations(input: Evidence) {
         row.scopes.includes(proof.scope) && !input.unsupported?.has(page), "missing reminder metadata proof");
       continue;
     }
-    const scope = proof.documentation === "calendar-get" ? specific : specific ?? input.pageScopes.get(page);
+    const matrix = ["calendar-get", "calendar-list-calendarpermissions", "calendarpermission-get"].includes(proof.documentation);
+    const scope = matrix ? specific : specific ?? input.pageScopes.get(page);
     assert(row?.kind === "operation" && row.method === "GET" && row.version === proof.version && !row.body &&
       row.id === row.version + ":" + row.operationId && row.path === proof.path && row.selector === proof.target &&
       row.documentation.includes(proof.documentation) &&

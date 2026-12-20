@@ -86,3 +86,31 @@ export function reminderOperationEvidence(version: string, input: Evidence) {
     return { page: key + "#" + id, scopes, source: { ...row, scopes, documentation: [slug] } };
   });
 }
+
+// Delegated authority varies by row on these pages. The calendarPermission
+// resource explicitly limits reads to the owner. Only review the signed-in
+// user's primary calendar, without assuming group ownership or delegation.
+export function primaryPermissions(version: string, resource: string, api: (slug: string) => string, input: Evidence) {
+  assert((version === "v1.0" || version === "beta") &&
+    resource.includes("List, create, get, update, and delete of calendar permissions is supported on behalf of only the calendar owner."),
+  "review permission ownership");
+  return ["calendar-list-calendarpermissions", "calendarpermission-get"].map(slug => {
+    const page = api(slug);
+    const key = version + ":api/" + slug + ".md";
+    const listed = slug === "calendar-list-calendarpermissions";
+    const operationId = "users.calendar." + (listed ? "List" : "Get") + "CalendarPermissions";
+    const path = "/users/{user-id}/calendar/calendarPermissions" + (listed ? "" : "/{calendarPermission-id}");
+    const row = input.sources.find(r => r.id === version + ":" + operationId);
+    const matrix = page.split("\n").filter(s => s.startsWith("|")).map(s => s.split("|").map(c => c.trim()));
+    const headers = matrix.filter(r => r[1] === "Calendar");
+    const user = matrix.filter(r => r[1] === "user calendar");
+    assert(headers.length === 1 && headers[0]?.[2] === "Delegated (work or school account)" && user.length === 1 &&
+      user[0]?.[2] === "Calendars.ReadBasic, Calendars.Read, Calendars.ReadWrite" && input.pageScopes.get(key)?.length === 0 &&
+      page.split("\n").includes("GET " + path.replace(/\{[\w-]+\}/g, "{id}")) &&
+      row?.kind === "operation" && row.topic === "Calendar" && row.method === "GET" && row.path === path &&
+      row.selector === "users" && !row.body && !row.scopes.length && row.documentation.length === 1 && row.documentation[0] === slug,
+    "invalid delegated calendar permission selector " + key);
+    const scopes = ["Calendars.ReadBasic"];
+    return { page: key + "#" + row.id, scopes, source: { ...row, scopes } };
+  });
+}

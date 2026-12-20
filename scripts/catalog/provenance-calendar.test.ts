@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { calendarViewEvidence, groupDeltaEvidence, unsupportedGroupEvents, reminderOperationEvidence } from "./provenance-calendar.ts";
+import { calendarViewEvidence, groupDeltaEvidence, unsupportedGroupEvents, primaryPermissions, reminderOperationEvidence } from "./provenance-calendar.ts";
 
 test("the interactive mailbox view example proves exactly its stable URL with two required time bounds", () => {
   const sample = `provide the following required query parameters
@@ -93,5 +93,33 @@ test("generated reminder reads require exact parameter casing, response, page sc
       { sources: sources.map(s => ({ ...s, path: s.path.replace("EndDateTime", "endDateTime") })) }]) {
       assert.throws(() => reminderOperationEvidence(version, { ...input, ...patch }));
     }
+  }
+});
+
+test("an owner-only sharing matrix never transfers a group or delegate grant", () => {
+  for (const version of ["v1.0", "beta"]) {
+    const resource = "List, create, get, update, and delete of calendar permissions is supported on behalf of only the calendar owner.";
+    const api = (slug: string) => `| Calendar | Delegated (work or school account) | Application |
+| user calendar | Calendars.ReadBasic, Calendars.Read, Calendars.ReadWrite | Calendars.Read |
+| group calendar | Group.Read.All, Group.ReadWrite.All | Not supported. |
+GET /users/{id}/calendar/calendarPermissions${slug === "calendarpermission-get" ? "/{id}" : ""}`;
+    const pageScopes = new Map<string, string[]>();
+    const sources = ["calendar-list-calendarpermissions", "calendarpermission-get"].map(slug => {
+      pageScopes.set(version + ":api/" + slug + ".md", []);
+      const item = slug === "calendarpermission-get";
+      const operationId = "users.calendar." + (item ? "Get" : "List") + "CalendarPermissions";
+      return { id: version + ":" + operationId, version, kind: "operation", topic: "Calendar", subgroup: "calendar",
+        operationId, selector: "users", method: "GET", body: false, grouped: [], unusual: false, parameters: [],
+        path: "/users/{user-id}/calendar/calendarPermissions" + (item ? "/{calendarPermission-id}" : ""), documentation: [slug], scopes: [] } as const;
+    });
+    const input = { sources, pageScopes };
+    const links = primaryPermissions(version, resource, api, input);
+    assert.deepEqual(links.map(l => l.scopes), [["Calendars.ReadBasic"], ["Calendars.ReadBasic"]]);
+    assert.throws(() => primaryPermissions(version, "", api, input));
+    for (const from of ["Calendars.ReadBasic", "Delegated (work or school account)", "GET /users/", "user calendar"]) {
+      assert.throws(() => primaryPermissions(version, resource, slug => api(slug).replace(from, "group calendar"), input));
+    }
+    assert.throws(() => primaryPermissions(version, resource, api,
+      { ...input, sources: sources.map(s => ({ ...s, path: s.path.replace("users", "groups") })) }));
   }
 });
