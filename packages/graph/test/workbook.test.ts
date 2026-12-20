@@ -262,7 +262,9 @@ test("protected scalar calls reject formulas and ranges before any I/O and verif
   await assert.rejects(reader.read({ ...grant, rights: [drive.right, entries.right, sheets.right] },
     absolute.op, { ...args, number: -3.5 }), { code: "unavailable" });
   assert.equal(calls.length, 2);
-  responses[2] = () => Response.json({ value: 3.5, error: null, "@odata.context": "hidden" });
+  responses[2] = () => Response.json({ value: 3.5, error: null, "@odata.context": "hidden",
+    "@odata.type": "#microsoft.graph.workbookFunctionResult",
+    "@odata.id": "/users('00000000-0000-0000-0000-000000000000')/drive/root/workbook/functions/abs()" });
   assert.deepEqual(await run({ number: -3.5 }), { complete: true, items: [{ value: 3.5, error: null }] });
   assert.deepEqual(calls.slice(2).map(req => [req.method, req.url, req.headers.get("Workbook-Session-Id")]), [
     ["GET", expected, null], ["POST", root + "/workbook/createSession", null],
@@ -284,6 +286,7 @@ test("only a workbook function accepts the scalar error field and never returns 
     ...normal.slice(3, 4));
   await assert.rejects(run(), { code: "too_large" });
   for (const fields of [{ error: {} }, { value: "=1" }, { value: null }, { value: true }, { value: [1] },
+    { "@odata.id": {} }, { "@odata.id": "x".repeat(2049) }, { "@odata.id": "x\n" }, { "@odata.type": "#other" },
     { error: "failed" }, { value: null, error: "a".repeat(257) }, { "@odata.nextLink": "next" }, { other: true }]) {
     responses.push(...normal.slice(0, 2), () => Response.json({ value: 1, error: null, ...fields }), ...normal.slice(3, 4));
     await assert.rejects(run(), { code: "provider_error" });
