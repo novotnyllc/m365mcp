@@ -18,7 +18,7 @@ export function tools(grant: Grant, programs = false): Tool[] {
     getMe,
     {
       name: "microsoft365_discover",
-      description: display + "See this connection’s granted Graph scopes. Supply a keyword query for endpoint examples. You may call other Graph paths directly.",
+      description: display + "See granted Graph scopes. Query by method, path or scope to find matching Graph APIs for this connection.",
       annotations: readOnly,
       inputSchema: { type: "object", additionalProperties: false, properties: { query: { type: "string", maxLength: 256 } } },
     },
@@ -68,7 +68,7 @@ export async function call(
       const parsed = lookup.safeParse(input);
       if (!parsed.success) return invalid();
       const { query } = parsed.data;
-      return result({ scopes: grant.scopes, endpoints: query?.trim() ? discover(query) : [] });
+      return result({ scopes: grant.scopes, endpoints: query?.trim() ? discover(query, grant.scopes) : [] });
     }
     if (name !== execute) return;
     if (Object.hasOwn(input, "code")) {
