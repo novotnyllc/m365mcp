@@ -635,7 +635,7 @@ export function readIntent(text: string, keys: Keys): string | undefined {
   }
   if (has('webinar') || has('townhall')) {
     const prefix = has('webinar') ? 'meetings.webinars.' : 'meetings.townhalls.';
-    if (/\b(?:registration|register(?:ing|ed)?|sign[ -]?up|enrolment|inscripci(?:on|ones)|registro)\b|登録|申し込み/.test(q)) {
+    if (/\b(?:registration|register(?:ing|ed)?|sign(?:ing|ed)?[ -]?up|enrolment|inscrib(?:ir|irse|o|en)|inscripci(?:on|ones)|registro)\b|登録|申し込み/.test(q)) {
       if (/\b(?:questions?|fields?|preguntas?|campos?)\b|質問|設問/.test(q)) return prefix + 'registrationQuestions';
       return prefix + 'registrationSettings';
     }
@@ -658,7 +658,11 @@ export function readIntent(text: string, keys: Keys): string | undefined {
         /\b(?:how far|hasta que|extent)\b|何(?:行|列)目まで/u.test(q)) return 'excel.worksheet.usedRange.get';
     if (has('table') && /\b(?:sort(?:ed|ing)?|ordenacion|ordenad[oa])\b|並べ替え/u.test(q)) return 'excel.table.sort.get';
     if (/\b(?:used range|rango (?:usado|utilizado|ocupado|ocupa)|parte utilizada)\b|使用(?:済み|中|されている)?(?:の)?範囲/.test(q)) return 'excel.worksheet.usedRange.get';
-    if (/\b(named ranges?|defined names?|nombres definidos|rangos con nombre)\b|名前付き範囲|定義名|定義(?:された|してある|済みの?)名前/.test(q)) return 'excel.names.list';
+    // Bind the requested names to their parent even if the corresponding
+    // right is absent. Worksheet titles and named ranges are distinct.
+    if (has('worksheet') && has('name') && !has('range') &&
+        /\b(?:sheets|worksheets|tabs|hojas|pestanas)\b|ブック.*シートの名前/u.test(q)) return 'excel.worksheets.list';
+    if (/\b(named ranges?|defined names?|names? (?:[a-z]+ ){0,3}defined|nombres? (?:[a-z]+ ){0,3}definidos?|rangos con nombre)\b|名前付き範囲|定義名|定義(?:された|してある|済みの?)名前/.test(q)) return 'excel.names.list';
     if (/\b(?:borders|bordes)\b|罫線/.test(q) && !has('detail')) return 'excel.range.borders.list';
     if (/\b(fill|background|relleno|fondo)\b|塗りつぶし|背景色/.test(q)) return 'excel.range.fill.get';
     if (has('worksheet') && /\b(?:protection|protected|proteccion|protegid[ao])\b|保護/.test(q)) return 'excel.worksheet.protection.get';

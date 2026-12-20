@@ -278,7 +278,7 @@ export function intent(text: string, tokens: string[]) {
   // Preserve calendar ownership before masking its title. An explicit
   // name is not consent to target the default calendar.
   if (keys.has('calendar') && (/\b(?:calendar (?:named|called)|calendario (?:llamado|que se llama|con el nombre))\b|(?:value\s*(?:という|の)?|用の)(?:カレンダー|予定表)|\b(?:value calendar|calendario value)\b/u.test(request) ||
-      /\b(?:in|on|from|to) (?:my|the) (?!Main |Default |Primary |Outlook |Microsoft |Teams |Shared )[\p{Lu}][\p{L}\d-]*(?: [\p{Lu}][\p{L}\d-]*){0,2} calendar\b|\b(?:del|al|en el) calendario (?!Principal\b|Predeterminado\b)[\p{Lu}][\p{L}\d-]*\b/u.test(maskValues(text))))
+      /\b(?:in|on|from|to) (?:my|the) (?!Main |Default |Primary |Regular |Usual |Outlook |Microsoft |Teams |Shared )[\p{Lu}][\p{L}\d-]*(?: [\p{Lu}][\p{L}\d-]*){0,2} calendar\b|\b(?:del|al|en el) calendario (?!Principal\b|Predeterminado\b)[\p{Lu}][\p{L}\d-]*\b/u.test(maskValues(text))))
     keys.add('named');
   if (keys.has('files') && /(?:onedrive|ドライブ)の一番上/u.test(normalized)) keys.add('root');
   // 共有する is an instruction to share, not a delegated owner.
@@ -622,7 +622,7 @@ export function intent(text: string, tokens: string[]) {
   const otherCalendar = (keys.has('calendar') && keys.has('named')) || /\b(?:(?:other|another|secondary|additional|named|non-default) calendar|otro calendario|calendario (?:secundario|adicional))\b|(?:別の|他の|既定以外の)(?:予定表|カレンダー)/u.test(normalized);
   // A qualifying noun without a reliable title or explicit default
   // is insufficient evidence for a change on the primary calendar.
-  const uncertainOwner = !otherCalendar && /\b(?:on|from|in|to) (?:my|the) (?!(?:outlook|primary|default|main|personal) calendar\b)[\p{L}\d-]+ calendar\b/u.test(request);
+  const uncertainOwner = !otherCalendar && /\b(?:on|from|in|to) (?:my|the) (?!(?:outlook|primary|default|main|regular|usual|personal) calendar\b)[\p{L}\d-]+ calendar\b/u.test(request);
   const calendar = calendarAction && (uncertainOwner || keys.has('shared') || keys.has('group') || keys.has('reminder') ? 'unsupported' :
     (otherCalendar ? 'named.' : '') + calendarAction);
   const newPage = /\b(?:create|make|start|crear?|haz|inicia) (?:a |the |una? |la )?(?:new |nueva |onenote )?(?:page|pagina)\b|\b(?:new|fresh|another|create|start|nueva|otra|crear?)\s+(?:onenote |de )?(?:page|pagina)\b|新(?:規|しい)ページ|ページを(?:作成|作っ)/.test(normalized);
