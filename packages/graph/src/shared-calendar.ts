@@ -74,38 +74,52 @@ function same(a: unknown, b: unknown) {
 export function sharedCalendar(spec: ReadSpec): CalendarGuard {
   const root = spec.op === primary;
   const single = spec.op === detail;
-  const path = root ? calendar : calendar + (single ? "/events/{event-id}" : "/events");
-  const fields = root ? { id: "id", name: "string", canViewPrivateItems: "boolean" } :
+  const instances = spec.op === "calendar.shared.instances";
+  const range = instances || spec.op === "calendar.shared.view";
+  const child = single || instances;
+  const path = range ? calendar + (instances ? "/events/{event-id}/instances" : "/calendarView") :
+    root ? calendar : calendar + (single ? "/events/{event-id}" : "/events");
+  const fields = range ? { subject: { nullable: "string" }, start: time, end: time, type: "string", isAllDay: "boolean",
+    isCancelled: "boolean", originalStart: { optional: { nullable: "string" } } } : root ? { id: "id", name: "string", canViewPrivateItems: "boolean" } :
     single ? { ...summary, showAs: "string", originalStart: { optional: { nullable: "string" } } } : summary;
   const consumes = {
     userId: { kind: "calendar.sharedPeer", from: ["calendar.shared.lookup"] },
     ...(!root && { calendarId: { kind: "calendar.sharedPrimary", from: [primary], parents: ["userId"] } }),
-    ...(single && { eventId: { kind: "calendar.sharedEvent", from: [list], parents: ["userId", "calendarId"] } }),
+    ...(child && { eventId: { kind: "calendar.sharedEvent", from: [list], parents: ["userId", "calendarId"] } }),
   };
-  if (!(root || single || spec.op === list) || spec.method !== "GET" ||
+  const operationId = range ? (instances ? "users.calendar.events.ListInstances" : "users.calendar.ListCalendarView") :
+    root ? helper.operationId : single ? "users.calendar.GetEvents" : "users.calendar.ListEvents";
+  const documentation = range ? (instances ? "event-list-instances" : "calendar-list-calendarview") :
+    root ? helper.documentation : single ? "event-get" : "calendar-list-events";
+  if (!(root || single || range || spec.op === list) || spec.method !== "GET" ||
       !("sharedResource" in spec) || spec.sharedResource !== "calendar" ||
       spec.path !== path || spec.scope !== scope || spec.version !== "v1.0" || spec.target !== "users" ||
       spec.topic !== "calendar.shared" || spec.source !== "Calendar" || spec.effect !== "read" ||
-      spec.operationId !== (root ? helper.operationId : single ? "users.calendar.GetEvents" : "users.calendar.ListEvents") ||
-      spec.documentation !== (root ? helper.documentation : single ? "event-get" : "calendar-list-events") ||
+      spec.operationId !== operationId || spec.documentation !== documentation || spec.calendarWindow !== (range ? true : undefined) ||
       spec.paging !== (root || single ? "single" : "page") || spec.filter || spec.skipTop || spec.skipSelect ||
       spec.pagingKey || spec.expandParent || spec.matchArgs || !same(spec.fields, fields) ||
-      !same(spec.ids, { "user-id": "userId", ...(single && { "event-id": "eventId" }) }) ||
-      !same(spec.args, { userId: "guid", ...(!root && { calendarId: "id" }), ...(single && { eventId: "id" }) }) ||
+      !same(spec.ids, { "user-id": "userId", ...(child && { "event-id": "eventId" }) }) ||
+      !same(spec.args, { userId: "guid", ...(!root && { calendarId: "id" }), ...(child && { eventId: "id" }),
+        ...(range && { startDateTime: "dateTime", endDateTime: "dateTime" }) }) ||
       !same(spec.consumes, consumes) ||
-      !same(spec.produces, single ? undefined : { field: "id", kind: root ? "calendar.sharedPrimary" : "calendar.sharedEvent" })) {
+      !same(spec.produces, single || range ? undefined : { field: "id", kind: root ? "calendar.sharedPrimary" : "calendar.sharedEvent" })) {
     throw new Error("Invalid delegated calendar contract");
   }
   if (root) return { select: checks, check(data, _, mail) { primaryStamp(data, mail); } };
   return {
-    select: ["sensitivity"], helpers: [{ ...helper, consumer: spec.operationId }], probe,
+    select: instances ? ["sensitivity", "seriesMasterId"] : ["sensitivity"], helpers: [{ ...helper, consumer: spec.operationId }], probe,
     check(data, args) {
       if (single) {
         if (!ordinary(data)) throw new GraphError("unavailable");
         return;
       }
       provider(Array.isArray(data.value) && data.value.length <= (typeof args.limit === "number" ? args.limit : 5));
-      data.value = data.value.filter(ordinary);
+      const visible = data.value.filter(ordinary);
+      if (range) for (const row of visible) {
+        provider(object(row) && (row.type === "occurrence" || row.type === "exception" || !instances && row.type === "singleInstance"));
+        if (instances) provider(typeof args.eventId === "string" && row.seriesMasterId === args.eventId);
+      }
+      data.value = visible;
     },
   };
 }

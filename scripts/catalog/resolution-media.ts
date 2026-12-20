@@ -41,6 +41,45 @@ export function mediaEvidence(t: Transport, source: Source, registry: ReadonlyMa
       body: null, select: ["id", "parentFolderId"] }], "attachment parent check drift");
     return [key];
   }
+  if (binary === "noteResource" || source.id === "v1.0:me.onenote.GetResourcesContent") {
+    const shared = t.id === "onenote.sharedResource";
+    const scope = shared ? "Notes.Read.All" : "Notes.Read";
+    assert(binary === "noteResource" && (shared || t.id === "onenote.resource") &&
+      source.id === "v1.0:me.onenote.GetResourcesContent" && t.operationId === "me.onenote.GetResourcesContent" &&
+      t.version === "v1.0" && t.method === "GET" && t.target === "me" && t.scope === scope &&
+      t.authority === t.id && t.documentation === "resource-get" && t.effect === "read" && t.paging === "single" &&
+      t.path === "/me/onenote/resources/{onenoteResource-id}/content", "invalid notebook resource authority");
+    const common = { version: "v1.0", method: "GET", scope, authority: t.id, consumer: t.operationId,
+      documentation: "page-get", body: null };
+    const path = "/me/onenote/pages/{onenotePage-id}";
+    const helpers = [
+      { ...common, operationId: "me.onenote.GetPages", path, select: "id,lastModifiedDateTime", expand: "parentNotebook,parentSection" },
+      { ...common, operationId: "me.onenote.GetPagesContent", path: path + "/content" },
+    ];
+    assert.deepEqual(JSON.parse(t.preconditions), {
+      args: { notebookId: "id", sectionId: "id", pageId: "id", index: "integer", image: "boolean" },
+      consumes: {
+        notebookId: { kind: shared ? "onenote.sharedNotebook" : "onenote.notebook",
+          from: [shared ? "onenote.sharedNotebooks" : "onenote.notebooks"] },
+        sectionId: { kind: shared ? "onenote.sharedSection" : "onenote.section",
+          from: [shared ? "onenote.sharedNotebookSections" : "onenote.notebookSections"], parents: ["notebookId"] },
+        pageId: { kind: shared ? "onenote.sharedPage" : "onenote.page",
+          from: [shared ? "onenote.sharedPages" : "onenote.pages"], parents: ["sectionId"] },
+      }, binary, binaryHelpers: helpers,
+    });
+    assert.deepEqual(JSON.parse(t.projection), { mediaType: "string", text: "string", base64: "string" });
+    return helpers.map(helper => {
+      const key = "v1.0:" + helper.operationId;
+      const row = lookup(key);
+      assert(row?.group.status === "review" && row.group.effect === "read" && row.source.kind === "operation" &&
+        row.source.id === key && row.source.operationId === helper.operationId && row.source.version === helper.version &&
+        row.source.topic === "OneNote" && row.source.selector === "me" && row.source.path === helper.path &&
+        row.source.method === "GET" && !row.source.body && row.source.documentation.includes(helper.documentation) &&
+        row.source.scopes.includes(scope) && pages.get("v1.0:api/page-get.md")?.includes(scope),
+      "unverified OneNote resource helper");
+      return key;
+    });
+  }
   if (!binary) {
     assert(binaryHelpers === undefined, "orphan media helper");
     assert(!photos.has(source.id) && source.id !== transcript && source.id !== stream &&

@@ -8,6 +8,9 @@ const labels = new Map<string, [string, string]>([
   ["Event ID", ["Id. del evento", "予定 ID"]],
   ["Scope", ["Alcance", "対象範囲"]],
   ["Original start", ["Inicio original", "元の開始日時"]],
+  ["Reminder time in UTC", ["Hora del recordatorio en UTC", "リマインダーの時刻（UTC）"]],
+  ["New reminder time in UTC", ["Nueva hora del recordatorio en UTC", "変更後のリマインダーの時刻（UTC）"]],
+  ["Reminder check", ["Comprobación del recordatorio", "リマインダーの確認"]],
   ["Current time in UTC", ["Hora actual en UTC", "現在の日時（UTC）"]],
   ["New time in UTC", ["Nueva hora en UTC", "変更後の日時（UTC）"]],
   ["Location", ["Lugar", "場所"]],
@@ -45,6 +48,8 @@ const notices = new Map<string, [string, string]>([
   ["After approval:Your response changes. The attendee list is unchanged.", ["Cambiará tu respuesta. Se mantendrá la lista de asistentes.", "自分の回答を変更します。出席者は変わりません。"]],
   ["After approval:Cancel this meeting and move it to Deleted Items.", ["Se cancelará la reunión y se moverá a Elementos eliminados.", "会議をキャンセルして削除済みアイテムに移動します。"]],
   ["After approval:Remove this appointment.", ["Se eliminará esta cita.", "この予定を削除します。"]],
+  ["Reminder check:The scheduled time has passed. Outlook does not confirm whether a notification appeared.",
+    ["Ya pasó la hora programada. Outlook no confirma si apareció la notificación.", "設定時刻を過ぎています。通知が表示されたかどうかは Outlook で確認できません。"]],
   ["Notices:None", ["Ninguno", "なし"]],
   ["Notices:Send your response to the organizer.", ["Se enviará tu respuesta al organizador.", "主催者に回答を送信します。"]],
   ["Notices:Send cancellation to every attendee. Lists may reach additional people.",
@@ -86,7 +91,12 @@ const create: [string, string] = ["Busca el evento y las invitaciones en Outlook
 const move: [string, string] = ["Comprueba la hora del evento y los avisos de cambio en Outlook.", "Outlook で予定の日時と変更通知を確認してください。"];
 const remove: [string, string] = ["Comprueba el calendario, Elementos eliminados y los avisos de cancelación en Outlook.", "Outlook でカレンダー、削除済みアイテム、キャンセル通知を確認してください。"];
 const reply: [string, string] = ["Comprueba tu respuesta y los elementos enviados en Outlook.", "Outlook で回答と送信済みアイテムを確認してください。"];
+const reminder: [string, string] = ["Comprueba este recordatorio en Outlook.", "Outlook でこのリマインダーを確認してください。"];
 const actions = new Map<string, [string, string, [string, string]]>([
+  ["calendar.dismissReminder", ["Se descartará tu recordatorio pendiente para un evento del calendario predeterminado. El evento se mantendrá y nadie recibirá avisos.",
+    "既定の予定表のこの予定について、時刻を過ぎた自分のリマインダーを解除します。予定は変更せず、誰にも通知しません。", reminder]],
+  ["calendar.snoozeReminder", ["Se pospondrá tu recordatorio hasta la nueva hora UTC, antes del inicio del evento. El evento se mantendrá y nadie recibirá avisos.",
+    "時刻を過ぎた自分のリマインダーを予定の開始前に指定した新しい時刻（UTC）まで延期します。予定は変更せず、誰にも通知しません。", reminder]],
   ["calendar.appointment", ["Se agregará una cita a tu calendario predeterminado sin enviar invitaciones.",
     "既定のカレンダーに個人の予定を追加します。招待は送信しません。", create]],
   ["calendar.invite", ["Se creará una reunión en tu calendario predeterminado y se enviarán invitaciones a todas las direcciones indicadas.",

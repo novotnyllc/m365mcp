@@ -36,3 +36,31 @@ export function selfEvidence(version: string, page: (slug: string) => string, ev
     return { pageId, sourceId: second.id, anchorId: first.id, key: pageId + "#self:" + second.id, scope };
   });
 }
+
+export const ownChats = {
+  authority: "teams.chatViews", slug: "chat-list", own: "me.ListChats", user: "users.ListChats",
+  path: "/me/chats", alias: "/users/{user-id}/chats", scope: "Chat.ReadBasic",
+};
+
+export function chatSelfEvidence(version: string, page: string, { sources, pageScopes, groupSchemas }: Evidence) {
+  const { own, user, path, alias, scope, slug } = ownChats;
+  const pageId = version + ":api/" + slug + ".md";
+  const section = [
+    "To get the chats of the specified user (who is the signed-in user) in the organization using delegated permission:",
+    '<!-- { "blockType": "ignored" } -->', "```http", "GET /me/chats", "GET /users/{user-id | user-principal-name}/chats", "```", "",
+    "To get the chats of the specified user (who may not be signed in or is different from the signed-in user) in the organization, using application permission:",
+  ].join("\n");
+  const first = sources.find(s => s.id === version + ":" + own);
+  const second = sources.find(s => s.id === version + ":" + user);
+  assert((version === "v1.0" || version === "beta") && page.split(section).length === 2 &&
+    pageScopes.get(pageId)?.includes(scope), "review delegated chat selector " + pageId);
+  assert(first?.kind === "operation" && second?.kind === "operation" &&
+    first.operationId === own && second.operationId === user && first.path === path && second.path === alias &&
+    [first, second].every(s => s.method === "GET" && s.version === version && !s.body &&
+      s.topic === "Teams" && s.scopes.includes(scope) && s.documentation.includes(slug)), "unverified chat listing");
+  assert.deepEqual(second.parameters, ["user-id", ...first.parameters]);
+  assert.deepEqual(second.scopes, first.scopes);
+  const schema = groupSchemas?.get(first.id);
+  assert(schema && schema === groupSchemas?.get(second.id), "different chat response " + pageId);
+  return { pageId, sourceId: second.id, anchorId: first.id, key: pageId + "#self:" + second.id, scope };
+}

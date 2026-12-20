@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { defineChange } from "../../src/change.ts";
-import { changes } from "../../src/changes/calendar.ts";
-import { reads } from "../../src/reads/calendar.ts";
+import { changes, reminderChanges } from "../../src/changes/calendar.ts";
+import { reads, pendingCalendarReads } from "../../src/reads/calendar.ts";
 import { MailReader, type GraphGrant } from "../../src/transport.ts";
 
 const base = "https://graph.microsoft.com/v1.0/me/calendar";
@@ -23,7 +23,7 @@ const weekly = { pattern: { type: "weekly", interval: 1, daysOfWeek: ["monday"],
   range: { type: "numbered", startDate: "2030-02-04", numberOfOccurrences: 3, recurrenceTimeZone: "UTC" } };
 
 function change(action: string) {
-  const item = changes.find(c => c.operation.op === "calendar." + action);
+  const item = [...changes, ...reminderChanges].find(c => c.operation.op === "calendar." + action);
   assert.ok(item);
   return item;
 }
@@ -40,10 +40,10 @@ async function fixture(t: TestContext) {
       store.set(key, value);
       return key;
     },
-  }), { exec(query, ...args) { return db.prepare(query).all(...args); } }, reads);
+  }), { exec(query, ...args) { return db.prepare(query).all(...args); } }, [...reads, ...pendingCalendarReads]);
   const grant: GraphGrant = {
     identity: { tid: "tenant", oid: "user" }, clientId: "client", lineage: "line", generation: 1,
-    revision: 1, rev: "current", policyVersion: "policy", rights: [...reads, ...changes].map(c => c.right),
+    revision: 1, rev: "current", policyVersion: "policy", rights: [...reads, ...pendingCalendarReads, ...changes, ...reminderChanges].map(c => c.right),
     recheck() {}, dispatch(_, prepare) { return prepare("synthetic")(); },
   };
   const calls: Request[] = [];
@@ -510,4 +510,118 @@ test("rescheduling an occurrence conditionally patches only the child and sends 
   assert.equal(request.url, exact);
   assert.equal(request.headers.get("If-Match"), instance["@odata.etag"]);
   assert.deepEqual(await request.json(), newTimes);
+});
+
+const enabled = { ...personal, isReminderOn: true };
+const reminder = { eventId: personal.id, eventSubject: personal.subject, eventStartTime: times.start, eventEndTime: times.end,
+  reminderFireTime: { dateTime: "2030-02-04T08:45:00.0000000", timeZone: "UTC" }, changeKey: "reminder-version" };
+const reminders = { value: [reminder] };
+const newReminderTime = "2030-02-04T08:55:00Z";
+
+async function dueFixture(t: TestContext) {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2030-02-04T08:50:00Z") });
+  const f = await fixture(t);
+  f.queue(reminders);
+  const { items } = await f.reader.read(f.grant, "calendar.personal.reminders", dates);
+  const eventId = items[0]?.eventId;
+  assert.ok(typeof eventId === "string" && eventId.startsWith("ref_"));
+  f.calls.length = 0;
+  return { ...f, eventId };
+}
+
+test("reminder approvals verify one event, due time and two independent versions without notifying attendees", async t => {
+  const { queue, calls, plan, eventId } = await dueFixture(t);
+  for (const action of ["dismissReminder", "snoozeReminder"]) {
+    const snooze = action === "snoozeReminder";
+    assert.deepEqual(change(action).right.requiresAny, [["calendar.personal.default"], ["calendar.personal.reminders"]]);
+    assert.equal(change(action).right.effect, "write");
+    const effect = plan(action, { eventId, ...(snooze && { newReminderTime }) });
+    queue(calendar, enabled, reminders, calendar, enabled, reminders, new Response(null));
+    const review = await effect.review();
+    assert.deepEqual(await effect.review(), review);
+    assert.equal(review.fields.find(field => field.label === "Reminder time in UTC")?.value, "2030-02-04T08:45:00.000Z");
+    assert.equal(review.fields.find(field => field.label === "New reminder time in UTC")?.value, snooze ? newReminderTime : undefined);
+    assert.equal(review.fields.find(field => field.label === "Notices")?.value, "None");
+    assert.match(JSON.stringify(review.fields), /does not confirm whether a notification appeared/);
+    assert.doesNotMatch(JSON.stringify(review.fields), /reminder-version|event-version|Garden/);
+    assert.match(JSON.stringify(review.preconditions), /reminder-version/);
+    assert.match(JSON.stringify(review.preconditions), /event-version/);
+    assert.equal(calls.at(-1)?.url, "https://graph.microsoft.com/v1.0/me/reminderView(startDateTime='2030-02-04T08:59:00.0000000',endDateTime='2030-02-04T10:01:00.0000000')");
+    assert.equal(new URL(calls.at(-2)?.url ?? "").searchParams.get("$select"),
+      "id,subject,start,end,changeKey,isReminderOn,isDraft,isCancelled,isAllDay,type,seriesMasterId,recurrence");
+    const dispatch = effect.prepare(review, "synthetic");
+    assert.deepEqual(await dispatch(), { status: "Accepted" });
+    const sent = calls.at(-1);
+    assert.ok(sent);
+    assert.equal(sent.url, exact + "/" + action);
+    assert.equal(sent.method, "POST");
+    assert.equal(sent.redirect, "manual");
+    assert.equal(sent.headers.get("if-match"), personal["@odata.etag"]);
+    if (snooze) assert.deepEqual(await sent.json(), { newReminderTime: { dateTime: newReminderTime.slice(0, -1), timeZone: "UTC" } });
+    else assert.equal(sent.body, null);
+    await assert.rejects(dispatch());
+    assert.throws(() => effect.prepare(review, "synthetic"));
+  }
+  assert.equal(calls.length, 14);
+});
+
+test("only fresh single-instance reminders with exact event corroboration and a complete view qualify", async t => {
+  const { plan, calls, queue, eventId, grant, calendarId } = await dueFixture(t);
+  const denied = () => plan("dismissReminder", { eventId });
+  assert.throws(() => plan("dismissReminder", { eventId, newReminderTime }));
+  assert.throws(() => plan("snoozeReminder", { eventId, newReminderTime: "2030-02-04T08:55:00+00:00" }));
+  assert.throws(() => plan("dismissReminder", { eventId }, { ...grant, rights: grant.rights.filter(r => r.id !== "calendar.dismissReminder") }));
+  await assert.rejects(plan("dismissReminder", { eventId: calendarId }).review());
+  await assert.rejects(plan("deleteAppointment", { eventId }).review());
+  assert.equal(calls.length, 0);
+  for (const overrides of [{ id: "Other" }, { type: "occurrence" }, { type: "exception" }, { type: "seriesMaster" },
+    { seriesMasterId: "Master" }, { isReminderOn: false }, { isDraft: true }, { isCancelled: true },
+    { recurrence: weekly }, { "@odata.etag": null }, { changeKey: "" }, { start: { ...times.start, timeZone: "GMT" } }]) {
+    queue(calendar, { ...enabled, ...overrides });
+    await assert.rejects(denied().review());
+  }
+  for (const page of [{ value: [] }, { value: [reminder, reminder] }, { ...reminders, "@odata.nextLink": "next" },
+    { ...reminders, "@odata.deltaLink": "delta" }, { ...reminders, "@odata.count": 2 },
+    ...[{ eventId: "Other" }, { eventSubject: "Other" }, { eventStartTime: times.end }, { eventEndTime: times.start },
+      { changeKey: null }, { reminderFireTime: times.start }].map(delta => ({ value: [{ ...reminder, ...delta }] }))]) {
+    queue(calendar, enabled, page);
+    await assert.rejects(denied().review());
+  }
+  for (const proposed of ["2030-02-04T08:50:00Z", dates.startDateTime, dates.endDateTime]) {
+    queue(calendar, enabled);
+    await assert.rejects(plan("snoozeReminder", { eventId, newReminderTime: proposed }).review());
+  }
+  assert.ok(calls.every(call => call.method === "GET"));
+});
+
+test("reminder drift or a missed snooze deadline invalidates the exact approval before POST", async t => {
+  const { queue, calls, plan, eventId } = await dueFixture(t);
+  for (const [owner, event, view] of [[{ ...calendar, changeKey: "2" }, enabled, reminders],
+    [calendar, { ...enabled, changeKey: "2" }, reminders], [calendar, { ...enabled, "@odata.etag": '"other"' }, reminders],
+    [calendar, enabled, { value: [{ ...reminder, changeKey: "new" }] }],
+    [calendar, enabled, { value: [{ ...reminder, reminderFireTime: { ...times.start, dateTime: "2030-02-04T08:48:00" } }] }]] as const) {
+    const effect = plan("dismissReminder", { eventId });
+    queue(calendar, enabled, reminders, owner, event, view);
+    const before = await effect.review();
+    await effect.review();
+    assert.throws(() => effect.prepare(before, "synthetic"));
+  }
+  queue(calendar, enabled, reminders);
+  const snooze = plan("snoozeReminder", { eventId, newReminderTime });
+  const review = await snooze.review();
+  const dispatch = snooze.prepare(review, "synthetic");
+  t.mock.timers.tick(300000);
+  await assert.rejects(dispatch());
+  assert.ok(calls.every(call => call.method === "GET"));
+});
+
+test("only a correctly addressed empty 200 acknowledges a reminder change", async t => {
+  const { queue, plan, eventId } = await dueFixture(t);
+  for (const [reply, expected] of [[new Response(""), { status: "Accepted" }], [Response.json({}), { status: "Unknown" }],
+    [new Response(null, { status: 202 }), { status: "Unknown" }], [new Response(null, { status: 412 }), { status: "Rejected", conflict: true }],
+    [new Response(null, { headers: { "Content-Length": "8" } }), { status: "Unknown" }]] as const) {
+    queue(calendar, enabled, reminders, reply);
+    const effect = plan("dismissReminder", { eventId });
+    assert.deepEqual(await effect.prepare(await effect.review(), "synthetic")(), expected);
+  }
 });

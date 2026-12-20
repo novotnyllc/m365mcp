@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { contactDelegation, calendarDelegation } from "./provenance-delegated.ts";
+import { contactDelegation, calendarDelegation, calendarWindowDelegation } from "./provenance-delegated.ts";
 import type { Source } from "./families.ts";
 
 test("a known delegated folder is distinct from shared folder discovery", () => {
@@ -45,4 +45,30 @@ test("calendar permissions attach only to the primary calendar of the named owne
   for (const change of ["Calendars.Read.Shared", "/calendar/events", "return an error", "v1.0"]) {
     assert.throws(() => calendarDelegation(page.replace(change, ""), { sources, pageScopes }));
   }
+  const guide = page + "\nThe sharing permissions (Calendars.Read.Shared or Calendars.ReadWrite.Shared) allow you to read or write events in a shared or delegated calendar.";
+  const api = (slug: string) => {
+    const event = slug === "event-list-instances";
+    return "GET /users/{id | userPrincipalName}/calendar/" + (event ? "events/{id}/instances" : "calendarView") +
+      "?startDateTime={start_datetime}&endDateTime={end_datetime}\n" +
+      "If successful, this method returns a `200 OK` response code and collection of [" + (event ? "Event" : "event") +
+      "](../resources/event.md) objects in the response body.";
+  };
+  const base = sources[0];
+  assert(base?.kind === "operation");
+  for (const event of [true, false]) {
+    const slug = event ? "event-list-instances" : "calendar-list-calendarview";
+    const operationId = event ? "users.calendar.events.ListInstances" : "users.calendar.ListCalendarView";
+    sources.push({ ...base, id: "v1.0:" + operationId, operationId, documentation: [slug],
+      path: base.path + (event ? "/events/{event-id}/instances" : "/calendarView"),
+      parameters: ["user-id", ...(event ? ["event-id"] : []), "startDateTime", "endDateTime"] });
+    pageScopes.set("v1.0:api/" + slug + ".md", ["Calendars.Read"]);
+  }
+  const evidence = { sources, pageScopes };
+  assert.equal(calendarWindowDelegation(guide, api, evidence).length, 2);
+  assert.throws(() => calendarWindowDelegation(page, api, evidence));
+  for (const change of ["/calendar/", "/instances", "startDateTime", "200 OK", "event.md"]) {
+    assert.throws(() => calendarWindowDelegation(guide, slug => api(slug).replace(change, ""), evidence));
+  }
+  assert.throws(() => calendarWindowDelegation(guide, api, { ...evidence,
+    sources: sources.map(s => ({ ...s, parameters: [] })) }));
 });

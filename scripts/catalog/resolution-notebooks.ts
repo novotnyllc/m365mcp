@@ -15,6 +15,7 @@ export const notebooks = new Map([
   ["v1.0:me.onenote.sections.ListPages", "pages"],
   ["v1.0:me.onenote.GetPages", "page"],
   ["v1.0:me.onenote.GetPagesContent", "text"],
+  ["v1.0:me.onenote.GetResourcesContent", "resource"],
 ]);
 
 function shared(name: string) {
@@ -37,7 +38,16 @@ export function notebookPair(first: Exclude<Resolution, { kind: "excluded" }>, s
     expected.sharedNotebook = true;
   }
   if (name !== "notebooks") {
-    assert(expected.consumes && Object.keys(expected.consumes).length === 1, "missing protected notebook parent");
+    assert(expected.consumes && Object.keys(expected.consumes).length === (name === "resource" ? 3 : 1),
+      "missing protected notebook parent");
+    if (name === "resource") {
+      assert(expected.binary === "noteResource" && expected.binaryHelpers?.length === 2);
+      for (const helper of expected.binaryHelpers) {
+        assert(helper.authority === first.authority && helper.scope === first.scope);
+        helper.authority = second.authority;
+        helper.scope = second.scope;
+      }
+    }
     for (const ref of Object.values<{ kind: string; from: string[] }>(expected.consumes)) {
       ref.kind = shared(ref.kind);
       ref.from = ref.from.map(shared);

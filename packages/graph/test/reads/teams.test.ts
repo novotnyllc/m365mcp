@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
-import { reads } from "../../src/reads/teams.ts";
+import { pendingTeamsReads, reads as existing } from "../../src/reads/teams.ts";
 import { MailReader, type GraphGrant, type Page } from "../../src/transport.ts";
 
+const reads = [...existing, ...pendingTeamsReads];
 const team = "12345678-1234-4123-8123-123456789abc";
 const channel = "19:demo@thread.tacv2";
 const chat = "19:meeting_demo@thread.v2";
@@ -328,6 +329,21 @@ test("inline references conceal embedded locations and retain the chat, post or 
     const result = await f.request(op, args, path + "/hostedContents", {}, data);
     assert.deepEqual(result.items, [{ id: reference(result) }]);
     assert.ok(!JSON.stringify(result).includes(id));
+    const item = op + "Item";
+    const input = { ...args, hostedId: reference(result) };
+    const endpoint = path + "/hostedContents/" + id;
+    const detail = await f.request(item, input, endpoint, {}, data.value[0]);
+    assert.deepEqual(detail.items, result.items);
+    await f.denied(item, { ...args, hostedId: id });
+    await f.denied(item, input, { ...f.grant, rights: f.grant.rights.filter(r => r.id !== op) });
+    for (const override of [{ id: "other" }, { contentBytes: "hidden" }, { contentType: "image/png" }]) {
+      await f.badPage(item, input, { id, ...override }, "provider_error");
+    }
+    if ("channelId" in args) {
+      await f.denied(item, { ...input, channelId: a.otherChannel });
+      await f.denied(item, { ...input, messageId: a.otherPost });
+    }
+    if ("replyId" in args) await f.denied(item, { ...input, replyId: args.messageId });
     await f.wrongResponse(op, args, { id, contentType: "https://example.test/hidden" });
     await f.denied(op, { ...args, limit: 1 });
   }
@@ -430,12 +446,22 @@ test("tab names are selected without app data, external URLs or configuration", 
   const f = fixture(t);
   const chatId = await ownChat(f);
   const { teamId, channelId, otherTeam } = await hosted(f);
-  const row = { displayName: "Planning", webUrl: "hidden", configuration: { contentUrl: "hidden" }, teamsApp: { id: "hidden" } };
+  const row = { id: "tab=", displayName: "Planning", webUrl: "hidden", configuration: { contentUrl: "hidden" }, teamsApp: { id: "hidden" } };
   for (const [op, args, path] of [
     ["teams.chatTabs", { chatId }, chatPath], ["teams.channelTabs", { teamId, channelId }, channelPath],
   ] as const) {
-    const result = await f.request(op, args, path + "/tabs", { $select: "displayName" }, { value: [row] });
-    assert.deepEqual(result.items, [{ displayName: "Planning" }]);
+    const select = { $select: "id,displayName" };
+    const result = await f.request(op, args, path + "/tabs", select, { value: [row] });
+    const tabId = reference(result);
+    assert.deepEqual(result.items, [{ id: tabId, displayName: "Planning" }]);
+    const detail = op === "teams.chatTabs" ? "teams.chatTab" : "teams.channelTab";
+    const input = { ...args, tabId };
+    const item = await f.request(detail, input, path + "/tabs/tab%3D", select, row);
+    assert.deepEqual(item.items, result.items);
+    await f.denied(detail, { ...args, tabId: row.id });
+    await f.denied(detail, input, { ...f.grant, rights: f.grant.rights.filter(r => r.id !== op) });
+    await f.badPage(detail, input, { ...row, id: "different" }, "provider_error");
+    if (op === "teams.chatTabs") await f.denied("teams.channelTab", { teamId, channelId, tabId });
     await f.denied(op, { ...args, limit: 2 });
     await f.denied(op, args, { ...f.grant, rights: f.grant.rights.filter(r => r.id !== op) });
   }
@@ -460,4 +486,76 @@ test("pinned chat messages issue references only and do not expand a message", a
   await f.denied("teams.chatHosted", { chatId, messageId });
   await f.denied("teams.pinnedMessages", { chatId, $expand: "message" });
   await f.denied("teams.pinnedMessages", { chatId: chat });
+});
+
+test("my chat list bounds read position, paged metadata and separate text access to that exact thread", async t => {
+  const f = fixture(t);
+  const viewpoint = { isHidden: false, lastMessageReadDateTime: metadata.createdDateTime };
+  const row = { ...extra, id: chat, chatType: "meeting", lastUpdatedDateTime: metadata.lastModifiedDateTime, viewpoint };
+  const views = await f.request("teams.chatViews", {}, "/me/chats", { $top: "5" },
+    { value: [row, { ...row, id: "19:other@thread.v2" }] });
+  const chatId = reference(views);
+  const path = "/me" + chatPath;
+  const own = await f.request("teams.myChat", { chatId }, path, {}, row);
+  assert.deepEqual(own.items, [{ id: chatId, viewpoint }]);
+  await f.denied("teams.myChat", { chatId: await ownChat(f) });
+  await f.denied("teams.myChat", { chatId, userId: "another" });
+  await f.badPage("teams.myChat", { chatId }, { ...row, id: "19:other@thread.v2" }, "provider_error");
+  const message = { ...extra, ...metadata, chatId: chat, id: post, body: { contentType: "text", content: "Read this" },
+    mentions: [{ mentionText: "Design", mentioned: { id: "hidden" } }],
+    attachments: [{ name: "example.txt", contentType: "reference", content: "hidden", contentUrl: "hidden" }] };
+  const list = "teams.myChatMessages";
+  const args = { chatId, limit: 1 };
+  const next = "https://graph.microsoft.com/v1.0" + path + "/messages?$top=1&$skiptoken=opaque";
+  const page = await f.request(list, args, path + "/messages", { $top: "1" }, { value: [message], "@odata.nextLink": next });
+  assert.ok(page.cursor);
+  const messageId = reference(page);
+  assert.deepEqual(page.items, [{ ...metadata, id: messageId }]);
+  await f.request(list, args, path + "/messages", { $top: "1", $skiptoken: "opaque" }, { value: [] }, page.cursor);
+  await f.badPage(list, args, { value: [message], "@odata.nextLink": next.replace("/me/", "/") }, "provider_error");
+  await f.wrongResponse(list, args, { ...message, chatId: "19:other@thread.v2" });
+  const op = "teams.myChatMessage";
+  const input = { chatId, messageId };
+  const detail = await f.request(op, input, path + "/messages/" + post, {}, message);
+  assert.deepEqual(detail.items, [{ id: messageId, text: "Read this", mentions: [{ mentionText: "Design" }],
+    attachments: [{ name: "example.txt", contentType: "reference" }], createdDateTime: metadata.createdDateTime,
+    lastModifiedDateTime: metadata.lastModifiedDateTime }]);
+  await f.denied(op, { ...input, chatId: reference(views, 1) });
+  await f.denied("teams.chatMessage", { chatId: await ownChat(f), messageId });
+  for (const id of [list, "teams.chatViews", op]) {
+    await f.denied(op, input, { ...f.grant, rights: f.grant.rights.filter(r => r.id !== id) });
+  }
+  for (const change of [{ channelIdentity }, { chatId: "19:other@thread.v2" }, { id: "other" }, { replyToId: post },
+    { attachments: [{ name: "file?sig=hidden", contentType: "reference" }] }]) {
+    await f.badPage(op, input, { ...message, ...change }, "provider_error");
+  }
+});
+
+test("team mention tags retain their own membership references and cannot select direct members", async t => {
+  const f = fixture(t);
+  const { teamId, otherTeam } = await joinedTeam(f);
+  const path = teamPath + "/tags";
+  const tag = { ...extra, id: "tag=", teamId: team, displayName: "Design", memberCount: 2 };
+  const tags = await f.request("teams.tags", { teamId, limit: 2 }, path, { $top: "2" }, { value: [tag, { ...tag, id: "other" }] });
+  const tagId = reference(tags);
+  const args = { teamId, tagId };
+  assert.deepEqual(tags.items[0], { id: tagId, displayName: "Design", memberCount: 2 });
+  await f.wrongResponse("teams.tags", { teamId }, { ...tag, teamId: "other" });
+  const check = await f.request("teams.tag", args, path + "/tag%3D", {}, tag);
+  assert.deepEqual(check.items, [tags.items[0]]);
+  await f.denied("teams.tag", { teamId: otherTeam, tagId });
+  await f.badPage("teams.tag", args, { ...tag, id: "other" }, "provider_error");
+  const memberPath = path + "/tag%3D/members";
+  const selected = { ...extra, id: "member=", displayName: "Someone" };
+  const page = await f.request("teams.tagMembers", args, memberPath, { $top: "5" }, { value: [selected] });
+  const memberId = reference(page);
+  const memberArgs = { ...args, memberId };
+  assert.deepEqual(page.items, [{ id: memberId, displayName: "Someone" }]);
+  const result = await f.request("teams.tagMember", memberArgs, memberPath + "/member%3D", {}, selected);
+  assert.deepEqual(result.items, page.items);
+  await f.denied("teams.tagMember", { ...memberArgs, tagId: reference(tags, 1) });
+  await f.denied("teams.tagMember", { ...memberArgs, memberId: "member=" });
+  await f.denied("teams.chatMember", { chatId: await ownChat(f), memberId });
+  await f.denied("teams.tagMember", memberArgs, { ...f.grant, rights: f.grant.rights.filter(r => r.id !== "teams.tags") });
+  await f.badPage("teams.tagMember", memberArgs, { ...selected, id: "other" }, "provider_error");
 });

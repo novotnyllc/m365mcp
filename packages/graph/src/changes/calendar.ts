@@ -9,3 +9,8 @@ export const changes: readonly ChangeContract[] = [
   ...actions.map(calendarAction => defineChange({ calendarAction })),
   ...actions.map(calendarAction => defineChange({ calendarAction, named: true })),
 ];
+
+export const reminderChanges: readonly ChangeContract[] = [
+  defineChange({ calendarAction: "dismissReminder" }),
+  defineChange({ calendarAction: "snoozeReminder" }),
+];

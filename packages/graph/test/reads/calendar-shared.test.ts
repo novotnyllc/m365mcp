@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
-import { calendarMemberLookup, sharedCalendarReads } from "../../src/reads/calendar-shared.ts";
+import { calendarMemberLookup, sharedCalendarReads, pendingSharedCalendarReads } from "../../src/reads/calendar-shared.ts";
 import { reads as personal } from "../../src/reads/calendar.ts";
 import { memberLookup } from "../../src/reads/mail-shared.ts";
 import { MailReader, type GraphGrant, type Page } from "../../src/transport.ts";
@@ -41,7 +41,7 @@ function fixture(t: TestContext) {
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
   const store = new Map<string, string>();
-  const all = [...reads, ...personal, memberLookup];
+  const all = [...reads, ...pendingSharedCalendarReads, ...personal, memberLookup];
   const reader = new MailReader(() => ({
     async get(_, key) { return store.get(key); },
     async put(_, value, _expires, recheck) {
@@ -84,12 +84,12 @@ function fixture(t: TestContext) {
   function respond(data: object, access = calendar) {
     replies.push(member, access, data, access, member);
   }
-  async function list() {
+  async function list(type = "singleInstance") {
     const args = await locate();
-    respond({ value: [row, ...restricted] });
+    respond({ value: [{ ...row, type }, ...restricted] });
     const page = await reader.read(grant, events, args);
     const eventId = reference(page);
-    assert.deepEqual(page.items, [{ ...summary, id: eventId }]);
+    assert.deepEqual(page.items, [{ ...summary, type, id: eventId }]);
     return { ...args, eventId };
   }
   return { reader, grant, calls, replies, store, authorities, select, locate, list, respond };
@@ -225,3 +225,48 @@ test("a filtered page still advances the original cursor and verifies the same p
   assert.equal(calls.at(-3)?.url, next.href);
   assert.equal(replies.length, 0);
 });
+
+const range = { startDateTime: "2030-02-04T00:00:00Z", endDateTime: "2030-02-05T00:00:00Z" };
+const expanded = { subject: "Staff meeting", type: "exception", start: summary.start, end: summary.end,
+  isAllDay: false, isCancelled: false, originalStart: "2030-02-04T08:00:00Z" };
+const instance = { ...row, ...expanded, id: "Exception=", seriesMasterId: summary.id };
+
+for (const [op, series] of [["calendar.shared.view", false], ["calendar.shared.instances", true]] as const) {
+  test(op + " checks both parents before and after the bounded page and emits no event IDs", async t => {
+    const { reader, grant, calls, authorities, respond, locate, list } = fixture(t);
+    const args = { ...(series ? await list("seriesMaster") : await locate()), ...range };
+    respond({ value: [instance, ...restricted] });
+    const page = await reader.read(grant, op, args);
+    assert.deepEqual(page.items, [expanded]);
+    assert.doesNotMatch(JSON.stringify(page), /SECRET|HIDDEN|Exception=|Event=|ref_/);
+    assert.deepEqual(authorities.slice(-5), [lookup, primary, op, primary, lookup]);
+    const url = new URL(calls.at(-3)?.url ?? "");
+    assert.equal(url.pathname, calendarPath + (series ? "/events/Event%3D/instances" : "/calendarView"));
+    assert.deepEqual(Object.fromEntries(url.searchParams), { ...range,
+      $select: "subject,start,end,type,isAllDay,isCancelled,originalStart,sensitivity" + (series ? ",seriesMasterId" : ""), $top: "5" });
+    const before = calls.length;
+    for (const invalid of [{ endDateTime: "2030-03-09T00:00:00Z" }, { startDateTime: range.endDateTime },
+      { userId: member.id }, { calendarId: calendar.id }, { eventId: summary.id }, { sensitivity: "private" }]) {
+      await assert.rejects(reader.read(grant, op, { ...args, ...invalid }));
+    }
+    const peer = await locate(other);
+    const after = calls.length;
+    assert.equal(after, before + 4);
+    await assert.rejects(reader.read(grant, op, { ...args, calendarId: peer.calendarId }));
+    if (series) await assert.rejects(reader.read(grant, op, { ...args, ...peer }));
+    assert.equal(calls.length, after);
+  });
+
+  test(op + " blocks unrecognized sensitivity, unexpected item types, series mismatches and permission drift", async t => {
+    const { reader, grant, replies, respond, locate, list } = fixture(t);
+    const args = { ...(series ? await list("seriesMaster") : await locate()), ...range };
+    for (const invalid of [{ sensitivity: undefined }, { sensitivity: "unknown" }, { type: "seriesMaster" },
+      ...(series ? [{ seriesMasterId: "Other=" }, { seriesMasterId: undefined }, { type: "singleInstance" }] : [])]) {
+      respond({ value: [{ ...instance, ...invalid }] });
+      await assert.rejects(reader.read(grant, op, args));
+      replies.length = 0;
+    }
+    replies.push(member, calendar, { value: [instance] }, { ...calendar, canViewPrivateItems: false }, member);
+    await assert.rejects(reader.read(grant, op, args));
+  });
+}

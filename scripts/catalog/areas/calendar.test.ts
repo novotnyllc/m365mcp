@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { classify, documentationSource, families, type Source } from "../families.ts";
 import { reads } from "../../../packages/graph/src/reads/calendar.ts";
-import { calendarMemberLookup, sharedCalendarReads } from "../../../packages/graph/src/reads/calendar-shared.ts";
+import { calendarMemberLookup, sharedCalendarReads, pendingSharedCalendarReads } from "../../../packages/graph/src/reads/calendar-shared.ts";
 import { resolveSources, trustedReads, verifyPrerequisites } from "../resolution.ts";
 import { area, resolutions } from "./calendar.ts";
 
@@ -22,6 +22,8 @@ test("calendar ownership and navigation remain separate throughout review", () =
 
 test("availability, invitations and permission changes carry distinct consequences", () => {
   assert.equal(lookup("POST /me/calendar/getSchedule")?.effect, "read");
+  assert.equal(lookup("GET /me/reminderView(startDateTime='{}',endDateTime='{}')", "user-reminderview")?.target, "signed-in mailbox");
+  assert.equal(lookup("GET /me/reminderView(endDateTime='{}',startDateTime='{}')", "user-reminderview"), undefined);
   assert.equal(lookup("POST /me/findMeetingTimes")?.effect, "read");
   assert.equal(lookup("POST /me/findMeetingLocations")?.status, "review");
   assert.equal(lookup("POST /me/calendar/calendarPermissions")?.effect, "share and potentially notify");
@@ -105,9 +107,10 @@ test("only the work plan reads have a signed-in-user alias and the wire remains 
 });
 
 test("delegated primary calendar operations require the independent member lookup and both protected parents", () => {
-  const delegated = trustedReads(sharedCalendarReads);
-  assert.equal(delegated.length, 3);
-  verifyPrerequisites(trustedReads([calendarMemberLookup, ...sharedCalendarReads]));
+  const reviewed = [...sharedCalendarReads, ...pendingSharedCalendarReads];
+  const delegated = trustedReads(reviewed);
+  assert.equal(delegated.length, 5);
+  verifyPrerequisites(trustedReads([calendarMemberLookup, ...reviewed]));
   assert.throws(() => verifyPrerequisites(delegated));
   for (const read of delegated) {
     assert.equal(read.version, "v1.0");
@@ -130,7 +133,14 @@ test("delegated primary calendar operations require the independent member looku
       assert.equal(p.sharedHelpers[1].authority, "calendar.shared.primary");
       assert.equal(p.sharedHelpers[1].consumer, read.operationId);
     }
-    if (read.id === "calendar.shared.event") {
+    if (read.id === "calendar.shared.view" || read.id === "calendar.shared.instances") {
+      assert.equal(p.calendarWindowDays, 31);
+      assert.equal(p.args.startDateTime, "dateTime");
+      assert.equal(p.args.endDateTime, "dateTime");
+      assert.equal(p.produces, undefined);
+      assert.deepEqual(p.sharedSelect, read.id === "calendar.shared.instances" ? ["sensitivity", "seriesMasterId"] : ["sensitivity"]);
+    }
+    if (read.id === "calendar.shared.event" || read.id === "calendar.shared.instances") {
       assert.deepEqual(p.consumes.eventId.parents, ["userId", "calendarId"]);
       assert.deepEqual(p.consumes.eventId.from, ["calendar.shared.events"]);
     }
@@ -170,4 +180,13 @@ test("only the two documented member GETs with default-only issuers can share a 
       { operationId: "me.GetEvents" }, { path: alias.path.replace("/me/", "/me/calendars/{calendar-id}/") }])
       assert.notEqual(classify(area, { ...source, ...changes })?.target, target);
   }
+});
+
+test("reminder proofs use only the reviewed, case-sensitive time literals on both pins", () => {
+  const path = "/me/reminderView(startDateTime='{}',endDateTime='{}')";
+  const proofs = resolutions.filter(p => p.kind !== "excluded" && p.transportId === "calendar.personal.reminders");
+  assert.deepEqual(proofs.map(p => [p.kind, p.sourceId, p.kind !== "excluded" && p.path]), [
+    ["omission", "v1.0:api/user-reminderview.md#GET " + path, path],
+    ["alternate", "beta:api/user-reminderview.md#GET " + path, path],
+  ]);
 });
