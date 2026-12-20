@@ -1,3 +1,4 @@
+import { notesField } from "./approval-onenote.ts";
 import { calendarField } from "./approval-calendar.ts";
 import type { Grant } from "@m365mcp/broker/src/oauth.ts";
 import { escape, localeFor } from "@m365mcp/broker/src/screen.ts";
@@ -234,6 +235,7 @@ export function renderApproval(
   const { title, submitLabel, consequence } = copy[locale];
   const fields = review.fields.map(field => {
     const { label, value } = mailApprovals.has(op) ? mailField(field.label, field.value, locale)
+      : op.startsWith("onenote.") ? notesField(field, locale)
       : op.startsWith("calendar.") ? calendarField(field, locale) : changeField(field, locale);
     return `<dt><strong>${inert(label)}</strong>${value === "" ? " " + text.empty : ""}</dt><dd><pre><bdi>${inert(value)}</bdi></pre></dd>`;
   });
