@@ -1,0 +1,74 @@
+import assert from 'node:assert/strict';
+import { exportJWK, generateKeyPair, SignJWT } from 'jose';
+import { digest, opaque } from '../src/clients.ts';
+
+const login = 'https://login.microsoftonline.com';
+const signing = await generateKeyPair('RS256');
+const worker = await generateKeyPair('RS256');
+const jwk = { ...await exportJWK(signing.publicKey), kid: 'synthetic' };
+const seconds = () => Math.floor(Date.now() / 1000);
+
+// Pass null instead of a node:test context when routing workerd outbound requests explicitly.
+export function provider(t, { tid, oid, clientId, name = 'Sample' }) {
+  const codes = new Map();
+  const refresh = new Map();
+  const fixture = {
+    assertion: {
+      getToken() {
+        return new SignJWT({
+          iss: 'https://oidc.cloudflare.com/accounts/test', sub: 'worker:fixture',
+          aud: 'api://AzureADTokenExchange', exp: seconds() + 300,
+        }).setJti(opaque()).setProtectedHeader({ alg: 'RS256' }).sign(worker.privateKey);
+      },
+    },
+    fields: {},
+    calls: [],
+    status: 200,
+    callback(location, claims = {}) {
+      const url = new URL(location);
+      assert.equal(url.origin, login);
+      const params = url.searchParams;
+      assert.equal(params.get('client_id'), clientId);
+      assert.equal(params.get('code_challenge_method'), 'S256');
+      const code = opaque();
+      codes.set(code, { params, claims: { tid, oid, name, ...claims } });
+      const callback = new URL(params.get('redirect_uri'));
+      callback.search = new URLSearchParams({ state: params.get('state'), code }).toString();
+      return callback.href;
+    },
+    async fetch(request) {
+      const url = new URL(request.url);
+      assert.equal(url.origin, login);
+      if (url.pathname.endsWith('/discovery/v2.0/keys')) return Response.json({ keys: [jwk] });
+      assert.ok(url.pathname.endsWith('/oauth2/v2.0/token'));
+      const body = new URLSearchParams(await request.text());
+      fixture.calls.push(body);
+      assert.equal(body.get('client_id'), clientId);
+      assert.ok(body.get('client_assertion'));
+      const code = body.get('code');
+      const entry = code ? codes.get(code) : refresh.get(body.get('refresh_token'));
+      if (!entry) return Response.json({ error: 'invalid_grant' }, { status: 400 });
+      const { params, claims } = entry;
+      if (code) {
+        codes.delete(code);
+        assert.equal(body.get('redirect_uri'), params.get('redirect_uri'));
+        assert.equal(digest(body.get('code_verifier')), params.get('code_challenge'));
+      }
+      await fixture.beforeToken?.(body);
+      const id_token = await new SignJWT({
+        iss: login + '/' + claims.tid + '/v2.0', aud: clientId, acct: 0,
+        sub: 'synthetic-' + claims.oid, iat: seconds(), exp: seconds() + 3600,
+        nonce: params.get('nonce'), ...claims,
+      }).setProtectedHeader({ alg: 'RS256', kid: jwk.kid }).sign(signing.privateKey);
+      const fields = {
+        id_token, token_type: 'Bearer', access_token: 'upstream-' + opaque(),
+        refresh_token: 'renewal-' + opaque(), expires_in: 3600, scope: body.get('scope'),
+        ...fixture.fields,
+      };
+      refresh.set(fields.refresh_token, entry);
+      return Response.json(fields, { status: fixture.status });
+    },
+  };
+  if (t) t.mock.method(globalThis, 'fetch', (url, init) => fixture.fetch(new Request(url, init)));
+  return fixture;
+}
