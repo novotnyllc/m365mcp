@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { baseScopes } from "@m365mcp/graph/src/catalog.ts";
+import { baseScopes, delegatedScopes as mailScopes } from "@m365mcp/graph/src/catalog.ts";
 import { markdown, releasePolicy } from "../scripts/release-policy.mjs";
 import { programRight } from "../src/program-policy.ts";
 import { release } from "../src/release-selection.ts";
@@ -39,6 +39,22 @@ test("release policy contains only the compiled rights, prerequisites and limits
   assert.deepEqual(policy.delegatedScopes, graph);
   assert.deepEqual(policy.scopeUnion, union);
   assert.equal(policy.scopeFingerprint, digest(union));
+});
+
+test("temporary Mail references revise local authority without broadening delegated consent", () => {
+  const { rights } = releasePolicy();
+  assert.deepEqual(mailScopes, ["User.Read", "Mail.Read", "Mail.ReadWrite", "Mail.Send"]);
+  for (const [id, revision, scope] of [
+    ["mail.read", "2", "Mail.Read"], ["mail.move", "2", "Mail.ReadWrite"],
+    ["mail.createDraft", "2", "Mail.ReadWrite"], ["mail.createReply", "3", "Mail.ReadWrite"],
+    ["mail.editDraft", "3", "Mail.ReadWrite"], ["mail.send", "1", "Mail.Send"],
+  ]) {
+    const row = rights.find(item => item.id === id);
+    assert.equal(row.revision, revision);
+    assert.deepEqual(row.scopes, [scope]);
+    assert.equal(row.requiresAny, undefined);
+    assert.equal(row.requiresRights, undefined);
+  }
 });
 
 test("program options describe exactly what the reviewed runtime can use with each opt-in", () => {
