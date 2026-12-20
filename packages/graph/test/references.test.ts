@@ -31,7 +31,8 @@ const global = defineRead({
   consumes: { rowId: { kind: "fixture.row", from: ["fixture.rows", "fixture.assigned"], global: true } },
 });
 
-function fixture(t: TestContext, contracts: readonly ReadContract[] = [lists, rows, detail, global]) {
+function fixture(t: TestContext, contracts: readonly ReadContract[] = [lists, rows, detail, global],
+  respond?: (url: URL) => Response) {
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
   const sql = { exec(query: string, ...params: (string | number)[]) { return db.prepare(query).all(...params); } };
@@ -56,6 +57,7 @@ function fixture(t: TestContext, contracts: readonly ReadContract[] = [lists, ro
   const item = { id: "rawRow", name: "content" };
   t.mock.method(globalThis, "fetch", async (request: Request) => {
     urls.push(request.url);
+    if (respond) return respond(new URL(request.url));
     const { pathname } = new URL(request.url);
     if (pathname.endsWith("/lists")) return Response.json({
       value: [{ id: "rawA", name: "content" }, { id: "rawB", name: "content" }],
@@ -206,9 +208,131 @@ test("an outer search cursor may shorten but never extend all inner capabilities
   const original = await reader.read(grant, spec.op, {});
   const page = await reader.read(grant, spec.op, {}, original.cursor, undefined, deadline);
   assert.equal(pageExpiry(page), deadline);
+  assert.equal(reader.pageExpiry(page), deadline);
   for (const value of [...saved.values()].slice(2)) assert.equal(JSON.parse(value).expiresAt, deadline);
   now = deadline;
   await assert.rejects(reader.read(grant, spec.op, {}, page.cursor, undefined, now + 600_000), { code: "invalid_cursor" });
   await assert.rejects(reader.read(grant, "fixture.rows", { listId: page.items[0]?.id }), { code: "invalid_arguments" });
   assert.equal(urls.length, 2);
+});
+
+test("a site-scoped term set verifies both its sealed group and the provider parent before issuing a child handle", async t => {
+  const group = "11111111-2222-3333-4444-555555555555";
+  const other = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+  const id = "99999999-8888-7777-6666-555555555555";
+  const site = "example.sharepoint.com," + group + "," + other;
+  const root = "/sites/{site-id}/termStore";
+  const sites = defineRead({ ...spec, op: "sharepoint.sites.followed", path: "/me/followedSites",
+    fields: { id: "siteId" }, produces: { field: "id", kind: "sharepoint.site" } });
+  const siteId = { kind: "sharepoint.site", from: [sites.operation.op] };
+  const base = {
+    ...spec, target: "sites", scope: "TermStore.Read.All", fields: { id: "guid" },
+    args: { siteId: "siteId" }, ids: { "site-id": "siteId" }, consumes: { siteId }, example: { siteId: site },
+  } as const;
+  const groupOp = "sharepoint.taxonomy.groups";
+  const setOp = "sharepoint.taxonomy.sets";
+  const groups = defineRead({ ...base, op: groupOp, path: root + "/groups", produces: { field: "id", kind: groupOp } });
+  const groupId = { kind: groupOp, from: [groupOp], parents: ["siteId"] };
+  const grouped = {
+    ...base, op: setOp, path: root + "/groups/{group-id}/sets", produces: { field: "id", kind: setOp },
+    args: { ...base.args, groupId: "guid" }, ids: { ...base.ids, "group-id": "groupId" },
+    consumes: { siteId, groupId }, example: { ...base.example, groupId: group },
+  } as const;
+  const sets = defineRead(grouped);
+  const setId = { kind: setOp, from: [setOp], parents: ["siteId", "groupId"] };
+  const set = {
+    ...base, op: "sharepoint.taxonomy.set", path: root + "/sets/{set-id}", paging: "single",
+    operationId: "sites.termStore.GetSets", documentation: "termstore-set-get", termSet: true,
+    args: { ...grouped.args, setId: "guid" }, ids: { ...base.ids, "set-id": "setId" },
+    example: { ...grouped.example, setId: id }, consumes: { siteId, groupId, setId },
+    matchArgs: { "parentGroup.id": "groupId" }, produces: { field: "id", kind: "sharepoint.taxonomy.set" },
+  } as const;
+  const item = defineRead(set);
+  for (const change of [{ termSet: undefined }, { scope: "Sites.Read.All" }, { matchArgs: undefined },
+    { path: set.path + "/children" }, { fields: { id: "guid", parentGroup: { id: "guid" } } },
+    { consumes: { ...set.consumes, setId: { ...setId, parents: ["siteId"] } } }] as const) {
+    assert.throws(() => defineRead({ ...set, ...change }));
+  }
+  assert.deepEqual(item.references?.parents, ["siteId"]);
+  const child = defineRead({ ...base, op: "fixture.terms", path: set.path + "/children", produces: undefined,
+    args: { ...base.args, setId: "guid" }, ids: set.ids, example: { ...base.example, setId: id },
+    consumes: { siteId, setId: { kind: set.op, from: [set.op], parents: ["siteId"] } } });
+  let parent: string | undefined;
+  const { reader, grant, count } = fixture(t, [sites, groups, sets, item, child], url => {
+    if (url.pathname.endsWith("/followedSites")) return Response.json({ value: [{ id: site }] });
+    if (url.pathname.endsWith("/groups")) return Response.json({ value: [{ id: group }, { id: other }] });
+    if (url.pathname.endsWith("/sets")) return Response.json({ value: [{ id }] });
+    if (url.pathname.endsWith("/children")) return Response.json({ value: [] });
+    assert.deepEqual(Object.fromEntries(url.searchParams), { $select: "id", $expand: "parentGroup" });
+    return Response.json({ id, parentGroup: { id: parent, name: "secret" } });
+  });
+  const selected = (await reader.read(grant, sites.operation.op, {})).items[0]?.id;
+  const [a, b] = (await reader.read(grant, groupOp, { siteId: selected })).items;
+  const args = { siteId: selected, groupId: a?.id };
+  const input = { ...args, setId: (await reader.read(grant, setOp, args)).items[0]?.id };
+  for (const wrong of [b?.id, group, undefined]) {
+    await assert.rejects(reader.read(grant, set.op, { ...input, groupId: wrong }), { code: "invalid_arguments" });
+  }
+  assert.equal(count(), 3);
+  for (parent of [undefined, other]) await assert.rejects(reader.read(grant, set.op, input), { code: "provider_error" });
+  parent = group;
+  const page = await reader.read(grant, set.op, input);
+  assert.doesNotMatch(JSON.stringify(page), /secret|parentGroup|11111111|99999999/);
+  const scoped = { siteId: selected, setId: page.items[0]?.id };
+  await reader.read(grant, child.operation.op, scoped);
+  await assert.rejects(reader.read({ ...grant, rights: grant.rights.filter(r => r.id !== groupOp) },
+    child.operation.op, scoped), { code: "unavailable" });
+  assert.equal(count(), 7);
+});
+
+test("folder attachment metadata requires the same message and folder on both sides of every page", async t => {
+  const folder = defineRead({ ...spec, op: "mail.folders.get", produces: { field: "id", kind: "mail.folder" } });
+  const folderId = { kind: "mail.folder", from: [folder.operation.op] };
+  const messages = defineRead({ ...spec, op: "mail.folders.messages", path: "/me/mailFolders/{mailFolder-id}/messages",
+    consumes: { folderId }, args: { folderId: "id" }, ids: { "mailFolder-id": "folderId" }, example: { folderId: "F" },
+    produces: { field: "id", kind: "mail.folderMessage" } });
+  const messageId = { kind: "mail.folderMessage", from: [messages.operation.op], parents: ["folderId"] };
+  const pin = {
+    ...spec, op: "mail.attachments.inFolder", scope: "Mail.Read", mailAttachmentParent: true,
+    path: "/me/mailFolders/{mailFolder-id}/messages/{message-id}/attachments",
+    operationId: "me.mailFolders.messages.ListAttachments", documentation: "message-list-attachments",
+    consumes: { folderId, messageId }, produces: { field: "id", kind: "mail.attachment" },
+    ids: { "mailFolder-id": "folderId", "message-id": "messageId" }, args: { folderId: "id", messageId: "id" },
+    fields: { id: "id", name: { nullable: "string" }, contentType: { nullable: "string" }, size: "number", isInline: "boolean" },
+    example: { folderId: "F", messageId: "M" },
+  } as const;
+  const attachments = defineRead(pin);
+  for (const change of [{ consumes: { folderId, messageId: { ...messageId, parents: [] } } },
+    { fields: { ...pin.fields, contentBytes: "string" } }, { scope: "Mail.ReadBasic" }, { skipSelect: true }] as const) {
+    assert.throws(() => defineRead({ ...pin, ...change }));
+  }
+  const message = { id: "M=", parentFolderId: "F=" };
+  const probes: object[] = [];
+  const { reader, grant, saved, urls } = fixture(t, [folder, messages, attachments], url => {
+    if (url.pathname.endsWith("/lists")) return Response.json({ value: [{ id: "F=", name: "folder" }] });
+    if (url.pathname.endsWith("/messages")) return Response.json({ value: [{ id: "M=", name: "message" }] });
+    if (url.pathname.endsWith("/attachments")) {
+      const value = [{ id: "attachment", name: "file", contentType: null, size: 5, isInline: false, contentBytes: "hidden" }];
+      return Response.json(url.searchParams.has("$skip") ? { value } : { value, "@odata.nextLink": url.href + "&$skip=1" });
+    }
+    assert.equal(url.href, "https://graph.microsoft.com/v1.0/me/mailFolders/F%3D/messages/M%3D?%24select=id%2CparentFolderId");
+    return Response.json(probes.shift() ?? message);
+  });
+  const selected = (await reader.read(grant, folder.operation.op, {})).items[0]?.id;
+  const id = (await reader.read(grant, messages.operation.op, { folderId: selected })).items[0]?.id;
+  const args = { folderId: selected, messageId: id };
+  const first = await reader.read(grant, pin.op, args);
+  assert.ok(first.cursor);
+  assert.doesNotMatch(JSON.stringify(first), /hidden|attachment/);
+  assert.equal(urls.length, 5);
+  const count = saved.size;
+  probes.push({ ...message, id: "other" });
+  await assert.rejects(reader.read(grant, pin.op, args, first.cursor), { code: "provider_error" });
+  assert.equal(urls.length, 6);
+  probes.push(message, { ...message, parentFolderId: "moved" });
+  await assert.rejects(reader.read(grant, pin.op, args, first.cursor), { code: "provider_error" });
+  assert.equal(urls.length, 9);
+  assert.equal(saved.size, count);
+  assert.equal((await reader.read(grant, pin.op, args, first.cursor)).complete, true);
+  assert.equal(urls.length, 12);
 });

@@ -4,6 +4,7 @@ import test, { type TestContext } from "node:test";
 import { defineRead } from "../src/contracts.ts";
 import { createDocument, documentMime } from "../src/documents.ts";
 import { MailReader, type GraphGrant } from "../src/transport.ts";
+import { reads as meetingReads } from "../src/reads/meetings.ts";
 import { readMedia } from "../src/media.ts";
 import { readFileBytes } from "../src/bytes.ts";
 import { fileEvidence } from "../src/file-evidence.ts";
@@ -112,7 +113,7 @@ function fixture(t: TestContext) {
   const saved = new Map<string, string>();
   const calls: Request[] = [];
   const responses: (() => Response)[] = [];
-  const reads = [drive, children, direct, download, docx, photo];
+  const reads = [drive, children, direct, download, docx, photo, ...meetingReads];
   const reader = new MailReader(() => ({
     async get(_, key) { return saved.get(key); },
     async put(_, value, _expires, check) {
@@ -258,4 +259,28 @@ test("transcripts and notebook pages require separate source proofs and exact co
   await assert.rejects(parse(transcript, new Response("denied", { status: 403 })), { code: "unavailable" });
   assert.deepEqual(await parse(notes, streamed(["<html><body>Page<img src='https://example.invalid'/></body></html>"],
     { "Content-Type": "text/html" })), { text: "Page" });
+});
+
+test("the transcript reader preserves all 12,000 UTF-8 bytes and fails closed above the wire or page budget", async t => {
+  const { reader, grant, calls, responses } = fixture(t);
+  const joinMeetingId = "123456789";
+  const meeting = { id: "meeting", subject: null, startDateTime: null, endDateTime: null, allowedPresenters: null,
+    allowRecording: null, allowTranscription: null, recordAutomatically: null, joinMeetingIdSettings: { joinMeetingId } };
+  const header = "WEBVTT\n\n";
+  const vtt = (chunk: string) => () => streamed([header, chunk], { "Content-Type": "text/vtt" });
+  const exact = "a".repeat(11_992);
+  const unicode = "é".repeat(5996);
+  responses.push(() => Response.json({ value: [meeting] }),
+    () => Response.json({ value: [{ id: "transcript", createdDateTime: null, endDateTime: null }] }),
+    vtt(exact), vtt(unicode), vtt(unicode + "a"), vtt("\n".repeat(11_992)));
+  const meetingId = (await reader.read(grant, "meetings.online.find", { joinMeetingId })).items[0]?.id;
+  const transcriptId = (await reader.read(grant, "meetings.transcripts.list", { meetingId })).items[0]?.id;
+  const read = () => reader.read(grant, "meetings.transcripts.content", { meetingId, transcriptId });
+  for (const text of [exact, unicode]) {
+    assert.equal(Buffer.byteLength(header + text), 12_000);
+    assert.deepEqual(await read(), { complete: true, items: [{ text: header + text }] });
+  }
+  await assert.rejects(read(), { code: "too_large" });
+  await assert.rejects(read(), { code: "too_large" });
+  assert.equal(calls.length, 6);
 });
