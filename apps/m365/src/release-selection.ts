@@ -1,6 +1,6 @@
 import { extraChanges, extraReads } from "@m365mcp/graph/src/registry.ts";
 import { describeChoice } from "./consent.ts";
-import { programSupported } from "./program-policy.ts";
+import { programRight, programSupported } from "./program-policy.ts";
 import { compileSelection } from "./registration.ts";
 
 // Offline release preflight and installer input. The deployed mail entry point
@@ -11,8 +11,9 @@ export const release = compileSelection({
   programReads: extraReads.filter(programSupported),
 });
 
-for (const right of [...release.rights, ...release.programRights]) {
-  for (const locale of ["en", "es", "ja"]) {
+export const locales = Object.freeze(["en", "es", "ja"] as const);
+for (const right of [...release.rights, programRight, ...release.programRights]) {
+  for (const locale of locales) {
     const { label, description } = describeChoice(right, locale);
     if (!label.trim() || !description.trim()) throw new Error("Missing release consent text");
   }
