@@ -362,4 +362,10 @@ export const resolutions: readonly Resolution[] = [
   ...select("mail.settings.replies", "v1.0:api/user-get-mailboxsettings.md#GET /me/mailboxSettings/automaticRepliesSetting",
     "Both references return automatic reply status and schedule on the same queryless GET. Discard internal and external reply text.",
     "beta:api/user-get-mailboxsettings.md#GET /me/mailboxSettings/automaticRepliesSetting"),
+  ...select("mail.folders.targets", "beta:me.ListMailFolders",
+    "Beta adds localized folder identification through wellKnownName. Return protected references for the reviewed folder only."),
+  ...select("mail.folders.childTargets", "beta:me.mailFolders.ListChildFolders",
+    "Beta adds wellKnownName. Verify each parentFolderId and return a protected reference to the child."),
+  ...select("mail.messages.targets", "beta:me.ListMessages",
+    "Pair the pending beta list with its same-version metadata review. Expose flags and category labels with protected IDs only."),
 ];

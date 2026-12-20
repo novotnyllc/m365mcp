@@ -5,6 +5,10 @@ const guid = "[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}";
 export const identifiers = {
   id: z.string().regex(id),
   guid: z.guid(),
+  versionId: z.string().regex(/^\d{1,10}\.\d{1,10}$/),
+  listItemId: z.string().regex(/^[1-9]\d{0,9}$/),
+  siteId: z.string().regex(new RegExp(
+    `^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?[.]sharepoint[.]com,${guid},${guid}$`)),
   bracedGuid: z.string().regex(new RegExp(`^[{]${guid}[}]$`)),
   driveId: z.string().regex(/^b![A-Za-z0-9_-]{1,512}$/),
   driveItemId: z.string().regex(/^[A-Za-z0-9_-]{1,256}(?:![A-Za-z0-9_-]{1,128})?$/),

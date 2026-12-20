@@ -1,0 +1,46 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { classify, documentationSource } from "../families.ts";
+import { area } from "./people.ts";
+
+function decide(request: string, page = "fixture") {
+  return classify(area, documentationSource("v1.0", page, [], { topic: "People", subgroup: "fixtures", request }));
+}
+
+test("contact navigation keeps each mailbox and folder target distinct", () => {
+  const routes = ["/me/contacts", "/me/contactFolders/{}/contacts", "/me/contactFolders/{}/childFolders/{}/contacts",
+    "/me/contactFolders/{}/childFolders/{}/.../contacts", "/users/{}/contacts", "/contacts"];
+  const targets = routes.map(path => decide("GET " + path)?.target);
+  assert(!targets.includes(undefined));
+  assert.equal(new Set(targets).size, routes.length);
+  assert.equal(decide("POST /me/contacts")?.effect, "create");
+  assert.equal(decide("DELETE /me/contacts/{}")?.effect, "delete");
+  assert.equal(decide("POST /me/contacts/{}/permanentDelete")?.effect, "permanent delete");
+  assert.equal(decide("GET /me/contactFolders/{}/contacts/{}/extensions")?.task, "list contact extensions");
+});
+
+test("photo bytes, metadata, profile entries and reporting relationships retain their own purpose", () => {
+  assert.equal(decide("GET /me/contacts/{}/photo")?.task, "get photo metadata");
+  assert.equal(decide("GET /me/contacts/{}/photo/$value")?.task, "get photo content");
+  assert.equal(decide("PUT /groups/{}/photo/$value")?.effect, "replace");
+  assert.notEqual(decide("GET /groups/{}/photos")?.target, decide("GET /users/{}/joinedGroups/{}/photos")?.target);
+  assert.equal(decide("PATCH /me/profile/skills/{}")?.task, "edit profile skills");
+  assert.equal(decide("GET /me/people")?.task, "list relevant people");
+  assert.equal(decide("GET /me/directReports")?.task, "list direct reports");
+  assert.equal(decide("GET /me/manager")?.effect, "read");
+});
+
+test("membership checks, membership changes and administration are separate", () => {
+  assert.equal(decide("POST /contacts/{}/checkMemberGroups")?.effect, "read");
+  assert.equal(decide("POST /me/distributionLists/{}/addMembers")?.effect, "add members");
+  assert.equal(decide("POST /me/distributionLists/{}/deleteMembers")?.effect, "remove members");
+  assert.equal(decide("POST /contacts/{}/retryServiceProvisioning")?.effect, "provision");
+  assert.equal(decide("GET /contacts", "orgcontact-list")?.status, "excluded");
+  assert.equal(decide("GET /contacts", "unrelated")?.status, "review");
+  assert.equal(decide("PUT /users/{}/manager/$ref", "user-post-manager")?.status, "excluded");
+  assert.equal(decide("GET /contacts/{}", "orgcontact-get")?.status, undefined);
+  for (const request of ["POST /me/people", "PATCH /me/manager", "GET /me/profile/unknown",
+    "POST /contacts/{}/notify", "POST /me/contacts/{}/send", "GET /groups/{}/contacts"]) {
+    assert.equal(decide(request), undefined);
+  }
+});

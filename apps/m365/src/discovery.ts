@@ -72,7 +72,7 @@ const mail: Option = {
 };
 
 const effectTerms: Record<string, string> = {
-  'mail.move': 'move file relocate mover archivar trasladar 移動 仕分け',
+  'mail.move': 'move file_this file_that file_the_message file_mail relocate mover archivar trasladar 移動 仕分け',
   'mail.createDraft': 'create_draft create_a_draft new_draft draft_message draft_an_email compose crear_borrador nuevo_borrador redactar 下書きを作成 新規下書き',
   'mail.createReply': 'reply respond response respuesta responder contestar 返信 返事',
   'mail.editDraft': 'edit update modify change revise shorten rewrite trim reword redact editar modificar cambiar actualizar revisar acortar reescribir resumir 編集 修正 変更 書き直 短く 推敲',
@@ -184,13 +184,49 @@ function rank(task: string, choices: Choice[], lang: Language, room: number): st
     return top(exact.slice(0, 3).map(a => signature(a, lang)));
   }
   const words = Array.from(new Intl.Segmenter(lang, { granularity: 'word' }).segment(text))
-    .filter(s => s.isWordLike).map(s => s.segment).join('_');
+    .filter(s => s.isWordLike).map(s => s.segment);
+  const phrase = '_' + words.join('_') + '_';
+  const identifier = /^[\w-]+(?:\.[\w-]+)+$/.test(text);
+  const japanese = (word: string) => /[\p{Script=Han}\p{Script=Katakana}\p{Script=Hiragana}]/u.test(word);
+  const fold = (word: string) => word.normalize('NFD').replace(/\p{M}/gu, '');
+  const latin = words.filter(word => /\p{Script=Latin}/u.test(word)).map(fold);
+  const distinct = new Set(words);
   // Use word boundaries for Latin phrases and match Japanese compounds without spaces.
   function score(id: string, terms: string) {
     if (text === id.toLowerCase()) return 100;
-    if (/^[\w-]+(?:\.[\w-]+)+$/.test(text)) return 0;
-    return terms.split(' ').filter(term => term && (/\p{Script=Latin}/u.test(term)
-      ? `_${words}_`.includes(`_${term}_`) : text.includes(term))).length;
+    if (identifier) return 0;
+    let hits = 0;
+    for (const term of terms.split(' ')) {
+      if (!term) continue;
+      if (japanese(term)) {
+        if (text.includes(term)) hits += 1 + term.length / 10;
+      } else if (phrase.includes('_' + term + '_')) {
+        if (term.length > 2 || term === 'js') hits += term.split('_').length;
+      } else if (term.length >= 5 && /[aei]r$/.test(term)) {
+        // Spanish imperative forms of catalog infinitives, including stem changes.
+        const command = fold(term).replace(/[ei]r$/, 'e').replace(/ar$/, 'a');
+        if (latin.some(word => word === command || word.replace('ue', 'o') === command)) hits++;
+      }
+    }
+    return hits;
+  }
+  // Restrict approximate label and source matching to reads.
+  function readScore(action: Option['actions'][number]) {
+    if (identifier || action.effect !== 'read') return 0;
+    const source = normalize(action.source).replaceAll(' ', '_');
+    const label = normalize(action.label[lang]);
+    const metadata = fold(label + ' ' + action.terms).split(/[^a-z]+/);
+    let weight = phrase.includes('_' + source + '_') ? 1.5 : 0;
+    for (const word of distinct) {
+      if (japanese(word)) {
+        if (word.length >= 2 && (label.includes(word) || action.terms.includes(word))) weight += word.length / 4;
+      } else if (word.length >= 4) {
+        const term = fold(word);
+        if (metadata.includes(term)) weight += 0.6;
+        else if (term.length > 6 && metadata.some(token => token.startsWith(term.slice(0, 6)))) weight += 0.5;
+      }
+    }
+    return weight;
   }
   if (choices.some(c => c.right.id === 'mail.send' || c.right.id === 'mail.createReply') &&
       score('', 'send enviar envía 送信 送って') && score('', 'draft drafts reply replies response responses borrador borradores respuesta respuestas contestación contestaciones 下書き 返信 返事 回答')) {
@@ -199,12 +235,19 @@ function rank(task: string, choices: Choice[], lang: Language, room: number): st
   const matches = choices.flatMap(choice => {
     const context = choice.context ? score(choice.right.id, choice.context) : 0;
     if (choice.context && !context) return [];
+    // Suppress change recommendations for questions about prior activity.
+    if (choice.right.effect !== 'read' && /^(?:(?:what|when|where|why|who|how) did|did|has|have) /.test(text)) return [];
     const base = Object.values(choice.labels).some(value => normalize(value) === text) ? 100 : score(choice.right.id, choice.terms);
-    if (choice.status !== 'on' || !choice.actions.length) return [{ choice, score: base && (base + context) * 2, line: row(choice, lang) }];
+    // Reinforce directly matched change terms only when the label also fits.
+    const overlap = choice.right.effect !== 'read' && base
+      ? words.filter(w => w.length > 1 && japanese(w) && choice.labels.ja.includes(w)).length : 0;
+    if (choice.status !== 'on' || !choice.actions.length) {
+      return [{ choice, score: base && (base + context + overlap + 1), line: row(choice, lang) }];
+    }
     // A broad workload match is only a fallback when no action matches.
     return choice.actions.map(a => {
-      const hits = score(a.op, a.terms);
-      return { choice, score: hits ? (hits + context) * 2 : Number(base > 0), line: signature(a, lang) };
+      const hits = score(a.op, a.terms) + readScore(a);
+      return { choice, score: hits ? hits + context + overlap + 1 : Number(base > 0), line: signature(a, lang) };
     });
   }).filter(m => m.score > 0).sort((a, b) => b.score - a.score);
   const first = matches[0];

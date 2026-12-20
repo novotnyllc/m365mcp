@@ -1,0 +1,193 @@
+import type { Area, Family, Source } from "../families.ts";
+
+function path(row: Source) {
+  return row.path?.replace(/\{[^/{}]*\}/g, "{}").toLowerCase() ?? "";
+}
+
+function family(target: string, task: string, effect = "read"): Family {
+  return { target, task, effect };
+}
+
+function outside(row: Source, decision: Family, evidence: string, reason: string): Family {
+  const pages = row.kind === "operation" ? row.documentation : [row.documentation];
+  return pages.includes(evidence)
+    ? { ...decision, status: "excluded", evidence, reason }
+    : { ...decision, status: "review", reason: "Verify the exact route before exclusion. " + reason };
+}
+
+function resource(row: Source, target: string, name: string, suffix: string, editable = true) {
+  if (row.method === "GET") {
+    if (suffix === "") return family(target, "list " + name);
+    if (suffix === "/{}") return family(target, "get " + name);
+    if (suffix === "/$count") return family(target, "count " + name);
+  }
+  if (editable) {
+    if (row.method === "POST" && suffix === "") return family(target, "create " + name, "create");
+    if (row.method === "PATCH" && suffix === "/{}") return family(target, "edit " + name, "update");
+    if (row.method === "DELETE" && suffix === "/{}") return family(target, "delete " + name, "delete");
+  }
+}
+
+function singleton(row: Source, target: string, name: string) {
+  if (row.method === "GET") return family(target, "get " + name);
+  if (row.method === "PATCH") return family(target, "edit " + name, "update");
+  if (row.method === "DELETE") return family(target, "delete " + name, "delete");
+}
+
+function photo(row: Source, target: string, tail: string) {
+  if (tail === "/photo") return singleton(row, target, "photo metadata");
+  if (tail === "/photos" || tail === "/photos/{}") {
+    return resource(row, target, "photo sizes", tail.slice("/photos".length), false);
+  }
+  if (tail === "/photo/$value" || tail === "/photos/{}/$value") {
+    const name = tail === "/photo/$value" ? "photo content" : "sized photo content";
+    if (row.method === "GET") return family(target, "get " + name);
+    if (row.method === "PUT" || row.method === "PATCH") return family(target, "replace " + name, "replace");
+    if (row.method === "DELETE") return family(target, "delete " + name, "delete");
+  }
+}
+
+function mailbox(row: Source, owner: string, tail: string) {
+  const match = /^\/contactfolders(\/{}\/childfolders)?(\/{}\/permanentdelete|\/{}|\/\$count|\/delta(?:\(\))?)?$/.exec(tail);
+  if (match) {
+    const name = match[1] ? "child contact folders" : "contact folders";
+    const suffix = match[2] ?? "";
+    if (row.method === "GET" && (suffix === "/delta" || suffix === "/delta()")) {
+      return family(owner, "track changes to " + name);
+    }
+    if (row.method === "POST" && suffix === "/{}/permanentdelete") {
+      return family(owner, "purge " + name, "permanent delete");
+    }
+    return resource(row, owner, name, suffix);
+  }
+  const contact = /^(?:\/contactfolders\/{}(\/childfolders\/{}(\/\.\.\.)?)?)?\/contacts(.*)$/.exec(tail);
+  if (!contact) return;
+  const container = contact[2] ? "descendant folder" : contact[1] ? "child folder"
+    : tail.startsWith("/contactfolders/") ? "selected folder" : "default folder";
+  const target = owner + " " + container;
+  const suffix = contact[3] ?? "";
+  if (row.method === "GET" && (suffix === "/delta" || suffix === "/delta()")) {
+    return family(target, "track contact changes");
+  }
+  if (row.method === "POST" && suffix === "/{}/permanentdelete") {
+    return family(target, "purge contact", "permanent delete");
+  }
+  if (suffix.startsWith("/{}/extensions")) {
+    return resource(row, target, "contact extensions", suffix.slice("/{}/extensions".length));
+  }
+  return resource(row, target, "contacts", suffix) ??
+    (suffix.startsWith("/{}/") ? photo(row, target + " contact", suffix.slice(3)) : undefined);
+}
+
+function reporting(row: Source, target: string, tail: string) {
+  if (row.method === "GET") {
+    if (tail === "/manager") return family(target, "get manager");
+    if (tail === "/manager/$ref") return family(target, "get manager reference");
+    const match = /^\/(directreports|transitivereports)(\/{}|)(?:\/graph\.(user|orgcontact))?(\/\$count)?$/.exec(tail);
+    if (match) {
+      const name = match[1] === "directreports" ? "direct reports" : "transitive reports";
+      return resource(row, match[3] ? target + " " + match[3] : target, name, match[4] ?? match[2] ?? "", false);
+    }
+  }
+  if (tail !== "/manager/$ref" && tail !== "/manager/{}/$ref") return;
+  const agent = row.kind === "documentation" && row.documentation.startsWith("agentuser-");
+  const subject = agent ? "agent user" : target;
+  const reason = "Changing the reporting hierarchy is directory administration.";
+  if (row.method === "PUT" || row.method === "POST") {
+    return outside(row, family(subject, "assign manager", "assign manager"),
+      agent ? "agentuser-post-manager" : "user-post-manager", reason);
+  }
+  if (row.method === "DELETE") {
+    return outside(row, family(subject, "remove manager", "remove manager"),
+      agent ? "agentuser-delete-manager" : "user-delete-manager", reason);
+  }
+}
+
+const directoryQueries = new Map([
+  ["/getavailableextensionproperties", "list available extension properties"],
+  ["/getbyids", "look up directory objects by ID"],
+  ["/getuserownedobjects", "find user-owned directory objects"],
+  ["/validateproperties", "validate directory properties"],
+  ["/{}/checkmembergroups", "check group memberships"],
+  ["/{}/checkmemberobjects", "check directory memberships"],
+  ["/{}/getmembergroups", "get group memberships"],
+  ["/{}/getmemberobjects", "get directory memberships"],
+]);
+
+function directory(row: Source) {
+  const target = "organizational contact";
+  const match = /^\/contacts(\/.*|)$/.exec(path(row));
+  if (!match) return;
+  const suffix = match[1] ?? "";
+  if (row.method === "GET" && ["", "/delta", "/delta()"].includes(suffix)) {
+    return outside(row, family("organization directory", suffix ? "track contact changes" : "list contacts"),
+      suffix ? "orgcontact-delta" : "orgcontact-list", "Organization-wide contact inventory is outside user lookups.");
+  }
+  if (row.method === "POST") {
+    const query = directoryQueries.get(suffix);
+    if (query) return family(target, query);
+    if (suffix === "/{}/restore") return family(target, "restore contact", "restore");
+    if (suffix === "/{}/retryserviceprovisioning") {
+      return outside(row, family(target, "retry service provisioning", "provision"),
+        "orgcontact-retryserviceprovisioning", "Repairing directory provisioning is an administrative operation.");
+    }
+  }
+  if (suffix === "/{}/onpremisessyncbehavior") return singleton(row, target, "on-premises sync behavior");
+  const member = /^\/{}\/(memberof|transitivememberof)(\/{}|)(?:\/graph\.(group|administrativeunit))?(\/\$count)?$/.exec(suffix);
+  if (member) return resource(row, member[3] ? target + " " + member[3] : target,
+    member[1] === "memberof" ? "direct memberships" : "transitive memberships", member[4] ?? member[2] ?? "", false);
+  if (suffix.startsWith("/{}/serviceprovisioningerrors")) {
+    return resource(row, target, "service provisioning errors", suffix.slice("/{}/serviceprovisioningerrors".length), false);
+  }
+  return resource(row, "organization directory", "contacts", suffix) ??
+    (suffix.startsWith("/{}/") ? reporting(row, target, suffix.slice(3)) : undefined);
+}
+
+function person(row: Source) {
+  const match = /^\/(me|users\/{})(\/.*)$/.exec(path(row));
+  if (!match) return;
+  const self = match[1] === "me";
+  const target = self ? "signed-in user" : "selected user";
+  const owner = self ? "own mailbox" : "selected user's mailbox";
+  const tail = match[2] ?? "";
+  if (tail === "/profile") return singleton(row, target, "profile");
+  const detail = /^\/profile\/(account|addresses|anniversaries|awards|certifications|educationalactivities|emails|interests|languages|names|notes|patents|phones|positions|projects|publications|skills|webaccounts|websites)(\/.*|)$/.exec(tail);
+  if (detail) return resource(row, target, "profile " + detail[1], detail[2] ?? "");
+  if (tail.startsWith("/people")) return resource(row, target, "relevant people", tail.slice("/people".length), false);
+  if (tail.startsWith("/distributionlists")) {
+    const suffix = tail.slice("/distributionlists".length);
+    if (row.method === "POST") {
+      if (suffix === "/{}/addmembers") return family(owner, "add distribution list members", "add members");
+      if (suffix === "/{}/deletemembers") return family(owner, "remove distribution list members", "remove members");
+    }
+    if (suffix.startsWith("/{}/members")) {
+      if (row.method === "GET" && suffix === "/{}/members/{}/contact") return family(owner, "get list member contact");
+      return resource(row, owner, "distribution list members", suffix.slice("/{}/members".length), false);
+    }
+    return resource(row, owner, "distribution lists", suffix);
+  }
+  if (tail === "/joinedgroups/{}/photos") return photo(row, target + " joined group", "/photos");
+  return mailbox(row, owner, tail) ?? reporting(row, target, tail) ?? photo(row, target, tail);
+}
+
+export const area: Area = {
+  topic: "People",
+  rules: [
+    { id: "personal-and-selected-user", classify: person },
+    { id: "organization-contacts", classify: directory },
+    { id: "group-photo", classify(row) {
+      const tail = /^\/groups\/{}(\/photos?.*)$/.exec(path(row))?.[1];
+      if (tail) return photo(row, "selected group", tail);
+    } },
+    { id: "people-settings", classify(row) {
+      const route = path(row);
+      if (route === "/copilot/settings/people") return singleton(row, "tenant", "people settings");
+      if (route === "/copilot/settings/people/enhancedpersonalization") {
+        const decision = singleton(row, "tenant", "enhanced personalization settings");
+        if (decision) return outside(row, decision,
+          row.method === "GET" ? "enhancedpersonalizationsetting-get" : "enhancedpersonalizationsetting-update",
+          "Organization personalization policy is tenant administration.");
+      }
+    } },
+  ],
+};

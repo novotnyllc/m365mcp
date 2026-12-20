@@ -41,6 +41,16 @@ const expected = [
       joinMeetingIdSettings: { passcode: "secret" }, videoTeleconferenceId: "1" },
   },
   {
+    op: "meetings.online.find", args: { joinMeetingId: "1234567890" }, path: "/me/onlineMeetings", page: true,
+    query: { $filter: "joinMeetingIdSettings/joinMeetingId eq '1234567890'" },
+    item: { id: meetingId, subject: "Plan", startDateTime: "2026-01-01T10:00:00Z", endDateTime: "2026-01-01T11:00:00Z",
+      allowedPresenters: "everyone", allowRecording: null, allowTranscription: true, recordAutomatically: null,
+      joinMeetingIdSettings: { joinMeetingId: "1234567890" } },
+    leak: { joinWebUrl: "https://teams.example/join", joinInformation: { content: "dial-in" }, chatInfo: { threadId: "19:x" },
+      audioConferencing: { tollNumber: "+1" }, participants: { organizer: { upn: "a@b" } } },
+    nested: { joinMeetingIdSettings: { passcode: "secret", isPasscodeRequired: true } },
+  },
+  {
     op: "meetings.attendance.reports", args: { meetingId }, path: "/me/onlineMeetings/" + encodeURIComponent(meetingId) + "/attendanceReports",
     select: "id,meetingStartDateTime,meetingEndDateTime,totalParticipantCount", page: true,
     item: { id: reportId, meetingStartDateTime: "2026-01-01T10:00:00Z", meetingEndDateTime: "2026-01-01T11:00:00Z", totalParticipantCount: 3 },
@@ -71,11 +81,25 @@ const expected = [
       callId: "c", contentCorrelationId: "k", meetingId },
   },
   {
+    op: "meetings.recordings.get", args: { meetingId, recordingId: "VjIjIzFkYzE3_MA==" },
+    path: "/me/onlineMeetings/" + encodeURIComponent(meetingId) + "/recordings/" + encodeURIComponent("VjIjIzFkYzE3_MA=="),
+    select: "id,createdDateTime,endDateTime",
+    item: { id: "VjIjIzFkYzE3_MA==", createdDateTime: "2026-01-01T10:00:00Z", endDateTime: "2026-01-01T11:00:00Z" },
+    leak: { recordingContentUrl: "https://graph.example/content", content: "BYTES", meetingOrganizer: { user: { id: "u" } } },
+  },
+  {
     op: "meetings.transcripts.list", args: { meetingId }, page: true,
     path: "/me/onlineMeetings/" + encodeURIComponent(meetingId) + "/transcripts", select: "id,createdDateTime,endDateTime",
     item: { id: "tr", createdDateTime: "2026-01-01T10:00:00Z", endDateTime: null },
     leak: { transcriptContentUrl: "https://graph.example/content", content: "WEBVTT", metadataContent: "x",
       meetingOrganizer: { user: { id: "u" } }, callId: "c", meetingId },
+  },
+  {
+    op: "meetings.transcripts.get", args: { meetingId, transcriptId: "MSMjMCMjZDAw" },
+    path: "/me/onlineMeetings/" + encodeURIComponent(meetingId) + "/transcripts/MSMjMCMjZDAw",
+    select: "id,createdDateTime,endDateTime",
+    item: { id: "MSMjMCMjZDAw", createdDateTime: null, endDateTime: null },
+    leak: { transcriptContentUrl: "https://graph.example/content", content: "WEBVTT", metadataContent: "x" },
   },
 ] as const;
 
@@ -83,8 +107,8 @@ test("each own-meeting read sends its documented v1.0 request and projects only 
   assert.deepEqual(reads.map(r => r.operation.op).sort(), expected.map(e => e.op).sort());
   for (const e of expected) {
     const contract = read(e.op);
-    const raw = { ...e.item, ...e.leak, ...("nested" in e ? { identity: { ...e.item.identity, ...e.nested.identity } } : {}),
-      "@odata.etag": "W/1" };
+    const raw: Record<string, unknown> = { ...e.item, ...e.leak, "@odata.etag": "W/1" };
+    if ("nested" in e) for (const [key, value] of Object.entries(e.nested)) raw[key] = { ...(raw[key] as object), ...value };
     const { reader, grant, calls } = fixture(t, [contract], () =>
       Response.json("page" in e ? { "@odata.context": "ctx", value: [raw] } : { "@odata.context": "ctx", ...raw }));
     const result = await reader.read(grant, e.op, e.args);
@@ -94,7 +118,9 @@ test("each own-meeting read sends its documented v1.0 request and projects only 
     const url = new URL(call.url);
     assert.equal(call.method, "GET");
     assert.equal(url.origin + url.pathname, "https://graph.microsoft.com/v1.0" + e.path);
-    assert.deepEqual(Object.fromEntries(url.searchParams), { $select: e.select, ...("page" in e ? { $top: "5" } : {}) });
+    assert.deepEqual(Object.fromEntries(url.searchParams), "query" in e ? e.query
+      : { $select: e.select, ...("page" in e ? { $top: "5" } : {}) });
+    assert.doesNotMatch(JSON.stringify(result), /secret|https?:|upn|@odata|PasscodeRequired/);
     assert.equal(contract.transport.target, "me");
   }
 });
@@ -103,15 +129,18 @@ test("each read is a separate authority with its own documented delegated scope"
   const scopes = Object.fromEntries(reads.map(r => [r.operation.op, r.right.scopes]));
   assert.deepEqual(scopes, {
     "meetings.online.get": ["OnlineMeetings.Read"],
+    "meetings.online.find": ["OnlineMeetings.Read"],
     "meetings.attendance.reports": ["OnlineMeetingArtifact.Read.All"],
     "meetings.attendance.report": ["OnlineMeetingArtifact.Read.All"],
     "meetings.attendance.records": ["OnlineMeetingArtifact.Read.All"],
     "meetings.recordings.list": ["OnlineMeetingRecording.Read.All"],
+    "meetings.recordings.get": ["OnlineMeetingRecording.Read.All"],
     "meetings.transcripts.list": ["OnlineMeetingTranscript.Read.All"],
+    "meetings.transcripts.get": ["OnlineMeetingTranscript.Read.All"],
   });
   for (const r of reads) {
     assert.equal(r.right.id, r.operation.op);
-    assert.ok(r.transport.path.startsWith("/me/onlineMeetings/"));
+    assert.ok(r.transport.path.startsWith("/me/onlineMeetings"));
     assert.equal(r.operation.args.additionalProperties, false);
   }
 });
@@ -131,4 +160,22 @@ test("wrong rights, inputs or returned IDs are denied before or after one reques
   await assert.rejects(single.reader.read(single.grant, "meetings.attendance.report", { meetingId }), { code: "invalid_arguments" });
   await assert.rejects(single.reader.read(single.grant, "meetings.attendance.report", { meetingId, reportId }), { code: "provider_error" });
   assert.equal(single.calls.length, 2);
+});
+
+test("join ID lookup rejects other meetings, URL input and extra paging arguments", async t => {
+  const find = read("meetings.online.find");
+  const found = expected.find(e => e.op === "meetings.online.find");
+  assert.ok(found);
+  let joinMeetingId = "999";
+  const { reader, grant, calls } = fixture(t, [find], () =>
+    Response.json({ value: [{ ...found.item, joinMeetingIdSettings: { joinMeetingId, passcode: "secret" } }] }));
+  await assert.rejects(reader.read(grant, find.operation.op, { joinMeetingId: "1234567890" }), { code: "provider_error" });
+  for (const change of [{ joinMeetingId: "https://teams.example/join" }, { joinMeetingId: "1' or true" },
+    { joinMeetingId: "1", limit: 2 }, { joinMeetingId: "1", meetingId }, {}]) {
+    await assert.rejects(reader.read(grant, find.operation.op, change), { code: "invalid_arguments" });
+  }
+  assert.equal(calls.length, 1);
+  joinMeetingId = "1234567890";
+  assert.deepEqual(await reader.read(grant, find.operation.op, { joinMeetingId }), { items: [found.item], complete: true });
+  assert.equal(calls.length, 2);
 });

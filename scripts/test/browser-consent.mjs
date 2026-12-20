@@ -5,7 +5,7 @@ import { resolve } from "node:path";
 import test from "node:test";
 import { build } from "esbuild";
 import { Miniflare, Response, convertV4MiniflareOptions } from "miniflare";
-import { capture, intercept, launch } from "./browser-driver.mjs";
+import { capture, intercept, launch, signInButton } from "./browser-driver.mjs";
 import { provider } from "@m365mcp/broker/test/provider.mjs";
 import { approvalChecks, mailbox } from "./browser-consent-approvals.mjs";
 
@@ -153,6 +153,7 @@ async function connect(browser, send, microsoft, tid, { mode, right = "mail.read
     if (mode === "cancel") {
       const startText = await page.locator("main").innerText();
       assert.ok(startText.includes("Productivity Connector") && startText.includes("Connect your Microsoft 365 work account."));
+      assert.ok(startText.includes("For Microsoft 365"));
       await capture(page, "mail-start");
     }
     const [cookie] = await page.context().cookies();
@@ -289,9 +290,10 @@ test("Chromium consent and two same-name accounts through the M365 SQLite Worker
     return page.cursor;
   }
 
-  async function reviewApproval({ approvalUrl, intentId }, decision, verify) {
-    const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, colorScheme: "dark" });
-    const foreign = await browser.newPage();
+  async function reviewApproval({ approvalUrl, intentId }, decision, verify, locale = "en-US") {
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, colorScheme: "dark", locale });
+    const prefix = locale === "en-US" ? "" : locale + "-";
+    const foreign = await browser.newPage({ viewport: { width: 320, height: 640 }, isMobile: true, locale: "en-US" });
     let submitted;
     const writes = mail.writes.length;
     async function route(url, { method, headers, postData }) {
@@ -313,7 +315,15 @@ test("Chromium consent and two same-name accounts through the M365 SQLite Worker
         assert.equal((await tab.goto(approvalUrl)).status(), 200);
         assert.ok(!(await tab.locator("main").textContent()).includes(intentId));
       }
-      await page.locator('button[value="allow"]').click();
+      const signIn = await signInButton(page, locale);
+      if (decision === "cancel") {
+        await capture(page, prefix + "approval-start");
+        if (locale === "en-US") {
+          await signInButton(foreign, locale);
+          await capture(foreign, "approval-start");
+        }
+      }
+      await signIn.click();
       if (decision === "switch") {
         assert.ok(!(await page.locator("main").textContent()).includes(intentId));
         assert.match(await page.locator("body").innerText(), /invalid_request/);
@@ -325,7 +335,7 @@ test("Chromium consent and two same-name accounts through the M365 SQLite Worker
       await verify(page);
       if (decision === "cancel") {
         const acknowledgment = await page.locator('input[name="acknowledgment"]').count();
-        await capture(page, acknowledgment ? "acknowledgment" : "send-approval");
+        await capture(page, prefix + (acknowledgment ? "acknowledgment" : "send-approval"));
       }
       // A copied confirmation token must fail in a different cookie jar.
       const csrf = await page.locator('input[name="csrf"]').inputValue();
@@ -335,7 +345,7 @@ test("Chromium consent and two same-name accounts through the M365 SQLite Worker
       assert.equal(mail.writes.length, writes);
       await page.locator(`button[value="${decision}"]`).click();
       const result = await page.locator("body").innerText();
-      if (decision === "cancel") await capture(page, "canceled");
+      if (decision === "cancel") await capture(page, prefix + "canceled");
       if (result.includes("Not sent")) await capture(page, "stale");
       if (result.includes("Unknown")) await capture(page, "unknown");
       if (result.includes("Accepted")) await capture(page, "accepted");
