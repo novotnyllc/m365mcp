@@ -4,6 +4,25 @@ const js = `(() => {
   const picker = document.querySelector(".access-picker");
   if (!picker) return;
   const inputs = block => Array.from(block.querySelectorAll('input[name="right"]'));
+  const choices = new Map(inputs(picker).map(box => [box.value, box]));
+  const needs = new Map(Array.from(choices.values(), box => [box, JSON.parse(box.dataset.needs || "[]")]));
+  function dependencies() {
+    const ready = new Set();
+    const allowed = groups => groups.every(group => group.some(id => ready.has(id)));
+    // Only selected roots can satisfy a prerequisite. A cycle alone cannot.
+    let previous;
+    do {
+      previous = ready.size;
+      for (const [box, groups] of needs) if (box.checked && allowed(groups)) ready.add(box.value);
+    } while (ready.size !== previous);
+    for (const [box, groups] of needs) {
+      if (!groups.length) continue;
+      const missing = !allowed(groups);
+      box.disabled = missing && !box.checked;
+      box.setAttribute("aria-invalid", String(missing && box.checked));
+      box.closest("label").toggleAttribute("data-missing", missing);
+    }
+  }
   const blocks = picker.querySelectorAll("[data-block]");
   const text = picker.dataset;
   function matches(input, preset) {
@@ -15,7 +34,7 @@ const js = `(() => {
     button.setAttribute("aria-expanded", String(open));
   }
   function refresh() {
-    const choices = new Map(inputs(picker).map(box => [box.value, box]));
+    dependencies();
     for (const status of picker.querySelectorAll("[data-requires]")) {
       const box = status.closest("label").querySelector("input");
       const required = choices.get(status.dataset.requires);
@@ -26,7 +45,8 @@ const js = `(() => {
     }
     for (const block of blocks) {
       const boxes = inputs(block);
-      const state = ["off","read","write"].find(level => boxes.every(box => box.checked === matches(box,level)));
+      const incomplete = boxes.some(box => box.getAttribute("aria-invalid") === "true");
+      const state = !incomplete && ["off","read","write"].find(level => boxes.every(box => box.checked === matches(box,level)));
       if (block.hasAttribute("data-subgroup")) {
         block.querySelector("[data-level]").value = state || "mixed";
         continue;
@@ -60,7 +80,8 @@ const js = `(() => {
       if (diff && box.checked) added++;
       if (diff && !box.checked) removed++;
       const change = box.closest("label").querySelector("[data-change]");
-      change.textContent = diff && text.replacing ? box.checked ? text.added : text.removed : "";
+      change.textContent = box.getAttribute("aria-invalid") === "true" ? text.missing :
+        diff && text.replacing ? box.checked ? text.added : text.removed : "";
       change.dataset.removed = String(!box.checked);
     }
     const counts = [text.selected + " " + selected];
@@ -75,6 +96,14 @@ const js = `(() => {
     }
     refresh();
   }
+  picker.closest("form")?.addEventListener("submit", event => {
+    if (event.submitter?.value !== "allow") return;
+    const invalid = picker.querySelector('[aria-invalid="true"]');
+    if (!invalid) return;
+    event.preventDefault();
+    expand(invalid.closest("[data-workload]").querySelector("[data-expand]"), true);
+    invalid.focus();
+  });
   picker.addEventListener("click", event => {
     const toggle = event.target.closest("[data-expand]");
     if (toggle) return expand(toggle, toggle.getAttribute("aria-expanded") !== "true");
@@ -178,6 +207,10 @@ const css = `
 .access-picker .pick-row code {
   background: none; font-size: .8125rem; padding: 2px 0 0; color: var(--muted); overflow-wrap: anywhere;
 }
+.access-picker .pick-required { display: block; color: var(--muted); font-size: .8125rem }
+.access-picker .pick-row[data-missing] .pick-required { color: var(--warn) }
+.access-picker .pick-row:has(input[aria-invalid=false]:enabled) .pick-required { display: none }
+.access-picker .pick-row:has(input:disabled) { cursor: default }
 .access-picker [data-requires] { color: var(--warn); font-size: .875rem; font-weight: 600 }
 .access-picker .pick-alert { color: var(--warn); font-weight: 600; margin: 0; padding: 14px var(--pick-space) 0 }
 .access-picker [data-separate] { padding-block: 10px; font-size: .875rem }
