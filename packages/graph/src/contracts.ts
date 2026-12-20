@@ -89,6 +89,16 @@ function parameters(spec: ReadSpec) {
   for (const [key, type] of Object.entries(args)) {
     requireSpec(fieldName(key) && Object.hasOwn(inputs, type) &&
       !/^((account|tenant|profile|grant|client)(Id)?|revision|rev|op|url|path|method|version|scope|cursor|limit|filter)$/i.test(key));
+    // All resource IDs are opaque handles. The sole user-entered identifier is
+    // the documented join code lookup, never an online meeting resource path.
+    if (identifier(type) && !Object.hasOwn(spec.consumes ?? {}, key)) {
+      requireSpec(key === "joinMeetingId" && type === "id" && spec.method === "GET" &&
+        spec.op === "meetings.online.find" && spec.path === "/me/onlineMeetings" && spec.version === "v1.0" &&
+        spec.operationId === "me.ListOnlineMeetings" && spec.documentation === "onlinemeeting-get" &&
+        spec.scope === "OnlineMeetings.Read" && spec.paging === "page" && spec.skipSelect && spec.skipTop &&
+        spec.filter?.field === "joinMeetingIdSettings/joinMeetingId" && spec.filter.op === "eq" && spec.filter.arg === key &&
+        spec.produces?.kind === "meetings.online" && spec.produces.field === "id");
+    }
     if (type === "number") requireSpec(spec.method === "POST" && spec.workbook);
     if (type === "smtp") requireSpec(key === "email" && spec.method === "GET" && spec.path === "/users" &&
       spec.version === "v1.0" && spec.documentation === "user-list" && spec.scope === "User.ReadBasic.All" &&
@@ -112,12 +122,15 @@ function parameters(spec: ReadSpec) {
     const slot = /^\{([a-zA-Z][\w-]*|id\|name)\}$/.exec(segment)?.[1];
     requireSpec(slot && Object.hasOwn(ids, slot));
     const key = ids[slot];
-    requireSpec(key && identifier(args[key]));
+    requireSpec(key && identifier(args[key]) && spec.consumes?.[key]);
     if (slot === "id|name") requireSpec(args[key] === "bracedGuid");
     slots.add(slot);
     bound.add(key);
   }
   requireSpec(slots.size === Object.keys(ids).length);
+  if (spec.op === "mail.attachments.inFolder" || spec.path === "/me/mailFolders/{mailFolder-id}/messages/{message-id}/attachments") {
+    requireSpec(spec.method === "GET" && spec.mailAttachmentParent);
+  }
   if (spec.path === setPath || spec.op === "sharepoint.taxonomy.set") requireSpec(spec.method === "GET" && spec.termSet);
   if (spec.op.startsWith("excel.functions.")) requireSpec(spec.method === "POST" && spec.workbook);
   if (parts.some(part => part.toLowerCase() === "workbook")) requireSpec(spec.workbook);

@@ -24,7 +24,9 @@ test("unsupported, hidden, ambiguous and historical actions never suggest a neig
     "Delete a To Do task", "To Doのタスクを削除して", "Create a Planner task", "Move a contact"]) {
     await assert.rejects(discovery.discover(grant, { task }, {}), { code: "unavailable" }, task);
   }
-  for (const task of ["What did he send in the chat?", "Do not send mail", "¿Quién cambió mi tarea de Planner?",
+  for (const task of ["I would like to see my Teams chat history", "Please tell me who reacted to a Teams post",
+    "Please tell me who put a reaction on the channel post", "Quiero ver quién puso una reacción en este chat",
+    "Teamsの投稿に誰がリアクションしたか知りたい", "What did he send in the chat?", "Do not send mail", "¿Quién cambió mi tarea de Planner?",
     "チャネルに投稿したメッセージを確認したい", "Show the previous reply to the channel post"]) {
     const result = await discovery.discover(grant, { task }, {});
     assert.doesNotMatch(result, /intentId|reconnect|proposal/, task);
