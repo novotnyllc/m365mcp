@@ -5,6 +5,7 @@ import { isReadContract } from "../../packages/graph/src/contracts.ts";
 import { operations, rights } from "../../packages/graph/src/mail.ts";
 import { effectRights, removalRight } from "../../packages/graph/src/mail-effect-contracts.ts";
 import { numericFunction } from "./provenance-functions.ts";
+import { directory, directoryPair, sharedMailEvidence } from "./resolution-shared-mail.ts";
 import { notebookPair, notebooks } from "./resolution-notebooks.ts";
 import { calendarPairs } from "./resolution-calendar.ts";
 import { mentions } from "./resolution-teams.ts";
@@ -292,6 +293,8 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
     assert(anchor && anchor.group.status === "review", "untrusted or excluded transport source");
     const { source } = anchor;
     checkRoute(source, transport, workbookTemplate(transport, byId));
+    const shared = sharedMailEvidence(transport, source, byId, id => members.get(id), pages);
+    if (shared) helpers.set(source.id, shared);
     const media = mediaEvidence(transport, source, byId, id => members.get(id), pages);
     if (media) helpers.set(source.id, media);
     const ids = workbookEvidence(transport, source.topic, id => members.get(id), pages);
@@ -302,7 +305,7 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
     assert("role" in transport ? transport.role === "change" && (transport.effect === "write" || transport.effect === "send") :
       transport.effect === "read", "invalid primary role");
     assert(!anchors.has(source.id) || taskEdits.has(source.id) || source.id === stream ||
-      notebooks.has(source.id) || calendarPairs.has(source.id) || mentions.has(source.id), "overlapping transport selections");
+      source.id === directory || notebooks.has(source.id) || calendarPairs.has(source.id) || mentions.has(source.id), "overlapping transport selections");
     anchors.add(source.id);
     registry.set(transport.id, { transport, anchor });
   }
@@ -357,6 +360,7 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
         decisions.set(proof.sourceId, proof);
         continue;
       }
+      if (proof.sourceId === directory) assert(proof.transportId === "people.directory.lookup", "expected basic directory lookup");
       const notebook = notebooks.get(proof.sourceId);
       if (notebook) assert(proof.transportId === "onenote." + notebook && proof.scope === "Notes.Read",
         "expected primary notebook owner read");
@@ -380,6 +384,8 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
             assert.deepEqual(JSON.parse(second.preconditions).consumes, JSON.parse(proof.preconditions).consumes,
               "different saved file producers");
             formats.add(format);
+          } else if (proof.sourceId === directory) {
+            directoryPair(proof, second);
           } else if (notebooks.has(proof.sourceId)) {
             notebookPair(proof, second);
           } else if (calendarPairs.has(proof.sourceId)) {

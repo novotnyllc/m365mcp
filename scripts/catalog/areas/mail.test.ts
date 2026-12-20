@@ -4,7 +4,7 @@ import { actions, reviewedActions } from "../../../packages/graph/src/changes/ma
 import { reads } from "../../../packages/graph/src/reads/mail.ts";
 import { resolveSources, trustedChanges, trustedReads, verifyPrerequisites, type Resolution } from "../resolution.ts";
 import { classify, documentationSource, families, type Source } from "../families.ts";
-import { actionResolutions, area, resolutions, ruleResolution } from "./mail.ts";
+import { actionResolutions, area, resolutions, ruleResolution, sharedResolutions } from "./mail.ts";
 
 function operation(method: string, path: string, pages: string[] = [], version = "beta") {
   const row: Source = {
@@ -238,4 +238,23 @@ test("disabling an Inbox rule binds the exact documented PATCH to a separate GET
   assert.equal(check?.sourceId, "v1.0:api/messagerule-get.md#GET /me/mailFolders/inbox/messageRules/{}");
   assert.equal(check?.scope, "MailboxSettings.Read");
   assert.equal(check?.consumer, proof.sourceId);
+});
+
+test("delegated Inbox proofs use checked identities and Mail.Read.Shared only", () => {
+  const ids: string[] = [];
+  for (const proof of sharedResolutions) {
+    assert.equal(proof.kind, "omission");
+    assert.equal(proof.target, "users");
+    assert.equal(proof.scope, "Mail.Read.Shared");
+    assert.equal(proof.method, "GET");
+    assert.equal(proof.sourceId, "v1.0:concepts/outlook-share-messages-folders.md#GET " + proof.path);
+    const pre = JSON.parse(proof.preconditions);
+    assert.equal(pre.sharedMailbox, true);
+    assert.deepEqual(pre.consumes.userId.from, ["mail.shared.lookup"]);
+    assert.equal(pre.sharedMailboxHelpers[0].authority, "mail.shared.lookup");
+    assert.equal(pre.sharedMailboxHelpers[0].scope, "User.Read.All");
+    assert.equal(pre.sharedMailboxHelpers[0].consumer, proof.sourceId);
+    ids.push(proof.transportId);
+  }
+  assert.deepEqual(ids, ["mail.shared.inbox", "mail.shared.messages", "mail.shared.message"]);
 });
