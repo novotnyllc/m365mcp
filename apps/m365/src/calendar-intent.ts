@@ -18,9 +18,12 @@ export function calendarIntent(text: string, acts: ReadonlySet<string>, readOnly
   if (/\b(?:never|do not|don't|no quiero|no cambies|no canceles)\b|しないで|やめてください/u.test(text)) return;
 
   const scope = !single && /\b(?:entire|whole|all|every|toda|todas) (?:the |la |las )?(?:series?|occurrences|instances|sessions|sesiones|ocurrencias|meetings|reuniones)\b|\b(?:series|serie|recurring|recurrente)\b|定期|シリーズ全体|すべての回|全回|全ての予定/u.test(text);
-  const tentative = /\b(?:tentative(?:ly)?|maybe|provisiona(?:l|lmente)|quiza[s]?|tal vez|might attend|not sure|possibly)\b|仮(?:の)?(?:出席|承諾|参加)|仮で|未定|暫定/u.test(text);
-  const yes = /\b(?:accept|(?:rsvp|reply|respond|say) yes|confirm attendance|attending|will attend|count me in|i'll be there|acepta(?:r|la)?|asistire|confirmar? asistencia|si asistire)\b|承諾|出席(?:で|する|します)|参加(?:で|する|します)|受諾/u.test(text);
-  const no = /\b(?:decline|reject|turn down|(?:rsvp|reply|respond|say) no|cannot attend|can't attend|won't attend|declina(?:r)?|rechaza(?:r)?|no asistire|no puedo asistir)\b|辞退|欠席|不参加|断って|断る/u.test(text);
+  // Normalize the attendee's response separately from the change verb.
+  // An inability to attend is negative even though it contains “attend”.
+  const inability = /\b(?:cannot|can't|won't|unable to|will not) (?:make|attend|join|come|be there)|\bno (?:puedo |voy a )?(?:asistir|ir)\b|参加(?:できない|しません)/u.test(text);
+  const tentative = /\b(?:tentative(?:ly)?|maybe|provisiona(?:l|lmente)|quiza[s]?|tal vez|might attend|may be able|may attend|might make|not sure|possibly)\b|仮(?:の)?(?:出席|承諾|参加)|仮で|未定|暫定/u.test(text);
+  const yes = !inability && /\b(?:accept|(?:rsvp|reply|respond|say) yes|confirm attendance|attending|will attend|will be there|will join|voy a asistir|count me in|i'll be there|acepta(?:r|la)?|(?<!no )asistire|confirmar? asistencia|si asistire)\b|承諾|出席(?:で|する|します)|参加(?:で|と回答|する|します)|受諾/u.test(text);
+  const no = inability || /\b(?:decline|reject|turn down|(?:rsvp|reply|respond|say) no|cannot attend|can't attend|won't attend|declina(?:r)?|rechaza(?:r)?|no asistire|no puedo asistir)\b|辞退|欠席|不参加|断って|断る/u.test(text);
   const recipient = meeting || invitation || single || privateEvent;
   const response = /\b(?:respond|reply|tell|send|rsvp|mark|answer|put me down|contesta|responde|dile|avisa|marca|confirma|confirmar)\b|回答|返事|返信|通知|伝え|連絡|受けて/u.test(text);
   if (recipient && (yes || no || declineReply || (tentative && response))) {
@@ -30,7 +33,8 @@ export function calendarIntent(text: string, acts: ReadonlySet<string>, readOnly
 
   const reschedule = acts.has('move') ||
     /\b(?:reschedule|postpone|shift|delay|bring forward|push|move|reprograma(?:r)?|pospon(?:er)?|aplaza(?:r)?|adelanta(?:r)?|retrasa(?:r)?|mueve|mover|cambia(?:r)? (?:la |el )?(?:hora|fecha))\b|延期|早め|遅らせ|ずら|変更|移して|移動|リスケ|振り替え/u.test(text) ||
-    (acts.has('edit') && /\b(?:time|hour|date|start|end|hora|fecha|inicio|fin)\b/u.test(text));
+    (acts.has('edit') && /\b(?:time|hour|date|start|end|hora|fecha|inicio|fin|dia|semana|tarde)\b/u.test(text)) ||
+    /(?:時間|日時|開始|終了).*(?:遅く|早く|後ろ|ずら|変え)/u.test(text);
   const cancel = acts.has('delete') ||
     /\b(?:cancel|call off|scrap|take .+ off|cancela(?:r)?|anula(?:r)?|suprime|borra(?:r)?)\b|キャンセル|中止|削除|取消|取り消|消して/u.test(text);
   const invite = !noGuests && /(?:^invite\s|\band invite\b|\b(?:send (?:an? |the )?(?:meeting )?(?:invitations?|invites?)|convoca(?:r)?|invita(?:r)?|enviar? (?:las? |una )?invitacion(?:es)?)\b)|招待(?:を)?(?:送|し|する)|案内を送/u.test(text);

@@ -14,6 +14,7 @@ export type EffectReview = {
 export type EffectOutcome = {
   status: "Completed" | "Accepted" | "Rejected" | "Unknown";
   id?: string;
+  referenceExpiresAt?: number;
   conflict?: boolean;
 };
 

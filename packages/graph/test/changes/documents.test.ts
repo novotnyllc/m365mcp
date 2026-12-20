@@ -3,10 +3,10 @@ import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { defineChange, isChangeContract } from "../../src/change.ts";
-import { changes } from "../../src/changes/documents.ts";
+import { changes, rootChanges } from "../../src/changes/documents.ts";
 import type { Format } from "../../src/changes/documents-target.ts";
 import { createDocument, documentMime, readDocument, updateDocument } from "../../src/documents.ts";
-import { listDrives, rootChildren, reads, officeReads } from "../../src/reads/files.ts";
+import { listDrives, rootChildren, reads, officeReads, driveRootGet } from "../../src/reads/files.ts";
 import { MailReader, type GraphGrant } from "../../src/transport.ts";
 
 const tid = "00000000-0000-0000-0000-000000000001";
@@ -16,6 +16,7 @@ const listId = "00000000-0000-0000-0000-000000000004";
 const driveId = "b!drive";
 const metadata = { sharepointIds: { tenantId: tid, siteId, webId, listId }, eTag: '"v1"' };
 const folder = { ...metadata, id: "folder", name: "Notes", folder: {}, size: 0, parentReference: { id: "root", driveId, path: "/drive/root:" } };
+const root = { id: "root", root: {}, folder: {}, parentReference: { driveId }, sharepointIds: metadata.sharepointIds };
 const mime = { text: "text/plain", ...documentMime };
 const formats = ["text", "docx", "pptx"] as const;
 const resource = "https://graph.microsoft.com/v1.0/drives/b!drive/items/";
@@ -25,8 +26,8 @@ function hash(bytes: Uint8Array) {
   return createHash("sha256").update(bytes).digest("base64url");
 }
 
-async function setup(t: TestContext, format: Format, create: boolean, driveType = "business") {
-  const action = changes.find(c => c.right.id === "files." + format + (create ? ".create" : ".replace"));
+async function setup(t: TestContext, format: Format, create: boolean, driveType = "business", inRoot = false) {
+  const action = inRoot ? rootChanges.find(c => c.right.id === "files." + format + ".createInRoot") : changes.find(c => c.right.id === "files." + format + (create ? ".create" : ".replace"));
   assert.ok(action);
   const name = "First note." + (format === "text" ? "txt" : format);
   const before = format === "text" ? new TextEncoder().encode("\ufeffDraft note\r\n") : createDocument(format, text);
@@ -35,11 +36,12 @@ async function setup(t: TestContext, format: Format, create: boolean, driveType 
   const file = { ...metadata, id: "file", name, file: { mimeType: mime[format] }, cTag: "content",
     parentReference: { id: "folder", driveId, path: "/drives/b!drive/root:/Notes" }, size: before.length };
   const item = create ? folder : file;
-  const result = { ...file, size: expected.length, eTag: '"v2"', cTag: "saved", "@microsoft.graph.downloadUrl": "hidden" };
+  const result = { ...file, ...(inRoot && { parentReference: { driveId, id: root.id, path: "/drive/root:" } }),
+    size: expected.length, eTag: '"v2"', cTag: "saved", "@microsoft.graph.downloadUrl": "hidden" };
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
   const records = new Map<string, string>();
-  const available = [...reads, ...officeReads];
+  const available = [...new Set([...reads, ...officeReads, driveRootGet])];
   const reader = new MailReader(() => ({
     async put(_, value, _expiry, check) {
       check();
@@ -58,21 +60,21 @@ async function setup(t: TestContext, format: Format, create: boolean, driveType 
   const calls: Request[] = [];
   const responses = [
     () => Response.json({ value: [{ id: driveId, driveType, name: "Local", owner: { user: { id: "subject" } } }] }),
-    () => Response.json({ value: [item] }),
+    () => Response.json(inRoot ? root : { value: [item] }),
   ];
   t.mock.method(globalThis, "fetch", async (request: Request) => {
     calls.push(request);
     return responses.shift()?.() ?? new Response(null, { status: 500 });
   });
   const drive = (await reader.read(grant, listDrives.right.id, {})).items[0]?.id;
-  const ref = (await reader.read(grant, rootChildren.right.id, { driveId: drive })).items[0]?.id;
+  const ref = (await reader.read(grant, inRoot ? driveRootGet.right.id : rootChildren.right.id, { driveId: drive })).items[0]?.id;
   const args = { driveId: drive, driveItemId: ref, ...(create ? { name, text } : { find, replacement }) };
-  const meta = () => Response.json(item);
+  const meta = () => Response.json(inRoot ? root : item);
   const content = () => new Response(before, { status: format === "text" ? 206 : 200,
     headers: { "Content-Type": mime[format], ...(format === "text" &&
       { "Content-Range": "bytes 0-" + (before.length - 1) + "/" + before.length }) } });
   const checks = create ? [meta] : [meta, content, meta];
-  return { grant, calls, responses, checks, result, args, item, before, expected, name, action,
+  return { grant, calls, responses, checks, result, args, item, before, expected, name, action, reader,
     plan: (input: unknown = args) => action.plan(grant, input, reader) };
 }
 
@@ -83,7 +85,8 @@ test("closed candidates pin the two distinct PUT sources and each selected read 
   for (const c of changes) {
     assert.ok(isChangeContract(c));
     assert.ok(c.requiresProof);
-    assert.equal(c.right.revision, "2");
+    assert.equal(c.right.revision, "4");
+    assert.match(c.guidance.consequence, /Success confirms provider acceptance and file metadata/);
     const { version, operationId, path, method, scope, documentation, preconditions } = c.transport;
     const create = c.right.id.endsWith(".create");
     assert.deepEqual([version, method, scope, documentation], ["v1.0", "PUT", "Files.ReadWrite", "driveitem-put-content"]);
@@ -92,6 +95,11 @@ test("closed candidates pin the two distinct PUT sources and each selected read 
     const transport = JSON.parse(preconditions);
     assert.equal(transport.condition, create ? "@microsoft.graph.conflictBehavior=fail" : "If-Match");
     assert.deepEqual(transport.preflights, c.preflights);
+    assert.equal(Boolean(transport.verifyIncompleteTextReplacement), c.right.id === "files.text.replace");
+    if (c.right.id === "files.text.replace") {
+      assert.equal(transport.verifyIncompleteTextReplacement.operationId, "drives.GetItems");
+      assert.equal(transport.verifyIncompleteTextReplacement.scope, "Files.Read");
+    }
     assert.deepEqual(c.preflights.map(p => [p.version, p.method, p.operationId, p.scope, p.consumer]), [
       ["v1.0", "GET", "drives.GetItems", "Files.Read", operationId],
       ...(!create ? [["beta", "GET", "drives.GetItemsContentStream", "Files.Read", operationId]] : []),
@@ -319,3 +327,171 @@ test("an earlier approval contract cannot authorize the path-aware operation", a
   assert.throws(() => plan(), { code: "unavailable" });
   assert.equal(calls.length, 2);
 });
+
+for (const format of formats) {
+  test(format + " root create requires an independent protected root and corroborates sparse metadata by exact ID", async t => {
+    const { grant, args, reader, plan, action, responses, checks, calls, result, expected, name } =
+      await setup(t, format, true, "business", true);
+    assert.equal(action.preflights[0]?.path, "/me/drive/root");
+    assert.equal(action.preflights[0]?.operationId, "v1.0:api/driveitem-get.md#GET /me/drive/root");
+    const folderAction = changes.find(c => c.right.id === "files." + format + ".create");
+    assert.ok(folderAction);
+    grant.rights = [...grant.rights, folderAction.right];
+    await assert.rejects(folderAction.plan(grant, args, reader).review(), { code: "invalid_arguments" });
+    responses.push(...checks, ...checks, () => Response.json({ id: result.id, name, size: expected.length, file: {} }, { status: 201 }),
+      () => Response.json(result));
+    const review = await plan().review();
+    assert.equal(review.fields.find(f => f.label === "Folder path")?.value, "/");
+    assert.ok(review.fields.every(f => !["Parent ID", "Version"].includes(f.label)));
+    assert.doesNotMatch(JSON.stringify(review), /eTag|cTag|https:/);
+    const dispatch = plan();
+    assert.deepEqual(await dispatch.review(), review);
+    assert.deepEqual(await dispatch.prepare(review, "fixture")(), { status: "Completed" });
+    assert.equal(calls.length, 6);
+    assert.ok(calls.slice(1, 4).every(req => req.method === "GET" && new URL(req.url).pathname === "/v1.0/me/drive/root"));
+    const put = calls[4];
+    assert.ok(put);
+    assert.equal(put.url, resource + "root:/" + encodeURIComponent(name) + ":/content?@microsoft.graph.conflictBehavior=fail");
+    assert.ok(!put.headers.has("If-Match"));
+    assert.deepEqual(new Uint8Array(await put.arrayBuffer()), expected);
+    assert.equal(calls[5]?.method, "GET");
+    assert.equal(calls[5]?.url.split("?")[0], resource + "file");
+    assert.equal(calls[5]?.redirect, "manual");
+  });
+}
+
+test("a changed root ID, drive, realm, owner proof or folder reference cannot authorize creation", async t => {
+  const { grant, responses, plan, calls } = await setup(t, "docx", true, "business", true);
+  for (const delta of [{ id: "another" }, { root: undefined }, { shared: {} }, { remoteItem: {} },
+    { parentReference: { driveId: "b!another" } }, { sharepointIds: { ...root.sharepointIds, siteId: tid } }]) {
+    responses.push(() => Response.json({ ...root, ...delta }));
+    await assert.rejects(plan().review(), { code: "unavailable" });
+  }
+  grant.rights = grant.rights.filter(r => r.id !== "files.drives.list");
+  await assert.rejects(plan().review(), { code: "unavailable" });
+  assert.ok(calls.every(req => req.method === "GET"));
+});
+
+test("an ordinary folder proof cannot be used for the root action", async t => {
+  const { args, grant, reader, calls } = await setup(t, "docx", true);
+  const action = rootChanges.find(c => c.right.id === "files.docx.createInRoot");
+  assert.ok(action);
+  grant.rights = [...grant.rights, action.right];
+  await assert.rejects(action.plan(grant, args, reader).review(), { code: "invalid_arguments" });
+  assert.equal(calls.length, 2);
+});
+
+test("a contradictory create response never authorizes a by-ID GET", async t => {
+  const { responses, plan, calls, checks, result } = await setup(t, "docx", true);
+  for (const delta of [{ id: "../other" }, { id: "folder" }, { name: "unrelated.docx" }, { shared: {} },
+    { parentReference: { driveId: "b!other" } }, { parentReference: { id: "other" } },
+    { sharepointIds: { tenantId: siteId } }, { eTag: "*" }, { file: { mimeType: "text/plain" } }]) {
+    responses.push(...checks, () => Response.json({ id: result.id, name: result.name, size: result.size, file: {}, ...delta }, { status: 201 }));
+    const p = plan();
+    assert.deepEqual(await p.prepare(await p.review(), "fixture")(), { status: "Unknown" });
+    assert.equal(calls.at(-1)?.method, "PUT");
+  }
+});
+
+test("sparse metadata cannot conceal a changed version, wrong target, alias or a lost confirmation", async t => {
+  const { responses, plan, calls, checks, result } = await setup(t, "docx", true);
+  for (const delta of [{ id: "another" }, { cTag: "drift" }, { eTag: '"drift"' }, { remoteItem: {} }, { shared: {} },
+    { parentReference: { ...result.parentReference, path: "/drive/root:/Moved" } }, undefined]) {
+    const before = calls.length;
+    responses.push(...checks, () => Response.json({ ...result, sharepointIds: undefined }, { status: 201 }),
+      () => delta ? Response.json({ ...result, ...delta }) : Response.redirect("https://example.invalid"));
+    const p = plan();
+    assert.deepEqual(await p.prepare(await p.review(), "fixture")(), { status: "Unknown" });
+    assert.deepEqual(calls.slice(before).map(c => c.method), ["GET", "PUT", "GET"]);
+  }
+});
+
+test("an authenticated root receipt accepts only the site GUID matching all independent location evidence", async t => {
+  const { plan, responses, checks, calls, result } = await setup(t, "docx", true, "business", true);
+  const parent = { ...result.parentReference, siteId };
+  for (const [patch, accepted] of [
+    [{}, true],
+    [{ parentReference: { ...parent, siteId: "example.sharepoint.com," + siteId + "," + webId } }, true],
+    [{ parentReference: { ...parent, siteId: webId } }, false],
+    [{ parentReference: { ...parent, siteId: "example.sharepoint.com," + webId + "," + siteId } }, false],
+    [{ parentReference: { ...parent, siteId: "https://example.invalid" } }, false],
+    [{ parentReference: { ...parent, driveId: "b!other" } }, false],
+    [{ parentReference: { ...parent, id: "other" } }, false],
+    [{ parentReference: { ...parent, id: undefined } }, false],
+    [{ sharepointIds: { ...metadata.sharepointIds, tenantId: siteId } }, false],
+    [{ sharepointIds: { ...metadata.sharepointIds, webId: tid } }, false],
+    [{ sharepointIds: { ...metadata.sharepointIds, listId: undefined } }, false],
+  ] as const) {
+    const before = calls.length;
+    responses.push(...checks, () => Response.json({ ...result, parentReference: parent, ...patch }, { status: 201 }));
+    const p = plan();
+    assert.deepEqual(await p.prepare(await p.review(), "fixture")(), { status: accepted ? "Completed" : "Unknown" });
+    assert.deepEqual(calls.slice(before).map(c => c.method), ["GET", "PUT"]);
+  }
+});
+
+test("an independently bound metadata read can confirm the site GUID after a sparse 201", async t => {
+  const { plan, responses, checks, result } = await setup(t, "pptx", true, "business", true);
+  for (const valid of [true, false]) {
+    responses.push(...checks, () => Response.json({ id: result.id, name: result.name, size: result.size, file: {} }, { status: 201 }),
+      () => Response.json({ ...result, parentReference: { ...result.parentReference, siteId: valid ? siteId : webId } }));
+    const p = plan();
+    assert.deepEqual(await p.prepare(await p.review(), "fixture")(), { status: valid ? "Completed" : "Unknown" });
+  }
+});
+
+for (const [format, create] of [["docx", true], ["pptx", true], ["text", true], ["text", false]] as const) {
+  test(format + (create ? " root create" : " update") + " binds an unexpanded PUT receipt to one authorized metadata GET", async t => {
+    const { plan, grant, responses, checks, calls, result } = await setup(t, format, create, "business", create);
+    const parentReference = { ...result.parentReference, siteId };
+    const full = { ...result, parentReference };
+    const sparse = { ...full, sharepointIds: undefined };
+    const status = create ? 201 : 200;
+    const authorities: string[] = [];
+    grant.dispatch = async (right, prepare) => {
+      authorities.push(right);
+      return prepare("fixture")();
+    };
+    async function run(receipt: Response, readback?: Response) {
+      const before = calls.length;
+      responses.push(...checks, () => receipt);
+      if (readback) responses.push(() => readback);
+      const p = plan();
+      const outcome = await p.prepare(await p.review(), "fixture")();
+      const sent = calls.slice(before + checks.length);
+      assert.deepEqual(sent.map(c => c.method), readback ? ["PUT", "GET"] : ["PUT"]);
+      if (readback) {
+        assert.equal(authorities.at(-1), "files.drive.item.get");
+        assert.equal(sent[1]?.url.split("?")[0], resource + result.id);
+        assert.equal(sent[1]?.redirect, "manual");
+        assert.equal(sent[1]?.headers.get("Authorization"), "Bearer fixture");
+      }
+      return outcome;
+    }
+    assert.deepEqual(await run(Response.json(sparse, { status }), Response.json(full)), { status: "Completed" });
+    for (const patch of [{ parentReference: { ...parentReference, driveId: undefined } },
+      { parentReference: { ...parentReference, id: undefined } }, { parentReference: { ...parentReference, siteId: webId } },
+      { parentReference: { ...parentReference, path: "/drive/root:/Moved" } },
+      { eTag: undefined }, { cTag: undefined }, { "@odata.etag": '"different"' }, { shared: {} }, { remoteItem: {} },
+      { file: {} }, { sharepointIds: null }, { sharepointIds: { ...metadata.sharepointIds, listId: undefined } },
+      ...(!create ? [{ id: "another" }, { eTag: metadata.eTag }, { cTag: "content" }] : [])]) {
+      assert.deepEqual(await run(Response.json({ ...sparse, ...patch }, { status })), { status: "Unknown" });
+    }
+    for (const patch of [{ eTag: '"changed"' }, { cTag: "other" }, { sharepointIds: undefined },
+      { id: "unrelated" }, { size: full.size + 1 }, { file: {} }, { shared: {} }, { "@odata.etag": '"changed"' },
+      { parentReference: { ...parentReference, siteId: tid } }, { parentReference: { ...parentReference, id: "other" } },
+      ...Object.keys(metadata.sharepointIds).flatMap(key => [undefined, "00000000-0000-0000-0000-000000000008"]
+        .map(value => ({ sharepointIds: { ...metadata.sharepointIds, [key]: value } })))]) {
+      assert.deepEqual(await run(Response.json(sparse, { status }), Response.json({ ...full, ...patch })), { status: "Unknown" });
+    }
+    assert.deepEqual(await run(Response.json(sparse, { status }), Response.json(full, { headers: { etag: '"drift"' } })),
+      { status: "Unknown" });
+    responses.push(...checks, () => {
+      grant.rights = grant.rights.filter(r => r.id !== "files.drive.item.get");
+      return Response.json(sparse, { status });
+    });
+    const p = plan();
+    assert.deepEqual(await p.prepare(await p.review(), "fixture")(), { status: "Unknown" });
+    assert.equal(calls.at(-1)?.method, "PUT");
+  });
+}

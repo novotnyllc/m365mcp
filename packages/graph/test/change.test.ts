@@ -546,7 +546,7 @@ const addStep = { ...patch, op: "tasks.planner.addStep", path: task + "/details"
   operationId: "planner.tasks.UpdateDetails", ids: postComment.ids, consumes: postComment.consumes,
   label: { en: "Add step", es: "Agregar paso", ja: "手順を追加" },
   example: { plannerTaskId: "abc", title: "Prepare agenda" } } as const satisfies ChangeSpec;
-const existingKey = "a334b3cc-ba84-451a-8e55-ec99ff49b413";
+const existingKey = "aaaaaaaa-0000-4000-8000-000000000001";
 const details = { id: "abc", "@odata.etag": 'W/"details"', checklist: {
   [existingKey.toUpperCase()]: { title: "Unrelated private step", isChecked: true },
 } };

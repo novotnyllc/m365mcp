@@ -39,11 +39,47 @@ flowchart LR
 
 The [architecture overview](docs/architecture.md) shows the full sequence.
 
-## Current coverage
+## Two selections
 
-The Microsoft 365 catalog documents Outlook mail for the signed-in user's own mailbox. The reads and separately approved changes are listed in [permissions and coverage](docs/permissions.md). Other Microsoft 365 areas are undocumented here and should be treated as unavailable.
+The Productivity Connector is compiled with one of two selections. A request, a binding or a tenant policy cannot add operations to either one.
+
+| Selection | Entry point | Contents |
+| --- | --- | --- |
+| Default | [apps/m365/src/index.ts](apps/m365/src/index.ts) | Outlook mail in the signed-in user's own mailbox. Six choices cover reading and five separately approved changes |
+| Expanded | [apps/m365/src/release.ts](apps/m365/src/release.ts) | Ten service groups. They are Calendar, Excel, Files, Mail, Meetings, OneNote, People, SharePoint, Tasks and Teams. Each read and each change is its own choice |
+
+The checked-in Worker configuration serves the default. The expanded selection is an opt-in candidate that an operator qualifies and enables deliberately. Neither selection covers all of Microsoft Graph, and anything absent from the generated inventory is unavailable.
+
+```mermaid
+flowchart LR
+    Source["Reviewed reads and changes"] --> Default["Default selection"]
+    Source --> Expanded["Expanded selection"]
+    Expanded --> Inventory["Offline policy inventory"]
+    Inventory --> Compare["Scope fingerprint compared with the installer"]
+    Default --> Worker["Worker build"]
+    Expanded -. opt-in entry point .-> Worker
+```
+
+Print the expanded inventory from a checkout. The command reads no account and uses no network.
+
+```sh
+node apps/m365/scripts/release-policy.mjs --markdown
+node apps/m365/scripts/release-policy.mjs --json
+```
+
+The summary counts choices for each group. The JSON lists every choice with its Microsoft permissions and prerequisites. [Permissions and coverage](docs/permissions.md) explains both, and the documentation quotes no totals because the generated output is the reference.
 
 The test suites use synthetic data. Live federation, tenant consent and client behavior need verification in each installation, and the linked guides mark the checks that are still pending. This repository publishes no hosted service.
+
+## What a session looks like
+
+A client sees three tools. `get_me` returns the connected profile. `microsoft365_discover` lists what this connection may do, and `microsoft365_execute` runs one discovered operation.
+
+```json
+{"task": "Add a contact"}
+```
+
+Sent to `microsoft365_discover`, this returns the matching operation when its choice is on. When the choice is off the reply names the choice and tells the user to reconnect and select it. Nothing runs in either case. [Choose access and approve a change](docs/consent.md) has complete examples, including refusals.
 
 ## Where to start
 
@@ -52,6 +88,7 @@ The test suites use synthetic data. Live federation, tenant consent and client b
 | Connecting a client to an existing installation | [Choose access and approve a change](docs/consent.md) | [Permissions and coverage](docs/permissions.md) |
 | A tenant administrator reviewing consent | [Choose the authorization boundary](docs/setup.md#choose-the-authorization-boundary) | [Individual consent](docs/individual-consent.md) |
 | An operator installing or running a deployment | [Enroll a closed deployment](docs/setup.md) | [Deploy](docs/deploy.md), [operate](docs/operations.md) and [recover](docs/recovery.md) |
+| Inspecting what a build can request | [Permissions and coverage](docs/permissions.md) | [Release policy inventory](apps/m365/scripts/README.md) |
 | Qualifying an MCP client | [Client qualification](docs/clients.md) | [Optional JavaScript mail reads](docs/programs.md) |
 | Putting your own MCP backend behind Scope Ferry | [Scope Ferry](docs/scope-ferry.md) | [Adapt another MCP backend](docs/scope-ferry.md#adapt-another-mcp-backend) |
 | Reviewing security | [Security policy](SECURITY.md) | [Microsoft 365 model](docs/security/m365.md) and [shared broker model](docs/security/scope-ferry.md) |

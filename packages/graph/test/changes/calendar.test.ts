@@ -273,3 +273,222 @@ test("changed recipient, timing or version invalidates approval and a provider c
   assert.deepEqual(await effect.prepare(await effect.review(), "synthetic")(), { status: "Rejected", conflict: true });
   assert.equal(calls.filter(req => req.method === "POST").length, 1);
 });
+
+const other = { ...calendar, id: "Other=", name: "Workshops", isDefaultCalendar: false };
+const namedPath = "https://graph.microsoft.com/v1.0/me/calendars/Other%3D";
+
+async function namedFixture(t: TestContext) {
+  const f = await fixture(t);
+  f.queue({ value: [calendar, other, { ...other, id: "Another=" }] }, { value: [occurrence] });
+  const calendars = await f.reader.read(f.grant, "calendar.personal.calendars", {});
+  const calendarId = calendars.items[0]?.id;
+  const otherId = calendars.items[1]?.id;
+  assert.ok(typeof calendarId === "string" && typeof otherId === "string");
+  const listed = await f.reader.read(f.grant, "calendar.personal.namedView", { calendarId, ...dates });
+  const eventId = listed.items[0]?.id;
+  assert.ok(typeof eventId === "string");
+  f.calls.length = 0;
+  return { ...f, selected: { calendarId, eventId }, otherId };
+}
+
+test("named calendar appointment and weekly invitation require separate authority and a current creator check", async t => {
+  const { queue, plan, calls, selected, grant } = await namedFixture(t);
+  const args = { ...appointment, calendarId: selected.calendarId };
+  const requested = { ...args, attendees: recipients, weeklyCount: 3 };
+  assert.throws(() => plan("named.appointment", requested), { code: "invalid_arguments" });
+  assert.throws(() => plan("named.invite", requested, {
+    ...grant, rights: grant.rights.filter(r => r.id !== "calendar.named.invite"),
+  }), { code: "unavailable" });
+  await assert.rejects(plan("named.appointment", appointment).review());
+  await assert.rejects(plan("appointment", args).review());
+  assert.equal(calls.length, 0);
+  for (const change of [{ isDefaultCalendar: true }, { canShare: false }, { canEdit: false }, { isSharedWithMe: true },
+    { id: calendar.id }, { owner: null }]) {
+    queue({ ...other, ...change });
+    await assert.rejects(plan("named.appointment", args).review());
+  }
+  assert.ok(calls.every(r => r.method === "GET"));
+  for (const invite of [false, true]) {
+    const effect = invite ? plan("named.invite", requested) : plan("named.appointment", args);
+    const expected = { subject: appointment.subject, ...times, attendees: invite ? attendees : [], ...(invite && { recurrence: weekly }) };
+    queue(other, Response.json({ ...occurrence, ...expected, type: invite ? "seriesMaster" : "singleInstance" }, { status: 201 }));
+    const review = await effect.review();
+    assert.deepEqual(review.fields[0], { label: "Other calendar", value: other.name });
+    assert.doesNotMatch(JSON.stringify(review.fields), /default calendar/i);
+    assert.equal(review.fields.filter(f => f.label === "Required attendee").length, invite ? 2 : 0);
+    if (invite) assert.match(JSON.stringify(review.fields), /2030-02-04, 2030-02-11, 2030-02-18/);
+    assert.equal(calls.at(-1)?.url.split("?")[0], namedPath);
+    assert.deepEqual(await effect.prepare(review, "synthetic")(), { status: "Completed" });
+    const request = calls.at(-1);
+    assert.ok(request && request.method === "POST");
+    assert.equal(request.url, namedPath + "/events");
+    assert.deepEqual(await request.json(), expected);
+  }
+});
+
+test("named occurrence changes bind calendar, event, preflight version, role and notice recipients", async t => {
+  const { queue, plan, calls, selected, otherId } = await namedFixture(t);
+  const item = namedPath + "/events/Event%3D";
+  await assert.rejects(plan("named.cancel", { ...selected, calendarId: otherId }).review());
+  await assert.rejects(plan("cancel", { eventId: selected.eventId }).review());
+  assert.equal(calls.length, 0);
+  for (const [action, current] of [["cancel", invitation], ["decline", meeting], ["deleteAppointment", meeting]] as const) {
+    queue(other, current);
+    await assert.rejects(plan("named." + action, selected).review());
+  }
+  const changed = plan("named.cancel", selected);
+  queue(other, meeting, { ...other, changeKey: "new" }, meeting);
+  const prior = await changed.review();
+  await changed.review();
+  assert.throws(() => changed.prepare(prior, "synthetic"));
+  assert.ok(calls.every(r => r.method === "GET"));
+  for (const action of ["accept", "decline", "tentativelyAccept", "cancel", "deleteAppointment", "rescheduleAppointment", "rescheduleMeeting"]) {
+    const move = action.startsWith("reschedule");
+    const remove = action === "deleteAppointment";
+    const privateItem = remove || action === "rescheduleAppointment";
+    const respond = !remove && !move && action !== "cancel";
+    const event = { ...(privateItem ? personal : respond ? invitation : meeting),
+      type: "occurrence", seriesMasterId: "Series=", originalStart: dates.startDateTime };
+    queue(other, event, move ? { ...event, ...newTimes, type: "exception" } : new Response(null, { status: remove ? 204 : 202 }));
+    const effect = plan("named." + action, { ...selected, ...(move && newDates) });
+    const review = await effect.review();
+    assert.equal(review.target, prior.target);
+    assert.equal(calls.at(-2)?.url.split("?")[0], namedPath);
+    assert.equal(calls.at(-1)?.url.split("?")[0], item);
+    assert.match(JSON.stringify(review.fields), /Only this occurrence/);
+    assert.deepEqual(review.fields.filter(f => f.label === "Notify").map(f => f.value),
+      privateItem ? [] : respond ? ["host@example.org"] : recipients);
+    assert.deepEqual(await effect.prepare(review, "synthetic")(), { status: move || remove ? "Completed" : "Accepted" });
+    const request = calls.at(-1);
+    assert.ok(request);
+    assert.equal(request.url, move || remove ? item : item + "/" + action);
+    assert.equal(request.headers.get("If-Match"), personal["@odata.etag"]);
+    assert.equal(request.method, move ? "PATCH" : remove ? "DELETE" : "POST");
+    if (remove) assert.equal(request.body, null);
+    else assert.deepEqual(await request.json(), move ? newTimes : respond ? { sendResponse: true } : {});
+  }
+});
+
+async function occurrenceFixture(t: TestContext, named: boolean) {
+  const f = await fixture(t);
+  let calendarId = f.calendarId;
+  if (named) {
+    f.queue({ value: [other] });
+    const listed = await f.reader.read(f.grant, "calendar.personal.calendars", {});
+    const ref = listed.items[0]?.id;
+    assert.ok(typeof ref === "string");
+    calendarId = ref;
+  }
+  const series = { ...occurrence, id: "Series=", type: "seriesMaster", recurrence: weekly };
+  const instance = { ...meeting, type: "occurrence", seriesMasterId: series.id, originalStart: dates.startDateTime };
+  f.queue({ value: [series, { ...series, id: "Different=" }] }, { value: [instance] });
+  const source = named ? { calendarId } : {};
+  const events = await f.reader.read(f.grant, named ? "calendar.personal.namedEvents" : "calendar.personal.events", source);
+  const eventId = events.items[0]?.id;
+  const different = events.items[1]?.id;
+  assert.ok(typeof eventId === "string" && typeof different === "string");
+  const result = await f.reader.read(f.grant, named ? "calendar.personal.namedInstances" : "calendar.personal.instances",
+    { ...source, eventId, ...dates });
+  const occurrenceId = result.items[0]?.id;
+  assert.ok(typeof occurrenceId === "string");
+  f.calls.length = 0;
+  return { ...f, args: { calendarId, eventId, occurrenceId }, instance, different };
+}
+
+for (const named of [false, true]) {
+  const target = named ? other : calendar;
+  const action = named ? "named.cancel" : "cancel";
+  const issuer = named ? "calendar.personal.namedInstances" : "calendar.personal.instances";
+  test(action + " binds only the selected instance to the series and its complete audience", async t => {
+    const { queue, calls, plan, args, instance, different, grant } = await occurrenceFixture(t, named);
+    const without = { ...grant, rights: grant.rights.filter(r => r.id !== issuer) };
+    await assert.rejects(plan(action, args, without).review());
+    await assert.rejects(plan(action, { ...args, eventId: different }).review());
+    await assert.rejects(plan(action, { ...args, occurrenceId: args.eventId }).review());
+    await assert.rejects(plan(action, { ...args, eventId: args.occurrenceId }).review());
+    assert.equal(calls.length, 0);
+    const effect = plan(action, args);
+    queue(target, instance, target, instance, new Response(null, { status: 202 }));
+    const preview = await effect.review();
+    assert.equal(preview.fields.find(f => f.label === "Scope")?.value, "Only this occurrence in series Series=");
+    assert.equal(preview.fields.find(f => f.label === "Event ID")?.value, instance.id);
+    assert.equal(preview.fields.find(f => f.label === "Original start")?.value, instance.originalStart);
+    assert.deepEqual(preview.fields.filter(f => f.label === "Notify").map(f => f.value), recipients);
+    assert.deepEqual(await effect.review(), preview);
+    assert.deepEqual(await effect.prepare(preview, "synthetic")(), { status: "Accepted" });
+    const item = (named ? namedPath : base) + "/events/Event%3D";
+    assert.equal(calls[1]?.url.split("?")[0], item);
+    assert.equal(calls[3]?.url.split("?")[0], item);
+    assert.equal(calls[4]?.url, item + "/cancel");
+    assert.equal(calls[4]?.headers.get("If-Match"), instance["@odata.etag"]);
+    assert.equal(calls.length, 5);
+  });
+
+  test(action + " rejects changed series, occurrence, recipient or grant on the final review", async t => {
+    const { queue, calls, plan, args, instance, grant } = await occurrenceFixture(t, named);
+    for (const override of [{ seriesMasterId: "Different=" }, { id: "Different=" }, { type: "seriesMaster" },
+      { type: "singleInstance", seriesMasterId: null, originalStart: null }, { isOrganizer: false }]) {
+      const effect = plan(action, args);
+      queue(target, instance, target, { ...instance, ...override });
+      const preview = await effect.review();
+      await assert.rejects(effect.review(), { code: "unavailable" });
+      assert.throws(() => effect.prepare(preview, "synthetic"));
+    }
+    for (const override of [{ originalStart: newDates.startDateTime }, { attendees: [instance.attendees[0]] },
+      { changeKey: "new" }, { type: "exception" }]) {
+      const effect = plan(action, args);
+      queue(target, instance, target, { ...instance, ...override });
+      const preview = await effect.review();
+      await effect.review();
+      assert.throws(() => effect.prepare(preview, "synthetic"));
+    }
+    const revoked = plan(action, args);
+    queue(target, instance);
+    const send = revoked.prepare(await revoked.review(), "synthetic");
+    grant.rights = grant.rights.filter(r => r.id !== issuer);
+    await assert.rejects(send());
+    assert.ok(calls.every(request => request.method === "GET"));
+  });
+}
+
+test("an instance lookup is optional for an individual event and never a creation input", async t => {
+  const { plan, calls, queue, grant, eventId } = await existing(t);
+  const without = { ...grant, rights: grant.rights.filter(r => r.id !== "calendar.personal.instances") };
+  assert.throws(() => plan("appointment", { ...appointment, occurrenceId: eventId }), { code: "invalid_arguments" });
+  queue(calendar, personal);
+  await plan("deleteAppointment", { eventId }, without).review();
+  assert.equal(calls.length, 2);
+});
+
+test("a selected exception keeps the original slot visible and sends an attendee response only to the organizer", async t => {
+  const { plan, queue, calls, args } = await occurrenceFixture(t, true);
+  const moved = { ...invitation, ...newTimes, type: "exception", seriesMasterId: "Series=", originalStart: dates.startDateTime };
+  queue(other, moved, other, moved, new Response(null, { status: 202 }));
+  const effect = plan("named.accept", args);
+  const first = await effect.review();
+  assert.deepEqual(await effect.review(), first);
+  assert.equal(first.fields.find(f => f.label === "Scope")?.value, "Only this exception in series Series=");
+  assert.equal(first.fields.find(f => f.label === "Your role")?.value, "Attendee");
+  assert.equal(first.fields.find(f => f.label === "Original start")?.value, dates.startDateTime);
+  assert.equal(first.fields.find(f => f.label === "Current time in UTC")?.value, newDates.startDateTime + " – " + newDates.endDateTime);
+  assert.deepEqual(first.fields.filter(f => f.label === "Notify").map(f => f.value), ["host@example.org"]);
+  assert.deepEqual(await effect.prepare(first, "synthetic")(), { status: "Accepted" });
+  const request = calls.at(-1);
+  assert.ok(request);
+  assert.equal(request.url, namedPath + "/events/Event%3D/accept");
+  assert.deepEqual(await request.json(), { sendResponse: true });
+});
+
+test("rescheduling an occurrence conditionally patches only the child and sends updates to its attendees", async t => {
+  const { plan, queue, calls, args, instance } = await occurrenceFixture(t, false);
+  queue(calendar, instance, { ...instance, ...newTimes, type: "exception" });
+  const effect = plan("rescheduleMeeting", { ...args, ...newDates });
+  const review = await effect.review();
+  assert.deepEqual(review.fields.filter(f => f.label === "Notify").map(f => f.value), recipients);
+  assert.deepEqual(await effect.prepare(review, "synthetic")(), { status: "Completed" });
+  const request = calls.at(-1);
+  assert.ok(request && request.method === "PATCH");
+  assert.equal(request.url, exact);
+  assert.equal(request.headers.get("If-Match"), instance["@odata.etag"]);
+  assert.deepEqual(await request.json(), newTimes);
+});

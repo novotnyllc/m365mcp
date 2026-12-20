@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createHash } from "node:crypto";
 import { oid, tid } from "@m365mcp/broker/test/flow.mjs";
-import { changes } from "@m365mcp/graph/src/changes/documents.ts";
+import { changes, rootChanges } from "@m365mcp/graph/src/changes/documents.ts";
 import { createDocument, documentMime } from "@m365mcp/graph/src/documents.ts";
-import { reads, officeReads } from "@m365mcp/graph/src/reads/files.ts";
+import { reads, officeReads, driveRootGet } from "@m365mcp/graph/src/reads/files.ts";
 import { approvedChange } from "../src/approval-registrations.ts";
 import { setup } from "./effect-fixture.mjs";
 
@@ -12,6 +12,18 @@ const driveId = "b!drive";
 const metadata = { sharepointIds: { tenantId: tid, siteId: "00000000-0000-0000-0000-000000000002",
   webId: "00000000-0000-0000-0000-000000000003", listId: "00000000-0000-0000-0000-000000000004" },
   eTag: '"v1"' };
+
+test("every file review distinguishes confirmed metadata from stored content", () => {
+  const actions = [...changes, ...rootChanges];
+  assert.equal(actions.length, 9);
+  for (const change of actions) {
+    assert.equal(change.right.revision, "4");
+    const { translations } = approvedChange(change);
+    assert.match(change.guidance.consequence, /provider acceptance and file metadata. Stored bytes are not read back\./);
+    assert.match(translations.es.consequence, /proveedor aceptó la carga.*metadatos.*No se vuelven a leer los bytes almacenados/);
+    assert.match(translations.ja.consequence, /アップロードを受け付け.*メタデータ.*保存されたバイト列は読み直しません/);
+  }
+});
 
 for (const change of changes) {
   const { op } = change.operation;
@@ -84,5 +96,60 @@ for (const change of changes) {
       }
     }
     assert.ok(calls.every(r => r.method === "GET"));
+  });
+}
+
+for (const change of rootChanges) {
+  const { op } = change.operation;
+  test(op + " binds the verified business drive root and never retries a filename conflict", async t => {
+    const driveList = "files.drives.list";
+    const rootGet = "files.drive.root.get";
+    const ops = [driveList, rootGet, "files.drive.root.children.list", ...change.requiresRights];
+    const selected = approvedChange(change);
+    assert.equal(selected.scope, "shared");
+    assert.equal(change.requiresProof, true);
+    const producers = [...reads, driveRootGet].filter(read => ops.includes(read.right.id));
+    const { f, calls, connect, preview, restart } = setup(t, producers, [selected, ...changes.map(approvedChange)]);
+    const account = await connect([...ops, op]);
+    const root = { id: "root", root: {}, folder: {}, parentReference: { driveId }, sharepointIds: metadata.sharepointIds };
+    f.graph = () => Response.json({ value: [{ id: driveId, driveType: "business", name: "Work", owner: { user: { id: oid } } }] });
+    const drive = (await account.read(driveList)).items[0].id;
+    f.graph = () => Response.json({ value: [{ ...metadata, id: "other", name: "Other", folder: {}, size: 0,
+      parentReference: { id: "root", driveId, path: "/drive/root:" } }] });
+    const folder = (await account.read("files.drive.root.children.list", { driveId: drive })).items[0].id;
+    f.graph = req => req.method === "GET" ? Response.json(root) : new Response(null, { status: 409 });
+    const rootId = (await account.read(rootGet, { driveId: drive })).items[0].id;
+    const format = op.split(".")[1];
+    const name = "Proposal." + (format === "text" ? "txt" : format);
+    const args = { driveId: drive, driveItemId: rootId, name, text: "Root <button>" };
+    const request = { op, args };
+    await assert.rejects(account.propose({ op, args: { ...args, driveItemId: folder } }));
+    await assert.rejects(account.propose({ op: "files." + format + ".create", args }), /unavailable/);
+    const prior = await preview(await account.propose(request));
+    root.sharepointIds = { ...metadata.sharepointIds, siteId: metadata.sharepointIds.webId };
+    assert.match(await (await f.consent(prior)).text(), /Not sent.*OneDrive/);
+    root.sharepointIds = metadata.sharepointIds;
+    const proposal = await account.propose(request);
+    for (const lang of ["es", "ja", "en"]) {
+      const page = await preview(await account.propose(request, proposal.intentId), {}, lang);
+      const html = await page.clone().text();
+      for (const field of [selected.submitLabel[lang], name, driveId, metadata.sharepointIds.siteId, "SHA-256", "Root &lt;button&gt;", "<bdi>/</bdi>"]) {
+        assert.ok(html.includes(field), field);
+      }
+      assert.match(html, /existing name|nombre ya existe|同じ名前/);
+      assert.doesNotMatch(html, /ref_|downloadUrl|Parent ID|Current version|Replace entire file/);
+      if (lang === "en") {
+        assert.ok(calls.every(r => r.method === "GET"));
+        assert.match(await (await f.consent(page)).text(), /Rejected.*OneDrive/);
+      }
+    }
+    restart();
+    assert.equal((await account.propose(request, proposal.intentId)).status, "Rejected");
+    const writes = calls.filter(r => r.method !== "GET");
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0].method, "PUT");
+    const url = new URL(writes[0].url);
+    assert.equal(url.pathname, "/v1.0/drives/" + driveId + "/items/root:/" + name + ":/content");
+    assert.equal(url.searchParams.get("@microsoft.graph.conflictBehavior"), "fail");
   });
 }

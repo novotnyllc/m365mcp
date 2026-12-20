@@ -1,5 +1,6 @@
 import { documentField } from "./approval-documents.ts";
 import { chatVisibility, visibilityField } from "./approval-teams.ts";
+import { peopleField } from "./approval-people.ts";
 import { siteField } from "./approval-sharepoint.ts";
 import { notesField } from "./approval-onenote.ts";
 import { calendarField } from "./approval-calendar.ts";
@@ -70,9 +71,9 @@ export const mailApprovals: ReadonlyMap<string, ApprovalText> = new Map([
     ja: mailText("ja", "未送信の返信を作成", "返信の下書きを作成", "承認すると、元の会話に返信の下書きが保存されます。送信はされません。"),
   }],
   ["mail.editDraft", {
-    en: mailText("en", "Edit existing draft in place", "Update draft", "Approving updates this draft in place. Simultaneous edits to the same fields may be lost."),
-    es: mailText("es", "Editar borrador existente", "Actualizar borrador", "Al aprobar, se actualizará este borrador. Podrían perderse otros cambios simultáneos en los mismos campos."),
-    ja: mailText("ja", "既存の下書きを編集", "下書きを更新", "承認すると、この下書きが更新されます。同じ項目に対する同時編集の内容が失われる場合があります。"),
+    en: mailText("en", "Edit existing draft in place", "Update draft", "Approving updates this draft in place using If-Match. Outlook rejected stale subject changes in testing. Body and recipient changes remain unverified. Unsynced saves can still overwrite changes."),
+    es: mailText("es", "Editar borrador existente", "Actualizar borrador", "Al aprobar, se actualizará este borrador con If-Match. En las pruebas, Outlook rechazó cambios de asunto con una versión anterior. No se comprobó el cuerpo ni los destinatarios. Los cambios sin sincronizar pueden sobrescribir otros cambios."),
+    ja: mailText("ja", "既存の下書きを編集", "下書きを更新", "承認すると If-Match でこの下書きを更新します。テストでは Outlook が古いバージョンでの件名変更を拒否しました。本文と宛先の変更は未検証です。未同期の保存で変更が上書きされる場合があります。"),
   }],
 ]);
 
@@ -113,10 +114,11 @@ function mailField(label: string, value: string, locale: Locale) {
   const index = locale === "es" ? 0 : 1;
   if (label === "Removal" && value === "Move to Deleted Items. This does not permanently delete the message.") {
     value = removalApproval[locale].consequence;
-  } else if (label === "Concurrent edits") {
+  } else if (label === "Concurrent edits" && value ===
+      "This request checks the reviewed version. Outlook rejected stale subject changes in testing. Body and recipient changes remain unverified, and an unsynced Outlook save may still overwrite an edit.") {
     value = index === 0
-      ? "No se puede bloquear Outlook. Después de comprobar la versión podrían perderse cambios simultáneos o sin sincronizar en el mismo campo."
-      : "Outlook はロックできません。最終確認の後に同じ項目への同時編集や未同期の変更が失われる場合があります。";
+      ? "Esta solicitud comprueba la versión revisada. En las pruebas, Outlook rechazó cambios en el asunto de una versión anterior. Falta verificar qué ocurre con el cuerpo y los destinatarios. Un cambio sin sincronizar en Outlook aún podría sobrescribir una edición."
+      : "確認したバージョンを指定して更新します。テストでは Outlook は古いバージョンの件名の変更を拒否しました。本文と宛先の変更は未検証です。Outlook の未同期の保存内容で編集が上書きされる場合があります。";
   } else if (label === "Reply attachments" &&
       value === "No attachments requested. Check the unsent draft for inline content in Outlook before sending.") {
     value = index === 0
@@ -210,6 +212,11 @@ function changeField({ label, value }: EffectReview["fields"][number], locale: L
         : "Teams では最終確認から実行までの間にメッセージや公開範囲が変わる場合があります。";
     }
   }
+  if (op === "tasks.planner.addStep") {
+    const local = (en: string, es: string, ja: string) => ({ en, es, ja })[locale];
+    if (label === "Current title") return { label: local("Task title", "Título de la tarea", "タスクのタイトル"), value };
+    if (label === "New checklist title") return { label: local("New checklist step", "Nuevo paso de la lista de comprobación", "追加するチェックリスト項目"), value };
+  }
   if (op === "mail.rules.disable") {
     const local = (en: string, es: string, ja: string) => ({ en, es, ja })[locale];
     if (label === "ruleId") return { label: local("Rule ID", "Id. de regla", "ルール ID"), value };
@@ -263,6 +270,7 @@ export function renderApproval(
     if (mailApprovals.has(op)) return mailField(field.label, field.value, locale);
     if (chatVisibility(op)) return visibilityField(field, locale);
     if (op.startsWith("files.")) return documentField(field, locale);
+    if (op.startsWith("people.contacts.")) return peopleField(op, field, locale);
     if (op.startsWith("sharepoint.")) return siteField(field, locale);
     if (op.startsWith("onenote.")) return notesField(field, locale);
     if (op.startsWith("calendar.")) return calendarField(field, locale, consequence);

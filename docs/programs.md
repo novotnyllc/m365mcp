@@ -51,6 +51,10 @@ The separate [release entry point](../apps/m365/src/release.ts) is for offline q
 
 Discover the exact operation and check for JavaScript instructions before declaring it. Programs cannot invoke cross-source search, Excel workbook sessions, Excel calculators, writes or the redirect download route. The redirect contract is retained only as offline evidence. Reading saved Excel file text is a separate choice from using a workbook session. A program that reads a document or a comment can encounter misleading instructions in its content.
 
+### Mail references
+
+Use temporary references from an authorized read on the same connection. Programs cannot use raw provider IDs or references from change receipts. For a fresh message reference, repeat an available read such as `mail.list`, `mail.unread` or `mail.search`. Pass the matching item's `id` to `mail.get` and its `conversationId` to `mail.thread`. For a folder, use `mail.folders` or `mail.children` and pass the returned `id` to `mail.children` or `mail.folderMessages`. If the needed read is unavailable or the item cannot be identified, stop and report the limitation.
+
 ## Execute on the same connection
 
 Ask `microsoft365_discover` for `{"op":"mail.unread"}` and copy the current revision. Pass the following shape to `microsoft365_execute`.

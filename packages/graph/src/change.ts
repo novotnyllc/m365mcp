@@ -9,6 +9,7 @@ import { defineSharePointChange, type SharePointChangeSpec } from "./change-shar
 import { defineTeamsChange, type TeamsChangeSpec } from "./change-teams.ts";
 import { compileMailAction, type MailActionSpec } from "./mail-action.ts";
 import { GraphError, id, object } from "./mail.ts";
+import { checkPeople, contactName } from "./change-people.ts";
 import { checkMail, checkMailState, mailInputs } from "./change-mail.ts";
 import { fieldName, type Fields } from "./projection.ts";
 import { referenceExample, referencePattern, validateConsumers, type Consumes } from "./references.ts";
@@ -18,7 +19,7 @@ const text = z.string().min(1).max(255).regex(/^[^\p{Cc}\p{Cs}]+$/u);
 const comment = z.string().min(1).max(1024).regex(/^(?:[\p{L}\p{M}\p{N} ,!?'’()—-]|\.(?= |$))+$/u)
   .refine(value => /[\p{L}\p{N}]/u.test(value) && !/\p{Default_Ignorable_Code_Point}/u.test(value));
 const inputs = {
-  content: comment,
+  content: comment, givenName: contactName, surname: contactName,
   ...mailInputs, subject: text,
   title: text, displayName: text, name: text, isChecked: z.boolean(),
   importance: z.enum(["low", "normal", "high"]),
@@ -58,7 +59,10 @@ function compileChange(descriptor: ChangeSpec) {
   const { op, revision, scope, target, version, path, method, fields, ids, consumes, preflight, guard,
     status, operationId, documentation, topic, source, terms, label, description } = spec;
   const guidance = Object.freeze(spec.guidance);
-  if (op === "tasks.todo.createList" || path === "/me/todo/lists") {
+  const people = /^\/me\/contact(?:Folders|s)(?:\/|$)/i.test(path) || op.startsWith("people.") ||
+    scope.startsWith("Contacts.") || fields.some(key => key === "givenName" || key === "surname");
+  if (people) checkPeople(spec);
+  else if (op === "tasks.todo.createList" || path === "/me/todo/lists") {
     check(op === "tasks.todo.createList" && target === "me" && path === "/me/todo/lists" &&
       operationId === "me.todo.CreateLists" && documentation === "todo-post-lists" && version === "v1.0" &&
       method === "POST" && status === 201 && guard === "create" && scope === "Tasks.ReadWrite" &&
@@ -139,7 +143,8 @@ function compileChange(descriptor: ChangeSpec) {
   }
   for (const key of fields) {
     check(Object.hasOwn(inputs, key));
-    shape[key] = addStep ? text.regex(/[^\s\p{Default_Ignorable_Code_Point}]/u).regex(/^[^\p{Cf}\p{Zl}\p{Zp}]+$/u) : partial ? inputs[key].optional() : inputs[key];
+    shape[key] = people ? contactName
+      : addStep ? text.regex(/[^\s\p{Default_Ignorable_Code_Point}]/u).regex(/^[^\p{Cf}\p{Zl}\p{Zp}]+$/u) : partial ? inputs[key].optional() : inputs[key];
     const type = key === "categories" ? "string[]" : key === "flag" ? "{flagStatus:string}" : key === "isEnabled" ? "false" : scalar(key);
     params.push(key + (partial ? "?:" : ":") + type);
     if (method === "PATCH" && key !== "subject") projected[key] = scalar(key);
@@ -153,6 +158,7 @@ function compileChange(descriptor: ChangeSpec) {
     op, revision, scope: preflight.scope ?? scope, target, version, topic, source, terms, label, description,
     method: "GET", effect: "read", paging: "single", ids, consumes, fields: projected,
     path: preflight.path, operationId: preflight.operationId, documentation: preflight.documentation,
+    ...(people && version === "beta" && { customContactFolder: true }),
     skipSelect: preflight.skipSelect, args: Object.fromEntries(keys.map(key => [key, "id"])),
     example: Object.fromEntries(keys.map(key => [key, spec.example[key]])),
   });
@@ -219,7 +225,8 @@ function compileChange(descriptor: ChangeSpec) {
       });
       const { data, header } = await get(step.url);
       const current = step.project(data);
-      checkMailState(path, data, body);
+      if (people) check(contactName.safeParse(current.displayName).success);
+      else checkMailState(path, data, body);
       if (ruleGuard) {
         check(current.isReadOnly === false && current.hasError === false);
         delete current.isReadOnly;

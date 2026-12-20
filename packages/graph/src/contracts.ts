@@ -5,7 +5,7 @@ import { fieldName, identifier, identifiers, projection, type Fields } from "./p
 import { calendarChecks, calendarWindow, namedCalendar, schedulePolicy, scheduleQuery, smtp, smtpList, windowDays, occurrenceSegment, windowPath } from "./calendar-guard.ts";
 import { checkHostedType, teamsMessage, tenantParticipant, validateTeams } from "./teams-text.ts";
 import { isTaskDelta, taskRow, validateTaskData, type TaskData } from "./task-data.ts";
-import { sitePolicy, siteQuery } from "./site-guard.ts";
+import { pagePart, sitePolicy, siteQuery } from "./site-guard.ts";
 import { inboxSegment, mailboxProbe, memberAccount, memberDigest, memberFields, sharedMailPolicy } from "./shared-mail.ts";
 import { attachmentHelpers, attachmentParent } from "./attachment-parent.ts";
 import { mediaSpec, type Media } from "./media.ts";
@@ -266,7 +266,18 @@ function parameters(spec: ReadSpec) {
         spec.produces?.field === "id" && !spec.fields.owner);
     }
     if (spec.fileEvidence !== undefined) {
+      const folder = spec.consumes?.driveItemId;
       requireSpec(spec.fileEvidence === true && spec.localItem && !spec.skipSelect &&
+        spec.version === "v1.0" && spec.scope === "Files.Read" && spec.paging === "page" &&
+        spec.documentation === "driveitem-list-children" && spec.ids?.["drive-id"] === "driveId" &&
+        spec.consumes?.driveId?.from.join() === "files.drives.list" &&
+        (spec.op === "files.drive.root.children.list" ?
+          spec.path === "/drives/{drive-id}/root/children" && !folder &&
+          spec.operationId === "v1.0:resources/onedrive.md#GET /drives/{}/root/children" :
+          spec.op === "files.drive.item.children.list" && spec.operationId === "drives.items.ListChildren" &&
+          spec.path === "/drives/{drive-id}/items/{driveItem-id}/children" && spec.ids["driveItem-id"] === "driveItemId" &&
+          folder?.kind === "files.driveItem" && folder.parents?.join() === "driveId" && !folder.global &&
+          folder.from.every(op => op === "files.drive.root.children.list" || op === "files.drive.item.children.list")) &&
         spec.produces?.kind === "files.driveItem" && spec.produces.field === "id" && spec.fields.id === "driveItemId" &&
         fileChecks.every(key => ["id", "name", "size"].includes(key) || !spec.fields[key]) &&
         spec.consumes?.driveId?.kind === "files.drive" && spec.matchArgs?.["parentReference.driveId"] === "driveId");
@@ -310,6 +321,26 @@ function parameters(spec: ReadSpec) {
   return { binaryHelpers, sharedMailboxHelpers, window, cells, schema: z.strictObject(shape), params: types.join(",") };
 }
 
+// Projection has already validated field names and bounded the depth. Include
+// wrapper and array keys in the path so a nested ID cannot pass a top-level check.
+function checkIdentifierOutputs(spec: ReadSpec, terminal: boolean) {
+  // parameters() pins the only typed, unsealed input to the meeting join-code
+  // lookup. Its equality filter also verifies the same caller-supplied code.
+  const joinCode = spec.method === "GET" && spec.op === "meetings.online.find" &&
+    spec.args?.joinMeetingId === "id" && !spec.consumes?.joinMeetingId &&
+    spec.filter?.field === "joinMeetingIdSettings/joinMeetingId" && spec.filter.arg === "joinMeetingId" &&
+    spec.filter.op === "eq";
+  function visit(field: unknown, path: string) {
+    if (identifier(field)) {
+      requireSpec(path === spec.produces?.field || (path === "id" && terminal) ||
+        (joinCode && path === "joinMeetingIdSettings/joinMeetingId" && field === "id"));
+    } else if (field && typeof field === "object") {
+      for (const [key, child] of Object.entries(field)) visit(child, path ? path + "/" + key : key);
+    }
+  }
+  visit(spec.fields, "");
+}
+
 // Only trusted, statically reviewed specs enter this compiler. No MCP arguments can supply a descriptor.
 export function defineRead(descriptor: ReadSpec) {
   const spec = structuredClone(descriptor);
@@ -347,7 +378,9 @@ export function defineRead(descriptor: ReadSpec) {
   const { produces, consumes } = spec;
   // The reader either seals the returned ID or restores the verified input
   // reference for an exact item. A raw provider ID has no place in the result.
-  if (Object.hasOwn(spec.fields, "id")) requireSpec(produces?.field === "id" || itemKey && consumes?.[itemKey]);
+  const terminal = !!(itemKey && consumes?.[itemKey]);
+  if (Object.hasOwn(spec.fields, "id")) requireSpec(produces?.field === "id" || terminal);
+  checkIdentifierOutputs(spec, terminal);
   const shape = { ...schema.shape };
   const example = { ...spec.example };
   if (produces) {
@@ -494,6 +527,7 @@ export function defineRead(descriptor: ReadSpec) {
       return rows;
     }
     function project(row: unknown) {
+      if (op === "sharepoint.pages.part") row = pagePart(row, args.partId);
       if (spec.method === "GET" && spec.ownDrive) {
         const owner = property(row, ["owner", "user", "id"]);
         const type = property(row, ["driveType"]);

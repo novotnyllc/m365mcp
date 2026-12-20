@@ -1,5 +1,6 @@
 import { defineRead } from "../contracts.ts";
 import { exampleDriveId } from "../drive-example.ts";
+import type { Fields } from "../projection.ts";
 import { numericFunctions } from "../numeric-functions.ts";
 
 const item = "/me/drive/items/{driveItem-id}/workbook/";
@@ -59,6 +60,150 @@ export const listNames = defineRead({
   operationId: source + "workbook-list-names.md#GET /me/drive/items/{}/workbook/names",
   fields: { name: "string", type: "string", scope: "string", visible: "boolean" },
 });
+
+// A worksheet or table is named only by a reference from the workbook's own worksheet or table list. That reference is
+// bound to the file version it was listed from, so a typed name, a raw ID or a reference from an earlier version is
+// refused before any session opens. None of these reads issues a further reference.
+const sheet = {
+  base: "worksheets/{id|name}", ids: { ...shared.ids, "id|name": "worksheetId" },
+  args: { ...shared.args, worksheetId: "bracedGuid" },
+  example: { ...shared.example, worksheetId: "{00000000-0001-0000-0000-000000000000}" },
+  consumes: { ...shared.consumes,
+    worksheetId: { kind: "excel.worksheet", from: ["excel.worksheets.list"], parents: ["driveId", "driveItemId"] } },
+} as const;
+const table = {
+  base: "tables/{id|name}", ids: { ...shared.ids, "id|name": "tableId" }, args: { ...shared.args, tableId: "id" },
+  example: { ...shared.example, tableId: "99" },
+  consumes: { ...shared.consumes,
+    tableId: { kind: "excel.table", from: ["excel.tables.list"], parents: ["driveId", "driveItemId"] } },
+} as const;
+// The address is a plain uppercase A1 cell or rectangle without a sheet name. It only selects cells and is never
+// evaluated as a formula.
+const cells = {
+  ...sheet, base: sheet.base + "/range(address='{address}')", args: { ...sheet.args, address: "a1" },
+  example: { ...sheet.example, address: "A1:B2" },
+} as const;
+
+const place = " of an Excel workbook in your work or school OneDrive.";
+const named = " The range is a plain A1 address such as A1:B2 that only selects cells and is never evaluated as a formula.";
+const content = " The result holds cell values, displayed text, number formats and formulas as stored text for at most" +
+  " 100 rows, 100 columns and 2,500 cells. A larger range, or one whose content does not fit in a single result," +
+  " returns nothing.";
+const grid = {
+  address: "string", rowCount: "number", columnCount: "number", cellCount: "number", rowIndex: "number",
+  columnIndex: "number", values: [["cell"]], text: [["string"]], formulas: [["cell"]], numberFormat: [["cell"]],
+} as const;
+const tableFields = { id: "id", name: "string", showHeaders: "boolean", showTotals: "boolean", style: "string" } as const;
+
+type Label = { en: string; es: string; ja: string };
+function select(parent: typeof sheet | typeof table | typeof cells, tail: string, suffix: string, documentation: string,
+  topic: string, label: Label, description: string, terms: string, fields: Fields, skipSelect?: true) {
+  const path = item + parent.base + tail;
+  return defineRead({
+    ...shared, topic, op: "excel." + suffix, label, description: description + disclosure,
+    terms: "excel workbook libro ブック " + terms, path, documentation, paging: suffix.endsWith(".list") ? "page" : "single",
+    operationId: source + documentation + ".md#GET " +
+      path.replace("{driveItem-id}", "{}").replace("{id|name}", "{}").replace("{address}", "<address>"),
+    ids: parent.ids, args: parent.args, example: parent.example, consumes: parent.consumes, fields, skipSelect,
+  });
+}
+
+// Sheet, table and range reads in three consent groups. Structure reads keep to names, positions and settings. Chart,
+// PivotTable and column IDs, the IDs of tables listed under a worksheet, table column values, protection options and
+// sort conditions are never selected. A list returns one page and fails when the service reports more. A range without
+// an address is bounded by the service's reply alone, so a larger used range or table returns nothing.
+export const selections = Object.freeze([
+  select(sheet, "", "worksheet.get", "worksheet-get", "excel.workbook",
+    { en: "Get a worksheet", es: "Ver una hoja de cálculo", ja: "ワークシートを取得" },
+    "Get the name, position and visibility of one worksheet" + place, "worksheet sheet tab hoja ワークシート シート",
+    { id: "bracedGuid", name: "string", position: "number", visibility: "string" }),
+  select(sheet, "/tables", "worksheet.tables.list", "worksheet-list-tables", "excel.workbook",
+    { en: "List tables on a worksheet", es: "Ver tablas de una hoja", ja: "ワークシートのテーブルを表示" },
+    "List the name, style and header and total row settings of the tables on one worksheet" + place,
+    "worksheet tables hoja tablas ワークシート テーブル",
+    { name: "string", showHeaders: "boolean", showTotals: "boolean", style: "string" }),
+  select(sheet, "/charts", "worksheet.charts.list", "worksheet-list-charts", "excel.workbook",
+    { en: "List charts on a worksheet", es: "Ver gráficos de una hoja", ja: "ワークシートのグラフを表示" },
+    "List the name, size and position of the charts on one worksheet" + place,
+    "worksheet charts graphs hoja gráficos ワークシート グラフ",
+    { name: "string", height: "number", width: "number", left: "number", top: "number" }),
+  select(sheet, "/pivotTables", "worksheet.pivotTables.list", "workbookworksheet-list-pivottables", "excel.workbook",
+    { en: "List PivotTables on a worksheet", es: "Ver tablas dinámicas de una hoja", ja: "ワークシートのピボットテーブルを表示" },
+    "List the names of the PivotTables on one worksheet" + place,
+    "worksheet pivottables pivot hoja tablas dinámicas ワークシート ピボットテーブル", { name: "string" }),
+  select(sheet, "/protection", "worksheet.protection.get", "worksheetprotection-get", "excel.workbook",
+    { en: "Check worksheet protection", es: "Ver protección de una hoja", ja: "ワークシートの保護を確認" },
+    "Check whether one worksheet" + place.slice(0, -1) + " is protected.",
+    "worksheet protection protected locked hoja protección protegida ワークシート 保護", { protected: "boolean" }),
+  select(sheet, "/usedRange", "worksheet.usedRange.get", "worksheet-usedrange", "excel.ranges",
+    { en: "Read the used cells of a worksheet", es: "Leer celdas usadas de una hoja", ja: "ワークシートの使用範囲を読む" },
+    "Read the used cells of one worksheet" + place + content,
+    "worksheet used range cells values formulas hoja celdas valores fórmulas 使用範囲 セル 値 数式", grid, true),
+  select(cells, "", "worksheet.range.get", "range-get", "excel.ranges",
+    { en: "Read a cell range", es: "Leer un rango de celdas", ja: "セル範囲を読む" },
+    "Read a cell range you name on one worksheet" + place + named + content,
+    "range cells values formulas text rango celdas valores fórmulas セル 範囲 値 数式", grid),
+  select(cells, "/format", "range.format.get", "rangeformat-get", "excel.ranges",
+    { en: "Read cell range formatting", es: "Ver formato de un rango", ja: "セル範囲の書式を表示" },
+    "Read the column width, row height, alignment and text wrapping of a cell range you name on one worksheet" + place +
+      named + " A setting that differs across the range comes back empty.",
+    "range format width height alignment wrap rango formato alineación 範囲 書式 配置", {
+      columnWidth: { nullable: "number" }, rowHeight: { nullable: "number" }, horizontalAlignment: { nullable: "string" },
+      verticalAlignment: { nullable: "string" }, wrapText: { nullable: "boolean" },
+    }),
+  select(cells, "/format/font", "range.font.get", "rangefont-get", "excel.ranges",
+    { en: "Read cell range font", es: "Ver fuente de un rango", ja: "セル範囲のフォントを表示" },
+    "Read the font name, size, color and style of a cell range you name on one worksheet" + place + named +
+      " A setting that differs across the range comes back empty.",
+    "range font bold italic color size rango fuente negrita 範囲 フォント 太字", {
+      bold: { nullable: "boolean" }, color: { nullable: "string" }, italic: { nullable: "boolean" },
+      name: { nullable: "string" }, size: { nullable: "number" }, underline: { nullable: "string" },
+    }),
+  select(cells, "/format/fill", "range.fill.get", "rangefill-get", "excel.ranges",
+    { en: "Read cell range fill color", es: "Ver relleno de un rango", ja: "セル範囲の塗りつぶしを表示" },
+    "Read the fill color of a cell range you name on one worksheet" + place + named +
+      " A color that differs across the range comes back empty.",
+    "range fill background color rango relleno color fondo 範囲 塗りつぶし 背景色", { color: { nullable: "string" } }),
+  select(cells, "/format/borders", "range.borders.list", "rangeborder-list", "excel.ranges",
+    { en: "List cell range borders", es: "Ver bordes de un rango", ja: "セル範囲の罫線を表示" },
+    "List the side, color, line style and weight of the borders of a cell range you name on one worksheet" + place + named,
+    "range borders lines rango bordes líneas 範囲 罫線", {
+      sideIndex: "string", color: { nullable: "string" }, style: { nullable: "string" }, weight: { nullable: "string" },
+    }),
+  select(table, "", "table.get", "table-get", "excel.workbook",
+    { en: "Get a table", es: "Ver una tabla", ja: "テーブルを取得" },
+    "Get the name, style and header and total row settings of one table" + place, "table tabla テーブル", tableFields),
+  select(table, "/columns", "table.columns.list", "table-list-columns", "excel.workbook",
+    { en: "List table columns", es: "Ver columnas de una tabla", ja: "テーブルの列を表示" },
+    "List the column names of one table" + place, "table columns headers tabla columnas テーブル 列",
+    { index: "number", name: "string" }),
+  select(table, "/rows", "table.rows.list", "table-list-rows", "excel.tables",
+    { en: "Read table rows", es: "Leer filas de una tabla", ja: "テーブルの行を読む" },
+    "Read the cell values of the first rows of one table" + place +
+      " It returns at most 10 rows of up to 100 columns and cannot continue past them. Rows whose content does not fit" +
+      " in a single result return nothing.",
+    "table rows values data tabla filas valores datos テーブル 行 値", { index: "number", values: [["cell"]] }),
+  select(table, "/range", "table.range.get", "table-range", "excel.tables",
+    { en: "Read a whole table", es: "Leer una tabla completa", ja: "テーブル全体を読む" },
+    "Read every cell of one table" + place + content,
+    "table range cells values formulas tabla celdas valores fórmulas テーブル セル 値 数式", grid, true),
+  select(table, "/headerRowRange", "table.headerRowRange.get", "table-headerrowrange", "excel.tables",
+    { en: "Read table headers", es: "Leer encabezados de una tabla", ja: "テーブルの見出し行を読む" },
+    "Read the header row of one table" + place + content,
+    "table header row headings tabla encabezados テーブル 見出し ヘッダー", grid, true),
+  select(table, "/dataBodyRange", "table.dataBodyRange.get", "table-databodyrange", "excel.tables",
+    { en: "Read table data", es: "Leer datos de una tabla", ja: "テーブルのデータを読む" },
+    "Read the data rows of one table" + place + content,
+    "table data body rows values formulas tabla datos filas テーブル データ 行", grid, true),
+  select(table, "/totalRowRange", "table.totalRowRange.get", "table-totalrowrange", "excel.tables",
+    { en: "Read table totals", es: "Leer totales de una tabla", ja: "テーブルの集計行を読む" },
+    "Read the total row of one table" + place + content,
+    "table total row totals sum tabla totales テーブル 集計 合計", grid, true),
+  select(table, "/sort", "table.sort.get", "tablesort-get", "excel.workbook",
+    { en: "Check table sorting", es: "Ver orden de una tabla", ja: "テーブルの並べ替えを確認" },
+    "Check the case matching and ordering method last used to sort one table" + place,
+    "table sort order tabla orden ordenar テーブル 並べ替え", { matchCase: "boolean", method: "string" }),
+]);
 
 // One calculator per listed numeric function, at full arity. The body holds the named numbers and nothing else, so a
 // call cannot name a cell, a range, a formula or another function. The workbook only hosts the calculation, under the

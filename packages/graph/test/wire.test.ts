@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
+import { issueMail } from "../src/mail-references.ts";
+import { referencePattern } from "../src/reference-format.ts";
 import { operations, rights } from "../src/mail.ts";
 import { GraphError, MailReader, pageExpiry, type CursorStore, type GraphGrant } from "../src/transport.ts";
 
@@ -33,8 +35,9 @@ function fixture(t: TestContext, respond: (request: Request) => Response | Promi
     async put(_, value, expires, recheck) {
       assert.ok(expires > Date.now() && expires <= Date.now() + 600_000);
       recheck();
-      records.set(cursorKey, value);
-      return cursorKey;
+      const key = JSON.parse(value).type === "mail-references-v2" ? crypto.randomUUID() : cursorKey;
+      records.set(key, value);
+      return key;
     },
   };
   let live = true;
@@ -63,7 +66,26 @@ function fixture(t: TestContext, respond: (request: Request) => Response | Promi
     return respond(request);
   });
   const reader = new MailReader(() => store, sql);
-  return { reader, grant, calls, records, store, sql, dispatches: () => dispatches, revoke() { live = false; } };
+  async function seed(row = message) {
+    const msg = { ...row };
+    const dir = { ...folder };
+    await issueMail(grant, store, "mail.list", [msg], Date.now() + 600_000, grant.recheck);
+    await issueMail(grant, store, "mail.folders", [dir], Date.now() + 600_000, grant.recheck);
+    return { msg, dir };
+  }
+  return { reader, grant, calls, records, store, seed, sql, dispatches: () => dispatches, revoke() { live = false; } };
+}
+
+function projected(page: { items: Record<string, unknown>[] }, expected: Record<string, unknown>) {
+  const item = page.items[0]!;
+  assert.match(String(item.id), referencePattern);
+  const refs: Record<string, unknown> = { id: item.id };
+  if ("conversationId" in expected) {
+    assert.match(String(item.conversationId), referencePattern);
+    assert.notEqual(item.id, item.conversationId);
+    refs.conversationId = item.conversationId;
+  }
+  return { ...expected, ...refs };
 }
 
 const examples = [
@@ -77,25 +99,32 @@ const examples = [
   { op: "mail.folderMessages", args: { id: folder.id }, path: "mailFolders/F%3D/messages" },
 ];
 
-test("mail.read revision 1 grants only the eight reviewed operations with allow and deny fixtures", () => {
+test("mail.read revision 2 grants only the eight reviewed operations with allow and deny fixtures", () => {
   assert.equal(rights[0].id, "mail.read");
-  assert.equal(rights[0].revision, "1");
+  assert.equal(rights[0].revision, "2");
   assert.deepEqual(rights[0].scopes, ["Mail.Read"]);
   assert.deepEqual(examples.map(x => x.op).sort(), operations.map(x => x.op).sort());
 });
 
 for (const { op, args, path, params, single, folders } of examples) {
   test(op + " pins the request, projects only allowed fields and denies an inactive right", async t => {
-    const { grant, reader, calls, dispatches } = fixture(t, () => Response.json(single ? wire : {
-      value: [folders ? folderWire : wire], "@odata.context": "PRIVATE",
+    const child = op === "mail.children";
+    const scoped = child || op === "mail.folderMessages";
+    const row = child ? { ...folderWire, id: "child" } : folders ? folderWire : wire;
+    const { grant, reader, calls, dispatches, seed } = fixture(t, () => Response.json(single ? wire : {
+      value: [scoped ? { ...row, parentFolderId: folder.id } : row], "@odata.context": "PRIVATE",
     }));
-    const item = single ? { ...message, body: "details", truncated: false } : folders ? folder : message;
-    for (const inactive of [[], [{ ...rights[0], revision: "stale" }], [{ ...rights[0], scopes: ["Mail.Send"] }]]) {
-      await assert.rejects(reader.read({ ...grant, rights: inactive }, op, args), { code: "unavailable" });
+    const item = single ? { ...message, body: "details", truncated: false } : child ? { ...folder, id: "child" } : folders ? folder : message;
+    const { msg, dir } = await seed();
+    const input = args.id ? { id: op === "mail.get" ? msg.id : op === "mail.thread" ? msg.conversationId : dir.id } : args;
+    if (args.id) await assert.rejects(reader.read(grant, op, args), { code: "invalid_arguments" });
+    for (const inactive of [[], [{ ...rights[0], revision: "1" }], [{ ...rights[0], scopes: ["Mail.Send"] }]]) {
+      await assert.rejects(reader.read({ ...grant, rights: inactive }, op, input), { code: "unavailable" });
     }
-    await assert.rejects(reader.read(grant, op, { ...args, account: "other" }), { code: "invalid_arguments" });
+    await assert.rejects(reader.read(grant, op, { ...input, account: "other" }), { code: "invalid_arguments" });
     assert.equal(dispatches(), 0);
-    assert.deepEqual(await reader.read(grant, op, args), { items: [item], complete: true });
+    const page = await reader.read(grant, op, input);
+    assert.deepEqual(page, { items: [projected(page, item)], complete: true });
     assert.equal(calls.length, 1);
     const [call] = calls;
     assert.ok(call);
@@ -108,7 +137,7 @@ for (const { op, args, path, params, single, folders } of examples) {
     assert.ok(!url.search.includes("+"));
     assert.equal(url.origin + url.pathname, "https://graph.microsoft.com/v1.0/me/" + path);
     assert.deepEqual(Object.fromEntries(url.searchParams), single ? { $select: summary + ",body" } : {
-      $select: folders ? metadata : summary, $top: String(args.limit ?? 5), ...params,
+      $select: (folders ? metadata : summary) + (scoped ? ",parentFolderId" : ""), $top: String(args.limit ?? 5), ...params,
     });
   });
 }
@@ -132,7 +161,7 @@ test("unknown operations, selectors, path escapes and free-form queries fail bef
 });
 
 test("paging binds the original grant, operation, canonical arguments and expiry before I/O", async t => {
-  const { reader, grant, calls, dispatches, records } = fixture(t, request => Response.json(
+  const { reader, grant, calls, dispatches, records, seed } = fixture(t, request => Response.json(
     request.url === next ? { value: [wire] } : { value: [], "@odata.nextLink": next },
   ));
   const page = await reader.read(grant, "mail.list", {});
@@ -146,7 +175,7 @@ test("paging binds the original grant, operation, canonical arguments and expiry
   }
   await assert.rejects(reader.read(grant, "mail.unread", {}, page.cursor), { code: "invalid_cursor" });
   await assert.rejects(reader.read(grant, "mail.list", { limit: 6 }, page.cursor), { code: "invalid_cursor" });
-  await assert.rejects(reader.read(grant, "mail.get", { id: "x" }, page.cursor), { code: "invalid_cursor" });
+  await assert.rejects(reader.read(grant, "mail.get", { id: (await seed()).msg.id }, page.cursor), { code: "invalid_cursor" });
   const record = JSON.parse(raw);
   for (const change of [{ expiresAt: Date.now() - 1 }, { binding: "old" }, { next: next.replace("v1.0", "beta") }]) {
     records.set(cursorKey, JSON.stringify({ ...record, ...change }));
@@ -154,7 +183,8 @@ test("paging binds the original grant, operation, canonical arguments and expiry
   }
   assert.equal(dispatches(), 1);
   records.set(cursorKey, raw);
-  assert.deepEqual(await reader.read(grant, "mail.list", {}, page.cursor), { items: [message], complete: true });
+  const final = await reader.read(grant, "mail.list", {}, page.cursor);
+  assert.deepEqual(final, { items: [projected(final, message)], complete: true });
   assert.equal(calls[1]?.url, next);
 });
 
@@ -195,11 +225,12 @@ test("provider redirects, oversized payloads and malformed JSON are never relaye
 
 test("detail returns bounded plain text without splitting a surrogate pair", async t => {
   let detail = { ...wire, body: { ...wire.body, content: "a".repeat(4095) + "🙂" } };
-  const { reader, grant } = fixture(t, () => Response.json(detail));
-  const page = await reader.read(grant, "mail.get", { id: message.id });
-  assert.deepEqual(page.items[0], { ...message, body: "a".repeat(4095), truncated: true });
+  const { reader, grant, seed } = fixture(t, () => Response.json(detail));
+  const { msg } = await seed();
+  const page = await reader.read(grant, "mail.get", { id: msg.id });
+  assert.deepEqual(page.items[0], { ...projected(page, message), body: "a".repeat(4095), truncated: true });
   detail = { ...detail, body: { ...detail.body, contentType: "html" } };
-  await assert.rejects(reader.read(grant, "mail.get", { id: message.id }), { code: "provider_error" });
+  await assert.rejects(reader.read(grant, "mail.get", { id: msg.id }), { code: "provider_error" });
 });
 
 test("withdrawal during I/O suppresses the result and prevents the next dispatch", async t => {
@@ -334,17 +365,18 @@ test("a matching search continuation preserves its query and reports the provide
   assert.ok(raw);
   records.set(cursorKey, JSON.stringify({ ...JSON.parse(raw), seen: 999 }));
   const last = await reader.read(grant, "mail.search", { limit: 1, query: "line item" }, page.cursor);
-  assert.deepEqual(last, { items: [message], complete: false });
+  assert.deepEqual(last, { items: [projected(last, message)], complete: false });
   assert.equal(calls.length, 2);
   assert.equal(calls[1]?.url, calls[0]?.url + "&$skiptoken=opaque%3D");
 });
 
 test("wrong message, conversation and read status are rejected even on the correct route", async t => {
-  const { reader, grant } = fixture(t, request => Response.json(
+  const { reader, grant, seed } = fixture(t, request => Response.json(
     request.url.includes("/messages/") ? wire : { value: [{ ...wire, isRead: true }] },
   ));
-  await assert.rejects(reader.read(grant, "mail.get", { id: "other" }), { code: "provider_error" });
-  await assert.rejects(reader.read(grant, "mail.thread", { id: "other" }), { code: "provider_error" });
+  const { msg } = await seed({ ...message, id: "other", conversationId: "other" });
+  await assert.rejects(reader.read(grant, "mail.get", { id: msg.id }), { code: "provider_error" });
+  await assert.rejects(reader.read(grant, "mail.thread", { id: msg.conversationId }), { code: "provider_error" });
   await assert.rejects(reader.read(grant, "mail.unread", {}), { code: "provider_error" });
 });
 
@@ -422,4 +454,76 @@ test("a retry cannot cross the inbound cursor deadline", async t => {
   now += 599_900;
   await assert.rejects(reader.read(grant, "mail.list", {}, page.cursor), { code: "invalid_cursor" });
   assert.equal(calls.length, 2);
+});
+
+test("message, conversation and folder references are distinct and bound to every grant dimension", async t => {
+  const { grant, reader, calls, records } = fixture(t, request => Response.json(
+    request.url.includes("mailFolders") ? { value: [folderWire] } : { value: [wire] }));
+  const row = (await reader.read(grant, "mail.list", {})).items[0]!;
+  const dir = (await reader.read(grant, "mail.folders", {})).items[0]!;
+  for (const [op, other] of [
+    ["mail.get", [row.conversationId, dir.id]], ["mail.thread", [row.id, dir.id]],
+    ["mail.children", [row.id, row.conversationId]], ["mail.folderMessages", [row.id, row.conversationId]],
+  ] as const) {
+    for (const id of other) await assert.rejects(reader.read(grant, op, { id }), { code: "invalid_arguments" });
+  }
+  for (const change of [{ lineage: "other" }, { generation: 2 }, { revision: 2 }, { rev: "other" },
+    { clientId: "other" }, { policyVersion: "other" }, { identity: { ...grant.identity, tid: "other" } },
+    { identity: { ...grant.identity, oid: "other" } }]) {
+    await assert.rejects(reader.read({ ...grant, ...change }, "mail.get", { id: row.id }), { code: "invalid_arguments" });
+  }
+  const handle = referencePattern.exec(String(row.id))![1]!;
+  const raw = records.get(handle)!;
+  assert.doesNotMatch(raw, /Flight|sender|details|PRIVATE/);
+  await assert.rejects(reader.read(grant, "mail.get", { id: "ref_" + handle + "." + "a".repeat(22) }));
+  for (const delta of [{ revision: "1" }, { expiresAt: Date.now() }, { expiresAt: Date.now() + 700_000 },
+    { op: "mail.send" }, { op: "mail.folders" }, { type: "graph-reference-v1" }]) {
+    records.set(handle, JSON.stringify({ ...JSON.parse(raw), ...delta }));
+    await assert.rejects(reader.read(grant, "mail.get", { id: row.id }));
+  }
+  assert.equal(calls.length, 2);
+});
+
+test("folder and thread chains require matching provider relationships, carry the earliest deadline and hide parent IDs", async t => {
+  const child = { ...folder, id: "C=", parentFolderId: folder.id };
+  const scoped = { ...wire, parentFolderId: child.id };
+  let response: unknown = { value: [folderWire] };
+  const { grant, reader, calls } = fixture(t, () => Response.json(response));
+  const deadline = Date.now() + 60_000;
+  const roots = await reader.read(grant, "mail.folders", {}, undefined, undefined, deadline);
+  const parent = { id: roots.items[0]!.id };
+  response = { value: [{ ...child, parentFolderId: "wrong" }] };
+  await assert.rejects(reader.read(grant, "mail.children", parent), { code: "provider_error" });
+  response = { value: [child] };
+  const children = await reader.read(grant, "mail.children", parent);
+  const selected = { id: children.items[0]!.id };
+  response = { value: [wire] };
+  await assert.rejects(reader.read(grant, "mail.folderMessages", selected), { code: "provider_error" });
+  response = { value: [scoped] };
+  const list = await reader.read(grant, "mail.folderMessages", selected);
+  const target = { id: list.items[0]!.id };
+  for (response of [{ ...scoped, parentFolderId: "other" }, { ...scoped, conversationId: "other" }]) {
+    await assert.rejects(reader.read(grant, "mail.get", target), { code: "provider_error" });
+  }
+  response = scoped;
+  const detail = await reader.read(grant, "mail.get", target);
+  assert.equal(new URL(calls.at(-1)!.url).searchParams.get("$select"), summary + ",body,parentFolderId");
+  response = { value: [wire] };
+  const thread = await reader.read(grant, "mail.thread", { id: detail.items[0]!.conversationId });
+  for (const result of [roots, children, list, detail, thread]) {
+    assert.equal(pageExpiry(result), deadline);
+    assert.doesNotMatch(JSON.stringify(result), /C=|F=|TH\+|MSG=|parentFolderId/);
+  }
+  assert.equal(new URL(calls.at(-1)!.url).searchParams.get("$filter"), "conversationId eq 'TH+/=='");
+});
+
+test("a withdrawn right while sealing a page cannot release references", async t => {
+  const { grant, reader, store } = fixture(t, () => Response.json({ value: [wire] }));
+  const put = store.put;
+  store.put = async (...args) => {
+    const cursor = await put(...args);
+    grant.rights = [];
+    return cursor;
+  };
+  await assert.rejects(reader.read(grant, "mail.list", {}), { code: "unavailable" });
 });
