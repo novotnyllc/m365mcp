@@ -75,7 +75,7 @@ The [catalog](../packages/graph/src/catalog.ts) uses delegated permissions for t
 | Edit existing drafts | `mail.editDraft` | `Mail.ReadWrite` | Change selected fields of an existing unsent draft in place |
 | Send new message | `mail.send` | `Mail.Send` | Submit a new plain-text message for delivery |
 
-Keeping any one of the four `Mail.ReadWrite` choices requires that scope. To file mail, select both **File mail** and **Read mail**. Only the folder reads can supply the destination reference. Moving into Deleted Items or one of its subfolders also requires the separate removal choice in a build that offers it. Review both folder paths before approving. Send prepared drafts and replies manually in Outlook. No operation sends an existing draft.
+Keeping any one of the four `Mail.ReadWrite` choices requires that scope. To file mail, select both **File mail** and **Read mail**. Only the folder reads can supply the destination reference. Moving into Deleted Items or one of its subfolders also requires the separate removal choice in a build that offers it. Review both folder paths before approving. Outlook must supply a stable Internet message ID before a move, even for a draft. If this check fails before dispatch, file the message manually in Outlook. If the move was dispatched and the result cannot be matched to the original message, follow the [receipt checks](recovery.md#mail-receipts) before taking any further action. Send prepared drafts and replies manually in Outlook. No operation sends an existing draft.
 
 ## Exact changes
 

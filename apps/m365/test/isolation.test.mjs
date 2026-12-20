@@ -37,7 +37,8 @@ export class Authority extends DurableObject {
         return prepare("fixture")();
       },
     };
-    if (direct?.receipt) return Response.json((await this.reader.mailResult(grant, "mail.move", "HiddenMessage")).id);
+    if (direct?.receipt) return Response.json((await this.reader.mailResult(grant, "mail.move", "HiddenMessage",
+      { parent: "HiddenChild", thread: "HiddenConversation" })).id);
     if (direct) return Response.json(await this.reader.read(grant, direct.op ?? "mail.unread", direct.args ?? {}, direct.cursor));
     if (revoke) setTimeout(() => this.runner.invalidate(grant.lineage), 25);
     try {
