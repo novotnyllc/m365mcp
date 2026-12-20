@@ -9,7 +9,8 @@ import { isTaskDelta, taskDeltaLink } from "./task-data.ts";
 import { readMedia, type MediaCall } from "./media.ts";
 import { memberDigest } from "./shared-mail.ts";
 import { libraryStamp } from "./file-locations.ts";
-import { listedEvidence, rootEvidence } from "./file-evidence.ts";
+import { namedRoot } from "./root-name.ts";
+import { checkNamedFile, listedEvidence, namedFile, rootChecks, rootEvidence } from "./file-evidence.ts";
 import { calculationResult, readWorkbook, workbookDigest, type WorkbookCall } from "./workbook.ts";
 import { issueReferences, resolveReferences, validateConsumers, type Consumes } from "./references.ts";
 
@@ -352,8 +353,12 @@ export class MailReader {
     const input = refs?.parse(args);
     const proof = input && refs?.consumes ? await this.#resolve(grant, refs.consumes, input) : undefined;
     if (refs?.rootEvidence && !proof?.business.has("driveId")) throw new GraphError("unavailable");
+    const rootStamp = op === namedRoot ? proof?.roots.get("driveItemId") : undefined;
+    if (op === namedRoot && (!rootStamp || !proof?.business.has("driveId"))) throw new GraphError("unavailable");
     const resolved = proof?.args ?? input;
     const step = extra ? extra.plan(resolved ?? args, grant.identity) : plan(op, args, mail);
+    const namedItem = op === "files.drive.item.get" && proof?.ancestors.some(issuer => issuer.id === namedRoot);
+    if (namedItem) step.url.searchParams.set("$select", rootChecks.join(","));
     const pagingKey = "pagingKey" in step ? step.pagingKey : "legacy";
     const deltaRead = "mailDelta" in step && step.mailDelta ? "mail" :
       "taskData" in step && isTaskDelta(step.taskData) ? "task" : undefined;
@@ -436,6 +441,7 @@ export class MailReader {
       if (!mailAddress) throw new GraphError("unavailable");
       resource.adapter.check?.(data, resource.args, mailAddress);
     }
+    if (namedItem && proof) checkNamedFile(data, tid, proof.args, proof.files.get("driveItemId"));
     const rows = step.single ? [data] : data.value;
     const link = data["@odata.nextLink"];
     const deltaLink = data["@odata.deltaLink"];
@@ -477,7 +483,8 @@ export class MailReader {
           peer: memberLookup ? memberDigest(row, grant.identity) : undefined,
           workbook: refs.workbookEvidence ? workbookDigest(row) : workbook ? proof?.workbooks.get("driveItemId") : undefined,
           business: refs.ownDrive && object(row) && row.driveType === "business" ? true : undefined,
-          ...refs.fileEvidence && proof?.business.has("driveId") && typeof resolved.driveId === "string" &&
+          ...op === namedRoot ? namedFile(row, tid, resolved, rootStamp) :
+            refs.fileEvidence && proof?.business.has("driveId") && typeof resolved.driveId === "string" &&
             listedEvidence(row, tid, resolved.driveId, op === "files.drive.item.children.list" ?
               { id: resolved.driveItemId, digest: proof.directories.get("driveItemId") } : undefined),
         })));

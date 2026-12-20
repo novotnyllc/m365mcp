@@ -35,7 +35,7 @@ export function documentProof(t: ChangeTransport): Action | undefined {
     t.operationId === (create ? createSource : "drives.UpdateItemsContent"));
   const p = JSON.parse(t.preconditions);
   const fields = create ? ["name", "text"] : ["find", "replacement"];
-  const producer = create ? "files.drive.root.get" : "files.drive.root.children.list";
+  const from = create ? ["files.drive.root.get"] : ["files.drive.root.children.list", "files.drive.root.byName.get"];
   const required = ["driveId", "driveItemId", ...fields];
   assert(p.args.type === "object" && p.args.additionalProperties === false);
   assert.deepEqual(p.args.required, required);
@@ -50,7 +50,7 @@ export function documentProof(t: ChangeTransport): Action | undefined {
   assert.deepEqual(p, {
     args: p.args, ids: create ? { ...ids, name: "name" } : ids, fields, format, limit,
     consumes: { driveId: { kind: "files.drive", from: ["files.drives.list"] },
-      driveItemId: { kind: create ? "files.driveRoot" : "files.driveItem", from: [producer], parents: ["driveId"] } },
+      driveItemId: { kind: create ? "files.driveRoot" : "files.driveItem", from, parents: ["driveId"] } },
     guard: create ? "fail" : "etag", condition: create ? "@microsoft.graph.conflictBehavior=fail" : "If-Match",
     homeRoot: true, receiptRevision: "graph:change-receipt:v2", verifySaved: {
       metadata: { method: "GET", version: "v1.0", path: item, operationId: "drives.GetItems",
