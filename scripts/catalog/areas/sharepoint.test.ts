@@ -122,7 +122,9 @@ test("each SharePoint read has a distinct right, an exact source and a complete 
     assert.equal(transport.scope, transport.path.includes("/termStore") ? "TermStore.Read.All" : "Sites.Read.All");
     const { path, version, operationId } = transport;
     const sourceId = operationId.startsWith(version + ":api/") ? operationId : version + ":" + operationId;
-    const selected = resolutions.find(r => r.sourceId === sourceId);
+    const primary = resolutions.find(r => r.sourceId === sourceId);
+    assert(primary && primary.kind !== "excluded");
+    const selected = [primary, ...primary.siblings ?? []].find(r => r.transportId === transport.id);
     assert(selected && (selected.kind === "selected" || selected.kind === "omission"));
     assert.equal(selected.transportId, transport.id);
     assert.equal(selected.path, selected.kind === "omission" ? path.replace(/\{[\w-]+\}/g, "{}") : path);
@@ -159,7 +161,12 @@ test("stable and beta SharePoint pairs preserve selector, scope, authority, proj
     const sourceId = alias.sourceId.replace(/^beta:/, "v1.0:");
     const primary = resolutions.find(r => r.sourceId === sourceId);
     assert(primary && (primary.kind === "selected" || primary.kind === "omission"));
-    assert.deepEqual(alias, { ...primary, kind: "alternate", version: "beta", sourceId: alias.sourceId, reason: alias.reason });
+    const { siblings, ...stable } = primary;
+    if (siblings) {
+      assert.equal(primary.transportId, "sharepoint.items.get");
+      assert.deepEqual(siblings.map(s => s.transportId), ["sharepoint.items.title"]);
+    }
+    assert.deepEqual(alias, { ...stable, kind: "alternate", version: "beta", sourceId: alias.sourceId, reason: alias.reason });
   }
 });
 

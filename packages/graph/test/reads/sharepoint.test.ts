@@ -303,3 +303,47 @@ test("a term set requires its original group before exposing child labels or reu
   await denied("taxonomy.term", selected, { ...grant,
     rights: grant.rights.filter(right => right.id !== "sharepoint.taxonomy.groups") });
 });
+
+test("keyword results need a tenant check and a separate site lookup before opening lists", async t => {
+  const { reader, grant, calls, respond, denied, read, library } = fixture(t);
+  for (const args of [{}, { query: "*" }, { query: "News OR Sites" }, { query: "News", filter: "all" }]) {
+    await denied("sites.search", args);
+  }
+  const query = "Project 東京";
+  respond({ value: [{ ...site, sharepointIds: { ...site.sharepointIds, tenantId: other } }] });
+  await assert.rejects(reader.read(grant, "sharepoint.sites.search", { query }), { code: "provider_error" });
+  respond({ value: [{ ...site, webUrl: "PRIVATE", description: "PRIVATE" }] });
+  const result = await reader.read(grant, "sharepoint.sites.search", { query, limit: 3 });
+  const expected = new URL("https://graph.microsoft.com/v1.0/sites");
+  expected.search = new URLSearchParams({ search: query, $select: siteSelect, $top: "3" }).toString().replaceAll("+", "%20");
+  assert.equal(calls.at(-1)?.url, expected.href);
+  assert.doesNotMatch(JSON.stringify(result), /PRIVATE|sharepoint\.com|tenantId/);
+  const siteId = result.items[0]?.id;
+  assert.match(String(siteId), /^ref_/);
+  await denied("lists.list", { siteId });
+  const checked = await read("sites.get", { siteId }, root,
+    "id,displayName,name,lastModifiedDateTime,createdDateTime,isPersonalSite,sharepointIds", site, true);
+  await library({ siteId: checked.id });
+  await denied("lists.list", { siteId: checked.id }, {
+    ...grant, rights: grant.rights.filter(right => right.id !== "sharepoint.sites.search"),
+  });
+});
+
+test("Title has its own read grant, exact expansion and matching list item", async t => {
+  const { reader, grant, calls, respond, denied, read, followed, library } = fixture(t);
+  const parent = await library(await followed());
+  const row = { id: "7", fields: { Title: "Roadmap", Notes: "PRIVATE" }, attachments: ["PRIVATE"] };
+  const item = await read("items.list", parent, listPath + "/items", "", row);
+  const args = { ...parent, itemId: item.id };
+  await denied("items.title", args, { ...grant, rights: grant.rights.filter(right => right.id !== "sharepoint.items.title") });
+  await denied("items.title", { ...args, field: "Notes" });
+  respond(row);
+  const result = await reader.read(grant, "sharepoint.items.title", args);
+  const expected = new URL("https://graph.microsoft.com/" + listPath + "/items/7");
+  expected.search = new URLSearchParams({ $select: "id", $expand: "fields(select=Title)" }).toString();
+  assert.equal(calls.at(-1)?.url, expected.href);
+  assert.deepEqual(result.items[0]?.fields, { Title: "Roadmap" });
+  assert.doesNotMatch(JSON.stringify(result), /PRIVATE|sharepoint\.com/);
+  respond({ ...row, id: "8" });
+  await assert.rejects(reader.read(grant, "sharepoint.items.title", args), { code: "provider_error" });
+});
