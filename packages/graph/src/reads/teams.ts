@@ -22,12 +22,48 @@ const chat = {
   consumes: { chatId: { kind: "teams.chat", from: ["teams.chats"] } },
   example: { chatId: "19:example@thread.v2" },
 } as const;
+const sharedWith = {
+  ...channel, args: { ...channel.args, sharedTeamId: "guid" },
+  ids: { ...channel.ids, "sharedWithChannelTeamInfo-id": "sharedTeamId" },
+  consumes: { ...channel.consumes, sharedTeamId: {
+    kind: "teams.sharedTeam", from: ["teams.sharedWith"], parents: ["teamId", "channelId"],
+  } },
+  example: { ...channel.example, sharedTeamId: "00000000-0000-4000-8000-000000000002" },
+} as const;
+const chatMessage = {
+  ...chat, args: { ...chat.args, messageId: "id" }, ids: { ...chat.ids, "chatMessage-id": "messageId" },
+  consumes: { ...chat.consumes, messageId: { kind: "teams.chatMessage", from: ["teams.chatMessages"], parents: ["chatId"] } },
+  example: { ...chat.example, messageId: "1610000000000" },
+} as const;
+const post = {
+  ...channel, args: { ...channel.args, messageId: "id" }, ids: { ...channel.ids, "chatMessage-id": "messageId" },
+  consumes: { ...channel.consumes, messageId: { kind: "teams.post", from: ["teams.posts"], parents: ["teamId", "channelId"] } },
+  example: { ...channel.example, messageId: "1610000000000" },
+} as const;
+const reply = {
+  ...post, args: { ...post.args, replyId: "id" }, ids: { ...post.ids, "chatMessage-id1": "replyId" },
+  consumes: { ...post.consumes, replyId: {
+    kind: "teams.reply", from: ["teams.replies"], parents: ["teamId", "channelId", "messageId"],
+  } },
+  example: { ...post.example, replyId: "1610000000001" },
+} as const;
+const chatPath = "/chats/{chat-id}/messages/{chatMessage-id}";
+const channelPath = "/teams/{team-id}/channels/{channel-id}";
+const postPath = channelPath + "/messages/{chatMessage-id}";
+const replyPath = postPath + "/replies/{chatMessage-id1}";
+const sharedPath = channelPath + "/sharedWithTeams/{sharedWithChannelTeamInfo-id}";
 const textOrNull = { nullable: "string" } as const;
 const memberFields = { displayName: textOrNull, roles: [textOrNull] } as const;
 const channelFields = { id: "teamsChannelId", displayName: "string", membershipType: textOrNull } as const;
 const messageFields = {
   messageType: "string", createdDateTime: textOrNull, lastModifiedDateTime: textOrNull,
   deletedDateTime: textOrNull,
+} as const;
+const sharedFields = { id: "guid", displayName: "string", isHostTeam: "boolean" } as const;
+// A hosted content ID can encode a download location. Seal it before returning the page.
+const hostedContent = {
+  documentation: "chatmessage-list-hostedcontents", skipSelect: true, skipTop: true,
+  fields: { id: "id", contentType: textOrNull },
 } as const;
 const channelIdentity = { "channelIdentity.teamId": "teamId", "channelIdentity.channelId": "channelId" } as const;
 
@@ -143,16 +179,110 @@ export const reads: readonly ReadContract[] = [
     fields: { id: "id", ...messageFields }, produces: { field: "id", kind: "teams.post" },
   }),
   defineRead({
-    ...get, ...channel, op: "teams.replies", topic: "teams.channels",
+    ...get, ...post, op: "teams.replies", topic: "teams.channels",
     label: { en: "List channel reply metadata", es: "Listar metadatos de respuestas del canal", ja: "チャネル返信のメタデータを一覧表示" },
     description: "Show types and timestamps for replies to one selected channel post.",
     terms: "thread replies respuestas del hilo スレッド 返信", scope: "ChannelMessage.Read.All",
     path: "/teams/{team-id}/channels/{channel-id}/messages/{chatMessage-id}/replies",
     operationId: "teams.channels.messages.ListReplies", documentation: "chatmessage-list-replies",
-    args: { ...channel.args, messageId: "id" }, ids: { ...channel.ids, "chatMessage-id": "messageId" },
-    example: { ...channel.example, messageId: "1610000000000" },
-    consumes: { ...channel.consumes, messageId: { kind: "teams.post", from: ["teams.posts"], parents: ["teamId", "channelId"] } },
     skipSelect: true, matchArgs: { ...channelIdentity, replyToId: "messageId" },
     fields: { id: "id", ...messageFields }, produces: { field: "id", kind: "teams.reply" },
+  }),
+  defineRead({
+    ...get, ...joined, op: "teams.team", topic: "teams.membership",
+    label: { en: "Check a joined team", es: "Consultar un equipo propio", ja: "参加中のチームを確認" },
+    description: "Show the selected team's current name and archive status.",
+    terms: "team details archived equipo archivado チーム アーカイブ",
+    scope: "Team.ReadBasic.All", path: "/teams/{team-id}", operationId: "teams.team.GetTeam", documentation: "team-get",
+    paging: "single", fields: { id: "guid", displayName: "string", isArchived: "boolean" },
+  }),
+  defineRead({
+    ...get, ...joined, op: "teams.allChannels", topic: "teams.channels",
+    label: { en: "List hosted and incoming channels", es: "Listar canales propios y recibidos", ja: "自チームのチャネルと共有されたチャネルを一覧表示" },
+    description: "Show visible hosted and incoming channel names and membership types for one joined team.",
+    terms: "all channels shared private todos los canales compartidos privados すべて 共有 プライベート",
+    scope: "Channel.ReadBasic.All", path: "/teams/{team-id}/allChannels",
+    operationId: "teams.ListAllChannels", documentation: "team-list-allchannels", skipTop: true,
+    fields: { displayName: "string", membershipType: textOrNull },
+  }),
+  defineRead({
+    ...get, ...channel, op: "teams.channel", topic: "teams.channels",
+    label: { en: "Check a hosted channel", es: "Consultar un canal del equipo", ja: "チーム内のチャネルを確認" },
+    description: "Show the selected channel's name, membership type and archive status.",
+    terms: "channel details private shared canal privado compartido チャネル 情報 共有 プライベート",
+    scope: "Channel.ReadBasic.All", path: channelPath, operationId: "teams.GetChannels", documentation: "channel-get",
+    paging: "single", fields: { ...channelFields, isArchived: "boolean" },
+  }),
+  defineRead({
+    ...get, ...channel, op: "teams.channelMember", topic: "teams.membership",
+    label: { en: "Check a direct channel member", es: "Consultar un miembro directo del canal", ja: "チャネルの直接メンバーを確認" },
+    description: "Show one direct member's current name and roles in the selected channel.",
+    terms: "channel member roles miembro directo rol チャネル メンバー 役割",
+    scope: "ChannelMember.Read.All", path: channelPath + "/members/{conversationMember-id}",
+    operationId: "teams.channels.GetMembers", documentation: "channel-get-members", paging: "single", skipSelect: true,
+    args: { ...channel.args, memberId: "id" }, ids: { ...channel.ids, "conversationMember-id": "memberId" },
+    consumes: { ...channel.consumes, memberId: {
+      kind: "teams.channelMember", from: ["teams.channelMembers"], parents: ["teamId", "channelId"],
+    } },
+    example: { ...channel.example, memberId: "example" }, fields: { id: "id", ...memberFields },
+  }),
+  defineRead({
+    ...get, ...channel, op: "teams.sharedWith", topic: "teams.membership",
+    label: { en: "List teams sharing a channel", es: "Listar equipos que comparten el canal", ja: "チャネルを共有するチームを一覧表示" },
+    description: "Show names of teams sharing the selected channel and identify its host.",
+    terms: "shared channel host receiving teams canal compartido anfitrión equipos 共有チャネル ホスト チーム",
+    scope: "ChannelMember.Read.All", path: channelPath + "/sharedWithTeams", operationId: "teams.channels.ListSharedWithTeams",
+    documentation: "sharedwithchannelteaminfo-list", skipTop: true, fields: sharedFields,
+    produces: { field: "id", kind: "teams.sharedTeam" },
+  }),
+  defineRead({
+    ...get, ...sharedWith, op: "teams.sharedTeam", topic: "teams.membership",
+    label: { en: "Check a team sharing a channel", es: "Consultar un equipo que comparte el canal", ja: "チャネルの共有先チームを確認" },
+    description: "Show one team's name and host status for this shared channel.",
+    terms: "channel host shared team equipo anfitrión canal compartido 共有チャネル チーム ホスト",
+    scope: "ChannelMember.Read.All", path: sharedPath, operationId: "teams.channels.GetSharedWithTeams",
+    documentation: "sharedwithchannelteaminfo-get", paging: "single", skipSelect: true, fields: sharedFields,
+  }),
+  defineRead({
+    ...get, ...sharedWith, op: "teams.allowedMembers", topic: "teams.membership",
+    label: { en: "List members allowed through a channel share", es: "Listar miembros con acceso por el canal compartido", ja: "共有先チーム経由でアクセスできるメンバーを一覧表示" },
+    description: "Show names and roles of people who can access this channel through the selected team.",
+    terms: "shared channel indirect access allowed members miembros acceso indirecto 共有チャネル 間接アクセス",
+    scope: "ChannelMember.Read.All", path: sharedPath + "/allowedMembers",
+    operationId: "teams.channels.sharedWithTeams.ListAllowedMembers", documentation: "sharedwithchannelteaminfo-list-allowedmembers",
+    skipTop: true, fields: memberFields,
+  }),
+  defineRead({
+    ...get, ...chat, op: "teams.chat", topic: "teams.chats",
+    label: { en: "Check a chat and its visibility", es: "Consultar un chat y su visibilidad", ja: "チャットの情報と表示状態を確認" },
+    description: "Show one chat's topic, type and whether it is hidden from your chat list.",
+    terms: "chat details visibility hidden topic tema chat oculto チャット 非表示 件名",
+    scope: "Chat.ReadBasic", path: "/chats/{chat-id}", operationId: "chats.chat.GetChat", documentation: "chat-get",
+    paging: "single", skipSelect: true,
+    fields: { id: "teamsChatId", topic: textOrNull, chatType: "string", viewpoint: { isHidden: "boolean" } },
+  }),
+  defineRead({
+    ...get, ...chatMessage, ...hostedContent, op: "teams.chatHosted", topic: "teams.chats",
+    label: { en: "List inline items in a chat message", es: "Listar elementos insertados en un mensaje de chat", ja: "チャットのメッセージ内の埋め込み項目を一覧表示" },
+    description: "List inline items and available content types in one chat message without downloading them.",
+    terms: "chat inline media hosted content elementos insertados chat 埋め込み チャット",
+    scope: "Chat.Read", path: chatPath + "/hostedContents", operationId: "chats.messages.ListHostedContents",
+    produces: { field: "id", kind: "teams.chatHosted" },
+  }),
+  defineRead({
+    ...get, ...post, ...hostedContent, op: "teams.postHosted", topic: "teams.channels",
+    label: { en: "List inline items in a channel post", es: "Listar elementos insertados en una publicación", ja: "チャネル投稿内の埋め込み項目を一覧表示" },
+    description: "List inline items and available content types in one channel post without downloading them.",
+    terms: "channel post inline media hosted content publicación elementos insertados  チャネル投稿 埋め込み",
+    scope: "ChannelMessage.Read.All", path: postPath + "/hostedContents", operationId: "teams.channels.messages.ListHostedContents",
+    produces: { field: "id", kind: "teams.postHosted" },
+  }),
+  defineRead({
+    ...get, ...reply, ...hostedContent, op: "teams.replyHosted", topic: "teams.channels",
+    label: { en: "List inline items in a channel reply", es: "Listar elementos insertados en una respuesta del canal", ja: "チャネル返信内の埋め込み項目を一覧表示" },
+    description: "List inline items and available content types in one channel reply without downloading them.",
+    terms: "channel thread reply inline media hosted content respuesta elementos insertados チャネル返信 埋め込み",
+    scope: "ChannelMessage.Read.All", path: replyPath + "/hostedContents",
+    operationId: "teams.channels.messages.replies.ListHostedContents", produces: { field: "id", kind: "teams.replyHosted" },
   }),
 ];

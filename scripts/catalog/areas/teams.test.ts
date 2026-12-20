@@ -116,7 +116,7 @@ test("unexpected verbs, parents, actions and documentation-only paths fail close
 test("reviewed read pairs preserve authority, projection and request shape across versions", () => {
   const reads = resolutions.filter(r => r.kind !== "excluded" && r.effect === "read");
   const selected = reads.filter(r => r.kind === "selected");
-  assert.equal(selected.length, 13);
+  assert.equal(selected.length, 24);
   assert.equal(reads.length, selected.length * 2);
   for (const route of selected) {
     assert.ok(route.kind === "selected");
